@@ -529,7 +529,7 @@ func TestOpenHandsFileEditorWithoutACommandIsNotClassifiedAsAnEdit(t *testing.T)
 	setupHookConfigDirs(t)
 	platformFlag = openHandsPlatform
 
-	got := actionForTool("PostToolUse", "file_editor",
+	got := hookActionFor("file_editor",
 		map[string]interface{}{"kind": "FileEditorAction", "path": "/workspace/main.go"}, nil)
 	if got != "tool.invoked" {
 		t.Fatalf("actionForTool(file_editor, no command) = %q, want tool.invoked", got)
@@ -542,9 +542,9 @@ func TestOpenHandsPlanningFileEditorSharesTheEditorTaxonomy(t *testing.T) {
 	setupHookConfigDirs(t)
 	platformFlag = openHandsPlatform
 
-	for command, want := range map[string]string{"view": "file.read", "create": "file.modified", "str_replace": "file.modified"} {
+	for command, want := range map[string]string{"view": "file.read", "create": "file.created", "str_replace": "file.modified"} {
 		toolInput := map[string]interface{}{"kind": "PlanningFileEditorAction", "command": command, "path": "/workspace/plan.md"}
-		if got := actionForTool("PostToolUse", "planning_file_editor", toolInput, nil); got != want {
+		if got := hookActionFor("planning_file_editor", toolInput, nil); got != want {
 			t.Errorf("actionForTool(planning_file_editor, %s) = %q, want %q", command, got, want)
 		}
 	}
@@ -690,45 +690,6 @@ func TestOpenHandsGeminiEditToolsRecordDiffs(t *testing.T) {
 // Taxonomy
 // ---------------------------------------------------------------------------
 
-// The read-side built-ins. `glob` and `grep` take a `path` that is a directory to search rather
-// than a file that was read; recording it under file.path with operation "read" is the same shape
-// Qwen Code's equivalents produce and the honest one -- a search did happen, and that is what it
-// touched.
-func TestOpenHandsReadToolsAreClassifiedAsFileReads(t *testing.T) {
-	setupHookConfigDirs(t)
-	platformFlag = openHandsPlatform
-
-	for _, toolName := range []string{"read_file", "list_directory", "glob", "grep"} {
-		t.Run(toolName, func(t *testing.T) {
-			if got := actionForTool("PostToolUse", toolName, nil, nil); got != "file.read" {
-				t.Errorf("actionForTool(%q) = %q, want file.read", toolName, got)
-			}
-			if got := openHandsFileOperation(toolName, nil, nil); got != "read" {
-				t.Errorf("openHandsFileOperation(%q) = %q, want read", toolName, got)
-			}
-		})
-	}
-}
-
-// The tools with no filesystem or shell meaning stay on the shared path, where tool.invoked is
-// already the right answer. Returning "" from the OpenHands classifier rather than a default is
-// what keeps them there.
-func TestOpenHandsNonFilesystemToolsFallThroughToTheGenericClassifier(t *testing.T) {
-	setupHookConfigDirs(t)
-	platformFlag = openHandsPlatform
-
-	for _, toolName := range []string{"think", "finish", "task_tracker", "browser_navigate", "browser_click", "invoke_skill", "ask_oracle"} {
-		t.Run(toolName, func(t *testing.T) {
-			if got := openHandsToolAction(toolName, nil, nil); got != "" {
-				t.Errorf("openHandsToolAction(%q) = %q, want \"\" so the shared classifier decides", toolName, got)
-			}
-			if got := actionForTool("PostToolUse", toolName, nil, nil); got != "tool.invoked" {
-				t.Errorf("actionForTool(%q) = %q, want tool.invoked", toolName, got)
-			}
-		})
-	}
-}
-
 // The OpenHands taxonomy must not leak into other runtimes. `file_editor`, `glob` and `grep` are
 // plausible tool names elsewhere, and claiming them for every platform would rewrite another
 // runtime's recorded actions with no fixture to say what they should become.
@@ -737,10 +698,10 @@ func TestOpenHandsTaxonomyIsScopedToTheOpenHandsPlatform(t *testing.T) {
 	platformFlag = "claude"
 
 	toolInput := map[string]interface{}{"command": "view", "path": "/repo/main.go"}
-	if got := actionForTool("PostToolUse", "file_editor", toolInput, nil); got == "file.read" {
+	if got := hookActionFor("file_editor", toolInput, nil); got == "file.read" {
 		t.Fatalf("actionForTool(claude, file_editor) = %q; the OpenHands editor taxonomy leaked", got)
 	}
-	if got := actionForTool("PostToolUse", "glob", nil, nil); got != "tool.invoked" {
+	if got := hookActionFor("glob", nil, nil); got != "tool.invoked" {
 		t.Fatalf("actionForTool(claude, glob) = %q, want the claude classification unchanged", got)
 	}
 }
@@ -781,35 +742,6 @@ func TestOpenHandsMCPToolCallIsRecognizedFromTheObservation(t *testing.T) {
 	}
 	if got := leaf(event, "mcp", "method", "name"); got != "tools/call" {
 		t.Fatalf("mcp.method.name = %q, want tools/call", got)
-	}
-}
-
-// An MCP tool's name is chosen by whoever wrote the server and can collide with any built-in id,
-// so a result that says it came from MCP outranks a name that happens to match.
-func TestOpenHandsMCPObservationOutranksACollidingBuiltinName(t *testing.T) {
-	setupHookConfigDirs(t)
-	platformFlag = openHandsPlatform
-
-	response := map[string]interface{}{"kind": "MCPToolObservation", "tool_name": "edit"}
-	if got := openHandsToolAction("edit", map[string]interface{}{"path": "/x.go"}, response); got != "mcp.tool_invoked" {
-		t.Fatalf("openHandsToolAction(edit, MCP result) = %q, want mcp.tool_invoked", got)
-	}
-}
-
-// Matched exactly rather than by substring: `kind` is a class name from a closed set, not free
-// text, so a substring rule would claim any future observation class whose name merely contained
-// these letters.
-func TestOpenHandsMCPDetectionMatchesTheObservationKindExactly(t *testing.T) {
-	for _, kind := range []string{"TerminalObservation", "FileEditorObservation", "MCPToolObservationExtended", "mcptoolobservation", ""} {
-		if openHandsIsMCPToolCall(map[string]interface{}{"kind": kind}) {
-			t.Errorf("openHandsIsMCPToolCall(kind=%q) = true, want false", kind)
-		}
-	}
-	if !openHandsIsMCPToolCall(map[string]interface{}{"kind": "MCPToolObservation"}) {
-		t.Fatal("openHandsIsMCPToolCall(MCPToolObservation) = false, want true")
-	}
-	if openHandsIsMCPToolCall(nil) {
-		t.Fatal("openHandsIsMCPToolCall(nil) = true, want false")
 	}
 }
 
@@ -898,8 +830,7 @@ func TestOpenHandsSessionLifecycleEvents(t *testing.T) {
 	if stopSession != "oh-session-1" {
 		t.Fatalf("stop session id = %q; the mapping under test would not run", stopSession)
 	}
-	emitEndpointEvent(newHookLogger("stop", platformFlag, stopSession), "tool.completed", "tool", "info",
-		"Agent response completed", stopInput, stopEvent(stopSession, stopInput))
+	emitTurnEnd(newHookLogger("stop", platformFlag, stopSession), stopInput, stopEvent(stopSession, stopInput))
 	stopEvent := lastEndpointEvent(t, logPath)
 	if got := leaf(stopEvent, "event", "action"); got != "tool.completed" {
 		t.Fatalf("event.action = %q, want tool.completed", got)

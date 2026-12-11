@@ -119,16 +119,16 @@ func (c Converter) PromoteRetainedContent(event *Event, attrs map[string]interfa
 	if event.Content != nil {
 		return
 	}
-	// The marker describes one body of retained text and the limit that will be
-	// applied to where that text is stored: gen_ai messages and prompt.text are
-	// both content, sanitized at DefaultStringLimit. Assistant text wins when an
-	// event somehow carries both, because it is the larger of the two in every
-	// payload observed.
+	// The marker describes one body of retained text and the limit that will be applied to where
+	// that text is stored: an answer is kept to its harness's answer limit
+	// (asymptoteobserve.AnswerMarker), a prompt to the content limit (ContentMarker). Assistant text
+	// wins when an event somehow carries both, because it is the larger of the two in every payload
+	// observed.
 	switch {
 	case assistantText != "":
-		event.Content = asymptoteobserve.RetainedContent(assistantText, asymptoteobserve.DefaultStringLimit)
+		event.Content = asymptoteobserve.AnswerMarker(event.Harness.Name, assistantText)
 	case promptText != "":
-		event.Content = asymptoteobserve.RetainedContent(promptText, asymptoteobserve.DefaultStringLimit)
+		event.Content = asymptoteobserve.ContentMarker(promptText)
 	}
 }
 

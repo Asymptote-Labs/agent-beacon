@@ -31,7 +31,12 @@ type falconExporter struct {
 	client    *http.Client
 	logger    *zap.Logger
 	converter beaconevent.Converter
-	listings  *beaconevent.ContextListings
+	// lines prepares each event as the runtime log writes it: its action, redaction and size
+	// limit. A tool call's event.id names the call, so LogScale joins it to runtime.jsonl by id.
+	// Other events cannot be joined that way: this exporter numbers events with its own sequence
+	// (newLineWriter), and an event with no call is named by its whole line, sequence included.
+	lines    beaconevent.LineWriter
+	listings *beaconevent.ContextListings
 	// releaseCodexSurfaces gives up this exporter's share of the Codex surface memory it holds
 	// with the other signals' exporters built from the same config. Unlike the JSONL exporter it
 	// doesn't hold records back for a conversation's logs (CodexSurfaces.Sort): exporterhelper
@@ -75,9 +80,21 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 			PeerUser:              cfg.PeerUser,
 			CodexSurfaces:         codexSurfaces,
 		}),
+		lines:                newLineWriter(),
 		listings:             &beaconevent.ContextListings{},
 		releaseCodexSurfaces: release,
 	}, nil
+}
+
+// newLineWriter writes the line the runtime log Beacon renders writes: its size limit, with secrets
+// redacted. Its sequence is this exporter's own: the JSONL exporter numbers the same records
+// separately, and holds Codex records back before it does, so the two need not agree.
+func newLineWriter() beaconevent.LineWriter {
+	return beaconevent.LineWriter{
+		MaxEventBytes: asymptoteobserve.DefaultMaxEventBytes,
+		RedactSecrets: true,
+		Sequence:      &asymptoteobserve.Sequencer{},
+	}
 }
 
 func (e *falconExporter) shutdown(context.Context) error {
@@ -160,7 +177,11 @@ func (e *falconExporter) sendEvents(ctx context.Context, events []beaconevent.Ev
 }
 
 func (e *falconExporter) hecPayload(event beaconevent.Event) (hecPayload, error) {
-	eventObject, err := eventObject(event)
+	line, err := e.lines.Line(event)
+	if err != nil {
+		return hecPayload{}, err
+	}
+	eventObject, err := eventObject(line)
 	if err != nil {
 		return hecPayload{}, err
 	}
@@ -178,13 +199,13 @@ func (e *falconExporter) hecPayload(event beaconevent.Event) (hecPayload, error)
 	}, nil
 }
 
-func eventObject(event beaconevent.Event) (map[string]interface{}, error) {
-	data, err := json.Marshal(event)
-	if err != nil {
-		return nil, err
-	}
+// eventObject is the written line as the object the HEC payload wraps. Numbers stay as written: a
+// sequence or token count past 2^53 must not reach LogScale rounded.
+func eventObject(line []byte) (map[string]interface{}, error) {
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.UseNumber()
 	var out map[string]interface{}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := decoder.Decode(&out); err != nil {
 		return nil, err
 	}
 	return out, nil

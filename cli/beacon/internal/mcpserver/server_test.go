@@ -46,6 +46,27 @@ func TestServeStdioListsAndCallsTools(t *testing.T) {
 	}
 }
 
+// summarize_activity counts failed tool events, so search_activity must be able to list them: an
+// agent told "1 failed" has to be able to ask which.
+func TestSearchActivityListsWhatTheSummaryCountsAsFailed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	failed := testEvent("2026-05-13T01:00:01Z", "cursor", "tool.failed", "tool")
+	failed.Session = &schema.SessionInfo{ID: "s1"}
+	failed.Tool = &schema.ToolInfo{Name: "Bash"}
+	writeTestLog(t, path, testEvent("2026-05-13T01:00:00Z", "cursor", "prompt.submitted", "prompt"), failed)
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_activity","arguments":{"outcome":"failed"}}}` + "\n"
+	var output bytes.Buffer
+	if err := New(Options{LogPath: path}).ServeStdio(t.Context(), strings.NewReader(input), &output); err != nil {
+		t.Fatalf("ServeStdio returned error: %v", err)
+	}
+	if !strings.Contains(output.String(), `\"total_matched\": 1`) && !strings.Contains(output.String(), `\"total_matched\":1`) {
+		t.Fatalf("outcome=failed did not narrow the search to the failed call: %s", output.String())
+	}
+	if strings.Contains(output.String(), "prompt.submitted") {
+		t.Fatalf("outcome=failed listed the prompt: %s", output.String())
+	}
+}
+
 func TestHTTPHandlerHealthAndMCP(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	writeTestLog(t, path, testEvent("2026-05-13T01:00:00Z", "cursor", "prompt.submitted", "prompt"))

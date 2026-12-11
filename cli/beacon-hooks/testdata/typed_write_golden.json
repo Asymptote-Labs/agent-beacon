@@ -7,7 +7,7 @@
     "event": {
       "kind": "agent_runtime",
       "action": "agent.message",
-      "category": "session",
+      "category": "agent",
       "fidelity": "observed"
     },
     "severity": "info",

@@ -155,8 +155,7 @@ func TestCursorTurnCarriesOneIDAcrossHookFamilies(t *testing.T) {
 	// arguments runStop passes it, as in the Kimi, Qwen and Kiro stop tests.
 	stopInput := envelope("stop", "gen-1", map[string]interface{}{"status": "completed"})
 	stopSession := resolveSessionID(stopInput, "cursor")
-	emitEndpointEvent(newHookLogger("stop", "cursor", stopSession), "tool.completed", "tool", "info",
-		"Agent response completed", stopInput, stopEvent(stopSession, stopInput))
+	emitTurnEnd(newHookLogger("stop", "cursor", stopSession), stopInput, stopEvent(stopSession, stopInput))
 	runHookWithInput(t, runPromptSubmit, envelope("beforeSubmitPrompt", "gen-2", map[string]interface{}{"prompt": "now a license"}))
 
 	events := endpointEvents(t, logPath)

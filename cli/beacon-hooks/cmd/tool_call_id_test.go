@@ -82,19 +82,20 @@ func TestRunPostToolPromotesToolUseIDOnFileEdits(t *testing.T) {
 		},
 	})
 
+	// Write is Claude's whole-file write, recorded as file.created.
 	events := endpointEvents(t, logPath)
 	edits := 0
 	for _, event := range events {
-		if leaf(event, "event", "action") != "file.modified" {
+		if leaf(event, "event", "action") != "file.created" {
 			continue
 		}
 		edits++
 		if got := callIDOfEvent(event); got != "toolu_01write" {
-			t.Fatalf("file.modified call ID = %q, want the tool_use_id Claude Code assigned", got)
+			t.Fatalf("file.created call ID = %q, want the tool_use_id Claude Code assigned", got)
 		}
 	}
 	if edits == 0 {
-		t.Fatalf("no file.modified event was written: %#v", events)
+		t.Fatalf("no file.created event was written: %#v", events)
 	}
 }
 
@@ -221,7 +222,7 @@ func TestQwenFileEditCarriesBothTheCallIDAndTheRawPayload(t *testing.T) {
 	runHookWithInput(t, runPostTool, readHookFixture(t, "qwen", "post_tool_write_file.json"))
 
 	event := lastEndpointEvent(t, logPath)
-	if got := qwenAction(t, event); got != "file.modified" {
+	if got := qwenAction(t, event); got != "file.created" {
 		t.Fatalf("event.action = %q, want the file edit path that owns this line", got)
 	}
 	if got := callIDOfEvent(event); got != "toolu_01QwenWrite" {

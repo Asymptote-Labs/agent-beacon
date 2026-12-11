@@ -67,7 +67,7 @@ func TestOmpContextEventMapsSkillListingAsSystemContext(t *testing.T) {
 		"type":         "context",
 		"skillListing": listing,
 	}, "sess-1")
-	if len(events) != 1 || events[0].action != "session.context" || events[0].category != "session" {
+	if len(events) != 1 || events[0].action != "session.context" || asymptoteobserve.InferEventCategory(events[0].action) != "session" {
 		t.Fatalf("events = %+v, want one session.context", events)
 	}
 	want := &asymptoteobserve.Event{}

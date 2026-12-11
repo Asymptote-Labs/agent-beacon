@@ -225,7 +225,7 @@ func TestAmpEventFileTools(t *testing.T) {
 	}{
 		{"Read", map[string]interface{}{"path": "/repo/a.go"}, "file.read", "read", ""},
 		{"Grep", map[string]interface{}{"pattern": "TODO", "path": "/repo/src"}, "file.read", "read", ""},
-		{"create_file", map[string]interface{}{"path": "/repo/new.go", "content": "package main\n"}, "file.modified", "create", "+package main"},
+		{"create_file", map[string]interface{}{"path": "/repo/new.go", "content": "package main\n"}, "file.created", "create", "+package main"},
 		{"edit_file", map[string]interface{}{"path": "/repo/a.go", "old_str": "old line", "new_str": "new line"}, "file.modified", "modify", "+new line"},
 		{"delete_file", map[string]interface{}{"path": "/repo/gone.go"}, "file.modified", "delete", ""},
 	} {
@@ -291,7 +291,10 @@ func TestAmpEventApplyPatchIsOneEventPerFile(t *testing.T) {
 	runHookWithInput(t, runAmpEvent, ampEnvelope("tool.result", map[string]interface{}{
 		"tool": "apply_patch", "toolUseId": "toolu_1", "status": "done", "input": map[string]interface{}{"patchText": patch},
 	}))
-	edits := ampEventsByAction(t, logPath)["file.modified"]
+	// An added file is a creation, every other section an edit of a file that was there (one
+	// toolclass table per runtime).
+	byAction := ampEventsByAction(t, logPath)
+	edits := append(byAction["file.created"], byAction["file.modified"]...)
 	// Relative patch paths resolve against the cwd with the OS's own separator.
 	repoPath := func(rel string) string { return filepath.Join("/repo", filepath.FromSlash(rel)) }
 	mainGo, newMd, newName := repoPath("src/main.go"), repoPath("docs/new.md"), repoPath("src/new_name.go")
@@ -302,7 +305,7 @@ func TestAmpEventApplyPatchIsOneEventPerFile(t *testing.T) {
 		repoPath("tmp/scratch.txt"): "delete",
 	}
 	if len(edits) != len(want) {
-		t.Fatalf("%d file.modified events, want %d", len(edits), len(want))
+		t.Fatalf("%d file events, want %d", len(edits), len(want))
 	}
 	for _, edit := range edits {
 		file := nested(t, edit, "file")

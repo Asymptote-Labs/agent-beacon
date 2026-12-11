@@ -73,22 +73,14 @@ func fxCollectionStatus(sessionsDir string) (TelemetryStatus, string) {
 		return TelemetryMissing, "fx has written no sessions on this machine"
 	}
 
-	state, err := fxsession.LoadState(fxsession.DefaultStatePath())
+	state, err := fxsession.LoadState(fxsession.CursorFile.Path(true))
 	if err != nil {
 		return TelemetryMisconfigured, "fx collector state could not be read: " + err.Error()
 	}
 
 	collected := 0
 	for _, ref := range refs {
-		cursor := state.Sessions[ref.ID]
-		if cursor == nil || cursor.LastSeq == 0 {
-			continue
-		}
-		// A session with no readable manifest cannot say how far it has committed, so "collected"
-		// is claimed only where fx's own numbers confirm it rather than assumed from having read
-		// something.
-		if ref.Manifest != nil && cursor.Generation == ref.Manifest.LogGeneration &&
-			cursor.LastSeq >= ref.Manifest.LastEventSeq {
+		if state.Collected(ref) {
 			collected++
 		}
 	}

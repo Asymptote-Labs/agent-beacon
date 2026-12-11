@@ -23,24 +23,27 @@ const (
 
 // EventKind is what an endpoint event is, one kind each: the first of these that holds, in order.
 // The trace projection types events by it, and the dashboard counts an event's kind by it, so an
-// event counted as a command is shown as one. The category the writer gave the event decides
-// before the blocks it carries: an approval names the command or file it approved, and an MCP call
-// the path it read, without becoming a command or a file event.
+// event counted as a command is shown as one. What the action itself says (actionClasses) decides
+// first, then the category the writer gave the event, before the blocks it carries: an approval
+// names the command or file it approved, and an MCP call the path it read, without becoming a
+// command or a file event.
 func EventKind(event Event) string {
-	action := strings.ToLower(event.Event.Action)
-	category := strings.ToLower(event.Event.Category)
+	action := strings.ToLower(strings.TrimSpace(event.Event.Action))
+	category := strings.ToLower(strings.TrimSpace(event.Event.Category))
+	kind := classOf(action).kind
 	switch {
-	case category == "prompt" || strings.HasPrefix(action, "prompt."):
+	case category == "prompt" || kind == EventKindUserMessage:
 		return EventKindUserMessage
-	case strings.Contains(action, "reasoning"):
+	case kind == EventKindAgentReasoning:
 		return EventKindAgentReasoning
 	case action == "agent.response.completed" && category == "session" && RetainedOutputText(event.GenAI, GenAIPartTypeText) == "":
-		// OpenCode reports the answer separately from its session completion's usage.
+		// OpenCode reports the answer separately from its session completion's usage, which its
+		// writer files under the session; a chat app's completion is its answer even with the text
+		// left out.
 		return EventKindSession
-	case action == "agent.message" || action == "assistant.message" || action == "agent.response" ||
-		action == "agent.response.completed" || action == "agent.plan":
+	case kind == EventKindAgentMessage:
 		return EventKindAgentMessage
-	case strings.HasPrefix(action, "tool.") || category == "tool":
+	case kind == EventKindTool || category == "tool":
 		return EventKindTool
 	case category == "command":
 		return EventKindCommand
@@ -48,7 +51,7 @@ func EventKind(event Event) string {
 		return EventKindFile
 	case category == "mcp":
 		return EventKindMCP
-	case category == "approval":
+	case category == "approval" || kind == EventKindApproval:
 		return EventKindApproval
 	case event.Command != nil:
 		return EventKindCommand
@@ -66,6 +69,59 @@ func EventKind(event Event) string {
 		return EventKindError
 	}
 	return EventKindOther
+}
+
+// The turn-end marker: what a runtime's turn-end hook (Claude Code's Stop, Amp's agent end) writes
+// when the agent finished answering. It is spelled as a tool's completion that names no call and
+// carries no payload, which every reader recognizes (IsPayloadlessTurnEnd), so a log written before
+// any of them knew the marker reads the same.
+const (
+	TurnEndAction  = "tool.completed"
+	TurnEndMessage = "Agent response completed"
+)
+
+// NewTurnEndEvent is event as the turn-end marker: its session, run and turn kept, its action,
+// category and message the marker's, and every block that would name a call or a payload dropped,
+// so IsPayloadlessTurnEnd holds for it.
+func NewTurnEndEvent(event Event) Event {
+	event.Event.Action = TurnEndAction
+	event.Event.Category = InferEventCategory(TurnEndAction)
+	if event.Severity == "" {
+		event.Severity = SeverityInfo
+	}
+	event.Message = TurnEndMessage
+	event.Tool, event.Command, event.File, event.MCP = nil, nil, nil, nil
+	if event.GenAI != nil && event.GenAI.Tool != nil {
+		genAI := *event.GenAI
+		genAI.Tool = nil
+		event.GenAI = &genAI
+	}
+	return event
+}
+
+// IsPayloadlessTurnEnd reports the turn-end marker (NewTurnEndEvent): a tool.completed that names
+// no call -- no call id, no tool by name, command or path -- and carries no command, file or MCP
+// payload. It ends the agent's turn and is no tool: shown as one it read as an empty "Used tool"
+// with no output. A tool block that names nothing is no tool, as a writer that always attaches one
+// leaves it.
+func IsPayloadlessTurnEnd(event Event) bool {
+	toolNamed := event.Tool != nil && (event.Tool.Name != "" || event.Tool.Command != "" || event.Tool.Path != "")
+	if event.GenAI != nil && event.GenAI.Tool != nil && strings.TrimSpace(event.GenAI.Tool.Name) != "" {
+		toolNamed = true
+	}
+	return payloadlessTurnEnd(event.Event.Action, ToolCallID(&event), toolNamed,
+		event.Command != nil || event.File != nil || event.MCP != nil)
+}
+
+// traceTurnEnd is IsPayloadlessTurnEnd for an event already projected into a trace.
+func traceTurnEnd(event TraceEventV1) bool {
+	toolNamed := event.Tool != nil && (event.Tool.Name != "" || event.Tool.Command != "" || event.Tool.Path != "")
+	return payloadlessTurnEnd(event.Action, event.ToolCallID, toolNamed,
+		event.Command != nil || event.File != nil || event.MCP != nil)
+}
+
+func payloadlessTurnEnd(action, callID string, toolNamed, payload bool) bool {
+	return strings.EqualFold(strings.TrimSpace(action), TurnEndAction) && strings.TrimSpace(callID) == "" && !toolNamed && !payload
 }
 
 // EventLabel is the one-line subject of an event: the prompt it submitted, the command it ran, the

@@ -52,62 +52,26 @@ func runPreTool(cmd *cobra.Command, args []string) {
 		denial.emit()
 		return
 	}
-	if platformFlag == "cursor" && emitCursorPreHook(logger, input, sessionID) {
-		maybeUploadCursorCloudTelemetry(logger)
-	} else if platformFlag == "antigravity" {
-		emitAntigravityPromptFromTranscript(logger, input, sessionID)
-		emitPreToolObserved(logger, input, sessionID)
-	} else if platformFlag == "claude" || platformFlag == "qwen" || isDevinLikePlatform(platformFlag) || platformFlag == "grok" || platformFlag == "hermes" || platformFlag == "vscode" || platformFlag == "muse" || platformFlag == openHandsPlatform || platformFlag == kiroPlatform || platformFlag == goosePlatform || platformFlag == dshPlatform || platformFlag == kimiPlatform || platformFlag == auggiePlatform || platformFlag == cortexPlatform || platformFlag == juniePlatform {
-		// Muse Code belongs on the observing side rather than with the runtimes whose pre-tool
-		// notification gets turned into a synthesized approval, and the reason is that it has a
-		// real one. Its PermissionRequest event is a separate hook Beacon also subscribes to, so
-		// deriving an approval.allowed from PreToolUse as well would record two approvals for one
-		// tool call -- one of them inferred and describing nothing an operator did -- and put an
-		// invented decision next to a reported one for the same call.
-		//
-		// OpenHands is on the same side for the opposite reason: it exposes no approval hook at
-		// all. PreToolUse is the only pre-tool signal it sends, and it announces a tool call the
-		// agent is about to make, not a question anybody was asked -- its own confirmation mode is
-		// not surfaced to hooks. Synthesizing approval.allowed from it would put an operator
-		// decision in the log that no operator made, which is the call Cline, Pi and fx already
-		// settled the same way.
-		//
-		// Kiro is on that same side, and it is the sharpest case for it: Kiro genuinely does ask
-		// the operator, through permissions.yaml rules and an interactive trust picker, and it
-		// exposes none of that to a hook. PreToolUse fires whether the call was pre-approved by a
-		// rule, waved through by autopilot, or about to stop and wait for a person -- so an
-		// approval.allowed derived from it would claim a decision was made in the very cases where
-		// one has not been made yet, on a runtime where real decisions exist and are invisible.
-		// That is worse than the no-approval-gate runtimes, not better.
-		//
-		// goose is on that same side and for the Kiro reason: ToolApprovalOperation runs the
-		// permission judge, marks calls that need a person as not executable and stops the turn
-		// for an answer, and none of that reaches a hook -- goose's HookEvent set has no approval
-		// event at all. PreToolUse fires identically whether the call was pre-approved by
-		// goose_mode, waved through, or already confirmed by somebody, so an approval.allowed
-		// derived from it would claim a decision in exactly the cases where none was made.
-		//
-		// The reply goose gets is a separate question from this one, and the two answers point
-		// opposite ways; see preToolResponse.
-		//
-		// DeepSeek Harness is on the same side as OpenHands rather than Kiro or goose: its Claude
-		// Code hook bridge supports seven events and PermissionRequest is not among them, so there
-		// is no approval decision anywhere on this runtime's hook surface. PreToolUse announces a
-		// call the agent is about to make. Synthesizing approval.allowed from it would put an
-		// operator decision in the log that no operator made.
-		//
-		// Kimi Code is here for the Muse Code reason -- the strongest form of it. It exposes not
-		// one approval event but two, a PermissionRequest and a PermissionResult carrying the
-		// operator's actual answer, and Beacon subscribes to both. Deriving an approval.allowed
-		// from PreToolUse as well would record two approvals for one tool call, one of them
-		// invented, and put it next to a reported decision for the same call -- and it would be
-		// wrong even more often than on Muse, because PreToolUse on Kimi Code fires *before* the
-		// permission check runs, so at that moment nobody has been asked anything yet.
-		emitPreToolObserved(logger, input, sessionID)
+	// A runtime records its pre-tool payload the way its row says (hookPlatform.preTool). One that
+	// names no recorder has no approval gate of its own, so the call is recorded as the approval
+	// Beacon inferred from seeing it. The runtimes whose rows record it as an observed invocation
+	// instead either have a real approval event Beacon also subscribes to (Muse Code, Kimi Code),
+	// expose none to hooks at all (OpenHands, DeepSeek Harness), or ask the operator out of a hook's
+	// sight (Kiro, goose): an approval.allowed derived from PreToolUse would put a decision in the
+	// log that no operator made, or a second one beside the reported decision.
+	if preTool := platformOf(platformFlag).preTool; preTool != nil {
+		preTool(logger, input, sessionID)
 	} else {
 		emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionAllow, "Pre-tool observed", asymptoteobserve.FidelityInferred)
 	}
 	writePreToolResponse()
+}
+
+// emitAntigravityPreTool records an Antigravity pre-tool payload: the turn's prompt, which
+// Antigravity reports only in its transcript, then the invocation.
+func emitAntigravityPreTool(logger *logging.Logger, input map[string]interface{}, sessionID string) {
+	emitAntigravityPromptFromTranscript(logger, input, sessionID)
+	emitPreToolObserved(logger, input, sessionID)
 }
 
 // writePreToolResponse writes preToolResponse, or nothing at all when the runtime's no-opinion
@@ -124,7 +88,7 @@ func emitCursorPreHook(logger *logging.Logger, input map[string]interface{}, ses
 		event := sessionEvent(sessionID, input)
 		event.Command = &asymptoteobserve.CommandInfo{Command: getFirstStr(input, "command")}
 		action := setEventApproval(event, asymptoteobserve.ApprovalDecisionAllow, "Shell execution observed")
-		emitInferredEndpointEvent(logger, action, "approval", "info", "Shell execution observed", input, event)
+		emitInferredEndpointEvent(logger, action, "info", "Shell execution observed", input, event)
 		return true
 	case "beforeReadFile":
 		event := sessionEvent(sessionID, input)
@@ -135,7 +99,7 @@ func emitCursorPreHook(logger *logging.Logger, input map[string]interface{}, ses
 				Language:  strings.TrimPrefix(filepath.Ext(filePath), "."),
 			}
 		}
-		emitEndpointEvent(logger, "file.read", "file", "info", "File read observed", input, event)
+		emitEndpointEvent(logger, "file.read", "info", "File read observed", input, event)
 		return true
 	default:
 		emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionAllow, "Pre-tool observed", asymptoteobserve.FidelityInferred)
@@ -153,9 +117,9 @@ func emitCursorPreHook(logger *logging.Logger, input map[string]interface{}, ses
 func emitPreToolDecision(logger *logging.Logger, input map[string]interface{}, sessionID, decision, reason, fidelity string) {
 	toolName := getFirstStr(input, "tool_name", "toolName")
 	toolInput := resolveToolInput(input)
-	event := toolEventInSession(sessionID, input, toolName, toolInput, nil)
+	event, _ := toolEventInSession(sessionID, input, toolName, toolInput, nil)
 	action := setEventApproval(event, decision, reason)
-	emitEndpointEventWithFidelity(logger, action, "approval", "info", reason, fidelity, input, event)
+	emitEndpointEventWithFidelity(logger, action, "info", reason, fidelity, input, event)
 }
 
 // preToolResponse is what an observing pre-tool hook tells the runtime: it must leave the tool call
@@ -165,34 +129,17 @@ func emitPreToolDecision(logger *logging.Logger, input map[string]interface{}, s
 // runtime reads that as a pre-approval, because an observing hook that approved would silently
 // disarm the user's own confirmation prompts for every tool call. A provider deny from the policy
 // seam is not this function's business; policyDenyFor answers that in each runtime's deny shape.
+//
+// The answer is the platform's row: silence where its no-opinion answer is no output
+// (Antigravity), its own object where the empty one would block or bypass (Cursor, goose), and the
+// empty object everywhere else, for the reasons below.
 func preToolResponse() map[string]interface{} {
-	// Antigravity gets no output at all. Its documented PreToolUse contract
-	// (https://antigravity.google/docs/hooks/) makes `decision` a required field, and its values
-	// are all opinions: "allow" "automatically allows the tool execution", which is exactly the
-	// bypass this function exists to avoid; "ask" prompts for every call, which would add prompts
-	// the user never configured; and an object with no decision -- `{}` -- is read as a deny with
-	// no reason, which would block every tool call (reported by integrators, e.g.
-	// spacesheep-dev/sessionpipe#50). A hook that prints nothing leaves the call to Antigravity's
-	// own permission settings; PrismorSec/prismor#603 checked that live and prints nothing for the
-	// calls it lets through for the same reason. Silence is therefore the only no-opinion answer
-	// this runtime has.
-	if platformFlag == "antigravity" {
+	row := platformOf(platformFlag)
+	if row.preToolSilent {
 		return nil
 	}
-	// Cursor answers allow, because it has no other answer that lets a call proceed. Its hooks reference (https://cursor.com/docs/agent/hooks)
-	// does not mark `permission` optional on preToolUse, beforeShellExecution or beforeReadFile,
-	// says a response that "doesn't match the hook's schema blocks the action", and lists "no
-	// output" among the failures that let an action through, so `{}` risks blocking every call
-	// and silence is read the same as allow. "ask" is not an alternative: beforeReadFile does not
-	// accept it, and on the cloud agent's beforeShellExecution there is no person to answer it.
-	// What makes allow an observing answer here is that Cursor does not treat it as a
-	// pre-approval: Cursor staff confirmed on the forum (topics 144244 and 161342, the latter
-	// May 2026) that only a hook's "deny" is enforced, and that "allow" does not override the
-	// user's allowlist or approval mode -- a command the allowlist would prompt for still prompts.
-	// If Cursor ever makes hook verdicts authoritative, this branch must be revisited:
-	// TestPreToolResponseAllowsOnlyWhereAllowIsNotAPreApproval exists to make that a one-line decision.
-	if platformFlag == "cursor" {
-		return cursorPreToolResponse
+	if row.preToolReply != nil {
+		return row.preToolReply
 	}
 	// Grok Build reads a top-level `decision` and treats a response without one as no objection,
 	// passing the call to Grok's own permission gate; exit 0 is success and only "deny"/"block" or
@@ -225,12 +172,8 @@ func preToolResponse() map[string]interface{} {
 	// suppression would have to fall back to if that ever changed, and it keeps this function
 	// answering the same question for every runtime rather than having one whose answer is
 	// "nothing, and the writer knows why".
-	// goose is the one runtime where the empty object is the harmful answer, so it is answered
-	// before the group below rather than joining it. gooseBlockingEventResponse carries why, and
-	// carries it once because Stop needs the same answer for the same reason.
-	if platformFlag == goosePlatform {
-		return gooseBlockingEventResponse
-	}
+	// goose is the one runtime where the empty object is the harmful answer; its row answers
+	// gooseBlockingEventResponse.
 	// DeepSeek Harness is here for the Qwen reason. Its bridge reads
 	// `hookSpecificOutput.permissionDecision`, where "allow" is a real pre-approval -- so an
 	// observing hook answering "allow" would not be observing, it would be disarming the
@@ -247,7 +190,7 @@ func preToolResponse() map[string]interface{} {
 	// Cline, a hand-written config). Those runtimes read their own decision keys --
 	// `hookSpecificOutput.permissionDecision` on the Claude-shaped ones, where "allow" is a
 	// pre-approval -- and a default that answered allow would be one key rename away from the Qwen
-	// bypass. No decision is the safe default; a runtime that needs more must be named above.
+	// bypass. No decision is the safe default; a runtime that needs more sets its row's reply.
 	return emptyResponse
 }
 
@@ -257,7 +200,8 @@ func emitPreToolObserved(logger *logging.Logger, input map[string]interface{}, s
 		toolName = antigravityToolName(input)
 	}
 	toolInput := resolveToolInput(input)
-	emitEndpointEvent(logger, "tool.invoked", "tool", "info", "Tool invocation observed", input, toolEventInSession(sessionID, input, toolName, toolInput, nil))
+	event, _ := toolEventInSession(sessionID, input, toolName, toolInput, nil)
+	emitEndpointEvent(logger, "tool.invoked", "info", "Tool invocation observed", input, event)
 }
 
 func emitAntigravityPromptFromTranscript(logger *logging.Logger, input map[string]interface{}, sessionID string) {

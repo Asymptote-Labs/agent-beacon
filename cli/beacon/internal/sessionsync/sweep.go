@@ -63,8 +63,8 @@ type Sweep[R, S any] struct {
 	// keeps none of its progress.
 	Checkpoint time.Duration
 
-	// Sink is where Collect's events go, guarded for retention (Sink.GuardRetention or
-	// NewRetentionGuard), so the sweep can report how much of its output the log still holds.
+	// Sink is where Collect's events go, guarded for retention (Options.GuardRetention), so the
+	// sweep can report how much of its output the log still holds.
 	Sink Sink
 }
 

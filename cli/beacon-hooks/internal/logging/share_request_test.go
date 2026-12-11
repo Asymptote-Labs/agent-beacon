@@ -45,7 +45,7 @@ func TestShareRequestMarkIsRolledBackWhenTheWriteFails(t *testing.T) {
 		t.Helper()
 		fields := &asymptoteobserve.Event{Session: &asymptoteobserve.SessionInfo{ID: "sess-1", WorkingDirectory: dir}}
 		_ = captureStderr(t, func() {
-			if err := logger.EndpointEvent("prompt.submitted", "prompt", "info", "prompt", fields); err != nil {
+			if err := logger.EndpointEvent("prompt.submitted", "info", "prompt", fields); err != nil {
 				t.Fatalf("hook event: %v", err)
 			}
 		})

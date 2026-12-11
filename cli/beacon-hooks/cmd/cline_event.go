@@ -2,12 +2,12 @@ package cmd
 
 import (
 	"encoding/json"
-	"path"
 	"path/filepath"
 	"strings"
 
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 	"github.com/spf13/cobra"
 )
 
@@ -90,18 +90,18 @@ func clineStage(input map[string]interface{}) string {
 // "something happened" record would fill the runtime log with rows no query asks for.
 func clineEndpointEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
 	event := clineBaseEvent(input, sessionID)
-	one := func(action, category, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent {
-		return []normalizedEvent{{action: action, category: category, severity: severity, message: message, event: ev}}
+	one := func(action, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent {
+		return []normalizedEvent{{action: action, severity: severity, message: message, event: ev}}
 	}
 
 	switch clineStage(input) {
 	case clineStageTaskStart:
-		events := one("session.started", "session", "info", "Cline task started", event)
+		events := one("session.started", "info", "Cline task started", event)
 		// Cline's run-start context carries the message that started the task, so the prompt is
 		// recorded from the same payload rather than waiting for a prompt hook that only the
 		// file-based surface has.
 		if prompt := clinePromptText(input); prompt != "" {
-			events = append(events, clinePromptEvents(cloneEvent(event), prompt)...)
+			events = append(events, clinePromptEvents(new(asymptoteobserve.CloneEvent(*event)), prompt)...)
 		}
 		return events
 	case clineStagePrompt:
@@ -112,7 +112,7 @@ func clineEndpointEvents(input map[string]interface{}, sessionID string) []norma
 		return clinePromptEvents(event, prompt)
 	case clineStageToolBefore:
 		setClineTool(event, input, false)
-		return one("tool.invoked", "tool", "info", "Cline tool invoked", event)
+		return one("tool.invoked", "info", "Cline tool invoked", event)
 	case clineStageToolAfter:
 		return clineToolAfterEvents(input, event)
 	case clineStageTaskEnd:
@@ -126,7 +126,7 @@ func clineEndpointEvents(input map[string]interface{}, sessionID string) []norma
 			return clineErrorEvents(input, event, one)
 		}
 		setClineUsage(event, input)
-		return one("session.ended", "session", "info", "Cline task completed", event)
+		return one("session.ended", "info", "Cline task completed", event)
 	case clineStageTaskCancel:
 		return clineCancelEvents(input, event, one)
 	case clineStageTaskError:
@@ -164,7 +164,7 @@ func clinePromptEvents(event *asymptoteobserve.Event, prompt string) []normalize
 func clinePromptEvent(event *asymptoteobserve.Event, prompt string) normalizedEvent {
 	setPrompt(event, prompt)
 	return normalizedEvent{
-		action: "prompt.submitted", category: "prompt", severity: "info",
+		action: "prompt.submitted", severity: "info",
 		message: "Prompt submitted to Cline", event: event,
 	}
 }
@@ -218,11 +218,9 @@ func clineTextParts(value interface{}) string {
 	return strings.Join(texts, "\n")
 }
 
-// clineModel reports the model behind a payload, qualified by its provider when both are present.
-//
-// Provider-qualified because a bare model id is ambiguous once a runtime can reach the same model
-// through more than one provider, and because opencode already writes provider/model -- one shape
-// for this field across runtimes is worth more than matching each runtime's own spelling.
+// clineModel reports the model behind a payload, qualified by its provider when both are present
+// (asymptoteobserve.JoinModelProvider, the one join every runtime's provider-qualified model goes
+// through).
 //
 // The composite is the transport, not the stored shape. The logging layer splits it back apart on
 // the way out (see normalizeEventModel), writing the bare id to `model` and the prefix to
@@ -240,10 +238,7 @@ func clineModel(input map[string]interface{}) string {
 	if model == "" {
 		return ""
 	}
-	if provider != "" && !strings.Contains(model, "/") {
-		return provider + "/" + model
-	}
-	return model
+	return asymptoteobserve.JoinModelProvider(provider, model)
 }
 
 func clineToolName(input map[string]interface{}) string {
@@ -327,193 +322,12 @@ func clineErrorType(input map[string]interface{}) string {
 	return asymptoteobserve.FirstNonEmpty(getFirstStr(input, "errorType", "error_type", "reason"), "task_error")
 }
 
-// clineToolAction classifies a Cline tool call into an endpoint action and category.
-//
-// Cline's built-in tool names are snake_case verbs -- read_file, write_to_file, execute_command,
-// use_mcp_tool -- so the token rules at the bottom classify almost all of them correctly, and they
-// also cover tools a plugin registers, whose names Beacon cannot know in advance. The explicit
-// cases above exist only for the built-ins those rules would get wrong: three read tools whose
-// names contain no reading verb at all.
-func clineToolAction(name string) (string, string) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "list_files", "search_files", "list_code_definition_names":
-		return "file.read", "file"
-	}
-	switch {
-	case toolNameHasToken(name, "mcp"):
-		return "mcp.tool_invoked", "mcp"
-	case toolNameHasToken(name, "command") || toolNameHasToken(name, "commands") ||
-		toolNameHasToken(name, "bash") || toolNameHasToken(name, "shell") || toolNameHasToken(name, "terminal"):
-		return "command.executed", "command"
-	case toolNameHasToken(name, "read"):
-		return "file.read", "file"
-	case toolNameHasToken(name, "write") || toolNameHasToken(name, "edit") ||
-		toolNameHasToken(name, "replace") || toolNameHasToken(name, "patch") || toolNameHasToken(name, "create"):
-		return "file.modified", "file"
-	default:
-		return "tool.completed", "tool"
-	}
-}
-
-// clineFileOperation reports what a tool did to a file, for the file.operation field.
-func clineFileOperation(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "list_files", "search_files", "list_code_definition_names":
-		return "read"
-	}
-	switch {
-	case toolNameHasToken(name, "read") || toolNameHasToken(name, "view") || toolNameHasToken(name, "list"):
-		return "read"
-	case toolNameHasToken(name, "write") || toolNameHasToken(name, "create"):
-		return "create"
-	case toolNameHasToken(name, "edit") || toolNameHasToken(name, "replace") || toolNameHasToken(name, "patch"):
-		return "modify"
-	default:
-		return ""
-	}
-}
-
-func clineToolMessage(action string) string {
-	switch action {
-	case "command.executed":
-		return "Cline shell command executed"
-	case "file.read":
-		return "Cline file read"
-	case "file.modified":
-		return "Cline file modified"
-	case "mcp.tool_invoked":
-		return "Cline MCP tool executed"
-	default:
-		return "Cline tool completed"
-	}
-}
-
-// clineWorkspacePath resolves a Cline tool path against the workspace root.
-//
-// Cline addresses files relative to the workspace -- read_file receives "src/app.ts", not an
-// absolute path -- while every other runtime Beacon supports reports absolute paths. Left relative,
-// a Cline file path is not comparable with the same file seen through Cursor or Claude Code, and
-// threat rules that match on absolute paths never fire on Cline activity.
-//
-// Joining is skipped when the path is already absolute, and when no workspace root was resolved:
-// a wrong root would be worse than a relative path, because it names a file that was never touched.
-//
-// Deliberately not implemented with filepath.IsAbs and filepath.Join, which answer for the host
-// Beacon is running on rather than for the path in the payload. Those are different questions here:
-// the hook binary runs on the host while Cline may be addressing a workspace somewhere else, which
-// is the ordinary case for VS Code Remote and WSL. On Windows, filepath.IsAbs("/home/u/repo/a.ts")
-// is false, so an absolute POSIX path was joined onto the workspace root and recorded as
-// "\\tmp\\project\\home\\u\\repo\\a.ts" -- a file nothing touched. Answering for the
-// path itself also makes the result identical on every host, which is what lets one test pin it.
-func clineWorkspacePath(path, root string) string {
-	path = hookdiff.NormalizePath(path)
-	if path == "" || root == "" || isRootedPath(path) {
-		return path
-	}
-	return joinWorkspacePath(root, path)
-}
-
-// isRootedPath reports whether a path names a location without needing a base, under either
-// platform's convention.
-//
-// Both conventions, always, because the payload decides the spelling and the host does not. A
-// Windows path treated as relative and a POSIX path treated as relative fail the same way: the
-// workspace root is prepended and the event names a file that was never touched.
-func isRootedPath(path string) bool {
-	switch {
-	case path == "":
-		return false
-	// POSIX absolute, a UNC share, and a Windows path rooted on the current volume.
-	case path[0] == '/' || path[0] == '\\':
-		return true
-	// A drive-qualified Windows path: C:\repo or C:/repo. "C:repo" is deliberately excluded --
-	// it is relative to that drive's working directory, not rooted.
-	case len(path) >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/'):
-		letter := path[0] | 0x20
-		return letter >= 'a' && letter <= 'z'
-	default:
-		return false
-	}
-}
-
-// joinWorkspacePath joins a relative path under a root using the root's own separator, then
-// collapses . and .. segments so the result is canonical.
-//
-// filepath.Join would use the host's separator, which mangles the result whenever the two disagree:
-// a POSIX workspace root on a Windows host produced "\\tmp\\project\\src\\app.ts", a path that
-// matches nothing and belongs to no filesystem. Taking the separator from the root keeps the
-// recorded path in the same shape as the workspace it came from.
-func joinWorkspacePath(root, rel string) string {
-	separator := "/"
-	if strings.Contains(root, "\\") && !strings.Contains(root, "/") {
-		separator = "\\"
-	}
-	// Cleaning happens in slash space with the volume held aside, then reattached. A volume prefix
-	// cannot go through path.Clean: a leading "//" collapses, turning a UNC share into a directory,
-	// and "C:" is an ordinary segment that ".." can walk past -- which turned "C:\repo" plus
-	// "..\..\..\x.ts" into the bare relative "x.ts", an absolute Windows path with no drive left
-	// on it.
-	volume, rootRest := splitPathVolume(root)
-	// A root of "C:" carries no separator for the rule above to read, but a drive letter is
-	// unambiguously Windows, so the recorded path should be Windows-shaped rather than defaulting to
-	// slashes. Only a bare drive reaches this: a UNC root always contains separators.
-	if separator == "/" && volume != "" && !strings.ContainsAny(root, "/\\") {
-		separator = "\\"
-	}
-	// A bare volume -- "\\\\server\\share" or "C:" with nothing after it -- leaves an empty remainder,
-	// and path.Join drops empty elements, so the separator between root and relative path
-	// disappeared: the share and the path ran together as "\\\\server\\sharesrc\\app.ts", naming a
-	// file nothing touched. Substituting the root directory is also the right reading of the value:
-	// a workspace root of "C:" means that drive's root, not a path relative to its working
-	// directory.
-	if volume != "" && rootRest == "" {
-		rootRest = "/"
-	}
-	joined := path.Join(toSlashPath(rootRest), toSlashPath(rel))
-	if separator != "/" {
-		joined = strings.ReplaceAll(joined, "/", separator)
-	}
-	return volume + joined
-}
-
-// splitPathVolume separates a Windows volume prefix -- a drive letter or a UNC share -- from the
-// rest of a path. Returns an empty volume for anything else, including every POSIX path.
-func splitPathVolume(p string) (string, string) {
-	if len(p) >= 2 && p[1] == ':' {
-		if letter := p[0] | 0x20; letter >= 'a' && letter <= 'z' {
-			return p[:2], p[2:]
-		}
-	}
-	if len(p) >= 2 && isPathSeparator(p[0]) && isPathSeparator(p[1]) {
-		rest := p[2:]
-		server := indexPathSeparator(rest)
-		if server < 0 {
-			return p, ""
-		}
-		share := indexPathSeparator(rest[server+1:])
-		if share < 0 {
-			return p, ""
-		}
-		end := 2 + server + 1 + share
-		return p[:end], p[end:]
-	}
-	return "", p
-}
-
-func toSlashPath(p string) string {
-	return strings.ReplaceAll(p, "\\", "/")
-}
-
-func isPathSeparator(c byte) bool {
-	return c == '/' || c == '\\'
-}
-
-func indexPathSeparator(p string) int {
-	return strings.IndexAny(p, "/\\")
-}
-
+// clineToolPath resolves a Cline tool path against the workspace root: Cline addresses files
+// relative to the workspace (read_file receives "src/app.ts"), and the session collector resolves
+// the same path through the same asymptoteobserve.WorkspacePath, so one file has one file.path on
+// both paths.
 func clineToolPath(toolInput map[string]interface{}, root string) string {
-	return clineWorkspacePath(
+	return asymptoteobserve.WorkspacePath(
 		firstToolString(toolInput, "path", "file_path", "filePath", "target_file", "targetFile"),
 		root,
 	)
@@ -521,13 +335,13 @@ func clineToolPath(toolInput map[string]interface{}, root string) string {
 
 // setClineTool records a Cline tool call on event: the blocks its name, arguments and output
 // spell, the execute_tool gen_ai block, and, once it completed, the diff of a file edit or the
-// result of a command.
-func setClineTool(event *asymptoteobserve.Event, input map[string]interface{}, completed bool) {
+// result of a command. It returns the call's class (toolclass.Cline), as it would be had it not
+// failed.
+func setClineTool(event *asymptoteobserve.Event, input map[string]interface{}, completed bool) toolclass.Class {
 	toolName := clineToolName(input)
 	toolInput := clineToolInput(input)
 	toolResponse := clineToolResponse(input)
-	tool := toolEventWithResponse(toolName, toolInput, toolResponse)
-
+	tool, class := classifiedToolEvent(toolclass.Cline, toolName, toolInput, toolResponse)
 	call := &asymptoteobserve.GenAIToolCallInfo{}
 	if len(toolInput) > 0 {
 		call.Arguments = toolInput
@@ -555,8 +369,7 @@ func setClineTool(event *asymptoteobserve.Event, input map[string]interface{}, c
 	root := resolveCwd(input, "cline")
 	path := clineToolPath(toolInput, root)
 	if path != "" {
-		operation := clineFileOperation(toolName)
-		if operation == "" {
+		if !class.Kind.IsFile() {
 			// A path on a tool that does nothing to files -- a search root, a project directory --
 			// is not file activity, and recording it as such would put unread files in the log.
 			tool.File = nil
@@ -566,7 +379,7 @@ func setClineTool(event *asymptoteobserve.Event, input map[string]interface{}, c
 		} else {
 			tool.File = &asymptoteobserve.FileInfo{
 				Path:      path,
-				Operation: operation,
+				Operation: class.Kind.FileOperation(),
 				Language:  strings.TrimPrefix(filepath.Ext(path), "."),
 			}
 			if tool.Tool == nil {
@@ -577,23 +390,24 @@ func setClineTool(event *asymptoteobserve.Event, input map[string]interface{}, c
 	}
 
 	if completed {
-		action, _ := clineToolAction(toolName)
-		if action == "file.modified" && path != "" {
+		// A failed edit changed nothing, so it carries its path and operation and no diff.
+		if _, failed := clineToolFailure(input); class.Kind.WritesFile() && path != "" && !failed {
 			setClineDiff(tool, toolName, toolInput, toolResponse, path)
 			// setDiff records every diff as a modification; a create stays a create.
-			tool.File.Operation = clineFileOperation(toolName)
+			tool.File.Operation = class.Kind.FileOperation()
 		}
-		if action == "command.executed" {
+		if class.Kind == toolclass.Command {
 			tool.Command = clineCommand(input, toolInput, toolResponse)
 		}
 	}
 
 	if tool.Content == nil {
 		if encoded, err := json.Marshal(map[string]interface{}{"input": toolInput, "response": toolResponse}); err == nil && len(encoded) > 0 {
-			tool.Content = retainedContent(string(encoded))
+			tool.Content = asymptoteobserve.ContentMarker(string(encoded))
 		}
 	}
 	overlayEvent(event, tool)
+	return class
 }
 
 // setClineDiff records the file diff of a mutation on event.
@@ -626,28 +440,22 @@ func clineCommand(input, toolInput, toolResponse map[string]interface{}) *asympt
 }
 
 func clineToolAfterEvents(input map[string]interface{}, event *asymptoteobserve.Event) []normalizedEvent {
-	setClineTool(event, input, true)
+	class := setClineTool(event, input, true)
 	if errText, failed := clineToolFailure(input); failed {
 		event.Error = &asymptoteobserve.ErrorInfo{Type: clineToolErrorType(input)}
 		if errText != "" {
-			event.Content = retainedContent(errText)
+			event.Content = asymptoteobserve.ContentMarker(errText)
 		}
-		return []normalizedEvent{{
-			action: "tool.failed", category: "tool", severity: "high",
-			message: "Cline tool failed", event: event,
-		}}
+		class = toolclass.Cline.Of(class.Kind, true)
+		return []normalizedEvent{{action: class.Action, severity: string(class.Severity), message: class.Message, event: event}}
 	}
-	action, category := clineToolAction(clineToolName(input))
 	// A file action with no file is not a file action. Cline's read tools accept a directory or a
 	// pattern instead of a path, and reporting those as file.read with no file field produces a row
 	// that every file-scoped query matches and none can explain.
-	if strings.HasPrefix(action, "file.") && event.File == nil {
-		action, category = "tool.completed", "tool"
+	if class.Kind.IsFile() && event.File == nil {
+		class = toolclass.Cline.Of(toolclass.Tool, false)
 	}
-	return []normalizedEvent{{
-		action: action, category: category, severity: "info",
-		message: clineToolMessage(action), event: event,
-	}}
+	return []normalizedEvent{{action: class.Action, severity: string(class.Severity), message: class.Message, event: event}}
 }
 
 // Outcomes a run-completion payload can report, beyond plain success.
@@ -703,20 +511,20 @@ func clineTaskOutcome(input map[string]interface{}) string {
 
 // clineCancelEvents and clineErrorEvents keep the cancel and failure shapes in one place, since
 // both the stage-named surface and the outcome-carrying one have to produce them identically.
-func clineCancelEvents(input map[string]interface{}, event *asymptoteobserve.Event, one func(action, category, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent) []normalizedEvent {
+func clineCancelEvents(input map[string]interface{}, event *asymptoteobserve.Event, one func(action, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent) []normalizedEvent {
 	setClineUsage(event, input)
 	// The event has no session field for why a task was cancelled, so the reason is kept under
 	// raw.session where it has always been written.
 	addRaw(event, map[string]interface{}{"session": map[string]interface{}{"cancel_reason": clineCancelReason(input)}})
-	return one("session.ended", "session", "info", "Cline task cancelled", event)
+	return one("session.ended", "info", "Cline task cancelled", event)
 }
 
-func clineErrorEvents(input map[string]interface{}, event *asymptoteobserve.Event, one func(action, category, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent) []normalizedEvent {
+func clineErrorEvents(input map[string]interface{}, event *asymptoteobserve.Event, one func(action, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent) []normalizedEvent {
 	// Usage is recorded on a failed task too: the tokens were spent whether or not the task
 	// finished, and dropping them would understate the task's cost.
 	setClineUsage(event, input)
 	event.Error = &asymptoteobserve.ErrorInfo{Type: clineErrorType(input)}
-	return one("session.error", "session", "high", "Cline task ended with an error", event)
+	return one("session.error", "high", "Cline task ended with an error", event)
 }
 
 // setClineUsage records the token usage a task-end payload reports, when it reports any.
@@ -789,10 +597,7 @@ func clineUsage(input map[string]interface{}) *asymptoteobserve.GenAIUsageInfo {
 		return nil
 	}
 	sources := []map[string]interface{}{usage}
-	count := func(value int) *int64 {
-		v := int64(value)
-		return &v
-	}
+	count := func(value int) *int64 { return new(int64(value)) }
 	out := &asymptoteobserve.GenAIUsageInfo{}
 	if value, ok := firstToolIntAcross(sources, "inputTokens", "input_tokens", "tokensIn", "tokens_in", "promptTokens", "prompt_tokens"); ok {
 		out.InputTokens = count(value)

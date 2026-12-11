@@ -175,118 +175,6 @@ func TestKiroPreToolObservesWithoutSynthesizingAnApproval(t *testing.T) {
 // Tool taxonomy
 // ---------------------------------------------------------------------------
 
-// The table's whole reason for existing. Every one of these names is wrong under the generic
-// substring classifier: `execute_bash` contains none of the words it looks for and would be an
-// unclassified tool.invoked, `fs_write` and `str_replace` are not Claude's PascalCase edit names,
-// and `list_directory` only reaches file.read by accident of containing "list".
-func TestKiroToolActions(t *testing.T) {
-	for _, tc := range []struct {
-		tool string
-		want string
-	}{
-		{"read", "file.read"},
-		{"fs_read", "file.read"},
-		{"fsRead", "file.read"},
-		{"read_file", "file.read"},
-		{"read_files", "file.read"},
-		{"list_directory", "file.read"},
-		{"file_search", "file.read"},
-		{"glob", "file.read"},
-		{"grep_search", "file.read"},
-		{"grep", "file.read"},
-		{"code", "file.read"},
-		{"read_code", "file.read"},
-		{"write", "file.modified"},
-		{"fs_write", "file.modified"},
-		{"fsWrite", "file.modified"},
-		{"fs_append", "file.modified"},
-		{"str_replace", "file.modified"},
-		{"delete_file", "file.modified"},
-		{"shell", "command.executed"},
-		{"execute_bash", "command.executed"},
-		{"execute_cmd", "command.executed"},
-		{"control_bash_process", "command.executed"},
-		{"@postgres/query", "mcp.tool_invoked"},
-	} {
-		t.Run(tc.tool, func(t *testing.T) {
-			if got := kiroToolAction(tc.tool, nil, nil); got != tc.want {
-				t.Fatalf("kiroToolAction(%q) = %q, want %q", tc.tool, got, tc.want)
-			}
-		})
-	}
-}
-
-// Tools that read or report state rather than doing something to the machine hand the answer back
-// to the shared classifier, whose tool.invoked fallback is right for them. "" rather than a
-// default is what keeps that true, and it is also what stops a later substring rule from
-// promoting `list_processes` or `get_process_output` to command executions.
-func TestKiroNonFilesystemToolsFallThroughToTheSharedClassifier(t *testing.T) {
-	for _, tool := range []string{
-		"get_process_output", "list_processes", "aws", "use_aws", "web_search", "web_fetch",
-		"invoke_subagent", "disclose_context", "introspect", "todo_list", "tool_search",
-		"create_hook", "kiro_powers",
-	} {
-		t.Run(tool, func(t *testing.T) {
-			if got := kiroToolAction(tool, nil, nil); got != "" {
-				t.Fatalf("kiroToolAction(%q) = %q, want \"\" so the shared classifier answers", tool, got)
-			}
-			if got := actionForTool("postToolUse", tool, nil, nil); got != "tool.invoked" {
-				t.Fatalf("actionForTool(%q) = %q, want tool.invoked", tool, got)
-			}
-		})
-	}
-}
-
-// A tool this build has not seen is not a tool that does nothing. An unknown name has to fall to
-// the shared classifier, or a Kiro build that adds a tool would have every call to it recorded as
-// an unclassifiable event rather than as whatever its name says.
-func TestKiroUnknownToolNamesFallThroughToTheSharedClassifier(t *testing.T) {
-	if got := kiroToolAction("some_future_tool", nil, nil); got != "" {
-		t.Fatalf("kiroToolAction(unknown) = %q, want \"\"", got)
-	}
-	if _, known := kiroToolKindFor("some_future_tool"); known {
-		t.Fatal("kiroToolKindFor reported an unknown tool as known")
-	}
-}
-
-// file.operation answers a different question from event.action and disagrees with it here on
-// purpose. `delete_file` belongs in the file family as an action, but "delete" is not a
-// modification, and forcing it into "create" or "modify" would make a deletion unreadable as one.
-func TestKiroFileOperations(t *testing.T) {
-	for _, tc := range []struct {
-		tool string
-		want string
-	}{
-		{"read", "read"},
-		{"grep", "read"},
-		{"write", "create"},
-		{"fs_write", "create"},
-		{"fs_append", "modify"},
-		{"str_replace", "modify"},
-		{"delete_file", "delete"},
-		{"shell", ""},
-		{"web_fetch", ""},
-	} {
-		t.Run(tc.tool, func(t *testing.T) {
-			if got := kiroFileOperation(tc.tool, nil, nil); got != tc.want {
-				t.Fatalf("kiroFileOperation(%q) = %q, want %q", tc.tool, got, tc.want)
-			}
-		})
-	}
-}
-
-// A delete is a file event and is not an edit. Sending it down the diff path would read the
-// payload as an edit and then find no content on either side to render, so it is excluded at the
-// predicate rather than discovered by the diff builder.
-func TestKiroDeleteIsAFileEventButNotAnEdit(t *testing.T) {
-	if got := kiroToolAction("delete_file", nil, nil); got != "file.modified" {
-		t.Fatalf("kiroToolAction(delete_file) = %q, want file.modified", got)
-	}
-	if isKiroFileEditTool("delete_file", nil) {
-		t.Fatal("isKiroFileEditTool(delete_file) = true; a delete has no content to diff")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // The read tool's operations array
 // ---------------------------------------------------------------------------
@@ -416,21 +304,6 @@ func TestKiroShellCommandIsStillRecorded(t *testing.T) {
 	}
 }
 
-// A `command` value that is not one of the editor operations is not treated as one. The value set
-// is the second half of the guard: without it, a write tool that really did carry a command line
-// would have it swallowed instead of recorded.
-func TestKiroWriteGuardOnlyClaimsKnownEditorOperations(t *testing.T) {
-	if kiroWriteCommandIsEditorOperation("fs_write", map[string]interface{}{"command": "rm -rf /"}) {
-		t.Fatal("the write guard claimed a shell command line as an editor operation")
-	}
-	if !kiroWriteCommandIsEditorOperation("fs_write", map[string]interface{}{"command": "create"}) {
-		t.Fatal("the write guard missed a known editor operation")
-	}
-	if kiroWriteCommandIsEditorOperation("execute_bash", map[string]interface{}{"command": "create"}) {
-		t.Fatal("the write guard reached the shell tool, where `command` is the command line")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // MCP
 // ---------------------------------------------------------------------------
@@ -460,42 +333,6 @@ func TestKiroMCPToolIsRecognizedFromItsName(t *testing.T) {
 	}
 	if got := leaf(event, "mcp", "tool"); got != "query" {
 		t.Fatalf("mcp.tool = %q, want query", got)
-	}
-}
-
-// `@builtin`, `@mcp` and `@powers` are matcher prefixes an operator writes in a hooks file, not
-// tool names. Requiring the slash is what keeps one of them from being recorded as an MCP call
-// with an empty tool.
-func TestKiroMatcherPrefixesAreNotMCPToolNames(t *testing.T) {
-	for _, name := range []string{"@builtin", "@", "@server/", "@/tool"} {
-		t.Run(name, func(t *testing.T) {
-			if kiroIsMCPToolName(name) {
-				t.Fatalf("kiroIsMCPToolName(%q) = true; only @server/tool is a tool name", name)
-			}
-		})
-	}
-}
-
-// A server is free to name a tool with a slash in it, so only the first separator splits.
-func TestKiroMCPToolNameSplitsOnTheFirstSeparatorOnly(t *testing.T) {
-	server, tool, ok := kiroMCPServerTool("@github/repos/get")
-	if !ok {
-		t.Fatal("kiroMCPServerTool did not recognize a namespaced tool name")
-	}
-	if server != "github" || tool != "repos/get" {
-		t.Fatalf("kiroMCPServerTool = (%q, %q), want (github, repos/get)", server, tool)
-	}
-}
-
-// An MCP server chooses its own tool names and nothing stops one from being called `read`. The
-// prefix is a statement by the runtime; a name that matches a built-in is a coincidence, so MCP is
-// asked first.
-func TestKiroMCPNameBeatsAColidingBuiltinName(t *testing.T) {
-	if got := kiroToolAction("@files/read", nil, nil); got != "mcp.tool_invoked" {
-		t.Fatalf("kiroToolAction(@files/read) = %q, want mcp.tool_invoked", got)
-	}
-	if got := kiroFileOperation("@files/read", nil, nil); got != "" {
-		t.Fatalf("kiroFileOperation(@files/read) = %q, want \"\"", got)
 	}
 }
 
@@ -589,8 +426,8 @@ func TestKiroCreateProducesAWholeFileDiff(t *testing.T) {
 	})
 
 	event := lastEndpointEvent(t, logPath)
-	if got := leaf(event, "event", "action"); got != "file.modified" {
-		t.Fatalf("event.action = %q, want file.modified", got)
+	if got := leaf(event, "event", "action"); got != "file.created" {
+		t.Fatalf("event.action = %q, want file.created", got)
 	}
 	// The shared diff path writes "modify" unless the runtime's parser says otherwise, which
 	// would record a file that did not exist a moment ago as an edit -- and a rule matching
@@ -699,8 +536,8 @@ func TestKiroUnreadableWriteStillRecordsTheFileEvent(t *testing.T) {
 	})
 
 	event := lastEndpointEvent(t, logPath)
-	if got := leaf(event, "event", "action"); got != "file.modified" {
-		t.Fatalf("event.action = %q, want file.modified", got)
+	if got := leaf(event, "event", "action"); got != "file.created" {
+		t.Fatalf("event.action = %q, want file.created (fs_write is Kiro's whole-file write)", got)
 	}
 	if got := leaf(event, "file", "path"); got != "/repo/app.go" {
 		t.Fatalf("file.path = %q, want /repo/app.go", got)
@@ -840,31 +677,5 @@ func TestUnknownPlatformStillHasNoDenyShape(t *testing.T) {
 	platformFlag = "some-future-runtime"
 	if denial := policyDenyFor("nope", policycontract.PhasePreTool); denial != nil {
 		t.Fatalf("policyDenyFor(unknown) = %#v, want nil so the seam fails open", denial)
-	}
-}
-
-// The override is opt-in, so no runtime that does not set it changes shape. Claude Code's Write
-// tool creates a file and has always been recorded as "modify" on this path; that is a separate
-// question from Kiro's, and answering it here would change a recorded shape with no fixture to say
-// what it should become.
-func TestFileOperationOverrideIsOptIn(t *testing.T) {
-	setupHookConfigDirs(t)
-	platformFlag = "claude"
-	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	t.Setenv("BEACON_ENDPOINT_MODE", "1")
-	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
-	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
-
-	runHookWithInput(t, runPostTool, map[string]interface{}{
-		"hook_event_name": "PostToolUse",
-		"session_id":      "claude-write",
-		"cwd":             "/repo",
-		"tool_name":       "Write",
-		"tool_input":      map[string]interface{}{"file_path": "/repo/new.go", "content": "package main\n"},
-		"tool_response":   map[string]interface{}{"success": true},
-	})
-
-	if got := leaf(lastEndpointEvent(t, logPath), "file", "operation"); got != "modify" {
-		t.Fatalf("file.operation = %q, want the unchanged default modify", got)
 	}
 }

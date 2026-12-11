@@ -3,14 +3,13 @@ package clinesession
 import (
 	"encoding/json"
 	"fmt"
-	"path"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 type MappedEvent struct {
@@ -58,10 +57,9 @@ func (m *mapper) consume(record Record) {
 	}
 }
 
-func (m *mapper) base(record Record, action, category string, severity schema.Severity, message string) schema.Event {
+func (m *mapper) base(record Record, action string, severity schema.Severity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -82,7 +80,7 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 
 func (m *mapper) emitSessionStarted() {
 	record := Record{Order: 0, TimestampMS: m.ref.UpdatedAtUnixMS}
-	ev := m.base(record, "session.started", "session", schema.SeverityInfo, "Cline session discovered")
+	ev := m.base(record, "session.started", schema.SeverityInfo, "Cline session discovered")
 	ev.Raw = map[string]interface{}{"cline": map[string]interface{}{"source_path": m.ref.SourcePath, "source_kind": m.ref.Kind}}
 	if m.ref.RelatedTo != "" {
 		ev.Raw["cline"].(map[string]interface{})["related_to"] = m.ref.RelatedTo
@@ -95,15 +93,13 @@ func (m *mapper) emitPrompt(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, "Cline prompt submitted")
+	ev := m.base(record, "prompt.submitted", schema.SeverityInfo, "Cline prompt submitted")
 	ev.Prompt = &schema.PromptInfo{Text: text}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
 	ev.Raw = m.raw(record)
 	m.append(record, "prompt", ev)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(record, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session")
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(record, "handoff", link)
 	}
 }
@@ -113,8 +109,8 @@ func (m *mapper) emitAgentMessage(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "agent.message", "session", schema.SeverityInfo, "Cline agent message")
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev := m.base(record, "agent.message", schema.SeverityInfo, "Cline agent message")
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
 	applyUsage(&ev, record.Tokens)
 	ev.Raw = m.raw(record)
@@ -126,15 +122,9 @@ func (m *mapper) emitReasoning(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "agent.reasoning", "reasoning", schema.SeverityInfo, "Cline agent reasoning")
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
-	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []interface{}{map[string]interface{}{
-		"role": "assistant",
-		"parts": []interface{}{map[string]interface{}{
-			"type":    "reasoning",
-			"content": text,
-		}},
-	}}}}
+	ev := m.base(record, "agent.reasoning", schema.SeverityInfo, "Cline agent reasoning")
+	ev.Content = asymptoteobserve.ContentMarker(text)
+	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}}
 	applyUsage(&ev, record.Tokens)
 	ev.Raw = m.raw(record)
 	m.append(record, "reasoning", ev)
@@ -142,7 +132,7 @@ func (m *mapper) emitReasoning(record Record) {
 
 func (m *mapper) emitToolCall(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
-	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, "Cline tool invoked")
+	ev := m.base(record, "tool.invoked", schema.SeverityInfo, "Cline tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
 	applyUsage(&ev, record.Tokens)
@@ -153,16 +143,16 @@ func (m *mapper) emitToolCall(record Record) {
 func (m *mapper) emitToolResult(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	class := toolclass.Cline.Classify(toolclass.Call{Name: name, Failed: record.Status == "error"})
-	ev := m.base(record, class.Action, class.Category, class.Severity, class.Message)
+	ev := m.base(record, class.Action, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
-	switch class.Category {
-	case "command":
+	switch {
+	case class.Kind == toolclass.Command:
 		applyCommand(&ev, record)
-	case "file":
-		applyFile(&ev, name, record, m.ref.Directory)
-	case "mcp":
-		ev.MCP = &schema.MCPInfo{Tool: name}
+	case class.Kind.IsFile():
+		applyFile(&ev, class.Kind.FileOperation(), record, m.ref.Directory)
+	case class.Kind == toolclass.MCP:
+		ev.MCP = class.MCP(name)
 	}
 	if record.Status == "error" {
 		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
@@ -186,10 +176,10 @@ func applyToolCall(ev *schema.Event, name string, record Record) {
 	ev.GenAI = ensureGenAI(ev.GenAI)
 	ev.GenAI.Operation = &schema.GenAIOperationInfo{Name: "execute_tool"}
 	ev.GenAI.Tool = &schema.GenAIToolInfo{Name: name, Call: call}
-	if path := argString(record.Args, "path", "file_path", "filePath", "target_file", "targetFile"); path != "" {
+	if path := asymptoteobserve.ToolPath(record.Args, "path", "file_path", "filePath", "target_file", "targetFile"); path != "" {
 		ev.Tool.Path = path
 	}
-	if command := argString(record.Args, "command", "cmd"); command != "" {
+	if command := asymptoteobserve.ToolCommandLine(name, record.Args); command != "" {
 		ev.Tool.Command = command
 	}
 }
@@ -202,12 +192,12 @@ func applyCommand(ev *schema.Event, record Record) {
 	info := &schema.CommandInfo{Command: command}
 	if out := strings.TrimSpace(record.OutputText); out != "" {
 		info.Output = out
-		ev.Content = asymptoteobserve.RetainedContent(out, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(out)
 	}
 	ev.Command = info
 }
 
-func applyFile(ev *schema.Event, name string, record Record, root string) {
+func applyFile(ev *schema.Event, operation string, record Record, root string) {
 	pathValue := ""
 	if ev.Tool != nil {
 		pathValue = ev.Tool.Path
@@ -215,12 +205,8 @@ func applyFile(ev *schema.Event, name string, record Record, root string) {
 	if pathValue == "" {
 		return
 	}
-	pathValue = clineWorkspacePath(pathValue, root)
-	operation := clineFileOperation(name)
-	if operation == "" {
-		return
-	}
-	ev.File = &schema.FileInfo{Path: pathValue, Operation: operation, Language: fileLanguage(pathValue)}
+	pathValue = asymptoteobserve.WorkspacePath(pathValue, root)
+	ev.File = &schema.FileInfo{Path: pathValue, Operation: operation, Language: jsonmap.Language(pathValue)}
 	if ev.Tool != nil {
 		ev.Tool.Path = pathValue
 	}
@@ -230,30 +216,9 @@ func applyUsage(ev *schema.Event, usage *TokenUsage) {
 	if usage == nil {
 		return
 	}
-	info := &schema.GenAIUsageInfo{}
-	if usage.Input > 0 {
-		value := usage.Input
-		info.InputTokens = &value
-	}
-	if usage.Output > 0 {
-		value := usage.Output
-		info.OutputTokens = &value
-	}
-	if usage.CacheRead > 0 {
-		value := usage.CacheRead
-		info.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &value}
-	}
-	if usage.CacheWrite > 0 {
-		value := usage.CacheWrite
-		info.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &value}
-	}
-	if usage.Reasoning > 0 {
-		value := usage.Reasoning
-		info.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: &value}
-	}
-	if usage.CostUSD > 0 {
-		value := usage.CostUSD
-		info.CostUSD = &value
+	info := asymptoteobserve.NewUsage(usage.Input, usage.Output, usage.CacheRead, usage.CacheWrite, usage.Reasoning, usage.CostUSD)
+	if info == nil {
+		return
 	}
 	ev.GenAI = ensureGenAI(ev.GenAI)
 	ev.GenAI.Usage = info
@@ -293,15 +258,6 @@ func ensureGenAI(info *schema.GenAIInfo) *schema.GenAIInfo {
 	return &schema.GenAIInfo{}
 }
 
-func argString(args map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value := stringValue(args[key]); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func outputString(value interface{}) string {
 	if text := stringValue(value); text != "" {
 		return text
@@ -311,60 +267,4 @@ func outputString(value interface{}) string {
 		return ""
 	}
 	return string(data)
-}
-
-func clineFileOperation(name string) string {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	switch lower {
-	case "list_files", "search_files", "list_code_definition_names":
-		return "read"
-	}
-	switch {
-	case toolclass.HasToken(lower, "read") || toolclass.HasToken(lower, "view") || toolclass.HasToken(lower, "list"):
-		return "read"
-	case toolclass.HasToken(lower, "write") || toolclass.HasToken(lower, "create"):
-		return "create"
-	case toolclass.HasToken(lower, "edit") || toolclass.HasToken(lower, "replace") || toolclass.HasToken(lower, "patch"):
-		return "modify"
-	default:
-		return ""
-	}
-}
-
-func clineWorkspacePath(value, root string) string {
-	value = strings.TrimSpace(value)
-	if value == "" || root == "" || isRootedPath(value) {
-		return value
-	}
-	separator := "/"
-	if strings.Contains(root, "\\") && !strings.Contains(root, "/") {
-		separator = "\\"
-	}
-	volume, rest := splitPathVolume(root)
-	joined := path.Join(strings.ReplaceAll(rest, "\\", "/"), strings.ReplaceAll(value, "\\", "/"))
-	if separator != "/" {
-		joined = strings.ReplaceAll(joined, "/", separator)
-	}
-	return volume + joined
-}
-
-func isRootedPath(value string) bool {
-	if value == "" {
-		return false
-	}
-	if value[0] == '/' || value[0] == '\\' {
-		return true
-	}
-	if len(value) >= 3 && value[1] == ':' && (value[2] == '\\' || value[2] == '/') {
-		letter := value[0] | 0x20
-		return letter >= 'a' && letter <= 'z'
-	}
-	return filepath.IsAbs(value)
-}
-
-func splitPathVolume(value string) (string, string) {
-	if len(value) >= 2 && value[1] == ':' {
-		return value[:2], value[2:]
-	}
-	return "", value
 }

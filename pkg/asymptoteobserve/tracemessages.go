@@ -277,20 +277,29 @@ const (
 )
 
 // traceNoise reports Beacon's own telemetry and runtime status pings: heartbeats, inventory,
-// validation, destination health, idle/activity status, MCP tool listings and runtime detection.
-// None of it is something the agent did.
+// validation, destination health, idle/activity status, MCP tool listings and runtime detection
+// (the noise rows of actionClasses), and an event a writer filed under one of Beacon's own
+// categories. None of it is something the agent did.
 func traceNoise(action, category string) bool {
-	switch {
-	case category == "inventory" || category == "health" || category == "telemetry" || category == "validation" ||
-		strings.HasPrefix(action, "endpoint.") || strings.HasPrefix(action, "telemetry.") ||
-		strings.HasPrefix(action, "inventory.") || strings.HasPrefix(action, "destination.") ||
-		strings.HasPrefix(action, "health.") || strings.HasPrefix(action, "validation."):
-		return true
-	case action == "session.activity" || action == "session.idle" || action == "session.status" ||
-		action == "session.lock" || action == "mcp.tool_listed" || action == "agent.detected":
+	switch category {
+	case "inventory", "health", "telemetry", "validation":
 		return true
 	}
-	return false
+	return classOf(action).kind == eventKindNoise
+}
+
+// traceSkipped reports an event no reader of a session's work shows: one with no action, Beacon's
+// own (IsBeaconOnlyAction), noise (traceNoise), or a metric datapoint, whose usage a trace counts
+// apart from its events. The trace message builder skips these, and the share projection counts
+// none of them as the session's activity.
+func traceSkipped(action, category string) (skip, metric bool) {
+	switch {
+	case action == "" || IsBeaconOnlyAction(action) || traceNoise(action, category):
+		return true, false
+	case category == "metric" || classOf(action).category == "metric":
+		return true, true
+	}
+	return false, false
 }
 
 // traceLifecycle reports a session's start or end, however a runtime spells it (session.started,
@@ -309,39 +318,29 @@ func traceLifecycle(value string) bool {
 func classifyTraceMessage(event TraceEventV1) traceMessageClass {
 	action := strings.ToLower(strings.TrimSpace(event.Action))
 	category := strings.ToLower(strings.TrimSpace(event.Category))
+	if skip, _ := traceSkipped(action, category); skip {
+		return traceMessageSkip
+	}
+	class := classOf(action)
 	switch {
-	case action == "" || IsBeaconOnlyAction(action) || traceNoise(action, category):
-		return traceMessageSkip
-	case category == "metric" || strings.HasPrefix(action, "token.") || strings.HasPrefix(action, "metric."):
-		return traceMessageSkip
-	case category == "prompt" || strings.HasPrefix(action, "prompt."):
+	case category == "prompt" || class.kind == EventKindUserMessage:
 		return traceMessagePrompt
-	case strings.Contains(action, "reasoning") || strings.Contains(action, "thinking"):
+	case class.kind == EventKindAgentReasoning:
 		return traceMessageThinking
-	case action == "agent.message" || action == "assistant.message" || action == "agent.response" ||
-		action == "agent.response.completed" || action == "agent.plan":
+	case class.kind == EventKindAgentMessage:
 		return traceMessageAgentText
-	case category == "approval" || strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy."):
+	case category == "approval" || class.kind == EventKindApproval:
 		return traceMessageApproval
-	case action == "tool.completed" && tracePayloadlessTurnEnd(event):
+	case traceTurnEnd(event):
 		return traceMessageSkip
-	case strings.HasPrefix(action, "tool.") || strings.HasPrefix(action, "command.") ||
-		strings.HasPrefix(action, "file.") || action == "mcp.tool_invoked" || action == "mcp.tool_call" ||
-		category == "tool" || category == "command" || category == "file":
+	case class.category == "tool" || class.category == "command" || class.category == "file" ||
+		toolPhase(action) > 0 || category == "tool" || category == "command" || category == "file":
 		return traceMessageTool
 	case action == "session.error" || action == "agent.error" || strings.HasPrefix(action, "error.") ||
 		category == "error":
 		return traceMessageError
 	}
 	return traceMessageSystem
-}
-
-// tracePayloadlessTurnEnd reports the Stop hook's "Agent response completed": a tool.completed that
-// names no call and carries no tool, command, file or MCP payload. It marks the end of the agent's
-// turn, not a tool, and as a tool it showed as an empty "Used tool" with no output.
-func tracePayloadlessTurnEnd(event TraceEventV1) bool {
-	return strings.TrimSpace(event.ToolCallID) == "" && event.Tool == nil && event.Command == nil &&
-		event.File == nil && event.MCP == nil
 }
 
 // traceToolFamily groups tool kinds that one call can be reported as: an edit tool's call and the
@@ -966,7 +965,7 @@ func traceMessageToolName(event TraceEventV1) string {
 	}
 	if event.MCP != nil && strings.TrimSpace(event.MCP.Tool) != "" {
 		if event.MCP.Server != "" {
-			return "mcp__" + event.MCP.Server + "__" + event.MCP.Tool
+			return JoinMCPToolName(event.MCP.Server, event.MCP.Tool)
 		}
 		return event.MCP.Tool
 	}
@@ -1109,8 +1108,8 @@ func TraceToolKind(toolName, action, category string, isMCP bool) string {
 	lowerCategory := strings.ToLower(strings.TrimSpace(category))
 	rawLower := strings.ToLower(strings.TrimSpace(toolName))
 	switch {
-	case isMCP || lowerCategory == "mcp" || strings.HasPrefix(lowerAction, "mcp.") ||
-		strings.HasPrefix(rawLower, "mcp__") || strings.HasPrefix(rawLower, "mcp_") || strings.HasPrefix(rawLower, "mcp."):
+	case isMCP || lowerCategory == "mcp" || strings.HasPrefix(lowerAction, "mcp.") || IsMCPToolName(toolName) ||
+		strings.HasPrefix(rawLower, "mcp_") || strings.HasPrefix(rawLower, "mcp."):
 		return TraceToolKindMCP
 	case strings.HasPrefix(lowerAction, "command.") || lowerCategory == "command":
 		return TraceToolKindTerminalCommand

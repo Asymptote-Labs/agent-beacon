@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
@@ -158,7 +158,7 @@ func handleCrushEvent() {
 		}
 	}
 	for _, ev := range crushEndpointEvents(event, payload, input, sessionID) {
-		emitEndpointEvent(logger, ev.action, ev.category, ev.severity, ev.message, input, ev.event)
+		emitEndpointEvent(logger, ev.action, ev.severity, ev.message, input, ev.event)
 	}
 }
 
@@ -352,8 +352,8 @@ func crushJoinPath(cwd, rel string) string {
 	return filepath.Join(cwd, rel)
 }
 
-func singleCrushEvent(action, category, severity, message string, event *asymptoteobserve.Event) []normalizedEvent {
-	return []normalizedEvent{{action: action, category: category, severity: severity, message: "Crush " + message, event: event}}
+func singleCrushEvent(action, severity, message string, event *asymptoteobserve.Event) []normalizedEvent {
+	return []normalizedEvent{{action: action, severity: severity, message: "Crush " + message, event: event}}
 }
 
 // crushEndpointEvents maps one payload onto the events it justifies.
@@ -362,16 +362,16 @@ func crushEndpointEvents(event string, payload crushPayload, input map[string]in
 	fields := sessionEventForPlatform(sessionID, input, crushPlatform)
 	switch event {
 	case "SessionStart":
-		return singleCrushEvent("session.started", "session", "info", "session started", fields)
+		return singleCrushEvent("session.started", "info", "session started", fields)
 	case "SessionEnd":
-		return singleCrushEvent("session.ended", "session", "info", "session ended", fields)
+		return singleCrushEvent("session.ended", "info", "session ended", fields)
 	case "TurnStart":
 		// Crush sends no prompt text, and a turn start with nothing in it is no event Beacon has.
 		return nil
 	case "TurnEnd":
 		var events []normalizedEvent
 		reply := payload.LastAssistantMessage
-		if ev := assistantMessageEvent(cloneEvent(fields), reply); ev.action != "" {
+		if ev := assistantMessageEvent(new(asymptoteobserve.CloneEvent(*fields)), reply); ev.action != "" {
 			events = append(events, ev)
 		}
 		return append(events, crushTurnEnd(fields, "completed", "info", ""))
@@ -380,13 +380,13 @@ func crushEndpointEvents(event string, payload crushPayload, input map[string]in
 	case "Interrupt":
 		return []normalizedEvent{crushTurnEnd(fields, "aborted", "info", "")}
 	case "PostCompact":
-		return singleCrushEvent("session.compacted", "session", "info", "context compaction completed", fields)
+		return singleCrushEvent("session.compacted", "info", "context compaction completed", fields)
 	case "PermissionRequest", "PermissionResult":
 		return crushApprovalEvents(event, payload, fields)
 	case "PreToolUse":
 		toolEvent, _ := crushToolEvent(payload, nil)
 		overlayEvent(fields, toolEvent)
-		return singleCrushEvent("tool.invoked", "tool", "info", "tool invocation observed", fields)
+		return singleCrushEvent("tool.invoked", "info", "tool invocation observed", fields)
 	case "PostToolUse", "PostToolUseFailure":
 		return crushToolResultEvents(event, payload, fields)
 	}
@@ -396,12 +396,12 @@ func crushEndpointEvents(event string, payload crushPayload, input map[string]in
 // crushTurnEnd keeps the turn-end shape every runtime's Stop writes (tool.completed, "Agent
 // response completed"), with how the turn ended in turn.status, in Cursor's vocabulary.
 func crushTurnEnd(fields *asymptoteobserve.Event, status, severity, errorType string) normalizedEvent {
-	end := cloneEvent(fields)
+	end := new(asymptoteobserve.CloneEvent(*fields))
 	end.Turn = &asymptoteobserve.TurnInfo{Status: status}
 	if errorType != "" {
 		end.Error = &asymptoteobserve.ErrorInfo{Type: errorType}
 	}
-	return normalizedEvent{action: "tool.completed", category: "tool", severity: severity, message: "Agent response completed", event: end}
+	return normalizedEvent{action: "tool.completed", severity: severity, message: "Agent response completed", event: end}
 }
 
 // crushApprovalEvents records the permission prompt Crush showed and how it was answered. Both
@@ -425,7 +425,7 @@ func crushApprovalEvents(event string, payload crushPayload, fields *asymptoteob
 		}
 	}
 	fields.Approval = &asymptoteobserve.ApprovalInfo{Required: true, Decision: decision}
-	return singleCrushEvent(action, "approval", "info", message, fields)
+	return singleCrushEvent(action, "info", message, fields)
 }
 
 func crushToolResultEvents(event string, payload crushPayload, fields *asymptoteobserve.Event) []normalizedEvent {
@@ -453,17 +453,17 @@ func crushToolResultEvents(event string, payload crushPayload, fields *asymptote
 
 	if event == "PostToolUseFailure" {
 		fields.Error = &asymptoteobserve.ErrorInfo{Type: "tool_error"}
-		return singleCrushEvent("tool.failed", "tool", "high", "tool failed", fields)
+		return singleCrushEvent("tool.failed", "high", "tool failed", fields)
 	}
 
-	action, category, message := "tool.completed", "tool", "tool completed"
+	action, message := "tool.completed", "tool completed"
 	switch crushToolAction(kind, fields) {
 	case "command.executed":
-		action, category, message = "command.executed", "command", "command executed"
+		action, message = "command.executed", "command executed"
 	case "file.read":
-		action, category, message = "file.read", "file", "file read"
+		action, message = "file.read", "file read"
 	case "file.modified":
-		action, category, message = "file.modified", "file", "file modified"
+		action, message = "file.modified", "file modified"
 		if file := fields.File; file != nil {
 			diffTool := map[string]string{"edit": "edit", "multiedit": "MultiEdit", "write": "write"}[strings.TrimSpace(name)]
 			if diff := hookdiff.FromToolResponse(diffTool, toolInput, nil); diff != "" {
@@ -471,10 +471,10 @@ func crushToolResultEvents(event string, payload crushPayload, fields *asymptote
 			}
 		}
 	case "mcp.tool_invoked":
-		action, category, message = "mcp.tool_invoked", "mcp", "MCP tool invoked"
+		action, message = "mcp.tool_invoked", "MCP tool invoked"
 	}
 	applyIngestedToolResult(fields, action, name, response)
-	return singleCrushEvent(action, category, "info", message, fields)
+	return singleCrushEvent(action, "info", message, fields)
 }
 
 // crushToolAction is the action a Crush tool call is, from its kind and the event crushToolEvent
@@ -519,5 +519,5 @@ func crushPolicyCandidate(input map[string]interface{}, sessionID, toolName stri
 	toolEvent, action := crushPolicyEvent(toolName, toolInput, getFirstStr(input, "cwd"))
 	overlayEvent(event, toolEvent)
 	setToolCallID(event, input, crushPlatform)
-	return policyCandidate{action: action, category: categoryForAction(action), call: event}
+	return policyCandidate{action: action, call: event}
 }

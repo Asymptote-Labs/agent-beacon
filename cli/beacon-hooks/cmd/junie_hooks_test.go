@@ -171,7 +171,7 @@ func TestJunieToolActions(t *testing.T) {
 		"Read":            "file.read",
 		"Grep":            "file.read",
 		"Glob":            "file.read",
-		"Write":           "file.modified",
+		"Write":           "file.created",
 		"Edit":            "file.modified",
 		"apply_patch":     "file.modified",
 		"WebFetch":        "tool.invoked",
@@ -182,7 +182,7 @@ func TestJunieToolActions(t *testing.T) {
 		// An MCP tool falls through the table to the shared classifier.
 		"mcp_github_create_issue": "mcp.tool_invoked",
 	} {
-		if got := actionForTool("PostToolUse", tool, nil, nil); got != want {
+		if got := hookActionFor(tool, nil, nil); got != want {
 			t.Errorf("actionForTool(%q) = %q, want %q", tool, got, want)
 		}
 	}
@@ -190,9 +190,12 @@ func TestJunieToolActions(t *testing.T) {
 		"Read": "read", "Grep": "read", "Write": "create", "Edit": "modify",
 		// Known tools with no file meaning answer "" instead of a substring guess
 		// ("powershell" contains "read" nowhere, but "WebFetch"-like future names might).
-		"powershell": "", "Agent": "", "apply_patch": "",
+		"powershell": "", "Agent": "",
+		// apply_patch is an edit as a whole; each file it touches is recorded with its own
+		// section's operation (TestJunieApplyPatchIsOneEditPerFile).
+		"apply_patch": "modify",
 	} {
-		if got := fileOperation(tool, nil); got != want {
+		if got := hookToolKind(tool, nil, nil).FileOperation(); got != want {
 			t.Errorf("fileOperation(%q) = %q, want %q", tool, got, want)
 		}
 	}
@@ -232,8 +235,8 @@ func TestJunieWriteIsACreateWithADiff(t *testing.T) {
 		"duration_ms":   12.0,
 	}))
 	event := lastEndpointEvent(t, logPath)
-	if got := leaf(event, "event", "action"); got != "file.modified" {
-		t.Fatalf("event.action = %q, want file.modified", got)
+	if got := leaf(event, "event", "action"); got != "file.created" {
+		t.Fatalf("event.action = %q, want file.created", got)
 	}
 	if got := leaf(event, "file", "operation"); got != "create" {
 		t.Fatalf("file.operation = %q, want create", got)
@@ -319,8 +322,12 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 	}
 	for i, w := range want {
 		event := events[i]
-		if got := leaf(event, "event", "action"); got != "file.modified" {
-			t.Errorf("event %d action = %q, want file.modified", i, got)
+		wantAction := "file.modified"
+		if w.operation == "create" {
+			wantAction = "file.created"
+		}
+		if got := leaf(event, "event", "action"); got != wantAction {
+			t.Errorf("event %d action = %q, want %s", i, got, wantAction)
 		}
 		if got := leaf(event, "file", "path"); got != w.path {
 			t.Errorf("event %d file.path = %q, want %q (relative paths resolve against cwd)", i, got, w.path)
@@ -338,74 +345,6 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 		// Edits are written outside emitHookEvent; the Junie payload must still ride along.
 		if got := leaf(event, "raw", "junie", "project_path"); got != "/repo" {
 			t.Errorf("event %d raw.junie.project_path = %q, want the hook payload kept on edits", i, got)
-		}
-	}
-}
-
-// A file whose text reads like the patch format (a doc about apply_patch, a test fixture) shows up
-// as context lines that open with a space. Those lines are the file's own, as the apply_patch
-// parser reads them: they must not open a section for a file never touched, close the real file's
-// section, or be dropped, and the policy provider must be asked about the real file only.
-func TestJuniePatchContextThatReadsLikeAHeaderStaysInItsFile(t *testing.T) {
-	patch := strings.Join([]string{
-		"*** Begin Patch",
-		"*** Update File: docs/patches.md",
-		"@@",
-		" *** Begin Patch",
-		" *** Update File: secrets/prod.env",
-		" *** Move to: elsewhere.env",
-		"-*** Delete File: old.md",
-		"+*** Add File: new.md",
-		" *** End Patch",
-		"+tail line",
-		"*** End Patch",
-	}, "\n")
-	sections := junieSplitPatch(patch)
-	if len(sections) != 1 {
-		t.Fatalf("got %d sections, want only docs/patches.md: %#v", len(sections), sections)
-	}
-	got := sections[0]
-	if got.path != "docs/patches.md" || got.operation != "modify" || got.movedTo != "" {
-		t.Fatalf("section = %+v, want docs/patches.md modified and not moved", got)
-	}
-	for _, line := range []string{" *** Update File: secrets/prod.env", " *** Move to: elsewhere.env", "-*** Delete File: old.md", "+*** Add File: new.md", " *** End Patch", "+tail line"} {
-		if !strings.Contains(got.text, "\n"+line+"\n") {
-			t.Errorf("section text lost %q:\n%s", line, got.text)
-		}
-	}
-
-	logPath := junieTestSetup(t)
-	runHookWithInput(t, runPostTool, junieEvent("PostToolUse", "j-ctx", map[string]interface{}{
-		"tool_name":     "apply_patch",
-		"tool_input":    map[string]interface{}{"patch": patch},
-		"tool_response": map[string]interface{}{"output": "Done!"},
-		"tool_use_id":   "call_ctx",
-	}))
-	events := endpointEvents(t, logPath)
-	if len(events) != 1 || leaf(events[0], "file", "path") != filepath.Join("/repo", "docs", "patches.md") {
-		t.Fatalf("events = %#v, want one edit of docs/patches.md", events)
-	}
-}
-
-// A padded header after an Add or Delete section is a header: neither kind of section takes a
-// context line, so the file it names is its own section, recorded and asked about.
-func TestJuniePaddedHeaderAfterAnAddOrDeleteSectionIsAHeader(t *testing.T) {
-	for _, opening := range []string{"*** Delete File: tmp.txt", "*** Add File: new.txt\n+hello"} {
-		patch := strings.Join([]string{
-			"*** Begin Patch",
-			opening,
-			" *** Update File: deploy/prod.yaml",
-			"@@",
-			"-a",
-			"+b",
-			"*** End Patch",
-		}, "\n")
-		sections := junieSplitPatch(patch)
-		if len(sections) != 2 || sections[1].path != "deploy/prod.yaml" || sections[1].operation != "modify" {
-			t.Fatalf("after %q: sections = %#v, want deploy/prod.yaml as its own section", opening, sections)
-		}
-		if strings.Contains(sections[0].text, "prod.yaml") || !strings.Contains(sections[1].text, "\n+b\n") {
-			t.Fatalf("after %q: lines landed in the wrong section: %#v", opening, sections)
 		}
 	}
 }

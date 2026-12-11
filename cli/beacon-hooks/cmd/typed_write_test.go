@@ -64,7 +64,7 @@ func TestTypedHookEventsWriteWhatTheMapPathWrote(t *testing.T) {
 			event.Approval = &asymptoteobserve.ApprovalInfo{Required: true, Decision: "allow"}
 			return event
 		}},
-		{"agent_message", "agent.message", "session", "Agent response captured", "Stop", func(in map[string]interface{}) *asymptoteobserve.Event {
+		{"agent_message", "agent.message", "agent", "Agent response captured", "Stop", func(in map[string]interface{}) *asymptoteobserve.Event {
 			const reply = "The parser test passes now."
 			event := sessionEvent("sess-typed", in)
 			setOutput(event, asymptoteobserve.TextOutputMessages(reply), reply)
@@ -85,7 +85,7 @@ func TestTypedHookEventsWriteWhatTheMapPathWrote(t *testing.T) {
 			logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 			t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 			input := typedWriteInput(tc.hook)
-			emitEndpointEvent(logging.NewLoggerForPlatform("test", "claude"), tc.action, tc.category, "info", tc.message, input, tc.build(input))
+			emitEndpointEvent(logging.NewLoggerForPlatform("test", "claude"), tc.action, "info", tc.message, input, tc.build(input))
 			got, want := typedWrittenEvent(t, logPath), golden[tc.name]
 			want.Endpoint = asymptoteobserve.EndpointInfo{}
 			if !reflect.DeepEqual(got, want) {

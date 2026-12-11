@@ -2,14 +2,10 @@ package harness2session
 
 import (
 	"encoding/json"
-	"io"
-	"os"
-	"path/filepath"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"sort"
-	"strings"
-	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
@@ -44,18 +40,12 @@ type State struct {
 	Files map[string]*Cursor `json:"files"`
 }
 
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "harness2.json")
-}
-
-var stateFile = sessionsync.StateFile[State]{
-	Name:  "Harness²",
-	New:   func() *State { return &State{Version: StateVersion, Files: map[string]*Cursor{}} },
-	Valid: func(s *State) bool { return s.Version == StateVersion && s.Files != nil },
+// CursorFile is the collector's cursor file.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "harness2.json", SystemFile: "harness2-state.json"},
+	New:           func() *State { return &State{Version: StateVersion, Files: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Files != nil },
 	Stamp: func(s *State) {
 		if s.Files == nil {
 			s.Files = map[string]*Cursor{}
@@ -64,20 +54,15 @@ var stateFile = sessionsync.StateFile[State]{
 	},
 }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-func (s *State) cursor(path string) *Cursor {
-	if s.Files == nil {
-		s.Files = map[string]*Cursor{}
-	}
-	c := s.Files[path]
-	if c == nil {
-		c = &Cursor{}
-		s.Files[path] = c
-	}
-	return c
+// Collected reports whether the cursor has read ref as it is now: a trajectory whose size and
+// modification time match the ones it was last read at has nothing new.
+func (s *State) Collected(ref TrajectoryRef) bool {
+	c := s.Files[ref.Path]
+	return c != nil && c.SizeBytes > 0 && c.SizeBytes == ref.SizeBytes && c.ModTimeUnixMS == ref.ModTimeUnixMS
 }
 
 // remember adds roots to the ones later sweeps read.
@@ -103,25 +88,7 @@ type CollectOptions struct {
 	// are not remembered. A system-mode backfill passes the roots the console user's own syncs
 	// remembered (UserRememberedRoots), which live in that user's cursor file, not the system one.
 	ExtraRoots []string
-	StatePath  string
-	LogPath    string
-	Write      bool
-	UserMode   bool
-	Print      bool
-	Out        io.Writer
-	// Since, when set, limits the sweep to trajectories modified at or after it, newest first. Older
-	// ones are not read and their cursors do not move, so a later sync still collects them. The
-	// install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	// guard keeps the sweep from rotating its own output out of the log; CollectOnce sets it.
-	guard *writer.RetentionGuard
+	sessionsync.Options
 }
 
 type Summary struct {
@@ -201,9 +168,9 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if len(opts.RunsDirs) > 0 {
 		state.remember(roots)
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	res, err := sessionsync.Sweep[TrajectoryRef, State]{
-		State:     stateFile,
+		State:     CursorFile,
 		StatePath: opts.StatePath,
 		// The roots to list came from the cursor file, and the ones this sweep was given are
 		// remembered in it, so it is loaded first and saved even when no trajectory is in the window.
@@ -211,22 +178,22 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 		SweepEmpty: true,
 		Since:      opts.Since,
 		Modified:   func(r TrajectoryRef) int64 { return r.ModTimeUnixMS },
-		Label:      func(r TrajectoryRef) string { return "Harness² trajectory " + r.Path },
+		Label:      func(r TrajectoryRef) string { return CursorFile.Name + " trajectory " + r.Path },
 		Failed:     listErrs,
 		Collect: func(state *State, ref TrajectoryRef) (bool, error) {
 			return collectFile(store, ref, state, opts, &summary)
 		},
-		Sink: opts.sink(),
+		Sink: opts.Sink(),
 	}.Run(refs)
 	summary.Trajectories, summary.FilesChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
 	return summary, err
 }
 
 func collectFile(store *Store, ref TrajectoryRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
-	cursor := state.cursor(ref.Path)
-	if cursor.SizeBytes > 0 && cursor.SizeBytes == ref.SizeBytes && cursor.ModTimeUnixMS == ref.ModTimeUnixMS {
+	if state.Collected(ref) {
 		return false, nil
 	}
+	cursor := sessionsync.Cursor(&state.Files, ref.Path)
 	trajectory, stats, err := store.Read(ref)
 	summary.MalformedLines += stats.Malformed
 	if stats.PartialTail {
@@ -254,45 +221,30 @@ func collectFile(store *Store, ref TrajectoryRef, state *State, opts CollectOpti
 		cursor.SizeBytes, cursor.ModTimeUnixMS = ref.SizeBytes, ref.ModTimeUnixMS
 		return false, nil
 	}
-	written := 0
-	for _, item := range mapped {
-		if err := opts.sink().Emit(item.Event); err != nil {
-			commit(cursor, mapped, written, trajectory.LineCount)
-			return written > 0, err
-		}
-		written++
-		summary.EventsEmitted++
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	summary.EventsEmitted += out.Written
+	commit(cursor, mapped, out, trajectory.LineCount)
+	if out.Err != nil {
+		return out.Written > 0, out.Err
 	}
-	commit(cursor, mapped, written, trajectory.LineCount)
 	cursor.SizeBytes, cursor.ModTimeUnixMS = ref.SizeBytes, ref.ModTimeUnixMS
 	return true, nil
 }
 
-// commit advances the cursor over the lines whose events were all written. One line can map to
-// several events -- an apply_patch touching three files is three -- so a line with an unwritten
-// event left on it stays behind the cursor and is mapped again whole by the next sweep, whose ids
-// match the ones already written. On a clean pass every complete line advances, including the ones
-// that mapped to nothing.
-func commit(cursor *Cursor, mapped []MappedEvent, written, lineCount int) {
-	for _, item := range mapped[:written] {
-		if item.Event.Event.Action == "session.started" {
-			cursor.Started = true
-		}
-	}
-	cursor.Events += written
-	if written == len(mapped) {
+// commit advances the cursor over the lines whose events were all written (sessionsync.Through).
+// One line can map to several events -- an apply_patch touching three files is three -- so a line
+// with an unwritten event left on it stays behind the cursor and is mapped again whole by the next
+// sweep, whose ids match the ones already written. On a clean pass every complete line advances,
+// including the ones that mapped to nothing.
+func commit(cursor *Cursor, mapped []MappedEvent, out sessionsync.Emitted, lineCount int) {
+	cursor.Started = cursor.Started || out.Started
+	cursor.Events += out.Written
+	if out.Err == nil {
 		cursor.Line = maxInt(cursor.Line, lineCount)
 		return
 	}
-	blocked := mapped[written].SourceLine
-	for _, item := range mapped[:written] {
-		if item.SourceLine < blocked && item.SourceLine > cursor.Line {
-			cursor.Line = item.SourceLine
-		}
-	}
-	// Lines between the last written event and the blocked one mapped to nothing; they are done too.
-	if blocked-1 > cursor.Line {
-		cursor.Line = blocked - 1
+	if line, ok := sessionsync.Through(mapped, out.Written, func(m *MappedEvent) (int, bool) { return m.SourceLine, true }, nil); ok && line > cursor.Line {
+		cursor.Line = line
 	}
 }
 
@@ -301,8 +253,4 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
 }

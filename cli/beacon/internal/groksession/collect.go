@@ -1,15 +1,12 @@
 package groksession
 
 import (
-	"io"
-	"os"
-	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
-	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -158,25 +155,14 @@ func SyncedMapOptions(sessionID string, statePaths ...string) MapOptions {
 	return opts
 }
 
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "grok-sessions.json")
-}
-
-// SystemStatePath is the cursor file of a system-mode sync (`beacon endpoint grok sync --system`
-// and the install-time backfill), which keeps its cursors beside the system state rather than in
+// CursorFile is the collector's cursor file. A system-mode sync (`beacon endpoint grok sync
+// --system` and the install-time backfill) keeps its cursors beside the system state rather than in
 // one person's home directory.
-func SystemStatePath() string {
-	return filepath.Join(endpointconfig.BaseDir(false), "state", "grok-sessions.json")
-}
-
-var stateFile = sessionsync.StateFile[State]{
-	Name:  "Grok session",
-	New:   func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
-	Valid: func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "grok-sessions.json"},
+	New:           func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
 	Stamp: func(s *State) {
 		if s.Sessions == nil {
 			s.Sessions = map[string]*Cursor{}
@@ -185,59 +171,30 @@ var stateFile = sessionsync.StateFile[State]{
 	},
 }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-func (s *State) agentHostCursor(id string) *AgentHostCursor {
-	if s.AgentHost == nil {
-		s.AgentHost = map[string]*AgentHostCursor{}
-	}
-	c := s.AgentHost[id]
-	if c == nil {
-		c = &AgentHostCursor{}
-		s.AgentHost[id] = c
-	}
-	return c
+// Collected reports whether the cursor has read a Grok Build 1.x session as it is now: one with
+// events written that has not been modified since it was last read in full.
+func (s *State) Collected(ref SessionRef) bool {
+	c := s.Sessions[ref.ID]
+	return c != nil && c.UpdatedAtMS >= ref.ModTimeUnixMS && c.Events > 0
 }
 
-func (s *State) cursor(id string) *Cursor {
-	if s.Sessions == nil {
-		s.Sessions = map[string]*Cursor{}
-	}
-	c := s.Sessions[id]
-	if c == nil {
-		c = &Cursor{}
-		s.Sessions[id] = c
-	}
-	return c
+// AgentHostCollected is Collected for a Grok Build 2.x agent-host session.
+func (s *State) AgentHostCollected(ref AgentHostRef) bool {
+	c := s.AgentHost[ref.ID]
+	return c != nil && c.UpdatedAtMS > 0 && c.UpdatedAtMS >= ref.ModTimeUnixMS
 }
 
 type CollectOptions struct {
+	sessionsync.Options
 	SessionsDir string
 	// AgentHostDir is Grok Build 2.x's agent-host directory; empty is DefaultAgentHostDir. Both it
 	// and SessionsDir are read on every sweep, since a machine that upgraded Grok keeps the
 	// sessions the old layout recorded.
 	AgentHostDir string
-	StatePath    string
-	LogPath      string
-	Write        bool
-	UserMode     bool
-	Print        bool
-	Out          io.Writer
-	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
-	// sessions are not read and their cursors do not move, so a later sync still collects them.
-	// The install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	// guard keeps the sweep from rotating its own output out of the log; CollectOnce sets it.
-	guard *writer.RetentionGuard
 }
 
 type SummaryResult struct {
@@ -266,17 +223,17 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	if err != nil {
 		return summary, err
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	res, err := sessionsync.Sweep[sweepItem, State]{
-		State:     stateFile,
+		State:     CursorFile,
 		StatePath: opts.StatePath,
 		Since:     opts.Since,
 		Modified:  func(item sweepItem) int64 { return item.modTimeMS },
 		Label: func(item sweepItem) string {
 			if item.host != nil {
-				return "Grok session " + item.host.ID
+				return CursorFile.Name + " session " + item.host.ID
 			}
-			return "Grok session " + item.legacy.ID
+			return CursorFile.Name + " session " + item.legacy.ID
 		},
 		Collect: func(state *State, item sweepItem) (bool, error) {
 			if item.host != nil {
@@ -284,7 +241,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 			}
 			return collectSession(store, *item.legacy, state, opts, &summary)
 		},
-		Sink: opts.sink(),
+		Sink: opts.Sink(),
 	}.Run(sweepItems(refs, hostRefs))
 	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
 	return summary, err
@@ -313,10 +270,10 @@ func sweepItems(legacy []SessionRef, host []AgentHostRef) []sweepItem {
 }
 
 func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {
-	cursor := state.agentHostCursor(ref.ID)
-	if cursor.UpdatedAtMS > 0 && cursor.UpdatedAtMS >= ref.ModTimeUnixMS {
+	if state.AgentHostCollected(ref) {
 		return false, nil
 	}
+	cursor := sessionsync.Cursor(&state.AgentHost, ref.ID)
 	data, err := store.Read(ref)
 	if err != nil {
 		return false, err
@@ -344,14 +301,12 @@ func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *Sta
 		Rewrites:      cursor.TranscriptRewrites,
 		Now:           time.Now(),
 	})
-	for written, item := range mapped {
-		if err := opts.sink().Emit(item.Event); err != nil {
-			commitAgentHost(cursor, mapped, written)
-			return written > 0, err
-		}
-		summary.EventsEmitted++
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	summary.EventsEmitted += out.Written
+	commitAgentHost(cursor, mapped, out.Written)
+	if out.Err != nil {
+		return out.Written > 0, out.Err
 	}
-	commitAgentHost(cursor, mapped, len(mapped))
 	// Every record has been mapped and every event written, so the cursor also passes the records
 	// that mapped to nothing (an empty message), which would otherwise be read again next sweep;
 	// but not the records held back for a turn usage.json does not have yet. While any are, or
@@ -371,25 +326,24 @@ func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *Sta
 // for a legacy session: a transcript record counts as collected only once all of its events were
 // written, a turn's usage once its event was.
 func commitAgentHost(cursor *AgentHostCursor, mapped []MappedEvent, written int) {
-	blocked := 0
-	for _, item := range mapped[written:] {
-		if item.SourceKind == SourceTranscript && (blocked == 0 || item.SourceLine < blocked) {
-			blocked = item.SourceLine
-		}
-	}
 	for _, item := range mapped[:written] {
 		switch item.SourceKind {
 		case SourceSession:
 			cursor.Started = true
-		case SourceTranscript:
-			if (blocked == 0 || item.SourceLine < blocked) && item.SourceLine > cursor.TranscriptOrder {
-				cursor.TranscriptOrder = item.SourceLine
-			}
 		case SourceUsage:
 			cursor.UsageTurns = append(cursor.UsageTurns, item.TurnKey)
 		}
 	}
+	if order, ok := sessionsync.Through(mapped, written, sourcePosition(SourceTranscript), nil); ok && order > cursor.TranscriptOrder {
+		cursor.TranscriptOrder = order
+	}
 	cursor.Events += written
+}
+
+// sourcePosition is the position of an event mapped from a record of kind, for sessionsync.Through:
+// each of a session's files is a cursor of its own.
+func sourcePosition(kind SourceKind) func(*MappedEvent) (int, bool) {
+	return func(m *MappedEvent) (int, bool) { return m.SourceLine, m.SourceKind == kind }
 }
 
 // Progress reports how many of the Grok sessions in sessionsDir and agentHostDir (empty for their
@@ -417,12 +371,12 @@ func Progress(sessionsDir, agentHostDir, statePath string) (collected, total int
 		return 0, total, err
 	}
 	for _, ref := range refs {
-		if cursor := state.Sessions[ref.ID]; cursor != nil && cursor.UpdatedAtMS >= ref.ModTimeUnixMS && cursor.Events > 0 {
+		if state.Collected(ref) {
 			collected++
 		}
 	}
 	for _, ref := range hostRefs {
-		if cursor := state.AgentHost[ref.ID]; cursor != nil && cursor.UpdatedAtMS > 0 && cursor.UpdatedAtMS >= ref.ModTimeUnixMS {
+		if state.AgentHostCollected(ref) {
 			collected++
 		}
 	}
@@ -430,10 +384,10 @@ func Progress(sessionsDir, agentHostDir, statePath string) (collected, total int
 }
 
 func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {
-	cursor := state.cursor(ref.ID)
-	if cursor.UpdatedAtMS >= ref.ModTimeUnixMS && cursor.Events > 0 {
+	if state.Collected(ref) {
 		return false, nil
 	}
+	cursor := sessionsync.Cursor(&state.Sessions, ref.ID)
 	data, stats, err := store.Read(ref)
 	summary.MalformedLines += stats.Malformed
 	if err != nil {
@@ -499,16 +453,12 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		}
 		return false, nil
 	}
-	written := 0
-	for _, item := range mapped {
-		if err := opts.sink().Emit(item.Event); err != nil {
-			commit(cursor, mapped, written, m.lifecycleDecided)
-			return true, err
-		}
-		written++
-		summary.EventsEmitted++
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	summary.EventsEmitted += out.Written
+	commit(cursor, mapped, out.Written, m.lifecycleDecided)
+	if out.Err != nil {
+		return true, out.Err
 	}
-	commit(cursor, mapped, written, m.lifecycleDecided)
 	if settled {
 		cursor.UpdatedAtMS = ref.ModTimeUnixMS
 	}
@@ -528,17 +478,10 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 // with an unwritten event. A row left out because updates.jsonl reports it is then never decided
 // again, as it would be once a rewrite of updates.jsonl took the report away.
 func commit(cursor *Cursor, mapped []MappedEvent, written, lifecycleDecided int) {
-	blocked := map[SourceKind]int{}
-	for _, item := range mapped[written:] {
-		if line, seen := blocked[item.SourceKind]; !seen || item.SourceLine < line {
-			blocked[item.SourceKind] = item.SourceLine
-		}
-	}
 	for _, item := range mapped[:written] {
 		switch item.SourceKind {
 		case SourceSession:
 			cursor.Started = true
-			continue
 		case SourceChat:
 			if cursor.Conversation == "" {
 				cursor.Conversation = ConversationChat
@@ -551,33 +494,22 @@ func commit(cursor *Cursor, mapped []MappedEvent, written, lifecycleDecided int)
 				cursor.reportTurn(item.TurnKey, item.TurnAt)
 			}
 		}
-		if line, seen := blocked[item.SourceKind]; seen && item.SourceLine >= line {
-			continue
-		}
-		switch item.SourceKind {
-		case SourceChat:
-			if item.SourceLine > cursor.ChatLine {
-				cursor.ChatLine = item.SourceLine
-			}
-		case SourceLifecycle:
-			if item.SourceLine > cursor.LifecycleLine {
-				cursor.LifecycleLine = item.SourceLine
-			}
-		case SourceUpdates:
-			if item.SourceLine > cursor.UpdatesLine {
-				cursor.UpdatesLine = item.SourceLine
-			}
+	}
+	for _, file := range []struct {
+		kind SourceKind
+		line *int
+	}{{SourceChat, &cursor.ChatLine}, {SourceLifecycle, &cursor.LifecycleLine}, {SourceUpdates, &cursor.UpdatesLine}} {
+		if line, ok := sessionsync.Through(mapped, written, sourcePosition(file.kind), nil); ok && line > *file.line {
+			*file.line = line
 		}
 	}
-	if line, seen := blocked[SourceLifecycle]; seen && line-1 < lifecycleDecided {
-		lifecycleDecided = line - 1
+	for _, item := range mapped[written:] {
+		if item.SourceKind == SourceLifecycle && item.SourceLine-1 < lifecycleDecided {
+			lifecycleDecided = item.SourceLine - 1
+		}
 	}
 	if lifecycleDecided > cursor.LifecycleLine {
 		cursor.LifecycleLine = lifecycleDecided
 	}
 	cursor.Events += written
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
 }

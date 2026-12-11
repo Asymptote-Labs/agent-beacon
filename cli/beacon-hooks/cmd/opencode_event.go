@@ -6,8 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 	"github.com/spf13/cobra"
 )
 
@@ -37,8 +38,8 @@ func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []no
 func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform string) []normalizedEvent {
 	eventType := getFirstStr(input, "type", "event_type", "hook")
 	event := opencodeBaseEvent(input, sessionID, platform)
-	one := func(action, category, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent {
-		return []normalizedEvent{{action: action, category: category, severity: severity, message: message, event: ev}}
+	one := func(action, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent {
+		return []normalizedEvent{{action: action, severity: severity, message: message, event: ev}}
 	}
 
 	switch eventType {
@@ -53,21 +54,17 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 			}
 			event.Prompt.ID = id
 		}
-		events := one("prompt.submitted", "prompt", "info", "Prompt submitted to "+platform, event)
+		events := one("prompt.submitted", "info", "Prompt submitted to "+platform, event)
 		if link, ok := handoffLinkEvent(event, opencodePromptText(input)); ok {
 			events = append(events, link)
 		}
 		return events
 	case "tool.execute.before":
-		setOpencodeTool(event, input, false, platform)
-		return one("tool.invoked", "tool", "info", platform+" tool invoked", event)
+		setOpencodeTool(event, input, false, false, platform)
+		return one("tool.invoked", "info", platform+" tool invoked", event)
 	case "tool.execute.after":
-		setOpencodeTool(event, input, true, platform)
-		action, category := opencodeToolAction(input)
-		if action == "file.modified" && event.File == nil {
-			action, category = "tool.completed", "tool"
-		}
-		events := one(action, category, "info", opencodeToolMessage(action, platform), event)
+		class := opencodeToolClass(event, setOpencodeTool(event, input, true, false, platform), platform)
+		events := one(class.Action, string(class.Severity), class.Message, event)
 		return append(events, opencodeFileMutationEvents(input, event, platform)...)
 	case "message.updated":
 		info := firstMap(input, "message_info", "info")
@@ -79,11 +76,13 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 			return nil
 		}
 		setOpencodeAssistant(event, info)
+		// The completion carries the request's usage, not the answer (the text parts are recorded
+		// as agent.message); the action table files it under the session, as EventKind reads it.
 		severity := "info"
 		if firstMap(info, "error") != nil {
 			severity = "high"
 		}
-		return one("agent.response.completed", "session", severity, platform+" assistant response completed", event)
+		return one("agent.response.completed", severity, platform+" assistant response completed", event)
 	case "message.part.updated":
 		part := firstMap(input, "part")
 		if len(part) == 0 {
@@ -91,37 +90,37 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 		}
 		return opencodePartEvents(event, part, platform)
 	case "session.created":
-		return one("session.started", "session", "info", platform+" session started", event)
+		return one("session.started", "info", platform+" session started", event)
 	case "session.deleted":
-		return one("session.ended", "session", "info", platform+" session deleted", event)
+		return one("session.ended", "info", platform+" session deleted", event)
 	case "session.status":
 		status := firstMap(opencodeProperties(input), "status")
 		statusType := getFirstStr(status, "type")
 		switch statusType {
 		case "idle":
-			return one("session.status", "session", "info", platform+" session idle", event)
+			return one("session.status", "info", platform+" session idle", event)
 		case "retry":
 			event.Error = &asymptoteobserve.ErrorInfo{Type: "retry"}
-			return one("model.retry", "session", "medium", platform+" model retry", event)
+			return one("model.retry", "medium", platform+" model retry", event)
 		default:
-			return one("session.status", "session", "info", platform+" session "+asymptoteobserve.FirstNonEmpty(statusType, "status updated"), event)
+			return one("session.status", "info", platform+" session "+asymptoteobserve.FirstNonEmpty(statusType, "status updated"), event)
 		}
 	case "session.idle":
-		return one("session.status", "session", "info", platform+" session idle", event)
+		return one("session.status", "info", platform+" session idle", event)
 	case "session.error":
 		errorInfo := firstMap(opencodeProperties(input), "error")
 		if len(errorInfo) > 0 {
 			event.Error = &asymptoteobserve.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(getFirstStr(errorInfo, "name", "type"), "session_error")}
 		}
-		return one("session.error", "session", "high", platform+" session error", event)
+		return one("session.error", "high", platform+" session error", event)
 	case "session.diff":
 		return opencodeDiffEvents(input, event, platform)
 	case "command.execute.before":
 		setOpencodeCommand(event, opencodeCommand(input))
-		return one("command.invoked", "command", "info", platform+" command invoked", event)
+		return one("command.invoked", "info", platform+" command invoked", event)
 	case "command.executed":
 		setOpencodeCommand(event, opencodeCommand(input))
-		return one("command.executed", "command", "info", platform+" command executed", event)
+		return one("command.executed", "info", platform+" command executed", event)
 	case "permission.asked", "permission.v2.asked":
 		properties := opencodeProperties(input)
 		action := setEventApproval(event, asymptoteobserve.ApprovalDecisionRequested, getFirstStr(properties, "permission"))
@@ -129,7 +128,7 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 			event.Tool = &asymptoteobserve.ToolInfo{Name: tool}
 		}
 		setOpencodePermissionCorrelation(event, properties)
-		return one(action, "approval", "info", platform+" permission requested", event)
+		return one(action, "info", platform+" permission requested", event)
 	case "permission.replied", "permission.updated", "permission.v2.replied":
 		properties := opencodeProperties(input)
 		decision := strings.TrimSpace(opencodeDecision(input))
@@ -141,7 +140,7 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 			event.Tool = &asymptoteobserve.ToolInfo{Name: tool}
 		}
 		setOpencodePermissionCorrelation(event, properties)
-		return one(action, "approval", "info", platform+" permission "+decision, event)
+		return one(action, "info", platform+" permission "+decision, event)
 	default:
 		return nil
 	}
@@ -199,7 +198,7 @@ func opencodeModel(input map[string]interface{}) string {
 		return model
 	}
 	if provider, model := getFirstStr(input, "providerID", "provider_id"), getFirstStr(input, "modelID", "model_id"); provider != "" && model != "" {
-		return provider + "/" + model
+		return asymptoteobserve.JoinModelProvider(provider, model)
 	}
 	model, _ := input["model_info"].(map[string]interface{})
 	if model == nil {
@@ -215,20 +214,22 @@ func opencodeModel(input map[string]interface{}) string {
 		provider = asymptoteobserve.FirstNonEmpty(provider, getFirstStr(nested, "providerID", "provider_id", "provider"))
 		name = getFirstStr(nested, "modelID", "model_id", "id", "name")
 	}
-	if provider != "" && name != "" {
-		return provider + "/" + name
+	if name == "" {
+		return ""
 	}
-	return name
+	return asymptoteobserve.JoinModelProvider(provider, name)
 }
 
 // setOpencodeTool records an opencode tool call on event: the blocks its name, arguments and
-// output spell, the execute_tool gen_ai block, and, once it completed, the diff of a file edit or
-// the result of a shell command.
-func setOpencodeTool(event *asymptoteobserve.Event, input map[string]interface{}, completed bool, platform string) {
+// output spell, the execute_tool gen_ai block, and, once it completed, the diff of a file edit (not
+// for a call that failed, which changed nothing) or the result of a shell command. It returns the
+// call's class under platform's table (toolclass.OpenCode, worded for Kilo when Kilo's plugin
+// reported it), as it would be had it not failed.
+func setOpencodeTool(event *asymptoteobserve.Event, input map[string]interface{}, completed, failed bool, platform string) toolclass.Class {
 	toolName := opencodeToolName(input)
 	toolInput := firstMap(input, "tool_input", "toolInput")
 	toolResponse := firstMap(input, "tool_response", "toolResponse")
-	tool := toolEventWithResponse(toolName, toolInput, toolResponse)
+	tool, class := classifiedToolEvent(hookToolTable(platform), toolName, toolInput, toolResponse)
 	call := &asymptoteobserve.GenAIToolCallInfo{}
 	if len(toolInput) > 0 {
 		call.Arguments = toolInput
@@ -253,8 +254,7 @@ func setOpencodeTool(event *asymptoteobserve.Event, input map[string]interface{}
 	}
 
 	if path := opencodeToolPath(toolInput); path != "" {
-		operation := opencodeFileOperation(toolName)
-		if operation == "" {
+		if !class.Kind.IsFile() {
 			tool.File = nil
 			if tool.Tool != nil {
 				tool.Tool.Path = ""
@@ -262,7 +262,7 @@ func setOpencodeTool(event *asymptoteobserve.Event, input map[string]interface{}
 		} else {
 			tool.File = &asymptoteobserve.FileInfo{
 				Path:      path,
-				Operation: operation,
+				Operation: class.Kind.FileOperation(),
 				Language:  strings.TrimPrefix(filepath.Ext(path), "."),
 			}
 			if tool.Tool == nil {
@@ -273,8 +273,7 @@ func setOpencodeTool(event *asymptoteobserve.Event, input map[string]interface{}
 	}
 
 	if completed {
-		action, _ := opencodeToolAction(input)
-		if action == "file.modified" {
+		if class.Kind.WritesFile() && !failed {
 			path := opencodeToolPath(toolInput)
 			diffText := hookdiff.FromToolResponse(toolName, toolInput, toolResponse)
 			if diffText == "" {
@@ -282,10 +281,10 @@ func setOpencodeTool(event *asymptoteobserve.Event, input map[string]interface{}
 			}
 			if path != "" {
 				setDiff(tool, path, diffText)
-				tool.File.Operation = opencodeFileOperation(toolName)
+				tool.File.Operation = class.Kind.FileOperation()
 			}
 		}
-		if action == "command.executed" {
+		if class.Kind == toolclass.Command {
 			command := &asymptoteobserve.CommandInfo{Command: normalizeToolString(asymptoteobserve.ToolCommandLine(toolName, toolInput))}
 			if output, ok := toolResponse["output"].(string); ok {
 				command.Output = output
@@ -303,10 +302,11 @@ func setOpencodeTool(event *asymptoteobserve.Event, input map[string]interface{}
 	}
 	if tool.Content == nil {
 		if encoded, err := json.Marshal(map[string]interface{}{"input": toolInput, "response": toolResponse}); err == nil && len(encoded) > 0 {
-			tool.Content = retainedContent(string(encoded))
+			tool.Content = asymptoteobserve.ContentMarker(string(encoded))
 		}
 	}
 	overlayEvent(event, tool)
+	return class
 }
 
 func opencodeCommand(input map[string]interface{}) string {
@@ -344,50 +344,15 @@ func opencodeDecision(input map[string]interface{}) string {
 	return getFirstStr(properties, "decision", "status", "reply")
 }
 
-func opencodeToolAction(input map[string]interface{}) (string, string) {
-	name := strings.ToLower(opencodeToolName(input))
-	switch {
-	case toolNameHasToken(name, "mcp"):
-		return "mcp.tool_invoked", "mcp"
-	case toolNameHasToken(name, "bash") || toolNameHasToken(name, "shell") || toolNameHasToken(name, "terminal") || name == "powershell":
-		return "command.executed", "command"
-	case toolNameHasToken(name, "read"):
-		return "file.read", "file"
-	case toolNameHasToken(name, "edit") || toolNameHasToken(name, "write") || toolNameHasToken(name, "patch") || toolNameHasToken(name, "create") || name == "applypatch" || name == "multiedit":
-		return "file.modified", "file"
-	default:
-		return "tool.completed", "tool"
+// opencodeToolClass is the class an opencode tool event is recorded under: a file kind that names
+// no file is a plain tool, since a file action with no file is a row every file-scoped query
+// matches and none can explain. platform is the runtime whose plugin reported the call, so a Kilo
+// call keeps saying Kilo in its message.
+func opencodeToolClass(event *asymptoteobserve.Event, class toolclass.Class, platform string) toolclass.Class {
+	if class.Kind.IsFile() && event.File == nil {
+		return hookToolTable(platform).Of(toolclass.Tool, class.Failed)
 	}
-}
-
-func opencodeFileOperation(name string) string {
-	switch {
-	case toolNameHasToken(name, "read"), toolNameHasToken(name, "view"), toolNameHasToken(name, "list"):
-		return "read"
-	case toolNameHasToken(name, "write"), toolNameHasToken(name, "create"):
-		return "create"
-	case toolNameHasToken(name, "edit"), toolNameHasToken(name, "patch"), strings.EqualFold(name, "applypatch"), strings.EqualFold(name, "multiedit"):
-		return "modify"
-	default:
-		return ""
-	}
-}
-
-// opencodeToolMessage is the message of an opencode tool call's completion, worded for the
-// platform whose plugin reported it (opencode or kilo).
-func opencodeToolMessage(action, platform string) string {
-	switch action {
-	case "command.executed":
-		return platform + " shell command executed"
-	case "file.read":
-		return platform + " file read"
-	case "file.modified":
-		return platform + " file modified"
-	case "mcp.tool_invoked":
-		return platform + " MCP tool executed"
-	default:
-		return platform + " tool completed"
-	}
+	return class
 }
 
 func opencodeToolPath(input map[string]interface{}) string {
@@ -419,89 +384,41 @@ func setOpencodeAssistant(event *asymptoteobserve.Event, info map[string]interfa
 }
 
 // opencodeUsage is an opencode message's token counts and cost as gen_ai.usage, or nil when it
-// reports none.
+// reports none. A live event's count with no total is the current runtime's shape, so output is
+// read with legacyWithoutTotal false (asymptoteobserve.OpenCodeOutputTokens).
 func opencodeUsage(input map[string]interface{}) *asymptoteobserve.GenAIUsageInfo {
 	tokens := firstMap(input, "tokens")
-	usage := &asymptoteobserve.GenAIUsageInfo{}
-	count := func(value int) *int64 {
-		v := int64(value)
-		return &v
-	}
-	if value, ok := jsonInt(tokens["input"]); ok {
-		usage.InputTokens = count(value)
-	}
 	cache := firstMap(tokens, "cache")
-	output, hasOutput := jsonInt(tokens["output"])
-	reasoning, hasReasoning := jsonInt(tokens["reasoning"])
-	if hasOutput || hasReasoning {
-		usage.OutputTokens = count(opencodeOutputTokens(tokens, cache, output, reasoning))
+	count := func(m map[string]interface{}, key string) int64 {
+		value, _ := jsonInt(m[key])
+		return int64(value)
 	}
-	if hasReasoning {
-		usage.Reasoning = &asymptoteobserve.GenAIUsageReasoningInfo{OutputTokens: count(reasoning)}
-	}
-	if value, ok := jsonInt(cache["read"]); ok {
-		usage.CacheRead = &asymptoteobserve.GenAIUsageCacheReadInfo{InputTokens: count(value)}
-	}
-	if value, ok := jsonInt(cache["write"]); ok {
-		usage.CacheCreation = &asymptoteobserve.GenAIUsageCacheCreationInfo{InputTokens: count(value)}
-	}
-	if value, ok := jsonFloat(input["cost"]); ok {
-		usage.CostUSD = &value
-	}
-	if *usage == (asymptoteobserve.GenAIUsageInfo{}) {
-		return nil
-	}
-	return usage
-}
-
-// opencodeOutputTokens returns gen_ai output_tokens for an OpenCode tokens
-// object. gen_ai.usage counts reasoning inside output_tokens, with
-// reasoning.output_tokens as the subset, and totals leave the subset out so
-// it is counted once. OpenCode has stored output both ways. Since v1.3.16 its
-// getUsage (packages/opencode/src/session/session.ts) sets output to the
-// provider's outputTokens minus reasoningTokens, and the 2.x runtime stores
-// visibleOutputTokens, so reasoning has to be added back or it drops out of
-// every total. Earlier releases stored outputTokens whole, which already
-// holds reasoning, so adding it again would count it twice.
-//
-// tokens.total settles which shape a message has: OpenCode copies the
-// provider's total, which is the full input side plus every output token, so
-// it reaches input + cache + output + reasoning only when output left
-// reasoning out. A reasoning count above output can only mean the same.
-// 2.x step events carry no total at all. Releases before v1.1.57 (February
-// 2026) did not either, but a live event is far more likely to come from the
-// current runtime, so a missing total is taken as the current shape. The poll
-// backfill (cli/beacon/internal/opencodesession) makes the same call, except
-// that a stored 1.x message without a total is from those early releases; it
-// reads 2.x's session_message rows as the current shape.
-func opencodeOutputTokens(tokens, cache map[string]interface{}, output, reasoning int) int {
-	if reasoning <= 0 {
-		return output
-	}
-	if reasoning > output {
-		return output + reasoning
-	}
-	total, ok := jsonInt(tokens["total"])
-	if !ok || total <= 0 {
-		return output + reasoning
-	}
-	input, _ := jsonInt(tokens["input"])
-	cacheRead, _ := jsonInt(cache["read"])
-	cacheWrite, _ := jsonInt(cache["write"])
-	if total >= input+cacheRead+cacheWrite+output+reasoning {
-		return output + reasoning
-	}
-	return output
+	cost, _ := jsonFloat(input["cost"])
+	return asymptoteobserve.OpenCodeUsage(asymptoteobserve.OpenCodeTokens{
+		Input:      count(tokens, "input"),
+		Output:     count(tokens, "output"),
+		Reasoning:  count(tokens, "reasoning"),
+		CacheRead:  count(cache, "read"),
+		CacheWrite: count(cache, "write"),
+		Total:      count(tokens, "total"),
+	}, cost, false)
 }
 
 func opencodePartEvents(base *asymptoteobserve.Event, part map[string]interface{}, platform string) []normalizedEvent {
 	if len(part) == 0 {
 		return nil
 	}
-	event := cloneEvent(base)
+	event := new(asymptoteobserve.CloneEvent(*base))
 	partType := getFirstStr(part, "type")
 	switch partType {
-	case "text", "reasoning":
+	case "text":
+		text := getFirstStr(part, "text")
+		event.GenAI = nil
+		if reply := assistantMessageEvent(event, text); reply.action != "" {
+			return []normalizedEvent{reply}
+		}
+		return nil
+	case "reasoning":
 		text := getFirstStr(part, "text")
 		if text == "" {
 			return nil
@@ -511,11 +428,7 @@ func opencodePartEvents(base *asymptoteobserve.Event, part map[string]interface{
 			"role":  "assistant",
 			"parts": []interface{}{map[string]interface{}{"type": partType, "content": text}},
 		}}, text)
-		action, message := "agent.response", platform+" assistant response captured"
-		if partType == "reasoning" {
-			action, message = "agent.reasoning", platform+" agent reasoning captured"
-		}
-		return []normalizedEvent{{action: action, category: "session", severity: "info", message: message, event: event}}
+		return []normalizedEvent{{action: "agent.reasoning", severity: "info", message: platform + " agent reasoning captured", event: event}}
 	case "tool":
 		state := firstMap(part, "state")
 		status := getFirstStr(state, "status")
@@ -543,24 +456,23 @@ func opencodePartEvents(base *asymptoteobserve.Event, part map[string]interface{
 				toolPayload["duration_ms"] = end - start
 			}
 		}
-		setOpencodeTool(event, toolPayload, true, platform)
-		if status == "error" {
+		failed := status == "error"
+		class := setOpencodeTool(event, toolPayload, true, failed, platform)
+		if failed {
 			errText := getFirstStr(state, "error")
 			event.Error = &asymptoteobserve.ErrorInfo{Type: "tool_error"}
 			if errText != "" {
 				addRaw(event, map[string]interface{}{platform + "_tool_error": errText})
-				event.Content = retainedContent(errText)
+				event.Content = asymptoteobserve.ContentMarker(errText)
 			}
-			return []normalizedEvent{{action: "tool.failed", category: "tool", severity: "high", message: platform + " tool failed", event: event}}
+			class = hookToolTable(platform).Of(class.Kind, true)
+			return []normalizedEvent{{action: class.Action, severity: string(class.Severity), message: class.Message, event: event}}
 		}
-		action, category := opencodeToolAction(toolPayload)
-		if action == "file.modified" && event.File == nil {
-			action, category = "tool.completed", "tool"
-		}
-		return []normalizedEvent{{action: action, category: category, severity: "info", message: opencodeToolMessage(action, platform), event: event}}
+		class = opencodeToolClass(event, class, platform)
+		return []normalizedEvent{{action: class.Action, severity: string(class.Severity), message: class.Message, event: event}}
 	case "retry":
 		event.Error = &asymptoteobserve.ErrorInfo{Type: "model_retry"}
-		return []normalizedEvent{{action: "model.retry", category: "session", severity: "medium", message: platform + " model retry", event: event}}
+		return []normalizedEvent{{action: "model.retry", severity: "medium", message: platform + " model retry", event: event}}
 	default:
 		return nil
 	}
@@ -593,10 +505,10 @@ func opencodeDiffEvents(input map[string]interface{}, base *asymptoteobserve.Eve
 		if before != "" || after != "" {
 			diffText = fmt.Sprintf("--- before\n%s\n+++ after\n%s", before, after)
 		}
-		event := cloneEvent(base)
+		event := new(asymptoteobserve.CloneEvent(*base))
 		setDiff(event, path, diffText)
 		events = append(events, normalizedEvent{
-			action: "file.modified", category: "file", severity: "info",
+			action: "file.modified", severity: "info",
 			message: platform + " session diff observed", event: event,
 		})
 	}
@@ -622,7 +534,7 @@ func opencodeFileMutationEvents(input map[string]interface{}, base *asymptoteobs
 		if path == "" {
 			continue
 		}
-		event := cloneEvent(base)
+		event := new(asymptoteobserve.CloneEvent(*base))
 		event.Command = nil
 		event.File = &asymptoteobserve.FileInfo{
 			Path:      path,
@@ -630,7 +542,7 @@ func opencodeFileMutationEvents(input map[string]interface{}, base *asymptoteobs
 			Language:  strings.TrimPrefix(filepath.Ext(path), "."),
 		}
 		events = append(events, normalizedEvent{
-			action: "file.modified", category: "file", severity: "info",
+			action: "file.modified", severity: "info",
 			message: platform + " file " + operation + " observed", event: event,
 		})
 	}

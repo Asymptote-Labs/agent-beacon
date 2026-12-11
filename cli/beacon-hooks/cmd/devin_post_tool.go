@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
 )
 
 // devinExecHeaderPrefix is the header Devin CLI prepends to formatted shell exec outputs.
@@ -23,9 +23,27 @@ var devinExecExitLine = sync.OnceValue(func() *regexp.Regexp {
 	return regexp.MustCompile(`(?:\r?\n|^)Exit code:\s*(-?\d+)$`)
 })
 
+// devinExecExitCode is the exit code Devin CLI appended to a shell exec output, if the output is
+// one: Devin sets success: true even when the command exits non-zero, and reports the exit only in
+// this trailing line.
+func devinExecExitCode(output string) (int, bool) {
+	trimmed := strings.TrimRight(output, " \t\r\n")
+	if !strings.HasPrefix(trimmed, devinExecHeaderPrefix) {
+		return 0, false
+	}
+	match := devinExecExitLine().FindStringSubmatch(trimmed)
+	if match == nil {
+		return 0, false
+	}
+	code, err := strconv.Atoi(match[1])
+	return code, err == nil
+}
+
 // devinToolFailed reports whether a Devin PostToolUse tool_response says the tool call failed.
 // Devin reports failures inside tool_response (success: false or a non-empty error string) rather
-// than as a separate PostToolUseFailure event.
+// than as a separate PostToolUseFailure event, and a shell command that exited non-zero only by
+// its exit line. It is the failure Devin's session sync reads from its own store, so the hook and
+// the sync record a failed call as the same action.
 func devinToolFailed(toolResponse map[string]interface{}) bool {
 	if toolResponse == nil {
 		return false
@@ -33,73 +51,60 @@ func devinToolFailed(toolResponse map[string]interface{}) bool {
 	if success, ok := toolResponse["success"].(bool); ok && !success {
 		return true
 	}
-	return getFirstStr(toolResponse, "error") != ""
+	if getFirstStr(toolResponse, "error") != "" {
+		return true
+	}
+	code, ok := devinExecExitCode(getFirstStr(toolResponse, "output"))
+	return ok && code != 0
 }
 
-// applyDevinExecResult maps Devin CLI's exec PostToolUse tool_response onto the command field and
-// reports whether the command failed (non-zero exit code or tool_response failure).
+// applyDevinExecResult records Devin CLI's exec result on event: the command's output and the exit
+// code Devin appended to it.
 //
-// Devin sends tool_response as {"success": bool, "output": string, "error": string|null}. Even when
-// a shell command exits non-zero, Devin sets success: true and appends "\nExit code: N" to output.
-// Keeping the full output in command.output gives rules (and the writer's >4 KB Excerpter) every
-// byte the model received, and parsing the trailing Exit code line records command.exit_code and
-// raises severity to high on non-zero exit.
-func applyDevinExecResult(event *asymptoteobserve.Event, toolName string, toolResponse map[string]interface{}) bool {
+// Devin sends tool_response as {"success": bool, "output": string, "error": string|null}. Keeping the
+// full output in command.output gives rules (and the writer's >4 KB Excerpter) every byte the model
+// received.
+func applyDevinExecResult(event *asymptoteobserve.Event, toolName string, toolResponse map[string]interface{}) {
 	if !strings.EqualFold(strings.TrimSpace(toolName), "exec") || toolResponse == nil {
-		return false
+		return
 	}
 	output := getFirstStr(toolResponse, "output")
 	if output == "" {
 		output = getFirstStr(toolResponse, "error")
 	}
-	exitCode := 0
-	hasExit := false
-	if trimmed := strings.TrimRight(output, " \t\r\n"); strings.HasPrefix(trimmed, devinExecHeaderPrefix) {
-		if match := devinExecExitLine().FindStringSubmatch(trimmed); match != nil {
-			if code, err := strconv.Atoi(match[1]); err == nil {
-				exitCode, hasExit = code, true
-			}
-		}
-	}
-	if hasExit {
-		commandOf(event).ExitCode = &exitCode
+	if code, ok := devinExecExitCode(output); ok {
+		commandOf(event).ExitCode = &code
 	}
 	if output != "" {
 		commandOf(event).Output = output
 		if event.Content == nil {
-			event.Content = retainedContent(output)
+			event.Content = asymptoteobserve.ContentMarker(output)
 		}
 	}
-	return (hasExit && exitCode != 0) || devinToolFailed(toolResponse)
 }
 
-// devinEditDiff builds a diff for Devin's edit tool with surrounding cat -n snippet context when
-// tool_response.output carries one, falling back to diff.FromToolResponse otherwise.
-func devinEditDiff(toolName, filePath string, toolInput, toolResponse map[string]interface{}) string {
-	if strings.EqualFold(toolName, "edit") && toolResponse != nil {
-		if output := getFirstStr(toolResponse, "output"); output != "" {
-			oldStr := getFirstStr(toolInput, "old_string", "oldString", "old_str")
-			newStr := getFirstStr(toolInput, "new_string", "newString", "new_str")
-			if d := diff.FromDevinEdit(filePath, oldStr, newStr, output); d != "" {
-				return d
-			}
-		}
-	}
-	return diff.FromToolResponse(toolName, toolInput, toolResponse)
-}
-
-// devinEditResult is what a Devin edit event carries beyond the edit itself: the tool's result as
-// gen_ai.tool.call.result, when Devin returned a file snippet to the model in tool_response.output,
-// so the tool result stays linked to the call. It is nil for any other call.
-func devinEditResult(toolName string, toolResponse map[string]interface{}) *asymptoteobserve.Event {
+// devinEditDiff builds the diff of a Devin edit, keeping the surrounding cat -n snippet context
+// when tool_response.output carries one and falling back to diff.FromToolResponse otherwise, and
+// what the edit event carries beyond the diff: the tool's result as gen_ai.tool.call.result when
+// Devin returned a file snippet to the model, so the tool result stays linked to the call.
+func devinEditDiff(toolName, filePath string, toolInput, toolResponse map[string]interface{}) (string, *asymptoteobserve.Event) {
 	if !strings.EqualFold(toolName, "edit") || toolResponse == nil {
-		return nil
+		return diff.FromToolResponse(toolName, toolInput, toolResponse), nil
 	}
-	if !diff.HasDevinEditSnippet(getFirstStr(toolResponse, "output")) {
-		return nil
+	output := getFirstStr(toolResponse, "output")
+	var extra *asymptoteobserve.Event
+	if diff.HasDevinEditSnippet(output) {
+		extra = &asymptoteobserve.Event{GenAI: &asymptoteobserve.GenAIInfo{
+			Operation: &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"},
+			Tool:      &asymptoteobserve.GenAIToolInfo{Name: toolName, Call: &asymptoteobserve.GenAIToolCallInfo{Result: toolResponse}},
+		}}
 	}
-	return &asymptoteobserve.Event{GenAI: &asymptoteobserve.GenAIInfo{
-		Operation: &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"},
-		Tool:      &asymptoteobserve.GenAIToolInfo{Name: toolName, Call: &asymptoteobserve.GenAIToolCallInfo{Result: toolResponse}},
-	}}
+	if output != "" {
+		oldStr := getFirstStr(toolInput, "old_string", "oldString", "old_str")
+		newStr := getFirstStr(toolInput, "new_string", "newString", "new_str")
+		if d := diff.FromDevinEdit(filePath, oldStr, newStr, output); d != "" {
+			return d, extra
+		}
+	}
+	return diff.FromToolResponse(toolName, toolInput, toolResponse), extra
 }

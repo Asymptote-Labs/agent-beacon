@@ -3,12 +3,15 @@ package hermessession
 import (
 	"database/sql"
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"path/filepath"
 	"testing"
 )
 
 // Hermes registers MCP calls as mcp__<server>__<tool>. These names
-// must take precedence over the generic shell/file name heuristics.
+// must take precedence over the generic shell/file name heuristics, and
+// split into the server and tool as every runtime's mcp__ names do.
 func TestMapSessionKeepsMCPToolsOutOfCommandAndFileEvents(t *testing.T) {
 	for _, name := range []string{
 		"mcp__github__list_issues", "mcp__github__search_repositories",
@@ -31,8 +34,9 @@ func TestMapSessionKeepsMCPToolsOutOfCommandAndFileEvents(t *testing.T) {
 				{ID: 2, SessionID: "mcp-session", Role: "tool", TimestampMS: 3000, ToolCallID: "call_mcp", ToolName: name, Content: `{"content":"result"}`},
 			}, &Cursor{Started: true})
 			ev := findMappedAction(t, mapped, "mcp.tool_invoked")
-			if ev.MCP == nil || ev.MCP.Tool != name {
-				t.Fatalf("MCP = %#v, want tool %q", ev.MCP, name)
+			server, tool, _ := asymptoteobserve.SplitMCPToolName(name)
+			if ev.MCP == nil || ev.MCP.Server != server || ev.MCP.Tool != tool {
+				t.Fatalf("MCP = %#v, want %s/%s", ev.MCP, server, tool)
 			}
 			if ev.File != nil || ev.Command != nil {
 				t.Fatalf("MCP event acquired file/command fields: %#v", ev)
@@ -59,7 +63,7 @@ func TestCollectOnceEmitsMCPFromHermesStateDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	summary, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true}, DBPath: dbPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +72,7 @@ func TestCollectOnceEmitsMCPFromHermesStateDB(t *testing.T) {
 	}
 	events := readEvents(t, logPath)
 	ev := findAction(t, events, "mcp.tool_invoked")
-	if ev.MCP == nil || ev.MCP.Tool != "mcp__github__list_issues" {
+	if ev.MCP == nil || ev.MCP.Server != "github" || ev.MCP.Tool != "list_issues" {
 		t.Fatalf("MCP = %#v", ev.MCP)
 	}
 	for _, event := range events {

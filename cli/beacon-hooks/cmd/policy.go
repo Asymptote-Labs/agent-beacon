@@ -18,9 +18,8 @@ import (
 // policyCandidate describes the imminent tool call. The same event feeds both the provider request
 // event and, on a deny, the denial telemetry event.
 type policyCandidate struct {
-	action   string
-	category string
-	call     *asymptoteobserve.Event
+	action string
+	call   *asymptoteobserve.Event
 }
 
 // policyDenial is one runtime's way of saying "do not run this call".
@@ -245,19 +244,17 @@ func newPolicyCandidate(input map[string]interface{}, sessionID string) policyCa
 		toolName = antigravityToolName(input)
 	}
 	toolInput := resolveToolInput(input)
-	hookEvent := getFirstStr(input, "hook_event_name", "hookEventName")
-	// goose spells it `event`; see the note in emitPostToolObserved for why that spelling stays out
-	// of the shared list. It changes nothing on this path today -- the seam only runs pre-tool,
-	// where no runtime's event name affects the classification -- and is read so the two callers of
-	// actionForTool ask it the same question rather than one of them silently passing "".
-	if platformFlag == goosePlatform {
-		hookEvent = gooseHookEvent(input)
-	}
 
+	// Crush names its tools and spells its arguments in its own grammar, so its candidate is built
+	// by its adapter rather than by the shared table classification below.
 	if platformFlag == crushPlatform {
 		return crushPolicyCandidate(input, sessionID, toolName, toolInput)
 	}
-	event := toolEventInSession(sessionID, input, toolName, toolInput, nil)
+	// The candidate describes a call that has not run yet, so there is no result to pass. On a
+	// runtime whose MCP calls are only identifiable from their result, an MCP tool therefore
+	// reaches the provider as the action its name implies -- stated rather than hidden, and the
+	// same limit the telemetry path has on PreToolUse.
+	event, class := toolEventInSession(sessionID, input, toolName, toolInput, nil)
 	if event.Command == nil {
 		if command := getFirstStr(input, "command"); command != "" {
 			event.Command = &asymptoteobserve.CommandInfo{Command: command}
@@ -267,33 +264,13 @@ func newPolicyCandidate(input map[string]interface{}, sessionID string) policyCa
 	// judged and its decision joins the call's reports (event()).
 	setToolCallID(event, input, platformFlag)
 
-	// The candidate describes a call that has not run yet, so there is no result to pass. On a
-	// runtime whose MCP calls are only identifiable from their result, an MCP tool therefore
-	// reaches the provider as the action its name implies -- stated rather than hidden, and the
-	// same limit the telemetry path has on PreToolUse.
-	action := actionForTool(hookEvent, toolName, toolInput, nil)
-	// A command-bearing call with no more specific action is a command execution.
-	if action == "tool.invoked" {
-		if event.Command != nil {
-			action = "command.executed"
-		}
+	action := hookToolAction(class)
+	// A command-bearing call with no more specific action is a command execution: the command a
+	// Cursor shell hook carries outside the tool's arguments, which no table sees.
+	if action == "tool.invoked" && event.Command != nil {
+		action = "command.executed"
 	}
-	return policyCandidate{action: action, category: categoryForAction(action), call: event}
-}
-
-func categoryForAction(action string) string {
-	switch {
-	case strings.HasPrefix(action, "command."):
-		return "command"
-	case strings.HasPrefix(action, "file."):
-		return "file"
-	case strings.HasPrefix(action, "mcp."):
-		return "mcp"
-	case strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy."):
-		return "approval"
-	default:
-		return "tool"
-	}
+	return policyCandidate{action: action, call: event}
 }
 
 // event builds the asymptoteobserve.Event sent to the provider from the same blocks the telemetry
@@ -303,11 +280,13 @@ func categoryForAction(action string) string {
 // still one live report of a call that has not run, never merged with another path's. A copy, so
 // the denial event built from the same candidate does not alias it.
 func (c policyCandidate) event() asymptoteobserve.Event {
-	ev := *cloneEvent(c.call)
+	ev := asymptoteobserve.CloneEvent(*c.call)
 	ev.Vendor, ev.Product, ev.SchemaVersion = asymptoteobserve.Vendor, asymptoteobserve.Product, asymptoteobserve.SchemaVersion
-	ev.Event = asymptoteobserve.EventInfo{Kind: "agent_runtime", Action: c.action, Category: c.category}
+	ev.Event = asymptoteobserve.EventInfo{Kind: asymptoteobserve.KindAgentRuntime, Action: c.action, Category: asymptoteobserve.InferEventCategory(c.action)}
 	ev.Harness = asymptoteobserve.HarnessInfo{
-		Name: platformFlag,
+		// The name the written line carries (Logger.endpointEvent normalizes it the same way), so a
+		// provider rule written against the log's harness.name matches the candidate too.
+		Name: asymptoteobserve.NormalizeHarnessName(platformFlag),
 		// The contract promises the provider the same field names it would match in the runtime
 		// JSONL, so the provenance marker belongs here too. No fidelity counterpart: this event
 		// describes a tool call that has not happened yet, so there is no observation for the
@@ -327,13 +306,13 @@ func (c policyCandidate) event() asymptoteobserve.Event {
 func emitPolicyDenied(logger *logging.Logger, input map[string]interface{}, c policyCandidate, resp policycontract.Response, reason string) {
 	event := c.call
 	action := setEventApproval(event, asymptoteobserve.ApprovalDecisionDeny, reason)
-	event.Policy = &asymptoteobserve.PolicyInfo{Enforcement: "enforce", Decision: "deny", Reason: reason, ID: resp.RuleID}
+	event.Policy = &asymptoteobserve.PolicyInfo{Enforcement: "enforce", Decision: asymptoteobserve.ApprovalDecisionDeny, Reason: reason, ID: resp.RuleID}
 
 	severity := strings.TrimSpace(resp.Severity)
 	if severity == "" {
 		severity = "high"
 	}
-	emitEndpointEvent(logger, action, "approval", severity, reason, input, event)
+	emitEndpointEvent(logger, action, severity, reason, input, event)
 }
 
 // policyDenyFor returns the runtime-specific denial. A nil return means the
@@ -359,26 +338,8 @@ func emitPolicyDenied(logger *logging.Logger, input map[string]interface{}, c po
 // kimiPolicyDenial carries that distinction, and returns nil for the phase that cannot be refused
 // rather than emitting a denial the runtime discards.
 func policyDenyFor(reason string, phase policycontract.Phase) *policyDenial {
-	if platformFlag == kiroPlatform {
-		return &policyDenial{exitCode: kiroBlockExitCode, stderr: reason}
-	}
-	if platformFlag == kimiPlatform {
-		return kimiPolicyDenial(reason, phase)
-	}
-	if platformFlag == juniePlatform {
-		return juniePolicyDenial(reason, phase)
-	}
-	if platformFlag == cortexPlatform {
-		return cortexPolicyDenial(reason, phase)
-	}
-	if platformFlag == vibePlatform {
-		return vibePolicyDenial(reason, phase)
-	}
-	if platformFlag == auggiePlatform {
-		return auggiePolicyDenial(reason, phase)
-	}
-	if platformFlag == crushPlatform {
-		return crushPolicyDenial(reason, phase)
+	if deny := platformOf(platformFlag).policyDeny; deny != nil {
+		return deny(reason, phase)
 	}
 	if response := policyDenyResponse(reason, phase); response != nil {
 		return &policyDenial{response: response}
@@ -386,126 +347,75 @@ func policyDenyFor(reason string, phase policycontract.Phase) *policyDenial {
 	return nil
 }
 
-// policyDenyResponse returns the runtime-specific hook response object that
-// denies the tool call. A nil return means the platform has no confirmed
-// object-shaped deny. A platform with a confirmed deny shape must honor a deny in
-// every phase the seam runs in, so a provider deny is never silently dropped for a
-// platform we enforce on -- which means the object follows the phase wherever the
-// runtime reads a different one per event (Claude Code, Qwen Code, Muse Code).
+// policyDenyResponse returns the runtime-specific hook response object that denies the tool call
+// (hookPlatform.denyObject). A nil return means the platform has no confirmed object-shaped deny.
+// A platform with a confirmed deny shape must honor a deny in every phase the seam runs in, so a
+// provider deny is never silently dropped for a platform we enforce on -- which means the object
+// follows the phase wherever the runtime reads a different one per event (Claude Code, Qwen Code,
+// Muse Code).
 func policyDenyResponse(reason string, phase policycontract.Phase) map[string]interface{} {
-	switch {
-	case platformFlag == "cursor":
-		return map[string]interface{}{"permission": "deny"}
-	case isDevinLikePlatform(platformFlag):
-		return map[string]interface{}{"decision": "reject"}
-	case platformFlag == "antigravity" || platformFlag == "grok":
-		return map[string]interface{}{"decision": "deny"}
-	// OpenHands reads the same `decision` key, and also a `reason` that antigravity and grok have
-	// no field for. The reason is worth sending: OpenHands surfaces it in the conversation as the
-	// explanation for the block and hands it to the agent as the tool's failure, so without it the
-	// operator and the model both see a call refused with no account of why.
-	//
-	// Exit code 2 is the documented alternative to this object, not a requirement alongside it:
-	// the executor parses stdout first and a parsed `decision: deny` sets blocked regardless of the
-	// code. Beacon exits 0 on every hook path, so saying it in the object is the only shape that
-	// works without changing that.
-	case platformFlag == openHandsPlatform:
-		return map[string]interface{}{"decision": "deny", "reason": reason}
-	// goose reads the same two keys and one different value: its classifier accepts the literal
-	// strings "allow" and "block", and nothing else. "deny" -- the word every runtime above uses --
-	// is not a decision goose recognizes, so sending it would be read as a hook that exited 0
-	// without a verdict, which goose classifies as a *failed* hook and, on a rule that is not
-	// configured to block on failure, waves the tool call straight through. A seam that meant to
-	// deny would have allowed.
-	//
-	// The reason rides along for the OpenHands purpose and one more: goose puts it in front of both
-	// the operator and the model, prefixed with "Tool call denied by policy hook" and the
-	// instruction not to retry, so the seam's explanation is what the agent is told.
-	//
-	// Exit code 2 with the reason on stderr is goose's documented alternative, not a requirement
-	// alongside this: classify_output reads stdout first and a parsed `decision: block` denies
-	// whatever the exit code. Beacon exits 0 on every hook path, so the object is the only shape
-	// that works without changing that -- the same reasoning as OpenHands above.
-	case platformFlag == goosePlatform:
-		return map[string]interface{}{"decision": "block", "reason": reason}
-	// Claude Code and Qwen Code answer the two phases the seam runs in with two different objects,
-	// and each reads only its own. PreToolUse takes `hookSpecificOutput.permissionDecision` with a
-	// `permissionDecisionReason`; PermissionRequest takes `hookSpecificOutput.decision` with
-	// `behavior: "deny"` and a `message` that Claude is told as the reason
-	// (https://code.claude.com/docs/en/hooks, "PermissionRequest decision control"). Sending the
-	// PreToolUse object from the permission phase is not a weaker deny, it is no deny: the runtime
-	// finds no `decision` and the permission flow carries on to the person, while emitPolicyDenied
-	// has already recorded the call as enforced. Exit code 2 is no fallback either -- Claude Code
-	// documents it as ignored on PermissionRequest.
-	//
-	// That gap is not hypothetical on Claude Code. The PreToolUse matcher Beacon installs names a
-	// fixed list of tools while PermissionRequest matches every tool, so a tool outside the list
-	// reaches the seam only in the permission phase.
-	//
-	// Qwen Code's PermissionRequestHookOutput reads the same `decision.behavior` and `message` and
-	// does not check hookEventName; the name is set anyway so one object is right for both.
-	case platformFlag == "claude" || platformFlag == "qwen":
-		return claudePolicyDenyResponse(reason, phase)
-	// DeepSeek Harness shares Claude Code's PreToolUse deny shape because its bridge exists to run
-	// Claude Code hooks: the decoder reads `hookSpecificOutput.permissionDecision` as
-	// allow/deny/ask and `permissionDecisionReason` as the reason, and maps a deny onto the
-	// harness's own `tools/pre-execute` rejection with that reason handed to the model.
-	//
-	// `hookEventName` must equal the firing event or the whole hookSpecificOutput block is
-	// discarded -- the bridge passes the point name as expectedEventName precisely to stop a hook
-	// answering for an event that is not running. "PreToolUse" is correct in the only phase that
-	// can reach this on dsh: Beacon registers no permission-request hook there, because the bridge
-	// exposes no such event.
-	case platformFlag == dshPlatform:
-		return map[string]interface{}{
-			"hookSpecificOutput": map[string]interface{}{
-				"hookEventName":            "PreToolUse",
-				"permissionDecision":       "deny",
-				"permissionDecisionReason": reason,
-			},
-		}
-	// Muse Code's deny contract is split between what has been measured and what has only been
-	// read out of the binary, and this returns the half that has not been measured -- stated here
-	// rather than left for a reader to discover.
-	//
-	// Measured, on a live hook: the host is fail-open on everything except `{"decision":"block"}`
-	// and exit code 2. Every other shape, this one included, was ignored and the turn proceeded.
-	// But that measurement was taken on UserPromptSubmit, whose deny cancels the whole turn --
-	// which is not what a per-call policy deny means, and emitting it from a tool phase would
-	// escalate "do not run this command" into "abandon what the user asked for". So the turn-family
-	// shape is deliberately not used here.
-	//
-	// The tool-family shape below comes from the binary's own validation strings, which require
-	// hookSpecificOutput to carry a hookEventName matching the firing event alongside
-	// permissionDecision / permissionDecisionReason. Strong evidence, not measurement: the account
-	// used for the measurement hit a billing error before any tool call, so no tool-side deny was
-	// ever exercised.
-	//
-	// The cost of that being wrong is bounded and is the direction to be wrong in. Sending the
-	// wrong family's shape was measured to be ignored silently, so an incorrect guess degrades to
-	// exactly what returning nil does -- the deny does not take effect and the tool runs -- rather
-	// than blocking a call for the wrong reason. Returning nil would give up the case where the
-	// inference is right for no safety gain.
-	//
-	// hookEventName is derived from the phase rather than hardcoded, because Muse requires it to
-	// match the firing event and Beacon binds each phase to a distinct Muse event in the hooks file
-	// it writes. Unlike Claude Code above, the binary's strings name one object for both events, so
-	// only the event name follows the phase.
-	case platformFlag == "muse":
-		return map[string]interface{}{
-			"hookSpecificOutput": map[string]interface{}{
-				"hookEventName":            museHookEventNameForPhase(phase),
-				"permissionDecision":       "deny",
-				"permissionDecisionReason": reason,
-			},
-		}
-	default:
-		return nil
+	if deny := platformOf(platformFlag).denyObject; deny != nil {
+		return deny(reason, phase)
+	}
+	return nil
+}
+
+// musePolicyDenyResponse is Muse Code's deny. Its deny contract is split between what has been
+// measured and what has only been read out of the binary, and this returns the half that has not
+// been measured -- stated here rather than left for a reader to discover.
+//
+// Measured, on a live hook: the host is fail-open on everything except `{"decision":"block"}` and
+// exit code 2. Every other shape, this one included, was ignored and the turn proceeded. But that
+// measurement was taken on UserPromptSubmit, whose deny cancels the whole turn -- which is not what
+// a per-call policy deny means, and emitting it from a tool phase would escalate "do not run this
+// command" into "abandon what the user asked for". So the turn-family shape is deliberately not
+// used here.
+//
+// The tool-family shape below comes from the binary's own validation strings, which require
+// hookSpecificOutput to carry a hookEventName matching the firing event alongside
+// permissionDecision / permissionDecisionReason. Strong evidence, not measurement: the account used
+// for the measurement hit a billing error before any tool call, so no tool-side deny was ever
+// exercised.
+//
+// The cost of that being wrong is bounded and is the direction to be wrong in. Sending the wrong
+// family's shape was measured to be ignored silently, so an incorrect guess degrades to exactly
+// what returning nil does -- the deny does not take effect and the tool runs -- rather than
+// blocking a call for the wrong reason. Returning nil would give up the case where the inference is
+// right for no safety gain.
+//
+// hookEventName is derived from the phase rather than hardcoded, because Muse requires it to match
+// the firing event and Beacon binds each phase to a distinct Muse event in the hooks file it
+// writes. Unlike Claude Code, the binary's strings name one object for both events, so only the
+// event name follows the phase.
+func musePolicyDenyResponse(reason string, phase policycontract.Phase) map[string]interface{} {
+	return map[string]interface{}{
+		"hookSpecificOutput": map[string]interface{}{
+			"hookEventName":            museHookEventNameForPhase(phase),
+			"permissionDecision":       "deny",
+			"permissionDecisionReason": reason,
+		},
 	}
 }
 
 // claudePolicyDenyResponse is the Claude Code (and Qwen Code) deny for the phase the seam is
 // answering.
+//
+// Claude Code and Qwen Code answer the two phases the seam runs in with two different objects, and
+// each reads only its own. PreToolUse takes `hookSpecificOutput.permissionDecision` with a
+// `permissionDecisionReason`; PermissionRequest takes `hookSpecificOutput.decision` with
+// `behavior: "deny"` and a `message` that Claude is told as the reason
+// (https://code.claude.com/docs/en/hooks, "PermissionRequest decision control"). Sending the
+// PreToolUse object from the permission phase is not a weaker deny, it is no deny: the runtime finds
+// no `decision` and the permission flow carries on to the person, while emitPolicyDenied has already
+// recorded the call as enforced. Exit code 2 is no fallback either -- Claude Code documents it as
+// ignored on PermissionRequest.
+//
+// That gap is not hypothetical on Claude Code. The PreToolUse matcher Beacon installs names a fixed
+// list of tools while PermissionRequest matches every tool, so a tool outside the list reaches the
+// seam only in the permission phase.
+//
+// Qwen Code's PermissionRequestHookOutput reads the same `decision.behavior` and `message` and does
+// not check hookEventName; the name is set anyway so one object is right for both.
 //
 // The permission phase gets the PermissionRequest `decision` object, and every other phase the
 // PreToolUse object -- pre-tool is the phase the seam runs in on every runtime, so an unrecognized

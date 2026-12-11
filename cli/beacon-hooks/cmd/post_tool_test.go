@@ -36,9 +36,9 @@ func TestIsFileEditTool(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := isFileEditTool(tt.platform, tt.toolName)
+			got := editsOn(tt.platform, tt.toolName)
 			if got != tt.want {
-				t.Errorf("isFileEditTool(%q, %q) = %v, want %v", tt.platform, tt.toolName, got, tt.want)
+				t.Errorf("editsOn(%q, %q) = %v, want %v", tt.platform, tt.toolName, got, tt.want)
 			}
 		})
 	}
@@ -342,8 +342,8 @@ func TestRunPostToolEmitsAntigravityFileModifiedEvent(t *testing.T) {
 	}
 
 	event := lastEndpointEvent(t, logPath)
-	if action := event["event"].(map[string]interface{})["action"]; action != "file.modified" {
-		t.Fatalf("event.action = %q, want file.modified", action)
+	if action := event["event"].(map[string]interface{})["action"]; action != "file.created" {
+		t.Fatalf("event.action = %q, want file.created", action)
 	}
 	file := event["file"].(map[string]interface{})
 	if file["path"] != "/repo/main.go" {
@@ -358,7 +358,8 @@ func TestRunPostToolEmitsAntigravityFileModifiedEvent(t *testing.T) {
 // no edit/write verb the substring rule matches and name their file TargetFile. They are file
 // edits on the live path as on the session-store path, with the path recorded.
 func TestRunPostToolRecordsAntigravityReplaceToolsAsFileEdits(t *testing.T) {
-	for _, tool := range []string{"replace_file_content", "multi_replace_file_content", "write_to_file"} {
+	// write_to_file writes the whole file, so it is a creation; the replace tools edit one.
+	for tool, want := range map[string]string{"replace_file_content": "file.modified", "multi_replace_file_content": "file.modified", "write_to_file": "file.created"} {
 		t.Run(tool, func(t *testing.T) {
 			setupHookConfigDirs(t)
 			platformFlag = "antigravity"
@@ -374,8 +375,8 @@ func TestRunPostToolRecordsAntigravityReplaceToolsAsFileEdits(t *testing.T) {
 			})
 
 			event := lastEndpointEvent(t, logPath)
-			if action := event["event"].(map[string]interface{})["action"]; action != "file.modified" {
-				t.Fatalf("event.action = %q, want file.modified", action)
+			if action := event["event"].(map[string]interface{})["action"]; action != want {
+				t.Fatalf("event.action = %q, want %s", action, want)
 			}
 			if file, _ := event["file"].(map[string]interface{}); file["path"] != "/repo/main.go" {
 				t.Fatalf("file = %#v, want the TargetFile path", event["file"])

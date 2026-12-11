@@ -60,9 +60,9 @@ func TestToolFailedProjectsAnErrorType(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatal(err)
 		}
-		// A report alone names a failure by its outcome (Outcome), which SetPhase reads.
+		// A report alone names a failure by its outcome (Outcome), which SetPhaseOf reads.
 		te := TraceEventFromEvent(event, "", 1)
-		te.SetPhase(Outcome("", []Event{event}), []ReportRef{RefOf(event)})
+		te.SetPhaseOf(TracePhase{Outcome: Outcome("", []Event{event}), Reports: []ReportRef{RefOf(event)}})
 		if te.Type != "tool_result" || te.Error == nil || te.Error.Type != ToolFailedErrorType {
 			t.Fatalf("%s: type=%q error=%+v, want tool_result with error.type %q", name, te.Type, te.Error, ToolFailedErrorType)
 		}
@@ -103,7 +103,7 @@ func TestAssistantActionsRetainTheirAnswerInTraceMessages(t *testing.T) {
 				}},
 				Usage: &GenAIUsageInfo{InputTokens: int64Ptr(10), OutputTokens: int64Ptr(4)},
 			}
-			event.Content = RetainedContent("The retained answer.", DefaultStringLimit)
+			event.Content = ContentMarker("The retained answer.")
 			builder := NewTraceBuilder("browser-answer", event)
 			projected := builder.Add(event, TraceEventFromEvent(event, "", 1))
 			if projected.Type != "agent_message" || projected.Actor != "assistant" || projected.Content == nil || projected.Content.Text != "The retained answer." {
@@ -203,7 +203,7 @@ func TestTraceEventTypeKeepsUnrelatedClassifications(t *testing.T) {
 		{"session.ended", "session", "session"},
 		{"agent.unknown", "agent", "other"},
 		{"AGENT.RESPONSE", "agent", "agent_message"},
-		{" agent.response", "agent", "other"},
+		{" agent.response", "agent", "agent_message"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			if got := TraceEventType(Event{Event: EventInfo{Action: tc.action, Category: tc.category}}); got != tc.want {

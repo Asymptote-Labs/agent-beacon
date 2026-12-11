@@ -46,6 +46,6 @@ func runCompaction(action, message string) {
 	}
 	sessionID := resolveSessionID(input, platformFlag)
 	logger := newHookLogger("compaction", platformFlag, sessionID)
-	emitEndpointEvent(logger, action, "session", "info", message, input, sessionEvent(sessionID, input))
+	emitEndpointEvent(logger, action, "info", message, input, sessionEvent(sessionID, input))
 	outputJSON(hookNoopResponse())
 }

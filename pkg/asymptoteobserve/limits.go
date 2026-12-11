@@ -33,6 +33,11 @@ const (
 	DefaultRawStringLimit = 2048
 )
 
+// DefaultMaxEventBytes is how long one runtime-log line may be: every writer fits an event to it
+// (FitEventLine), and every reader of the log -- the local socket among them (localingest) -- takes
+// a line up to it, so a line one writes is a line all of them read.
+const DefaultMaxEventBytes = 64 * 1024
+
 // fieldClass is the kind of string a sanitized field holds, which decides how much of it is kept.
 type fieldClass uint8
 

@@ -3,19 +3,19 @@ package fxsession
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // Harness is the canonical harness name on every event this package produces. It matches what
 // NormalizeHarnessName resolves every fx spelling to, so a query grouping by harness.name sees one
 // runtime rather than two.
-const Harness = "vercel_fx"
+const Harness = asymptoteobserve.HarnessVercelFx
 
 // MappedEvent pairs a Beacon event with the id that makes re-reading fx's log idempotent.
 //
@@ -169,10 +169,9 @@ func (m *mapper) applyPreferences(prefs *Preferences) {
 
 // base builds the event every fx record shares: the harness, the poll provenance, the local origin,
 // the session and its workspace, and the model in force at that point in the log.
-func (m *mapper) base(event *Event, action, category string, severity schema.Severity, fidelity, message string) schema.Event {
+func (m *mapper) base(event *Event, action string, severity schema.Severity, fidelity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: fidelity,
 		Message:  message,
@@ -210,7 +209,7 @@ func (m *mapper) sessionID() string {
 
 func (m *mapper) emitSessionStarted(event *Event) {
 	started := event.SessionStarted
-	ev := m.base(event, "session.started", "session", schema.SeverityInfo, schema.FidelityObserved, "fx session started")
+	ev := m.base(event, "session.started", schema.SeverityInfo, schema.FidelityObserved, "fx session started")
 	if started.CreatedAtMS > 0 {
 		ev.Timestamp = schema.FormatTimestamp(millis(started.CreatedAtMS))
 	}
@@ -237,7 +236,7 @@ func (m *mapper) emitSessionStarted(event *Event) {
 // observed", so an fx model switch lands in the same place a reader already looks rather than
 // under a new verb only fx produces.
 func (m *mapper) emitSessionContext(event *Event, change, message string) {
-	ev := m.base(event, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, message)
+	ev := m.base(event, "session.context", schema.SeverityInfo, schema.FidelityObserved, message)
 	raw := map[string]interface{}{"change": change}
 	if event.PreferencesChanged != nil {
 		raw["provider"] = event.PreferencesChanged.Provider
@@ -285,7 +284,7 @@ func (m *mapper) emitTurn(event *Event) {
 }
 
 func (m *mapper) emitPrompt(event *Event, text string, images []UserImage) {
-	ev := m.base(event, "prompt.submitted", "prompt", schema.SeverityInfo, schema.FidelityObserved, "fx prompt submitted")
+	ev := m.base(event, "prompt.submitted", schema.SeverityInfo, schema.FidelityObserved, "fx prompt submitted")
 	if summary := event.TurnCommitted.Turn.Execution; summary != nil && summary.TurnSummary != nil && summary.TurnSummary.StartedAtMS > 0 {
 		// The envelope is stamped when fx commits the turn, which is after the model has finished.
 		// The prompt happened when the turn started, and using the commit time for it would put
@@ -293,7 +292,7 @@ func (m *mapper) emitPrompt(event *Event, text string, images []UserImage) {
 		ev.Timestamp = schema.FormatTimestamp(millis(summary.TurnSummary.StartedAtMS))
 	}
 	ev.Prompt = &schema.PromptInfo{Text: text}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Input = &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}
 	})
@@ -307,25 +306,22 @@ func (m *mapper) emitPrompt(event *Event, text string, images []UserImage) {
 		}
 		// Paths and media types, never the bytes: the image is a file on this machine, and copying
 		// it into a log line would put unbounded binary content into a stream meant to be read.
-		ev.Raw = mergeRaw(ev.Raw, map[string]interface{}{"images": paths})
+		ev.Raw = jsonmap.MergeRaw(ev.Raw, "fx", map[string]interface{}{"images": paths})
 	}
 	m.append(event, fmt.Sprintf("turn.%d.prompt", m.turnIndex), ev)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(event, "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
-		link.Timestamp = ev.Timestamp
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(event, fmt.Sprintf("turn.%d.handoff", m.turnIndex), link)
 	}
 }
 
 func (m *mapper) emitAssistantMessage(event *Event, text string) {
-	ev := m.base(event, "agent.message", "session", schema.SeverityInfo, schema.FidelityObserved, "fx agent message")
+	ev := m.base(event, "agent.message", schema.SeverityInfo, schema.FidelityObserved, "fx agent message")
 	ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
 	})
 	// gen_ai messages are sanitized at the content limit, so the content marker has to describe
 	// that limit or it claims something about text nobody stored.
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	m.append(event, fmt.Sprintf("turn.%d.assistant", m.turnIndex), ev)
 }
 
@@ -334,8 +330,8 @@ func (m *mapper) emitAssistantMessage(event *Event, text string) {
 // Worth an event rather than a silent state change: the summary is what the model can still see of
 // the work it did, so a reader reconstructing a session needs to know where the record thins out.
 func (m *mapper) emitCompaction(event *Event, turn Turn) {
-	ev := m.base(event, "session.compacting", "session", schema.SeverityInfo, schema.FidelityObserved, "fx compacted session history")
-	ev.Raw = mergeRaw(ev.Raw, map[string]interface{}{
+	ev := m.base(event, "session.compacting", schema.SeverityInfo, schema.FidelityObserved, "fx compacted session history")
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "fx", map[string]interface{}{
 		"removed_turn_count": turn.RemovedTurnCount,
 		"compaction_count":   turn.CompactionCount,
 		"summary":            turn.Summary.String(),
@@ -366,10 +362,10 @@ func (m *mapper) emitStep(event *Event, turn Turn, stepIndex int, step ToolStep)
 // an endpoint log is for.
 func (m *mapper) emitToolCallWithoutResult(event *Event, call ToolCall, reason string, stepIndex, callIndex int) {
 	name := call.Name.String()
-	ev := m.base(event, "tool.invoked", "tool", schema.SeverityInfo, schema.FidelityObserved, "fx tool invoked without a recorded result")
+	ev := m.base(event, "tool.invoked", schema.SeverityInfo, schema.FidelityObserved, "fx tool invoked without a recorded result")
 	ev.Tool = &schema.ToolInfo{Name: name}
 	m.applyToolArguments(&ev, name, call, m.callUID(event, stepIndex, callIndex))
-	ev.Raw = mergeRaw(ev.Raw, map[string]interface{}{"result_missing": reason})
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "fx", map[string]interface{}{"result_missing": reason})
 	m.append(event, fmt.Sprintf("turn.%d.step.%d.call.%d.invoked", m.turnIndex, stepIndex, callIndex), ev)
 }
 
@@ -382,20 +378,15 @@ func (m *mapper) callUID(event *Event, stepIndex, callIndex int) string {
 
 // emitToolOutcome maps one completed call onto the single event that best describes what it did.
 //
-// The classification order is deliberate and one part of it is worth defending: a tool's failure
-// does not change what kind of action it was. fx marks a command that exits non-zero as
-// status=failure, so classifying failure first -- which is what the Grok and Qwen hook mappers do,
-// because their payloads carry a failure event type and no structured outcome -- would file every
-// failing command as tool.failed and hide it from every rule that matches command.executed. fx
-// gives an exit code, so a command that ran and failed is still command.executed, with the exit
-// code and a failure marker on it.
+// A call fx marks status=failure is tool.failed, as on every path (toolclass): fx marks a command
+// that exits non-zero that way. What the call was still shows in its blocks -- a failed command
+// keeps its command line and exit code, a failed write its file -- with the failure marker on it.
 func (m *mapper) emitToolOutcome(event *Event, turn Turn, stepIndex, callIndex int, call ToolCall, result ToolResult) {
 	name := asymptoteobserve.FirstNonEmpty(result.ToolName.String(), call.Name.String())
 	evidence := fileEvidenceFor(turn, result.ToolCallID.String(), name)
 
 	class := toolclass.FX.Classify(toolclass.Call{Name: name, Failed: result.Status == ToolStatusFailure, Evidence: fileEvidenceKind(result, evidence)})
-	action := class.Action
-	ev := m.base(event, action, class.Category, class.Severity, schema.FidelityObserved, class.Message)
+	ev := m.base(event, class.Action, class.Severity, schema.FidelityObserved, class.Message)
 	if result.CreatedAtMS > 0 {
 		// fx timestamps each result, so the events inside one turn keep the order they happened in
 		// rather than all landing on the turn's commit time.
@@ -404,28 +395,36 @@ func (m *mapper) emitToolOutcome(event *Event, turn Turn, stepIndex, callIndex i
 	ev.Tool = &schema.ToolInfo{Name: name}
 	m.applyToolArguments(&ev, name, call, m.callUID(event, stepIndex, callIndex))
 
-	switch action {
-	case "command.executed":
+	switch {
+	case class.Kind == toolclass.Command:
 		m.applyCommand(&ev, result)
-	case "file.read", "file.modified", "file.created":
-		m.applyFile(&ev, result, evidence)
-	case "mcp.tool_invoked":
-		ev.MCP = &schema.MCPInfo{Tool: name}
+	case class.Kind.IsFile():
+		m.applyFile(&ev, result, evidence, class.Kind)
+	case class.Kind == toolclass.MCP:
+		ev.MCP = class.MCP(name)
 	}
 
 	if result.Status == ToolStatusFailure {
-		// Carried as an error marker on whatever the action was, rather than by rerouting the
-		// action, so a failed command is still findable as a command.
 		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
 	}
-	ev.Raw = mergeRaw(ev.Raw, toolResultRaw(result))
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "fx", toolResultRaw(result))
 	m.append(event, fmt.Sprintf("turn.%d.step.%d.call.%d.result", m.turnIndex, stepIndex, callIndex), ev)
 }
 
 // fileEvidenceKind is what fx's own record says a call did to the tree, the evidence toolclass.FX
-// classifies a file tool by: a file it committed, else the file action it logged. None when it did
-// nothing to a file.
+// classifies a file tool by: a deletion, rename or copy fx logged, else a file it committed, else
+// the file action it logged. None when it did nothing to a file. fx's search and list actions read.
 func fileEvidenceKind(result ToolResult, evidence *FileRecord) toolclass.Kind {
+	if evidence != nil {
+		switch evidence.Action {
+		case FileActionDelete:
+			return toolclass.FileDeleted
+		case FileActionRename:
+			return toolclass.FileRenamed
+		case FileActionCopy:
+			return toolclass.FileCopied
+		}
+	}
 	switch {
 	case result.CommittedFile != nil:
 		if result.CommittedFile.Kind == "added" {
@@ -438,11 +437,7 @@ func fileEvidenceKind(result ToolResult, evidence *FileRecord) toolclass.Kind {
 			return toolclass.FileRead
 		case FileActionWrite:
 			return toolclass.FileCreated
-		case FileActionEdit, FileActionDelete, FileActionRename, FileActionCopy:
-			// A delete, a rename and a copy are all mutations of the tree, and file.modified is
-			// the action every mutation rule matches on. file.operation carries which one it was,
-			// so nothing is lost by not inventing a verb per action -- while a new verb would be
-			// invisible to the rules that exist.
+		case FileActionEdit:
 			return toolclass.FileModified
 		}
 	}
@@ -467,13 +462,13 @@ func (m *mapper) applyToolArguments(ev *schema.Event, name string, call ToolCall
 		tool.Call = callInfo
 		genAI.Tool = tool
 	})
-	if path := stringArg(arguments, "path", "file_path", "target_path"); path != "" {
+	if path := asymptoteobserve.ToolPath(arguments, "path", "file_path", "target_path"); path != "" {
 		if ev.Tool == nil {
 			ev.Tool = &schema.ToolInfo{Name: name}
 		}
 		ev.Tool.Path = path
 	}
-	if command := stringArg(arguments, "command", "cmd"); command != "" {
+	if command := asymptoteobserve.ToolCommandLine(name, arguments); command != "" {
 		if ev.Tool == nil {
 			ev.Tool = &schema.ToolInfo{Name: name}
 		}
@@ -495,7 +490,7 @@ func (m *mapper) applyCommand(ev *schema.Event, result ToolResult) {
 	info := &schema.CommandInfo{Command: command}
 	if output := result.Output.String(); output != "" {
 		info.Output = output
-		ev.Content = asymptoteobserve.RetainedContent(output, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(output)
 	}
 	if result.CommandProcess != nil && result.CommandProcess.Kind == ProcessExitCode && result.CommandProcess.Value != nil {
 		code := *result.CommandProcess.Value
@@ -504,56 +499,29 @@ func (m *mapper) applyCommand(ev *schema.Event, result ToolResult) {
 	ev.Command = info
 }
 
-// applyFile fills the file block: the path fx attributed to the call, the operation it performed,
-// and the diff it committed.
-func (m *mapper) applyFile(ev *schema.Event, result ToolResult, evidence *FileRecord) {
-	info := &schema.FileInfo{}
+// applyFile fills the file block: the path fx attributed to the call, the operation it performed
+// (kind's), and the diff it committed.
+func (m *mapper) applyFile(ev *schema.Event, result ToolResult, evidence *FileRecord, kind toolclass.Kind) {
+	info := &schema.FileInfo{Operation: kind.FileOperation()}
 	if evidence != nil {
 		info.Path = evidence.Path.String()
-		info.Operation = fileOperation(evidence.Action)
 	}
 	if result.CommittedFile != nil {
 		if path := result.CommittedFile.Path.String(); path != "" {
 			info.Path = path
 		}
-		if info.Operation == "" {
-			if result.CommittedFile.Kind == "added" {
-				info.Operation = "create"
-			} else {
-				info.Operation = "modify"
-			}
-		}
 		if diff := unifiedDiff(result.CommittedFile); diff != "" {
 			info.Diff = diff
-			ev.Content, info.DiffHash, info.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
+			ev.Content, info.DiffHash, info.DiffBytes = asymptoteobserve.DiffMarker(diff)
 		}
 	}
 	if info.Path == "" && ev.Tool != nil {
 		info.Path = ev.Tool.Path
 	}
 	if info.Path != "" {
-		info.Language = strings.TrimPrefix(filepath.Ext(info.Path), ".")
+		info.Language = jsonmap.Language(info.Path)
 	}
 	ev.File = info
-}
-
-// fileOperation maps fx's file action onto the operation vocabulary the hook path already writes:
-// read, create, modify. The actions with no counterpart there keep fx's own word rather than being
-// forced into one of the three, because "delete" is not a modification a reader should have to
-// infer from an action name.
-func fileOperation(action string) string {
-	switch action {
-	case FileActionRead, FileActionSearch, FileActionList:
-		return "read"
-	case FileActionWrite:
-		return "create"
-	case FileActionEdit:
-		return "modify"
-	case FileActionDelete, FileActionRename, FileActionCopy:
-		return action
-	default:
-		return ""
-	}
 }
 
 // unifiedDiff renders fx's committed diff lines back into unified-diff text.
@@ -608,7 +576,7 @@ func unifiedDiff(file *CommittedFile) string {
 // turn. raw.fx.token_source says which was used, because an exact per-turn count and a difference
 // of two running totals are not equally trustworthy.
 func (m *mapper) emitTurnUsage(event *Event, turn Turn) {
-	usage := &schema.GenAIUsageInfo{}
+	var input, output int64
 	raw := map[string]interface{}{}
 
 	summary := (*TurnSummary)(nil)
@@ -618,14 +586,7 @@ func (m *mapper) emitTurnUsage(event *Event, turn Turn) {
 	switch {
 	case summary != nil && (summary.TokenProgress.InputTokens > 0 || summary.TokenProgress.OutputTokens > 0):
 		progress := summary.TokenProgress
-		if progress.InputTokens > 0 {
-			input := progress.InputTokens
-			usage.InputTokens = &input
-		}
-		if progress.OutputTokens > 0 {
-			output := progress.OutputTokens
-			usage.OutputTokens = &output
-		}
+		input, output = progress.InputTokens, progress.OutputTokens
 		// fx says when a count is its own estimate rather than the provider's number. Carrying the
 		// flags is what keeps a cost report from presenting an estimate as a measurement.
 		raw["token_source"] = "turn_summary"
@@ -634,22 +595,17 @@ func (m *mapper) emitTurnUsage(event *Event, turn Turn) {
 		raw["turn_duration_ms"] = summary.TurnDurationMS
 		raw["thinking_duration_ms"] = summary.ThinkingDurationMS
 	default:
-		input := delta(int64(event.TurnCommitted.TotalInputTokens), m.lastTotals.input)
-		output := delta(int64(event.TurnCommitted.TotalOutputTokens), m.lastTotals.output)
-		if input > 0 {
-			usage.InputTokens = &input
-		}
-		if output > 0 {
-			usage.OutputTokens = &output
-		}
+		input = delta(int64(event.TurnCommitted.TotalInputTokens), m.lastTotals.input)
+		output = delta(int64(event.TurnCommitted.TotalOutputTokens), m.lastTotals.output)
 		raw["token_source"] = "session_totals_delta"
 	}
-	if usage.InputTokens == nil && usage.OutputTokens == nil {
+	usage := asymptoteobserve.NewUsage(input, output, 0, 0, 0, 0)
+	if usage == nil {
 		return
 	}
-	ev := m.base(event, "token.usage", "metric", schema.SeverityInfo, schema.FidelityObserved, "fx token usage")
+	ev := m.base(event, "token.usage", schema.SeverityInfo, schema.FidelityObserved, "fx token usage")
 	ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
-	ev.Raw = mergeRaw(ev.Raw, raw)
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "fx", raw)
 	m.append(event, fmt.Sprintf("turn.%d.usage", m.turnIndex), ev)
 }
 
@@ -677,29 +633,20 @@ func (m *mapper) recordTotals(committed *TurnCommitted) {
 // every session's totals.
 func (m *mapper) emitUsage(event *Event) {
 	current := event.UsageCheckpointed
-	usage := &schema.GenAIUsageInfo{}
 	cacheRead := delta(current.CacheReadTokens, usageField(m.lastUsage, func(s *UsageSnapshot) int64 { return s.CacheReadTokens }))
 	cacheWrite := delta(current.CacheWriteTokens, usageField(m.lastUsage, func(s *UsageSnapshot) int64 { return s.CacheWriteTokens }))
 	cost := current.TotalCost
 	if m.lastUsage != nil {
 		cost -= m.lastUsage.TotalCost
 	}
-	if cacheRead > 0 {
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &cacheRead}
-	}
-	if cacheWrite > 0 {
-		usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &cacheWrite}
-	}
 	// Runtime-reported cost only: fx computes it from the provider's own billing, and Beacon never
 	// derives cost from a local pricing table. A negative difference means the snapshot went
 	// backwards (a restored session, a reset window), which is not a cost and is dropped.
-	if cost > 0 {
-		usage.CostUSD = &cost
-	}
-	if usage.CacheRead == nil && usage.CacheCreation == nil && usage.CostUSD == nil {
+	usage := asymptoteobserve.NewUsage(0, 0, cacheRead, cacheWrite, 0, cost)
+	if usage == nil {
 		return
 	}
-	ev := m.base(event, "token.usage", "metric", schema.SeverityInfo, schema.FidelityObserved, "fx usage checkpoint")
+	ev := m.base(event, "token.usage", schema.SeverityInfo, schema.FidelityObserved, "fx usage checkpoint")
 	ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
 	raw := map[string]interface{}{
 		"billing":                      current.Billing,
@@ -723,7 +670,7 @@ func (m *mapper) emitUsage(event *Event) {
 		}
 		raw["cumulative_models"] = models
 	}
-	ev.Raw = mergeRaw(ev.Raw, raw)
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "fx", raw)
 	m.append(event, fmt.Sprintf("usage.%d", event.Seq), ev)
 }
 
@@ -826,38 +773,6 @@ func decodeArguments(argumentsJSON string) map[string]interface{} {
 		return map[string]interface{}{"raw": argumentsJSON}
 	}
 	return out
-}
-
-func stringArg(arguments map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value, ok := arguments[key].(string); ok && value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func mergeRaw(existing map[string]interface{}, fields map[string]interface{}) map[string]interface{} {
-	if len(fields) == 0 {
-		return existing
-	}
-	if existing == nil {
-		existing = map[string]interface{}{}
-	}
-	nested, ok := existing["fx"].(map[string]interface{})
-	if !ok {
-		nested = map[string]interface{}{}
-	}
-	// A caller passing a pre-nested {"fx": ...} block merges into the same place as one passing
-	// bare fields, so raw.fx stays a single object rather than nesting fx inside fx.
-	if inner, ok := fields["fx"].(map[string]interface{}); ok && len(fields) == 1 {
-		fields = inner
-	}
-	for key, value := range fields {
-		nested[key] = value
-	}
-	existing["fx"] = nested
-	return existing
 }
 
 func usageField(snapshot *UsageSnapshot, get func(*UsageSnapshot) int64) int64 {

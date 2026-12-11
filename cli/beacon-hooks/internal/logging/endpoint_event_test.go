@@ -40,7 +40,7 @@ func TestEndpointEventCompactsOversizedRetainedContent(t *testing.T) {
 	}
 
 	logger := NewLoggerForPlatform("opencode-event", "opencode")
-	if err := logger.EndpointEvent("tool.completed", "tool", "info", "opencode tool completed", fields); err != nil {
+	if err := logger.EndpointEvent("tool.completed", "info", "opencode tool completed", fields); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 	data, err := os.ReadFile(logPath)
@@ -76,7 +76,7 @@ func TestEndpointEventAddsCloudRunMetadataFromEnvironment(t *testing.T) {
 	t.Setenv("BEACON_CLOUD_USER_ID_HASH", "user-hash")
 
 	logger := NewLoggerForPlatform("session-start", "claude")
-	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", nil); err != nil {
+	if err := logger.EndpointEvent("session.started", "info", "Session started", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 
@@ -108,7 +108,7 @@ func TestEndpointEventPrefersCloudUserHash(t *testing.T) {
 	t.Setenv("BEACON_CLOUD_USER_ID_HASH", "hashed-user")
 
 	logger := NewLoggerForPlatform("session-start", "claude")
-	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", nil); err != nil {
+	if err := logger.EndpointEvent("session.started", "info", "Session started", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 	data, err := os.ReadFile(logPath)
@@ -136,7 +136,7 @@ func TestEndpointEventNamesOrcaAsUserAgent(t *testing.T) {
 	t.Setenv("ORCA_AGENT_HOOK_TOKEN", "orca-hook-secret")
 
 	logger := NewLoggerForPlatform("session-start", "claude")
-	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", nil); err != nil {
+	if err := logger.EndpointEvent("session.started", "info", "Session started", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 	event := decodeSingleEndpointEvent(t, logPath)
@@ -158,7 +158,7 @@ func TestEndpointEventNamesOrcaAsUserAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := &asymptoteobserve.Event{UserAgent: &asymptoteobserve.UserAgentInfo{Name: "Brave"}}
-	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", fields); err != nil {
+	if err := logger.EndpointEvent("session.started", "info", "Session started", fields); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 	if name, _ := nestedString(t, decodeSingleEndpointEvent(t, logPath), "user_agent", "name"); name != "Brave" {
@@ -172,7 +172,7 @@ func TestEndpointEventHasNoUserAgentOutsideOrca(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "iTerm.app")
 
 	logger := NewLoggerForPlatform("session-start", "claude")
-	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", nil); err != nil {
+	if err := logger.EndpointEvent("session.started", "info", "Session started", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 	if agent, ok := decodeSingleEndpointEvent(t, logPath)["user_agent"]; ok {
@@ -193,7 +193,7 @@ func TestEndpointEventDoesNotInventCloudRunID(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_REMOTE_SESSION_ID", "")
 
 	logger := NewLoggerForPlatform("session-start", "claude")
-	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", nil); err != nil {
+	if err := logger.EndpointEvent("session.started", "info", "Session started", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 	data, err := os.ReadFile(logPath)
@@ -257,7 +257,7 @@ func TestEndpointEventStampsSubSecondTimestamp(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("pre-tool", "cursor")
-	if err := logger.EndpointEvent("tool.started", "tool", "info", "observed", nil); err != nil {
+	if err := logger.EndpointEvent("tool.started", "info", "observed", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 
@@ -280,7 +280,7 @@ func TestEndpointEventNumbersEventsWithinOneHookInvocation(t *testing.T) {
 
 	logger := NewLoggerForPlatform("post-tool", "cursor")
 	for _, action := range []string{"tool.completed", "file.edited", "command.executed"} {
-		if err := logger.EndpointEvent(action, "tool", "info", action, nil); err != nil {
+		if err := logger.EndpointEvent(action, "info", action, nil); err != nil {
 			t.Fatalf("EndpointEvent(%s) returned error: %v", action, err)
 		}
 	}
@@ -369,7 +369,7 @@ func TestEndpointEventRecordsPluginCollectionMethod(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("cline-event", "cline")
-	if err := logger.EndpointEvent("prompt.submitted", "prompt", "info", "Prompt observed", nil); err != nil {
+	if err := logger.EndpointEvent("prompt.submitted", "info", "Prompt observed", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 
@@ -387,7 +387,7 @@ func TestEndpointEventOmitsProvenanceRatherThanWritingEmpty(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("pre-tool", "")
-	if err := logger.EndpointEventWithFidelity("tool.invoked", "tool", "info", "no platform", "", nil); err != nil {
+	if err := logger.EndpointEventWithFidelity("tool.invoked", "info", "no platform", "", nil); err != nil {
 		t.Fatalf("EndpointEventWithFidelity returned error: %v", err)
 	}
 
@@ -408,7 +408,7 @@ func TestEndpointEventDefaultsToObservedFidelity(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "claude")
-	if err := logger.EndpointEvent("command.executed", "command", "info", "Command observed", nil); err != nil {
+	if err := logger.EndpointEvent("command.executed", "info", "Command observed", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 
@@ -426,7 +426,7 @@ func TestEndpointEventCarriesExplicitInferredFidelity(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("pre-tool", "cursor")
-	if err := logger.EndpointEventWithFidelity("approval.allowed", "approval", "info", "Pre-tool observed", "inferred", nil); err != nil {
+	if err := logger.EndpointEventWithFidelity("approval.allowed", "info", "Pre-tool observed", "inferred", nil); err != nil {
 		t.Fatalf("EndpointEventWithFidelity returned error: %v", err)
 	}
 
@@ -443,7 +443,7 @@ func TestEndpointEventKeepsTheStrippedProviderPrefix(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "test")
-	if err := logger.EndpointEvent("tool.completed", "tool", "info", "done", &asymptoteobserve.Event{
+	if err := logger.EndpointEvent("tool.completed", "info", "done", &asymptoteobserve.Event{
 		Model: "openrouter/anthropic/claude-sonnet-4-5",
 	}); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
@@ -464,7 +464,7 @@ func TestEndpointEventDoesNotOverwriteAReportedProvider(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "test")
-	if err := logger.EndpointEvent("tool.completed", "tool", "info", "done", &asymptoteobserve.Event{
+	if err := logger.EndpointEvent("tool.completed", "info", "done", &asymptoteobserve.Event{
 		Model: "anthropic/claude-sonnet-4-5",
 		GenAI: &asymptoteobserve.GenAIInfo{Provider: &asymptoteobserve.GenAIProviderInfo{Name: "gateway"}},
 	}); err != nil {
@@ -487,7 +487,7 @@ func TestEndpointEventDerivesTraceFromSessionAndToolCall(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "claude")
-	if err := logger.EndpointEvent("command.executed", "command", "info", "done", &asymptoteobserve.Event{
+	if err := logger.EndpointEvent("command.executed", "info", "done", &asymptoteobserve.Event{
 		Session: &asymptoteobserve.SessionInfo{ID: "s1"},
 		GenAI:   &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: "toolu_1"}}},
 	}); err != nil {
@@ -506,7 +506,7 @@ func TestEndpointEventKeepsReportedTrace(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "claude")
-	if err := logger.EndpointEvent("command.executed", "command", "info", "done", &asymptoteobserve.Event{
+	if err := logger.EndpointEvent("command.executed", "info", "done", &asymptoteobserve.Event{
 		Session: &asymptoteobserve.SessionInfo{ID: "s1"},
 		Trace:   &asymptoteobserve.TraceInfo{ID: "trace-1", SpanID: "span-1"},
 		GenAI:   &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: "toolu_1"}}},
@@ -528,7 +528,7 @@ func TestEndpointEventWithoutAModelIsUntouched(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "test")
-	if err := logger.EndpointEvent("command.executed", "command", "info", "ls", nil); err != nil {
+	if err := logger.EndpointEvent("command.executed", "info", "ls", nil); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
 

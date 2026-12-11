@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
@@ -95,9 +97,7 @@ func spoolTestRef(sessionID, workspace string) SessionRef {
 func spoolTestOpts(t *testing.T) CollectOptions {
 	t.Helper()
 	return CollectOptions{
-		Write:    true,
-		LogPath:  filepath.Join(t.TempDir(), "runtime.jsonl"),
-		UserMode: true,
+		Options: sessionsync.Options{Write: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), UserMode: true},
 	}
 }
 
@@ -290,11 +290,8 @@ func TestCollectOnceDrainsTheWorkspaceSpoolAlongsideTheStore(t *testing.T) {
 	)
 
 	opts := CollectOptions{
-		DSHHome:   root,
-		StatePath: filepath.Join(t.TempDir(), "state.json"),
-		Write:     true,
-		LogPath:   filepath.Join(t.TempDir(), "runtime.jsonl"),
-		UserMode:  true,
+		Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), Write: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), UserMode: true},
+		DSHHome: root,
 	}
 	summary, err := CollectOnce(opts)
 	if err != nil {
@@ -337,12 +334,8 @@ func TestCollectOnceStopsTheDrainWhenTheBudgetIsSpent(t *testing.T) {
 	stage(t, workspace, "s-budget", spoolTestLine(t, spoolTestEvent(t, "s-budget", "session.started")))
 
 	opts := CollectOptions{
-		DSHHome:   root,
-		StatePath: filepath.Join(t.TempDir(), "state.json"),
-		Write:     true,
-		LogPath:   filepath.Join(t.TempDir(), "runtime.jsonl"),
-		UserMode:  true,
-		Budget:    writer.NewBudget(1),
+		Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), Write: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), UserMode: true, Budget: writer.NewBudget(1)},
+		DSHHome: root,
 	}
 	summary, err := CollectOnce(opts)
 	if !errors.Is(err, writer.ErrBudgetSpent) {
@@ -377,11 +370,8 @@ func TestCollectOnceRejectsAnInvalidSpoolEventWithoutBlockingTheRest(t *testing.
 	)
 
 	opts := CollectOptions{
-		DSHHome:   root,
-		StatePath: filepath.Join(t.TempDir(), "state.json"),
-		Write:     true,
-		LogPath:   filepath.Join(t.TempDir(), "runtime.jsonl"),
-		UserMode:  true,
+		Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), Write: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), UserMode: true},
+		DSHHome: root,
 	}
 	summary, err := CollectOnce(opts)
 	if err != nil {
@@ -406,11 +396,8 @@ func TestCollectOnceLeavesASpoolWhenItsSessionIsFilteredOut(t *testing.T) {
 	stage(t, workspace, "s-filtered", spoolTestLine(t, spoolTestEvent(t, "s-filtered", "session.started")))
 
 	opts := CollectOptions{
+		Options:   sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), Write: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), UserMode: true},
 		DSHHome:   root,
-		StatePath: filepath.Join(t.TempDir(), "state.json"),
-		Write:     true,
-		LogPath:   filepath.Join(t.TempDir(), "runtime.jsonl"),
-		UserMode:  true,
 		SessionID: "someone-else",
 	}
 	summary, err := CollectOnce(opts)

@@ -344,7 +344,7 @@ func TestRunPromptSubmitRecordsEachAntigravityTurnOnce(t *testing.T) {
 			t.Errorf("turn %d repository = %q, want /repo", i+1, got)
 		}
 	}
-	if got, want := prompts[1]["content"].(map[string]interface{})["hash"], asymptoteobserve.RetainedContent(asymptoteobserve.AntigravityPrompt("<USER_REQUEST>\nnow say done\n</USER_REQUEST>"), 0).Hash; got != want {
+	if got, want := prompts[1]["content"].(map[string]interface{})["hash"], asymptoteobserve.ContentMarker(asymptoteobserve.AntigravityPrompt("<USER_REQUEST>\nnow say done\n</USER_REQUEST>")).Hash; got != want {
 		t.Errorf("turn 2 content.hash = %v, want the hash the sync gives the transcript's copy (%s)", got, want)
 	}
 }

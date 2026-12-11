@@ -1,13 +1,12 @@
 package copilotsession
 
 import (
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -25,28 +24,10 @@ type State struct {
 }
 
 type CollectOptions struct {
+	sessionsync.Options
 	CopilotDir string
-	StatePath  string
-	Write      bool
-	LogPath    string
-	UserMode   bool
-	Print      bool
-	Out        io.Writer
 	Workspace  string
 	SessionID  string
-	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
-	// sessions are not read and their cursors do not move, so a later sync still collects them.
-	// The install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	// guard keeps the sweep from rotating its own output out of the log; CollectOnce sets it.
-	guard *writer.RetentionGuard
 }
 
 type Summary struct {
@@ -59,35 +40,25 @@ type Summary struct {
 	sessionsync.Retention
 }
 
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "copilot.json")
+// CursorFile is the collector's cursor file.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "copilot.json", SystemFile: "copilot-state.json"},
+	New:           func() *State { return &State{Version: StateVersion, Files: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Files != nil },
+	Stamp:         func(s *State) { s.Version = StateVersion },
 }
 
-var stateFile = sessionsync.StateFile[State]{
-	Name:  "GitHub Copilot CLI",
-	New:   func() *State { return &State{Version: StateVersion, Files: map[string]*Cursor{}} },
-	Valid: func(s *State) bool { return s.Version == StateVersion && s.Files != nil },
-	Stamp: func(s *State) { s.Version = StateVersion },
-}
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
-
-func (s *State) cursor(path string) *Cursor {
-	if s.Files == nil {
-		s.Files = map[string]*Cursor{}
-	}
-	c := s.Files[path]
-	if c == nil {
-		c = &Cursor{}
-		s.Files[path] = c
-	}
-	return c
+// Collected reports whether the cursor has read ref as it is now: a session log whose size and
+// modification time match the ones it was last read at, and that did not end in a record Copilot
+// was still writing, has nothing new.
+func (s *State) Collected(ref SessionRef) bool {
+	c := s.Files[ref.Path]
+	return c != nil && c.SizeBytes == ref.SizeBytes && c.ModTimeUnixMS == ref.ModTimeUnixMS && !c.PartialTail
 }
 
 func CollectOnce(opts CollectOptions) (summary Summary, err error) {
@@ -103,29 +74,29 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	res, err := sessionsync.Sweep[SessionRef, State]{
-		State:     stateFile,
+		State:     CursorFile,
 		StatePath: opts.StatePath,
 		Since:     opts.Since,
 		Modified:  func(r SessionRef) int64 { return r.ModTimeUnixMS },
-		Label:     func(r SessionRef) string { return "GitHub Copilot CLI session " + r.ID },
+		Label:     func(r SessionRef) string { return CursorFile.Name + " session " + r.ID },
 		Collect: func(state *State, ref SessionRef) (bool, error) {
 			return collectSession(store, ref, state, opts, &summary)
 		},
-		Sink: opts.sink(),
+		Sink: opts.Sink(),
 	}.Run(FilterRefs(refs, opts))
 	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
 	return summary, err
 }
 
 func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
-	cursor := state.cursor(ref.Path)
+	cursor := sessionsync.Cursor(&state.Files, ref.Path)
 	if ref.SizeBytes < cursor.SizeBytes {
 		cursor.LastLine = 0
 		cursor.Started = false
 	}
-	if ref.SizeBytes == cursor.SizeBytes && ref.ModTimeUnixMS == cursor.ModTimeUnixMS && !cursor.PartialTail {
+	if state.Collected(ref) {
 		return false, nil
 	}
 	records, stats, err := store.Read(ref)
@@ -141,15 +112,12 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		advanceCursor(cursor, ref, records, stats)
 		return false, nil
 	}
-	for i, item := range mapped {
-		if err := opts.sink().Emit(item.Event); err != nil {
-			advanceCursorPartial(cursor, mapped, i)
-			return true, err
-		}
-		summary.EventsEmitted++
-		if item.Event.Event.Action == "session.started" {
-			cursor.Started = true
-		}
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	summary.EventsEmitted += out.Written
+	cursor.Started = cursor.Started || out.Started
+	if out.Err != nil {
+		advanceCursorPartial(cursor, mapped, out.Written)
+		return true, out.Err
 	}
 	advanceCursor(cursor, ref, records, stats)
 	return true, nil
@@ -170,24 +138,12 @@ func advanceCursor(cursor *Cursor, ref SessionRef, records []Record, stats Stats
 	}
 }
 
-func advanceCursorPartial(cursor *Cursor, mapped []MappedEvent, failedIdx int) {
-	var lastLine int
-	failedLine := mapped[failedIdx].SourceLine
-	for i := 0; i < failedIdx; i++ {
-		if mapped[i].SourceLine < failedLine && mapped[i].SourceLine > lastLine {
-			lastLine = mapped[i].SourceLine
-		}
-		if mapped[i].SourceLine < failedLine && mapped[i].Event.Event.Action == "session.started" {
-			cursor.Started = true
-		}
+// advanceCursorPartial moves the cursor past the source lines whose events were all written, the
+// first written of mapped (sessionsync.Through).
+func advanceCursorPartial(cursor *Cursor, mapped []MappedEvent, written int) {
+	if line, ok := sessionsync.Through(mapped, written, func(m *MappedEvent) (int, bool) { return m.SourceLine, true }, nil); ok && line > cursor.LastLine {
+		cursor.LastLine = line
 	}
-	if lastLine > cursor.LastLine {
-		cursor.LastLine = lastLine
-	}
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
 }
 
 func FilterRefs(refs []SessionRef, opts CollectOptions) []SessionRef {

@@ -1,10 +1,12 @@
 // sync-shared writes each block of shared source in this directory into every plugin that runs it,
-// and checks that each copy still matches.
+// copies every plugin's shipped files to the copies the beacon binary embeds, and checks that each
+// copy still matches.
 //
-//   bun sync-shared.ts                     write every plugin source and its embedded copy
-//   bun sync-shared.ts --check             fail if any plugin source or embedded copy differs
-//   bun sync-shared.ts src/beacon.ts       write one plugin source (a plugin's `bun run sync`)
-//   bun sync-shared.ts --check src/beacon.ts
+//   bun sync-shared.ts                     write every plugin and its embedded copy
+//   bun sync-shared.ts --check             fail if any plugin or embedded copy differs, or any
+//                                          shared or plugin source does not parse
+//   bun sync-shared.ts amp-beacon          write one plugin (its `bun run sync`)
+//   bun sync-shared.ts --check amp-beacon  check one plugin (its `bun run check`)
 //
 // The plugins cannot import shared code: each installs as one self-contained file its runtime loads
 // directly. So each shared file here holds one region between `// BEGIN shared/<name>` and
@@ -15,12 +17,12 @@
 // (comments dropped, statements reflowed) would change with the Bun version and make the check
 // flaky.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 
 export const pluginsDir = resolve(import.meta.dir, "..")
 export const repoRoot = resolve(pluginsDir, "..")
-const assetsDir = join(repoRoot, "cli/beacon/internal/endpoint/hooks/assets")
+export const assetsDir = join(repoRoot, "cli/beacon/internal/endpoint/hooks/assets")
 
 type Rewrites = ReadonlyArray<readonly [string, string]>
 
@@ -30,6 +32,10 @@ type Rewrites = ReadonlyArray<readonly [string, string]>
 // a JavaScript plugin uses, or changes one of these lines, fails the sync instead of writing
 // TypeScript into a .js file. A block no JavaScript plugin uses needs none.
 const blockList = [
+  {
+    name: "debug-log",
+    jsRewrites: [["function debugLog(message: string, extra?: unknown) {", "function debugLog(message, extra) {"]],
+  },
   {
     name: "safe-clone",
     jsRewrites: [
@@ -63,8 +69,18 @@ const blockList = [
       ],
     ],
   },
+  {
+    name: "model-provider",
+    jsRewrites: [
+      [
+        "function joinModelProvider(provider: string | undefined, model: string): string {",
+        "function joinModelProvider(provider, model) {",
+      ],
+    ],
+  },
   { name: "session-identity", jsRewrites: [] },
   { name: "pending-calls", jsRewrites: [] },
+  { name: "extension", jsRewrites: [] },
 ] as const satisfies ReadonlyArray<{ name: string; jsRewrites: Rewrites }>
 
 export type BlockName = (typeof blockList)[number]["name"]
@@ -89,54 +105,95 @@ export function block(name: BlockName): Block {
   return blocks.find((b) => b.name === name)!
 }
 
-// Every plugin, the shared blocks it carries, and the copy of it embedded in the beacon binary.
-// The pending-calls block calls rememberBounded and the send-to-beacon block calls safeClone, so a
-// plugin carrying either also carries the block it depends on.
-export const consumers = [
-  { plugin: "amp-beacon", source: "src/beacon.ts", embedded: "amp/beacon.ts", blocks: ["safe-clone", "send-to-beacon"] },
-  { plugin: "cline-beacon", source: "src/beacon.ts", embedded: "cline/beacon.ts", blocks: ["safe-clone", "send-to-beacon"] },
-  {
-    plugin: "omo-beacon",
-    source: "src/beacon.ts",
-    embedded: "omo/beacon.ts",
-    blocks: ["safe-clone", "send-to-beacon", "session-identity", "bounded-map", "pending-calls"],
-  },
-  {
-    plugin: "omp-beacon",
-    source: "src/beacon.ts",
-    embedded: "omp/beacon.ts",
-    blocks: ["safe-clone", "send-to-beacon", "session-identity", "bounded-map", "pending-calls"],
-  },
-  {
-    plugin: "openclaw-beacon",
-    source: "src/beacon.js",
-    embedded: "openclaw/beacon.js",
-    blocks: ["safe-clone", "send-to-beacon", "bounded-map"],
-  },
-  {
-    plugin: "opencode-beacon",
-    source: "src/beacon.ts",
-    embedded: "opencode/beacon.ts",
-    blocks: ["safe-clone", "send-to-beacon", "bounded-map"],
-  },
-  {
-    plugin: "pi-beacon",
-    source: "src/beacon.ts",
-    embedded: "pi/beacon.ts",
-    blocks: ["safe-clone", "send-to-beacon", "session-identity"],
-  },
-  {
-    plugin: "prime-beacon",
-    source: "src/beacon.ts",
-    embedded: "prime/beacon.ts",
-    blocks: ["safe-clone", "send-to-beacon", "session-identity"],
-  },
-].map((entry) => ({
-  ...entry,
-  blocks: entry.blocks as BlockName[],
-  sourcePath: join(pluginsDir, entry.plugin, entry.source),
-  embeddedPath: join(assetsDir, entry.embedded),
-}))
+// A plugin as this script syncs and checks it.
+export interface Consumer {
+  // The plugin's directory under plugins/, which is also the name its scripts pass this script.
+  plugin: string
+  // The file in srcDir that carries the shared blocks.
+  sourcePath: string
+  // The blocks sourcePath carries.
+  blocks: BlockName[]
+  // Where the plugin's shipped files live: every file here but its tests.
+  srcDir: string
+  // Where the beacon binary embeds a byte-identical copy of each shipped file.
+  assetDir: string
+  // sourcePath's embedded copy.
+  embeddedPath: string
+}
+
+// consumer describes a plugin whose shipped files live in `srcDir` and whose embedded copies live in
+// `assetDir`.
+export function consumer(plugin: string, source: string, blockNames: BlockName[], srcDir: string, assetDir: string): Consumer {
+  return {
+    plugin,
+    sourcePath: join(srcDir, source),
+    blocks: blockNames,
+    srcDir,
+    assetDir,
+    embeddedPath: join(assetDir, source),
+  }
+}
+
+// Every plugin and the shared blocks its source carries. Plugin <name>-beacon ships plugins/<name>-
+// beacon/src and the beacon binary embeds it from assets/<name>, the layout the installer's Go test
+// walks too. The send-to-beacon block calls safeClone, the session-identity and extension blocks
+// call debugLog, the session-identity block calls joinModelProvider, the extension block calls
+// sendToBeacon, and the pending-calls block calls rememberBounded, so a plugin carrying any of them
+// also carries the block it depends on.
+export const consumers: ReadonlyArray<Consumer> = (
+  [
+    ["amp-beacon", "beacon.ts", ["debug-log", "safe-clone", "send-to-beacon"]],
+    ["cline-beacon", "beacon.ts", ["debug-log", "safe-clone", "send-to-beacon"]],
+    [
+      "omo-beacon",
+      "beacon.ts",
+      [
+        "debug-log",
+        "safe-clone",
+        "send-to-beacon",
+        "model-provider",
+        "session-identity",
+        "bounded-map",
+        "pending-calls",
+        "extension",
+      ],
+    ],
+    [
+      "omp-beacon",
+      "beacon.ts",
+      [
+        "debug-log",
+        "safe-clone",
+        "send-to-beacon",
+        "model-provider",
+        "session-identity",
+        "bounded-map",
+        "pending-calls",
+        "extension",
+      ],
+    ],
+    ["openclaw-beacon", "beacon.js", ["debug-log", "safe-clone", "send-to-beacon", "model-provider", "bounded-map"]],
+    ["opencode-beacon", "beacon.ts", ["safe-clone", "send-to-beacon", "model-provider", "bounded-map"]],
+    [
+      "pi-beacon",
+      "beacon.ts",
+      ["debug-log", "safe-clone", "send-to-beacon", "model-provider", "session-identity", "extension"],
+    ],
+    [
+      "prime-beacon",
+      "beacon.ts",
+      ["debug-log", "safe-clone", "send-to-beacon", "model-provider", "session-identity", "extension"],
+    ],
+  ] as const satisfies ReadonlyArray<readonly [string, string, ReadonlyArray<BlockName>]>
+).map(([plugin, source, blockNames]) =>
+  consumer(
+    plugin,
+    source,
+    [...blockNames],
+    join(pluginsDir, plugin, "src"),
+    join(assetsDir, plugin.replace(/-beacon$/, "")),
+  )
+)
 
 // extractBlock returns the region from the block's begin marker through its end marker, or throws
 // when the markers are missing, repeated, or out of order.
@@ -191,28 +248,16 @@ export function canonicalBlock(block: Block): string {
   return extractBlock(readFileSync(block.canonicalPath, "utf8"), block, relative(repoRoot, block.canonicalPath))
 }
 
-// blocksFor names the blocks a file must carry: its plugin's list for a plugin source or embedded
-// copy, and otherwise every block whose begin marker the file contains. A file that is neither has
-// no region to sync, which is an error rather than nothing to do: a plugin source that lost its
-// markers would otherwise pass the check.
-export function blocksFor(path: string, source: string): Block[] {
-  const consumer = consumers.find((c) => c.sourcePath === path || c.embeddedPath === path)
-  if (consumer) return consumer.blocks.map(block)
-  const found = blocks.filter((b) => source.includes(b.beginMarker))
-  if (found.length === 0) {
-    throw new Error(`${relative(repoRoot, path)}: no "// BEGIN shared/<name>" region`)
-  }
-  return found
-}
-
-// syncFile rewrites one plugin file's regions, or in check mode describes each that drifted.
-// Returns the problems found; empty when the file already matches or has just been rewritten.
-export function syncFile(path: string, check: boolean): string[] {
+// syncFile rewrites the given blocks' regions in one plugin file, or in check mode describes each
+// that drifted. Returns the problems found; empty when the file already matches or has just been
+// rewritten. A file missing one of the regions throws rather than passing: a plugin source that
+// lost its markers would otherwise carry a stale copy nothing checks.
+export function syncFile(path: string, fileBlocks: ReadonlyArray<Block>, check: boolean): string[] {
   const label = relative(repoRoot, path)
   const source = readFileSync(path, "utf8")
   let next = source
   const drift: string[] = []
-  for (const b of blocksFor(path, source)) {
+  for (const b of fileBlocks) {
     const before = next
     next = replaceBlock(next, b, expectedBlock(canonicalBlock(b), b, path), label)
     if (next !== before) drift.push(`${label}: the shared/${b.name} block differs from plugins/shared/${b.name}.ts`)
@@ -222,31 +267,81 @@ export function syncFile(path: string, check: boolean): string[] {
   return []
 }
 
-function main(argv: string[]): number {
-  const check = argv.includes("--check")
-  const files = argv.filter((arg) => arg !== "--check").map((arg) => resolve(arg))
-  const targets = files.length > 0
-    ? files
-    : consumers.flatMap(({ sourcePath, embeddedPath }) => [sourcePath, embeddedPath])
+// shippedFiles names the files a plugin installs: everything in its source directory but its tests.
+export function shippedFiles(c: Consumer): string[] {
+  return readdirSync(c.srcDir).filter((name) => !/\.test\.[cm]?[jt]s$/.test(name)).sort()
+}
 
-  const drift: string[] = []
-  for (const path of targets) {
-    if (!existsSync(path)) {
-      drift.push(`${relative(repoRoot, path)}: no such file`)
-      continue
+// unparseable describes a JavaScript or TypeScript file Bun cannot parse, or returns "". Parsed
+// here rather than with `bun build` per file, so a new shared or plugin file is covered without a
+// list of file names to keep beside this script's.
+function unparseable(path: string): string {
+  const loader = /\.[cm]?ts$/.test(path) ? "ts" : /\.[cm]?js$/.test(path) ? "js" : undefined
+  if (!loader) return ""
+  try {
+    new Bun.Transpiler({ loader }).transformSync(readFileSync(path, "utf8"))
+    return ""
+  } catch (err) {
+    return `${relative(repoRoot, path)}: does not parse: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+// syncConsumer writes the plugin's shared blocks into its source and copies every shipped file to
+// its embedded copy, or in check mode describes every difference without writing. An embedded file
+// with no source is reported in both modes rather than deleted: it is either a file somebody forgot
+// to add to the plugin or one somebody forgot to stop embedding, and only they know which.
+export function syncConsumer(c: Consumer, check: boolean): string[] {
+  const problems: string[] = []
+  if (!existsSync(c.sourcePath)) return [`${relative(repoRoot, c.sourcePath)}: no such file`]
+  try {
+    problems.push(...syncFile(c.sourcePath, c.blocks.map(block), check))
+  } catch (err) {
+    // A source whose regions cannot be located is not copied anywhere.
+    return [err instanceof Error ? err.message : String(err)]
+  }
+  const shipped = shippedFiles(c)
+  for (const name of shipped) {
+    const source = join(c.srcDir, name)
+    const embedded = join(c.assetDir, name)
+    if (check) {
+      const parse = unparseable(source)
+      if (parse) problems.push(parse)
     }
-    try {
-      drift.push(...syncFile(path, check))
-    } catch (err) {
-      drift.push(err instanceof Error ? err.message : String(err))
+    const content = readFileSync(source)
+    if (existsSync(embedded) && content.equals(readFileSync(embedded))) continue
+    if (check) {
+      problems.push(`${relative(repoRoot, embedded)}: differs from ${relative(repoRoot, source)}`)
+    } else {
+      writeFileSync(embedded, content)
     }
   }
-  if (drift.length === 0) return 0
-  for (const line of drift) console.error(line)
+  for (const name of existsSync(c.assetDir) ? readdirSync(c.assetDir) : []) {
+    if (name.endsWith(".go") || shipped.includes(name)) continue
+    problems.push(`${relative(repoRoot, join(c.assetDir, name))}: embedded, but ${relative(repoRoot, c.srcDir)} has no ${name}`)
+  }
+  return problems
+}
+
+function main(argv: string[]): number {
+  const check = argv.includes("--check")
+  const names = argv.filter((arg) => arg !== "--check")
+  const problems = names
+    .filter((name) => !consumers.some((c) => c.plugin === name))
+    .map((name) => `${name}: not a plugin sync-shared.ts knows; it knows ${consumers.map((c) => c.plugin).join(", ")}`)
+  const targets = names.length > 0 ? consumers.filter((c) => names.includes(c.plugin)) : consumers
+  if (check && names.length === 0) {
+    for (const b of blocks) {
+      const parse = unparseable(b.canonicalPath)
+      if (parse) problems.push(parse)
+    }
+  }
+  for (const c of targets) problems.push(...syncConsumer(c, check))
+  if (problems.length === 0) return 0
+  for (const line of problems) console.error(line)
   if (check) {
     console.error(
       `Edit shared code only in plugins/shared/<block>.ts, then run \`bun run sync\` in ` +
-        `${relative(process.cwd(), import.meta.dir) || "."} to rewrite every plugin.`,
+        `${relative(process.cwd(), import.meta.dir) || "."} to rewrite every plugin and embedded copy.`,
     )
   }
   return 1

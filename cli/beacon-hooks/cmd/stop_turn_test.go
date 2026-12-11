@@ -22,8 +22,7 @@ func emitStop(t *testing.T, platform string, input map[string]interface{}) map[s
 	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
 
 	sessionID := resolveSessionID(input, platform)
-	emitEndpointEvent(newHookLogger("stop", platform, sessionID), "tool.completed", "tool", "info",
-		"Agent response completed", input, stopEvent(sessionID, input))
+	emitTurnEnd(newHookLogger("stop", platform, sessionID), input, stopEvent(sessionID, input))
 	return lastEndpointEvent(t, logPath)
 }
 

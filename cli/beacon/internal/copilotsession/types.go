@@ -3,11 +3,13 @@ package copilotsession
 import (
 	"encoding/json"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
 const (
-	Harness       = "copilot_cli"
+	Harness       = asymptoteobserve.HarnessCopilotCLI
 	StateVersion  = 1
 	MaxLineBytes  = 8 * 1024 * 1024
 	EventsFile    = "events.jsonl"

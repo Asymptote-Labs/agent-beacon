@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -135,7 +137,7 @@ func TestPrintDoesNotWriteState(t *testing.T) {
 	_, _ = writeCopilotFixture(t, root)
 	statePath := filepath.Join(root, "state.json")
 	var printed bytes.Buffer
-	printSummary, err := CollectOnce(CollectOptions{CopilotDir: root, StatePath: statePath, Print: true, Out: &printed})
+	printSummary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &printed}, CopilotDir: root})
 	if err != nil {
 		t.Fatalf("print CollectOnce: %v", err)
 	}

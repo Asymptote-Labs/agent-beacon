@@ -2,43 +2,12 @@ package openclawplugin
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// rootSource returns a file in the plugin's source tree, which is the source of truth for the
-// copies embedded beside this test.
-func rootSource(name string) string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "..", "..", "plugins", "openclaw-beacon", "src", name))
-}
-
-// The checked-in plugin and its embedded copy are two files with the same content, and nothing but
-// a test keeps them that way. They drift the moment somebody edits one and forgets `bun run sync`,
-// and the drift is invisible until an install ships behavior nobody reviewed.
-func TestEmbeddedPluginMatchesRootSource(t *testing.T) {
-	for _, tc := range []struct {
-		embedded string
-		root     string
-		content  string
-	}{
-		{"beacon.js", "beacon.js", Template},
-		{"plugin.package.json", "plugin.package.json", PackageManifest},
-		{"openclaw.plugin.json", "openclaw.plugin.json", PluginManifest},
-	} {
-		t.Run(tc.embedded, func(t *testing.T) {
-			root, err := os.ReadFile(rootSource(tc.root))
-			if err != nil {
-				t.Fatalf("root source is unreadable: %v", err)
-			}
-			if string(root) != tc.content {
-				t.Fatalf("plugins/openclaw-beacon/src/%s and its embedded copy have drifted; "+
-					"run `bun run sync` in plugins/openclaw-beacon", tc.root)
-			}
-		})
-	}
-}
+// That these files equal plugins/openclaw-beacon/src is checked with every other plugin's embedded
+// copy, by TestEmbeddedSourcesMatchTheirPlugins in the hooks package.
 
 // The entry carries the two placeholders the installer substitutes. A template edit that renamed
 // either would install a plugin that spawns nothing and reports success.

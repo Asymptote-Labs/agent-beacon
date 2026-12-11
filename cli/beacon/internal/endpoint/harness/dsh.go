@@ -77,13 +77,12 @@ func dshSessionProgress(sessionsDir string) (collected, total int, err error) {
 	if len(refs) == 0 {
 		return 0, 0, nil
 	}
-	state, err := dshsession.LoadState(dshsession.DefaultStatePath())
+	state, err := dshsession.LoadState(dshsession.CursorFile.Path(true))
 	if err != nil {
 		return 0, len(refs), err
 	}
 	for _, ref := range refs {
-		cursor := state.Sources[ref.Path]
-		if cursor != nil && cursor.ModTimeMS >= ref.ModTimeUnixMS && cursor.SizeBytes == ref.SizeBytes && cursor.Events > 0 && !cursor.PartialTail && !cursor.PartialFrame {
+		if state.Collected(ref) {
 			collected++
 		}
 	}

@@ -227,8 +227,8 @@ func TestGrokPostToolSuccessfulWriteRetainsDiff(t *testing.T) {
 		t.Fatalf("events = %#v, want one successful edit", events)
 	}
 	event := events[0]
-	if action := event["event"].(map[string]interface{})["action"]; action != "file.modified" {
-		t.Fatalf("event.action = %v, want file.modified", action)
+	if action := event["event"].(map[string]interface{})["action"]; action != "file.created" {
+		t.Fatalf("event.action = %v, want file.created", action)
 	}
 	file := event["file"].(map[string]interface{})
 	diff, _ := file["diff"].(string)

@@ -75,7 +75,7 @@ func DiscoverGrok() Harness {
 // cursor, a cursor behind them, a cursor level with them -- because the remedy differs for each and
 // a single "not configured" would send someone to fix the wrong thing.
 func grokCollectionStatus(hooksInstalled bool, sessionsDir, agentHostDir string) (TelemetryStatus, string) {
-	collected, total, err := groksession.Progress(sessionsDir, agentHostDir, groksession.DefaultStatePath())
+	collected, total, err := groksession.Progress(sessionsDir, agentHostDir, groksession.CursorFile.Path(true))
 
 	if hooksInstalled {
 		msg := "Beacon Grok Build hooks are configured"

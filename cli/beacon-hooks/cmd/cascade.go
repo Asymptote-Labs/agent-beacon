@@ -1,12 +1,11 @@
 package cmd
 
 import (
-	"strings"
-
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 func cascadeActionName(input map[string]interface{}) string {
@@ -92,29 +91,29 @@ func cascadeToolEvent(input map[string]interface{}) *asymptoteobserve.Event {
 }
 
 func emitCascadePostToolObserved(logger *logging.Logger, input map[string]interface{}) {
-	actionName := cascadeActionName(input)
-	action, category, message := cascadeEventClassification(actionName, cascadeToolName(input))
-	emitEndpointEvent(logger, action, category, "info", message, input, cascadeToolEvent(input))
+	event := cascadeToolEvent(input)
+	action, message := cascadeEventClassification(cascadeActionName(input), cascadeToolName(input), cascadeToolInfo(input))
+	emitEndpointEvent(logger, action, "info", message, input, event)
 }
 
-func cascadeEventClassification(actionName, toolName string) (action, category, message string) {
+// cascadeEventClassification is the action of a Cascade post hook: the one its hook name states,
+// or, for any other, the class its tool's name and arguments get under the --platform table.
+func cascadeEventClassification(actionName, toolName string, toolInfo map[string]interface{}) (action, message string) {
 	switch actionName {
 	case "post_run_command":
-		return "command.executed", "command", "Shell command executed"
+		return "command.executed", "Shell command executed"
 	case "post_mcp_tool_use":
-		return "mcp.tool_invoked", "mcp", "MCP tool invocation observed"
+		return "mcp.tool_invoked", "MCP tool invocation observed"
 	case "post_read_code":
-		return "file.read", "file", "File read observed"
+		return "file.read", "File read observed"
 	case "post_write_code":
-		return "file.modified", "file", "File edit observed"
+		return "file.modified", "File edit observed"
 	}
-	if strings.Contains(strings.ToLower(toolName), "mcp") {
-		return "mcp.tool_invoked", "mcp", "MCP tool invocation observed"
+	class := classifyHookTool(hookToolTable(platformFlag), toolName, toolInfo, nil)
+	if class.Kind == toolclass.MCP {
+		return class.Action, "MCP tool invocation observed"
 	}
-	// nil arguments: this classifier is reached only after the Cascade-specific action names above
-	// have been ruled out, and it has nothing but the tool name at that point. The nil path is the
-	// generic name-only behavior actionForTool has always had.
-	return actionForTool(actionName, toolName, nil, nil), "tool", "Tool execution observed"
+	return hookToolAction(class), "Tool execution observed"
 }
 
 func parseCascadeWriteInput(input map[string]interface{}, logger *logging.Logger) *evaluationParams {

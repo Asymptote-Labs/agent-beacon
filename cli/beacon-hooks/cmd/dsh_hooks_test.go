@@ -135,70 +135,6 @@ func TestDshPreToolDoesNotApproveOnBehalfOfTheUser(t *testing.T) {
 // Tool taxonomy
 // ---------------------------------------------------------------------------
 
-func TestDshToolActions(t *testing.T) {
-	for _, tc := range []struct {
-		toolName string
-		input    map[string]interface{}
-		want     string
-	}{
-		{"read", map[string]interface{}{"file_path": "/repo/a.go"}, "file.read"},
-		{"read_image", map[string]interface{}{"file_path": "/repo/a.png"}, "file.read"},
-		{"glob", map[string]interface{}{"pattern": "**/*.ts", "path": "/repo/src"}, "file.read"},
-		{"grep", map[string]interface{}{"pattern": "TODO", "path": "/repo"}, "file.read"},
-		{"write", map[string]interface{}{"file_path": "/repo/a.go", "content": "x"}, "file.modified"},
-		{"edit", map[string]interface{}{"file_path": "/repo/a.go", "old_string": "a", "new_string": "b"}, "file.modified"},
-		{"bash", map[string]interface{}{"command": "ls"}, "command.executed"},
-		{"pwsh", map[string]interface{}{"command": "Get-Process"}, "command.executed"},
-		{"terminal_send", map[string]interface{}{"sessionId": "t1", "text": "npm test"}, "command.executed"},
-		// The multiplexed editor, per operation. `view` is the one that would be silently wrong:
-		// same tool, same arguments, and only the word separates looking from creating.
-		{"str_replace_editor", map[string]interface{}{"command": "view", "path": "/repo/a.go"}, "file.read"},
-		{"str_replace_editor", map[string]interface{}{"command": "create", "path": "/repo/a.go", "file_text": "x"}, "file.modified"},
-		{"str_replace_editor", map[string]interface{}{"command": "str_replace", "path": "/repo/a.go", "old_str": "a", "new_str": "b"}, "file.modified"},
-		{"str_replace_editor", map[string]interface{}{"command": "insert", "path": "/repo/a.go", "insert_line": 3, "new_str": "b"}, "file.modified"},
-	} {
-		t.Run(tc.toolName+"/"+leafString(tc.input, "command"), func(t *testing.T) {
-			if got := dshToolAction(tc.toolName, tc.input); got != tc.want {
-				t.Fatalf("dshToolAction(%q) = %q, want %q", tc.toolName, got, tc.want)
-			}
-		})
-	}
-}
-
-// The tools the generic classifier would get wrong by substring, and the one that is argued about.
-//
-// `terminal_read` and `terminal_list` contain "terminal", which the generic classifier reads as
-// shell execution; `read_mcp_resource` and `session_event_read` contain "read", which it reads as a
-// file read. None of them touches a file or runs anything. `run_code` is the deliberate one: it
-// executes a TypeScript program, and it is `other` because command.command is a shell command line
-// and a TypeScript program in that field would match shell rules on its comments while matching
-// none of them on what it does.
-//
-// These must return "tool.invoked" directly rather than "" so the generic substring classifier
-// never sees them: "" is the signal for unknown tools, and names like terminal_read match the
-// generic classifier's substring rules for shell execution.
-func TestDshNonFilesystemToolsReturnToolInvoked(t *testing.T) {
-	for _, toolName := range []string{
-		"terminal_read", "terminal_list", "terminal_open", "terminal_close", "terminal_signal",
-		"read_mcp_resource", "list_mcp_resources", "session_event_read", "session_search",
-		"run_code", "job_output", "job_list", "job_kill", "web_fetch", "web_search",
-		"send_message", "spawn_teammate", "subagent", "todo_write", "skill", "lsp", "workflow",
-	} {
-		t.Run(toolName, func(t *testing.T) {
-			if got := dshToolAction(toolName, nil); got != "tool.invoked" {
-				t.Fatalf("dshToolAction(%q) = %q, want tool.invoked so the generic substring "+
-					"classifier never sees the name", toolName, got)
-			}
-			if got := dshFileOperation(toolName, nil); got != "" {
-				t.Fatalf("dshFileOperation(%q) = %q, want no file operation", toolName, got)
-			}
-			if isDshFileEditTool(toolName, nil) {
-				t.Fatalf("isDshFileEditTool(%q) = true; it changes no file", toolName)
-			}
-		})
-	}
-}
-
 // run_code executes arbitrary TypeScript and can ask for danger-full-access, so its program text
 // must reach the log even though the call is not classified as a command. It rides raw.dsh, which
 // is the entry in rawPayloadKeys this tool is largely the reason for.
@@ -225,17 +161,6 @@ func TestDshRunCodeRetainsTheProgramItRan(t *testing.T) {
 	toolInput := nested(t, event, "raw", "dsh", "tool_input")
 	if got, _ := toolInput["code"].(string); !strings.Contains(got, "tools.bash") {
 		t.Fatalf("raw.dsh.tool_input.code = %q, want the program text", got)
-	}
-}
-
-// An unknown tool -- one a local plugin registered, or one added after this table was written --
-// must fall through to the shared classifier rather than be reported as doing nothing.
-func TestDshUnknownToolsFallThrough(t *testing.T) {
-	if _, known := dshToolKindFor("some_plugin_tool"); known {
-		t.Fatal("dshToolKindFor reported an unknown tool as known")
-	}
-	if got := dshToolAction("some_plugin_tool", nil); got != "" {
-		t.Fatalf("dshToolAction(unknown) = %q, want \"\" so the shared classifier decides", got)
 	}
 }
 
@@ -266,34 +191,6 @@ func TestDshEditorCommandIsNotRecordedAsAShellCommand(t *testing.T) {
 	}
 	if got := leaf(event, "file", "path"); got != "/repo/main.go" {
 		t.Fatalf("file.path = %q, want /repo/main.go", got)
-	}
-}
-
-// The guard must not reach bash and pwsh, where `command` really is the command line. Dropping it
-// there would remove the one field that makes a shell event worth recording.
-func TestDshShellCommandSurvivesTheEditorGuard(t *testing.T) {
-	for _, toolName := range []string{"bash"} {
-		t.Run(toolName, func(t *testing.T) {
-			input := map[string]interface{}{"command": "git push --force"}
-			if dshEditorCommandIsOperation(toolName, input) {
-				t.Fatalf("dshEditorCommandIsOperation(%q) = true; `command` is the command line "+
-					"on this tool", toolName)
-			}
-			fields := encodedEvent(t, toolEventWithResponse(toolName, input, nil))
-			command, ok := fields["command"].(map[string]interface{})
-			if !ok || command["command"] != "git push --force" {
-				t.Fatalf("command field = %#v, want the command line", fields["command"])
-			}
-		})
-	}
-}
-
-// A `command` value that is not one of the four published editor operations must not be swallowed.
-// The guard is keyed on the value as well as the tool name so a shell command run through a
-// mis-named tool is still recorded as one.
-func TestDshEditorGuardOnlyCoversPublishedOperations(t *testing.T) {
-	if dshEditorCommandIsOperation("str_replace_editor", map[string]interface{}{"command": "rm -rf /"}) {
-		t.Fatal("dshEditorCommandIsOperation accepted a value that is not a published operation")
 	}
 }
 
@@ -376,31 +273,6 @@ func TestDshExitCodeIsReadFromTheOutputMarker(t *testing.T) {
 	}
 }
 
-func TestDshExitCodeReading(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		output string
-		want   int
-		wantOK bool
-	}{
-		{"absent means no answer", "all good\n", 0, false},
-		{"zero is written when present", "done\n[exit code: 0]", 0, true},
-		{"spaces around the number", "boom\n[exit code:  3 ]", 3, true},
-		// The last marker wins: the output above it is the command's own, and a command that
-		// prints something looking like the marker would otherwise decide the event's exit code.
-		{"a command that printed a marker does not win", "saw [exit code: 99] in the log\n[exit code: 2]", 2, true},
-		{"unterminated marker", "[exit code: 5", 0, false},
-		{"not a number", "[exit code: oops]", 0, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := dshExitCode(tc.output)
-			if ok != tc.wantOK || got != tc.want {
-				t.Fatalf("dshExitCode(%q) = (%d, %t), want (%d, %t)", tc.output, got, ok, tc.want, tc.wantOK)
-			}
-		})
-	}
-}
-
 // Only the shell tools' results are command output. A file read's result text must not be written
 // into command.output, which would make a read look like a command execution to a reader.
 func TestDshResultTextIsNotTreatedAsCommandOutputForNonShellTools(t *testing.T) {
@@ -438,8 +310,8 @@ func TestDshWriteProducesADiff(t *testing.T) {
 	}))
 
 	event := lastEndpointEvent(t, logPath)
-	if got := leaf(event, "event", "action"); got != "file.modified" {
-		t.Fatalf("event.action = %q, want file.modified", got)
+	if got := leaf(event, "event", "action"); got != "file.created" {
+		t.Fatalf("event.action = %q, want file.created", got)
 	}
 	if got := leaf(event, "file", "operation"); got != "create" {
 		t.Fatalf("file.operation = %q, want create -- a write is not a modification of a file "+
@@ -523,8 +395,13 @@ func TestDshStrReplaceEditorProducesADiff(t *testing.T) {
 			}))
 
 			event := lastEndpointEvent(t, logPath)
-			if got := leaf(event, "event", "action"); got != "file.modified" {
-				t.Fatalf("event.action = %q, want file.modified", got)
+			// A whole-file create is file.created, every other editor command an edit.
+			wantAction := "file.modified"
+			if tc.operation == "create" {
+				wantAction = "file.created"
+			}
+			if got := leaf(event, "event", "action"); got != wantAction {
+				t.Fatalf("event.action = %q, want %s", got, wantAction)
 			}
 			if got := leaf(event, "file", "operation"); got != tc.operation {
 				t.Fatalf("file.operation = %q, want %q", got, tc.operation)
@@ -566,18 +443,6 @@ func TestDshEditorViewIsARead(t *testing.T) {
 // ---------------------------------------------------------------------------
 // MCP
 // ---------------------------------------------------------------------------
-
-// An MCP server chooses its own tool names, and nothing stops one being called `read` or `bash`.
-// The prefix is what says where it came from, and the built-in table must not claim it.
-func TestDshMCPToolNamesDoNotCollideWithBuiltins(t *testing.T) {
-	for _, toolName := range []string{"mcp__files__read", "mcp__shell__bash", "mcp__fs__write"} {
-		t.Run(toolName, func(t *testing.T) {
-			if _, known := dshToolKindFor(toolName); known {
-				t.Fatalf("dshToolKindFor(%q) claimed an MCP tool as a built-in", toolName)
-			}
-		})
-	}
-}
 
 // ---------------------------------------------------------------------------
 // Subagents

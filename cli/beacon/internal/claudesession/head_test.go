@@ -4,11 +4,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 func TestReadHeadSkipsAnOversizedLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "big.jsonl")
-	huge := `{"type":"assistant","message":{"content":"` + strings.Repeat("x", headMaxLineSize+10) + `"}}` + "\n"
+	huge := `{"type":"assistant","message":{"content":"` + strings.Repeat("x", sessionsync.HeadLineBytes+10) + `"}}` + "\n"
 	writeFile(t, path, huge+`{"type":"user","cwd":"/after/huge","message":{"role":"user","content":"second line"}}`+"\n")
 	head := ReadHead(path)
 	if head.CWD != "/after/huge" || head.FirstPrompt != "second line" {
@@ -19,13 +21,13 @@ func TestReadHeadSkipsAnOversizedLine(t *testing.T) {
 func TestReadHeadStopsAfterTheLineBudget(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "long.jsonl")
 	var b strings.Builder
-	for range headMaxLines {
+	for range 64 {
 		b.WriteString(`{"type":"attachment"}` + "\n")
 	}
 	b.WriteString(`{"type":"user","cwd":"/too/late"}` + "\n")
 	writeFile(t, path, b.String())
 	if head := ReadHead(path); head.CWD != "" {
-		t.Fatalf("head read past its %d-line budget: %+v", headMaxLines, head)
+		t.Fatalf("head read past its %d-line budget: %+v", 64, head)
 	}
 }
 

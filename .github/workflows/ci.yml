@@ -260,33 +260,15 @@ jobs:
             cli/beacon-hooks
             collector-builder/exporter/beaconjsonexporter
             pkg/asymptoteobserve
-      - name: Check the plugins' shared serializer
-        working-directory: plugins/shared
-        run: bun run check && bun test
-      - name: Check OpenCode plugin
-        working-directory: plugins/opencode-beacon
-        run: bun run check && bun test
-      - name: Check Cline plugin
-        working-directory: plugins/cline-beacon
-        run: bun run check && bun test
-      - name: Check Pi extension
-        working-directory: plugins/pi-beacon
-        run: bun run check && bun test
-      - name: Check Oh My Pi extension
-        working-directory: plugins/omp-beacon
-        run: bun run check && bun test
-      - name: Check OpenClaw plugin
-        working-directory: plugins/openclaw-beacon
-        run: bun run check && bun test
-      - name: Check Prime Agent extension
-        working-directory: plugins/prime-beacon
-        run: bun run check && bun test
-      - name: Check Senpi extension
-        working-directory: plugins/omo-beacon
-        run: bun run check && bun test
-      - name: Check Amp plugin
-        working-directory: plugins/amp-beacon
-        run: bun run check && bun test
+      # shared's check syncs-checks every plugin and its embedded copy, then each plugin directory
+      # runs its own tests; the directories are walked so a new plugin needs no step of its own.
+      - name: Check the plugins
+        working-directory: plugins
+        run: |
+          (cd shared && bun run check)
+          for dir in */; do
+            (cd "$dir" && bun test) || exit 1
+          done
       - name: Keep enterprise-only files out of this repository
         run: |
           if git grep -n -e '^//go:build.*enterprise' -e '^// +build.*enterprise' -- '*.go'; then

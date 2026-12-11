@@ -196,12 +196,13 @@ func packagesScanRuns(records []dashboard.EventRecord) []packagesScanRun {
 		if e.Session != nil {
 			run.seen.Session, run.workingDir = e.Session.ID, e.Session.WorkingDirectory
 		}
-		// One call is named the one way every reader names it (CallKey): the runtime's call id where its
-		// key contract trusts it, apart from a reused id's other calls.
-		if key, _ := asymptoteobserve.CallKey(&e); key != "" {
+		// A denial and the call it blocked are paired by the call their phases name (PhaseCallKey):
+		// the call id and which call of it, so a runtime that reissues an id after a denial, or gives
+		// the approval an id of its own, still pairs each denial with the one call it decided.
+		if key := record.Phase.CallKey; key != "" {
 			run.call = run.seen.Session + "\x00" + key
 		}
-		if eventDenied(e) {
+		if asymptoteobserve.ApprovalOutcomeOf(e) == asymptoteobserve.ApprovalOutcomeDenied {
 			if run.call != "" {
 				deniedCalls[run.call] = true
 			} else {
@@ -237,20 +238,6 @@ func deniedSoonAfter(denials []time.Time, t time.Time) bool {
 		}
 	}
 	return false
-}
-
-// eventDenied reports whether e records a tool call being denied: by the person, by the runtime's
-// permission rules, or by an enforcing policy.
-func eventDenied(e asymptoteobserve.Event) bool {
-	switch e.Event.Action {
-	case "approval.denied", "policy.blocked":
-		return true
-	}
-	// Every spelling of a refusal, read through the one approval table (ApprovalOutcome).
-	if e.Approval != nil && asymptoteobserve.ApprovalOutcome(e.Approval.Decision) == asymptoteobserve.ApprovalOutcomeDenied {
-		return true
-	}
-	return e.Policy != nil && strings.EqualFold(e.Policy.Decision, "deny") && strings.EqualFold(e.Policy.Enforcement, "enforce")
 }
 
 // limitScanPackages are recorded's packages with every package URL past the first

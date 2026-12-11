@@ -193,12 +193,15 @@ func (w *Writer) run() {
 }
 
 // line is an event as the runtime log holds it: sequenced, redacted and cut to the limits, checked,
-// and named by the id derived from its content.
+// and named by the id derived from its content. A chat app's answer keeps
+// asymptoteobserve.ChatAnswerStringLimit of its text, as the collector keeps a browser chat's.
 func (w *Writer) line(ev obs.Event) ([]byte, error) {
 	ev.Sequence = w.seq.Next()
-	ev = obs.PrepareEventForWrite(ev, obs.DefaultMaxEventBytes, obs.EventSanitizeOptions{
-		RedactSecrets: true, GenAIOutputLimit: obs.ChatAnswerStringLimit, Excerpts: w.excerpts,
-	})
+	opts := obs.EventSanitizeOptions{RedactSecrets: true, Excerpts: w.excerpts}
+	if obs.HarnessIsChatApp(ev.Harness.Name) {
+		opts.GenAIOutputLimit = obs.ChatAnswerStringLimit
+	}
+	ev = obs.PrepareEventForWrite(ev, obs.DefaultMaxEventBytes, opts)
 	if err := ev.Validate(); err != nil {
 		return nil, err
 	}
@@ -214,10 +217,10 @@ func (w *Writer) line(ev obs.Event) ([]byte, error) {
 
 // PromptEvent is the prompt.submitted event for a prompt.
 func PromptEvent(src adapter.Source, p adapter.Prompt) obs.Event {
-	ev := base(src, "prompt.submitted", "prompt", p.Conversation, p.ID, p.Model, p.Time)
+	ev := base(src, "prompt.submitted", p.Conversation, p.ID, p.Model, p.Time)
 	text := strings.TrimSpace(p.Text)
 	ev.Prompt.Text = text
-	ev.Content = obs.RetainedContent(text, obs.DefaultStringLimit)
+	ev.Content = obs.ContentMarker(text)
 	ev.GenAI.Input = &obs.GenAIInputInfo{Messages: obs.TextInputMessages(text)}
 	ev.Meeting = meetingInfo(p.Meeting)
 	return ev
@@ -232,25 +235,37 @@ func meetingInfo(m *adapter.Meeting) *obs.MeetingInfo {
 }
 
 // ReplyEvents are the events for a finished reply, in order: what the app showed of the model's
-// reasoning, one tool.invoked per tool the model used, then the answer.
+// reasoning, one event per tool the model used, then the answer, as agent.message, the action of
+// an agent's reply on every capture path. A tool reached over MCP is mcp.tool_invoked with its
+// server and tool (asymptoteobserve.MCPToolCall); any other is tool.invoked.
+//
+// The answer's content marker is measured against what the writer keeps of it
+// (asymptoteobserve.AnswerMarker): a chat app's answer keeps ChatAnswerStringLimit, so an answer
+// past the 4 KB content limit that is stored whole does not read as cut.
 func ReplyEvents(src adapter.Source, r adapter.Reply) []obs.Event {
 	var out []obs.Event
 	if len(r.Reasoning) > 0 {
-		ev := base(src, "agent.reasoning", "session", r.Conversation, r.Prompt, r.Model, r.Time)
+		ev := base(src, "agent.reasoning", r.Conversation, r.Prompt, r.Model, r.Time)
 		ev.GenAI.Output = &obs.GenAIOutputInfo{Messages: obs.ReasoningOutputMessages(strings.Join(r.Reasoning, "\n"))}
 		out = append(out, ev)
 	}
 	for _, call := range r.Tools {
-		ev := base(src, "tool.invoked", "tool", r.Conversation, r.Prompt, r.Model, r.Time)
+		action, mcp, ok := obs.MCPToolCall(src.Harness, call.Name)
+		if !ok {
+			action = "tool.invoked"
+		}
+		ev := base(src, action, r.Conversation, r.Prompt, r.Model, r.Time)
 		ev.Message += " " + call.Name
 		ev.Tool = &obs.ToolInfo{Name: call.Name}
+		ev.MCP = mcp
 		ev.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: call.ID}}
 		if call.Input != "" {
 			ev.GenAI.Tool.Call.Arguments = call.Input
 		}
 		out = append(out, ev)
 	}
-	ev := base(src, "agent.response.completed", "agent", r.Conversation, r.Prompt, r.Model, r.Time)
+	ev := base(src, "agent.message", r.Conversation, r.Prompt, r.Model, r.Time)
+	ev.Content = obs.AnswerMarker(src.Harness, r.Text)
 	ev.GenAI.Output = &obs.GenAIOutputInfo{Messages: obs.TextOutputMessages(r.Text)}
 	ev.GenAI.Response = &obs.GenAIResponseInfo{ID: r.ID, Model: r.Model}
 	out = append(out, ev)
@@ -289,11 +304,12 @@ func proxyRaw(src adapter.Source) map[string]interface{} {
 	return raw
 }
 
-// base is what every event of a turn carries.
-func base(src adapter.Source, action, category, conversation, promptID, model string, t time.Time) obs.Event {
+// base is what every event of a turn carries, in the category its action has on every capture
+// path (asymptoteobserve.InferEventCategory).
+func base(src adapter.Source, action, conversation, promptID, model string, t time.Time) obs.Event {
 	ev := obs.NewEvent(obs.NewEventOptions{
 		Action:   action,
-		Category: category,
+		Category: obs.InferEventCategory(action),
 		Harness: obs.HarnessInfo{
 			Name:             src.Harness,
 			Version:          src.ClientVersion,

@@ -354,7 +354,7 @@ func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptote
 	}
 	if summary.TokenUsage != nil {
 		u := summary.TokenUsage
-		total := u.InputTokens + u.OutputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+		total := u.TotalTokens()
 		out := TraceDiffTokensV1{
 			InputTokens:                u.InputTokens,
 			OutputTokens:               u.OutputTokens,
@@ -425,7 +425,7 @@ func summarizeDiffSide(logPath, id string, show asymptoteobserve.TraceShowResult
 		if event.File != nil {
 			if p := strings.TrimSpace(event.File.Path); p != "" {
 				touchedSet[p] = true
-				if isWriteFileEvent(event) {
+				if event.File.Written {
 					modifiedSet[p] = true
 				}
 			}
@@ -447,9 +447,9 @@ func summarizeDiffSide(logPath, id string, show asymptoteobserve.TraceShowResult
 			continue
 		}
 
-		// One call is one action (ActionID: the call id as its runtime's key contract trusts it, a
-		// reused id's later call apart); a runtime whose ids name no action falls back to the call id.
-		callID := asymptoteobserve.FirstNonEmpty(event.ActionID, event.ToolCallID)
+		// One call is the call the event is part of (CallKey: the call id as its runtime's key
+		// contract trusts it, and which call of a reused id it is).
+		callID := event.CallKey
 		twin := ""
 		if callID == "" && isDiffResultEventType(eventType) && event.Timestamp != "" {
 			if key := diffEventIdentityKey(event); key != "" {
@@ -535,24 +535,9 @@ func isDiffResultEventType(eventType string) bool {
 }
 
 // traceEventFailed reports whether a trace event failed: its error, which a phase whose call's
-// Outcome is failed carries (TraceEventV1.SetPhase) -- a tool.failed, an error, a nonzero exit.
+// Outcome is failed carries (TraceEventV1.SetPhaseOf) -- a tool.failed, an error, a nonzero exit.
 func traceEventFailed(event asymptoteobserve.TraceEventV1) bool {
 	return event.Error != nil && strings.TrimSpace(event.Error.Type) != ""
-}
-
-func isWriteFileEvent(event asymptoteobserve.TraceEventV1) bool {
-	if event.File != nil {
-		switch strings.ToLower(strings.TrimSpace(event.File.Operation)) {
-		case "create", "modify", "delete", "write", "edit", "rename", "move":
-			return true
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(event.Action)) {
-	case "file.created", "file.modified", "file.deleted", "file.edited":
-		return true
-	default:
-		return false
-	}
 }
 
 func diffEventIdentityKey(event asymptoteobserve.TraceEventV1) string {

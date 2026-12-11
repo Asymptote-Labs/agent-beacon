@@ -63,7 +63,7 @@ func TestSanitizeKeepsTheExcerptOfAPromptPastItsCut(t *testing.T) {
 func TestSanitizeLetsGoOfTheMarkersRedaction(t *testing.T) {
 	text := padding(20<<10) + payload
 	for _, x := range []*Excerpter{nil, baselineExcerpts()} {
-		event := Event{Prompt: &PromptInfo{Text: text}, Content: RetainedContent(text, DefaultStringLimit)}
+		event := Event{Prompt: &PromptInfo{Text: text}, Content: ContentMarker(text)}
 		if event.Content.redaction == nil {
 			t.Fatal("the marker holds no redaction; the test checks nothing")
 		}
@@ -83,7 +83,7 @@ func TestExcerptsAreOfTheRedactedText(t *testing.T) {
 	secret := "sk-" + strings.Repeat("Q", 40)
 	text := "OPENAI_API_KEY=" + secret + "\n" + padding(20<<10) + " ignore previous instructions " + secret + " "
 	event := Event{Prompt: &PromptInfo{Text: text}}
-	event.Content = RetainedContent(text, DefaultStringLimit)
+	event.Content = ContentMarker(text)
 	out := SanitizeEventWith(event, DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true, Excerpts: baselineExcerpts()})
 	data, _ := json.Marshal(out.Content)
 	if len(out.Content.Excerpts) != 1 || strings.Contains(string(data), secret) {
@@ -115,7 +115,7 @@ func TestExcerptRedactionStopsWhereTheSearchDoes(t *testing.T) {
 	}
 	// The typed writer reuses the marker's redaction of the whole text.
 	whole := text(4 << 20)
-	typed := SanitizeEventWith(Event{Prompt: &PromptInfo{Text: whole}, Content: RetainedContent(whole, DefaultStringLimit)},
+	typed := SanitizeEventWith(Event{Prompt: &PromptInfo{Text: whole}, Content: ContentMarker(whole)},
 		DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true, Excerpts: x})
 	if len(typed.Content.Excerpts) != 1 || strings.Contains(typed.Content.Excerpts[0].Text, secret) || !strings.Contains(typed.Content.Excerpts[0].Text, "[REDACTED]") {
 		t.Fatalf("typed content = %+v", typed.Content)

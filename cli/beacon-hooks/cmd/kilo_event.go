@@ -16,19 +16,7 @@ func init() {
 }
 
 func runKiloEvent(cmd *cobra.Command, args []string) {
-	input, err := readStdinJSON()
-	if err != nil {
-		outputJSON(emptyResponse)
-		return
-	}
-	sessionID := resolveSessionID(input, "kilo")
-	logger := newHookLogger("kilo-event", "kilo", sessionID)
-	for _, event := range kiloEndpointEvents(input, sessionID) {
-		if event.action == "" {
-			continue
-		}
-		_ = logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.event)
-	}
+	recordRuntimeEnvelope("kilo", kiloEndpointEvents)
 	outputJSON(emptyResponse)
 }
 

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 func TestCollectOnceReadsFactorySessionsIncrementally(t *testing.T) {
@@ -23,7 +25,7 @@ func TestCollectOnceReadsFactorySessionsIncrementally(t *testing.T) {
 
 	statePath := filepath.Join(t.TempDir(), "factory-state.json")
 	var out bytes.Buffer
-	summary, err := CollectOnce(CollectOptions{SessionsDir: root, StatePath: statePath, Print: true, Out: &out})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &out}, SessionsDir: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +40,7 @@ func TestCollectOnceReadsFactorySessionsIncrementally(t *testing.T) {
 	}
 
 	out.Reset()
-	summary, err = CollectOnce(CollectOptions{SessionsDir: root, StatePath: statePath, Print: true, Out: &out})
+	summary, err = CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &out}, SessionsDir: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +54,7 @@ func TestCollectOnceReadsFactorySessionsIncrementally(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	summary, err = CollectOnce(CollectOptions{SessionsDir: root, StatePath: statePath, Print: true, Out: &out})
+	summary, err = CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &out}, SessionsDir: root})
 	if err != nil {
 		t.Fatal(err)
 	}

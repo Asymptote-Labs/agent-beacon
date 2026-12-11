@@ -1,7 +1,6 @@
 package handoff
 
 import (
-	"encoding/json"
 	"path/filepath"
 	"strings"
 
@@ -23,14 +22,7 @@ func (s *piSource) Harness() string { return HarnessPi }
 func (s *piSource) store() (*piformat.Store, error) { return pisession.Runtime.NewStore(s.dir, "") }
 
 func (s *piSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +31,7 @@ func (s *piSource) List() ([]Session, error) {
 		sessions = append(sessions, Session{
 			Harness:    HarnessPi,
 			ID:         ref.ID,
-			Title:      oneLine(readPiFirstPrompt(ref.Path)),
+			Title:      oneLine(piformat.ReadFirstPrompt(ref.Path)),
 			Directory:  ref.Workspace,
 			Branch:     piHeaderBranch(ref.Header),
 			SourcePath: ref.Path,
@@ -50,30 +42,15 @@ func (s *piSource) List() ([]Session, error) {
 }
 
 func (s *piSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.Path != session.SourcePath {
-			continue
-		}
-		entries, _, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := pisession.Runtime.MapSession(ref, entries, piformat.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	return nil, errSessionGone(session)
+	return storedEvents(s.store, session,
+		func(ref piformat.SessionRef) bool { return ref.ID == session.ID && ref.Path == session.SourcePath },
+		func(store *piformat.Store, ref piformat.SessionRef) ([]schema.Event, error) {
+			entries, _, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(pisession.Runtime.MapSession(ref, entries, piformat.MapOptions{}), func(m *piformat.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }
 
 type primeSource struct{ dir string }
@@ -90,14 +67,7 @@ func (s *primeSource) store() (*piformat.Store, error) {
 }
 
 func (s *primeSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +77,7 @@ func (s *primeSource) List() ([]Session, error) {
 		sessions = append(sessions, Session{
 			Harness:    HarnessPrime,
 			ID:         ref.ID,
-			Title:      oneLine(readPiFirstPrompt(ref.Path)),
+			Title:      oneLine(piformat.ReadFirstPrompt(ref.Path)),
 			Directory:  ref.Workspace,
 			Branch:     piHeaderBranch(ref.Header),
 			SourcePath: ref.Path,
@@ -122,32 +92,15 @@ func (s *primeSource) List() ([]Session, error) {
 }
 
 func (s *primeSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.Path != session.SourcePath {
-			continue
-		}
-		entries, _, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := primesession.Runtime.MapSession(ref, entries, piformat.MapOptions{
-			SubagentOf: piHeaderString(ref.Header, "parentSession"),
+	return storedEvents(s.store, session,
+		func(ref piformat.SessionRef) bool { return ref.ID == session.ID && ref.Path == session.SourcePath },
+		func(store *piformat.Store, ref piformat.SessionRef) ([]schema.Event, error) {
+			entries, _, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(primesession.Runtime.MapSession(ref, entries, piformat.MapOptions{SubagentOf: piHeaderString(ref.Header, "parentSession")}), func(m *piformat.MappedEvent) schema.Event { return m.Event }), nil
 		})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	return nil, errSessionGone(session)
 }
 
 func piHeaderString(header map[string]interface{}, key string) string {
@@ -159,46 +112,4 @@ func piHeaderBranch(header map[string]interface{}) string {
 	git, _ := header["git"].(map[string]interface{})
 	branch, _ := git["branch"].(string)
 	return strings.TrimSpace(branch)
-}
-
-// readPiFirstPrompt returns the first thing a person typed in a Pi-format transcript.
-func readPiFirstPrompt(path string) string {
-	var prompt string
-	scanHead(path, func(line []byte) bool {
-		var entry struct {
-			Type    string `json:"type"`
-			Message struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &entry) != nil || entry.Type != "message" || entry.Message.Role != "user" {
-			return false
-		}
-		prompt = piContentText(entry.Message.Content)
-		return prompt != ""
-	})
-	return prompt
-}
-
-// piContentText is a message's first text: the content itself when it is a string, else its first
-// text block. Pi writes blocks with and without a "type".
-func piContentText(content json.RawMessage) string {
-	var text string
-	if json.Unmarshal(content, &text) == nil {
-		return strings.TrimSpace(text)
-	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(content, &blocks) != nil {
-		return ""
-	}
-	for _, block := range blocks {
-		if (block.Type == "" || block.Type == "text") && strings.TrimSpace(block.Text) != "" {
-			return strings.TrimSpace(block.Text)
-		}
-	}
-	return ""
 }

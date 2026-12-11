@@ -74,8 +74,10 @@ func rewriteChat(t *testing.T, sessionDir, prompt string) {
 func TestRewrittenChatEventsGetIdsOfTheirOwn(t *testing.T) {
 	root := t.TempDir()
 	sessionDir := writeFixtureSession(t, root, "/tmp/project", "session-rewrite")
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"),
-		LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{
+		Options:     sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true},
+		SessionsDir: root,
+	}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -115,8 +117,10 @@ func TestRewrittenChatEventsGetIdsOfTheirOwn(t *testing.T) {
 func TestChatEventIdsOfANeverRewrittenSessionAreUnchanged(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureSession(t, root, "/tmp/project", "session-stable")
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"),
-		LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{
+		Options:     sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true},
+		SessionsDir: root,
+	}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}

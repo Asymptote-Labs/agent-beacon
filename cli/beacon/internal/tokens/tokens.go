@@ -5,6 +5,7 @@
 package tokens
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
@@ -59,8 +60,25 @@ type Usage struct {
 	estimatedEvents    int
 }
 
+// TotalTokens is the trace usage total (asymptoteobserve.TraceUsageV1.TotalTokens), so the token
+// report, the trace views and the lenses count one total the same way.
 func (u Usage) TotalTokens() int64 {
-	return u.InputTokens + u.OutputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+	return asymptoteobserve.TraceUsageV1{
+		InputTokens:              u.InputTokens,
+		OutputTokens:             u.OutputTokens,
+		CacheReadInputTokens:     u.CacheReadInputTokens,
+		CacheCreationInputTokens: u.CacheCreationInputTokens,
+	}.TotalTokens()
+}
+
+// MarshalJSON writes the usage with its total_tokens, as a trace's usage carries it, so a reader of
+// the token report reads the total rather than summing the fields itself.
+func (u Usage) MarshalJSON() ([]byte, error) {
+	type fields Usage
+	return json.Marshal(struct {
+		fields
+		TotalTokens int64 `json:"total_tokens"`
+	}{fields(u), u.TotalTokens()})
 }
 
 func (u *Usage) add(delta Usage) {
@@ -744,6 +762,13 @@ type liveScope struct {
 // liveScopeFor returns the scope for an event, or false when the event names no session. Two
 // session-less reports are not evidence of one turn -- they could be any two sessions on the
 // machine -- so they never take part in the live/poll preference.
+//
+// The harness is the runtime's family (asymptoteobserve.HarnessFamily): Codex's CLI and desktop
+// app are one runtime with one session store, and a conversation id belongs to one of them, so
+// folding the two names never merges two sessions. Logs written before the collector and `codex
+// sync` both went by the originator hold one session under both names -- the collector named
+// every app-server session codex_desktop, `codex sync` every rollout codex_cli -- and the fold
+// counts it once.
 func liveScopeFor(endpoint, harness, session string) (liveScope, bool) {
 	session = strings.ToLower(strings.TrimSpace(session))
 	if session == "" {
@@ -751,22 +776,9 @@ func liveScopeFor(endpoint, harness, session string) (liveScope, bool) {
 	}
 	return liveScope{
 		endpoint: strings.ToLower(strings.TrimSpace(endpoint)),
-		harness:  usageHarnessKey(harness),
+		harness:  asymptoteobserve.HarnessFamily(harness),
 		session:  session,
 	}, true
-}
-
-// usageHarnessKey is the harness a session's live/poll check groups by. Codex's CLI and desktop app
-// are one runtime with one session store, and a conversation id belongs to one of them, so folding
-// the two names never merges two sessions. Logs written before the collector and `codex sync` both
-// went by the originator hold one session under both names -- the collector named every app-server
-// session codex_desktop, `codex sync` every rollout codex_cli -- and the fold counts it once.
-func usageHarnessKey(harness string) string {
-	normalized := asymptoteobserve.NormalizeHarnessName(harness)
-	if normalized == "codex_desktop" {
-		return "codex_cli"
-	}
-	return normalized
 }
 
 // isLiveCollectionMethod reports whether a collection method observed the runtime as it worked.

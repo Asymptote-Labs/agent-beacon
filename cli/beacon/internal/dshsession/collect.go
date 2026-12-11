@@ -1,14 +1,12 @@
 package dshsession
 
 import (
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
-	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -28,28 +26,10 @@ type State struct {
 }
 
 type CollectOptions struct {
+	sessionsync.Options
 	DSHHome   string
-	StatePath string
-	Write     bool
-	LogPath   string
-	UserMode  bool
-	Print     bool
-	Out       io.Writer
 	Workspace string
 	SessionID string
-	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
-	// sessions are not read and their cursors do not move, so a later sync still collects them.
-	// The install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	// guard keeps the sweep from rotating its own output out of the log; CollectOnce sets it.
-	guard *writer.RetentionGuard
 }
 
 type Summary struct {
@@ -66,35 +46,25 @@ type Summary struct {
 	sessionsync.Retention
 }
 
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "dsh.json")
+// CursorFile is the collector's cursor file.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "dsh.json", SystemFile: "dsh-state.json"},
+	New:           func() *State { return &State{Version: StateVersion, Sources: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Sources != nil },
+	Stamp:         func(s *State) { s.Version = StateVersion },
 }
 
-var stateFile = sessionsync.StateFile[State]{
-	Name:  "DeepSeek",
-	New:   func() *State { return &State{Version: StateVersion, Sources: map[string]*Cursor{}} },
-	Valid: func(s *State) bool { return s.Version == StateVersion && s.Sources != nil },
-	Stamp: func(s *State) { s.Version = StateVersion },
-}
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
-
-func (s *State) cursor(source string) *Cursor {
-	if s.Sources == nil {
-		s.Sources = map[string]*Cursor{}
-	}
-	cursor := s.Sources[source]
-	if cursor == nil {
-		cursor = &Cursor{}
-		s.Sources[source] = cursor
-	}
-	return cursor
+// Collected reports whether the cursor has read ref as it is now: a session file whose size and
+// modification time match the ones it was last read at, and that did not end in a record or a
+// compressed frame DeepSeek was still writing, has nothing new.
+func (s *State) Collected(ref SessionRef) bool {
+	c := s.Sources[ref.Path]
+	return c != nil && c.ModTimeMS == ref.ModTimeUnixMS && c.SizeBytes == ref.SizeBytes && !c.PartialTail && !c.PartialFrame
 }
 
 func CollectOnce(opts CollectOptions) (summary Summary, err error) {
@@ -106,13 +76,13 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	res, err := sessionsync.Sweep[SessionRef, State]{
-		State:     stateFile,
+		State:     CursorFile,
 		StatePath: opts.StatePath,
 		Since:     opts.Since,
 		Modified:  func(r SessionRef) int64 { return r.ModTimeUnixMS },
-		Label:     func(r SessionRef) string { return "DeepSeek session " + r.ID },
+		Label:     func(r SessionRef) string { return CursorFile.Name + " session " + r.ID },
 		// Drain before the store mapping so the live hook copy of an event lands first. The writer
 		// keeps the line it saw and skips a matching candidate, so wherever the two capture paths
 		// describe one event identically (same key, same call id), the surviving copy is the
@@ -123,18 +93,17 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 		Collect: func(state *State, ref SessionRef) (bool, error) {
 			return collectSession(store, ref, state, opts, &summary)
 		},
-		Sink: opts.sink(),
+		Sink: opts.Sink(),
 	}.Run(filterRefs(refs, opts))
 	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
 	return summary, err
 }
 
 func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
-	sourceKey := ref.Path
-	cursor := state.cursor(sourceKey)
-	if cursor.ModTimeMS == ref.ModTimeUnixMS && cursor.SizeBytes == ref.SizeBytes && !cursor.PartialTail && !cursor.PartialFrame {
+	if state.Collected(ref) {
 		return false, nil
 	}
+	cursor := sessionsync.Cursor(&state.Sources, ref.Path)
 	if ref.SizeBytes < cursor.SizeBytes {
 		cursor.LastLine = 0
 		cursor.Started = false
@@ -152,16 +121,14 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		advanceCursor(cursor, ref, records, stats)
 		return false, nil
 	}
-	for i, item := range mapped {
-		if err := emitEvent(item.Event, opts); err != nil {
-			advanceCursorPartial(cursor, mapped, i)
-			return true, err
-		}
-		summary.EventsEmitted++
-		if item.Event.Event.Action == "session.started" {
-			cursor.Started = true
-		}
-		cursor.Events++
+	out := sessionsync.Emit(func(event schema.Event) error { return emitEvent(event, opts) }, mapped,
+		func(m *MappedEvent) *schema.Event { return &m.Event })
+	summary.EventsEmitted += out.Written
+	cursor.Events += out.Written
+	cursor.Started = cursor.Started || out.Started
+	if out.Err != nil {
+		advanceCursorPartial(cursor, mapped, out.Written)
+		return true, out.Err
 	}
 	advanceCursor(cursor, ref, records, stats)
 	return true, nil
@@ -183,33 +150,17 @@ func advanceCursor(cursor *Cursor, ref SessionRef, records []Record, stats Stats
 	}
 }
 
-// advanceCursorPartial moves the cursor past source lines whose mapped events were all emitted, so
-// the next sweep retries from the source line that failed. One line maps to several events (an
-// assistant message's reasoning, text and token usage); stopping at the last emitted event's line
-// would skip the rest of that line for good. failedIdx is the index into mapped of the event whose
-// emit failed.
-func advanceCursorPartial(cursor *Cursor, mapped []MappedEvent, failedIdx int) {
-	for i := 0; i < failedIdx; i++ {
-		if mapped[i].Event.Event.Action == "session.started" {
-			cursor.Started = true
-		}
-	}
-	for i := failedIdx - 1; i >= 0; i-- {
-		if mapped[i].SourceLine != mapped[failedIdx].SourceLine {
-			if mapped[i].SourceLine > cursor.LastLine {
-				cursor.LastLine = mapped[i].SourceLine
-			}
-			return
-		}
+// advanceCursorPartial moves the cursor past the source lines whose events were all written, the
+// first written of mapped (sessionsync.Through). One line maps to several events (an assistant
+// message's reasoning, text and token usage), and a line left half written is read again whole.
+func advanceCursorPartial(cursor *Cursor, mapped []MappedEvent, written int) {
+	if line, ok := sessionsync.Through(mapped, written, func(m *MappedEvent) (int, bool) { return m.SourceLine, true }, nil); ok && line > cursor.LastLine {
+		cursor.LastLine = line
 	}
 }
 
-// emitEvent emits through opts.sink(), swapped by tests to fail a chosen write.
-var emitEvent = func(event schema.Event, opts CollectOptions) error { return opts.sink().Emit(event) }
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
-}
+// emitEvent emits through the options' sink, swapped by tests to fail a chosen write.
+var emitEvent = func(event schema.Event, opts CollectOptions) error { return opts.Sink().Emit(event) }
 
 func filterRefs(refs []SessionRef, opts CollectOptions) []SessionRef {
 	sessionID := strings.TrimSpace(opts.SessionID)

@@ -58,6 +58,15 @@ const (
 	// HarnessDevinCloud is Devin Cloud, which is also its run provider.
 	HarnessDevinCloud   = "devin_cloud"
 	HarnessDevinDesktop = "devin-desktop"
+	// HarnessAsymptoteObserve is an application instrumented with Beacon's own SDK
+	// (packages/asymptote-sdk-js), which stamps this name on its spans.
+	HarnessAsymptoteObserve = "asymptote_observe"
+	// HarnessOTel is what the collector's exporter names an OTLP sender nothing in its telemetry
+	// names: a runtime Beacon cannot tell, which still reached it over OpenTelemetry.
+	HarnessOTel = "otel"
+	// HarnessUnknown is what a writer names a sender that gave no name at all: a gateway call with
+	// no user agent, an exporter event built without one, a share id with no usable runtime.
+	HarnessUnknown = "unknown"
 )
 
 // Harness is one runtime Beacon knows by name: the one record that says what it is called
@@ -71,6 +80,22 @@ type Harness struct {
 	Name string
 	// DisplayName is what a person is shown for the runtime.
 	DisplayName string
+	// Family is the canonical name of the runtime this one is a surface of, "" for a runtime that
+	// is its own. A family is surfaces of one runtime that share its session store and are one
+	// runtime to every reader: Codex Desktop is Codex CLI's agent behind another client, reading
+	// and writing the same rollouts, so its usage, its telemetry checks, its handoff store and its
+	// OTLP forward are Codex CLI's (HarnessFamily). Sharing a key contract is not enough: Claude
+	// Cowork runs Claude Code's agent and exports its ids, but it is configured, observed and
+	// forwarded on its own, so it is not in Claude Code's family.
+	Family string
+	// Plugin says Beacon's own plugin or extension file captures the runtime live, loaded by the
+	// runtime and calling beacon-hooks on its event callbacks (CollectionMethodPlugin), rather than
+	// a hook the runtime itself defines.
+	Plugin bool
+	// ChatApp says the runtime is a chat app -- a browser chat (claude.ai, chatgpt.com) or a
+	// desktop chat app -- whose answer is what its event is about, so a writer keeps
+	// ChatAnswerStringLimit of it (EventSanitizeOptions.GenAIOutputLimit).
+	ChatApp bool
 	// exact are the spellings, besides Name, that name this runtime when equal to the trimmed,
 	// lower-cased input.
 	exact []string
@@ -120,32 +145,32 @@ var harnessRegistry = []Harness{
 		// The Claude and ChatGPT desktop apps, whose chats beacon-netd reads off their own
 		// connections (collection_method proxy). That is their one capture path, so no identifier
 		// of theirs has another report to name an action with.
-		Name: HarnessClaudeDesktop, DisplayName: "Claude Desktop",
+		Name: HarnessClaudeDesktop, DisplayName: "Claude Desktop", ChatApp: true,
 		contains: []string{"claude_desktop", "claude-desktop", "claude desktop"},
 	},
 	{
-		Name: HarnessChatGPTDesktop, DisplayName: "ChatGPT Desktop",
+		Name: HarnessChatGPTDesktop, DisplayName: "ChatGPT Desktop", ChatApp: true,
 		contains: []string{"chatgpt_desktop", "chatgpt-desktop", "chatgpt desktop"},
 	},
 	{
-		Name: HarnessClaudeWeb, DisplayName: "Claude.ai",
+		Name: HarnessClaudeWeb, DisplayName: "Claude.ai", ChatApp: true,
 		exact:    []string{"claude.ai"},
 		contains: []string{"claude_web", "claude-web"},
 	},
 	{
-		Name: HarnessChatGPTWeb, DisplayName: "ChatGPT",
+		Name: HarnessChatGPTWeb, DisplayName: "ChatGPT", ChatApp: true,
 		contains: []string{"chatgpt", "openai_web"},
 	},
 	{
 		// Perplexity's chat surface, read by the browser extension. Bare "perplexity" and "comet"
 		// name a company and a browser, not this surface, and stay as they are.
-		Name: HarnessPerplexityWeb, DisplayName: "Perplexity",
+		Name: HarnessPerplexityWeb, DisplayName: "Perplexity", ChatApp: true,
 		exact: []string{"perplexity-web", "perplexity.ai", "www.perplexity.ai"},
 	},
 	{
 		// The Gemini web chat surface. It must precede the Gemini CLI record, whose "gemini"
 		// substring would otherwise record it as the CLI.
-		Name: HarnessGeminiWeb, DisplayName: "Gemini",
+		Name: HarnessGeminiWeb, DisplayName: "Gemini", ChatApp: true,
 		exact: []string{"gemini-web", "gemini.google.com"},
 	},
 	{
@@ -157,7 +182,7 @@ var harnessRegistry = []Harness{
 		contract: &claudeCodeContract,
 	},
 	{
-		Name: HarnessOpenClawGateway, DisplayName: "OpenClaw Gateway",
+		Name: HarnessOpenClawGateway, DisplayName: "OpenClaw Gateway", Plugin: true,
 		contains: []string{"openclaw", "open-claw"},
 		contract: &actionContract{calls: callIDsUnique},
 	},
@@ -176,7 +201,7 @@ var harnessRegistry = []Harness{
 		// terminal CLI both run Codex's app-server and export OTLP under that one service name, so it
 		// falls through to codex_cli below. What tells them apart is the `originator` Codex reports
 		// for each conversation; CodexSurface maps it.
-		Name: HarnessCodexDesktop, DisplayName: "Codex Desktop",
+		Name: HarnessCodexDesktop, DisplayName: "Codex Desktop", Family: HarnessCodexCLI,
 		exact:    []string{"codex-desktop", "codex desktop"},
 		contract: &actionContract{calls: callIDsUnique},
 	},
@@ -200,8 +225,10 @@ var harnessRegistry = []Harness{
 		// vscode_copilot, so one session was recorded under two names; and vscode_copilot itself
 		// normalized to copilot_cli, which is a different product -- meaning the canonical name was
 		// not stable under re-normalization and VS Code activity was attributed to the Copilot CLI.
+		// githubcopilotchat is the product token Copilot Chat sends in its User-Agent, which the
+		// gateway reads.
 		Name: HarnessVSCodeCopilot, DisplayName: "VS Code Copilot",
-		contains: []string{"copilot-chat", "vscode_copilot", "vscode-copilot", "vscode", "vs code"},
+		contains: []string{"copilot-chat", "githubcopilotchat", "vscode_copilot", "vscode-copilot", "vscode", "vs code"},
 		// VS Code Copilot Chat's hooks name a call <model id>__vscode-<n>, the model's id and a
 		// per-process counter, on its pre and post hooks alike. Its OTLP spans carry the model's id
 		// alone, which a model reuses ("Sometimes 4o reuses tool call IDs"), so only the hooks' ids
@@ -239,7 +266,7 @@ var harnessRegistry = []Harness{
 		// every Oh My Pi spelling here ends in "pi", so if the Pi record were ever loosened to a
 		// substring match, resolving Oh My Pi first is what keeps "oh-my-pi" from being recorded as
 		// Pi.
-		Name: HarnessOMP, DisplayName: "Oh My Pi",
+		Name: HarnessOMP, DisplayName: "Oh My Pi", Plugin: true,
 		exact: []string{"omp_cli", "omp-cli", "omp cli", "oh-my-pi", "oh_my_pi", "ohmypi", "oh my pi", "omp.sh"},
 		// Oh My Pi's approval events carry approvalId; Beacon's extension mints beaconCallUid when a
 		// call starts and sends it with the call's result. Both reach the log through the extension
@@ -257,7 +284,7 @@ var harnessRegistry = []Harness{
 		// order-independent today, but if it is ever loosened to a substring match, sitting below
 		// the broader rules means Copilot still resolves correctly and only genuine Pi names reach
 		// here. The reverse ordering would turn that same edit into silent misattribution.
-		Name: HarnessPiCLI, DisplayName: "Pi",
+		Name: HarnessPiCLI, DisplayName: "Pi", Plugin: true,
 		exact: []string{"pi", "pi.dev", "pi-cli", "pi_agent", "pi-agent", "pi agent"},
 		// Pi keeps the provider's response id in the assistant message, which the extension's
 		// message_end and the session file carry alike; a provider that exposes none leaves the
@@ -276,7 +303,7 @@ var harnessRegistry = []Harness{
 		// every Cline user has -- so a Contains rule here would claim any harness whose name merely
 		// mentioned one of those paths. The set is closed rather than a prefix rule for the same
 		// reason.
-		Name: HarnessCline, DisplayName: "Cline",
+		Name: HarnessCline, DisplayName: "Cline", Plugin: true,
 		exact: []string{"cline_cli", "cline-cli", "cline cli", "cline.bot"},
 		// Cline's hook input names the call as toolCall.toolCallId.
 		contract: &actionContract{
@@ -348,7 +375,7 @@ var harnessRegistry = []Harness{
 		// Both the hook spelling and the runtime's own are pinned here: the hook path installs with
 		// --platform prime, while the runtime calls itself prime-agent, and without this one session
 		// would be recorded under two names.
-		Name: HarnessPrimeAgent, DisplayName: "Prime Agent",
+		Name: HarnessPrimeAgent, DisplayName: "Prime Agent", Plugin: true,
 		exact: []string{"prime", "prime-agent", "prime agent", "primeagent", "prime_cli", "prime-cli",
 			"prime cli", "prime_intellect", "prime-intellect", "prime intellect"},
 		// Prime Agent keeps the provider's response id in the assistant message, as Pi does.
@@ -377,7 +404,7 @@ var harnessRegistry = []Harness{
 		// Contains for the same reason Pi, Cline, Qwen Code and Prime Agent above use equality: "omo"
 		// is an ordinary three-letter string that could appear inside an unrelated harness
 		// attribute.
-		Name: HarnessOMOSenpi, DisplayName: "Senpi",
+		Name: HarnessOMOSenpi, DisplayName: "Senpi", Plugin: true,
 		exact: []string{"omo", "omo-senpi", "omo senpi"},
 		// oh-my-opencode Senpi reports no approvals; Beacon's extension mints beaconCallUid as Oh My
 		// Pi's does.
@@ -702,7 +729,7 @@ var harnessRegistry = []Harness{
 		// file any harness, model or service name containing one under this runtime. Amp's
 		// server-side services and the model names it reports are not the runtime either, so they are
 		// absent and fall to the passthrough as themselves.
-		Name: HarnessAmp, DisplayName: "Amp",
+		Name: HarnessAmp, DisplayName: "Amp", Plugin: true,
 		exact: []string{"amp_cli", "amp-cli", "amp cli", "ampcode", "amp_code", "amp-code", "amp code",
 			"sourcegraph_amp", "sourcegraph-amp", "sourcegraph amp", "@sourcegraph/amp", "@ampcode/cli", "ampcode/cli"},
 		// Amp's plugin names a call by the toolUseID its tool.call and tool.result share. Its
@@ -725,7 +752,7 @@ var harnessRegistry = []Harness{
 		// OTLP-derived "opencode" stays opencode and is never folded onto Kilo, and Beacon's own Kilo
 		// writers carry the kilo spellings. Equality: "kilo" is an ordinary word (a kilogram, a
 		// prefix), so a substring rule would file unrelated names here.
-		Name: HarnessKiloCode, DisplayName: "Kilo Code",
+		Name: HarnessKiloCode, DisplayName: "Kilo Code", Plugin: true,
 		exact: []string{"kilo", "kilocode", "kilo-code", "kilo code"},
 		// Kilo runs OpenCode's core: its plugin and its kilo.db write OpenCode's ids the same way.
 		contract: &actionContract{promptIDs: true, calls: callIDsUnique, requestIDs: true},
@@ -752,7 +779,8 @@ var harnessRegistry = []Harness{
 	},
 	{
 		Name: HarnessFactory, DisplayName: "Factory Droid",
-		exact: []string{"droid", "factory-droid", "factory droid"},
+		// factory_droid is the underscore form of the product name an OTLP resource can carry.
+		exact: []string{"droid", "factory-droid", "factory_droid", "factory droid"},
 		// Factory Droid's store and its OTLP export name a call by its tool_use block id; its hooks
 		// carry no call id at all, so their reports stay apart.
 		contract: &actionContract{calls: callIDsUnique},
@@ -784,7 +812,7 @@ var harnessRegistry = []Harness{
 		},
 	},
 	{
-		Name: HarnessOpenCode, DisplayName: "opencode",
+		Name: HarnessOpenCode, DisplayName: "opencode", Plugin: true,
 		// OpenCode's user message id is the prompt and its assistant message id the request, both
 		// written alike by the plugin and the store.
 		contract: &actionContract{promptIDs: true, calls: callIDsUnique, requestIDs: true},
@@ -792,8 +820,13 @@ var harnessRegistry = []Harness{
 	{Name: HarnessDevinCloud, DisplayName: "Devin Cloud"},
 	{Name: HarnessDevinDesktop, DisplayName: "Devin Desktop"},
 	// Granola, the meeting-notes app, whose questions about a meeting beacon-netd reads off its own
-	// connection: that is its one capture path.
-	{Name: HarnessGranola, DisplayName: "Granola"},
+	// connection: that is its one capture path. An answer is what its event is about.
+	{Name: HarnessGranola, DisplayName: "Granola", ChatApp: true},
+	// An application instrumented with Beacon's own SDK. It is no agent runtime Beacon detects or
+	// hooks, but its spans reach the log under this name, and readers that key per-runtime facts
+	// (token coverage) or show a runtime's name need it to be a known one. It reaches Beacon on one
+	// path, so it has no contract.
+	{Name: HarnessAsymptoteObserve, DisplayName: "Asymptote Observe SDK"},
 }
 
 // harnessesByName indexes harnessRegistry by canonical name.
@@ -817,6 +850,42 @@ func HarnessDisplayName(name string) string {
 		return h.DisplayName
 	}
 	return ""
+}
+
+// HarnessFamily is the runtime any spelling of name is a surface of (Harness.Family), or its own
+// canonical name: codex_desktop and codex_cli are both codex_cli, while claude_cowork stays
+// claude_cowork. A reader that asks whether an event is a runtime's -- its usage, its handoff
+// store, its OTLP forward -- compares families, so no surface is left out of its runtime.
+// HarnessFamilyMembers lists a family's names.
+func HarnessFamily(name string) string {
+	canonical := NormalizeHarnessName(name)
+	if h := harnessesByName[canonical]; h != nil && h.Family != "" {
+		return h.Family
+	}
+	return canonical
+}
+
+// HarnessFamilyMembers is every canonical name in name's family, the family's own name first, in
+// registry order after it: a reader that must list a runtime's names (an OTLP forward filter that
+// matches names exactly) lists them all.
+func HarnessFamilyMembers(name string) []string {
+	family := HarnessFamily(name)
+	if family == "" {
+		return nil
+	}
+	members := []string{family}
+	for i := range harnessRegistry {
+		if harnessRegistry[i].Family == family {
+			members = append(members, harnessRegistry[i].Name)
+		}
+	}
+	return members
+}
+
+// HarnessIsChatApp reports whether any spelling of name is a chat app (Harness.ChatApp).
+func HarnessIsChatApp(name string) bool {
+	h := harnessesByName[NormalizeHarnessName(name)]
+	return h != nil && h.ChatApp
 }
 
 // matches reports whether lower, a trimmed lower-case runtime name, names h.

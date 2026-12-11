@@ -1,13 +1,9 @@
 package fxsession
 
 import (
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -39,11 +35,15 @@ type State struct {
 	Sessions map[string]*Cursor `json:"sessions"`
 }
 
-var stateFile = sessionsync.StateFile[State]{
-	Name:  "fx",
-	New:   func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
-	Valid: func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
-	Stamp: func(s *State) { s.Version = StateVersion },
+// CursorFile is the collector's cursor file. It lives beside Beacon's other endpoint state rather
+// than in fx's directory: it is Beacon's record of what Beacon has read, and writing it into ~/.fx
+// would put a file fx does not know about inside the store fx owns.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "fx.json", SystemFile: "fx-state.json"},
+	New:           func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
+	Stamp:         func(s *State) { s.Version = StateVersion },
 }
 
 // LoadState reads the cursor file. A missing file is an empty state, which is what a first run
@@ -52,69 +52,25 @@ var stateFile = sessionsync.StateFile[State]{
 // A file from another state version is discarded rather than parsed: re-collecting a session
 // appends events that the writer's own duplicate window and the deterministic event ids already
 // make harmless, while reading a cursor under the wrong meaning skips events for good.
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
 // Save writes the cursor file atomically. An empty path is a no-op.
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-func (s *State) cursor(sessionID string) *Cursor {
-	if s.Sessions == nil {
-		s.Sessions = map[string]*Cursor{}
-	}
-	c := s.Sessions[sessionID]
-	if c == nil {
-		c = &Cursor{}
-		s.Sessions[sessionID] = c
-	}
-	return c
-}
-
-// DefaultStatePath is where the collector keeps its cursor for the current user.
-//
-// It lives beside Beacon's other endpoint state rather than in fx's directory: it is Beacon's
-// record of what Beacon has read, and writing it into ~/.fx would put a file fx does not know about
-// inside the store fx owns.
-//
-// Falls back to the OS temp directory when there is no home to put it in. Some cron and service
-// environments have none, and a sweep with a cursor somewhere volatile still beats a sweep with no
-// cursor at all -- the latter re-appends every session's whole history on every run.
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "fx.json")
+// Collected reports whether the cursor has read ref as it is now. The manifest is fx's own summary
+// of what it has committed, so when it says the session has not moved past the cursor there is
+// nothing to read; a session with no readable manifest is never known to be collected.
+func (s *State) Collected(ref SessionRef) bool {
+	c := s.Sessions[ref.ID]
+	return c != nil && ref.Manifest != nil && ref.Manifest.LogGeneration == c.Generation &&
+		ref.Manifest.LastEventSeq <= c.LastSeq
 }
 
 // CollectOptions configures one sweep over fx's session store.
 type CollectOptions struct {
+	sessionsync.Options
 	// SessionsDir is fx's session directory. Empty means fx's default location.
 	SessionsDir string
-	// StatePath is the cursor file. Empty disables persistence, which makes the sweep a dry run
-	// that re-reads everything next time.
-	StatePath string
-	// Write appends mapped events to the runtime JSONL at LogPath.
-	Write bool
-	// LogPath is the runtime JSONL. Empty means the writer's default for UserMode.
-	LogPath  string
-	UserMode bool
-	// Print writes each mapped event to Out as JSON. Used by --print, which pairs with an empty
-	// StatePath so a dry run shows the same events every time.
-	Print bool
-	Out   io.Writer
-	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
-	// sessions are not read and their cursors do not move, so a later sync still collects them.
-	// The install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	// guard keeps the sweep from rotating its own output out of the log; CollectOnce sets it.
-	guard *writer.RetentionGuard
 }
 
 // Summary reports what a sweep did. Malformed and PartialSessions are reported rather than logged
@@ -148,34 +104,31 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	res, err := sessionsync.Sweep[SessionRef, State]{
-		State:     stateFile,
+		State:     CursorFile,
 		StatePath: opts.StatePath,
 		Since:     opts.Since,
 		Modified:  func(r SessionRef) int64 { return r.ModTimeUnixMS },
-		Label:     func(r SessionRef) string { return "fx session " + r.ID },
+		Label:     func(r SessionRef) string { return CursorFile.Name + " session " + r.ID },
 		Collect: func(state *State, ref SessionRef) (bool, error) {
 			return collectSession(store, ref, state, opts, &summary)
 		},
-		Sink: opts.sink(),
+		Sink: opts.Sink(),
 	}.Run(refs)
 	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
 	return summary, err
 }
 
 func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
-	cursor := state.cursor(ref.ID)
-
-	// The manifest is fx's own summary of what it has committed, so when it says the session has
-	// not moved past the cursor there is nothing to read. Skipping on it keeps a sweep over a
-	// machine with hundreds of old sessions proportional to what changed rather than to what
-	// exists. A session with no readable manifest is always read: there is nothing cheaper to
-	// trust, and reading it is correct, just not free.
-	if ref.Manifest != nil && ref.Manifest.LogGeneration == cursor.Generation &&
-		ref.Manifest.LastEventSeq <= cursor.LastSeq {
+	// Skipping a session the manifest says has not moved keeps a sweep over a machine with
+	// hundreds of old sessions proportional to what changed rather than to what exists. A session
+	// with no readable manifest is always read: there is nothing cheaper to trust, and reading it
+	// is correct, just not free.
+	if state.Collected(ref) {
 		return false, nil
 	}
+	cursor := sessionsync.Cursor(&state.Sessions, ref.ID)
 
 	events, stats, err := store.Read(ref)
 	summary.MalformedLines += stats.Malformed
@@ -210,20 +163,14 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		return false, nil
 	}
 
-	for i, item := range mapped {
-		if err := opts.sink().Emit(item.Event); err != nil {
-			// Advance the cursor to cover events that were fully emitted so the
-			// next sweep does not re-append them. Only source events whose entire
-			// set of mapped events was written are advanced past; the partially
-			// written source event is re-emitted in full on the next sweep, and
-			// its coordinate-derived event IDs make the duplicates identifiable.
-			advanceCursorPartial(cursor, ref, events, mapped, i)
-			return true, err
-		}
-		summary.EventsEmitted++
-		if item.Event.Event.Action == "session.started" {
-			cursor.Started = true
-		}
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	summary.EventsEmitted += out.Written
+	cursor.Started = cursor.Started || out.Started
+	if out.Err != nil {
+		// The partially written source event is re-emitted in full on the next sweep, and its
+		// coordinate-derived event IDs make the duplicates identifiable.
+		advanceCursorPartial(cursor, ref, events, mapped, out.Written)
+		return true, out.Err
 	}
 	advanceCursor(cursor, ref, events, stats)
 	return true, nil
@@ -263,27 +210,12 @@ func advanceCursor(cursor *Cursor, ref SessionRef, events []Event, stats Stats) 
 	}
 }
 
-// advanceCursorPartial moves the cursor past source events whose mapped events
-// were all emitted, so the next sweep retries only from the source event that
-// failed. failedIdx is the index into mapped of the event whose emit returned
-// an error.
-func advanceCursorPartial(cursor *Cursor, ref SessionRef, events []Event, mapped []MappedEvent, failedIdx int) {
-	// Walk backwards from the failed item to find the last source event that
-	// was completely emitted (all its mapped events were written).
-	var lastCompleteSeq uint64
-	found := false
-	for i := range mapped {
-		if i == failedIdx {
-			break
-		}
-		// When the next mapped event is from a different (higher) source seq,
-		// the current one's source seq is fully emitted.
-		if i+1 < len(mapped) && mapped[i+1].SourceSeq != mapped[i].SourceSeq {
-			lastCompleteSeq = mapped[i].SourceSeq
-			found = true
-		}
-	}
-	if !found {
+// advanceCursorPartial moves the cursor past the source events whose mapped events were all
+// written, the first written of mapped (sessionsync.Through), so the next sweep retries only from
+// the source event that failed.
+func advanceCursorPartial(cursor *Cursor, ref SessionRef, events []Event, mapped []MappedEvent, written int) {
+	lastCompleteSeq, ok := sessionsync.Through(mapped, written, func(m *MappedEvent) (uint64, bool) { return m.SourceSeq, true }, nil)
+	if !ok {
 		return
 	}
 	cursor.Generation = generationOf(events)
@@ -306,8 +238,4 @@ func generationOf(events []Event) string {
 		return ""
 	}
 	return events[len(events)-1].LogGeneration
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
 }

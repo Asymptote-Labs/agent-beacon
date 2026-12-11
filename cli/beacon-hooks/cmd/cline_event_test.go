@@ -190,7 +190,7 @@ func TestClineEventWriteToFileRecordsDiff(t *testing.T) {
 	logPath := clineTestLog(t)
 	runHookWithInput(t, runClineEvent, readHookFixture(t, "cline", "tool_after_write.json"))
 
-	event := clineEventWithAction(t, logPath, "file.modified")
+	event := clineEventWithAction(t, logPath, "file.created")
 	file := nested(t, event, "file")
 	// Literal, not filepath.Join: the fixture's workspace is a POSIX one, and the recorded path must
 	// keep that shape whichever host the hook binary runs on.
@@ -423,97 +423,6 @@ func TestClineStageRecognizesSpellingVariants(t *testing.T) {
 		t.Run(input, func(t *testing.T) {
 			if got := clineStage(map[string]interface{}{"type": input}); got != want {
 				t.Errorf("clineStage(%q) = %q, want %q", input, got, want)
-			}
-		})
-	}
-}
-
-func TestClineToolActionClassification(t *testing.T) {
-	for tool, want := range map[string]string{
-		"read_file":                  "file.read",
-		"list_files":                 "file.read",
-		"search_files":               "file.read",
-		"list_code_definition_names": "file.read",
-		"write_to_file":              "file.modified",
-		"replace_in_file":            "file.modified",
-		"execute_command":            "command.executed",
-		"run_commands":               "command.executed",
-		"use_mcp_tool":               "mcp.tool_invoked",
-		"access_mcp_resource":        "mcp.tool_invoked",
-		"browser_action":             "tool.completed",
-		"ask_followup_question":      "tool.completed",
-	} {
-		t.Run(tool, func(t *testing.T) {
-			if got, _ := clineToolAction(tool); got != want {
-				t.Errorf("clineToolAction(%q) = %q, want %q", tool, got, want)
-			}
-		})
-	}
-}
-
-// The token rules must not classify a tool by a word that merely appears inside another word --
-// the reason toolNameHasToken splits on boundaries instead of matching substrings.
-func TestClineToolActionDoesNotMatchSubstrings(t *testing.T) {
-	for _, tool := range []string{"spreadsheet_export", "thread_summary"} {
-		if got, _ := clineToolAction(tool); got != "tool.completed" {
-			t.Errorf("clineToolAction(%q) = %q, want tool.completed", tool, got)
-		}
-	}
-}
-
-// The workspace a Cline path belongs to is not necessarily the host Beacon runs on -- VS Code Remote
-// and WSL are the ordinary cases -- so this resolution answers for the path, not for the host, and
-// every row below holds identically on Linux, macOS, and Windows.
-func TestClineWorkspacePathIsHostIndependent(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		path string
-		root string
-		want string
-	}{
-		{name: "posix relative under posix root", path: "src/app.ts", root: "/repo", want: "/repo/src/app.ts"},
-		{name: "windows relative under windows root", path: `src\app.ts`, root: `C:\repo`, want: `C:\repo\src\app.ts`},
-		// Mixed spellings happen: the payload and the workspace root do not have to agree, and the
-		// recorded path should match the root's shape rather than becoming a mixture.
-		{name: "posix relative under windows root", path: "src/app.ts", root: `C:\repo`, want: `C:\repo\src\app.ts`},
-		{name: "windows relative under posix root", path: `src\app.ts`, root: "/repo", want: "/repo/src/app.ts"},
-		{name: "dot prefix is dropped", path: "./src/app.ts", root: "/repo", want: "/repo/src/app.ts"},
-		{name: "trailing root separator is not doubled", path: "src/app.ts", root: "/repo/", want: "/repo/src/app.ts"},
-		{name: "posix absolute is left alone", path: "/etc/hosts", root: `C:\repo`, want: "/etc/hosts"},
-		{name: "drive absolute is left alone", path: `C:\Windows\hosts`, root: "/repo", want: `C:\Windows\hosts`},
-		{name: "drive absolute with forward slashes is left alone", path: "D:/data/a.ts", root: "/repo", want: "D:/data/a.ts"},
-		{name: "unc path is left alone", path: `\\server\share\a.ts`, root: "/repo", want: `\\server\share\a.ts`},
-		{name: "volume-rooted path is left alone", path: `\Users\x\a.ts`, root: "/repo", want: `\Users\x\a.ts`},
-		// Drive-relative, which names a location only in the context of that drive's working
-		// directory. Not rooted, so it is resolved like any other relative path.
-		{name: "drive relative is treated as relative", path: "C:src/app.ts", root: "/repo", want: "/repo/C:src/app.ts"},
-		{name: "no root leaves the path relative", path: "src/app.ts", root: "", want: "src/app.ts"},
-		{name: "empty path stays empty", path: "", root: "/repo", want: ""},
-		{name: "quoted path is unquoted first", path: `"src/app.ts"`, root: "/repo", want: "/repo/src/app.ts"},
-		// Traversal is the case detection cares about most: stored uncollapsed, "/repo/../../.ssh/id_rsa"
-		// names the same file as "/home/u/.ssh/id_rsa" and matches no rule written against either.
-		{name: "traversal is collapsed", path: "../sibling/a.ts", root: "/repo/pkg", want: "/repo/sibling/a.ts"},
-		{name: "traversal above the root resolves lexically", path: "../../.ssh/id_rsa", root: "/repo", want: "/.ssh/id_rsa"},
-		{name: "dot segments in the middle are collapsed", path: "src/./util/../app.ts", root: "/repo", want: "/repo/src/app.ts"},
-		// A drive prefix cannot go through path.Clean: it treats "C:" as an ordinary segment that
-		// ".." can walk past, which would turn a drive path into a relative one.
-		{name: "traversal under a drive root keeps the drive", path: `..\other\a.ts`, root: `C:\repo\pkg`, want: `C:\repo\other\a.ts`},
-		{name: "traversal above a drive root keeps the drive", path: `..\..\..\x.ts`, root: `C:\repo`, want: `C:\x.ts`},
-		// A leading "//" is a share, not a doubled separator, and path.Clean would collapse it.
-		{name: "unc share survives cleaning", path: `..\b.ts`, root: `\\server\share\repo\pkg`, want: `\\server\share\repo\b.ts`},
-		// A bare volume leaves nothing after the prefix, and path.Join drops empty elements -- which
-		// ran the share and the path together as "\\server\sharesrc\app.ts".
-		{name: "bare unc share keeps its separator", path: "src/app.ts", root: `\\server\share`, want: `\\server\share\src\app.ts`},
-		{name: "unc share with trailing separator", path: "src/app.ts", root: `\\server\share\`, want: `\\server\share\src\app.ts`},
-		{name: "bare server keeps its separator", path: "src/app.ts", root: `\\server`, want: `\\server\src\app.ts`},
-		// A workspace root of "C:" means that drive's root, not a path relative to its working
-		// directory, so the result is rooted rather than the drive-relative "C:src\app.ts".
-		{name: "bare drive root is rooted", path: "src/app.ts", root: "C:", want: `C:\src\app.ts`},
-		{name: "forward slash unc share keeps its separator", path: "src/app.ts", root: "//server/share", want: "//server/share/src/app.ts"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := clineWorkspacePath(tc.path, tc.root); got != tc.want {
-				t.Errorf("clineWorkspacePath(%q, %q) = %q, want %q", tc.path, tc.root, got, tc.want)
 			}
 		})
 	}

@@ -1,15 +1,12 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/dshsession"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/spf13/cobra"
 )
 
@@ -41,15 +38,10 @@ var endpointDshStatusCmd = &cobra.Command{
 }
 
 var endpointDshOpts struct {
-	dshHome     string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	workspace   string
-	sessionID   string
-	rotateBytes int64
+	dshHome   string
+	workspace string
+	sessionID string
+	sessionSyncFlags
 }
 
 func init() {
@@ -60,81 +52,32 @@ func init() {
 	for _, c := range []*cobra.Command{endpointDshSyncCmd, endpointDshStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointDshOpts.dshHome, "dsh-home", "", "DeepSeek Harness home (default $DSH_HOME or ~/.dsh)")
-		f.StringVar(&endpointDshOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/dsh.json)")
 		f.StringVar(&endpointDshOpts.workspace, "workspace", "", "Only include sessions whose cwd matches this workspace")
 		f.StringVar(&endpointDshOpts.sessionID, "session-id", "", "Only include one DeepSeek session id")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointDshSyncCmd.Flags()
-	sync.StringVar(&endpointDshOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointDshOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor")
-	sync.BoolVar(&endpointDshOpts.watch, "watch", false, "Sweep continuously on --interval")
-	sync.DurationVar(&endpointDshOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointDshOpts.rotateBytes)
+	endpointDshOpts.register(endpointDshSyncCmd, endpointDshStatusCmd, dshsession.CursorFile.StateLocation)
 }
 
 func runEndpointDshSync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointDshOpts.rotateBytes); err != nil {
+	base, err := endpointDshOpts.options(cmd, dshsession.CursorFile.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := dshsession.CollectOptions{
-		RotateBytes: endpointDshOpts.rotateBytes,
-		DSHHome:     endpointDshOpts.dshHome,
-		Print:       endpointDshOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointDshOpts.print,
-		UserMode:    userMode,
-		Workspace:   endpointDshOpts.workspace,
-		SessionID:   endpointDshOpts.sessionID,
-	}
-	if !endpointDshOpts.print {
-		opts.StatePath = resolveDshStatePath(endpointDshOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointDshOpts.logPath).EffectiveLogPath
-	}
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointDshOpts.watch && !endpointDshOpts.print {
-		return watchDsh(ctx, cmd, opts)
-	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, dshsession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportDshSweep(cmd, summary)
-	return err
-}
-
-func watchDsh(ctx context.Context, cmd *cobra.Command, opts dshsession.CollectOptions) error {
-	interval := endpointDshOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, dshsession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "dsh sync error: %v\n", err)
-		}
-		reportDshSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[dshsession.CollectOptions, dshsession.Summary]{
+		flags: &endpointDshOpts.sessionSyncFlags,
+		options: dshsession.CollectOptions{
+			Options:   base,
+			DSHHome:   endpointDshOpts.dshHome,
+			Workspace: endpointDshOpts.workspace,
+			SessionID: endpointDshOpts.sessionID,
+		},
+		collect: dshsession.CollectOnce,
+		report:  reportDshSweep,
+	}.run(cmd)
 }
 
 func reportDshSweep(cmd *cobra.Command, summary dshsession.Summary) {
-	if endpointDshOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointDshOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "dsh sync: %d sessions, %d changed, %d events, %d errors\n",
@@ -184,7 +127,7 @@ func runEndpointDshStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := resolveDshStatePath(endpointDshOpts.statePath, endpointUserMode())
+	statePath := dshsession.CursorFile.Resolve(endpointDshOpts.statePath, endpointUserMode())
 	state, err := dshsession.LoadState(statePath)
 	if err != nil {
 		return err
@@ -218,8 +161,8 @@ func runEndpointDshStatus(cmd *cobra.Command, args []string) error {
 		}
 		if cursor := state.Sources[ref.Path]; cursor != nil {
 			status.CollectedLine = cursor.LastLine
-			status.Collected = cursor.LastLine >= status.LastLine && cursor.SizeBytes == ref.SizeBytes && !cursor.PartialTail && !cursor.PartialFrame
 		}
+		status.Collected = state.Collected(ref)
 		report.Sessions = append(report.Sessions, status)
 	}
 	if endpointOpts.jsonOutput {
@@ -282,16 +225,4 @@ func lastDshLine(records []dshsession.Record) int {
 		return 0
 	}
 	return records[len(records)-1].Line
-}
-
-func resolveDshStatePath(override string, userMode bool) string {
-	if strings.TrimSpace(override) != "" {
-		return override
-	}
-	if !userMode {
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "dsh-state.json")
-		}
-	}
-	return dshsession.DefaultStatePath()
 }

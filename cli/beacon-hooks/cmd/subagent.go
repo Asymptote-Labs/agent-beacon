@@ -105,7 +105,7 @@ func runSubagentLifecycle(action, message string) {
 		put("description", getFirstStr(input, "description"))
 	}
 	event.Raw = map[string]interface{}{"subagent": raw}
-	emitEndpointEvent(logger, action, "session", "info", message, input, event)
+	emitEndpointEvent(logger, action, "info", message, input, event)
 	maybeUploadCursorCloudTelemetry(logger)
 	outputJSON(emptyResponse)
 }

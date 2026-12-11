@@ -8,8 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // The Pi family is Pi (pi.dev) and the forks that kept its extension API.
@@ -35,9 +36,10 @@ import (
 // never sends one, not because a condition remembered to say so. Inventing one to keep the
 // runtimes symmetric would put a decision nobody made into the log.
 type piFamily struct {
-	// platform is the `--platform` value the runtime's hook is installed with. It selects the
-	// session-id and working-directory readers in helpers.go, keys this runtime's block inside
-	// `raw`, and prefixes the runtime-specific keys nested under it.
+	// platform is the `--platform` value the runtime's hook is installed with. It names the
+	// runtime's row in the platform table (piFamilyPlatform, which gives the family its shared
+	// session-id and working-directory readers), keys this runtime's block inside `raw`, and
+	// prefixes the runtime-specific keys nested under it.
 	platform string
 	// displayName is how the runtime is named in an event's human-readable message.
 	displayName string
@@ -107,11 +109,11 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 		// the distinction matters for reading a log: a fork and a resume both produce a session id
 		// that has history behind it, which a reader counting sessions needs to know.
 		f.setRaw(event, "session_reason", getFirstStr(input, "reason"))
-		return f.one("session.started", "session", "info", "session started", event)
+		return f.one("session.started", "info", "session started", event)
 
 	case "session_shutdown":
 		f.setRaw(event, "shutdown_reason", getFirstStr(input, "reason"))
-		return f.one("session.ended", "session", "info", "session ended", event)
+		return f.one("session.ended", "info", "session ended", event)
 
 	case "input":
 		prompt := getFirstStr(input, "text")
@@ -136,7 +138,7 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 		listing.Apply(event, asymptoteobserve.DefaultStringLimit)
 		// baseEvent copied the whole input under raw, which would store the listing a second time.
 		event.Raw = f.contextRaw()
-		return append(f.one("session.context", "session", "info", "system skill listing exposed to the model", event), routes...)
+		return append(f.one("session.context", "info", "system skill listing exposed to the model", event), routes...)
 
 	case "tool_call":
 		// The pre-execution half of a tool call: the runtime has decided to run it and named its
@@ -147,7 +149,7 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 		call := piToolCallOf(input)
 		f.setTool(event, call, input, false)
 		f.applyPythonMarker(event, call.name)
-		return f.one("tool.invoked", "tool", "info", "tool invoked", event)
+		return f.one("tool.invoked", "info", "tool invoked", event)
 
 	case "tool_result":
 		return f.toolResultEvents(input, event)
@@ -164,7 +166,7 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 		f.setUserCommand(event, "user_bash", command)
 		f.setRaw(event, "user_initiated", true)
 		f.setRaw(event, "exclude_from_context", input["excludeFromContext"])
-		return f.one("command.executed", "command", "info", "user command executed", event)
+		return f.one("command.executed", "info", "user command executed", event)
 
 	case "user_python":
 		// The `$` prefix runs Python in the runtime's own REPL rather than a shell. It is the
@@ -180,7 +182,7 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 		f.setRaw(event, "user_initiated", true)
 		f.setRaw(event, "user_python", true)
 		f.setRaw(event, "exclude_from_context", input["excludeFromContext"])
-		return f.one("command.executed", "command", "info", "user Python executed", event)
+		return f.one("command.executed", "info", "user Python executed", event)
 
 	case "tool_approval_requested":
 		return f.approvalEvents(input, event, asymptoteobserve.ApprovalDecisionRequested, "approval requested")
@@ -207,7 +209,7 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 func (f piFamily) setUserCommand(event *asymptoteobserve.Event, toolName, command string) {
 	event.Command = &asymptoteobserve.CommandInfo{Command: command}
 	event.Tool = &asymptoteobserve.ToolInfo{Name: toolName, Command: command}
-	event.Content = retainedContent(command)
+	event.Content = asymptoteobserve.ContentMarker(command)
 }
 
 // approvalEvents records an operator approval decision the runtime actually asked for.
@@ -244,21 +246,27 @@ func (f piFamily) approvalEvents(input map[string]interface{}, event *asymptoteo
 	// difference between a decision someone made and a decision nobody was asked to make.
 	f.setRaw(event, "approval_mode", getFirstStr(input, "approvalMode"))
 
-	return f.one(action, "approval", "info", messageSuffix, event)
+	return f.one(action, "info", messageSuffix, event)
 }
 
 // one wraps a single event, prefixing the runtime's display name onto the message.
 //
 // Messages are built from a suffix rather than spelled out per runtime so that "Pi tool failed"
 // and "Oh My Pi tool failed" cannot drift into describing the same thing two different ways.
-func (f piFamily) one(action, category, severity, messageSuffix string, event *asymptoteobserve.Event) []normalizedEvent {
+func (f piFamily) one(action, severity, messageSuffix string, event *asymptoteobserve.Event) []normalizedEvent {
 	return []normalizedEvent{{
 		action:   action,
-		category: category,
 		severity: severity,
 		message:  f.displayName + " " + messageSuffix,
 		event:    event,
 	}}
+}
+
+// toolOutcomeEvents wraps a tool result event as ClassifyPiToolResult decided it, with the message
+// a toolclass class of the same action gives ("Pi command executed", "Oh My Pi tool failed").
+func (f piFamily) toolOutcomeEvents(outcome asymptoteobserve.PiToolOutcome, event *asymptoteobserve.Event) []normalizedEvent {
+	class := toolclass.Generic.As(f.displayName).Of(toolKindOfAction(outcome.Action), outcome.Failed)
+	return []normalizedEvent{{action: outcome.Action, severity: string(outcome.Severity), message: class.Message, event: event}}
 }
 
 // baseEvent is the event every Pi-family payload starts from: its session, and the verbatim payload
@@ -291,7 +299,7 @@ func (f piFamily) promptEvent(event *asymptoteobserve.Event, prompt, source stri
 	// this" are different facts about the same prompt.
 	f.setRaw(event, "input_source", source)
 	return normalizedEvent{
-		action: "prompt.submitted", category: "prompt", severity: "info",
+		action: "prompt.submitted", severity: "info",
 		message: "Prompt submitted to " + f.displayName, event: event,
 	}
 }
@@ -610,7 +618,7 @@ func (f piFamily) setTool(event *asymptoteobserve.Event, call piToolCall, input 
 	if command := asymptoteobserve.PiToolCommand(name, args); command != "" {
 		tool.Command = command
 		event.Command = &asymptoteobserve.CommandInfo{Command: command}
-		event.Content = retainedContent(command)
+		event.Content = asymptoteobserve.ContentMarker(command)
 	}
 	switch strings.ToLower(name) {
 	case "read", "edit", "write":
@@ -668,11 +676,11 @@ func (f piFamily) mcpToolListedEvents(input map[string]interface{}, sessionID st
 		event.GenAI = &asymptoteobserve.GenAIInfo{
 			Tool: &asymptoteobserve.GenAIToolInfo{Name: name, Description: description},
 		}
-		event.Content = retainedContent(description)
+		event.Content = asymptoteobserve.ContentMarker(description)
 		// baseEvent copied the whole route list under raw, which would store every description
 		// again on every one of these events.
 		event.Raw = f.contextRaw()
-		events = append(events, f.one("mcp.tool_listed", "mcp", "info", "MCP tool advertised to the model", event)...)
+		events = append(events, f.one("mcp.tool_listed", "info", "MCP tool advertised to the model", event)...)
 	}
 	return events
 }
@@ -710,13 +718,12 @@ func (f piFamily) toolResultEvents(input map[string]interface{}, event *asymptot
 	outcome := asymptoteobserve.ClassifyPiToolResult(asymptoteobserve.PiToolResult{
 		Name: name, Args: call.args, Details: call.details, Result: input, FilePath: filePath,
 	})
-	severity := string(outcome.Severity)
 
 	if outcome.Failed {
 		event.Error = &asymptoteobserve.ErrorInfo{Type: "tool_error"}
 		// What a failing MCP server or web page returned still reached the model.
 		applyIngestedToolResult(event, outcome.Action, name, response)
-		return append(f.one(outcome.Action, outcome.Category, severity, piToolMessageSuffix(outcome.Action), event), kernelWrites...)
+		return append(f.toolOutcomeEvents(outcome, event), kernelWrites...)
 	}
 
 	if edits := f.perFileEditEvents(call, event); len(edits) > 0 {
@@ -724,11 +731,11 @@ func (f piFamily) toolResultEvents(input map[string]interface{}, event *asymptot
 	}
 
 	if diff := piEditDiff(call.details); diff != "" {
-		event.Content = retainedContent(diff)
+		event.Content = asymptoteobserve.ContentMarker(diff)
 	}
 
 	applyIngestedToolResult(event, outcome.Action, name, response)
-	return append(f.one(outcome.Action, outcome.Category, severity, piToolMessageSuffix(outcome.Action), event), kernelWrites...)
+	return append(f.toolOutcomeEvents(outcome, event), kernelWrites...)
 }
 
 // applyShellOutput records what the agent's `bash` tool printed as command.output, the field the
@@ -796,7 +803,7 @@ func (f piFamily) applyPythonResult(event *asymptoteobserve.Event, toolName stri
 		// on -- so output only fills the field when nothing has claimed it, the same precedence
 		// applyKiroToolResult uses.
 		if event.Content == nil {
-			event.Content = retainedContent(output)
+			event.Content = asymptoteobserve.ContentMarker(output)
 		}
 	}
 
@@ -865,14 +872,14 @@ func (f piFamily) pythonDiffEvents(toolName string, input map[string]interface{}
 			continue
 		}
 
-		file := cloneEvent(event)
+		file := new(asymptoteobserve.CloneEvent(*event))
 		// The cell's code stays out of the file event. It is already on the command.executed this
 		// event accompanies, joined to it by the same tool call id, and carrying it here would put
 		// a whole Python cell in `command.command` on a row whose subject is one file -- where a
 		// command-scoped rule would then match the cell once per file it happened to touch.
 		file.Command = nil
 		setDiff(file, path, patch)
-		events = append(events, f.one("file.modified", "file", "info", "file modified", file)...)
+		events = append(events, f.one("file.modified", "info", "file modified", file)...)
 	}
 	return events
 }
@@ -912,7 +919,7 @@ func (f piFamily) perFileEditEvents(call piToolCall, event *asymptoteobserve.Eve
 		if !filepath.IsAbs(path) {
 			continue
 		}
-		file := cloneEvent(event)
+		file := new(asymptoteobserve.CloneEvent(*event))
 		file.File = &asymptoteobserve.FileInfo{
 			Path:      path,
 			Operation: ompEditOperation(getFirstStr(entry, "op")),
@@ -920,9 +927,9 @@ func (f piFamily) perFileEditEvents(call piToolCall, event *asymptoteobserve.Eve
 		}
 		file.Content = nil
 		if diff := piEditDiff(entry); diff != "" {
-			file.Content = retainedContent(diff)
+			file.Content = asymptoteobserve.ContentMarker(diff)
 		}
-		events = append(events, f.one("file.modified", "file", "info", "file modified", file)...)
+		events = append(events, f.one("file.modified", "info", "file modified", file)...)
 	}
 	return events
 }
@@ -937,26 +944,6 @@ func ompEditOperation(op string) string {
 		return "delete"
 	default:
 		return "modify"
-	}
-}
-
-// piToolMessageSuffix returns the runtime-independent half of a tool event's message.
-func piToolMessageSuffix(action string) string {
-	switch action {
-	case "command.executed":
-		return "command executed"
-	case "file.read":
-		return "file read"
-	case "file.created":
-		return "file created"
-	case "file.modified":
-		return "file modified"
-	case "tool.failed":
-		return "tool failed"
-	case "mcp.tool_invoked":
-		return "MCP tool invoked"
-	default:
-		return "tool completed"
 	}
 }
 
@@ -1011,20 +998,20 @@ func (f piFamily) messageEndEvents(input map[string]interface{}, event *asymptot
 	var events []normalizedEvent
 
 	if reasoning := piPartsText(message, "thinking", "thinking", "text", "content"); reasoning != "" {
-		thought := cloneEvent(event)
+		thought := new(asymptoteobserve.CloneEvent(*event))
 		setOutput(thought, []interface{}{map[string]interface{}{
 			"role":  "assistant",
 			"parts": []interface{}{map[string]interface{}{"type": "reasoning", "content": reasoning}},
 		}}, reasoning)
-		events = append(events, f.one("agent.reasoning", "reasoning", "info", "agent reasoning", thought)...)
+		events = append(events, f.one("agent.reasoning", "info", "agent reasoning", thought)...)
 	}
 
-	if reply := assistantMessageEvent(cloneEvent(event), piPartsText(message, "text", "text")); reply.action != "" {
+	if reply := assistantMessageEvent(new(asymptoteobserve.CloneEvent(*event)), piPartsText(message, "text", "text")); reply.action != "" {
 		events = append(events, reply)
 	}
 
 	if usage := asymptoteobserve.PiUsage(firstMap(message, "usage")); usage != nil {
-		metric := cloneEvent(event)
+		metric := new(asymptoteobserve.CloneEvent(*event))
 		genAI := genAIOf(metric)
 		genAI.Usage = usage
 		// The provider's id for the request, which the session file keeps in the same message: the
@@ -1032,7 +1019,7 @@ func (f piFamily) messageEndEvents(input map[string]interface{}, event *asymptot
 		if id := getFirstStr(message, "responseId"); id != "" {
 			genAI.Response = &asymptoteobserve.GenAIResponseInfo{ID: id}
 		}
-		events = append(events, f.one("token.usage", "metric", "info", "token usage", metric)...)
+		events = append(events, f.one("token.usage", "info", "token usage", metric)...)
 	}
 
 	return events
