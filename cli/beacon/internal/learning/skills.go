@@ -47,6 +47,18 @@ func CandidateMemoryForSkill(store *Store, candidateID string) (asymptoteobserve
 	if !ok || memory.SupersededBy != "" || memory.RetiredAt != "" {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("approved memory not found: %s", candidate.MemoryID)
 	}
+	// A version approved from another candidate (candidates approve --updates) is rendered with
+	// that candidate, which is the provenance the skill records.
+	if memory.CandidateID != "" && memory.CandidateID != candidate.ID {
+		latest, found, err := store.GetCandidate(memory.CandidateID)
+		if err != nil {
+			return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
+		}
+		if !found {
+			latest = asymptoteobserve.LearningCandidateV1{ID: memory.CandidateID, State: asymptoteobserve.LearningCandidateStateApproved, MemoryID: memory.ID, Project: memory.Project}
+		}
+		candidate = latest
+	}
 	return candidate, memory, nil
 }
 
@@ -186,6 +198,9 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 			if found && latest.ID != memory.ID {
 				skill.LatestMemoryID = latest.ID
 				memory = latest
+				// The latest version may come from another candidate (approve --updates);
+				// that is the one to reinstall from.
+				candidateID = asymptoteobserve.FirstNonEmpty(memory.CandidateID, candidateID)
 			}
 		}
 		switch {

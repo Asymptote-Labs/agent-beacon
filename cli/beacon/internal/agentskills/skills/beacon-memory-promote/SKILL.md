@@ -70,8 +70,10 @@ Check the preview with the user:
 
 - The `description` is the title plus the memory's applicability. It decides when a
   harness loads the skill, so it must name the trigger (a command, path, or error). If it
-  is vague, the fix is a better memory: draft a sharper title and applicability, approve a
-  replacement through the `beacon-memory-distill` workflow, and supersede the old one.
+  is vague, the fix is a better memory: draft a sharper title and applicability with the
+  user, then write it as the memory's next version with
+  `beacon memory edit <memory-id> --title "<title>" --applicability "<when>" --reason "<why>"`
+  and preview again.
 - The body must hold no secrets, hostnames, or personal details. It is about to become a
   file that is likely to be committed.
 
@@ -100,8 +102,9 @@ Show the path and remind the user that:
   `beacon_candidate_id`), so a reviewer can trace it back to the approved memory and the
   source session.
 - It becomes team-wide only when they commit it. Do not commit or push unless they ask.
-- If the memory is later superseded, the installed skill is not updated automatically.
-  Re-run preview and install with `--force` from the replacement candidate.
+- If the memory is later edited or superseded, the installed skill is not updated
+  automatically. `beacon memory skills list` reports it as `stale` or `superseded` and
+  prints the `skills install --force` command that rewrites it.
 
 ## Boundaries
 

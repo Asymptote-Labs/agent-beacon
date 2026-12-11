@@ -54,6 +54,7 @@ var memoryOpts struct {
 	applies      string
 	tags         []string
 	history      bool
+	updates      string
 }
 
 var memoryCmd = &cobra.Command{
@@ -291,6 +292,7 @@ func init() {
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.applies, "applicability", "", "When the memory applies, such as \"when package smoke fails on macOS\"")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Memory kind: workflow, correction, debugging_pattern, gotcha, or convention")
 	memoryCandidatesApproveCmd.Flags().StringSliceVar(&memoryOpts.tags, "tag", nil, "Tag for the approved memory; repeat or comma-separate (replaces the candidate tags)")
+	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.updates, "updates", "", "Approve the candidate as the next version of this approved memory instead of as a separate memory")
 	for _, c := range []*cobra.Command{memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd} {
 		c.Flags().StringVar(&memoryOpts.reason, "reason", "", "Review reason recorded with the candidate")
 	}
@@ -610,17 +612,46 @@ func runMemoryCandidatesList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	candidates, err := memoryStore().ListCandidates(query)
+	store := memoryStore()
+	candidates, err := store.ListCandidates(query)
+	if err != nil {
+		return err
+	}
+	flagged, err := learning.FlagLikelyUpdates(store, candidates)
 	if err != nil {
 		return err
 	}
 	if memoryOpts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(candidates)
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(flagged)
 	}
-	for _, candidate := range candidates {
+	for _, candidate := range flagged {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", candidate.ID, candidate.State, candidate.Kind, candidate.Title)
+		printLikelyUpdates(cmd, candidate)
 	}
 	return nil
+}
+
+// printLikelyUpdates names the approved memories a candidate looks like an update of, each with
+// the approve command that writes the candidate as that memory's next version.
+func printLikelyUpdates(cmd *cobra.Command, candidate learning.FlaggedCandidate) {
+	for _, update := range candidate.LikelyUpdates {
+		reasons := strings.ReplaceAll(strings.Join(update.Reasons, ", "), "_", " ")
+		fmt.Fprintf(cmd.OutOrStdout(), "  likely update of %s (%s): %s\n", update.MemoryID, reasons,
+			memoryApproveUpdateCommand(candidate.ID, update.MemoryID))
+	}
+}
+
+// memoryApproveUpdateCommand is the approve command that writes a candidate as the next version
+// of a memory, naming the memory store the candidate was read from.
+func memoryApproveUpdateCommand(candidateID, memoryID string) string {
+	args := []string{"beacon", "memory", "candidates", "approve", candidateID, "--updates", memoryID}
+	if !memoryUserMode() {
+		args = append(args, "--system")
+	}
+	if strings.TrimSpace(memoryOpts.logPath) != "" {
+		args = append(args, "--log-path", memoryOpts.logPath)
+	}
+	return shellCommand(args...)
 }
 
 func runMemoryCandidatesShow(cmd *cobra.Command, args []string) error {
@@ -631,10 +662,18 @@ func runMemoryCandidatesShow(cmd *cobra.Command, args []string) error {
 	if !ok {
 		return fmt.Errorf("candidate not found: %s", args[0])
 	}
+	flagged, err := learning.FlagLikelyUpdates(memoryStore(), []asymptoteobserve.LearningCandidateV1{candidate})
+	if err != nil {
+		return err
+	}
 	if memoryOpts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(candidate)
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(flagged[0])
 	}
 	printCandidate(cmd, candidate)
+	if len(flagged[0].LikelyUpdates) > 0 {
+		fmt.Fprintln(cmd.OutOrStdout())
+		printLikelyUpdates(cmd, flagged[0])
+	}
 	return nil
 }
 
@@ -677,12 +716,24 @@ func runMemoryCandidatesApprove(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	candidate, memory, err := learning.ApproveCandidateWithEdits(memoryStore(), args[0], memoryOpts.reason, edits)
+	var (
+		candidate asymptoteobserve.LearningCandidateV1
+		memory    asymptoteobserve.LearningMemoryV1
+	)
+	if strings.TrimSpace(memoryOpts.updates) != "" {
+		candidate, memory, err = learning.ApproveCandidateAsUpdate(memoryStore(), args[0], strings.TrimSpace(memoryOpts.updates), memoryOpts.reason, edits)
+	} else {
+		candidate, memory, err = learning.ApproveCandidateWithEdits(memoryStore(), args[0], memoryOpts.reason, edits)
+	}
 	if err != nil {
 		return err
 	}
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]interface{}{"candidate": candidate, "memory": memory})
+	}
+	if memory.PreviousVersionID != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Approved %s as version %d of %s: %s\n", candidate.ID, memory.Version, memory.PreviousVersionID, memory.ID)
+		return nil
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Approved %s as memory %s\n", candidate.ID, memory.ID)
 	return nil

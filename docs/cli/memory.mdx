@@ -242,8 +242,37 @@ beacon memory candidates approve <candidate-id> \
 | `--applicability <text>` | When the memory applies |
 | `--kind <kind>` | `workflow`, `correction`, `debugging_pattern`, `gotcha`, or `convention` |
 | `--tag <tag>` | Repeat or comma-separate. Replaces the candidate's tags |
+| `--updates <memory-id>` | Approve as the next version of this memory (see [Update an existing memory](#update-an-existing-memory)) |
 
 Each flag left out keeps the candidate's value.
+
+### Update an existing memory
+
+A candidate awaiting review that says nearly what an approved memory of the same project says is
+flagged as a likely update of it. `candidates list` and `candidates show` print each match under
+the candidate with the command that approves it as an update:
+
+```text
+candidate_9f2c…  candidate  gotcha  Rebuild the hooks binary before running the cmd tests
+  likely update of memory_41ab… (similar title): beacon memory candidates approve candidate_9f2c… --updates memory_41ab…
+```
+
+With `--json` each candidate carries `likely_updates`: the memory's ID, title and version, the
+`reasons` (`similar_title`, `similar_body`) and both similarity scores. A match is a title or body
+sharing most of its words with the latest version of a memory that is not retired; at most three
+are listed, best first. The flags are worked out when the candidate is read and never stored.
+
+Approve such a candidate with `--updates` to write it as that memory's next version instead of as
+a separate memory:
+
+```bash
+beacon memory candidates approve <candidate-id> --updates <memory-id> --reason "sharpens the lesson"
+```
+
+The new version takes the candidate's text (with any of the approve flags above), keeps the
+memory's lineage, records the candidate it came from, and cites the memory's evidence followed by
+the candidate's. As with `memory edit`, the version it replaces is kept and superseded, and only
+the latest version of a memory that is not retired, in the candidate's project, can be updated.
 
 Reject or supersede candidates:
 
