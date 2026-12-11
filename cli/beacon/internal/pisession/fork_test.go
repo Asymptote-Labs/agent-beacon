@@ -29,8 +29,13 @@ func TestAForksCopiedEntriesAreReplaysOfItsParent(t *testing.T) {
 		`{"type":"message","id":"a3a3a3a3","parentId":"a2a2a2a2","timestamp":"2026-12-01T00:00:03.000Z","message":{"role":"toolResult","toolCallId":"toolu_ls","toolName":"bash","content":[{"type":"text","text":"README.md"}]}}`,
 	}
 	writePiJSONL(t, parentPath, append([]string{`{"type":"session","version":3,"id":"parent","timestamp":"2026-12-01T00:00:00.000Z","cwd":"/work"}`}, shared...))
+	// Encoded as Pi writes it: a Windows path's backslashes are escapes in a JSON string.
+	parentJSON, err := json.Marshal(parentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writePiJSONL(t, filepath.Join(sessions, "2026-12-01T00-01-00-000Z_fork.jsonl"), append(append(
-		[]string{`{"type":"session","version":3,"id":"fork","timestamp":"2026-12-01T00:01:00.000Z","cwd":"/work","parentSession":"` + parentPath + `"}`},
+		[]string{`{"type":"session","version":3,"id":"fork","timestamp":"2026-12-01T00:01:00.000Z","cwd":"/work","parentSession":` + string(parentJSON) + `}`},
 		shared...),
 		`{"type":"message","id":"a1a1a1a1","parentId":"a3a3a3a3","timestamp":"2026-12-01T00:01:01.000Z","message":{"role":"user","content":[{"type":"text","text":"now count them"}]}}`,
 		`{"type":"message","id":"b2b2b2b2","parentId":"a1a1a1a1","timestamp":"2026-12-01T00:01:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"toolu_wc","name":"bash","arguments":{"command":"ls | wc -l"}}]}}`,
