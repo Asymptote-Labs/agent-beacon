@@ -63,11 +63,12 @@ func TestDevinCloudPostToolSeedsRunIDAndUploadsToS3(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIATEST")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
 
-	// Exec PostToolUse should seed BEACON_RUN_ID from Devin's session_id, record command output
-	// and exit code, and upload immediately via cloudshuttle.
+	// Exec PostToolUse should seed BEACON_RUN_ID from Devin's session_id, stamp its action block
+	// under devin_cloud's contract, record command output and exit code, and upload immediately.
 	runHookWithInput(t, runPostTool, map[string]interface{}{
 		"hook_event_name": "PostToolUse",
 		"session_id":      "devin-cloud-sess-42",
+		"tool_use_id":     "exec_1",
 		"tool_name":       "exec",
 		"tool_input":      map[string]interface{}{"command": "echo hi"},
 		"tool_response": map[string]interface{}{
@@ -131,5 +132,47 @@ func TestDevinCloudPostToolSeedsRunIDAndUploadsToS3(t *testing.T) {
 	}
 	if got := leaf(editEv, "run", "run_id"); got != "devin-cloud-sess-42" {
 		t.Fatalf("second event run.run_id = %q, want devin-cloud-sess-42", got)
+	}
+
+	// PermissionRequest must upload right away too, because the agent pauses waiting for an
+	// answer and may never reach PostToolUse if denied or terminated.
+	runHookWithInput(t, runPermissionRequest, map[string]interface{}{
+		"hook_event_name": "PermissionRequest",
+		"session_id":      "devin-cloud-sess-42",
+		"tool_use_id":     "exec_2",
+		"tool_name":       "exec",
+		"tool_input":      map[string]interface{}{"command": "rm -rf /tmp/scratch"},
+	})
+	body3 := <-uploaded
+	lines3 := strings.Split(strings.TrimSpace(string(body3)), "\n")
+	if len(lines3) != 3 {
+		t.Fatalf("third upload had %d lines, want 3", len(lines3))
+	}
+	var permEv map[string]interface{}
+	if err := json.Unmarshal([]byte(lines3[2]), &permEv); err != nil {
+		t.Fatalf("unmarshal permission event: %v", err)
+	}
+	if got := leaf(permEv, "event", "action"); got != "approval.requested" {
+		t.Fatalf("third event.action = %q, want approval.requested", got)
+	}
+	// UserPromptSubmit carrying prompt_id must stamp a prompt action under devin_cloud's contract
+	// (Reused call ids are grouped by occurrence at read time rather than stamped on single lines).
+	runHookWithInput(t, runPromptSubmit, map[string]interface{}{
+		"hook_event_name": "UserPromptSubmit",
+		"session_id":      "devin-cloud-sess-42",
+		"prompt_id":       "prompt-1",
+		"prompt":          "fix the failing test",
+	})
+	body4 := <-uploaded
+	lines4 := strings.Split(strings.TrimSpace(string(body4)), "\n")
+	if len(lines4) != 4 {
+		t.Fatalf("fourth upload had %d lines, want 4", len(lines4))
+	}
+	var promptEv map[string]interface{}
+	if err := json.Unmarshal([]byte(lines4[3]), &promptEv); err != nil {
+		t.Fatalf("unmarshal prompt event: %v", err)
+	}
+	if got := leaf(promptEv, "action", "kind"); got != "prompt" {
+		t.Fatalf("fourth action.kind = %q, want prompt (devin_cloud action contract)", got)
 	}
 }

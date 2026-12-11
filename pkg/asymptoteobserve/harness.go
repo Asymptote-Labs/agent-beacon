@@ -817,7 +817,12 @@ var harnessRegistry = []Harness{
 		// written alike by the plugin and the store.
 		contract: &actionContract{promptIDs: true, calls: callIDsUnique, requestIDs: true},
 	},
-	{Name: HarnessDevinCloud, DisplayName: "Devin Cloud"},
+	{
+		Name: HarnessDevinCloud, DisplayName: "Devin Cloud",
+		// Devin Cloud VMs run the same Devin CLI runtime inside the sandbox, so its plugin hooks
+		// carry the same prompt_id and reused call ids (read_12) as Devin CLI.
+		contract: &actionContract{promptIDs: true, calls: callIDsReused},
+	},
 	{Name: HarnessDevinDesktop, DisplayName: "Devin Desktop"},
 	// Granola, the meeting-notes app, whose questions about a meeting beacon-netd reads off its own
 	// connection: that is its one capture path. An answer is what its event is about.

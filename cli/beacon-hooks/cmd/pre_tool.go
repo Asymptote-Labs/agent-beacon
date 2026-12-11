@@ -45,6 +45,8 @@ func runPreTool(cmd *cobra.Command, args []string) {
 
 	logger.Debug("Pre-tool observed")
 	if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePreTool); denial != nil {
+		// Upload before emit, because emit exits directly on a runtime that blocks by exit status.
+		maybeUploadDevinCloudTelemetry(logger)
 		// emit does not return on a runtime that blocks by exit status, so nothing after this line
 		// runs there -- which is correct: the telemetry for the denial has already been written by
 		// enforcePolicy, and the observing event below would describe a call that is not going to
