@@ -131,6 +131,7 @@
             "pages": [
               "concepts/core-concepts",
               "concepts/capture-methods",
+              "concepts/llm-spend-attribution",
               {
                 "group": "System Architecture",
                 "root": "architecture/system-architecture",

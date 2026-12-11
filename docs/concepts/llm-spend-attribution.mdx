@@ -1,0 +1,130 @@
+---
+title: "LLM Spend Attribution"
+description: "How Beacon turns each agent runtime's own usage reports into per-call token spend you can attribute to people, models, agents, repositories and sessions"
+---
+
+## Overview
+
+An invoice from a model provider says how much an API key spent. It doesn't say which developer,
+agent, repository or task spent it. Beacon records token usage where it is produced, inside each
+agent runtime, on the same events as the prompts, tool calls and commands around it. Every
+model call's tokens therefore carry who ran it, on which machine, with which agent and model, in
+which repository and session.
+
+## How capture makes spend granular
+
+### Usage is read where the runtime reports it
+
+Beacon reads usage from whichever surface a runtime reports it on, using the same
+[capture methods](/concepts/capture-methods) that record the rest of the session:
+
+- **Hooks and OpenTelemetry** from the runtime itself. Claude Code, for example, reports tokens on
+  its logs and cost on a separate metric, per API request.
+- **The runtime's own session store**, read by `beacon endpoint <runtime> sync`, for runtimes whose
+  hooks carry no counts, such as Hermes Agent, Factory Droid, Antigravity CLI and Warp.
+- **The turn trace** for Codex, which gives per-session and per-user attribution.
+- **[LLM gateways](/runtimes/llm-gateway)** such as Envoy and Portkey, which see token counts on
+  the model calls that pass through them.
+
+### One usage record for every runtime
+
+Whatever the source, usage lands in one [`gen_ai.usage`](/telemetry-schema/fields) shape, so a
+report over Claude Code, Codex and OpenCode reads in one vocabulary:
+
+| Field | Meaning |
+| --- | --- |
+| `input_tokens` | Uncached input |
+| `output_tokens` | Output, including reasoning |
+| `cache_read.input_tokens` | Input served from the prompt cache |
+| `cache_creation.input_tokens` | Input written to the cache, with its one-hour subset where the source reports it |
+| `reasoning.output_tokens` | The reasoning part of output |
+| `cost_usd` | What the runtime itself reported, and nothing else |
+
+Normalizing is what makes the numbers add up:
+
+- **Counters are disjoint.** Codex and Gemini report input that already includes cached tokens.
+  Beacon subtracts the cache so that `input + output + cache read + cache write` is a total with
+  nothing counted twice.
+- **Cumulative totals become deltas.** Runtimes that report a running session total, such as fx
+  and the session-store syncs, are differenced into per-turn usage.
+- **Duplicates are counted once.** Claude Code reports the same usage on logs and on metrics, and a
+  session can be read live and again by a backfill. Each is counted once.
+- **Context occupancy is kept apart.** How full a model's context window was (Cursor, Qwen Code) is
+  a level, not spend. It is recorded in `gen_ai.context` and never added to a total.
+
+### Every call carries its context
+
+Usage rides on events that also name the user, device, harness, model, repository, session and,
+in CI, the run. Spend can be grouped by any of them, and inside a session by turn. Per-session
+grouping needs the runtime to attach a session or conversation id; per-user grouping uses the
+event's user or the session context a local hook recorded.
+
+### Reported, estimated and effective cost
+
+Many runtimes report no cost, and a subscription's cost isn't the API price. So every report keeps
+three figures side by side:
+
+- **Reported** (`cost_usd`): what the runtime said it cost. It knows the plan, discounts and
+  routing, so it wins when present.
+- **Estimated** (`estimated_cost_usd`): the same tokens at the provider's published list price,
+  from a pricing catalog built into Beacon. It prices cache writes, one-hour cache writes and
+  long-context bands at their own rates, and an overrides file replaces list prices with your
+  negotiated ones. A model the catalog can't price stays unpriced rather than reading as free.
+- **Effective** (`effective_cost_usd`): the reported cost for a session that has one, and the
+  estimate otherwise.
+
+See [`beacon token-usage`](/cli/token-usage#cost-reported-estimated-effective) and
+[`beacon pricing`](/cli/pricing) for the details.
+
+### Coverage
+
+Token coverage depends on the runtime. Claude Code, Codex, Cline, OpenCode, GitHub Copilot CLI,
+Gemini CLI and others report usage. Some report none on any surface Beacon reads: Cursor's hooks,
+ChatGPT and the AI desktop apps behind the network proxy. Devin bills ACUs rather than tokens. A
+session with no token attribution is one whose runtime never reported any.
+`beacon token-usage --coverage` says which runtimes on a machine are reporting; the
+[per-runtime table](/cli/token-usage#per-runtime-coverage) lists what each one provides.
+
+## What you can do with it
+
+### In Beacon Cloud
+
+- **Analytics**: token usage and cost by model, and agent activity over time, across every device
+  forwarding to [Beacon Cloud](/deployment/managed).
+- **Session cost**: each [session](/cloud/sessions) shows what it cost in tokens. The
+  **Token Usage** [lens](/concepts/lenses) itemizes it by model and by turn.
+- **Findings**: the hourly session review flags habits that cost money, such as retry loops and
+  expensive models used for simple tasks (see [Findings](/cloud/findings)).
+
+### On your own machine and pipeline
+
+- **Reports**: [`beacon token-usage`](/cli/token-usage) summarizes usage and cost by user, model,
+  harness, repository, session and CI run, over a time range or in time buckets. With `--json` it
+  feeds a script or a spreadsheet.
+- **CI cost per run**: filter a CI runtime log to one run with `--run-id` to see what an agent job
+  cost.
+- **Your own warehouse**: [log forwarding](/log-forwarding) sends the same events, usage included,
+  to Datadog, Splunk, Elastic, S3 or GCS for your own spend dashboards.
+- **Detection**: the `resource-consumption` rules flag unusually expensive single calls when token
+  and cost telemetry are available (see [Detections](/detections)).
+
+Common questions this answers: which teams and people drive spend, which models and agents cost
+the most for the work they do, which sessions ran away, what an agent costs per repository or per
+CI job, and how subscription use compares with paying API list price.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon token-usage" icon="coins" href="/cli/token-usage">
+    The report, its filters, and per-runtime coverage.
+  </Card>
+  <Card title="How Beacon captures telemetry" icon="satellite-dish" href="/concepts/capture-methods">
+    The capture methods usage is read from.
+  </Card>
+  <Card title="Normalization" icon="arrows-to-circle" href="/telemetry-schema/normalization">
+    How each runtime's fields map into one schema.
+  </Card>
+  <Card title="Beacon Cloud" icon="cloud" href="/deployment/managed">
+    Analytics, session cost and findings across your devices.
+  </Card>
+</Columns>
