@@ -140,6 +140,47 @@ func TestMemorySearchBoostsIDWhenFTSAlsoMatches(t *testing.T) {
 	}
 }
 
+func TestMemorySearchFindsInnerCJKWord(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID: "memory-cjk", CandidateID: "candidate-cjk", Project: asymptoteobserve.LearningProjectV1{ID: "project"},
+		Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "修复数据库迁移失败",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.ListMemories(Query{ProjectID: "project", Q: "数据库"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := memoryIDs(got); !slices.Equal(ids, []string{"memory-cjk"}) {
+		t.Fatalf("IDs = %v, want CJK inner-word match", ids)
+	}
+}
+
+func TestMemorySearchDoesNotBoostEveryIDForShortPrefix(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	project := asymptoteobserve.LearningProjectV1{ID: "project"}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{ID: "memory_newer", CandidateID: "candidate-newer", Project: project, Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Unrelated lesson"},
+		{ID: "memory_ranked", CandidateID: "candidate-ranked", Project: project, Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Memory recovery"},
+	} {
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMemoryUpdatedAt(t, store, "memory_newer", "2026-01-02T00:00:00Z")
+	setMemoryUpdatedAt(t, store, "memory_ranked", "2026-01-01T00:00:00Z")
+
+	got, err := store.ListMemories(Query{ProjectID: "project", Q: "mem"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := memoryIDs(got); !slices.Equal(ids, []string{"memory_ranked"}) {
+		t.Fatalf("IDs = %v, want only the title match and no generic generated-ID prefix matches", ids)
+	}
+}
+
 func TestFTSAnyExpressionUsesPrefixesOnlyForThreeRunes(t *testing.T) {
 	if got, want := ftsAnyExpression("a go cat 猫猫 猫猫猫"), `"a" OR "go" OR "cat"* OR "猫猫" OR "猫猫猫"*`; got != want {
 		t.Fatalf("ftsAnyExpression = %q, want %q", got, want)
@@ -285,6 +326,52 @@ func TestOldStoreSearchIsReadOnlyUntilFirstWriteMigratesFTS(t *testing.T) {
 	got, err = store.ListMemories(Query{ProjectID: "project", Q: "dashboard absent"})
 	if err != nil || !slices.Equal(memoryIDs(got), []string{"memory-old"}) {
 		t.Fatalf("migrated any-term search = %v, %v", memoryIDs(got), err)
+	}
+}
+
+func TestMemoryFTSMigrationKeepsSchemaTwoAndDoesNotRepeat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	createSchemaTwoStore(t, path)
+	store := Open(path)
+	if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+		ID: "evaluation-one", Project: asymptoteobserve.LearningProjectV1{ID: "project"},
+		Trace: asymptoteobserve.LearningTraceRefV1{ID: "trace-one"}, RubricHash: "rubric",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertSchemaVersionAndFTS(t, path, 2, true)
+	assertMemoryFTSMarker(t, path)
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO memory_fts(memory_id, project_id, title) VALUES ('migration-sentinel', 'project', 'sentinel')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Open(path).PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+		ID: "evaluation-two", Project: asymptoteobserve.LearningProjectV1{ID: "project"},
+		Trace: asymptoteobserve.LearningTraceRefV1{ID: "trace-two"}, RubricHash: "rubric",
+	}); err != nil {
+		t.Fatalf("reopen migrated store: %v", err)
+	}
+	assertSchemaVersionAndFTS(t, path, 2, true)
+	assertMemoryFTSMarker(t, path)
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var sentinels int
+	if err := db.QueryRow(`SELECT count(*) FROM memory_fts WHERE memory_id = 'migration-sentinel'`).Scan(&sentinels); err != nil {
+		t.Fatal(err)
+	}
+	if sentinels != 1 {
+		t.Fatal("reopening repeated the destructive FTS backfill")
 	}
 }
 
@@ -468,6 +555,24 @@ func assertSchemaVersionAndFTS(t *testing.T, path string, wantVersion int, wantF
 	}
 	if version != wantVersion || (count == 1) != wantFTS {
 		t.Fatalf("schema version=%d fts=%v, want version=%d fts=%v", version, count == 1, wantVersion, wantFTS)
+	}
+}
+
+func assertMemoryFTSMarker(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE
+		(type = 'table' AND name = 'memory_fts') OR
+		(type = 'trigger' AND name IN ('memories_fts_insert', 'memories_fts_delete', 'memories_fts_update'))`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 4 {
+		t.Fatalf("FTS migration marker has %d objects, want table and three triggers", count)
 	}
 }
 

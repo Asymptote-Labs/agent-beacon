@@ -22,7 +22,7 @@ import (
 
 const (
 	storeFile          = "memory.db"
-	storeSchemaVersion = 3
+	storeSchemaVersion = 2
 
 	// MatchAny ranks memory by terms found anywhere in its searchable fields. MatchAll preserves
 	// the legacy behavior in which every whitespace-delimited term must be a substring.
@@ -260,7 +260,11 @@ func ensureSchemaTransaction(db schemaDB) error {
 			return err
 		}
 	}
-	if version < 3 {
+	ftsReady, err := hasMemoryFTS(db)
+	if err != nil {
+		return err
+	}
+	if !ftsReady {
 		if err := ensureMemoryFTS(db); err != nil {
 			return err
 		}
@@ -283,6 +287,17 @@ func ensureMemoryFTS(db recordDB) error {
 		}
 	}
 	return nil
+}
+
+// hasMemoryFTS treats the virtual table and all of its sync triggers as one migration marker.
+// ensureSchema creates them in a transaction, so readers never observe a completed partial set;
+// checking every object also lets a later writer repair a manually damaged or interrupted store.
+func hasMemoryFTS(db schemaDB) (bool, error) {
+	var count int
+	err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE
+		(type = 'table' AND name = 'memory_fts') OR
+		(type = 'trigger' AND name IN ('memories_fts_insert', 'memories_fts_delete', 'memories_fts_update'))`).Scan(&count)
+	return count == 4, err
 }
 
 func memoryFTSStatements() []string {
@@ -872,13 +887,13 @@ func (s *Store) searchMemoriesFTS(query Query, where string, args []interface{})
 		return out, err
 	}
 	defer db.Close()
-	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+	ftsReady, err := hasMemoryFTS(db)
+	if err != nil {
 		return nil, err
 	}
-	// Reads of a pre-v3 store must stay read-only. Preserve its current all-word substring
-	// behavior until the next write performs the migration and backfill.
-	if version < 3 {
+	// Reads of a store without the complete FTS marker must stay read-only. Preserve its current
+	// all-word substring behavior until the next write performs the migration and backfill.
+	if !ftsReady {
 		return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
 			return searchText(m.ID, m.Title, m.Body, m.Kind, m.Applicability, m.Tags)
 		}, func(m asymptoteobserve.LearningMemoryV1) []string { return m.Tags })
@@ -923,6 +938,41 @@ func (s *Store) searchMemoriesFTS(query Query, where string, args []interface{})
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// unicode61 keeps an unbroken run of CJK (and similar scripts) as one token. Supplement FTS
+	// with substring matches only for those query terms, preserving BM25 ranking for ordinary text
+	// while retaining the legacy ability to find an inner word such as 数据库 in 修复数据库迁移失败.
+	if terms := scriptSubstringTerms(query.Q); len(terms) > 0 {
+		fallbackRows, err := db.Query(`SELECT memories.memory_json, memories.updated_at FROM memories`+where, args...)
+		if err != nil {
+			return nil, err
+		}
+		for fallbackRows.Next() {
+			var raw string
+			var item rankedMemory
+			if err := fallbackRows.Scan(&raw, &item.updatedAt); err != nil {
+				fallbackRows.Close()
+				return nil, err
+			}
+			if err := json.Unmarshal([]byte(raw), &item.memory); err != nil {
+				fallbackRows.Close()
+				return nil, err
+			}
+			if _, ok := seen[item.memory.ID]; ok || !hasAllTags(item.memory.Tags, wantTags) ||
+				!matchesAnySubstring(terms, searchText(item.memory.ID, item.memory.Title, item.memory.Body,
+					item.memory.Kind, item.memory.Applicability, item.memory.Tags)...) {
+				continue
+			}
+			ranked = append(ranked, item)
+			seen[item.memory.ID] = len(ranked) - 1
+		}
+		if err := fallbackRows.Err(); err != nil {
+			fallbackRows.Close()
+			return nil, err
+		}
+		if err := fallbackRows.Close(); err != nil {
+			return nil, err
+		}
+	}
 	// The legacy search included IDs. Keep whole-query ID equality/prefix matching alongside FTS;
 	// it also preserves IDs containing punctuation that the tokenizer splits or discards.
 	idSQL := `SELECT memories.memory_json, memories.updated_at FROM memories` + where
@@ -937,6 +987,8 @@ func (s *Store) searchMemoriesFTS(query Query, where string, args []interface{})
 	if err != nil {
 		return nil, err
 	}
+	trimmedQuery := strings.TrimSpace(query.Q)
+	lowerQuery := strings.ToLower(trimmedQuery)
 	for idRows.Next() {
 		var raw string
 		var item rankedMemory
@@ -951,11 +1003,21 @@ func (s *Store) searchMemoriesFTS(query Query, where string, args []interface{})
 		if !hasAllTags(item.memory.Tags, wantTags) {
 			continue
 		}
-		// FTS5 scores better matches with smaller values. An ID prefix is deliberately strongest.
+		// FTS5 scores better matches with smaller values. Exact IDs and plausible generated-ID
+		// prefixes are deliberately strongest. A query that only prefixes the generic "memory_"
+		// prefix must neither boost nor surface an unseen ID-only match.
+		boost := strings.EqualFold(item.memory.ID, trimmedQuery) || looksLikeMemoryIDPrefix(query.Q)
 		if index, ok := seen[item.memory.ID]; ok {
-			ranked[index].bm25 = -1e9
+			if boost {
+				ranked[index].bm25 = -1e9
+			}
 		} else {
-			item.bm25 = -1e9
+			if !boost && strings.HasPrefix("memory_", lowerQuery) {
+				continue
+			}
+			if boost {
+				item.bm25 = -1e9
+			}
 			ranked = append(ranked, item)
 		}
 	}
@@ -981,6 +1043,46 @@ func (s *Store) searchMemoriesFTS(query Query, where string, args []interface{})
 		out = append(out, item.memory)
 	}
 	return out, nil
+}
+
+func scriptSubstringTerms(q string) []string {
+	terms := strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+	out := terms[:0]
+	for _, term := range terms {
+		for _, r := range term {
+			if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Thai) {
+				out = append(out, term)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func matchesAnySubstring(terms []string, values ...string) bool {
+	haystack := strings.ToLower(strings.Join(values, "\n"))
+	for _, term := range terms {
+		if strings.Contains(haystack, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeMemoryIDPrefix(q string) bool {
+	q = strings.ToLower(strings.TrimSpace(q))
+	const prefix = "memory_"
+	if !strings.HasPrefix(q, prefix) || len(q) < len(prefix)+3 {
+		return false
+	}
+	for _, r := range q[len(prefix):] {
+		if !('0' <= r && r <= '9') && !('a' <= r && r <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // ftsAnyExpression extracts the same letter-and-number tokens FTS indexes, then turns them into
