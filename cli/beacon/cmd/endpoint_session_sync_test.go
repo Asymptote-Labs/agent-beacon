@@ -239,7 +239,7 @@ func TestSkippedBackfillFloorsOnlyRuntimesWithoutCursors(t *testing.T) {
 	cursors := t.TempDir()
 	withState := func(name string) endpointBackfillRunner {
 		state := filepath.Join(cursors, name+".json")
-		return endpointBackfillRunner{Name: name, Sync: "beacon endpoint x sync",
+		return endpointBackfillRunner{Harness: asymptoteobserve.NormalizeHarnessName(name), Name: name, Sync: "beacon endpoint x sync",
 			State: func(bool) []string { return []string{"", state} },
 			Run:   func(endpointBackfillRun) (int, error) { return 0, nil }}
 	}
@@ -264,7 +264,8 @@ func TestSkippedBackfillFloorsOnlyRuntimesWithoutCursors(t *testing.T) {
 
 // A floor recorded while runners were keyed by their old display names ("OpenCode", "fx") still
 // holds for the runtime once its name changes, so a rename cannot hand the sync the window the
-// operator opted out of.
+// operator opted out of. The runtimes have cursors, as after the first floored sweep, so nothing
+// floors them again: the recorded floor is the only one they get.
 func TestFloorUnderAnOldRunnerNameStillApplies(t *testing.T) {
 	isolateSweepState(t)
 	floor := endpointBackfillNow().Add(-48 * time.Hour)
@@ -279,12 +280,19 @@ func TestFloorUnderAnOldRunnerNameStillApplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	since := map[string]time.Time{}
+	cursors := t.TempDir()
 	runner := func(harness string) endpointBackfillRunner {
 		name := asymptoteobserve.HarnessDisplayName(harness)
-		return endpointBackfillRunner{Name: name, Sync: "beacon endpoint x sync", Run: func(r endpointBackfillRun) (int, error) {
-			since[name] = r.Since
-			return 0, nil
-		}}
+		cursor := filepath.Join(cursors, harness+".json")
+		if err := os.WriteFile(cursor, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return endpointBackfillRunner{Harness: harness, Name: name, Sync: "beacon endpoint x sync",
+			State: func(bool) []string { return []string{cursor} },
+			Run: func(r endpointBackfillRun) (int, error) {
+				since[name] = r.Since
+				return 0, nil
+			}}
 	}
 	stubBackfill(t, 1<<20, 1<<20, runner(asymptoteobserve.HarnessOpenCode), runner(asymptoteobserve.HarnessVercelFx))
 	runSessionSweep(filepath.Join(t.TempDir(), "runtime.jsonl"), true, true)
@@ -310,7 +318,7 @@ func TestRuntimeAddedAfterASkippedBackfillReadsFromTheEarliestFloor(t *testing.T
 
 	var since time.Time
 	cursor := filepath.Join(t.TempDir(), "antigravity-sessions.json")
-	added := endpointBackfillRunner{Name: "Antigravity", Sync: "beacon endpoint antigravity sync",
+	added := endpointBackfillRunner{Harness: asymptoteobserve.HarnessAntigravityCLI, Name: "Antigravity", Sync: "beacon endpoint antigravity sync",
 		State: func(bool) []string { return []string{cursor} },
 		Run: func(r endpointBackfillRun) (int, error) {
 			since = r.Since
@@ -324,6 +332,22 @@ func TestRuntimeAddedAfterASkippedBackfillReadsFromTheEarliestFloor(t *testing.T
 		if !since.Equal(skipped) {
 			t.Fatalf("sweep %d read a runtime added after the skip from %s, want the skip's floor %s", sweep+1, since, skipped)
 		}
+	}
+}
+
+// Every session-store runner is keyed by a canonical harness name, the one a persisted floor's key
+// is read back under (byRuntimeKey), so what a sweep records for a runtime is found for it again.
+func TestEveryBackfillRunnerIsKeyedByItsCanonicalName(t *testing.T) {
+	seen := map[string]string{}
+	for _, runner := range endpointBackfillRunners() {
+		key := runner.key()
+		if key == "" || asymptoteobserve.NormalizeHarnessName(key) != key {
+			t.Errorf("%s is keyed %q, which reads back as %q", runner.Name, key, asymptoteobserve.NormalizeHarnessName(key))
+		}
+		if other, ok := seen[key]; ok {
+			t.Errorf("%s and %s share the key %q", runner.Name, other, key)
+		}
+		seen[key] = runner.Name
 	}
 }
 
@@ -355,7 +379,7 @@ func TestScheduledSystemSyncCopiesSQLiteStoresHourly(t *testing.T) {
 	isolateSweepState(t)
 	runs := map[string]int{}
 	runner := func(name string, sqlite bool) endpointBackfillRunner {
-		return endpointBackfillRunner{Name: name, Sync: "beacon endpoint x sync", SQLite: sqlite, Run: func(endpointBackfillRun) (int, error) {
+		return endpointBackfillRunner{Harness: asymptoteobserve.NormalizeHarnessName(name), Name: name, Sync: "beacon endpoint x sync", SQLite: sqlite, Run: func(endpointBackfillRun) (int, error) {
 			runs[name]++
 			return 0, nil
 		}}

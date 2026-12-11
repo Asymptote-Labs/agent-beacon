@@ -76,6 +76,9 @@ type endpointBackfillRun struct {
 
 // endpointBackfillRunner is one session-store collector.
 type endpointBackfillRunner struct {
+	// Harness is the runtime's canonical name (asymptoteobserve.Harness*), which the sweep files
+	// its floor and snapshot time under (key).
+	Harness string
 	// Name is how the summary names the runtime.
 	Name string
 	// Sync is the command that reads the rest when the budget runs out.
@@ -96,90 +99,90 @@ type endpointBackfillRunner struct {
 // collector joins the list in sessionfs's collectors_test.go too.
 var endpointBackfillRunners = func() []endpointBackfillRunner {
 	return []endpointBackfillRunner{
-		{Name: "Claude Code", Sync: "beacon endpoint claude sync", State: func(m bool) []string { return []string{claudesession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessClaudeCode, Name: "Claude Code", Sync: "beacon endpoint claude sync", State: func(m bool) []string { return []string{claudesession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := claudesession.CollectOnce(claudesession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: claudesession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Codex CLI", Sync: "beacon endpoint codex sync", State: func(m bool) []string { return []string{codexsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessCodexCLI, Name: "Codex CLI", Sync: "beacon endpoint codex sync", State: func(m bool) []string { return []string{codexsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := codexsession.CollectOnce(codexsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: codexsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Cursor", Sync: "beacon endpoint cursor sync", State: func(m bool) []string { return []string{cursorsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessCursor, Name: "Cursor", Sync: "beacon endpoint cursor sync", State: func(m bool) []string { return []string{cursorsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := cursorsession.CollectOnce(cursorsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: cursorsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}, SQLite: true},
-		{Name: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessOpenCode), Sync: "beacon endpoint opencode sync", State: func(m bool) []string { return []string{opencodesession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessOpenCode, Name: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessOpenCode), Sync: "beacon endpoint opencode sync", State: func(m bool) []string { return []string{opencodesession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := opencodesession.CollectOnce(opencodesession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: opencodesession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}, SQLite: true},
-		{Name: "Kilo Code", Sync: "beacon endpoint kilo sync", State: func(m bool) []string { return []string{opencodesession.KiloCursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessKiloCode, Name: "Kilo Code", Sync: "beacon endpoint kilo sync", State: func(m bool) []string { return []string{opencodesession.KiloCursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := opencodesession.CollectOnce(opencodesession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: opencodesession.KiloCursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}, Harness: opencodesession.HarnessKilo})
 			return s.EventsEmitted, err
 		}, SQLite: true},
-		{Name: "GitHub Copilot CLI", Sync: "beacon endpoint copilot sync", State: func(m bool) []string { return []string{copilotsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessCopilotCLI, Name: "GitHub Copilot CLI", Sync: "beacon endpoint copilot sync", State: func(m bool) []string { return []string{copilotsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := copilotsession.CollectOnce(copilotsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: copilotsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Cline", Sync: "beacon endpoint cline sync", State: func(m bool) []string { return []string{clinesession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessCline, Name: "Cline", Sync: "beacon endpoint cline sync", State: func(m bool) []string { return []string{clinesession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := clinesession.CollectOnce(clinesession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: clinesession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Factory Droid", Sync: "beacon endpoint factory sync", State: func(m bool) []string { return []string{factorysession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessFactory, Name: "Factory Droid", Sync: "beacon endpoint factory sync", State: func(m bool) []string { return []string{factorysession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := factorysession.CollectOnce(factorysession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: factorysession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Pi", Sync: "beacon endpoint pi sync", State: func(m bool) []string { return []string{pisession.Runtime.State.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessPiCLI, Name: "Pi", Sync: "beacon endpoint pi sync", State: func(m bool) []string { return []string{pisession.Runtime.State.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := pisession.Runtime.CollectOnce(piformat.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: pisession.Runtime.State.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Prime Agent", Sync: "beacon endpoint prime sync", State: func(m bool) []string { return []string{primesession.Runtime.State.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessPrimeAgent, Name: "Prime Agent", Sync: "beacon endpoint prime sync", State: func(m bool) []string { return []string{primesession.Runtime.State.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := primesession.Runtime.CollectOnce(piformat.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: primesession.Runtime.State.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Hermes Agent", Sync: "beacon endpoint hermes sync", State: func(m bool) []string {
+		{Harness: asymptoteobserve.HarnessHermes, Name: "Hermes Agent", Sync: "beacon endpoint hermes sync", State: func(m bool) []string {
 			return []string{resolveHermesStatePath("", "", m), legacyHermesStatePath("", "", m)}
 		}, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := hermessession.CollectOnce(hermessession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveHermesStatePath("", "", r.UserMode), Since: r.Since, Budget: r.Budget}, LegacyStatePath: legacyHermesStatePath("", "", r.UserMode)})
 			return s.EventsEmitted, err
 		}, SQLite: true},
-		{Name: "Devin CLI", Sync: "beacon endpoint devin sync", State: func(m bool) []string { return []string{devinsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessDevinCLI, Name: "Devin CLI", Sync: "beacon endpoint devin sync", State: func(m bool) []string { return []string{devinsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := devinsession.CollectOnce(devinsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: devinsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}, LiveCoverage: endpointDevinLiveCoverage(r.LogPath)})
 			return s.EventsEmitted, err
 		}, SQLite: true},
-		{Name: "DeepSeek Harness", Sync: "beacon endpoint dsh sync", State: func(m bool) []string { return []string{dshsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessDeepSeek, Name: "DeepSeek Harness", Sync: "beacon endpoint dsh sync", State: func(m bool) []string { return []string{dshsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := dshsession.CollectOnce(dshsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: dshsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted + s.SpoolEvents, err
 		}},
-		{Name: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessVercelFx), Sync: "beacon endpoint fx sync", State: func(m bool) []string { return []string{fxsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessVercelFx, Name: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessVercelFx), Sync: "beacon endpoint fx sync", State: func(m bool) []string { return []string{fxsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := fxsession.CollectOnce(fxsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: fxsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
 		// Warp's store is SQLite, but it is not marked so: the mark only spaces the scheduled system
 		// sweep's copies an hour apart, which suits runtimes their hooks capture live. Warp has no
 		// live path, so its store is read every run; a confined read still copies it.
-		{Name: "Warp", Sync: "beacon endpoint warp sync", State: func(m bool) []string { return []string{warpsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessWarp, Name: "Warp", Sync: "beacon endpoint warp sync", State: func(m bool) []string { return []string{warpsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := warpsession.CollectOnce(warpsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: warpsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Grok Build", Sync: "beacon endpoint grok sync", State: func(m bool) []string { return []string{groksession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessGrok, Name: "Grok Build", Sync: "beacon endpoint grok sync", State: func(m bool) []string { return []string{groksession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := groksession.CollectOnce(groksession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: groksession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Antigravity CLI", Sync: "beacon endpoint antigravity sync", State: func(m bool) []string { return []string{antigravitysession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessAntigravityCLI, Name: "Antigravity CLI", Sync: "beacon endpoint antigravity sync", State: func(m bool) []string { return []string{antigravitysession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := antigravitysession.CollectOnce(antigravitysession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: antigravitysession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}, LiveCoverage: endpointAntigravityLiveCoverage(r.LogPath)})
 			return s.EventsEmitted, err
 		}, SQLite: true},
-		{Name: "Harness²", Sync: "beacon endpoint harness2 sync", State: func(m bool) []string { return []string{harness2session.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessHarness2, Name: "Harness²", Sync: "beacon endpoint harness2 sync", State: func(m bool) []string { return []string{harness2session.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			opts := harness2session.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: harness2session.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}}
 			opts.ExtraRoots = harness2BackfillExtraRoots(r.UserMode)
 			s, err := harness2session.CollectOnce(opts)
 			return s.EventsEmitted, err
 		}},
-		{Name: "OpenClaw Gateway", Sync: "beacon endpoint integrations openclaw sessions sync", State: func(m bool) []string { return []string{openclawsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessOpenClawGateway, Name: "OpenClaw Gateway", Sync: "beacon endpoint integrations openclaw sessions sync", State: func(m bool) []string { return []string{openclawsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := openclawsession.CollectOnce(openclawsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: openclawsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}},
-		{Name: "Zed Agent", Sync: "beacon endpoint zed sync", State: func(m bool) []string { return []string{zedsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+		{Harness: asymptoteobserve.HarnessZedAgent, Name: "Zed Agent", Sync: "beacon endpoint zed sync", State: func(m bool) []string { return []string{zedsession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := zedsession.CollectOnce(zedsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: zedsession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}})
 			return s.EventsEmitted, err
 		}, SQLite: true},
@@ -497,14 +500,17 @@ func readSessionSyncFloors(userMode bool) map[string]time.Time {
 	return byRuntimeKey(floors.NotBefore, func(kept, other time.Time) bool { return other.Before(kept) })
 }
 
-// key is what the sweep files the runtime's floor and snapshot time under: the canonical name of
-// the runtime its Name spells. Files written while runners were keyed by their display names, and
-// by any display name since changed, are read under the same key (byRuntimeKey).
+// key is what the sweep files the runtime's floor and snapshot time under: its canonical name.
+// Files written while runners were keyed by their display names are read under the same key
+// (byRuntimeKey), which is why it is never derived from Name: a display name need not spell its
+// runtime back ("fx (Vercel Labs)" is no registry spelling), and the floor filed under the
+// runtime's key would not be found.
 func (r endpointBackfillRunner) key() string {
-	return asymptoteobserve.NormalizeHarnessName(r.Name)
+	return r.Harness
 }
 
-// byRuntimeKey re-keys a persisted per-runtime map by endpointBackfillRunner.key's rule, never nil.
+// byRuntimeKey re-keys a persisted per-runtime map by the canonical name each key spells, the one
+// endpointBackfillRunner.key gives, never nil.
 // Where two keys name one runtime, replace says whether the other value wins over the one kept.
 func byRuntimeKey(byName map[string]time.Time, replace func(kept, other time.Time) bool) map[string]time.Time {
 	out := make(map[string]time.Time, len(byName))
