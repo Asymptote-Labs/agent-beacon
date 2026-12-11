@@ -1,11 +1,8 @@
 package cursorsession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -171,7 +168,7 @@ func mapRecord(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
 		ev.Event.Action = "tool.failed"
 		ev.Event.Category = "tool"
 		ev.Severity = schema.SeverityHigh
-		ev.Message = firstNonEmpty(record.Content, p.Label+" session error")
+		ev.Message = asymptoteobserve.FirstNonBlank(record.Content, p.Label+" session error")
 		ev.Error = &schema.ErrorInfo{Type: p.RawKey + "_session_error"}
 	case "system_event":
 		ev.Event.Action = "session.compacting"
@@ -371,16 +368,7 @@ var cursorIDNamespace = [16]byte{
 }
 
 func cursorEventID(value string) string {
-	digest := sha1.New()
-	digest.Write(cursorIDNamespace[:])
-	io.WriteString(digest, value)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(cursorIDNamespace, value)
 }
 
 func rawJSON(v interface{}) string {

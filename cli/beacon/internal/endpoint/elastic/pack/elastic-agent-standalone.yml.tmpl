@@ -25,3 +25,11 @@ inputs:
               keys_under_root: true
               add_error_key: true
               overwrite_keys: true
+        # Beacon keeps every capture path's report of a prompt or a tool call and marks the line
+        # that repeats another path's report with event.repeat: true. Dropping marked events sends
+        # one report per prompt, per reply, per approval and per call phase.
+        processors:
+          - drop_event:
+              when:
+                equals:
+                  event.repeat: true

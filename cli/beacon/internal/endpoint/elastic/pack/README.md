@@ -5,6 +5,14 @@ or standalone Elastic Agent. Beacon still writes one local source of truth:
 `runtime.jsonl`. Elastic credentials and cluster URLs live in the forwarding
 tool, not in Beacon endpoint configuration.
 
+Beacon keeps every capture path's report of a prompt or a tool call (a hook, an
+OpenTelemetry export, a transcript sync) and marks the line that repeats another
+path's report with `event.repeat: true`. `filebeat.yml` and
+`elastic-agent-standalone.yml` drop events whose `event.repeat` is `true` with a
+`drop_event` processor, and the ingest pipeline drops them too, so one report
+per prompt, approval and call phase is indexed. If you adapt the shipper config, drop
+events whose `event.repeat` is `true`.
+
 ## Local Stack
 
 Generate the pack and start the bundled local development stack:

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -201,22 +201,17 @@ func TestHermesSessionUsageInShares(t *testing.T) {
 			}
 
 			bundle := asymptoteobserve.BuildShareBundle(events, asymptoteobserve.ShareOptions{GeneratedAt: hermesUpdated})
+			if bundle.Summary.TokenUsage != nil {
+				t.Errorf("bundle usage = %+v, want none: the share counts it from the reports", bundle.Summary.TokenUsage)
+			}
+			// The share command counts the session's usage as the local trace does.
+			got := dashboard.TraceTokenUsage(events)
 			if tc.usage {
-				if !reflect.DeepEqual(bundle.Summary.TokenUsage, &want) {
-					t.Errorf("share usage = %+v, want %+v", bundle.Summary.TokenUsage, want)
+				if got == nil || *got != want {
+					t.Errorf("share usage = %+v, want %+v", got, want)
 				}
-			} else if bundle.Summary.TokenUsage != nil {
-				t.Errorf("zero-usage share = %+v, want no usage", bundle.Summary.TokenUsage)
-			}
-			// The share command uses these aggregate totals instead of the bundle's plain sum.
-			totals := tokens.Aggregate(events, tokens.Options{}).Totals
-			got := asymptoteobserve.TraceUsageV1{
-				InputTokens: totals.InputTokens, OutputTokens: totals.OutputTokens,
-				CacheReadInputTokens: totals.CacheReadInputTokens, CacheCreationInputTokens: totals.CacheCreationInputTokens,
-				ReasoningOutputTokens: totals.ReasoningOutputTokens, CostUSD: totals.CostUSD,
-			}
-			if got != want {
-				t.Errorf("aggregated share usage = %+v, want %+v", got, want)
+			} else if got != nil {
+				t.Errorf("zero-usage share = %+v, want no usage", got)
 			}
 			again, err := Events(sources, session)
 			if err != nil || !reflect.DeepEqual(again, events) {

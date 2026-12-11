@@ -55,7 +55,8 @@ func TestTokensEndpointInsightsRetainModelLessCompactionWithinFilters(t *testing
 func TestTokensEndpointInsightsCompactionCannotClaimSessionUser(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	log := filepath.Join(t.TempDir(), "runtime.jsonl")
-	lines := `{"timestamp":"2026-06-11T10:00:00Z","event":{"action":"session.started"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor","collection_method":"hook"},"session":{"id":"s"},"user":{"name":"alice","uid":"501"}}
+	lines := `{"timestamp":"2026-06-11T09:59:00Z","event":{"action":"session.compacting"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor","collection_method":"otlp"},"session":{"id":"s"},"user":{"name":"otel","uid":"998"}}
+{"timestamp":"2026-06-11T10:00:00Z","event":{"action":"session.started"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor","collection_method":"hook"},"session":{"id":"s"},"user":{"name":"alice","uid":"501"}}
 {"timestamp":"2026-06-11T10:01:00Z","event":{"action":"token.usage"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor"},"session":{"id":"s"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"input_tokens":10},"context":{"used_tokens":93000,"limit_tokens":100000}}}
 {"timestamp":"2026-06-11T10:02:00Z","event":{"action":"session.compacted"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor","collection_method":"poll"},"session":{"id":"s"},"user":{"name":"sync","uid":"999"}}
 `

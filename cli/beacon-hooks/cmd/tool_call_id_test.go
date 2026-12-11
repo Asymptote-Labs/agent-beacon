@@ -100,7 +100,7 @@ func TestRunPostToolPromotesToolUseIDOnFileEdits(t *testing.T) {
 // Giving it the join key of one would join it to work it did not do.
 func TestSessionEventsDoNotTakeAToolCallID(t *testing.T) {
 	fields := map[string]interface{}{"session": map[string]interface{}{"id": "s1"}}
-	applyToolCallID(fields, map[string]interface{}{"tool_use_id": "toolu_01abc"})
+	applyToolCallID(fields, map[string]interface{}{"tool_use_id": "toolu_01abc"}, "claude")
 	if _, ok := fields["gen_ai"]; ok {
 		t.Fatalf("a session event took a tool call ID: %#v", fields)
 	}
@@ -113,7 +113,7 @@ func TestToolCallIDDoesNotDisplaceMCPToolFields(t *testing.T) {
 		"mcp_server": "linear",
 		"team":       "beacon",
 	}, nil)
-	setToolCallID(fields, "call_42")
+	setToolCallField(fields, "id", "call_42")
 	if got := callIDOfEvent(fields); got != "call_42" {
 		t.Fatalf("gen_ai.tool.call.id = %q, want call_42", got)
 	}
@@ -168,7 +168,7 @@ func TestArgumentNamedCallIDIsNotPromotedOnItsOwn(t *testing.T) {
 		"mcp_server": "stripe",
 		"call_id":    "ch_ARGUMENT",
 	}, nil)
-	applyToolCallID(fields, map[string]interface{}{"session_id": "s1"})
+	applyToolCallID(fields, map[string]interface{}{"session_id": "s1"}, "claude")
 	if got := callIDOfEvent(fields); got != "" {
 		t.Fatalf("gen_ai.tool.call.id = %q, want empty: a tool argument is not an identity", got)
 	}

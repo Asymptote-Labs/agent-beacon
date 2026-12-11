@@ -3,6 +3,7 @@ package asymptoteobserve
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -99,7 +100,8 @@ func TestShareMessagesPairsClaudeHookPreAndPost(t *testing.T) {
 			t.Fatalf("message %d order = %d", i, m.Order)
 		}
 	}
-	if messages[0].ID != "e-prompt" || messages[1].ID != "e-pre" || messages[2].ID != "e-post" {
+	// The result is one phase, named by the report given first: the export's, here.
+	if messages[0].ID != "e-prompt" || messages[1].ID != "e-pre" || messages[2].ID != "e-otlp" {
 		t.Fatalf("ids = %s %s %s", messages[0].ID, messages[1].ID, messages[2].ID)
 	}
 	if text := messages[0].Text; text != "List the files in . please" {
@@ -252,7 +254,9 @@ func TestShareMessagesSanitizesContent(t *testing.T) {
 	}
 }
 
-func TestShareMessagesIsDeterministic(t *testing.T) {
+// Events at one instant with no sequence keep the order they were written in (OrderKey), as the
+// dashboard lists them.
+func TestShareMessagesKeepWrittenOrderAtOneInstant(t *testing.T) {
 	a := shareEventAt("2026-10-01T10:00:00Z", "codex", CollectionMethodHook, "prompt.submitted", "prompt")
 	a.Event.ID = "b"
 	a.Prompt = &PromptInfo{Text: "one"}
@@ -260,12 +264,12 @@ func TestShareMessagesIsDeterministic(t *testing.T) {
 	b.Event.ID = "a"
 	b.Prompt = &PromptInfo{Text: "two"}
 	first, _ := json.Marshal(shareMessages([]Event{a, b}, shareTestOpts))
-	second, _ := json.Marshal(shareMessages([]Event{b, a}, shareTestOpts))
-	if string(first) != string(second) {
-		t.Fatalf("order depends on input:\n%s\n%s", first, second)
+	again, _ := json.Marshal(shareMessages([]Event{a, b}, shareTestOpts))
+	if string(first) != string(again) {
+		t.Fatalf("one input built twice differs:\n%s\n%s", first, again)
 	}
-	if messages := shareMessages([]Event{a, b}, shareTestOpts); messages[0].ID != "a" || messages[0].Order != 1 {
-		t.Fatalf("ties are not broken by id: %s", first)
+	if messages := shareMessages([]Event{a, b}, shareTestOpts); messages[0].ID != "b" || messages[0].Order != 1 {
+		t.Fatalf("ties do not keep written order: %s", first)
 	}
 }
 
@@ -334,6 +338,33 @@ func TestShareExternalID(t *testing.T) {
 	}
 }
 
+// A session's trace may have been shared under the name its lines spell its runtime with, before
+// readers spelled it one way: an unknown runtime's own capitals, or the Devin CLI name an older
+// Devin Cloud line's plain devin read as. A runtime a table already spells another way has none.
+func TestShareEarlierExternalIDs(t *testing.T) {
+	line := func(harness, provider string) Event {
+		event := Event{Harness: HarnessInfo{Name: harness}}
+		if provider != "" {
+			event.Run = &RunInfo{Provider: provider}
+		}
+		return event
+	}
+	for _, tc := range []struct {
+		name   string
+		events []Event
+		want   []string
+	}{
+		{"capitals", []Event{line("MyAgent", "")}, []string{"MyAgent:s1"}},
+		{"older Devin Cloud", []Event{line("devin", HarnessDevinCloud), line(HarnessDevinCloud, HarnessDevinCloud)}, []string{"devin-cli:s1"}},
+		{"known spelling", []Event{line("claude", ""), line("claude_code", "")}, nil},
+	} {
+		harness := EventHarness(&tc.events[0])
+		if got := ShareEarlierExternalIDs(harness, "s1", tc.events); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: earlier ids = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestShareBundleSummary(t *testing.T) {
 	start := shareEventAt("2026-10-01T10:00:00Z", "claude", CollectionMethodHook, "session.started", "session")
 	start.Branch = "main"
@@ -374,9 +405,9 @@ func TestShareBundleSummary(t *testing.T) {
 	if summary.Model == nil || len(summary.Model.Names) != 2 {
 		t.Fatalf("model = %+v", summary.Model)
 	}
-	want := TraceUsageV1{InputTokens: 150, OutputTokens: 20, CacheReadInputTokens: 5, ReasoningOutputTokens: 7, CostUSD: 0.25}
-	if summary.TokenUsage == nil || *summary.TokenUsage != want {
-		t.Fatalf("usage = %+v", summary.TokenUsage)
+	// The share command counts the token total from the reports (dashboard.TraceTokenUsage).
+	if summary.TokenUsage != nil {
+		t.Fatalf("usage = %+v, want none folded", summary.TokenUsage)
 	}
 	wantRepo := TraceRepositoryV1{RemoteURL: "https://github.com/acme/repo.git", Branch: "main", Ref: "abc123def"}
 	if summary.Repository == nil || *summary.Repository != wantRepo {
@@ -391,7 +422,7 @@ func TestShareBundleSummary(t *testing.T) {
 	if summary.StartedAt != "2026-10-01T10:00:00Z" || summary.EndedAt != "2026-10-01T10:00:04Z" {
 		t.Fatalf("range = %s .. %s", summary.StartedAt, summary.EndedAt)
 	}
-	if summary.Harness.Name != "claude" || strings.Join(summary.Harness.CollectionMethods, ",") != "hook,otlp" {
+	if summary.Harness.Name != "claude_code" || strings.Join(summary.Harness.CollectionMethods, ",") != "hook,otlp" {
 		t.Fatalf("harness = %+v", summary.Harness)
 	}
 
@@ -1039,10 +1070,10 @@ func TestShareBundleOrdersNumbersAndDeduplicates(t *testing.T) {
 	post.Command = &CommandInfo{Command: "ls", ExitCode: intPtr(0)}
 	prompt := shareEventAt("2026-10-01T10:00:00Z", "claude_code", CollectionMethodHook, "prompt.submitted", "prompt")
 	prompt.Prompt = &PromptInfo{Text: "list"}
-	untimed := shareEventAt("not a time", "claude_code", CollectionMethodHook, "session.ended", "session")
+	untimed := shareEventAt("not a time", "claude_code", CollectionMethodHook, "agent.message", "agent")
 	untimed.Event.ID = "u"
 
-	bundle := BuildShareBundle([]Event{untimed, post, pre, prompt, post}, shareTestOpts)
+	bundle := BuildShareBundle([]Event{untimed, pre, post, prompt, post}, shareTestOpts)
 	var got []string
 	for i, event := range bundle.Events {
 		if event.Number != i+1 {
@@ -1050,15 +1081,15 @@ func TestShareBundleOrdersNumbersAndDeduplicates(t *testing.T) {
 		}
 		got = append(got, event.ID)
 	}
-	// The invocation sorts ahead of its completion at one instant, the duplicate is carried once,
-	// and the untimed event comes last.
+	// Events are in the order they happened (OrderKey): at one instant, in the order written; the
+	// duplicate is carried once, and the untimed event comes last.
 	if want := ShareEventID(prompt) + ",z-pre,a-post,u"; strings.Join(got, ",") != want {
 		t.Fatalf("events = %v, want %s", got, want)
 	}
 	if bundle.Spans != nil && len(bundle.Spans) != 0 {
 		t.Fatalf("spans = %+v", bundle.Spans)
 	}
-	if again := BuildShareBundle([]Event{untimed, post, pre, prompt, post}, ShareOptions{HomeDirectory: "/home/dev", NoHomeLookup: true, GeneratedAt: time.Unix(0, 0)}); again.Events[0].ID != got[0] {
+	if again := BuildShareBundle([]Event{untimed, pre, post, prompt, post}, ShareOptions{HomeDirectory: "/home/dev", NoHomeLookup: true, GeneratedAt: time.Unix(0, 0)}); again.Events[0].ID != got[0] {
 		t.Fatal("derived event id is not stable")
 	}
 	if empty := BuildShareBundle(nil, shareTestOpts); empty.Events == nil || len(empty.Events) != 0 || empty.Summary.EventCount != 0 {
@@ -1075,7 +1106,7 @@ func TestTraceMessagesSkipsBookkeepingInALocalBundle(t *testing.T) {
 		shareEventAt("2026-10-01T10:00:01Z", "claude_code", "", "session.share_requested", "session"),
 		shareEventAt("2026-10-01T10:00:02Z", "claude_code", "", "session.commit_linked", "session"),
 		shareEventAt("2026-10-01T10:00:03Z", "claude_code", CollectionMethodOTLP, "token.usage", "metric"),
-		shareEventAt("2026-10-01T10:00:04Z", "claude_code", CollectionMethodHook, "session.started", "session"),
+		shareEventAt("2026-10-01T10:00:04Z", "claude_code", CollectionMethodHook, "session.handoff", "session"),
 	} {
 		builder.Add(e, TraceEventFromEvent(e, fmt.Sprintf("line-%d", i), 0))
 	}
@@ -1235,6 +1266,239 @@ func TestShareEventsAfterResendsTheLastEventAndOpenCalls(t *testing.T) {
 		if got := ids(ShareEventsAfter(events, tc.last, tc.max)); got != tc.want {
 			t.Errorf("after %q/%d = %s, want %s", tc.last, tc.max, got, tc.want)
 		}
+	}
+}
+
+// An earlier finished call under a reused call id does not hide a later call of the id that is
+// still open on the server.
+func TestShareEventsAfterResendsAnOpenCallUnderAReusedID(t *testing.T) {
+	events := []TraceEventV1{
+		{ID: "c1", Action: "tool.invoked", ToolCallID: "read_12"},
+		{ID: "r1", Action: "file.read", Category: "file", ToolCallID: "read_12", File: &TraceFileV1{Path: "a.go"}, Command: &TraceCommandV1{ExitCode: intPtr(0)}},
+		{ID: "c2", Action: "tool.invoked", ToolCallID: "read_12"},
+		{ID: "m1", Action: "agent.response"},
+		{ID: "r2", Action: "tool.completed", ToolCallID: "read_12"},
+	}
+	var got []string
+	for _, e := range ShareEventsAfter(events, "m1", 0) {
+		got = append(got, e.ID)
+	}
+	if strings.Join(got, ",") != "c2,m1,r2" {
+		t.Fatalf("after m1 = %v, want the open call c2 onwards", got)
+	}
+}
+
+// A later call under a reused call id completing does not answer an earlier call of the id that is
+// still open: the bundle names each call's action apart, and a completion answers its own.
+func TestShareEventsAfterKeepsAnEarlierOpenCallUnderAReusedID(t *testing.T) {
+	events := []TraceEventV1{
+		{ID: "c1", Action: "tool.invoked", ToolCallID: "read_12", ActionID: "a1", ActionKind: ActionKindToolCall},
+		{ID: "c2", Action: "tool.invoked", ToolCallID: "read_12", ActionID: "a2", ActionKind: ActionKindToolCall},
+		{ID: "r2", Action: "tool.completed", ToolCallID: "read_12", ActionID: "a2", ActionKind: ActionKindToolCall},
+		{ID: "m1", Action: "agent.response"},
+	}
+	var got []string
+	for _, e := range ShareEventsAfter(events, "m1", 0) {
+		got = append(got, e.ID)
+	}
+	if strings.Join(got, ",") != "c1,c2,r2,m1" {
+		t.Fatalf("after m1 = %v, want the open call c1 onwards", got)
+	}
+}
+
+// sharedTracePositions places uploaded events as beacon.sh does (writeSharedTraceEvents): an event
+// with a number at it; one without at the place stored under its id, or, when new, after every
+// stored event in upload order.
+type sharedTracePositions map[string]int
+
+func (s sharedTracePositions) upload(events []TraceEventV1) {
+	next := 0
+	for _, at := range s {
+		next = max(next, at)
+	}
+	for _, e := range events {
+		at, stored := s[e.ID]
+		switch {
+		case e.Number != 0:
+			at = e.Number
+		case !stored:
+			next++
+			at = next
+		}
+		s[e.ID] = at
+	}
+}
+
+// order is the trace as beacon.sh reads it: by position, then id.
+func (s sharedTracePositions) order() []string {
+	ids := make([]string, 0, len(s))
+	for id := range s {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		if s[a] != s[b] {
+			return s[a] - s[b]
+		}
+		return strings.Compare(a, b)
+	})
+	return ids
+}
+
+// A trace uploaded before readers listed one report per phase holds repeats that today's build of the session no
+// longer carries, so the build numbers the last stored event lower than beacon.sh does. A refresh
+// must not renumber what is stored: new events go after every stored one, and the last stored
+// event stays the trace's last until they do.
+func TestShareEventsAfterNeverMovesStoredEvents(t *testing.T) {
+	number := func(ids ...string) []TraceEventV1 {
+		out := make([]TraceEventV1, len(ids))
+		for i, id := range ids {
+			out[i] = TraceEventV1{ID: id, Number: i + 1, Action: "agent.response"}
+		}
+		return out
+	}
+	stored := number("p1", "a1", "repeat1", "a2", "repeat2", "a3")
+	server := sharedTracePositions{}
+	server.upload(stored)
+
+	build := number("p1", "a1", "a2", "a3", "p2", "a4")
+	pending := ShareEventsAfter(build, "a3", len(stored))
+	for _, e := range pending {
+		if e.Number != 0 {
+			t.Fatalf("%s is sent as number %d: beacon.sh would place it among stored events", e.ID, e.Number)
+		}
+	}
+	if build[3].Number != 4 {
+		t.Fatal("ShareEventsAfter renumbered the caller's events")
+	}
+	before := maps.Clone(server)
+	server.upload(pending)
+	for id, at := range server {
+		if was, ok := before[id]; ok && was != at {
+			t.Fatalf("stored %s moved from %d to %d", id, was, at)
+		}
+		if _, ok := before[id]; !ok && at <= 6 {
+			t.Fatalf("new %s placed at %d, at or before stored events", id, at)
+		}
+	}
+	if got := strings.Join(server.order(), ","); got != "p1,a1,repeat1,a2,repeat2,a3,p2,a4" {
+		t.Fatalf("trace after refresh = %s", got)
+	}
+}
+
+// Oh My Pi reuses call ids: two reads of one file are both read_12, and each call's reports carry
+// the same call-keyed event.id as the other's. Both calls are shared, each with its own events, and
+// the first keeps the ids it always had.
+func TestShareBundleKeepsEveryCallOfAReusedCallID(t *testing.T) {
+	report := func(ts, action, category, id string) Event {
+		e := shareEventAt(ts, "omp", CollectionMethodHook, action, category)
+		e.Event.ID = id
+		e = withCall(e, "read_12", "read", map[string]interface{}{"path": "a.go"}, nil)
+		e.File = &FileInfo{Path: "/home/dev/src/app/a.go"}
+		return e
+	}
+	log := []Event{
+		report("2026-10-01T10:00:01Z", "tool.invoked", "tool", "call-read_12"),
+		report("2026-10-01T10:00:02Z", "file.read", "file", "read-read_12"),
+		report("2026-10-01T10:00:03Z", "tool.invoked", "tool", "call-read_12"),
+		report("2026-10-01T10:00:04Z", "file.read", "file", "read-read_12"),
+	}
+	ids := func(bundle TraceBundleV1) []string {
+		var out []string
+		for _, e := range bundle.Events {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	bundle := BuildShareBundle(log, shareTestOpts)
+	got := ids(bundle)
+	if len(got) != 4 || got[0] != "call-read_12" || got[1] != "read-read_12" {
+		t.Fatalf("events = %v, want both calls, the first under its own ids", got)
+	}
+	if len(slices.Compact(slices.Sorted(slices.Values(got)))) != 4 {
+		t.Fatalf("events = %v, want four distinct ids", got)
+	}
+	if bundle.Events[2].SourceEventID != "call-read_12" || bundle.Events[3].SourceEventID != "read-read_12" {
+		t.Fatalf("second call's source ids = %q %q", bundle.Events[2].SourceEventID, bundle.Events[3].SourceEventID)
+	}
+	// The same line delivered twice is one report, not a third call.
+	redelivered := append(append([]Event(nil), log...), log[2])
+	if again := ids(BuildShareBundle(redelivered, shareTestOpts)); !slices.Equal(again, got) {
+		t.Fatalf("ids changed across builds: %v, then %v", got, again)
+	}
+
+	messages := TraceMessages(bundle)
+	var calls, results []string
+	for _, m := range messages {
+		for _, p := range m.Parts {
+			switch c := p.Content.(type) {
+			case *TraceToolCallContentV1:
+				calls = append(calls, c.CallID)
+			case *TraceToolResultContentV1:
+				results = append(results, c.CallID)
+			}
+		}
+	}
+	if len(calls) != 2 || len(results) != 2 || calls[0] == calls[1] || !slices.Equal(calls, results) {
+		t.Fatalf("messages = %v: calls %v, results %v; want two calls, each answered", partsOf(t, messages), calls, results)
+	}
+	// Each call names its own action, shared by its invocation and its result.
+	e := bundle.Events
+	if e[0].ActionID == "" || e[0].ActionID != e[1].ActionID || e[2].ActionID != e[3].ActionID || e[0].ActionID == e[2].ActionID {
+		t.Fatalf("action ids = %q %q %q %q", e[0].ActionID, e[1].ActionID, e[2].ActionID, e[3].ActionID)
+	}
+}
+
+// Claude Code's hook and its export both report a Bash call's result: the hook writes the output
+// and exit code, the export the duration. The bundle carries the result once, under the id a bundle
+// of the hook's line alone carries, with what both paths saw.
+func TestShareBundleMergesEveryCapturePathsReportOfAPhase(t *testing.T) {
+	report := func(ts, method, id string) Event {
+		e := shareEventAt(ts, "claude_code", method, "command.executed", "command")
+		e.Event.ID = id
+		return withCall(e, "toolu_1", "Bash", nil, nil)
+	}
+	hook := report("2026-10-01T10:00:02Z", CollectionMethodHook, "e-hook")
+	hook.Command = &CommandInfo{Command: "go test ./...", ExitCode: intPtr(0), Output: "ok"}
+	otlp := report("2026-10-01T10:00:07Z", CollectionMethodOTLP, "e-otlp")
+	otlp.Command = &CommandInfo{Command: "go test ./...", DurationMS: 812}
+
+	alone := BuildShareBundle([]Event{hook}, shareTestOpts)
+	bundle := BuildShareBundle([]Event{hook, otlp}, shareTestOpts)
+	if len(bundle.Events) != 1 || bundle.Events[0].ID != alone.Events[0].ID {
+		t.Fatalf("events = %+v, want the hook's line once, under its id %s", bundle.Events, alone.Events[0].ID)
+	}
+	got := bundle.Events[0]
+	if got.Command == nil || got.Command.Output == nil || got.Command.Output.Text != "ok" || got.Command.ExitCode == nil || *got.Command.ExitCode != 0 || got.Command.DurationMS != 812 {
+		t.Fatalf("command = %+v, want the hook's output and exit code beside the export's duration", got.Command)
+	}
+	if strings.Join(got.CollectionMethods, ",") != "hook,otlp" || got.EndedAt != otlp.Timestamp || got.Timestamp != hook.Timestamp {
+		t.Fatalf("methods %v, at %s, ended %s: want both paths, from the hook's report to the export's", got.CollectionMethods, got.Timestamp, got.EndedAt)
+	}
+	if got.ActionKind != ActionKindToolCall || got.ActionID == "" || got.ActionID != alone.Events[0].ActionID {
+		t.Fatalf("action = %q %q, want the call's", got.ActionKind, got.ActionID)
+	}
+	if methods := bundle.Summary.Harness.CollectionMethods; strings.Join(methods, ",") != "hook,otlp" {
+		t.Fatalf("summary methods = %v, want the export's path too", methods)
+	}
+}
+
+// A store record without an event.id gets the id the runtime log writer gives the same event: the
+// writer names its action before deriving it.
+func TestShareEventIDIsTheWritersForAnEventWithoutOne(t *testing.T) {
+	prompt := shareEventAt("2026-10-01T10:00:00Z", "claude_code", CollectionMethodPoll, "prompt.submitted", "prompt")
+	prompt.Prompt = &PromptInfo{ID: "prompt-1", Text: "run the tests"}
+	written := cloneEvent(prompt)
+	AttachDerivedTrace(&written)
+	written = PrepareEventForWrite(written, 64*1024, EventSanitizeOptions{RedactSecrets: true})
+	if written.Action == nil {
+		t.Fatal("the writer named no action: the case is not covered")
+	}
+	line, err := json.Marshal(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ShareEventID(prompt), EventIDForLine(line); got != want {
+		t.Fatalf("ShareEventID = %s, want the writer's %s", got, want)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/spf13/cobra"
 )
 
@@ -54,71 +55,9 @@ func init() {
 // so one gateway's activity is one harness in every query that groups by harness.name.
 const openClawPlatform = "openclaw"
 
-// openClawToolNameSeparator is what OpenClaw puts between an MCP server's name and its tool's.
-//
-// `TOOL_NAME_SEPARATOR` in OpenClaw's agent-bundle-mcp-names.ts. See openClawMCPServerTool for why
-// this separator is the only thing that identifies an MCP call on this runtime.
-const openClawToolNameSeparator = "__"
-
 func runOpenClawEvent(cmd *cobra.Command, args []string) {
-	input, err := readStdinJSON()
-	if err != nil {
-		outputJSON(emptyResponse)
-		return
-	}
-	sessionID := resolveSessionID(input, openClawPlatform)
-	logger := newHookLogger("openclaw-event", openClawPlatform, sessionID)
-	for _, event := range openClawEndpointEvents(input, sessionID) {
-		if event.action == "" {
-			continue
-		}
-		_ = logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.fields)
-	}
+	recordRuntimeEnvelope(openClawPlatform, openClawEndpointEvents)
 	outputJSON(emptyResponse)
-}
-
-// supportedOpenClawHooks lists every OpenClaw plugin hook this mapper handles.
-//
-// These strings are the contract between the managed plugin's registration list and the mapper: a
-// typo on either side produces no telemetry rather than an error, so both sides pin the list and a
-// test asserts each entry still maps to an event.
-//
-// OpenClaw publishes forty-one typed hooks. The ten below are the ones that describe what the
-// agent did; the rest describe how the gateway got its work done, and the notable exclusions are
-// worth stating because each looks collectible until you read its payload:
-//
-//   - `llm_input` carries the full system prompt, the assembled prompt and the entire history
-//     array on every model call. `message_received` already carries the operator's actual message,
-//     which is the prompt an investigation asks about, at a fraction of the volume.
-//   - `agent_end` carries the whole `messages` array for the turn. Its unique fields are a success
-//     flag and a duration, which do not justify writing the conversation to the log a second time.
-//   - `model_call_started` / `model_call_ended` fire once per provider call, so a single turn with
-//     a tool loop produces a handful of pairs, and neither carries usage. `llm_output` reports the
-//     turn's usage once.
-//   - `tool_result_persist` and `before_message_write` are OpenClaw's two *synchronous* hooks:
-//     promises are ignored with a warning, so a handler that spawns this binary could not wait for
-//     it. Both also duplicate tool and message content already collected here.
-//   - `before_prompt_build`, `agent_turn_prepare` and `heartbeat_prompt_contribution` are prompt
-//     *injection* hooks. Beacon observes; registering them would ask OpenClaw for permission to
-//     rewrite a prompt, which Beacon must never hold.
-//   - The channel-delivery hooks (`message_sending`, `message_sent`, `reply_payload_sending`,
-//     `reply_dispatch`, `before_dispatch`, `inbound_claim`) describe chat plumbing rather than
-//     agent action, and the claim-kind ones can swallow a message outright.
-//   - `skill_proposal_evaluate` is an Evaluate hook: registering it makes the plugin a voting
-//     evaluator on whether a skill may be installed. That is enforcement, not observation.
-func supportedOpenClawHooks() []string {
-	return []string{
-		"session_start",
-		"session_end",
-		"message_received",
-		"before_tool_call",
-		"after_tool_call",
-		"llm_output",
-		"before_compaction",
-		"after_compaction",
-		"subagent_spawned",
-		"subagent_ended",
-	}
 }
 
 // openClawEndpointEvents maps one OpenClaw envelope onto the endpoint events it justifies.
@@ -154,7 +93,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		}
 		// The session id that continues this conversation, when a rotation produced one. Without
 		// it a compaction looks like a session ending and an unrelated one starting.
-		if next := getFirstStr(event, "nextSessionId"); next != "" {
+		if next := getFirstID(event, "nextSessionId"); next != "" {
 			extra["openclaw_next_session_id"] = next
 		}
 		if count, ok := firstToolIntAcross([]map[string]interface{}{event}, "messageCount"); ok {
@@ -173,7 +112,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		// but nothing has run yet. Recorded as tool.invoked, and deliberately not as an approval --
 		// see the approvals note below.
 		mergeMap(fields, openClawToolFields(event, nil))
-		applyToolCallID(fields, event)
+		applyToolCallID(fields, event, openClawPlatform)
 		return openClawOne("tool.invoked", "tool", "info", "tool invoked", fields)
 
 	case "after_tool_call":
@@ -195,7 +134,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		}
 		// A compaction can rotate the physical session. The previous id is the only link back to
 		// the events written before the rotation.
-		if previous := getFirstStr(event, "previousSessionId"); previous != "" {
+		if previous := getFirstID(event, "previousSessionId"); previous != "" {
 			extra["openclaw_previous_session_id"] = previous
 		}
 		if len(extra) > 0 {
@@ -286,16 +225,14 @@ func openClawOne(action, category, severity, messageSuffix string, values map[st
 // the size ceiling.
 func openClawBaseFields(input, event map[string]interface{}, sessionID string) map[string]interface{} {
 	fields := sessionFieldsForPlatform(sessionID, input, openClawPlatform)
-	applyWorkspaceFieldsForPlatform(fields, input, "", openClawPlatform)
 	fields["raw"] = map[string]interface{}{openClawPlatform: input}
 
-	// The model the turn ran on. `resolvedRef` is preferred over the context's because it keeps
-	// the provider prefix ("openai/gpt-5" rather than "gpt-5"), which the writer then splits into
-	// the canonical model name and `gen_ai.provider.name`. Handing it the bare id would leave the
-	// provider unrecorded, and a gateway routes one model through several of them.
+	// The model the turn ran on. `resolvedRef` is preferred over the context's `model`, which the
+	// shared enrichment step fills in otherwise, because it keeps the provider prefix
+	// ("openai/gpt-5" rather than "gpt-5"), which the writer then splits into the canonical model
+	// name and `gen_ai.provider.name`. Handing it the bare id would leave the provider unrecorded,
+	// and a gateway routes one model through several of them.
 	if model := getFirstStr(event, "resolvedRef"); model != "" {
-		fields["model"] = model
-	} else if model := getFirstStr(input, "model"); model != "" {
 		fields["model"] = model
 	}
 
@@ -472,7 +409,7 @@ func openClawAfterToolEvents(event, fields map[string]interface{}) []normalizedE
 	name := openClawToolName(event)
 	result := firstMap(event, "result")
 	mergeMap(fields, openClawToolFields(event, result))
-	applyToolCallID(fields, event)
+	applyToolCallID(fields, event, openClawPlatform)
 
 	// OpenClaw reports a failed tool call on the same hook as a successful one, distinguished by
 	// an `error` string. The write that did not land must not be recorded as a write that did.
@@ -645,7 +582,9 @@ func openClawToolFields(event map[string]interface{}, result map[string]interfac
 	if len(tool) > 0 {
 		fields["tool"] = tool
 	}
-	openClawApplyMCPAttribution(fields, name)
+	if server, tool, ok := asymptoteobserve.SplitOpenClawMCPToolName(name); ok {
+		applyMCPAttribution(fields, server, tool)
+	}
 	return fields
 }
 
@@ -693,7 +632,11 @@ func openClawToolAction(name string) (string, string) {
 	case "edit", "apply_patch":
 		return "file.modified", "file"
 	default:
-		if server, tool := openClawMCPServerTool(name); server != "" || tool != "" {
+		// OpenClaw names a tool from an MCP server `<safeServerName>__<toolName>`, with no `mcp`
+		// anywhere in the name, no `mcp_*` argument, and nothing in the result that says where the
+		// tool came from, so the separator is the only signal; see
+		// asymptoteobserve.SplitOpenClawMCPToolName.
+		if _, _, ok := asymptoteobserve.SplitOpenClawMCPToolName(name); ok {
 			return "mcp.tool_invoked", "mcp"
 		}
 		// `ls`, `process`, the openclaw-family tools, and anything a plugin registered. Real tool
@@ -739,51 +682,4 @@ func openClawToolMessageSuffix(action string) string {
 	default:
 		return "tool completed"
 	}
-}
-
-// openClawApplyMCPAttribution fills the `mcp` block when a tool name names an MCP-routed tool.
-func openClawApplyMCPAttribution(fields map[string]interface{}, toolName string) {
-	server, tool := openClawMCPServerTool(toolName)
-	if server == "" && tool == "" {
-		return
-	}
-	mcp := map[string]interface{}{}
-	if server != "" {
-		mcp["server"] = server
-	}
-	if tool != "" {
-		mcp["tool"] = tool
-	}
-	fields["mcp"] = mergeNested(fields["mcp"], mcp)
-	fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{
-		"operation": map[string]interface{}{"name": "execute_tool"},
-	})
-}
-
-// openClawMCPServerTool splits an OpenClaw MCP tool name into its server and tool halves.
-//
-// OpenClaw names a tool from an MCP server `<safeServerName>__<toolName>` -- two segments, with no
-// `mcp` anywhere in the name, no `mcp_*` argument, and nothing in the result that says where the
-// tool came from. So the shared `mcp__server__tool` reader finds nothing, and a GitHub server's
-// `github__create_issue` would otherwise be classified by tool name alone and land under
-// tool.completed with no server attribution at all. That is the goose situation and it has the
-// same single available signal: the separator.
-//
-// The `mcp__` form is tried first anyway, because OpenClaw's own Codex and Claude harness bridges
-// mint Claude-style names (`mcp__openclaw__automations`) that reach a hook through the same field,
-// and a three-segment name split on the first separator would report the server as `mcp`.
-//
-// Two segments are required and both must be non-empty, so a built-in tool with no separator, and
-// a name that merely ends in one, are left alone. A built-in whose own name contained `__` would be
-// misread here -- none does, in OpenClaw's factory descriptor list or its tool catalog.
-func openClawMCPServerTool(toolName string) (string, string) {
-	if server, tool := deriveMCPServerTool(toolName); server != "" || tool != "" {
-		return server, tool
-	}
-	trimmed := strings.TrimSpace(toolName)
-	server, tool, ok := strings.Cut(trimmed, openClawToolNameSeparator)
-	if !ok || server == "" || tool == "" {
-		return "", ""
-	}
-	return server, tool
 }

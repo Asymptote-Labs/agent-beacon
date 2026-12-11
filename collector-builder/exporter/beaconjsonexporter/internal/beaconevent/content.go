@@ -80,13 +80,13 @@ func (c Converter) PromoteRetainedContent(event *Event, attrs map[string]interfa
 		promptText = event.Prompt.Text
 	}
 	if promptText == "" && isPromptEvent(event) {
-		promptText = FirstNonEmpty(FirstTextAttr(attrs, PromptTextKeys...), FirstMessageText(event.GenAI))
+		promptText = asymptoteobserve.FirstNonBlank(FirstTextAttr(attrs, PromptTextKeys...), FirstMessageText(event.GenAI))
 		if promptText != "" {
 			SetPromptText(event, promptText)
 		}
 	}
 
-	assistantText := FirstNonEmpty(
+	assistantText := asymptoteobserve.FirstNonBlank(
 		claudeAssistantText(event.Harness.Name, eventName, attrs),
 		FirstTextAttr(attrs, assistantTextKeys...),
 	)

@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"sort"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ func (s *claudeSource) List() ([]Session, error) {
 			session.Store = claudeStoreRecorded
 		}
 		if ref.Index != nil {
-			session.Title = oneLine(firstNonEmpty(ref.Index.Summary, ref.Index.FirstPrompt))
+			session.Title = oneLine(asymptoteobserve.FirstNonBlank(ref.Index.Summary, ref.Index.FirstPrompt))
 			session.Branch = ref.Index.GitBranch
 		}
 		if session.Title == "" || session.Branch == "" {
@@ -71,8 +72,8 @@ func (s *claudeSource) List() ([]Session, error) {
 				read := claudesession.ReadHead(ref.Path)
 				head = &read
 			}
-			session.Title = firstNonEmpty(session.Title, oneLine(head.FirstPrompt))
-			session.Branch = firstNonEmpty(session.Branch, head.GitBranch)
+			session.Title = asymptoteobserve.FirstNonBlank(session.Title, oneLine(head.FirstPrompt))
+			session.Branch = asymptoteobserve.FirstNonEmpty(session.Branch, head.GitBranch)
 		}
 		sessions = append(sessions, session)
 	}
@@ -146,7 +147,7 @@ func (s *openCodeSource) List() ([]Session, error) {
 		sessions = append(sessions, Session{
 			Harness:    HarnessOpenCode,
 			ID:         ref.ID,
-			Title:      oneLine(firstNonEmpty(ref.Title, ref.Preview)),
+			Title:      oneLine(asymptoteobserve.FirstNonBlank(ref.Title, ref.Preview)),
 			Directory:  ref.Directory,
 			SourcePath: ref.SourcePath,
 			Store:      string(ref.Kind),
@@ -182,7 +183,7 @@ func (s *kiloSource) List() ([]Session, error) {
 		sessions = append(sessions, Session{
 			Harness:    HarnessKiloCode,
 			ID:         ref.ID,
-			Title:      oneLine(firstNonEmpty(ref.Title, ref.Preview)),
+			Title:      oneLine(asymptoteobserve.FirstNonEmpty(ref.Title, ref.Preview)),
 			Directory:  ref.Directory,
 			SourcePath: ref.SourcePath,
 			Store:      string(ref.Kind),
@@ -226,7 +227,7 @@ func (s *clineSource) List() ([]Session, error) {
 		byID[ref.ID] = Session{
 			Harness:    HarnessCline,
 			ID:         ref.ID,
-			Title:      oneLine(firstNonEmpty(ref.Title, ref.Preview)),
+			Title:      oneLine(asymptoteobserve.FirstNonBlank(ref.Title, ref.Preview)),
 			Directory:  ref.Directory,
 			SourcePath: ref.SourcePath,
 			UpdatedAt:  unixMS(ref.UpdatedAtUnixMS),
@@ -249,13 +250,4 @@ func relatedParent(relationship, relatedTo string) string {
 	}
 	parent, _, _ := strings.Cut(relatedTo, "#")
 	return parent
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }

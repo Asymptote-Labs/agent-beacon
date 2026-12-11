@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const MaxLineBytes = 8 * 1024 * 1024
@@ -142,7 +144,7 @@ func (s *Store) List() ([]SessionRef, error) {
 			SizeBytes:     info.Size(),
 		}
 		if meta := readMetadata(path); meta != nil {
-			if id := firstNonEmpty(meta.ID, meta.SessionID); id != "" {
+			if id := asymptoteobserve.FirstNonEmpty(meta.ID, meta.SessionID); id != "" {
 				ref.ID = id
 			}
 			ref.Workspace = meta.CWD

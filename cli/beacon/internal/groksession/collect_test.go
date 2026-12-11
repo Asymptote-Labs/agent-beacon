@@ -61,7 +61,7 @@ func TestStoreListsAndMapsGrokSession(t *testing.T) {
 	if cmd.Command.Output != "total 0\n" {
 		t.Fatalf("command output = %q, want terminal log", cmd.Command.Output)
 	}
-	if byAction["approval.allowed"].Approval.Decision != "allowed" {
+	if byAction["approval.allowed"].Approval.Decision != "allow" {
 		t.Fatalf("approval event = %#v", byAction["approval.allowed"].Approval)
 	}
 	// A turn is not a session. Grok keeps writing to the same session after turn_ended, so the

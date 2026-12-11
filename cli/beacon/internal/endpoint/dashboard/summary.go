@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -79,8 +80,8 @@ func BuildSummary(result EventResult) Summary {
 		if event.Event.Category != "" {
 			summary.CountsByCategory[event.Event.Category]++
 		}
-		if event.Harness.Name != "" {
-			summary.CountsByHarness[event.Harness.Name]++
+		if harness := asymptoteobserve.EventHarness(&event); harness != "" {
+			summary.CountsByHarness[harness]++
 		}
 		if event.Severity != "" {
 			summary.CountsBySeverity[string(event.Severity)]++
@@ -104,30 +105,20 @@ func BuildSummary(result EventResult) Summary {
 		if event.Approval != nil && event.Approval.Decision != "" {
 			summary.CountsByApprovalDecision[event.Approval.Decision]++
 		}
-		promptEvent := event.Event.Category == "prompt"
-		commandEvent := event.Event.Category == "command" || event.Command != nil
-		fileEvent := event.Event.Category == "file" || event.File != nil
-		mcpEvent := event.Event.Category == "mcp" || event.MCP != nil
-		approvalEvent := event.Event.Category == "approval" || event.Approval != nil
-		switch event.Event.Category {
-		case "prompt":
+		// One kind per event (asymptoteobserve.EventKind), the kind the session list counts it
+		// under and the trace shows it as.
+		switch asymptoteobserve.EventKind(event) {
+		case asymptoteobserve.EventKindUserMessage:
 			summary.PromptEvents++
-		case "tool":
+		case asymptoteobserve.EventKindTool:
 			summary.ToolEvents++
-		}
-		if !promptEvent && event.Event.Action == "prompt.submitted" {
-			summary.PromptEvents++
-		}
-		if commandEvent {
+		case asymptoteobserve.EventKindCommand:
 			summary.CommandEvents++
-		}
-		if fileEvent {
+		case asymptoteobserve.EventKindFile:
 			summary.FileEvents++
-		}
-		if mcpEvent {
+		case asymptoteobserve.EventKindMCP:
 			summary.MCPEvents++
-		}
-		if approvalEvent {
+		case asymptoteobserve.EventKindApproval:
 			summary.ApprovalEvents++
 		}
 		switch event.Severity {
@@ -136,13 +127,13 @@ func BuildSummary(result EventResult) Summary {
 		case "critical":
 			summary.CriticalSeverityEvents++
 		}
-		if event.Event.Action == "tool.failed" {
+		if recordOutcome(record) == asymptoteobserve.OutcomeFailed {
 			summary.FailedToolEvents++
 		}
 		if event.Event.Action == "policy.blocked" {
 			summary.PolicyBlockedEvents++
 		}
-		if event.Event.Action == "approval.denied" || (event.Approval != nil && event.Approval.Decision == "denied") {
+		if approvalDenied(event) {
 			summary.DeniedApprovalEvents++
 		}
 		if isNeedsReview(record) {
@@ -158,22 +149,38 @@ func BuildSummary(result EventResult) Summary {
 	return summary
 }
 
+// isNeedsReview reports a record that needs a person's look: high or critical severity, a denied
+// approval (approvalDenied), a policy block, a call that failed (recordOutcome), Beacon's own tamper
+// and health alarms, or a Wazuh level of 9 or more.
 func isNeedsReview(record EventRecord) bool {
 	event := record.Event
 	if event.Severity == "high" || event.Severity == "critical" {
 		return true
 	}
 	switch event.Event.Action {
-	case "approval.denied", "policy.blocked", "tool.failed", "endpoint.tamper_detected", "endpoint.health_failed":
+	case "policy.blocked", "endpoint.tamper_detected", "endpoint.health_failed":
 		return true
 	}
-	if event.Approval != nil && event.Approval.Decision == "denied" {
-		return true
+	return approvalDenied(event) || recordOutcome(record) == asymptoteobserve.OutcomeFailed || record.WazuhLevel >= 9
+}
+
+// approvalDenied reports an approval that was denied (approvalOutcome).
+func approvalDenied(event schema.Event) bool {
+	return approvalOutcome(event) == asymptoteobserve.ApprovalOutcomeDenied
+}
+
+// approvalOutcome is how an approval was decided (asymptoteobserve.ApprovalOutcome): by its
+// decision as the runtime worded it (deny, rejected, cancelled, ...) or, for an event that carries
+// no decision, by the approval.* action its writer derived from one; "" for an event that is no
+// approval.
+func approvalOutcome(event schema.Event) string {
+	if event.Approval != nil && strings.TrimSpace(event.Approval.Decision) != "" {
+		return asymptoteobserve.ApprovalOutcome(event.Approval.Decision)
 	}
-	if record.WazuhLevel >= 9 {
-		return true
+	if decision, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(event.Event.Action)), "approval."); ok {
+		return asymptoteobserve.ApprovalOutcome(decision)
 	}
-	return false
+	return ""
 }
 
 func topCounts(counts map[string]int, limit int) []Count {

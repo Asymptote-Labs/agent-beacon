@@ -9,6 +9,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
@@ -520,25 +521,31 @@ func kimiDiff(toolName string, toolInput map[string]interface{}) string {
 // -- by an interrupt or a turn that ended -- and "error" is the runtime failing to ask at all.
 // Only "approved" is an allow. Cancelled and error are recorded as denials because that is what
 // happened to the call: it did not run, and a reader counting blocked tool calls should see them.
-// Their reason distinguishes them from a person saying no.
-func kimiApprovalEvent(input map[string]interface{}) (action, decision, message string) {
+// The word is recorded verbatim, which is what distinguishes them from a person saying no; what
+// each one means is asymptoteobserve.ApprovalOutcome's to say, the same for every runtime.
+func kimiApprovalEvent(input map[string]interface{}) (decision, message string) {
 	if getFirstStr(input, "hook_event_name") != "PermissionResult" {
-		return "approval.requested", "requested", "Permission request observed"
+		return asymptoteobserve.ApprovalDecisionRequested, "Permission request observed"
 	}
-	switch strings.ToLower(strings.TrimSpace(getFirstStr(input, "decision"))) {
+	decision = strings.TrimSpace(getFirstStr(input, "decision"))
+	switch strings.ToLower(decision) {
 	case "approved":
-		return "approval.allowed", "approve", "Permission request approved"
+		return decision, "Permission request approved"
 	case "rejected":
-		return "approval.denied", "deny", "Permission request rejected"
+		return decision, "Permission request rejected"
 	case "cancelled":
-		return "approval.denied", "cancelled", "Permission request cancelled"
+		return decision, "Permission request cancelled"
 	case "error":
-		return "approval.denied", "error", "Permission request failed"
+		return decision, "Permission request failed"
 	default:
-		// A result payload with a decision this build does not know. Recorded as a resolved
-		// request rather than guessed into allow or deny: the call's outcome is genuinely unknown
-		// here, and both guesses would be a claim about whether a tool ran.
-		return "approval.requested", "unknown", "Permission result observed"
+		// A result payload with a decision this build does not know, or none. The word is kept
+		// and the event is a resolved request rather than a guess at allow or deny: the call's
+		// outcome is genuinely unknown here, and both guesses would be a claim about whether a
+		// tool ran.
+		if decision == "" {
+			decision = asymptoteobserve.ApprovalDecisionUnknown
+		}
+		return decision, "Permission result observed"
 	}
 }
 
@@ -556,7 +563,7 @@ func kimiApprovalEvent(input map[string]interface{}) (action, decision, message 
 // about one call and a standing permission for every call like it, and feedback is the operator's
 // own words.
 func emitKimiApproval(logger *logging.Logger, input map[string]interface{}, sessionID string) {
-	action, decision, message := kimiApprovalEvent(input)
+	decision, message := kimiApprovalEvent(input)
 	toolName := getFirstStr(input, "tool_name")
 	toolInput := resolveToolInput(input)
 
@@ -565,14 +572,10 @@ func emitKimiApproval(logger *logging.Logger, input map[string]interface{}, sess
 		fields[key] = value
 	}
 
-	approval := map[string]interface{}{"required": true, "decision": decision}
 	// The runtime's own account of why, when it gave one. `action` is the runtime's description of
 	// what was being approved ("Editing src/main.go"), which is the closest thing a request payload
 	// has to a reason; an operator's typed `feedback` is more specific and wins.
-	if reason := firstNonEmpty(getFirstStr(input, "feedback"), getFirstStr(input, "action")); reason != "" {
-		approval["reason"] = reason
-	}
-	fields["approval"] = approval
+	action := setApproval(fields, decision, asymptoteobserve.FirstNonEmpty(getFirstStr(input, "feedback"), getFirstStr(input, "action")))
 
 	emitHookEvent(logger, action, "approval", "info", message, input, fields)
 }

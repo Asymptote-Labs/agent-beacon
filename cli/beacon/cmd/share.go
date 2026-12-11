@@ -10,18 +10,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
@@ -206,10 +205,19 @@ type sharePayload struct {
 	ExternalID string                          `json:"external_id"`
 	Trace      asymptoteobserve.ShareTraceV1   `json:"trace"`
 	Events     []asymptoteobserve.TraceEventV1 `json:"events"`
+	// earlierIDs are the ids an earlier share of the session may have used
+	// (asymptoteobserve.ShareEarlierExternalIDs), which sharedTrace looks for after ExternalID.
+	earlierIDs []string
 }
 
 // harness is the normalized runtime name a trace's summary carries.
 func (p sharePayload) harness() string { return p.Trace.Summary.Harness.Name }
+
+// traceIDs is every external id the session's trace may be under on beacon.sh: ExternalID, then
+// the ids an earlier share of the session may have used (earlierIDs).
+func (p sharePayload) traceIDs() []string {
+	return append([]string{p.ExternalID}, p.earlierIDs...)
+}
 
 func (o shareOptions) printOnly() bool { return o.print || o.dryRun }
 
@@ -265,10 +273,11 @@ func runShare(cmd *cobra.Command) error {
 		fmt.Fprintf(errOut, "Sharing %s session %s (%d events)%s.\n", subject.session.Harness, subject.session.ID, len(payload.Events), shareSourceNote(subject))
 	}
 	ctx := commandContext(cmd)
-	state, found, err := client.GetTrace(ctx, payload.ExternalID)
+	payload, state, found, err := sharedTrace(ctx, client, payload)
 	if err != nil {
 		return err
 	}
+	externalID := payload.ExternalID
 	if found {
 		var changed bool
 		if plan, changed, err = alignShare(plan, payload.ExternalID, state); err != nil {
@@ -279,6 +288,7 @@ func runShare(cmd *cobra.Command) error {
 			if payload, err = plan.payload(); err != nil {
 				return err
 			}
+			payload.ExternalID = externalID
 		}
 		if cmd.Flags().Changed("visibility") {
 			payload.Trace.Visibility = shareOpts.visibility
@@ -362,10 +372,11 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	ctx := commandContext(cmd)
-	state, found, err := client.GetTrace(ctx, payload.ExternalID)
+	payload, state, found, err := sharedTrace(ctx, client, payload)
 	if err != nil {
 		return err
 	}
+	externalID := payload.ExternalID
 	if !found {
 		return fmt.Errorf("%s is not shared yet: run `beacon share --session %s` first", payload.ExternalID, subject.session.ID)
 	}
@@ -378,6 +389,7 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 		if payload, err = plan.payload(); err != nil {
 			return err
 		}
+		payload.ExternalID = externalID
 	}
 	keepSharedTitle(cmd, &payload)
 	pending := asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
@@ -481,6 +493,24 @@ func shareDirectory() (string, error) {
 	return abs, nil
 }
 
+// sharedTrace finds the session's trace on beacon.sh: under the payload's external id, else under
+// an id an earlier share of the session used (sharePayload.earlierIDs), which the payload then goes
+// to, so a session shared before its runtime's name had one spelling goes on updating the trace it
+// was shared as. The caller lines a found trace up with this copy of the session (alignShare).
+func sharedTrace(ctx context.Context, client *account.ShareClient, payload sharePayload) (sharePayload, *asymptoteobserve.ShareTraceStateV1, bool, error) {
+	for _, id := range payload.traceIDs() {
+		state, found, err := client.GetTrace(ctx, id)
+		if err != nil {
+			return payload, nil, false, err
+		}
+		if found {
+			payload.ExternalID = id
+			return payload, state, true, nil
+		}
+	}
+	return payload, nil, false, nil
+}
+
 // keepSharedTitle leaves an existing trace's title alone unless --title names a new one: the
 // derived title would otherwise replace one set with --title or renamed on beacon.sh. An omitted
 // title keeps the stored one, as an omitted visibility does.
@@ -490,7 +520,8 @@ func keepSharedTitle(cmd *cobra.Command, payload *sharePayload) {
 	}
 }
 
-// shareSubject is a session to share and, when it came from the runtime log, its events.
+// shareSubject is a session to share and, when it came from the runtime log, every capture path's
+// report of its events, in the order they were written (handoff.LogSessionReports).
 type shareSubject struct {
 	session   handoff.Session
 	fromLog   bool
@@ -548,7 +579,7 @@ func resolveShareID(sources []handoff.Source, harness, id string) (shareSubject,
 	var notFound *handoff.NotFoundError
 	isNotFound := errors.As(findErr, &notFound)
 	logPath := shareLogPath()
-	session, events, found, err := handoff.LogSession(logPath, id, harness)
+	session, events, found, err := handoff.LogSessionReports(logPath, id, harness)
 	if err != nil {
 		if !isNotFound {
 			return shareSubject{}, findErr
@@ -693,7 +724,7 @@ func shareActiveIsNewest(entry activesession.Entry, candidates []handoff.Session
 
 func resolveShareLog(session handoff.Session) (shareSubject, error) {
 	logPath := shareLogPath()
-	found, events, ok, err := handoff.LogSession(logPath, session.ID, session.Harness)
+	found, events, ok, err := handoff.LogSessionReports(logPath, session.ID, session.Harness)
 	if err != nil {
 		return shareSubject{}, fmt.Errorf("read runtime log %s: %w", logPath, err)
 	}
@@ -853,10 +884,12 @@ func shareEvents(subject shareSubject) (shareSubject, []schema.Event, error) {
 	return logSubject, logSubject.logEvents, nil
 }
 
-// shareHasProjectable reports whether any of events would be carried by a shared trace.
+// shareHasProjectable reports whether events hold activity of the session's own
+// (asymptoteobserve.SessionActivity): a session without any is empty in the dashboard too, and has
+// nothing to share.
 func shareHasProjectable(events []schema.Event) bool {
 	for _, event := range events {
-		if asymptoteobserve.ShareProjects(event) {
+		if asymptoteobserve.SessionActivity(event) {
 			return true
 		}
 	}
@@ -894,7 +927,6 @@ func prepareShare(subject shareSubject) (sharePlan, error) {
 // trace's key), so publishing a session never sends more than the endpoint's privacy mode allows.
 func (p sharePlan) payload() (sharePayload, error) {
 	session, events := p.subject.session, p.events
-	sort.SliceStable(events, func(i, j int) bool { return shareEventTime(events[i]).Before(shareEventTime(events[j])) })
 	var metadata *asymptoteobserve.MetadataDigest
 	if p.fwd.metadataOnly {
 		var err error
@@ -944,27 +976,15 @@ func (p sharePlan) payload() (sharePayload, error) {
 	} else {
 		trace.RelatedTo, trace.RelationshipType = asymptoteobserve.ShareRelation(events)
 	}
-	// The token aggregator resolves cumulative metric series and live-versus-backfill overlap,
-	// which the summary's plain sum of every event does not. Cost is what runtimes reported, never
-	// an estimate.
-	totals := tokens.Aggregate(events, tokens.Options{}).Totals
-	usage := asymptoteobserve.TraceUsageV1{
-		InputTokens:                totals.InputTokens,
-		OutputTokens:               totals.OutputTokens,
-		CacheReadInputTokens:       totals.CacheReadInputTokens,
-		CacheCreationInputTokens:   totals.CacheCreationInputTokens,
-		CacheCreation1hInputTokens: totals.CacheCreation1hInputTokens,
-		ReasoningOutputTokens:      totals.ReasoningOutputTokens,
-		CostUSD:                    totals.CostUSD,
-	}
-	trace.Summary.TokenUsage = nil
-	if usage != (asymptoteobserve.TraceUsageV1{}) {
-		trace.Summary.TokenUsage = &usage
-	}
+	// The trace's token total is counted as the local trace's is (dashboard.TraceTokenUsage): the
+	// token aggregator resolves cumulative metric series and live-versus-backfill overlap. Cost is
+	// what runtimes reported, never an estimate.
+	trace.Summary.TokenUsage = dashboard.TraceTokenUsage(events)
 	return sharePayload{
 		ExternalID: asymptoteobserve.ShareExternalID(session.Harness, session.ID),
 		Trace:      trace,
 		Events:     bundle.Events,
+		earlierIDs: asymptoteobserve.ShareEarlierExternalIDs(session.Harness, session.ID, events),
 	}, nil
 }
 
@@ -992,14 +1012,6 @@ func shareSummaryFromSession(summary *asymptoteobserve.TraceSummaryV1, session h
 	} else {
 		summary.Repository = repo
 	}
-}
-
-func shareEventTime(event schema.Event) time.Time {
-	ts, err := schema.ParseTimestamp(event.Timestamp)
-	if err != nil {
-		return time.Time{}
-	}
-	return ts
 }
 
 func lastURLSegment(value string) string {

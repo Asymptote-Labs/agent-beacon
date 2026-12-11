@@ -3,13 +3,14 @@ package pisession
 import (
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func TestMapSessionRecordsAHandoffLink(t *testing.T) {
-	ref := SessionRef{ID: "new-1", Path: "/tmp/new-1.jsonl", Header: map[string]interface{}{"type": "session", "id": "new-1", "cwd": "/work"}}
+	ref := piformat.SessionRef{ID: "new-1", Path: "/tmp/new-1.jsonl", Header: map[string]interface{}{"type": "session", "id": "new-1", "cwd": "/work"}}
 	prompt := "Continue the work.\n\n" + asymptoteobserve.HandoffMarker("claude_code", "src-1")
-	entries := []Entry{
+	entries := []piformat.Entry{
 		{Line: 1, Data: ref.Header},
 		{Line: 2, Data: map[string]interface{}{"type": "message", "message": map[string]interface{}{
 			"role": "user", "content": []interface{}{map[string]interface{}{"text": "an unrelated block"}, map[string]interface{}{"text": prompt}},
@@ -18,8 +19,8 @@ func TestMapSessionRecordsAHandoffLink(t *testing.T) {
 			"role": "user", "content": []interface{}{map[string]interface{}{"text": "no marker here"}},
 		}}},
 	}
-	mapped := MapSession(ref, entries, MapOptions{})
-	var links []MappedEvent
+	mapped := Runtime.MapSession(ref, entries, piformat.MapOptions{})
+	var links []piformat.MappedEvent
 	for _, m := range mapped {
 		if m.Event.Event.Action == "session.handoff" {
 			links = append(links, m)
@@ -48,7 +49,7 @@ func TestMapSessionRecordsAHandoffLink(t *testing.T) {
 		}
 		ids[m.Event.Event.ID] = true
 	}
-	again := MapSession(ref, entries, MapOptions{})
+	again := Runtime.MapSession(ref, entries, piformat.MapOptions{})
 	for i := range mapped {
 		if again[i].Event.Event.ID != mapped[i].Event.Event.ID {
 			t.Fatal("event ids must be deterministic, so a second sync never duplicates the link")

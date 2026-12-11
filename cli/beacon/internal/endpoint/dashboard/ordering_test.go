@@ -7,7 +7,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
-func TestReadEventsAppendOrderFallsBackToLineOrderWhenUnsequenced(t *testing.T) {
+func TestReadTokenEventsFallsBackToLineOrderWhenUnsequenced(t *testing.T) {
 	// Events written before sequence stamping still have to come back in append order.
 	tie := "2026-05-13T01:00:00Z"
 	earlier := testSchemaEvent(tie, "claude_code", "metric.observed", "metric", "")
@@ -18,9 +18,9 @@ func TestReadEventsAppendOrderFallsBackToLineOrderWhenUnsequenced(t *testing.T) 
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	writeTestLog(t, path, marshalEvents(t, earlier, later)...)
 
-	events, err := ReadEventsAppendOrder(path, EventQuery{})
+	events, _, err := ReadTokenEventsAppendOrder(path, EventQuery{})
 	if err != nil {
-		t.Fatalf("ReadEventsAppendOrder returned error: %v", err)
+		t.Fatalf("ReadTokenEventsAppendOrder returned error: %v", err)
 	}
 	if len(events) != 2 {
 		t.Fatalf("read %d events, want 2", len(events))
@@ -30,7 +30,7 @@ func TestReadEventsAppendOrderFallsBackToLineOrderWhenUnsequenced(t *testing.T) 
 	}
 }
 
-func TestReadEventsAppendOrderTransitiveWithMixedSequences(t *testing.T) {
+func TestReadTokenEventsTransitiveWithMixedSequences(t *testing.T) {
 	// Three events at the same timestamp mixing sequenced and unsequenced must sort
 	// transitively: unsequenced events come before sequenced ones (in line order among
 	// themselves), and sequenced events sort by sequence among themselves.
@@ -47,9 +47,9 @@ func TestReadEventsAppendOrderTransitiveWithMixedSequences(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	writeTestLog(t, path, marshalEvents(t, highSeq, legacy, lowSeq)...)
 
-	events, err := ReadEventsAppendOrder(path, EventQuery{})
+	events, _, err := ReadTokenEventsAppendOrder(path, EventQuery{})
 	if err != nil {
-		t.Fatalf("ReadEventsAppendOrder returned error: %v", err)
+		t.Fatalf("ReadTokenEventsAppendOrder returned error: %v", err)
 	}
 	if len(events) != 3 {
 		t.Fatalf("read %d events, want 3", len(events))
@@ -88,8 +88,8 @@ func TestBuildSummarySkipsUnparseableTimestamps(t *testing.T) {
 	}
 }
 
-func TestStreamEventsCarriesSequenceThrough(t *testing.T) {
-	// Detection reads the log through StreamEvents, so the ordering key has to survive
+func TestStreamReportsCarriesSequenceThrough(t *testing.T) {
+	// Detection reads the log through StreamReports, so the ordering key has to survive
 	// the round trip to be of any use to the sort in front of the rules engine.
 	event := testSchemaEvent("2026-05-13T01:00:00.000000000Z", "claude_code", "command.executed", "command", "")
 	event.Sequence = 7
@@ -98,11 +98,11 @@ func TestStreamEventsCarriesSequenceThrough(t *testing.T) {
 	writeTestLog(t, path, marshalEvents(t, event)...)
 
 	var got []schema.Event
-	if err := StreamEvents(path, func(e schema.Event) error {
+	if err := StreamReports(path, func(e schema.Event) error {
 		got = append(got, e)
 		return nil
 	}); err != nil {
-		t.Fatalf("StreamEvents returned error: %v", err)
+		t.Fatalf("StreamReports returned error: %v", err)
 	}
 	if len(got) != 1 {
 		t.Fatalf("streamed %d events, want 1", len(got))

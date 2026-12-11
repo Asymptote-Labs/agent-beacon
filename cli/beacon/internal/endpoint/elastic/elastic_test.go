@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"gopkg.in/yaml.v3"
 )
 
 func TestInstallPackWritesExpectedFiles(t *testing.T) {
@@ -169,6 +173,53 @@ func TestInputSnippet_DefaultLogPath(t *testing.T) {
 	}
 }
 
+// Filebeat and Elastic Agent drop the lines Beacon marked as another capture path's repeat. The
+// condition's value must be the boolean true the ndjson parser decodes the mark to: a quoted "true"
+// compares as a string and drops nothing.
+func TestShippersDropMarkedRepeats(t *testing.T) {
+	type processor struct {
+		DropEvent *struct {
+			When struct {
+				Equals map[string]interface{} `yaml:"equals"`
+			} `yaml:"when"`
+		} `yaml:"drop_event"`
+	}
+	type stream struct {
+		Parsers []struct {
+			NDJSON struct {
+				KeysUnderRoot bool `yaml:"keys_under_root"`
+			} `yaml:"ndjson"`
+		} `yaml:"parsers"`
+		Processors []processor `yaml:"processors"`
+	}
+	var filebeat struct {
+		Inputs []stream `yaml:"filebeat.inputs"`
+	}
+	var agent struct {
+		Inputs []struct {
+			Streams []stream `yaml:"streams"`
+		} `yaml:"inputs"`
+	}
+	if err := yaml.Unmarshal([]byte(mustRead("pack/filebeat.yml.tmpl")), &filebeat); err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal([]byte(mustRead("pack/elastic-agent-standalone.yml.tmpl")), &agent); err != nil {
+		t.Fatal(err)
+	}
+	if len(filebeat.Inputs) != 1 || len(agent.Inputs) != 1 || len(agent.Inputs[0].Streams) != 1 {
+		t.Fatalf("want one Beacon input in each config: filebeat %d, agent %+v", len(filebeat.Inputs), agent.Inputs)
+	}
+	for name, s := range map[string]stream{"filebeat.yml": filebeat.Inputs[0], "elastic-agent-standalone.yml": agent.Inputs[0].Streams[0]} {
+		if len(s.Parsers) != 1 || !s.Parsers[0].NDJSON.KeysUnderRoot {
+			t.Errorf("%s does not decode the line's keys under the root, where event.repeat is read", name)
+		}
+		if len(s.Processors) != 1 || s.Processors[0].DropEvent == nil ||
+			len(s.Processors[0].DropEvent.When.Equals) != 1 || s.Processors[0].DropEvent.When.Equals["event.repeat"] != true {
+			t.Errorf("%s does not drop exactly the events whose event.repeat is true: %+v", name, s.Processors)
+		}
+	}
+}
+
 // The native vcs block (session.commit_linked events) must not collide with the ECS vcs fields the
 // pipeline derives from repository and branch: it is kept whole under beacon.vcs, and the ECS
 // fields prefer its remote URL, branch and revision.
@@ -277,5 +328,43 @@ func TestIngestPipelineKeepsPromptID(t *testing.T) {
 	prompt := beacon["prompt"].(map[string]interface{})["properties"].(map[string]interface{})
 	if id, _ := prompt["id"].(map[string]interface{}); id["type"] != "keyword" {
 		t.Fatalf("beacon.prompt.id mapping = %#v, want keyword", prompt["id"])
+	}
+}
+
+// The pipeline resolves approval.decision into event.outcome from a copy of the decision table,
+// because Painless cannot call into Go. Every word the writers resolve to allowed or denied must
+// resolve the same way here, or an Elastic query on event.outcome counts a different set of
+// denials than the dashboard does.
+func TestIngestPipelineApprovalOutcomesMatchDecisionTable(t *testing.T) {
+	pipeline := mustRead("pack/ingest-pipeline.json")
+	got := map[string]string{}
+	for name, outcome := range map[string]string{
+		"allowedDecisions": asymptoteobserve.ApprovalOutcomeAllowed,
+		"deniedDecisions":  asymptoteobserve.ApprovalOutcomeDenied,
+	} {
+		match := regexp.MustCompile(`List ` + name + ` = \[([^\]]*)\];`).FindStringSubmatch(pipeline)
+		if match == nil {
+			t.Fatalf("ingest pipeline has no %s list", name)
+		}
+		for _, word := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(match[1], -1) {
+			if previous, seen := got[word[1]]; seen {
+				t.Fatalf("ingest pipeline lists %q as both %s and %s", word[1], previous, outcome)
+			}
+			got[word[1]] = outcome
+		}
+	}
+	want := asymptoteobserve.ApprovalDecisionAliases()
+	for word, outcome := range want {
+		if got[word] != outcome {
+			t.Errorf("ingest pipeline resolves %q to %q, want %q", word, got[word], outcome)
+		}
+	}
+	for word := range got {
+		if _, ok := want[word]; !ok {
+			t.Errorf("ingest pipeline resolves %q, which the decision table does not know", word)
+		}
+	}
+	if !strings.Contains(pipeline, "String decisionWord = decision.trim().toLowerCase();") {
+		t.Fatal("ingest pipeline must compare the decision trimmed and lowercased, as ApprovalOutcome does")
 	}
 }

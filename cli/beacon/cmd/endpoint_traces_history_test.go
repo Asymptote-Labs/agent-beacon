@@ -114,7 +114,7 @@ func TestTraceHistoryPromptRemembersNotNow(t *testing.T) {
 
 func TestTraceHistoryResetNeedsConfirmation(t *testing.T) {
 	logPath, historyPath, _ := traceHistoryFixture(t, false, "")
-	if err := dashboard.ReindexTraceStore(logPath); err != nil {
+	if _, err := dashboard.EnableHistoryStore(logPath, dashboard.HistoryOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -131,6 +131,22 @@ func TestTraceHistoryResetNeedsConfirmation(t *testing.T) {
 	}
 	if _, err := os.Stat(historyPath); !os.IsNotExist(err) {
 		t.Fatalf("history still present after reset --yes: %v", err)
+	}
+}
+
+func TestTraceHistoryResetRejectsTraceID(t *testing.T) {
+	logPath, historyPath, _ := traceHistoryFixture(t, false, "")
+	t.Setenv("BEACON_TELEMETRY", "0")
+	if _, err := dashboard.EnableHistoryStore(logPath, dashboard.HistoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runBeaconCLI(t, "endpoint", "traces", "reset", "--log-path", logPath, "--yes", "s1")
+	if err == nil {
+		t.Errorf("reset accepted an unexpected trace ID: %s", out)
+	}
+	if _, err := os.Stat(historyPath); err != nil {
+		t.Errorf("local history should remain after rejected reset: %v", err)
 	}
 }
 

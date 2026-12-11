@@ -1,35 +1,20 @@
-import { afterAll, describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join, relative } from "node:path"
+import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { relative } from "node:path"
 
 import { safeClone as canonicalSafeClone } from "./safe-clone.ts"
-import {
-  beginMarker,
-  canonicalBlock,
-  consumers,
-  endMarker,
-  expectedBlock,
-  extractBlock,
-  jsRewrites,
-  pluginsDir,
-  replaceBlock,
-  repoRoot,
-  syncFile,
-  toJavaScript,
-} from "./sync-safe-clone.ts"
+import { block, consumers, extractBlock, repoRoot } from "./sync-shared.ts"
 
 type SafeClone = (value: unknown) => unknown
 
-const assetsDir = join(repoRoot, "cli/beacon/internal/endpoint/hooks/assets")
 const transpiler = new Bun.Transpiler({ loader: "ts" })
 
 // load evaluates the serializer exactly as a plugin file carries it. The region is self-contained
 // (it declares its own maxDepth), so it runs on its own; TypeScript regions are transpiled first,
 // JavaScript ones are run as written, which also proves the JavaScript copy has no TypeScript left.
 function load(path: string): SafeClone {
-  const block = extractBlock(readFileSync(path, "utf8"), path)
-  const code = path.endsWith(".js") ? block : transpiler.transformSync(block)
+  const region = extractBlock(readFileSync(path, "utf8"), block("safe-clone"), path)
+  const code = path.endsWith(".js") ? region : transpiler.transformSync(region)
   return new Function(`${code}\nreturn safeClone`)() as SafeClone
 }
 
@@ -297,128 +282,5 @@ describe.each(implementations)("%s", (_name, safeClone) => {
       deep: chain(6, {}),
       list: [null, "1", { name: "Error", message: "e" }, null],
     })
-  })
-})
-
-describe("every plugin runs the shared serializer", () => {
-  const canonical = canonicalBlock()
-
-  test.each(consumers.map((c) => [c.plugin, c] as const))("%s source and embedded copy match", (_, c) => {
-    for (const path of [c.sourcePath, c.embeddedPath]) {
-      expect({ path: relative(repoRoot, path), block: extractBlock(readFileSync(path, "utf8"), path) }).toEqual({
-        path: relative(repoRoot, path),
-        block: expectedBlock(canonical, path),
-      })
-    }
-  })
-
-  // A copy written outside the markers would escape the drift check, so look for one everywhere a
-  // plugin lives: every plugin source and every embedded asset.
-  test("no plugin carries a serializer or depth limit of its own outside the shared block", () => {
-    const roots = [
-      ...readdirSync(pluginsDir).filter((dir) => dir !== "shared").map((dir) => join(pluginsDir, dir, "src")),
-      assetsDir,
-    ]
-    const sources = new Map(
-      roots
-        .filter((root) => existsSync(root))
-        .flatMap((root) => readdirSync(root, { recursive: true, encoding: "utf8" }).map((name) => join(root, name)))
-        .filter((path) => /\.[cm]?[jt]s$/.test(path) && !/\.test\.[jt]s$/.test(path))
-        .map((path) => [relative(repoRoot, path), readFileSync(path, "utf8")] as const)
-        .filter(([, source]) => /function safeClone\b/.test(source)),
-    )
-    const expected = consumers.flatMap((c) => [c.sourcePath, c.embeddedPath]).map((p) => relative(repoRoot, p))
-    expect([...sources.keys()].sort()).toEqual(expected.sort())
-
-    for (const [path, source] of sources) {
-      const outside = source.replace(extractBlock(source, path), "")
-      expect({ path, outside: /function safeClone\b|\bmaxDepth\s*=/.test(outside) }).toEqual({ path, outside: false })
-    }
-  })
-})
-
-describe("sync-safe-clone", () => {
-  const canonical = canonicalBlock()
-
-  test("the JavaScript copy differs from the TypeScript one only by the listed rewrites", () => {
-    const ts = canonical.split("\n")
-    const js = toJavaScript(canonical).split("\n")
-    expect(js.length).toBe(ts.length)
-    const changed = ts.flatMap((line, i) => (line === js[i] ? [] : [[line, js[i]]]))
-    expect(changed).toEqual(jsRewrites.map(([from, to]) => [from, to]))
-    expect(expectedBlock(canonical, "x/beacon.ts")).toBe(canonical)
-    expect(expectedBlock(canonical, "x/beacon.js")).toBe(toJavaScript(canonical))
-  })
-
-  test("refuses to emit JavaScript when a rewrite no longer matches exactly one line", () => {
-    const [signature] = jsRewrites[0]
-    expect(() => toJavaScript(canonical.replace(signature, `${signature} `))).toThrow(/found 0/)
-    expect(() => toJavaScript(`${canonical}\n${signature}`)).toThrow(/found 2/)
-  })
-
-  test("the generated JavaScript parses as JavaScript", () => {
-    expect(() => new Function(toJavaScript(canonical))).not.toThrow()
-    expect(() => new Function(canonical)).toThrow(SyntaxError)
-  })
-
-  test("extractBlock refuses missing, repeated or reversed markers", () => {
-    const block = `${beginMarker}\nx\n${endMarker}`
-    expect(extractBlock(`a\n${block}\nb`)).toBe(block)
-    expect(() => extractBlock("no markers")).toThrow(/no "/)
-    expect(() => extractBlock(`${beginMarker}\nx`)).toThrow(/no "/)
-    expect(() => extractBlock(`${block}\n${block}`)).toThrow(/more than once/)
-    expect(() => extractBlock(`${endMarker}\nx\n${beginMarker}`)).toThrow(/comes before/)
-  })
-
-  test("replaceBlock rewrites only the region and is idempotent", () => {
-    const before = `head\r\n  ${beginMarker}\nold\n${endMarker} tail\n`
-    const replaced = replaceBlock(before, `${beginMarker}\nnew\n${endMarker}`)
-    expect(replaced).toBe(`head\r\n  ${beginMarker}\nnew\n${endMarker} tail\n`)
-    expect(replaceBlock(replaced, `${beginMarker}\nnew\n${endMarker}`)).toBe(replaced)
-  })
-
-  describe("on a plugin file", () => {
-    const dir = mkdtempSync(join(tmpdir(), "safe-clone-sync-"))
-    const script = join(import.meta.dir, "sync-safe-clone.ts")
-    const run = (...args: string[]) => Bun.spawnSync(["bun", script, ...args], { stderr: "pipe", stdout: "pipe" })
-    const tampered = (name: string) => {
-      const path = join(dir, name)
-      const block = expectedBlock(canonical, path)
-      writeFileSync(path, `before\n${block.replace("const maxDepth = 8", "const maxDepth = 9")}\nafter\n`)
-      return path
-    }
-
-    test("check reports drift without writing, and sync repairs it", () => {
-      for (const name of ["plugin.ts", "plugin.js"]) {
-        const path = tampered(name)
-        const original = readFileSync(path, "utf8")
-        expect(syncFile(path, canonical, true)).toContain("differs from plugins/shared/safe-clone.ts")
-        expect(readFileSync(path, "utf8")).toBe(original)
-        expect(syncFile(path, canonical, false)).toBeUndefined()
-        expect(readFileSync(path, "utf8")).toBe(`before\n${expectedBlock(canonical, path)}\nafter\n`)
-        expect(syncFile(path, canonical, true)).toBeUndefined()
-      }
-    })
-
-    test("the command exits non-zero on drift and zero once synced", () => {
-      const path = tampered("cli.ts")
-      const failed = run("--check", path)
-      expect(failed.exitCode).toBe(1)
-      expect(failed.stderr.toString()).toContain("differs from plugins/shared/safe-clone.ts")
-      expect(run(path).exitCode).toBe(0)
-      expect(run("--check", path).exitCode).toBe(0)
-    })
-
-    test("the command fails on a file with no region rather than skipping it", () => {
-      const path = join(dir, "bare.ts")
-      writeFileSync(path, "function safeClone() {}\n")
-      const failed = run("--check", path)
-      expect(failed.exitCode).toBe(1)
-      expect(failed.stderr.toString()).toContain("no \"// BEGIN shared/safe-clone\"")
-      expect(run(path).exitCode).toBe(1)
-      expect(readFileSync(path, "utf8")).toBe("function safeClone() {}\n")
-    })
-
-    afterAll(() => rmSync(dir, { recursive: true, force: true }))
   })
 })

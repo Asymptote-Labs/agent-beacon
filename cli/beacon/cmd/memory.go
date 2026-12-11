@@ -456,7 +456,7 @@ func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 	if result.DryRun {
 		fmt.Fprintf(cmd.OutOrStdout(), "Selected %d trace(s); estimated %s calls: %d; estimated cost: $%.5f\n", result.TraceCount, evaluatorDisplayName(evaluatorOpts.Provider), result.EstimatedCalls, result.EstimatedCostUSD)
 		for _, preview := range result.Previews {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t$%.5f\n", preview.TraceID, preview.Title, firstNonEmpty(preview.Project.Path, preview.Project.ID), preview.EstimatedCostUSD)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t$%.5f\n", preview.TraceID, preview.Title, asymptoteobserve.FirstNonEmpty(preview.Project.Path, preview.Project.ID), preview.EstimatedCostUSD)
 		}
 		return nil
 	}
@@ -578,7 +578,7 @@ func runMemoryCandidatesCreate(cmd *cobra.Command, args []string) error {
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(candidate)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", candidate.ID, candidate.State, candidate.Kind, firstNonEmpty(candidate.Project.Path, candidate.Project.ID))
+	fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", candidate.ID, candidate.State, candidate.Kind, asymptoteobserve.FirstNonEmpty(candidate.Project.Path, candidate.Project.ID))
 	return nil
 }
 
@@ -673,7 +673,7 @@ func runMemorySkillsInstall(cmd *cobra.Command, args []string) error {
 	}
 	projectPath := memoryOpts.projectPath
 	if projectPath == "" {
-		projectPath = firstNonEmpty(memory.Project.Path, candidate.Project.Path)
+		projectPath = asymptoteobserve.FirstNonEmpty(memory.Project.Path, candidate.Project.Path)
 	}
 	result, err := learning.InstallSkill(projectPath, candidate, memory, memoryOpts.force)
 	if err != nil {
@@ -894,7 +894,7 @@ func parseMemoryTime(name, value string) (time.Time, error) {
 // evaluatorOptions picks the provider from --evaluator, then BEACON_EVALUATOR,
 // then Jev, and resolves that provider's settings.
 func evaluatorOptions() (learning.EvaluatorOptions, error) {
-	provider := learning.NormalizeProvider(firstNonEmpty(memoryOpts.evaluator, os.Getenv("BEACON_EVALUATOR")))
+	provider := learning.NormalizeProvider(asymptoteobserve.FirstNonEmpty(memoryOpts.evaluator, os.Getenv("BEACON_EVALUATOR")))
 	switch provider {
 	case learning.ProviderJev:
 		return jevEvaluatorOptions(), nil
@@ -917,9 +917,9 @@ func evaluatorDisplayName(provider string) string {
 func subqEvaluatorOptions() learning.EvaluatorOptions {
 	return learning.EvaluatorOptions{
 		Provider:     learning.ProviderSubQ,
-		Endpoint:     firstNonEmpty(memoryOpts.subqEndpoint, os.Getenv("BEACON_SUBQ_ENDPOINT"), learning.DefaultSubQEndpoint),
-		APIKey:       firstNonEmpty(memoryOpts.subqAPIKey, os.Getenv("SUBQ_API_KEY"), os.Getenv("BEACON_SUBQ_API_KEY")),
-		Model:        firstNonEmpty(memoryOpts.subqModel, os.Getenv("BEACON_SUBQ_MODEL"), learning.DefaultSubQModel),
+		Endpoint:     asymptoteobserve.FirstNonEmpty(memoryOpts.subqEndpoint, os.Getenv("BEACON_SUBQ_ENDPOINT"), learning.DefaultSubQEndpoint),
+		APIKey:       asymptoteobserve.FirstNonEmpty(memoryOpts.subqAPIKey, os.Getenv("SUBQ_API_KEY"), os.Getenv("BEACON_SUBQ_API_KEY")),
+		Model:        asymptoteobserve.FirstNonEmpty(memoryOpts.subqModel, os.Getenv("BEACON_SUBQ_MODEL"), learning.DefaultSubQModel),
 		CostPerTrace: memoryOpts.costPerTrace,
 		Timeout:      memoryOpts.timeout,
 	}
@@ -931,19 +931,10 @@ func subqEvaluatorOptions() learning.EvaluatorOptions {
 func jevEvaluatorOptions() learning.EvaluatorOptions {
 	return learning.EvaluatorOptions{
 		Provider:     learning.ProviderJev,
-		Endpoint:     firstNonEmpty(memoryOpts.jevEndpoint, os.Getenv("BEACON_JEV_ENDPOINT"), learning.DefaultJevEndpoint),
-		APIKey:       firstNonEmpty(memoryOpts.jevAPIKey, os.Getenv("TYPESAFE_API_KEY"), os.Getenv("BEACON_JEV_API_KEY")),
-		Model:        firstNonEmpty(memoryOpts.jevModel, os.Getenv("BEACON_JEV_MODEL"), learning.DefaultJevModel),
+		Endpoint:     asymptoteobserve.FirstNonEmpty(memoryOpts.jevEndpoint, os.Getenv("BEACON_JEV_ENDPOINT"), learning.DefaultJevEndpoint),
+		APIKey:       asymptoteobserve.FirstNonEmpty(memoryOpts.jevAPIKey, os.Getenv("TYPESAFE_API_KEY"), os.Getenv("BEACON_JEV_API_KEY")),
+		Model:        asymptoteobserve.FirstNonEmpty(memoryOpts.jevModel, os.Getenv("BEACON_JEV_MODEL"), learning.DefaultJevModel),
 		CostPerTrace: memoryOpts.costPerTrace,
 		Timeout:      memoryOpts.timeout,
 	}
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

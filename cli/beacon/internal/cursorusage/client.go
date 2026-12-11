@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
 	"math"
 	"net"
@@ -473,7 +474,7 @@ func parseEvent(raw rawUsageEvent) (UsageEvent, error) {
 	ev := UsageEvent{
 		Timestamp:  ts,
 		Model:      strings.TrimSpace(raw.Model),
-		Kind:       strings.TrimSpace(firstNonEmpty(raw.Kind, raw.KindLabel)),
+		Kind:       asymptoteobserve.FirstNonEmpty(raw.Kind, raw.KindLabel),
 		MaxMode:    raw.MaxMode,
 		TokenBased: raw.TokenBased,
 		Chargeable: raw.Chargeable,
@@ -603,13 +604,4 @@ func (f *flexFloat) UnmarshalJSON(data []byte) error {
 	}
 	*f = flexFloat(parsed)
 	return nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
 }

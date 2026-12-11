@@ -50,7 +50,8 @@ func runStop(cmd *cobra.Command, args []string) {
 		return
 	}
 
-	sessionID, transcriptPath := resolveSessionIDWithTranscript(input, platformFlag)
+	sessionID := resolveSessionID(input, platformFlag)
+	transcriptPath := resolveTranscriptPath(input, platformFlag)
 
 	logger := newHookLogger("stop", platformFlag, sessionID)
 

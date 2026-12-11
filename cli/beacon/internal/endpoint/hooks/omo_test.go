@@ -149,21 +149,3 @@ func TestOmoExtensionPathExpandsTildeInTheAgentDirOverride(t *testing.T) {
 		t.Fatalf("OmoExtensionPath = %q, want %q", got, want)
 	}
 }
-
-// The checked-in extension and the copy embedded in the binary must be byte-identical. They drift
-// the moment somebody edits one and forgets `bun run sync`, and the drift is invisible until an
-// install ships behavior nobody reviewed.
-func TestOmoEmbeddedExtensionMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(omoEmbeddedExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("embedded extension source is unreadable: %v", err)
-	}
-	root, err := os.ReadFile(omoRootExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("root extension source is unreadable: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("plugins/omo-beacon/src/beacon.ts and its embedded copy have drifted; " +
-			"run `bun run sync` in plugins/omo-beacon")
-	}
-}

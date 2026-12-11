@@ -12,7 +12,7 @@ Perplexity lets a person pick the model per question, including Claude, GPT, Gem
 Support is in beta. Perplexity's web protocol is private and undocumented, so a change on the site can interrupt capture until the adapter is updated.
 
 <Note>
-On a Mac or Windows PC with a system install, [`beacon-netd`](/runtimes/network-proxy) also records www.perplexity.ai, in Safari and every Chromium browser at once with nothing installed in the browser, once `--apps` names `perplexity`. Use either it or the extension for perplexity.ai, or each answer is recorded twice. Firefox is the exception: `beacon-netd` can read it only once `security.enterprise_roots.enabled` is set, so keep the extension in Firefox until then.
+On a Mac or Windows PC with a system install, [`beacon-netd`](/runtimes/network-proxy) also records www.perplexity.ai, in Safari and every Chromium browser at once with nothing installed in the browser, once `--apps` names `perplexity`. Use either it or the extension for perplexity.ai, or each answer is recorded twice. Firefox 120 and later trust the system's certificates by default, so `beacon-netd` reads Firefox too; keep the extension only in an older Firefox, or one with that turned off.
 </Note>
 
 ## Prerequisites

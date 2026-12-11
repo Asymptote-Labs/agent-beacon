@@ -36,8 +36,11 @@ type Record struct {
 }
 
 type SessionMeta struct {
-	SessionID     string                 `json:"session_id,omitempty"`
-	ID            string                 `json:"id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	ID        string `json:"id,omitempty"`
+	// ForkedFromID names the thread a fork was made from. A fork copies that thread's history
+	// into its own rollout ahead of its own work.
+	ForkedFromID  string                 `json:"forked_from_id,omitempty"`
 	Timestamp     string                 `json:"timestamp,omitempty"`
 	CWD           string                 `json:"cwd,omitempty"`
 	Originator    string                 `json:"originator,omitempty"`

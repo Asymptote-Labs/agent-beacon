@@ -1340,8 +1340,10 @@ func beaconManaged(item candidate, data []byte) bool {
 		return strings.Contains(text, hooks.PiManagedExtensionMarker)
 	// Distinct from Pi's marker, and matched separately, so a file found at either runtime's path
 	// is attributed to the runtime that actually loads it rather than to whichever case ran first.
+	// An extension an earlier Beacon wrote is still Beacon's.
 	case "omp":
-		return strings.Contains(text, hooks.OmpManagedExtensionMarker)
+		current, stale := hooks.OmpExtensionMarkers(data)
+		return current || stale
 	// The plugin entry's marker, read from the installer's own constant for the reason the Pi case
 	// gives. The manifests beside it carry no marker because they are identical for every install.
 	case "openclaw_gateway":
