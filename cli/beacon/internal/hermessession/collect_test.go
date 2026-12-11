@@ -426,3 +426,14 @@ func (w *writerFailingAfter) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// A Hermes result's exit code is one a process can report: a number past 32 bits under its key is
+// no exit code, and the next key is read instead of keeping it.
+func TestHermesExitCodeIsAStatusAProcessCanReport(t *testing.T) {
+	if code, ok := exitCode(map[string]interface{}{"exit_code": float64(1 << 40), "code": float64(2)}); !ok || code != 2 {
+		t.Fatalf("exitCode = %d, %t; want the 2 under code", code, ok)
+	}
+	if _, ok := exitCode(map[string]interface{}{"exit_code": "4294967297"}); ok {
+		t.Fatal("a status past 32 bits was read as an exit code")
+	}
+}

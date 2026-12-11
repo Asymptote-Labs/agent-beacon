@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // MappedEvent is one event mapped from a trajectory, with the line it came from so the collector can
@@ -252,12 +253,11 @@ func num(m map[string]interface{}, key string) (int64, bool) {
 // Option<i32>, OpenCode's process exit code); anything outside that range is not one, and is left
 // out rather than wrapped into a plausible-looking value.
 func exitCode(m map[string]interface{}, key string) *int {
-	code, ok := num(m, key)
-	if !ok || code < math.MinInt32 || code > math.MaxInt32 {
+	code, ok := jsonmap.ExitCode(m[key])
+	if !ok {
 		return nil
 	}
-	exit := int(code)
-	return &exit
+	return &code
 }
 
 func positive(m map[string]interface{}, key string) int64 {

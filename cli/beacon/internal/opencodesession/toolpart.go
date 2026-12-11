@@ -94,7 +94,7 @@ func toolExitCode(metadata map[string]interface{}) (int, bool) {
 		if !present {
 			continue
 		}
-		return exitCodeFromAny(value)
+		return jsonmap.ExitCode(value)
 	}
 	return 0, false
 }

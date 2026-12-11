@@ -8,6 +8,7 @@ package jsonmap
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -105,6 +106,45 @@ func FirstTextRaw(m map[string]interface{}, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// ExitCode reads a process's exit status: a JSON number, or a string holding one, that is a whole
+// number a process can report. A process reports a 32-bit status, and the runtimes that record one
+// reuse its keys for string statuses ("completed"), so a fraction, a word or a number past 32 bits
+// is not an exit code and is absent rather than truncated or wrapped into a plausible-looking one --
+// a 0 that reads as success for a call that failed. The check is also what lets a 32-bit build hold
+// the result in an int.
+func ExitCode(value interface{}) (int, bool) {
+	var code int64
+	switch v := value.(type) {
+	case int:
+		code = int64(v)
+	case int64:
+		code = v
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < math.MinInt32 || v > math.MaxInt32 {
+			return 0, false
+		}
+		code = int64(v)
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		code = n
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		code = n
+	default:
+		return 0, false
+	}
+	if code < math.MinInt32 || code > math.MaxInt32 {
+		return 0, false
+	}
+	return int(code), true
 }
 
 // Int64 reads a JSON number, or a string holding an integer, as an int64.

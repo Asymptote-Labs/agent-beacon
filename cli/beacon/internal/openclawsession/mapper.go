@@ -295,11 +295,8 @@ func exitCode(value any) (int, bool) {
 		return 0, false
 	}
 	for _, key := range []string{"exitCode", "exit_code", "code"} {
-		switch v := m[key].(type) {
-		case float64:
-			return int(v), true
-		case int:
-			return v, true
+		if code, ok := jsonmap.ExitCode(m[key]); ok {
+			return code, true
 		}
 	}
 	if details, ok := m["details"].(map[string]any); ok {

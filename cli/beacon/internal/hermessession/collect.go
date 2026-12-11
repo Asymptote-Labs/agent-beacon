@@ -923,11 +923,11 @@ func (m *mapper) mapToolResult(message Message, call toolCall) {
 // hermesPathKeys are the argument names Hermes's file tools give their path.
 var hermesPathKeys = []string{"path", "file_path", "target_path"}
 
-// exitCode is a command result's exit code, from the first of Hermes's keys that holds an integer.
+// exitCode is a command result's exit code, from the first of Hermes's keys that holds one.
 func exitCode(result map[string]interface{}) (int, bool) {
 	for _, key := range []string{"exit_code", "exitCode", "code"} {
-		if n, ok := jsonmap.Int64(result[key]); ok {
-			return int(n), true
+		if code, ok := jsonmap.ExitCode(result[key]); ok {
+			return code, true
 		}
 	}
 	return 0, false
