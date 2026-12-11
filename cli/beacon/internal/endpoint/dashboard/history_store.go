@@ -28,26 +28,28 @@ import (
 // an active machine. history.db is appended to as the log grows, follows the log across rotation,
 // and keeps what rotation deletes, up to a retention period and a size cap.
 //
-// It exists only after the user opts in: `beacon endpoint traces reindex`, `beacon mcp setup`, or
-// the first-run prompt. Until then every trace read scans the JSONL, as it also does whenever the
-// store cannot answer a query.
+// It exists only after the user opts in: `beacon endpoint traces reindex` or the first-run prompt.
+// Until then every trace read scans the JSONL, as it also does whenever the store cannot answer a
+// query.
 //
-// The store must answer the same question the JSONL scan answers. Every event the scan reads is
-// stored, in log order, and projected by the same code (asymptoteobserve.TraceEventFromEvent and
+// The store must answer the same question the JSONL scan answers. Every line the scan reads is
+// stored as a report, in log order, and placed into its phase as a read of the whole log would
+// place it (asymptoteobserve.PhaseProjector, whose state the store keeps between catch-ups); each
+// phase is an events row, projected by the same code (asymptoteobserve.TraceEventFromEvent and
 // TraceBuilder), so trace membership, event numbers, summaries and search results match the JSONL
-// path for the same log. A line the scan skips as a repeat of a report it has read
-// (asymptoteobserve.RepeatFilter) is set aside, not stored as an event (historyRepeats); a rebuild
-// reads the stored lines through the filter again, so a store written before a filter change
-// sets aside what the scan skips too.
+// path for the same log. Nothing derived is ever the only copy of what was read: a rebuild places
+// the stored reports again, so a store written under older rules answers as the current ones do,
+// without the log.
 
 const (
-	// historySchemaVersion is the table layout. A store written by another layout is not read;
-	// every query falls back to the JSONL scan until `traces reset` or `traces reindex --rebuild`.
-	historySchemaVersion = 1
-	// historyDerivationVersion covers everything computed from a stored line: trace keys, event
-	// numbers, types, summaries and search text. Bump it when that projection changes; the next
-	// catch-up recomputes it from the stored lines, so history survives the change.
-	historyDerivationVersion = 21 // 21: the repeat filter compares approvals too (but a reused call id's), so another capture path's report of an approval is set aside; 20: the repeat filter compares prompts too, so another capture path's report of a prompt is set aside; 19: the repeat filter compares a call's phase reports by repeat key, not event.id, the kept lines it compares are filed by call in call_lines, and a rebuild reads the stored lines through it again; 18: trace events and summaries carry the meeting block; 17: a tool.failed without an error of its own carries error.type tool_execution_failed; 16: retained browser role/text messages are readable; 15: completed assistant responses and plans retain their answer; 14: trace labels preserve UTF-8 at byte limits; 2: trace events carry the event's policy block; 3: and its error; 4: usage carries the 1h cache-write split; 5: agent.response is an agent message; 6: the summary names its project; 7-11 were the sharing-staleness steps on a parallel branch; 12: sharing goes stale on activity after what a share covered (shared_through), ignoring a share's own events and events the share projection skips, and carries a refresh command; 13: redaction recognizes more credential shapes, so trace text and search text change
+	// historySchemaVersion is the table layout. A store of an older layout is migrated when it is
+	// opened; one of a newer layout is not read, and every query falls back to the JSONL scan.
+	historySchemaVersion = 2
+	// historyDerivationVersion covers everything computed from a stored line: phases, trace keys,
+	// event numbers, types, summaries and search text. Bump it when that projection changes; the
+	// next catch-up recomputes it from the stored reports, so history survives the change. A store
+	// derived by a newer Beacon is not rebuilt down: it is not read.
+	historyDerivationVersion = 23 // 23: a trace lists each phase merged from every capture path's report of it, under the trace its merged event projects to, and free text matches any report's text too; 22: every line is a report, placed into its phase by the action layer's projector, whose state the store keeps; 21: the repeat filter compares approvals too (but a reused call id's), so another capture path's report of an approval is set aside; 20: the repeat filter compares prompts too, so another capture path's report of a prompt is set aside; 19: the repeat filter compares a call's phase reports by repeat key, not event.id, the kept lines it compares are filed by call in call_lines, and a rebuild reads the stored lines through it again; 18: trace events and summaries carry the meeting block; 17: a tool.failed without an error of its own carries error.type tool_execution_failed; 16: retained browser role/text messages are readable; 15: completed assistant responses and plans retain their answer; 14: trace labels preserve UTF-8 at byte limits; 2: trace events carry the event's policy block; 3: and its error; 4: usage carries the 1h cache-write split; 5: agent.response is an agent message; 6: the summary names its project; 7-11 were the sharing-staleness steps on a parallel branch; 12: sharing goes stale on activity after what a share covered (shared_through), ignoring a share's own events and events the share projection skips, and carries a refresh command; 13: redaction recognizes more credential shapes, so trace text and search text change
 
 	defaultHistoryRetentionDays = 90
 	// maxHistoryRetentionDays is 100 years: a retention this long or longer means nothing expires.
@@ -65,30 +67,90 @@ const (
 var (
 	errHistoryNotEnabled     = errors.New("local history is not set up")
 	errTraceStoreUnsupported = errors.New("local history does not support this query")
+	// errHistoryNewer is a store written by a newer Beacon: it is left as it is, and read again
+	// once this Beacon is updated.
+	errHistoryNewer = errors.New("local history was written by a newer Beacon version; trace commands read the runtime log until this one is updated")
 )
 
-// historyCallLinesSchema is what the store's repeat filter has read (historyRepeats): every line
-// the filter compares -- a prompt or a report of a tool call's phase that names its prompt or call
-// id (asymptoteobserve.RepeatScope) -- filed by the hash of that partition, in the order the store read
-// it. A line the store keeps is its events row. A repeat, which no events row holds, carries its
-// line here; its event_row is the kept report first read under its repeat key, so it is pruned with
-// that report, and its place in the log keeps a re-read from filing it twice.
+// historyReportsSchema is what the store holds of each line it read, and what placing lines into
+// phases remembers between catch-ups.
 //
-// It came after schema 1 shipped: a store opened without it gains it, and the rebuild every
-// derivation change runs files the lines the store already holds.
-var historyCallLinesSchema = []string{
-	`CREATE TABLE IF NOT EXISTS call_lines (
+// reports is every line, in log order: the row ID rises with every line read, oldest file first.
+// event_row is the events row of the line's phase -- the line's own ID when it starts the phase --
+// and repeat_key, action_id, kind and call where the projector placed it. line_no is the line's
+// number in its file, unknown for a line a schema-1 store set aside.
+//
+// phase_keys holds, per repeat key, the capture path that reported it first and the events row of
+// the phase it started; phase_calls the call counts of each action of a runtime whose call ids
+// repeat; phase_deliveries the reports seen under each event.id of reports that name no action
+// (asymptoteobserve.PhaseState).
+var historyReportsSchema = []string{
+	`CREATE TABLE reports (
 		id INTEGER PRIMARY KEY,
 		source_id INTEGER NOT NULL,
-		call INTEGER NOT NULL,
+		file_key TEXT NOT NULL,
+		offset INTEGER NOT NULL,
+		line_no INTEGER,
 		event_row INTEGER NOT NULL,
-		file_key TEXT,
-		offset INTEGER,
-		line BLOB
+		repeat_key TEXT NOT NULL,
+		action_id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		call INTEGER NOT NULL,
+		line BLOB NOT NULL,
+		-- The raw-key set the stored line kept (historyRawKeysVersion); a line stored before the
+		-- token aggregator's raw keys were kept is 1.
+		raw_keys_version INTEGER NOT NULL DEFAULT 1,
+		UNIQUE (source_id, file_key, offset)
 	)`,
-	`CREATE INDEX IF NOT EXISTS call_lines_by_call ON call_lines (source_id, call)`,
-	`CREATE INDEX IF NOT EXISTS call_lines_by_event ON call_lines (event_row)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS call_lines_repeat_at ON call_lines (source_id, file_key, offset) WHERE line IS NOT NULL`,
+	`CREATE INDEX reports_by_event ON reports (event_row)`,
+	`CREATE TABLE phase_keys (
+		source_id INTEGER NOT NULL,
+		key TEXT NOT NULL,
+		method TEXT NOT NULL,
+		event_row INTEGER NOT NULL,
+		PRIMARY KEY (source_id, key)
+	)`,
+	`CREATE INDEX phase_keys_by_event ON phase_keys (event_row)`,
+	`CREATE TABLE phase_calls (
+		source_id INTEGER NOT NULL,
+		action_id TEXT NOT NULL,
+		counts TEXT NOT NULL,
+		PRIMARY KEY (source_id, action_id)
+	)`,
+	`CREATE TABLE phase_deliveries (
+		source_id INTEGER NOT NULL,
+		event_key TEXT NOT NULL,
+		deliveries TEXT NOT NULL,
+		PRIMARY KEY (source_id, event_key)
+	)`,
+}
+
+// historyEventsSchema is one row per phase. Its ID is its first report's, so rows sort in log
+// order, and a rebuild that keeps a phase's first report keeps its row. record_id and idless are
+// that report's; the rest is derived from the phase.
+var historyEventsSchema = []string{
+	`CREATE TABLE events (
+		id INTEGER PRIMARY KEY,
+		source_id INTEGER NOT NULL,
+		record_id TEXT NOT NULL,
+		idless INTEGER NOT NULL,
+		trace_key TEXT NOT NULL,
+		seq INTEGER NOT NULL,
+		event_type TEXT NOT NULL,
+		event_id TEXT NOT NULL,
+		ts_ns INTEGER NOT NULL,
+		ord_ts INTEGER NOT NULL,
+		ord_seq INTEGER NOT NULL,
+		span_id TEXT NOT NULL DEFAULT '',
+		parent_span_id TEXT NOT NULL DEFAULT '',
+		otel_trace_id TEXT NOT NULL DEFAULT '',
+		span_name TEXT NOT NULL DEFAULT '',
+		hay TEXT NOT NULL
+	)`,
+	`CREATE INDEX events_by_trace ON events (source_id, trace_key, seq)`,
+	// Events the writer left without an ID are named by their place in the log, which moves when
+	// the file rotates; this finds them.
+	`CREATE INDEX events_idless ON events (source_id) WHERE idless = 1`,
 }
 
 // HistoryStatus is `beacon endpoint traces status`. The first seven fields keep the names the
@@ -148,12 +210,6 @@ func TraceStoreStatus(logPath string) (HistoryStatus, error) {
 		return HistoryStatus{}, err
 	}
 	return store.status(sourceID)
-}
-
-// ReindexTraceStore creates the local history if it does not exist and catches it up with the log.
-func ReindexTraceStore(logPath string) error {
-	_, err := EnableHistoryStore(logPath, HistoryOptions{})
-	return err
 }
 
 // EnableHistoryStore creates the local history if needed, applies opts, and catches it up with the
@@ -262,40 +318,61 @@ func (s *historyStore) close() {
 	_ = s.db.Close()
 }
 
+// ensureSchema creates the store's tables, migrates a store of an older layout, and refuses one of
+// a newer layout (errHistoryNewer).
 func (s *historyStore) ensureSchema() error {
 	var tables int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).Scan(&tables); err != nil {
 		return err
 	}
-	if tables == 1 {
-		version, err := s.meta("schema_version")
-		if err != nil {
-			return err
-		}
-		if version != strconv.Itoa(historySchemaVersion) {
-			return fmt.Errorf("local history schema %q is not supported by this Beacon version; run `beacon endpoint traces reset` to start over", version)
-		}
-		if codec, err := s.meta("line_codec"); err != nil {
-			return err
-		} else if codec != historyLineCodec {
-			return fmt.Errorf("local history line encoding %q is not supported by this Beacon version; run `beacon endpoint traces reset` to start over", codec)
-		}
-		if err := s.ensureEventsRawKeysVersionColumn(); err != nil {
-			return err
-		}
-		return s.ensureCallLines()
+	if tables == 0 {
+		return s.createSchema()
 	}
+	version, err := s.meta("schema_version")
+	if err != nil {
+		return err
+	}
+	if codec, err := s.meta("line_codec"); err != nil {
+		return err
+	} else if codec != historyLineCodec {
+		return fmt.Errorf("local history line encoding %q is not supported by this Beacon version; run `beacon endpoint traces reset` to start over", codec)
+	}
+	switch number, _ := strconv.Atoi(version); {
+	case number == historySchemaVersion:
+		return nil
+	case number == 1:
+		return s.migrateSchema1()
+	case number > historySchemaVersion:
+		return errHistoryNewer
+	}
+	return fmt.Errorf("local history schema %q is not supported by this Beacon version; run `beacon endpoint traces reset` to start over", version)
+}
+
+// createSchema lays out an empty store. The tables and their settings are created in one
+// transaction, so a store is either laid out whole or empty and laid out at its next open.
+func (s *historyStore) createSchema() error {
 	// auto_vacuum only takes effect before the first table exists. Incremental mode lets pruning
-	// hand pages back to the file system, so the size cap is a real bound on disk use.
-	// One connection for the whole setup: auto_vacuum is a pending setting of the connection that
-	// runs it, and only takes effect if that same connection creates the first table.
+	// hand pages back to the file system, so the size cap is a real bound on disk use. The WAL
+	// switch in the connection string has already written the database header, which fixes
+	// auto_vacuum at none until a VACUUM rewrites the file; the store is empty, so that costs
+	// nothing. One connection for both: auto_vacuum is a pending setting of the connection that
+	// runs it.
 	conn, err := s.db.Conn(context.Background())
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	for _, stmt := range []string{`PRAGMA auto_vacuum = INCREMENTAL`, `VACUUM`} {
+		if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
+			return err
+		}
+	}
+	tx, err := conn.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	stmts := []string{
-		`PRAGMA auto_vacuum = INCREMENTAL`,
 		`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		// A source is one runtime log path. Every query is scoped to the log it was asked about,
 		// so `--log-path` and a user-mode/system-mode switch never mix two logs' traces.
@@ -322,38 +399,6 @@ func (s *historyStore) ensureSchema() error {
 			archive INTEGER NOT NULL,
 			PRIMARY KEY (source_id, dev, ino, head)
 		)`,
-		// One row per log line that parsed as an event and is not set aside as a repeat, in log
-		// order. The row key is the file and byte offset rather than the event ID: two lines can
-		// share an ID -- reports that carry no call id, or two calls under a reused one -- and the
-		// JSONL path keeps both.
-		`CREATE TABLE events (
-			id INTEGER PRIMARY KEY,
-			source_id INTEGER NOT NULL,
-			file_key TEXT NOT NULL,
-			offset INTEGER NOT NULL,
-			record_id TEXT NOT NULL,
-			line_no INTEGER NOT NULL,
-			idless INTEGER NOT NULL,
-			trace_key TEXT NOT NULL,
-			seq INTEGER NOT NULL,
-			event_type TEXT NOT NULL,
-			event_id TEXT NOT NULL,
-			ts_ns INTEGER NOT NULL,
-			ord_ts INTEGER NOT NULL,
-			ord_seq INTEGER NOT NULL,
-			span_id TEXT NOT NULL DEFAULT '',
-			parent_span_id TEXT NOT NULL DEFAULT '',
-			otel_trace_id TEXT NOT NULL DEFAULT '',
-			span_name TEXT NOT NULL DEFAULT '',
-			hay TEXT NOT NULL,
-			line BLOB NOT NULL,
-			raw_keys_version INTEGER NOT NULL DEFAULT 1,
-			UNIQUE (source_id, file_key, offset)
-		)`,
-		`CREATE INDEX events_by_trace ON events (source_id, trace_key, seq)`,
-		// Events the writer left without an ID are named by their place in the log, which moves
-		// when the file rotates; this finds them.
-		`CREATE INDEX events_idless ON events (source_id, file_key) WHERE idless = 1`,
 		// traces keeps each trace's running aggregate, so a catch-up updates a summary with the new
 		// events alone instead of rereading the trace.
 		`CREATE TABLE traces (
@@ -389,16 +434,11 @@ func (s *historyStore) ensureSchema() error {
 		`CREATE VIRTUAL TABLE event_fts USING fts5(hay, content='events', content_rowid='id', tokenize='trigram case_sensitive 1')`,
 		`CREATE VIRTUAL TABLE trace_fts USING fts5(hay, content='traces', content_rowid='id', tokenize='trigram case_sensitive 1')`,
 	}
-	for _, stmt := range append(stmts, historyCallLinesSchema...) {
-		if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
+	stmts = append(append(stmts, historyEventsSchema...), historyReportsSchema...)
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
-	}
-	// The WAL switch in the connection string has already written the database header by now,
-	// which fixes auto_vacuum at none until a VACUUM rewrites the file. The store is empty, so that
-	// costs nothing.
-	if _, err := conn.ExecContext(context.Background(), `VACUUM`); err != nil {
-		return err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for key, value := range map[string]string{
@@ -409,14 +449,16 @@ func (s *historyStore) ensureSchema() error {
 		"line_codec":         historyLineCodec,
 		"created_at":         now,
 	} {
-		if err := s.setMeta(key, value); err != nil {
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)`, key, value); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
-func (s *historyStore) ensureEventsRawKeysVersionColumn() error {
+// ensureSchema1RawKeysVersion adds raw_keys_version to a schema-1 store's events written before it,
+// each row at 1: its line was stored before the token aggregator's raw keys were kept.
+func (s *historyStore) ensureSchema1RawKeysVersion() error {
 	rows, err := s.db.Query(`PRAGMA table_info(events)`)
 	if err != nil {
 		return err
@@ -448,25 +490,6 @@ func (s *historyStore) ensureEventsRawKeysVersionColumn() error {
 		return err
 	}
 	return nil
-}
-
-// ensureCallLines adds call_lines to a store written before it.
-func (s *historyStore) ensureCallLines() error {
-	var tables int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'call_lines'`).Scan(&tables); err != nil || tables == 1 {
-		return err
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, stmt := range historyCallLinesSchema {
-		if _, err := tx.Exec(stmt); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 func (s *historyStore) meta(key string) (string, error) {

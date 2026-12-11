@@ -30,13 +30,18 @@ import (
 // state of its own.
 type RepeatFilter struct {
 	grouper *ActionGrouper
-	// first is, per repeat key, the capture path that reported it first.
-	first map[string]string
+	// state holds, per repeat key, the capture path that reported it first.
+	state PhaseState
 }
 
 // NewRepeatFilter is a filter at the start of a log.
 func NewRepeatFilter() *RepeatFilter {
-	return &RepeatFilter{grouper: NewActionGrouper(), first: map[string]string{}}
+	return newRepeatFilter(newMemoryPhaseState())
+}
+
+// newRepeatFilter is a filter that remembers what it was given in state, shared with its grouper.
+func newRepeatFilter(state PhaseState) *RepeatFilter {
+	return &RepeatFilter{grouper: newActionGrouper(state), state: state}
 }
 
 // Repeats reports whether event repeats a report the filter has already been given. Give it every
@@ -74,9 +79,9 @@ func (f *RepeatFilter) check(event Event) (key string, name actionName, repeat b
 		key += "\x00result"
 	}
 	method := event.Harness.CollectionMethod
-	first, seen := f.first[key]
+	first, seen := f.state.RepeatFirst(key)
 	if !seen {
-		f.first[key] = method
+		f.state.SetRepeatFirst(key, method)
 	}
 	return key, name, seen && first != method
 }

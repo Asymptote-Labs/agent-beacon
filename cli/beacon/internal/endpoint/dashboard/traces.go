@@ -60,10 +60,18 @@ type TraceQuery struct {
 }
 
 // traceAggregate is one projected trace as the JSONL scan answers from it: its finished summary
-// and its events, built by asymptoteobserve.TraceBuilder.
+// and its events, built by asymptoteobserve.TraceBuilder, and every capture path's report of each
+// event, by event number, which free text is matched against too (tracePhaseHaystack).
 type traceAggregate struct {
 	summary TraceSummaryV1
 	events  []TraceEventV1
+	reports map[int][]schema.Event
+}
+
+// eventMatches reports whether free text matches one of the trace's events: the phase it shows or
+// any of the phase's reports.
+func (agg *traceAggregate) eventMatches(event TraceEventV1, query string) bool {
+	return matchesAllTerms(tracePhaseHaystack(event, agg.reports[event.Number]), query)
 }
 
 // traceFold is a trace being folded: asymptoteobserve.TraceBuilder, which projects the summary
@@ -78,10 +86,12 @@ func newTraceFold(id string, first schema.Event) *traceFold {
 	return &traceFold{builder: asymptoteobserve.NewTraceBuilder(id, first)}
 }
 
-// add numbers and keeps te, and folds event into the summary and the staleness.
-func (f *traceFold) add(event schema.Event, te TraceEventV1) {
-	f.builder.Add(event, te)
+// add numbers and keeps te, and folds event into the summary and the staleness. It returns te as
+// numbered.
+func (f *traceFold) add(event schema.Event, te TraceEventV1) TraceEventV1 {
+	te = f.builder.Add(event, te)
 	f.stale.observe(event)
+	return te
 }
 
 // fold folds event without keeping its projection, for the history, which stores events itself.
@@ -242,7 +252,7 @@ func SearchTraces(path string, query TraceQuery) (TraceSearchResultV1, error) {
 			agg := traces[summary.ID]
 			events := filterTraceEvents(agg.events, query.EventTypes)
 			for _, event := range events {
-				if needle != "" && !traceEventMatches(event, needle) {
+				if needle != "" && !agg.eventMatches(event, needle) {
 					continue
 				}
 				resp.TotalMatched++
@@ -335,13 +345,16 @@ func TraceBundleFromShow(show TraceShowResultV1, beaconVersion string) TraceBund
 	}
 }
 
+// readTraceAggregates folds the log's phases (readPhases) into their traces. A phase belongs to
+// the trace its merged event projects to: the session's, when any capture path's report of it
+// names one.
 func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggregate, error) {
 	query.NoLimit = true
-	result, err := readKeptLines(path, query)
+	result, all, err := readPhases(path, query)
 	if err != nil {
 		return nil, err
 	}
-	traces := traceAggregatesFromRecords(result.Events)
+	traces := traceAggregatesFromPhases(result.Events, all)
 	if len(traces) == 0 || !traceQueryFiltersSharing(query) {
 		return traces, nil
 	}
@@ -349,7 +362,7 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 	// Event filters select traces and shape their summaries, but sharing is trace-level
 	// bookkeeping. Fold the complete timeline separately and copy only its sharing result so
 	// an older session.shared record (or activity outside the selected window) is not lost.
-	full, err := ReadEvents(path, EventQuery{NoLimit: true})
+	full, fullReports, err := readPhases(path, EventQuery{NoLimit: true})
 	if err != nil {
 		return nil, err
 	}
@@ -359,8 +372,7 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 			selected = append(selected, record)
 		}
 	}
-	full.Events = selected
-	fullTraces := traceAggregatesFromRecords(full.Events)
+	fullTraces := traceAggregatesFromPhases(selected, fullReports)
 	for id, trace := range traces {
 		if complete := fullTraces[id]; complete != nil {
 			trace.summary.Sharing = complete.summary.Sharing
@@ -373,22 +385,35 @@ func traceQueryFiltersSharing(query EventQuery) bool {
 	return len(activeFilters(query)) != 0
 }
 
-func traceAggregatesFromRecords(records []EventRecord) map[string]*traceAggregate {
-	SortRecordsAppendOrder(records)
+// traceAggregatesFromPhases folds phases (readPhases' merged records) into their traces, each
+// event with the reports of its phase, read from all (every report readPhases read).
+func traceAggregatesFromPhases(phases, all []EventRecord) map[string]*traceAggregate {
+	SortRecordsAppendOrder(phases)
+	byID := make(map[string]int, len(all))
+	for i, report := range all {
+		byID[report.ID] = i
+	}
 	folds := map[string]*traceFold{}
-	for _, record := range records {
+	reports := map[string]map[int][]schema.Event{}
+	for _, record := range phases {
 		event := record.Event
 		id := traceProjectionID(event)
 		fold := folds[id]
 		if fold == nil {
 			fold = newTraceFold(id, event)
 			folds[id] = fold
+			reports[id] = map[int][]schema.Event{}
 		}
-		fold.add(event, traceEventFromRecord(record, 0))
+		te := fold.add(event, traceEventFromRecord(record, 0))
+		phase := make([]schema.Event, len(record.Phase.Reports))
+		for k, report := range record.Phase.Reports {
+			phase[k] = all[byID[report.ID]].Event
+		}
+		reports[id][te.Number] = phase
 	}
 	traces := make(map[string]*traceAggregate, len(folds))
 	for id, fold := range folds {
-		traces[id] = &traceAggregate{summary: fold.summary(), events: fold.builder.Events()}
+		traces[id] = &traceAggregate{summary: fold.summary(), events: fold.builder.Events(), reports: reports[id]}
 	}
 	return traces
 }
@@ -449,7 +474,7 @@ func traceAggregateMatches(agg *traceAggregate, needle string) bool {
 		return true
 	}
 	for _, event := range agg.events {
-		if traceEventMatches(event, needle) {
+		if agg.eventMatches(event, needle) {
 			return true
 		}
 	}
@@ -580,7 +605,11 @@ func traceSummaryMatches(summary TraceSummaryV1, query string) bool {
 // traceEventHaystack is the per-event counterpart to traceSummaryHaystack, and
 // is indexed by the local store for the same reason.
 func traceEventHaystack(event TraceEventV1) string {
-	return strings.Join([]string{
+	return strings.Join(traceEventHayFields(event), "\n")
+}
+
+func traceEventHayFields(event TraceEventV1) []string {
+	return []string{
 		event.ID,
 		event.Type,
 		event.Action,
@@ -605,11 +634,30 @@ func traceEventHaystack(event TraceEventV1) string {
 			return p.ID + " " + p.Name + " " + p.Decision + " " + p.Enforcement + " " + p.Reason
 		}),
 		valueOrEmpty(event.Error, func(e *TraceErrorV1) string { return e.Type }),
-	}, "\n")
+	}
 }
 
-func traceEventMatches(event TraceEventV1, query string) bool {
-	return matchesAllTerms(traceEventHaystack(event), query)
+// tracePhaseHaystack is the text free text is matched against for one event of a trace, which the
+// local store indexes: the event's own haystack, then each field of a capture path's report of it
+// (reports, in the order they were written) the haystack does not already hold, so a term only
+// one path's line carries still finds the event. A report is projected under its own event.id, so
+// its text does not change when its file rotates.
+func tracePhaseHaystack(event TraceEventV1, reports []schema.Event) string {
+	fields := traceEventHayFields(event)
+	seen := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		seen[field] = true
+	}
+	for _, report := range reports {
+		for _, field := range traceEventHayFields(asymptoteobserve.TraceEventFromEvent(report, report.Event.ID, 0)) {
+			if strings.TrimSpace(field) == "" || seen[field] {
+				continue
+			}
+			seen[field] = true
+			fields = append(fields, field)
+		}
+	}
+	return strings.Join(fields, "\n")
 }
 
 // matchesAllTerms reports whether every whitespace-separated term in query is a

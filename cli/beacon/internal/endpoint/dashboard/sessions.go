@@ -171,15 +171,20 @@ func ReadSessionDetail(path, id string) (SessionDetail, bool, error) {
 		return SessionDetail{}, false, nil
 	}
 	SortRecordsAppendOrder(records)
+	// The drawer shows each event's first report as written.
+	lines, err := rawLines(path, records)
+	if err != nil {
+		return SessionDetail{}, false, err
+	}
 	acc := &sessionAccumulator{record: SessionRecord{ID: id}}
 	events := make([]SessionEventRecord, 0, len(records))
-	for _, record := range records {
+	for i, record := range records {
 		acc.add(record)
 		events = append(events, SessionEventRecord{
 			ID:         record.ID,
 			Line:       record.Line,
 			Event:      record.Event,
-			RawEvent:   append(json.RawMessage(nil), record.Raw...),
+			RawEvent:   lines[i],
 			Parsed:     record.Parsed,
 			WazuhLevel: record.WazuhLevel,
 			Phase:      record.Phase,

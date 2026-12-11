@@ -2,6 +2,7 @@ package writer
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -245,22 +246,31 @@ func EnsureRuntimeFile(path string) error {
 	return f.Close()
 }
 
+// LastLine is the log's last line, read from its end, so the status every dashboard page polls
+// does not read the whole live log. A last line longer than MaxLineBytes is an error, as it is to
+// a scan of the file.
 func LastLine(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	var last string
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), MaxLineBytes)
-	for scanner.Scan() {
-		last = scanner.Text()
-	}
-	if err := scanner.Err(); err != nil {
+	info, err := f.Stat()
+	if err != nil {
 		return "", err
 	}
-	return last, nil
+	// The last line and the newline that ends it.
+	start := max(info.Size()-int64(MaxLineBytes)-1, 0)
+	tail := make([]byte, info.Size()-start)
+	if _, err := f.ReadAt(tail, start); err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	tail = bytes.TrimSuffix(tail, []byte("\n"))
+	i := bytes.LastIndexByte(tail, '\n')
+	if i < 0 && start > 0 {
+		return "", bufio.ErrTooLong
+	}
+	return string(bytes.TrimSuffix(tail[i+1:], []byte("\r"))), nil
 }
 
 // Excerpts is how the CLI's writers keep the excerpts of the texts they cut (session sync and

@@ -41,27 +41,27 @@ func BuildLensData(logPath, traceID string, opts LensDataOptions) (LensDataV1, b
 	if err != nil || !ok {
 		return LensDataV1{}, ok, err
 	}
-	// A phase belongs to the trace of its first report, the line the trace lists: another capture
-	// path's report of it joins it there, whatever trace that path names (an OTLP export names its
-	// own), and a report whose phase the trace does not list stays out.
-	var records []EventRecord
-	firstInTrace := map[string]bool{}
-	err = scanRecords(logPath, false, nil, func(record EventRecord, _ []byte) error {
-		in := traceProjectionID(record.Event) == traceID
-		if key := record.RepeatKey; key != "" {
-			if first, seen := firstInTrace[key]; !seen {
-				firstInTrace[key] = in
-			} else if record.Repeat {
-				in = first
-			}
-		}
-		if in {
-			records = append(records, record)
-		}
-		return nil
-	})
+	// The trace's events are the phases whose merged event projects to it (readTraceAggregates):
+	// every capture path's report of such a phase is the trace's, whatever trace that path names
+	// (an OTLP export names its own), and a report of a phase the trace does not list stays out.
+	result, all, err := readPhases(logPath, EventQuery{NoLimit: true})
 	if err != nil {
 		return LensDataV1{}, false, err
+	}
+	inTrace := map[string]bool{}
+	for _, phase := range result.Events {
+		if traceProjectionID(phase.Event) != traceID {
+			continue
+		}
+		for _, report := range phase.Phase.Reports {
+			inTrace[report.ID] = true
+		}
+	}
+	records := make([]EventRecord, 0, len(inTrace))
+	for _, report := range all {
+		if inTrace[report.ID] {
+			records = append(records, report)
+		}
 	}
 	return lensDataFromShow(show, records, opts), true, nil
 }
