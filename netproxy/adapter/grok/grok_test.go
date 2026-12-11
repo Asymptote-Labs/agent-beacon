@@ -166,6 +166,396 @@ func TestOpenIgnoresOtherPaths(t *testing.T) {
 	}
 }
 
+func TestMatchHost(t *testing.T) {
+	for host, want := range map[string]bool{
+		"grok.com": true, "www.grok.com": true, "cdn.grok.com": true,
+		"notgrok.com": false, "grok.com.evil": false, "": false,
+	} {
+		if got := MatchHost(host); got != want {
+			t.Errorf("MatchHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestMGWTurnBecomesPromptAndReply(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	x := &proxy.Exchange{
+		ID: 42, Host: Host,
+		Peer:    proxy.Peer{Executable: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"},
+		Request: &http.Request{Method: http.MethodGet, URL: &url.URL{Path: mgwPath}},
+	}
+	f := a.Open(x)
+	if f == nil {
+		t.Fatal("Open returned nil for /ws/mgw/")
+	}
+	mustWS := func(fromClient bool, v any) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Message(proxy.WSMessage{FromClient: fromClient, Text: true, Data: b})
+	}
+	mustWS(true, map[string]any{
+		"session_id": "conv-ws-1",
+		"event": map[string]any{
+			"type": "session.create",
+			"session": map[string]any{
+				"model":  "fast",
+				"x_grok": map[string]any{"conversation_id": "conv-ws-1"},
+			},
+		},
+	})
+	mustWS(true, map[string]any{
+		"session_id": "conv-ws-1",
+		"event": map[string]any{
+			"type":     "response.create",
+			"event_id": "evt_resp_1",
+			"item": map[string]any{
+				"type": "message",
+				"role": "user",
+				"x_grok": map[string]any{
+					"client_message_id": "client-1",
+					"input_chunks": []any{
+						map[string]any{"text": map[string]any{"text": "ping from mgw"}},
+					},
+				},
+			},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-ws-1",
+		"event": map[string]any{
+			"type": "response.created",
+			"response": map[string]any{
+				"id":     "ans-ws-1",
+				"x_grok": map[string]any{"model": "grok-4"},
+			},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-ws-1",
+		"event": map[string]any{
+			"type":        "response.output_text.delta",
+			"response_id": "ans-ws-1",
+			"delta":       "think-",
+			"x_grok":      map[string]any{"is_thinking": true, "message_tag": "thinking"},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-ws-1",
+		"event": map[string]any{
+			"type":        "response.output_text.delta",
+			"response_id": "ans-ws-1",
+			"delta":       "pong",
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-ws-1",
+		"event": map[string]any{
+			"type": "response.done",
+			"response": map[string]any{
+				"id": "ans-ws-1", "status": "completed",
+			},
+		},
+	})
+	if s.lastHarness != "grok_web" {
+		t.Fatalf("harness %q", s.lastHarness)
+	}
+	if len(s.prompts) != 1 || s.prompts[0].Text != "ping from mgw" || s.prompts[0].Conversation != "conv-ws-1" {
+		t.Fatalf("prompts %+v", s.prompts)
+	}
+	if len(s.replies) != 1 || s.replies[0].Text != "pong" || s.replies[0].ID != "ans-ws-1" {
+		t.Fatalf("replies %+v", s.replies)
+	}
+	if len(s.replies[0].Reasoning) != 1 || s.replies[0].Reasoning[0] != "think-" {
+		t.Fatalf("reasoning %+v", s.replies[0].Reasoning)
+	}
+}
+
+func TestMGWChunkTurnBecomesPromptAndReply(t *testing.T) {
+	// Live grok.com streams response.chunk (protobuf-JSON), not output_text.delta.
+	s := &sink{}
+	a := New(Config{Sink: s})
+	x := &proxy.Exchange{
+		ID: 43, Host: Host,
+		Peer:    proxy.Peer{Executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"},
+		Request: &http.Request{Method: http.MethodGet, URL: &url.URL{Path: mgwPath}},
+	}
+	f := a.Open(x)
+	if f == nil {
+		t.Fatal("Open returned nil")
+	}
+	mustWS := func(fromClient bool, v any) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Message(proxy.WSMessage{FromClient: fromClient, Text: true, Data: b})
+	}
+	mustWS(true, map[string]any{
+		"session_id": "conv-chunk",
+		"event": map[string]any{
+			"type": "session.created",
+			"session": map[string]any{
+				"model": "fast", "x_grok": map[string]any{"conversation_id": "conv-chunk"},
+			},
+		},
+	})
+	mustWS(true, map[string]any{
+		"session_id": "conv-chunk",
+		"event": map[string]any{
+			"type": "response.create", "event_id": "evt_1",
+			"item": map[string]any{
+				"type": "message", "role": "user",
+				"x_grok": map[string]any{
+					"client_message_id": "c1",
+					"input_chunks": []any{
+						map[string]any{"text": map[string]any{"text": "say hi"}},
+					},
+				},
+			},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-chunk",
+		"event": map[string]any{
+			"type": "response.created",
+			"response": map[string]any{"id": "ans-chunk"},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-chunk",
+		"event": map[string]any{
+			"type": "response.chunk", "response_id": "ans-chunk",
+			"chunk": map[string]any{
+				"text": map[string]any{"text": "think", "channel": "ASSISTANT_THINKING"},
+			},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-chunk",
+		"event": map[string]any{
+			"type": "response.chunk", "response_id": "ans-chunk",
+			"chunk": map[string]any{
+				"text": map[string]any{"text": "hello"},
+			},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-chunk",
+		"event": map[string]any{
+			"type": "response.output_text.done", "response_id": "ans-chunk",
+			"text": "ignored-because-chunks-filled",
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-chunk",
+		"event": map[string]any{
+			"type": "response.done",
+			"response": map[string]any{"id": "ans-chunk", "status": "completed"},
+		},
+	})
+	if len(s.prompts) != 1 || s.prompts[0].Text != "say hi" {
+		t.Fatalf("prompts %+v", s.prompts)
+	}
+	if len(s.replies) != 1 || s.replies[0].Text != "hello" {
+		t.Fatalf("replies %+v", s.replies)
+	}
+	if len(s.replies[0].Reasoning) != 1 || s.replies[0].Reasoning[0] != "think" {
+		t.Fatalf("reasoning %+v", s.replies[0].Reasoning)
+	}
+}
+
+func TestMGWTextDoneFillsEmptyReply(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	x := &proxy.Exchange{
+		ID: 44, Host: Host,
+		Peer:    proxy.Peer{Executable: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"},
+		Request: &http.Request{Method: http.MethodGet, URL: &url.URL{Path: mgwPath}},
+	}
+	f := a.Open(x)
+	mustWS := func(fromClient bool, v any) {
+		t.Helper()
+		b, _ := json.Marshal(v)
+		f.Message(proxy.WSMessage{FromClient: fromClient, Text: true, Data: b})
+	}
+	mustWS(true, map[string]any{
+		"session_id": "conv-done",
+		"event": map[string]any{
+			"type": "response.create",
+			"item": map[string]any{
+				"role": "user",
+				"x_grok": map[string]any{
+					"client_message_id": "c2",
+					"input_chunks": []any{
+						map[string]any{"text": map[string]any{"text": "ping"}},
+					},
+				},
+			},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-done",
+		"event": map[string]any{
+			"type": "response.created",
+			"response": map[string]any{"id": "ans-done"},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-done",
+		"event": map[string]any{
+			"type": "response.output_text.done", "response_id": "ans-done",
+			"text": "pong via done",
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-done",
+		"event": map[string]any{
+			"type": "response.done",
+			"response": map[string]any{"id": "ans-done"},
+		},
+	})
+	if len(s.replies) != 1 || s.replies[0].Text != "pong via done" {
+		t.Fatalf("replies %+v", s.replies)
+	}
+}
+
+func TestMGWEmptyUserCreateIsUnrecorded(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	f := a.Open(&proxy.Exchange{
+		ID: 50, Host: Host,
+		Peer:    proxy.Peer{Executable: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"},
+		Request: &http.Request{Method: http.MethodGet, URL: &url.URL{Path: mgwPath}},
+	})
+	mustWS := func(fromClient bool, v any) {
+		t.Helper()
+		b, _ := json.Marshal(v)
+		f.Message(proxy.WSMessage{FromClient: fromClient, Text: true, Data: b})
+	}
+	mustWS(true, map[string]any{
+		"session_id": "conv-empty",
+		"event": map[string]any{
+			"type": "response.create", "event_id": "evt_empty",
+			"item": map[string]any{
+				"type": "message", "role": "user",
+				"x_grok": map[string]any{"client_message_id": "c-empty", "input_chunks": []any{}},
+			},
+		},
+	})
+	if len(s.prompts) != 0 || len(s.replies) != 0 {
+		t.Fatalf("expected no turn, got prompts=%+v replies=%+v", s.prompts, s.replies)
+	}
+	if len(s.unrecorded) != 1 || s.unrecorded[0] != adapter.WhyUnreadable {
+		t.Fatalf("unrecorded %+v", s.unrecorded)
+	}
+}
+
+func TestMGWEmptyCompletedTurnIsUnrecorded(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	f := a.Open(&proxy.Exchange{
+		ID: 51, Host: Host,
+		Peer:    proxy.Peer{Executable: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"},
+		Request: &http.Request{Method: http.MethodGet, URL: &url.URL{Path: mgwPath}},
+	})
+	mustWS := func(fromClient bool, v any) {
+		t.Helper()
+		b, _ := json.Marshal(v)
+		f.Message(proxy.WSMessage{FromClient: fromClient, Text: true, Data: b})
+	}
+	mustWS(true, map[string]any{
+		"session_id": "conv-noreply",
+		"event": map[string]any{
+			"type": "response.create", "event_id": "evt_1",
+			"item": map[string]any{
+				"type": "message", "role": "user",
+				"x_grok": map[string]any{
+					"client_message_id": "c1",
+					"input_chunks": []any{
+						map[string]any{"text": map[string]any{"text": "hello"}},
+					},
+				},
+			},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-noreply",
+		"event": map[string]any{
+			"type": "response.created",
+			"response": map[string]any{"id": "ans-empty"},
+		},
+	})
+	// Metadata-only chunk: no answer text.
+	mustWS(false, map[string]any{
+		"session_id": "conv-noreply",
+		"event": map[string]any{
+			"type": "response.chunk", "response_id": "ans-empty",
+			"chunk": map[string]any{"metadata": map[string]any{"phase_index": 0}},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-noreply",
+		"event": map[string]any{
+			"type": "response.done",
+			"response": map[string]any{"id": "ans-empty", "status": "completed"},
+		},
+	})
+	if len(s.prompts) != 1 {
+		t.Fatalf("prompts %+v", s.prompts)
+	}
+	if len(s.replies) != 0 {
+		t.Fatalf("replies %+v", s.replies)
+	}
+	if len(s.unrecorded) != 1 || s.unrecorded[0] != adapter.WhyUnreadable {
+		t.Fatalf("unrecorded %+v", s.unrecorded)
+	}
+}
+
+func TestMGWNoiseFramesAreNotUnrecorded(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	f := a.Open(&proxy.Exchange{
+		ID: 52, Host: Host,
+		Peer:    proxy.Peer{Executable: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"},
+		Request: &http.Request{Method: http.MethodGet, URL: &url.URL{Path: mgwPath}},
+	})
+	mustWS := func(fromClient bool, v any) {
+		t.Helper()
+		b, _ := json.Marshal(v)
+		f.Message(proxy.WSMessage{FromClient: fromClient, Text: true, Data: b})
+	}
+	mustWS(true, map[string]any{
+		"session_id": "conv-noise",
+		"event":      map[string]any{"type": "ping"},
+	})
+	mustWS(true, map[string]any{
+		"session_id": "conv-noise",
+		"event":      map[string]any{"type": "presence.update", "status": "active"},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-noise",
+		"event": map[string]any{
+			"type": "response.chunk", "response_id": "unknown",
+			"chunk": map[string]any{"metadata": map[string]any{"phase_index": 0}},
+		},
+	})
+	mustWS(false, map[string]any{
+		"session_id": "conv-noise",
+		"event": map[string]any{
+			"type": "response.done",
+			"response": map[string]any{"id": "unknown"},
+		},
+	})
+	if len(s.unrecorded) != 0 || len(s.prompts) != 0 || len(s.replies) != 0 {
+		t.Fatalf("noise must not record: unrecorded=%v prompts=%v replies=%v", s.unrecorded, s.prompts, s.replies)
+	}
+}
+
 func TestJSONObjectsConcatenated(t *testing.T) {
 	var got []string
 	var j jsonObjects

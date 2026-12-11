@@ -29,7 +29,7 @@ Beacon treats every coding agent and chat app as an untrusted source of local ac
 
 ### Network proxy adapters (today)
 
-Claude, ChatGPT, Granola, Perplexity, Gemini, **Grok (`grok.com` → `grok_web` / `grok_desktop`)**. Opt-in apps are named with `--apps`; Claude/ChatGPT are defaults. Grok Bot.app agent traffic resolves to Cursor hosts and stays on harness `grok_bot` via OTLP — not decrypted by netd.
+Claude, ChatGPT, Granola, Perplexity, Gemini, **Grok (`grok.com` → `grok_web` / `grok_desktop`)**. Live grok.com chat is WebSocket `/ws/mgw/` (`response.create` + `response.chunk`); REST `/rest/app-chat/...` remains for fixtures. Opt-in apps are named with `--apps`; Claude/ChatGPT are defaults. Grok Bot.app agent traffic resolves to Cursor hosts and stays on harness `grok_bot` via OTLP — not decrypted by netd.
 
 ---
 

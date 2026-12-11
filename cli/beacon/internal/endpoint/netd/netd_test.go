@@ -921,7 +921,7 @@ func TestParseApps(t *testing.T) {
 		t.Fatalf("%v %v %v", got, err, HostsFor(got))
 	}
 	got, err = ParseApps([]string{"grok", "chatgpt"})
-	if err != nil || !slices.Equal(got, []string{"chatgpt", "grok"}) || !slices.Equal(HostsFor(got), []string{"chatgpt.com", "grok.com"}) {
+	if err != nil || !slices.Equal(got, []string{"chatgpt", "grok"}) || !slices.Equal(HostsFor(got), []string{"chatgpt.com", ".grok.com"}) {
 		t.Fatalf("%v %v %v", got, err, HostsFor(got))
 	}
 }

@@ -4,7 +4,6 @@ package grokfake
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -150,27 +149,6 @@ func (s *Server) Add(t Turn) {
 		s.byKey = map[string]Turn{}
 	}
 	s.byKey[t.Question] = t
-}
-
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	body, _ := readBody(r)
-	s.mu.Lock()
-	s.Bodies = append(s.Bodies, append([]byte(nil), body...))
-	s.mu.Unlock()
-
-	var req map[string]any
-	_ = json.Unmarshal(body, &req)
-	question, _ := req["message"].(string)
-	s.mu.Lock()
-	t, ok := s.byKey[question]
-	s.mu.Unlock()
-	if !ok {
-		http.Error(w, fmt.Sprintf("unknown question %q", question), http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(Stream(t)))
 }
 
 func readBody(r *http.Request) ([]byte, error) {

@@ -51,12 +51,13 @@ var Apps = []App{
 		Hosts:   []string{"gemini.google.com", "geminiweb-pa.clients6.google.com"},
 	},
 	{
-		// grok.com serves consumer chat. Grok Bot.app's agent traffic uses Cursor hosts
-		// (api2.cursor.sh) and is not decrypted here; a program inside Grok Bot.app that hits
-		// grok.com is still labeled grok_desktop.
+		// grok.com serves consumer chat. A leading-dot entry matches the apex and every host
+		// under it (www.grok.com, …) in the PAC and the proxy host list. Grok Bot.app's agent
+		// traffic uses Cursor hosts (api2.cursor.sh) and is not decrypted here; a program inside
+		// Grok Bot.app that hits grok.com is still labeled grok_desktop.
 		Name: "grok", Title: "Grok: grok.com in a browser",
 		Records: "prompts, reasoning when streamed, and replies",
-		Hosts:   []string{"grok.com"},
+		Hosts:   []string{".grok.com"},
 	},
 }
 

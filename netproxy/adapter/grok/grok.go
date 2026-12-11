@@ -1,12 +1,12 @@
 // Package grok reads Grok chats from grok.com traffic, as the site sends them to a browser (and
 // as the Grok Bot desktop app would if it used the same endpoints).
 //
-// A new chat is POST /rest/app-chat/conversations/new; a follow-up is
-// POST /rest/app-chat/conversations/{id}/responses. The request is JSON naming the prompt as
-// "message" (and optionally modeId). The answer streams as concatenated JSON objects (often
-// newline-delimited): conversation id, token deltas, optional thinking tokens, and a final
-// modelResponse with the full message, response id and model. Tokens and account fields on the
-// same traffic are never read.
+// Live chats use the WebSocket at /ws/mgw/: the client sends response.create with the prompt in
+// x_grok.input_chunks, and the server streams response.chunk (protobuf-JSON text) then
+// response.done. response.output_text.delta still works when present; response.output_text.done
+// fills the reply when no chunks arrived. An older HTTP path still works for fixtures:
+// POST /rest/app-chat/conversations/new and .../{id}/responses with a JSON "message" and a
+// concatenated-JSON answer stream.
 //
 // Grok Bot.app's cloud-agent traffic talks to Cursor hosts (api2.cursor.sh and friends), not these
 // paths; that surface stays on the existing grok_bot harness via Cursor's OTLP export.
@@ -35,13 +35,20 @@ import (
 )
 
 const (
-	// Host is the host grok.com chat is served from.
+	// Host is the apex host grok.com chat is served from. Subhosts under it (www.grok.com, …)
+	// are matched with MatchHost so a PAC entry of ".grok.com" still reaches this adapter.
 	Host = "grok.com"
 	// maxStream bounds a decoded answer stream.
 	maxStream = 16 << 20
 	// maxRequest bounds a prompt's request read after it was sent.
 	maxRequest = 8 << 20
 )
+
+// MatchHost reports whether host is grok.com or a host under it.
+func MatchHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return h == Host || strings.HasSuffix(h, "."+Host)
+}
 
 var (
 	newPath      = regexp.MustCompile(`^/rest/app-chat/conversations/new$`)
@@ -91,10 +98,13 @@ func Source(host string, peer proxy.Peer) adapter.Source {
 
 // Open returns the flow for an exchange this adapter reads, or nil.
 func (a *Adapter) Open(x *proxy.Exchange) proxy.Flow {
+	path := x.Request.URL.Path
+	if x.Request.Method == http.MethodGet && (path == mgwPath || path == "/ws/mgw" || strings.HasPrefix(path, "/ws/mgw")) {
+		return a.openMGW(x)
+	}
 	if x.Request.Method != http.MethodPost {
 		return nil
 	}
-	path := x.Request.URL.Path
 	switch {
 	case newPath.MatchString(path):
 		return &chatFlow{a: a, x: x, src: Source(x.Host, x.Peer)}

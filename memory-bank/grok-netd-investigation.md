@@ -22,31 +22,36 @@ Claude Code and Cursor IDE are **not** recorded by decrypting their agent APIs e
 
 ## 2. How grok.com works (wire shape)
 
-Observed / implemented shape for consumer chat:
+**Live (2026-12):** browser chat uses WebSocket `GET /ws/mgw/` (OpenAI-realtime-shaped + `x_grok`). The older REST `/rest/app-chat/conversations/{new,id/responses}` path is kept for fixtures and any remaining traffic.
 
-### Request
+### WebSocket `/ws/mgw/` (production)
+
+- **Prompt:** client `response.create` with `item.role=user` and `item.x_grok.input_chunks` (`[{"text":{"text":"..."}}]`); `session_id` / `x_grok.conversation_id` is the session.
+- **Bind:** server `response.created` → `response.id` pairs with the pending prompt.
+- **Stream:** server `response.chunk` with protobuf-JSON `chunk.text` and `channel`:
+  - `CHANNEL_ASSISTANT_RESPONSE` → answer text
+  - `CHANNEL_ASSISTANT_NOTETAKER_*` / thinking channels → reasoning
+  - `phase_marker`, `ui_layout`, `follow_up_suggestions` → ignored
+- **Finish:** `response.done` (and `response.persisted`). Live `response.output_text.done.text` is often empty; do not rely on it when chunks already filled the reply.
+- Older `response.output_text.delta` still works when present.
+- **Unrecorded:** a client `response.create` with `role=user` but no readable prompt text, or a bound turn that reaches `response.done` with no answer text, emits `proxy.chat_unrecorded` (`unreadable`). Ping/presence/metadata-only chunks do not.
+- **Tests:** unit + fuzz cover MGW frames; e2e `TestAMGWTurnBecomesBeaconEvents` drives `/ws/mgw/` through the real proxy (REST e2e remains for the legacy path).
+
+### REST (fixtures / legacy)
 
 - **New chat:** `POST /rest/app-chat/conversations/new`
 - **Follow-up:** `POST /rest/app-chat/conversations/{conversationId}/responses`
 - Body is JSON. Prompt field: `message`. Optional mode: `modeId` (also tolerate `modelName`).
 - Same request may carry account/SSO fields; the adapter **must not** copy those into events.
-
-### Response stream
-
-- Content-Type typically `application/json` or plain text (not necessarily SSE).
-- Body is **concatenated or newline-delimited JSON objects**.
-- Frames nest under `result`:
-  - `result.conversation.conversationId` — session id
-  - `result.response.token` (+ `isThinking`, `messageTag`) — streamed tokens
-  - `result.response.modelResponse` — finished reply: `message`, `responseId`, `model` / `modelName`
+- Response: concatenated JSON under `result` (`conversation.conversationId`, `response.token` / `modelResponse`).
 
 ### What Beacon records
 
 | Event | Source |
 |-------|--------|
-| `prompt.submitted` | Request `message` (after gate / response start) |
-| `agent.reasoning` | Accumulated thinking tokens when present |
-| `agent.message` | Final `modelResponse.message` (or token text if stream ends early) |
+| `prompt.submitted` | WS `response.create` input_chunks (or REST `message`) |
+| `agent.reasoning` | Thinking / notetaker chunk text when present |
+| `agent.message` | Accumulated `CHANNEL_ASSISTANT_RESPONSE` chunks (or REST `modelResponse`) |
 
 Provenance: `harness.collection_method=proxy`, `gen_ai.provider.name=xai`.
 

@@ -12,7 +12,7 @@ The [network proxy](/runtimes/network-proxy) records the apps an administrator c
 | [Granola](#granola) (opt-in): questions asked about a meeting in the meeting-notes app | `granola` | `granola` | Each question and answer, with the meeting's title, start time and participants. Never the transcript, summary or notes | `stream.api.granola.ai` |
 | [Perplexity](#perplexity) (opt-in): www.perplexity.ai in a browser | `perplexity` | `perplexity_web` | Questions, the web searches Perplexity ran for them, answers | `www.perplexity.ai` |
 | [Gemini](#gemini) (opt-in): gemini.google.com in a browser | `gemini` | `gemini_web` | Prompts and replies | `gemini.google.com`, `geminiweb-pa.clients6.google.com` |
-| [Grok](#grok) (opt-in): grok.com in a browser | `grok` | `grok_web` (`grok_desktop` if a program inside Grok Bot.app hits grok.com) | Prompts, reasoning when streamed, replies | `grok.com` |
+| [Grok](#grok) (opt-in): grok.com in a browser | `grok` | `grok_web` (`grok_desktop` if a program inside Grok Bot.app hits grok.com) | Prompts, reasoning when streamed, replies | `grok.com` and hosts under it (e.g. `www.grok.com`) |
 
 Claude and ChatGPT are recorded by default. Granola, Perplexity, Gemini, Grok, and any app added in a later release, are recorded only when `--apps` names them: there is no "all apps" choice, so an update never starts recording a new app on its own. To record every supported app:
 
@@ -75,7 +75,7 @@ gemini.google.com in a browser. Turn it on with `--apps claude,chatgpt,gemini`, 
 
 grok.com in a browser. Turn it on with `--apps claude,chatgpt,grok`, adding the apps you want.
 
-- **What is kept.** The prompt, reasoning tokens when the stream carries them, the model on the finished reply, and the reply. Account, SSO and other fields on the same traffic are never read.
+- **What is kept.** The prompt, reasoning tokens when the stream carries them, the model on the finished reply, and the reply (live chat is WebSocket `/ws/mgw/` on grok.com). Account, SSO and other fields on the same traffic are never read.
 - **Grok Bot.app.** The desktop app's cloud-agent traffic talks to Cursor hosts (`api2.cursor.sh` and friends), which `beacon-netd` does not decrypt. Those sessions stay on the existing `grok_bot` harness through Cursor's OTLP export. If a program inside Grok Bot.app does hit grok.com, it is labeled `grok_desktop`.
 - **Signed in.** grok.com chat needs an account; unsigned traffic that hits the signup wall is not a recorded turn.
 

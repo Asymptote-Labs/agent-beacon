@@ -279,18 +279,18 @@ type tap struct {
 
 func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 	var f proxy.Flow
-	switch x.Host {
-	case "claude.ai":
+	switch {
+	case x.Host == "claude.ai":
 		f = t.claude.Open(x)
-	case "chatgpt.com":
+	case x.Host == "chatgpt.com":
 		f = t.chatgpt.Open(x)
-	case granola.Host:
+	case x.Host == granola.Host:
 		f = t.granola.Open(x)
-	case perplexity.Host:
+	case x.Host == perplexity.Host:
 		f = t.perplexity.Open(x)
-	case gemini.Host, gemini.ChannelHost:
+	case x.Host == gemini.Host || x.Host == gemini.ChannelHost:
 		f = t.gemini.Open(x)
-	case grok.Host:
+	case grok.MatchHost(x.Host):
 		f = t.grok.Open(x)
 	}
 	if t.trace == nil {
@@ -307,18 +307,18 @@ func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 }
 
 func (t *tap) Bypassed(b proxy.Bypass) {
-	switch b.Host {
-	case "claude.ai":
+	switch {
+	case b.Host == "claude.ai":
 		t.events.Bypassed(claude.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
-	case "chatgpt.com":
+	case b.Host == "chatgpt.com":
 		t.events.Bypassed(chatgpt.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
-	case granola.Host:
+	case b.Host == granola.Host:
 		t.events.Bypassed(granola.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
-	case perplexity.Host:
+	case b.Host == perplexity.Host:
 		t.events.Bypassed(perplexity.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
-	case gemini.Host, gemini.ChannelHost:
+	case b.Host == gemini.Host || b.Host == gemini.ChannelHost:
 		t.events.Bypassed(gemini.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
-	case grok.Host:
+	case grok.MatchHost(b.Host):
 		t.events.Bypassed(grok.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
 	}
 	if t.trace != nil {
