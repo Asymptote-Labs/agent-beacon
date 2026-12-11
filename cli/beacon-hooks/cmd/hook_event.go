@@ -67,7 +67,7 @@ func emitEndpointEventWithFidelity(logger *logging.Logger, action, category, sev
 // path kept the raw payload for two runtimes and dropped it for the rest.
 func enrichHookEvent(event *asymptoteobserve.Event, input map[string]interface{}, platform, fallbackDir string) {
 	if key := rawPayloadKey(platform); key != "" {
-		raw := make(map[string]interface{}, len(event.Raw)+1)
+		raw := make(map[string]interface{}, len(event.Raw))
 		for k, v := range event.Raw {
 			raw[k] = v
 		}
