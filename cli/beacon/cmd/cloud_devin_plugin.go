@@ -246,7 +246,7 @@ if [ "${BEACON_ORIGIN:-}" != "cloud" ] || [ -z "${BEACON_CLOUD_GCS_BUCKET:-}${BE
     && [ -O /opt/.devin/.devin_secrets.sh ] && [ -r /opt/.devin/.devin_secrets.sh ]; then
     set +u
     # Dry-run in a subshell first: in non-interactive POSIX sh (dash), a parse
-    # or special-builtin error inside ` + "`" + `.` + "`" + ` exits 2 even with ` + "`" + `|| true` + "`" + `, which
+    # or special-builtin error inside `+"`"+`.`+"`"+` exits 2 even with `+"`"+`|| true`+"`"+`, which
     # would block PreToolUse instead of failing open.
     if ( . /opt/.devin/.devin_secrets.sh ) >/dev/null 2>&1; then
       # shellcheck disable=SC1091
