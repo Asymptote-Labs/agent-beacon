@@ -123,6 +123,21 @@ func TestScreenEndpointLineDropsDuplicates(t *testing.T) {
 			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.read"},"harness":{"name":"hermes"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
 			candidate: `{"timestamp":"2026-08-21T18:00:30Z","event":{"action":"file.read"},"harness":{"name":"kimi_code"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
 		},
+		// A runtime with no key contract -- VS Code Copilot running a Claude Code hook -- names
+		// the call it reports by its id as written, so an equal id settles it as one call however
+		// far apart the two installations write, as between two runtimes that have contracts.
+		{
+			name:      "a runtime with no key contract collapses on call ID",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"vscode_copilot"},"session":{"id":"s1"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:07Z","event":{"action":"command.executed"},"harness":{"name":"claude_code"},"session":{"id":"s1"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			want:      true,
+		},
+		// The other installation's runtime reuses its ids, so its side names no one call.
+		{
+			name:      "a runtime with no key contract against a reused call id",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.read"},"harness":{"name":"windsurf"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:30Z","event":{"action":"file.read"},"harness":{"name":"hermes"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+		},
 		// The same report sent again under a reused id is still the same report: path, instant
 		// and id all agree. An older install's plain devin is Devin CLI.
 		{

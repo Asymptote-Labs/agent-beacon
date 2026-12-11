@@ -127,7 +127,7 @@ func duplicateEndpointEvents(existing, candidate endpointDedupeEvent, effectiveW
 	// An equal call that names one call is the runtime's own statement that these two
 	// lines describe it, and it settles the question on its own: no window, because one
 	// installation can write seconds after the other. A reused id with no uid says no
-	// such thing: it names whichever call the runtime is on.
+	// such thing: it names whichever call the runtime is on (installCall).
 	if existing.call != "" && existing.call == candidate.call {
 		return true
 	}
@@ -192,7 +192,7 @@ func endpointDedupeCandidate(line []byte) (endpointDedupeEvent, bool) {
 		return endpointDedupeEvent{}, false
 	}
 	report := withCallUID(ToolCallID(&event), ToolCallUID(&event))
-	call := oneCall(&event)
+	call := installCall(&event)
 	// The key is what a call-keyed event.id names a report by (callKey) less the call: the
 	// session already scopes it to one conversation, so no workspace is part of it. A
 	// working directory or repository would only split two paths' reports of one call,

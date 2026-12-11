@@ -162,8 +162,8 @@ func contractOf(event *Event) actionContract {
 // Both are read as the written line presents them.
 //
 // It is the one reading of a call's identity: the action a report names (ActionOf), its call-keyed
-// event.id (callKey) and the writer's duplicate check (endpointDedupeCandidate) all take the call
-// from here, so no two of them can disagree about which call a line reports.
+// event.id (callKey) and the writer's duplicate check (installCall) all take the call from here,
+// so no two of them can disagree about which call a line reports.
 func (c actionContract) trustedCall(event *Event) (id, uid string) {
 	id = jsonFieldString(ToolCallID(event))
 	if id == "" || c.calls == callIDsNone || (c.excludeCall != nil && c.excludeCall(id)) {
@@ -210,6 +210,22 @@ func oneCall(event *Event) string {
 		return ""
 	}
 	return key
+}
+
+// installCall is the call a report names when the writer compares two installations' reports of
+// one session (duplicateEndpointEvents): oneCall for a runtime with a key contract, and for one
+// without, its call id as written.
+//
+// A runtime missing from actionContracts trusts no id for the action layer, where a key that
+// names two calls merges them and loses one. The comparison across installations is narrower: it
+// is scoped to one session reported under two runtime names, where an equal call id is the
+// runtime's own name for the call both wrote, and a missed match only leaves that call logged
+// twice. A runtime whose contract says its ids are reused still names no one call without a uid.
+func installCall(event *Event) string {
+	if _, known := actionContracts[EventHarness(event)]; known {
+		return oneCall(event)
+	}
+	return jsonFieldString(ToolCallID(event))
 }
 
 // ToolCallUIDFromEnvelope reads the uid naming one call, or one approval (approval), among those a
