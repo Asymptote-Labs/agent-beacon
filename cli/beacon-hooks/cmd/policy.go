@@ -304,10 +304,11 @@ func categoryForAction(action string) string {
 
 // event builds the asymptoteobserve.Event sent to the provider via a JSON
 // round-trip of the same field map the telemetry writer uses, so the provider
-// sees the same shape it would match in the runtime JSONL, with the action block
-// a writer stamps: the provider's decision names the call's action.id, the one
-// every capture path's report of the call carries. The candidate is still one
-// live report of a call that has not run, never merged with another path's.
+// sees the same shape it would match in the runtime JSONL, with the user and the
+// action block a writer stamps: the provider's decision names the call's
+// action.id, the one every capture path's report of the call carries, which is
+// scoped by that account. The candidate is still one live report of a call that
+// has not run, never merged with another path's.
 func (c policyCandidate) event() asymptoteobserve.Event {
 	envelope := map[string]interface{}{
 		"vendor":         "beacon",
@@ -326,6 +327,7 @@ func (c policyCandidate) event() asymptoteobserve.Event {
 			// observation for the action to be faithful to.
 			"collection_method": asymptoteobserve.CollectionMethodForPlatform(platformFlag),
 		},
+		"user": asymptoteobserve.ProcessUserMap(),
 	}
 	for key, value := range c.fields {
 		envelope[key] = value
