@@ -213,6 +213,12 @@ type sharePayload struct {
 // harness is the normalized runtime name a trace's summary carries.
 func (p sharePayload) harness() string { return p.Trace.Summary.Harness.Name }
 
+// traceIDs is every external id the session's trace may be under on beacon.sh: ExternalID, then
+// the ids an earlier share of the session may have used (earlierIDs).
+func (p sharePayload) traceIDs() []string {
+	return append([]string{p.ExternalID}, p.earlierIDs...)
+}
+
 func (o shareOptions) printOnly() bool { return o.print || o.dryRun }
 
 func runShare(cmd *cobra.Command) error {
@@ -492,7 +498,7 @@ func shareDirectory() (string, error) {
 // to, so a session shared before its runtime's name had one spelling goes on updating the trace it
 // was shared as. The caller lines a found trace up with this copy of the session (alignShare).
 func sharedTrace(ctx context.Context, client *account.ShareClient, payload sharePayload) (sharePayload, *asymptoteobserve.ShareTraceStateV1, bool, error) {
-	for _, id := range append([]string{payload.ExternalID}, payload.earlierIDs...) {
+	for _, id := range payload.traceIDs() {
 		state, found, err := client.GetTrace(ctx, id)
 		if err != nil {
 			return payload, nil, false, err
