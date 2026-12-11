@@ -277,9 +277,24 @@ const rememberedMCPToolRoutes = new Map<string, RememberedListing>()
 const deviceScheme = "xd://"
 
 // A device write that asks for documentation rather than making a call: an empty payload, `?`, or
-// `help`, as Oh My Pi's own HELP_CONTENT_RE in tools/xdev.ts tells them apart. The whitespace class
-// is spelled out because Go's `\s`, in the mapper's copy of this pattern, is ASCII-only.
-const deviceHelpContent = /^[\t\n\f\r ]*(?:\?|help)?[\t\n\f\r ]*$/i
+// `help`, as Oh My Pi's own HELP_CONTENT_RE in tools/xdev.ts tells them apart, whitespace around it
+// allowed. Only these five characters are whitespace here, because Go's `\s`, in the mapper's copy
+// of this pattern, is ASCII-only and excludes the vertical tab.
+//
+// It scans rather than matching the pattern: the payload is whatever the model wrote, and a
+// backtracking regex with whitespace runs on both sides of an optional word takes time quadratic in
+// a long run of whitespace, inside Oh My Pi's own process.
+const deviceHelpWhitespace = "\t\n\f\r "
+
+function isDeviceHelpContent(content: string): boolean {
+  let start = 0
+  let end = content.length
+  while (start < end && deviceHelpWhitespace.includes(content[start])) start++
+  while (end > start && deviceHelpWhitespace.includes(content[end - 1])) end--
+  if (end - start > 4) return false
+  const word = content.slice(start, end).toLowerCase()
+  return word === "" || word === "?" || word === "help"
+}
 
 // plainObject returns value when it is a JSON object -- not null, not an array -- the shape the
 // mapper's firstMap accepts, or undefined.
@@ -316,7 +331,7 @@ export function writtenDevice(event: OmpEvent): string | undefined {
   if (!device || device.includes("/")) return undefined
   const xdev = plainObject(plainObject(event.details)?.xdev)
   if (xdev) return xdev.mode === "execute" ? device : undefined
-  return deviceHelpContent.test(typeof args?.content === "string" ? args.content : "") ? undefined : device
+  return isDeviceHelpContent(typeof args?.content === "string" ? args.content : "") ? undefined : device
 }
 
 // isDeviceReReport reports whether a tool event is a device repeating the call a pending `write`

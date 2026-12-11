@@ -783,6 +783,14 @@ describe("beacon oh my pi extension", () => {
     }
   })
 
+  // The payload is model-written, and the help check runs on every device write inside Oh My Pi's
+  // own process, so a long run of whitespace before a call's payload must not stall it.
+  test("names a device behind a long run of whitespace without stalling", () => {
+    const content = "\t".repeat(200_000) + "{}"
+    const payload = { toolName: "write", input: { path: "xd://mcp__notes_read", content } }
+    expect(writtenDevice({ type: "tool_call", ...payload })).toBe("mcp__notes_read")
+  }, 1_000)
+
   // Event fields win over the lifted identity fields on a key collision, so a value Oh My Pi
   // reported is never overwritten by one Beacon derived. user_bash and user_python carry their own
   // cwd; the approval events carry their own sessionId.
