@@ -44,7 +44,7 @@ Two optional fields carry that context.
 | `otlp` | OpenTelemetry logs, traces, or metrics the runtime exported to Beacon's local collector |
 | `poll` | A periodic pull from a runtime's API, seen after the fact rather than as the agent works |
 | `gateway` | An LLM gateway or proxy in the path of the runtime's model calls, which sees each request and reply as it passes. Its `endpoint` is the gateway host, not the developer's machine |
-| `proxy` | `beacon-netd`, a proxy on the endpoint that reads a desktop app's or browser's chat from its own traffic to a listed AI host. Its `user` is the account that owns the app's connection. See [Claude desktop (network proxy)](/runtimes/network-proxy) |
+| `proxy` | `beacon-netd`, a proxy on the endpoint that reads a desktop app's or browser's chat from its own traffic to a listed AI host. Its `user` is the account that owns the app's connection. See [Network proxy](/runtimes/network-proxy) |
 
 `event.fidelity` describes the specific action on the event:
 

@@ -21,7 +21,7 @@ The **endpoint agent** is the local Beacon service and configuration managed by 
 
 ## Runtime surface
 
-A **runtime surface** is the telemetry interface exposed by an agent harness. Beacon supports different surfaces because each [agent harness](/runtimes) exposes activity differently, including local OpenTelemetry configuration, hook adapters, CI wrappers, cloud sandbox hooks, SDK instrumentation, admin-configured OpenTelemetry, and gateway-configured OTLP/HTTP export. See [Runtime Surface Overview](/runtimes).
+A **runtime surface** is the telemetry interface exposed by an agent harness. Beacon supports different surfaces because each [agent harness](/runtimes) exposes activity differently, including local OpenTelemetry configuration, hook adapters, managed plugins, session files, the network proxy, CI wrappers, cloud sandbox hooks, SDK instrumentation, admin-configured OpenTelemetry, and gateway-configured OTLP/HTTP export. See [How Beacon captures telemetry](/concepts/capture-methods) and the [Runtime Surface Overview](/runtimes).
 
 ## Agent harness
 
@@ -55,6 +55,10 @@ The **local collector** is Beacon's OpenTelemetry Collector pipeline on the endp
 ## Hooks
 
 **Hooks** are runtime-managed integration points that invoke Beacon's `beacon-hooks` adapter. Supported hook runtimes capture session, prompt, tool, command, approval, MCP-like, permission, and file edit events where those runtimes expose payloads.
+
+## Network proxy
+
+The **network proxy**, `beacon-netd`, records AI apps that offer no hooks, plugins or telemetry, such as the Claude and ChatGPT desktop apps and Granola. It reads each conversation from the app's own traffic to its vendor, decrypting only the hosts of the apps an administrator chose, and writes events marked `harness.collection_method=proxy`. It runs on macOS and Windows with a system install and is off until enabled. See [Network proxy](/runtimes/network-proxy).
 
 ## Endpoint event
 
