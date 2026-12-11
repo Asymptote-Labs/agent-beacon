@@ -356,7 +356,7 @@ func TestRepairInstalledEndpointUserConfigConfiguresNativeAndHooks(t *testing.T)
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = "claude,codex,cursor,gemini"
+	endpointOpts.userConfigHarnesses = "claude,codex,cursor,gemini"
 	endpointOpts.hookLevel = "user"
 	loadConfigForUserRepair = func(userMode bool, logPath string) endpointconfig.Config {
 		return endpointconfig.Default(userMode, logPath)
@@ -457,7 +457,7 @@ func TestRepairInstalledEndpointUserConfigAllowsNativeOnlyHarness(t *testing.T) 
 	home := t.TempDir()
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
-	endpointOpts.hookHarnesses = "gemini"
+	endpointOpts.userConfigHarnesses = "gemini"
 	stubConsoleUsers(t, consoleUserInfo{Username: "alice", HomeDir: home})
 	runHookRepairAsUser = func(info consoleUserInfo, args ...string) error {
 		t.Fatalf("native-only Gemini repair should not invoke hook repair, args=%v", args)
@@ -493,7 +493,7 @@ func TestRepairInstalledEndpointUserConfigHonorsHookOnlyAliases(t *testing.T) {
 	home := t.TempDir()
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
-	endpointOpts.hookHarnesses = "claude-hooks"
+	endpointOpts.userConfigHarnesses = "claude-hooks"
 	stubConsoleUsers(t, consoleUserInfo{Username: "alice", HomeDir: home})
 	var repairArgs []string
 	runHookRepairAsUser = func(info consoleUserInfo, args ...string) error {
@@ -2201,7 +2201,7 @@ func TestRepairInstalledEndpointUserConfigConfiguresEveryLoggedInUser(t *testing
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = ""
+	endpointOpts.userConfigHarnesses = ""
 	endpointOpts.hookLevel = "user"
 	loadConfigForUserRepair = func(userMode bool, logPath string) endpointconfig.Config {
 		return endpointconfig.Default(userMode, logPath)

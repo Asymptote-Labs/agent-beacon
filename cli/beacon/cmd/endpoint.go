@@ -24,6 +24,7 @@ var endpointOpts struct {
 	logPath                   string
 	harnesses                 string
 	hookHarnesses             string
+	userConfigHarnesses       string
 	configAccounts            []string
 	outputDir                 string
 	jsonOutput                bool
@@ -620,7 +621,7 @@ func init() {
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
-	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")
+	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointUserConfigRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
 	endpointUserConfigRepairInstalledCmd.Flags().StringArrayVar(&endpointOpts.configAccounts, "account", nil, "Configure this account instead of the logged-in users (repeatable; Linux and macOS only), for an account with no login session")
