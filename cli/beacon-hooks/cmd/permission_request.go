@@ -5,7 +5,6 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 var permissionRequestCmd = &cobra.Command{
@@ -32,11 +31,6 @@ func runPermissionRequest(cmd *cobra.Command, args []string) {
 	sessionID := resolveSessionID(input, platformFlag)
 	logger := newHookLogger("permission-request", platformFlag, sessionID)
 
-	if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePermissionRequest); denial != nil {
-		denial.emit()
-		return
-	}
-
 	// Devin CLI takes the default path at the bottom, for the Qwen reason in preToolResponse.
 	// Devin reads `{"decision":"approve"}` from a PermissionRequest hook as the answer to the
 	// question it was about to put to the operator, so a hook that printed it would not be
@@ -45,8 +39,7 @@ func runPermissionRequest(cmd *cobra.Command, args []string) {
 	// prints a decision only for the calls it means to approve and exits with no output for the
 	// rest, which is what the empty object says here: no opinion, ask the operator as usual. What
 	// Beacon saw is a request, so that is what it records; Devin does not report the operator's
-	// answer to a hook, and Beacon does not invent one. A policy provider's deny above is still a
-	// real answer and still reaches Devin. TestDevinPermissionRequestDoesNotApproveOnBehalfOfTheUser
+	// answer to a hook, and Beacon does not invent one. TestDevinPermissionRequestDoesNotApproveOnBehalfOfTheUser
 	// holds this in place.
 	if platformFlag == "hermes" {
 		emitHermesApproval(logger, input, sessionID)

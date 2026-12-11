@@ -114,7 +114,7 @@ Cortex Code has no `PostToolUseFailure` event. A failed call arrives as an ordin
 
 Beacon records no approval decisions for Cortex Code and does not synthesize any. `PreToolUse` fires before Cortex Code decides whether to ask, and `PermissionRequest` carries the request but not your answer.
 
-Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. On Cortex Code a provider deny is **exit code 2 with the reason on stderr**, in the pre-tool phase.
+Beacon never blocks or changes a tool call on Cortex Code.
 
 ## Data handling
 

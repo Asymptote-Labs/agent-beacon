@@ -236,7 +236,7 @@ OpenClaw genuinely does ask operators to approve tool calls, and exposes no hook
 Recording one as `approval.allowed` would put a machine's opinion into the field every approval detection reads as a human decision. They stay in `raw` with the rest of the tool result, where they are still searchable and cannot be mistaken for consent.
 </Warning>
 
-Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error.
+Beacon never blocks or changes a tool call on OpenClaw.
 
 ## What Beacon deliberately does not register
 

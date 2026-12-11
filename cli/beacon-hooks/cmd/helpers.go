@@ -18,14 +18,12 @@ import (
 var declaredPlatform string
 
 // duplicateCursorRun is set when this run is Cursor running Beacon's Claude Code hook for an event
-// Beacon's own Cursor hook records too. Such a run writes no events and consults no policy
-// provider; see cursorRecordsThisHook.
+// Beacon's own Cursor hook records too. Such a run writes no events; see cursorRecordsThisHook.
 var duplicateCursorRun bool
 
 // duplicateCortexRun is the Cortex Code counterpart: Cortex Code running Beacon's Claude Code hook
-// for an event Beacon's own Cortex Code hook records too. Like the Cursor case it writes no events
-// and consults no policy provider, so one tool call is never evaluated twice and a deny is never
-// raised by the run that leaves no record; see cortexRecordsThisHook.
+// for an event Beacon's own Cortex Code hook records too. Like the Cursor case it writes no events;
+// see cortexRecordsThisHook.
 var duplicateCortexRun bool
 
 // cursorDraftRun is set when this run is the Cursor desktop app running its session start hook for
@@ -592,4 +590,20 @@ func toolNameHasToken(name, token string) bool {
 		}
 	}
 	return false
+}
+
+// categoryForAction is the event category an action belongs to.
+func categoryForAction(action string) string {
+	switch {
+	case strings.HasPrefix(action, "command."):
+		return "command"
+	case strings.HasPrefix(action, "file."):
+		return "file"
+	case strings.HasPrefix(action, "mcp."):
+		return "mcp"
+	case strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy."):
+		return "approval"
+	default:
+		return "tool"
+	}
 }

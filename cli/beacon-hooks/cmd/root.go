@@ -68,8 +68,6 @@ func init() {
 // leave two ways to answer the same question during the transition. One source of truth is worth
 // more here than avoiding a Setenv in a process that exists for a few milliseconds and does one job.
 //
-// It also means a child process inherits them, which is what the policy provider subprocess relies on.
-//
 // A flag beats an inherited variable. Both can be present -- an already-installed POSIX hook carries
 // the env prefix, and a repair rewrites the command to use flags -- and when they disagree the flag
 // is the more specific statement of intent, because something wrote it into this exact command.

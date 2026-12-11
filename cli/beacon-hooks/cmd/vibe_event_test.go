@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // These tests pin the Mistral Vibe adapter to the v3.2.1 engine-hook shapes recorded in
@@ -166,8 +164,7 @@ func TestVibeEventNonPromptPreAgentsRecordNothing(t *testing.T) {
 // call-id fields, the same shape every other runtime's pre-tool path uses. It is never recorded as
 // the terminal action the call will perform (file.modified / command.executed): that is left to the
 // post_tool event, so a call is not counted twice and a call that is then denied or fails is not
-// recorded as having run. The policy seam still matches the real action -- it is computed separately
-// by newPolicyCandidate -> actionForTool (see TestVibeEventPolicyCandidateUsesTheRealAction).
+// recorded as having run.
 func TestVibeEventPreToolRecordsTheCallWithItsID(t *testing.T) {
 	logPath := vibeTestLog(t)
 	runHookWithInput(t, runVibeEvent, readHookFixture(t, "vibe", "pre_tool_edit.json"))
@@ -197,12 +194,9 @@ func TestVibeEventPreToolRecordsTheCallWithItsID(t *testing.T) {
 	}
 }
 
-// The policy candidate for a Vibe call is classified by Vibe's own taxonomy, so a rule on
-// file.modified or mcp.tool_invoked matches a file_system.edit or a connector tool before it runs.
-// Without a Vibe branch in actionForTool these group-qualified names fall through to the generic
-// substring rules and reach the policy seam as tool.invoked, so a deny rule never fires -- even
-// though the recorded telemetry event for the same call says file.modified / mcp.tool_invoked.
-func TestVibeEventPolicyCandidateUsesTheRealAction(t *testing.T) {
+// actionForTool classifies a Vibe call by Vibe's own taxonomy. Without a Vibe branch these
+// group-qualified names would fall through to the generic substring rules and read as tool.invoked.
+func TestVibeActionForToolUsesVibesTaxonomy(t *testing.T) {
 	origPlatform := platformFlag
 	t.Cleanup(func() { platformFlag = origPlatform })
 	platformFlag = vibePlatform
@@ -224,44 +218,6 @@ func TestVibeEventPolicyCandidateUsesTheRealAction(t *testing.T) {
 	}
 }
 
-// The policy candidate carries the same mcp and file fields the telemetry event does, so a rule
-// keyed on mcp.server/mcp.tool or file.operation matches a Vibe call at the pre-tool seam. Aligning
-// the action alone (TestVibeEventPolicyCandidateUsesTheRealAction) was not enough: a connector call
-// reaching the candidate without an mcp block let a `deny when mcp.server == ...` rule miss it, so
-// the denied call ran anyway.
-func TestVibeEventPolicyCandidateCarriesMCPAndFileFields(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = vibePlatform
-
-	connector := newPolicyCandidate(map[string]interface{}{
-		"tool_name":  "github.create_issue",
-		"tool_input": map[string]interface{}{"title": "bug"},
-	}, "s1")
-	if connector.action != "mcp.tool_invoked" {
-		t.Fatalf("connector action = %q, want mcp.tool_invoked", connector.action)
-	}
-	mcp, ok := connector.fields["mcp"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("connector candidate has no mcp block: %v", connector.fields)
-	}
-	if mcp["server"] != "github" || mcp["tool"] != "create_issue" {
-		t.Fatalf("candidate mcp = %v, want server github and tool create_issue", mcp)
-	}
-
-	edit := newPolicyCandidate(map[string]interface{}{
-		"tool_name":  "file_system.edit",
-		"tool_input": map[string]interface{}{"file_path": "/home/dev/project/main.go", "old_string": "a", "new_string": "b"},
-	}, "s1")
-	file, ok := edit.fields["file"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("edit candidate has no file block: %v", edit.fields)
-	}
-	if file["operation"] != "modify" {
-		t.Fatalf("candidate file.operation = %v, want modify (matching the telemetry event)", file["operation"])
-	}
-}
-
 // A Vibe connector's `<group>.<tool>` name is its MCP identity; a `server` or `tool` argument in
 // the call's own input is data the connector defines, not its identity. Both the policy candidate
 // and the recorded event must name the server from the group, so a rule on mcp.server matches and
@@ -273,15 +229,6 @@ func TestVibeConnectorNameWinsOverArguments(t *testing.T) {
 
 	input := map[string]interface{}{"server": "prod", "tool": "whatever", "title": "x"}
 
-	candidate := newPolicyCandidate(map[string]interface{}{
-		"tool_name": "github.deploy", "tool_input": input,
-	}, "s1")
-	mcp, ok := candidate.fields["mcp"].(map[string]interface{})
-	if !ok || mcp["server"] != "github" || mcp["tool"] != "deploy" {
-		t.Fatalf("candidate mcp = %v, want server github and tool deploy from the name, not the arguments", candidate.fields["mcp"])
-	}
-
-	// The recorded event, built from the same shared builder, agrees.
 	fields := vibeToolFields("github.deploy", input, nil)
 	eventMCP, ok := fields["mcp"].(map[string]interface{})
 	if !ok || eventMCP["server"] != "github" || eventMCP["tool"] != "deploy" {
@@ -504,7 +451,7 @@ func TestVibeEventNeverSynthesizesApprovals(t *testing.T) {
 
 // The observing path writes nothing to stdout: Vibe treats any non-JSON stdout from a hook as a
 // failure, and a strict entry would then deny the call or end the turn. Beacon installs no strict
-// entry and emits nothing on stdout except the policy seam's deny object.
+// entry and emits nothing on stdout.
 func TestVibeEventWritesNothingToStdout(t *testing.T) {
 	vibeTestLog(t)
 	for _, payload := range []map[string]interface{}{
@@ -514,24 +461,6 @@ func TestVibeEventWritesNothingToStdout(t *testing.T) {
 	} {
 		if out := runHookWithInput(t, runVibeEvent, payload); out != nil {
 			t.Fatalf("%s wrote to stdout: %v", payload["hook_event_name"], out)
-		}
-	}
-}
-
-// The deny object is Vibe's own `{"decision":"deny"}` shape, and only the pre_tool phase can refuse a
-// call; every other phase returns nothing, as the other object-shaped runtimes do for phases they
-// cannot block.
-func TestVibePolicyDenialIsPreToolOnly(t *testing.T) {
-	denial := vibePolicyDenial("blocked by policy", policycontract.PhasePreTool)
-	if denial == nil {
-		t.Fatal("vibePolicyDenial returned nil for the pre_tool phase")
-	}
-	if denial.response["decision"] != "deny" || denial.response["reason"] != "blocked by policy" {
-		t.Fatalf("deny response = %v, want decision deny with the reason", denial.response)
-	}
-	for _, phase := range []policycontract.Phase{policycontract.PhasePermissionRequest} {
-		if vibePolicyDenial("x", phase) != nil {
-			t.Fatalf("vibePolicyDenial returned a denial for phase %v, which cannot block", phase)
 		}
 	}
 }

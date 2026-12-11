@@ -20,8 +20,8 @@ const GrokName = groksession.Harness
 // reporting only the sync cursor would mark a machine with working hooks as disabled until someone
 // ran a sweep it does not need, and reporting only the hook file would hide a backfill-only setup.
 //
-// The hooks are the stronger signal and are checked first: they are live, they can participate in
-// the policy seam, and they cover sessions that are still open. Session sync is a poll path that
+// The hooks are the stronger signal and are checked first: they are live, and they cover sessions
+// that are still open. Session sync is a poll path that
 // sees records after the fact, so it is what discovery falls back to.
 func DiscoverGrok() Harness {
 	h := Harness{Name: GrokName, DisplayName: "Grok Build", Capability: "hooks+session_log"}

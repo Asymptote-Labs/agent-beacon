@@ -457,8 +457,8 @@ var reportedWriteFailures sync.Map
 // log and not enough for someone watching a hook fail: "read-only file system" from inside an
 // agent's sandbox reads like a broken disk, not like a runtime that confines its hooks.
 //
-// The exit status is deliberately not changed. Every hook path exits 0 (see the policy seam and
-// the per-runtime deny notes in cmd/policy.go), and on the Claude-shaped hook contract DeepSeek
+// The exit status is deliberately not changed. Every hook path exits 0, and on the Claude-shaped
+// hook contract DeepSeek
 // Harness and several others reproduce, exit 2 is a *block*: it would refuse the tool call, erase
 // the prompt, or -- on Stop -- keep the agent running, on every event, for as long as the log stays
 // unwritable. A telemetry write that failed must never become a control decision, so the failure is

@@ -142,7 +142,7 @@ Auggie names an MCP tool `<tool>_<server>`, and only the payload's `is_mcp_tool`
 
 Auggie fires no hook when it asks for permission, so Beacon records no approval decisions for Auggie and does not synthesize them from `PreToolUse`.
 
-When the optional [policy provider](/cli/hooks) denies a call, Beacon's `PreToolUse` hook exits 2 and writes the reason to stderr. Auggie blocks the tool on that.
+Beacon never blocks or changes a tool call on Auggie.
 
 Beacon writes nothing to stdout on Auggie. Auggie hands plain hook stdout to the session: as context on `SessionStart`, and as a message on the other events.
 

@@ -667,8 +667,7 @@ user-scope install keeps working inside a repository with hooks of its own.
 Kiro's hook contract is exit codes rather than response objects, so Beacon writes
 nothing to stdout there: on `SessionStart` and `UserPromptSubmit` Kiro adds a
 hook's stdout to the model's context, and an observing hook has nothing to say to
-the model. The one exception is the optional policy seam, whose deny is exit code
-2 with the reason on stderr -- Kiro's documented way to block a tool call.
+the model.
 
 The DeepSeek Harness integration is the one install that takes two files,
 because `dsh` reads no hooks file until something mounts a reader at it: the
@@ -729,9 +728,7 @@ writes above its block, and that is a reachable case rather than caution: Kimi
 Code's legacy migration from `kimi-cli` rewrites config.toml by serializing the
 merged config, keeping the `[[hooks]]` entries and dropping every comment. Beacon
 writes nothing to a Kimi Code hook's stdout, because on `UserPromptSubmit` a
-hook's stdout is appended to the model's context -- the optional policy seam
-denies with exit code 2 and the reason on stderr, which the runtime checks before
-it parses stdout at all. Kimi Code is one of the few runtimes that reports real
+hook's stdout is appended to the model's context. Kimi Code is one of the few runtimes that reports real
 operator approval decisions, over a `PermissionRequest`/`PermissionResult` pair;
 a deny raised while answering the second cannot take effect, because that event
 is observation-only, so the seam declines to raise one there rather than writing
@@ -748,7 +745,7 @@ run (`CORTEX_PROJECT_DIR` set, a `.json` transcript), records it as
 same subcommand. Beacon never registers `PermissionRequest` there: it carries no
 decision, and any hook for it turns off Cortex Code's headless auto-deny. Beacon
 writes nothing to a Cortex Code hook's stdout, which is added to the model's
-context; the policy seam denies with exit code 2. On Windows the hook command
+context. On Windows the hook command
 starts with PowerShell's call operator.
 
 The Auggie CLI integration merges its entries into the `hooks` object of
@@ -760,8 +757,7 @@ writer keeps every other key and every hook that is not Beacon's. Auggie reads
 a nested entry's timeout in milliseconds, so Beacon writes `30000`, and the
 prompt event is `PromptSubmit`. The tool hooks set `includeMCPMetadata` so MCP
 calls carry their server name. Beacon writes nothing to an Auggie hook's
-stdout, which Auggie hands to the session; the policy seam denies with exit
-code 2.
+stdout, which Auggie hands to the session.
 
 The Junie CLI integration merges its entries into the `hooks` object of
 Junie's own `$JUNIE_HOME/config.json` (default `~/.junie/config.json`), which
@@ -772,7 +768,7 @@ project's `.junie/config.json` as untrusted. Beacon never registers
 `PermissionRequest` there: on Junie a hook that exits 0 without a decision
 approves the action, so registering one would switch off every permission
 dialog. Beacon writes nothing to a Junie hook's stdout, because plain stdout is
-added to the model's context; the policy seam denies with exit code 2.
+added to the model's context.
 
 The Hermes Agent integration writes shell-hook entries into
 `~/.hermes/config.yaml`. Hermes prompts for first-use consent for each

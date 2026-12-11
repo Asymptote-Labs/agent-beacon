@@ -371,8 +371,7 @@ export function createBeaconPlugin() {
     }
     // Returns a promise that always resolves to undefined. OpenClaw reads a returned object on its
     // modify-kind hooks as a request to change behavior; returning nothing is what keeps this
-    // plugin an observer. Enforcement lives behind the policy provider seam in the hook adapter,
-    // not here.
+    // plugin an observer.
     return sendToBeacon(envelope).then(() => undefined)
   }
 

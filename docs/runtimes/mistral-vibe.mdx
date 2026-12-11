@@ -93,7 +93,7 @@ Vibe exposes nine lifecycle events. Beacon registers eight:
 | `post_llm` | `vibe-event` | 10 s |
 | `notification` | `vibe-event` | 10 s |
 
-Timeouts are **seconds**, and Vibe's own default is 60; Beacon writes explicit values as ceilings on a hang, not budgets. The two long ones flush closing telemetry; prompt submission can wait on the policy seam.
+Timeouts are **seconds**, and Vibe's own default is 60; Beacon writes explicit values as ceilings on a hang, not budgets. The long ones leave room for the closing events, which flush telemetry.
 
 **`pre_llm` is the one event Beacon does not register.** It fires before each model call and carries only the model name, which `post_llm` also carries alongside the usage that makes `post_llm` worth recording. Subscribing would spawn a process per model call to record nothing the turn does not already have.
 
@@ -173,7 +173,7 @@ Vibe counts its cached input inside `input_tokens`; `gen_ai.usage` keeps input a
 
 ### Enforcement
 
-Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. On Vibe a provider deny is the runtime's own deny shape — `{"decision":"deny","reason":"..."}` on stdout — and only the `pre_tool` phase can refuse a call; every other phase returns nothing, because Vibe blocks only there.
+Beacon never blocks or changes a tool call on Vibe.
 
 ## Data handling
 
@@ -182,7 +182,7 @@ Vibe content is handled like every other runtime. Prompts, tool arguments, comma
 Every event carries `harness.collection_method=hook` and `event.fidelity=observed`. Beacon preserves the verbatim payload under `raw.mistral_vibe`, which is where the fields with no first-class home — `source`, `reason`, `finish_reason`, `agent_name`, and `parent_session_id` — stay queryable. `raw` is dropped entirely by Metadata-only forwarding.
 
 <Note>
-**Beacon writes nothing to a Vibe hook's stdout.** Vibe treats any non-JSON stdout from a hook as a failure, and a strict entry would then deny the call or end the turn. Beacon installs no strict entry and emits nothing on stdout except the policy seam's deny object.
+**Beacon writes nothing to a Vibe hook's stdout.** Vibe treats any non-JSON stdout from a hook as a failure, and a strict entry would then deny the call or end the turn. Beacon installs no strict entry and emits nothing on stdout.
 </Note>
 
 ## Discovery and status

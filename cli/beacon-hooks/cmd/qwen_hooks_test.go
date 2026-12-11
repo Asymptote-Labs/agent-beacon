@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	hookconfig "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // Qwen Code's hook payloads are the Claude Code shape: snake_case base fields, `tool_name` /
@@ -81,57 +80,5 @@ func TestQwenPreToolDoesNotApproveOnBehalfOfTheUser(t *testing.T) {
 	}
 	if got := event["session"].(map[string]interface{})["working_directory"]; got != "/tmp/qwen-project" {
 		t.Fatalf("working_directory = %q, want /tmp/qwen-project", got)
-	}
-}
-
-// The policy seam is off by default and fails open, but when a provider does deny, the response has
-// to be the shape Qwen actually reads or the deny is silently dropped and the tool runs anyway.
-func TestQwenPolicyDenyUsesQwensPermissionDecisionShape(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = "qwen"
-
-	deny := policyDenyResponse("Security policy blocks database writes", policycontract.PhasePreTool)
-	if deny == nil {
-		t.Fatal("policyDenyResponse(qwen) = nil; a provider deny would be silently dropped and the tool would run")
-	}
-	specific, ok := deny["hookSpecificOutput"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("deny response = %#v, want hookSpecificOutput", deny)
-	}
-	if got := specific["hookEventName"]; got != "PreToolUse" {
-		t.Errorf("hookEventName = %q, want PreToolUse", got)
-	}
-	if got := specific["permissionDecision"]; got != "deny" {
-		t.Errorf("permissionDecision = %q, want deny", got)
-	}
-	// Qwen's contract marks permissionDecisionReason REQUIRED alongside the decision.
-	if got := specific["permissionDecisionReason"]; got != "Security policy blocks database writes" {
-		t.Errorf("permissionDecisionReason = %q, want the provider's reason", got)
-	}
-}
-
-// Qwen's PermissionRequest event reads `hookSpecificOutput.decision.behavior`, not
-// permissionDecision, so the PreToolUse object sent from the permission phase would be ignored and
-// the deny recorded as enforced would never take effect.
-func TestQwenPermissionRequestPolicyDenyUsesDecisionObject(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = "qwen"
-
-	deny := policyDenyResponse("Security policy blocks database writes", policycontract.PhasePermissionRequest)
-	specific, ok := deny["hookSpecificOutput"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("deny response = %#v, want hookSpecificOutput", deny)
-	}
-	if _, ok := specific["permissionDecision"]; ok {
-		t.Errorf("hookSpecificOutput = %#v carries the PreToolUse permissionDecision on PermissionRequest", specific)
-	}
-	decision, ok := specific["decision"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("hookSpecificOutput = %#v, want a decision object", specific)
-	}
-	if decision["behavior"] != "deny" || decision["message"] != "Security policy blocks database writes" {
-		t.Errorf("decision = %#v, want behavior=deny with the provider's reason as message", decision)
 	}
 }

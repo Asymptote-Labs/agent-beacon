@@ -325,8 +325,7 @@ func toolFieldsWithResponse(toolName string, toolInput, toolResponse map[string]
 	if command != "" {
 		// OpenHands file editors multiplex operations onto one tool name via a `command` argument
 		// that names the editor operation (view, str_replace, create), not a shell command.
-		// Promoting it into command.command would store an editor operation as shell execution and
-		// let the policy seam upgrade tool.invoked to command.executed.
+		// Promoting it into command.command would store an editor operation as shell execution.
 		// Kiro's write tool has the same shape for the same reason: its `command` argument may name
 		// an editor operation (create, str_replace, insert) rather than a shell command, because
 		// the tool descends from Amazon Q Developer CLI's multiplexed fs_write. Guarded on the
@@ -1205,9 +1204,8 @@ func actionForTool(hookEvent, toolName string, toolInput, toolResponse map[strin
 	if platformFlag == vibePlatform {
 		// Vibe's tool names are group-qualified (file_system.edit, file_system.write_file, and
 		// <group>.<tool> for a provided MCP/connector tool), so the generic substring rules below
-		// miss them and would hand the policy seam a tool.invoked for a write or an MCP call. Ask
-		// the adapter's own taxonomy -- the same one the recorded event uses -- so the policy
-		// candidate and the telemetry agree on the action for every built-in and connector name.
+		// miss them and would read a write or an MCP call as tool.invoked. Ask the adapter's own
+		// taxonomy, the same one the recorded event uses, for every built-in and connector name.
 		if action := vibeToolAction(toolName); action != "" {
 			return action
 		}

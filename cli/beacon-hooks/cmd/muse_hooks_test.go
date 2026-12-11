@@ -7,7 +7,6 @@ import (
 	"github.com/spf13/cobra"
 
 	hookconfig "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // Muse Code's hook payloads are the Claude Code shape: snake_case base fields, `tool_name` /
@@ -166,76 +165,6 @@ func TestMuseRawPayloadPreservesTheTurnID(t *testing.T) {
 	}
 	if got := leaf(event, "raw", "muse", "permission_mode"); got != "acceptEdits" {
 		t.Fatalf("raw.muse.permission_mode = %q, want acceptEdits", got)
-	}
-}
-
-// The policy seam is off by default and fails open, but when a provider does deny, the response has
-// to be the shape Muse reads or the deny is silently dropped and the tool runs anyway.
-//
-// Muse validates that hookSpecificOutput echoes the event that fired the hook, which is why this is
-// derived from the phase rather than hardcoded: Beacon binds each phase to a distinct Muse event in
-// the hooks file it writes, so a deny raised from the permission phase can be honored here, where
-// on Qwen it cannot.
-func TestMusePolicyDenyEchoesTheFiringEvent(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = "muse"
-
-	for phase, wantEvent := range map[policycontract.Phase]string{
-		policycontract.PhasePreTool:           "PreToolUse",
-		policycontract.PhasePermissionRequest: "PermissionRequest",
-	} {
-		deny := policyDenyResponse("Security policy blocks network installs", phase)
-		if deny == nil {
-			t.Fatalf("policyDenyResponse(muse, %v) = nil; a provider deny would be silently dropped", phase)
-		}
-		specific, ok := deny["hookSpecificOutput"].(map[string]interface{})
-		if !ok {
-			t.Fatalf("policyDenyResponse(muse, %v) = %#v, want a hookSpecificOutput object", phase, deny)
-		}
-		if got := specific["hookEventName"]; got != wantEvent {
-			t.Fatalf("hookEventName = %v, want %q -- Muse requires it to match the firing event", got, wantEvent)
-		}
-		if got := specific["permissionDecision"]; got != "deny" {
-			t.Fatalf("permissionDecision = %v, want deny", got)
-		}
-		if got := specific["permissionDecisionReason"]; got != "Security policy blocks network installs" {
-			t.Fatalf("permissionDecisionReason = %v, want the provider's reason", got)
-		}
-	}
-}
-
-// The deny must not use Muse's turn-cancelling shape.
-//
-// `{"decision":"block"}` is the one JSON shape measured to block on Muse -- but it was measured on
-// UserPromptSubmit, where blocking cancels the whole turn. Emitting it from a tool phase would
-// escalate "do not run this command" into "abandon what the user asked for", which is not what a
-// per-call policy deny means. The tool-family shape is used instead, and if that inference is wrong
-// the deny is ignored -- which is what returning nil would have done anyway.
-func TestMusePolicyDenyDoesNotCancelTheWholeTurn(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = "muse"
-
-	deny := policyDenyResponse("blocked", policycontract.PhasePreTool)
-	if got, ok := deny["decision"]; ok {
-		t.Fatalf("deny carried a top-level decision=%v; that is Muse's turn-cancelling shape, not a per-call deny", got)
-	}
-	if _, ok := deny["continue"]; ok {
-		t.Fatalf("deny carried a `continue` key: %#v", deny)
-	}
-}
-
-// Only the installed --platform spelling is wired. `muse-code` is a harness alias a person might
-// type at the CLI, not a value the hook binary is ever invoked with, and treating it as one here
-// would suggest a deny works on an invocation Beacon never produces.
-func TestMusePolicyDenyIsScopedToTheInstalledPlatformSpelling(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-
-	platformFlag = "muse-code"
-	if deny := policyDenyResponse("blocked", policycontract.PhasePreTool); deny != nil {
-		t.Fatalf("policyDenyResponse(muse-code) = %#v; only --platform muse is wired", deny)
 	}
 }
 

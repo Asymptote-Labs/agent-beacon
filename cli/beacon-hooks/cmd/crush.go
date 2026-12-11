@@ -12,7 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // Charm's Crush (github.com/charmbracelet/crush) hook adapter.
@@ -34,12 +33,9 @@ import (
 // prompt, `context` is appended to the model's context, `updated_input` rewrites the call. Exit
 // code 2 denies with stderr as the reason, and exit code 49 halts the whole turn. So this command
 // writes nothing to stdout at all (runCrushEvent points os.Stdout at stderr for its whole run, so
-// not even shared code can print there), exits 0 on every path including internal errors, and
-// exits 2 only when the optional policy provider denies a PreToolUse. It never exits 49.
+// not even shared code can print there) and exits 0 on every path, internal errors included. It
+// never exits 2 or 49.
 const crushPlatform = "crush"
-
-// crushBlockExitCode is Crush's deny status: the call is refused and stderr is the reason.
-const crushBlockExitCode = 2
 
 var crushEventCmd = &cobra.Command{
 	Use:   "crush-event",
@@ -150,12 +146,6 @@ func handleCrushEvent() {
 	}
 	logger := newHookLogger("crush-event", crushPlatform, sessionID)
 
-	if event == "PreToolUse" {
-		if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePreTool); denial != nil {
-			denial.emit()
-			return
-		}
-	}
 	for _, ev := range crushEndpointEvents(event, payload, input, sessionID) {
 		emitHookEvent(logger, ev.action, ev.category, ev.severity, ev.message, input, ev.fields)
 	}
@@ -258,15 +248,6 @@ func isCrushHashSegment(s string) bool {
 		}
 	}
 	return true
-}
-
-// crushPolicyDenial is the seam's deny on Crush: exit 2 with the reason on stderr, PreToolUse only.
-// PermissionRequest is observe-only on Crush, so a deny there would be recorded but not enforced.
-func crushPolicyDenial(reason string, phase policycontract.Phase) *policyDenial {
-	if phase != policycontract.PhasePreTool {
-		return nil
-	}
-	return &policyDenial{exitCode: crushBlockExitCode, stderr: reason}
 }
 
 // crushToolFields builds the shared tool fields and then corrects what the shared readers guess
@@ -489,16 +470,4 @@ func crushToolAction(kind crushToolKind, fields map[string]interface{}) string {
 		return "mcp.tool_invoked"
 	}
 	return ""
-}
-
-// crushPolicyFields classifies a PreToolUse call for the policy seam with the reader the telemetry
-// uses, so a rule on file.read, file.modified, mcp.* or an absolute file.path sees the same call
-// the recorded event describes. A call nothing more specific fits is a tool.invoked.
-func crushPolicyFields(toolName string, toolInput map[string]interface{}, cwd string) (map[string]interface{}, string) {
-	fields, kind := crushToolFields(crushPayload{ToolName: toolName, ToolInput: toolInput, Cwd: cwd}, nil)
-	action := crushToolAction(kind, fields)
-	if action == "" {
-		action = "tool.invoked"
-	}
-	return fields, action
 }

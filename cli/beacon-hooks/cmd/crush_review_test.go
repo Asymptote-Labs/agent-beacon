@@ -111,50 +111,6 @@ func TestCrushJoinPathKeepsTheCwdForm(t *testing.T) {
 	}
 }
 
-// The policy candidate is what a provider is asked about, so it must classify the call the way
-// the recorded event does: the file action, the cwd-resolved path, and the MCP server and tool.
-func TestCrushPolicyCandidateMatchesTheTelemetry(t *testing.T) {
-	saved := platformFlag
-	t.Cleanup(func() { platformFlag = saved })
-	platformFlag = crushPlatform
-
-	candidate := func(tool string, toolInput map[string]interface{}) policyCandidate {
-		return newPolicyCandidate(map[string]interface{}{
-			"hook_event_name": "PreToolUse", "session_id": "crush-1", "cwd": "/work/project",
-			"tool_name": tool, "tool_input": toolInput,
-		}, "crush-1")
-	}
-	for _, tc := range []struct {
-		tool, action, path string
-	}{
-		{"view", "file.read", "/work/project/README.md"},
-		{"edit", "file.modified", "/work/project/README.md"},
-		{"multiedit", "file.modified", "/work/project/README.md"},
-		{"write", "file.modified", "/work/project/README.md"},
-		{"download", "file.modified", "/work/project/README.md"},
-		{"lsp_replace_symbol", "file.modified", "/work/project/README.md"},
-	} {
-		c := candidate(tc.tool, map[string]interface{}{"file_path": "README.md"})
-		if c.action != tc.action || c.category != "file" {
-			t.Errorf("%s: candidate = %s/%s, want %s/file", tc.tool, c.action, c.category, tc.action)
-		}
-		if got := leaf(c.fields, "file", "path"); got != tc.path {
-			t.Errorf("%s: candidate file.path = %q, want %q", tc.tool, got, tc.path)
-		}
-	}
-
-	if c := candidate("bash", map[string]interface{}{"command": "rm -rf build"}); c.action != "command.executed" || leaf(c.fields, "command", "command") != "rm -rf build" {
-		t.Errorf("bash: candidate = %s %v", c.action, c.fields["command"])
-	}
-	c := candidate("mcp__github__create_issue", map[string]interface{}{"server": "prod", "title": "x"})
-	if c.action != "mcp.tool_invoked" || leaf(c.fields, "mcp", "server") != "github" || leaf(c.fields, "mcp", "tool") != "create_issue" {
-		t.Errorf("mcp: candidate = %s %v", c.action, c.fields["mcp"])
-	}
-	if c := candidate("job_output", map[string]interface{}{"command": "words"}); c.action != "tool.invoked" {
-		t.Errorf("job_output: candidate action = %q, want tool.invoked", c.action)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Subprocess: the real binary, the real stdout.
 // ---------------------------------------------------------------------------
@@ -305,26 +261,6 @@ func requireCrushActions(t *testing.T, fixture string, got []string) {
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("%s wrote %v, want %v", fixture, got, want)
-	}
-}
-
-func TestCrushBinaryPolicyDenyExitsTwo(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the test policy provider is a shell script")
-	}
-	if testing.Short() {
-		t.Skip("builds the binary")
-	}
-	bin := buildCrushTestBinary(t)
-	env, _ := crushSubprocessEnv(t)
-	provider := filepath.Join(t.TempDir(), "provider.sh")
-	if err := os.WriteFile(provider, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s' "+shellQuote(denyResponse)+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env = append(env, "BEACON_POLICY_PROVIDER="+provider)
-	stdout, stderr, code := runCrushBinary(t, bin, crushFixtureBytes(t, "pre_tool_use_bash"), env)
-	if code != crushBlockExitCode || stdout != "" || !strings.Contains(stderr, "blocked by test") {
-		t.Fatalf("exit = %d, stdout = %q, stderr = %q; want 2, nothing, the reason", code, stdout, stderr)
 	}
 }
 

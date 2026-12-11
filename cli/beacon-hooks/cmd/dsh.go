@@ -22,7 +22,7 @@ import (
 //	 "agent_id": "...", "agent_type": "general-purpose", "stop_hook_active": false}
 //
 // dsh therefore rides the shared subcommands, the way Kiro and OpenHands do and for the same
-// reason: the shared path already carries log rotation, session state, the policy seam, content
+// reason: the shared path already carries log rotation, session state, content
 // retention and the tool call id, and a second implementation of those is the thing that drifts.
 // There is no envelope reader in this file, because there is nothing to translate -- `session_id`,
 // `cwd`, `prompt`, `tool_use_id` and the subagent pair all resolve through the shared default
@@ -209,8 +209,7 @@ var dshToolKinds = map[string]dshToolKind{
 // This set has a second job, and it is the one that would bite: `command` is also the argument name
 // dsh's bash and pwsh tools use for the command line. Without knowing that an editor call's
 // `command` names an operation rather than a shell command, the shared field extraction would write
-// "str_replace" into command.command and let the policy seam upgrade the call from tool.invoked to
-// command.executed. That is the OpenHands `file_editor` defect and the Kiro `fs_write` defect,
+// "str_replace" into command.command, recording an editor operation as a shell command. That is the OpenHands `file_editor` defect and the Kiro `fs_write` defect,
 // guarded the same way.
 var dshEditorCommands = map[string]bool{
 	"view":        true,

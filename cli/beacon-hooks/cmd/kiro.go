@@ -19,7 +19,7 @@ import (
 //	 "prompt": "...", "assistant_response": "..."}
 //
 // So Kiro rides the shared subcommands, the way OpenHands does and for the same reason: the shared
-// path already carries log rotation, session state, the policy seam,
+// path already carries log rotation, session state,
 // content retention and the tool call id, and a second implementation of those would be the thing
 // that drifts. There is not one envelope reader in this file, because there is nothing to
 // translate -- `session_id`, `cwd` and `prompt` all resolve through the shared default cases.
@@ -168,8 +168,7 @@ var kiroToolKinds = map[string]kiroToolKind{
 // This set has a second job, and it is the one that would bite: `command` is also the argument
 // name Kiro's shell tool uses for the command line. Without knowing that a write's `command` names
 // an operation rather than a shell command, the shared field extraction would write "str_replace"
-// into command.command and let the policy seam upgrade the call from tool.invoked to
-// command.executed. That is the OpenHands `file_editor` defect exactly, guarded the same way.
+// into command.command, recording an editor operation as a shell command. That is the OpenHands `file_editor` defect exactly, guarded the same way.
 var kiroWriteCommands = map[string]bool{
 	"create":      true,
 	"str_replace": true,
@@ -226,21 +225,16 @@ const kiroMCPToolPrefix = "@"
 // contract does parse stdout as a response object -- that is how a `permissionDecision` deny is
 // spelled -- but on UserPromptSubmit a hook that exits 0 also has its raw stdout appended to the
 // model's context, wrapped in a `<hook_result>` element. So the `{}` these commands finish with
-// would be pasted in front of the model once per prompt. Silence costs Beacon nothing there
-// because the deny shape it needs on Kimi Code is an exit code rather than an object, which is
-// checked before stdout is read at all; see kimiPolicyDenial.
+// would be pasted in front of the model once per prompt.
 //
 // Junie CLI is another. Its runner appends a hook's plain stdout to the model's context on
-// PreToolUse, PostToolUse and UserPromptSubmit, and its deny is exit code 2, read whatever stdout
-// says; see juniePolicyDenial.
+// PreToolUse, PostToolUse and UserPromptSubmit.
 //
 // Cortex Code is another. It appends a hook's plain stdout to the model's context on
-// UserPromptSubmit and SessionStart, reads the first `{...}` anywhere in stdout as a decision, and
-// takes exit code 2 as its deny; see cortexPolicyDenial.
+// UserPromptSubmit and SessionStart, and reads the first `{...}` anywhere in stdout as a decision.
 //
 // Auggie is another. A hook's plain stdout becomes `additionalContext` on SessionStart and is
-// shown to the user as a hook message on the other events, and its PreToolUse deny is exit code 2;
-// see auggiePolicyDenial.
+// shown to the user as a hook message on the other events.
 func hookStdoutIsConsumedAsAgentContext(platform string) bool {
 	return platform == kiroPlatform || platform == kimiPlatform || platform == cortexPlatform || platform == auggiePlatform ||
 		platform == juniePlatform || platform == crushPlatform
@@ -623,12 +617,3 @@ func kiroEditPath(toolInput, toolResponse map[string]interface{}) string {
 	}
 	return kiroToolPath(toolInput)
 }
-
-// kiroBlockExitCode is the status a Kiro hook exits with to block the event that fired it.
-//
-// Two, and only two. Kiro documents exit 0 as success and exit 2 as a block on the three
-// blockable triggers -- PreToolUse, UserPromptSubmit, PreTaskExec -- with STDERR returned to the
-// agent as the reason. Every other non-zero code is an error: the operator sees a warning and the
-// call proceeds. So a hook that failed and a hook that denied are distinguished by this number
-// alone, which is why Beacon exits 0 on every path except a policy deny.
-const kiroBlockExitCode = 2

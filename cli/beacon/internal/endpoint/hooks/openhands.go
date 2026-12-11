@@ -63,8 +63,8 @@ const openHandsAllToolsMatcher = "*"
 // rather than the inherited default because 60 seconds is a long time to hold an agent turn for a
 // telemetry hook that finishes in milliseconds -- these are ceilings on a hang, not budgets.
 //
-// The two long ones are long for a reason: prompt submission can wait on the policy seam, and the
-// closing events flush cloud telemetry, which has a ten-second timeout of its own.
+// The long ones leave room for the closing events, which flush cloud telemetry with a ten-second
+// timeout of its own.
 const (
 	openHandsSessionStartTimeoutSeconds = 10
 	openHandsPromptSubmitTimeoutSeconds = 30
@@ -128,9 +128,8 @@ type openHandsHookGroup struct {
 //
 // `type` and `command` are the contract; `name` is the marker; `timeout` is the ceiling. The
 // remaining accepted fields belong to hook types Beacon does not use -- prompt, system_prompt,
-// tools, max_iterations -- and `async` is deliberately absent: an async hook is fire-and-forget
-// with its stdout discarded, which would make the policy seam's deny unreachable on the one event
-// that can block.
+// tools, max_iterations -- and `async` is deliberately absent, so each event is written before the
+// agent moves on.
 type openHandsHookRef struct {
 	Type    string `json:"type"`
 	Name    string `json:"name,omitempty"`

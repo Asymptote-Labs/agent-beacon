@@ -81,9 +81,8 @@ const vibeManagedComment = "# Beacon endpoint telemetry. Managed by `beacon endp
 //
 // Stated at the value rather than inherited because the same `timeout` field means milliseconds on
 // some runtimes and seconds here, and these are ceilings on a hang rather than budgets -- a
-// telemetry hook finishes in milliseconds. The two long ones are long because the closing events
-// flush cloud telemetry, which has a ten-second timeout of its own, and prompt submission can wait
-// on the policy seam.
+// telemetry hook finishes in milliseconds. The long ones leave room for the closing events, which
+// flush cloud telemetry with a ten-second timeout of its own.
 const (
 	vibeSessionStartTimeoutSeconds = 10
 	vibePromptTimeoutSeconds       = 30

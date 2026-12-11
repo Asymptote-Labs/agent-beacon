@@ -216,12 +216,11 @@ func TestClaudeHookRunByGrokCountsProjectFileOnlyWhenTrusted(t *testing.T) {
 	}
 }
 
-// The Claude Code copy of a call Beacon's Grok hook also sees must not ask the policy provider: it
-// would be asked twice for one call, and a deny there would block the call from the run that
-// records nothing. Without Beacon's Grok hook, the Claude Code copy is the only run and enforces.
-func TestDuplicateGrokRunDoesNotAskThePolicyProvider(t *testing.T) {
+// The Claude Code copy of a call Beacon's Grok hook also sees records nothing. Without Beacon's
+// Grok hook, the Claude Code copy is the only run and records the call.
+func TestDuplicateGrokRunRecordsNothing(t *testing.T) {
 	setupGrok := func(t *testing.T, withGrokHooks bool) string {
-		logPath := setupPolicyTest(t, "claude", denyResponse)
+		logPath := setupHookLog(t, "claude")
 		hookCommand = "pre-tool"
 		grokHome := filepath.Join(t.TempDir(), "grok-home")
 		original := grokHomeDir
@@ -247,20 +246,17 @@ func TestDuplicateGrokRunDoesNotAskThePolicyProvider(t *testing.T) {
 
 	t.Run("duplicate", func(t *testing.T) {
 		logPath := setupGrok(t, true)
-		if out := runHookWithInput(t, runPreTool, call); out["decision"] == "deny" {
-			t.Fatalf("duplicate run replied %#v; it must neither decide nor block", out)
-		}
+		runHookWithInput(t, runPreTool, call)
 		if n := countEndpointEvents(t, logPath); n != 0 {
 			t.Fatalf("duplicate run wrote %d events, want 0", n)
 		}
 	})
 	t.Run("only run", func(t *testing.T) {
 		logPath := setupGrok(t, false)
-		// Relabelled grok, the deny takes Grok's shape: `decision: deny` on stdout.
-		if out := runHookWithInput(t, runPreTool, call); out["decision"] != "deny" {
-			t.Fatalf("the only run replied %#v, want the provider's deny as decision: deny", out)
+		runHookWithInput(t, runPreTool, call)
+		if n := countEndpointEvents(t, logPath); n == 0 {
+			t.Fatal("the only run wrote no events, want the call recorded")
 		}
-		assertDenialEvent(t, logPath)
 	})
 }
 

@@ -275,8 +275,7 @@ export function createBeaconExtension() {
         // Every handler returns undefined. Beacon observes; it never blocks a tool call, patches a
         // tool's arguments, rewrites a prompt, transforms input, or replaces a message. Senpi reads
         // a returned object as a request to change behavior on several of these events, so
-        // returning nothing is what keeps this extension an observer. Enforcement lives behind the
-        // policy provider seam in the hook adapter, not here.
+        // returning nothing is what keeps this extension an observer.
         pi.on(name, forward)
       }
     },

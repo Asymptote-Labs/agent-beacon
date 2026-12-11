@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // DeepSeek Harness hook payloads, reproduced rather than approximated.
@@ -245,8 +243,7 @@ func TestDshUnknownToolsFallThrough(t *testing.T) {
 
 // The defect this guard exists for. `str_replace_editor` names its operation `command`, which is
 // also what bash and pwsh name their command line -- so without the guard the shared field
-// extraction writes "str_replace" into command.command, and the policy seam then sees a tool.invoked
-// upgraded to a command execution whose command is an editor verb.
+// extraction writes "str_replace" into command.command, recording an editor verb as a shell command.
 func TestDshEditorCommandIsNotRecordedAsAShellCommand(t *testing.T) {
 	logPath := dshTestSetup(t)
 
@@ -616,59 +613,6 @@ func TestDshSubagentLifecycleResolvesThroughTheSharedReaders(t *testing.T) {
 				t.Fatalf("raw.subagent.type = %q, want general-purpose", got)
 			}
 		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Policy seam
-// ---------------------------------------------------------------------------
-
-// The deny shape the bridge actually reads. `hookEventName` must equal the firing event or the
-// whole hookSpecificOutput block is discarded -- the bridge passes the point name as
-// expectedEventName precisely to stop a hook answering for an event that is not running.
-func TestDshPolicyDenyUsesTheShapeTheBridgeReads(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = dshPlatform
-
-	response := policyDenyResponse("blocked by policy", policycontract.PhasePreTool)
-	if response == nil {
-		t.Fatal("policyDenyResponse returned nil; dsh has a confirmed deny shape")
-	}
-	hso, ok := response["hookSpecificOutput"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("response = %#v, want a hookSpecificOutput block", response)
-	}
-	if hso["hookEventName"] != "PreToolUse" {
-		t.Fatalf("hookEventName = %#v; a mismatched discriminator makes the bridge discard the "+
-			"whole block", hso["hookEventName"])
-	}
-	if hso["permissionDecision"] != "deny" {
-		t.Fatalf("permissionDecision = %#v, want deny", hso["permissionDecision"])
-	}
-	if hso["permissionDecisionReason"] != "blocked by policy" {
-		t.Fatalf("permissionDecisionReason = %#v, want the provider's reason", hso["permissionDecisionReason"])
-	}
-}
-
-// dsh blocks with a response object, not with an exit code. A policyDenial carrying an exit code
-// is Kiro's shape and would be a silent no-op here: the bridge treats exit 2 as a block with
-// stderr as the reason, but Beacon exits 0 on every path, so the object is the only shape that
-// works.
-func TestDshPolicyDenyIsAnObjectNotAnExitCode(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = dshPlatform
-
-	denial := policyDenyFor("blocked by policy", policycontract.PhasePreTool)
-	if denial == nil {
-		t.Fatal("policyDenyFor returned nil")
-	}
-	if denial.response == nil {
-		t.Fatalf("denial = %#v, want a stdout response object", denial)
-	}
-	if denial.exitCode != 0 {
-		t.Fatalf("denial.exitCode = %d; dsh blocks with an object, not an exit status", denial.exitCode)
 	}
 }
 

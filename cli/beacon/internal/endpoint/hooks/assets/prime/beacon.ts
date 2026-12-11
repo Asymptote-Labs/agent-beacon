@@ -280,8 +280,7 @@ export function createBeaconExtension() {
         // reads a returned object as a request to change behavior -- `{ block: true }` on
         // tool_call, `{ action: "transform" }` on input, `{ content }` on tool_result,
         // `{ operations }` or `{ result }` on user_bash, `{ message }` on message_end -- so
-        // returning nothing is what keeps this extension an observer. Enforcement lives behind the
-        // policy provider seam in the hook adapter, not here.
+        // returning nothing is what keeps this extension an observer.
         pi.on(name, forward)
       }
     },
