@@ -80,11 +80,23 @@ func TestForwarderConfigDeliversThroughRealVector(t *testing.T) {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(state, configFileName)
-	if err := os.WriteFile(configPath, []byte(renderForwarderConfig(render)), 0o600); err != nil {
+	// The shipped pack uses a 30s batch timeout so production fleets send larger requests; this
+	// test writes 5-20 lines four times, so waiting 30s per phase would add ~2 minutes of idle
+	// sleep. Validate the real rendered config as shipped, then run Vector with a 1s batch timeout
+	// so every delivery, retry, rotation and restart still goes through the real sink immediately.
+	rendered := renderForwarderConfig(render)
+	if !strings.Contains(rendered, "timeout_secs = 30\n") {
+		t.Fatal("rendered Sentinel config no longer contains expected default timeout_secs = 30")
+	}
+	if err := os.WriteFile(configPath, []byte(rendered), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command(vectorBin, "validate", "--skip-healthchecks", configPath).CombinedOutput(); err != nil {
 		t.Fatalf("vector validate: %v\n%s", err, out)
+	}
+	fastConfig := strings.Replace(rendered, "timeout_secs = 30\n", "timeout_secs = 1\n", 1)
+	if err := os.WriteFile(configPath, []byte(fastConfig), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	log := &testLog{t: t, path: settings.LogPath}
