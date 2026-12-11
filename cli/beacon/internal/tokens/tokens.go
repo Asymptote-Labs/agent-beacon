@@ -467,7 +467,7 @@ func sessionUserContexts(events []schema.Event) sessionUserIndex {
 func endpointKey(event schema.Event) endpointContextKey {
 	return endpointContextKey{
 		endpoint: strings.ToLower(strings.TrimSpace(event.Endpoint.Hostname)),
-		harness:  strings.ToLower(strings.TrimSpace(event.Harness.Name)),
+		harness:  asymptoteobserve.EventHarness(&event),
 	}
 }
 
@@ -540,6 +540,14 @@ func (index sessionModelIndex) modelAt(key sessionContextKey, order int) string 
 	return ""
 }
 
+// CarriesUsage reports whether event takes part in Aggregate as a usage event: it reports spend or
+// context occupancy (gen_ai.usage or gen_ai.context). A set of events' totals depend on these
+// events and on the earliest start of each live-capture key (LiveCaptureKey) and on nothing else,
+// so a reader keeping a running total recounts only when one of the two changes.
+func CarriesUsage(event schema.Event) bool {
+	return event.GenAI != nil && (event.GenAI.Usage != nil || event.GenAI.Context != nil)
+}
+
 func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []*usageEvent {
 	sessionModels := sessionModelDeclarations(events)
 	var out []*usageEvent
@@ -548,7 +556,7 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 		// reporting spend -- Qwen Code does exactly that -- and those events carry the whole of
 		// its context utilization. Gating on usage alone dropped them before they reached the
 		// utilization report, which is the one place they belong.
-		if event.GenAI == nil || (event.GenAI.Usage == nil && event.GenAI.Context == nil) {
+		if !CarriesUsage(event) {
 			continue
 		}
 		usage := event.GenAI.Usage
@@ -560,7 +568,7 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 			action:   event.Event.Action,
 			name:     event.Message,
 			endpoint: event.Endpoint.Hostname,
-			harness:  event.Harness.Name,
+			harness:  asymptoteobserve.EventHarness(&event),
 			user:     userKey(event.User),
 			// Canonicalized on the way in, so every consumer downstream -- the by-model rollup,
 			// utilization, the coverage join, the Codex span preference that keys on model --
@@ -790,7 +798,7 @@ func LiveCaptureKey(event schema.Event) (string, time.Time, bool) {
 	if !isLiveCollectionMethod(method) || event.Session == nil {
 		return "", time.Time{}, false
 	}
-	scope, ok := liveScopeFor(event.Endpoint.Hostname, event.Harness.Name, event.Session.ID)
+	scope, ok := liveScopeFor(event.Endpoint.Hostname, asymptoteobserve.EventHarness(&event), event.Session.ID)
 	if !ok {
 		return "", time.Time{}, false
 	}
@@ -810,7 +818,7 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 	for _, events := range sources {
 		for _, event := range events {
 			if _, ts, ok := LiveCaptureKey(event); ok {
-				scope, _ := liveScopeFor(event.Endpoint.Hostname, event.Harness.Name, event.Session.ID)
+				scope, _ := liveScopeFor(event.Endpoint.Hostname, asymptoteobserve.EventHarness(&event), event.Session.ID)
 				method := strings.ToLower(strings.TrimSpace(event.Harness.CollectionMethod))
 				if index[scope] == nil {
 					index[scope] = map[string]time.Time{}

@@ -1201,7 +1201,7 @@ func TestCompletedAtWrite(t *testing.T) {
 			}
 			eager.GenAI = &genAI
 			eager.Truncated = false
-			eager = obs.SanitizeEventWith(eager, maxEventBytes, obs.EventSanitizeOptions{RedactSecrets: true, Excerpts: obs.ExcerptsFor("", obs.InlineExcerptBudget)})
+			eager = obs.SanitizeEventWith(eager, obs.DefaultMaxEventBytes, obs.EventSanitizeOptions{RedactSecrets: true, Excerpts: obs.ExcerptsFor("", obs.InlineExcerptBudget)})
 			if got, want := string(mustJSON(t, e.Written())), string(mustJSON(t, eager)); got != want {
 				t.Errorf("%s (%d bytes of text): written\n%.400s\nwant\n%.400s", e.Beacon.Event.Action, len(text), got, want)
 			}
@@ -1324,7 +1324,7 @@ func TestArgumentsCompletedAtWrite(t *testing.T) {
 		genAI.Tool = &tool
 		eager.GenAI = &genAI
 		eager.Truncated = false
-		eager = obs.SanitizeEvent(eager, maxEventBytes)
+		eager = obs.SanitizeEvent(eager, obs.DefaultMaxEventBytes)
 		if got, want := string(mustJSON(t, e.Written())), string(mustJSON(t, eager)); got != want {
 			t.Errorf("written\n%.300s\nwant\n%.300s", got, want)
 		}

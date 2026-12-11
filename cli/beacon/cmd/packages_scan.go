@@ -192,12 +192,14 @@ func packagesScanRuns(records []dashboard.EventRecord) []packagesScanRun {
 		if e.Command == nil || e.Command.Command == "" {
 			continue
 		}
-		run := packagesScanRun{command: e.Command.Command, seen: supplychain.Sighting{Time: record.Parsed, Harness: e.Harness.Name}}
+		run := packagesScanRun{command: e.Command.Command, seen: supplychain.Sighting{Time: record.Parsed, Harness: asymptoteobserve.EventHarness(&e)}}
 		if e.Session != nil {
 			run.seen.Session, run.workingDir = e.Session.ID, e.Session.WorkingDirectory
 		}
-		if e.GenAI != nil && e.GenAI.Tool != nil && e.GenAI.Tool.Call != nil && e.GenAI.Tool.Call.ID != "" {
-			run.call = run.seen.Session + "\x00" + e.GenAI.Tool.Call.ID
+		// One call is named the one way every reader names it (CallKey): the runtime's call id where its
+		// key contract trusts it, apart from a reused id's other calls.
+		if key, _ := asymptoteobserve.CallKey(&e); key != "" {
+			run.call = run.seen.Session + "\x00" + key
 		}
 		if eventDenied(e) {
 			if run.call != "" {
@@ -244,11 +246,9 @@ func eventDenied(e asymptoteobserve.Event) bool {
 	case "approval.denied", "policy.blocked":
 		return true
 	}
-	if e.Approval != nil {
-		switch strings.ToLower(e.Approval.Decision) {
-		case "deny", "denied", "reject", "rejected", "block", "blocked":
-			return true
-		}
+	// Every spelling of a refusal, read through the one approval table (ApprovalOutcome).
+	if e.Approval != nil && asymptoteobserve.ApprovalOutcome(e.Approval.Decision) == asymptoteobserve.ApprovalOutcomeDenied {
+		return true
 	}
 	return e.Policy != nil && strings.EqualFold(e.Policy.Decision, "deny") && strings.EqualFold(e.Policy.Enforcement, "enforce")
 }

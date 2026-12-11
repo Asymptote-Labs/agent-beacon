@@ -44,7 +44,7 @@ func TestPiFamilyPromotesTheToolCallIDOnBothHalves(t *testing.T) {
 				{"type": "tool_result", "toolName": "bash", "toolCallId": "call-77",
 					"input": map[string]interface{}{"command": "ls"}},
 			} {
-				events := runtime.endpointEvents(payload, "sess-1")
+				events := envelopeEvents(runtime.platform, runtime.endpointEvents, payload, "sess-1")
 				if len(events) != 1 {
 					t.Fatalf("%s produced %d events, want 1", payload["type"], len(events))
 				}
@@ -125,10 +125,11 @@ func TestPiFamilyToolCallIDSurvivesOntoFileAndCommandActions(t *testing.T) {
 			{"bash", map[string]interface{}{"command": "false"}, true, "tool.failed"},
 		} {
 			t.Run(runtime.platform+"/"+tc.action, func(t *testing.T) {
-				events := runtime.endpointEvents(map[string]interface{}{
+				payload := map[string]interface{}{
 					"type": "tool_result", "toolName": tc.tool, "toolCallId": "call-9", "input": tc.args,
 					"isError": tc.isError,
-				}, "sess-1")
+				}
+				events := envelopeEvents(runtime.platform, runtime.endpointEvents, payload, "sess-1")
 				if len(events) != 1 || events[0].action != tc.action {
 					t.Fatalf("events = %v, want a single %s", events, tc.action)
 				}

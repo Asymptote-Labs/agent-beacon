@@ -54,9 +54,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/gateway/pipeline"
 )
 
-// maxEventBytes is the size Beacon's writers cap an event at.
-const maxEventBytes = 65536
-
 // maxIdentifier bounds each identifier an event carries: the caller, the harness, the model, a
 // tool's name and target, an MCP server, a call or response id. They come from the call, which a
 // client or a reply writes, and the blocks holding them are the ones an oversized line keeps
@@ -724,7 +721,7 @@ func (b *builder) event(action, category, fidelity string) obs.Event {
 		GenAI:         &obs.GenAIInfo{Conversation: b.conversation},
 	}
 	if id := c.Client.Identity; id.User != "" || id.Email != "" {
-		e.User = obs.UserInfo{Name: firstNonEmpty(id.Email, id.User), UID: id.User}
+		e.User = obs.UserInfo{Name: obs.FirstNonEmpty(id.Email, id.User), UID: id.User}
 	}
 	if c.Client.Address != "" {
 		e.Client = &obs.ClientInfo{Address: c.Client.Address}
@@ -765,16 +762,20 @@ func (b *builder) unverifiedRawBlock() (map[string]interface{}, int) {
 	return b.unverifiedRaw, b.unverifiedRawBytes
 }
 
-// finish sanitizes the event as Beacon's writers do, with the call's raw block, sanitized once. A
+// finish prepares the event as Beacon's writers do, with the call's raw block, sanitized once. Its
+// action is named first, from the call as reported, as asymptoteobserve.PrepareEventForWrite names
+// it before sanitizing: a bounded identifier would name another action than the endpoint's writers
+// name for the same call. Analyzers read that action on the event, and it is the one written. A
 // recorded event is stamped with its sequence; its id is derived when it is written or cited.
 func (b *builder) finish(e obs.Event, record bool) *pipeline.Event {
 	raw, rawBytes := b.rawBlock()
 	if b.unverified {
 		raw, rawBytes = b.unverifiedRawBlock()
 	}
+	obs.StampAction(&e)
 	// The size check that sets field_truncated runs without raw, against the room raw leaves.
 	boundIdentifiers(&e)
-	e = obs.SanitizeEvent(e, maxEventBytes-rawBytes)
+	e = obs.SanitizeEvent(e, obs.DefaultMaxEventBytes-rawBytes)
 	e.Raw = raw
 	if record {
 		e.Sequence = b.a.seq.Add(1)
@@ -857,7 +858,7 @@ func excerpted(complete func(*obs.Event), x *obs.Excerpter, cut obs.ExcerptCut) 
 		}
 		x.Excerpt(ev, cut, true)
 		if !ev.Truncated && cut.Size() > 0 {
-			if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
+			if line, err := json.Marshal(ev); err == nil && len(line) > obs.DefaultMaxEventBytes {
 				ev.Truncated = true
 			}
 		}
@@ -868,7 +869,7 @@ func excerpted(complete func(*obs.Event), x *obs.Excerpter, cut obs.ExcerptCut) 
 var rawGenAI = obs.PrivacyOptions{RedactSecrets: true, StringLimit: obs.DefaultRawStringLimit}
 
 // truncationCheckFrom is the retained text length from which completing an event checks its size
-// again: below it the marker and the message copy cannot take an event past maxEventBytes.
+// again: below it the marker and the message copy cannot take an event past obs.DefaultMaxEventBytes.
 const truncationCheckFrom = 4096
 
 // retained completes an event that retains text, a prompt (input) or a reply, as the session
@@ -900,7 +901,7 @@ func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
 	}
 	ev.GenAI = &genAI
 	if !ev.Truncated && size >= truncationCheckFrom {
-		if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
+		if line, err := json.Marshal(ev); err == nil && len(line) > obs.DefaultMaxEventBytes {
 			ev.Truncated = true
 		}
 	}
@@ -944,18 +945,9 @@ func arguments(args string, shared bool) func(*obs.Event) {
 		genAI.Tool = &tool
 		ev.GenAI = &genAI
 		if !ev.Truncated && size >= truncationCheckFrom {
-			if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
+			if line, err := json.Marshal(ev); err == nil && len(line) > obs.DefaultMaxEventBytes {
 				ev.Truncated = true
 			}
 		}
 	}
-}
-
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

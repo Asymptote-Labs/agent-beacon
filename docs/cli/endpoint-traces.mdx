@@ -27,6 +27,8 @@ The commands read local files only and do not contact the network.
 
 Plain-text list, search, and show metadata rows collapse line breaks, tabs, and other whitespace to single spaces so each result stays on one row. JSON output retains the original text, and show keeps multiline text and commands in its indented event details.
 
+Each trace event is one step of the session, a prompt or one phase of a tool call or approval, merged from every capture path's report of it: a command the hook and the OpenTelemetry export both reported shows the hook's output beside the export's duration, takes the earliest time either reports, and lists both in `collection_methods`. A step belongs to the session's trace once any path's report of it names the session. Search matches an event when each search term is in the merged event or in one of the reports it was merged from.
+
 ## Local history
 
 The runtime log keeps about 510 MB, but trace commands that read it directly see only its newest 60 MB or so (the live file and its five newest archives), which is a day or two of activity on a busy machine. Without a local history, trace commands can only see what is in that part of the log.
@@ -46,6 +48,8 @@ What it holds:
 - Traces whose last event is older than 90 days are removed, and the oldest traces are removed once the file reaches 1 GB. Change either with `reindex --retention-days` and `reindex --max-size-mb`.
 
 If the log rotates more than 50 times between two trace commands, the files in between are deleted before the history reads them. `status` reports this as a gap.
+
+A Beacon update that changes how traces are read recomputes the history from what it holds, without the log, so sessions the log has rotated away survive the update. A history written by a newer Beacon is left as it is: trace commands read the log, and `status` reports the version mismatch, until Beacon is updated.
 
 `beacon endpoint traces reset` deletes the history. `beacon endpoint uninstall` deletes it along with the runtime logs, unless you pass `--keep-logs`.
 

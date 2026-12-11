@@ -1,0 +1,115 @@
+---
+title: "How Beacon Captures Telemetry"
+description: "The ways Beacon records what AI agents and AI apps do, what each one sees, and when to use which"
+---
+
+## Overview
+
+AI tools differ in what they let an outside program see. Some run a hook at every step, some export OpenTelemetry, some keep a history on disk, and some offer nothing at all. Beacon uses whichever way each tool allows, and often more than one, and writes what it captures on a machine as the same [endpoint event](/telemetry-schema/event-schema) in that machine's runtime log. The LLM gateway writes the same events on the gateway host, and the Observe SDK emits OpenTelemetry spans. Each event's `harness.collection_method` says which way it came in, shown below as **Marked as**.
+
+```mermaid
+flowchart LR
+  subgraph tools["AI tools"]
+    coding["Coding agents<br/>Claude Code, Codex, Cursor, ..."]
+    plugged["Agents with a plugin API<br/>OpenCode, Cline, Pi, Amp, ..."]
+    apps["AI apps with no telemetry<br/>Claude and ChatGPT desktop,<br/>Granola, AI chat sites"]
+    gw["Model traffic through<br/>an LLM gateway"]
+    code["Agents in your own code"]
+  end
+  subgraph methods["How Beacon captures it"]
+    hooks["Hooks"]
+    plugins["Managed plugins"]
+    otel["OpenTelemetry"]
+    files["Session files"]
+    proxy["Network proxy"]
+    ext["Browser extension"]
+    gateway["LLM gateway"]
+    sdk["Observe SDK"]
+  end
+  coding --> hooks
+  coding --> otel
+  coding --> files
+  plugged --> plugins
+  plugged --> files
+  apps --> proxy
+  apps --> ext
+  gw --> gateway
+  code --> sdk
+  hooks --> log["One event schema<br/>runtime.jsonl"]
+  plugins --> log
+  otel --> log
+  files --> log
+  proxy --> log
+  ext --> log
+  gateway --> gwlog["Same events,<br/>on the gateway host"]
+  sdk --> spans["OpenTelemetry spans"]
+  gwlog --> out
+  log --> out["Dashboard, beacon scan,<br/>your SIEM or storage,<br/>Beacon Cloud"]
+```
+
+## The methods
+
+| Method | How it works | What it needs from the tool | When it records | Marked as |
+|---|---|---|---|---|
+| [Hooks](/cli/hooks) | The tool runs `beacon-hooks` at each step: session start, prompt, before and after each tool, stop | A hook system Beacon can register in | Live, as each step happens | `hook` |
+| Managed plugins and extensions | Beacon installs a small plugin in the tool's own plugin API, which passes each event to `beacon-hooks` | A plugin or extension API | Live | `plugin` |
+| [OpenTelemetry](/concepts/core-concepts#otlp) | The tool exports its own OpenTelemetry logs, traces and metrics to Beacon's collector on `127.0.0.1` | An OpenTelemetry export that can point at a local collector | Live | `otlp` |
+| Session files | Beacon reads the history the tool commits to disk, on a schedule or when you run a `sync` command | A local session store | After the fact, minutes or more later | `poll` |
+| [Network proxy](/runtimes/network-proxy) | `beacon-netd` reads the conversation from the app's own encrypted connection to its vendor, for the apps an administrator chooses | Nothing installed. The app must use the system's proxy settings and trusted certificates, as most apps do | Live | `proxy` |
+| [Browser extension](/runtimes/browser-extension) | An extension in each browser reads the chat stream of supported sites and posts it to Beacon's collector | An extension installed in every browser used | Live | `otlp` |
+| [LLM gateway](/runtimes/llm-gateway) | `beacon-gateway` attaches to a LiteLLM, Envoy or Portkey gateway and reads each model call that passes through it | Model traffic routed through the gateway | Live, on the gateway host | `gateway` |
+| [Observe SDK](/sdk) | Your agent application calls the SDK, which emits OpenTelemetry spans | Code changes in the application | Live | Spans |
+
+CI jobs and provider-managed cloud agents use the same methods in a short-lived environment: [`beacon ci`](/runtimes/claude-code-ci) runs a temporary collector around a job, and [cloud agents](/concepts/core-concepts#cloud-agent-telemetry) run Beacon's hooks inside the sandbox.
+
+## What each method sees
+
+| Method | Sees | Misses |
+|---|---|---|
+| Hooks | Prompts, tool calls with their input, shell commands, file reads and edits with diffs, MCP calls, and approval decisions where the tool exposes them | Often the assistant's reply, reasoning and token usage, which many hook payloads leave out |
+| Managed plugins | In most tools, a full live record: messages, reasoning, tool calls and results, diffs, token usage | Whatever the plugin API does not expose, such as approvals in some tools |
+| OpenTelemetry | Prompts, model calls, tool activity, token usage and cost | Detail the tool does not put in its spans, such as file diffs or full tool output |
+| Session files | The richest history: assistant text, reasoning, tool results, token usage | Anything until it is written to disk, and approvals, which are rarely stored |
+| Network proxy | In chat apps: prompts, the reasoning summaries the app showed, tools and connectors used (web search, a connector call), replies, and the account and app that sent them | Token usage, which the apps' traffic does not carry. Anything on the computer outside the conversation, such as local commands or files |
+| Browser extension | The same chat content as the proxy, for the sites it supports | Desktop apps, Safari, and every browser it is not installed in |
+| LLM gateway | The conversation as the model receives it: system prompt, tool catalog, messages, tool calls and token counts | The agent's own activity: approvals, hooks, files written without a tool call |
+| Observe SDK | Model calls, tool calls and agent steps your code instruments | Anything not instrumented |
+
+### Can a method stop an action?
+
+Only hooks. [Guardrails](/cloud/guardrails) in Beacon Cloud, and [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform, check prompts and tool calls against your rules in Claude Code, Codex and Cursor, and can steer the agent, ask you first, or block the call. Every other method records only. The network proxy and the LLM gateway relay traffic unchanged and never block it.
+
+## Which method Beacon uses
+
+You rarely choose. `beacon endpoint install` finds the agents on the machine and sets up the methods each one supports. Some combine:
+
+- **Claude Code** uses OpenTelemetry and hooks live, and its session files for backfill and the complete assistant text.
+- **Codex CLI** uses OpenTelemetry and two hooks live (session start, and its final reply at stop), and its session files for backfill.
+- **OpenCode and Cline** use a managed plugin live and their session stores for backfill.
+
+Overlapping methods write overlapping events: a prompt seen by both a hook and OpenTelemetry is two events, and the conversation views show it once. Token reports count usage once, and when live and backfilled usage overlap, the live usage counts.
+
+Three cases need a decision:
+
+- **AI apps with no hooks or telemetry**, such as the Claude and ChatGPT desktop apps, Granola, and AI chat sites. Turn on the [network proxy](/runtimes/network-proxy) on macOS or Windows. It is off until an administrator enables it, and records only the apps they choose.
+- **The same chat sites, through the browser extension.** Use either the extension or the proxy for each site, not both, or a turn is recorded twice. The proxy covers every browser that trusts the system's certificates, and the desktop apps, at once; the extension works without an administrator.
+- **Agents you cannot install anything for**, such as a shared service calling models. Record their model traffic at an [LLM gateway](/runtimes/llm-gateway), or instrument the code with the [Observe SDK](/sdk).
+
+See the [Runtime Surface Overview](/runtimes) for the methods each supported tool uses.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Runtime surface overview" icon="plug" href="/runtimes">
+    The methods and coverage for each supported tool.
+  </Card>
+  <Card title="Network proxy" icon="network-wired" href="/runtimes/network-proxy">
+    Record AI apps that offer no hooks or telemetry.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture/architecture">
+    How captured events are normalized, stored, correlated and forwarded.
+  </Card>
+  <Card title="Schema normalization" icon="code" href="/telemetry-schema/normalization">
+    How each method's payloads become one event schema.
+  </Card>
+</Columns>

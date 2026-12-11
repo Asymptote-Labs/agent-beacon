@@ -848,6 +848,41 @@ func TestTokensEndpointCountsALiveAndBackfilledRequestOnce(t *testing.T) {
 	}
 }
 
+// The hook writes Claude Code's prompt first, so readers skip the export's user_prompt as a repeat
+// of it. Token reads take every report: that user_prompt is still the first event over the live
+// OTLP channel, and without it the cutover moves past the backfilled copy of the first request.
+func TestTokensCutoverReadsTheExportsPromptBehindTheHooks(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := func(ts, method, action, extra string) string {
+		return `{"timestamp":"` + ts + `","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"` + action + `","category":"session"},"severity":"info","endpoint":{"os":"linux","hostname":"devbox"},"harness":{"name":"claude_code","collection_method":"` + method + `"},"session":{"id":"sess-hook-first"},"model":"claude-opus-4-6"` + extra + `,"message":"` + action + `"}`
+	}
+	usage := `,"gen_ai":{"usage":{"input_tokens":6,"output_tokens":120}}`
+	lines := []string{
+		line("2026-06-11T10:00:00Z", "hook", "prompt.submitted", `,"prompt":{"id":"p-1","text":"hi"}`),
+		line("2026-06-11T10:00:00Z", "otlp", "prompt.submitted", `,"prompt":{"id":"p-1"}`),
+		line("2026-06-11T10:00:02Z", "poll", "token.usage", usage),
+		line("2026-06-11T10:00:06Z", "otlp", "token.usage", usage),
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture log: %v", err)
+	}
+	listed, err := ReadEvents(logPath, EventQuery{NoLimit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed.TotalMatched != 3 {
+		t.Fatalf("readers list %d events, want 3: the export's prompt is a repeat of the hook's", listed.TotalMatched)
+	}
+	events, contexts, err := ReadTokenEventsAppendOrder(logPath, EventQuery{NoLimit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := tokens.AggregateScopedWithContexts(events, contexts, "", tokens.Options{})
+	if report.Totals.OutputTokens != 120 || report.SuppressedPollEvents != 1 {
+		t.Fatalf("totals = %+v suppressed = %d, want the request once (output 120) and the backfill copy suppressed", report.Totals, report.SuppressedPollEvents)
+	}
+}
+
 func mustParseTime(t *testing.T, value string) time.Time {
 	t.Helper()
 	parsed, err := time.Parse(time.RFC3339, value)

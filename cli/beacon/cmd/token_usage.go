@@ -152,7 +152,7 @@ func runTokenCoverage(cmd *cobra.Command, logPath string, query dashboard.EventQ
 	if want != "" {
 		scopedEvents := events[:0]
 		for _, event := range events {
-			if strings.EqualFold(asymptoteobserve.NormalizeHarnessName(event.Harness.Name), want) {
+			if strings.EqualFold(asymptoteobserve.EventHarness(&event), want) {
 				scopedEvents = append(scopedEvents, event)
 			}
 		}

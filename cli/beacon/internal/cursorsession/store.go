@@ -14,6 +14,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
 	_ "modernc.org/sqlite"
 )
@@ -209,7 +210,7 @@ func (s *Store) listGlobalStorage() ([]TraceRef, map[string]bool, error) {
 			ID:              id,
 			Kind:            SourceGlobalStorage,
 			SourcePath:      "global:" + id,
-			Title:           firstNonEmpty(composer.Name, preview),
+			Title:           asymptoteobserve.FirstNonEmpty(composer.Name, preview),
 			Preview:         preview,
 			Workspace:       s.resolveComposerWorkspace(db, id, composer),
 			UpdatedAtUnixMS: updated,
@@ -247,7 +248,7 @@ func (s *Store) listTranscripts() ([]TraceRef, error) {
 				ID:               normalizeTraceID(entry.TraceID),
 				Kind:             SourceTranscript,
 				SourcePath:       entry.Path,
-				Title:            firstNonEmpty(preview, "Cursor session "+shortID(entry.TraceID)),
+				Title:            asymptoteobserve.FirstNonEmpty(preview, "Cursor session "+shortID(entry.TraceID)),
 				Preview:          preview,
 				Workspace:        resolveDashEncodedProjectDirectory(project.Name()),
 				UpdatedAtUnixMS:  entry.Info.ModTime().UnixMilli(),
@@ -438,14 +439,14 @@ func (s *Store) readGlobalStorage(ref TraceRef) ([]Record, error) {
 				if bubble.ToolFormerData.Name == "edit_file_v2" {
 					args = s.enrichEditFileV2Args(db, args, bubble.ToolFormerData.Result)
 				}
-				records = append(records, Record{Order: order, NativeID: header.BubbleID + ":tool_call", Type: "tool_call", TimestampMS: ts, DurationMS: duration, ContextUsedTokens: used, ContextLimitTokens: limit, CallID: callID, ToolName: firstNonEmpty(bubble.ToolFormerData.Name, "unknown_tool"), Args: args})
+				records = append(records, Record{Order: order, NativeID: header.BubbleID + ":tool_call", Type: "tool_call", TimestampMS: ts, DurationMS: duration, ContextUsedTokens: used, ContextLimitTokens: limit, CallID: callID, ToolName: asymptoteobserve.FirstNonEmpty(bubble.ToolFormerData.Name, "unknown_tool"), Args: args})
 				order++
 				if output := formatToolFormerResult(bubble.ToolFormerData); output != "" {
 					status := "success"
 					if bubble.ToolFormerData.Status == "error" {
 						status = "error"
 					}
-					records = append(records, Record{Order: order, NativeID: header.BubbleID + ":tool_result", Type: "tool_result", TimestampMS: ts, DurationMS: duration, ContextUsedTokens: used, ContextLimitTokens: limit, CallID: callID, ToolName: firstNonEmpty(bubble.ToolFormerData.Name, "unknown_tool"), Args: args, Output: output, Status: status})
+					records = append(records, Record{Order: order, NativeID: header.BubbleID + ":tool_result", Type: "tool_result", TimestampMS: ts, DurationMS: duration, ContextUsedTokens: used, ContextLimitTokens: limit, CallID: callID, ToolName: asymptoteobserve.FirstNonEmpty(bubble.ToolFormerData.Name, "unknown_tool"), Args: args, Output: output, Status: status})
 					order++
 				}
 			} else if strings.TrimSpace(bubble.Text) != "" {
@@ -493,10 +494,10 @@ func (s *Store) readTranscript(ref TraceRef) ([]Record, error) {
 	pending := map[string]Record{}
 	for i, rec := range records {
 		ts := parseTranscriptTimestamp(rec, ref.UpdatedAtUnixMS)
-		model := firstNonEmpty(pickString(rec, "modelId", "model", "newModel"), pickNestedString(rec, "data", "model"), pickNestedString(rec, "data", "modelId"))
+		model := asymptoteobserve.FirstNonEmpty(pickString(rec, "modelId", "model", "newModel"), pickNestedString(rec, "data", "model"), pickNestedString(rec, "data", "modelId"))
 		typ := strings.ToLower(pickString(rec, "type"))
 		role := normalizeRole(pickString(rec, "role"))
-		baseID := firstNonEmpty(pickString(rec, "id"), fmt.Sprintf("entry-%d", i+1))
+		baseID := asymptoteobserve.FirstNonEmpty(pickString(rec, "id"), fmt.Sprintf("entry-%d", i+1))
 		used, limit := contextFromAny(rec, rec["data"], rec["message"])
 		before := len(out)
 		switch {
@@ -505,14 +506,14 @@ func (s *Store) readTranscript(ref TraceRef) ([]Record, error) {
 			if msg == nil {
 				msg = map[string]interface{}{
 					"role":    role,
-					"text":    firstNonEmpty(pickString(rec, "text"), stringFrom(rec["message"])),
+					"text":    asymptoteobserve.FirstNonBlank(pickString(rec, "text"), stringFrom(rec["message"])),
 					"content": rec["content"],
 					"model":   model,
 				}
 			}
 			order = appendTranscriptMessage(outPtr(&out), pending, msg, baseID, ts, role, model, order)
 		case typ == "user_message":
-			msg := map[string]interface{}{"role": "user", "text": firstNonEmpty(pickString(rec, "text"), stringFrom(rec["message"])), "content": rec["content"]}
+			msg := map[string]interface{}{"role": "user", "text": asymptoteobserve.FirstNonBlank(pickString(rec, "text"), stringFrom(rec["message"])), "content": rec["content"]}
 			order = appendTranscriptMessage(outPtr(&out), pending, msg, baseID, ts, "user", model, order)
 		case typ == "tool_call" || typ == "tool_use" || typ == "function_call":
 			call := asMap(firstNonNil(rec["toolCall"], rec["functionCall"], rec["data"], rec))

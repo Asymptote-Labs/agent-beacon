@@ -128,22 +128,39 @@ type TraceEventV1 struct {
 	ToolCallID string             `json:"tool_call_id,omitempty"`
 	// PromptID is prompt.id: the runtime's name for the turn the event belongs to, from its prompt
 	// through everything done for it.
-	PromptID      string           `json:"prompt_id,omitempty"`
-	Actor         string           `json:"actor,omitempty"`
-	Title         string           `json:"title,omitempty"`
-	Summary       string           `json:"summary,omitempty"`
-	Content       *TraceContentV1  `json:"content,omitempty"`
-	Tool          *TraceToolV1     `json:"tool,omitempty"`
-	Command       *TraceCommandV1  `json:"command,omitempty"`
-	File          *TraceFileV1     `json:"file,omitempty"`
-	MCP           *TraceMCPV1      `json:"mcp,omitempty"`
-	Approval      *TraceApprovalV1 `json:"approval,omitempty"`
-	Policy        *TracePolicyV1   `json:"policy,omitempty"`
-	Error         *TraceErrorV1    `json:"error,omitempty"`
-	Model         string           `json:"model,omitempty"`
-	Usage         *TraceUsageV1    `json:"usage,omitempty"`
-	Meeting       *TraceMeetingV1  `json:"meeting,omitempty"`
-	SourceEventID string           `json:"source_event_id"`
+	PromptID string           `json:"prompt_id,omitempty"`
+	Actor    string           `json:"actor,omitempty"`
+	Title    string           `json:"title,omitempty"`
+	Summary  string           `json:"summary,omitempty"`
+	Content  *TraceContentV1  `json:"content,omitempty"`
+	Tool     *TraceToolV1     `json:"tool,omitempty"`
+	Command  *TraceCommandV1  `json:"command,omitempty"`
+	File     *TraceFileV1     `json:"file,omitempty"`
+	MCP      *TraceMCPV1      `json:"mcp,omitempty"`
+	Approval *TraceApprovalV1 `json:"approval,omitempty"`
+	Policy   *TracePolicyV1   `json:"policy,omitempty"`
+	Error    *TraceErrorV1    `json:"error,omitempty"`
+	Model    string           `json:"model,omitempty"`
+	Usage    *TraceUsageV1    `json:"usage,omitempty"`
+	Meeting  *TraceMeetingV1  `json:"meeting,omitempty"`
+	// SourceEventID is the id of the Beacon event the trace event was built from: the same as ID,
+	// except for a later call under a tool call id the runtime reuses, whose events BuildShareBundle
+	// gives ids of their own.
+	SourceEventID string `json:"source_event_id"`
+	// ActionID and ActionKind name the action the event is part of (the event's action block):
+	// every capture path's report of one prompt, tool call or approval names the same one, and so
+	// do a call's invocation and its result. In a shared trace each call of a tool call id the
+	// runtime reuses names its own. ReplayOf is the session a forked or branched session copied
+	// the event from.
+	ActionID   string `json:"action_id,omitempty"`
+	ActionKind string `json:"action_kind,omitempty"`
+	ReplayOf   string `json:"replay_of,omitempty"`
+	// CollectionMethods are the capture paths that reported the event, in canonical order
+	// (CanonicalMethods): more than one when it was merged from several paths' reports of it.
+	CollectionMethods []string `json:"collection_methods,omitempty"`
+	// EndedAt is the latest time its reports name, when later than Timestamp, the earliest: when the
+	// last capture path reported it.
+	EndedAt string `json:"ended_at,omitempty"`
 }
 
 type TraceEventTraceV1 struct {
@@ -226,9 +243,9 @@ type TraceErrorV1 struct {
 	Type string `json:"type,omitempty"`
 }
 
-// ToolFailedErrorType is the error.type a trace event gets when its source is a tool.failed that
-// carried no error of its own, as hook adapters write them. It is the type the session mappers
-// already give a failed tool result.
+// ToolFailedErrorType is the error.type a trace event gets when its call's Outcome is failed and
+// no report of the call named an error of its own (a hook's tool.failed, a nonzero exit). It is
+// the type the session mappers already give a failed tool result.
 const ToolFailedErrorType = "tool_execution_failed"
 
 // TraceUsageV1 is gen_ai.usage flattened. CacheCreation1hInputTokens is the subset of

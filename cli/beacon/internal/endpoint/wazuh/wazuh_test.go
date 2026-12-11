@@ -1,8 +1,10 @@
 package wazuh
 
 import (
+	"encoding/xml"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -60,6 +62,48 @@ func TestRulesCoverAgentWorkflowActions(t *testing.T) {
 	}
 	if strings.Contains(sample, `"content":{"retention"`) {
 		t.Fatalf("sample event should not include retention marker: %s", sample)
+	}
+}
+
+// A line Beacon marked as another capture path's repeat stops at a level-0 child of the base rule,
+// which Wazuh tries before that rule's other children, so it raises no alert. That holds only while
+// every other Beacon rule is a child of the base rule, and the rule ids customers tune stay put.
+func TestMarkedRepeatsRaiseNoAlert(t *testing.T) {
+	var group struct {
+		Rules []struct {
+			ID     string `xml:"id,attr"`
+			Level  string `xml:"level,attr"`
+			IfSID  string `xml:"if_sid"`
+			Fields []struct {
+				Name  string `xml:"name,attr"`
+				Value string `xml:",chardata"`
+			} `xml:"field"`
+		} `xml:"rule"`
+	}
+	if err := xml.Unmarshal([]byte(mustRead("pack/beacon-rules.xml")), &group); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, rule := range group.Rules {
+		ids = append(ids, rule.ID)
+		switch rule.ID {
+		case "100500":
+			if rule.IfSID != "" {
+				t.Errorf("base rule 100500 hangs off %s", rule.IfSID)
+			}
+		case "100501":
+			if rule.Level != "0" || rule.IfSID != "100500" || len(rule.Fields) != 1 ||
+				rule.Fields[0].Name != "event.repeat" || rule.Fields[0].Value != "^true$" {
+				t.Errorf("rule 100501 does not stop exactly the marked lines at level 0: %+v", rule)
+			}
+		default:
+			if rule.IfSID != "100500" {
+				t.Errorf("rule %s is not a child of 100500, so a marked line can reach it", rule.ID)
+			}
+		}
+	}
+	if want := []string{"100500", "100501", "100510", "100520", "100530", "100540", "100550", "100560"}; !slices.Equal(ids, want) {
+		t.Fatalf("rule ids %q, want %q", ids, want)
 	}
 }
 

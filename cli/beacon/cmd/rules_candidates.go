@@ -101,7 +101,8 @@ Nothing leaves the machine. The output holds file paths from your log.`,
 }
 
 // pathsRead returns the distinct paths a log's events read: the path of a file.read, and the
-// files each command of a command line takes in.
+// files each command of a command line takes in. Every report is read; another path's report of a
+// phase names the same paths.
 func pathsRead(logPath string) ([]string, error) {
 	seen := map[string]bool{}
 	var paths []string
@@ -111,7 +112,7 @@ func pathsRead(logPath string) ([]string, error) {
 			paths = append(paths, path)
 		}
 	}
-	err := dashboard.StreamEvents(logPath, func(e schema.Event) error {
+	err := dashboard.StreamReports(logPath, func(e schema.Event) error {
 		switch {
 		case e.Event.Action == "file.read" && e.File != nil:
 			add(e.File.Path)

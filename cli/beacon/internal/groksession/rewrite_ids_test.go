@@ -3,12 +3,12 @@ package groksession
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -109,11 +109,12 @@ func TestRewrittenChatEventsGetIdsOfTheirOwn(t *testing.T) {
 	}
 }
 
-// A session whose chat_history.jsonl was never rewritten keeps exactly the event ids it always had,
-// so upgrading renames nothing already in a log, a forwarder's buffer or a shared trace.
+// A session whose chat_history.jsonl was never rewritten keeps the event ids its lines' coordinates
+// name (sessionsync.EventCoordinate) with no rewrite count, so the count renames nothing already in a
+// log, a forwarder's buffer or a shared trace.
 func TestChatEventIdsOfANeverRewrittenSessionAreUnchanged(t *testing.T) {
 	root := t.TempDir()
-	sessionDir := writeFixtureSession(t, root, "/tmp/project", "session-stable")
+	writeFixtureSession(t, root, "/tmp/project", "session-stable")
 	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"),
 		LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
 	if _, err := CollectOnce(opts); err != nil {
@@ -126,8 +127,8 @@ func TestChatEventIdsOfANeverRewrittenSessionAreUnchanged(t *testing.T) {
 			id = promptID
 		}
 	}
-	// The first chat line's first event, keyed as chatEventID always keyed it.
-	want := grokEventID(fmt.Sprintf("%s:%s:%d:%d:%s", "session-stable", sessionDir, 1, 1, "prompt.submitted"))
+	// The first chat line's first event, keyed as chatEventID keys it with no rewrite.
+	want := grokEventID(sessionsync.EventCoordinate("session-stable", 1, "1:prompt.submitted"))
 	if id != want {
 		t.Fatalf("first prompt's event id = %s, want the unchanged %s", id, want)
 	}
@@ -193,7 +194,7 @@ func TestHandoffLinkIdsTakeTheRewriteCount(t *testing.T) {
 		t.Fatalf("no session.handoff mapped with %d rewrites", rewrites)
 		return ""
 	}
-	original := grokEventID(fmt.Sprintf("%s:%s:%d:handoff", "session-handoff", sessionDir, 1))
+	original := grokEventID(sessionsync.EventCoordinate("session-handoff", 1, "handoff"))
 	if got := link(0); got != original {
 		t.Errorf("never rewritten: handoff link id = %s, want the unchanged %s", got, original)
 	}

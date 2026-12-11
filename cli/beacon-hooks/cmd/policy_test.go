@@ -113,6 +113,28 @@ func TestPreToolPolicyDenyClaude(t *testing.T) {
 	assertDenialEvent(t, logPath)
 }
 
+// The provider judges a call before it runs, from one live report. It names the call by the
+// action.id the pre-tool hook's own line of the call carries, so its decision joins the call's
+// reports.
+func TestPolicyCandidateNamesTheCallsAction(t *testing.T) {
+	logPath := setupPolicyTest(t, "claude", `{"decision":"allow"}`)
+	input := map[string]interface{}{
+		"session_id":  "s-claude",
+		"tool_name":   "Bash",
+		"tool_use_id": "toolu_policy",
+		"tool_input":  map[string]interface{}{"command": "ls"},
+	}
+	runHookWithInput(t, runPreTool, input)
+	written, _ := lastEndpointEvent(t, logPath)["action"].(map[string]interface{})
+	candidate := newPolicyCandidate(input, "s-claude").event()
+	if candidate.Action == nil || written == nil || candidate.Action.ID != written["id"] {
+		t.Fatalf("candidate action = %+v, the pre-tool line's = %v: want the same call", candidate.Action, written)
+	}
+	if candidate.GenAI == nil || candidate.GenAI.Tool == nil || candidate.GenAI.Tool.Call == nil || candidate.GenAI.Tool.Call.ID != "toolu_policy" {
+		t.Fatalf("candidate gen_ai = %+v, want the call id", candidate.GenAI)
+	}
+}
+
 func TestPreToolPolicyDenyDevin(t *testing.T) {
 	logPath := setupPolicyTest(t, "devin", denyResponse)
 	out := runHookWithInput(t, runPreTool, map[string]interface{}{

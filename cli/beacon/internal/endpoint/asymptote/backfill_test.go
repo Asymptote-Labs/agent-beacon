@@ -132,13 +132,14 @@ func TestVectorConfigReadsTheStagedBackfillFromTheBeginningInEveryPrivacyMode(t 
 			strings.Count(got, `"beacon_backfill"`) != 1 {
 			t.Fatalf("%s config lets the backfill bypass the filter:\n%s", mode, got)
 		}
+		folded := `inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]`
 		if mode == "metadata-only" {
-			if !strings.Contains(got, "[transforms.beacon_runtime_metadata]\ntype = \"remap\"\ninputs = [\"beacon_runtime_shippable\"]") {
+			if !strings.Contains(got, "[transforms.beacon_runtime_metadata]\ntype = \"remap\"\n"+folded) {
 				t.Fatalf("metadata-only config lets the backfill bypass the transform:\n%s", got)
 			}
 			continue
 		}
-		if !strings.Contains(got, "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_shippable\"]") {
+		if !strings.Contains(got, "[sinks.asymptote_runtime]\ntype = \"http\"\n"+folded) {
 			t.Fatalf("standard config does not ship the backfill:\n%s", got)
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Kimi Code hook payloads, reproduced rather than approximated.
@@ -505,8 +507,8 @@ func TestKimiPermissionResultRecordsTheOperatorDecision(t *testing.T) {
 		wantAction   string
 		wantDecision string
 	}{
-		"approved":  {"approved", "approval.allowed", "approve"},
-		"rejected":  {"rejected", "approval.denied", "deny"},
+		"approved":  {"approved", "approval.allowed", "approved"},
+		"rejected":  {"rejected", "approval.denied", "rejected"},
 		"cancelled": {"cancelled", "approval.denied", "cancelled"},
 		"error":     {"error", "approval.denied", "error"},
 	} {
@@ -573,6 +575,14 @@ func TestKimiPermissionRequestIsRecordedAsARequest(t *testing.T) {
 	if got := leaf(event, "approval", "reason"); got != "Writing /repo/.env" {
 		t.Fatalf("approval.reason = %q, want the runtime's description", got)
 	}
+	// The permission's own id names this approval among those under the call's id, so the line
+	// carries an action of its own.
+	if got := leaf(event, "gen_ai", "tool", "call", "uid"); got != "approval_1" {
+		t.Fatalf("gen_ai.tool.call.uid = %q, want the permission id", got)
+	}
+	if got := leaf(event, "action", "kind"); got != "approval" {
+		t.Fatalf("action.kind = %q, want the approval named", got)
+	}
 }
 
 // "yes, once" and "yes, and stop asking" are different facts, and the approval block has nowhere
@@ -605,14 +615,15 @@ func TestKimiSessionScopedApprovalAndFeedbackSurvive(t *testing.T) {
 }
 
 // A decision this build has not seen is recorded as a resolved request rather than guessed into
-// allow or deny: both guesses would be a claim about whether the tool ran.
+// allow or deny: both guesses would be a claim about whether the tool ran. The word itself is kept,
+// so a reader can see what the runtime said.
 func TestKimiUnknownApprovalDecisionIsNotGuessed(t *testing.T) {
-	action, decision, _ := kimiApprovalEvent(map[string]interface{}{
+	decision, _ := kimiApprovalEvent(map[string]interface{}{
 		"hook_event_name": "PermissionResult",
 		"decision":        "deferred",
 	})
-	if action != "approval.requested" || decision != "unknown" {
-		t.Fatalf("kimiApprovalEvent(deferred) = (%q, %q), want (approval.requested, unknown)", action, decision)
+	if action := asymptoteobserve.ApprovalAction(decision); action != "approval.requested" || decision != "deferred" {
+		t.Fatalf("kimiApprovalEvent(deferred) = %q (%s), want deferred (approval.requested)", decision, action)
 	}
 }
 

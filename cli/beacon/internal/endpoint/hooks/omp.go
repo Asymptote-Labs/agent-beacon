@@ -31,8 +31,17 @@ const (
 	//
 	// The version suffix is part of the contract with the extension source. Bump it when the
 	// extension's behavior changes in a way that makes an older installed copy wrong, which is what
-	// lets a repair recognize a stale file rather than leave it in place.
-	OmpManagedExtensionMarker = "beacon-managed-omp-extension:v1"
+	// lets a repair recognize a stale file rather than leave it in place: a file carrying
+	// ompManagedExtensionMarkerFamily without this marker is reported as needing a reinstall, and
+	// install and repair overwrite it.
+	//
+	// v2: the extension drops a device's re-report of a call (isDeviceReReport) itself, which the
+	// writer no longer does. A v1 extension forwards that second report, and it is logged twice.
+	OmpManagedExtensionMarker = "beacon-managed-omp-extension:v2"
+
+	// ompManagedExtensionMarkerFamily is the marker without its version suffix. Every version of
+	// Beacon's Oh My Pi extension carries it, so it is what identifies one an earlier Beacon wrote.
+	ompManagedExtensionMarkerFamily = "beacon-managed-omp-extension"
 
 	// ompConfigDirName is the config directory Oh My Pi keeps under the home directory.
 	ompConfigDirName = ".omp"
@@ -123,16 +132,21 @@ type OmpOptions struct {
 }
 
 type OmpStatus struct {
-	Installed     bool   `json:"installed"`
-	BinaryPath    string `json:"binary_path,omitempty"`
-	ExtensionPath string `json:"extension_path,omitempty"`
-	Message       string `json:"message,omitempty"`
+	Installed bool `json:"installed"`
+	// NeedsReinstall reports that the installed extension carries an older marker than the one
+	// Beacon currently writes. Installed stays true so repair still rewrites the file.
+	NeedsReinstall bool   `json:"needs_reinstall,omitempty"`
+	BinaryPath     string `json:"binary_path,omitempty"`
+	ExtensionPath  string `json:"extension_path,omitempty"`
+	Message        string `json:"message,omitempty"`
 }
 
 var ompExtension = managedExtension{
 	platform:    "omp",
 	displayName: "Oh My Pi",
+	kind:        "extension",
 	marker:      OmpManagedExtensionMarker,
+	staleMarker: ompManagedExtensionMarkerFamily,
 	template:    ompextension.Template,
 	configPath:  OmpExtensionPath,
 }
@@ -156,7 +170,30 @@ func UninstallOmp(opts OmpOptions) (OmpStatus, error) {
 }
 
 func OmpHookStatus(opts OmpOptions) OmpStatus {
-	return ompStatusFromRuntime(runtimeHookStatus(ompRuntime, RuntimeOptions(opts)))
+	status := ompStatusFromRuntime(runtimeHookStatus(ompRuntime, RuntimeOptions(opts)))
+	if status.Installed && ompExtension.staleAt(status.ExtensionPath) {
+		status.NeedsReinstall = true
+		status.Message = OmpOutdatedExtensionMessage(opts.Level)
+	}
+	return status
+}
+
+// OmpOutdatedExtensionMessage explains an installed Beacon Oh My Pi extension that an earlier
+// Beacon wrote and names the command that rewrites it at level.
+func OmpOutdatedExtensionMessage(level Level) string {
+	command := "beacon endpoint hooks install --harness omp"
+	if level == LevelProject {
+		command += " --level project"
+	}
+	return "Beacon's Oh My Pi extension is an older version that logs a device's repeated tool calls twice; rerun " + command + " to replace it"
+}
+
+// OmpExtensionMarkers reports whether an extension source carries Beacon's current Oh My Pi
+// marker, or only the marker of an extension an earlier Beacon wrote. Neither means the file is
+// somebody else's.
+func OmpExtensionMarkers(source []byte) (current, stale bool) {
+	text := string(source)
+	return strings.Contains(text, OmpManagedExtensionMarker), ompExtension.stale(text)
 }
 
 func IsOmpInstalled(opts OmpOptions) bool {
@@ -172,14 +209,6 @@ func ompStatusFromRuntime(status runtimeStatus) OmpStatus {
 		ExtensionPath: status.ConfigPath,
 		Message:       status.Message,
 	}
-}
-
-func ompEmbeddedExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("assets", "omp", "beacon.ts"))
-}
-
-func ompRootExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "plugins", "omp-beacon", "src", "beacon.ts"))
 }
 
 // OmpExtensionPath returns the extension file Beacon manages for a given install level.

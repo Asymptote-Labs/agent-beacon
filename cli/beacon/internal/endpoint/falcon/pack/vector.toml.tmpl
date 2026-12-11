@@ -11,9 +11,11 @@ type = "file"
 include = ["{{LOG_PATH}}"]
 read_from = "${BEACON_VECTOR_READ_FROM:-end}"
 
+{{REPORT_ONCE:beacon_runtime}}
+
 [transforms.beacon_json]
 type = "remap"
-inputs = ["beacon_runtime"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 source = '''
 event = parse_json!(.message)
 ts = parse_timestamp(event.timestamp, format: "%+") ?? now()

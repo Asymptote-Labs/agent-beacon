@@ -93,7 +93,7 @@ func (m *mapper) consumeExpansion(record Record) {
 	default:
 		return
 	}
-	if server, prompt := mcpFromToolName(stringValue(provenance["command"])); server != "" {
+	if server, prompt, _ := asymptoteobserve.SplitMCPToolName(stringValue(provenance["command"])); server != "" {
 		provenance["mcp_server"], provenance["mcp_prompt"] = server, prompt
 	}
 	m.emitContextEvent(record, "expansion", asymptoteobserve.SystemContextInstructions, texts, "claude_command", provenance)

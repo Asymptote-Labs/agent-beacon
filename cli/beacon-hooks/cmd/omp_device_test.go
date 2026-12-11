@@ -44,10 +44,12 @@ func ompDeviceCallPayloads() []map[string]interface{} {
 
 // An MCP call made through a device is recorded the way every other runtime records an MCP call:
 // one tool.invoked and one mcp.tool_invoked, attributed to the server that served it -- not a
-// file.created for an `xd://` path, and not a second copy of the call under the name `write`.
+// file.created for an `xd://` path, and not a second copy of the call under the name `write`. The
+// plugin forwards only the write's tool_call and tool_result, dropping the device's re-report.
 func TestOmpDeviceCallIsRecordedOnceAsTheDevice(t *testing.T) {
 	logPath := ompTestLog(t)
-	for _, payload := range ompDeviceCallPayloads() {
+	payloads := ompDeviceCallPayloads()
+	for _, payload := range []map[string]interface{}{payloads[0], payloads[3]} {
 		runHookWithInput(t, runOmpEvent, payload)
 	}
 

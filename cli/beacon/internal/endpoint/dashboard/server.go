@@ -99,6 +99,9 @@ func Handler(opts Options) (http.Handler, error) {
 	runtimeLog := resolveRuntimeLog(requestedUserMode, requestedLogPath)
 	opts.LogPath = runtimeLog.EffectiveLogPath
 	opts.UserMode = runtimeLog.EffectiveUserMode
+	// Every page polls, and a poll reads the log several times: they share one read while the log
+	// is unchanged.
+	cacheLogViews(opts.LogPath)
 	staticRoot, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		return nil, err
@@ -461,7 +464,7 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		id := r.URL.Query().Get("id")
-		record, ok, err := FindEvent(opts.LogPath, id)
+		record, ok, err := FindPhase(opts.LogPath, id)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -590,6 +593,7 @@ func parseQuery(r *http.Request, fallbackLimit int) EventQuery {
 		Command:      q.Get("command"),
 		MCP:          q.Get("mcp"),
 		Approval:     q.Get("approval"),
+		Outcome:      q.Get("outcome"),
 		Decision:     q.Get("decision"),
 		Policy:       q.Get("policy"),
 		Review:       q.Get("review"),

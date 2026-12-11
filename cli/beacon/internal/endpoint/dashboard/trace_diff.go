@@ -205,7 +205,7 @@ func DiffTraces(logPath, idA, idB string, opts TraceDiffOptions) (TraceDiffResul
 		pricer, _ = pricing.LoadPricer(pricing.Default(), pricing.DefaultOverridesPath(opts.UserMode), false)
 	}
 
-	rawA, rawB, err := readRawTraceEventsPair(logPath, idA, idB)
+	rawA, rawB, err := readTraceReportsPair(logPath, idA, idB)
 	if err != nil {
 		return TraceDiffResultV1{}, err
 	}
@@ -237,22 +237,55 @@ func DiffTraces(logPath, idA, idB string, opts TraceDiffOptions) (TraceDiffResul
 	}, nil
 }
 
-func readRawTraceEventsPair(logPath, idA, idB string) ([]schema.Event, []schema.Event, error) {
-	var rawA, rawB []schema.Event
-	err := streamEventRecords(logPath, func(record EventRecord) error {
-		id := traceProjectionID(record.Event)
+// traceReports is every capture path's report of the phases of one trace the runtime log holds, in
+// the order they were written, and how many of the trace's phases those are.
+type traceReports struct {
+	events []schema.Event
+	phases int
+}
+
+// readTraceReportsPair reads the reports of traces idA and idB from the runtime log, grouped by the
+// phase each merges into (readPhases), so a trace's reports are those of its phases, as its token
+// total counts them (TraceTokenUsage).
+func readTraceReportsPair(logPath, idA, idB string) (traceReports, traceReports, error) {
+	result, all, err := readPhases(logPath, EventQuery{NoLimit: true})
+	if err != nil {
+		return traceReports{}, traceReports{}, err
+	}
+	byID := make(map[string]int, len(all))
+	for i, report := range all {
+		byID[report.ID] = i
+	}
+	var positionsA, positionsB []int
+	var a, b traceReports
+	for _, record := range result.Events {
+		id := asymptoteobserve.TraceProjectionID(record.Event)
+		if id != idA && id != idB {
+			continue
+		}
+		var positions []int
+		for _, report := range record.Phase.Reports {
+			positions = append(positions, byID[report.ID])
+		}
 		if id == idA {
-			rawA = append(rawA, record.Event)
+			a.phases++
+			positionsA = append(positionsA, positions...)
 		}
 		if id == idB {
-			rawB = append(rawB, record.Event)
+			b.phases++
+			positionsB = append(positionsB, positions...)
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, nil, err
 	}
-	return rawA, rawB, nil
+	written := func(positions []int) []schema.Event {
+		sort.Ints(positions)
+		events := make([]schema.Event, len(positions))
+		for i, position := range positions {
+			events[i] = all[position].Event
+		}
+		return events
+	}
+	a.events, b.events = written(positionsA), written(positionsB)
+	return a, b, nil
 }
 
 func diffPricingSummary(pricer *pricing.Pricer) *TraceDiffPricingV1 {
@@ -280,9 +313,11 @@ func diffPricingSummary(pricer *pricing.Pricer) *TraceDiffPricingV1 {
 	return nil
 }
 
-func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptoteobserve.TraceSummaryV1, raw []schema.Event, pricer *pricing.Pricer) TraceDiffTokensV1 {
+func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptoteobserve.TraceSummaryV1, raw traceReports, pricer *pricing.Pricer) TraceDiffTokensV1 {
 	aggregate := func(events []schema.Event, source string, approximate bool) TraceDiffTokensV1 {
-		report := tokens.Aggregate(events, tokens.Options{Pricer: pricer})
+		// The reports in the order they happened, as the trace's own total reads them (tokenInput,
+		// TraceTokenUsage), with the pricer for cost.
+		report := tokens.Aggregate(tokenInput(events), tokens.Options{Pricer: pricer})
 		u := report.Totals
 		return TraceDiffTokensV1{
 			InputTokens:                u.InputTokens,
@@ -305,8 +340,8 @@ func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptote
 	}
 	// Use JSONL events only when they hold every event of the trace; when early events have
 	// rotated out while later ones remain, reading only JSONL would undercount the trace.
-	if len(raw) == expectedEvents {
-		return aggregate(raw, "events", false)
+	if raw.phases == expectedEvents {
+		return aggregate(raw.events, "events", false)
 	}
 	if histRaw, completeRawKeys, ok, err := historyTraceRawEvents(logPath, id); err == nil && ok {
 		if completeRawKeys {
@@ -314,8 +349,8 @@ func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptote
 		}
 		return aggregate(histRaw, "history_approximate", true)
 	}
-	if len(raw) > 0 {
-		return aggregate(raw, "partial_events", true)
+	if len(raw.events) > 0 {
+		return aggregate(raw.events, "partial_events", true)
 	}
 	if summary.TokenUsage != nil {
 		u := summary.TokenUsage
@@ -367,7 +402,7 @@ type diffCallAccumulator struct {
 	failed  bool
 }
 
-func summarizeDiffSide(logPath, id string, show asymptoteobserve.TraceShowResultV1, raw []schema.Event, pricer *pricing.Pricer) (TraceDiffSideV1, map[string]int) {
+func summarizeDiffSide(logPath, id string, show asymptoteobserve.TraceShowResultV1, raw traceReports, pricer *pricing.Pricer) (TraceDiffSideV1, map[string]int) {
 	calls := make([]*diffCallAccumulator, 0)
 	byCallID := map[string]*diffCallAccumulator{}
 	byTwin := map[string]*diffCallAccumulator{}
@@ -412,7 +447,9 @@ func summarizeDiffSide(logPath, id string, show asymptoteobserve.TraceShowResult
 			continue
 		}
 
-		callID := strings.TrimSpace(event.ToolCallID)
+		// One call is one action (ActionID: the call id as its runtime's key contract trusts it, a
+		// reused id's later call apart); a runtime whose ids name no action falls back to the call id.
+		callID := asymptoteobserve.FirstNonEmpty(event.ActionID, event.ToolCallID)
 		twin := ""
 		if callID == "" && isDiffResultEventType(eventType) && event.Timestamp != "" {
 			if key := diffEventIdentityKey(event); key != "" {
@@ -497,10 +534,9 @@ func isDiffResultEventType(eventType string) bool {
 	}
 }
 
+// traceEventFailed reports whether a trace event failed: its error, which a phase whose call's
+// Outcome is failed carries (TraceEventV1.SetPhase) -- a tool.failed, an error, a nonzero exit.
 func traceEventFailed(event asymptoteobserve.TraceEventV1) bool {
-	if event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode != 0 {
-		return true
-	}
 	return event.Error != nil && strings.TrimSpace(event.Error.Type) != ""
 }
 

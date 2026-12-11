@@ -6,6 +6,11 @@ snippet to the Wazuh agent configuration on managed endpoints.
 The generated `ossec-localfile.xml` should point at the endpoint runtime log
 configured on the endpoint.
 
+Beacon keeps every capture path's report of a prompt or a tool call (a hook, an
+OpenTelemetry export, a transcript sync) and marks the line that repeats another
+path's report with `event.repeat: true`. Rule `100501` stops marked lines at
+level 0, so one report per prompt, approval and call phase raises an alert.
+
 Validate locally with:
 
 ```bash

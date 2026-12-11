@@ -1,6 +1,7 @@
 package asymptoteobserve
 
 import (
+	"encoding/json"
 	"regexp"
 	"testing"
 )
@@ -31,12 +32,13 @@ func TestEventIDForLineIsAVersion5UUID(t *testing.T) {
 
 // The point of the call identity: the hook writes when the tool runs and the collector writes
 // when its batch flushes, so the two reports of one call agree on almost nothing except the call
-// ID. They must still name one event.
+// ID. They must still name one event -- across two installations too (Cursor running a Claude
+// Code hook records the call under both names), wherever each runtime's key contract trusts the id.
 func TestEventIDForLineIgnoresWhatTheTwoCapturePathsDisagreeOn(t *testing.T) {
 	for name, pair := range map[string][2]string{
 		"harness and timestamp": {
 			string(callLine("claude_code", "2026-08-21T18:00:01Z", "toolu_1", "echo hi")),
-			string(callLine("otel", "2026-08-21T18:00:07Z", "toolu_1", "echo hi")),
+			string(callLine("cursor", "2026-08-21T18:00:07Z", "toolu_1", "echo hi")),
 		},
 		// The hook records a Claude Code Write as "modify", the collector as "create".
 		"operation name": {
@@ -65,6 +67,61 @@ func TestEventIDForLineSeparatesDistinctCalls(t *testing.T) {
 	} {
 		if id := EventIDForLine(other); id == first {
 			t.Errorf("%s derived the same ID as the original call: %s", name, id)
+		}
+	}
+}
+
+// A call id keys an event only as far as its runtime's key contract trusts it to name one call, the
+// same reading ActionOf and the writer's duplicate check take: two reports a second apart share an
+// id only when the call they name is one call.
+func TestEventIDForLineKeysOnlyATrustedCall(t *testing.T) {
+	line := func(harness, ts, callID, uid string) []byte {
+		return []byte(`{"timestamp":"` + ts + `","event":{"action":"file.read"},"harness":{"name":"` + harness + `"},` +
+			`"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"` + callID + `","uid":"` + uid + `"}}}}`)
+	}
+	for name, tc := range map[string]struct {
+		harness, callID, uid, otherUID string
+		same                           bool
+	}{
+		"unique id":                  {"claude_code", "toolu_1", "", "", true},
+		"runtime with no contract":   {"factory", "call_1", "", "", false},
+		"constant the runtime mints": {"claude_code", "toolu_plugin_check", "", "", false},
+		"reused id without uid":      {"devin-cli", "read_12", "", "", false},
+		"reused id, same uid":        {"omp", "read_12", "u1", "u1", true},
+		"reused id, another uid":     {"omp", "read_12", "u1", "u2", false},
+		"uid the contract ignores":   {"claude_code", "toolu_1", "u1", "u2", true},
+	} {
+		first := line(tc.harness, "2026-08-21T18:00:01Z", tc.callID, tc.uid)
+		later := line(tc.harness, "2026-08-21T18:00:02Z", tc.callID, tc.otherUID)
+		if same := EventIDForLine(first) == EventIDForLine(later); same != tc.same {
+			t.Errorf("%s: two reports share an id = %t, want %t", name, same, tc.same)
+		}
+		var event Event
+		if err := json.Unmarshal(first, &event); err != nil {
+			t.Fatal(err)
+		}
+		written, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if EventID(event) != EventIDForLine(written) {
+			t.Errorf("%s: EventID and EventIDForLine disagree", name)
+		}
+	}
+}
+
+// A harness-less session keeps its empty segment, so a session id holding a colon cannot read as
+// another harness's session.
+func TestSessionTraceID(t *testing.T) {
+	for _, tc := range []struct{ harness, session, want string }{
+		{"claude", " s1 ", "session:claude_code:s1"},
+		{"MyAgent", "s1", "session:myagent:s1"},
+		{"", "a:b", "session::a:b"},
+		{"a", "b", "session:a:b"},
+		{"cursor", "  ", ""},
+	} {
+		if got := SessionTraceID(tc.harness, tc.session); got != tc.want {
+			t.Errorf("SessionTraceID(%q, %q) = %q, want %q", tc.harness, tc.session, got, tc.want)
 		}
 	}
 }
