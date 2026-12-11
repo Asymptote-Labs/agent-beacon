@@ -267,6 +267,8 @@ jobs:
         run: |
           (cd shared && bun run check)
           for dir in */; do
+            # Non-JS plugins (e.g. shell/JSON Devin Cloud plugin) have no package.json and are tested via Go.
+            [ -f "$dir/package.json" ] || continue
             (cd "$dir" && bun test) || exit 1
           done
       - name: Keep enterprise-only files out of this repository

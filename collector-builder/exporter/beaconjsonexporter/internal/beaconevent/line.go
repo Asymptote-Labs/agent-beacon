@@ -28,7 +28,10 @@ type LineWriter struct {
 // its event.id (asymptoteobserve.FitEventLine). The line carries no trailing newline.
 func (w LineWriter) Line(event Event) ([]byte, error) {
 	// A runtime that numbers its own events keeps its number, which the converter promoted.
-	if event.Sequence == 0 {
+	// A writer with a nil Sequence (the Falcon HEC exporter, where exporterhelper retries a failed
+	// batch by running it again) leaves unnumbered events without a per-attempt counter so retries
+	// keep the same event.id.
+	if event.Sequence == 0 && w.Sequence != nil {
 		event.Sequence = w.Sequence.Next()
 	}
 	event = w.Prepare(event)

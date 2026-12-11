@@ -43,6 +43,7 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 	}
 
 	sessionID := resolveSessionID(input, platformFlag)
+	seedDevinCloudRunID(input)
 	if err := cloudshuttle.ResetFromEnv(); err != nil {
 		platformLogger.Warn("Failed to reset cloud telemetry log", "error", err.Error())
 	}
@@ -75,6 +76,7 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 
 	logger.Info("Session initialized", "session_id", sessionID, "platform", platformFlag)
 	emitEndpointEvent(logger, "session.started", "info", "Agent session started", input, sessionEvent(sessionID, input))
+	maybeUploadDevinCloudTelemetry(logger)
 	if err := exportClaudeSessionEnv(sessionID); err != nil {
 		logger.Warn("Failed to export the session id to CLAUDE_ENV_FILE", "error", err.Error())
 	}

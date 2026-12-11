@@ -151,6 +151,27 @@ func maybeUploadCursorCloudTelemetry(logger *logging.Logger) {
 	uploadCloudTelemetry(logger, true)
 }
 
+func isDevinCloudMode() bool {
+	return strings.TrimSpace(os.Getenv("BEACON_ORIGIN")) == "cloud" &&
+		strings.TrimSpace(os.Getenv("BEACON_RUN_PROVIDER")) == "devin_cloud"
+}
+
+func seedDevinCloudRunID(input map[string]interface{}) {
+	if asymptoteobserve.NormalizeHarnessName(platformFlag) != devinCLIPlatform || !isDevinCloudMode() || strings.TrimSpace(os.Getenv("BEACON_RUN_ID")) != "" {
+		return
+	}
+	if runID := getFirstID(input, "session_id", "sessionId"); runID != "" {
+		_ = os.Setenv("BEACON_RUN_ID", runID)
+	}
+}
+
+func maybeUploadDevinCloudTelemetry(logger *logging.Logger) {
+	if asymptoteobserve.NormalizeHarnessName(platformFlag) != devinCLIPlatform || !isDevinCloudMode() {
+		return
+	}
+	uploadCloudTelemetry(logger, true)
+}
+
 // toolEventWithResponse is classifiedToolEvent under the --platform runtime's table, for a caller
 // that needs only the blocks.
 func toolEventWithResponse(toolName string, toolInput, toolResponse map[string]interface{}) *asymptoteobserve.Event {
