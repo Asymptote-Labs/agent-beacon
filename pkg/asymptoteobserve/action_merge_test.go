@@ -252,14 +252,16 @@ func TestProjectSplitsAReusedCallIDIntoItsCalls(t *testing.T) {
 	}
 }
 
-// An Oh My Pi edit that changed three files reports one result per file. When the edit's invocation
-// is before the log's start -- rotated out of the window -- its three results are still one call,
-// and the id's next call is counted on from it. A path that reports results alone starts a call at
-// a result naming a file the latest call already reported.
+// An Oh My Pi edit that changed three files reports one result per file, the lines of one record.
+// When the edit's invocation is before the log's start -- rotated out of the window -- its three
+// results are still one call, and the id's next call is counted on from it. A path that reports
+// results alone starts a call at a result naming a file the latest call already reported, and at
+// one written at another instant: the id's next call, on another file.
 func TestProjectCountsACallWhoseInvocationIsBeforeTheLog(t *testing.T) {
-	report := func(action, path, id string) Event {
+	report := func(action, path, id, at string) Event {
 		e := withActionCall(actionEvent("omp", CollectionMethodPlugin, action, "s1"), "edit_1")
 		e.Event.ID = id
+		e.Timestamp = at
 		if path != "" {
 			e.File = &FileInfo{Path: path}
 		}
@@ -276,16 +278,21 @@ func TestProjectCountsACallWhoseInvocationIsBeforeTheLog(t *testing.T) {
 		}
 		return out
 	}
+	const t0, t1, t2 = "2026-05-01T10:00:00Z", "2026-05-01T10:00:05Z", "2026-05-01T10:00:09Z"
 	edge := []Event{
-		report("file.modified", "a.go", "r1"), report("file.modified", "b.go", "r2"), report("file.modified", "c.go", "r3"),
-		report("tool.invoked", "", "i2"), report("file.modified", "a.go", "r4"),
+		report("file.modified", "a.go", "r1", t0), report("file.modified", "b.go", "r2", t0), report("file.modified", "c.go", "r3", t0),
+		report("tool.invoked", "", "i2", t1), report("file.modified", "a.go", "r4", t1),
 	}
 	if got := strings.Join(calls(edge), " "); got != "r1+r2+r3 i2+r4" {
 		t.Fatalf("calls = %s, want the edit's three files as one call, then the next call", got)
 	}
-	again := []Event{report("file.modified", "a.go", "r1"), report("file.modified", "a.go", "r2")}
+	again := []Event{report("file.modified", "a.go", "r1", t0), report("file.modified", "a.go", "r2", t0)}
 	if got := strings.Join(calls(again), " "); got != "r1 r2" {
 		t.Fatalf("calls = %s, want a call per change of the same file", got)
+	}
+	next := []Event{report("file.modified", "a.go", "r1", t0), report("file.modified", "b.go", "r2", t2)}
+	if got := strings.Join(calls(next), " "); got != "r1 r2" {
+		t.Fatalf("calls = %s, want the id's next call on another file as a call of its own", got)
 	}
 }
 

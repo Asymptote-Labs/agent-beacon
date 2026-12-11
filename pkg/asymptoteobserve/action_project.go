@@ -211,8 +211,9 @@ func ProjectPhases(events []Event) []PhaseView {
 // its oldest open call, and a further result line of a call already closed -- an edit that changed
 // several files -- belongs to its latest. A path that reports no invocation of a call -- one that
 // never does, or whose invocation is before the log's start -- counts calls by their results: a
-// result is the next call unless it names a file the latest one has not reported yet, the next
-// file of an edit that changed several. A path's n-th call is the id's n-th call, the same n-th
+// result is the next call unless it is the next file of the latest one, an edit that changed
+// several reported as one record split into a line per file -- a file that call has not reported,
+// at the instant its other lines were written. A path's n-th call is the id's n-th call, the same n-th
 // call every other path reports. The first call keeps the action id; later ones are named by it
 // and their number.
 type ActionGrouper struct {
@@ -227,11 +228,13 @@ func NewActionGrouper() *ActionGrouper {
 }
 
 // pathOccurrences counts, per capture path, the calls of one id each path opened and closed, and
-// the files the latest call counted by its results alone has reported.
+// the files the latest call counted by its results alone has reported and when its lines were
+// written.
 type pathOccurrences struct {
 	opened map[string]int
 	closed map[string]int
 	files  map[string]map[string]bool
+	at     map[string]string
 }
 
 // open opens path's next call: after every call it opened, and after every call it counted by
@@ -344,7 +347,7 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	}
 	occ := g.occurrences[action.ID]
 	if occ == nil {
-		occ = &pathOccurrences{opened: map[string]int{}, closed: map[string]int{}, files: map[string]map[string]bool{}}
+		occ = &pathOccurrences{opened: map[string]int{}, closed: map[string]int{}, files: map[string]map[string]bool{}, at: map[string]string{}}
 		g.occurrences[action.ID] = occ
 	}
 	path := event.Harness.CollectionMethod
@@ -369,14 +372,16 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	case occ.opened[path] > 0:
 		n = occ.opened[path]
 	default:
-		// No invocation of the call in view: the result is the next call, unless it names a file
-		// the latest call counted this way has not reported -- the next file of an edit that
-		// changed several, each reported on a line of its own.
+		// No invocation of the call in view: the result is the next call, unless it is the next
+		// file of the latest call counted this way -- one record of an edit that changed several,
+		// split into a line per file, so a file that call has not reported, written at the same
+		// instant. A later call of the id on another file is a call of its own.
 		file := ""
 		if event.File != nil {
 			file = strings.TrimSpace(event.File.Path)
 		}
-		if files := occ.files[path]; occ.closed[path] > 0 && file != "" && len(files) > 0 && !files[file] {
+		if files := occ.files[path]; occ.closed[path] > 0 && file != "" && len(files) > 0 && !files[file] &&
+			event.Timestamp != "" && event.Timestamp == occ.at[path] {
 			files[file] = true
 			n = occ.closed[path]
 			break
@@ -384,6 +389,7 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 		occ.closed[path]++
 		n = occ.closed[path]
 		occ.files[path] = map[string]bool{}
+		occ.at[path] = event.Timestamp
 		if file != "" {
 			occ.files[path][file] = true
 		}
