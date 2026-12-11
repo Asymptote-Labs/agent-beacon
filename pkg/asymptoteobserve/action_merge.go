@@ -360,7 +360,9 @@ const (
 // tool.failed, an error, a nonzero exit code -- whatever another path reported of the same call,
 // since a report of a result (file.modified) says what was attempted, not whether it worked;
 // succeeded when a report shows the call finished and none says it failed; empty while no report
-// shows it finished, and for any other kind of action.
+// shows it finished, and for any other kind of action. An action that names either phase of a call
+// (mcp.tool_invoked, which a transcript writes for the call before it runs) shows it finished only
+// by carrying what a finished call has.
 func Outcome(kind string, reports []Event) string {
 	if kind != ActionKindToolCall {
 		return ""
@@ -371,7 +373,7 @@ func Outcome(kind string, reports []Event) string {
 		if r.action == "tool.failed" || r.errorType || (report.Command != nil && report.Command.ExitCode != nil && *report.Command.ExitCode != 0) {
 			return OutcomeFailed
 		}
-		if phase, ok := phaseOf(r.action); (ok && phase.rank >= 2) || r.completion() {
+		if phase, ok := phaseOf(r.action); (ok && phase.rank >= 2 && !r.dualPhase()) || r.completion() {
 			finished = true
 		}
 	}

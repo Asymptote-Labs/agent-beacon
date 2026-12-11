@@ -535,16 +535,21 @@ func TestOutcomeKeepsAnObservedFailure(t *testing.T) {
 	for name, tc := range map[string]struct {
 		action string
 		code   *int
+		result interface{}
 		want   string
 	}{
-		"nonzero exit": {"command.executed", &one, OutcomeFailed},
-		"zero exit":    {"command.executed", &zero, OutcomeSucceeded},
-		"invoked only": {"tool.invoked", nil, ""},
+		"nonzero exit": {"command.executed", &one, nil, OutcomeFailed},
+		"zero exit":    {"command.executed", &zero, nil, OutcomeSucceeded},
+		"invoked only": {"tool.invoked", nil, nil, ""},
+		// A transcript's tool_use of an MCP call: running, or interrupted, not done.
+		"mcp call only": {"mcp.tool_invoked", nil, nil, ""},
+		"mcp result":    {"mcp.tool_invoked", nil, "42 rows", OutcomeSucceeded},
 	} {
 		e := withActionCall(actionEvent("claude_code", CollectionMethodHook, tc.action, "s1"), "toolu_1")
 		if tc.code != nil {
 			e.Command = &CommandInfo{Command: "make", ExitCode: tc.code}
 		}
+		e.GenAI.Tool.Call.Result = tc.result
 		if got := Outcome(ActionKindToolCall, []Event{e}); got != tc.want {
 			t.Fatalf("%s: outcome = %q, want %q", name, got, tc.want)
 		}
