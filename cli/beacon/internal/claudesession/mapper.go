@@ -177,8 +177,11 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 // gives the running turn's promptId. Such a message is told apart by its record uuid, the
 // message.uuid its OTLP user_prompt carries (PromptInfo.MessageID). Every message is noted,
 // written or not, so a sync resumed past a prompt still knows its later messages are queued.
+//
+// A user record Claude Code writes itself is no message (claudeWroteUserText): it is neither a
+// prompt nor a queued message, and does not make the next message under its prompt id a queued one.
 func (m *mapper) userMessage(record Record, text string, emit bool) {
-	if text == "" {
+	if text == "" || claudeWroteUserText(record.Entry, text) {
 		return
 	}
 	messageID := ""
@@ -191,6 +194,14 @@ func (m *mapper) userMessage(record Record, text string, emit bool) {
 	if emit {
 		m.emitPrompt(record, text, messageID)
 	}
+}
+
+// claudeWroteUserText reports a user record Claude Code writes itself rather than one the user
+// typed: the marker it writes when the user interrupts a turn ("[Request interrupted by user]", or
+// "... for tool use" when they rejected a tool call), and the summary a compacted conversation
+// continues from (isCompactSummary). Both carry the running turn's promptId.
+func claudeWroteUserText(entry Entry, text string) bool {
+	return entry.IsCompactSummary || strings.HasPrefix(text, "[Request interrupted by user")
 }
 
 func (m *mapper) consumeAssistant(record Record, emit bool) {
