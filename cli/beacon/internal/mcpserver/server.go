@@ -441,6 +441,7 @@ func (s *Server) parseMemoryQuery(args map[string]interface{}) (learning.Query, 
 		ProjectID:   stringArg(args, "project_id"),
 		ProjectPath: stringArg(args, "project"),
 		Q:           asymptoteobserve.FirstNonEmpty(stringArg(args, "q"), stringArg(args, "task")),
+		Match:       stringArg(args, "match"),
 		Kind:        stringArg(args, "kind"),
 		Limit:       normalizeMemoryLimit(limit),
 	}
@@ -457,9 +458,10 @@ func (s *Server) parseMemoryQuery(args map[string]interface{}) (learning.Query, 
 func memoryQuerySchema(description string) map[string]interface{} {
 	return objectSchema(map[string]interface{}{
 		"limit":      map[string]interface{}{"type": "integer", "description": "Maximum number of memories to return."},
-		"q":          map[string]interface{}{"type": "string", "description": "Free-text query across approved memory."},
-		"task":       map[string]interface{}{"type": "string", "description": "Current task text used to select relevant memory."},
+		"q":          map[string]interface{}{"type": "string", "description": "Any-term free-text query, ranked by relevance across approved memory."},
+		"task":       map[string]interface{}{"type": "string", "description": "Current task text used to rank relevant memory."},
 		"kind":       map[string]interface{}{"type": "string", "description": "Memory kind: one of " + strings.Join(learning.MemoryKinds, ", ") + "."},
+		"match":      map[string]interface{}{"type": "string", "enum": []string{learning.MatchAny, learning.MatchAll}, "description": "Text matching mode: any ranks prefix-term matches; all requires every legacy substring."},
 		"project":    map[string]interface{}{"type": "string", "description": "Project path for memory scoping."},
 		"project_id": map[string]interface{}{"type": "string", "description": "Resolved Beacon project ID for memory scoping."},
 	}, nil, description)

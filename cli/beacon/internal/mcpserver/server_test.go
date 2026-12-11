@@ -126,6 +126,85 @@ func TestMCPMemoryToolsSearchGetAndContext(t *testing.T) {
 	}
 }
 
+func TestGetMemoryContextRanksAFullTaskSentenceAndExcludesSuperseded(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	project := asymptoteobserve.LearningProjectV1{ID: "project-1"}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{
+			ID: "memory-relevant", CandidateID: "candidate-relevant", Project: project,
+			Kind:  asymptoteobserve.LearningMemoryKindDebuggingPattern,
+			Title: "Fix the flaky dashboard e2e test", Body: "Stabilize the dashboard fixture before rerunning the e2e test.",
+		},
+		{
+			ID: "memory-weak", CandidateID: "candidate-weak", Project: project,
+			Kind:  asymptoteobserve.LearningMemoryKindConvention,
+			Title: "Dashboard colors", Body: "Keep dashboard colors consistent.",
+		},
+		{
+			ID: "memory-superseded", CandidateID: "candidate-superseded", Project: project,
+			Kind:  asymptoteobserve.LearningMemoryKindDebuggingPattern,
+			Title: "Fix the flaky dashboard e2e test", Body: "Obsolete advice for the flaky dashboard e2e test.",
+			SupersededBy: "memory-relevant",
+		},
+	} {
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := New(Options{LogPath: logPath}).callTool(t.Context(), callToolParams{
+		Name: "get_memory_context",
+		Arguments: map[string]interface{}{
+			"project_id": "project-1",
+			"task":       "fix the flaky dashboard e2e test",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := result.Content[0].Text
+	relevant, weak := strings.Index(text, "memory-relevant"), strings.Index(text, "memory-weak")
+	if relevant < 0 || weak < 0 || relevant > weak {
+		t.Fatalf("context is not relevance ordered: %s", text)
+	}
+	if strings.Contains(text, "memory-superseded") {
+		t.Fatalf("context includes superseded memory: %s", text)
+	}
+}
+
+func TestMemoryToolsExposeMatchAndTreatZeroByteStoreAsEmpty(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := learning.PathForRuntimeLog(logPath)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := New(Options{LogPath: logPath})
+	for _, name := range []string{"search_memory", "get_memory_context"} {
+		properties := server.tools[name].InputSchema["properties"].(map[string]interface{})
+		if _, ok := properties["match"]; !ok {
+			t.Fatalf("%s schema has no match property: %#v", name, properties)
+		}
+		result, err := server.callTool(t.Context(), callToolParams{Name: name, Arguments: map[string]interface{}{
+			"project_id": "project", "q": "dashboard", "match": "all",
+		}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(result.Content[0].Text, `"returned":0`) {
+			t.Fatalf("%s result = %s", name, result.Content[0].Text)
+		}
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != 0 {
+		t.Fatalf("MCP reads changed zero-byte store: size=%d err=%v", info.Size(), err)
+	}
+}
+
 // get_memory must not return a memory from another project (#1669). Two projects in one store:
 // project A's memory is visible to A but looks like "not found" to project B.
 func TestGetMemoryIsProjectScoped(t *testing.T) {

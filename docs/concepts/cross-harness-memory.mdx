@@ -81,6 +81,11 @@ using `SUBQ_API_KEY` or `BEACON_SUBQ_API_KEY`. See
 
 Learning artifacts are stored in `memory.db` next to the endpoint runtime log base
 directory. The database is durable local state, unlike the rebuildable trace index.
+Approved memory is indexed locally with SQLite FTS5. Opening an older store for its first write
+atomically creates and backfills the index and advances the store schema to version 3. CLI,
+dashboard, and MCP reads do not create or migrate the file; a pre-v3 store remains readable and
+uses the earlier all-term substring search until a write migrates it. Older Beacon binaries reject
+a v3 store as newer than they support rather than reading or downgrading it.
 
 Approved memory is scoped to the resolved project. Cross-project or user-global
 memory is not automatic. If you install a skill, Beacon writes it under the current
@@ -103,6 +108,17 @@ Beacon exposes approved memory in two local ways:
   Skill with Beacon provenance in the frontmatter.
 
 `beacon memory list|show` reads the same approved records from the CLI.
+
+Memory queries match any user term across title, body, applicability, kind, and tags and rank the
+results with BM25; recency only breaks equal-relevance ties. Terms of at least three characters
+are prefix phrases, so `dash` finds `dashboard`; shorter terms match exact tokens. A whole-query
+memory-ID equality or prefix also matches. Query operators and
+punctuation cannot become FTS syntax; when a query has no indexable letters or numbers, Beacon
+falls back to literal legacy substring matching. Set `match` to `all` in `search_memory`,
+`get_memory_context`, or the dashboard query, or pass CLI `--match all`, to require every legacy
+substring instead. The dashboard applies ranked matching to approved memory; its candidate and
+evaluation sections retain all-term substring matching because those records are not in the
+approved-memory index.
 
 Those CLI reads and the dashboard's Memory page derive a `needs_review` signal when a conservative
 path reference in the memory body or evidence is no longer in the recorded project's Git index.
