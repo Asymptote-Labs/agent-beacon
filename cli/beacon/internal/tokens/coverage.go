@@ -147,12 +147,13 @@ var usageExpectation = map[string]struct {
 	// above and Devin CLI below.
 	"antigravity_cli": {ExpectReported, "beacon endpoint antigravity sync reads per-response token counts; hook payloads carry none"},
 	"grok":            {ExpectNone, "hook payloads carry no token counts"},
-	// Devin reaches the log under three names, and all three need an entry. The hook installer
-	// writes --platform devin-cli and devin-desktop, an older install still writes plain devin,
-	// and NormalizeHarnessName passes all three through unchanged. Keying only "devin" left the
-	// other two unrecognized, which classified a Devin session that correctly reported no tokens
-	// as silent -- the one status this table exists to keep clean.
-	"devin": {ExpectNone, "hook payloads carry no token counts"},
+	// Devin reaches the log under three names, and each needs an entry. The hook installer writes
+	// --platform devin-cli and devin-desktop, and Devin Cloud's poll writes devin_cloud; the plain
+	// devin an older hook install still writes is Devin CLI's (NormalizeHarnessName maps it to
+	// devin-cli). Keying only "devin" once left the others unrecognized, which classified a Devin
+	// session that correctly reported no tokens as silent -- the one status this table exists to
+	// keep clean.
+	"devin_cloud": {ExpectNone, "Devin Cloud bills ACUs, not tokens; the count stays in the event's devin block"},
 	// Devin CLI's committed session store carries per-message metrics and the per-turn model,
 	// which the hook payload never sees -- same shape as DeepSeek Harness above.
 	"devin-cli":      {ExpectReported, "beacon endpoint devin sync reads per-message token metrics; hook payloads carry none"},
@@ -304,7 +305,7 @@ func Coverage(events []schema.Event, installed []string) CoverageReport {
 	usageEvents, _ := resolveUsageEvents(events, sessionUserContexts(events), liveCaptureStarts(events), time.Time{}, time.Time{})
 
 	for _, event := range events {
-		name := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(event.Harness.Name))
+		name := asymptoteobserve.EventHarness(&event)
 		if name == "" {
 			continue
 		}

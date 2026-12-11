@@ -1092,7 +1092,7 @@ func TestCapturedClaudeCodeLifecycleTaxonomy(t *testing.T) {
 	}
 	expected := map[string]eventClassification{
 		"user_prompt":             {action: "prompt.submitted", category: "prompt"},
-		"assistant_response":      {action: "session.activity", category: "session"},
+		"assistant_response":      {action: "agent.message", category: "agent"},
 		"api_request":             {action: "session.activity", category: "session"},
 		"api_error":               {action: "session.error", category: "session"},
 		"api_refusal":             {action: "session.status", category: "session"},
@@ -1158,8 +1158,8 @@ func TestClaudeLifecycleUsesResourceHarnessIdentity(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
-	if events[0].Harness.Name != "claude_code" || events[0].Event.Action != "session.activity" || events[0].Event.Category != "session" {
-		t.Fatalf("event = %#v, want resource-scoped Claude session activity", events[0])
+	if events[0].Harness.Name != "claude_code" || events[0].Event.Action != "agent.message" || events[0].Event.Category != "agent" {
+		t.Fatalf("event = %#v, want resource-scoped Claude reply", events[0])
 	}
 }
 
@@ -1212,7 +1212,7 @@ func TestClaudeNormalizationPreservesExplicitClassification(t *testing.T) {
 		record.Attributes().PutStr("beacon.event.category", "custom")
 
 		event := NewConverter(Options{}).EventFromLog(nil, record)
-		if event.Event.Action != "session.activity" || event.Event.Category != "custom" {
+		if event.Event.Action != "agent.message" || event.Event.Category != "custom" {
 			t.Fatalf("event = %#v, want taxonomy action with explicit category", event.Event)
 		}
 	})
@@ -1350,31 +1350,6 @@ func TestClaudeMCPToolResultDerivesServerAndTool(t *testing.T) {
 	}
 }
 
-func TestDeriveMCPServerToolFromName(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		wantServer string
-		wantTool   string
-	}{
-		{name: "mcp__notion__create_page", wantServer: "notion", wantTool: "create_page"},
-		// The tool leaf may itself contain the "__" separator; only the first split is the server.
-		{name: "mcp__github__issues__create", wantServer: "github", wantTool: "issues__create"},
-		// Cursor's flattened form carries a tool but no server.
-		{name: "MCP:search", wantServer: "", wantTool: "search"},
-		// A built-in tool is not MCP and must not be promoted (guards the external-tool contract).
-		{name: "Bash", wantServer: "", wantTool: ""},
-		{name: "mcp__onlyserver", wantServer: "", wantTool: ""},
-		{name: "", wantServer: "", wantTool: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, tool := deriveMCPServerToolFromName(tc.name)
-			if server != tc.wantServer || tool != tc.wantTool {
-				t.Fatalf("derive(%q) = (%q, %q), want (%q, %q)", tc.name, server, tool, tc.wantServer, tc.wantTool)
-			}
-		})
-	}
-}
-
 // Codex names its calls call_id rather than tool_use_id. Both are read from one
 // shared alias list, so a runtime cannot be supported on one capture path and
 // invisible on the other.
@@ -1383,8 +1358,9 @@ func TestCapturedCodexLogNormalizationIsUnchanged(t *testing.T) {
 	if len(events) != len(fixture.Records) {
 		t.Fatalf("events = %d, want %d", len(events), len(fixture.Records))
 	}
-	if events[0].Event.Action != "approval.requested" || events[0].Approval == nil || events[0].Approval.Decision != "approved" {
-		t.Fatalf("Codex decision changed: %#v", events[0])
+	// Codex's "approved" is an allow; it used to be filed as a request nobody had answered.
+	if events[0].Event.Action != "approval.allowed" || events[0].Approval == nil || events[0].Approval.Decision != "approved" {
+		t.Fatalf("Codex decision = %#v, want approval.allowed with the decision Codex wrote", events[0])
 	}
 	if events[1].Event.Action != "command.executed" || events[1].Command == nil || events[1].Command.Command != "echo CODEX_MARKER" {
 		t.Fatalf("Codex result changed: %#v", events[1])
@@ -1501,7 +1477,6 @@ func TestClaudeNormalizerDoesNotAffectOtherHarnesses(t *testing.T) {
 }
 
 func TestCapturedClaudeCoworkNormalizesThroughClaudeOTelPipeline(t *testing.T) {
-	t.Setenv("UID", "501")
 	fixture, events := capturedLogEvents(t, "claude-cowork-2.1.251.json")
 	if len(events) != len(fixture.Records) {
 		t.Fatalf("events = %d, want %d", len(events), len(fixture.Records))
@@ -1533,8 +1508,8 @@ func TestCapturedClaudeCoworkNormalizesThroughClaudeOTelPipeline(t *testing.T) {
 	}
 
 	response := byName["assistant_response"]
-	if response.Event.Action != "session.activity" || response.Event.Category != "session" {
-		t.Fatalf("assistant response event = %#v, want session.activity/session", response.Event)
+	if response.Event.Action != "agent.message" || response.Event.Category != "agent" {
+		t.Fatalf("assistant response event = %#v, want agent.message/agent", response.Event)
 	}
 	if response.GenAI == nil || response.GenAI.Output == nil || firstPartContent(t, response.GenAI.Output.Messages) != "COWORK_RESPONSE_MARKER" {
 		t.Fatalf("assistant response content = %#v, want promoted output message", response.GenAI)
@@ -1659,7 +1634,7 @@ func TestNormalizeHarnessNameBrowserSources(t *testing.T) {
 		"chatgpt.com": "chatgpt_web",
 	}
 	for in, want := range cases {
-		if got := NormalizeHarnessName(in); got != want {
+		if got := asymptoteobserve.NormalizeHarnessName(in); got != want {
 			t.Errorf("NormalizeHarnessName(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -2004,9 +1979,9 @@ func TestFidelityUpgradedWhenCodexNormalizerResolvesAction(t *testing.T) {
 // consumer which of the two it is holding.
 func TestFidelitySeparatesKnownFromUnknownClaudeEvents(t *testing.T) {
 	known := plog.NewLogRecord()
-	known.Body().SetStr("claude_code.assistant_response")
+	known.Body().SetStr("claude_code.auth")
 	known.Attributes().PutStr("service.name", "claude-code")
-	known.Attributes().PutStr("event.name", "assistant_response")
+	known.Attributes().PutStr("event.name", "auth")
 
 	unknown := plog.NewLogRecord()
 	unknown.Body().SetStr("claude_code.future_lifecycle_event")

@@ -1,7 +1,6 @@
 package devinsession
 
 import (
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -490,7 +489,7 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 	// An operator's rejection of the call is a second fact the tool result alone does not
 	// carry, so it gets its own event the way a denied approval does on the hook path.
 	if failure.rejected {
-		ev := m.base(ts, "approval.denied", "approval", schema.SeverityMedium, "Devin CLI tool call rejected", model)
+		ev := m.base(ts, asymptoteobserve.ApprovalAction(asymptoteobserve.ApprovalDecisionDeny), "approval", schema.SeverityMedium, "Devin CLI tool call rejected", model)
 		reason := strings.TrimSpace(content)
 		if reason == "" {
 			reason = "rejected without prompting"
@@ -498,7 +497,7 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 				reason = "operator rejected the tool call"
 			}
 		}
-		ev.Approval = &schema.ApprovalInfo{Required: true, Decision: "deny", Reason: reason}
+		ev.Approval = &schema.ApprovalInfo{Required: true, Decision: asymptoteobserve.ApprovalDecisionDeny, Reason: reason}
 		ev.Tool = &schema.ToolInfo{Name: call.Name}
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Tool = &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: callID, Result: content}}
@@ -702,11 +701,11 @@ func toolCallsOf(msg map[string]interface{}) []toolCall {
 		}
 		args := decodeArguments(entry["arguments"])
 		call := toolCall{
-			ID:        firstNonEmpty(stringValue(entry["id"]), stringValue(entry["tool_call_id"])),
-			Name:      firstNonEmpty(stringValue(entry["name"]), stringValue(mapValue(entry["function"])["name"])),
+			ID:        asymptoteobserve.FirstNonEmpty(stringValue(entry["id"]), stringValue(entry["tool_call_id"])),
+			Name:      asymptoteobserve.FirstNonEmpty(stringValue(entry["name"]), stringValue(mapValue(entry["function"])["name"])),
 			Arguments: args,
 			Command:   stringValue(args["command"]),
-			Path:      firstNonEmpty(stringValue(args["file_path"]), stringValue(args["path"])),
+			Path:      asymptoteobserve.FirstNonEmpty(stringValue(args["file_path"]), stringValue(args["path"])),
 		}
 		out = append(out, call)
 	}
@@ -719,13 +718,8 @@ func mcpForCall(call toolCall) (server, tool string) {
 	if call.Name == "mcp_call_tool" {
 		return stringValue(call.Arguments["server_name"]), stringValue(call.Arguments["tool_name"])
 	}
-	if rest, ok := strings.CutPrefix(call.Name, "mcp__"); ok {
-		parts := strings.SplitN(rest, "__", 2)
-		if len(parts) == 2 {
-			return parts[0], parts[1]
-		}
-	}
-	return "", ""
+	server, tool, _ = asymptoteobserve.SplitMCPToolName(call.Name)
+	return server, tool
 }
 
 // failureReason is a decoded chisel/tool_result_meta failure_reason: either a plain label
@@ -906,15 +900,6 @@ func stringValue(value interface{}) string {
 	return ""
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func truthy(value interface{}) bool {
 	switch typed := value.(type) {
 	case bool:
@@ -995,14 +980,5 @@ var devinIDNamespace = [16]byte{
 // namespaced SHA-1 over the dedup coordinate, like hermesEventID but with its own namespace so a
 // Devin id can never collide with another collector's.
 func devinEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(devinIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(devinIDNamespace, dedupID)
 }

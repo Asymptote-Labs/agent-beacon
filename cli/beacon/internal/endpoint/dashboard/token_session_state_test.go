@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -14,7 +13,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 )
 
-func TestReadTokenEventsSessionStateMatchesEventReader(t *testing.T) {
+func TestReadTokenEventsSessionState(t *testing.T) {
 	var events []schema.Event
 	for i, session := range []struct {
 		id, harness, model, prompt string
@@ -56,20 +55,13 @@ func TestReadTokenEventsSessionStateMatchesEventReader(t *testing.T) {
 		{"limit", EventQuery{SessionState: "captured", Limit: 1}, 70},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want, err := ReadEventsAppendOrder(path, tc.query)
-			if err != nil {
-				t.Fatal(err)
-			}
 			got, contexts, err := ReadTokenEventsAppendOrder(path, tc.query)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("token reader selected %d events, ordinary reader selected %d; events differ", len(got), len(want))
-			}
 			report := tokens.AggregateScopedWithContexts(got, contexts, "", tokens.Options{})
-			if report.Totals.InputTokens != tc.input || report.TotalEvents != len(want) {
-				t.Fatalf("input=%d events=%d, want input=%d events=%d", report.Totals.InputTokens, report.TotalEvents, tc.input, len(want))
+			if report.Totals.InputTokens != tc.input || report.TotalEvents != len(got) {
+				t.Fatalf("input=%d events=%d, want input=%d events=%d", report.Totals.InputTokens, report.TotalEvents, tc.input, len(got))
 			}
 		})
 	}

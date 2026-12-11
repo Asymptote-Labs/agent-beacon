@@ -45,6 +45,89 @@ func decode(t *testing.T, line []byte) map[string]interface{} {
 	return out
 }
 
+// callLine is a Claude Code tool result in session s1, with the action block the sender wrote.
+func callLine(t *testing.T, action map[string]interface{}) []byte {
+	return validLine(t, func(e map[string]interface{}) {
+		e["event"] = map[string]interface{}{"action": "command.executed", "category": "command"}
+		e["session"] = map[string]interface{}{"id": "s1"}
+		e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
+		if action != nil {
+			e["action"] = action
+		}
+	})
+}
+
+func stampedAction(t *testing.T, line []byte) map[string]interface{} {
+	t.Helper()
+	out, err := StampLine(line, Peer{UID: "1002"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, _ := decode(t, out)["action"].(map[string]interface{})
+	return action
+}
+
+// A peer cannot name which action its report describes: the block is derived again from the
+// event, so a report claiming another account's action joins only the action it really reports.
+func TestStampLineDerivesTheActionAgain(t *testing.T) {
+	derived := stampedAction(t, callLine(t, nil))
+	if derived == nil || derived["kind"] != "tool_call" {
+		t.Fatalf("action = %#v, want the call's tool_call action", derived)
+	}
+	forged := stampedAction(t, callLine(t, map[string]interface{}{"id": "someone-elses-action", "kind": "tool_call"}))
+	if forged["id"] != derived["id"] {
+		t.Fatalf("action = %#v, want the derived %v, not the sender's", forged, derived["id"])
+	}
+}
+
+// An action is one account's. A peer naming another account's session and call, even under that
+// account's uid, joins no action of that account: the action is derived under the verified peer.
+// The account's own report through the socket derives the action its hook and export name.
+func TestStampLineScopesTheActionToThePeersAccount(t *testing.T) {
+	claimingOwner := func() []byte {
+		return validLine(t, func(e map[string]interface{}) {
+			e["event"] = map[string]interface{}{"action": "command.executed", "category": "command"}
+			e["session"] = map[string]interface{}{"id": "s1"}
+			e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
+			e["user"] = map[string]interface{}{"uid": "1001"}
+		})
+	}
+	owners := asymptoteobserve.ActionOfMap(decode(t, claimingOwner()))
+	stamp := func(peer string) string {
+		out, err := StampLine(claimingOwner(), Peer{UID: peer}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		action, _ := decode(t, out)["action"].(map[string]interface{})
+		id, _ := action["id"].(string)
+		return id
+	}
+	if got := stamp("1001"); got != owners.ID {
+		t.Fatalf("the owner's report names %s, want its action %s", got, owners.ID)
+	}
+	if got := stamp("1002"); got == owners.ID || got == "" {
+		t.Fatalf("another account's report names %q, want an action of its own", got)
+	}
+}
+
+// A session sync marks a fork's copied record as a replay of its origin. The mark survives when
+// the origin session derives the action it claims, and not otherwise.
+func TestStampLineKeepsOnlyAReplayMarkTheOriginConfirms(t *testing.T) {
+	origin := stampedAction(t, validLine(t, func(e map[string]interface{}) {
+		e["event"] = map[string]interface{}{"action": "command.executed", "category": "command"}
+		e["session"] = map[string]interface{}{"id": "s0"}
+		e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
+	}))
+	kept := stampedAction(t, callLine(t, map[string]interface{}{"id": origin["id"], "kind": "tool_call", "replay_of": "s0"}))
+	if kept["id"] != origin["id"] || kept["replay_of"] != "s0" {
+		t.Fatalf("action = %#v, want the origin's action marked a replay of s0", kept)
+	}
+	forged := stampedAction(t, callLine(t, map[string]interface{}{"id": "someone-elses-action", "kind": "tool_call", "replay_of": "s0"}))
+	if _, marked := forged["replay_of"]; marked || forged["id"] == "someone-elses-action" {
+		t.Fatalf("action = %#v, want the line's own action with no replay mark", forged)
+	}
+}
+
 func TestStampLineReplacesTheClaimedUserWithThePeer(t *testing.T) {
 	line := validLine(t, nil)
 	out, err := StampLine(line, Peer{UID: "1002", GID: 20, PID: 77}, func(uid string) string {

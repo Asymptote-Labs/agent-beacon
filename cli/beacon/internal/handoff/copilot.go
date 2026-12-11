@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
@@ -37,15 +38,15 @@ func (s *copilotSource) List() ([]Session, error) {
 			meta = *ref.Meta
 		}
 		title := meta.Name
-		directory := firstNonEmpty(meta.CWD, meta.GitRoot)
+		directory := asymptoteobserve.FirstNonEmpty(meta.CWD, meta.GitRoot)
 		branch := meta.Branch
 		if strings.TrimSpace(title) == "" || strings.TrimSpace(directory) == "" || strings.TrimSpace(branch) == "" {
 			// workspace.yaml is written alongside the log and can be missing or not yet named; the
 			// log's head records the first prompt and the session's starting context.
 			head := readCopilotHead(ref.Path)
-			title = firstNonEmpty(title, head.FirstPrompt)
-			directory = firstNonEmpty(directory, head.CWD)
-			branch = firstNonEmpty(branch, head.Branch)
+			title = asymptoteobserve.FirstNonBlank(title, head.FirstPrompt)
+			directory = asymptoteobserve.FirstNonEmpty(directory, head.CWD)
+			branch = asymptoteobserve.FirstNonEmpty(branch, head.Branch)
 		}
 		sessions = append(sessions, Session{
 			Harness:    HarnessCopilot,
@@ -112,10 +113,10 @@ func readCopilotHead(path string) copilotHead {
 		}
 		switch record.Type {
 		case "session.start":
-			head.CWD = firstNonEmpty(head.CWD, record.Data.Context.CWD)
-			head.Branch = firstNonEmpty(head.Branch, record.Data.Context.Branch)
+			head.CWD = asymptoteobserve.FirstNonEmpty(head.CWD, record.Data.Context.CWD)
+			head.Branch = asymptoteobserve.FirstNonEmpty(head.Branch, record.Data.Context.Branch)
 		case "user.message":
-			head.FirstPrompt = firstNonEmpty(head.FirstPrompt, record.Data.Content)
+			head.FirstPrompt = asymptoteobserve.FirstNonBlank(head.FirstPrompt, record.Data.Content)
 		}
 		return head.FirstPrompt != ""
 	})

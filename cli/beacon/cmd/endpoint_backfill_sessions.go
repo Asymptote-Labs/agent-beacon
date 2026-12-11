@@ -86,6 +86,7 @@ func sessionsInLog(path string, offset int64, method string, pollSince time.Time
 		var event struct {
 			Timestamp string                        `json:"timestamp"`
 			Harness   asymptoteobserve.HarnessInfo  `json:"harness"`
+			Run       *asymptoteobserve.RunInfo     `json:"run"`
 			Session   *asymptoteobserve.SessionInfo `json:"session"`
 		}
 		if json.Unmarshal(line, &event) != nil || event.Session == nil || event.Session.ID == "" || event.Harness.Name == "" {
@@ -99,7 +100,7 @@ func sessionsInLog(path string, offset int64, method string, pollSince time.Time
 				continue
 			}
 		}
-		session := sweptSession{Harness: event.Harness.Name, ID: event.Session.ID}
+		session := sweptSession{Harness: asymptoteobserve.EventHarness(&asymptoteobserve.Event{Harness: event.Harness, Run: event.Run}), ID: event.Session.ID}
 		if !seen[session] {
 			seen[session] = true
 			sessions = append(sessions, session)

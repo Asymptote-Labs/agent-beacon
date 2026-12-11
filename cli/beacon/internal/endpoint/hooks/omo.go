@@ -93,6 +93,7 @@ type OmoStatus struct {
 var omoExtension = managedExtension{
 	platform:    "omo",
 	displayName: "Senpi",
+	kind:        "extension",
 	marker:      OmoManagedExtensionMarker,
 	template:    omoextension.Template,
 	configPath:  OmoExtensionPath,
@@ -133,14 +134,6 @@ func omoStatusFromRuntime(status runtimeStatus) OmoStatus {
 		ExtensionPath: status.ConfigPath,
 		Message:       status.Message,
 	}
-}
-
-func omoEmbeddedExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("assets", "omo", "beacon.ts"))
-}
-
-func omoRootExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "plugins", "omo-beacon", "src", "beacon.ts"))
 }
 
 // OmoExtensionPath returns the extension file Beacon manages for a given install level.

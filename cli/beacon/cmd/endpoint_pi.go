@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pisession"
 	"github.com/spf13/cobra"
 )
@@ -77,7 +78,7 @@ func runEndpointPiSync(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	userMode := endpointUserMode()
-	opts := pisession.CollectOptions{
+	opts := piformat.CollectOptions{
 		RotateBytes: endpointPiOpts.rotateBytes,
 		SessionsDir: endpointPiOpts.sessionsDir,
 		Print:       endpointPiOpts.print,
@@ -97,7 +98,7 @@ func runEndpointPiSync(cmd *cobra.Command, args []string) error {
 	if endpointPiOpts.watch && !endpointPiOpts.print {
 		return watchPi(ctx, cmd, opts)
 	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, pisession.CollectOnce, opts)
+	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, pisession.Runtime.CollectOnce, opts)
 	if sweepDidNotRun(err) {
 		return err
 	}
@@ -105,13 +106,13 @@ func runEndpointPiSync(cmd *cobra.Command, args []string) error {
 	return err
 }
 
-func watchPi(ctx context.Context, cmd *cobra.Command, opts pisession.CollectOptions) error {
+func watchPi(ctx context.Context, cmd *cobra.Command, opts piformat.CollectOptions) error {
 	interval := endpointPiOpts.interval
 	if interval < 5*time.Second {
 		interval = 5 * time.Second
 	}
 	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, pisession.CollectOnce, opts)
+		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, pisession.Runtime.CollectOnce, opts)
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Pi sync error: %v\n", err)
 		}
@@ -124,7 +125,7 @@ func watchPi(ctx context.Context, cmd *cobra.Command, opts pisession.CollectOpti
 	}
 }
 
-func reportPiSweep(cmd *cobra.Command, summary pisession.Summary) {
+func reportPiSweep(cmd *cobra.Command, summary piformat.Summary) {
 	if endpointPiOpts.print {
 		return
 	}
@@ -158,12 +159,12 @@ type piStatusReport struct {
 }
 
 func runEndpointPiStatus(cmd *cobra.Command, args []string) error {
-	store, err := pisession.NewStore(endpointPiOpts.sessionsDir)
+	store, err := pisession.Runtime.NewStore(endpointPiOpts.sessionsDir, "")
 	if err != nil {
 		return err
 	}
 	statePath := resolvePiStatePath(endpointPiOpts.statePath, endpointUserMode())
-	state, err := pisession.LoadState(statePath)
+	state, err := pisession.Runtime.LoadState(statePath)
 	if err != nil {
 		return err
 	}
@@ -178,7 +179,7 @@ func runEndpointPiStatus(cmd *cobra.Command, args []string) error {
 		Sessions:    make([]piSessionStatus, 0, len(refs)),
 	}
 	for _, ref := range refs {
-		cursor := state.Files[piStatusKey(ref.Path)]
+		cursor := state.Files[piformat.StateKey(ref.Path)]
 		status := piSessionStatus{
 			SessionID:  ref.ID,
 			SourcePath: ref.Path,
@@ -224,12 +225,5 @@ func resolvePiStatePath(override string, userMode bool) string {
 			return filepath.Join(dir, "pi-state.json")
 		}
 	}
-	return pisession.DefaultStatePath()
-}
-
-func piStatusKey(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		return abs
-	}
-	return path
+	return pisession.Runtime.DefaultStatePath()
 }

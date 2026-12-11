@@ -59,7 +59,7 @@ func TestSessionsInLogCountsEveryCollectionMethod(t *testing.T) {
 	_ = f.Close()
 
 	got, next := sessionsInLog(logPath, 0, "", time.Time{})
-	want := []sweptSession{{"claude_code", "h1"}, {"codex", "p1"}, {"gemini_cli", "o1"}}
+	want := []sweptSession{{"claude_code", "h1"}, {"codex_cli", "p1"}, {"gemini_cli", "o1"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("sessions = %+v, want %+v", got, want)
 	}
@@ -123,7 +123,7 @@ func TestRecordLiveTracesReportsNewSessionsFromEveryCollector(t *testing.T) {
 	appendSessionEvent(t, logPath, "claude_code", schema.CollectionMethodHook, "h1")
 	appendSessionEvent(t, logPath, "codex", schema.CollectionMethodPoll, "p1")
 	recordLiveTraces(logPath, true)
-	want := []string{"live:claude_code/h1", "live:codex/p1"}
+	want := []string{"live:claude_code/h1", "live:codex_cli/p1"}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("recorded %v, want %v", *calls, want)
 	}
@@ -154,7 +154,7 @@ func TestRecordLiveTracesSkipsSessionStoreHistory(t *testing.T) {
 	appendSessionEventAt(t, logPath, "fx", schema.CollectionMethodPoll, "synced-after", pos.SavedAt.Add(-10*time.Minute))
 
 	recordLiveTraces(logPath, true)
-	if want := []string{"live:claude_code/hook", "live:codex_cli/new", "live:fx/synced-after"}; !reflect.DeepEqual(*calls, want) {
+	if want := []string{"live:claude_code/hook", "live:codex_cli/new", "live:vercel_fx/synced-after"}; !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("recorded %v, want %v", *calls, want)
 	}
 	if pos.Offset != logSize(logPath) {
@@ -177,7 +177,7 @@ func TestRecordLiveTracesFollowsTheLogThroughARotation(t *testing.T) {
 			appendSessionEvent(t, logPath, "claude_code", schema.CollectionMethodHook, "before-rotation")
 			rotate(t, logPath)
 			appendSessionEvent(t, logPath, "codex", schema.CollectionMethodHook, "after-rotation")
-			want := []string{"live:claude_code/before-rotation", "live:codex/after-rotation"}
+			want := []string{"live:claude_code/before-rotation", "live:codex_cli/after-rotation"}
 			if tc.grow {
 				for i := 0; logSize(logPath) <= pos.Offset+512; i++ {
 					appendSessionEvent(t, logPath, "codex", schema.CollectionMethodHook, "after-rotation")

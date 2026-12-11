@@ -125,10 +125,7 @@ func opencodeStatusFromRuntime(status runtimeStatus) OpenCodeStatus {
 			return out
 		}
 		data, err := os.ReadFile(out.PluginPath)
-		// Search for the binary as the renderer wrote it: shell-quoted, then a %q string literal,
-		// which doubles a Windows path's backslashes and escapes an apostrophe's quoting.
-		quoted := fmt.Sprintf("%q", hookCommandQuote(out.BinaryPath))
-		if err != nil || !strings.Contains(string(data), quoted[1:len(quoted)-1]) || strings.Contains(string(data), "__BEACON_") {
+		if err != nil || !extensionReferencesBinary(string(data), out.BinaryPath) || strings.Contains(string(data), "__BEACON_") {
 			out.Installed = false
 			out.Message = fmt.Sprintf("opencode plugin at %s does not reference the active Beacon hook binary", out.PluginPath)
 		}
@@ -257,14 +254,6 @@ func opencodeProjectDirs(dir string, globalRoots ...string) []string {
 	}
 }
 
-func opencodeEmbeddedPluginSourcePath() string {
-	return filepath.Clean(filepath.Join("assets", "opencode", "beacon.ts"))
-}
-
-func opencodeRootPluginSourcePath() string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "plugins", "opencode-beacon", "src", "beacon.ts"))
-}
-
 func installOpenCodePlugin(path, binaryPath, logPath, configPath string) error {
 	if existing, err := os.ReadFile(path); err == nil {
 		if !strings.Contains(string(existing), opencodeManagedPluginMarker) {
@@ -375,12 +364,11 @@ func renderOpenCodePlugin(binaryPath, logPath, configPath string) (string, error
 	return renderOpenCodePluginTemplate(opencodePluginTemplate, binaryPath, logPath, configPath)
 }
 
+// renderOpenCodePluginTemplate substitutes the hook invocation into the plugin source, as a JSON
+// array of argv the plugin spawns directly -- the render every managed extension uses. A command line
+// run through `/bin/sh -lc` depended on POSIX quoting surviving a %q string literal, read the
+// user's login profile on every event, and has no shell to run in on Windows.
 func renderOpenCodePluginTemplate(template, binaryPath, logPath, configPath string) (string, error) {
-	commandPrefix := endpointCommandPrefix("opencode", binaryPath, logPath, configPath)
-	source := strings.ReplaceAll(template, "__BEACON_MANAGED_MARKER__", opencodeManagedPluginMarker)
-	source = strings.ReplaceAll(source, `"__BEACON_COMMAND__"`, fmt.Sprintf("%q", commandPrefix+" opencode-event"))
-	if strings.Contains(source, "__BEACON_") {
-		return "", fmt.Errorf("opencode plugin template contains unresolved Beacon placeholders")
-	}
-	return source, nil
+	return managedExtension{platform: "opencode", kind: "plugin", marker: opencodeManagedPluginMarker, template: template}.
+		render(binaryPath, logPath, configPath)
 }

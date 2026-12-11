@@ -1,11 +1,8 @@
 package factorysession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -127,7 +124,7 @@ func (m *mapper) emitMessage(record *Record) {
 		for i, block := range blocks {
 			switch normalizedBlockType(block.Type) {
 			case BlockThinking:
-				text := firstNonEmpty(block.Thinking, block.Text, rawString(block.Content))
+				text := asymptoteobserve.FirstNonEmpty(block.Thinking, block.Text, rawString(block.Content))
 				if text == "" {
 					continue
 				}
@@ -136,8 +133,8 @@ func (m *mapper) emitMessage(record *Record) {
 				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}}
 				m.append(record, fmt.Sprintf("reasoning.%d", i), ev)
 			case BlockToolUse:
-				callID := firstNonEmpty(block.ID, fmt.Sprintf("%s:tool:%d", record.ID, i))
-				name := firstNonEmpty(block.Name, "unknown")
+				callID := asymptoteobserve.FirstNonEmpty(block.ID, fmt.Sprintf("%s:tool:%d", record.ID, i))
+				name := asymptoteobserve.FirstNonEmpty(block.Name, "unknown")
 				args := parseObject(block.Input)
 				m.pendingTool[callID] = name
 				ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, "Factory Droid tool invoked")
@@ -149,8 +146,8 @@ func (m *mapper) emitMessage(record *Record) {
 				ev.Raw = map[string]any{"factory_tool_input": args}
 				m.append(record, fmt.Sprintf("tool.%s.invoked", callID), ev)
 			case BlockToolResult:
-				callID := firstNonEmpty(block.ToolUseID, block.ID, fmt.Sprintf("%s:tool:%d", record.ID, i))
-				name := firstNonEmpty(m.pendingTool[callID], block.Name, "unknown")
+				callID := asymptoteobserve.FirstNonEmpty(block.ToolUseID, block.ID, fmt.Sprintf("%s:tool:%d", record.ID, i))
+				name := asymptoteobserve.FirstNonEmpty(m.pendingTool[callID], block.Name, "unknown")
 				output := rawString(block.Content)
 				ev := m.base(record, "tool.completed", "tool", schema.SeverityInfo, "Factory Droid tool completed")
 				ev.Tool = &schema.ToolInfo{Name: name}
@@ -168,7 +165,7 @@ func (m *mapper) emitMessage(record *Record) {
 				}
 				m.append(record, fmt.Sprintf("tool.%s.result", callID), ev)
 			default:
-				text := firstNonEmpty(block.Text, rawString(block.Content))
+				text := asymptoteobserve.FirstNonEmpty(block.Text, rawString(block.Content))
 				if text == "" {
 					continue
 				}
@@ -192,8 +189,8 @@ func (m *mapper) rememberToolCalls(msg *Message) {
 		if normalizedBlockType(block.Type) != BlockToolUse {
 			continue
 		}
-		callID := firstNonEmpty(block.ID, fmt.Sprintf("skipped:tool:%d", i))
-		m.pendingTool[callID] = firstNonEmpty(block.Name, "unknown")
+		callID := asymptoteobserve.FirstNonEmpty(block.ID, fmt.Sprintf("skipped:tool:%d", i))
+		m.pendingTool[callID] = asymptoteobserve.FirstNonEmpty(block.Name, "unknown")
 	}
 }
 
@@ -294,16 +291,7 @@ var factoryIDNamespace = [16]byte{
 // same Factory record always produces the same event ID regardless of how many
 // times it is read.
 func factoryEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(factoryIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50 // version 5
-	id[8] = (id[8] & 0x3f) | 0x80 // RFC 4122 variant
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(factoryIDNamespace, dedupID)
 }
 
 func messageTexts(msg *Message) []string {
@@ -313,7 +301,7 @@ func messageTexts(msg *Message) []string {
 		if normalizedBlockType(block.Type) != BlockText {
 			continue
 		}
-		text := firstNonEmpty(block.Text, rawString(block.Content))
+		text := asymptoteobserve.FirstNonEmpty(block.Text, rawString(block.Content))
 		if strings.TrimSpace(text) != "" {
 			out = append(out, stripUserQueryTags(text))
 		}
@@ -445,15 +433,6 @@ func stripUserQueryTags(text string) string {
 		return strings.TrimSpace(text[start+len("<user_query>") : end])
 	}
 	return text
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 func int64Ptr(v int64) *int64 { return &v }

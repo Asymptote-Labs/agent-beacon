@@ -12,10 +12,14 @@ import (
 // Provider is the BEACON_RUN_PROVIDER value for Devin Cloud telemetry. It
 // partitions GCS objects and tags events, matching the value used by the
 // in-sandbox hook providers for consistency.
-const Provider = "devin_cloud"
+const Provider = asymptoteobserve.HarnessDevinCloud
 
-// Harness is the harness name recorded on every Devin Cloud event.
-const Harness = "devin"
+// Harness is the harness name recorded on every Devin Cloud event. Devin Cloud is its own runtime:
+// its sessions run in Cognition's cloud, report no tokens, and cannot be reopened by the local
+// Devin CLI. Plain "devin" is what older Devin CLI hooks logged, and canonically names Devin CLI
+// (asymptoteobserve.NormalizeHarnessName), so Devin Cloud cannot use it; it takes its provider's
+// name instead.
+const Harness = Provider
 
 // terminalStatuses mean the session is no longer actively working and a
 // session.ended event should be emitted. Devin suspends sessions on inactivity

@@ -92,10 +92,9 @@ func TestClaudeAssistantResponseCarriesTheAssistantText(t *testing.T) {
 	if event.Content == nil || !event.Content.Included || event.Content.Bytes != len("I updated three files.") {
 		t.Fatalf("content marker = %#v, want the retained response described", event.Content)
 	}
-	// The action stays whatever the classification table says; this change is about
-	// what the event carries, not what it is called.
-	if event.Event.Action != "session.activity" {
-		t.Fatalf("action = %q, want the classification unchanged", event.Event.Action)
+	// It is the reply the transcript's text blocks of the request report.
+	if event.Event.Action != "agent.message" {
+		t.Fatalf("action = %q, want agent.message", event.Event.Action)
 	}
 }
 
@@ -136,6 +135,27 @@ func TestClaudeUserPromptCarriesPromptTextAndInputMessages(t *testing.T) {
 	}
 	if event.Content == nil || event.Content.Bytes != len("refactor the writer") {
 		t.Fatalf("content marker = %#v, want the retained prompt described", event.Content)
+	}
+}
+
+// A message queued into a running turn keeps the turn's prompt.id; its message.uuid names it. The
+// turn's first message carries a message.uuid too, and needs none: the hook's report of it has no
+// message id, and every path names it by the prompt id alone.
+func TestAMidTurnUserPromptNamesItsMessage(t *testing.T) {
+	for _, tc := range []struct {
+		delivery, want string
+	}{
+		{"mid_turn", "u2"},
+		{"", ""},
+	} {
+		attrs := map[string]interface{}{"event.name": "user_prompt", "prompt": "and test it", "prompt.id": "p-1", "message.uuid": "u2"}
+		if tc.delivery != "" {
+			attrs["delivery.mode"] = tc.delivery
+		}
+		event := claudeLogEvent(t, "claude_code.user_prompt", attrs)
+		if event.Prompt == nil || event.Prompt.ID != "p-1" || event.Prompt.MessageID != tc.want {
+			t.Fatalf("delivery %q: prompt = %#v, want id p-1 and message id %q", tc.delivery, event.Prompt, tc.want)
+		}
 	}
 }
 

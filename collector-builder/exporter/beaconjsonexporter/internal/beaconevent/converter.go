@@ -41,7 +41,7 @@ type eventClassification struct {
 
 var claudeLogEventClassifications = map[string]eventClassification{
 	"claude_code.user_prompt":             {action: "prompt.submitted", category: "prompt"},
-	ClaudeAssistantResponse:               {action: "session.activity", category: "session"},
+	ClaudeAssistantResponse:               {action: "agent.message", category: "agent"},
 	ClaudeToolResult:                      {},
 	ClaudeAPIRequest:                      {action: "session.activity", category: "session"},
 	"claude_code.api_error":               {action: "session.error", category: "session"},
@@ -203,7 +203,7 @@ func ShouldDropLog(resourceAttrs map[string]interface{}, record plog.LogRecord) 
 func isNoisyCodexLog(attrs map[string]interface{}, body string) bool {
 	eventName := CodexLogEventName(attrs)
 	if eventName == "" {
-		message := strings.ToLower(FirstNonEmpty(body, FirstString(attrs, "message", "log.message")))
+		message := strings.ToLower(asymptoteobserve.FirstNonBlank(body, FirstString(attrs, "message", "log.message")))
 		for _, noisy := range noisyCodexLogMessages {
 			if strings.Contains(message, noisy) {
 				return true
@@ -365,7 +365,7 @@ func (c Converter) eventFromLog(resourceAttrs map[string]interface{}, record plo
 	if action == "" {
 		action, fidelity = InferActionWithFidelity(attrs, body)
 	}
-	message := FirstNonEmpty(body, FirstString(attrs, "message", "log.message", "event.name"))
+	message := asymptoteobserve.FirstNonBlank(body, FirstString(attrs, "message", "log.message", "event.name"))
 	event = NewEvent(action, EventCategory(action, FirstString(attrs, "beacon.event.category", "event.category", "category")), Severity(record.SeverityText(), record.SeverityNumber().String()), HarnessName(attrs, message), ts)
 	event.Event.Fidelity = fidelity
 	event.Message = message
@@ -399,7 +399,7 @@ func (c Converter) EventFromSpan(resourceAttrs map[string]interface{}, span ptra
 	if action == "" {
 		action, fidelity = InferActionWithFidelity(attrs, span.Name())
 	}
-	message := FirstNonEmpty(FirstString(attrs, "message", "gen_ai.prompt", "gen_ai.response"), span.Name())
+	message := asymptoteobserve.FirstNonBlank(FirstString(attrs, "message", "gen_ai.prompt", "gen_ai.response"), span.Name())
 	eventTime := span.StartTimestamp().AsTime()
 	if codexTurnUsage && span.EndTimestamp() != 0 {
 		eventTime = span.EndTimestamp().AsTime()
@@ -577,11 +577,9 @@ func (c Converter) NormalizeCodexLogEvent(event *Event, attrs map[string]interfa
 		event.Message = "Codex prompt submitted"
 	case CodexToolDecision:
 		decision := FirstString(attrs, "decision")
-		if strings.EqualFold(decision, "denied") || strings.EqualFold(decision, "deny") {
-			event.Event.Action = "approval.denied"
-		} else {
-			event.Event.Action = "approval.requested"
-		}
+		// Codex's ReviewDecision: approved and approved_for_session allow the call, denied and
+		// abort refuse it.
+		event.Event.Action = asymptoteobserve.ApprovalAction(decision)
 		event.Event.Category = "approval"
 		event.Message = "Codex tool decision"
 		if event.Approval == nil {
@@ -617,7 +615,7 @@ func NormalizeCodexToolResult(event *Event, attrs map[string]interface{}) {
 	fields := asymptoteobserve.NormalizeCodexToolResult(asymptoteobserve.CodexToolResult{
 		Name:            FirstString(attrs, "tool_name", "tool.name", "function_name", "tool"),
 		Namespace:       FirstString(attrs, "tool_namespace"),
-		CallID:          ToolCallID(attrs),
+		CallID:          asymptoteobserve.ToolCallIDFrom(attrs),
 		Arguments:       args,
 		Output:          output,
 		OutputTruncated: truncated,
@@ -705,6 +703,32 @@ func (c Converter) NormalizeClaudeLogEvent(event *Event, attrs map[string]interf
 	if preserveCategory {
 		event.Event.Category = originalCategory
 	}
+	promoteClaudeRequestID(event, attrs, eventName)
+}
+
+// promoteClaudeRequestID puts the id of the model request an api_request or assistant_response
+// event reports into gen_ai.response.id. Claude Code writes the same value as requestId on every
+// transcript record of that response, so the OTLP report and the transcript's report of one
+// request share it (asymptoteobserve.ActionOf). Claude's own llm_request span puts the request id
+// there too; its log events carry it only as request_id. Cowork's events take the same path and get
+// the field, but its key contract trusts no request id, so they are not keyed by it.
+func promoteClaudeRequestID(event *Event, attrs map[string]interface{}, eventName string) {
+	if eventName != ClaudeAPIRequest && eventName != ClaudeAssistantResponse {
+		return
+	}
+	request := FirstString(attrs, "request_id")
+	if request == "" {
+		return
+	}
+	if event.GenAI == nil {
+		event.GenAI = &GenAIInfo{}
+	}
+	if event.GenAI.Response == nil {
+		event.GenAI.Response = &GenAIResponseInfo{}
+	}
+	if event.GenAI.Response.ID == "" {
+		event.GenAI.Response.ID = request
+	}
 }
 
 func ClaudeLogEventName(attrs map[string]interface{}, body string) string {
@@ -731,14 +755,7 @@ func claudeLogEventName(eventName, body string) string {
 func NormalizeClaudeToolDecision(event *Event, attrs map[string]interface{}) {
 	toolName := FirstString(attrs, "tool_name", "tool.name")
 	decision := FirstString(attrs, "decision")
-	switch strings.ToLower(decision) {
-	case "accept", "approve", "approved", "allow", "allowed":
-		event.Event.Action = "approval.allowed"
-	case "reject", "rejected", "deny", "denied":
-		event.Event.Action = "approval.denied"
-	default:
-		event.Event.Action = "approval.requested"
-	}
+	event.Event.Action = asymptoteobserve.ApprovalAction(decision)
 	event.Event.Category = "approval"
 	event.Approval = &ApprovalInfo{
 		Required: true,
@@ -913,7 +930,7 @@ func claudeFileOperation(toolName string) string {
 }
 
 func claudeCommand(input, params map[string]interface{}) string {
-	return FirstNonEmpty(
+	return asymptoteobserve.FirstNonBlank(
 		FirstString(input, "command"),
 		FirstString(params, "full_command"),
 		FirstString(params, "bash_command"),
@@ -1252,7 +1269,7 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 	if name := FirstString(attrs, "tool.name", "gen_ai.tool.name", "beacon.tool.name", "mcp.tool.name", "function_name", "tool_name"); name != "" || ToolCommandString(attrs) != "" {
 		event.Tool = &ToolInfo{
 			Name:    name,
-			Command: FirstNonEmpty(ToolCommandString(attrs), FirstString(attrs, "process.command_line")),
+			Command: asymptoteobserve.FirstNonBlank(ToolCommandString(attrs), FirstString(attrs, "process.command_line")),
 			Path:    FirstString(attrs, "tool.path", "beacon.tool.path", "file.path", "file_path"),
 		}
 	}
@@ -1298,18 +1315,24 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 		}
 	}
 	if event.Event.Category == "prompt" {
-		if text := FirstNonEmpty(FirstTextAttr(attrs, PromptTextKeys...), FirstMessageText(event.GenAI)); text != "" {
+		if text := asymptoteobserve.FirstNonBlank(FirstTextAttr(attrs, PromptTextKeys...), FirstMessageText(event.GenAI)); text != "" {
 			SetPromptText(event, text)
 		}
 	}
 	// The prompt this event belongs to. Claude Code writes it as prompt.id on every event of a
-	// turn, Gemini CLI as prompt_id, Codex as turn.id; the alias list is shared with the hook path
-	// so both capture paths put one turn under one value.
-	if id := asymptoteobserve.PromptIDFrom(attrs); id != "" {
+	// turn, Gemini CLI as prompt_id, Codex as turn.id; the alias list and the runtime's key
+	// contract are shared with the hook path so both capture paths put one turn under one value.
+	if id := asymptoteobserve.PromptIDFromEnvelope(event.Harness.Name, attrs); id != "" {
 		if event.Prompt == nil {
 			event.Prompt = &PromptInfo{}
 		}
 		event.Prompt.ID = id
+	}
+	// A message queued into a running turn (delivery.mode mid_turn) keeps the turn's prompt.id and
+	// carries a message.uuid of its own, which names it among the turn's messages. The turn's first
+	// message carries one too, but needs none: every path names it by the prompt id alone.
+	if event.Event.Category == "prompt" && event.Prompt != nil && strings.EqualFold(FirstString(attrs, "delivery.mode"), "mid_turn") {
+		event.Prompt.MessageID = FirstString(attrs, "message.uuid")
 	}
 }
 
@@ -1467,7 +1490,7 @@ func GenAIToolFromAttrs(attrs map[string]interface{}) *GenAIToolInfo {
 	if definitions, ok := AnyAttr(attrs, "gen_ai.tool.definitions"); ok {
 		tool.Definitions = definitions
 	}
-	callID := ToolCallID(attrs)
+	callID := asymptoteobserve.ToolCallIDFrom(attrs)
 	if args, ok := AnyAttr(attrs, "gen_ai.tool.call.arguments", "beacon.gen_ai.tool.call.arguments", "function_args", "arguments"); ok {
 		// OTel GenAI producers report arguments as the JSON text the model wrote. Decoded here, as
 		// every capture path keeps them, so sanitizing cuts each value rather than the whole text.
@@ -1590,10 +1613,10 @@ func MCPFromAttrs(attrs map[string]interface{}) *MCPInfo {
 	// containing "mcp" -- but mcp.server and mcp.tool stay empty. Every shipped rule that gates on
 	// e.mcp.server (external-mcp-tool-call, secret-read-then-external-mcp) therefore never fires on
 	// those runtimes: MCP detection is silently dead on the OTel path even though the identity is
-	// right there in the name. The endpoint hook path already splits this exact name in
-	// beacon-hooks (deriveMCPServerTool); this mirrors it so the collector path agrees.
+	// right there in the name. The hook splits this exact name with the same rule,
+	// asymptoteobserve.SplitMCPToolName, so the two paths agree.
 	if server == "" && tool == "" {
-		if derivedServer, derivedTool := deriveMCPServerToolFromName(FirstString(attrs, "tool.name", "gen_ai.tool.name", "beacon.tool.name", "beacon.gen_ai.tool.name", "function_name", "tool_name")); derivedServer != "" || derivedTool != "" {
+		if derivedServer, derivedTool, ok := asymptoteobserve.SplitMCPToolName(FirstString(attrs, "tool.name", "gen_ai.tool.name", "beacon.tool.name", "beacon.gen_ai.tool.name", "function_name", "tool_name")); ok {
 			server, tool = derivedServer, derivedTool
 		}
 	}
@@ -1618,28 +1641,6 @@ func MCPFromAttrs(attrs map[string]interface{}) *MCPInfo {
 		out.Session = &MCPSessionInfo{ID: session}
 	}
 	return out
-}
-
-// deriveMCPServerToolFromName splits a runtime's flattened MCP tool name into its server and tool
-// parts. It is the collector-side twin of deriveMCPServerTool in cli/beacon-hooks: Claude Code names
-// an MCP tool "mcp__<server>__<tool>" (the tool leaf may itself contain "__"), and Cursor uses the
-// "MCP:<tool>" form which carries no server. Anything else yields no MCP identity. Kept as a small
-// duplicate rather than a shared import because the hook adapter and the collector are separate Go
-// modules; the two must stay in agreement, so any change here should change that one too.
-func deriveMCPServerToolFromName(name string) (server, tool string) {
-	trimmed := strings.TrimSpace(name)
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "mcp__") {
-		parts := strings.Split(trimmed, "__")
-		if len(parts) >= 3 {
-			return parts[1], strings.Join(parts[2:], "__")
-		}
-		return "", ""
-	}
-	if strings.HasPrefix(lower, "mcp:") {
-		return "", strings.TrimSpace(trimmed[len("mcp:"):])
-	}
-	return "", ""
 }
 
 type standardContext struct {
@@ -1763,12 +1764,22 @@ func MergeMaps(a, b map[string]interface{}) map[string]interface{} {
 	return out
 }
 
+// FirstString is the first of keys whose value reads as text. A value that reads as an identifier
+// (asymptoteobserve.IdentifierString: a string, an integral number) is read that way, so an id an
+// attribute carries as a number reads as the hook path reads it -- 1000000, never 1e+06 -- and any
+// other value as it prints.
 func FirstString(attrs map[string]interface{}, keys ...string) string {
 	for _, key := range keys {
-		if value, ok := attrs[key]; ok {
-			if str := strings.TrimSpace(fmt.Sprint(value)); str != "" && str != "<nil>" {
-				return str
-			}
+		value, ok := attrs[key]
+		if !ok {
+			continue
+		}
+		str := asymptoteobserve.IdentifierString(value)
+		if str == "" {
+			str = strings.TrimSpace(fmt.Sprint(value))
+		}
+		if str != "" && str != "<nil>" {
+			return str
 		}
 	}
 	return ""
@@ -1820,15 +1831,6 @@ func FirstTextAttr(attrs map[string]interface{}, keys ...string) string {
 func HasAttr(attrs map[string]interface{}, key string) bool {
 	_, ok := attrs[key]
 	return ok
-}
-
-func FirstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func IntAttr(attrs map[string]interface{}, keys ...string) (int, bool) {
@@ -2115,33 +2117,20 @@ func SpanSeverity(status string) string {
 }
 
 func HarnessName(attrs map[string]interface{}, hints ...string) string {
-	name := FirstString(attrs, "beacon.harness.name", "harness.name", "service.name", "telemetry.sdk.name")
 	if explicit := FirstString(attrs, "beacon.harness.name", "harness.name"); explicit != "" {
-		return NormalizeHarnessName(explicit)
+		return asymptoteobserve.NormalizeHarnessName(explicit)
 	}
-	candidates := append([]string{name}, hints...)
+	candidates := append([]string{FirstString(attrs, "service.name", "telemetry.sdk.name")}, hints...)
 	for _, candidate := range candidates {
-		if normalized := NormalizeHarnessName(candidate); normalized != "" {
+		if normalized := asymptoteobserve.NormalizeHarnessName(candidate); normalized != "" {
 			return normalized
 		}
-	}
-	if name != "" {
-		return name
 	}
 	return "otel"
 }
 
-// NormalizeHarnessName maps a runtime's self-reported name onto Beacon's canonical harness name.
-//
-// Delegates to the shared module rather than keeping its own copy: the hook path writes the same
-// field from a different process, and when the two mappings drifted a single session was recorded
-// under two names. Keeping one implementation is what stops that recurring.
-func NormalizeHarnessName(name string) string {
-	return asymptoteobserve.NormalizeHarnessName(name)
-}
-
 func isCodexHarness(name string) bool {
-	normalized := NormalizeHarnessName(name)
+	normalized := asymptoteobserve.NormalizeHarnessName(name)
 	return normalized == "codex_cli" || normalized == "codex_desktop"
 }
 
@@ -2227,11 +2216,10 @@ func InferActionWithFidelity(attrs map[string]interface{}, fallback string) (str
 	}
 }
 
+// HasToolCall reports attributes that name a tool call: a call id the shared alias list reads
+// (asymptoteobserve.ToolCallIDFrom, as every other id read here), or its arguments.
 func HasToolCall(attrs map[string]interface{}) bool {
-	if IsMeaningfulValue(attrs["gen_ai.tool.call.id"]) {
-		return true
-	}
-	return IsMeaningfulValue(attrs["gen_ai.tool.call.arguments"])
+	return asymptoteobserve.ToolCallIDFrom(attrs) != "" || IsMeaningfulValue(attrs["gen_ai.tool.call.arguments"])
 }
 
 // SetPromptText records an event's prompt text, keeping the prompt id already on it.
@@ -2240,18 +2228,6 @@ func SetPromptText(event *Event, text string) {
 		event.Prompt = &PromptInfo{}
 	}
 	event.Prompt.Text = text
-}
-
-// ToolCallID reads the runtime's own identifier for one tool invocation.
-//
-// Claude Code writes it as tool_use_id and Codex as call_id; neither name was
-// on the promotion list, so the value reached the log only inside raw and
-// nothing linked a tool call to its result. The alias list is shared with the
-// hook path so both capture paths promote the same value to the same field --
-// which is what lets duplicate suppression recognise the two reports of one
-// action as one action.
-func ToolCallID(attrs map[string]interface{}) string {
-	return FirstString(attrs, asymptoteobserve.ToolCallIDKeys...)
 }
 
 func IsMeaningfulValue(value interface{}) bool {

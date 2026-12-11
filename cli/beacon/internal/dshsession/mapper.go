@@ -1,11 +1,8 @@
 package dshsession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -172,7 +169,7 @@ func (m *mapper) emitPrompt(record Record) {
 }
 
 func (m *mapper) emitAssistant(record Record) {
-	model := firstNonEmpty(assistantModel(record.Data), m.model, m.session.Model)
+	model := asymptoteobserve.FirstNonEmpty(assistantModel(record.Data), m.model, m.session.Model)
 	for i, part := range assistantParts(record.Data) {
 		switch part.kind {
 		case "reasoning":
@@ -238,7 +235,9 @@ func (m *mapper) emitToolResult(record Record) {
 	case "file.read", "file.modified":
 		applyFile(&ev, call, result)
 	case "mcp.tool_invoked":
-		ev.MCP = mcpInfo(call.Name)
+		if server, tool, ok := asymptoteobserve.SplitMCPToolName(call.Name); ok {
+			ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
+		}
 	}
 	if result.IsError {
 		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
@@ -266,7 +265,7 @@ func (m *mapper) emitUsage(record Record) {
 	}
 	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, "DeepSeek token usage")
 	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
-	ev.Model = firstNonEmpty(assistantModel(record.Data), m.model, m.session.Model)
+	ev.Model = asymptoteobserve.FirstNonEmpty(assistantModel(record.Data), m.model, m.session.Model)
 	ev.Raw = m.rawDsh(record, map[string]interface{}{"token_source": "assistant_message"})
 	m.append(record, "usage", ev)
 }
@@ -280,7 +279,7 @@ func (m *mapper) emitCompactionUsage(record Record) {
 	}
 	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, "DeepSeek compaction token usage")
 	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
-	ev.Model = firstNonEmpty(firstString(record.Data, "model"), m.model, m.session.Model)
+	ev.Model = asymptoteobserve.FirstNonEmpty(firstString(record.Data, "model"), m.model, m.session.Model)
 	ev.Raw = m.rawDsh(record, map[string]interface{}{"token_source": "compaction_summary"})
 	m.append(record, "usage", ev)
 }
@@ -308,15 +307,15 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 	if ts > 0 {
 		ev.Timestamp = schema.FormatTimestamp(time.UnixMilli(ts))
 	}
-	ev.Session = &schema.SessionInfo{ID: firstNonEmpty(m.session.ID, m.ref.ID), WorkingDirectory: m.session.CWD}
-	if model := firstNonEmpty(m.model, m.session.Model); model != "" {
+	ev.Session = &schema.SessionInfo{ID: asymptoteobserve.FirstNonEmpty(m.session.ID, m.ref.ID), WorkingDirectory: m.session.CWD}
+	if model := asymptoteobserve.FirstNonEmpty(m.model, m.session.Model); model != "" {
 		ev.Model = model
 	}
 	return ev
 }
 
 func (m *mapper) append(record Record, suffix string, ev schema.Event) {
-	dedupID := fmt.Sprintf("%s:%s:%d:%s", m.ref.Path, firstNonEmpty(m.session.ID, m.ref.ID), record.Line, suffix)
+	dedupID := fmt.Sprintf("%s:%s:%d:%s", m.ref.Path, asymptoteobserve.FirstNonEmpty(m.session.ID, m.ref.ID), record.Line, suffix)
 	ev.Event.ID = dshEventID(dedupID)
 	if m.session.ParentSessionID != "" {
 		ev.Raw = mergeRaw(ev.Raw, map[string]interface{}{"parent_session": m.session.ParentSessionID})
@@ -356,7 +355,7 @@ func parseToolResult(record Record) toolResult {
 	// and the failure flag as `isError`. A failure's identity sits beside it as `error`
 	// ({name, code, reason}), which is an object, not a flag.
 	if msg := childMap(data, "message"); firstString(msg, "toolCallId") != "" || firstString(msg, "role") == "tool" {
-		callID := firstNonEmpty(firstString(msg, "toolCallId"), firstString(childMap(msg, "source"), "callId"))
+		callID := asymptoteobserve.FirstNonEmpty(firstString(msg, "toolCallId"), firstString(childMap(msg, "source"), "callId"))
 		isError := boolValue(msg["isError"]) || len(childMap(data, "error")) > 0
 		return toolResult{CallID: callID, Name: firstString(data, "name", "toolName"), Text: resultText(msg), IsError: isError, Raw: data}
 	}
@@ -368,8 +367,7 @@ func parseToolResult(record Record) toolResult {
 }
 
 func classifyDsh(call toolCall, result toolResult) (action, category string, severity schema.Severity, message string) {
-	name := strings.ToLower(strings.TrimSpace(call.Name))
-	if strings.HasPrefix(name, "mcp__") {
+	if asymptoteobserve.IsMCPToolName(call.Name) {
 		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "DeepSeek MCP tool invoked"
 	}
 	if result.IsError {
@@ -465,15 +463,6 @@ func diffFromCall(call toolCall) string {
 	return ""
 }
 
-func mcpInfo(name string) *schema.MCPInfo {
-	trimmed := strings.TrimPrefix(name, "mcp__")
-	parts := strings.SplitN(trimmed, "__", 2)
-	if len(parts) == 2 {
-		return &schema.MCPInfo{Server: parts[0], Tool: parts[1]}
-	}
-	return &schema.MCPInfo{Tool: name}
-}
-
 func userMessageText(data map[string]interface{}) string {
 	data = unwrap(data, "message")
 	return textValue(firstPresent(data, "text", "content", "message"))
@@ -499,7 +488,7 @@ func assistantParts(data map[string]interface{}) []assistantPart {
 	case []interface{}:
 		for _, item := range v {
 			m, _ := item.(map[string]interface{})
-			kind := firstNonEmpty(firstString(m, "type"), "text")
+			kind := asymptoteobserve.FirstNonEmpty(firstString(m, "type"), "text")
 			if kind == "tool-call" || kind == "tool_call" {
 				continue
 			}
@@ -559,7 +548,7 @@ func requestHeaderModel(data map[string]interface{}) string {
 func assistantModel(data map[string]interface{}) string {
 	msg := unwrap(data, "message")
 	source := childMap(msg, "source")
-	return firstNonEmpty(firstString(source, "model"), firstString(msg, "model"))
+	return asymptoteobserve.FirstNonEmpty(firstString(source, "model"), firstString(msg, "model"))
 }
 
 func (m *mapper) rawDsh(record Record, extra map[string]interface{}) map[string]interface{} {
@@ -649,7 +638,7 @@ func textValue(value interface{}) string {
 		}
 		return strings.Join(parts, "\n")
 	case map[string]interface{}:
-		return firstNonEmpty(firstString(v, "text"), firstString(v, "content"), firstString(v, "value"))
+		return asymptoteobserve.FirstNonEmpty(firstString(v, "text"), firstString(v, "content"), firstString(v, "value"))
 	default:
 		return fmt.Sprint(v)
 	}
@@ -703,15 +692,6 @@ func firstStringRaw(data map[string]interface{}, keys ...string) string {
 	return ""
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func int64Value(value interface{}) (int64, bool) {
 	switch v := value.(type) {
 	case float64:
@@ -754,14 +734,5 @@ var dshIDNamespace = [16]byte{
 }
 
 func dshEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(dshIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(dshIDNamespace, dedupID)
 }

@@ -162,7 +162,7 @@ func RenderVectorConfig(opts RenderOptions) (string, error) {
 		}
 		content = strings.Replace(content, privacyTransformMarker, transforms, 1)
 		content = strings.Replace(content,
-			"[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_shippable\"]",
+			"[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_report_once\", \"beacon_report_compared._unmatched\"]",
 			"[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_metadata\"]", 1)
 		content = strings.Replace(content,
 			"[sinks.asymptote_inventory]\ntype = \"http\"\ninputs = [\"beacon_inventory\"]",

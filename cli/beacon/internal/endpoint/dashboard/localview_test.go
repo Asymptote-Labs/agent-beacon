@@ -69,9 +69,9 @@ func TestDashboardReadersReadOnlyTheLocalView(t *testing.T) {
 			}
 			return sessionsOf(events)
 		},
-		"StreamEvents": func(t *testing.T) []string {
+		"StreamReports": func(t *testing.T) []string {
 			var events []schema.Event
-			if err := StreamEvents(path, func(event schema.Event) error {
+			if err := StreamReports(path, func(event schema.Event) error {
 				events = append(events, event)
 				return nil
 			}); err != nil {

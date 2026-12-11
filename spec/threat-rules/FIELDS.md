@@ -8,6 +8,9 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 
 | Field | Type |
 |---|---|
+| `e.action.id` | string |
+| `e.action.kind` | string |
+| `e.action.replay_of` | string |
 | `e.approval.decision` | string |
 | `e.approval.reason` | string |
 | `e.approval.required` | bool |
@@ -42,6 +45,7 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.event.fidelity` | string |
 | `e.event.id` | string |
 | `e.event.kind` | string |
+| `e.event.repeat` | bool |
 | `e.field_truncated` | bool |
 | `e.file.diff` | string |
 | `e.file.diff_bytes` | int |
@@ -135,6 +139,7 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.policy.reason` | string |
 | `e.product` | string |
 | `e.prompt.id` | string |
+| `e.prompt.message_id` | string |
 | `e.prompt.text` | string |
 | `e.repository` | string |
 | `e.rpc.response.status_code` | string |

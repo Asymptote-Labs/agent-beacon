@@ -105,7 +105,7 @@ func runPreTool(cmd *cobra.Command, args []string) {
 		// permission check runs, so at that moment nobody has been asked anything yet.
 		emitPreToolObserved(logger, input, sessionID)
 	} else {
-		emitPreToolDecision(logger, input, sessionID, "approval.allowed", "allow", "Pre-tool observed", asymptoteobserve.FidelityInferred)
+		emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionAllow, "Pre-tool observed", asymptoteobserve.FidelityInferred)
 	}
 	writePreToolResponse()
 }
@@ -124,12 +124,8 @@ func emitCursorPreHook(logger *logging.Logger, input map[string]interface{}, ses
 		fields := sessionFields(sessionID, input)
 		command := getFirstStr(input, "command")
 		fields["command"] = map[string]interface{}{"command": command}
-		fields["approval"] = map[string]interface{}{
-			"required": true,
-			"decision": "allow",
-			"reason":   "Shell execution observed",
-		}
-		emitInferredHookEvent(logger, "approval.allowed", "approval", "info", "Shell execution observed", input, fields)
+		action := setApproval(fields, asymptoteobserve.ApprovalDecisionAllow, "Shell execution observed")
+		emitInferredHookEvent(logger, action, "approval", "info", "Shell execution observed", input, fields)
 		return true
 	case "beforeReadFile":
 		fields := sessionFields(sessionID, input)
@@ -143,7 +139,7 @@ func emitCursorPreHook(logger *logging.Logger, input map[string]interface{}, ses
 		emitHookEvent(logger, "file.read", "file", "info", "File read observed", input, fields)
 		return true
 	default:
-		emitPreToolDecision(logger, input, sessionID, "approval.allowed", "allow", "Pre-tool observed", asymptoteobserve.FidelityInferred)
+		emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionAllow, "Pre-tool observed", asymptoteobserve.FidelityInferred)
 		return true
 	}
 }
@@ -155,18 +151,14 @@ func emitCursorPreHook(logger *logging.Logger, input map[string]interface{}, ses
 // permission-request hook reaches it when a runtime genuinely asked for a decision; the pre-tool
 // hook reaches it on runtimes that expose no approval gate at all, where the approval block below
 // describes what Beacon concluded from seeing a tool call rather than anything an operator did.
-func emitPreToolDecision(logger *logging.Logger, input map[string]interface{}, sessionID, action, decision, reason, fidelity string) {
+func emitPreToolDecision(logger *logging.Logger, input map[string]interface{}, sessionID, decision, reason, fidelity string) {
 	toolName := getFirstStr(input, "tool_name", "toolName")
 	toolInput := resolveToolInput(input)
 	fields := sessionFields(sessionID, input)
 	for key, value := range toolFields(toolName, toolInput) {
 		fields[key] = value
 	}
-	fields["approval"] = map[string]interface{}{
-		"required": true,
-		"decision": decision,
-		"reason":   reason,
-	}
+	action := setApproval(fields, decision, reason)
 	emitHookEventWithFidelity(logger, action, "approval", "info", reason, fidelity, input, fields)
 }
 
@@ -303,7 +295,7 @@ func emitAntigravityPromptFromTranscript(logger *logging.Logger, input map[strin
 }
 
 func antigravityPromptFromTranscript(input map[string]interface{}, sessionID string) string {
-	if transcriptPath := getFirstStr(input, "transcriptPath", "transcript_path"); transcriptPath != "" {
+	if transcriptPath := resolveTranscriptPath(input, "antigravity"); transcriptPath != "" {
 		return antigravityPromptFromTranscriptFile(transcriptPath)
 	}
 	for _, transcriptPath := range defaultAntigravityTranscriptPath(sessionID) {

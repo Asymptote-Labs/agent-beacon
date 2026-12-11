@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -40,7 +41,7 @@ func discoverCopilotCLI(expectedEndpoint string) Harness {
 func copilotStatus(path string, expectedEndpoint ...string) (TelemetryStatus, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		status, msg := copilotStatusFromEnv(copilotEnvFromProcess(), firstNonEmptyString(expectedEndpoint...))
+		status, msg := copilotStatusFromEnv(copilotEnvFromProcess(), asymptoteobserve.FirstNonEmpty(expectedEndpoint...))
 		if status != TelemetryDisabled {
 			return status, msg
 		}
@@ -57,7 +58,7 @@ func copilotStatus(path string, expectedEndpoint ...string) (TelemetryStatus, st
 	if procEnv.fileExporter != "" {
 		env.fileExporter = procEnv.fileExporter
 	}
-	return copilotStatusFromEnv(env, firstNonEmptyString(expectedEndpoint...))
+	return copilotStatusFromEnv(env, asymptoteobserve.FirstNonEmpty(expectedEndpoint...))
 }
 
 type copilotEnv struct {
@@ -73,7 +74,7 @@ func (env copilotEnv) configured() bool {
 func copilotEnvFromProcess() copilotEnv {
 	return copilotEnv{
 		enabled:      os.Getenv("COPILOT_OTEL_ENABLED"),
-		endpoint:     firstNonEmptyString(os.Getenv("COPILOT_OTEL_ENDPOINT"), os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
+		endpoint:     asymptoteobserve.FirstNonEmpty(os.Getenv("COPILOT_OTEL_ENDPOINT"), os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
 		fileExporter: os.Getenv("COPILOT_OTEL_FILE_EXPORTER_PATH"),
 	}
 }
@@ -81,7 +82,7 @@ func copilotEnvFromProcess() copilotEnv {
 func copilotEnvFromProfile(text string) copilotEnv {
 	return copilotEnv{
 		enabled:      shellExportValue(text, "COPILOT_OTEL_ENABLED"),
-		endpoint:     firstNonEmptyString(shellExportValue(text, "COPILOT_OTEL_ENDPOINT"), shellExportValue(text, "OTEL_EXPORTER_OTLP_ENDPOINT")),
+		endpoint:     asymptoteobserve.FirstNonEmpty(shellExportValue(text, "COPILOT_OTEL_ENDPOINT"), shellExportValue(text, "OTEL_EXPORTER_OTLP_ENDPOINT")),
 		fileExporter: shellExportValue(text, "COPILOT_OTEL_FILE_EXPORTER_PATH"),
 	}
 }
@@ -120,13 +121,4 @@ func localOTLPEndpointMatches(endpoint, expectedEndpoint string) bool {
 		return true
 	}
 	return parsed.Port() == expected.Port()
-}
-
-func firstNonEmptyString(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }

@@ -87,7 +87,11 @@
           }
         },
         "model": "claude-sonnet-5-5",
-        "source_event_id": "2c51d6a4-0f8b-5b8e-8f0a-6d2e9c3b7a22"
+        "source_event_id": "2c51d6a4-0f8b-5b8e-8f0a-6d2e9c3b7a22",
+        "action_id": "5d0e8f1a-3b2c-5a4d-9e6f-7a8b9c0d1e77",
+        "action_kind": "tool_call",
+        "collection_methods": ["hook", "otlp"],
+        "ended_at": "2026-10-01T16:02:20.031Z"
       },
       {
         "id": "4a9e1b3c-7d2f-5e6a-8b4c-9f0e1d2c3b33",

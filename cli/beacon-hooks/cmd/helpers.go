@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // declaredPlatform is the --platform value this hook was invoked with, which names the runtime
@@ -157,43 +158,55 @@ func getFirstStr(input map[string]interface{}, keys ...string) string {
 	return ""
 }
 
+// getFirstID returns the first of keys that holds an identifier, read the one way every capture
+// path reads one (asymptoteobserve.IdentifierString): a string trimmed, an integral number in base
+// 10. An id is trimmed where it is read, so " s1" and "s1" cannot become two sessions or two calls
+// further down, and a blank value gives way to the next key rather than shadowing it.
+func getFirstID(input map[string]interface{}, keys ...string) string {
+	for _, key := range keys {
+		if id := asymptoteobserve.IdentifierString(input[key]); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 // resolveSessionID extracts the session ID from input based on the platform.
 // For Copilot, it prefers the transcript filename UUID over the VS Code sessionId.
 // For Claude, it reads session_id directly.
 func resolveSessionID(input map[string]interface{}, platform string) string {
 	switch platform {
 	case "antigravity":
-		return getFirstStr(input, "conversationId", "conversation_id", "session_id", "sessionId")
+		return getFirstID(input, "conversationId", "conversation_id", "session_id", "sessionId")
 	case "copilot":
-		transcriptPath := getFirstStr(input, "transcriptPath", "transcript_path")
-		if id := sessionIDFromTranscriptPath(transcriptPath); id != "" {
+		if id := sessionIDFromTranscriptPath(resolveTranscriptPath(input, platform)); id != "" {
 			return id
 		}
-		return getFirstStr(input, "sessionId", "session_id")
+		return getFirstID(input, "sessionId", "session_id")
 	case "cursor":
-		return getFirstStr(input, "conversation_id", "parent_conversation_id", "session_id", "sessionId")
+		return getFirstID(input, "conversation_id", "parent_conversation_id", "session_id", "sessionId")
 	case "vscode":
-		return getFirstStr(input, "sessionId", "session_id", "conversation_id", "gen_ai.conversation.id")
+		return getFirstID(input, "sessionId", "session_id", "conversation_id", "gen_ai.conversation.id")
 	case "devin", "devin-cli":
-		return getFirstStr(input, "session_id", "sessionId", "conversation_id")
+		return getFirstID(input, "session_id", "sessionId", "conversation_id")
 	case "devin-desktop":
-		return getFirstStr(input, "trajectory_id", "session_id", "sessionId", "conversation_id")
+		return getFirstID(input, "trajectory_id", "session_id", "sessionId", "conversation_id")
 	case "grok":
-		return getFirstStr(input, "sessionId", "session_id", "sessionID")
+		return getFirstID(input, "sessionId", "session_id", "sessionID")
 	case "hermes":
-		return hermesFirstString(input, "session_id", "sessionId", "session_key", "task_id")
+		return strings.TrimSpace(hermesFirstString(input, "session_id", "sessionId", "session_key", "task_id"))
 	case "opencode", "kilo":
-		return getFirstStr(input, "session_id", "sessionID")
+		return getFirstID(input, "session_id", "sessionID")
 	// Cline calls this a task, not a session: `taskId` is one of the base fields present on every
 	// hook payload it sends. The session_id spellings are kept as a fallback because the same
 	// binary receives payloads from Cline's plugin host and its CLI, and only the base fields are
 	// documented as common to both.
 	case "cline":
-		return getFirstStr(input, "taskId", "task_id", "sessionId", "session_id")
+		return getFirstID(input, "taskId", "task_id", "sessionId", "session_id")
 	// Auggie's envelope names the session `conversation_id`, the id of pi's session file, and
 	// sends no `session_id`.
 	case auggiePlatform:
-		return getFirstStr(input, "conversation_id", "session_id")
+		return getFirstID(input, "conversation_id", "session_id")
 	// The Beacon extension lifts the session id onto the envelope as `sessionId`, reading it from
 	// the handler context's session manager per event. The snake_case spellings are a fallback for
 	// a payload that reached this command by some other route.
@@ -203,11 +216,11 @@ func resolveSessionID(input map[string]interface{}, platform string) string {
 	// also carry a `sessionId` of their own, which lands on the same key and needs no separate
 	// spelling.
 	case "pi", "omp", "prime", "omo":
-		return getFirstStr(input, "sessionId", "session_id", "sessionID")
+		return getFirstID(input, "sessionId", "session_id", "sessionID")
 	// The Beacon Amp plugin lifts the thread id (`T-...`) onto the envelope as `sessionId`. An Amp
 	// thread is what a session is everywhere else: one conversation, resumable.
 	case ampPlatform:
-		return getFirstStr(input, "sessionId", "session_id")
+		return getFirstID(input, "sessionId", "session_id")
 	// The Beacon plugin lifts OpenClaw's session id onto the envelope from the hook context,
 	// falling back to the event's own when the context did not carry one. `sessionKey` is
 	// deliberately not read here: it is the *conversation* key, stable across the session-id
@@ -215,70 +228,25 @@ func resolveSessionID(input map[string]interface{}, platform string) string {
 	// generation of one conversation into a single session. It is kept under `raw` instead, where
 	// a query that wants the conversation can still reach it.
 	case openClawPlatform:
-		return getFirstStr(input, "sessionId", "session_id")
+		return getFirstID(input, "sessionId", "session_id")
 	default:
-		id, _ := input["session_id"].(string)
-		return id
+		return getFirstID(input, "session_id")
 	}
 }
 
-// resolveSessionIDWithTranscript extracts both session ID and transcript path.
-// Used by commands that need the transcript path for upload.
-func resolveSessionIDWithTranscript(input map[string]interface{}, platform string) (sessionID, transcriptPath string) {
-	switch platform {
-	case "antigravity":
-		sessionID = getFirstStr(input, "conversationId", "conversation_id", "session_id", "sessionId")
-		transcriptPath = getFirstStr(input, "transcriptPath", "transcript_path")
-		return
-	case "copilot":
-		transcriptPath = getFirstStr(input, "transcriptPath", "transcript_path")
-		sessionID = sessionIDFromTranscriptPath(transcriptPath)
-		if sessionID == "" {
-			sessionID = getFirstStr(input, "sessionId", "session_id")
-		}
-		return
-	case "cursor":
-		sessionID = getFirstStr(input, "conversation_id", "parent_conversation_id", "session_id", "sessionId")
-		transcriptPath = getFirstStr(input, "transcript_path")
-		return
-	case "vscode":
-		sessionID = getFirstStr(input, "sessionId", "session_id", "conversation_id", "gen_ai.conversation.id")
-		transcriptPath = getFirstStr(input, "transcript_path", "transcriptPath")
-		return
-	case "devin", "devin-cli":
-		sessionID = getFirstStr(input, "session_id", "sessionId", "conversation_id")
-		transcriptPath = getFirstStr(input, "transcript_path", "transcriptPath")
-		return
-	case "devin-desktop":
-		sessionID = getFirstStr(input, "trajectory_id", "session_id", "sessionId", "conversation_id")
-		transcriptPath = getFirstStr(input, "transcript_path", "transcriptPath")
-		return
-	case "grok":
-		sessionID = getFirstStr(input, "sessionId", "session_id", "sessionID")
-		return
-	case "hermes":
-		sessionID = hermesFirstString(input, "session_id", "sessionId", "session_key", "task_id")
-		transcriptPath = hermesFirstString(input, "transcript_path", "transcriptPath")
-		return
-	case "opencode", "kilo":
-		sessionID = getFirstStr(input, "session_id", "sessionID")
-		return
-	// No transcript path: Cline keeps conversation state under its own data directory and does not
-	// hand hooks a path to it, so there is nothing to return here. Left explicit rather than
-	// falling through to the default, which would look for `transcript_path` keys that never
-	// arrive and read as an oversight.
-	case "cline":
-		sessionID = getFirstStr(input, "taskId", "task_id", "sessionId", "session_id")
-		return
-	// No transcript path: Auggie does not hand hooks one.
-	case auggiePlatform:
-		sessionID = getFirstStr(input, "conversation_id", "session_id")
-		return
-	default:
-		sessionID, _ = input["session_id"].(string)
-		transcriptPath, _ = input["transcript_path"].(string)
-		return
+// resolveTranscriptPath returns the session transcript a hook payload points at, or "" when it
+// points at none.
+//
+// Runtimes spell the key both ways, and a runtime that keeps its conversation somewhere hooks are
+// not told about -- Cline under its own data directory, the extension-driven runtimes in their
+// session stores -- simply sends neither, so one reader serves every platform. Hermes is the
+// exception only in where it may nest the key (hermesFirstString). The path is trimmed: it names a
+// file, and a stray space would name a different one.
+func resolveTranscriptPath(input map[string]interface{}, platform string) string {
+	if platform == "hermes" {
+		return strings.TrimSpace(hermesFirstString(input, "transcript_path", "transcriptPath"))
 	}
+	return asymptoteobserve.FirstNonEmpty(getFirstStr(input, "transcript_path"), getFirstStr(input, "transcriptPath"))
 }
 
 // sessionIDFromTranscriptPath extracts the UUID from a transcript filename.
@@ -564,16 +532,6 @@ func mergeMap(dst, src map[string]interface{}) {
 	for key, value := range src {
 		dst[key] = value
 	}
-}
-
-// firstNonEmpty returns the first value that is not empty or whitespace.
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 // toolNameHasToken reports whether a tool name contains the given word as a whole token.
