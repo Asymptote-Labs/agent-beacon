@@ -17,10 +17,12 @@ import (
 //
 // A line is compared by its repeat key: the action it reports (as ActionGrouper names it), its
 // event.action, its session.id, its file.path, and, for an action that names either phase of a
-// call, whether it carries the result (reportsResult) -- one key per prompt, and per phase and per
-// file a call touched. It repeats when a line from another capture path had its key first. A
-// second line from the same path is a report of its own (a runtime's next call under a reused id
-// is told apart by the grouper; a prompt or call its runtime names no action for has no key).
+// call, whether it carries the result (reportsResult) -- one key per prompt, per phase of an
+// approval, and per phase and per file a call touched. It repeats when a line from another capture
+// path had its key first. A second line from the same path is a report of its own (a runtime's
+// next call under a reused id is told apart by the grouper; a prompt or call its runtime names no
+// action for has no key, and neither does an approval under a reused call id, which the grouper
+// cannot tell apart).
 //
 // Writers apply the same filter to the log's tail when they append a line, and mark a repeat
 // event.repeat (ScreenEndpointLine), so a consumer that cannot follow the log in order -- the packs
@@ -47,12 +49,18 @@ func (f *RepeatFilter) Repeats(event Event) bool {
 // Check is Repeats, and the repeat key event is compared under ("" for a line the filter does not
 // compare): a repeat and the report it repeats share it.
 func (f *RepeatFilter) Check(event Event) (string, bool) {
+	key, _, _, repeat := f.check(event)
+	return key, repeat
+}
+
+// check is Check, and the action the line reports (ActionGrouper), for a line it compares.
+func (f *RepeatFilter) check(event Event) (key, view, kind string, repeat bool) {
 	if _, compared := RepeatScope(event); !compared {
-		return "", false
+		return "", "", "", false
 	}
-	view, kind := f.grouper.named(event)
-	if kind != ActionKindToolCall && kind != ActionKindPrompt {
-		return "", false
+	view, kind = f.grouper.named(event)
+	if kind != ActionKindToolCall && kind != ActionKindPrompt && kind != ActionKindApproval {
+		return "", "", "", false
 	}
 	var session, path string
 	if event.Session != nil {
@@ -61,7 +69,7 @@ func (f *RepeatFilter) Check(event Event) (string, bool) {
 	if event.File != nil {
 		path = jsonFieldString(event.File.Path)
 	}
-	key := view + "\x00" + strings.ToLower(jsonFieldString(event.Event.Action)) + "\x00" + session + "\x00" + path
+	key = view + "\x00" + strings.ToLower(jsonFieldString(event.Event.Action)) + "\x00" + session + "\x00" + path
 	if reportsResult(toolReportOf(event)) {
 		key += "\x00result"
 	}
@@ -70,14 +78,15 @@ func (f *RepeatFilter) Check(event Event) (string, bool) {
 	if !seen {
 		f.first[key] = method
 	}
-	return key, seen && first != method
+	return key, view, kind, seen && first != method
 }
 
 // RepeatScope is the partition a RepeatFilter compares event's line within, and false for a line it
-// never compares: one that reports neither a prompt nor a phase of a tool call, or names no id for
-// it. The filter compares a line only with lines of the same prompt id or the same call id --
-// every action a key names is named by one -- so a reader that cannot replay the whole log (the
-// dashboard's history) gives the filter a partition's earlier lines the first time it meets it.
+// never compares: one that reports neither a prompt nor a phase of a tool call or an approval,
+// names no id for it, or is an approval under a call id its runtime reuses. The filter compares a
+// line only with lines of the same prompt id or the same call id -- every action a key names is
+// named by one -- so a reader that cannot replay the whole log (the dashboard's history) gives the
+// filter a partition's earlier lines the first time it meets it.
 func RepeatScope(event Event) (string, bool) {
 	if strings.EqualFold(jsonFieldString(event.Event.Action), "prompt.submitted") {
 		if event.Prompt == nil {
@@ -87,7 +96,10 @@ func RepeatScope(event Event) (string, bool) {
 		return "prompt\x00" + id, id != ""
 	}
 	phase, ok := phaseOf(event.Event.Action)
-	if !ok || phase.kind != ActionKindToolCall {
+	if !ok {
+		return "", false
+	}
+	if phase.kind == ActionKindApproval && actionCallIDTrust(event.Harness.Name) == callIDsReused {
 		return "", false
 	}
 	id := jsonFieldString(ToolCallID(&event))
@@ -103,9 +115,9 @@ func reportsResult(r toolReport) bool {
 }
 
 // repeatCandidate is line decoded, and true, when a RepeatFilter would compare it: it reports a
-// prompt or a phase of a tool call under an id (RepeatScope), and no writer marked it a repeat
-// already. A line that holds neither a prompt.submitted nor a gen_ai.tool.call block cannot be one,
-// and is not decoded.
+// prompt, an approval or a phase of a tool call under an id (RepeatScope), and no writer marked it a
+// repeat already. A line that holds neither a prompt.submitted nor a gen_ai.tool.call block cannot
+// be one, and is not decoded.
 func repeatCandidate(line []byte) (Event, bool) {
 	if !containsFold(line, "prompt.submitted") && !bytes.Contains(line, []byte(`"call":{`)) {
 		return Event{}, false

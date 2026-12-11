@@ -1,6 +1,9 @@
 package asymptoteobserve
 
-import "strconv"
+import (
+	"hash/fnv"
+	"strconv"
+)
 
 // ActionView is one action as the reports of it describe it together.
 type ActionView struct {
@@ -13,14 +16,17 @@ type ActionView struct {
 	Event Event
 	// Reports are the reports of the action, in the order they were given.
 	Reports []Event
+	// Outcome is how the action ended, for a tool call (Outcome).
+	Outcome string
+	Provenance
 }
 
 // Methods is the distinct capture paths that reported the action, in canonical order.
 func (v ActionView) Methods() []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, report := range canonicalReports(v.Reports) {
-		method := report.Harness.CollectionMethod
+	for _, i := range canonicalOrder(v.Reports) {
+		method := v.Reports[i].Harness.CollectionMethod
 		if !seen[method] {
 			seen[method] = true
 			out = append(out, method)
@@ -47,7 +53,10 @@ func Project(events []Event) []ActionView {
 	}
 	for i := range views {
 		view := &views[i]
-		view.Event = MergeReports(view.ID, view.Reports)
+		var sources map[string][]int
+		view.Event, sources = mergeReports(view.ID, view.Reports)
+		view.Provenance = newProvenance(view.Reports, sources)
+		view.Outcome = Outcome(view.Kind, view.Reports)
 		if view.Kind == "" {
 			continue
 		}
@@ -60,6 +69,71 @@ func Project(events []Event) []ActionView {
 		view.Event.Action = named
 	}
 	return views
+}
+
+// PhaseView is one phase of an action as every capture path's report of it describes it together:
+// one prompt, or one phase of a tool call or an approval for each file it touched. It is the unit
+// a reader that lists or counts reports shows -- RepeatFilter keeps one line of each, and a
+// PhaseView is that line with what the other paths' lines of it carried merged in.
+type PhaseView struct {
+	// Key is the repeat key its reports share (RepeatFilter.Check), empty for a report the filter
+	// does not compare, which is a phase of its own.
+	Key string
+	// ActionID and Kind name the action the phase is part of (ActionGrouper); Kind is empty for a
+	// report that names none.
+	ActionID string
+	Kind     string
+	// Event is the phase seen whole (MergeReports) under the event.id and sequence of its first
+	// report, so what named that line -- a link, a shared trace, a finding's evidence -- names the
+	// phase.
+	Event Event
+	// Reports are the phase's reports in the order they were given. The first is the line a
+	// RepeatFilter keeps; the rest are the lines it skips as repeats of it.
+	Reports []Event
+	// Outcome is how the phase ended, for a tool call (Outcome).
+	Outcome string
+	Provenance
+}
+
+// ProjectPhases groups reports into the phases they report and merges each one, in the order each
+// phase was first reported. events is a log's reports in the order they were written; the phases
+// are the lines a RepeatFilter keeps, one for one.
+func ProjectPhases(events []Event) []PhaseView {
+	filter := NewRepeatFilter()
+	index := map[string]int{}
+	var phases []PhaseView
+	for _, event := range events {
+		key, view, kind, repeat := filter.check(event)
+		if repeat {
+			phase := &phases[index[key]]
+			phase.Reports = append(phase.Reports, event)
+			continue
+		}
+		if key == "" {
+			view, kind = filter.grouper.Add(event)
+		} else if _, ok := index[key]; !ok {
+			index[key] = len(phases)
+		}
+		phases = append(phases, PhaseView{Key: key, ActionID: view, Kind: kind, Reports: []Event{event}})
+	}
+	for i := range phases {
+		phase := &phases[i]
+		first := phase.Reports[0]
+		var sources map[string][]int
+		phase.Event, sources = mergeReports(first.Event.ID, phase.Reports)
+		phase.Provenance = newProvenance(phase.Reports, sources)
+		phase.Event.Sequence = first.Sequence
+		phase.Outcome = Outcome(phase.Kind, phase.Reports)
+		if phase.Kind == "" {
+			continue
+		}
+		named := &ActionInfo{ID: phase.ActionID, Kind: phase.Kind}
+		if phase.Event.Action != nil {
+			named.ReplayOf = phase.Event.Action.ReplayOf
+		}
+		phase.Event.Action = named
+	}
+	return phases
 }
 
 // ActionGrouper names the action each report of a log describes, one report at a time in the
@@ -79,13 +153,13 @@ func Project(events []Event) []ActionView {
 // and their number.
 type ActionGrouper struct {
 	occurrences map[string]*pathOccurrences
-	// unnamed counts the reports that named no action under each event.id.
-	unnamed map[string]int
+	// unnamed tells apart, under each event.id, the reports that named no action.
+	unnamed map[string]unnamedReports
 }
 
 // NewActionGrouper is a grouper at the start of a log.
 func NewActionGrouper() *ActionGrouper {
-	return &ActionGrouper{occurrences: map[string]*pathOccurrences{}, unnamed: map[string]int{}}
+	return &ActionGrouper{occurrences: map[string]*pathOccurrences{}, unnamed: map[string]unnamedReports{}}
 }
 
 // pathOccurrences counts, per capture path, the calls of one id each path opened and closed.
@@ -94,17 +168,62 @@ type pathOccurrences struct {
 	closed map[string]int
 }
 
+// unnamedReports are the reports seen under one event.id that name no action: the first one's
+// delivery (reportDelivery), and the number of each other report, from 2.
+type unnamedReports struct {
+	first uint64
+	n     int
+	more  map[uint64]int
+}
+
 // Add names the action event reports: its id, and its kind, empty for a report that names none.
+// A report that names none is named by its event.id, and a further report under that event.id --
+// the runtime's next call under a reused id it gave no action -- by a UUID derived from it and its
+// number; the same report delivered again is the same action.
 func (g *ActionGrouper) Add(event Event) (string, string) {
 	if id, kind := g.named(event); kind != "" {
 		return id, kind
 	}
 	key := reportKey(event)
-	g.unnamed[key]++
-	if n := g.unnamed[key]; n > 1 {
-		return key + "#" + strconv.Itoa(n), ""
+	delivery := reportDelivery(event)
+	reports, seen := g.unnamed[key]
+	if !seen {
+		g.unnamed[key] = unnamedReports{first: delivery, n: 1}
+		return key, ""
 	}
-	return key, ""
+	if delivery == reports.first {
+		return key, ""
+	}
+	n, ok := reports.more[delivery]
+	if !ok {
+		if reports.more == nil {
+			reports.more = map[uint64]int{}
+		}
+		reports.n++
+		n = reports.n
+		reports.more[delivery] = n
+		g.unnamed[key] = reports
+	}
+	return eventUUID("report", key+"#"+strconv.Itoa(n)), ""
+}
+
+// reportDelivery tells apart the reports under one event.id: the same report delivered again --
+// a line read twice -- is the same path's report at the same instant, as the writer's own dedupe
+// tells one (ReportIdentity, and the timestamp).
+func reportDelivery(event Event) uint64 {
+	session, replay := "", ""
+	if event.Session != nil {
+		session = event.Session.ID
+	}
+	if event.Action != nil {
+		replay = event.Action.ReplayOf
+	}
+	h := fnv.New64a()
+	for _, part := range []string{event.Harness.CollectionMethod, session, replay, event.Timestamp} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return h.Sum64()
 }
 
 // named is Add for a report that names an action, and empty for one that does not, which it does

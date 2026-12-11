@@ -174,13 +174,15 @@ func printActionSummary(out io.Writer, rows []actionSummaryRow) {
 
 // sessionAction is one action of a session as --session lists it.
 type sessionAction struct {
-	ID        string   `json:"id"`
-	Kind      string   `json:"kind,omitempty"`
-	Timestamp string   `json:"timestamp"`
-	Action    string   `json:"action"`
-	Methods   []string `json:"methods"`
-	Reports   int      `json:"reports"`
-	Summary   string   `json:"summary,omitempty"`
+	ID        string `json:"id"`
+	Kind      string `json:"kind,omitempty"`
+	Timestamp string `json:"timestamp"`
+	Action    string `json:"action"`
+	// Outcome is how a tool call ended (asymptoteobserve.Outcome): failed when any path said so.
+	Outcome string   `json:"outcome,omitempty"`
+	Methods []string `json:"methods"`
+	Reports int      `json:"reports"`
+	Summary string   `json:"summary,omitempty"`
 }
 
 func printSessionActions(out io.Writer, views []asymptoteobserve.ActionView, asJSON bool) error {
@@ -195,6 +197,7 @@ func printSessionActions(out io.Writer, views []asymptoteobserve.ActionView, asJ
 			Kind:      view.Kind,
 			Timestamp: view.Event.Timestamp,
 			Action:    view.Event.Event.Action,
+			Outcome:   view.Outcome,
 			Methods:   view.Methods(),
 			Reports:   len(reports),
 			Summary:   actionSummaryText(view.Event),
@@ -204,9 +207,9 @@ func printSessionActions(out io.Writer, views []asymptoteobserve.ActionView, asJ
 		return json.NewEncoder(out).Encode(rows)
 	}
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "TIME\tACTION\tKIND\tREPORTS\tPATHS\tSUMMARY")
+	fmt.Fprintln(w, "TIME\tACTION\tKIND\tOUTCOME\tREPORTS\tPATHS\tSUMMARY")
 	for _, row := range rows {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", row.Timestamp, row.Action, row.Kind, row.Reports, strings.Join(row.Methods, ","), row.Summary)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n", row.Timestamp, row.Action, row.Kind, row.Outcome, row.Reports, strings.Join(row.Methods, ","), row.Summary)
 	}
 	return w.Flush()
 }

@@ -89,7 +89,7 @@ actions that ran should exclude `harness.collection_method == "gateway"`. See
 | `event.action` | Normalized action such as `command.executed` or `tool.invoked` |
 | `event.category` | Event category, provided by the runtime or inferred from `event.action` when possible |
 | `event.fidelity` | Optional. `observed` or `inferred`. See [Provenance](#provenance-how-beacon-knows-what-it-wrote) |
-| `event.repeat` | Optional. `true` on a line that repeats another capture path's report of the same prompt or phase of a tool call, which the log already held; absent otherwise, never `false`. Drop lines whose `event.repeat` is `true` to keep one report per prompt and call phase. See [Event identity](/telemetry-schema/normalization#event-identity) |
+| `event.repeat` | Optional. `true` on a line that repeats another capture path's report of the same prompt or phase of a tool call, which the log already held; absent otherwise, never `false`. Drop lines whose `event.repeat` is `true` to keep one report per prompt, approval and call phase. See [Event identity](/telemetry-schema/normalization#event-identity) |
 | `severity` | `info`, `low`, `medium`, `high`, or `critical` |
 | `endpoint` | Host and operating system context |
 | `harness` | Runtime that produced the signal |

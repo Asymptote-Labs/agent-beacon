@@ -95,7 +95,7 @@ original Beacon event as a JSON CloudWatch Logs event, without a Vector wrapper.
 When two of a runtime's capture paths each log a report of one prompt or one
 phase of a tool call, Beacon marks the line that repeats another path's report
 with `event.repeat: true`, and the template drops marked lines, so it sends one
-report per prompt and call phase. Every other line is sent.
+report per prompt, approval and call phase. Every other line is sent.
 
 If you adapt the config or use another forwarder, it should:
 

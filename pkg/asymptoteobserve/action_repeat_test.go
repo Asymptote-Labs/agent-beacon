@@ -51,6 +51,22 @@ func TestRepeatFilterSkipsAnotherPathsReportOfOnePhase(t *testing.T) {
 	}
 }
 
+// Codex's hook writes the grant it assumed when it let a call run, and its export the decision it
+// observed: one approval phase, reported twice. Oh My Pi reuses call ids, so its approvals of two
+// calls under one id cannot be told apart and are never compared.
+func TestRepeatFilterComparesApprovals(t *testing.T) {
+	log := []Event{
+		repeatReport("codex_cli", CollectionMethodHook, "approval.allowed", "e-hook", "call_1"),
+		repeatReport("codex_cli", CollectionMethodOTLP, "approval.allowed", "e-otlp", "call_1"),
+		repeatReport("codex_cli", CollectionMethodOTLP, "approval.requested", "e-req", "call_1"),
+		repeatReport("omp", CollectionMethodPlugin, "approval.allowed", "o-1", "read_12"),
+		repeatReport("omp", CollectionMethodHook, "approval.allowed", "o-2", "read_12"),
+	}
+	if got, want := repeatsOf(log), []bool{false, true, false, false, false}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
 // Devin reuses read_12 for two reads of one file, so both calls' reports carry one event.id. The
 // second call is not a repeat; the store's report of either call is.
 func TestRepeatFilterKeepsTheNextCallOfAReusedID(t *testing.T) {
@@ -259,9 +275,9 @@ func screenedLine(t *testing.T, event Event) []byte {
 
 // Writers mark another path's repeat as it is appended, so a forwarder drops it without state:
 // the export's and the transcript's report of a prompt, the store's report of each call of a
-// reused Devin id, and nothing else. A marked line is the line its writer encodes with
-// event.repeat set, its content-keyed event.id derived again over it -- also when the line was cut
-// to fit, which sorts its keys.
+// reused Devin id, Codex's export of the grant its hook wrote, and nothing else. A marked line is
+// the line its writer encodes with event.repeat set, its content-keyed event.id derived again over
+// it -- also when the line was cut to fit, which sorts its keys.
 func TestScreenEndpointLineMarksAnotherPathsRepeat(t *testing.T) {
 	prompt := func(method string) Event {
 		e := actionEvent("claude_code", method, "prompt.submitted", "s1")
@@ -278,11 +294,15 @@ func TestScreenEndpointLineMarksAnotherPathsRepeat(t *testing.T) {
 		e.File = &FileInfo{Path: "/repo/main.go"}
 		return e
 	}
+	grant := func(method string) Event {
+		return withActionCall(actionEvent("codex_cli", method, "approval.allowed", "s1"), "call_1")
+	}
 	log := []Event{
 		prompt(CollectionMethodHook), prompt(CollectionMethodOTLP), prompt(CollectionMethodPoll),
 		read(CollectionMethodHook), read(CollectionMethodHook),
 		read(CollectionMethodPoll), read(CollectionMethodPoll),
 		long(CollectionMethodHook), long(CollectionMethodOTLP),
+		grant(CollectionMethodHook), grant(CollectionMethodOTLP),
 	}
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	var got []bool
@@ -313,7 +333,7 @@ func TestScreenEndpointLineMarksAnotherPathsRepeat(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if want := []bool{false, true, true, false, false, true, true, false, true}; !sameRepeats(got, want) {
+	if want := []bool{false, true, true, false, false, true, true, false, true, false, true}; !sameRepeats(got, want) {
 		t.Fatalf("marked = %v, want %v", got, want)
 	}
 }
