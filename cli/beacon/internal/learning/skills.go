@@ -271,10 +271,18 @@ func memoryInEffect(store *Store, memory asymptoteobserve.LearningMemoryV1) (asy
 // may still be superseded. found is false when a version in the chain is not in the store or the
 // chain loops.
 func latestVersion(store *Store, memory asymptoteobserve.LearningMemoryV1) (asymptoteobserve.LearningMemoryV1, bool, error) {
+	return latestInLineage(store.GetMemory, memory)
+}
+
+// latestInLineage follows memory's SupersededBy links while they stay in its lineage and returns
+// the last version reached: the latest version, unless a later one was superseded by a memory of
+// another lineage, which is a different lesson. It reports false when a link names a memory that
+// is missing or loops back.
+func latestInLineage(get func(string) (asymptoteobserve.LearningMemoryV1, bool, error), memory asymptoteobserve.LearningMemoryV1) (asymptoteobserve.LearningMemoryV1, bool, error) {
 	lineageID, _ := asymptoteobserve.LearningMemoryLineage(memory)
 	seen := map[string]bool{memory.ID: true}
 	for memory.SupersededBy != "" {
-		next, ok, err := store.GetMemory(memory.SupersededBy)
+		next, ok, err := get(memory.SupersededBy)
 		if err != nil || !ok || seen[next.ID] {
 			return asymptoteobserve.LearningMemoryV1{}, false, err
 		}

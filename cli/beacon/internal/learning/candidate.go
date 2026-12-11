@@ -257,8 +257,31 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 	if candidate.Project.ID != replacement.Project.ID {
 		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("replacement memory belongs to a different project")
 	}
-	if candidate.MemoryID != "" && replacement.ID == candidate.MemoryID {
-		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("a memory cannot supersede itself")
+	// An approved candidate's memory may have been edited or updated since: its MemoryID names the
+	// version it was approved as, and the lesson now in use is the latest version of that lineage.
+	// Supersede that one, so the lesson leaves list, search and MCP and the earlier versions keep
+	// their links, and refuse a replacement from the same lineage, which is the lesson itself.
+	var current asymptoteobserve.LearningMemoryV1
+	hasMemory := false
+	if candidate.MemoryID != "" {
+		memory, ok, err := getMemory(tx, candidate.MemoryID)
+		if err != nil {
+			return asymptoteobserve.LearningCandidateV1{}, err
+		}
+		if ok {
+			latest, found, err := latestInLineage(func(id string) (asymptoteobserve.LearningMemoryV1, bool, error) { return getMemory(tx, id) }, memory)
+			if err != nil {
+				return asymptoteobserve.LearningCandidateV1{}, err
+			}
+			if !found {
+				latest = memory
+			}
+			current, hasMemory = latest, true
+			lineageID, _ := asymptoteobserve.LearningMemoryLineage(memory)
+			if replacementLineage, _ := asymptoteobserve.LearningMemoryLineage(replacement); replacementLineage == lineageID {
+				return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("a memory cannot supersede itself: %s is a version of %s", replacement.ID, lineageID)
+			}
+		}
 	}
 	now := nowString()
 	candidate.State = asymptoteobserve.LearningCandidateStateSuperseded
@@ -268,17 +291,11 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 	if err := putCandidate(tx, candidate); err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, err
 	}
-	if candidate.MemoryID != "" {
-		memory, ok, err := getMemory(tx, candidate.MemoryID)
-		if err != nil {
+	if hasMemory {
+		current.SupersededBy = replacement.ID
+		current.UpdatedAt = now
+		if err := putMemory(tx, current); err != nil {
 			return asymptoteobserve.LearningCandidateV1{}, err
-		}
-		if ok {
-			memory.SupersededBy = replacement.ID
-			memory.UpdatedAt = now
-			if err := putMemory(tx, memory); err != nil {
-				return asymptoteobserve.LearningCandidateV1{}, err
-			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -308,6 +325,15 @@ func RetireMemory(store *Store, id, reason string) (asymptoteobserve.LearningMem
 	}
 	if !ok {
 		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory not found: %s", id)
+	}
+	// An earlier version of an edited memory is not the lesson in use: retiring it would leave the
+	// latest version active. Refuse it and name the latest, as an edit does.
+	latest, found, err := latestInLineage(func(id string) (asymptoteobserve.LearningMemoryV1, bool, error) { return getMemory(tx, id) }, memory)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if found && latest.ID != memory.ID {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was superseded by version %d, %s: retire the latest version instead", memory.ID, latest.Version, latest.ID)
 	}
 	now := nowString()
 	if memory.RetiredAt == "" {

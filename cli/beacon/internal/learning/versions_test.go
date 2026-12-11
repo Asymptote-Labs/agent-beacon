@@ -303,3 +303,110 @@ func TestConcurrentEditsLeaveOneLatestVersion(t *testing.T) {
 		t.Fatalf("listed %d memories, %v; want 1", len(listed), err)
 	}
 }
+
+// Superseding an approved candidate whose memory was edited supersedes the latest version, keeps
+// the earlier versions' links, and refuses a replacement from the same lineage.
+func TestSupersedeCandidateAfterAnEditSupersedesTheLatestVersion(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, first := approvedTestMemory(t, store)
+	second, err := EditMemory(store, first.ID, "sharpen", ApprovalEdits{Title: "Sharper title"})
+	if err != nil {
+		t.Fatalf("EditMemory: %v", err)
+	}
+
+	if _, err := SupersedeCandidate(store, candidate.ID, second.ID, "same lesson"); err == nil || !strings.Contains(err.Error(), "cannot supersede itself") {
+		t.Fatalf("a replacement from the same lineage must be refused, got %v", err)
+	}
+
+	other := putLessonCandidate(t, store, first.Project.ID, "trace-other", "An unrelated replacement lesson", "Some other body text entirely.")
+	_, replacement, err := ApproveCandidate(store, other.ID, "reviewed")
+	if err != nil {
+		t.Fatalf("ApproveCandidate: %v", err)
+	}
+	if _, err := SupersedeCandidate(store, candidate.ID, replacement.ID, "replaced"); err != nil {
+		t.Fatalf("SupersedeCandidate: %v", err)
+	}
+
+	v1, _, _ := store.GetMemory(first.ID)
+	if v1.SupersededBy != second.ID {
+		t.Fatalf("v1 must still link to v2, superseded_by = %q", v1.SupersededBy)
+	}
+	v2, _, _ := store.GetMemory(second.ID)
+	if v2.SupersededBy != replacement.ID {
+		t.Fatalf("the latest version must be superseded by the replacement, superseded_by = %q", v2.SupersededBy)
+	}
+	listed, err := store.ListMemories(Query{ProjectID: first.Project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].ID != replacement.ID {
+		t.Fatalf("only the replacement may be listed, got %v", memoryIDs(listed))
+	}
+}
+
+// Retiring an earlier version of an edited memory is refused and names the latest version, which
+// is the one to retire.
+func TestRetireMemoryRefusesAnEarlierVersion(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	_, first := approvedTestMemory(t, store)
+	second, err := EditMemory(store, first.ID, "sharpen", ApprovalEdits{Title: "Sharper title"})
+	if err != nil {
+		t.Fatalf("EditMemory: %v", err)
+	}
+	if _, err := RetireMemory(store, first.ID, "obsolete"); err == nil || !strings.Contains(err.Error(), second.ID) {
+		t.Fatalf("retiring v1 must be refused naming %s, got %v", second.ID, err)
+	}
+	if v1, _, _ := store.GetMemory(first.ID); v1.RetiredAt != "" {
+		t.Fatal("the refused retire must not change v1")
+	}
+	if _, err := RetireMemory(store, second.ID, "obsolete"); err != nil {
+		t.Fatalf("RetireMemory of the latest version: %v", err)
+	}
+	listed, err := store.ListMemories(Query{ProjectID: first.Project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 0 {
+		t.Fatalf("nothing may be listed after retiring the latest version, got %v", memoryIDs(listed))
+	}
+}
+
+// A schema-2 beacon racing the upgrade can create memories_by_candidate again, or insert a memory
+// without a lineage, after the store records schema 3. The next open repairs both.
+func TestOpeningASchemaThreeStoreRepairsWhatASchemaTwoBeaconWrote(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	store := Open(path)
+	_, first := approvedTestMemory(t, store)
+
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_candidate ON memories (candidate_id)`,
+		`UPDATE memories SET lineage_id = NULL`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("%q: %v", stmt, err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	edited, err := EditMemory(Open(path), first.ID, "", ApprovalEdits{Title: "Sharper title"})
+	if err != nil {
+		t.Fatalf("EditMemory after a schema-2 beacon wrote: %v", err)
+	}
+	if edited.Version != 2 || edited.LineageID != first.ID {
+		t.Fatalf("edited = %#v", edited)
+	}
+}
+
+func memoryIDs(memories []asymptoteobserve.LearningMemoryV1) []string {
+	ids := make([]string, 0, len(memories))
+	for _, memory := range memories {
+		ids = append(ids, memory.ID)
+	}
+	return ids
+}

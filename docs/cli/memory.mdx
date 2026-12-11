@@ -303,7 +303,9 @@ given, which nearly every memory carries. `--tag` keeps only memory carrying eve
 repeat it or comma-separate (`--tag ci,macos`). Tags compare case-insensitively, and `--limit`
 and `--page` count only matching memory.
 Superseded memory is not listed, and `memory show` on one exits non-zero with an error
-naming the memory that replaced it.
+naming the memory that replaced it. Superseding a candidate whose memory was since edited or
+updated supersedes the latest version of that memory, and a replacement that is a version of the
+same memory is refused.
 
 Beacon also checks conservative file references in each memory's body and evidence against the
 project's current Git index when `memory list` or `memory show` reads it. A flagged list row keeps
@@ -376,7 +378,8 @@ search, and the MCP memory tools, and `memory skills install` refuses it. A skil
 from it is listed by `memory skills list` as `retired`, with the directory to remove. It also
 cannot be named as the replacement when superseding another memory. `memory show` on it exits non-zero
 and names the reason it was retired. Retiring a memory that is already retired keeps its original
-retirement time and records the new reason.
+retirement time and records the new reason. Only the latest version of an edited memory can be
+retired: retiring an earlier version is refused with an error naming the latest one.
 
 ## Install Agent Skills
 

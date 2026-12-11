@@ -217,10 +217,16 @@ func ensureSchema(db *sql.DB) error {
 		if err := addColumnIfMissing(db, "memories", "version", "INTEGER NOT NULL DEFAULT 1"); err != nil {
 			return err
 		}
-		if _, err := db.Exec(`UPDATE memories SET lineage_id = id WHERE lineage_id IS NULL OR lineage_id = ''`); err != nil {
-			return err
-		}
-		if _, err := db.Exec(`DROP INDEX IF EXISTS memories_by_candidate`); err != nil {
+	}
+	// The backfill and the index drop run on every open, not only below schema 3: a schema-2 beacon
+	// that read the version before this upgrade recorded 3 can still create memories_by_candidate
+	// again, or insert a memory without a lineage, after these steps ran. Both are no-ops on a
+	// store that needs neither.
+	for _, stmt := range []string{
+		`UPDATE memories SET lineage_id = id WHERE lineage_id IS NULL OR lineage_id = ''`,
+		`DROP INDEX IF EXISTS memories_by_candidate`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
 			return err
 		}
 	}
