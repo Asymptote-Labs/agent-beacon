@@ -254,6 +254,7 @@
               },
               {
                 "group": "Cloud Agents",
+                "root": "runtimes/cloud-agents",
                 "pages": [
                   "runtimes/claude-code-cloud-agents",
                   "runtimes/cursor-cloud-agents",
