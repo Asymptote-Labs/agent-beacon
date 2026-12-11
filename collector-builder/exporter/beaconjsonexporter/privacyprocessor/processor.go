@@ -4,6 +4,7 @@ package privacyprocessor
 
 import (
 	"context"
+	"errors"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"go.opentelemetry.io/collector/component"
@@ -18,7 +19,24 @@ import (
 
 var componentType = component.MustNewType("beacon_privacy")
 
-type Config struct{}
+// Config is the processor's settings. The zero value is the beacon_privacy the Beacon pipelines
+// run before their fanout: secrets redacted, strings kept whole for the converter.
+type Config struct {
+	// StringLimit, when set, also cuts every string at this many bytes, with the mark the JSONL
+	// writer leaves, after redacting it. It is for a pipeline whose exporter sends OTLP as it
+	// arrives (splunk_hec): beaconjson and falcon_hec convert first and cut each field
+	// themselves, but splunk_hec sees only what this processor leaves. A collector from before
+	// the setting refuses it; the CLI renders it only for a collector that lists the
+	// beacon_privacy_string_limit marker (see privacylimitextension).
+	StringLimit int `mapstructure:"string_limit"`
+}
+
+func (c *Config) Validate() error {
+	if c.StringLimit < 0 {
+		return errors.New("string_limit must not be negative")
+	}
+	return nil
+}
 
 func NewFactory() processor.Factory {
 	return processor.NewFactory(componentType, func() component.Config { return &Config{} },
@@ -32,46 +50,79 @@ func NewFactory() processor.Factory {
 // is above the generated receiver's largest accepted message (32 MiB).
 const preConversionStringLimit = 64 << 20
 
-var privacy = asymptoteobserve.PrivacyOptions{RedactSecrets: true, StringLimit: preConversionStringLimit}
-
-func redactMap(attrs pcommon.Map) error {
-	return attrs.FromRaw(asymptoteobserve.SanitizeMap(attrs.AsRaw(), privacy))
+// redactor is one processor's treatment of every string: redacted, and cut at limit when the
+// config sets one.
+type redactor struct {
+	privacy asymptoteobserve.PrivacyOptions
+	limit   int
 }
 
-func redactValue(value pcommon.Value) error {
+func newRedactor(cfg component.Config) redactor {
+	limit := 0
+	if c, ok := cfg.(*Config); ok {
+		limit = c.StringLimit
+	}
+	if limit <= 0 {
+		return redactor{privacy: asymptoteobserve.PrivacyOptions{RedactSecrets: true, StringLimit: preConversionStringLimit}}
+	}
+	return redactor{privacy: asymptoteobserve.PrivacyOptions{RedactSecrets: true, StringLimit: limit}, limit: limit}
+}
+
+// str is a lone string's treatment (a log body, a span or event name, a status message, a metric
+// description), as SanitizeMap gives an attribute's.
+func (r redactor) str(value string) string {
+	if r.limit <= 0 {
+		return asymptoteobserve.RedactString(value)
+	}
+	return asymptoteobserve.CleanString(value, r.limit, true)
+}
+
+func (r redactor) redactMap(attrs pcommon.Map) error {
+	return attrs.FromRaw(asymptoteobserve.SanitizeMap(attrs.AsRaw(), r.privacy))
+}
+
+func (r redactor) redactValue(value pcommon.Value) error {
 	switch value.Type() {
 	case pcommon.ValueTypeStr:
-		value.SetStr(asymptoteobserve.RedactString(value.Str()))
+		value.SetStr(r.str(value.Str()))
 	case pcommon.ValueTypeMap:
-		return redactMap(value.Map())
+		return r.redactMap(value.Map())
 	case pcommon.ValueTypeSlice:
-		return value.FromRaw(asymptoteobserve.SanitizeSlice(value.Slice().AsRaw(), privacy))
+		return value.FromRaw(asymptoteobserve.SanitizeSlice(value.Slice().AsRaw(), r.privacy))
+	case pcommon.ValueTypeBytes:
+		if r.limit > 0 {
+			// A bytes body as SanitizeMap treats a bytes attribute: redacted text, and cut.
+			cleaned := asymptoteobserve.SanitizeMap(map[string]interface{}{"body": value.Bytes().AsRaw()}, r.privacy)["body"]
+			if b, ok := cleaned.([]byte); ok {
+				value.SetEmptyBytes().FromRaw(b)
+			}
+		}
 	}
 	return nil
 }
 
 func createLogs(ctx context.Context, set processor.Settings, cfg component.Config, next consumer.Logs) (processor.Logs, error) {
-	return processorhelper.NewLogs(ctx, set, cfg, next, processLogs,
+	return processorhelper.NewLogs(ctx, set, cfg, next, newRedactor(cfg).processLogs,
 		processorhelper.WithCapabilities(consumer.Capabilities{MutatesData: true}))
 }
 
-func processLogs(_ context.Context, logs plog.Logs) (plog.Logs, error) {
+func (r redactor) processLogs(_ context.Context, logs plog.Logs) (plog.Logs, error) {
 	for resourceIndex := 0; resourceIndex < logs.ResourceLogs().Len(); resourceIndex++ {
 		resource := logs.ResourceLogs().At(resourceIndex)
-		if err := redactMap(resource.Resource().Attributes()); err != nil {
+		if err := r.redactMap(resource.Resource().Attributes()); err != nil {
 			return logs, err
 		}
 		for scopeIndex := 0; scopeIndex < resource.ScopeLogs().Len(); scopeIndex++ {
 			scope := resource.ScopeLogs().At(scopeIndex)
-			if err := redactMap(scope.Scope().Attributes()); err != nil {
+			if err := r.redactMap(scope.Scope().Attributes()); err != nil {
 				return logs, err
 			}
 			for recordIndex := 0; recordIndex < scope.LogRecords().Len(); recordIndex++ {
 				record := scope.LogRecords().At(recordIndex)
-				if err := redactMap(record.Attributes()); err != nil {
+				if err := r.redactMap(record.Attributes()); err != nil {
 					return logs, err
 				}
-				if err := redactValue(record.Body()); err != nil {
+				if err := r.redactValue(record.Body()); err != nil {
 					return logs, err
 				}
 			}
@@ -81,38 +132,38 @@ func processLogs(_ context.Context, logs plog.Logs) (plog.Logs, error) {
 }
 
 func createTraces(ctx context.Context, set processor.Settings, cfg component.Config, next consumer.Traces) (processor.Traces, error) {
-	return processorhelper.NewTraces(ctx, set, cfg, next, processTraces,
+	return processorhelper.NewTraces(ctx, set, cfg, next, newRedactor(cfg).processTraces,
 		processorhelper.WithCapabilities(consumer.Capabilities{MutatesData: true}))
 }
 
-func processTraces(_ context.Context, traces ptrace.Traces) (ptrace.Traces, error) {
+func (r redactor) processTraces(_ context.Context, traces ptrace.Traces) (ptrace.Traces, error) {
 	for resourceIndex := 0; resourceIndex < traces.ResourceSpans().Len(); resourceIndex++ {
 		resource := traces.ResourceSpans().At(resourceIndex)
-		if err := redactMap(resource.Resource().Attributes()); err != nil {
+		if err := r.redactMap(resource.Resource().Attributes()); err != nil {
 			return traces, err
 		}
 		for scopeIndex := 0; scopeIndex < resource.ScopeSpans().Len(); scopeIndex++ {
 			scope := resource.ScopeSpans().At(scopeIndex)
-			if err := redactMap(scope.Scope().Attributes()); err != nil {
+			if err := r.redactMap(scope.Scope().Attributes()); err != nil {
 				return traces, err
 			}
 			for spanIndex := 0; spanIndex < scope.Spans().Len(); spanIndex++ {
 				span := scope.Spans().At(spanIndex)
-				span.SetName(asymptoteobserve.RedactString(span.Name()))
-				span.Status().SetMessage(asymptoteobserve.RedactString(span.Status().Message()))
-				if err := redactMap(span.Attributes()); err != nil {
+				span.SetName(r.str(span.Name()))
+				span.Status().SetMessage(r.str(span.Status().Message()))
+				if err := r.redactMap(span.Attributes()); err != nil {
 					return traces, err
 				}
 				for eventIndex := 0; eventIndex < span.Events().Len(); eventIndex++ {
 					event := span.Events().At(eventIndex)
-					event.SetName(asymptoteobserve.RedactString(event.Name()))
-					if err := redactMap(event.Attributes()); err != nil {
+					event.SetName(r.str(event.Name()))
+					if err := r.redactMap(event.Attributes()); err != nil {
 						return traces, err
 					}
 				}
 				for linkIndex := 0; linkIndex < span.Links().Len(); linkIndex++ {
 					link := span.Links().At(linkIndex)
-					if err := redactMap(link.Attributes()); err != nil {
+					if err := r.redactMap(link.Attributes()); err != nil {
 						return traces, err
 					}
 				}
@@ -123,80 +174,80 @@ func processTraces(_ context.Context, traces ptrace.Traces) (ptrace.Traces, erro
 }
 
 func createMetrics(ctx context.Context, set processor.Settings, cfg component.Config, next consumer.Metrics) (processor.Metrics, error) {
-	return processorhelper.NewMetrics(ctx, set, cfg, next, processMetrics,
+	return processorhelper.NewMetrics(ctx, set, cfg, next, newRedactor(cfg).processMetrics,
 		processorhelper.WithCapabilities(consumer.Capabilities{MutatesData: true}))
 }
 
-func redactExemplars(exemplars pmetric.ExemplarSlice) error {
+func (r redactor) redactExemplars(exemplars pmetric.ExemplarSlice) error {
 	for exemplarIndex := 0; exemplarIndex < exemplars.Len(); exemplarIndex++ {
 		exemplar := exemplars.At(exemplarIndex)
-		if err := redactMap(exemplar.FilteredAttributes()); err != nil {
+		if err := r.redactMap(exemplar.FilteredAttributes()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func redactNumberPoints(points pmetric.NumberDataPointSlice) error {
+func (r redactor) redactNumberPoints(points pmetric.NumberDataPointSlice) error {
 	for pointIndex := 0; pointIndex < points.Len(); pointIndex++ {
 		point := points.At(pointIndex)
-		if err := redactMap(point.Attributes()); err != nil {
+		if err := r.redactMap(point.Attributes()); err != nil {
 			return err
 		}
-		if err := redactExemplars(point.Exemplars()); err != nil {
+		if err := r.redactExemplars(point.Exemplars()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func processMetrics(_ context.Context, metrics pmetric.Metrics) (pmetric.Metrics, error) {
+func (r redactor) processMetrics(_ context.Context, metrics pmetric.Metrics) (pmetric.Metrics, error) {
 	for resourceIndex := 0; resourceIndex < metrics.ResourceMetrics().Len(); resourceIndex++ {
 		resource := metrics.ResourceMetrics().At(resourceIndex)
-		if err := redactMap(resource.Resource().Attributes()); err != nil {
+		if err := r.redactMap(resource.Resource().Attributes()); err != nil {
 			return metrics, err
 		}
 		for scopeIndex := 0; scopeIndex < resource.ScopeMetrics().Len(); scopeIndex++ {
 			scope := resource.ScopeMetrics().At(scopeIndex)
-			if err := redactMap(scope.Scope().Attributes()); err != nil {
+			if err := r.redactMap(scope.Scope().Attributes()); err != nil {
 				return metrics, err
 			}
 			for metricIndex := 0; metricIndex < scope.Metrics().Len(); metricIndex++ {
 				metric := scope.Metrics().At(metricIndex)
-				metric.SetDescription(asymptoteobserve.RedactString(metric.Description()))
+				metric.SetDescription(r.str(metric.Description()))
 				switch metric.Type() {
 				case pmetric.MetricTypeGauge:
-					if err := redactNumberPoints(metric.Gauge().DataPoints()); err != nil {
+					if err := r.redactNumberPoints(metric.Gauge().DataPoints()); err != nil {
 						return metrics, err
 					}
 				case pmetric.MetricTypeSum:
-					if err := redactNumberPoints(metric.Sum().DataPoints()); err != nil {
+					if err := r.redactNumberPoints(metric.Sum().DataPoints()); err != nil {
 						return metrics, err
 					}
 				case pmetric.MetricTypeHistogram:
 					for pointIndex := 0; pointIndex < metric.Histogram().DataPoints().Len(); pointIndex++ {
 						point := metric.Histogram().DataPoints().At(pointIndex)
-						if err := redactMap(point.Attributes()); err != nil {
+						if err := r.redactMap(point.Attributes()); err != nil {
 							return metrics, err
 						}
-						if err := redactExemplars(point.Exemplars()); err != nil {
+						if err := r.redactExemplars(point.Exemplars()); err != nil {
 							return metrics, err
 						}
 					}
 				case pmetric.MetricTypeExponentialHistogram:
 					for pointIndex := 0; pointIndex < metric.ExponentialHistogram().DataPoints().Len(); pointIndex++ {
 						point := metric.ExponentialHistogram().DataPoints().At(pointIndex)
-						if err := redactMap(point.Attributes()); err != nil {
+						if err := r.redactMap(point.Attributes()); err != nil {
 							return metrics, err
 						}
-						if err := redactExemplars(point.Exemplars()); err != nil {
+						if err := r.redactExemplars(point.Exemplars()); err != nil {
 							return metrics, err
 						}
 					}
 				case pmetric.MetricTypeSummary:
 					for pointIndex := 0; pointIndex < metric.Summary().DataPoints().Len(); pointIndex++ {
 						point := metric.Summary().DataPoints().At(pointIndex)
-						if err := redactMap(point.Attributes()); err != nil {
+						if err := r.redactMap(point.Attributes()); err != nil {
 							return metrics, err
 						}
 					}

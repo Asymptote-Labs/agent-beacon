@@ -207,3 +207,111 @@ func TestEveryMetricKindRedactsLabelsAndExemplars(t *testing.T) {
 		t.Fatal("metric type, point count or numeric values changed")
 	}
 }
+
+// With string_limit, as the CLI renders it for the splunk_hec pipelines, every string leaves
+// redacted and cut at the limit, the way the JSONL writer stores a field: a 240 KB prompt does not
+// reach Splunk whole. Strings under the limit and numbers are unchanged.
+func TestStringLimitCutsEveryString(t *testing.T) {
+	const limit = 4096
+	big := strings.Repeat("p", 240<<10)
+	set := processortest.NewNopSettings(componentType)
+	cfg := &Config{StringLimit: limit}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	lsink := new(consumertest.LogsSink)
+	lp, err := NewFactory().CreateLogs(context.Background(), set, cfg, lsink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := plog.NewLogs()
+	rl := logs.ResourceLogs().AppendEmpty()
+	rl.Resource().Attributes().PutStr("service.name", "claude-code")
+	records := rl.ScopeLogs().AppendEmpty().LogRecords()
+	record := records.AppendEmpty()
+	record.Attributes().PutStr("prompt", "token="+credential+" "+big)
+	record.Attributes().PutEmptyMap("nested").PutStr("text", big)
+	record.Attributes().PutEmptySlice("list").AppendEmpty().SetStr(big)
+	record.Attributes().PutEmptyBytes("payload").FromRaw([]byte(big))
+	record.Attributes().PutInt("gen_ai.usage.input_tokens", 812)
+	record.Body().SetStr(big)
+	records.AppendEmpty().Body().SetEmptyBytes().FromRaw([]byte(big))
+	if err := lp.ConsumeLogs(context.Background(), logs); err != nil {
+		t.Fatal(err)
+	}
+	got := lsink.AllLogs()[0].ResourceLogs().At(0)
+	if v, _ := got.Resource().Attributes().Get("service.name"); v.Str() != "claude-code" {
+		t.Fatalf("service.name = %q", v.Str())
+	}
+	gotRecord := got.ScopeLogs().At(0).LogRecords().At(0)
+	raw, _ := json.Marshal(gotRecord.Attributes().AsRaw())
+	if strings.Contains(string(raw), credential) {
+		t.Fatalf("secret reached downstream consumer")
+	}
+	if n, _ := gotRecord.Attributes().Get("gen_ai.usage.input_tokens"); n.Int() != 812 {
+		t.Fatal("token usage changed")
+	}
+	strs := map[string]int{"body": len(gotRecord.Body().Str())}
+	gotRecord.Attributes().Range(func(k string, v pcommon.Value) bool {
+		switch v.Type() {
+		case pcommon.ValueTypeStr:
+			strs[k] = len(v.Str())
+		case pcommon.ValueTypeMap:
+			s, _ := v.Map().Get("text")
+			strs[k] = len(s.Str())
+		case pcommon.ValueTypeSlice:
+			strs[k] = len(v.Slice().At(0).Str())
+		case pcommon.ValueTypeBytes:
+			strs[k] = v.Bytes().Len()
+		}
+		return true
+	})
+	strs["bytes body"] = got.ScopeLogs().At(0).LogRecords().At(1).Body().Bytes().Len()
+	for name, n := range strs {
+		if n == 0 || n > limit {
+			t.Errorf("%s is %d bytes, want cut to at most %d", name, n, limit)
+		}
+	}
+	if !strings.HasSuffix(gotRecord.Body().Str(), "...[truncated]") {
+		t.Errorf("body does not carry the writer's truncation mark: %.40q", gotRecord.Body().Str()[len(gotRecord.Body().Str())-40:])
+	}
+
+	tsink := new(consumertest.TracesSink)
+	tp, err := NewFactory().CreateTraces(context.Background(), set, cfg, tsink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traces := ptrace.NewTraces()
+	span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName(big)
+	span.Attributes().PutStr("gen_ai.prompt", big)
+	if err := tp.ConsumeTraces(context.Background(), traces); err != nil {
+		t.Fatal(err)
+	}
+	gotSpan := tsink.AllTraces()[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	if v, _ := gotSpan.Attributes().Get("gen_ai.prompt"); len(gotSpan.Name()) > limit || len(v.Str()) > limit {
+		t.Errorf("span name %d bytes, attribute %d bytes, want both cut to %d", len(gotSpan.Name()), len(v.Str()), limit)
+	}
+
+	msink := new(consumertest.MetricsSink)
+	mp, err := NewFactory().CreateMetrics(context.Background(), set, cfg, msink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics := pmetric.NewMetrics()
+	metric := metrics.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+	metric.SetDescription(big)
+	metric.SetEmptySum().DataPoints().AppendEmpty().Attributes().PutStr("label", big)
+	if err := mp.ConsumeMetrics(context.Background(), metrics); err != nil {
+		t.Fatal(err)
+	}
+	gotMetric := msink.AllMetrics()[0].ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics().At(0)
+	if v, _ := gotMetric.Sum().DataPoints().At(0).Attributes().Get("label"); len(gotMetric.Description()) > limit || len(v.Str()) > limit {
+		t.Errorf("metric description %d bytes, label %d bytes, want both cut to %d", len(gotMetric.Description()), len(v.Str()), limit)
+	}
+
+	if err := (&Config{StringLimit: -1}).Validate(); err == nil {
+		t.Error("a negative string_limit was accepted")
+	}
+}
