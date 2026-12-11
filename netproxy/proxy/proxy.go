@@ -68,6 +68,17 @@ type Config struct {
 	BypassFor time.Duration
 	// Logger receives the proxy's diagnostics. Nil discards them.
 	Logger *slog.Logger
+	// HeldBodyBudget bounds the request bytes held for every Gate at once, and
+	// HeldBodyBudgetPerAccount those held for one account's connections. A request that would
+	// take either past its bound is forwarded unchecked, as one over MaxHeldBody is. Zero means
+	// DefaultHeldBodyBudget and DefaultHeldBodyBudgetPerAccount.
+	HeldBodyBudget, HeldBodyBudgetPerAccount int64
+	// HoldIdleTimeout is how long the proxy waits for the next piece of a body it is holding
+	// before it gives up on the request. Zero means DefaultHoldIdleTimeout.
+	HoldIdleTimeout time.Duration
+	// MaxConnsPerAccount bounds the connections one account has open through the proxy; a
+	// CONNECT past it is refused. Zero means DefaultMaxConnsPerAccount.
+	MaxConnsPerAccount int
 }
 
 // Proxy is a running forward proxy. Create it with New and run it with Serve.
@@ -87,6 +98,12 @@ type Proxy struct {
 	conns    connSet
 	pending  sync.Map // *tls.Conn → *connInfo, until the inner server takes the connection
 	ids      atomic.Uint64
+
+	held      *heldBudget
+	holdIdle  time.Duration
+	accounts  *accountConns
+	heldWarn  throttle
+	connsWarn throttle
 
 	addr      atomic.Value // string: the listener's address, for the PAC file
 	serveOnce sync.Once
@@ -111,7 +128,25 @@ func New(cfg Config) (*Proxy, error) {
 	if bypassFor == 0 {
 		bypassFor = DefaultBypassFor
 	}
+	heldTotal, heldPer := cfg.HeldBodyBudget, cfg.HeldBodyBudgetPerAccount
+	if heldTotal <= 0 {
+		heldTotal = DefaultHeldBodyBudget
+	}
+	if heldPer <= 0 {
+		heldPer = DefaultHeldBodyBudgetPerAccount
+	}
+	holdIdle := cfg.HoldIdleTimeout
+	if holdIdle <= 0 {
+		holdIdle = DefaultHoldIdleTimeout
+	}
+	maxConns := cfg.MaxConnsPerAccount
+	if maxConns <= 0 {
+		maxConns = DefaultMaxConnsPerAccount
+	}
 	p := &Proxy{
+		held:     newHeldBudget(heldTotal, heldPer),
+		holdIdle: holdIdle,
+		accounts: newAccountConns(maxConns),
 		hosts:    cfg.Hosts,
 		ca:       cfg.CA,
 		tap:      cfg.Tap,
@@ -161,6 +196,9 @@ func New(cfg Config) (*Proxy, error) {
 				http.Error(w, "beacon-netd: request is for another host", http.StatusMisdirectedRequest)
 				return
 			}
+			// A Gate's hold sets read deadlines through the request's own connection, so a body
+			// that stalls cannot hold the proxy's memory or a goroutine forever.
+			r = r.WithContext(context.WithValue(r.Context(), readDeadlineKey{}, http.NewResponseController(w)))
 			rp.ServeHTTP(w, r)
 		}),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
@@ -291,7 +329,21 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	info := &connInfo{host: host, client: conn.RemoteAddr(), peer: p.peerOf(conn)}
+	// Any account on the machine can connect, so one account's connections are bounded: each
+	// holds buffers in a daemon that runs as root.
+	done, ok := p.accounts.open(info.peer.UID)
+	if !ok {
+		if p.connsWarn.allow(time.Now(), limitWarnEvery) {
+			p.log.Warn("refused a connection: the account has too many open through the proxy",
+				"uid", info.peer.UID, "app", info.peer.Executable, "host", host)
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		conn.Close()
+		return
+	}
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		done()
 		conn.Close()
 		return
 	}
@@ -300,7 +352,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		// The app sent the start of its TLS handshake without waiting for the 200.
 		client = &bufferedConn{Conn: conn, r: brw.Reader}
 	}
-	info := &connInfo{host: host, client: conn.RemoteAddr(), peer: p.peerOf(conn)}
+	client = &countedConn{Conn: client, done: done}
 	if p.bypass.active(info.bypassKey()) {
 		p.tunnel(client, net.JoinHostPort(host, "443"))
 		return
