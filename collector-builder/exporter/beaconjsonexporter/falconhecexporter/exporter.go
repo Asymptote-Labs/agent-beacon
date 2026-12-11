@@ -31,8 +31,10 @@ type falconExporter struct {
 	client    *http.Client
 	logger    *zap.Logger
 	converter beaconevent.Converter
-	// lines prepares each event as the runtime log writes it, so LogScale receives the line
-	// runtime.jsonl holds -- with its event.id, action and sequence -- and can be joined to it.
+	// lines prepares each event as the runtime log writes it: its action, redaction and size
+	// limit. A tool call's event.id names the call, so LogScale joins it to runtime.jsonl by id.
+	// Other events cannot be joined that way: this exporter numbers events with its own sequence
+	// (newLineWriter), and an event with no call is named by its whole line, sequence included.
 	lines    beaconevent.LineWriter
 	listings *beaconevent.ContextListings
 	// releaseCodexSurfaces gives up this exporter's share of the Codex surface memory it holds
@@ -85,7 +87,8 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 }
 
 // newLineWriter writes the line the runtime log Beacon renders writes: its size limit, with secrets
-// redacted.
+// redacted. Its sequence is this exporter's own: the JSONL exporter numbers the same records
+// separately, and holds Codex records back before it does, so the two need not agree.
 func newLineWriter() beaconevent.LineWriter {
 	return beaconevent.LineWriter{
 		MaxEventBytes: asymptoteobserve.DefaultMaxEventBytes,
