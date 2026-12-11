@@ -50,7 +50,7 @@ func TestMapClaudeTranscriptProducesEndpointEvents(t *testing.T) {
 
 	mapped := MapSession(ref, records, MapOptions{})
 	got := actions(mapped)
-	want := []string{"session.started", "prompt.submitted", "tool.invoked", "agent.message", "token.usage", "command.executed"}
+	want := []string{"session.started", "prompt.submitted", "tool.invoked", "token.usage", "agent.message", "command.executed"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}

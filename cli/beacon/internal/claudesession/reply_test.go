@@ -22,6 +22,7 @@ func TestARequestsTextBlocksAreOneReply(t *testing.T) {
 		streamed{session: "sess-1", uuid: "r1-text2", msgID: "msg_1", requestID: "req_1", block: textBlock("Second."), output: 40}.line(),
 		toolResultLine("sess-1", "r1-result", "toolu_1", "ok", false),
 		streamed{session: "sess-1", uuid: "r2-text", msgID: "msg_2", requestID: "req_2", block: textBlock("Done."), output: 5}.line(),
+		turnStoppedLine("sess-1", "stop-1"),
 	})
 
 	var replies []MappedEvent
@@ -53,4 +54,43 @@ func TestARequestsTextBlocksAreOneReply(t *testing.T) {
 			t.Errorf("reply %d action = %+v, want a reply", i, action)
 		}
 	}
+}
+
+// Each block of a response is its own append, so a sweep can land between two of them. The reply
+// waits until a record that is not the request's follows, and the sweep that reads that record
+// writes the whole reply once; until then no sweep writes a part of it.
+func TestASweepBetweenTwoBlocksWritesTheWholeReplyOnce(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
+	lines := []string{
+		userLine("sess-1", "u1", "fix the build"),
+		streamed{session: "sess-1", uuid: "r1-text1", msgID: "msg_1", requestID: "req_1", block: textBlock("First."), output: 40}.line(),
+		streamed{session: "sess-1", uuid: "r1-tool", msgID: "msg_1", requestID: "req_1", block: bashBlock("toolu_1", "make"), output: 40}.line(),
+		streamed{session: "sess-1", uuid: "r1-text2", msgID: "msg_1", requestID: "req_1", block: textBlock("Second."), output: 40}.line(),
+		toolResultLine("sess-1", "r1-result", "toolu_1", "ok", false),
+	}
+	replies := func(records []Record, minLine int) []string {
+		var out []string
+		for _, item := range MapSession(ref, records, MapOptions{MinLine: minLine, Sweep: true}) {
+			if item.Event.Event.Action == "agent.message" {
+				text, _ := json.Marshal(item.Event.GenAI.Output.Messages)
+				out = append(out, string(text))
+			}
+		}
+		return out
+	}
+	// The first sweep reads up to the tool call: the request may still have blocks to come.
+	if got := replies(decodeFixture(t, lines[:3]), 0); len(got) != 0 {
+		t.Fatalf("a sweep inside the request wrote replies %v, want none yet", got)
+	}
+	// The next sweep reads the rest, from past the cursor the first left.
+	got := replies(decodeFixture(t, lines), 3)
+	want, _ := json.Marshal(asymptoteobserve.TextOutputMessages("First.\nSecond."))
+	if len(got) != 1 || got[0] != string(want) {
+		t.Fatalf("the sweep that completes the request wrote %v, want the whole reply %s once", got, want)
+	}
+}
+
+// turnStoppedLine is the system record Claude Code writes when a turn stops.
+func turnStoppedLine(session, uuid string) string {
+	return `{"type":"system","subtype":"stop_hook_summary","sessionId":"` + session + `","uuid":"` + uuid + `","timestamp":"2026-06-11T10:00:59Z"}`
 }

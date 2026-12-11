@@ -24,6 +24,10 @@ type MappedEvent struct {
 type MapOptions struct {
 	MinLine            int
 	SkipSessionStarted bool
+	// Sweep says the map is one sweep of a file Claude Code may still be writing, read from MinLine
+	// on by the sweeps after it: a request still last in the file is left to the next sweep
+	// (planReplies). A reader that maps the file once reads it as it stands.
+	Sweep bool
 	// responses is what this sweep has already counted for each API response across the files
 	// it read before this one. Nil maps the file on its own.
 	responses responseLedger
@@ -65,18 +69,28 @@ type mapper struct {
 	// promptMessages are the prompt ids a user message has been read under: a later message under
 	// one is queued into its running turn (userMessage).
 	promptMessages map[string]bool
-	// replies is the text of the reply each record line carries (planReplies).
-	replies map[int]string
+	// replies are the replies each record line completes (planReplies).
+	replies map[int][]plannedReply
 }
 
 func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent {
 	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}, results: map[string]interface{}{}, replayedCalls: map[string]string{}, promptMessages: map[string]bool{}}
 	m.fallbackTimestamp = fallbackTimestamp(ref, records, opts.MinLine)
 	m.usage = planUsage(ref, records, opts.MinLine, opts.responses)
-	m.replies = planReplies(records)
+	var unfinished []plannedReply
+	m.replies, unfinished = planReplies(records)
 	m.copiedPrompts = copiedPrompts(records)
 	for i := range records {
 		m.consume(records[i])
+	}
+	// A reader that maps the file once reads a request still last in it as it stands; a sweep
+	// leaves it to the sweep that reads the record after it (planReplies).
+	if !opts.Sweep {
+		for _, reply := range unfinished {
+			if reply.first.Line > opts.MinLine {
+				m.emitAgentMessage(reply.first, reply.text)
+			}
+		}
 	}
 	return m.out
 }
@@ -89,6 +103,9 @@ func (m *mapper) consume(record Record) {
 	}
 	if id := strings.TrimSpace(entry.PromptID); id != "" {
 		m.promptID = id
+	}
+	if emit {
+		m.emitCompletedReplies(record)
 	}
 
 	switch entry.Type {
@@ -209,8 +226,10 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 		}
 	}
 	if emit {
-		if text := m.replies[record.Line]; text != "" {
-			m.emitAgentMessage(record, text)
+		for _, reply := range m.replies[record.Line] {
+			if reply.first.Line == record.Line {
+				m.emitAgentMessage(record, reply.text)
+			}
 		}
 		if text := strings.TrimSpace(strings.Join(reasoningParts, "\n")); text != "" {
 			m.emitAgentReasoning(record, text)
@@ -221,23 +240,58 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 	}
 }
 
-// planReplies decides, before any record is mapped, which record lines carry a reply and its text.
+// emitCompletedReplies writes the replies of the requests record completes (planReplies): each on
+// the request's first text record, under that record's event id, and placed at record's line, so
+// the sweep that first reads record writes it, once, and a sweep that stops before it writes it
+// again.
+func (m *mapper) emitCompletedReplies(record Record) {
+	for _, reply := range m.replies[record.Line] {
+		if reply.first.Line == record.Line {
+			continue
+		}
+		m.emitAgentMessage(reply.first, reply.text)
+		m.out[len(m.out)-1].SourceLine = record.Line
+	}
+}
+
+// plannedReply is one reply: the request's first text record, and every text block of it joined.
+type plannedReply struct {
+	first Record
+	text  string
+}
+
+// planReplies decides, before any record is mapped, which replies there are and the record line
+// that completes each.
 //
 // Claude Code writes a response's content blocks as records of their own, all sharing its
 // requestId, and names the request by that id on its OTLP assistant_response, which carries the
 // whole reply. So a request's text blocks are joined into one agent.message, a reply the export's
 // report of the request names alike (asymptoteobserve.ActionKindReply), on the request's first
 // text record under that record's event id, the id a reply of one block has always had. A record
-// that names no response is a reply of its own.
+// that names no response is a reply of its own, complete on its own line.
 //
-// The mapper sees the whole file, so a reply holds every block written by the time of the sweep.
-// Claude Code writes a response's records when it completes, each carrying its final usage; a
-// sweep that lands between two of those writes keeps the blocks before it, and the later blocks
-// are not added to a reply already written.
-func planReplies(records []Record) map[int]string {
-	replies := map[int]string{}
-	first := map[string]int{}
+// Each block is its own append, and a sweep can land between two of them. A reply written then
+// would hold only the blocks before it, and a later sweep could not add the rest to a reply already
+// written. So a request's reply is complete only once a record that is not one of the request's
+// follows them -- the tool result its call returns, the next request, the system record Claude Code
+// writes when the turn stops -- and is written by the sweep that reads that record. unfinished are
+// the replies of the requests still last in the file, in order, which a sweep leaves to the next.
+func planReplies(records []Record) (replies map[int][]plannedReply, unfinished []plannedReply) {
+	replies = map[int][]plannedReply{}
+	open := map[string]*plannedReply{}
+	var order []string
 	for _, record := range records {
+		key := ""
+		if record.Entry.Type == "assistant" {
+			key = responseKey(record.Entry)
+		}
+		if _, ours := open[key]; !ours || key == "" {
+			for _, k := range order {
+				replies[record.Line] = append(replies[record.Line], *open[k])
+				delete(open, k)
+			}
+			order = order[:0]
+		}
 		if record.Entry.Type != "assistant" {
 			continue
 		}
@@ -245,17 +299,21 @@ func planReplies(records []Record) map[int]string {
 		if text == "" {
 			continue
 		}
-		key := responseKey(record.Entry)
-		if line, ok := first[key]; ok {
-			replies[line] += "\n" + text
+		if key == "" {
+			replies[record.Line] = append(replies[record.Line], plannedReply{first: record, text: text})
 			continue
 		}
-		if key != "" {
-			first[key] = record.Line
+		if reply, ok := open[key]; ok {
+			reply.text += "\n" + text
+			continue
 		}
-		replies[record.Line] = text
+		open[key] = &plannedReply{first: record, text: text}
+		order = append(order, key)
 	}
-	return replies
+	for _, key := range order {
+		unfinished = append(unfinished, *open[key])
+	}
+	return replies, unfinished
 }
 
 // assistantText is the text blocks of an assistant record, joined.

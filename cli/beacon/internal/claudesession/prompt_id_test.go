@@ -36,8 +36,8 @@ func TestMappedEventsCarryTheirPromptsID(t *testing.T) {
 		"session.started=",
 		"prompt.submitted=p-1",
 		"tool.invoked=p-1",
-		"agent.message=p-1",
 		"token.usage=p-1",
+		"agent.message=p-1",
 		"command.executed=p-1",
 		"prompt.submitted=p-2",
 	}
