@@ -103,8 +103,11 @@ memory store keeps evaluations, candidates, and approved memories, each scoped
 to a project and linked to the traces it came from.
 
 The optional browser extension observes only the chat streams on `claude.ai`,
-`chatgpt.com`, and `chat.openai.com`, posts them to the same loopback receiver, and never writes
-files or contacts a remote endpoint. Its retention defaults to `full`, so prompt
+`chatgpt.com`, `chat.openai.com`, `www.perplexity.ai`, and `gemini.google.com`, posts them to
+the same loopback receiver, and never writes files or contacts a remote endpoint. A site added
+by an update stays off on an existing install until the person or an administrator's policy
+turns it on. The extension does not check what is listening on the loopback port: any local
+process bound to the configured port receives the captured chats. Its retention defaults to `full`, so prompt
 and response text is kept locally unless an operator changes it.
 
 Review the full
