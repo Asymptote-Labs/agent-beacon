@@ -33,8 +33,8 @@ type falconExporter struct {
 	converter beaconevent.Converter
 	// lines prepares each event as the runtime log writes it: its action, redaction and size
 	// limit. A tool call's event.id names the call, so LogScale joins it to runtime.jsonl by id.
-	// Other events cannot be joined that way: this exporter numbers events with its own sequence
-	// (newLineWriter), and an event with no call is named by its whole line, sequence included.
+	// Other events are left unsequenced (newLineWriter) so exporterhelper retries of a failed batch
+	// produce the same event.id on every attempt.
 	lines    beaconevent.LineWriter
 	listings *beaconevent.ContextListings
 	// releaseCodexSurfaces gives up this exporter's share of the Codex surface memory it holds
@@ -87,13 +87,13 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 }
 
 // newLineWriter writes the line the runtime log Beacon renders writes: its size limit, with secrets
-// redacted. Its sequence is this exporter's own: the JSONL exporter numbers the same records
-// separately, and holds Codex records back before it does, so the two need not agree.
+// redacted. It leaves Sequence nil rather than stamping a per-call counter: exporterhelper retries
+// a failed batch by calling consume* again, and a fresh counter per attempt would give unkeyed
+// events (prompts, replies, session events) a new event.id on every retry.
 func newLineWriter() beaconevent.LineWriter {
 	return beaconevent.LineWriter{
 		MaxEventBytes: asymptoteobserve.DefaultMaxEventBytes,
 		RedactSecrets: true,
-		Sequence:      &asymptoteobserve.Sequencer{},
 	}
 }
 
@@ -144,6 +144,10 @@ func (e *falconExporter) consumeMetrics(ctx context.Context, metrics pmetric.Met
 	return e.sendEvents(ctx, e.converter.EventsFromMetrics(metrics))
 }
 
+// sendEvents serializes each event and posts the batch to Falcon HEC. Each event's line is built
+// without an exporter-assigned sequence so exporterhelper retries of a failed batch produce the
+// exact same event.id for unkeyed events (prompts, replies, session events) instead of minting a
+// new id on every retry attempt.
 func (e *falconExporter) sendEvents(ctx context.Context, events []beaconevent.Event) error {
 	if len(events) == 0 {
 		return nil
