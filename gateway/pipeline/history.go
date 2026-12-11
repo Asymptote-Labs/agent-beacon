@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unsafe"
 
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm/codec"
@@ -158,15 +157,10 @@ func storeKey(prefix, scope, session string, sum []byte) string {
 	return b.String()
 }
 
-// sameRaw reports that two messages come from the same element.
-func sameRaw(a, b *llm.Message) bool {
-	return unsafe.SliceData(a.Raw) == unsafe.SliceData(b.Raw) && len(a.Raw) == len(b.Raw)
-}
-
 // startsElement reports that position i of msgs (0..len) is where an element starts, or the end:
 // a prefix can end there.
 func startsElement(msgs []llm.Message, i int) bool {
-	return i == 0 || i == len(msgs) || msgs[i].Raw == nil || !sameRaw(&msgs[i-1], &msgs[i])
+	return i == 0 || i == len(msgs) || msgs[i].Raw == nil || !llm.SameElement(msgs[i-1].Raw, msgs[i].Raw)
 }
 
 // chainable reports that every message of r but system instructions sent apart came from an
@@ -357,7 +351,7 @@ func undecodedEntries(scope string, ttl time.Duration, m *llm.Message) (judged, 
 // sameElided reports that message i of msgs is elided and comes from the element of the elided
 // message before it, within the history checked from from: the element was marked with it.
 func sameElided(msgs []llm.Message, from, i int) bool {
-	return i > from && msgs[i].Elided && msgs[i-1].Elided && sameRaw(&msgs[i-1], &msgs[i])
+	return i > from && msgs[i].Elided && msgs[i-1].Elided && llm.SameElement(msgs[i-1].Raw, msgs[i].Raw)
 }
 
 // claims are the marks a call added that say content was recorded, released when the call's

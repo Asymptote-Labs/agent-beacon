@@ -31,7 +31,6 @@ import (
 	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
-	"errors"
 	"fmt"
 	"hash/crc32"
 	"log/slog"
@@ -162,11 +161,6 @@ type envelope struct {
 	requestMessages [][]byte
 }
 
-// decodeOptions decode the envelope with encoding/json's (v1) semantics in one pass: v1's decoder
-// scans the whole payload once to validate it before decoding, and the payload carries the whole
-// conversation.
-var decodeOptions = json.JoinOptions(jsonv1.DefaultOptionsV1(), jsonv1.ReportErrorsWithLegacySemantics(false))
-
 type reply struct {
 	Verdict bool `json:"verdict"`
 	// Data is what Portkey reports back to the client as hook_results[].checks[].data.responseData.
@@ -189,18 +183,7 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 		defer res.Release()
 		body, free, err := gateway.ReadBody(r, maxBody, h, &res)
 		if err != nil {
-			switch {
-			case errors.Is(err, gateway.ErrRefused):
-				h.Unrecorded(a.unread(), gateway.Overloaded, "body budget")
-				gateway.DiscardBody(r, maxBody)
-				writeVerdict(w, res.Refused())
-			case errors.Is(err, gateway.ErrTooLarge):
-				h.Unrecorded(a.unread(), gateway.TooLarge, err.Error())
-				http.Error(w, "read body: "+err.Error(), http.StatusRequestEntityTooLarge)
-			default:
-				h.Unrecorded(a.unread(), gateway.Unreadable, "read body: "+err.Error())
-				http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
-			}
+			gateway.RefuseUnread(w, r, h, a.cfg.Name, maxBody, err, func() { writeVerdict(w, res.Refused()) })
 			return
 		}
 		// The pipeline returns the body's buffer once it has read the call (Call.Release); a
@@ -229,12 +212,6 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 	})
 	return mux
 }
-
-// unread is a webhook that goes unrecorded before its payload is read (refused, too large, cut
-// short): who made the call is in the payload, so it names only the gateway, and the pipeline
-// holds it to what calls naming no caller share. It is built only for such a webhook, never on
-// the way to Handle.
-func (a *adapter) unread() *gateway.Call { return &gateway.Call{Gateway: a.cfg.Name} }
 
 // named is the call as far as env names it: its caller, session and agent, from the metadata. A payload
 // that does not decode names as much as it decoded (decodeEnvelope), so that its unrecorded call
@@ -321,23 +298,12 @@ func decodeEnvelope(body []byte, env *envelope) error {
 	}
 	small = append(small, '}')
 	if err == nil {
-		if err = json.Unmarshal(small, env, decodeOptions); err == nil {
+		if err = json.Unmarshal(small, env, jsonscan.DecodeOptions); err == nil {
 			return nil
 		}
 	}
-	decodeEach(small, env)
+	jsonscan.DecodeEach(small, env)
 	return err
-}
-
-// decodeEach decodes each member of the object small into env as far as it decodes, ignoring
-// those that do not: the members a payload that failed to decode named before it failed, or
-// beside the one that failed, still name its call (named).
-func decodeEach(small []byte, env *envelope) {
-	_ = jsonscan.Object(small, func(name string, value []byte) error {
-		member, _ := jsontext.AppendQuote([]byte{'{'}, name)
-		_ = json.Unmarshal(append(append(append(member, ':'), value...), '}'), env, decodeOptions)
-		return nil
-	})
 }
 
 func writeVerdict(w http.ResponseWriter, v gateway.Verdict) {
@@ -421,7 +387,7 @@ func metadata(md map[string]jsontext.Value, key string) string {
 		return ""
 	}
 	var s string
-	if json.Unmarshal(raw, &s, decodeOptions) == nil {
+	if json.Unmarshal(raw, &s, jsonscan.DecodeOptions) == nil {
 		return s
 	}
 	return string(raw)

@@ -37,7 +37,7 @@ func runCascadeResponse(cmd *cobra.Command, args []string) {
 	// raw.cascade keeps the whole Cascade payload on every event of this runtime. The response is
 	// already the event's gen_ai output, so the raw copy leaves it out instead of storing it twice.
 	payload := cascadePayloadWithoutResponse(input)
-	emitAssistantMessage(logger, payload, cascadeMetadataFields(sessionID, payload), response)
+	emitAssistantMessage(logger, payload, cascadeMetadataEvent(sessionID, payload), response)
 	outputJSON(hookNoopResponse())
 }
 

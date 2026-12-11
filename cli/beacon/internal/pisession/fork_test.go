@@ -3,6 +3,7 @@ package pisession
 import (
 	"bufio"
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,7 +42,7 @@ func TestAForksCopiedEntriesAreReplaysOfItsParent(t *testing.T) {
 		`{"type":"message","id":"b2b2b2b2","parentId":"a1a1a1a1","timestamp":"2026-12-01T00:01:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"toolu_wc","name":"bash","arguments":{"command":"ls | wc -l"}}]}}`,
 	))
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	if _, err := Runtime.CollectOnce(piformat.CollectOptions{SessionsDir: sessions, StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true}); err != nil {
+	if _, err := Runtime.CollectOnce(piformat.CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true}, SessionsDir: sessions}); err != nil {
 		t.Fatal(err)
 	}
 

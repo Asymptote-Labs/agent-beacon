@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -53,7 +54,7 @@ type antigravityConfig struct {
 }
 
 var antigravityRuntime = hookRuntime{
-	displayName: "Antigravity CLI",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessAntigravityCLI),
 	configPath:  antigravityConfigPath,
 	install:     installAntigravityHooks,
 	uninstall:   removeAntigravityEndpointHooks,

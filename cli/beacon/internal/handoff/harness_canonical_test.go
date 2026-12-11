@@ -53,7 +53,7 @@ func TestHarnessNamesAreCanonical(t *testing.T) {
 		"primesession":       primesession.Harness,
 	}
 	for _, r := range runtimes {
-		collectors["handoff "+r.Label] = r.Harness
+		collectors["handoff "+RuntimeLabel(r.Harness)] = r.Harness
 	}
 	for owner, name := range collectors {
 		if got := asymptoteobserve.NormalizeHarnessName(name); got != name {
@@ -66,7 +66,7 @@ func TestHarnessNamesAreCanonical(t *testing.T) {
 	for _, r := range runtimes {
 		for _, alias := range r.Aliases {
 			if got := asymptoteobserve.NormalizeHarnessName(alias); got != r.Harness {
-				t.Errorf("alias %q of %s normalizes to %q, want %q", alias, r.Label, got, r.Harness)
+				t.Errorf("alias %q of %s normalizes to %q, want %q", alias, RuntimeLabel(r.Harness), got, r.Harness)
 			}
 		}
 	}

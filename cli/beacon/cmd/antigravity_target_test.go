@@ -45,7 +45,7 @@ func TestLegacyAntigravityHooksAreReportedAsNeedingReinstall(t *testing.T) {
 	}
 
 	check := harnessCheck(harness.DiscoverAntigravity(), cfg.LogPath, true)
-	if check.Status != diagnostics.StatusWarn || check.Message != want || check.Action != "beacon endpoint hooks install --harness antigravity_cli" {
+	if check.Status != diagnostics.StatusWarn || check.Message != want || check.Action != "beacon endpoint hooks install --harness antigravity" {
 		t.Fatalf("doctor check = %#v, want a warning carrying %q", check, want)
 	}
 }

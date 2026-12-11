@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/wazuh"
 )
 
 func TestReadEventsSkipsMalformedLinesAndFilters(t *testing.T) {
@@ -111,7 +112,7 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 				Model:     "claude-4-sonnet",
 				Session:   &schema.SessionInfo{ID: "s2"},
 				MCP:       &schema.MCPInfo{Server: "github", Tool: "get_issue"},
-			}, WazuhLevel: WazuhLevel("mcp.tool_invoked", "")},
+			}, WazuhLevel: wazuh.Level("mcp.tool_invoked", false)},
 			{Event: schema.Event{
 				Timestamp: "2026-05-13T01:02:00Z",
 				Event:     schema.EventInfo{Action: "approval.denied", Category: "approval"},
@@ -119,7 +120,7 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 				Harness:   schema.HarnessInfo{Name: "cursor"},
 				Session:   &schema.SessionInfo{ID: "s3"},
 				Approval:  &schema.ApprovalInfo{Decision: "denied"},
-			}, WazuhLevel: WazuhLevel("approval.denied", "")},
+			}, WazuhLevel: wazuh.Level("approval.denied", false)},
 			{Event: schema.Event{
 				Timestamp:  "2026-05-13T01:03:00Z",
 				Event:      schema.EventInfo{Action: "policy.blocked", Category: "approval"},
@@ -150,8 +151,9 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 	if len(summary.TopModels) != 2 {
 		t.Fatalf("top models = %#v, want 2 models", summary.TopModels)
 	}
-	if summary.NeedsReviewEvents != 3 || summary.DeniedApprovalEvents != 1 || summary.PolicyBlockedEvents != 1 {
-		t.Fatalf("review counts = needs %d denied %d blocked %d, want 3/1/1", summary.NeedsReviewEvents, summary.DeniedApprovalEvents, summary.PolicyBlockedEvents)
+	// A policy's block is a denied approval too (ApprovalOutcomeOf): the call did not run.
+	if summary.NeedsReviewEvents != 3 || summary.DeniedApprovalEvents != 2 || summary.PolicyBlockedEvents != 1 {
+		t.Fatalf("review counts = needs %d denied %d blocked %d, want 3/2/1", summary.NeedsReviewEvents, summary.DeniedApprovalEvents, summary.PolicyBlockedEvents)
 	}
 }
 

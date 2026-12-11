@@ -142,7 +142,7 @@ func summarizeActions(logPath string) ([]actionSummaryRow, error) {
 		if len(tally.reports) > 1 {
 			row.Merged++
 		}
-		if len(tally.methods) > 1 {
+		if len(asymptoteobserve.CanonicalMethods(tally.methods)) > 1 {
 			row.MultiPath++
 		}
 	}

@@ -159,14 +159,14 @@ type standupSession struct {
 }
 
 type standupData struct {
-	Since     string           `json:"since"`
-	Until     string           `json:"until"`
-	Sessions  []standupSession `json:"sessions"`
-	More      int              `json:"more_sessions,omitempty"`
-	Counts    standupCounts    `json:"counts"`
-	Harnesses []activity.Count `json:"harnesses,omitempty"`
-	Repos     []activity.Count `json:"repositories,omitempty"`
-	Caveats   []string         `json:"caveats,omitempty"`
+	Since     string            `json:"since"`
+	Until     string            `json:"until"`
+	Sessions  []standupSession  `json:"sessions"`
+	More      int               `json:"more_sessions,omitempty"`
+	Counts    standupCounts     `json:"counts"`
+	Harnesses []dashboard.Count `json:"harnesses,omitempty"`
+	Repos     []dashboard.Count `json:"repositories,omitempty"`
+	Caveats   []string          `json:"caveats,omitempty"`
 }
 
 type standupCounts struct {

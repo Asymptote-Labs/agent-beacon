@@ -107,6 +107,33 @@ func TestMarkedRepeatsRaiseNoAlert(t *testing.T) {
 	}
 }
 
+// The dashboard ranks events with the levels Wazuh's own rules raise for them, read from the pack
+// it ships. A pack edited into a shape the reader misses would leave every event at the base level
+// with nothing failing, so each rule group is checked by one of its actions.
+func TestLevelReadsTheShippedRules(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		failed bool
+		want   int
+	}{
+		{"", false, 0},
+		{"session.started", false, 3},
+		{"telemetry.disabled", false, 5},
+		{"file.modified", false, 5},
+		{"command.executed", false, 7},
+		{"tool.failed", false, 9},
+		{"approval.denied", false, 10},
+		{"endpoint.tamper_detected", false, 12},
+		// A failed call ranks as tool.failed unless its action ranks higher.
+		{"command.executed", true, 9},
+		{"approval.denied", true, 10},
+	} {
+		if got := Level(tc.action, tc.failed); got != tc.want {
+			t.Errorf("Level(%q, %t) = %d, want %d", tc.action, tc.failed, got, tc.want)
+		}
+	}
+}
+
 func TestDashboardColumnsScriptIncludesBeaconFields(t *testing.T) {
 	script := mustRead("pack/apply-dashboard-default-columns.sh")
 	for _, field := range []string{"data.event.action", "data.prompt.text", "data.command", "data.file", "data.session.id"} {

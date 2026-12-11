@@ -15,7 +15,7 @@ func TestContractAgainstARealServer(t *testing.T) {
 	if base == "" {
 		t.Skip("BEACON_TEST_INTEL_URL is not set")
 	}
-	normalized, err := NormalizeBaseURL(base)
+	normalized, err := NormalizeBaseURL(base, DefaultBaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}

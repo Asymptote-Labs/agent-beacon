@@ -28,29 +28,25 @@ type State struct {
 	Files   map[string]*Cursor `json:"files"`
 }
 
-func (r Runtime) stateFile() sessionsync.StateFile[State] {
+// CursorFile is the runtime's cursor file.
+func (r Runtime) CursorFile() sessionsync.StateFile[State] {
 	return sessionsync.StateFile[State]{
-		Name:  r.Name,
-		New:   func() *State { return &State{Version: StateVersion, Files: map[string]*Cursor{}} },
-		Valid: func(s *State) bool { return s.Version == StateVersion && s.Files != nil },
-		Stamp: func(s *State) { s.Version = StateVersion },
+		Name:          r.Name,
+		StateLocation: r.State,
+		New:           func() *State { return &State{Version: StateVersion, Files: map[string]*Cursor{}} },
+		Valid:         func(s *State) bool { return s.Version == StateVersion && s.Files != nil },
+		Stamp:         func(s *State) { s.Version = StateVersion },
 	}
 }
 
 // LoadState reads the runtime's cursor file at path.
-func (r Runtime) LoadState(path string) (*State, error) { return r.stateFile().Load(path) }
+func (r Runtime) LoadState(path string) (*State, error) { return r.CursorFile().Load(path) }
 
-func (s *State) cursor(path string) *Cursor {
-	if s.Files == nil {
-		s.Files = map[string]*Cursor{}
-	}
-	key := StateKey(path)
-	cursor := s.Files[key]
-	if cursor == nil {
-		cursor = &Cursor{}
-		s.Files[key] = cursor
-	}
-	return cursor
+// Collected reports whether the cursor has read ref as it is now: a transcript it has read lines
+// of, at the size and modification time it was last read at, has nothing new.
+func (s *State) Collected(ref SessionRef) bool {
+	c := s.Files[StateKey(ref.Path)]
+	return c != nil && c.LastLine > 0 && c.ModTimeMS == ref.ModTimeMS && c.SizeBytes == ref.SizeBytes
 }
 
 // StateKey is the key a transcript's cursor is filed under: its absolute path.

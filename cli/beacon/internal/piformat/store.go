@@ -2,10 +2,8 @@ package piformat
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
-	"errors"
-	"io"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 	"io/fs"
 	"path/filepath"
 	"sort"
@@ -195,74 +193,14 @@ func (s *Store) Read(ref SessionRef) ([]Entry, ReadStats, error) {
 		return nil, ReadStats{}, err
 	}
 	defer file.Close()
-	reader := bufio.NewReaderSize(file, 64*1024)
 	var entries []Entry
-	stats := ReadStats{}
-	for {
-		raw, status, readErr := readLine(reader)
-		switch status {
-		case lineEOF:
-			return entries, stats, nil
-		case linePartial:
-			stats.PartialTail = true
-			return entries, stats, nil
-		case lineError:
-			return entries, stats, readErr
-		case lineOversized:
-			stats.MaxLine++
-			stats.Malformed++
-			continue
-		}
-		stats.MaxLine++
-		line := strings.TrimSpace(string(raw))
-		if line == "" {
-			continue
-		}
+	read, err := jsonl.Decode(file, maxLineBytes, false, func(line []byte, n int) error {
 		var item map[string]interface{}
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
-			stats.Malformed++
-			continue
+		if err := json.Unmarshal(line, &item); err != nil {
+			return err
 		}
-		entries = append(entries, Entry{Line: stats.MaxLine, Data: item})
-	}
-}
-
-type lineStatus int
-
-const (
-	lineOK        lineStatus = iota
-	lineOversized            // terminated, longer than maxLineBytes, consumed and discarded
-	linePartial              // an unterminated tail, of any length
-	lineEOF                  // clean end of the file
-	lineError                // I/O error
-)
-
-// readLine discards an oversized line as it is consumed, so later records remain readable and a
-// damaged or in-progress file cannot dictate how much is allocated.
-func readLine(reader *bufio.Reader) ([]byte, lineStatus, error) {
-	var buf []byte
-	oversized := false
-	for {
-		chunk, err := reader.ReadSlice('\n')
-		if oversized || len(buf)+len(chunk) > maxLineBytes {
-			oversized, buf = true, nil
-		} else {
-			buf = append(buf, chunk...)
-		}
-		switch {
-		case errors.Is(err, bufio.ErrBufferFull):
-			continue
-		case errors.Is(err, io.EOF):
-			if oversized || len(buf) > 0 {
-				return nil, linePartial, nil
-			}
-			return nil, lineEOF, nil
-		case err != nil:
-			return nil, lineError, err
-		}
-		if oversized {
-			return nil, lineOversized, nil
-		}
-		return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), lineOK, nil
-	}
+		entries = append(entries, Entry{Line: n, Data: item})
+		return nil
+	})
+	return entries, ReadStats{Malformed: read.Malformed, MaxLine: read.Lines, PartialTail: read.PartialTail}, err
 }

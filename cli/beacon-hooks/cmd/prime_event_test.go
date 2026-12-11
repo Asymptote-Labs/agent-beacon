@@ -72,7 +72,7 @@ func TestPrimeEventEverySupportedTypeProducesTelemetry(t *testing.T) {
 		if !ok {
 			t.Fatalf("no fixture for supported Prime Agent event type %q; the mapper claims to handle it", name)
 		}
-		if events := primeRuntime.endpointEvents(cloneFields(payload), "sess-1"); len(events) == 0 {
+		if events := primeRuntime.endpointEvents(clonePayload(t, payload), "sess-1"); len(events) == 0 {
 			t.Fatalf("supported Prime Agent event type %q produced no telemetry", name)
 		}
 	}
@@ -145,8 +145,8 @@ func TestPiAndPrimeProduceTheSameShapeUnderDifferentIdentities(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			piEvents := piRuntime.endpointEvents(cloneFields(payload), "sess-1")
-			primeEvents := primeRuntime.endpointEvents(cloneFields(payload), "sess-1")
+			piEvents := piRuntime.endpointEvents(clonePayload(t, payload), "sess-1")
+			primeEvents := primeRuntime.endpointEvents(clonePayload(t, payload), "sess-1")
 
 			if len(piEvents) != len(primeEvents) {
 				t.Fatalf("pi produced %d events and prime %d for %q; the shared mapper should emit "+
@@ -160,8 +160,8 @@ func TestPiAndPrimeProduceTheSameShapeUnderDifferentIdentities(t *testing.T) {
 					t.Fatalf("event[%d] message %q is identical for both runtimes; a reader could "+
 						"not tell which one produced it", i, piEvents[i].message)
 				}
-				if _, ok := primeEvents[i].fields["raw"].(map[string]interface{})["prime"]; !ok {
-					t.Fatalf("prime event[%d] raw block is not keyed by prime: %v", i, primeEvents[i].fields["raw"])
+				if _, ok := primeEvents[i].event.Raw["prime"]; !ok {
+					t.Fatalf("prime event[%d] raw block is not keyed by prime: %v", i, primeEvents[i].event.Raw)
 				}
 			}
 		})

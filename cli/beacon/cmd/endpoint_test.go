@@ -98,7 +98,7 @@ func TestDefaultInstallHarnessesCarryClaudeAndCodexHooks(t *testing.T) {
 func TestResolveEndpointTargetsAutoInstallsEveryDetectedInstallableRuntime(t *testing.T) {
 	selection, err := resolveEndpointTargets("auto", []harness.Harness{
 		{Name: "claude_code", DisplayName: "Claude Code", Detected: true},
-		{Name: "vscode", DisplayName: "VS Code", Detected: true},
+		{Name: "vscode_copilot", DisplayName: "VS Code Copilot", Detected: true},
 		{Name: "opencode", DisplayName: "opencode", Detected: true},
 		{Name: "vercel_fx", DisplayName: "fx", Detected: true},
 		{Name: "cursor", DisplayName: "Cursor", Detected: false},
@@ -2150,7 +2150,7 @@ func TestEndpointInstallHookFailureIsAWarningAndOtherHooksStillInstall(t *testin
 
 	var report, out bytes.Buffer
 	installHookTargetsFromEndpointInstall(&report, &out, []string{"claude", "codex"})
-	if !strings.Contains(report.String(), "Codex CLI endpoint hooks installed:") || strings.Contains(report.String(), "Warning:") {
+	if !strings.Contains(report.String(), "Codex CLI hooks installed:") || strings.Contains(report.String(), "Warning:") {
 		t.Fatalf("report = %q, want the Codex hooks written and no warnings", report.String())
 	}
 

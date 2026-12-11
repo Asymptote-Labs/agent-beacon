@@ -209,6 +209,13 @@ skipped. Use `--full-resync` to re-fetch and re-upload every session (for a
 backfill, or after enabling GCS on an existing runner). `--org` overrides `DEVIN_ORG_ID`, `--no-upload` keeps
 the run local even when the `BEACON_CLOUD_GCS_*` variables are set, and `--base-url` points at another Devin API host.
 
+A first pull of a large org can hold more than the local view of the runtime log
+(its newest ~60 MiB). Like every session sync, the pull then stops writing the
+local log before rotation would move its own events out of that view, and the
+next pull writes the rest. It still uploads every changed session's snapshot,
+says in its summary that it stopped, and exits successfully. `--rotate-bytes`
+raises the rotation size for this run so more fits in one pull.
+
 <Tip>
   For unattended capture, run the `--watch` command under a process supervisor
   (systemd, launchd, or a container) or invoke `beacon cloud devin pull` from a

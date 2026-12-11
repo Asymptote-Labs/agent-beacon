@@ -1048,6 +1048,11 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 		"goose":     "hooks",
 	}
 	for _, h := range DiscoverAll() {
+		// Every row, not only the ones listed above: vscode and openclaw once reported their install
+		// names, so every reader joining discovery to events had to remember to normalize.
+		if got := asymptoteobserve.NormalizeHarnessName(h.Name); got != h.Name || asymptoteobserve.HarnessDisplayName(h.Name) != h.DisplayName {
+			t.Errorf("discovery reports %q (%q); the registry names it %q (%q)", h.Name, h.DisplayName, got, asymptoteobserve.HarnessDisplayName(got))
+		}
 		capability, ok := want[h.Name]
 		if !ok {
 			continue
@@ -1055,9 +1060,6 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 		delete(want, h.Name)
 		if h.Capability != capability {
 			t.Errorf("%s capability = %q, want %q", h.Name, h.Capability, capability)
-		}
-		if got := asymptoteobserve.NormalizeHarnessName(h.Name); got != h.Name {
-			t.Errorf("discovery reports %q, which normalizes to %q; discovery and telemetry would not join", h.Name, got)
 		}
 	}
 	if len(want) != 0 {

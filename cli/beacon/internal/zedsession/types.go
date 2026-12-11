@@ -24,11 +24,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Harness is the canonical harness name every event from this collector carries. It is the name
 // asymptoteobserve.NormalizeHarnessName gives "zed" and its variants.
-const Harness = "zed_agent"
+const Harness = asymptoteobserve.HarnessZedAgent
 
 // CurrentVersion is the DbThread format this collector reads directly (DbThread::VERSION in Zed
 // v1.31.0). A thread whose version differs is Zed's legacy "agent 1" format, whose on-disk messages

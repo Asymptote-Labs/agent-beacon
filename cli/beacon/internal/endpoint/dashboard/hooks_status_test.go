@@ -9,10 +9,9 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/dshtest"
 )
 
-// The dashboard keeps its own hand-written list of hook runtimes, separate from the CLI's target
-// registry, so a runtime wired into `beacon endpoint hooks` but not here is simply invisible in the
-// inventory view -- an operator checking coverage would conclude it is unsupported. Each row also has
-// to carry the path an operator opens: "not_installed" with no path tells them nothing. Where the
+// The dashboard lists every hook target the CLI can install, so none is invisible in the inventory
+// view -- an operator checking coverage would conclude it is unsupported. Each row also has to
+// carry the path an operator opens: "not_installed" with no path tells them nothing. Where the
 // runtime's status names several files, the expected path pins which one the row reports. And a
 // row flips once its hooks are installed, rather than being a permanently empty placeholder.
 func TestHookStatusesListEachRuntimeOnceWithItsPath(t *testing.T) {

@@ -27,6 +27,10 @@ With `--json`, each finding also carries `id`, which names the same rule matchin
 
 Where a writer cut a prompt, tool description, tool result or command output, it kept the excerpts of the rest that the rules installed at the time matched (see [Text past a writer's cut](/detections/standard#text-past-a-writers-cut)). When some events were searched for other rules than the ones the scan runs, for example after `beacon rules pull` or with `--rules`, the scan prints one warning on stderr with the number of such events: past their cut, a rule the scan adds can miss what it would match. When the scan cannot make the excerpt plan of its rules, it says so on stderr instead, since it cannot tell which events those are.
 
+## Scanning the local history
+
+The runtime log rotates after about 60 MB, so a scan of the log sees only its last day or two on a busy machine. With `--history`, `beacon scan` runs the rules over every session the [local history](/cli/endpoint-traces#local-history) holds instead, after catching it up with the log. It keeps what the rules found in each session, so the next `--history` scan judges again only the sessions that gained events or lost them to retention since. Every session is judged again when the rules change (a `beacon rules pull`, an edited rule, another `--rules` directory) or when a Beacon update changes how events are merged. The findings, their `id`s and the exit codes are the ones a scan of the log gives for the same events. Without a local history, `--history` stops with an error; `beacon endpoint traces reindex` creates one.
+
 ## Workflows
 
 <Columns cols={2}>
@@ -76,6 +80,12 @@ Filter to one session id substring:
 beacon scan --session claude-session-123
 ```
 
+Scan every session the local history holds, judging only those changed since the last history scan:
+
+```bash title="Scan the local history"
+beacon scan --history
+```
+
 ## Flags
 
 | Flag | Description |
@@ -88,6 +98,7 @@ beacon scan --session claude-session-123
 | `--min-severity <level>` | Only report findings at or above `info`, `low`, `medium`, `high`, or `critical` |
 | `--session <id>` | Only scan events whose session id contains this value |
 | `--fail-on <level>` | Exit non-zero if any finding is at or above `info`, `low`, `medium`, `high`, or `critical` |
+| `--history` | Scan every session the [local history](/cli/endpoint-traces#local-history) holds, judging again only the sessions changed since the last history scan |
 
 ## Related
 

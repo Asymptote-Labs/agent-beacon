@@ -141,13 +141,19 @@ func TestConsumeLogsSendsBearerHECPayload(t *testing.T) {
 	if _, ok := payload.Event["@timestamp"].(string); !ok {
 		t.Fatalf("@timestamp should be a string: %#v", payload.Event["@timestamp"])
 	}
+	// The payload is the runtime log's line, identified and numbered, so LogScale can join it to
+	// runtime.jsonl and to the findings that cite an event.id.
+	info, _ := payload.Event["event"].(map[string]interface{})
+	if info["id"] == nil || info["id"] == "" || payload.Event["sequence"] != float64(1) {
+		t.Fatalf("payload lacks the written line's event.id or sequence: %#v", payload.Event)
+	}
 	if payload.Time != float64(ts.UnixNano())/float64(time.Second) {
 		t.Fatalf("time = %.9f, want %.9f", payload.Time, float64(ts.UnixNano())/float64(time.Second))
 	}
 }
 
 func TestHECPayloadUsesObservedAtForSubsecondTimestamp(t *testing.T) {
-	exp := &falconExporter{cfg: createDefaultConfig()}
+	exp := &falconExporter{cfg: createDefaultConfig(), lines: newLineWriter()}
 	ts := time.Date(2024, 11, 18, 12, 31, 40, 251000000, time.UTC)
 	event := testEvent(ts.Format(time.RFC3339))
 	event.ObservedAt = ts
@@ -187,7 +193,7 @@ func TestConsumeLogsReturnsErrorForNonSuccess(t *testing.T) {
 }
 
 func TestHECPayloadDoesNotMutateCanonicalEvent(t *testing.T) {
-	exp := &falconExporter{cfg: createDefaultConfig()}
+	exp := &falconExporter{cfg: createDefaultConfig(), lines: newLineWriter()}
 	event := testEvent("2024-11-18T12:31:40.251Z")
 	payload, err := exp.hecPayload(event)
 	if err != nil {

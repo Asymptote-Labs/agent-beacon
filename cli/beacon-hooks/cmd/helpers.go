@@ -40,6 +40,11 @@ var cursorDraftRun bool
 // provider, for the same reasons; see grokRecordsThisHook.
 var duplicateGrokRun bool
 
+// duplicateDevinRun is the Devin counterpart: Devin running Beacon's Claude Code hook for an event
+// Beacon's own Devin hook records too. It writes no events and consults no policy provider, for the
+// same reasons; see devinRecordsThisHook.
+var duplicateDevinRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
@@ -47,6 +52,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 	duplicateCortexRun = false
 	cursorDraftRun = false
 	duplicateGrokRun = false
+	duplicateDevinRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -57,12 +63,18 @@ func readStdinJSON() (map[string]interface{}, error) {
 		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
 		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok() && grokRecordsThisHook(hookCommand)
+		duplicateDevinRun = declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun)
+	compatSource := ""
+	if declaredPlatform == "claude" && platformFlag == devinCLIPlatform {
+		compatSource = declaredPlatform
+	}
+	logging.SetCompatHookSource(compatSource)
 	return input, err
 }
 
@@ -106,10 +118,6 @@ func newHookLogger(hookName, platform, sessionID string) *logging.Logger {
 	return logging.NewLoggerForPlatform(hookName, platform)
 }
 
-func isDevinLikePlatform(platform string) bool {
-	return platform == "devin" || platform == "devin-cli"
-}
-
 func isCascadePlatform(platform string) bool {
 	return platform == "devin-desktop"
 }
@@ -130,6 +138,11 @@ func applyPayloadPlatformOverride(input map[string]interface{}) {
 	// failed Write or Edit was recorded as a file change.
 	case runsUnderCortex(input):
 		platformFlag = cortexPlatform
+	// Devin CLI and Devin Local in Devin Desktop run the hooks in ~/.claude/settings.json with
+	// Devin's own payloads; see runsUnderDevin. Read as Claude Code, every Devin session was
+	// recorded as claude_code.
+	case runsUnderDevin(input):
+		platformFlag = devinCLIPlatform
 	}
 }
 
@@ -171,67 +184,16 @@ func getFirstID(input map[string]interface{}, keys ...string) string {
 	return ""
 }
 
-// resolveSessionID extracts the session ID from input based on the platform.
-// For Copilot, it prefers the transcript filename UUID over the VS Code sessionId.
-// For Claude, it reads session_id directly.
+// resolveSessionID extracts the session ID from input the way the platform's row reads it.
 func resolveSessionID(input map[string]interface{}, platform string) string {
-	switch platform {
-	case "antigravity":
-		return getFirstID(input, "conversationId", "conversation_id", "session_id", "sessionId")
-	case "copilot":
-		if id := sessionIDFromTranscriptPath(resolveTranscriptPath(input, platform)); id != "" {
-			return id
-		}
-		return getFirstID(input, "sessionId", "session_id")
-	case "cursor":
-		return getFirstID(input, "conversation_id", "parent_conversation_id", "session_id", "sessionId")
-	case "vscode":
-		return getFirstID(input, "sessionId", "session_id", "conversation_id", "gen_ai.conversation.id")
-	case "devin", "devin-cli":
-		return getFirstID(input, "session_id", "sessionId", "conversation_id")
-	case "devin-desktop":
-		return getFirstID(input, "trajectory_id", "session_id", "sessionId", "conversation_id")
-	case "grok":
-		return getFirstID(input, "sessionId", "session_id", "sessionID")
-	case "hermes":
-		return strings.TrimSpace(hermesFirstString(input, "session_id", "sessionId", "session_key", "task_id"))
-	case "opencode", "kilo":
-		return getFirstID(input, "session_id", "sessionID")
-	// Cline calls this a task, not a session: `taskId` is one of the base fields present on every
-	// hook payload it sends. The session_id spellings are kept as a fallback because the same
-	// binary receives payloads from Cline's plugin host and its CLI, and only the base fields are
-	// documented as common to both.
-	case "cline":
-		return getFirstID(input, "taskId", "task_id", "sessionId", "session_id")
-	// Auggie's envelope names the session `conversation_id`, the id of pi's session file, and
-	// sends no `session_id`.
-	case auggiePlatform:
-		return getFirstID(input, "conversation_id", "session_id")
-	// The Beacon extension lifts the session id onto the envelope as `sessionId`, reading it from
-	// the handler context's session manager per event. The snake_case spellings are a fallback for
-	// a payload that reached this command by some other route.
-	//
-	// Oh My Pi, Prime Agent and Senpi (omo) share this reader because they share the envelope: all
-	// four extensions are built from the same contract. Some Oh My Pi events -- the approval pair --
-	// also carry a `sessionId` of their own, which lands on the same key and needs no separate
-	// spelling.
-	case "pi", "omp", "prime", "omo":
-		return getFirstID(input, "sessionId", "session_id", "sessionID")
-	// The Beacon Amp plugin lifts the thread id (`T-...`) onto the envelope as `sessionId`. An Amp
-	// thread is what a session is everywhere else: one conversation, resumable.
-	case ampPlatform:
-		return getFirstID(input, "sessionId", "session_id")
-	// The Beacon plugin lifts OpenClaw's session id onto the envelope from the hook context,
-	// falling back to the event's own when the context did not carry one. `sessionKey` is
-	// deliberately not read here: it is the *conversation* key, stable across the session-id
-	// rotation a compaction causes, so reading it as the session id would merge every compaction
-	// generation of one conversation into a single session. It is kept under `raw` instead, where
-	// a query that wants the conversation can still reach it.
-	case openClawPlatform:
-		return getFirstID(input, "sessionId", "session_id")
-	default:
-		return getFirstID(input, "session_id")
+	row := platformOf(platform)
+	if row.sessionID != nil {
+		return row.sessionID(input)
 	}
+	if row.sessionKeys != nil {
+		return getFirstID(input, row.sessionKeys...)
+	}
+	return getFirstID(input, "session_id")
 }
 
 // resolveTranscriptPath returns the session transcript a hook payload points at, or "" when it
@@ -259,131 +221,11 @@ func sessionIDFromTranscriptPath(transcriptPath string) string {
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
-// resolveCwd extracts the working directory from hook input based on platform.
-// For Cursor: tries input["cwd"], then workspace_roots[0], then CURSOR_PROJECT_DIR env var.
-// For other platforms: reads input["cwd"] directly.
+// resolveCwd extracts the working directory from hook input the way the platform's row reads it,
+// or the payload's `cwd` for a row that names no reader.
 func resolveCwd(input map[string]interface{}, platform string) string {
-	if platform == "antigravity" {
-		if cwd := getFirstStr(input, "cwd", "workingDirectoryPath"); cwd != "" {
-			return cwd
-		}
-		if toolInput := resolveToolInput(input); toolInput != nil {
-			if cwd := firstToolString(toolInput, "Cwd", "cwd", "workingDirectoryPath"); cwd != "" {
-				return cwd
-			}
-		}
-		if roots, ok := input["workspacePaths"].([]interface{}); ok && len(roots) > 0 {
-			if cwd, ok := roots[0].(string); ok && cwd != "" {
-				return cwd
-			}
-		}
-		if roots, ok := input["workspace_paths"].([]interface{}); ok && len(roots) > 0 {
-			if cwd, ok := roots[0].(string); ok && cwd != "" {
-				return cwd
-			}
-		}
-		return ""
-	}
-	if platform == "cursor" || platform == "vscode" {
-		if cwd := getFirstStr(input, "cwd"); cwd != "" {
-			return cwd
-		}
-		if roots, ok := input["workspace_roots"].([]interface{}); ok && len(roots) > 0 {
-			if cwd, ok := roots[0].(string); ok && cwd != "" {
-				return cwd
-			}
-		}
-		if roots, ok := input["workspaceFolders"].([]interface{}); ok && len(roots) > 0 {
-			if cwd, ok := roots[0].(string); ok && cwd != "" {
-				return cwd
-			}
-		}
-		if platform == "vscode" {
-			return os.Getenv("VSCODE_CWD")
-		}
-		if cwd := os.Getenv("CURSOR_PROJECT_DIR"); cwd != "" {
-			return cwd
-		}
-		return ""
-	}
-	if platform == "opencode" || platform == "kilo" {
-		if cwd := getFirstStr(input, "cwd", "directory", "worktree"); cwd != "" {
-			return cwd
-		}
-	}
-	if platform == ampPlatform {
-		// The plugin sends the workspace root Amp reports to plugins. Amp running without a
-		// workspace has none, and the field is then left absent rather than filled with the
-		// directory the plugin process happens to be in.
-		if cwd := getFirstStr(input, "cwd"); cwd != "" {
-			return cwd
-		}
-	}
-	if platform == "pi" || platform == "omp" || platform == "prime" || platform == "omo" {
-		// The extension lifts the runtime's cwd onto the envelope, preferring the handler context's
-		// own cwd and falling back to the session manager's. An event that carried its own cwd --
-		// user_bash does, and so does Oh My Pi's user_python -- wins over both, because the
-		// extension spreads event fields last.
-		if cwd := getFirstStr(input, "cwd", "workingDirectory", "working_directory"); cwd != "" {
-			return cwd
-		}
-	}
-	if platform == openClawPlatform {
-		// The plugin lifts `ctx.workspaceDir` onto the envelope as `cwd`. OpenClaw sets it for
-		// runs that have a repository and omits it for the rest -- a chat turn that never touched
-		// a workspace genuinely has none -- so an absent value leaves the field absent rather than
-		// falling back to the gateway process's own directory, which would attribute the work to
-		// wherever the daemon happens to have been started.
-		if cwd := getFirstStr(input, "cwd", "workspaceDir", "workspace_dir"); cwd != "" {
-			return cwd
-		}
-		return ""
-	}
-	if platform == "cline" {
-		if cwd := getFirstStr(input, "cwd", "workingDirectory", "working_directory"); cwd != "" {
-			return cwd
-		}
-		return firstWorkspaceRoot(input, "workspaceRoots", "workspace_roots")
-	}
-	if platform == openHandsPlatform {
-		return openHandsWorkingDir(input)
-	}
-	if platform == goosePlatform {
-		return gooseWorkingDir(input)
-	}
-	if isDevinLikePlatform(platform) {
-		if cwd := getFirstStr(input, "cwd", "project_dir", "projectDir"); cwd != "" {
-			return cwd
-		}
-		return os.Getenv("DEVIN_PROJECT_DIR")
-	}
-	if isCascadePlatform(platform) {
-		if cwd := getFirstStr(input, "cwd", "workspace_path", "project_path"); cwd != "" {
-			return cwd
-		}
-		if info := cascadeToolInfo(input); info != nil {
-			if cwd := firstToolString(info, "cwd", "workspace_path", "project_path", "directory", "working_directory"); cwd != "" {
-				return cwd
-			}
-		}
-		return os.Getenv("DEVIN_PROJECT_DIR")
-	}
-	if platform == "grok" {
-		if cwd := getFirstStr(input, "workspaceRoot", "workspace_root", "cwd"); cwd != "" {
-			return cwd
-		}
-		return os.Getenv("GROK_WORKSPACE_ROOT")
-	}
-	if platform == "hermes" {
-		if cwd := getFirstStr(input, "cwd", "working_directory", "workingDirectory"); cwd != "" {
-			return cwd
-		}
-		if extra := hermesExtra(input); extra != nil {
-			if cwd := firstToolString(extra, "cwd", "working_directory", "workingDirectory"); cwd != "" {
-				return cwd
-			}
-		}
-		return os.Getenv("HERMES_WORKSPACE_ROOT")
+	if cwd := platformOf(platform).cwd; cwd != nil {
+		return cwd(input)
 	}
 	cwd, _ := input["cwd"].(string)
 	return cwd
@@ -501,36 +343,6 @@ func jsonFloat(value interface{}) (float64, bool) {
 		return result, err == nil
 	default:
 		return 0, false
-	}
-}
-
-// cloneFields deep-copies an event field map so sibling events built from the same base cannot
-// alias each other's nested maps.
-//
-// One payload can expand into several events -- a tool result plus the file mutations it caused --
-// and each needs its own copy: mutating a shared nested map would retroactively edit an event that
-// was already assembled. Round-trips through JSON because the values are decoded JSON to begin
-// with, and falls back to a shallow copy if that fails, which is strictly better than returning
-// the original.
-func cloneFields(input map[string]interface{}) map[string]interface{} {
-	if data, err := json.Marshal(input); err == nil {
-		var out map[string]interface{}
-		if err := json.Unmarshal(data, &out); err == nil {
-			return out
-		}
-	}
-	out := make(map[string]interface{}, len(input))
-	for key, value := range input {
-		out[key] = value
-	}
-	return out
-}
-
-// mergeMap copies src's top-level keys over dst, replacing rather than merging nested values. Use
-// mergeNested when a nested map has to survive.
-func mergeMap(dst, src map[string]interface{}) {
-	for key, value := range src {
-		dst[key] = value
 	}
 }
 

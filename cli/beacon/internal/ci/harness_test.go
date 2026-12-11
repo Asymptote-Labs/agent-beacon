@@ -85,13 +85,17 @@ func TestBuildHarnessConfigWritesCodexHome(t *testing.T) {
 }
 
 func TestNormalizeHarnessesSupportsClaudeAndCodexAliases(t *testing.T) {
-	got, err := NormalizeHarnesses("claude_code,codex_cli,claude", DefaultHarness)
+	// Every spelling validation accepts for --harness is one provisioning accepts too.
+	got, err := NormalizeHarnesses("claude_code,codex_cli,claude, Claude Code,codex-cli", DefaultHarness)
 	if err != nil {
 		t.Fatalf("NormalizeHarnesses returned error: %v", err)
 	}
 	joined := strings.Join(got, ",")
 	if joined != "claude,codex" {
 		t.Fatalf("NormalizeHarnesses = %q, want claude,codex", joined)
+	}
+	if _, err := NormalizeHarness("gemini"); err == nil {
+		t.Fatal("a runtime CI does not configure was accepted")
 	}
 }
 

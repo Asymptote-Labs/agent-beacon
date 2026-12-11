@@ -4,15 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -71,19 +69,22 @@ func ScopeKey(q Query) string {
 	return "team"
 }
 
-var stateFile = sessionsync.StateFile[State]{
-	Name:    "Cursor usage",
-	New:     func() *State { return &State{Version: StateVersion, Scopes: map[string]*Cursor{}} },
-	Valid:   func(s *State) bool { return s.Version == StateVersion && s.Scopes != nil },
-	Stamp:   func(s *State) { s.Version = StateVersion },
-	DirMode: 0o700,
+// CursorFile is the collector's state file. It holds event fingerprints and timestamps, never the
+// key.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness) + " usage",
+	StateLocation: sessionsync.StateLocation{File: "cursor-usage.json", SystemFile: "cursor-usage-state.json"},
+	New:           func() *State { return &State{Version: StateVersion, Scopes: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Scopes != nil },
+	Stamp:         func(s *State) { s.Version = StateVersion },
+	DirMode:       0o700,
 }
 
 // LoadState reads the state file. A missing file or an empty path is an empty state.
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
 // Save writes the state atomically. An empty path is a no-op.
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
 // Cursor returns the scope's cursor, creating it.
 func (s *State) Cursor(scope string) *Cursor {
@@ -99,16 +100,6 @@ func (s *State) Cursor(scope string) *Cursor {
 		c.Seen = map[string]int64{}
 	}
 	return c
-}
-
-// DefaultStatePath is where the collector keeps its state for the current user. It holds event
-// fingerprints and timestamps, never the key.
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "cursor-usage.json")
 }
 
 // Fetcher is the part of Client the collector uses.
@@ -211,9 +202,10 @@ func CollectOnce(ctx context.Context, opts CollectOptions) (summary Summary, err
 	summary.WindowStart = start.Format(time.RFC3339)
 	summary.WindowEnd = end.Format(time.RFC3339)
 
+	sink := opts.sink()
 	persist := func() {
 		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Cursor usage collector state: %w", saveErr)
+			err = fmt.Errorf("save %s collector state: %w", CursorFile.Name, saveErr)
 		}
 	}
 
@@ -253,7 +245,7 @@ func CollectOnce(ctx context.Context, opts CollectOptions) (summary Summary, err
 			}
 			continue
 		}
-		if emitErr := emit(MapEvent(ev), opts); emitErr != nil {
+		if emitErr := emit(MapEvent(ev), opts, sink); emitErr != nil {
 			persist()
 			return summary, emitErr
 		}
@@ -362,13 +354,17 @@ func inWindow(events []UsageEvent, start, end time.Time) []UsageEvent {
 	return out
 }
 
-func emit(event schema.Event, opts CollectOptions) error {
+func emit(event schema.Event, opts CollectOptions, sink sessionsync.Sink) error {
 	if opts.emitHook != nil {
 		return opts.emitHook(event)
 	}
-	return opts.sink().Emit(event)
+	return sink.Emit(event)
 }
 
+// sink is where the sync's events go, guarded like every session sweep's so it never rotates its
+// own output out of the local view of the runtime log.
 func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode}}
+	opts := sessionsync.Options{Print: o.Print, Out: o.Out, Write: o.Write, LogPath: o.LogPath, UserMode: o.UserMode}
+	opts.GuardRetention()
+	return opts.Sink()
 }

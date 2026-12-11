@@ -1,11 +1,8 @@
 package dashboard
 
 import (
-	"bufio"
 	"bytes"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +16,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 )
@@ -84,9 +82,11 @@ func snapshotLogFiles(logPath string, list func(string) []eventSource) ([]logFil
 			lf.regular = info.Mode().IsRegular()
 			lf.dev, lf.ino, err = logFileIdentity(f)
 		}
-		// A pipe has no first line to read in place; it is read once, to its end (logRead).
+		// A pipe has no first line to read in place: reading at an offset fails on it (macOS
+		// reports the bytes waiting in its buffer as its size), and it is read once, to its end
+		// (logRead).
 		if err == nil && lf.regular {
-			lf.head, err = readLogHead(f, lf.size)
+			lf.head, err = writer.LogFileID(f, lf.size)
 		}
 		if err != nil {
 			_ = f.Close()
@@ -121,33 +121,6 @@ func lockLogShared(logPath string) func() {
 		_ = held.Release()
 		_ = f.Close()
 	}
-}
-
-// readLogHead hashes the file's first complete line. An empty file, or one whose first line is
-// still being written, has no head yet and is skipped until it does.
-func readLogHead(f *os.File, size int64) (string, error) {
-	if size == 0 {
-		return "", nil
-	}
-	limit := size
-	if limit > maxLogLineBytes+1 {
-		limit = maxLogLineBytes + 1
-	}
-	reader := bufio.NewReader(io.NewSectionReader(f, 0, limit))
-	line, err := reader.ReadBytes('\n')
-	if err == io.EOF {
-		if int64(len(line)) > maxLogLineBytes {
-			// A first line longer than any event is identified by its prefix alone.
-			sum := sha256.Sum256(line)
-			return hex.EncodeToString(sum[:16]), nil
-		}
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(line)
-	return hex.EncodeToString(sum[:16]), nil
 }
 
 func (s *historyStore) loadCheckpoints(q queryer, sourceID int64) (map[string]fileCheckpoint, error) {
@@ -425,13 +398,13 @@ func (p *historyPass) close() {
 }
 
 // ingestFile reads the lines from offset to the file's snapshot size, as every reader of the log
-// reads them (eachLine): a final line without a newline is one another process is still writing,
+// reads them (writer.EachLine): a final line without a newline is one another process is still writing,
 // and is left for the next catch-up, unless it is a whole event.
 func (p *historyPass) ingestFile(lf logFile, offset, lines int64, progress func(int64)) (int64, int64, error) {
 	source := eventSource{path: lf.path, archive: lf.archive}
 	key := lf.key()
 	var addErr error
-	read, err := eachLine(io.NewSectionReader(lf.f, offset, lf.size-offset), maxLogLineBytes, func(line []byte, at int64, tooLong bool) bool {
+	read, err := writer.EachLine(io.NewSectionReader(lf.f, offset, lf.size-offset), func(line []byte, at int64, tooLong bool) bool {
 		lines++
 		if progress != nil && lines%2000 == 0 {
 			progress(at)

@@ -41,6 +41,10 @@ var reportOnce string
 // log and its archives never see it.
 const BackfillLogName = "cloud-backfill.jsonl"
 
+// InventoryLogName is the file the scheduled inventory heartbeat appends to, beside the runtime
+// log, and the forwarding packs tail as a second source.
+const InventoryLogName = "inventory_state.jsonl"
+
 type File struct {
 	Name            string
 	Content         string
@@ -158,11 +162,12 @@ func BackfillLogPath(logPath string) string {
 	return filepath.Join(filepath.Dir(logPath), BackfillLogName)
 }
 
+// InventoryLogPath is InventoryLogName beside logPath.
 func InventoryLogPath(logPath string) string {
 	if logPath == "" {
-		return "inventory_state.jsonl"
+		return InventoryLogName
 	}
-	return filepath.Join(filepath.Dir(logPath), "inventory_state.jsonl")
+	return filepath.Join(filepath.Dir(logPath), InventoryLogName)
 }
 
 // JSONEscapeForString escapes s for safe embedding inside a JSON string literal
