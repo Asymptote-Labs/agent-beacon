@@ -108,9 +108,12 @@ beacon cloud devin print-setup --version v1.4.0
 ```
 
 <Tip>
-  Devin Cloud syncs Organization and Enterprise plugins to local Devin CLI and
-  Devin Desktop installs as well. Because the plugin wrapper requires
-  `BEACON_ORIGIN=cloud` to already be set in the environment alongside an upload
+  Devin Cloud VMs inject Organization and Repository secrets at runtime into
+  `/opt/.devin/.devin_secrets.sh` (which bash sources via `BASH_ENV`, not POSIX
+  `sh`) and record the cloud session id in `/opt/.devin/devin_id`. The plugin
+  wrapper loads `/opt/.devin/.devin_secrets.sh` and links `run_id` to
+  `/opt/.devin/devin_id` automatically when those user-owned VM files are
+  present. Because it still requires `BEACON_ORIGIN=cloud` alongside an upload
   destination, local workstations — even ones with `BEACON_CLOUD_*` variables
   exported — exit `0` immediately without downloading anything or uploading
   local sessions.

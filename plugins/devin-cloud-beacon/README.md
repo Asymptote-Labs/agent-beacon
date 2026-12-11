@@ -30,4 +30,4 @@ To skip the lazy first-hook download (or support egress-restricted VMs), pre-ins
 
 ## Safety on local workstations
 
-Devin Cloud syncs Organization and Enterprise plugins to local Devin CLI and Devin Desktop installs. Because `scripts/beacon-hook.sh` requires `BEACON_ORIGIN=cloud` to already be set in the environment alongside an upload destination, local workstations — even ones with `BEACON_CLOUD_*` variables exported — exit `0` immediately without downloading anything or uploading local sessions.
+Devin Cloud syncs Organization and Enterprise plugins to local Devin CLI and Devin Desktop installs. On Linux Devin Cloud VMs, `scripts/beacon-hook.sh` loads runtime secrets from `/opt/.devin/.devin_secrets.sh` and links `run_id` to `/opt/.devin/devin_id` when those user-owned VM files exist. Because it still requires `BEACON_ORIGIN=cloud` alongside an upload destination, local workstations — even ones with `BEACON_CLOUD_*` variables exported — exit `0` immediately without downloading anything or uploading local sessions.

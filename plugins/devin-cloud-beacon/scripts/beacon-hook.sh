@@ -12,6 +12,26 @@ case "$SUBCMD" in
   *) exit 0 ;;
 esac
 
+if [ "${BEACON_ORIGIN:-}" = "local" ]; then
+  exit 0
+fi
+
+# Devin Cloud VMs inject Organization and Repository secrets at runtime into
+# /opt/.devin/.devin_secrets.sh and source it only from bash (via BASH_ENV /
+# devin_bashrc), not from POSIX sh hooks. Load it here only when /opt/.devin
+# and the file are real, user-owned, non-symlink paths (only present on Linux
+# Devin Cloud VMs, never on local workstations).
+if [ "${BEACON_ORIGIN:-}" != "cloud" ] || [ -z "${BEACON_CLOUD_GCS_BUCKET:-}${BEACON_CLOUD_S3_BUCKET:-}${BEACON_CLOUD_DEVICE_KEY:-}" ]; then
+  if [ -d /opt/.devin ] && [ ! -L /opt/.devin ] \
+    && [ -f /opt/.devin/.devin_secrets.sh ] && [ ! -L /opt/.devin/.devin_secrets.sh ] \
+    && [ -O /opt/.devin/.devin_secrets.sh ] && [ -r /opt/.devin/.devin_secrets.sh ]; then
+    set +u
+    # shellcheck disable=SC1091
+    . /opt/.devin/.devin_secrets.sh 2>/dev/null || true
+    set -u
+  fi
+fi
+
 # Explicit cloud-sandbox gate: BEACON_ORIGIN=cloud must come from the Devin
 # Cloud environment/secrets, never inferred from credentials alone.
 if [ "${BEACON_ORIGIN:-}" != "cloud" ]; then
@@ -19,6 +39,19 @@ if [ "${BEACON_ORIGIN:-}" != "cloud" ]; then
 fi
 if [ -z "${BEACON_CLOUD_GCS_BUCKET:-}${BEACON_CLOUD_S3_BUCKET:-}${BEACON_CLOUD_DEVICE_KEY:-}" ]; then
   exit 0
+fi
+
+# Link uploaded traces to Devin Cloud's session id (/opt/.devin/devin_id) when
+# BEACON_RUN_ID is not already set, falling back to hook session_id in beacon-hooks.
+if [ -z "${BEACON_RUN_ID:-}" ] \
+  && [ -d /opt/.devin ] && [ ! -L /opt/.devin ] \
+  && [ -f /opt/.devin/devin_id ] && [ ! -L /opt/.devin/devin_id ] \
+  && [ -O /opt/.devin/devin_id ] && [ -r /opt/.devin/devin_id ]; then
+  devin_vm_id="$(tr -d ' \t\r\n' < /opt/.devin/devin_id 2>/dev/null || true)"
+  case "$devin_vm_id" in
+    ""|*[!A-Za-z0-9._-]*) ;;
+    *) export BEACON_RUN_ID="$devin_vm_id" ;;
+  esac
 fi
 
 BEACON_DIR="/tmp/beacon"
