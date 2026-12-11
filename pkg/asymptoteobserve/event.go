@@ -930,10 +930,10 @@ type Event struct {
 	//
 	// Each writer numbers its own events, so it orders one writer's stream, not the log as a whole:
 	// the hook adapter counts emissions per hook process, the collector per export loop, and a
-	// session sync numbers the events of one session that carry one instant (sessionsync.Sequence),
-	// so a re-read store record numbers its events as before. Timestamp is the cross-writer ordering
-	// key and Sequence is the tiebreaker beneath it -- see threatrules.SortEvents, which is how
-	// correlation gets its ordered input.
+	// session sync numbers an event by its store record's position and its place in that record
+	// (sessionsync.Sequence), so a re-read record numbers its events as before. Timestamp is the
+	// cross-writer ordering key and Sequence is the tiebreaker beneath it -- see
+	// threatrules.SortEvents, which is how correlation gets its ordered input.
 	Sequence      uint64    `json:"sequence,omitempty"`
 	Vendor        string    `json:"vendor"`
 	Product       string    `json:"product"`

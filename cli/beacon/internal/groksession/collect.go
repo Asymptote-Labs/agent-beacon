@@ -346,17 +346,25 @@ func sourcePosition(kind SourceKind) func(*MappedEvent) (int, bool) {
 	return func(m *MappedEvent) (int, bool) { return m.SourceLine, m.SourceKind == kind }
 }
 
-// sourceRecord is the record an event was mapped from: its line in a file of kind. Each of a
-// session's files numbers its own lines.
-type sourceRecord struct {
-	kind SourceKind
-	line int
-}
-
-// recordOf is the record an event was mapped from, for sessionsync.Sequence; session.started comes
-// from none.
-func recordOf(m *MappedEvent) (sourceRecord, bool) {
-	return sourceRecord{kind: m.SourceKind, line: m.SourceLine}, m.SourceKind != SourceSession
+// recordOf is the position of the record an event was mapped from, for sessionsync.Sequence.
+// Each of a session's files numbers its own lines, and their lines say nothing of one another, so
+// the file is the high part of the position and the line the low: at one instant, a session's
+// conversation records come before the usage updates that report on them, and those before its
+// lifecycle rows; an agent host's transcript before its usage. session.started comes from no
+// record.
+func recordOf(m *MappedEvent) (int64, bool) {
+	var file int64
+	switch m.SourceKind {
+	case SourceChat, SourceTranscript:
+		file = 0
+	case SourceUpdates, SourceUsage:
+		file = 1
+	case SourceLifecycle:
+		file = 2
+	default:
+		return 0, false
+	}
+	return file<<32 | int64(m.SourceLine), true
 }
 
 // Progress reports how many of the Grok sessions in sessionsDir and agentHostDir (empty for their
