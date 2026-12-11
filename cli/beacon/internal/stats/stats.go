@@ -155,8 +155,10 @@ func summarizeWithContexts(events, tokenContexts []schema.Event, period Period, 
 	days := map[string]map[string]struct{}{}
 	var toolReports []schema.Event
 	commits := map[string]struct{}{}
+	projector := asymptoteobserve.NewPhaseProjector(nil)
 
 	for _, event := range events {
+		repeat := event.Event.Repeat || projector.Place(event).Repeat
 		at, err := asymptoteobserve.ParseTimestamp(event.Timestamp)
 		if err != nil || at.Before(period.Start) || !at.Before(period.End) {
 			continue
@@ -166,7 +168,7 @@ func summarizeWithContexts(events, tokenContexts []schema.Event, period Period, 
 		if event.Session != nil {
 			session = strings.TrimSpace(event.Session.ID)
 		}
-		harness := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(event.Harness.Name))
+		harness := asymptoteobserve.EventHarness(&event)
 		repository := strings.TrimSpace(event.Repository)
 		if session != "" && !sessionBookkeeping(action) {
 			sessions[session] = struct{}{}
@@ -190,9 +192,13 @@ func summarizeWithContexts(events, tokenContexts []schema.Event, period Period, 
 				}
 			}
 		case "approval.requested":
-			summary.ApprovalsRequested++
+			if !repeat {
+				summary.ApprovalsRequested++
+			}
 		case "approval.denied":
-			summary.ApprovalsDenied++
+			if !repeat {
+				summary.ApprovalsDenied++
+			}
 		}
 	}
 	// The action layer is the shared definition of a terminal tool result and its outcome. It
@@ -205,7 +211,7 @@ func summarizeWithContexts(events, tokenContexts []schema.Event, period Period, 
 		}
 		event := action.Event
 		result := toolResult{
-			harness:    asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(event.Harness.Name)),
+			harness:    asymptoteobserve.EventHarness(&event),
 			repository: strings.TrimSpace(event.Repository),
 			failed:     action.Outcome == asymptoteobserve.OutcomeFailed,
 		}

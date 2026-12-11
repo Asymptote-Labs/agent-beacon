@@ -133,6 +133,50 @@ func TestAggregateCountsOneTerminalResultPerToolCall(t *testing.T) {
 	}
 }
 
+func TestAggregateCountsApprovalPhaseOnceAcrossCapturePaths(t *testing.T) {
+	current, previous := CalendarDay(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	approval := func(timestamp, method, action, id string) schema.Event {
+		event := fixtureEvent(timestamp, "s1", "codex_cli", "/repo", action, "approval", nil, nil)
+		event.Harness.CollectionMethod = method
+		setToolCallID(&event, id)
+		return event
+	}
+	events := []schema.Event{
+		approval("2026-12-10T01:00:00Z", schema.CollectionMethodHook, "approval.requested", "call_1"),
+		approval("2026-12-10T01:00:01Z", schema.CollectionMethodOTLP, "approval.requested", "call_1"),
+		approval("2026-12-10T01:00:02Z", schema.CollectionMethodHook, "approval.denied", "call_1"),
+		approval("2026-12-10T01:00:03Z", schema.CollectionMethodOTLP, "approval.denied", "call_1"),
+	}
+
+	report := Aggregate(events, Options{Period: current, PreviousPeriod: previous})
+	if report.Current.ApprovalsRequested != 1 || report.Current.ApprovalsDenied != 1 {
+		t.Fatalf("approval counts = requested %d, denied %d; want 1 and 1", report.Current.ApprovalsRequested, report.Current.ApprovalsDenied)
+	}
+}
+
+func TestAggregateGroupsLegacyDevinCloudEventsTogether(t *testing.T) {
+	current, previous := CalendarDay(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	legacy := func(event schema.Event) schema.Event {
+		event.Run = &schema.RunInfo{Provider: "devin_cloud"}
+		return event
+	}
+	exit2 := 2
+	events := []schema.Event{
+		legacy(fixtureEvent("2026-12-10T01:00:00Z", "s1", "devin", "/repo", "agent.message", "agent", nil, nil)),
+		legacy(fixtureEvent("2026-12-10T01:00:01Z", "s1", "devin", "/repo", "command.executed", "command", &exit2, nil)),
+		legacy(usageEvent("2026-12-10T01:00:02Z", "s1", "devin", "/repo", 10, 5, 0, 0)),
+	}
+
+	report := Aggregate(events, Options{Period: current, PreviousPeriod: previous})
+	if len(report.Current.ByHarness) != 1 {
+		t.Fatalf("harness groups = %#v, want one devin_cloud group", report.Current.ByHarness)
+	}
+	group := report.Current.ByHarness[0]
+	if group.Name != "devin_cloud" || group.Sessions != 1 || group.ToolEvents != 1 || group.ToolFailures != 1 || group.Tokens != 15 {
+		t.Fatalf("legacy Devin Cloud group = %#v", group)
+	}
+}
+
 func TestAggregateUsesTerminalToolResultsAndFailureOutcome(t *testing.T) {
 	current, previous := CalendarDay(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
 	result := func(id, action string) schema.Event {
