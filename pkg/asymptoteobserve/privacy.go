@@ -2784,6 +2784,7 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 	event.Repository = CleanString(event.Repository, identifier, redact)
 	event.Branch = CleanString(event.Branch, identifier, redact)
 	event.MCP = SanitizeMCP(event.MCP, redact)
+	sanitizeProtocolBlocks(&event, redact)
 	if event.SystemContext != nil {
 		event.SystemContext = sanitizeSystemContext(event.SystemContext, redact)
 	}
@@ -2849,6 +2850,37 @@ func boundIdentifiers(event *Event) {
 // its userinfo and query carry credentials (https://user:<token>@host/?access_token=…) that were
 // written as they came, Metadata-only included. A file path is kept as written: rules match
 // paths exactly, and a path is not where a credential's value goes.
+func sanitizeProtocolBlocks(event *Event, redact bool) {
+	clean := func(s string) string { return CleanString(s, identifierField.limit(), redact) }
+	if event.Error != nil {
+		event.Error.Type = clean(event.Error.Type)
+	}
+	if event.JSONRPC != nil {
+		if event.JSONRPC.Request != nil {
+			event.JSONRPC.Request.ID = clean(event.JSONRPC.Request.ID)
+		}
+		if event.JSONRPC.Protocol != nil {
+			event.JSONRPC.Protocol.Version = clean(event.JSONRPC.Protocol.Version)
+		}
+	}
+	if event.Network != nil {
+		event.Network.Transport = clean(event.Network.Transport)
+		if event.Network.Protocol != nil {
+			event.Network.Protocol.Name = clean(event.Network.Protocol.Name)
+			event.Network.Protocol.Version = clean(event.Network.Protocol.Version)
+		}
+	}
+	if event.RPC != nil && event.RPC.Response != nil {
+		event.RPC.Response.StatusCode = clean(event.RPC.Response.StatusCode)
+	}
+	if event.Server != nil {
+		event.Server.Address = clean(event.Server.Address)
+	}
+	if event.Turn != nil {
+		event.Turn.Status = clean(event.Turn.Status)
+	}
+}
+
 func toolPath(p string, redact bool) string {
 	// Only something with a scheme can be a URL; a file path is not parsed.
 	if redact && strings.Contains(p, "://") && IngestedContentTarget(p) {

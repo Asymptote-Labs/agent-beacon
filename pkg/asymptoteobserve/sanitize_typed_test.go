@@ -24,6 +24,12 @@ func TestSanitizeEventTypedFields(t *testing.T) {
 		"empty": []any{}, "nil": []any(nil), "bad": "x\xffy",
 	}
 	e := Event{
+		Error:         &ErrorInfo{Type: "api_key=abcdefgh12345678"},
+		JSONRPC:       &JSONRPCInfo{Request: &JSONRPCRequestInfo{ID: "token=abcdefgh12345678"}, Protocol: &JSONRPCProtocolInfo{Version: "2.0"}},
+		Network:       &NetworkInfo{Transport: "bearer abcdefgh12345678", Protocol: &NetworkProtocolInfo{Name: "http", Version: "1.1"}},
+		RPC:           &RPCInfo{Response: &RPCResponseInfo{StatusCode: "password=hunter2hunter2"}},
+		Server:        &ServerInfo{Address: "postgres://admin:secret12345678@db:5432"},
+		Turn:          &TurnInfo{Status: "error token=abcdefgh12345678"},
 		MCP:           &MCPInfo{Server: "notes\xff", Tool: "get"},
 		SystemContext: &SystemContextInfo{Kind: SystemContextSkillListing, Skills: []SkillRefInfo{}},
 		GenAI: &GenAIInfo{
@@ -39,6 +45,9 @@ func TestSanitizeEventTypedFields(t *testing.T) {
 	}
 	got := SanitizeEvent(e, 65536)
 
+	if got.Error.Type != "api_key=[REDACTED]" || got.JSONRPC.Request.ID != "token=[REDACTED]" || got.Network.Transport != "bearer [REDACTED]" || got.RPC.Response.StatusCode != "password=[REDACTED]" || got.Server.Address != "postgres://admin:[REDACTED]@db:5432" || got.Turn.Status != "error token=[REDACTED]" {
+		t.Errorf("protocol blocks not redacted: error=%q jsonrpc=%q network=%q rpc=%q server=%q turn=%q", got.Error.Type, got.JSONRPC.Request.ID, got.Network.Transport, got.RPC.Response.StatusCode, got.Server.Address, got.Turn.Status)
+	}
 	if got.MCP.Server != "notes\uFFFD" || got.MCP.Tool != "get" {
 		t.Errorf("mcp = %+v", got.MCP)
 	}
