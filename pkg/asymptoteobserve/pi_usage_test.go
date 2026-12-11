@@ -2,6 +2,7 @@ package asymptoteobserve
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 )
 
@@ -67,5 +68,17 @@ func TestPiUsageDropsNegativeCounts(t *testing.T) {
 	}
 	if PiUsage(map[string]interface{}{"input": -1.0}) != nil {
 		t.Fatal("usage with only a negative count should be nil")
+	}
+}
+
+func TestPiUsageDropsNonFiniteAndOverflowingNumbers(t *testing.T) {
+	usage := PiUsage(map[string]interface{}{
+		"input":     float64(1 << 63),
+		"output":    "Inf",
+		"cacheRead": json.Number("NaN"),
+		"cost":      map[string]interface{}{"total": math.Inf(1)},
+	})
+	if usage != nil {
+		t.Fatalf("usage = %+v, want nil for non-finite and overflowing numbers", usage)
 	}
 }

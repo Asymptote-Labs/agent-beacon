@@ -57,7 +57,7 @@ func PiUsage(usage map[string]interface{}) *GenAIUsageInfo {
 // piTokenCount reads a non-negative token count.
 func piTokenCount(value interface{}) (int64, bool) {
 	n, ok := piNumber(value)
-	if !ok || n < 0 || n > math.MaxInt64 {
+	if !ok || n < 0 || n >= float64(math.MaxInt64) {
 		return 0, false
 	}
 	return int64(n), true
@@ -68,17 +68,17 @@ func piTokenCount(value interface{}) (int64, bool) {
 func piNumber(value interface{}) (float64, bool) {
 	switch v := value.(type) {
 	case float64:
-		return v, !math.IsNaN(v)
+		return v, !math.IsNaN(v) && !math.IsInf(v, 0)
 	case int:
 		return float64(v), true
 	case int64:
 		return float64(v), true
 	case json.Number:
 		n, err := v.Float64()
-		return n, err == nil
+		return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
 	case string:
 		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		return n, err == nil && !math.IsNaN(n)
+		return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
 	}
 	return 0, false
 }
