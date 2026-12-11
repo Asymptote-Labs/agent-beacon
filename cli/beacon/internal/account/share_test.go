@@ -375,7 +375,8 @@ func TestShareClientSendsABeaconShSignInToTheAPIHost(t *testing.T) {
 func TestShareClientTakesTheAPIFromTheEnvironment(t *testing.T) {
 	s := newShareServer(t)
 	t.Setenv(APIURLEnv, s.server.URL+"/")
-	client, err := NewShareClient(shareCred("https://beacon.sh"), s.server.Client())
+	apiKey := ShareCredential{BaseURL: "https://beacon.sh", Token: shareTestToken, Source: CredentialSourceEnv}
+	client, err := NewShareClient(apiKey, s.server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +390,39 @@ func TestShareClientTakesTheAPIFromTheEnvironment(t *testing.T) {
 	t.Setenv(APIURLEnv, "http://api.example.com")
 	if _, err := NewShareClient(shareCred("https://beacon.sh"), nil); err == nil || !strings.Contains(err.Error(), "insecure") {
 		t.Fatalf("an http %s was accepted: %v", APIURLEnv, err)
+	}
+}
+
+// BEACON_API_URL can name any host, but the account token is a sign-in to one service: it goes only
+// to that service's hosts, while an API key, handed over with the URL, follows the override.
+func TestShareClientSendsTheSignInOnlyToItsOwnService(t *testing.T) {
+	cases := []struct {
+		base, api string
+		ok        bool
+	}{
+		{"https://beacon.sh", "https://api.beacon.sh", true},
+		{"https://beacon.sh", "https://staging.api.beacon.sh/", true},
+		{"https://beacon.sh", "https://evil.example.com", false},
+		{"https://beacon.sh", "https://beacon.sh.evil.example.com", false},
+		{"https://beacon.sh", "https://notbeacon.sh", false},
+		{"https://beacon.example.com", "https://api.example.com", true},
+		{"https://beacon.example.com", "https://api.beacon.example.com", true},
+		{"https://beacon.example.com", "https://example.org", false},
+		{"http://localhost:3000", "http://127.0.0.1:8080", true},
+		{"https://beacon.sh", "http://127.0.0.1:8080", false},
+	}
+	for _, tc := range cases {
+		t.Setenv(APIURLEnv, tc.api)
+		_, err := NewShareClient(shareCred(tc.base), nil)
+		if tc.ok && err != nil {
+			t.Errorf("sign-in at %s, %s=%s: %v", tc.base, APIURLEnv, tc.api, err)
+		}
+		if !tc.ok && (err == nil || !strings.Contains(err.Error(), "not sent there")) {
+			t.Errorf("sign-in at %s, %s=%s: sent the sign-in (err %v)", tc.base, APIURLEnv, tc.api, err)
+		}
+		if _, err := NewShareClient(ShareCredential{BaseURL: tc.base, Token: shareTestToken, Source: CredentialSourceFlag}, nil); err != nil && secureURL(tc.api) {
+			t.Errorf("API key, %s=%s: %v", APIURLEnv, tc.api, err)
+		}
 	}
 }
 

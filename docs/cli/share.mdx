@@ -204,7 +204,7 @@ With no sign-in on the machine, `BEACON_API_KEY` is used. On a machine that also
 
 ### Where the requests go
 
-beacon.sh serves its API from `https://api.beacon.sh`, so a beacon.sh sign-in or key sends the three trace requests there. Any other service gets them at its own URL (the one you signed in to, or `--auth-url` / `BEACON_AUTH_URL`). `BEACON_API_URL` names the API outright, for a service whose API is on another host; it must be `https://`, or `http://` on loopback. When the host answers with a web page's 404 instead of the API's own reply, `beacon share` stops with `<url> has no trace API (HTTP 404: endpoint not found)` and creates nothing.
+beacon.sh serves its API from `https://api.beacon.sh`, so a beacon.sh sign-in or key sends the three trace requests there. Any other service gets them at its own URL (the one you signed in to, or `--auth-url` / `BEACON_AUTH_URL`). `BEACON_API_URL` names the API outright, for a service whose API is on another host; it must be `https://`, or `http://` on loopback. An API key follows it to any host, but a `beacon login` sign-in is sent only to a host of the service it was issued by: the sign-in's own host or a subdomain of it, a sibling under the same parent domain (`app.example.com` and `api.example.com`), `api.beacon.sh` for beacon.sh, or loopback for a sign-in on loopback. For any other host `beacon share` stops without sending anything; pass an API key for that service instead. When the host answers with a web page's 404 instead of the API's own reply, `beacon share` stops with `<url> has no trace API (HTTP 404: endpoint not found)` and creates nothing.
 
 ## CI examples
 

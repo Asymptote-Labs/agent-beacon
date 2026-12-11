@@ -138,6 +138,10 @@ func ResolveFeedbackSender(opts ResolveFeedbackSenderOptions) (FeedbackSender, e
 		sender.Anonymous = AnonymousExpired
 	case !hasScope(session.Scopes, ScopeFeedbackWrite):
 		sender.Anonymous = AnonymousNoScope
+	case !APIBelongsToService(sender.APIBase, session.BaseURL):
+		// BEACON_API_URL points at a host of another service: the report still goes there, but
+		// the sign-in does not.
+		sender.Anonymous = AnonymousOtherHost
 	default:
 		sender.Token, sender.User = session.AccessToken, session.User
 	}
