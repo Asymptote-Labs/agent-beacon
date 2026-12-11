@@ -123,7 +123,7 @@ func runEndpointOpenClawSessionsStatus(cmd *cobra.Command, args []string) error 
 			ID:         ref.ID,
 			Profile:    ref.Profile,
 			Workspace:  ref.Directory,
-			Collected:  state.Collected(ref),
+			Collected:  state.UpToDate(ref),
 			SizeBytes:  ref.SizeBytes,
 			SourcePath: ref.SourcePath,
 		}

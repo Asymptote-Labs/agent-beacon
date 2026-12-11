@@ -143,7 +143,7 @@ func runEndpointCursorStatus(cmd *cobra.Command, args []string) error {
 		}
 		records, _ := store.Read(ref)
 		status.EventsRead = len(records)
-		status.Collected = state.Collected(ref)
+		status.Collected = state.UpToDate(ref, len(records))
 		report.Traces = append(report.Traces, status)
 	}
 	if endpointOpts.jsonOutput {

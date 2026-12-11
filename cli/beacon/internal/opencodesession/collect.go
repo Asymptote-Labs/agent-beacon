@@ -63,13 +63,22 @@ func StateKey(ref TraceRef) string {
 	return string(ref.Kind) + ":" + ref.ID
 }
 
-// Collected reports whether the cursor has read ref as it is now. Only a trace whose store
+// Collected reports whether a sweep may skip ref without reading it. Only a trace whose store
 // timestamp moved backwards is known to have nothing new: OpenCode finishing a tool call rewrites
 // the part without necessarily touching the session's time_updated, so an unchanged timestamp is
-// not evidence that nothing changed.
+// not evidence that nothing changed, and a sweep reads such a trace again.
 func (s *State) Collected(ref TraceRef) bool {
 	c := s.Traces[StateKey(ref)]
 	return c != nil && ref.UpdatedAtUnixMS > 0 && ref.UpdatedAtUnixMS < c.UpdatedAtMS
+}
+
+// UpToDate reports whether the cursor has read ref through the timestamp the store gives it now,
+// which is what `status` reports as collected. It is not Collected: a sweep stores the timestamp it
+// read a trace at, so a trace read whole and unchanged since has the cursor's own timestamp, and a
+// sweep still reads it again (for the reason Collected gives) where status has nothing to report.
+func (s *State) UpToDate(ref TraceRef) bool {
+	c := s.Traces[StateKey(ref)]
+	return c != nil && c.UpdatedAtMS >= ref.UpdatedAtUnixMS
 }
 
 type CollectOptions struct {

@@ -106,6 +106,23 @@ func TestCollectTranscriptJSONL(t *testing.T) {
 	}
 }
 
+// `status` reports a Cursor trace collected once its cursor has passed every record the trace holds
+// at the timestamp the trace has: the one a sweep stores, which a sweep itself does not skip.
+func TestUpToDateIsTheReadThroughNotTheSweepSkip(t *testing.T) {
+	ref := TraceRef{Kind: "composer", ID: "c1", UpdatedAtUnixMS: 1000}
+	state := &State{Traces: map[string]*Cursor{StateKey(ref): {UpdatedAtMS: 1000, LastOrder: 3}}}
+	if !state.UpToDate(ref, 3) || state.Collected(ref) {
+		t.Fatalf("UpToDate = %t, Collected = %t; want a swept, unchanged trace up to date and read again", state.UpToDate(ref, 3), state.Collected(ref))
+	}
+	if state.UpToDate(ref, 4) {
+		t.Fatal("a trace with a record past the cursor is up to date")
+	}
+	ref.UpdatedAtUnixMS = 1001
+	if state.UpToDate(ref, 3) {
+		t.Fatal("a trace whose timestamp moved past the cursor's is up to date")
+	}
+}
+
 func writeCursorDB(t *testing.T, path string, kv map[string]string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)

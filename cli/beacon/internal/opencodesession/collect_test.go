@@ -92,6 +92,40 @@ func TestCollectOnceEmitsAToolCompletionAfterTheSessionTimestampStops(t *testing
 	}
 }
 
+// `status` reports a trace a sweep has read whole as collected, though the next sweep reads it
+// again: the sweep stores the timestamp it read the trace at, so an unchanged trace has the
+// cursor's own timestamp, which is up to date and yet not one a sweep skips. A trace that moved on
+// since is not collected.
+func TestStatusReportsASweptTraceAsCollected(t *testing.T) {
+	dir := t.TempDir()
+	db := newOpenCodeDB(t, filepath.Join(dir, "opencode.db"))
+	insertJSON(t, db, `INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)`, "msg_1", "ses_1", int64(1770000000100), map[string]interface{}{"id": "msg_1", "role": "user"})
+	insertJSON(t, db, `INSERT INTO part (id, message_id, session_id, time_created, data) VALUES (?, ?, ?, ?, ?)`, "prt_1", "msg_1", "ses_1", int64(1770000000100), map[string]interface{}{"id": "prt_1", "type": "text", "text": "run the tests"})
+	statePath := filepath.Join(dir, "state.json")
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: filepath.Join(dir, "runtime.jsonl"), Write: true}, DataDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := store.List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List() = %v, %v", refs, err)
+	}
+	state := mustLoadState(t, statePath)
+	if !state.UpToDate(refs[0]) {
+		t.Fatalf("a trace the sweep read whole is not up to date: cursor %+v, ref %+v", state.Traces[StateKey(refs[0])], refs[0])
+	}
+	if state.Collected(refs[0]) {
+		t.Fatal("a sweep skips a trace at the timestamp it last read it at, so it would miss what OpenCode rewrote then")
+	}
+	refs[0].UpdatedAtUnixMS++
+	if state.UpToDate(refs[0]) {
+		t.Fatal("a trace whose timestamp moved past the cursor's is reported up to date")
+	}
+}
+
 func newOpenCodeDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)

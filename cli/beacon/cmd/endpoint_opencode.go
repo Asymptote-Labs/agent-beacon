@@ -125,7 +125,7 @@ func runEndpointOpenCodeStatus(cmd *cobra.Command, args []string) error {
 			ID:         ref.ID,
 			Source:     string(ref.Kind),
 			Workspace:  ref.Directory,
-			Collected:  state.Collected(ref),
+			Collected:  state.UpToDate(ref),
 			SizeBytes:  ref.SizeBytes,
 			SourcePath: ref.SourcePath,
 		}

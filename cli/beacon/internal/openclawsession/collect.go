@@ -38,11 +38,20 @@ func StateKey(ref TraceRef) string {
 	return ref.Profile + ":" + ref.ID + ":" + ref.SourcePath
 }
 
-// Collected reports whether the cursor has read ref as it is now: a trace whose timestamp has not
-// moved past the one it was last read at has nothing new.
+// Collected reports whether a sweep may skip ref without reading it: only a trace whose timestamp
+// is older than the one it was last read at. One at that very timestamp is read again, since a
+// record written in the same millisecond as the read leaves the timestamp where it was.
 func (s *State) Collected(ref TraceRef) bool {
 	c := s.Traces[StateKey(ref)]
 	return c != nil && ref.UpdatedAtUnixMS > 0 && ref.UpdatedAtUnixMS < c.UpdatedAtMS
+}
+
+// UpToDate reports whether the cursor has read ref through the timestamp it has now, which is what
+// `status` reports as collected. A sweep stores the timestamp it read a trace at, so a trace read
+// whole and unchanged since is up to date, though Collected still has the next sweep read it again.
+func (s *State) UpToDate(ref TraceRef) bool {
+	c := s.Traces[StateKey(ref)]
+	return c != nil && c.UpdatedAtMS >= ref.UpdatedAtUnixMS
 }
 
 type CollectOptions struct {
