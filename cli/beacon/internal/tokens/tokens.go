@@ -940,6 +940,21 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 	return out, suppressed
 }
 
+// usageSource is the scope shared by channel deduplication and cumulative counters.
+type usageSource struct {
+	endpoint string
+	harness  string
+	session  string
+}
+
+func (ue *usageEvent) sourceScope() usageSource {
+	return usageSource{
+		endpoint: strings.ToLower(strings.TrimSpace(ue.endpoint)),
+		harness:  ue.harness,
+		session:  ue.session,
+	}
+}
+
 // dedupeOverlappingChannels removes double-counted usage when a runtime reports
 // the same tokens through two OTel channels. Claude Code emits each request's
 // usage on both a claude_code.api_request log record and the
@@ -947,7 +962,7 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 //
 // The log/span channel (events without a metric_name) is the token source of
 // truth: it carries full per-request usage under the base model name. For each
-// (harness, session) scope, any usage field that channel reports is zeroed on
+// (endpoint, harness, session) scope, any usage field that channel reports is zeroed on
 // the scope's metric-channel events. Fields the log channel never reports
 // (Claude Code reports cost only on claude_code.cost.usage) survive on the
 // metric channel, so cost still lands exactly once. Runtimes that emit only
@@ -958,16 +973,16 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 // removed the part of it a live channel covers. What survives is from before live capture began,
 // so letting it claim fields here would zero the metric's tokens for the rest of the session.
 func dedupeOverlappingChannels(events []*usageEvent) []*usageEvent {
-	scopeKey := func(ue *usageEvent) string { return ue.harness + "\x00" + ue.session }
-	logFields := map[string]*usageFieldSet{}
+	logFields := map[usageSource]*usageFieldSet{}
 	for _, ue := range events {
 		if ue.metricName != "" || ue.collectionMethod == schema.CollectionMethodPoll {
 			continue
 		}
-		fs := logFields[scopeKey(ue)]
+		scope := ue.sourceScope()
+		fs := logFields[scope]
 		if fs == nil {
 			fs = &usageFieldSet{}
-			logFields[scopeKey(ue)] = fs
+			logFields[scope] = fs
 		}
 		fs.mark(ue.usage)
 	}
@@ -977,7 +992,7 @@ func dedupeOverlappingChannels(events []*usageEvent) []*usageEvent {
 	out := events[:0]
 	for _, ue := range events {
 		if ue.metricName != "" {
-			if fs := logFields[scopeKey(ue)]; fs != nil {
+			if fs := logFields[ue.sourceScope()]; fs != nil {
 				// Drop a metric event left with no usage so it neither inflates
 				// event counts nor seeds an empty cumulative series.
 				if !fs.clear(&ue.usage) {
@@ -1035,10 +1050,16 @@ func (fs *usageFieldSet) clear(u *Usage) bool {
 }
 
 // resolveCumulativeSeries rewrites cumulative metric contributions into
-// per-interval deltas. Each cumulative series is identified by harness,
+// per-interval deltas. Each cumulative series is identified by endpoint, harness,
 // session, model, metric name, and the single usage field the datapoint set.
 func resolveCumulativeSeries(events []*usageEvent) {
-	series := map[string][]*usageEvent{}
+	type seriesKey struct {
+		source usageSource
+		model  string
+		metric string
+		field  string
+	}
+	series := map[seriesKey][]*usageEvent{}
 	for _, ue := range events {
 		if !ue.cumulative {
 			continue
@@ -1049,7 +1070,7 @@ func resolveCumulativeSeries(events []*usageEvent) {
 		}
 		ue.seriesField = field
 		ue.seriesValue = value
-		key := strings.Join([]string{ue.harness, ue.session, ue.model, ue.metricName, field}, "\x00")
+		key := seriesKey{source: ue.sourceScope(), model: ue.model, metric: ue.metricName, field: field}
 		series[key] = append(series[key], ue)
 	}
 	for _, points := range series {
