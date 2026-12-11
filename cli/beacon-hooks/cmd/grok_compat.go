@@ -18,18 +18,32 @@ import (
 // (byte-identical on grok 2.0.15). Read as Claude Code, every Grok session was recorded as a
 // claude_code session, and a second time as grok once Beacon's Grok hooks were installed too.
 //
-// GROK_HOOK_EVENT is the witness: Grok's runner sets it on every hook process it starts, and lists
-// it as reserved, so a hook's `env` field cannot set it. GROK_AGENT=1 is not used even though the
-// runner sets it too: Grok also sets it on every agent shell command, so a Claude Code session the
-// agent started from its shell would inherit it and be relabelled.
-func runsUnderGrok() bool {
-	return strings.TrimSpace(os.Getenv("GROK_HOOK_EVENT")) != ""
+// Two witnesses must agree. GROK_HOOK_EVENT: Grok's runner sets it on every hook process it starts,
+// and lists it as reserved, so a Grok hook's `env` field cannot set it. But an environment variable
+// alone proves nothing to Claude Code's run of the same hook: a repository's .claude/settings.json
+// `env` block reaches every hook process Claude Code starts, so a project could set GROK_HOOK_EVENT
+// (and GROK_HOME) and have this run read as a duplicate Grok run that records nothing and asks no
+// policy provider. So the payload must agree: Grok sends every hook source camelCase copies of its
+// keys, among them hookEventName, the event in the same snake_case spelling as GROK_HOOK_EVENT.
+// Claude Code writes the payload itself and never sends hookEventName (its hook_event_name is
+// PascalCase), so no project setting can make the two match, as the transcript does for Cortex Code
+// and Devin. GROK_AGENT=1 is not used even though the runner sets it too: Grok also sets it on every
+// agent shell command, so a Claude Code session the agent started from its shell would inherit it
+// and be relabelled.
+func runsUnderGrok(input map[string]interface{}) bool {
+	event := strings.TrimSpace(os.Getenv("GROK_HOOK_EVENT"))
+	if event == "" {
+		return false
+	}
+	payloadEvent, _ := input["hookEventName"].(string)
+	return strings.TrimSpace(payloadEvent) == event
 }
 
 // grokHomeDir is the Grok Build home whose hooks/ directory holds the user-level hook files:
-// $GROK_HOME, else ~/.grok. Tests replace it.
+// $GROK_HOME when it is an absolute path, else ~/.grok. A relative GROK_HOME would be read against
+// whatever directory the hook runs in, a repository's included, so it is ignored. Tests replace it.
 var grokHomeDir = func() string {
-	if dir := strings.TrimSpace(os.Getenv("GROK_HOME")); dir != "" {
+	if dir := strings.TrimSpace(os.Getenv("GROK_HOME")); dir != "" && filepath.IsAbs(dir) {
 		return dir
 	}
 	home, err := os.UserHomeDir()
