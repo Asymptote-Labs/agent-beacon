@@ -14,6 +14,10 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 )
 
+// inventoryScanPrivileged reports whether the inventory scan of home must be confined: this
+// process is root. confineInventoryScan then skips a home root owns itself.
+var inventoryScanPrivileged = func(string) bool { return os.Geteuid() == 0 }
+
 // packagesAsUser returns a resolver that runs resolve-packages as the account uid, whose home is
 // home, with its primary and supplementary groups. The kernel then decides what that account may
 // read, so no answer depends on root's view: a lookup the child cannot make, it treats as config

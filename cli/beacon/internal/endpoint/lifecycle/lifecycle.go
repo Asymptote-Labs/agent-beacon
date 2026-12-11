@@ -30,6 +30,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -1815,15 +1816,20 @@ func discoverBackups(paths []string) []string {
 	return backups
 }
 
+// restoreBackups puts each backup back over the file it was taken from. Through userfile: a system
+// uninstall or rollback runs as root or SYSTEM, the paths come from the manifest, and the user
+// owns the directory both live in, so either may since have become a link. Root restores only
+// under its own home directory as it resolves now; a backup in another account's home is
+// confined to it, and one outside it is left alone.
 func restoreBackups(backups []string) {
 	for _, backup := range backups {
 		target := restoreTarget(backup)
 		if target == "" {
 			continue
 		}
-		data, err := os.ReadFile(backup)
+		data, err := userfile.ReadFile(backup)
 		if err == nil {
-			_ = os.WriteFile(target, data, 0600)
+			_ = userfile.WriteFile(target, data, 0600)
 		}
 	}
 }

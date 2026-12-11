@@ -19,6 +19,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/spf13/cobra"
 )
 
@@ -268,9 +269,10 @@ func defaultWriteAsConsoleUser() bool {
 // So as root on POSIX the work runs in a child process that has dropped to the user, through the
 // same runuser/sudo launcher hook repair uses. Every file is then created by the user, with the
 // user's own permissions, and nothing needs chowning; a symlink the user planted can only lead to
-// files they could already write. Windows keeps the in-process path: an elevated process there
-// writes into a profile whose ACL already grants its owner full control (see
-// runHookRepairInProfile).
+// files they could already write. Windows keeps the in-process path, as LocalSystem from the MSI's
+// custom action: there the writers go through internal/userfile, which confines every read and
+// write to the profile with an os.Root, so a symlink or junction the user planted cannot lead out
+// of it, and backups are created exclusively, never through a name planted in advance.
 func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.Config, targets []string) ([]string, []string, error) {
 	if len(targets) == 0 {
 		return nil, nil, nil
@@ -389,15 +391,17 @@ func collapseUserConfigBackups(path string) error {
 	}
 	sort.Strings(matches)
 	latest := matches[len(matches)-1]
-	data, err := os.ReadFile(latest)
+	// Through userfile: on Windows this runs as SYSTEM in the console user's profile, where any of
+	// these names may be a link the user planted.
+	data, err := userfile.ReadFile(latest)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".beacon.bak", data, 0600); err != nil {
+	if err := userfile.WriteFile(path+".beacon.bak", data, 0600); err != nil {
 		return err
 	}
 	for _, match := range matches {
-		if err := os.Remove(match); err != nil && !os.IsNotExist(err) {
+		if err := userfile.Remove(match); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}

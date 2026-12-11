@@ -3,7 +3,9 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/cowork"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"gopkg.in/yaml.v3"
@@ -482,14 +485,14 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 		delete(env, "CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH")
 	}
 	settings["env"] = env
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	return path, os.WriteFile(path, data, 0600)
+	return path, userfile.WriteFile(path, data, 0600)
 }
 
 func ConfigureCodex(opts ConfigureOptions) (string, error) {
@@ -503,17 +506,19 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	}
 	path := filepath.Join(dir, "config.toml")
 	var existing string
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := userfile.ReadFile(path); err == nil {
 		existing = string(data)
 		if err := backup(path, data); err != nil {
 			return "", err
 		}
-	}
-	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, true)
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	return path, os.WriteFile(path, []byte(updated), 0600)
+	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, true)
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return "", err
+	}
+	return path, userfile.WriteFile(path, []byte(updated), 0600)
 }
 
 func ValidateConfigured(endpoint string) []ValidationResult {
@@ -863,7 +868,7 @@ func decodeSettings(product, path string, data []byte) (map[string]interface{}, 
 // file is an empty object. A file that does not parse is refused rather than replaced, because it
 // still holds the user's own settings; a file that does is backed up first.
 func readSettingsForUpdate(product, path string) (map[string]interface{}, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if os.IsNotExist(err) {
 		return map[string]interface{}{}, nil
 	}
@@ -880,12 +885,25 @@ func readSettingsForUpdate(product, path string) (map[string]interface{}, error)
 	return settings, nil
 }
 
+// backup copies data, the current contents of path, to a new file beside it named for the time.
+//
+// The file is created exclusively and never written through anything already at its name: the
+// name is predictable, and a link planted there would otherwise send the copy, as root or SYSTEM,
+// wherever it points (userfile). The nanoseconds keep two backups in one second apart; within a
+// second they still sort after one an older release named without them.
 func backup(path string, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	backupPath := fmt.Sprintf("%s.beacon.%s.bak", path, time.Now().UTC().Format("20060102T150405Z"))
-	return os.WriteFile(backupPath, data, 0600)
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		backupPath := fmt.Sprintf("%s.beacon.%s.bak", path, time.Now().UTC().Format("20060102T150405.000000000Z"))
+		err = userfile.CreateExclusive(backupPath, data, 0600)
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	return err
 }
 
 func validateEndpointMessage(status TelemetryStatus, msg, endpoint string) string {

@@ -1,0 +1,185 @@
+package userfile
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+)
+
+// privilegedHome runs the test as if this process were root or SYSTEM writing into a home it does
+// not own: a fresh home, and a file outside it that the home's owner must not be able to reach.
+func privilegedHome(t *testing.T) (home, outside string) {
+	t.Helper()
+	base := t.TempDir()
+	home = filepath.Join(base, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous := Anchor
+	Anchor = func(string) (string, bool, error) { return home, true, nil }
+	t.Cleanup(func() { Anchor = previous })
+	testenv.SetHome(t, home)
+	outside = filepath.Join(base, "system", "protected.conf")
+	if err := os.MkdirAll(filepath.Dir(outside), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("system secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home, outside
+}
+
+func symlinkOrSkip(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks need a privilege this account lacks: %v", err)
+		}
+		t.Fatal(err)
+	}
+}
+
+func assertUnchanged(t *testing.T, outside string) {
+	t.Helper()
+	data, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "system secret\n" {
+		t.Fatalf("file outside the home was changed: %q", data)
+	}
+}
+
+func TestPrivilegedAccessRefusesALinkedFile(t *testing.T) {
+	home, outside := privilegedHome(t)
+	settings := filepath.Join(home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, outside, settings)
+
+	if data, err := ReadFile(settings); err == nil {
+		t.Fatalf("read through a link out of the home: %q", data)
+	}
+	if err := WriteFile(settings, []byte("payload"), 0o600); err == nil {
+		t.Fatal("wrote through a link out of the home")
+	}
+	assertUnchanged(t, outside)
+}
+
+func TestPrivilegedAccessRefusesALinkedDirectory(t *testing.T) {
+	home, outside := privilegedHome(t)
+	symlinkOrSkip(t, filepath.Dir(outside), filepath.Join(home, ".codex"))
+
+	if err := WriteFile(filepath.Join(home, ".codex", "protected.conf"), []byte("payload"), 0o600); err == nil {
+		t.Fatal("wrote through a linked directory out of the home")
+	}
+	if err := MkdirAll(filepath.Join(home, ".codex", "sub"), 0o755); err == nil {
+		t.Fatal("created a directory through a linked directory out of the home")
+	}
+	assertUnchanged(t, outside)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(outside), "sub")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("directory created outside the home: %v", err)
+	}
+}
+
+// A backup name the user created in advance, as a link to a system file, must not be written
+// through.
+func TestPrivilegedCreateExclusiveRefusesAPlantedBackupName(t *testing.T) {
+	home, outside := privilegedHome(t)
+	backup := filepath.Join(home, "config.toml.beacon.20260101T000000Z.bak")
+	symlinkOrSkip(t, outside, backup)
+	if err := CreateExclusive(backup, []byte("payload"), 0o600); err == nil {
+		t.Fatal("created a backup over a planted link")
+	}
+	assertUnchanged(t, outside)
+}
+
+func TestPrivilegedAccessRefusesAHardLink(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	home, outside := privilegedHome(t)
+	settings := filepath.Join(home, "settings.json")
+	if err := os.Link(outside, settings); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := ReadFile(settings); err == nil {
+		t.Fatalf("read a file hard-linked to one outside the home: %q", data)
+	}
+	if err := WriteFile(settings, []byte("payload"), 0o600); err == nil {
+		t.Fatal("wrote a file hard-linked to one outside the home")
+	}
+	assertUnchanged(t, outside)
+}
+
+func TestPrivilegedAccessRefusesAPathOutsideTheHome(t *testing.T) {
+	_, outside := privilegedHome(t)
+	if err := WriteFile(outside, []byte("payload"), 0o600); !errors.Is(err, ErrOutsideHome) {
+		t.Fatalf("WriteFile outside the home = %v, want ErrOutsideHome", err)
+	}
+	if _, err := ReadFile(outside); !errors.Is(err, ErrOutsideHome) {
+		t.Fatalf("ReadFile outside the home = %v, want ErrOutsideHome", err)
+	}
+	assertUnchanged(t, outside)
+}
+
+func TestPrivilegedAccessWorksInsideTheHome(t *testing.T) {
+	home, _ := privilegedHome(t)
+	dir := filepath.Join(home, ".claude")
+	if err := MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "settings.json")
+	if _, err := ReadFile(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("ReadFile of a missing file = %v, want not exist", err)
+	}
+	if err := WriteFile(path, []byte("a longer first version"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(path, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := ReadFile(path)
+	if err != nil || string(data) != "second" {
+		t.Fatalf("ReadFile = %q, %v; want the second write whole", data, err)
+	}
+	if err := CreateExclusive(path, []byte("x"), 0o600); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("CreateExclusive over an existing file = %v, want ErrExist", err)
+	}
+	// A relative link that stays inside the home, as a dotfiles manager makes, still works.
+	if err := os.WriteFile(filepath.Join(home, "dotfiles.json"), []byte("dotfiles"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(dir, "linked.json")
+	symlinkOrSkip(t, filepath.Join("..", "dotfiles.json"), linked)
+	if data, err := ReadFile(linked); err != nil || string(data) != "dotfiles" {
+		t.Fatalf("ReadFile through an in-home link = %q, %v", data, err)
+	}
+	if err := Remove(linked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "dotfiles.json")); err != nil {
+		t.Fatalf("Remove of a link removed its target: %v", err)
+	}
+}
+
+func TestUnprivilegedAccessIsThePlainCall(t *testing.T) {
+	previous := Anchor
+	Anchor = func(string) (string, bool, error) { return "", false, nil }
+	t.Cleanup(func() { Anchor = previous })
+	_, outside := func() (string, string) {
+		base := t.TempDir()
+		p := filepath.Join(base, "elsewhere.conf")
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return base, p
+	}()
+	if err := WriteFile(outside, []byte("y"), 0o600); err != nil {
+		t.Fatalf("an unprivileged write of the account's own file outside the home failed: %v", err)
+	}
+}
