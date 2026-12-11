@@ -12,11 +12,19 @@ import (
 // call id its runtime reuses.
 func TestShareFromTheLogCarriesEachPhaseOnceWithEveryPathsReports(t *testing.T) {
 	env := newShareEnv(t)
+	// Paths go into the lines JSON-encoded: a Windows path's backslashes are escapes otherwise.
+	quoted := func(s string) string {
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
 	line := func(ts, harness, method, id, action, session, rest string) string {
-		return `{"timestamp":"` + ts + `","schema_version":"1","vendor":"asymptote","product":"beacon","severity":"info","event":{"id":"` + id + `","action":"` + action + `"},"harness":{"name":"` + harness + `","collection_method":"` + method + `"},"session":{"id":"` + session + `","working_directory":"` + env.projectDir + `"}` + rest + `}`
+		return `{"timestamp":"` + ts + `","schema_version":"1","vendor":"asymptote","product":"beacon","severity":"info","event":{"id":"` + id + `","action":"` + action + `"},"harness":{"name":"` + harness + `","collection_method":"` + method + `"},"session":{"id":"` + session + `","working_directory":` + quoted(env.projectDir) + `}` + rest + `}`
 	}
 	bash := `,"gen_ai":{"tool":{"name":"Bash","call":{"id":"toolu_1"}}},"tool":{"name":"Bash"}`
-	read := `,"gen_ai":{"tool":{"name":"read","call":{"id":"read_12"}}},"tool":{"name":"read"},"file":{"path":"` + env.projectDir + `/a.go"}`
+	read := `,"gen_ai":{"tool":{"name":"read","call":{"id":"read_12"}}},"tool":{"name":"read"},"file":{"path":` + quoted(env.projectDir+"/a.go") + `}`
 	lines := []string{
 		line("2026-10-01T10:00:00Z", "claude_code", "hook", "e-prompt", "prompt.submitted", "log-paths", `,"prompt":{"id":"p1","text":"run the tests"}`),
 		line("2026-10-01T10:00:01Z", "claude_code", "otlp", "e-prompt", "prompt.submitted", "log-paths", `,"prompt":{"id":"p1"}`),
