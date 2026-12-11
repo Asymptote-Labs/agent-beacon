@@ -63,6 +63,21 @@ func TestDevinCloudPostToolSeedsRunIDAndUploadsToS3(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIATEST")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
 
+	// Normal PreToolUse must record the invocation locally without triggering a synchronous
+	// upload; PostToolUse ships both the invocation and result in one pass.
+	runHookWithInput(t, runPreTool, map[string]interface{}{
+		"hook_event_name": "PreToolUse",
+		"session_id":      "devin-cloud-sess-42",
+		"tool_use_id":     "exec_1",
+		"tool_name":       "exec",
+		"tool_input":      map[string]interface{}{"command": "echo hi"},
+	})
+	select {
+	case unexpected := <-uploaded:
+		t.Fatalf("PreToolUse should not upload synchronously, got %d bytes", len(unexpected))
+	default:
+	}
+
 	// Exec PostToolUse should seed BEACON_RUN_ID from Devin's session_id, stamp its action block
 	// under devin_cloud's contract, record command output and exit code, and upload immediately.
 	runHookWithInput(t, runPostTool, map[string]interface{}{
@@ -79,11 +94,11 @@ func TestDevinCloudPostToolSeedsRunIDAndUploadsToS3(t *testing.T) {
 
 	body := <-uploaded
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("uploaded %d lines, want 1:\n%s", len(lines), body)
+	if len(lines) != 2 {
+		t.Fatalf("uploaded %d lines (pre-tool + post-tool), want 2:\n%s", len(lines), body)
 	}
 	var ev map[string]interface{}
-	if err := json.Unmarshal([]byte(lines[0]), &ev); err != nil {
+	if err := json.Unmarshal([]byte(lines[1]), &ev); err != nil {
 		t.Fatalf("unmarshal event: %v", err)
 	}
 	if got := leaf(ev, "event", "action"); got != "command.executed" {
@@ -120,11 +135,11 @@ func TestDevinCloudPostToolSeedsRunIDAndUploadsToS3(t *testing.T) {
 
 	body2 := <-uploaded
 	lines2 := strings.Split(strings.TrimSpace(string(body2)), "\n")
-	if len(lines2) != 2 {
-		t.Fatalf("second upload had %d lines, want 2", len(lines2))
+	if len(lines2) != 3 {
+		t.Fatalf("second upload had %d lines, want 3", len(lines2))
 	}
 	var editEv map[string]interface{}
-	if err := json.Unmarshal([]byte(lines2[1]), &editEv); err != nil {
+	if err := json.Unmarshal([]byte(lines2[2]), &editEv); err != nil {
 		t.Fatalf("unmarshal edit event: %v", err)
 	}
 	if got := leaf(editEv, "event", "action"); got != "file.modified" {
@@ -145,11 +160,11 @@ func TestDevinCloudPostToolSeedsRunIDAndUploadsToS3(t *testing.T) {
 	})
 	body3 := <-uploaded
 	lines3 := strings.Split(strings.TrimSpace(string(body3)), "\n")
-	if len(lines3) != 3 {
-		t.Fatalf("third upload had %d lines, want 3", len(lines3))
+	if len(lines3) != 4 {
+		t.Fatalf("third upload had %d lines, want 4", len(lines3))
 	}
 	var permEv map[string]interface{}
-	if err := json.Unmarshal([]byte(lines3[2]), &permEv); err != nil {
+	if err := json.Unmarshal([]byte(lines3[3]), &permEv); err != nil {
 		t.Fatalf("unmarshal permission event: %v", err)
 	}
 	if got := leaf(permEv, "event", "action"); got != "approval.requested" {
@@ -165,11 +180,11 @@ func TestDevinCloudPostToolSeedsRunIDAndUploadsToS3(t *testing.T) {
 	})
 	body4 := <-uploaded
 	lines4 := strings.Split(strings.TrimSpace(string(body4)), "\n")
-	if len(lines4) != 4 {
-		t.Fatalf("fourth upload had %d lines, want 4", len(lines4))
+	if len(lines4) != 5 {
+		t.Fatalf("fourth upload had %d lines, want 5", len(lines4))
 	}
 	var promptEv map[string]interface{}
-	if err := json.Unmarshal([]byte(lines4[3]), &promptEv); err != nil {
+	if err := json.Unmarshal([]byte(lines4[4]), &promptEv); err != nil {
 		t.Fatalf("unmarshal prompt event: %v", err)
 	}
 	if got := leaf(promptEv, "action", "kind"); got != "prompt" {

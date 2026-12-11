@@ -66,7 +66,10 @@ func runPreTool(cmd *cobra.Command, args []string) {
 	} else {
 		emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionAllow, "Pre-tool observed", asymptoteobserve.FidelityInferred)
 	}
-	maybeUploadDevinCloudTelemetry(logger)
+	// Do not upload synchronously on the normal PreToolUse path: PostToolUse ships both the
+	// invocation and the result in one pass without delaying every tool call for a full-log
+	// gzip+PUT (matching Cursor Cloud). Policy denials above still flush before exiting, because
+	// a denied call never reaches PostToolUse.
 	writePreToolResponse()
 }
 
