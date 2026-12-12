@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -61,14 +62,14 @@ func ConfigureGemini(opts ConfigureOptions) (string, error) {
 	delete(telemetry, "outfile")
 	settings["telemetry"] = telemetry
 
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	return path, os.WriteFile(path, data, 0600)
+	return path, userfile.WriteFile(path, data, 0600)
 }
 
 func geminiStatus(path string) (TelemetryStatus, string) {

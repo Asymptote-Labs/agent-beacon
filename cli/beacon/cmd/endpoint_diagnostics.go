@@ -2013,8 +2013,12 @@ func syntheticEvent(destination string) schema.Event {
 // and, confined, the resolver the scan names MCP server packages with: the console user's own (see
 // packagesAsUser), since the launcher config it reads is wherever that user pointed it. Without
 // one, a confined scan holds every package back as private.
+//
+// On Windows the system job runs as LocalSystem, which os.Geteuid cannot report (it is -1 there),
+// so the test is inventoryScanPrivileged: root on POSIX; LocalSystem or an elevated token scanning
+// a profile that is not its own on Windows, where a junction plays the symlink's part.
 func confineInventoryScan(home string) (func(), packageResolver, error) {
-	if strings.TrimSpace(home) == "" || os.Geteuid() != 0 {
+	if strings.TrimSpace(home) == "" || !inventoryScanPrivileged(home) {
 		return func() {}, nil, nil
 	}
 	uid, err := sessionfs.OwnerUID(home)

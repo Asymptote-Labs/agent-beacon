@@ -1309,3 +1309,18 @@ func TestClaudeConfigFollowsClaudeConfigDir(t *testing.T) {
 		t.Fatalf("DiscoverClaude status = %q (%s), want enabled", h.TelemetryStatus, h.Message)
 	}
 }
+
+// Two backups at one clock reading (Windows' clock is coarse) are both kept, the second counted,
+// rather than the second failing on the first's name.
+func TestBackupsAtOneTimeAreCounted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	for range 3 {
+		if err := backup(path, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	matches, err := filepath.Glob(path + ".beacon.*.bak")
+	if err != nil || len(matches) != 3 {
+		t.Fatalf("backups = %v, %v; want 3", matches, err)
+	}
+}
