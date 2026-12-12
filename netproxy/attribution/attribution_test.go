@@ -12,9 +12,9 @@ import (
 
 func TestAppIsTheOutermostBundle(t *testing.T) {
 	for program, want := range map[string]string{
-		"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper": "Claude",
+		"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper":       "Claude",
 		"/Applications/Grok Bot.app/Contents/Frameworks/Grok Bot Helper.app/Contents/MacOS/Grok Bot Helper": "Grok Bot",
-		"/Users/a/Applications/Granola.app/Contents/MacOS/Granola":                                    "Granola",
+		"/Users/a/Applications/Granola.app/Contents/MacOS/Granola":                                          "Granola",
 		"/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/" +
 			"com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking": "",
 		"/usr/bin/curl": "",

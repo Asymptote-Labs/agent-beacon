@@ -2,6 +2,7 @@ package grok
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter"
 	"github.com/asymptote-labs/agent-beacon/netproxy/internal/grokfake"
+	"github.com/asymptote-labs/agent-beacon/netproxy/policy"
 	"github.com/asymptote-labs/agent-beacon/netproxy/proxy"
 )
 
@@ -322,7 +324,7 @@ func TestMGWChunkTurnBecomesPromptAndReply(t *testing.T) {
 	mustWS(false, map[string]any{
 		"session_id": "conv-chunk",
 		"event": map[string]any{
-			"type": "response.created",
+			"type":     "response.created",
 			"response": map[string]any{"id": "ans-chunk"},
 		},
 	})
@@ -354,7 +356,7 @@ func TestMGWChunkTurnBecomesPromptAndReply(t *testing.T) {
 	mustWS(false, map[string]any{
 		"session_id": "conv-chunk",
 		"event": map[string]any{
-			"type": "response.done",
+			"type":     "response.done",
 			"response": map[string]any{"id": "ans-chunk", "status": "completed"},
 		},
 	})
@@ -401,7 +403,7 @@ func TestMGWTextDoneFillsEmptyReply(t *testing.T) {
 	mustWS(false, map[string]any{
 		"session_id": "conv-done",
 		"event": map[string]any{
-			"type": "response.created",
+			"type":     "response.created",
 			"response": map[string]any{"id": "ans-done"},
 		},
 	})
@@ -415,7 +417,7 @@ func TestMGWTextDoneFillsEmptyReply(t *testing.T) {
 	mustWS(false, map[string]any{
 		"session_id": "conv-done",
 		"event": map[string]any{
-			"type": "response.done",
+			"type":     "response.done",
 			"response": map[string]any{"id": "ans-done"},
 		},
 	})
@@ -486,7 +488,7 @@ func TestMGWEmptyCompletedTurnIsUnrecorded(t *testing.T) {
 	mustWS(false, map[string]any{
 		"session_id": "conv-noreply",
 		"event": map[string]any{
-			"type": "response.created",
+			"type":     "response.created",
 			"response": map[string]any{"id": "ans-empty"},
 		},
 	})
@@ -501,7 +503,7 @@ func TestMGWEmptyCompletedTurnIsUnrecorded(t *testing.T) {
 	mustWS(false, map[string]any{
 		"session_id": "conv-noreply",
 		"event": map[string]any{
-			"type": "response.done",
+			"type":     "response.done",
 			"response": map[string]any{"id": "ans-empty", "status": "completed"},
 		},
 	})
@@ -547,7 +549,7 @@ func TestMGWNoiseFramesAreNotUnrecorded(t *testing.T) {
 	mustWS(false, map[string]any{
 		"session_id": "conv-noise",
 		"event": map[string]any{
-			"type": "response.done",
+			"type":     "response.done",
 			"response": map[string]any{"id": "unknown"},
 		},
 	})
@@ -566,5 +568,228 @@ func TestJSONObjectsConcatenated(t *testing.T) {
 	j.Flush(func(b []byte) { got = append(got, string(b)) })
 	if len(got) != 3 || got[0] != `{"a":1}` || got[1] != `{"b":2}` || got[2] != `{"c":3}` {
 		t.Fatalf("%q", got)
+	}
+}
+
+// mgwConn is one /ws/mgw/ connection fed frames by the helpers below.
+type mgwConn struct {
+	t *testing.T
+	s *sink
+	f proxy.Flow
+}
+
+func openMGW(t *testing.T, p policy.Policy) *mgwConn {
+	t.Helper()
+	s := &sink{}
+	f := New(Config{Sink: s, Policy: p}).Open(&proxy.Exchange{
+		ID: 50, Host: Host,
+		Request: &http.Request{Method: http.MethodGet, URL: &url.URL{Path: mgwPath}},
+	})
+	if f == nil {
+		t.Fatal("Open returned nil for /ws/mgw/")
+	}
+	return &mgwConn{t: t, s: s, f: f}
+}
+
+func (c *mgwConn) send(fromClient bool, event map[string]any) {
+	c.t.Helper()
+	b, err := json.Marshal(map[string]any{"session_id": "conv-m", "event": event})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.f.Message(proxy.WSMessage{FromClient: fromClient, Text: true, Data: b})
+}
+
+func (c *mgwConn) create(n string) {
+	c.send(true, map[string]any{
+		"type": "response.create", "event_id": "evt_" + n,
+		"item": map[string]any{
+			"type": "message", "role": "user",
+			"x_grok": map[string]any{
+				"client_message_id": "c" + n,
+				"input_chunks":      []any{map[string]any{"text": map[string]any{"text": "q" + n}}},
+			},
+		},
+	})
+}
+
+func (c *mgwConn) created(answer string) {
+	c.send(false, map[string]any{"type": "response.created", "response": map[string]any{"id": answer}})
+}
+
+func (c *mgwConn) chunk(answer, text string, channel any) {
+	val := map[string]any{"text": text}
+	if channel != nil {
+		val["channel"] = channel
+	}
+	c.send(false, map[string]any{"type": "response.chunk", "response_id": answer, "chunk": map[string]any{"text": val}})
+}
+
+func (c *mgwConn) done(answer string) {
+	c.send(false, map[string]any{"type": "response.done", "response": map[string]any{"id": answer, "status": "completed"}})
+}
+
+func TestMGWUnansweredSendDoesNotShiftLaterReplies(t *testing.T) {
+	c := openMGW(t, nil)
+	c.create("1")
+	c.send(false, map[string]any{"type": "error", "error": map[string]any{"event_id": "evt_1", "message": "rate limited"}})
+	c.create("2")
+	c.created("a2")
+	c.chunk("a2", "answer two", "CHANNEL_ASSISTANT_RESPONSE")
+	c.done("a2")
+	// A send the server never acknowledged at all is dropped by the next send.
+	c.create("3")
+	c.create("4")
+	c.created("a4")
+	c.chunk("a4", "answer four", nil)
+	c.done("a4")
+	if len(c.s.replies) != 2 {
+		t.Fatalf("replies %+v", c.s.replies)
+	}
+	if r := c.s.replies[0]; r.Prompt != "c2" || r.Text != "answer two" {
+		t.Fatalf("first reply %+v", r)
+	}
+	if r := c.s.replies[1]; r.Prompt != "c4" || r.Text != "answer four" {
+		t.Fatalf("second reply %+v", r)
+	}
+	if len(c.s.prompts) != 4 {
+		t.Fatalf("prompts %+v", c.s.prompts)
+	}
+}
+
+func TestMGWCreatedBindsToTheTurnItEchoes(t *testing.T) {
+	c := openMGW(t, nil)
+	c.create("1")
+	c.send(false, map[string]any{"type": "response.created", "response": map[string]any{
+		"id": "a1", "x_grok": map[string]any{"client_message_id": "c1"},
+	}})
+	c.chunk("a1", "one", nil)
+	c.done("a1")
+	if len(c.s.replies) != 1 || c.s.replies[0].Prompt != "c1" {
+		t.Fatalf("replies %+v", c.s.replies)
+	}
+}
+
+func TestMGWClosedMidAnswerIsUnrecorded(t *testing.T) {
+	c := openMGW(t, nil)
+	c.create("1")
+	c.created("a1")
+	c.chunk("a1", "half an ans", "CHANNEL_ASSISTANT_RESPONSE")
+	c.f.Close(io.ErrUnexpectedEOF)
+	if len(c.s.replies) != 0 {
+		t.Fatalf("a cut-off answer was recorded as a reply: %+v", c.s.replies)
+	}
+	if len(c.s.unrecorded) != 1 || c.s.unrecorded[0] != adapter.WhyUnreadable {
+		t.Fatalf("unrecorded %v", c.s.unrecorded)
+	}
+}
+
+func TestMGWFinishedTurnsAreNotKeptOrReportedAtClose(t *testing.T) {
+	c := openMGW(t, nil)
+	for _, n := range []string{"1", "2"} {
+		c.create(n)
+		c.created("a" + n)
+		c.chunk("a"+n, "answer "+n, nil)
+		c.done("a" + n)
+	}
+	if n := len(c.f.(*mgwFlow).byID); n != 0 {
+		t.Fatalf("%d reported turns still held", n)
+	}
+	c.f.Close(nil)
+	if len(c.s.replies) != 2 || len(c.s.unrecorded) != 0 {
+		t.Fatalf("replies %+v unrecorded %v", c.s.replies, c.s.unrecorded)
+	}
+}
+
+func TestMGWOnlyTheResponseChannelIsReplyText(t *testing.T) {
+	c := openMGW(t, nil)
+	c.create("1")
+	c.created("a1")
+	c.chunk("a1", "numeric ", 3)
+	c.chunk("a1", "summary ", "CHANNEL_ASSISTANT_SUMMARY")
+	c.chunk("a1", "notes", "CHANNEL_ASSISTANT_NOTETAKER_HEADER")
+	c.chunk("a1", "the answer", "CHANNEL_ASSISTANT_RESPONSE")
+	c.done("a1")
+	if len(c.s.replies) != 1 || c.s.replies[0].Text != "the answer" {
+		t.Fatalf("replies %+v", c.s.replies)
+	}
+	if r := c.s.replies[0].Reasoning; len(r) != 1 || r[0] != "notes" {
+		t.Fatalf("reasoning %+v", r)
+	}
+}
+
+func TestMGWFailedResponseIsNoReply(t *testing.T) {
+	c := openMGW(t, nil)
+	c.create("1")
+	c.created("a1")
+	c.chunk("a1", "partial", nil)
+	c.send(false, map[string]any{"type": "response.done", "response": map[string]any{"id": "a1", "status": "cancelled"}})
+	c.f.Close(nil)
+	if len(c.s.replies) != 0 || len(c.s.unrecorded) != 0 {
+		t.Fatalf("replies %+v unrecorded %v", c.s.replies, c.s.unrecorded)
+	}
+}
+
+func TestMGWAnswerOverTheLimitIsUnrecorded(t *testing.T) {
+	c := openMGW(t, nil)
+	c.create("1")
+	c.created("a1")
+	big := strings.Repeat("x", 1<<20)
+	for i := 0; i <= maxStream>>20; i++ {
+		c.chunk("a1", big, nil)
+	}
+	c.done("a1")
+	c.f.Close(nil)
+	if len(c.s.replies) != 0 || len(c.s.unrecorded) != 1 {
+		t.Fatalf("replies %d unrecorded %v", len(c.s.replies), c.s.unrecorded)
+	}
+}
+
+type denyGrok struct{}
+
+func (denyGrok) Decide(context.Context, policy.Request) policy.Decision {
+	return policy.Decision{Deny: true, Reason: "not here"}
+}
+
+func TestMGWRefusedPromptIsRecordedWithoutReply(t *testing.T) {
+	c := openMGW(t, denyGrok{})
+	c.create("1")
+	c.created("a1")
+	c.chunk("a1", "answer", nil)
+	c.done("a1")
+	c.f.Close(nil)
+	if len(c.s.prompts) != 1 || c.s.prompts[0].Text != "q1" {
+		t.Fatalf("prompts %+v", c.s.prompts)
+	}
+	if len(c.s.replies) != 0 || len(c.s.unrecorded) != 0 {
+		t.Fatalf("replies %+v unrecorded %v", c.s.replies, c.s.unrecorded)
+	}
+}
+
+func TestRESTTokensOnlyAreAReplyOnlyWhenTheStreamEndsCleanly(t *testing.T) {
+	turn := grokfake.Turn{Conversation: "conv-cut", PromptID: "p-cut", Question: "q", Answer: "a"}
+	tokens := `{"result":{"conversation":{"conversationId":"conv-cut"}}}` +
+		`{"result":{"response":{"token":"half an "}}}` + `{"result":{"response":{"token":"answer"}}}`
+	for _, tc := range []struct {
+		name    string
+		err     error
+		replies int
+	}{{"clean", nil, 1}, {"cut off", io.ErrUnexpectedEOF, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &sink{}
+			f := New(Config{Sink: s}).Open(exchange(grokfake.NewPath, grokfake.Request(turn), proxy.Peer{}))
+			if resp := f.(proxy.Gate).Check(grokfake.Request(turn)); resp != nil {
+				t.Fatalf("unexpected deny: %v", resp.StatusCode)
+			}
+			f.Response(&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}})
+			f.ResponseBody([]byte(tokens))
+			f.Close(tc.err)
+			if len(s.replies) != tc.replies {
+				t.Fatalf("replies %+v", s.replies)
+			}
+			if len(s.prompts) != 1 {
+				t.Fatalf("prompts %+v", s.prompts)
+			}
+		})
 	}
 }

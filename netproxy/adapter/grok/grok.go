@@ -274,9 +274,9 @@ func (f *chatFlow) ended(err error) {
 	if !f.lost && !f.completed && (errors.As(err, &de) || errors.Is(err, stream.ErrOverflow)) {
 		f.lose("answer not decoded")
 	}
-	// Prefer a finished modelResponse; if the stream closed after tokens only, still report what
-	// we have when any text arrived.
-	if !f.completed && f.text.Len() > 0 {
+	// Prefer a finished modelResponse; if the stream ended cleanly after tokens only, still report
+	// what arrived. A stream that was cut off or set aside is not a reply.
+	if !f.completed && !f.lost && err == nil && f.text.Len() > 0 {
 		f.completed = true
 	}
 	f.sendPrompt()

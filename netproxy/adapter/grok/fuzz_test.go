@@ -37,7 +37,7 @@ func FuzzMGW(f *testing.F) {
 		},
 	}))
 	f.Add(mgwEnvelope("c1", map[string]any{
-		"type": "response.created",
+		"type":     "response.created",
 		"response": map[string]any{"id": "ans-1", "x_grok": map[string]any{"model": "grok-4"}},
 	}))
 	f.Add(mgwEnvelope("c1", map[string]any{
@@ -47,7 +47,7 @@ func FuzzMGW(f *testing.F) {
 		},
 	}))
 	f.Add(mgwEnvelope("c1", map[string]any{
-		"type": "response.done",
+		"type":     "response.done",
 		"response": map[string]any{"id": "ans-1", "status": "completed"},
 	}))
 	f.Add([]byte(`{`))

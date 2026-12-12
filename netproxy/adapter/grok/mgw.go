@@ -26,15 +26,18 @@ type mgwFlow struct {
 	model string // last session model (e.g. "fast")
 
 	pending []*mgwTurn          // response.create waiting for response.created
-	byID    map[string]*mgwTurn // response.id → turn
+	byID    map[string]*mgwTurn // response.id → turn, until it is reported
+	turns   int                 // prompts read, for ids when the client names none
 }
 
 type mgwTurn struct {
 	prompt     adapter.Prompt
+	eventID    string // the client's response.create event_id, which an error names
 	promptSent bool
 	answerID   string
 	text       strings.Builder
 	thinking   strings.Builder
+	read       int // bytes of text and thinking read, bounded by maxStream
 	completed  bool
 	reported   bool
 }
@@ -49,7 +52,22 @@ func (a *Adapter) openMGW(x *proxy.Exchange) proxy.Flow {
 func (f *mgwFlow) RequestBody([]byte)      {}
 func (f *mgwFlow) Response(*http.Response) {}
 func (f *mgwFlow) ResponseBody([]byte)     {}
-func (f *mgwFlow) Close(error)             {}
+
+// Close ends the connection. A turn whose answer had begun but never finished (a closed tab, a
+// dropped connection) is a chat that was not recorded, and is reported as one.
+func (f *mgwFlow) Close(error) {
+	lost := false
+	for id, turn := range f.byID {
+		if !turn.reported {
+			lost = true
+		}
+		delete(f.byID, id)
+	}
+	f.pending = nil
+	if lost {
+		f.a.sink.Unrecorded(f.src, adapter.WhyUnreadable)
+	}
+}
 
 func (f *mgwFlow) Message(m proxy.WSMessage) {
 	if !m.Text || len(m.Data) == 0 {
@@ -102,6 +120,10 @@ func (f *mgwFlow) Message(m proxy.WSMessage) {
 		if !m.FromClient {
 			f.onItemAdded(ev)
 		}
+	case "error", "response.failed", "response.cancelled":
+		if !m.FromClient {
+			f.onFailed(ev)
+		}
 	}
 }
 
@@ -136,17 +158,20 @@ func (f *mgwFlow) onResponseCreate(ev map[string]any) {
 		f.a.sink.Unrecorded(f.src, adapter.WhyUnreadable)
 		return
 	}
+	f.turns++
+	eventID := str(ev["event_id"])
 	clientID := ""
 	if xg != nil {
 		clientID = str(xg["client_message_id"])
 	}
 	if clientID == "" {
-		clientID = str(ev["event_id"])
+		clientID = eventID
 	}
 	if clientID == "" {
-		clientID = "grok-turn-" + strconv.FormatUint(f.x.ID, 10) + "-" + strconv.Itoa(len(f.pending)+len(f.byID))
+		clientID = "grok-turn-" + strconv.FormatUint(f.x.ID, 10) + "-" + strconv.Itoa(f.turns)
 	}
 	turn := &mgwTurn{
+		eventID: eventID,
 		prompt: adapter.Prompt{
 			Conversation: f.conv,
 			ID:           clientID,
@@ -158,9 +183,17 @@ func (f *mgwFlow) onResponseCreate(ev map[string]any) {
 	if turn.prompt.Conversation == "" {
 		turn.prompt.Conversation = "grok-unknown-" + strconv.FormatUint(f.x.ID, 10)
 	}
+	// The chat UI sends one prompt at a time, so a turn still waiting for its response.created
+	// when the next prompt is sent was never answered (an error, a refused or cancelled send).
+	// Dropping it keeps the next response.created from binding to the wrong prompt.
+	f.pending = f.pending[:0]
 	d := f.a.policy.Decide(f.x.Request.Context(), policy.Request{Source: f.src, Prompt: turn.prompt})
 	if d.Deny {
-		return
+		// A WebSocket frame is relayed as it arrives, so the prompt has already gone to Grok and
+		// the refusal cannot be enforced here. A refused prompt is still one the person sent:
+		// record it, and record no reply for it.
+		f.a.log.Warn("grok: refused prompt on the live chat socket was not blocked", "exchange", f.x.ID)
+		turn.reported = true
 	}
 	f.pending = append(f.pending, turn)
 	f.sendPrompt(turn)
@@ -175,15 +208,59 @@ func (f *mgwFlow) onResponseCreated(ev map[string]any) {
 	if id == "" || len(f.pending) == 0 {
 		return
 	}
-	turn := f.pending[0]
-	f.pending = f.pending[1:]
+	xg, _ := resp["x_grok"].(map[string]any)
+	i := f.echoedTurn(ev, resp, xg)
+	turn := f.pending[i]
+	f.pending = append(f.pending[:i], f.pending[i+1:]...)
+	if turn.reported {
+		return // refused: no reply is recorded for it
+	}
 	turn.answerID = id
-	if xg, _ := resp["x_grok"].(map[string]any); xg != nil {
-		if m := str(xg["model"]); m != "" {
-			turn.prompt.Model = m
-		}
+	if m := str(xg["model"]); m != "" {
+		turn.prompt.Model = m
 	}
 	f.byID[id] = turn
+}
+
+// echoedTurn is the pending turn a response.created answers: the one whose message or event id
+// the server echoes, else the oldest.
+func (f *mgwFlow) echoedTurn(ev, resp, xg map[string]any) int {
+	meta, _ := resp["metadata"].(map[string]any)
+	echoes := []string{
+		str(xg["client_message_id"]), str(xg["user_message_id"]),
+		str(meta["client_message_id"]), str(ev["client_event_id"]), str(resp["client_event_id"]),
+	}
+	for i, turn := range f.pending {
+		for _, e := range echoes {
+			if e != "" && (e == turn.prompt.ID || e == turn.eventID) {
+				return i
+			}
+		}
+	}
+	return 0
+}
+
+// onFailed drops the turn an error or a failed or cancelled response names: a pending send by its
+// event id, or an answer by its response id. Nothing is recorded as its reply.
+func (f *mgwFlow) onFailed(ev map[string]any) {
+	errObj, _ := ev["error"].(map[string]any)
+	resp, _ := ev["response"].(map[string]any)
+	if eventID := str(errObj["event_id"]); eventID != "" {
+		for i, turn := range f.pending {
+			if turn.eventID == eventID {
+				f.pending = append(f.pending[:i], f.pending[i+1:]...)
+				return
+			}
+		}
+	}
+	id := str(resp["id"])
+	if id == "" {
+		id = str(ev["response_id"])
+	}
+	if turn := f.byID[id]; turn != nil {
+		turn.reported = true
+		delete(f.byID, id)
+	}
 }
 
 func (f *mgwFlow) onTextDelta(ev map[string]any) {
@@ -213,15 +290,29 @@ func (f *mgwFlow) onChunk(ev map[string]any) {
 	if turn == nil || turn.reported {
 		return
 	}
-	text, thinking := chunkText(ev["chunk"])
-	if text == "" {
+	text, kind := chunkText(ev["chunk"])
+	switch kind {
+	case chunkReply:
+		f.add(turn, &turn.text, text)
+	case chunkReasoning:
+		f.add(turn, &turn.thinking, text)
+	}
+}
+
+// add appends s to one of turn's texts, and sets the turn aside, reporting it unrecorded, once
+// what it has read passes maxStream.
+func (f *mgwFlow) add(turn *mgwTurn, b *strings.Builder, s string) {
+	if turn.reported {
 		return
 	}
-	if thinking {
-		turn.thinking.WriteString(text)
+	if turn.read += len(s); turn.read > maxStream {
+		turn.reported = true
+		delete(f.byID, turn.answerID)
+		f.a.log.Debug("grok: answer no longer read", "exchange", f.x.ID, "why", "answer over the limit")
+		f.a.sink.Unrecorded(f.src, adapter.WhyUnreadable)
 		return
 	}
-	turn.text.WriteString(text)
+	b.WriteString(s)
 }
 
 // onTextDone takes the final assembled text when deltas/chunks were skipped or empty.
@@ -243,33 +334,42 @@ func (f *mgwFlow) onTextDone(ev map[string]any) {
 	}
 	if thinking || tag == "thinking" || tag == "summary" || tag == "header" {
 		if turn.thinking.Len() == 0 {
-			turn.thinking.WriteString(text)
+			f.add(turn, &turn.thinking, text)
 		}
 		return
 	}
 	if turn.text.Len() == 0 {
-		turn.text.WriteString(text)
+		f.add(turn, &turn.text, text)
 	}
 }
 
 func (f *mgwFlow) appendDelta(turn *mgwTurn, delta string, thinking bool, tag string) {
 	switch {
 	case thinking || tag == "thinking" || tag == "summary" || tag == "header":
-		turn.thinking.WriteString(delta)
+		f.add(turn, &turn.thinking, delta)
 	case tag == "tool_usage_card" || tag == "tool_partial_output":
 		// not answer text
 	default:
-		turn.text.WriteString(delta)
+		f.add(turn, &turn.text, delta)
 	}
 }
 
-// chunkText pulls assistant prose (and whether it is thinking) from a decoded output chunk.
-// Accepts both protobuf-JSON oneof shapes ({"text":{"text":"...","channel":N}}) and the
-// client's {content:{case:"text",value:{text,channel}}} form after decode.
-func chunkText(v any) (text string, thinking bool) {
+// chunkKind is what a response.chunk's text is.
+type chunkKind int
+
+const (
+	chunkSkip chunkKind = iota
+	chunkReply
+	chunkReasoning
+)
+
+// chunkText pulls the text from a decoded output chunk and says what it is. Accepts both the
+// protobuf-JSON oneof shape ({"text":{"text":"...","channel":"..."}}) and the client's
+// {content:{case:"text",value:{text,channel}}} form after decode.
+func chunkText(v any) (string, chunkKind) {
 	chunk, _ := v.(map[string]any)
 	if chunk == nil {
-		return "", false
+		return "", chunkSkip
 	}
 	if content, _ := chunk["content"].(map[string]any); content != nil {
 		switch str(content["case"]) {
@@ -277,30 +377,43 @@ func chunkText(v any) (text string, thinking bool) {
 			val, _ := content["value"].(map[string]any)
 			return chunkTextValue(val)
 		case "toolUsageCard", "toolResult", "clientToolCall", "followUpSuggestions", "mediaGen":
-			return "", false
+			return "", chunkSkip
 		}
 	}
 	if textObj, _ := chunk["text"].(map[string]any); textObj != nil {
 		return chunkTextValue(textObj)
 	}
-	return "", false
+	return "", chunkSkip
 }
 
-func chunkTextValue(val map[string]any) (string, bool) {
+// chunkTextValue decides by an allow-list: only the assistant-response channel (or a chunk that
+// names none) is reply text, the thinking and notetaker channels are reasoning, and any other
+// channel, a numeric one included, is set aside rather than mixed into the reply. A reply left
+// empty that way is reported unrecorded, which shows the gap.
+func chunkTextValue(val map[string]any) (string, chunkKind) {
 	if val == nil {
-		return "", false
+		return "", chunkSkip
 	}
 	text := str(val["text"])
 	if text == "" {
-		return "", false
+		return "", chunkSkip
 	}
-	thinking := false
-	if c, ok := val["channel"].(string); ok {
-		u := strings.ToUpper(c)
-		thinking = strings.Contains(u, "THINKING") || strings.Contains(u, "NOTETAKER") ||
-			u == "SUMMARY" || u == "HEADER"
+	c, present := val["channel"]
+	if !present || c == nil {
+		return text, chunkReply
 	}
-	return text, thinking
+	name, ok := c.(string)
+	if !ok {
+		return "", chunkSkip
+	}
+	switch u := strings.ToUpper(name); {
+	case u == "" || u == "CHANNEL_ASSISTANT_RESPONSE" || u == "ASSISTANT_RESPONSE":
+		return text, chunkReply
+	case strings.Contains(u, "THINKING") || strings.Contains(u, "NOTETAKER") ||
+		u == "SUMMARY" || u == "HEADER":
+		return text, chunkReasoning
+	}
+	return "", chunkSkip
 }
 
 func (f *mgwFlow) onResponseDone(ev map[string]any) {
@@ -314,6 +427,13 @@ func (f *mgwFlow) onResponseDone(ev map[string]any) {
 	}
 	turn := f.byID[id]
 	if turn == nil {
+		return
+	}
+	switch str(resp["status"]) {
+	case "failed", "cancelled", "incomplete":
+		// Not a finished answer: record no reply for it.
+		turn.reported = true
+		delete(f.byID, id)
 		return
 	}
 	turn.completed = true
@@ -362,6 +482,7 @@ func (f *mgwFlow) report(turn *mgwTurn) {
 	if turn.reported || !turn.completed {
 		return
 	}
+	delete(f.byID, turn.answerID)
 	text := strings.TrimSpace(turn.text.String())
 	if text == "" {
 		// Bound turn finished with no answer text: stream shape changed or chunks were skipped.
