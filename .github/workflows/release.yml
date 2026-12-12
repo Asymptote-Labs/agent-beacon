@@ -44,7 +44,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: cli/beacon/go.mod
           # A job that holds signing keys restores no cache: CI on main writes the Actions cache,
@@ -190,7 +190,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: cli/beacon/go.mod
           # A job that holds signing keys restores no cache: CI on main writes the Actions cache,
@@ -462,7 +462,7 @@ jobs:
       # carries it, as only the .pkg does on macOS. Built from the tagged source without cgo, which
       # only its launchd socket on macOS needs. The MSI is attested as a whole (finalize), so the
       # binary inside it needs no release asset or attestation of its own.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: netproxy/go.mod
           cache: false
