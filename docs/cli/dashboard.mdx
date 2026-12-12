@@ -175,7 +175,9 @@ makes a fresh 256-bit secret, keeps it only in memory, and puts it in the URL it
 opens with `--open`). It is never written to a file, a log or JSON output.
 
 - The first request with the secret sets an `HttpOnly`, `SameSite=Strict` cookie for that port
-  and redirects to the same page without `?token=`, so the secret leaves the address bar.
+  and redirects to the same page without `?token=`, so the secret leaves the address bar. The
+  cookie expires 12 hours after the last request that carried it, so the cookies of past runs
+  do not pile up in the browser.
 - Every other request needs that cookie. Without it the dashboard answers `401` (`403` for a
   wrong token) and says to open the URL the command printed. Stopping and restarting the
   dashboard makes a new secret, so an old link or tab stops working.
@@ -186,8 +188,14 @@ opens with `--open`). It is never written to a file, a log or JSON output.
 - Without `--addr`, each run listens on a free port the system chooses. With a fixed port,
   another local account that held it while no dashboard ran could serve a page there and, if
   your browser opened it, leave a service worker for that origin, which would then see the next
-  launch URL, secret included. A port nobody can predict leaves such a worker nothing to wait
-  on, so pass a fixed `--addr` only when you need one.
+  launch URL, secret included. A port the system picks makes that much harder: such a worker
+  would have to be waiting on whichever port the next run happens to get, so an attacker would
+  need to hold and plant workers on a large part of the system's port range beforehand. It does
+  not rule the attack out, so pass a fixed `--addr` only when you need one, and do not open pages
+  other accounts serve on loopback in the browser you use for the dashboard.
+- Your dashboard choices (a collapsed sidebar, the lens tabs you added) are kept in a
+  `beacon_ui` cookie for `127.0.0.1`, which every port shares, so they carry over from one run
+  to the next. It holds only those choices, never the secret.
 
 The secret protects against other accounts that do not have it. It does not protect against
 software that already runs as you, and while a browser is starting, the URL it was handed can
