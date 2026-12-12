@@ -36,11 +36,10 @@ type writeRec struct {
 }
 
 // sessionScan is what the runtime log says one session did in the window, for the purpose of
-// blame: the prompts it submitted, each file it wrote (with the turn and time of every write), and
-// the lines each write added. gitlink.ReadEvidence decides *whether* a session wrote a file -- it
-// reads shell and apply_patch writes too, and blame reuses it for that. This scan adds the two
-// things ReadEvidence does not keep and blame needs: the prompt behind a write, and the added-line
-// text that disambiguates two sessions that touched the same file.
+// blame: the prompts it submitted, each file it wrote (with the turn and time of every write, shell
+// and apply_patch writes included), and the lines each write added. gitlink.ReadEvidence keeps only
+// a file's last write time, which cannot tell a session's write for one commit from its write of
+// the same file for a later one, so blame records every write itself, read the same way.
 type sessionScan struct {
 	link       gitlink.Link
 	workingDir string
@@ -261,9 +260,11 @@ func scanLogFile(ctx context.Context, path string, repo gitlink.Repo, promptSinc
 	}
 }
 
-// recordEvent folds one event into the session: a submitted prompt, or a file write with its turn
-// and the lines it added. Only file events are read here; whether a session wrote a file at all is
-// gitlink.ReadEvidence's call, which reads shell and apply_patch writes too.
+// recordEvent folds one event into the session: a submitted prompt, or each file it wrote, with
+// its turn and, for a file event, the lines its diff added. The written paths are
+// gitlink.WrittenPaths, the reading beacon git link links by, so a shell or apply_patch write is
+// recorded too (with no added lines), each at its own time: one session's writes of a file for two
+// commits stay two records, and each commit's window sees only its own.
 func recordEvent(repo gitlink.Repo, session *sessionScan, pending map[string][]pendingWrite, key string, event schema.Event, at time.Time) {
 	if event.Event.Action == "prompt.submitted" {
 		if text := promptText(&event); text != "" {
@@ -271,34 +272,31 @@ func recordEvent(repo gitlink.Repo, session *sessionScan, pending map[string][]p
 		}
 		return
 	}
-	if event.File == nil || event.File.Path == "" || event.Event.Action == "tool.failed" {
+	paths := gitlink.WrittenPaths(event)
+	if len(paths) == 0 {
 		return
 	}
-	op := strings.ToLower(strings.TrimSpace(event.File.Operation))
-	if !writeActions[event.Event.Action] && !writeOperations[op] {
-		return
-	}
-	added := diffAddedLines(event.File.Diff)
 	promptID := asymptoteobserve.PromptID(&event)
 	base := event.Session.WorkingDirectory
 	if base == "" {
 		base = session.workingDir
 	}
-	if rel, ok := repo.RelPath(event.File.Path, base); ok {
-		session.recordWrite(rel, at, promptID, added)
-	} else if !filepath.IsAbs(event.File.Path) && base == "" {
-		pending[key] = append(pending[key], pendingWrite{path: event.File.Path, at: at, promptID: promptID, added: added})
+	seen := make(map[string]bool, len(paths))
+	for _, written := range paths {
+		if seen[written] {
+			continue
+		}
+		seen[written] = true
+		var added []string
+		if event.File != nil && written == event.File.Path {
+			added = diffAddedLines(event.File.Diff)
+		}
+		if rel, ok := repo.RelPath(written, base); ok {
+			session.recordWrite(rel, at, promptID, added)
+		} else if !filepath.IsAbs(written) && base == "" {
+			pending[key] = append(pending[key], pendingWrite{path: written, at: at, promptID: promptID, added: added})
+		}
 	}
-}
-
-// writeActions and writeOperations mirror gitlink.evidence: the file.operation and event actions
-// that change a file, so blame reads a write exactly as attribution does.
-var writeActions = map[string]bool{
-	"file.created": true, "file.modified": true, "file.deleted": true, "file.edited": true,
-}
-
-var writeOperations = map[string]bool{
-	"create": true, "modify": true, "delete": true, "write": true, "edit": true, "rename": true, "move": true,
 }
 
 // promptText is a prompt event's text: PromptInfo.Text when retained whole, else its prompt.text

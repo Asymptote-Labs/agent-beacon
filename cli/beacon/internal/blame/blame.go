@@ -39,20 +39,49 @@ type Options struct {
 	LogPath string
 }
 
-// window is the span of runtime-log time one commit's writes fall in: the span beacon git link used
-// when it linked the session (gitlink.Window of the commit), widened to also cover the author time
-// so a rebased commit keeps its writes (blameWindow). Blame counts a write as a commit's evidence
-// only inside it, so an amend, a cherry-pick, or a later edit of the same file before another commit
-// never leaks a wrong session or prompt onto a line. commit is the commit's own time, used to prefer
-// a write made for the commit over one that only falls in the trailing slack.
+// window is the runtime-log time one commit's writes fall in (blameWindow): the span beacon git link
+// used when it linked the session (gitlink.Window of the commit), and, for a rewritten commit, a
+// second span built the same way from its own and its parent's author times, so a rebased commit
+// keeps its writes.
+// The two are separate intervals, never merged: a rebase days later would otherwise make one span
+// covering every write between authoring and the rebase, later commits' edits of the file included.
+// Blame counts a write as a commit's evidence only inside one of them, so an amend, a cherry-pick,
+// a rebase or a later edit of the same file before another commit never leaks a wrong session or
+// prompt onto a line. commit is the commit's own time, used to prefer a write made for the commit
+// over one that only falls in the trailing slack.
 type window struct {
 	since  time.Time
 	until  time.Time
 	commit time.Time
+	// authorSince and authorUntil bound the author-anchored span; both zero when the commit was
+	// never rewritten (author time not before committer time).
+	authorSince time.Time
+	authorUntil time.Time
 }
 
 func (w window) contains(t time.Time) bool {
-	return !t.IsZero() && !t.Before(w.since) && !t.After(w.until)
+	if t.IsZero() {
+		return false
+	}
+	if !t.Before(w.since) && !t.After(w.until) {
+		return true
+	}
+	return !w.authorSince.IsZero() && !t.Before(w.authorSince) && !t.After(w.authorUntil)
+}
+
+// earliest and latest bound both spans, for reading the log once over every commit's windows.
+func (w window) earliest() time.Time {
+	if !w.authorSince.IsZero() && w.authorSince.Before(w.since) {
+		return w.authorSince
+	}
+	return w.since
+}
+
+func (w window) latest() time.Time {
+	if w.authorUntil.After(w.until) {
+		return w.authorUntil
+	}
+	return w.until
 }
 
 // Attribution is the agent session blame holds responsible for a line.
@@ -140,7 +169,7 @@ func Blame(ctx context.Context, repo gitlink.Repo, opts Options) (Result, error)
 		return Result{}, err
 	}
 	windows := resolveWindows(ctx, repo.Git, notes, commits)
-	evidence, scans, err := readLog(ctx, repo, opts.LogPath, notes, windows)
+	scans, err := readLog(ctx, repo, opts.LogPath, notes, windows)
 	if err != nil {
 		return Result{}, err
 	}
@@ -159,12 +188,12 @@ func Blame(ctx context.Context, repo gitlink.Repo, opts Options) (Result, error)
 			line.Subject = ci.subject
 			if links := notes[r.sha]; len(links) > 0 {
 				// git blame follows renames, so this line may come from a commit where the file had a
-				// different path; evidence and the scan are keyed by that path, not the blamed one.
+				// different path; the scan is keyed by that path, not the blamed one.
 				path := rel
 				if ci.path != "" {
 					path = ci.path
 				}
-				if att := selectSession(links, path, r.content, windows[r.sha], evidence, scans); att != nil {
+				if att := selectSession(links, path, r.content, windows[r.sha], scans); att != nil {
 					line.Session = att
 				} else {
 					line.Linked = sortedLinks(links)
@@ -182,14 +211,13 @@ func Blame(ctx context.Context, repo gitlink.Repo, opts Options) (Result, error)
 // wrote this file inside the commit's window; none means it cannot choose (teammates' links, or
 // evidence rotated out of the log), so the caller lists every link. Among the writers it prefers the
 // ones whose in-window diff added this very line, and within that set the most recent write.
-func selectSession(links []gitlink.Link, path, content string, w window,
-	evidence map[string]*gitlink.SessionEvidence, scans map[string]*sessionScan) *Attribution {
+func selectSession(links []gitlink.Link, path, content string, w window, scans map[string]*sessionScan) *Attribution {
 	if len(links) == 1 {
-		return buildAttribution(links[0], path, content, w, evidence, scans)
+		return buildAttribution(links[0], path, content, w, scans)
 	}
 	var writers []gitlink.Link
 	for _, l := range links {
-		if isWriterInWindow(l, path, w, evidence, scans) {
+		if !writeTime(l, path, w, scans).IsZero() {
 			writers = append(writers, l)
 		}
 	}
@@ -197,7 +225,7 @@ func selectSession(links []gitlink.Link, path, content string, w window,
 		return nil
 	}
 	if len(writers) == 1 {
-		return buildAttribution(writers[0], path, content, w, evidence, scans)
+		return buildAttribution(writers[0], path, content, w, scans)
 	}
 	var matchers []gitlink.Link
 	for _, l := range writers {
@@ -210,14 +238,14 @@ func selectSession(links []gitlink.Link, path, content string, w window,
 		pool = writers
 	}
 	best := pool[0]
-	bestAt := writeTime(best, path, w, evidence, scans)
+	bestAt := writeTime(best, path, w, scans)
 	for _, l := range pool[1:] {
-		at := writeTime(l, path, w, evidence, scans)
+		at := writeTime(l, path, w, scans)
 		if betterWrite(at, bestAt, w.commit) || (at.Equal(bestAt) && l.Key() < best.Key()) {
 			best, bestAt = l, at
 		}
 	}
-	return buildAttribution(best, path, content, w, evidence, scans)
+	return buildAttribution(best, path, content, w, scans)
 }
 
 // betterWrite reports whether write time a should win over b as the write that produced the commit.
@@ -234,51 +262,24 @@ func betterWrite(a, b, commit time.Time) bool {
 	return a.After(b)
 }
 
-// isWriterInWindow reports whether the runtime log shows the session wrote path inside the commit's
-// window. It prefers the scan's per-write records (every write, so a file edited several times is
-// seen precisely) and falls back to gitlink.ReadEvidence's single last-write time for a write the
-// scan did not keep (a shell or apply_patch write), counting it only when that time is in the window.
-func isWriterInWindow(link gitlink.Link, path string, w window,
-	evidence map[string]*gitlink.SessionEvidence, scans map[string]*sessionScan) bool {
-	if sc := scans[link.Key()]; sc != nil {
-		if _, ok := sc.lastWrite(path, w); ok {
-			return true
-		}
-	}
-	if ev := evidence[link.Key()]; ev != nil {
-		if at, ok := ev.Files[path]; ok && w.contains(at) {
-			return true
-		}
-	}
-	return false
-}
-
-// writeTime is the most recent time the session wrote path inside the window: the scan's own
-// per-write record, or the coarse last-write time from gitlink.ReadEvidence for a write the scan did
-// not see (a shell or apply_patch write carries no file event), taken only when it falls in the
-// window.
-func writeTime(link gitlink.Link, path string, w window,
-	evidence map[string]*gitlink.SessionEvidence, scans map[string]*sessionScan) time.Time {
+// writeTime is the most recent time the session wrote path inside the commit's window, zero when it
+// wrote it there not at all. The scan records every write with its own time (file events, shell
+// commands and apply_patch envelopes alike), so a session that wrote the file for this commit and
+// again for a later one is judged on this commit's write alone.
+func writeTime(link gitlink.Link, path string, w window, scans map[string]*sessionScan) time.Time {
 	if sc := scans[link.Key()]; sc != nil {
 		if rec, ok := sc.lastWrite(path, w); ok {
 			return rec.at
-		}
-	}
-	if ev := evidence[link.Key()]; ev != nil {
-		if at := ev.LastWrite([]string{path}); w.contains(at) {
-			return at
 		}
 	}
 	return time.Time{}
 }
 
 // buildAttribution resolves the prompt behind the chosen session's write of path.
-func buildAttribution(link gitlink.Link, path, content string, w window,
-	evidence map[string]*gitlink.SessionEvidence, scans map[string]*sessionScan) *Attribution {
+func buildAttribution(link gitlink.Link, path, content string, w window, scans map[string]*sessionScan) *Attribution {
 	att := &Attribution{Link: link}
 	sc := scans[link.Key()]
-	ev := evidence[link.Key()]
-	att.InLog = sc != nil || ev != nil
+	att.InLog = sc != nil
 	if sc == nil {
 		return att
 	}
@@ -286,10 +287,6 @@ func buildAttribution(link gitlink.Link, path, content string, w window,
 	promptHint := ""
 	if rec, ok := sc.promptWrite(path, content, w); ok {
 		at, promptHint = rec.at, rec.promptID
-	} else if ev != nil {
-		if evAt := ev.LastWrite([]string{path}); w.contains(evAt) {
-			at = evAt
-		}
 	}
 	if text, promptID, ok := sc.prompt(promptHint, at); ok {
 		att.Prompt = text
@@ -398,8 +395,8 @@ func parsePorcelain(out string) ([]rawLine, map[string]*commitInfo) {
 // (git's default) a path with non-ASCII bytes, a control character, a double quote or a backslash is
 // printed C-quoted: wrapped in double quotes with octal (\nnn) and backslash escapes. strconv.Unquote
 // reads exactly that quoting; a value that is not quoted, or that does not decode, is returned as is.
-// Keyed by the real path, the scan and the evidence would otherwise never match a quoted one, so a
-// file with such a name would lose its session and prompt on every agent-written line.
+// Keyed by the real path, the scan would otherwise never match a quoted one, so a file with such a
+// name would lose its session and prompt on every agent-written line.
 func unquotePorcelainPath(s string) string {
 	if strings.HasPrefix(s, `"`) {
 		if unquoted, err := strconv.Unquote(s); err == nil {
@@ -479,7 +476,8 @@ func refExists(ctx context.Context, g gitlink.Git, ref string) bool {
 
 // resolveWindows computes each linked commit's evidence window (blameWindow). ResolveCommit reads the
 // committer and author times and the parent time the window needs; when it cannot (a commit the
-// object store no longer has) it falls back to the porcelain times, which carry both.
+// object store no longer has) it falls back to the porcelain times, which carry both. A rewritten
+// commit also needs its first parent's author time, which bounds its author-anchored span.
 func resolveWindows(ctx context.Context, g gitlink.Git, notes map[string][]gitlink.Link,
 	commits map[string]*commitInfo) map[string]window {
 	windows := make(map[string]window, len(notes))
@@ -492,66 +490,79 @@ func resolveWindows(ctx context.Context, g gitlink.Git, notes map[string][]gitli
 			}
 			commit = gitlink.Commit{SHA: sha, CommitTime: ci.committerTime, AuthorTime: ci.authorTime}
 		}
-		windows[sha] = blameWindow(commit)
+		var parentAuthor time.Time
+		if rewritten(commit) && len(commit.Parents) > 0 {
+			parentAuthor = authorTime(ctx, g, commit.Parents[0])
+		}
+		windows[sha] = blameWindow(commit, parentAuthor)
 	}
 	return windows
 }
 
-// blameWindow is the span of runtime-log time one commit's writes fall in. It starts from the
-// gitlink.Window beacon git link used when it linked the session -- built from the committer time, so
-// blame and the link agree for an ordinary commit -- then widens to also cover the span around the
-// author time when that is earlier. A rebase, the usual way a PR branch is updated, resets the
-// committer time (and the parent's) to the rebase moment, which moves the committer-time window off
-// the original writes even though notes.rewriteRef carried the note to the new commit; the author
-// time survives rebase, cherry-pick and amend, so anchoring on it as well keeps those writes in view.
-// For a commit never rewritten the author and committer times are equal and this adds nothing. The
-// upper bound stays the committer time plus slack, so a later re-edit is still bounded out.
-func blameWindow(commit gitlink.Commit) window {
-	since, until := gitlink.Window(commit, 0, 0)
-	if !commit.AuthorTime.IsZero() && commit.AuthorTime.Before(commit.CommitTime) {
-		// Build the author-anchored span with no parent time: after a rebase the parent is the rebase
-		// moment too, and letting it floor this span forward would defeat the widening.
-		aSince, aUntil := gitlink.Window(gitlink.Commit{SHA: commit.SHA, CommitTime: commit.AuthorTime}, 0, 0)
-		if aSince.Before(since) {
-			since = aSince
-		}
-		if aUntil.After(until) {
-			until = aUntil
-		}
-	}
-	return window{since: since, until: until, commit: commit.CommitTime}
+// rewritten reports whether a commit's author time is before its committer time: it was amended,
+// rebased or cherry-picked after it was first written.
+func rewritten(commit gitlink.Commit) bool {
+	return !commit.AuthorTime.IsZero() && commit.AuthorTime.Before(commit.CommitTime)
 }
 
-// readLog reads gitlink.ReadEvidence (which sessions wrote which files) and the blame scan (the
-// prompts and added lines) over the union of the linked commits' windows. It returns empty maps when
-// no commit is linked, so a file with no agent history reads nothing from the log.
+// authorTime is rev's author time, zero when it cannot be read.
+func authorTime(ctx context.Context, g gitlink.Git, rev string) time.Time {
+	out, err := g.Run(ctx, nil, "show", "-s", "--no-notes", "--format=%at", rev, "--")
+	if err != nil {
+		return time.Time{}
+	}
+	seconds, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(seconds, 0).UTC()
+}
+
+// blameWindow is the runtime-log time one commit's writes fall in. Its first span is the
+// gitlink.Window beacon git link used when it linked the session -- built from the committer time, so
+// blame and the link agree for an ordinary commit. A rebase, the usual way a PR branch is updated,
+// resets the committer time (and the parent's) to the rebase moment, which moves that span off the
+// original writes even though notes.rewriteRef carried the note to the new commit; author times
+// survive rebase, cherry-pick and amend. So a rewritten commit gets a second span: the same
+// gitlink.Window built from its author time and its parent's author time, which is the window the
+// link used when the commit was first written. The parent bound keeps writes made for earlier
+// commits out (a bare lookback from the author time would reach back a day), and keeping the two
+// spans apart bounds out every write between the authoring and the rebase, such as a later commit's
+// edit of the same file. A commit never rewritten has one span.
+func blameWindow(commit gitlink.Commit, parentAuthor time.Time) window {
+	since, until := gitlink.Window(commit, 0, 0)
+	w := window{since: since, until: until, commit: commit.CommitTime}
+	if rewritten(commit) {
+		w.authorSince, w.authorUntil = gitlink.Window(gitlink.Commit{
+			SHA: commit.SHA, CommitTime: commit.AuthorTime, ParentTime: parentAuthor,
+		}, 0, 0)
+	}
+	return w
+}
+
+// readLog reads the blame scan (which sessions wrote which files, the prompts and the added lines)
+// over the union of the linked commits' windows; each lookup then keeps only what falls in its own
+// commit's window. It returns an empty map when no commit is linked, so a file with no agent history
+// reads nothing from the log.
 func readLog(ctx context.Context, repo gitlink.Repo, logPath string, notes map[string][]gitlink.Link,
-	windows map[string]window) (map[string]*gitlink.SessionEvidence, map[string]*sessionScan, error) {
+	windows map[string]window) (map[string]*sessionScan, error) {
 	var since, until time.Time
 	for sha := range notes {
 		w, ok := windows[sha]
 		if !ok || w.since.IsZero() {
 			continue
 		}
-		if since.IsZero() || w.since.Before(since) {
-			since = w.since
+		if e := w.earliest(); since.IsZero() || e.Before(since) {
+			since = e
 		}
-		if w.until.After(until) {
-			until = w.until
+		if l := w.latest(); l.After(until) {
+			until = l
 		}
 	}
 	if since.IsZero() {
-		return map[string]*gitlink.SessionEvidence{}, map[string]*sessionScan{}, nil
+		return map[string]*sessionScan{}, nil
 	}
-	evidence, err := gitlink.ReadEvidence(ctx, repo, logPath, since, until)
-	if err != nil {
-		return nil, nil, err
-	}
-	scans, err := scanSessions(ctx, repo, logPath, since, until)
-	if err != nil {
-		return nil, nil, err
-	}
-	return evidence, scans, nil
+	return scanSessions(ctx, repo, logPath, since, until)
 }
 
 func shortSHA(sha string) string {

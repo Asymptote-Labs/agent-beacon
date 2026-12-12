@@ -129,6 +129,7 @@ type logEvent struct {
 	diff     string
 	promptID string
 	prompt   string
+	command  string // a shell command line, run in the repository root
 }
 
 func (h *harness) add(events ...logEvent) { h.events = append(h.events, events...) }
@@ -142,6 +143,9 @@ func (h *harness) writeLog() {
 		ev.Session = &schema.SessionInfo{ID: e.session, WorkingDirectory: h.root}
 		if e.filePath != "" {
 			ev.File = &schema.FileInfo{Path: filepath.Join(h.root, filepath.FromSlash(e.filePath)), Operation: e.op, Diff: e.diff}
+		}
+		if e.command != "" {
+			ev.Command = &schema.CommandInfo{Command: e.command}
 		}
 		if e.prompt != "" || e.promptID != "" {
 			ev.Prompt = &schema.PromptInfo{ID: e.promptID, Text: e.prompt}
@@ -695,5 +699,108 @@ func TestBlameJSONShape(t *testing.T) {
 	}
 	if round.Lines[0].Session.Harness != "claude_code" {
 		t.Errorf("harness = %q, want claude_code", round.Lines[0].Session.Harness)
+	}
+}
+
+// TestBlameShellWriteForEarlierCommitKeepsItsSession covers a session that wrote a file only through
+// shell commands, once for commit A and again for a later commit B. Each write is its own record, so
+// A's line is judged on the A-era write and keeps that session and its prompt, rather than losing
+// them because the session's latest write of the file is B's.
+func TestBlameShellWriteForEarlierCommitKeepsItsSession(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	aAt := now.Add(-5 * time.Hour)
+	bAt := now.Add(-5 * time.Minute)
+	shaA := h.commit(map[string]string{"x.go": "x-line\n", "y.go": "y-line\n"}, "A", aAt)
+	h.link(shaA,
+		gitlink.Link{Harness: "claude_code", SessionID: "s1"},
+		gitlink.Link{Harness: "claude_code", SessionID: "s2"},
+	)
+	shaB := h.commit(map[string]string{"x.go": "x-line\nx-line-2\n"}, "B", bAt)
+	h.link(shaB, gitlink.Link{Harness: "claude_code", SessionID: "s1"})
+	h.add(
+		logEvent{at: aAt.Add(-6 * time.Minute), harness: "claude_code", session: "s1", action: "prompt.submitted", promptID: "a1", prompt: "write x"},
+		logEvent{at: aAt.Add(-5 * time.Minute), harness: "claude_code", session: "s1", action: "command.executed", command: "sed -i s/a/b/ x.go", promptID: "a1"},
+		logEvent{at: aAt.Add(-5 * time.Minute), harness: "claude_code", session: "s2", action: "prompt.submitted", promptID: "a2", prompt: "write y"},
+		logEvent{at: aAt.Add(-5 * time.Minute), harness: "claude_code", session: "s2", action: "file.edited", filePath: "y.go", op: "edit", diff: "+y-line\n", promptID: "a2"},
+		logEvent{at: bAt.Add(-3 * time.Minute), harness: "claude_code", session: "s1", action: "prompt.submitted", promptID: "b1", prompt: "extend x"},
+		logEvent{at: bAt.Add(-2 * time.Minute), harness: "claude_code", session: "s1", action: "command.executed", command: "sed -i s/b/c/ x.go", promptID: "b1"},
+	)
+	result := h.blame("x.go", 1, 2)
+	line := lineFor(result, 1)
+	if line.Commit != strings.TrimSpace(shaA) {
+		t.Fatalf("line 1 commit = %q, want A %q", line.Commit, strings.TrimSpace(shaA))
+	}
+	if line.Session == nil || line.Session.SessionID != "s1" || line.Session.PromptID != "a1" {
+		t.Fatalf("line 1 session = %+v (linked %v), want s1 with prompt a1 from its A-era shell write", line.Session, line.Linked)
+	}
+	if line := lineFor(result, 2); line.Session == nil || line.Session.PromptID != "b1" {
+		t.Fatalf("line 2 session = %+v, want s1 with prompt b1", line.Session)
+	}
+}
+
+// TestBlameRebaseDoesNotLetALaterCommitsEditIn covers a branch rebased long after it was written:
+// the author-anchored span of commit A is its own, apart from the committer span at the rebase, so a
+// session's edit of the file for the later commit B, made in between, is not A's evidence.
+func TestBlameRebaseDoesNotLetALaterCommitsEditIn(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	h.commit(map[string]string{"base.go": "base\n"}, "base", now.Add(-12*time.Minute))
+	aAuthor := now.Add(-30 * time.Hour)
+	bAuthor := now.Add(-27 * time.Hour)
+	shaA := h.commitWithDates(map[string]string{"x.go": "x-line\n", "y.go": "y-line\n"}, "A", aAuthor, now.Add(-10*time.Minute))
+	h.link(shaA,
+		gitlink.Link{Harness: "claude_code", SessionID: "s1"},
+		gitlink.Link{Harness: "claude_code", SessionID: "s2"},
+	)
+	shaB := h.commitWithDates(map[string]string{"x.go": "x-line\nx-line-2\n"}, "B", bAuthor, now.Add(-9*time.Minute))
+	h.link(shaB, gitlink.Link{Harness: "claude_code", SessionID: "s2"})
+	h.add(
+		logEvent{at: aAuthor.Add(-6 * time.Minute), harness: "claude_code", session: "s1", action: "prompt.submitted", promptID: "a1", prompt: "write x"},
+		logEvent{at: aAuthor.Add(-5 * time.Minute), harness: "claude_code", session: "s1", action: "command.executed", command: "sed -i s/a/b/ x.go", promptID: "a1"},
+		logEvent{at: aAuthor.Add(-5 * time.Minute), harness: "claude_code", session: "s2", action: "prompt.submitted", promptID: "a2", prompt: "write y"},
+		logEvent{at: aAuthor.Add(-5 * time.Minute), harness: "claude_code", session: "s2", action: "file.edited", filePath: "y.go", op: "edit", diff: "+y-line\n", promptID: "a2"},
+		// s2 edits x.go for B, between A's authoring and the rebase; its diff does not add line 1.
+		logEvent{at: bAuthor.Add(-3 * time.Minute), harness: "claude_code", session: "s2", action: "prompt.submitted", promptID: "b1", prompt: "extend x"},
+		logEvent{at: bAuthor.Add(-2 * time.Minute), harness: "claude_code", session: "s2", action: "file.edited", filePath: "x.go", op: "edit", diff: "+x-line-2\n", promptID: "b1"},
+	)
+	line := lineFor(h.blame("x.go", 1, 1), 1)
+	if line.Commit != strings.TrimSpace(shaA) {
+		t.Fatalf("line 1 commit = %q, want A %q", line.Commit, strings.TrimSpace(shaA))
+	}
+	if line.Session == nil || line.Session.SessionID != "s1" || line.Session.PromptID != "a1" {
+		t.Fatalf("line 1 session = %+v (linked %v), want s1 with prompt a1; s2's write belongs to B", line.Session, line.Linked)
+	}
+}
+
+// TestBlameAmendDoesNotReachIntoTheParentsWrites covers an amended commit: its author-anchored span
+// starts at the parent's author time, as the link's window did, not a day before the author time,
+// so a session's write for the parent commit is not counted as the amended commit's, even when its
+// diff happened to add the same text.
+func TestBlameAmendDoesNotReachIntoTheParentsWrites(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	parentAt := now.Add(-10 * time.Hour)
+	authorAt := now.Add(-5 * time.Hour)
+	h.commit(map[string]string{"x.go": "old\n"}, "parent", parentAt)
+	sha := h.commitWithDates(map[string]string{"x.go": "shared\n"}, "amended", authorAt, now.Add(-10*time.Minute))
+	h.link(sha,
+		gitlink.Link{Harness: "claude_code", SessionID: "s1"},
+		gitlink.Link{Harness: "claude_code", SessionID: "s2"},
+	)
+	h.add(
+		// s2 wrote x.go for the parent commit, adding the same text the amended commit holds.
+		logEvent{at: parentAt.Add(-6 * time.Minute), harness: "claude_code", session: "s2", action: "prompt.submitted", promptID: "p2", prompt: "parent work"},
+		logEvent{at: parentAt.Add(-5 * time.Minute), harness: "claude_code", session: "s2", action: "file.edited", filePath: "x.go", op: "edit", diff: "+shared\n", promptID: "p2"},
+		// s1 wrote x.go for this commit through a shell command, so it has no diff to match.
+		logEvent{at: authorAt.Add(-6 * time.Minute), harness: "claude_code", session: "s1", action: "prompt.submitted", promptID: "p1", prompt: "this commit"},
+		logEvent{at: authorAt.Add(-5 * time.Minute), harness: "claude_code", session: "s1", action: "command.executed", command: "sed -i s/old/shared/ x.go", promptID: "p1"},
+	)
+	line := lineFor(h.blame("x.go", 1, 1), 1)
+	if line.Session == nil || line.Session.SessionID != "s1" || line.Session.PromptID != "p1" {
+		t.Fatalf("line 1 session = %+v (linked %v), want s1; s2's write was for the parent commit", line.Session, line.Linked)
 	}
 }
