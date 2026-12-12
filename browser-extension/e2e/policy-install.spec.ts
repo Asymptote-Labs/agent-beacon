@@ -29,14 +29,10 @@ test.skip(!enabled, 'needs Linux and POLICY_E2E=1: it writes browser machine pol
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 // Which Chromium-family browser the policy targets, from the same resolveBrowserTarget the
 // launch below uses: BROWSER_EXECUTABLE wins over BROWSER_CHANNEL there. An arbitrary executable's
-// path does not say whether it is Edge, so this spec refuses BROWSER_EXECUTABLE rather than write
-// policy for one browser and launch another.
-if (enabled && process.env.BROWSER_EXECUTABLE?.trim()) {
-  throw new Error(
-    'e2e/policy-install.spec.ts does not support BROWSER_EXECUTABLE: set BROWSER_CHANNEL ' +
-      '(chromium, chrome or msedge) instead, so the policy is written for the browser that launches.',
-  );
-}
+// path does not say whether it is Edge, so this spec refuses BROWSER_EXECUTABLE (in beforeAll,
+// so a run of every spec against an executable still runs the others) rather than write policy for
+// one browser and launch another.
+const refuseExecutable = enabled && !!process.env.BROWSER_EXECUTABLE?.trim();
 // Only resolved when the spec runs: loading it must not fail the other specs over a
 // BROWSER_CHANNEL value this one would reject.
 const browserTarget = enabled ? resolveBrowserTarget(process.env) : undefined;
@@ -163,6 +159,12 @@ let id: string;
 let nextVersion: string;
 
 test.beforeAll(async () => {
+  if (refuseExecutable) {
+    throw new Error(
+      'e2e/policy-install.spec.ts does not support BROWSER_EXECUTABLE: set BROWSER_CHANNEL ' +
+        '(chromium, chrome or msedge) instead, so the policy is written for the browser that launches.',
+    );
+  }
   test.setTimeout(180_000);
   work = mkdtempSync(path.join(tmpdir(), 'beacon-policy-e2e-'));
   // A throwaway signing key: the ID it gives stands in for the pinned production one.
@@ -218,7 +220,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await context?.close();
-  for (const dir of POLICY_DIRS) removeAsRoot(path.join(dir, POLICY_FILE));
+  if (work) for (const dir of POLICY_DIRS) removeAsRoot(path.join(dir, POLICY_FILE));
   await Promise.all([feed?.close(), collector?.close(), replay?.close()]);
   if (work) rmSync(work, { recursive: true, force: true });
 });

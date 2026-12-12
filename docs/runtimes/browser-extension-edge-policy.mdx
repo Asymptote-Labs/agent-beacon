@@ -53,7 +53,7 @@ Point Edge at the extension ID and the update URL. Edge reads the update file, d
 <Warning>
   `ExtensionSettings` is a single policy. If your fleet already sets it, for example to block every extension that isn't approved, add the Beacon entry to your existing value. Don't replace it. </Warning>
 
-Edge does not allow `installation_mode` in the `"*"` scope of `ExtensionSettings`: with `"*"` it would not know which extension to install. To block every other extension, use `ExtensionInstallBlocklist` with `"*"` and add this extension's ID to `ExtensionInstallAllowlist`.
+Edge does not allow `installation_mode` in the `"*"` scope of `ExtensionSettings`: with `"*"` it would not know which extension to install. To block every other extension, use `ExtensionInstallBlocklist` with `"*"` and add this extension's ID to `ExtensionInstallAllowlist`. Both are single list policies: add to the values your fleet already pushes, and don't push a new value that replaces them, or every extension you had allowed is blocked.
 
 <Tabs>
   <Tab title="Windows (Group Policy, Intune)">
@@ -124,12 +124,10 @@ Edge does not allow `installation_mode` in the `"*"` scope of `ExtensionSettings
     ```
   </Tab>
   <Tab title="Linux">
-    Write this file as root. Edge reads every JSON file in the directory. To block every other extension as well, use `ExtensionInstallBlocklist` with `["*"]` and add the Beacon ID to `ExtensionInstallAllowlist`:
+    Write this file as root. Edge reads every JSON file in the directory, and when two files set the same policy, one of them wins whole. So if another file there already sets `ExtensionSettings`, add the Beacon entry to that file instead:
 
     ```json title="/etc/opt/edge/policies/managed/beacon-extension.json"
     {
-      "ExtensionInstallBlocklist": ["*"],
-      "ExtensionInstallAllowlist": ["omjgmakjpomopmmpdgmjbfojhbgdgijc"],
       "ExtensionSettings": {
         "omjgmakjpomopmmpdgmjbfojhbgdgijc": {
           "installation_mode": "force_installed",
