@@ -302,6 +302,44 @@ func TestStatuslineContextIgnoresMetricDatapoints(t *testing.T) {
 	}
 }
 
+func TestStatuslineContextFollowsThePayloadModelPastSideRequests(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	request := func(at time.Time, model string, input int64) string {
+		return fmt.Sprintf(
+			`{"timestamp":%q,"harness":{"name":"claude_code"},"session":{"id":"s"},"model":%q,"event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":%d}}}`,
+			schema.FormatTimestamp(at), model, input,
+		)
+	}
+	// The conversation's turn, then a Haiku title call under the same session.
+	writeLog(t, logPath,
+		request(now, "claude-opus-4-1-20250805", 150000),
+		request(now.Add(time.Second), "claude-haiku-4-5-20251001", 3000),
+	)
+	for _, tt := range []struct {
+		name, model string
+		lo, hi      float64
+	}{
+		{name: "payload names the conversation's model", model: "claude-opus-4-1", lo: 0.74, hi: 0.76},
+		{name: "payload with a context marker", model: "claude-opus-4-1[1m]", lo: 0.74, hi: 0.76},
+		{name: "no request of the payload's model falls back to the latest", model: "claude-sonnet-4-5", lo: 0.01, hi: 0.02},
+		{name: "no payload model falls back to the latest", model: "", lo: 0.01, hi: 0.02},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := testOpts(dir, logPath, "s", now)
+			opts.Model = tt.model
+			view, err := Load(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !view.ContextKnown || view.ContextRatio < tt.lo || view.ContextRatio > tt.hi {
+				t.Fatalf("context = known %v ratio %v, want between %v and %v", view.ContextKnown, view.ContextRatio, tt.lo, tt.hi)
+			}
+		})
+	}
+}
+
 func TestStatuslineTodayDifferencesACumulativeCounterAtMidnight(t *testing.T) {
 	loc := time.Local
 	now := time.Now().In(loc)

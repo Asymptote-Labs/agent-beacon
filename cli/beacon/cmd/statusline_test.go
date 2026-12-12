@@ -111,6 +111,33 @@ func TestStatuslineSystemDoesNotUseUserPricingOverrides(t *testing.T) {
 	}
 }
 
+func TestStatuslinePricesFromTheCatalogWhenTheDefaultOverridesAreInvalid(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	overridesDir := filepath.Join(home, ".beacon", "endpoint", "pricing")
+	if err := os.MkdirAll(overridesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A half-saved edit.
+	if err := os.WriteFile(filepath.Join(overridesDir, "overrides.json"), []byte(`{"schema":"beacon.pricing.overrides/v1","models":{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(home, "runtime.jsonl")
+	line := `{"timestamp":"` + schema.FormatTimestamp(time.Now()) + `","harness":{"name":"codex_cli"},"session":{"id":"s"},"model":"gpt-4o","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":100000}}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := runStatuslineForTest(t, "--log-path", logPath, "--session", "s", "--no-color")
+	if strings.TrimSpace(out) == "◆ beacon" || !strings.Contains(out, "session") {
+		t.Fatalf("an invalid default overrides file blanked the status bar: %q", out)
+	}
+	// A file the user names must still be valid.
+	out = runStatuslineForTest(t, "--log-path", logPath, "--session", "s", "--no-color", "--pricing-file", filepath.Join(overridesDir, "overrides.json"))
+	if strings.TrimSpace(out) != "◆ beacon" {
+		t.Fatalf("an invalid --pricing-file should leave the neutral line, got %q", out)
+	}
+}
+
 func TestStatuslineInstallWritesClaudeSettings(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)

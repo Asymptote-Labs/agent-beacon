@@ -129,10 +129,17 @@ func runStatusline(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func statuslinePricer(logMode bool, explicit string) (*pricing.Pricer, error) {
-	p, err := tokenUsagePricer(logMode, explicit)
-	if err != nil && strings.TrimSpace(explicit) == "" && !logMode && errors.Is(err, os.ErrPermission) {
-		return pricing.NewPricer(pricing.Default(), nil), nil
+// statuslinePricer fails only for a --pricing-file the user named. The default overrides file
+// may be unreadable (root-only under --system) or invalid (a typo, a half-saved edit), and the
+// status bar runs unattended on every refresh: like the dashboard, it then prices from the
+// catalog, which pricing.LoadPricer still returns, rather than blank itself.
+func statuslinePricer(userMode bool, explicit string) (*pricing.Pricer, error) {
+	p, err := tokenUsagePricer(userMode, explicit)
+	if err != nil && strings.TrimSpace(explicit) == "" {
+		if p == nil {
+			p = pricing.NewPricer(pricing.Default(), nil)
+		}
+		return p, nil
 	}
 	return p, err
 }

@@ -22,6 +22,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,7 +38,7 @@ import (
 )
 
 const (
-	cacheVersion = 1
+	cacheVersion = 2
 	// DefaultFormat is the status-bar line. Fields are replaced by Format.
 	DefaultFormat = "◆ beacon  {session_cost} session · {today_cost} today ({harnesses}) · cache {cache} · ctx {ctx}"
 	maxLineBytes  = 4 << 20
@@ -921,8 +922,37 @@ func noteContext(sessions map[string]storedSession, ev schema.Event, sessionMode
 	s.CtxLimit = limit
 	s.CtxModel = model
 	s.CtxSample = true
+	// One session's requests are not all the conversation: Claude Code logs its
+	// Haiku background calls and Task subagents under the same session id, so
+	// the latest request can be a 3k-token side call after a 150k-token turn.
+	// The latest sample of each model is kept so the view can take the one of
+	// the model the status payload names.
+	if key := contextModelKey(model); key != "" {
+		if s.CtxByModel == nil {
+			s.CtxByModel = map[string]ctxSample{}
+		}
+		s.CtxByModel[key] = ctxSample{Used: used, Limit: limit, Model: model}
+	}
 	sessions[ev.Session.ID] = s
 }
+
+// contextModelKey names a model the same way however a writer or the status
+// payload spells it: provider and Bedrock route dropped, version dots folded,
+// and a context marker ("[1m]") or snapshot date removed, so the payload's
+// claude-opus-4-1 meets the log's claude-opus-4-1-20250805.
+func contextModelKey(model string) string {
+	spellings := pricing.Spellings(model)
+	if len(spellings) == 0 {
+		return ""
+	}
+	key := spellings[len(spellings)-1]
+	if i := strings.IndexByte(key, '['); i > 0 && strings.HasSuffix(key, "]") {
+		key = key[:i]
+	}
+	return snapshotDate.ReplaceAllString(key, "")
+}
+
+var snapshotDate = regexp.MustCompile(`-(\d{8}|\d{4}-\d{2}-\d{2})$`)
 
 func contextCandidate(ev schema.Event, suppressedPoll bool) (used, limit int64, model string, ok bool) {
 	// Metric datapoints and cumulative counters are not one request's fill.
@@ -1029,6 +1059,14 @@ type storedSession struct {
 	CtxLimit      int64   `json:"ctx_limit,omitempty"`
 	CtxModel      string  `json:"ctx_model,omitempty"`
 	CtxSample     bool    `json:"ctx_sample,omitempty"`
+	// CtxByModel is the latest context sample of each model, by contextModelKey.
+	CtxByModel map[string]ctxSample `json:"ctx_by_model,omitempty"`
+}
+
+type ctxSample struct {
+	Used  int64  `json:"used"`
+	Limit int64  `json:"limit,omitempty"`
+	Model string `json:"model"`
 }
 
 type storedMarker struct {
@@ -1080,6 +1118,14 @@ func viewFrom(st state, opts Options) View {
 	v.contextLimit = s.CtxLimit
 	v.contextModel = s.CtxModel
 	v.contextSample = s.CtxSample
+	// The model the agent is running decides which request's fill is the
+	// conversation's; the session's latest request of any model is the
+	// fallback when none of that model was logged.
+	if sample, ok := s.CtxByModel[contextModelKey(opts.Model)]; ok && opts.Model != "" {
+		v.contextUsed = sample.Used
+		v.contextLimit = sample.Limit
+		v.contextModel = sample.Model
+	}
 	if ratio, known := v.contextRatio(); known {
 		v.ContextKnown = true
 		v.ContextRatio = ratio

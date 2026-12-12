@@ -53,7 +53,7 @@ Uninstall removes the setting only when it runs Beacon. A status line you wrote 
 | `--log-path <path>` | Runtime JSONL log. Defaults to the local runtime log. |
 | `--user` | Use per-user endpoint paths. Enabled by default. |
 | `--system` | Use system endpoint paths. |
-| `--pricing-file <path>` | Pricing overrides file for the cost estimate. Same file as [`beacon token-usage`](/cli/token-usage). |
+| `--pricing-file <path>` | Pricing overrides file for the cost estimate. Same file as [`beacon token-usage`](/cli/token-usage). A file named here must be valid; an invalid default overrides file is ignored and costs are estimated from the built-in catalog. |
 
 `{findings}` prints `0`. Threat findings stay in [`beacon scan`](/cli/scan); this command does not run the rules.
 
@@ -82,7 +82,7 @@ If the command cannot read the log, it prints `◆ beacon` and exits 0. A status
 - **Session cost** is that session's effective cost, from the whole log.
 - **Today** is effective cost since local midnight, across every agent, and the count of agents that contributed.
 - **Cache** is the session's cache reads divided by input plus cache reads plus cache writes.
-- **Context** is the session's latest context fill, when the model's window is known.
+- **Context** is the session's latest context fill for the model the agent says it is running, when the model's window is known. Requests of other models in the same session, such as Claude Code's background Haiku calls and subagents, do not replace it; with no request of that model logged, it is the session's latest fill of any model.
 
 The command keeps a small cache under the endpoint directory and reads only the lines appended since last time. A rotated or truncated log is read again from the start.
 
