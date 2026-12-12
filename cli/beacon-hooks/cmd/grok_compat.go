@@ -46,11 +46,12 @@ func runsUnderGrok(input map[string]interface{}) bool {
 // `cursor_hook_entries` feature is on (off by default; Grok Build 2.0.15's hooks guide). It gives an
 // entry the input Cursor's own shell executor sends, `hook_event_name` "preToolUse" and no camelCase
 // copies, so runsUnderGrok's payload witness is never there. Grok's runner still sets
-// GROK_HOOK_EVENT on the entry's process. The payload cannot tell this run from Cursor's own, since
-// Grok sends Cursor's shape on purpose, so the witnesses are that the payload is Cursor's spelling
-// of the event GROK_HOOK_EVENT names, which is the one event Grok runs entries for. The
-// environment is the stronger half here than for the Claude Code hook: Cursor's hooks.json gives an
-// entry no `env`, so no project setting reaches the environment Cursor starts this hook with.
+// GROK_HOOK_EVENT on the entry's process, but that alone proves nothing: Cursor itself, or
+// cursor-agent, can inherit the variable (from a Grok hook subprocess, or a Claude Code project's
+// `env` block reaching its Bash tool), and a run read as Grok's records nothing and asks no policy
+// provider. So the payload must also carry what Grok's executor fills in and Cursor's does not:
+// Grok sends `generation_id` and `model` empty, where Cursor sends a generation id on every hook.
+// When the shape is not Grok's the run is recorded, a possible duplicate rather than a lost call.
 func grokRunsCursorEntry(input map[string]interface{}) bool {
 	if strings.TrimSpace(os.Getenv("GROK_HOOK_EVENT")) != "pre_tool_use" {
 		return false
@@ -59,7 +60,15 @@ func grokRunsCursorEntry(input map[string]interface{}) bool {
 		return false
 	}
 	event, _ := input["hook_event_name"].(string)
-	return strings.TrimSpace(event) == "preToolUse"
+	if strings.TrimSpace(event) != "preToolUse" {
+		return false
+	}
+	for _, key := range []string{"generation_id", "model"} {
+		if value, ok := input[key].(string); !ok || value != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // grokHomeDir is the Grok Build home whose hooks/ directory holds the user-level hook files:

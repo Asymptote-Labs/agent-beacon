@@ -390,6 +390,30 @@ func grokCursorEntryPayload(command string) map[string]interface{} {
 	}
 }
 
+// cursorOwnPreToolPayload is Cursor's own preToolUse input: unlike Grok's run of the entry, it
+// names the generation and model.
+func cursorOwnPreToolPayload(command string) map[string]interface{} {
+	payload := grokCursorEntryPayload(command)
+	payload["generation_id"] = "gen-1"
+	payload["model"] = "claude-sonnet-4-5"
+	return payload
+}
+
+// A Cursor session whose environment inherited GROK_HOOK_EVENT=pre_tool_use, with Beacon's Grok
+// hooks installed, still records its calls and asks the policy provider.
+func TestCursorOwnRunWithInheritedGrokEnvIsRecorded(t *testing.T) {
+	_, grokHome := setupGrokCompatRun(t, "cursor", "pre-tool", "PreToolUse")
+	writeGrokHookFile(t, filepath.Join(grokHome, "hooks"), map[string]string{"PreToolUse": beaconGrokHook("pre-tool")})
+	logPath := os.Getenv("BEACON_ENDPOINT_LOG")
+	runHookWithInput(t, runPreTool, cursorOwnPreToolPayload("echo hi"))
+	if duplicateGrokRun {
+		t.Fatal("Cursor's own run was read as a duplicate Grok run")
+	}
+	if n := countEndpointEvents(t, logPath); n == 0 {
+		t.Fatal("Cursor's own run wrote no events")
+	}
+}
+
 // Grok Build runs Beacon's Cursor preToolUse entry when its cursor_hook_entries feature is on,
 // with Cursor's input and no hookEventName. With Beacon's Grok hooks installed, that run is a
 // second record of the call, under cursor, and a second policy question, so it steps aside.
@@ -419,6 +443,7 @@ func TestGrokRunsCursorEntryNeedsGroksEventAndCursorsShape(t *testing.T) {
 		"another grok event":            {"post_tool_use", grokCursorEntryPayload("echo hi"), false},
 		"grok's own payload shape":      {"pre_tool_use", grokPayload("PreToolUse", "g", nil), false},
 		"cursor payload for other step": {"pre_tool_use", map[string]interface{}{"hook_event_name": "beforeShellExecution"}, false},
+		"cursor's own run inherits env": {"pre_tool_use", cursorOwnPreToolPayload("echo hi"), false},
 		"nil payload":                   {"pre_tool_use", nil, false},
 	} {
 		t.Setenv("GROK_HOOK_EVENT", tc.env)
