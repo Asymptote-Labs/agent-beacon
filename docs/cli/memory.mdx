@@ -330,15 +330,30 @@ MCP memory tools return, for harnesses and scripts without MCP:
 ```bash
 beacon memory list
 beacon memory list -q "package smoke" --kind workflow --json
+beacon memory list -q "package smoke" --match all
 beacon memory list --tag ci --tag macos
 beacon memory show <memory-id>
 ```
 
-`-q` matches every term against the memory ID, title, body, kind, applicability, and tags. It
-leaves out the default applicability sentence and the `beacon` tag Beacon adds when none were
-given, which nearly every memory carries. `--tag` keeps only memory carrying every listed tag;
-repeat it or comma-separate (`--tag ci,macos`). Tags compare case-insensitively, and `--limit`
-and `--page` count only matching memory.
+`-q` uses ranked any-term matching across the title, body, kind, applicability, and tags; recency
+breaks equal-relevance ties. Terms of at least three characters match word prefixes, so `dash`
+finds `dashboard`, while shorter terms match exact tokens. A whole-query memory ID or ID prefix
+also matches. Query operators cannot become FTS syntax, and punctuation only separates indexed
+terms; a query with no indexable letters or numbers falls back to literal legacy substring
+matching. CJK and Thai terms also get a substring fallback so an inner word can match an unbroken
+indexed token. Pass `--match all` for the earlier behavior, where every whitespace-delimited
+term must occur as a substring. The local MCP memory tools expose the same choice as `match`, and
+the dashboard accepts it in the Memory query. Beacon leaves out the default applicability sentence
+and the `beacon` tag it adds when none were given, which nearly every memory carries. `--tag`
+keeps only memory carrying every listed tag; repeat it or comma-separate (`--tag ci,macos`). Tags
+compare case-insensitively, and `--limit` and `--page` count only matching memory.
+
+Beacon creates and backfills the FTS5 table and its three synchronization triggers atomically on
+the first write to a store that lacks the complete object set. That object set, rather than a
+`user_version` bump, marks this additive migration complete. Read-only CLI, dashboard, and local
+MCP reads never create or migrate `memory.db`; until the first write builds the index, queries use
+the earlier all-term substring behavior.
+
 Superseded memory is not listed, and `memory show` on one exits non-zero with an error
 naming the memory that replaced it. Superseding a candidate whose memory was since edited or
 updated supersedes the latest version of that memory, and a replacement that is a version of the
