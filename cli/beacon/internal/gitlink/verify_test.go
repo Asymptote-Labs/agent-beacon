@@ -90,6 +90,12 @@ func TestVerifySessionVerdictsAndWorkingDirectories(t *testing.T) {
 		{"bash -lc script fails", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "bash -lc 'go test ./...'", &exit1)}, VerifyFail, "failed"},
 		{"bash -lc pipeline is not attributable", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "bash -lc 'go test ./... | tee out'", &exit0)}, VerifyUnverified, "exit code not attributable"},
 		{"bash script with arguments is not unwrapped", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "bash -c 'go test ./...' x y", &exit0)}, VerifyUnverified, "exit code not attributable"},
+		{"edit then test in one line passes", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "sed -i s/a/b/ main.go && go test ./...", &exit0)}, VerifyPass, "passed"},
+		{"edit then test in one bash -lc passes", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "bash -lc 'gofmt -w main.go && go test ./...'", &exit0)}, VerifyPass, "passed"},
+		{"edit then test after semicolon is not attributable", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "sed -i s/a/b/ main.go ; go test ./...", &exit1)}, VerifyUnverified, "exit code not attributable"},
+		{"test then edit in one line is unverified", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "go test ./... && sed -i s/a/b/ main.go", &exit0)}, VerifyUnverified, "no test"},
+		{"test then edit after earlier pass is unverified", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "go test ./...", &exit0), verifyCommand(base.Add(2*time.Second), repo.Root, "go test ./... && sed -i s/a/b/ main.go", &exit0)}, VerifyUnverified, "no test"},
+		{"write elsewhere at the same time is not ordered", []schema.Event{write, verifyCommand(base, repo.Root, "sed -i s/a/b/ main.go && go test ./...", &exit0)}, VerifyUnverified, "no test"},
 		{"isolated cd keeps event cwd", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "go test ./...", &exit0), verifyCommand(base.Add(2*time.Second), repo.Root, "(cd web && npm ci) && go test ./...", &exit1)}, VerifyUnverified, "exit code not attributable"},
 	}
 	for _, tc := range tests {

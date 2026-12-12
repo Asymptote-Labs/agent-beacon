@@ -66,14 +66,15 @@ type parsedTest struct {
 	dirChanged   bool
 	attributable bool
 	onlyCommand  bool
+	// offset is the command's position in the line (in its script, for a lone `bash -c`), and
+	// top is set when the command is neither nested nor handed on, so offset can be compared
+	// with another top-level command's.
+	offset int
+	top    bool
 }
 
 func parsedTestCommands(line string, custom []string) []parsedTest {
-	if script, ok := shellScript(line); ok {
-		// bash's exit status is its script's, so a lone `bash -lc '...'` (how Codex records every
-		// command) is judged by the same rules as the script run directly.
-		return parsedTestCommands(script, custom)
-	}
+	line = judgedLine(line)
 	parsed := shellcmd.Read(line)
 	last := -1
 	for i := range parsed.Commands {
@@ -95,10 +96,58 @@ func parsedTestCommands(line string, custom []string) []parsedTest {
 			out = append(out, parsedTest{
 				words: words, cwd: cwd, dirChanged: command.DirChanged(),
 				attributable: attributable, onlyCommand: attributable && onlyCommand,
+				offset: command.Offset, top: !command.Nested && !command.InScript,
 			})
 		}
 	}
 	return out
+}
+
+// judgedLine is the text a command line is judged by: bash's exit status is its script's, so a
+// lone `bash -lc '...'` (how Codex records every command) is judged as the script run directly.
+func judgedLine(line string) string {
+	if script, ok := shellScript(line); ok {
+		return script
+	}
+	return line
+}
+
+// lastLineWrite returns the offset, in judgedLine's text, of the last command in a shell event's
+// line that writes a file wanted reports true for. It reports false when the event has no command
+// line, writes no wanted file from it, or also writes one some other way (a file block, a patch),
+// or when a writing command is nested or handed on, since none of those can be ordered against a
+// test in the same line.
+func lastLineWrite(event schema.Event, wanted func(string) bool) (int, bool) {
+	if event.Command == nil || event.Command.Command == "" {
+		return 0, false
+	}
+	if event.File != nil && event.File.Path != "" && asymptoteobserve.EventWroteFile(&event) && wanted(event.File.Path) {
+		return 0, false
+	}
+	if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil {
+		for _, path := range patchPathsIn(event.GenAI.Tool.Call.Arguments) {
+			if wanted(path) {
+				return 0, false
+			}
+		}
+	}
+	commands, err := shellcmd.Parse(judgedLine(event.Command.Command))
+	if err != nil {
+		return 0, false
+	}
+	last, found := 0, false
+	for _, command := range commands {
+		for _, effect := range command.FileEffects() {
+			if command.AfterCD && !filepath.IsAbs(effect.Path) || !wanted(effect.Path) {
+				continue
+			}
+			if command.Nested || command.InScript {
+				return 0, false
+			}
+			last, found = max(last, command.Offset), true
+		}
+	}
+	return last, found
 }
 
 // shellScript returns the script of a line that is exactly one shell running one literal -c
@@ -315,7 +364,11 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 			break
 		}
 	}
-	for _, event := range events {
+	// When the last write to a changed file is a shell line's, a test later in that same line ran
+	// after it even though both share the event's time: lastWriteEvent is that event's index and
+	// lastWriteOffset the position of its last writing command, or lastWriteEvent is -1.
+	lastWriteEvent, lastWriteOffset := -1, 0
+	for i, event := range events {
 		if asymptoteobserve.IsBeaconOnlyAction(event.Event.Action) {
 			continue
 		}
@@ -330,10 +383,24 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 				cwd = event.Session.WorkingDirectory
 			}
 		}
+		changes := func(path string) bool {
+			rel, ok := repo.RelPath(path, cwd)
+			return ok && wanted[filepath.ToSlash(rel)]
+		}
+		writesChanged := false
 		for _, path := range paths {
-			if rel, ok := repo.RelPath(path, cwd); ok && wanted[filepath.ToSlash(rel)] && at.After(lastFileWrite) {
-				lastFileWrite = at
+			writesChanged = writesChanged || changes(path)
+		}
+		switch {
+		case writesChanged && at.After(lastFileWrite):
+			lastFileWrite = at
+			lastWriteEvent = -1
+			if offset, ok := lastLineWrite(event, changes); ok {
+				lastWriteEvent, lastWriteOffset = i, offset
 			}
+		case writesChanged && at.Equal(lastFileWrite):
+			// Two writes at one time cannot be ordered against a test in either.
+			lastWriteEvent = -1
 		}
 		if len(paths) == 0 && eventRecordsWrite(event) && at.After(lastPathlessWrite) {
 			lastPathlessWrite = at
@@ -350,7 +417,7 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 		return result
 	}
 	exitAttributable, testFailed := false, false
-	for _, event := range events {
+	for i, event := range events {
 		// A harness that logs a failed shell call as tool.failed keeps its command block, so a
 		// failing test run there counts as one exactly as a command.executed would.
 		failed := event.Event.Action == "tool.failed"
@@ -358,7 +425,8 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 			continue
 		}
 		at, err := schema.ParseTimestamp(event.Timestamp)
-		if err != nil || !at.After(baseline) || !within(at) {
+		sameLine := !fallback && i == lastWriteEvent
+		if err != nil || !at.After(baseline) && !sameLine || !within(at) {
 			continue
 		}
 		matches := parsedTestCommands(event.Command.Command, custom)
@@ -366,6 +434,9 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 			continue
 		}
 		for _, match := range matches {
+			if sameLine && (!match.top || match.offset <= lastWriteOffset) {
+				continue
+			}
 			if commandEventInsideRepo(repo, event, match.cwd, match.dirChanged, sessionCWD) && (result.Test == nil || !at.Before(result.Test.At)) {
 				exit := event.Command.ExitCode
 				exitAttributable = match.attributable && (match.onlyCommand || exit != nil && *exit == 0)

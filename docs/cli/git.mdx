@@ -267,7 +267,8 @@ subcommand, while custom-glob matching skips that command conservatively.
 
 For each linked session, Beacon finds its last recorded write to a file changed by the commit,
 then considers test commands recorded after that write whose working directory is the repository
-root or a directory below it. Writes and tests after the commit's committer time are ignored, so
+root or a directory below it. When that write is a shell line's, a test later in the same line
+counts too (`sed -i ... main.go && go test ./...`); one before the write does not. Writes and tests after the commit's committer time are ignored, so
 later work in the same session cannot change an earlier commit's verdict. Committer time has
 one-second precision, so events within that second still count. A write by the same command line
 that ran `git commit` (for example `sed -i ... && git commit -am fix`) counts even though it is
