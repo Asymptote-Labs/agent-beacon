@@ -15,6 +15,7 @@ beacon git link [<commit>] [flags]
 beacon git notes [<revision>] [flags]
 beacon git notes push [<remote>] [flags]
 beacon git notes fetch [<remote>] [flags]
+beacon git pr-summary [<base>..<head>] [flags]
 ```
 
 `beacon git setup` installs hooks so every new commit in the repository is linked as it is made. `beacon git link` links one commit by hand, which is also how to link commits made before setup.
@@ -213,6 +214,51 @@ spend information.
 | `--no-cost` | Hide the cost and token column in text output |
 | `-C`, `--cwd <dir>` | Repository to operate on |
 | `--json` | Print commits and their links (with `url` when present), plus `cost_usd`, `cost_source`, `tokens` and `unpriced_tokens`, as JSON |
+
+## PR summaries
+
+`beacon git pr-summary` builds a pull request description from the sessions linked to the commits
+in a range. With no range, it uses the merge base of `HEAD` and the repository's default branch
+through `HEAD`:
+
+```bash
+beacon git pr-summary
+beacon git pr-summary origin/main..HEAD
+beacon git pr-summary | gh pr edit --body-file -
+```
+
+The Markdown output has a session table followed by the first prompt from each session, verification
+commands, and files the sessions changed. It is assembled from records: the command does not ask an
+LLM to summarize anything. It reads local and fetched Beacon git notes, so links fetched with
+`beacon git notes fetch` are included. A link whose session is not in this machine's runtime log
+stays in the table, using its session id as the title; Beacon does not fetch session content from a
+share URL.
+
+Prompts and commands pass through the same event sanitization and secret redaction as `beacon share`
+before they are printed. File events are filtered to paths inside the repository, but paths are not
+secret-redacted. Prompts are shortened to one line by default. Cost is the
+session's effective cost in the linked commits' disjoint attribution windows, using the same runtime
+records, pricing catalog, and local pricing overrides as `beacon git notes` and `beacon token-usage`.
+Nothing is uploaded.
+
+Verification command detection parses each sanitized command line with Beacon's threat-rules command
+parser rather than trusting quoted words in the raw text. The small
+allowlist is: `go test|build|vet`; npm, pnpm, yarn, or bun `test|check|lint|build` (directly or through
+`run`); `pytest` and `python -m pytest`; Cargo `test|build|check|clippy`; Make
+`test|check|lint|build|vet`; Maven or Gradle `test|verify|check|build|package`; and `cmake --build`.
+Quoted text such as `echo "go test ./..."` therefore does not count as a verification run.
+
+| Flag | Description |
+|------|-------------|
+| `--format markdown\|json` | Print the default Markdown template or the versioned `beacon.git.pr-summary/v1` JSON shape |
+| `--no-cost` | Do not read or print cost and token attribution |
+| `--prompts first\|all` | Include the first prompt from each session (default), or every recorded prompt |
+| `--full-prompts` | Keep prompt line breaks; without it, each included prompt is one line |
+| `--log-path <path>` | Runtime JSONL log to read (default the local runtime log) |
+| `-C`, `--cwd <dir>` | Repository to operate on |
+
+See [Comment a PR summary from GitHub Actions](/sharing/github-actions-pr-summary) for a workflow
+that fetches shared notes and updates a pull request comment.
 
 ## Runtime log events
 
