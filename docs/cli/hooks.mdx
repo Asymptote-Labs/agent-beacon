@@ -318,7 +318,7 @@ beacon endpoint hooks status --harness cursor --level project
 
 ## beacon endpoint hooks uninstall
 
-`beacon endpoint hooks uninstall` removes Beacon hook entries for supported harnesses. Existing non-Beacon hooks are preserved.
+`beacon endpoint hooks uninstall` removes Beacon hook entries for supported harnesses. Existing non-Beacon hooks are preserved. Without `--harness` it acts on Cursor only; use `--all` to remove every supported harness's hooks.
 
 ```bash title="Remove runtime hooks"
 beacon endpoint hooks uninstall --harness cursor
