@@ -72,8 +72,8 @@ func TestHeldBodiesAreBoundedPerAccount(t *testing.T) {
 		}
 
 		// The first request sends 40 KiB and stalls, sending a little more now and then so the
-		// hold's idle timeout does not end it: the hold has taken the account's 96 KiB (it
-		// reserves 32 KiB ahead of what it reads), so no 32 KiB is left for another.
+		// hold's idle timeout does not end it: it declares no length, so its hold reserved all
+		// the account's 96 KiB before reading any of it, and nothing is left for another.
 		pr, pw := io.Pipe()
 		first := make(chan int, 1)
 		go func() { code, _ := post(e.client(h2, e.proxyCA), pr); first <- code }()
@@ -230,4 +230,76 @@ func TestConnectionsAreBoundedPerAccount(t *testing.T) {
 			t.Fatalf("closing a connection did not free its place: %d", code)
 		}
 	}
+}
+
+// Large requests one account sends at once, each of which fits the account's budget alone but not
+// all together, go through one after another. A hold reserves what it will read before reading any
+// of it, so a request waiting for room keeps none: holds that had each taken part of the budget
+// once waited on one another until all of them timed out and were refused.
+func TestConcurrentLargeHoldsTakeTurns(t *testing.T) {
+	protocols(t, func(t *testing.T, h2 bool) {
+		var seen atomic.Int64
+		tap := &gateTap{upstreamSeen: &seen}
+		const size = 200 << 10
+		e := newEnvWithConfig(t, tap, func(c *proxy.Config) {
+			c.HeldBodyBudgetPerAccount = 300 << 10 // one 200 KiB body at a time, not two
+			c.HoldIdleTimeout = 3 * time.Second
+		}, "chat.test")
+		e.setPeer("501", "/Applications/Uploader.app")
+		var mu sync.Mutex
+		var received []string
+		gateUpstream(t, e, &seen, &received, &mu)
+
+		const n = 4
+		app := e.client(h2, e.proxyCA)
+		codes := make(chan int, n)
+		writers := make([]*io.PipeWriter, n)
+		for i := range n {
+			pr, pw := io.Pipe()
+			writers[i] = pw
+			req, err := http.NewRequest(http.MethodPost, "https://chat.test/held", pr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ContentLength = size
+			go func() {
+				resp, err := app.Do(req)
+				if err != nil {
+					t.Error(err)
+					codes <- 0
+					return
+				}
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				codes <- resp.StatusCode
+			}()
+		}
+		// Every body arrives in two halves, the second only once all first halves were offered,
+		// so the requests are held at the same time.
+		var halves sync.WaitGroup
+		for _, pw := range writers {
+			halves.Add(1)
+			go func() {
+				defer halves.Done()
+				pw.Write(bytes.Repeat([]byte("x"), size/2))
+			}()
+		}
+		time.Sleep(200 * time.Millisecond)
+		for _, pw := range writers {
+			go func() {
+				pw.Write(bytes.Repeat([]byte("y"), size/2))
+				pw.Close()
+			}()
+		}
+		start := time.Now()
+		for range n {
+			if code := <-codes; code != http.StatusOK {
+				t.Fatalf("a large request got %d, want every one to go through in turn", code)
+			}
+		}
+		halves.Wait()
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("the requests took %v: they waited on one another rather than taking turns", took)
+		}
+	})
 }

@@ -13,10 +13,12 @@ import (
 // memory without bound: a request a Gate holds is read whole before it is forwarded, and HTTP/2
 // lets one connection carry hundreds of them at once.
 const (
-	// DefaultHeldBodyBudget bounds the request bytes held for every Gate at once.
-	DefaultHeldBodyBudget = 64 << 20
-	// DefaultHeldBodyBudgetPerAccount bounds the request bytes held for one account's connections.
-	DefaultHeldBodyBudgetPerAccount = 16 << 20
+	// DefaultHeldBodyBudgetPerAccount bounds the request bytes held for one account's connections:
+	// room for four bodies of the largest size a Gate checks held at once (maxHold), so four large
+	// uploads from one app go through together.
+	DefaultHeldBodyBudgetPerAccount = 4 * maxHold
+	// DefaultHeldBodyBudget bounds the request bytes held for every Gate at once: four accounts'.
+	DefaultHeldBodyBudget = 4 * DefaultHeldBodyBudgetPerAccount
 	// DefaultHoldIdleTimeout is how long the proxy waits for the next piece of a request body it is
 	// holding. An app sends a request to a proxy on its own machine at once; one that stalls is
 	// answered with an error.
@@ -24,8 +26,12 @@ const (
 	// DefaultMaxConnsPerAccount bounds the connections one account has open through the proxy.
 	DefaultMaxConnsPerAccount = 128
 
-	// holdChunk is how much of a held body is read, and taken from the budget, at a time.
+	// holdChunk is how much of a held body is read at a time, and how much more a body that runs
+	// past what it reserved takes at a time.
 	holdChunk = 32 << 10
+	// maxHold is the most a hold reads, and so reserves: MaxHeldBody, and one byte that shows the
+	// body goes on past it.
+	maxHold = MaxHeldBody + 1
 	// limitWarnEvery spaces the warnings a limit logs, so an account hitting one cannot flood the log.
 	limitWarnEvery = time.Minute
 )
@@ -76,6 +82,10 @@ func (b *heldBudget) take(ctx context.Context, account string, n int64, wait tim
 		}
 	}
 }
+
+// limit is the most one account can ever hold at once: a reservation larger than that would wait
+// for room that never comes.
+func (b *heldBudget) limit() int64 { return min(b.total, b.perAccount) }
 
 // give returns n bytes account reserved.
 func (b *heldBudget) give(account string, n int64) {

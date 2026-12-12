@@ -70,10 +70,12 @@ stdout.
   conversation as the session. Never headers, cookies or whole bodies. Writing happens apart from
   the relay, so a slow disk drops events rather than slowing apps down.
 - **What one account can make it hold.** Any account can connect, and the daemon runs as root,
-  so a request body held for a Gate counts against a budget per account and in all (16 MiB and
-  64 MiB; past it the request waits for room up to the hold's idle timeout and is otherwise
-  answered 503, never forwarded unchecked, so one account cannot push others' prompts past a
-  policy), a held body
+  so a request body held for a Gate counts against a budget per account and in all (room for
+  four of the largest checked bodies per account, about 16 MiB, and four accounts' in all; a
+  hold reserves its whole size before reading any of it, so requests never wait on one another
+  while each keeps part of the budget; past it the request waits for room up to the hold's idle
+  timeout and is otherwise answered 503, never forwarded unchecked, so one account cannot push
+  others' prompts past a policy), a held body
   that stalls for 30 seconds ends its request, and an account may have at most 128 connections
   open through the proxy (`proxy/limits.go`).
 - **Its port.** Installed, launchd binds the port as root and holds it for as long as the job is

@@ -201,6 +201,13 @@ func (t *tapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // the hold's idle timeout for room and otherwise ends with ErrHoldBudget, never unchecked: one
 // account filling the budget must not let any request past a policy. A body whose next piece does
 // not arrive within the hold's idle timeout ends the request with an error.
+//
+// A hold reserves what it will read before it reads any of it, and only then waits: its declared
+// length and a byte to read the end, or maxHold when the length is not declared, never more than
+// the budget can ever give one account. No request waits while it keeps part of the budget, so
+// requests that each hold part of it can never wait on one another until all of them time out. A
+// body that runs past what it reserved (a length the budget cut short) takes more only when room
+// is free at once, and otherwise ends with ErrHoldBudget.
 func (t *tapTransport) hold(req *http.Request, gate Gate, g *guardedFlow, account string) (*http.Response, error) {
 	var held []byte
 	release := func() {}
@@ -217,17 +224,29 @@ func (t *tapTransport) hold(req *http.Request, gate Gate, g *guardedFlow, accoun
 		var chunk [holdChunk]byte
 		overBudget := false
 		var err error
-		for len(held) <= MaxHeldBody {
-			if int64(len(held))+holdChunk > reserved {
-				if !t.p.held.take(req.Context(), account, holdChunk, t.p.holdIdle) {
+		whole := int64(maxHold)
+		if req.ContentLength >= 0 {
+			whole = min(whole, req.ContentLength+1)
+		}
+		whole = min(whole, t.p.held.limit())
+		if t.p.held.take(req.Context(), account, whole, t.p.holdIdle) {
+			reserved = whole
+		} else {
+			overBudget = true
+		}
+		for !overBudget && len(held) <= MaxHeldBody {
+			want := min(holdChunk, maxHold-len(held))
+			if room := reserved - int64(len(held)); room <= 0 {
+				if !t.p.held.take(req.Context(), account, holdChunk, 0) {
 					overBudget = true
 					break
 				}
 				reserved += holdChunk
+			} else {
+				want = min(want, int(room))
 			}
 			setDeadline(time.Now().Add(t.p.holdIdle))
 			var n int
-			want := min(holdChunk, MaxHeldBody+1-len(held))
 			n, err = req.Body.Read(chunk[:want])
 			held = append(held, chunk[:n]...)
 			if err != nil {
