@@ -13,6 +13,9 @@ import (
 // TestMain keeps the active-session record every endpoint event updates out of the real home
 // directory; tests that check it point BEACON_ACTIVE_SESSIONS_FILE somewhere of their own.
 func TestMain(m *testing.M) {
+	if mode := os.Getenv(fakeMemoryCLIEnv); mode != "" {
+		os.Exit(fakeMemoryCLI(mode, os.Args[1:]))
+	}
 	dir, err := os.MkdirTemp("", "beacon-hooks-active-")
 	if err != nil {
 		panic(err)
@@ -21,6 +24,9 @@ func TestMain(m *testing.M) {
 	// Auto-share is off unless a test turns it on in a settings file of its own.
 	settingsPath := filepath.Join(dir, "share-settings.json")
 	logging.ShareSettingsPath = func() string { return settingsPath }
+	// Memory injection is off unless a test turns it on in a settings file of its own.
+	injectPath := filepath.Join(dir, "memory-inject.json")
+	memoryInjectSettingsPath = func() string { return injectPath }
 	// Never send to a real collector's ingest socket, which a developer's restricted-mode machine
 	// has.
 	logging.EndpointIngest = localingest.Deliverer{

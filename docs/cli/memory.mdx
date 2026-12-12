@@ -14,8 +14,9 @@ The commands are grouped by resource:
 - `beacon memory evaluations run|list|show`
 - `beacon memory candidates list|show|create|from-findings|approve|reject|supersede`
 - `beacon memory skills preview|install|list`
+- `beacon memory inject enable|disable|status`
 
-All subcommands accept the common endpoint and project-scope flags:
+The commands accept the common endpoint and project-scope flags ([`inject`](#add-memory-to-new-sessions) takes fewer):
 
 | Flag | Description |
 |------|-------------|
@@ -514,6 +515,50 @@ Sessions forwarded to Beacon Cloud can go through the same review over
 [Beacon Cloud MCP](/deployment/managed-mcp#memory), which keeps its own candidates and
 approved memory, separate from this local store. See
 [Memory in Beacon Cloud](/concepts/cross-harness-memory#memory-in-beacon-cloud).
+
+## Add memory to new sessions
+
+Agents only see approved memory when they ask for it. `beacon memory inject` makes Beacon's
+SessionStart hook list it at the start of every session instead. It is off by default:
+
+```bash
+beacon memory inject enable --project .   # this project
+beacon memory inject enable               # every project
+beacon memory inject status               # what a session started here gets
+beacon memory inject disable              # off everywhere; --project <path> for one project
+```
+
+The block lists the title, kind, applicability and ID of the project's approved memories, most
+recently updated first, and tells the agent to read one in full with `get_memory` or
+`beacon memory show <id>`:
+
+```text
+Beacon project memory: lessons from earlier agent sessions that a person approved for this project. [...]
+- [gotcha] Build the hooks binary before running the CLI tests | applies: before go test in cli/beacon (memory_9c9e…)
+```
+
+- **Which memories:** only approved ones for the session's project, never superseded or retired
+  ones. Every clone and worktree of a repository is one project. A choice made for a project
+  with `--project` wins over the setting for every project.
+- **Limits:** at most 20 memories and 4 KiB. When there are more, the block says how to search
+  them. The hook waits at most a second, and on any failure the session starts without the block.
+- **Local and read-only:** the hook reads `memory.db` only. It never creates or changes the store
+  and makes no network request.
+
+`enable` records the path of the `beacon` that ran it and one memory store for every project in
+`~/.beacon/endpoint/memory-inject.json`. The first `enable` records the store `--user` (the
+default), `--system` or `--log-path` selects; a later one keeps it unless one of those flags is
+given, so turning on a single project never moves the others to another store. Run `enable` again
+if the `beacon` moves, with a store flag if the store does. The hook adds only a block that this
+command prints, so an older `beacon` at the recorded path adds nothing rather than its help text.
+
+Adding to a session's context is decided for each runtime:
+
+| Runtime | Added | Why |
+|---------|-------|-----|
+| Claude Code | When a session starts, is cleared or is compacted | Its SessionStart hook accepts `additionalContext`. A resumed session already has the block |
+| Codex CLI | When a session starts, is cleared or is compacted | Same. A resumed or forked session already has the block |
+| Every other runtime | Never | Beacon writes nothing into their context, including when they run Beacon's Claude Code hook |
 
 ## Network boundary
 
