@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"net"
 	"net/http"
@@ -907,10 +908,44 @@ func TestListenAndServeReportsAddressInUse(t *testing.T) {
 	if err == nil {
 		t.Fatal("ListenAndServe succeeded on an occupied address")
 	}
-	if !strings.Contains(err.Error(), "another dashboard is probably running") {
-		t.Errorf("error = %q, want it to say another dashboard is probably running", err)
+	if !strings.Contains(err.Error(), "another program holds it") {
+		t.Errorf("error = %q, want it to say another program holds the address", err)
 	}
-	if !strings.Contains(err.Error(), "--addr 127.0.0.1:0") {
-		t.Errorf("error = %q, want it to suggest --addr 127.0.0.1:0", err)
+	if !strings.Contains(err.Error(), "leave out --addr") {
+		t.Errorf("error = %q, want it to suggest leaving out --addr", err)
+	}
+}
+
+// A fixed default port let another local account that held it earlier leave a service worker for
+// that origin in the person's browser, which then saw the launch URL and its secret. Every launch
+// without --addr gets a port the system chooses, so two launches do not share an origin.
+func TestDefaultAddrIsAFreshPortPerLaunch(t *testing.T) {
+	if _, port, err := net.SplitHostPort(DefaultAddr); err != nil || port != "0" {
+		t.Fatalf("DefaultAddr = %q, want a loopback address with port 0", DefaultAddr)
+	}
+	if err := ValidateLoopbackAddr(DefaultAddr); err != nil {
+		t.Fatal(err)
+	}
+	launch := func() string {
+		bound := make(chan string, 1)
+		errStop := errors.New("stop after bind")
+		err := ListenAndServe(Options{
+			Token:   "test-token",
+			LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"),
+			Ready: func(addr net.Addr) error {
+				bound <- addr.String()
+				return errStop
+			},
+		})
+		if !errors.Is(err, errStop) {
+			t.Fatalf("ListenAndServe = %v", err)
+		}
+		return <-bound
+	}
+	for _, addr := range []string{launch(), launch()} {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil || host != "127.0.0.1" || port == "0" || port == "8765" {
+			t.Fatalf("bound %q, want 127.0.0.1 on a system-chosen port", addr)
+		}
 	}
 }
