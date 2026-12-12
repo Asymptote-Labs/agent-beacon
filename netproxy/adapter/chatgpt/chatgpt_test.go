@@ -384,6 +384,36 @@ func TestARefusedPromptIsAnsweredAndRecorded(t *testing.T) {
 	}
 }
 
+func TestImagePromptsGoThroughPolicyWithOnlyTheirCaption(t *testing.T) {
+	for _, caption := range []string{"", "What is in this picture?"} {
+		f := newFixture(denyAll{})
+		turn := basic
+		turn.Image, turn.Prompt = true, caption
+		answer := f.stream(t, sendURL, "501", chatgptfake.SendRequest(turn), "", nil, nil)
+		if answer == nil || answer.StatusCode != http.StatusForbidden {
+			t.Fatalf("caption %q: answer %+v", caption, answer)
+		}
+		prompts, replies, un := f.sink.snapshot()
+		if len(prompts) != 1 || prompts[0].Text != caption || len(replies) != 0 || len(un) != 0 {
+			t.Fatalf("caption %q: prompts %+v replies %+v unrecorded %v", caption, prompts, replies, un)
+		}
+	}
+}
+
+func TestNoPromptWithoutUserTextOrImage(t *testing.T) {
+	for _, req := range []string{
+		`{"messages":[{"role":"user","id":"empty","content":{"parts":[""]}}]}`,
+		`{"messages":[{"role":"user","content":{"parts":[{"content_type":"image_asset_pointer"}]}}]}`,
+		`{"messages":[{"role":"assistant","content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"file-service://fake"}]}}]}`,
+	} {
+		f := newFixture(nil)
+		f.stream(t, sendURL, "501", []byte(req), "", []byte(chatgptfake.Stream(basic)), nil)
+		if prompts, replies, _ := f.sink.snapshot(); len(prompts)+len(replies) != 0 {
+			t.Fatalf("%s: prompts %+v replies %+v", req, prompts, replies)
+		}
+	}
+}
+
 func TestUnreadableTrafficIsReportedUnrecorded(t *testing.T) {
 	f := newFixture(nil)
 	f.a.Open(f.exchange(http.MethodPost, sendURL, "501", safari)).(proxy.Gate).Check([]byte("{not json"))

@@ -383,11 +383,11 @@ func toolName(recipient string) string {
 	return recipient
 }
 
-// promptOf is the text and id of the last user message of a send request.
-func promptOf(body map[string]any) (text, id string) {
+// promptOf reads the last user message. An image counts as a prompt even without a caption.
+func promptOf(body map[string]any) (text, id string, ok bool) {
 	msgs, _ := body["messages"].([]any)
-	for _, x := range msgs {
-		m, _ := x.(map[string]any)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m, _ := msgs[i].(map[string]any)
 		if m == nil {
 			continue
 		}
@@ -398,14 +398,15 @@ func promptOf(body map[string]any) (text, id string) {
 		if role != "" && role != "user" {
 			continue
 		}
-		text, id = partsText(m["content"]), str(m["id"])
+		text, image := promptContent(m["content"])
+		return text, str(m["id"]), text != "" || image
 	}
-	return text, id
+	return "", "", false
 }
 
-func partsText(content any) string {
+func promptContent(content any) (text string, image bool) {
 	if s, ok := content.(string); ok {
-		return s
+		return s, false
 	}
 	parts, _ := dig(content, "parts").([]any)
 	var b strings.Builder
@@ -414,10 +415,13 @@ func partsText(content any) string {
 		case string:
 			b.WriteString(v)
 		case map[string]any:
+			if str(v["content_type"]) == "image_asset_pointer" && str(v["asset_pointer"]) != "" {
+				image = true
+			}
 			b.WriteString(str(v["text"]))
 		}
 	}
-	return b.String()
+	return b.String(), image
 }
 
 // finishedAnswer is the answer of a conversation's newest turn, from the conversation as JSON,
