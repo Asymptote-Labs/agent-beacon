@@ -58,6 +58,9 @@ type TraceQuery struct {
 	AroundEvent int
 	Before      int
 	After       int
+	// Set flags distinguish an explicitly requested zero from the default.
+	BeforeSet bool
+	AfterSet  bool
 }
 
 // traceAggregate is one projected trace as the JSONL scan answers from it: its finished summary
@@ -385,6 +388,41 @@ func ShowTrace(path, id string, query TraceQuery) (TraceShowResultV1, bool, erro
 	return resp, true, nil
 }
 
+// ShowSessionTurn reads the projected events of one turn (promptID) for a single session, gathered
+// from every trace the session's events project to. A session captured over OTLP files its events
+// under a provider trace id (asymptoteobserve.TraceProjectionID), not session:<harness>:<id>, so its
+// reply and commands sit in traces that SessionTraceID does not name and reading one session-stamped
+// trace would miss them. Scoping the log to the session (harness and id) and folding whatever traces
+// that yields finds the turn wherever its events landed. The events are returned in time order, as a
+// single turn reads. ok is false when the log holds no event of the session; it reads the JSONL
+// directly, as blame's own scan does, so the two see the same log.
+func ShowSessionTurn(path, harness, session, promptID string) (events []TraceEventV1, ok bool, err error) {
+	result, all, err := readPhases(path, EventQuery{Session: session, Harness: harness, NoLimit: true})
+	if err != nil {
+		return nil, false, err
+	}
+	traces := traceAggregatesFromPhases(result.Events, all)
+	if len(traces) == 0 {
+		return nil, false, nil
+	}
+	for _, agg := range traces {
+		for _, event := range agg.events {
+			if event.PromptID == promptID {
+				events = append(events, event)
+			}
+		}
+	}
+	sort.SliceStable(events, func(i, j int) bool {
+		ti, _ := asymptoteobserve.ParseTimestamp(events[i].Timestamp)
+		tj, _ := asymptoteobserve.ParseTimestamp(events[j].Timestamp)
+		if !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
+		return events[i].Number < events[j].Number
+	})
+	return events, true, nil
+}
+
 func TraceBundleFromShow(show TraceShowResultV1, beaconVersion string) TraceBundleV1 {
 	return TraceBundleV1{
 		SchemaVersion: TraceSchemaVersion,
@@ -597,10 +635,10 @@ func traceShowRange(query TraceQuery, total int, numberAt func(int) int) (int, i
 // aroundContext is how many events --around-event shows on each side, 3 unless set.
 func aroundContext(query TraceQuery) (before, after int) {
 	before, after = query.Before, query.After
-	if before <= 0 {
+	if before < 0 || (before == 0 && !query.BeforeSet) {
 		before = 3
 	}
-	if after <= 0 {
+	if after < 0 || (after == 0 && !query.AfterSet) {
 		after = 3
 	}
 	return before, after
@@ -790,8 +828,12 @@ func ParseTraceQuery(r *http.Request, fallbackLimit int) TraceQuery {
 	query.Page, _ = strconv.Atoi(q.Get("page"))
 	query.Offset, _ = strconv.Atoi(q.Get("offset"))
 	query.AroundEvent, _ = strconv.Atoi(q.Get("around_event"))
-	query.Before, _ = strconv.Atoi(q.Get("before"))
-	query.After, _ = strconv.Atoi(q.Get("after"))
+	if before, err := strconv.Atoi(q.Get("before")); err == nil {
+		query.Before, query.BeforeSet = before, true
+	}
+	if after, err := strconv.Atoi(q.Get("after")); err == nil {
+		query.After, query.AfterSet = after, true
+	}
 	return query
 }
 

@@ -29,6 +29,7 @@ type tokenUsageOptions struct {
 	bucket     string
 	top        int
 	coverage   bool
+	insights   bool
 	// pricingFile names an overrides file to price with instead of the default location.
 	pricingFile string
 }
@@ -49,10 +50,11 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 	userMode := flagsUserMode(tokenUsageOpts.userMode, tokenUsageOpts.systemMode)
 	runtimeLog := lifecycle.ResolveRuntimeLog(userMode, tokenUsageOpts.logPath)
 	query := dashboard.EventQuery{
-		Session:    tokenUsageOpts.session,
-		Model:      tokenUsageOpts.model,
-		Harness:    tokenUsageOpts.harness,
-		Repository: tokenUsageOpts.repository,
+		Session:                 tokenUsageOpts.session,
+		Model:                   tokenUsageOpts.model,
+		Harness:                 tokenUsageOpts.harness,
+		Repository:              tokenUsageOpts.repository,
+		IncludeTokenCompactions: tokenUsageOpts.insights,
 	}
 	now := tokenUsageNow()
 	var err error
@@ -85,11 +87,12 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	opts := tokens.Options{
-		SessionID: tokenUsageOpts.session,
-		TopLimit:  tokenUsageOpts.top,
-		Pricer:    pricer,
-		Since:     since,
-		Until:     until,
+		SessionID:       tokenUsageOpts.session,
+		TopLimit:        tokenUsageOpts.top,
+		IncludeInsights: tokenUsageOpts.insights,
+		Pricer:          pricer,
+		Since:           since,
+		Until:           until,
 	}
 	if bucket := strings.TrimSpace(tokenUsageOpts.bucket); bucket != "" {
 		parsed, err := time.ParseDuration(bucket)
@@ -103,7 +106,15 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 	if tokenUsageOpts.jsonOutput {
 		encoder := json.NewEncoder(out)
 		encoder.SetIndent("", "  ")
+		if report.Insights != nil {
+			tokens.RenderInsightCoverage(cmd.ErrOrStderr(), report.InsightCoverage)
+			return encoder.Encode(*report.Insights)
+		}
 		return encoder.Encode(report)
+	}
+	if report.Insights != nil {
+		tokens.RenderInsights(out, *report.Insights, report.InsightCoverage)
+		return nil
 	}
 	tokens.RenderText(out, report)
 	return nil
@@ -165,4 +176,6 @@ func init() {
 	tokenUsageCmd.Flags().IntVar(&tokenUsageOpts.top, "top", 0, "Limit each grouping to the top N entries (0 keeps all)")
 	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.pricingFile, "pricing-file", "", "Pricing overrides file for the cost estimate (defaults to <endpoint>/pricing/overrides.json when present)")
 	tokenUsageCmd.Flags().BoolVar(&tokenUsageOpts.coverage, "coverage", false, "Report which runtimes contributed token telemetry instead of the usage totals")
+	tokenUsageCmd.Flags().BoolVar(&tokenUsageOpts.insights, "insights", false, "Report cache reuse and context pressure findings instead of usage totals")
+	tokenUsageCmd.MarkFlagsMutuallyExclusive("coverage", "insights")
 }

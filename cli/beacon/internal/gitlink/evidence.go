@@ -171,6 +171,10 @@ func scanLogFile(ctx context.Context, path string, repo Repo, since, until time.
 // corrupt or foreign, and is skipped rather than allowed to end the scan.
 const maxLineBytes = 4 * 1024 * 1024
 
+// WrittenPaths is writtenPaths for callers outside this package (beacon blame), so they read a
+// write exactly as attribution does.
+func WrittenPaths(event schema.Event) []string { return writtenPaths(event) }
+
 // writtenPaths returns the paths an event says were written, as recorded (absolute, or relative
 // to the session's working directory).
 //

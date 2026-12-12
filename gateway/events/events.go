@@ -579,9 +579,11 @@ func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*ob
 
 // usage is the reply's token counts as gen_ai.usage counts them: input, cache reads and cache
 // writes are disjoint. OpenAI's protocols and Gemini count cache reads inside the input
-// (asymptoteobserve.DisjointInput) and report no writes there; Anthropic counts both apart.
+// (asymptoteobserve.DisjointInput) and report no writes there; Anthropic counts both apart. A reply
+// that states no cache accounting (llm.Usage.CacheReported) gets no cache blocks: an absent count
+// is not a measured zero.
 func (b *builder) usage(u llm.Usage) *obs.GenAIUsageInfo {
-	if u == (llm.Usage{}) {
+	if u.Empty() {
 		return nil
 	}
 	input := u.InputTokens
@@ -589,12 +591,12 @@ func (b *builder) usage(u llm.Usage) *obs.GenAIUsageInfo {
 		input = obs.DisjointInput(input, u.CacheRead, 0)
 	}
 	output, read, write := u.OutputTokens, u.CacheRead, u.CacheWrite
-	return &obs.GenAIUsageInfo{
-		InputTokens:   &input,
-		OutputTokens:  &output,
-		CacheRead:     &obs.GenAIUsageCacheReadInfo{InputTokens: &read},
-		CacheCreation: obs.NewCacheCreationUsage(write, nil),
+	usage := &obs.GenAIUsageInfo{InputTokens: &input, OutputTokens: &output}
+	if u.CacheReported {
+		usage.CacheRead = &obs.GenAIUsageCacheReadInfo{InputTokens: &read}
+		usage.CacheCreation = obs.NewCacheCreationUsage(write, nil)
 	}
+	return usage
 }
 
 // target is the tool block of a bound call: its name, what it acts on, and for a target other than

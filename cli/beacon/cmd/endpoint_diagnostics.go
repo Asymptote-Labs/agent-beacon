@@ -1016,10 +1016,10 @@ func printPlannedAction(action plannedAction) {
 }
 
 func inventoryHookTargets() ([]string, error) {
-	if endpointOpts.inventoryHooks && !endpointOpts.allTargets && strings.TrimSpace(endpointOpts.hookHarnesses) == "" {
+	if endpointOpts.inventoryHooks || endpointOpts.allTargets {
 		return allHookTargetsForLevel(), nil
 	}
-	return hookTargets()
+	return canonicalHookTargets([]string{"claude", "codex", "cursor"})
 }
 
 func hookTargets() ([]string, error) {
