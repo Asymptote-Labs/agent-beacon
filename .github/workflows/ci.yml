@@ -845,6 +845,12 @@ jobs:
           sh packaging/linux/validate-vector-packs.sh \
             cli/beacon/release-vector/linux_amd64/beacon-vector \
             cli/beacon/dist/beacon_linux_amd64_v1/beacon
+      - name: Prepare the installed browser smoke
+        working-directory: netproxy
+        run: |
+          /opt/google/chrome/chrome --version
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/smoke-sites" ./internal/browsersmoke
+          echo "BEACON_SMOKE_SITES=$RUNNER_TEMP/smoke-sites" >> "$GITHUB_ENV"
       - name: Install the .deb and verify the endpoint
         env:
           BEACON_SMOKE_ARCH: amd64

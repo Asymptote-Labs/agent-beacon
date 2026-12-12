@@ -97,9 +97,9 @@ func TestProxyRefusesUserModeUnprivilegedRunsAndOtherPlatforms(t *testing.T) {
 	if _, err := runProxyCmd(t, "y\n", "enable", "--system"); err == nil || !strings.Contains(err.Error(), "elevated") {
 		t.Fatalf("unprivileged: %v", err)
 	}
-	netdGOOS = func() string { return "linux" }
+	netdGOOS = func() string { return "freebsd" }
 	if _, err := runProxyCmd(t, "y\n", "enable", "--system", "--yes"); err == nil || !strings.Contains(err.Error(), "macOS") {
-		t.Fatalf("Linux: %v", err)
+		t.Fatalf("FreeBSD: %v", err)
 	}
 	if *calls != 0 {
 		t.Fatalf("Enable ran %d times", *calls)
@@ -326,5 +326,22 @@ func TestNetdDoctorCheckOnWindows(t *testing.T) {
 	denied.Answering = false
 	if c := netdCheck(denied); c.Evidence != "netd_not_running" {
 		t.Fatalf("a daemon not answering, the SCM not asked: %+v", c)
+	}
+}
+
+func TestLinuxProxyConsent(t *testing.T) {
+	_, calls := stubNetd(t, true, true)
+	netdGOOS = func() string { return "linux" }
+	out, err := runProxyCmd(t, "n\n", "enable", "--system", "--apps", "claude")
+	if err == nil || *calls != 0 {
+		t.Fatalf("declined: %v calls %d", err, *calls)
+	}
+	for _, want := range []string{"every account", "Google Chrome", "Debian Chromium", "claude.ai", "systemd", "overrides", "disable --system"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "this Mac") || strings.Contains(out, "chatgpt.com") {
+		t.Fatal(out)
 	}
 }

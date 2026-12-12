@@ -1202,6 +1202,9 @@ func serviceCheck(status lifecycle.Status) diagnostics.Check {
 // and proxy settings, since macOS asks a person to approve a trust change.
 func netdCheck(st netd.Status) diagnostics.Check {
 	check := diagnostics.Check{Name: "network_proxy", Target: netd.Label}
+	if netdGOOS() == "linux" {
+		check.Target = netd.SystemdUnit
+	}
 	if netdGOOS() == "windows" {
 		check.Target = netd.WindowsService
 	}
