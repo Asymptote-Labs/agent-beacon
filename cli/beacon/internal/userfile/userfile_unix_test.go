@@ -100,3 +100,29 @@ func TestRootDoesNotWriteThroughAnotherAccountsLink(t *testing.T) {
 		t.Fatalf("root could not write the account's own file: %v", err)
 	}
 }
+
+// An anchor that is a link another account owns (the home swapped for one after the walk) is
+// refused, never followed.
+func TestAnchorSwappedForAnotherAccountsLinkIsRefused(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	if err := os.Symlink(real, home); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("the link is root's when the test runs as root")
+	}
+	previous := Anchor
+	Anchor = func(string) (string, bool, error) { return home, true, nil }
+	t.Cleanup(func() { Anchor = previous })
+	if err := WriteFile(filepath.Join(home, "settings.json"), []byte("x"), 0o600); err == nil {
+		t.Fatal("wrote through an anchor that is another account's link")
+	}
+	if _, err := os.Stat(filepath.Join(real, "settings.json")); err == nil {
+		t.Fatal("the link's target was written")
+	}
+}

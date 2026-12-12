@@ -72,6 +72,12 @@ func relWithin(base, path string) (string, bool) {
 	return rel, true
 }
 
+// anchorInfo is the profile folder anchor names, as it resolves: a profile moved to another drive
+// is a junction (which os.Lstat reports as irregular, not as a link) to the folder os.OpenRoot
+// then opens. The folder that holds the profiles is not one an ordinary account can write, so it
+// cannot swap its profile for a link of its own.
+func anchorInfo(anchor string) (os.FileInfo, error) { return os.Stat(anchor) }
+
 // checkOwner has no Windows counterpart here: os.Root already refuses symlinks and junctions out
 // of the profile, and creating a hard link to a file needs write access to it.
 func checkOwner(os.FileInfo, os.FileInfo) error { return nil }

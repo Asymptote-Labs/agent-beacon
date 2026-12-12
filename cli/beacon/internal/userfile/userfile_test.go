@@ -183,3 +183,40 @@ func TestUnprivilegedAccessIsThePlainCall(t *testing.T) {
 		t.Fatalf("an unprivileged write of the account's own file outside the home failed: %v", err)
 	}
 }
+
+// An absolute link whose target is in the home (a dotfiles checkout) is followed as a relative one
+// would be, a linked directory on the way included; one whose target is outside is still refused.
+func TestPrivilegedAccessFollowsAbsoluteLinksInsideTheHome(t *testing.T) {
+	home, outside := privilegedHome(t)
+	dotfiles := filepath.Join(home, "dotfiles")
+	if err := os.MkdirAll(filepath.Join(dotfiles, "claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dotfiles, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "settings.json")
+	symlinkOrSkip(t, filepath.Join(dotfiles, "settings.json"), link)
+	if err := WriteFile(link, []byte(`{"a":1}`), 0o600); err != nil {
+		t.Fatalf("write through an absolute in-home link: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dotfiles, "settings.json")); err != nil || string(got) != `{"a":1}` {
+		t.Fatalf("target = %q, %v", got, err)
+	}
+	dirLink := filepath.Join(home, ".claude")
+	symlinkOrSkip(t, filepath.Join(dotfiles, "claude"), dirLink)
+	if err := WriteFile(filepath.Join(dirLink, "config.json"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write under an absolute in-home directory link: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dotfiles, "claude", "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(home, "escape.json")
+	symlinkOrSkip(t, outside, out)
+	if err := WriteFile(out, []byte("pwned"), 0o600); err == nil {
+		t.Fatal("wrote through an absolute link out of the home")
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "system secret\n" {
+		t.Fatalf("outside file changed: %q", got)
+	}
+}

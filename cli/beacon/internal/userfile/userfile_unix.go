@@ -59,6 +59,9 @@ func anchorFor(path string) (string, bool, error) {
 				}
 				return next, true, nil
 			}
+			if target.IsDir() && target.Mode().Perm()&0o022 != 0 {
+				return next, true, nil // as below: /tmp on macOS is root's link to such a directory
+			}
 			prefix = next
 			continue
 		}
@@ -68,9 +71,33 @@ func anchorFor(path string) (string, bool, error) {
 			}
 			return next, true, nil
 		}
+		// A directory root owns that another account can write (/tmp, a group-writable
+		// directory) is no more root's than a home: a name below it may already be, or may yet
+		// become, another account's link, so the access is confined to it.
+		if info.IsDir() && info.Mode().Perm()&0o022 != 0 {
+			return next, true, nil
+		}
 		prefix = next
 	}
 	return "", false, nil
+}
+
+// anchorInfo is the directory anchor names as anchorFor accepted it: a directory, or a link root
+// owns, which only root can point elsewhere. A link another account owns is refused: the anchor
+// was a directory when anchorFor examined it, and its owner has since swapped it for a link that
+// os.OpenRoot would follow wherever it points.
+func anchorInfo(anchor string) (os.FileInfo, error) {
+	info, err := os.Lstat(anchor)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return info, nil
+	}
+	if uid, ok := ownerOf(info); !ok || uid != 0 {
+		return nil, fmt.Errorf("%s is a link another account owns", anchor)
+	}
+	return os.Stat(anchor)
 }
 
 func ownerOf(info os.FileInfo) (uint32, bool) {

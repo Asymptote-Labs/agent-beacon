@@ -166,9 +166,12 @@ func confine(path string) (*confined, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return nil, fmt.Errorf("refusing to access %s with elevated rights: %w %s", path, ErrOutsideHome, anchor)
 	}
-	before, err := os.Lstat(anchor)
+	// The directory examined, as the anchor is allowed to be (anchorInfo): a user-owned link
+	// there is refused rather than followed, and a Windows profile that is a junction is the
+	// folder it leads to.
+	before, err := anchorInfo(anchor)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("refusing to access %s with elevated rights: %w", path, err)
 	}
 	root, err := os.OpenRoot(anchor)
 	if err != nil {
@@ -181,11 +184,73 @@ func confine(path string) (*confined, error) {
 	}
 	// The directory opened must be the one examined: a directory the user owns whose parent they
 	// can also write could have been swapped for a link in between.
-	if before.Mode()&fs.ModeSymlink == 0 && !os.SameFile(before, info) {
+	if !os.SameFile(before, info) {
 		_ = root.Close()
 		return nil, fmt.Errorf("refusing to access %s with elevated rights: %s changed while it was opened", path, anchor)
 	}
-	return &confined{root: root, rel: rel, path: path, anchor: info}, nil
+	c := &confined{root: root, rel: rel, path: path, anchor: info}
+	if c.rel, err = c.inside(anchor, rel); err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("refusing to access %s with elevated rights: %w", path, err)
+	}
+	return c, nil
+}
+
+// maxLinks bounds the links inside follows, as the kernel bounds a lookup's.
+const maxLinks = 40
+
+// inside rewrites rel so os.Root can follow it: os.Root refuses every absolute link, even one
+// whose target is in the anchor (a dotfiles setup's ~/.claude/settings.json ->
+// /Users/me/dotfiles/claude.json), so each absolute link on the way is replaced by its target
+// relative to the anchor. A link whose target is outside the anchor is left for os.Root to
+// refuse. Nothing here widens what os.Root allows: the rewritten path is still opened through it,
+// so a link changed after it was read can no more leave the anchor than before.
+func (c *confined) inside(anchor, rel string) (string, error) {
+	anchors := []string{anchor}
+	if resolved, err := filepath.EvalSymlinks(anchor); err == nil && resolved != anchor {
+		anchors = append(anchors, resolved)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for hops, i := 0, 0; i < len(parts); i++ {
+		prefix := filepath.Join(parts[:i+1]...)
+		info, err := c.root.Lstat(prefix)
+		if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
+			if err != nil {
+				break // the rest does not exist yet: nothing more to follow
+			}
+			continue
+		}
+		target, err := c.root.Readlink(prefix)
+		if err != nil || !filepath.IsAbs(target) {
+			continue // a relative link os.Root follows itself, or one it will refuse
+		}
+		if hops++; hops > maxLinks {
+			return "", fmt.Errorf("too many links in %s", c.path)
+		}
+		var into string
+		ok := false
+		for _, a := range anchors {
+			if r, err := filepath.Rel(a, filepath.Clean(target)); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r) {
+				into, ok = r, true
+				break
+			}
+		}
+		if !ok {
+			continue // leads out of the anchor: os.Root refuses it
+		}
+		rest := append(strings.Split(into, string(filepath.Separator)), parts[i+1:]...)
+		if into == "." {
+			rest = parts[i+1:]
+		}
+		parts, i = rest, -1
+	}
+	if len(parts) == 0 {
+		return ".", nil
+	}
+	return filepath.Join(parts...), nil
 }
 
 func (c *confined) close() { _ = c.root.Close() }
