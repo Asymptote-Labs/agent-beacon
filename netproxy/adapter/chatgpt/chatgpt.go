@@ -309,8 +309,8 @@ func (f *streamFlow) read(body []byte) bool {
 		t.conv = conv
 		t.model = str(req["model"])
 		t.promptText, t.promptID, t.hasPrompt = promptOf(req)
+		a.own(t) // a new conversation's stream owns no conversation yet, but a resume may await it
 		if t.conv != "" {
-			a.own(t)
 			return a.sendPrompt(t)
 		}
 		return nil
@@ -450,18 +450,19 @@ func (a *Adapter) handle(t *turn, e stream.Event) pending {
 func (a *Adapter) typed(t *turn, typ string, obj map[string]any) pending {
 	switch typ {
 	case "stream_handoff":
+		a.disown(t)
 		if t.conv == "" {
 			t.conv = strings.ToLower(str(obj["conversation_id"]))
 		}
 		if t.conv != "" {
 			t.handedOff = true
-			a.disown(t)
 			a.park(a.handoffs, t)
 			return a.wake(a.handoffs, t)
 		}
 	case "resume_conversation_token", "input_message", "conversation_detail_metadata":
 		if t.conv == "" {
 			if c := strings.ToLower(str(obj["conversation_id"])); c != "" {
+				a.disown(t)
 				t.conv = c
 				a.own(t)
 				return a.sendPrompt(t)
@@ -517,16 +518,19 @@ func (a *Adapter) finish(t *turn) pending {
 	return out
 }
 
-// await keeps a resume that found nothing parked, when a send stream of its conversation is still
-// being read and may yet park, for holdFor. Called with a.mu held.
+// await keeps a resume that found nothing parked, when a send stream of its conversation, or one of
+// a new conversation whose id it has not read yet, is still being read and may yet park, for
+// holdFor. Called with a.mu held.
 func (a *Adapter) await(t *turn, offset float64) {
 	var sends map[*turn]bool
-	for o := range a.owners[t.key()] {
-		if !o.resume {
-			if sends == nil {
-				sends = map[*turn]bool{}
+	for _, key := range []string{t.key(), t.account + "\x00"} {
+		for o := range a.owners[key] {
+			if !o.resume {
+				if sends == nil {
+					sends = map[*turn]bool{}
+				}
+				sends[o] = true
 			}
-			sends[o] = true
 		}
 	}
 	if sends == nil {
@@ -637,9 +641,11 @@ func (a *Adapter) report(t *turn) pending {
 	return pending{func() { a.sink.Reply(src, r) }}
 }
 
-// own marks t as a stream delivering its conversation's current turn. Called with a.mu held.
+// own marks t as a stream delivering its conversation's current turn. A send stream of a new
+// conversation is kept under its account's empty conversation until its id is read. Called with
+// a.mu held.
 func (a *Adapter) own(t *turn) {
-	if t.owning || t.conv == "" || (t.resume && !t.adopted) {
+	if t.owning || (t.resume && !t.adopted) {
 		return
 	}
 	t.owning = true
