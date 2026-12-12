@@ -363,18 +363,3 @@ func TestAgentFromMetadata(t *testing.T) {
 		})
 	}
 }
-
-// A streamed request's reply never reaches the gateway through Portkey's webhook, so the call
-// says so: the pipeline then cannot take the client's copy of that reply as unrecorded.
-func TestStreamedRequestReplyUnseen(t *testing.T) {
-	for _, streaming := range []bool{false, true} {
-		h := &fakeHandler{}
-		status, _ := post(t, Config{}, h, "", payload("beforeRequestHook", "chatComplete", chatRequest, `{}`, streaming))
-		if status != http.StatusOK || len(h.calls) != 1 {
-			t.Fatalf("streaming=%v: status %d, %d calls", streaming, status, len(h.calls))
-		}
-		if h.calls[0].ReplyUnseen != streaming {
-			t.Errorf("streaming=%v: ReplyUnseen = %v", streaming, h.calls[0].ReplyUnseen)
-		}
-	}
-}

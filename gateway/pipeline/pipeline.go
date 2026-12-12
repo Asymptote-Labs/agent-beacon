@@ -366,7 +366,7 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			retries := named && !c.Request.Stateful()
 			in := deltaInput{
 				store: p.cfg.Store, seen: p.seen, chains: p.chains, scope: callScope(&c.Client), session: t.SessionID,
-				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol, replyUnseen: c.ReplyUnseen,
+				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol,
 			}
 			var err error
 			if t.New, t.claims, err = requestDelta(ctx, &in, c.Request); err != nil {
@@ -444,18 +444,29 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	return v
 }
 
-// markReply marks, in the caller's scope, each text and tool call of the call's reply as said by
-// the model (appendReplyEntries), so a later request resending the reply as a model turn is
-// taken as the model's, and one resending what no reply said is recorded as a turn the client
-// wrote. The marks are claimed with the reply's records: a reply whose records are dropped is
-// recorded, as client-sent, when a request resends it. A reply resent before this ran (a client
-// faster than the reply's analysis) is recorded that way too: twice rather than never.
+// markReply marks, in the caller's scope, what the call's reply said (appendTurnKeys), so a later
+// request resending the reply as a model turn is taken as the model's, and one resending what no
+// reply said is recorded as a turn the client wrote; and marks the end of the request it answers
+// as replied (repliedEntry), so the model turn that starts there is checked at all. The reply's
+// marks are claimed with its records: a reply whose records are dropped is recorded, as
+// client-sent, when a request resends it. A reply whose request body the call does not carry
+// marks no request as replied, and the turn resending it is not checked.
 func (p *Pipeline) markReply(ctx context.Context, c *gateway.Call) (*claims, error) {
 	r := c.Response
 	if r == nil {
 		return nil, nil
 	}
-	entries := appendReplyEntries(nil, callScope(&c.Client), p.cfg.SeenTTL, r.Parts)
+	scope := callScope(&c.Client)
+	var entries []store.Entry
+	for _, k := range appendTurnKeys(nil, scope, r.Parts) {
+		entries = append(entries, store.Entry{Key: k, Value: seenValue, TTL: p.cfg.SeenTTL})
+	}
+	marks := len(entries)
+	// The replied mark goes last: a store that applies the batch in order never says a reply
+	// was recorded before its marks are there.
+	if head, ok := p.replyHead(c, scope); ok {
+		entries = append(entries, repliedEntry(head, p.cfg.SeenTTL))
+	}
 	if len(entries) == 0 {
 		return nil, nil
 	}
@@ -464,12 +475,25 @@ func (p *Pipeline) markReply(ctx context.Context, c *gateway.Call) (*claims, err
 		return nil, fmt.Errorf("store: %w", err)
 	}
 	cl := &claims{store: p.cfg.Store, seen: p.seen, chains: p.chains}
-	for i, ok := range added {
+	for i, ok := range added[:marks] {
 		if ok {
 			cl.keys = append(cl.keys, entries[i].Key)
 		}
 	}
 	return cl, nil
+}
+
+// replyHead is the head the request phase stored where the reply's request ends (requestEnd),
+// read from the request body the reply call carries.
+func (p *Pipeline) replyHead(c *gateway.Call, scope string) (stableChain, bool) {
+	if len(c.RequestBody) == 0 {
+		return stableChain{}, false
+	}
+	r, err := codec.SkimSplitRequest(c.Protocol, c.RequestBody, nil)
+	if err != nil {
+		return stableChain{}, false
+	}
+	return requestEnd(p.chains, scope, r, time.Now())
 }
 
 // decode fills the call's Request or Response from its Body when the adapter left decoding to

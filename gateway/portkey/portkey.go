@@ -335,9 +335,6 @@ func (a *adapter) call(env *envelope) (*gateway.Call, bool) {
 	case "beforeRequestHook":
 		c.Phase = gateway.PhaseRequest
 		c.Body, c.BodyMessages = env.Request.JSON, env.requestMessages
-		// Portkey hands a streamed request's reply over as null (below): the pipeline must not
-		// expect to have recorded it when the next request resends it.
-		c.ReplyUnseen = env.Request.IsStreamingRequest
 	case "afterRequestHook":
 		if isNull(env.Response.JSON) {
 			return nil, false

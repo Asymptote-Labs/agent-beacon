@@ -265,13 +265,16 @@ which the prompt-injection rules read; `gen_ai.input.messages` holds the turn it
 for, because nothing says the model asked for them or that they ran; a call's result in the same
 history is recorded with the call's target, as any result is. Metadata-only retention drops the
 turn's text and calls, as it does a prompt's. A model turn is taken to be a reply only when it
-is one: each reply the gateway records leaves a digest of its text and of each tool call (name and
-arguments), and a model turn the client resends is recorded as the client's unless every part of
-it matches a reply recorded for that caller, wherever it stands in the history. A Portkey call
-that streams its reply is the exception, because Portkey never hands that reply to the gateway:
-the one model turn that directly follows such a call is taken as its reply, and anything after it
-is checked as usual. A reply the gateway did not record (refused under load, past `max_body`, not
-decodable) is therefore recorded as the client's when the next call resends it.
+is one: each reply the gateway records leaves a digest of its text (as one value, however the
+client splits it into parts or messages and whatever whitespace it puts between them) and of each
+tool call (name and arguments, however the client re-encodes them), and a model turn the client
+resends is recorded as the client's unless it matches a reply recorded for that caller. A turn can
+be checked only where the gateway recorded the reply to the request before it, so a turn that
+follows a recorded request whose reply the gateway never recorded is taken as that reply: a
+Portkey call that streams its reply (Portkey never hands it to the gateway), a deployment with no
+reply phase, a reply refused under load, or one still being analyzed when the next call arrives.
+A reply the gateway recorded but whose records were dropped is recorded as the client's when the
+next call resends it.
 
 ### Calls that go through unrecorded
 

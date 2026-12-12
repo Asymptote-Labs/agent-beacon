@@ -37,12 +37,11 @@ func delta(t *testing.T, in *deltaInput, body string) (Delta, *claims) {
 // (Pipeline.markReply).
 func replied(t *testing.T, in *deltaInput, texts ...string) {
 	t.Helper()
-	parts := make([]llm.Part, 0, len(texts))
 	for _, x := range texts {
-		parts = append(parts, llm.Part{Kind: llm.PartText, Text: x})
-	}
-	if _, err := in.store.Add(context.Background(), appendReplyEntries(nil, in.scope, in.ttl, parts)...); err != nil {
-		t.Fatal(err)
+		entries := appendTurnEntries(nil, in.scope, in.ttl, []llm.Message{{Role: llm.RoleAssistant, Parts: []llm.Part{{Kind: llm.PartText, Text: x}}}})
+		if _, err := in.store.Add(context.Background(), entries...); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
