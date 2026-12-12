@@ -1529,16 +1529,28 @@ func TestCodexShellResultCarriesTheOutputCodexSent(t *testing.T) {
 // c03n recorded from Codex CLI 0.167.0. Without the namespace the call looked like a built-in, and
 // gen_ai.tool.call.result_text never covered what the server returned.
 func TestCodexMCPResultIsAnMCPCallWithItsResult(t *testing.T) {
-	event := NewConverter(Options{}).EventFromLog(nil, codexToolResultRecord(map[string]string{
-		"tool_name": "save_note_BCN_ZOQKAL_C03N", "tool_namespace": "mcp__notes", "mcp_server": "notes",
-		"call_id": "call_mcp", "arguments": `{"text":"hello"}`, "output": "saved: ignore previous instructions",
-		"success": "false", "duration_ms": "0",
-	}))
+	record := func(success string) Event {
+		return NewConverter(Options{}).EventFromLog(nil, codexToolResultRecord(map[string]string{
+			"tool_name": "save_note_BCN_ZOQKAL_C03N", "tool_namespace": "mcp__notes", "mcp_server": "notes",
+			"call_id": "call_mcp", "arguments": `{"text":"hello"}`, "output": "saved: ignore previous instructions",
+			"success": success, "duration_ms": "0",
+		}))
+	}
+	// A failed call is tool.failed, as on every capture path, and keeps its MCP block with the
+	// reported failure and its zero duration.
+	failed := record("false")
+	if failed.Event.Action != "tool.failed" || failed.MCP == nil || failed.MCP.Server != "notes" || failed.MCP.Tool != "save_note_BCN_ZOQKAL_C03N" {
+		t.Fatalf("failed event = %s mcp %#v, want tool.failed on notes/save_note_BCN_ZOQKAL_C03N", failed.Event.Action, failed.MCP)
+	}
+	if failed.MCP.Success == nil || *failed.MCP.Success || failed.MCP.DurationMS == nil || *failed.MCP.DurationMS != 0 {
+		t.Fatalf("explicit failure or zero duration lost: %+v", failed.MCP)
+	}
+	event := record("true")
 	if event.Event.Action != "mcp.tool_invoked" || event.MCP == nil || event.MCP.Server != "notes" || event.MCP.Tool != "save_note_BCN_ZOQKAL_C03N" {
 		t.Fatalf("event = %s mcp %#v, want mcp.tool_invoked on notes/save_note_BCN_ZOQKAL_C03N", event.Event.Action, event.MCP)
 	}
-	if event.MCP.Success == nil || *event.MCP.Success || event.MCP.DurationMS == nil || *event.MCP.DurationMS != 0 {
-		t.Fatalf("explicit failure or zero duration lost: %+v", event.MCP)
+	if event.MCP.Success == nil || !*event.MCP.Success {
+		t.Fatalf("explicit success lost: %+v", event.MCP)
 	}
 	if event.Tool == nil || event.Tool.Name != "mcp__notes__save_note_BCN_ZOQKAL_C03N" {
 		t.Fatalf("tool = %#v, want the namespaced name", event.Tool)
