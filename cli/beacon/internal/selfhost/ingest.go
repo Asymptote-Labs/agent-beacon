@@ -27,7 +27,6 @@ const (
 	maxIngestBody = 64 << 20
 	// maxIngestLine bounds one event.
 	maxIngestLine = 8 << 20
-	logArchives   = 50
 )
 
 // runtimeLog is the one runtime log every device's events are appended to, so every reader of a
@@ -37,13 +36,14 @@ type runtimeLog struct {
 	mu          sync.Mutex
 	path        string
 	rotateBytes int64
+	archives    int
 	// seen holds a digest of every event id in the log and its archives. A forwarder resends a
 	// batch it got no answer for, and a device that connects again resends its backfill.
 	seen map[[12]byte]struct{}
 }
 
-func openRuntimeLog(path string, rotateBytes int64) (*runtimeLog, error) {
-	l := &runtimeLog{path: path, rotateBytes: rotateBytes, seen: map[[12]byte]struct{}{}}
+func openRuntimeLog(path string, rotateBytes int64, archives int) (*runtimeLog, error) {
+	l := &runtimeLog{path: path, rotateBytes: rotateBytes, archives: archives, seen: map[[12]byte]struct{}{}}
 	files, _ := filepath.Glob(path + ".*")
 	files = append(files, path)
 	for _, file := range files {
@@ -157,7 +157,7 @@ func (l *runtimeLog) append(lines [][]byte) (appendResult, error) {
 	if buf.Len() == 0 {
 		return result, nil
 	}
-	if err := asymptoteobserve.RotateRuntimeLog(l.path, l.rotateBytes, logArchives, int64(buf.Len())); err != nil {
+	if err := asymptoteobserve.RotateRuntimeLog(l.path, l.rotateBytes, l.archives, int64(buf.Len())); err != nil {
 		return result, err
 	}
 	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -242,8 +242,9 @@ func (s *Server) handleIngestRuntime(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleIngestInventory keeps the endpoint inventory each device reports: appended to the
-// inventory log beside the runtime log, which the dashboard reads, and the newest heartbeat and
-// snapshot of each device on their own.
+// inventory log beside the runtime log, and the newest heartbeat and snapshot of each device on
+// their own. Nothing on the server reads them yet: the dashboard's Agent Inventory scans the
+// machine it runs on, so the server does not serve it.
 func (s *Server) handleIngestInventory(w http.ResponseWriter, r *http.Request) {
 	device, ok := s.deviceAuth(w, r)
 	if !ok {

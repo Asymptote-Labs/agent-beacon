@@ -30,7 +30,6 @@ var navigation = []navGroup{
 	{"Analytics", []navLink{
 		{"tokens", "/tokens.html", "Token Usage"},
 		{"overview", "/overview.html", "Activity Overview"},
-		{"inventory", "/inventory.html", "Agent Inventory"},
 		{"detections", "/detections.html", "Detections"},
 	}},
 	{"Identity", []navLink{
@@ -45,7 +44,7 @@ var dashboardPages = map[string]string{
 	"/": "sessions", "/index.html": "sessions", "/session.html": "sessions",
 	"/findings.html": "findings", "/memory.html": "memory",
 	"/tokens.html": "tokens", "/overview.html": "overview",
-	"/inventory.html": "inventory", "/inventory-hooks.html": "inventory", "/detections.html": "detections",
+	"/detections.html": "detections",
 }
 
 // navIcons are the dashboard's own icons where it has one for the entry (static/app.js draws
@@ -56,7 +55,6 @@ var navIcons = map[string]string{
 	"memory":     `<svg viewBox="0 0 24 24"><path d="M15.5 2H8.6c-.4 0-.8.2-.9.5L4.4 9.1a1 1 0 0 0 .9 1.5h13.4a1 1 0 0 0 .9-1.5L16.4 2.5c-.2-.3-.5-.5-.9-.5Z"/><path d="m12 10.6 0 11.4"/><path d="M8 14h8"/><path d="M9 18h6"/></svg>`,
 	"tokens":     `<svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></svg>`,
 	"overview":   `<svg viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`,
-	"inventory":  `<svg viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>`,
 	"detections": `<svg viewBox="0 0 24 24"><path d="M19.07 4.93A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/></svg>`,
 	"shared":     `<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/></svg>`,
 	"lenses":     `<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`,

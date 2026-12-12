@@ -31,21 +31,38 @@ func projectFor(name, remoteURL, branch string) asymptoteobserve.LearningProject
 	}
 }
 
+// projectMatches reports whether a memory's project is the repository a caller asked for. The
+// query may be part of the project's name or remote (`api` finds `my-api`), or a fuller spelling of
+// the repository (a remote URL, `org/api`, a checkout path), whose last segment must then be the
+// project's name exactly: `rapid-app` and `my-api-v2` are not `api`.
 func projectMatches(project asymptoteobserve.LearningProjectV1, repository string) bool {
+	repository = strings.ToLower(strings.TrimSpace(repository))
 	if repository == "" {
 		return true
 	}
-	repository = strings.ToLower(repository)
-	return strings.Contains(strings.ToLower(project.Path), repository) ||
+	path := strings.ToLower(project.Path)
+	return strings.Contains(path, repository) ||
 		strings.Contains(strings.ToLower(project.RemoteURL), repository) ||
-		strings.Contains(repository, strings.ToLower(project.Path)) && project.Path != ""
+		path != "" && lastRepositorySegment(repository) == path
+}
+
+// lastRepositorySegment is the last segment of a repository spelling (a name, `org/name`, a path,
+// or an ssh or https remote), without a trailing slash or `.git`.
+func lastRepositorySegment(repository string) string {
+	name := strings.TrimRight(repository, "/\\")
+	name = strings.TrimSuffix(name, ".git")
+	if i := strings.LastIndexAny(name, "/\\:"); i >= 0 {
+		name = name[i+1:]
+	}
+	return name
 }
 
 const memoryScan = 500
 
 func (s *Server) memories(a args) ([]asymptoteobserve.LearningMemoryV1, error) {
 	all, err := s.memory.ListMemories(learning.Query{
-		Q:     a.str("query", "q"),
+		// task is the local memory tools' name for the text query (mcpserver parseMemoryQuery).
+		Q:     a.str("query", "q", "task"),
 		Kind:  a.str("kind"),
 		Tags:  a.list("tags", "tag"),
 		Limit: memoryScan,

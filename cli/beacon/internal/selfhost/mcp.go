@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/mcpserver"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
@@ -205,11 +206,45 @@ func (s *Server) newMCP(write bool) *mcpserver.Server {
 		})
 	}
 	// The local server's memory tools resolve a project from the directory the process runs in.
-	// Here they are the hosted ones, which take a repository instead.
-	server.AliasTool("beacon_memory_search", "search_memory")
+	// Here they answer from the shared store, keeping the local tools' arguments (task as the text
+	// query, project as the repository) and their result sizes: get_memory_context returns at most
+	// five, as it does locally, and search_memory five unless asked for more.
 	server.AliasTool("beacon_memory_get", "get_memory")
-	server.AliasTool("beacon_memory_search", "get_memory_context")
+	server.AddTool("search_memory", "Searches approved memory from every machine; every word must match. Pass repository (or project) to keep only that repository's memory.",
+		localMemorySchema("Search filters for approved memory."), s.localMemoryTool(5, 100))
+	server.AddTool("get_memory_context", "Returns a small set of approved memory for the current task. Pass repository (or project) to keep only that repository's memory.",
+		localMemorySchema("Task and repository filters for approved memory context."), s.localMemoryTool(5, 5))
 	return server
+}
+
+// localMemorySchema is the arguments the local memory tools take, plus the hosted ones'.
+func localMemorySchema(description string) map[string]interface{} {
+	return mcpserver.ObjectSchema(map[string]interface{}{
+		"task":       prop("string", "Current task text used to select relevant memory; every word must match."),
+		"q":          prop("string", "Free-text query across approved memory; every word must match."),
+		"query":      prop("string", "The same as q."),
+		"repository": prop("string", "Only memory of this repository: part of its name, or its name, remote or checkout path."),
+		"project":    prop("string", "The same as repository."),
+		"kind":       prop("string", "Only memory of this kind: "+strings.Join(learning.MemoryKinds, ", ")+"."),
+		"limit":      prop("integer", "How many memories to return."),
+	}, nil, description)
+}
+
+// localMemoryTool answers a local memory tool's name from the shared store, returning fallback
+// memories unless limit asks for another number, and never more than max.
+func (s *Server) localMemoryTool(fallback, max int) mcpserver.ToolHandler {
+	return func(_ context.Context, raw map[string]interface{}) (interface{}, error) {
+		a := args(raw)
+		found, err := s.memories(a)
+		if err != nil {
+			return nil, err
+		}
+		total := len(found)
+		if limit := clampLimit(a.num(0, "limit"), fallback, max); len(found) > limit {
+			found = found[:limit]
+		}
+		return map[string]interface{}{"memories": found, "total": total, "returned": len(found)}, nil
+	}
 }
 
 func (s *Server) hostedTools() []hostedTool {

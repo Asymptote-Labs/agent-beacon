@@ -150,8 +150,10 @@ type FindingReview struct {
 }
 
 type persisted struct {
-	SchemaVersion   int                       `json:"schema_version"`
-	AdminSecretHash string                    `json:"admin_secret_hash"`
+	SchemaVersion int `json:"schema_version"`
+	// AdminSecretHash is read only to move an older data directory's hash to its own file
+	// (adminHashFile); it is never written.
+	AdminSecretHash string                    `json:"admin_secret_hash,omitempty"`
 	Email           string                    `json:"email"`
 	Name            string                    `json:"name,omitempty"`
 	Devices         map[string]*Device        `json:"devices"`
@@ -165,18 +167,23 @@ type persisted struct {
 // store is the server's durable state: one JSON file, rewritten atomically. Everything in it is
 // small (identities, hashes, the index of shared traces); events live in the runtime log.
 type store struct {
-	mu     sync.Mutex
-	path   string
-	data   persisted
-	byHash map[string]string
-	dirty  bool
+	mu   sync.Mutex
+	path string
+	// adminPath holds the admin secret's hash, apart from state.json: a running server rewrites
+	// state.json from memory, which would put back a hash `beacon server reset-admin-secret`
+	// replaced, so the hash is read from this file whenever it is checked and written only by a
+	// reset.
+	adminPath string
+	data      persisted
+	byHash    map[string]string
+	dirty     bool
 }
 
 func openStore(dir string) (st *store, newAdminSecret string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", err
 	}
-	st = &store{path: filepath.Join(dir, "state.json"), byHash: map[string]string{}}
+	st = &store{path: filepath.Join(dir, "state.json"), adminPath: filepath.Join(dir, adminHashFile), byHash: map[string]string{}}
 	raw, err := os.ReadFile(st.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -206,9 +213,24 @@ func openStore(dir string) (st *store, newAdminSecret string, err error) {
 	for id, cred := range st.data.Credentials {
 		st.byHash[cred.Hash] = id
 	}
-	if st.data.AdminSecretHash == "" {
+	switch current, err := st.adminHash(); {
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return nil, "", err
+	case current != "":
+	case st.data.AdminSecretHash != "":
+		// An older data directory kept the hash in state.json: move it to its own file.
+		if err := writeFileAtomic(st.adminPath, []byte(st.data.AdminSecretHash+"\n")); err != nil {
+			return nil, "", err
+		}
+		st.data.AdminSecretHash = ""
+		if err := st.saveLocked(); err != nil {
+			return nil, "", err
+		}
+	default:
 		newAdminSecret = prefixAdmin + randomString(32)
-		st.data.AdminSecretHash = hashSecret(newAdminSecret)
+		if err := writeFileAtomic(st.adminPath, []byte(hashSecret(newAdminSecret)+"\n")); err != nil {
+			return nil, "", err
+		}
 		if err := st.saveLocked(); err != nil {
 			return nil, "", err
 		}
@@ -216,19 +238,34 @@ func openStore(dir string) (st *store, newAdminSecret string, err error) {
 	return st, newAdminSecret, nil
 }
 
-// resetAdminSecret replaces the admin secret and returns the new one.
-func (st *store) resetAdminSecret() (string, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	secret := prefixAdmin + randomString(32)
-	st.data.AdminSecretHash = hashSecret(secret)
-	return secret, st.saveLocked()
+// adminHashFile is the file in the data directory holding the admin secret's hash.
+const adminHashFile = "admin-secret.hash"
+
+// adminHash is the current admin secret's hash, read from disk so a reset made by another process
+// takes effect at once.
+func (st *store) adminHash() (string, error) {
+	raw, err := os.ReadFile(st.adminPath)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
 
-func (st *store) checkAdmin(secret string) bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return subtle.ConstantTimeCompare([]byte(hashSecret(strings.TrimSpace(secret))), []byte(st.data.AdminSecretHash)) == 1
+// resetAdminSecret replaces the admin secret and returns the new one. A running server reads the
+// new hash on its next check, and its browser sessions signed in with the old secret end.
+func (st *store) resetAdminSecret() (string, error) {
+	secret := prefixAdmin + randomString(32)
+	return secret, writeFileAtomic(st.adminPath, []byte(hashSecret(secret)+"\n"))
+}
+
+// checkAdmin reports whether secret is the admin secret, and returns the hash it was checked
+// against, which a browser session records.
+func (st *store) checkAdmin(secret string) (string, bool) {
+	current, err := st.adminHash()
+	if err != nil || current == "" {
+		return "", false
+	}
+	return current, subtle.ConstantTimeCompare([]byte(hashSecret(strings.TrimSpace(secret))), []byte(current)) == 1
 }
 
 func (st *store) identity() (email, name string) {

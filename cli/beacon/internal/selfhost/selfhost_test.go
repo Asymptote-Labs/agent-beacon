@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -744,16 +745,27 @@ func TestWhatTheServerRefuses(t *testing.T) {
 				t.Fatalf("attempt %d answered %d", i, resp.StatusCode)
 			}
 		}
-		resp, err := f.browser.PostForm(f.url+"/login", url.Values{"secret": {f.secret}})
+		resp, err := f.browser.PostForm(f.url+"/login", url.Values{"secret": {"bcn_admin_wrong"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		f.body(resp)
 		if resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("a sixth wrong secret answered %d", resp.StatusCode)
+		}
+		// The lock slows the client that guessed wrong; it never refuses the right secret, or anyone
+		// could keep the admin out.
+		resp, err = f.browser.PostForm(f.url+"/login", url.Values{"secret": {f.secret}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.body(resp)
+		if resp.StatusCode != http.StatusSeeOther {
 			t.Fatalf("the right secret during a lockout answered %d", resp.StatusCode)
 		}
+		// Another client's guesses are counted on their own.
 		f.server.mu.Lock()
-		f.server.failures, f.server.lockUntil = 0, time.Time{}
+		f.server.loginFailures = nil
 		f.server.mu.Unlock()
 	})
 
@@ -897,7 +909,7 @@ func TestStateSurvivesARestartAndHoldsNoSecret(t *testing.T) {
 	if again != "" {
 		t.Fatal("a second start made a new admin secret")
 	}
-	if !second.store.checkAdmin(secret) {
+	if _, ok := second.store.checkAdmin(secret); !ok {
 		t.Fatal("the admin secret does not work after a restart")
 	}
 	if got, ok := second.store.deviceForKey(key, time.Now()); !ok || got.ID != device.ID {
@@ -915,5 +927,113 @@ func TestStateSurvivesARestartAndHoldsNoSecret(t *testing.T) {
 	replaced, err := ResetAdminSecret(dir)
 	if err != nil || replaced == secret || !strings.HasPrefix(replaced, prefixAdmin) {
 		t.Fatalf("ResetAdminSecret: %q %v", replaced, err)
+	}
+	// The running server takes the reset at once, and keeps it through its own state saves.
+	if err := second.store.setIdentity("someone-else@example.com", ""); err != nil {
+		t.Fatal(err)
+	}
+	second.store.flush()
+	if _, ok := second.store.checkAdmin(secret); ok {
+		t.Fatal("the replaced admin secret still works on the running server")
+	}
+	if _, ok := second.store.checkAdmin(replaced); !ok {
+		t.Fatal("the new admin secret does not work on the running server")
+	}
+	if strings.Contains(string(mustRead(t, second.store.path)), "admin_secret_hash") {
+		t.Fatal("state.json carries the admin secret's hash")
+	}
+}
+
+func TestLocalPathKeepsTheRedirectOnTheServer(t *testing.T) {
+	for next, want := range map[string]string{
+		"/dashboard/devices?x=1": "/dashboard/devices?x=1",
+		"/cli/auth?state=s":      "/cli/auth?state=s",
+		"":                       "/",
+		"https://evil.example":   "/",
+		"//evil.example":         "/",
+		`/\evil.example`:         "/",
+		"/\t/evil.example":       "/",
+		"/\n/evil.example":       "/",
+		"/\r/evil.example":       "/",
+		"/\x7f/evil.example":     "/",
+	} {
+		if got := localPath(next); got != want {
+			t.Errorf("localPath(%q) = %q, want %q", next, got, want)
+		}
+	}
+}
+
+func TestProjectMatchesNoUnrelatedRepository(t *testing.T) {
+	api := projectFor("api", "git@github.com:org/api.git", "main")
+	for repository, want := range map[string]bool{
+		"":                                 true,
+		"api":                              true,
+		"ap":                               true,
+		"org/api":                          true,
+		"github.com/org/api":               true,
+		"git@github.com:org/api.git":       true,
+		"/home/me/src/api/":                true,
+		"rapid-app":                        false,
+		"github.com/org/my-api-v2":         false,
+		"webapp-backend":                   false,
+		"https://github.com/org/rapid-api": false,
+	} {
+		if got := projectMatches(api, repository); got != want {
+			t.Errorf("projectMatches(api, %q) = %v, want %v", repository, got, want)
+		}
+	}
+}
+
+func TestLoginLockIsPerClient(t *testing.T) {
+	s := &Server{}
+	now := time.Now()
+	for i := 0; i < 5; i++ {
+		if s.loginFailed("203.0.113.9", now) {
+			t.Fatalf("failure %d already locked the client", i+1)
+		}
+	}
+	if !s.loginFailed("203.0.113.9", now) {
+		t.Fatal("a sixth failure inside the lock was not refused")
+	}
+	if s.loginFailed("198.51.100.4", now) {
+		t.Fatal("one client's failures locked another client out")
+	}
+	if s.loginFailed("203.0.113.9", now.Add(31*time.Second)) {
+		t.Fatal("the lock outlived its 30 seconds")
+	}
+}
+
+func TestAnonymousFeedbackIsCapped(t *testing.T) {
+	dir := t.TempDir()
+	if feedbackFull(dir) {
+		t.Fatal("an empty directory is full")
+	}
+	for i := 0; i < maxFeedbackReports; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%04d.json", i)), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !feedbackFull(dir) {
+		t.Fatalf("%d reports did not fill the directory", maxFeedbackReports)
+	}
+}
+
+func TestDashboardHidesTheServerHostsInventory(t *testing.T) {
+	f := newFixture(t)
+	f.signIn()
+	for _, path := range []string{"/api/inventory", "/inventory.html"} {
+		if resp, body := f.get(f.browser, path); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s answered %d: %.120s", path, resp.StatusCode, body)
+		}
+	}
+	resp, body := f.get(f.browser, "/api/status")
+	var status map[string]any
+	if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &status) != nil || status["log_path"] != f.server.logPath {
+		t.Fatalf("/api/status answered %d: %s", resp.StatusCode, body)
+	}
+	for _, key := range []string{"harnesses", "collector", "service"} {
+		if _, ok := status[key]; ok {
+			t.Errorf("/api/status describes the server host's %s", key)
+		}
 	}
 }

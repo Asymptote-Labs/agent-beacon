@@ -19,13 +19,14 @@ import (
 // on a host of their own. It is a proof of concept (internal/selfhost).
 
 var serverOpts struct {
-	addr      string
-	dataDir   string
-	publicURL string
-	tlsCert   string
-	tlsKey    string
-	email     string
-	name      string
+	addr        string
+	dataDir     string
+	publicURL   string
+	tlsCert     string
+	tlsKey      string
+	email       string
+	name        string
+	logArchives int
 }
 
 var serverCmd = &cobra.Command{
@@ -67,23 +68,27 @@ var serverServeCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("--addr: %w", err)
 			}
-			if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			ip := net.ParseIP(host)
+			if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 				return errors.New("--public-url is required when --addr is not loopback: it is the https address machines reach the server at")
 			}
 			scheme := "http"
 			if serverOpts.tlsCert != "" {
 				scheme = "https"
 			}
-			if host != "localhost" {
-				host = "127.0.0.1"
+			// The advertised address must be the one bound: the CLI accepts plain http to
+			// localhost, 127.0.0.1 and ::1, and any other loopback address needs --public-url.
+			if ip != nil && !ip.Equal(net.IPv4(127, 0, 0, 1)) && !ip.Equal(net.IPv6loopback) {
+				return fmt.Errorf("--public-url is required for --addr %s: without it the server is advertised at localhost, 127.0.0.1 or [::1] only", serverOpts.addr)
 			}
 			publicURL = scheme + "://" + net.JoinHostPort(host, port)
 		}
 		server, adminSecret, err := selfhost.New(selfhost.Options{
-			DataDir:   dataDir,
-			PublicURL: publicURL,
-			Email:     serverOpts.email,
-			Name:      serverOpts.name,
+			DataDir:     dataDir,
+			PublicURL:   publicURL,
+			Email:       serverOpts.email,
+			Name:        serverOpts.name,
+			LogArchives: serverOpts.logArchives,
 		})
 		if err != nil {
 			return err
@@ -118,7 +123,7 @@ var serverResetAdminSecretCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(cmd.ErrOrStderr(), "New admin secret (shown once). A running server reads it when it next starts.")
+		fmt.Fprintln(cmd.ErrOrStderr(), "New admin secret (shown once). It replaces the old one at once, on a running server too, and ends every browser session signed in with the old one.")
 		fmt.Fprintln(cmd.OutOrStdout(), secret)
 		return nil
 	},
@@ -146,6 +151,7 @@ func init() {
 	flags.StringVar(&serverOpts.tlsKey, "tls-key", "", "TLS private key file")
 	flags.StringVar(&serverOpts.email, "email", "", "Email of the server's one account (default admin@<host>)")
 	flags.StringVar(&serverOpts.name, "name", "", "Name of the server's one account")
+	flags.IntVar(&serverOpts.logArchives, "log-archives", selfhost.DefaultLogArchives, "Rotated runtime log archives to keep (256 MB each); the oldest history is deleted past them")
 	serverCmd.AddCommand(serverServeCmd, serverResetAdminSecretCmd)
 	rootCmd.AddCommand(serverCmd)
 }

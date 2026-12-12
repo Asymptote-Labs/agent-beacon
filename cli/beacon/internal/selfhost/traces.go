@@ -349,6 +349,31 @@ func firstNonEmpty(values ...string) string {
 
 // --- feedback
 
+// maxFeedbackReports and maxFeedbackBytes bound the feedback directory for reports sent without a
+// credential that carries feedback:write.
+const (
+	maxFeedbackReports = 1000
+	maxFeedbackBytes   = 64 << 20
+)
+
+// feedbackFull reports whether the feedback directory has reached either bound.
+func feedbackFull(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	if len(entries) >= maxFeedbackReports {
+		return true
+	}
+	var total int64
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil {
+			total += info.Size()
+		}
+	}
+	return total >= maxFeedbackBytes
+}
+
 var feedbackIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 // handleFeedback keeps a report `beacon feedback send` posts. On a self-hosted server it goes to
@@ -381,11 +406,19 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 	if !feedbackIDPattern.MatchString(id) {
 		id = "fb_" + hashSecret(string(body))[:24]
 	}
-	path := filepath.Join(s.opts.DataDir, "feedback", hashSecret(id)[:32]+".json")
+	dir := filepath.Join(s.opts.DataDir, "feedback")
+	path := filepath.Join(dir, hashSecret(id)[:32]+".json")
 	duplicate := false
 	if _, err := os.Stat(path); err == nil {
 		duplicate = true
 	} else {
+		// Anyone who can reach the server may send a report without a credential, so what such
+		// reports can take of the data directory, which the runtime log and state share, is capped.
+		// A report from an enrolled CLI credential is always kept.
+		if !attributed && feedbackFull(dir) {
+			writeError(w, http.StatusInsufficientStorage, "the server holds as many feedback reports as it keeps; send it signed in")
+			return
+		}
 		stored, _ := json.Marshal(map[string]any{
 			"id":          id,
 			"received_at": s.now().Format(time.RFC3339),

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -32,6 +34,8 @@ const (
 type adminSession struct {
 	csrf    string
 	expires time.Time
+	// adminHash is the admin secret's hash when the session signed in; a session outlives no reset.
+	adminHash string
 }
 
 func (s *Server) adminSession(r *http.Request) (*adminSession, bool) {
@@ -39,10 +43,14 @@ func (s *Server) adminSession(r *http.Request) (*adminSession, bool) {
 	if err != nil || cookie.Value == "" {
 		return nil, false
 	}
+	current, err := s.store.adminHash()
+	if err != nil {
+		return nil, false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	session := s.sessions[hashSecret(cookie.Value)]
-	if session == nil || s.now().After(session.expires) {
+	if session == nil || s.now().After(session.expires) || session.adminHash != current {
 		return nil, false
 	}
 	return session, true
@@ -79,9 +87,20 @@ func (s *Server) admin(next func(http.ResponseWriter, *http.Request, *adminSessi
 	}
 }
 
-// localPath keeps a post-sign-in destination on this server.
+// localPath keeps a post-sign-in destination on this server: a path with no scheme or host. Any
+// ASCII control character is refused outright, because browsers strip tabs and newlines from a
+// Location before resolving it (`/\t/evil.com` becomes `//evil.com`), and http.Redirect writes a
+// value url.Parse rejects without cleaning it.
 func localPath(next string) string {
+	for i := 0; i < len(next); i++ {
+		if next[i] < 0x20 || next[i] == 0x7f {
+			return "/"
+		}
+	}
 	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, `\`) {
+		return "/"
+	}
+	if u, err := url.Parse(next); err != nil || u.Scheme != "" || u.Host != "" {
 		return "/"
 	}
 	return next
@@ -98,28 +117,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
-	s.mu.Lock()
-	locked := now.Before(s.lockUntil)
-	s.mu.Unlock()
-	if locked {
-		s.render(w, r, http.StatusTooManyRequests, "login", page{Title: "Sign in", Error: "Too many attempts. Wait a little and try again.", Data: map[string]string{"Next": next}})
-		return
-	}
-	if !s.store.checkAdmin(r.PostFormValue("secret")) {
-		s.mu.Lock()
-		s.failures++
-		if s.failures >= 5 {
-			wait := 30 * time.Second << min(s.failures-5, 5)
-			s.lockUntil = now.Add(wait)
+	client := clientAddr(r)
+	// The secret is checked first: it is 256 random bits, so guessing it is hopeless, and a lock
+	// that refused the right secret would let anyone keep the admin out. Failures are counted per
+	// client address, so one client's wrong guesses only ever slow that client.
+	adminHash, ok := s.store.checkAdmin(r.PostFormValue("secret"))
+	if !ok {
+		if s.loginFailed(client, now) {
+			s.render(w, r, http.StatusTooManyRequests, "login", page{Title: "Sign in", Error: "Too many attempts. Wait a little and try again.", Data: map[string]string{"Next": next}})
+			return
 		}
-		s.mu.Unlock()
 		s.render(w, r, http.StatusUnauthorized, "login", page{Title: "Sign in", Error: "That is not the admin secret.", Data: map[string]string{"Next": next}})
 		return
 	}
 	value := randomString(32)
 	s.mu.Lock()
-	s.failures, s.lockUntil = 0, time.Time{}
-	s.sessions[hashSecret(value)] = &adminSession{csrf: randomString(24), expires: now.Add(sessionTTL)}
+	delete(s.loginFailures, client)
+	s.sessions[hashSecret(value)] = &adminSession{csrf: randomString(24), expires: now.Add(sessionTTL), adminHash: adminHash}
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
@@ -131,6 +145,55 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   int(sessionTTL / time.Second),
 	})
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// maxLoginClients bounds how many client addresses the login lock remembers.
+const maxLoginClients = 4096
+
+// loginLock is one client address's failed sign-ins.
+type loginLock struct {
+	failures int
+	until    time.Time
+}
+
+// loginFailed records a wrong secret from client and reports whether that client is now (or was
+// already) locked out: after five failures it waits 30 seconds, doubling up to 16 minutes.
+func (s *Server) loginFailed(client string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loginFailures == nil {
+		s.loginFailures = map[string]*loginLock{}
+	}
+	lock := s.loginFailures[client]
+	if lock == nil {
+		if len(s.loginFailures) >= maxLoginClients {
+			for addr, l := range s.loginFailures {
+				// A client not locked right now is forgotten first; one still locked is kept.
+				if !now.Before(l.until) {
+					delete(s.loginFailures, addr)
+				}
+			}
+		}
+		if len(s.loginFailures) >= maxLoginClients {
+			return true
+		}
+		lock = &loginLock{}
+		s.loginFailures[client] = lock
+	}
+	locked := now.Before(lock.until)
+	lock.failures++
+	if lock.failures >= 5 && !locked {
+		lock.until = now.Add(30 * time.Second << min(lock.failures-5, 5))
+	}
+	return locked
+}
+
+// clientAddr is the host of the connection's remote address, the key the login lock counts by.
+func clientAddr(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *adminSession) {
@@ -179,6 +242,19 @@ func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request, session 
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		// The dashboard is read-only, and the server's own forms have routes of their own.
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	switch r.URL.Path {
+	case "/api/status":
+		// The local dashboard's status describes the machine it runs on: its harnesses, collector
+		// and service. Here that is the server, not any connected device, so the pages get only
+		// what they read (the log path) and the version.
+		writeJSON(w, http.StatusOK, map[string]string{"version": version.GetVersion(), "log_path": s.logPath})
+		return
+	case "/api/inventory", "/inventory.html", "/inventory-hooks.html":
+		// The Agent Inventory scans the account the dashboard runs as, which here is the server's,
+		// so it would show the server host's agents as if they were the fleet's.
+		http.NotFound(w, r)
 		return
 	}
 	if r.URL.Path != "/" && !strings.HasSuffix(r.URL.Path, ".html") {

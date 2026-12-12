@@ -48,13 +48,22 @@ type Options struct {
 	Name  string
 	// RotateBytes is the size the unified runtime log rotates at; zero means DefaultRotateBytes.
 	RotateBytes int64
+	// LogArchives is how many rotated archives of the unified runtime log are kept; zero means
+	// DefaultLogArchives. The oldest archive is deleted when one more would exceed it, and with it
+	// the oldest sessions every device sent: shared traces and memory evidence built on them stop
+	// resolving.
+	LogArchives int
 	// Now replaces the clock in tests.
 	Now func() time.Time
 }
 
-// DefaultRotateBytes is where the unified runtime log rotates. Readers scan the live log and its
-// archives, so this bounds one file, not the history kept.
-const DefaultRotateBytes = 256 << 20
+// DefaultRotateBytes is where the unified runtime log rotates, and DefaultLogArchives how many
+// rotated archives are kept. Readers scan the live log and every kept archive; together they bound
+// the history the server keeps (about 13 GB by default), past which the oldest is deleted.
+const (
+	DefaultRotateBytes = 256 << 20
+	DefaultLogArchives = 50
+)
 
 // Server is a self-hosted Beacon service.
 type Server struct {
@@ -73,8 +82,8 @@ type Server struct {
 	flows     map[string]*flow
 	sessions  map[string]*adminSession
 	authCodes map[string]*authCode
-	failures  int
-	lockUntil time.Time
+	// loginFailures counts failed sign-ins per client address (loginFailed).
+	loginFailures map[string]*loginLock
 
 	findings    findingsCache
 	hostCache   logCache
@@ -98,6 +107,9 @@ func New(opts Options) (server *Server, adminSecret string, err error) {
 	}
 	if opts.RotateBytes <= 0 {
 		opts.RotateBytes = DefaultRotateBytes
+	}
+	if opts.LogArchives <= 0 {
+		opts.LogArchives = DefaultLogArchives
 	}
 	st, adminSecret, err := openStore(opts.DataDir)
 	if err != nil {
@@ -135,7 +147,7 @@ func New(opts Options) (server *Server, adminSecret string, err error) {
 		stop:      make(chan struct{}),
 	}
 	s.memory = learning.Open(learning.PathForRuntimeLog(s.logPath))
-	if s.log, err = openRuntimeLog(s.logPath, opts.RotateBytes); err != nil {
+	if s.log, err = openRuntimeLog(s.logPath, opts.RotateBytes, opts.LogArchives); err != nil {
 		return nil, "", err
 	}
 	if s.dashboard, err = dashboard.Handler(dashboard.Options{LogPath: s.logPath, UserMode: true}); err != nil {
