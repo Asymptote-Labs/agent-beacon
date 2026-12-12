@@ -1,0 +1,882 @@
+package learning
+
+import (
+	"fmt"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/shellcmd"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
+)
+
+const (
+	RecurringFailureSource      = "recurring_failure"
+	DefaultRecurringMinSessions = 3
+	DefaultRecurringMinDays     = 2
+	recurringTextLimit          = 240
+)
+
+var (
+	recurringErrorLine        = regexp.MustCompile(`(?i)(?:\b(?:error|fail(?:ed|ure)?|fatal|panic|exception|undefined|cannot|can't|no such|not found|permission denied|time(?:d)? out)(?:\b|:)|\b\w+(?:Error|Exception)\b)`)
+	recurringRFC3339          = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})\b`)
+	recurringClock            = regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`)
+	recurringWindowsPath      = regexp.MustCompile(`(?i)\b[A-Z]:\\(?:[^\s:]+\\)*[^\s:]*`)
+	recurringPOSIXPath        = regexp.MustCompile(`(?:^|[\s(\["'])/(?:[^\s:()\[\]"']+/)*[^\s:()\[\]"']*`)
+	recurringLineNumber       = regexp.MustCompile(`(?i)\bline\s+\d+\b`)
+	recurringPathLine         = regexp.MustCompile(`(<path>):\d+(?::\d+)?\b`)
+	recurringRelativePathLine = regexp.MustCompile(`((?:\.\.?/|[A-Za-z0-9_.-]+/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]):\d+(?::\d+)?\b`)
+	recurringHexID            = regexp.MustCompile(`(?i)\b(?:0x)?[0-9a-f]{12,}\b|\b[0-9a-f]{8}-[0-9a-f-]{27,}\b`)
+	recurringDuration         = regexp.MustCompile(`(?i)\b(?:(?:\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h))+|\d+(?:\.\d+)?\s+(?:ns|µs|us|ms|s|m|h|milliseconds?|seconds?|secs?|sec|minutes?))\b`)
+)
+
+type recurringCommand struct {
+	name       string
+	subcommand string
+}
+
+func (c recurringCommand) key() string {
+	return strings.ToLower(c.name) + "\x00" + strings.ToLower(c.subcommand)
+}
+
+// RecurringFailureOptions controls which resolved failure groups become candidates.
+type RecurringFailureOptions struct {
+	MinSessions int
+	MinDays     int
+	Since       time.Time
+}
+
+// RecurringFailureCounts describes the phases considered by the miner.
+type RecurringFailureCounts struct {
+	Scanned      int
+	Failures     int
+	Resolved     int
+	Inconsistent int
+}
+
+type recurringRecord struct {
+	signature     string
+	command       string
+	errorLine     string
+	sessionKey    string
+	session       asymptoteobserve.LearningSessionRefV1
+	day           string
+	evidence      map[string][]string
+	resolution    []string
+	resolutionKey string
+}
+
+type recurringGroup struct {
+	signature string
+	command   string
+	errorLine string
+	records   []recurringRecord
+}
+
+// RecurringFailurePhases merges every capture path's reports before callers divide phases by
+// project. Harness families are used only for matching capture copies; Reports retain the
+// original events so evidence IDs continue to name traces that exist in the log.
+func RecurringFailurePhases(events []asymptoteobserve.Event) []asymptoteobserve.PhaseView {
+	canonical := make([]asymptoteobserve.Event, len(events))
+	for i, event := range events {
+		canonical[i] = event
+		canonical[i].Harness.Name = asymptoteobserve.HarnessFamily(asymptoteobserve.EventHarness(&event))
+	}
+	phases := asymptoteobserve.ProjectPhases(canonical)
+	for i := range phases {
+		phases[i].Reports = make([]asymptoteobserve.Event, len(phases[i].Indexes))
+		for j, index := range phases[i].Indexes {
+			phases[i].Reports[j] = events[index]
+		}
+	}
+	return phases
+}
+
+// CandidatesFromRecurringFailures mines one project's merged phases for failures that recur
+// across sessions and have one consistent, observed resolution. It is deterministic and
+// performs no I/O. Callers must merge all capture paths before grouping phases by project.
+func CandidatesFromRecurringFailures(project asymptoteobserve.LearningProjectV1, phases []asymptoteobserve.PhaseView, opts RecurringFailureOptions) ([]asymptoteobserve.LearningCandidateV1, RecurringFailureCounts) {
+	if opts.MinSessions <= 0 {
+		opts.MinSessions = DefaultRecurringMinSessions
+	}
+	if opts.MinDays <= 0 {
+		opts.MinDays = DefaultRecurringMinDays
+	}
+	phases = recurringPhasesSince(phases, opts.Since)
+	recurringSortPhases(phases)
+	counts := RecurringFailureCounts{Scanned: len(phases)}
+	groups := map[string]*recurringGroup{}
+	sessions := map[string][]asymptoteobserve.PhaseView{}
+	for _, phase := range phases {
+		if sessionKey, _, ok := recurringSession(phase.Event); ok {
+			sessions[sessionKey] = append(sessions[sessionKey], phase)
+		}
+	}
+	sessionKeys := make([]string, 0, len(sessions))
+	for sessionKey := range sessions {
+		sessionKeys = append(sessionKeys, sessionKey)
+	}
+	sort.Strings(sessionKeys)
+	for _, sessionKey := range sessionKeys {
+		sessionPhases := sessions[sessionKey]
+		consumed := map[int]bool{}
+		for i, phase := range sessionPhases {
+			if consumed[i] {
+				continue
+			}
+			if recurringBookkeeping(phase.Event.Event.Action) || !recurringFailurePhase(phase) {
+				continue
+			}
+			identity := recurringCommandIdentity(phase.Event)
+			command := recurringCommandDisplay(identity)
+			if command == "" {
+				continue
+			}
+			errorLine := recurringFailureLine(phase.Event)
+			if errorLine == "" {
+				continue
+			}
+			at, err := asymptoteobserve.ParseTimestamp(phase.Event.Timestamp)
+			if err != nil {
+				continue
+			}
+			_, session, ok := recurringSession(phase.Event)
+			if !ok {
+				continue
+			}
+			signature := safeRecurringText(command + ": " + errorLine)
+			if signature == "" {
+				continue
+			}
+			counts.Failures++
+			record, retries, ok := recurringResolution(sessionPhases, i, identity, errorLine, project.Path)
+			for _, retry := range retries {
+				consumed[retry] = true
+			}
+			if !ok {
+				continue
+			}
+			counts.Resolved++
+			record.signature = signature
+			record.command = command
+			record.errorLine = errorLine
+			record.sessionKey = sessionKey
+			record.session = session
+			record.day = at.UTC().Format("2006-01-02")
+			record.addEvidence(phase)
+			group := groups[signature]
+			if group == nil {
+				group = &recurringGroup{signature: signature, command: command, errorLine: errorLine}
+				groups[signature] = group
+			}
+			group.records = append(group.records, record)
+		}
+	}
+
+	keys := make([]string, 0, len(groups))
+	for key := range groups {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var candidates []asymptoteobserve.LearningCandidateV1
+	for _, key := range keys {
+		group := groups[key]
+		days := map[string]bool{}
+		sessions := map[string]bool{}
+		resolutions := map[string]bool{}
+		for _, record := range group.records {
+			days[record.day] = true
+			sessions[record.sessionKey] = true
+			resolutions[record.resolutionKey] = true
+		}
+		if len(sessions) < opts.MinSessions || len(days) < opts.MinDays {
+			continue
+		}
+		if len(resolutions) != 1 {
+			counts.Inconsistent++
+			continue
+		}
+		candidates = append(candidates, group.candidate(project, len(sessions), len(days)))
+	}
+	return candidates, counts
+}
+
+func recurringPhasesSince(phases []asymptoteobserve.PhaseView, since time.Time) []asymptoteobserve.PhaseView {
+	kept := append([]asymptoteobserve.PhaseView(nil), phases...)
+	if since.IsZero() {
+		return kept
+	}
+	kept = kept[:0]
+	for _, phase := range phases {
+		at, err := asymptoteobserve.ParseTimestamp(phase.Event.Timestamp)
+		if err == nil && !at.Before(since) {
+			kept = append(kept, phase)
+		}
+	}
+	return kept
+}
+
+func recurringSortPhases(phases []asymptoteobserve.PhaseView) {
+	events := make([]asymptoteobserve.Event, len(phases))
+	for i := range phases {
+		events[i] = phases[i].Event
+	}
+	order := threatrules.SortOrder(events)
+	if order == nil {
+		return
+	}
+	sorted := make([]asymptoteobserve.PhaseView, len(phases))
+	for i, index := range order {
+		sorted[i] = phases[index]
+	}
+	copy(phases, sorted)
+}
+
+func recurringFailurePhase(phase asymptoteobserve.PhaseView) bool {
+	if phase.Outcome == asymptoteobserve.OutcomeFailed {
+		return true
+	}
+	if phase.Outcome == asymptoteobserve.OutcomeSucceeded {
+		return false
+	}
+	action := strings.ToLower(strings.TrimSpace(phase.Event.Event.Action))
+	if action == "tool.failed" {
+		return true
+	}
+	if phase.Event.Command != nil && phase.Event.Command.ExitCode != nil {
+		return *phase.Event.Command.ExitCode != 0
+	}
+	command := recurringCommandText(phase.Event)
+	return command != "" && recurringTestCommand(command) && recurringErrorLine.MatchString(asymptoteobserve.RedactString(recurringOutput(phase.Event)))
+}
+
+func recurringTestCommand(command string) bool {
+	line := shellcmd.Read(command)
+	for _, parsed := range line.Commands {
+		name := strings.ToLower(parsed.Name())
+		args := "\n" + strings.ToLower(parsed.ArgsText()) + "\n"
+		switch name {
+		case "go", "cargo":
+			if strings.Contains(args, "\ntest\n") {
+				return true
+			}
+		case "pytest", "jest", "vitest", "ctest":
+			return true
+		case "python", "python3":
+			if strings.Contains(args, "\n-m\npytest\n") {
+				return true
+			}
+		case "npx":
+			if strings.Contains(args, "\njest\n") || strings.Contains(args, "\nvitest\n") {
+				return true
+			}
+		case "make":
+			if strings.Contains(args, "\ntest\n") {
+				return true
+			}
+		case "npm", "pnpm", "yarn", "bun":
+			if strings.Contains(args, "\ntest\n") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func recurringCommandName(event asymptoteobserve.Event) string {
+	return recurringCommandIdentity(event).name
+}
+
+func recurringCommandDisplay(command recurringCommand) string {
+	if command.name == "" {
+		return ""
+	}
+	if command.subcommand == "" {
+		return command.name
+	}
+	return safeRecurringText(command.name + " " + command.subcommand)
+}
+
+func recurringCommandIdentity(event asymptoteobserve.Event) recurringCommand {
+	command := recurringCommandText(event)
+	line := shellcmd.Read(command)
+	selected := recurringSelectedCommand(line.Commands, false)
+	if selected != nil && recurringShellCommand(selected.Name()) {
+		shell := recurringCommand{name: safeRecurringText(selected.Name()), subcommand: recurringShellOperand(*selected)}
+		if script := recurringShellScript(*selected); script != "" {
+			if identity := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: script}}); identity.name != "" {
+				return identity
+			}
+			shell.subcommand = safeRecurringText(script)
+		}
+		if inner := recurringSelectedCommand(line.Commands, true); inner != nil {
+			selected = inner
+		} else {
+			return shell
+		}
+	}
+	if selected != nil {
+		name := safeRecurringText(selected.Name())
+		return recurringCommand{name: name, subcommand: recurringSubcommand(*selected)}
+	}
+	if strings.TrimSpace(command) != "" {
+		return recurringCommand{}
+	}
+	if event.GenAI != nil && event.GenAI.Tool != nil {
+		if name := safeRecurringText(event.GenAI.Tool.Name); name != "" {
+			return recurringCommand{name: name}
+		}
+	}
+	if event.Tool != nil {
+		if name := safeRecurringText(event.Tool.Name); name != "" {
+			return recurringCommand{name: name}
+		}
+	}
+	return recurringCommand{}
+}
+
+func recurringCommandText(event asymptoteobserve.Event) string {
+	if event.Command != nil && strings.TrimSpace(event.Command.Command) != "" {
+		return event.Command.Command
+	}
+	if event.Tool != nil {
+		return event.Tool.Command
+	}
+	return ""
+}
+
+func recurringSelectedCommand(commands []shellcmd.Command, inScript bool) *shellcmd.Command {
+	var selected *shellcmd.Command
+	for i := 0; i < len(commands); {
+		command := &commands[i]
+		if command.Nested || command.InScript != inScript {
+			i++
+			continue
+		}
+		pipeline := command.Pipeline
+		candidate := command
+		for i++; i < len(commands) && commands[i].Pipeline == pipeline; i++ {
+			stage := &commands[i]
+			if !stage.Nested && stage.InScript == inScript && recurringInputFeeder(candidate.Name()) {
+				candidate = stage
+			}
+		}
+		name := safeRecurringText(candidate.Name())
+		if name == "" || recurringPrefixCommand(name) || recurringTrivialCommand(name) {
+			continue
+		}
+		selected = candidate
+	}
+	return selected
+}
+
+func recurringShellCommand(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "bash", "sh", "zsh":
+		return true
+	}
+	return false
+}
+
+func recurringShellScript(command shellcmd.Command) string {
+	args := recurringCommandArgs(command)
+	for i, arg := range args {
+		if arg == "-c" || arg == "-lc" || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
+			if i+1 < len(args) {
+				return strings.Join(args[i+1:], " ")
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func recurringShellOperand(command shellcmd.Command) string {
+	args := recurringCommandArgs(command)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "":
+		case recurringValueFlag(arg):
+			i++
+		case strings.HasPrefix(arg, "-"):
+		default:
+			return safeRecurringText(arg)
+		}
+	}
+	return ""
+}
+
+func recurringCommandArgs(command shellcmd.Command) []string {
+	program := command.ProgramIndex()
+	if program < 0 || program+1 >= len(command.Argv) {
+		return nil
+	}
+	args := make([]string, 0, len(command.Argv)-program-1)
+	for _, word := range command.Argv[program+1:] {
+		value := word.Text
+		if !word.Known {
+			value = word.Unquoted
+		}
+		args = append(args, value)
+	}
+	return args
+}
+
+func recurringSubcommand(command shellcmd.Command) string {
+	args := strings.Split(command.ArgsText(), "\n")
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "":
+		case recurringValueFlag(arg):
+			i++
+		case recurringAttachedValueFlag(arg):
+		case strings.HasPrefix(arg, "+"):
+		case strings.HasPrefix(arg, "-"):
+		default:
+			positional = append(positional, safeRecurringText(arg))
+			if len(positional) == 2 || len(positional) == 1 && !recurringRunnerVerb(positional[0]) {
+				return strings.Join(positional, " ")
+			}
+		}
+	}
+	if len(positional) > 0 {
+		return positional[0]
+	}
+	return ""
+}
+
+func recurringValueFlag(arg string) bool {
+	switch arg {
+	case "--prefix", "-C", "--filter", "-p", "--manifest-path", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
+		return true
+	}
+	return false
+}
+
+func recurringAttachedValueFlag(arg string) bool {
+	for _, prefix := range []string{"--prefix=", "--filter=", "--manifest-path=", "--git-dir=", "--work-tree=", "--namespace=", "--config-env="} {
+		if strings.HasPrefix(arg, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func recurringRunnerVerb(arg string) bool {
+	switch strings.ToLower(arg) {
+	case "run", "exec", "compose", "mod", "x", "dlx", "workspace":
+		return true
+	}
+	return false
+}
+
+func recurringPrefixCommand(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "cd", "pushd", "popd", "source", ".", "export", "env", "set":
+		return true
+	}
+	return false
+}
+
+func recurringTrivialCommand(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "echo", "printf", "true", "false", "exit", ":", "sleep":
+		return true
+	}
+	return false
+}
+
+func recurringInputFeeder(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "cat", "echo", "printf":
+		return true
+	}
+	return false
+}
+
+func recurringOutput(event asymptoteobserve.Event) string {
+	if event.Command != nil && strings.TrimSpace(event.Command.Output) != "" {
+		return event.Command.Output
+	}
+	if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil {
+		return asymptoteobserve.ToolResultPlainText(event.GenAI.Tool.Call.Result)
+	}
+	return ""
+}
+
+func recurringFailureLine(event asymptoteobserve.Event) string {
+	// Redaction deliberately precedes every normalization step. A secret must not
+	// influence a signature even transiently.
+	redacted := asymptoteobserve.RedactString(recurringOutput(event))
+	redacted = strings.ToValidUTF8(redacted, "�")
+	lines := strings.Split(redacted, "\n")
+	pythonTraceback := false
+	for _, line := range lines {
+		if strings.EqualFold(strings.TrimSpace(line), "Traceback (most recent call last):") {
+			pythonTraceback = true
+			break
+		}
+	}
+	var first, matched string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.EqualFold(line, "Traceback (most recent call last):") {
+			continue
+		}
+		if first == "" {
+			first = line
+		}
+		if recurringErrorLine.MatchString(line) {
+			matched = line
+			if !pythonTraceback {
+				break
+			}
+		}
+	}
+	if matched != "" {
+		first = matched
+	}
+	return normalizeRecurringError(first)
+}
+
+func normalizeRecurringError(line string) string {
+	line = recurringRFC3339.ReplaceAllString(line, "<timestamp>")
+	line = recurringClock.ReplaceAllString(line, "<timestamp>")
+	line = recurringWindowsPath.ReplaceAllString(line, "<path>")
+	line = recurringPOSIXPath.ReplaceAllStringFunc(line, func(value string) string {
+		prefix := ""
+		if len(value) > 0 && value[0] != '/' {
+			prefix, value = value[:1], value[1:]
+		}
+		return prefix + "<path>"
+	})
+	line = recurringPathLine.ReplaceAllString(line, "${1}:<line>")
+	line = recurringRelativePathLine.ReplaceAllString(line, "${1}:<line>")
+	line = recurringLineNumber.ReplaceAllString(line, "line <n>")
+	line = recurringHexID.ReplaceAllString(line, "<id>")
+	line = recurringDuration.ReplaceAllString(line, "<duration>")
+	return safeRecurringText(line)
+}
+
+func recurringResolution(phases []asymptoteobserve.PhaseView, failedAt int, command recurringCommand, errorLine, projectPath string) (recurringRecord, []int, bool) {
+	var record recurringRecord
+	var retries []int
+	pendingEdits := map[string]bool{}
+	flushEdits := func() {
+		if len(pendingEdits) == 0 {
+			return
+		}
+		paths := make([]string, 0, len(pendingEdits))
+		for path := range pendingEdits {
+			paths = append(paths, path)
+		}
+		sort.Strings(paths)
+		record.resolution = appendResolutionStep(record.resolution, "edit "+strings.Join(paths, ", "))
+		clear(pendingEdits)
+	}
+	for i := failedAt + 1; i < len(phases); i++ {
+		phase := phases[i]
+		if recurringBookkeeping(phase.Event.Event.Action) {
+			continue
+		}
+		identity := recurringCommandIdentity(phase.Event)
+		if identity.key() == command.key() && recurringFailurePhase(phase) {
+			if recurringFailureLine(phase.Event) == errorLine {
+				retries = append(retries, i)
+				record.addEvidence(phase)
+			}
+			continue
+		}
+		if recurringFailurePhase(phase) {
+			continue
+		}
+		if identity.key() == command.key() && phase.Outcome == asymptoteobserve.OutcomeSucceeded {
+			flushEdits()
+			record.resolution = appendResolutionStep(record.resolution, "run "+recurringCommandDisplay(command)+" successfully")
+			record.addEvidence(phase)
+			record.resolutionKey = strings.Join(record.resolution, "\x00")
+			return record, retries, record.resolutionKey != ""
+		}
+		if !recurringFinishedPhase(phase) {
+			continue
+		}
+		if asymptoteobserve.EventWroteFile(&phase.Event) {
+			for _, path := range recurringEditPaths(phase, projectPath) {
+				pendingEdits[path] = true
+			}
+			record.addEvidence(phase)
+			continue
+		}
+		if identity.name != "" && !recurringReadOnlyStep(phase.Event, identity.name) {
+			flushEdits()
+			record.resolution = appendResolutionStep(record.resolution, "run "+recurringCommandDisplay(identity))
+			record.addEvidence(phase)
+		}
+	}
+	return recurringRecord{}, retries, false
+}
+
+func recurringEditPaths(phase asymptoteobserve.PhaseView, projectPath string) []string {
+	reports := phase.Reports
+	if len(reports) == 0 {
+		reports = []asymptoteobserve.Event{phase.Event}
+	}
+	seen := map[string]bool{}
+	for _, event := range reports {
+		if !asymptoteobserve.EventWroteFile(&event) || event.File == nil {
+			continue
+		}
+		if normalized := recurringEditPath(event, projectPath); normalized != "" {
+			seen[normalized] = true
+		}
+	}
+	paths := make([]string, 0, len(seen))
+	for path := range seen {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func recurringEditPath(event asymptoteobserve.Event, projectPath string) string {
+	if event.File == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(event.File.Path)
+	if strings.HasPrefix(raw, "file:") {
+		raw = asymptoteobserve.FilePathFromURI(raw)
+	}
+	cleaned := path.Clean(strings.ReplaceAll(raw, `\`, "/"))
+	if cleaned == "." || cleaned == "" {
+		return ""
+	}
+	bases := []string{event.Repository, projectPath}
+	workingDirectory := ""
+	if event.Session != nil {
+		workingDirectory = event.Session.WorkingDirectory
+	}
+	if !asymptoteobserve.IsRootedPath(cleaned) {
+		if asymptoteobserve.IsRootedPath(workingDirectory) {
+			absolute := path.Join(strings.ReplaceAll(workingDirectory, `\`, "/"), cleaned)
+			for _, base := range bases {
+				if rel, ok := recurringRelativePath(absolute, base); ok {
+					return safeRecurringText(rel)
+				}
+			}
+			return safeRecurringText(cleaned)
+		}
+		for _, base := range bases {
+			if asymptoteobserve.IsRootedPath(strings.TrimSpace(base)) {
+				return safeRecurringText(cleaned)
+			}
+		}
+		return safeRecurringText(path.Base(cleaned))
+	}
+	bases = append(bases, workingDirectory)
+	for _, base := range bases {
+		if rel, ok := recurringRelativePath(cleaned, base); ok {
+			return safeRecurringText(rel)
+		}
+	}
+	return safeRecurringText(path.Base(cleaned))
+}
+
+func recurringRelativePath(file, base string) (string, bool) {
+	base = path.Clean(strings.ReplaceAll(strings.TrimSpace(base), `\`, "/"))
+	if !asymptoteobserve.IsRootedPath(base) || base == "." {
+		return "", false
+	}
+	fileCompare, baseCompare := file, base
+	if len(base) >= 2 && base[1] == ':' {
+		fileCompare = strings.ToLower(fileCompare)
+		baseCompare = strings.ToLower(baseCompare)
+	}
+	if fileCompare == baseCompare {
+		return "", false
+	}
+	prefix := strings.TrimSuffix(baseCompare, "/") + "/"
+	if !strings.HasPrefix(fileCompare, prefix) {
+		return "", false
+	}
+	return file[len(prefix):], true
+}
+
+func recurringFinishedPhase(phase asymptoteobserve.PhaseView) bool {
+	return phase.Outcome != "" || phase.Event.Command != nil && phase.Event.Command.ExitCode != nil
+}
+
+func recurringReadOnlyStep(event asymptoteobserve.Event, name string) bool {
+	if asymptoteobserve.EventWroteFile(&event) {
+		return false
+	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	switch name {
+	case "read", "grep", "glob", "cat", "head", "tail", "less", "more", "ls", "dir", "pwd", "find", "fd", "rg", "wc", "which", "where", "type", "env", "todowrite", "todoread", "websearch", "webfetch", "notebookread", "task", "taskcreate", "taskupdate", "tasklist", "taskget", "agent", "plan", "update_plan", "enterplanmode", "exitplanmode":
+		return true
+	case "sed":
+		line := shellcmd.Read(recurringCommandText(event))
+		selected := recurringSelectedCommand(line.Commands, false)
+		if selected != nil && recurringShellCommand(selected.Name()) {
+			selected = recurringSelectedCommand(line.Commands, true)
+		}
+		return selected != nil && strings.Contains("\n"+selected.ArgsText()+"\n", "\n-n\n")
+	case "git":
+		identity := recurringCommandIdentity(event)
+		switch strings.ToLower(identity.subcommand) {
+		case "branch", "rev-parse", "show", "log", "diff", "status", "remote":
+			return true
+		}
+	}
+	return false
+}
+
+func appendResolutionStep(steps []string, step string) []string {
+	if len(steps) == 0 || steps[len(steps)-1] != step {
+		return append(steps, step)
+	}
+	return steps
+}
+
+func recurringSession(event asymptoteobserve.Event) (string, asymptoteobserve.LearningSessionRefV1, bool) {
+	if event.Session == nil || strings.TrimSpace(event.Session.ID) == "" {
+		return "", asymptoteobserve.LearningSessionRefV1{}, false
+	}
+	harness := asymptoteobserve.HarnessFamily(asymptoteobserve.EventHarness(&event))
+	id := strings.TrimSpace(event.Session.ID)
+	ref := asymptoteobserve.LearningSessionRefV1{Harness: harness, ID: id}
+	return harness + "\x00" + id, ref, true
+}
+
+func (r *recurringRecord) addEvidence(phase asymptoteobserve.PhaseView) {
+	if r.evidence == nil {
+		r.evidence = map[string][]string{}
+	}
+	reports := phase.Reports
+	if len(reports) == 0 {
+		reports = []asymptoteobserve.Event{phase.Event}
+	}
+	for _, report := range reports {
+		traceID := evidenceTraceID(report)
+		if _, ok := r.evidence[traceID]; !ok {
+			r.evidence[traceID] = nil
+		}
+		r.evidence[traceID] = appendUniqueStrings(r.evidence[traceID], strings.TrimSpace(report.Event.ID))
+	}
+}
+
+func recurringBookkeeping(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "session.shared", "session.share_requested", "session.commit_linked":
+		return true
+	}
+	return false
+}
+
+func (g *recurringGroup) candidate(project asymptoteobserve.LearningProjectV1, sessionCount, days int) asymptoteobserve.LearningCandidateV1 {
+	sort.SliceStable(g.records, func(i, j int) bool {
+		if g.records[i].sessionKey != g.records[j].sessionKey {
+			return g.records[i].sessionKey < g.records[j].sessionKey
+		}
+		if g.records[i].day != g.records[j].day {
+			return g.records[i].day < g.records[j].day
+		}
+		return recurringEvidenceKey(g.records[i]) < recurringEvidenceKey(g.records[j])
+	})
+	sessions := make([]asymptoteobserve.LearningSessionRefV1, 0, sessionCount)
+	sessionSeen := map[string]bool{}
+	evidenceIDs := map[string][]string{}
+	for _, record := range g.records {
+		if !sessionSeen[record.sessionKey] {
+			sessionSeen[record.sessionKey] = true
+			sessions = append(sessions, record.session)
+		}
+		for traceID, eventIDs := range record.evidence {
+			evidenceIDs[traceID] = appendUniqueStrings(evidenceIDs[traceID], eventIDs...)
+		}
+	}
+	traceIDs := make([]string, 0, len(evidenceIDs))
+	for traceID := range evidenceIDs {
+		traceIDs = append(traceIDs, traceID)
+	}
+	sort.Strings(traceIDs)
+	evidence := make([]asymptoteobserve.LearningEvidenceV1, 0, len(traceIDs))
+	for _, traceID := range traceIDs {
+		eventIDs := evidenceIDs[traceID]
+		sort.Strings(eventIDs)
+		evidence = append(evidence, asymptoteobserve.LearningEvidenceV1{
+			TraceID:  traceID,
+			EventIDs: eventIDs,
+			Summary:  fmt.Sprintf("Recurring %s failure and observed resolution", g.command),
+			Redacted: true,
+		})
+	}
+	resolution := strings.Join(g.records[0].resolution, ", then ")
+	title := safeRecurringText(fmt.Sprintf("Recurring %s failure: %s", g.command, g.errorLine))
+	body := safeRecurringText(fmt.Sprintf("The %s command was resolved %s across %s on %s after the recurring error %q. Each session used the same observed resolution: %s. Review the linked evidence before approving this lesson.", g.command, countNoun(len(g.records), "time", "times"), countNoun(sessionCount, "session", "sessions"), countNoun(days, "day", "days"), g.errorLine, resolution))
+	applicability := safeRecurringText(fmt.Sprintf("When the %s command fails with %s in this project", g.command, g.errorLine))
+	candidate := asymptoteobserve.LearningCandidateV1{
+		SchemaVersion:   asymptoteobserve.LearningSchemaVersion,
+		State:           asymptoteobserve.LearningCandidateStateCandidate,
+		Kind:            asymptoteobserve.LearningMemoryKindDebuggingPattern,
+		Title:           title,
+		Body:            body,
+		Applicability:   applicability,
+		Tags:            []string{"beacon", "debugging_pattern", "recurring_failure"},
+		Project:         project,
+		Source:          RecurringFailureSource,
+		Signature:       g.signature,
+		Sessions:        sessions,
+		OccurrenceCount: len(g.records),
+		SessionCount:    sessionCount,
+		DistinctDays:    days,
+		Evidence:        evidence,
+	}
+	candidate.ID = idFor("candidate", project.ID, "from-failures", g.signature)
+	return candidate
+}
+
+func recurringEvidenceKey(record recurringRecord) string {
+	traceIDs := make([]string, 0, len(record.evidence))
+	for traceID := range record.evidence {
+		traceIDs = append(traceIDs, traceID)
+	}
+	sort.Strings(traceIDs)
+	var parts []string
+	for _, traceID := range traceIDs {
+		eventIDs := append([]string(nil), record.evidence[traceID]...)
+		sort.Strings(eventIDs)
+		parts = append(parts, traceID, strings.Join(eventIDs, "\x00"))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+func appendUniqueStrings(values []string, additions ...string) []string {
+	seen := make(map[string]bool, len(values)+len(additions))
+	for _, value := range values {
+		seen[value] = true
+	}
+	for _, value := range additions {
+		if value != "" && !seen[value] {
+			seen[value] = true
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+func safeRecurringText(value string) string {
+	value = asymptoteobserve.RedactString(strings.TrimSpace(strings.ToValidUTF8(value, "�")))
+	value = strings.Join(strings.Fields(value), " ")
+	if utf8.RuneCountInString(value) <= recurringTextLimit {
+		return value
+	}
+	runes := []rune(value)
+	return string(runes[:recurringTextLimit-1]) + "…"
+}

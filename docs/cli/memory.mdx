@@ -12,7 +12,7 @@ The commands are grouped by resource:
 
 - `beacon memory list|show|edit|retire` for approved memory
 - `beacon memory evaluations run|list|show`
-- `beacon memory candidates list|show|create|from-findings|approve|reject|supersede`
+- `beacon memory candidates list|show|create|from-findings|from-failures|approve|reject|supersede`
 - `beacon memory skills preview|install|list`
 - `beacon memory inject enable|disable|status`
 
@@ -217,6 +217,59 @@ candidate's counts and evidence stay unchanged.
 
 With `--json`, the command prints an object containing `scanned`, `findings`,
 `denials`, and the resulting `candidates` array.
+
+## Create candidates from recurring failures
+
+Mine resolved failures in the local runtime log without calling an evaluator:
+
+```bash
+beacon memory candidates from-failures --since 2026-12-01T00:00:00Z
+```
+
+The command assigns every phase of a session to the first repository or working
+directory that session reports, then groups failures by project and a redacted,
+normalized signature made from the executable, subcommand, and a representative error line.
+Python tracebacks use their final error or exception line, while other failures use
+the first matching error line. Runner verbs include their target (`npm run build`),
+and known flag values are skipped when choosing the subcommand that distinguishes
+retries and the successful command that resolves them. A group becomes a
+`debugging_pattern` candidate only when it appears in at least three sessions on
+at least two UTC days and every session has the same observed resolution. Change
+those thresholds with `--min-sessions` and `--min-days`.
+
+Each failure must be followed in the same session by a successful command with the
+same executable and subcommand. Shell setup prefixes and trivial trailing statements
+such as `cd`, `env`, `echo`, and `exit` are skipped, so `cd /repo && npm test; echo ok`
+is grouped under `npm test`; a call made entirely of those statements is ignored. A
+shell's `-c`/`-lc` script is inspected as the command, while a shell script file that
+cannot be inspected keeps the shell and script operand as its identity. A
+pipeline uses its head unless that head only feeds input (`cat input.sql | psql db`
+is `psql`). File edits and intervening successful, state-changing calls become the
+draft resolution only after their phase finishes successfully; failed calls, pre-tool
+and approval phases (even when they carry a file block), planning/search tools,
+and read-only inspection such as `Read`, `Grep`, `cat`, `ls`, `sed -n`, and
+`git -C /repo status` do not. Resolution commands use the same executable and
+subcommand or runner target identity as failure matching, so `npm run build` and
+`npm run lint` remain distinct. Consecutive file edits are one deterministically
+sorted step naming normalized project-relative paths (or basenames when no session
+working directory or repository can relativize them). Absolute paths from separate
+checkouts of the same repository therefore describe the same edit. Raw command lines
+are never copied into candidate text.
+Candidate evidence records the failure, successful resolution actions, same-error
+failed retries, and successful retry. Evidence from different capture traces is kept
+in separate entries, each with only that trace's event IDs. A later different error
+starts a separate failure record. Capture copies of one action are merged before project grouping and
+count once, and Beacon bookkeeping events are ignored. `--since` also limits the
+reported merged-phase count.
+
+Signatures include the subcommand so, for example, `go build` and `go test` produce
+different stable candidate IDs. They are redacted before paths, absolute or relative
+path-qualified line numbers, timestamps,
+durations (including spelled units), and identifiers are normalized. Ports remain
+distinct from line numbers. Candidates have source `recurring_failure`, stable IDs, and always wait
+for review. Re-running the command returns the first stored snapshot instead of
+creating a duplicate. `--json` prints scan, failure, resolution, inconsistency, and
+candidate counts.
 
 ## Review candidates
 
