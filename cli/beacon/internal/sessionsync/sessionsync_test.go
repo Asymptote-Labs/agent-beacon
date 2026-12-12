@@ -215,8 +215,9 @@ func TestSinkPrintOnly(t *testing.T) {
 
 func TestSinkStopsOnBudgetAndRetention(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	sink := Sink{Write: true, Log: writer.Options{Path: logPath, UserMode: true, Budget: writer.NewBudget(1)}}
-	sink.GuardRetention()
+	opts := Options{Write: true, LogPath: logPath, UserMode: true, Budget: writer.NewBudget(1)}
+	opts.GuardRetention()
+	sink := opts.Sink()
 	if sink.Log.Guard == nil {
 		t.Fatal("a writing sink has no retention guard")
 	}
@@ -227,8 +228,9 @@ func TestSinkStopsOnBudgetAndRetention(t *testing.T) {
 		t.Fatalf("Retention() = %d, %d, %v after nothing was written", retained, rotatedOut, err)
 	}
 
-	printing := Sink{Print: true, Write: true}
-	printing.GuardRetention()
+	printingOpts := Options{Print: true, Write: true}
+	printingOpts.GuardRetention()
+	printing := printingOpts.Sink()
 	if printing.Log.Guard != nil {
 		t.Fatal("a printing sink got a retention guard")
 	}
@@ -244,16 +246,22 @@ func TestStoppedAndRetentionFinish(t *testing.T) {
 	if Stopped(nil) || Stopped(errors.New("read failed")) {
 		t.Fatal("an ordinary error stops the sweep")
 	}
-	if NewRetentionGuard(true, true) != nil || NewRetentionGuard(false, false) != nil || NewRetentionGuard(false, true) == nil {
-		t.Fatal("only a sweep that writes without printing is guarded")
+	for _, o := range []Options{{Print: true, Write: true}, {}, {Write: true}} {
+		o.GuardRetention()
+		if guarded := o.Sink().Log.Guard != nil; guarded != (o.Write && !o.Print) {
+			t.Fatalf("%+v guarded = %v; only a sweep that writes without printing is guarded", o, guarded)
+		}
 	}
 
 	// A guard shared by sinks built per event, as collectors do, stops before rotating out the
 	// sweep's first event and reports everything it wrote as retained.
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	guard := NewRetentionGuard(false, true)
+	opts := Options{Write: true, LogPath: logPath, UserMode: true, RotateBytes: 512}
+	opts.GuardRetention()
 	sink := func() Sink {
-		return Sink{Write: true, Log: writer.Options{Path: logPath, UserMode: true, RotateSize: 512, RotateArchives: 1, Guard: guard}}
+		s := opts.Sink()
+		s.Log.RotateArchives = 1
+		return s
 	}
 	var stopErr error
 	written := 0

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 func TestStoreListsAndMapsGrokSession(t *testing.T) {
@@ -92,7 +94,7 @@ func TestCollectOnceEmitsOnlyNewRecordsWhenSessionGrows(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root}
 	first, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatalf("first CollectOnce returned error: %v", err)
@@ -151,7 +153,7 @@ func TestCollectOnceCollectsALineThatWasTornOnTheFirstSweep(t *testing.T) {
 	// Grok is midway through flushing the next chat line when the sweep reads the file.
 	appendLine(t, chatPath, `{"type":"user","content":[{"type":"te`)
 
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root}
 	first, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatalf("first CollectOnce returned error: %v", err)
@@ -188,7 +190,7 @@ func TestPrintSweepShowsEveryEventAndLeavesTheSessionForSync(t *testing.T) {
 	writeFixtureSession(t, root, "/tmp/grok project", "session-1")
 
 	var printed strings.Builder
-	summary, err := CollectOnce(CollectOptions{SessionsDir: root, Print: true, Out: &printed})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{Print: true, Out: &printed}, SessionsDir: root})
 	if err != nil {
 		t.Fatalf("print CollectOnce: %v", err)
 	}
@@ -209,7 +211,7 @@ func TestPrintSweepShowsEveryEventAndLeavesTheSessionForSync(t *testing.T) {
 	}
 
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	real, err := CollectOnce(CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: logPath, Write: true, UserMode: true})
+	real, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root})
 	if err != nil {
 		t.Fatalf("sync after print: %v", err)
 	}
@@ -400,7 +402,7 @@ func TestRewrittenShorterFileIsNotSkipped(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root}
 	first, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatalf("first CollectOnce: %v", err)
@@ -456,7 +458,7 @@ func TestAMalformedLineIsNotMistakenForARewrite(t *testing.T) {
 	appendLine(t, chatPath, `{"type":"user","content":[{"type":"te`)
 	appendLine(t, chatPath, `{"type":"user","content":[{"type":"text","text":"after the bad line"}]}`)
 
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root}
 	first, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatalf("first CollectOnce returned error: %v", err)
@@ -522,7 +524,7 @@ func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root}
 	first, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatalf("first CollectOnce returned error: %v", err)
@@ -571,7 +573,7 @@ func TestAnEmptyLogDoesNotResetTheCursor(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root}
 	first, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatalf("first CollectOnce returned error: %v", err)

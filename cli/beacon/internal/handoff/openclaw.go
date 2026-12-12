@@ -24,14 +24,7 @@ func (s *openClawSource) store() (*openclawsession.Store, error) {
 }
 
 func (s *openClawSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -51,30 +44,17 @@ func (s *openClawSource) List() ([]Session, error) {
 }
 
 func (s *openClawSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.SourcePath != session.SourcePath {
-			continue
-		}
-		records, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := openclawsession.MapTrace(ref, records, openclawsession.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	return nil, errSessionGone(session)
+	return storedEvents(s.store, session,
+		func(ref openclawsession.TraceRef) bool {
+			return ref.ID == session.ID && ref.SourcePath == session.SourcePath
+		},
+		func(store *openclawsession.Store, ref openclawsession.TraceRef) ([]schema.Event, error) {
+			records, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(openclawsession.MapTrace(ref, records, openclawsession.MapOptions{}), func(m *openclawsession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }
 
 // openClawNoPreview is the title the store gives a transcript with no prompt.

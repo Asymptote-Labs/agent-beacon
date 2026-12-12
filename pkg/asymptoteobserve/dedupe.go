@@ -170,20 +170,22 @@ func endpointDedupeCandidate(line []byte) (endpointDedupeEvent, bool) {
 	if len(line) == 0 {
 		return endpointDedupeEvent{}, false
 	}
-	var fields map[string]interface{}
-	if err := json.Unmarshal(line, &fields); err != nil {
+	var event Event
+	if err := json.Unmarshal(line, &event); err != nil {
 		return endpointDedupeEvent{}, false
 	}
-	event := identityEvent(fields)
-	action := event.Event.Action
+	action := strings.TrimSpace(event.Event.Action)
 	if !dedupeAction(action) {
 		return endpointDedupeEvent{}, false
 	}
-	sessionID := event.Session.ID
+	var sessionID string
+	if event.Session != nil {
+		sessionID = strings.TrimSpace(event.Session.ID)
+	}
 	if sessionID == "" {
 		return endpointDedupeEvent{}, false
 	}
-	ts, err := ParseTimestamp(nestedString(fields, "timestamp"))
+	ts, err := ParseTimestamp(event.Timestamp)
 	if err != nil || ts.IsZero() {
 		return endpointDedupeEvent{}, false
 	}
@@ -352,22 +354,6 @@ func nestedValue(root map[string]interface{}, keys ...string) interface{} {
 		current = next[key]
 	}
 	return current
-}
-
-// nestedString is the text at keys, trimmed: a string as it is, any other JSON value as JSON.
-func nestedString(root map[string]interface{}, keys ...string) string {
-	switch typed := nestedValue(root, keys...).(type) {
-	case nil:
-		return ""
-	case string:
-		return strings.TrimSpace(typed)
-	default:
-		data, err := json.Marshal(typed)
-		if err != nil {
-			return ""
-		}
-		return strings.TrimSpace(strings.Trim(string(data), `"`))
-	}
 }
 
 // nestedIdentifier is the identifier at keys (IdentifierString).

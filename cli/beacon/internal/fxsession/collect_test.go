@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
@@ -31,11 +33,8 @@ func newSweepFixture(t *testing.T) sweepFixture {
 
 func (f sweepFixture) options() CollectOptions {
 	return CollectOptions{
+		Options:     sessionsync.Options{StatePath: f.statePath, Write: true, LogPath: f.logPath, UserMode: true},
 		SessionsDir: f.root,
-		StatePath:   f.statePath,
-		Write:       true,
-		LogPath:     f.logPath,
-		UserMode:    true,
 	}
 }
 
@@ -392,10 +391,8 @@ func TestPartialEmitAdvancesPastFullyEmittedRecordsOnly(t *testing.T) {
 	// and the checkpoint (seq 2) are each fully emitted by then.
 	failing := &failingWriter{limit: 2}
 	_, err := CollectOnce(CollectOptions{
+		Options:     sessionsync.Options{StatePath: f.statePath, Print: true, Out: failing},
 		SessionsDir: f.root,
-		StatePath:   f.statePath,
-		Print:       true,
-		Out:         failing,
 	})
 	if err == nil {
 		t.Fatal("the sweep reported success despite a failing writer")
@@ -416,10 +413,8 @@ func TestPartialEmitAdvancesPastFullyEmittedRecordsOnly(t *testing.T) {
 	// The retry picks up at the record that failed, and does not repeat the two before it.
 	var retried bytes.Buffer
 	summary, err := CollectOnce(CollectOptions{
+		Options:     sessionsync.Options{StatePath: f.statePath, Print: true, Out: &retried},
 		SessionsDir: f.root,
-		StatePath:   f.statePath,
-		Print:       true,
-		Out:         &retried,
 	})
 	if err != nil {
 		t.Fatalf("retry sweep: %v", err)

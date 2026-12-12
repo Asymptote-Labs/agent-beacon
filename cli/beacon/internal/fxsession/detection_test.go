@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
@@ -117,11 +119,8 @@ func sweepAndScan(t *testing.T, lines []string) ([]threatrules.Finding, []schema
 	writeSession(t, sessionsDir, testSessionID, lines, manifest)
 
 	summary, err := CollectOnce(CollectOptions{
+		Options:     sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), Write: true, LogPath: logPath, UserMode: true},
 		SessionsDir: sessionsDir,
-		StatePath:   filepath.Join(dir, "state.json"),
-		Write:       true,
-		LogPath:     logPath,
-		UserMode:    true,
 	})
 	if err != nil {
 		t.Fatalf("CollectOnce: %v", err)

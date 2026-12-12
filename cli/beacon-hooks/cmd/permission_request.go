@@ -33,6 +33,7 @@ func runPermissionRequest(cmd *cobra.Command, args []string) {
 	logger := newHookLogger("permission-request", platformFlag, sessionID)
 
 	if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePermissionRequest); denial != nil {
+		maybeUploadDevinCloudTelemetry(logger)
 		denial.emit()
 		return
 	}
@@ -65,6 +66,7 @@ func runPermissionRequest(cmd *cobra.Command, args []string) {
 	}
 
 	emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionRequested, "Permission request observed", asymptoteobserve.FidelityObserved)
+	maybeUploadDevinCloudTelemetry(logger)
 	outputJSON(emptyResponse)
 }
 
@@ -85,11 +87,11 @@ func emitHermesApproval(logger *logging.Logger, input map[string]interface{}, se
 		decision = asymptoteobserve.FirstNonEmpty(choice, asymptoteobserve.ApprovalDecisionUnknown)
 		message = "Permission response observed"
 	}
-	fields := sessionFields(sessionID, input)
+	event := sessionEvent(sessionID, input)
 	if command != "" {
-		fields["command"] = map[string]interface{}{"command": command}
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"name": "terminal", "command": command})
+		event.Command = &asymptoteobserve.CommandInfo{Command: command}
+		event.Tool = &asymptoteobserve.ToolInfo{Name: "terminal", Command: command}
 	}
-	action := setApproval(fields, decision, description)
-	emitHookEvent(logger, action, "approval", "info", message, input, fields)
+	action := setEventApproval(event, decision, description)
+	emitEndpointEvent(logger, action, "info", message, input, event)
 }

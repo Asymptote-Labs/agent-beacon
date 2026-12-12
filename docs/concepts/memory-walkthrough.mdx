@@ -150,11 +150,19 @@ beacon memory list
 beacon memory show <memory-id>
 ```
 
-`-q` matches terms against the memory ID, title, body, and kind, and
-`--kind` filters by kind. These are the same records the MCP memory tools
-return, for harnesses and scripts without MCP: `beacon mcp serve` exposes
+`-q` matches any term against the memory ID, title, body, applicability, kind, and tags, ranks
+matches by relevance, and uses newest-first only to break ties. Terms of at least three characters
+match word prefixes; shorter terms match exact tokens. Exact memory-ID prefixes match too, and
+punctuation-only text uses literal substring matching. Pass `--match all` for the
+earlier all-terms substring behavior. The local MCP tools expose the same `match` choice, as does
+the dashboard query; dashboard candidates and evaluations retain all-term substring matching.
+`--kind` filters by kind. These are the same records the MCP memory tools return, for harnesses and scripts without MCP: `beacon mcp serve` exposes
 `search_memory`, `get_memory`, and `get_memory_context` as read-only tools, so
 a future agent in any harness can recall the lesson.
+
+The FTS5 index is schema version 3. Beacon creates and backfills it atomically on the first write
+to an older store. Reads never migrate or create `memory.db` and fall back on pre-v3 stores; older
+Beacon binaries reject a v3 store as newer than they support.
 
 To load the lesson automatically instead of recalling it, install it as a
 project skill. Preview first, then install:

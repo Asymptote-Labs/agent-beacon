@@ -36,6 +36,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/netproxy/policy"
 	"github.com/asymptote-labs/agent-beacon/netproxy/proxy"
 	"github.com/asymptote-labs/agent-beacon/netproxy/wire"
+	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -199,9 +200,9 @@ func source(x *proxy.Exchange) adapter.Source {
 // Source names the app behind a connection to claude.ai: the Claude desktop app when the program
 // is inside it, otherwise claude.ai in a browser (or anything else that loads the site).
 func Source(host string, peer proxy.Peer) adapter.Source {
-	harness := "claude_web"
+	harness := obs.HarnessClaudeWeb
 	if attribution.App(peer) == "Claude" {
-		harness = "claude_desktop"
+		harness = obs.HarnessClaudeDesktop
 	}
 	return adapter.Source{Harness: harness, Provider: "anthropic", Host: host, Peer: peer}
 }

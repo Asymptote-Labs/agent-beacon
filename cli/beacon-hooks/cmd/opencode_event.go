@@ -6,8 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 	"github.com/spf13/cobra"
 )
 
@@ -27,15 +28,6 @@ func runOpenCodeEvent(cmd *cobra.Command, args []string) {
 	outputJSON(emptyResponse)
 }
 
-func opencodeEndpointEvent(input map[string]interface{}, sessionID string) (string, string, string, string, map[string]interface{}) {
-	events := opencodeEndpointEvents(input, sessionID)
-	if len(events) == 0 {
-		return "", "", "", "", nil
-	}
-	event := events[0]
-	return event.action, event.category, event.severity, event.message, event.fields
-}
-
 func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
 	return opencodeEndpointEventsFor(input, sessionID, "opencode")
 }
@@ -45,38 +37,35 @@ func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []no
 // gets the same events under raw.kilo and kilo-worded messages.
 func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform string) []normalizedEvent {
 	eventType := getFirstStr(input, "type", "event_type", "hook")
-	fields := opencodeBaseFieldsFor(input, sessionID, platform)
-	one := func(action, category, severity, message string, values map[string]interface{}) []normalizedEvent {
-		return []normalizedEvent{{action: action, category: category, severity: severity, message: message, fields: values}}
+	event := opencodeBaseEvent(input, sessionID, platform)
+	one := func(action, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent {
+		return []normalizedEvent{{action: action, severity: severity, message: message, event: ev}}
 	}
 
 	switch eventType {
 	case "chat.message":
 		if prompt := opencodePromptText(input); prompt != "" {
-			setPromptFields(fields, prompt)
+			setPrompt(event, prompt)
 		}
 		// The user message's id is the prompt's: the store records the same message under it.
 		if id := getFirstStr(firstMap(firstMap(input, "output"), "message"), "id"); id != "" {
-			fields["prompt"] = mergeNested(fields["prompt"], map[string]interface{}{"id": id})
+			if event.Prompt == nil {
+				event.Prompt = &asymptoteobserve.PromptInfo{}
+			}
+			event.Prompt.ID = id
 		}
-		events := one("prompt.submitted", "prompt", "info", "Prompt submitted to "+platform, fields)
-		if link, ok := handoffLinkEvent(fields, opencodePromptText(input)); ok {
+		events := one("prompt.submitted", "info", "Prompt submitted to "+platform, event)
+		if link, ok := handoffLinkEvent(event, opencodePromptText(input)); ok {
 			events = append(events, link)
 		}
 		return events
 	case "tool.execute.before":
-		mergeMap(fields, opencodeToolFields(input, false))
-		return one("tool.invoked", "tool", "info", platform+" tool invoked", fields)
+		setOpencodeTool(event, input, false, false, platform)
+		return one("tool.invoked", "info", platform+" tool invoked", event)
 	case "tool.execute.after":
-		mergeMap(fields, opencodeToolFields(input, true))
-		action, category := opencodeToolAction(input)
-		if action == "file.modified" {
-			if _, ok := fields["file"]; !ok {
-				action, category = "tool.completed", "tool"
-			}
-		}
-		events := one(action, category, "info", opencodeToolMessageFor(action, platform), fields)
-		return append(events, opencodeFileMutationEventsFor(input, fields, platform)...)
+		class := opencodeToolClass(event, setOpencodeTool(event, input, true, false, platform), platform)
+		events := one(class.Action, string(class.Severity), class.Message, event)
+		return append(events, opencodeFileMutationEvents(input, event, platform)...)
 	case "message.updated":
 		info := firstMap(input, "message_info", "info")
 		if len(info) == 0 {
@@ -86,92 +75,92 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 		if getFirstStr(info, "role") != "assistant" {
 			return nil
 		}
-		mergeMap(fields, opencodeAssistantFields(info))
+		setOpencodeAssistant(event, info)
+		// The completion carries the request's usage, not the answer (the text parts are recorded
+		// as agent.message); the action table files it under the session, as EventKind reads it.
 		severity := "info"
 		if firstMap(info, "error") != nil {
 			severity = "high"
 		}
-		return one("agent.response.completed", "session", severity, platform+" assistant response completed", fields)
+		return one("agent.response.completed", severity, platform+" assistant response completed", event)
 	case "message.part.updated":
 		part := firstMap(input, "part")
 		if len(part) == 0 {
 			part = firstMap(opencodeProperties(input), "part")
 		}
-		return opencodePartEventsFor(fields, part, platform)
+		return opencodePartEvents(event, part, platform)
 	case "session.created":
-		return one("session.started", "session", "info", platform+" session started", fields)
+		return one("session.started", "info", platform+" session started", event)
 	case "session.deleted":
-		return one("session.ended", "session", "info", platform+" session deleted", fields)
+		return one("session.ended", "info", platform+" session deleted", event)
 	case "session.status":
 		status := firstMap(opencodeProperties(input), "status")
 		statusType := getFirstStr(status, "type")
 		switch statusType {
 		case "idle":
-			return one("session.status", "session", "info", platform+" session idle", fields)
+			return one("session.status", "info", platform+" session idle", event)
 		case "retry":
-			fields["error"] = map[string]interface{}{"type": "retry"}
-			return one("model.retry", "session", "medium", platform+" model retry", fields)
+			event.Error = &asymptoteobserve.ErrorInfo{Type: "retry"}
+			return one("model.retry", "medium", platform+" model retry", event)
 		default:
-			return one("session.status", "session", "info", platform+" session "+asymptoteobserve.FirstNonEmpty(statusType, "status updated"), fields)
+			return one("session.status", "info", platform+" session "+asymptoteobserve.FirstNonEmpty(statusType, "status updated"), event)
 		}
 	case "session.idle":
-		return one("session.status", "session", "info", platform+" session idle", fields)
+		return one("session.status", "info", platform+" session idle", event)
 	case "session.error":
 		errorInfo := firstMap(opencodeProperties(input), "error")
 		if len(errorInfo) > 0 {
-			fields["error"] = map[string]interface{}{"type": asymptoteobserve.FirstNonEmpty(getFirstStr(errorInfo, "name", "type"), "session_error")}
+			event.Error = &asymptoteobserve.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(getFirstStr(errorInfo, "name", "type"), "session_error")}
 		}
-		return one("session.error", "session", "high", platform+" session error", fields)
+		return one("session.error", "high", platform+" session error", event)
 	case "session.diff":
-		return opencodeDiffEventsFor(input, fields, platform)
+		return opencodeDiffEvents(input, event, platform)
 	case "command.execute.before":
-		if command := opencodeCommand(input); command != "" {
-			fields["command"] = map[string]interface{}{"command": command}
-			fields["tool"] = map[string]interface{}{"name": "command", "command": command}
-		}
-		return one("command.invoked", "command", "info", platform+" command invoked", fields)
+		setOpencodeCommand(event, opencodeCommand(input))
+		return one("command.invoked", "info", platform+" command invoked", event)
 	case "command.executed":
-		if command := opencodeCommand(input); command != "" {
-			fields["command"] = map[string]interface{}{"command": command}
-			fields["tool"] = map[string]interface{}{"name": "command", "command": command}
-		}
-		return one("command.executed", "command", "info", platform+" command executed", fields)
+		setOpencodeCommand(event, opencodeCommand(input))
+		return one("command.executed", "info", platform+" command executed", event)
 	case "permission.asked", "permission.v2.asked":
 		properties := opencodeProperties(input)
-		action := setApproval(fields, asymptoteobserve.ApprovalDecisionRequested, getFirstStr(properties, "permission"))
+		action := setEventApproval(event, asymptoteobserve.ApprovalDecisionRequested, getFirstStr(properties, "permission"))
 		if tool := opencodeToolName(input); tool != "" {
-			fields["tool"] = map[string]interface{}{"name": tool}
+			event.Tool = &asymptoteobserve.ToolInfo{Name: tool}
 		}
-		mergeMap(fields, opencodePermissionCorrelation(properties))
-		return one(action, "approval", "info", platform+" permission requested", fields)
+		setOpencodePermissionCorrelation(event, properties)
+		return one(action, "info", platform+" permission requested", event)
 	case "permission.replied", "permission.updated", "permission.v2.replied":
 		properties := opencodeProperties(input)
 		decision := strings.TrimSpace(opencodeDecision(input))
 		if decision == "" {
 			decision = asymptoteobserve.ApprovalDecisionUnknown
 		}
-		action := setApproval(fields, decision, "")
+		action := setEventApproval(event, decision, "")
 		if tool := opencodeToolName(input); tool != "" {
-			fields["tool"] = map[string]interface{}{"name": tool}
+			event.Tool = &asymptoteobserve.ToolInfo{Name: tool}
 		}
-		mergeMap(fields, opencodePermissionCorrelation(properties))
-		return one(action, "approval", "info", platform+" permission "+decision, fields)
+		setOpencodePermissionCorrelation(event, properties)
+		return one(action, "info", platform+" permission "+decision, event)
 	default:
 		return nil
 	}
 }
 
-func opencodeBaseFields(input map[string]interface{}, sessionID string) map[string]interface{} {
-	return opencodeBaseFieldsFor(input, sessionID, "opencode")
+// setOpencodeCommand records a slash command opencode ran as both its command and its tool, so
+// the event reads as command activity to rules that ask either block.
+func setOpencodeCommand(event *asymptoteobserve.Event, command string) {
+	if command == "" {
+		return
+	}
+	event.Command = &asymptoteobserve.CommandInfo{Command: command}
+	event.Tool = &asymptoteobserve.ToolInfo{Name: "command", Command: command}
 }
 
-func opencodeBaseFieldsFor(input map[string]interface{}, sessionID, platform string) map[string]interface{} {
-	fields := sessionFieldsForPlatform(sessionID, input, platform)
-	fields["raw"] = map[string]interface{}{platform: input}
-	if model := opencodeModel(input); model != "" {
-		fields["model"] = model
-	}
-	return fields
+func opencodeBaseEvent(input map[string]interface{}, sessionID, platform string) *asymptoteobserve.Event {
+	event := sessionEventForPlatform(sessionID, input, platform)
+	event.Raw = map[string]interface{}{platform: input}
+	event.Model = opencodeModel(input)
+	return event
 }
 
 func opencodePromptText(input map[string]interface{}) string {
@@ -209,7 +198,7 @@ func opencodeModel(input map[string]interface{}) string {
 		return model
 	}
 	if provider, model := getFirstStr(input, "providerID", "provider_id"), getFirstStr(input, "modelID", "model_id"); provider != "" && model != "" {
-		return provider + "/" + model
+		return asymptoteobserve.JoinModelProvider(provider, model)
 	}
 	model, _ := input["model_info"].(map[string]interface{})
 	if model == nil {
@@ -225,94 +214,99 @@ func opencodeModel(input map[string]interface{}) string {
 		provider = asymptoteobserve.FirstNonEmpty(provider, getFirstStr(nested, "providerID", "provider_id", "provider"))
 		name = getFirstStr(nested, "modelID", "model_id", "id", "name")
 	}
-	if provider != "" && name != "" {
-		return provider + "/" + name
+	if name == "" {
+		return ""
 	}
-	return name
+	return asymptoteobserve.JoinModelProvider(provider, name)
 }
 
-func opencodeToolFields(input map[string]interface{}, completed bool) map[string]interface{} {
+// setOpencodeTool records an opencode tool call on event: the blocks its name, arguments and
+// output spell, the execute_tool gen_ai block, and, once it completed, the diff of a file edit (not
+// for a call that failed, which changed nothing) or the result of a shell command. It returns the
+// call's class under platform's table (toolclass.OpenCode, worded for Kilo when Kilo's plugin
+// reported it), as it would be had it not failed.
+func setOpencodeTool(event *asymptoteobserve.Event, input map[string]interface{}, completed, failed bool, platform string) toolclass.Class {
 	toolName := opencodeToolName(input)
 	toolInput := firstMap(input, "tool_input", "toolInput")
 	toolResponse := firstMap(input, "tool_response", "toolResponse")
-	fields := toolFieldsWithResponse(toolName, toolInput, toolResponse)
-	call := map[string]interface{}{}
+	tool, class := classifiedToolEvent(hookToolTable(platform), toolName, toolInput, toolResponse)
+	call := &asymptoteobserve.GenAIToolCallInfo{}
 	if len(toolInput) > 0 {
-		call["arguments"] = toolInput
+		call.Arguments = toolInput
 	}
 	if completed && len(toolResponse) > 0 {
 		if output, ok := toolResponse["output"]; ok {
-			call["result"] = output
+			call.Result = output
 		} else {
-			call["result"] = toolResponse
+			call.Result = toolResponse
 		}
 	}
-	genAI := map[string]interface{}{
-		"operation": map[string]interface{}{"name": "execute_tool"},
-		"tool": map[string]interface{}{
-			"name": toolName,
-			"call": call,
-		},
+	tool.GenAI = &asymptoteobserve.GenAIInfo{
+		Operation: &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"},
+		Tool:      &asymptoteobserve.GenAIToolInfo{Name: toolName, Call: call},
 	}
-	fields["gen_ai"] = genAI
-	applyToolCallID(fields, input, "opencode")
-	if duration, ok := firstToolIntAcross([]map[string]interface{}{input}, "duration_ms", "durationMs"); ok {
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"duration_ms": duration})
+	setToolCallID(tool, input, platform)
+	// opencode reports how long a call took; the event has no tool field for it, so it stays
+	// under raw where it has always been written.
+	duration, hasDuration := firstToolIntAcross([]map[string]interface{}{input}, "duration_ms", "durationMs")
+	if hasDuration {
+		tool.Raw = map[string]interface{}{"tool": map[string]interface{}{"duration_ms": duration}}
 	}
 
 	if path := opencodeToolPath(toolInput); path != "" {
-		operation := opencodeFileOperation(toolName)
-		if operation == "" {
-			delete(fields, "file")
-			if tool, ok := fields["tool"].(map[string]interface{}); ok {
-				delete(tool, "path")
+		if !class.Kind.IsFile() {
+			tool.File = nil
+			if tool.Tool != nil {
+				tool.Tool.Path = ""
 			}
 		} else {
-			fields["file"] = map[string]interface{}{
-				"path":      path,
-				"operation": operation,
-				"language":  strings.TrimPrefix(filepath.Ext(path), "."),
+			tool.File = &asymptoteobserve.FileInfo{
+				Path:      path,
+				Operation: class.Kind.FileOperation(),
+				Language:  strings.TrimPrefix(filepath.Ext(path), "."),
 			}
-			fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"name": toolName, "path": path})
+			if tool.Tool == nil {
+				tool.Tool = &asymptoteobserve.ToolInfo{}
+			}
+			tool.Tool.Name, tool.Tool.Path = toolName, path
 		}
 	}
 
 	if completed {
-		if action, _ := opencodeToolAction(input); action == "file.modified" {
+		if class.Kind.WritesFile() && !failed {
 			path := opencodeToolPath(toolInput)
 			diffText := hookdiff.FromToolResponse(toolName, toolInput, toolResponse)
 			if diffText == "" {
 				diffText = firstToolString(toolInput, "content", "new_string", "newString")
 			}
 			if path != "" {
-				mergeMap(fields, diffFields(path, diffText))
-				file := fields["file"].(map[string]interface{})
-				file["operation"] = opencodeFileOperation(toolName)
+				setDiff(tool, path, diffText)
+				tool.File.Operation = class.Kind.FileOperation()
 			}
 		}
-		if action, _ := opencodeToolAction(input); action == "command.executed" {
-			command := normalizeToolString(asymptoteobserve.ToolCommandLine(toolName, toolInput))
-			commandFields := map[string]interface{}{"command": command}
-			if output, ok := toolResponse["output"]; ok {
-				commandFields["output"] = output
+		if class.Kind == toolclass.Command {
+			command := &asymptoteobserve.CommandInfo{Command: normalizeToolString(asymptoteobserve.ToolCommandLine(toolName, toolInput))}
+			if output, ok := toolResponse["output"].(string); ok {
+				command.Output = output
 			}
-			if duration, ok := firstToolIntAcross([]map[string]interface{}{input}, "duration_ms", "durationMs"); ok {
-				commandFields["duration_ms"] = duration
+			if hasDuration {
+				command.DurationMS = int64(duration)
 			}
 			if metadata := firstMap(toolResponse, "metadata"); len(metadata) > 0 {
 				if exitCode, ok := firstToolIntAcross([]map[string]interface{}{metadata}, "exit", "exit_code", "exitCode", "status"); ok {
-					commandFields["exit_code"] = exitCode
+					command.ExitCode = &exitCode
 				}
 			}
-			fields["command"] = commandFields
+			tool.Command = command
 		}
 	}
-	if _, hasContent := fields["content"]; !hasContent {
+	if tool.Content == nil {
 		if encoded, err := json.Marshal(map[string]interface{}{"input": toolInput, "response": toolResponse}); err == nil && len(encoded) > 0 {
-			fields["content"] = retainedContentFields(string(encoded))
+			tool.Content = asymptoteobserve.ContentMarker(string(encoded))
 		}
 	}
-	return fields
+	overlayEvent(event, tool)
+	return class
 }
 
 func opencodeCommand(input map[string]interface{}) string {
@@ -350,183 +344,91 @@ func opencodeDecision(input map[string]interface{}) string {
 	return getFirstStr(properties, "decision", "status", "reply")
 }
 
-func opencodeToolAction(input map[string]interface{}) (string, string) {
-	name := strings.ToLower(opencodeToolName(input))
-	switch {
-	case toolNameHasToken(name, "mcp"):
-		return "mcp.tool_invoked", "mcp"
-	case toolNameHasToken(name, "bash") || toolNameHasToken(name, "shell") || toolNameHasToken(name, "terminal") || name == "powershell":
-		return "command.executed", "command"
-	case toolNameHasToken(name, "read"):
-		return "file.read", "file"
-	case toolNameHasToken(name, "edit") || toolNameHasToken(name, "write") || toolNameHasToken(name, "patch") || toolNameHasToken(name, "create") || name == "applypatch" || name == "multiedit":
-		return "file.modified", "file"
-	default:
-		return "tool.completed", "tool"
+// opencodeToolClass is the class an opencode tool event is recorded under: a file kind that names
+// no file is a plain tool, since a file action with no file is a row every file-scoped query
+// matches and none can explain. platform is the runtime whose plugin reported the call, so a Kilo
+// call keeps saying Kilo in its message.
+func opencodeToolClass(event *asymptoteobserve.Event, class toolclass.Class, platform string) toolclass.Class {
+	if class.Kind.IsFile() && event.File == nil {
+		return hookToolTable(platform).Of(toolclass.Tool, class.Failed)
 	}
-}
-
-func opencodeFileOperation(name string) string {
-	switch {
-	case toolNameHasToken(name, "read"), toolNameHasToken(name, "view"), toolNameHasToken(name, "list"):
-		return "read"
-	case toolNameHasToken(name, "write"), toolNameHasToken(name, "create"):
-		return "create"
-	case toolNameHasToken(name, "edit"), toolNameHasToken(name, "patch"), strings.EqualFold(name, "applypatch"), strings.EqualFold(name, "multiedit"):
-		return "modify"
-	default:
-		return ""
-	}
-}
-
-func opencodeToolMessage(action string) string {
-	return opencodeToolMessageFor(action, "opencode")
-}
-
-func opencodeToolMessageFor(action, platform string) string {
-	switch action {
-	case "command.executed":
-		return platform + " shell command executed"
-	case "file.read":
-		return platform + " file read"
-	case "file.modified":
-		return platform + " file modified"
-	case "mcp.tool_invoked":
-		return platform + " MCP tool executed"
-	default:
-		return platform + " tool completed"
-	}
+	return class
 }
 
 func opencodeToolPath(input map[string]interface{}) string {
 	return hookdiff.NormalizePath(firstToolString(input, "file_path", "filePath", "path", "target", "destination"))
 }
 
-func opencodeAssistantFields(info map[string]interface{}) map[string]interface{} {
-	fields := map[string]interface{}{}
+// setOpencodeAssistant records a completed assistant message on event: its model, response id and
+// finish reason, its token usage, and the error it ended with.
+func setOpencodeAssistant(event *asymptoteobserve.Event, info map[string]interface{}) {
 	if model := opencodeModel(info); model != "" {
-		fields["model"] = model
+		event.Model = model
 	}
-	genAI := map[string]interface{}{}
-	response := map[string]interface{}{}
+	genAI := &asymptoteobserve.GenAIInfo{}
+	response := &asymptoteobserve.GenAIResponseInfo{}
 	if finish := getFirstStr(info, "finish"); finish != "" {
-		response["finish_reasons"] = []interface{}{finish}
+		response.FinishReasons = []string{finish}
 	}
-	if id := getFirstStr(info, "id"); id != "" {
-		response["id"] = id
+	response.ID = getFirstStr(info, "id")
+	if response.ID != "" || response.FinishReasons != nil {
+		genAI.Response = response
 	}
-	if len(response) > 0 {
-		genAI["response"] = response
-	}
-	if usage := opencodeUsage(info); len(usage) > 0 {
-		genAI["usage"] = usage
-	}
-	if len(genAI) > 0 {
-		fields["gen_ai"] = genAI
+	genAI.Usage = opencodeUsage(info)
+	if genAI.Response != nil || genAI.Usage != nil {
+		event.GenAI = genAI
 	}
 	if errInfo := firstMap(info, "error"); len(errInfo) > 0 {
-		fields["error"] = map[string]interface{}{"type": asymptoteobserve.FirstNonEmpty(getFirstStr(errInfo, "name", "type"), "assistant_error")}
+		event.Error = &asymptoteobserve.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(getFirstStr(errInfo, "name", "type"), "assistant_error")}
 	}
-	return fields
 }
 
-func opencodeUsage(input map[string]interface{}) map[string]interface{} {
+// opencodeUsage is an opencode message's token counts and cost as gen_ai.usage, or nil when it
+// reports none. A live event's count with no total is the current runtime's shape, so output is
+// read with legacyWithoutTotal false (asymptoteobserve.OpenCodeOutputTokens).
+func opencodeUsage(input map[string]interface{}) *asymptoteobserve.GenAIUsageInfo {
 	tokens := firstMap(input, "tokens")
-	usage := map[string]interface{}{}
-	if value, ok := jsonInt(tokens["input"]); ok {
-		usage["input_tokens"] = value
-	}
 	cache := firstMap(tokens, "cache")
-	output, hasOutput := jsonInt(tokens["output"])
-	reasoning, hasReasoning := jsonInt(tokens["reasoning"])
-	if hasOutput || hasReasoning {
-		usage["output_tokens"] = opencodeOutputTokens(tokens, cache, output, reasoning)
+	count := func(m map[string]interface{}, key string) int64 {
+		value, _ := jsonInt(m[key])
+		return int64(value)
 	}
-	if hasReasoning {
-		usage["reasoning"] = map[string]interface{}{"output_tokens": reasoning}
-	}
-	if value, ok := jsonInt(cache["read"]); ok {
-		usage["cache_read"] = map[string]interface{}{"input_tokens": value}
-	}
-	if value, ok := jsonInt(cache["write"]); ok {
-		usage["cache_creation"] = map[string]interface{}{"input_tokens": value}
-	}
-	if value, ok := jsonFloat(input["cost"]); ok {
-		usage["cost_usd"] = value
-	}
-	return usage
+	cost, _ := jsonFloat(input["cost"])
+	return asymptoteobserve.OpenCodeUsage(asymptoteobserve.OpenCodeTokens{
+		Input:      count(tokens, "input"),
+		Output:     count(tokens, "output"),
+		Reasoning:  count(tokens, "reasoning"),
+		CacheRead:  count(cache, "read"),
+		CacheWrite: count(cache, "write"),
+		Total:      count(tokens, "total"),
+	}, cost, false)
 }
 
-// opencodeOutputTokens returns gen_ai output_tokens for an OpenCode tokens
-// object. gen_ai.usage counts reasoning inside output_tokens, with
-// reasoning.output_tokens as the subset, and totals leave the subset out so
-// it is counted once. OpenCode has stored output both ways. Since v1.3.16 its
-// getUsage (packages/opencode/src/session/session.ts) sets output to the
-// provider's outputTokens minus reasoningTokens, and the 2.x runtime stores
-// visibleOutputTokens, so reasoning has to be added back or it drops out of
-// every total. Earlier releases stored outputTokens whole, which already
-// holds reasoning, so adding it again would count it twice.
-//
-// tokens.total settles which shape a message has: OpenCode copies the
-// provider's total, which is the full input side plus every output token, so
-// it reaches input + cache + output + reasoning only when output left
-// reasoning out. A reasoning count above output can only mean the same.
-// 2.x step events carry no total at all. Releases before v1.1.57 (February
-// 2026) did not either, but a live event is far more likely to come from the
-// current runtime, so a missing total is taken as the current shape. The poll
-// backfill (cli/beacon/internal/opencodesession) makes the same call, except
-// that a stored 1.x message without a total is from those early releases; it
-// reads 2.x's session_message rows as the current shape.
-func opencodeOutputTokens(tokens, cache map[string]interface{}, output, reasoning int) int {
-	if reasoning <= 0 {
-		return output
-	}
-	if reasoning > output {
-		return output + reasoning
-	}
-	total, ok := jsonInt(tokens["total"])
-	if !ok || total <= 0 {
-		return output + reasoning
-	}
-	input, _ := jsonInt(tokens["input"])
-	cacheRead, _ := jsonInt(cache["read"])
-	cacheWrite, _ := jsonInt(cache["write"])
-	if total >= input+cacheRead+cacheWrite+output+reasoning {
-		return output + reasoning
-	}
-	return output
-}
-
-func opencodePartEvents(base map[string]interface{}, part map[string]interface{}) []normalizedEvent {
-	return opencodePartEventsFor(base, part, "opencode")
-}
-
-func opencodePartEventsFor(base map[string]interface{}, part map[string]interface{}, platform string) []normalizedEvent {
+func opencodePartEvents(base *asymptoteobserve.Event, part map[string]interface{}, platform string) []normalizedEvent {
 	if len(part) == 0 {
 		return nil
 	}
-	fields := cloneFields(base)
+	event := new(asymptoteobserve.CloneEvent(*base))
 	partType := getFirstStr(part, "type")
 	switch partType {
-	case "text", "reasoning":
+	case "text":
+		text := getFirstStr(part, "text")
+		event.GenAI = nil
+		if reply := assistantMessageEvent(event, text); reply.action != "" {
+			return []normalizedEvent{reply}
+		}
+		return nil
+	case "reasoning":
 		text := getFirstStr(part, "text")
 		if text == "" {
 			return nil
 		}
-		fields["gen_ai"] = map[string]interface{}{
-			"output": map[string]interface{}{
-				"messages": []interface{}{map[string]interface{}{
-					"role":  "assistant",
-					"parts": []interface{}{map[string]interface{}{"type": partType, "content": text}},
-				}},
-			},
-		}
-		fields["content"] = retainedContentFields(text)
-		action, message := "agent.response", platform+" assistant response captured"
-		if partType == "reasoning" {
-			action, message = "agent.reasoning", platform+" agent reasoning captured"
-		}
-		return []normalizedEvent{{action: action, category: "session", severity: "info", message: message, fields: fields}}
+		event.GenAI = nil
+		setOutput(event, []interface{}{map[string]interface{}{
+			"role":  "assistant",
+			"parts": []interface{}{map[string]interface{}{"type": partType, "content": text}},
+		}}, text)
+		return []normalizedEvent{{action: "agent.reasoning", severity: "info", message: platform + " agent reasoning captured", event: event}}
 	case "tool":
 		state := firstMap(part, "state")
 		status := getFirstStr(state, "status")
@@ -554,36 +456,29 @@ func opencodePartEventsFor(base map[string]interface{}, part map[string]interfac
 				toolPayload["duration_ms"] = end - start
 			}
 		}
-		mergeMap(fields, opencodeToolFields(toolPayload, true))
-		if status == "error" {
+		failed := status == "error"
+		class := setOpencodeTool(event, toolPayload, true, failed, platform)
+		if failed {
 			errText := getFirstStr(state, "error")
-			fields["error"] = map[string]interface{}{"type": "tool_error"}
+			event.Error = &asymptoteobserve.ErrorInfo{Type: "tool_error"}
 			if errText != "" {
-				fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{platform + "_tool_error": errText})
-				fields["content"] = retainedContentFields(errText)
+				addRaw(event, map[string]interface{}{platform + "_tool_error": errText})
+				event.Content = asymptoteobserve.ContentMarker(errText)
 			}
-			return []normalizedEvent{{action: "tool.failed", category: "tool", severity: "high", message: platform + " tool failed", fields: fields}}
+			class = hookToolTable(platform).Of(class.Kind, true)
+			return []normalizedEvent{{action: class.Action, severity: string(class.Severity), message: class.Message, event: event}}
 		}
-		action, category := opencodeToolAction(toolPayload)
-		if action == "file.modified" {
-			if _, ok := fields["file"]; !ok {
-				action, category = "tool.completed", "tool"
-			}
-		}
-		return []normalizedEvent{{action: action, category: category, severity: "info", message: opencodeToolMessageFor(action, platform), fields: fields}}
+		class = opencodeToolClass(event, class, platform)
+		return []normalizedEvent{{action: class.Action, severity: string(class.Severity), message: class.Message, event: event}}
 	case "retry":
-		fields["error"] = map[string]interface{}{"type": "model_retry"}
-		return []normalizedEvent{{action: "model.retry", category: "session", severity: "medium", message: platform + " model retry", fields: fields}}
+		event.Error = &asymptoteobserve.ErrorInfo{Type: "model_retry"}
+		return []normalizedEvent{{action: "model.retry", severity: "medium", message: platform + " model retry", event: event}}
 	default:
 		return nil
 	}
 }
 
-func opencodeDiffEvents(input map[string]interface{}, base map[string]interface{}) []normalizedEvent {
-	return opencodeDiffEventsFor(input, base, "opencode")
-}
-
-func opencodeDiffEventsFor(input map[string]interface{}, base map[string]interface{}, platform string) []normalizedEvent {
+func opencodeDiffEvents(input map[string]interface{}, base *asymptoteobserve.Event, platform string) []normalizedEvent {
 	properties := opencodeProperties(input)
 	rawDiff, ok := properties["diff"]
 	if !ok {
@@ -610,24 +505,18 @@ func opencodeDiffEventsFor(input map[string]interface{}, base map[string]interfa
 		if before != "" || after != "" {
 			diffText = fmt.Sprintf("--- before\n%s\n+++ after\n%s", before, after)
 		}
-		fields := cloneFields(base)
-		mergeMap(fields, diffFields(path, diffText))
+		event := new(asymptoteobserve.CloneEvent(*base))
+		setDiff(event, path, diffText)
 		events = append(events, normalizedEvent{
-			action: "file.modified", category: "file", severity: "info",
-			message: platform + " session diff observed", fields: fields,
+			action: "file.modified", severity: "info",
+			message: platform + " session diff observed", event: event,
 		})
 	}
 	return events
 }
 
-func opencodeFileMutationEvents(input map[string]interface{}, base map[string]interface{}) []normalizedEvent {
-	return opencodeFileMutationEventsFor(input, base, "opencode")
-}
-
-func opencodeFileMutationEventsFor(input map[string]interface{}, base map[string]interface{}, platform string) []normalizedEvent {
-	command, _ := base["command"].(map[string]interface{})
-	exitCode, ok := jsonInt(command["exit_code"])
-	if !ok || exitCode != 0 {
+func opencodeFileMutationEvents(input map[string]interface{}, base *asymptoteobserve.Event, platform string) []normalizedEvent {
+	if base.Command == nil || base.Command.ExitCode == nil || *base.Command.ExitCode != 0 {
 		return nil
 	}
 	items, _ := input["file_mutations"].([]interface{})
@@ -645,41 +534,40 @@ func opencodeFileMutationEventsFor(input map[string]interface{}, base map[string
 		if path == "" {
 			continue
 		}
-		fields := cloneFields(base)
-		delete(fields, "command")
-		fields["file"] = map[string]interface{}{
-			"path":      path,
-			"operation": operation,
-			"language":  strings.TrimPrefix(filepath.Ext(path), "."),
+		event := new(asymptoteobserve.CloneEvent(*base))
+		event.Command = nil
+		event.File = &asymptoteobserve.FileInfo{
+			Path:      path,
+			Operation: operation,
+			Language:  strings.TrimPrefix(filepath.Ext(path), "."),
 		}
 		events = append(events, normalizedEvent{
-			action: "file.modified", category: "file", severity: "info",
-			message: platform + " file " + operation + " observed", fields: fields,
+			action: "file.modified", severity: "info",
+			message: platform + " file " + operation + " observed", event: event,
 		})
 	}
 	return events
 }
 
-func opencodePermissionCorrelation(properties map[string]interface{}) map[string]interface{} {
+// setOpencodePermissionCorrelation names the tool call a permission request or reply is about, so
+// the approval joins to the call it decided.
+func setOpencodePermissionCorrelation(event *asymptoteobserve.Event, properties map[string]interface{}) {
 	toolRef := firstMap(properties, "tool")
 	callID := getFirstID(toolRef, "callID", "call_id")
 	if callID == "" {
-		return nil
+		return
 	}
 	toolName := getFirstStr(properties, "permission")
-	fields := map[string]interface{}{
-		"gen_ai": map[string]interface{}{
-			"operation": map[string]interface{}{"name": "execute_tool"},
-			"tool": map[string]interface{}{
-				"name": toolName,
-				"call": map[string]interface{}{"id": callID},
-			},
+	event.GenAI = &asymptoteobserve.GenAIInfo{
+		Operation: &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"},
+		Tool: &asymptoteobserve.GenAIToolInfo{
+			Name: toolName,
+			Call: &asymptoteobserve.GenAIToolCallInfo{ID: callID},
 		},
 	}
 	if toolName != "" {
-		fields["tool"] = map[string]interface{}{"name": toolName}
+		event.Tool = &asymptoteobserve.ToolInfo{Name: toolName}
 	}
-	return fields
 }
 
 func opencodeProperties(input map[string]interface{}) map[string]interface{} {

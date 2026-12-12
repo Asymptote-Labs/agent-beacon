@@ -104,6 +104,8 @@
                 "group": "Detections",
                 "root": "detections/index",
                 "pages": [
+                  "detections/prompt-injection",
+                  "detections/data-loss-prevention",
                   "detections/yaml-schema",
                   "detections/standard",
                   "detections/engine"
@@ -129,6 +131,8 @@
             "pages": [
               "concepts/core-concepts",
               "concepts/capture-methods",
+              "concepts/endpoint-binary",
+              "concepts/llm-spend-attribution",
               {
                 "group": "System Architecture",
                 "root": "architecture/system-architecture",
@@ -251,6 +255,7 @@
               },
               {
                 "group": "Cloud Agents",
+                "root": "runtimes/cloud-agents",
                 "pages": [
                   "runtimes/claude-code-cloud-agents",
                   "runtimes/cursor-cloud-agents",

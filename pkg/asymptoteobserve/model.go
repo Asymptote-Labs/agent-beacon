@@ -68,3 +68,25 @@ func SplitModelProvider(model string) (name string, provider string) {
 	}
 	return suffix, prefix
 }
+
+// JoinModelProvider is the provider-prefixed model string a runtime that reports the two apart
+// records, the inverse of SplitModelProvider: SplitModelProvider(JoinModelProvider(p, m)) is m's
+// last segment as the model and p, joined with whatever prefix m already carried, as the provider.
+//
+// The provider is always prefixed, even onto a model that already names a provider of its own: a
+// router's call (provider openrouter, model anthropic/claude-sonnet-4-5) is
+// `openrouter/anthropic/claude-sonnet-4-5`, whose provider reads back as `openrouter/anthropic` --
+// the router first, the model's own provider after it, both recoverable. Keeping the model's
+// prefix alone would claim the call went to anthropic directly, which it did not. A model that
+// already starts with the provider is not prefixed twice. An empty provider leaves the model as
+// given; an empty model is "".
+func JoinModelProvider(provider, model string) string {
+	provider, model = strings.Trim(strings.TrimSpace(provider), "/"), strings.TrimSpace(model)
+	if model == "" || provider == "" {
+		return model
+	}
+	if prefix, _, ok := strings.Cut(model, "/"); ok && strings.EqualFold(prefix, provider) {
+		return model
+	}
+	return provider + "/" + model
+}

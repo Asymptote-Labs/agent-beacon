@@ -1,10 +1,8 @@
 package dashboard
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -12,12 +10,8 @@ import (
 	"sync"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
-
-// maxLogLineBytes is the longest line a reader of the log decodes: the dashboard's view, its
-// history store and `beacon ci validate` all read through eachLine with it, so a line too long for
-// one is skipped by all of them rather than read by only some.
-const maxLogLineBytes = 4 * 1024 * 1024
 
 // logView is one consistent read of a runtime log: every line of its files that parses as an
 // event, normalized, with its time and Wazuh level, in append order,
@@ -145,7 +139,7 @@ func eachLogRecord(files []logFile, fn func(EventRecord) error) (int, error) {
 			r = io.NewSectionReader(lf.f, 0, lf.size)
 		}
 		lineNo := 0
-		_, err := eachLine(r, maxLogLineBytes, func(line []byte, offset int64, tooLong bool) bool {
+		_, err := writer.EachLine(r, func(line []byte, offset int64, tooLong bool) bool {
 			lineNo++
 			if tooLong {
 				malformed++
@@ -175,51 +169,6 @@ func eachLogRecord(files []logFile, fn func(EventRecord) error) (int, error) {
 		}
 	}
 	return malformed, nil
-}
-
-// eachLine calls fn with each line of r, without its newline, and the line's offset, until fn
-// returns false, and returns how many bytes of r the lines it gave span, their newlines included.
-// A line longer than max is given as tooLong, without its bytes.
-//
-// A final line without a newline is, in a log Beacon's writers append whole lines to, one another
-// process is still writing. It is given only when it already is a whole JSON value -- a file a
-// person or another tool wrote without the trailing newline -- and otherwise left unread, for a
-// later read once it is complete: neither counted as malformed nor skipped past. Every reader of
-// the log follows this one rule.
-func eachLine(r io.Reader, max int, fn func(line []byte, offset int64, tooLong bool) bool) (int64, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
-	var line []byte
-	var offset, start int64
-	long := false
-	for {
-		chunk, err := reader.ReadSlice('\n')
-		if !long {
-			if len(line)+len(chunk) > max+1 {
-				long, line = true, line[:0]
-			} else {
-				line = append(line, chunk...)
-			}
-		}
-		offset += int64(len(chunk))
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			return start, err
-		}
-		if err != nil {
-			// The final line, without a newline.
-			if !long && json.Valid(bytes.TrimSpace(line)) {
-				fn(line, start, false)
-				return offset, nil
-			}
-			return start, nil
-		}
-		if !fn(bytes.TrimSuffix(line, []byte("\n")), start, long) {
-			return offset, nil
-		}
-		line, start, long = line[:0], offset, false
-	}
 }
 
 // rawLines reads the line of each record from the log's files as they are now, nil for a record

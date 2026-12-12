@@ -10,9 +10,9 @@ approved project memory.
 
 The commands are grouped by resource:
 
-- `beacon memory list|show|retire` for approved memory
+- `beacon memory list|show|edit|retire` for approved memory
 - `beacon memory evaluations run|list|show`
-- `beacon memory candidates list|show|create|approve|reject|supersede`
+- `beacon memory candidates list|show|create|from-findings|approve|reject|supersede`
 - `beacon memory skills preview|install|list`
 
 All subcommands accept the common endpoint and project-scope flags:
@@ -180,6 +180,43 @@ The candidate waits for `candidates approve` like any other, and the same
 `source_evaluation_id`, which is how you tell an authored candidate from an evaluator-scored
 one in `candidates list --json`.
 
+## Create candidates from findings
+
+Turn recurring scan findings and denied actions in the runtime log into reviewable
+`gotcha` candidates without calling an evaluator:
+
+```bash
+beacon memory candidates from-findings --since 2026-12-01T00:00:00Z
+```
+
+The command runs the same active Threat Rules and reads the same runtime log as
+`beacon scan`. It groups findings by rule and project, so two
+`credential-file-read` findings in two sessions create one candidate whose body gives
+the occurrence and session counts and whose evidence names both sessions and the
+matched event IDs. It also groups denied approvals and enforcing policy denies by
+project, tool, and target. Approval decisions use the same resolution as the dashboard,
+so decisions such as `rejected`, `abort`, `timeout`, and `cancelled` count as denied.
+Multiple denial phases for one tool call count once.
+
+Candidate text uses the rule description, a file path, or a command's normalized tool
+and executable name. It never copies matched event content or a full command line.
+`--since` is an inclusive RFC3339 lower bound applied after reports have been merged and
+rules have scanned the complete log, so a correlation finding can retain evidence from
+before the bound when its later event is in range. Denied phases before the bound and
+findings with no event in range are excluded. Malformed log lines are ignored, and
+events with missing or invalid timestamps do not independently satisfy the bound.
+
+When no Threat Rule is active, the command warns on stderr and still creates candidates
+for denied actions.
+
+Each group has a stable candidate ID. Re-running the command returns the existing
+stored candidate instead of creating a duplicate or replacing a review. This means the
+first generated snapshot wins: if the same group later gains evidence, the existing
+candidate's counts and evidence stay unchanged.
+
+With `--json`, the command prints an object containing `scanned`, `findings`,
+`denials`, and the resulting `candidates` array.
+
 ## Review candidates
 
 List generated candidates:
@@ -242,8 +279,37 @@ beacon memory candidates approve <candidate-id> \
 | `--applicability <text>` | When the memory applies |
 | `--kind <kind>` | `workflow`, `correction`, `debugging_pattern`, `gotcha`, or `convention` |
 | `--tag <tag>` | Repeat or comma-separate. Replaces the candidate's tags |
+| `--updates <memory-id>` | Approve as the next version of this memory (see [Update an existing memory](#update-an-existing-memory)) |
 
 Each flag left out keeps the candidate's value.
+
+### Update an existing memory
+
+A candidate awaiting review that says nearly what an approved memory of the same project says is
+flagged as a likely update of it. `candidates list` and `candidates show` print each match under
+the candidate with the command that approves it as an update:
+
+```text
+candidate_9f2c…  candidate  gotcha  Rebuild the hooks binary before running the cmd tests
+  likely update of memory_41ab… (similar title): beacon memory candidates approve candidate_9f2c… --updates memory_41ab…
+```
+
+With `--json` each candidate carries `likely_updates`: the memory's ID, title and version, the
+`reasons` (`similar_title`, `similar_body`) and both similarity scores. A match is a title or body
+sharing most of its words with the latest version of a memory that is not retired; at most three
+are listed, best first. The flags are worked out when the candidate is read and never stored.
+
+Approve such a candidate with `--updates` to write it as that memory's next version instead of as
+a separate memory:
+
+```bash
+beacon memory candidates approve <candidate-id> --updates <memory-id> --reason "sharpens the lesson"
+```
+
+The new version takes the candidate's text (with any of the approve flags above), keeps the
+memory's lineage, records the candidate it came from, and cites the memory's evidence followed by
+the candidate's. As with `memory edit`, the version it replaces is kept and superseded, and only
+the latest version of a memory that is not retired, in the candidate's project, can be updated.
 
 Reject or supersede candidates:
 
@@ -274,7 +340,9 @@ given, which nearly every memory carries. `--tag` keeps only memory carrying eve
 repeat it or comma-separate (`--tag ci,macos`). Tags compare case-insensitively, and `--limit`
 and `--page` count only matching memory.
 Superseded memory is not listed, and `memory show` on one exits non-zero with an error
-naming the memory that replaced it.
+naming the memory that replaced it. Superseding a candidate whose memory was since edited or
+updated supersedes the latest version of that memory, and a replacement that is a version of the
+same memory is refused.
 
 Beacon also checks conservative file references in each memory's body and evidence against the
 project's current Git index when `memory list` or `memory show` reads it. A flagged list row keeps
@@ -309,6 +377,33 @@ The local MCP memory tools (`search_memory`, `get_memory`, and `get_memory_conte
 this derived `review` field yet. Adding it consistently to those tool responses is a possible
 follow-up; this change does not modify the MCP server.
 
+### Edit approved memory
+
+Fix a typo or sharpen a lesson without going back through a candidate:
+
+```bash
+beacon memory edit <memory-id> --body-file lesson.md --reason "clarify when it applies"
+```
+
+`memory edit` takes `--title`, `--body` or `--body-file` (`-` for stdin), `--applicability`,
+`--kind`, `--tag` and `--reason`. Fields you leave out keep their current value; `--tag` replaces
+the current tags. The edit is written as the next version of the same memory: it keeps the
+memory's lineage and candidate, takes the next version number and a new ID, and becomes the only
+version `memory list`, search and the MCP memory tools return. The version it replaces is kept and
+marked superseded by the new one, so `memory show` on an old ID names the latest. Only the latest
+version of a memory that is not retired can be edited, and an edit that changes nothing is
+refused.
+
+See every version of a memory, oldest first, from any of its IDs:
+
+```bash
+beacon memory show <memory-id> --history
+```
+
+With `--json` it prints `lineage_id`, `latest_id` and `versions`. Each version carries
+`lineage_id`, `version`, `previous_version_id` and the `edit_reason` it was written with; a memory
+approved before versions existed is version 1 of a lineage named by its own ID.
+
 Retire a memory that is simply wrong or obsolete and has no replacement:
 
 ```bash
@@ -320,7 +415,8 @@ search, and the MCP memory tools, and `memory skills install` refuses it. A skil
 from it is listed by `memory skills list` as `retired`, with the directory to remove. It also
 cannot be named as the replacement when superseding another memory. `memory show` on it exits non-zero
 and names the reason it was retired. Retiring a memory that is already retired keeps its original
-retirement time and records the new reason.
+retirement time and records the new reason. Only the latest version of an edited memory can be
+retired: retiring an earlier version is refused with an error naming the latest one.
 
 ## Install Agent Skills
 
@@ -372,7 +468,7 @@ with its path, memory ID, and a status:
 | Status | Meaning |
 |--------|---------|
 | `current` | Re-rendering the memory gives the installed file |
-| `stale` | The memory exists but the file differs, because the memory or the file changed after the install. The printed `skills install --force` command rewrites it, replacing any hand edits; it names the project and memory store the list read. A skill whose directory is not the one `skills install` writes (renamed, or a slug that changed) is also `stale`, and the hint says to remove that directory first, since reinstalling would add a second copy |
+| `stale` | The memory exists but the file differs, because the memory or the file changed after the install, or the memory was edited into a newer version (named as `latest_memory_id`). The printed `skills install --force` command rewrites it, replacing any hand edits; it names the project and memory store the list read. A skill whose directory is not the one `skills install` writes (renamed, or a slug that changed) is also `stale`, and the hint says to remove that directory first, since reinstalling would add a second copy |
 | `superseded` | The memory was superseded. The replacement memory is named, with the `skills install` command for the memory now in effect and, when it installs to another directory, the old directory to remove |
 | `retired` | The memory was retired with no replacement. The reason is shown when one was recorded, with the skill's directory to remove |
 | `missing` | The memory is not in this machine's store, such as a skill a teammate installed |

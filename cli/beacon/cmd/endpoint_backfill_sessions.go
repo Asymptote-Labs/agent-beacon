@@ -1,10 +1,7 @@
 package cmd
 
 import (
-	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -48,22 +45,21 @@ func sessionsWrittenSince(path string, offset int64) []sweptSession {
 }
 
 // sessionsInLog lists the sessions with records in the runtime log after offset, each once, in the
-// order they first appear, and the offset just past the last complete line it read. method keeps
-// only records of that collection method; "" keeps every record a collector wrote (any non-empty
-// collection method), never the records Beacon writes about a session itself, such as a share or
-// a commit link, which carry an old session's ID. A non-zero pollSince also leaves out session-store
-// (poll) records from before it: a manual sync of old history writes them now, but they are not new
-// sessions. A log shorter than offset yields nothing, and offset back.
+// order they first appear, and the offset just past the last line it read, its lines read as every
+// reader of the log reads them (writer.EachLine). method keeps only records of that collection
+// method; "" keeps every record a collector wrote (any non-empty collection method), never the
+// records Beacon writes about a session itself, such as a share or a commit link, which carry an
+// old session's ID. A non-zero pollSince also leaves out session-store (poll) records from before
+// it: a manual sync of old history writes them now, but they are not new sessions. A log shorter
+// than offset yields nothing, and offset back.
 func sessionsInLog(path string, offset int64, method string, pollSince time.Time) ([]sweptSession, int64) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, offset
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil || info.Size() < offset {
-		return nil, offset
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+	info, err := f.Stat()
+	if err != nil || info.Size() < offset {
 		return nil, offset
 	}
 	var marker []byte
@@ -72,16 +68,9 @@ func sessionsInLog(path string, offset int64, method string, pollSince time.Time
 	}
 	seen := map[sweptSession]bool{}
 	var sessions []sweptSession
-	reader := bufio.NewReaderSize(f, 64*1024)
-	for {
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
-			// A line without its newline is still being written; the next read starts at it.
-			return sessions, offset
-		}
-		offset += int64(len(line))
-		if marker != nil && !bytes.Contains(line, marker) {
-			continue
+	read, _ := writer.EachLine(io.NewSectionReader(f, offset, info.Size()-offset), func(line []byte, _ int64, tooLong bool) bool {
+		if tooLong || (marker != nil && !bytes.Contains(line, marker)) {
+			return true
 		}
 		var event struct {
 			Timestamp string                        `json:"timestamp"`
@@ -90,14 +79,14 @@ func sessionsInLog(path string, offset int64, method string, pollSince time.Time
 			Session   *asymptoteobserve.SessionInfo `json:"session"`
 		}
 		if json.Unmarshal(line, &event) != nil || event.Session == nil || event.Session.ID == "" || event.Harness.Name == "" {
-			continue
+			return true
 		}
 		if event.Harness.CollectionMethod == "" || (method != "" && event.Harness.CollectionMethod != method) {
-			continue
+			return true
 		}
 		if !pollSince.IsZero() && event.Harness.CollectionMethod == asymptoteobserve.CollectionMethodPoll {
 			if at, err := asymptoteobserve.ParseTimestamp(event.Timestamp); err != nil || at.Before(pollSince) {
-				continue
+				return true
 			}
 		}
 		session := sweptSession{Harness: asymptoteobserve.EventHarness(&asymptoteobserve.Event{Harness: event.Harness, Run: event.Run}), ID: event.Session.ID}
@@ -105,7 +94,9 @@ func sessionsInLog(path string, offset int64, method string, pollSince time.Time
 			seen[session] = true
 			sessions = append(sessions, session)
 		}
-	}
+		return true
+	})
+	return sessions, offset + read
 }
 
 // Swapped by tests.
@@ -237,22 +228,20 @@ func liveTraceParts(logPath string, last telemetry.LiveTracePosition, logID stri
 	return parts
 }
 
-// runtimeLogID identifies a runtime log file by its first complete line, which appends never
-// change and a rotation carries to the archive with it: the first 16 bytes of its SHA-256, hex.
-// "" when the file is missing or has no complete line yet.
+// runtimeLogID identifies a runtime log file (writer.LogFileID). "" when the file is missing or
+// has no complete line yet.
 func runtimeLogID(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	line, err := bufio.NewReaderSize(f, 64*1024).ReadSlice('\n')
+	info, err := f.Stat()
 	if err != nil {
-		// No newline within the first 64 KiB: still being written, or not a runtime log.
 		return ""
 	}
-	sum := sha256.Sum256(line)
-	return hex.EncodeToString(sum[:16])
+	id, _ := writer.LogFileID(f, info.Size())
+	return id
 }
 
 // recordLocalTraces sends cli_trace_recorded for the sessions a sweep wrote that this machine has

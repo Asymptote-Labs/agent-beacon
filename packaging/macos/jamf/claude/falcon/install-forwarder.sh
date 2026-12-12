@@ -125,9 +125,24 @@ type = "file"
 include = $INCLUDES
 read_from = "\${BEACON_VECTOR_READ_FROM:-end}"
 
+# Drop lines Beacon marked as another capture path's repeat (event.repeat: true) so
+# Falcon receives one report per prompt, reply, approval and tool call phase.
+[transforms.beacon_report_compared]
+type = "route"
+inputs = ["beacon_runtime"]
+route.marked = 'contains(string!(.message), "\\"repeat\\"")'
+
+[transforms.beacon_report_once]
+type = "filter"
+inputs = ["beacon_report_compared.marked"]
+condition = '''
+parsed, err = parse_json(.message)
+err != null || !is_object(parsed) || parsed.event.repeat != true
+'''
+
 [transforms.beacon_json]
 type = "remap"
-inputs = ["beacon_runtime"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 source = '''
 event = parse_json!(.message)
 ts = parse_timestamp(event.timestamp, format: "%+") ?? now()

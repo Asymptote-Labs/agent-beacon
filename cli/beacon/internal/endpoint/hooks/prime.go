@@ -7,6 +7,7 @@ import (
 
 	primeextension "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/prime"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/homepath"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Prime Agent (Prime Intellect) is integrated the same shape as Pi, which it forked: no hooks
@@ -71,7 +72,7 @@ type PrimeStatus struct {
 
 var primeExtension = managedExtension{
 	platform:    "prime",
-	displayName: "Prime Agent",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessPrimeAgent),
 	kind:        "extension",
 	marker:      PrimeManagedExtensionMarker,
 	template:    primeextension.Template,

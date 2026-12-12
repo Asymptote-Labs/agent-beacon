@@ -3,8 +3,10 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/spf13/cobra"
 )
 
@@ -32,10 +34,29 @@ var (
 	cliFlag    string
 )
 
+// hookRuntimeNames is the runtimes behind the --platform values this binary answers to
+// (hookPlatformList, in its order), each once, by the name a person knows it by
+// (asymptoteobserve.HarnessDisplayName), so a runtime given a row is named everywhere the help
+// names runtimes.
+func hookRuntimeNames() string {
+	var names []string
+	for _, row := range hookPlatformList {
+		platform := row.name
+		name := asymptoteobserve.HarnessDisplayName(asymptoteobserve.NormalizeHarnessName(platform))
+		if name == "" {
+			name = platform
+		}
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names[:len(names)-1], ", ") + ", and " + names[len(names)-1]
+}
+
 var rootCmd = &cobra.Command{
 	Use:   "beacon-hooks",
-	Short: "Beacon hooks for Claude Code, Codex, GitHub Copilot, Cursor, VS Code, Devin, Factory, goose, Grok, Hermes, Antigravity, DeepSeek Harness, Auggie, Cortex Code, Crush, Junie CLI, Kimi Code, Kiro, opencode, OpenHands, Qwen Code, Muse Code, and Cline",
-	Long: `Beacon hooks binary for Claude Code, Codex, GitHub Copilot, Cursor, VS Code, Devin, Factory, goose, Grok, Hermes, Antigravity, DeepSeek Harness, Auggie, Cortex Code, Crush, Junie CLI, Kimi Code, Kiro, opencode, OpenHands, Qwen Code, Muse Code, and Cline integration.
+	Short: "Beacon hooks for " + hookRuntimeNames(),
+	Long: `Beacon hooks binary for ` + hookRuntimeNames() + ` integration.
 
 This binary provides hook commands that are called by IDE plugin systems
 to evaluate code changes for security violations.
@@ -44,7 +65,7 @@ Use --platform to specify the calling platform (default: claude).`,
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&platformFlag, "platform", "claude", "Platform context: claude, amp, cline, codex, antigravity, auggie, copilot, cortex, crush, cursor, dsh, vscode, devin, devin-cli, devin-desktop, factory, goose, grok, hermes, junie, kimi, kiro, mistral_vibe, muse, opencode, openhands, or qwen")
+	rootCmd.PersistentFlags().StringVar(&platformFlag, "platform", "claude", "Platform context: "+strings.Join(hookPlatformNames(), ", "))
 	rootCmd.PersistentFlags().StringVar(&logFlag, "log", "", "Endpoint runtime log to append to (same value as BEACON_ENDPOINT_LOG)")
 	rootCmd.PersistentFlags().StringVar(&configFlag, "config", "", "Endpoint config to read (same value as BEACON_ENDPOINT_CONFIG)")
 	// --cli is ignored. Every hook command written before inventory became a scheduled job
