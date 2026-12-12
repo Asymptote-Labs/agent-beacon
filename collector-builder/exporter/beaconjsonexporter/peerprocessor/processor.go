@@ -109,8 +109,7 @@ func serverAddr(ctx context.Context) *net.TCPAddr {
 // stamp makes a resource's peer attributes exactly what the kernel said: none of the sender's.
 func stamp(resource pcommon.Resource, uid, name string) {
 	attrs := resource.Attributes()
-	attrs.Remove(beaconevent.PeerUIDAttribute)
-	attrs.Remove(beaconevent.PeerUserAttribute)
+	strip(attrs)
 	if uid == "" {
 		return
 	}
@@ -124,9 +123,16 @@ func stamp(resource pcommon.Resource, uid, name string) {
 // carry them, and only as this processor wrote them: the converter reads them from the resource
 // alone, and removing them here keeps a sender's claim out of raw attributes and out of the HEC
 // exporters, which see the data as it leaves this processor.
+//
+// It removes every entry of each name: OTLP's wire form is a list of key-value pairs, so a sender
+// can repeat a key, and pdata keeps the repeats. pcommon.Map.Remove takes out only the first entry
+// of a name, PutStr then overwrites the first that is left, and AttrsToMap keeps the last, so a
+// sender that repeated beacon.peer.uid three times would have its own claim read in place of the
+// kernel's.
 func strip(attrs pcommon.Map) {
-	attrs.Remove(beaconevent.PeerUIDAttribute)
-	attrs.Remove(beaconevent.PeerUserAttribute)
+	attrs.RemoveIf(func(key string, _ pcommon.Value) bool {
+		return key == beaconevent.PeerUIDAttribute || key == beaconevent.PeerUserAttribute
+	})
 }
 
 func stripLogs(rl plog.ResourceLogs) {

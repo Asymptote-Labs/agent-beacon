@@ -39,6 +39,7 @@ The Claude desktop app and claude.ai in Safari, Edge, Chrome and the other Chrom
 The ChatGPT desktop app and chatgpt.com in Safari, Edge, Chrome, ChatGPT Atlas and the other Chromium browsers. A program inside `ChatGPT.app` (on Windows, inside the ChatGPT app's installed package) is the desktop app, `chatgpt_desktop`. Anything else is `chatgpt_web`.
 
 - **What is kept.** The prompt, reasoning summaries, web searches with their queries, and the reply.
+- **Images.** If you send an image without a caption, Beacon records the prompt with empty text and keeps the reply. If you add a caption, it becomes the prompt text. Beacon omits the image and its file reference.
 - **Codex and Work threads.** In the desktop app, `beacon-netd` reads the chats (Instant, Thinking and the rest). Codex and Work threads run on the Codex agent bundled in the app: the [Codex integration](/runtimes/codex-cli) records Work Local threads as `codex_desktop`, and Work Cloud threads, which run on OpenAI's servers, are not recorded.
 - **Rich answers.** ChatGPT sometimes answers with cards and charts, which it writes as tags in the reply's text. The reply is recorded as ChatGPT sent it, tags included.
 - **The browser extension.** It can also record chatgpt.com. Use one of the two. See [ChatGPT](/runtimes/chatgpt-web).

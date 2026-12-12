@@ -57,6 +57,7 @@ func parseMemoryQuery(r *http.Request) learning.Query {
 		State:       q.Get("state"),
 		Kind:        q.Get("kind"),
 		Q:           q.Get("q"),
+		Match:       q.Get("match"),
 		Limit:       limit,
 		Page:        page,
 	}

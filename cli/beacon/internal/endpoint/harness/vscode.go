@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/jsonc"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -113,7 +114,7 @@ func ConfigureVSCode(opts VSCodeConfigOptions) (string, error) {
 	// settings.json is JSONC that people edit by hand. Each key is set in place so the rest of the
 	// file, comments included, stays exactly as it was.
 	text := ""
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := userfile.ReadFile(path); err == nil {
 		text = string(data)
 		if _, err := jsonc.Decode(text); err != nil {
 			return "", fmt.Errorf("VS Code settings JSON is invalid: %w", err)
@@ -136,10 +137,10 @@ func ConfigureVSCode(opts VSCodeConfigOptions) (string, error) {
 			return "", fmt.Errorf("cannot update VS Code settings %s: %w", path, err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
-	return path, os.WriteFile(path, []byte(text), 0600)
+	return path, userfile.WriteFile(path, []byte(text), 0600)
 }
 
 func VSCodeOTelStatus(path, expectedEndpoint string) (TelemetryStatus, string) {

@@ -41,7 +41,9 @@ write it at. Beacon Cloud cannot write into the repository, so you write the fil
 
 1. Find the memory with `beacon_memory_search` and read it with `beacon_memory_get`.
 2. Call `beacon_memory_skill` with its `memory_id`, and check the returned `content` with
-   the user as in Step 2.
+   the user as in Step 2. `beacon memory edit` changes only local memory: if the
+   description is vague, the fix on this path is a sharper lesson approved through
+   `beacon-memory-distill` that supersedes this memory, then promote that one.
 3. After the user confirms, write `content` to the returned `path`
    (`.agents/skills/<slug>/SKILL.md`) in the repository. If a file is already there, show
    the difference and ask before replacing it. For Claude Code, offer the same link as in
@@ -63,26 +65,39 @@ memory.
 ## Step 2: preview
 
 ```bash
-beacon memory skills preview <candidate-id>
+beacon memory skills preview <candidate-id> --project <repository-root>
 ```
 
-Check the preview with the user:
+Pass `--project` with the root of the repository the user is working in, rather than relying
+on the path the memory's trace recorded. The preview prints the skill, then (on standard
+error) the file `install` will write. Check the preview with the user:
+
+- The destination: show the user the full path and confirm it is the repository they mean.
 
 - The `description` is the title plus the memory's applicability. It decides when a
   harness loads the skill, so it must name the trigger (a command, path, or error). If it
-  is vague, the fix is a better memory: draft a sharper title and applicability, approve a
-  replacement through the `beacon-memory-distill` workflow, and supersede the old one.
+  is vague, the fix is a better memory: draft a sharper title and applicability with the
+  user and, once they confirm that exact text, write it as the memory's next version with
+  `beacon memory edit <memory-id> --title "<title>" --applicability "<when>" --reason "<why>" --yes`
+  and preview again. `edit` asks on a terminal and refuses without one unless `--yes` is
+  given; `--yes` states that the user approved the new text, so pass it only after they did. This is for local memory; memory approved through Beacon Cloud is
+  handled as in [Memory approved through Beacon Cloud](#memory-approved-through-beacon-cloud).
 - The body must hold no secrets, hostnames, or personal details. It is about to become a
   file that is likely to be committed.
 
 ## Step 3: install, after the user confirms
 
 ```bash
-beacon memory skills install <candidate-id>
+beacon memory skills install <candidate-id> --project <repository-root> --yes
 ```
 
-This writes `.agents/skills/<slug>/SKILL.md` in the project (or the `--project` path). It
-refuses to overwrite an existing file; pass `--force` only when the user wants to replace
+`install` asks for confirmation on a terminal and refuses without one unless `--yes` is
+given; pass `--yes` only after the user saw the preview, including the destination path,
+and said yes to installing it there. Use the same `--project` as the preview.
+This writes `.agents/skills/<slug>/SKILL.md` in that project. It
+refuses to write through a link on that path, and refuses a memory whose project is the home
+directory (a session started there) unless `--project` names a repository; ask the user which
+repository, never pass the home directory. It refuses to overwrite an existing file; pass `--force` only when the user wants to replace
 the generated skill, and never over a file a person has edited by hand without asking.
 
 For Claude Code, which reads `.claude/skills` rather than `.agents/skills`, offer to
@@ -100,13 +115,18 @@ Show the path and remind the user that:
   `beacon_candidate_id`), so a reviewer can trace it back to the approved memory and the
   source session.
 - It becomes team-wide only when they commit it. Do not commit or push unless they ask.
-- If the memory is later superseded, the installed skill is not updated automatically.
-  Re-run preview and install with `--force` from the replacement candidate.
+- If the memory is later edited or superseded, the installed skill is not updated
+  automatically. `beacon memory skills list` reports it as `stale` or `superseded` and
+  prints the `skills install --force` command that rewrites it.
 
 ## Boundaries
 
-- Never install without the user seeing the preview and confirming.
-- Never approve or edit memory here, locally or through Beacon Cloud. Use
+- Never install without the user seeing the preview and the destination path, and
+  confirming.
+- Never approve memory here, locally or through Beacon Cloud. Use
   `beacon-memory-distill`.
+- Edit memory here only locally, with `beacon memory edit`, and only to sharpen the title,
+  applicability or text the user confirmed in Step 2. Never edit memory held in Beacon
+  Cloud: approve a sharper replacement with `beacon-memory-distill` and supersede it.
 - Do not write to user-level skill directories (such as `~/.agents/skills`). Beacon memory
   is scoped to a project.

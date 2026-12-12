@@ -114,7 +114,7 @@ describe('parseSettingsPatch', () => {
 });
 
 describe('resolveSettings', () => {
-  // A site added since the settings were saved takes its default.
+  // A site added since the settings were saved is off (see settings-managed.test.ts), not on.
   it('falls back to defaults for stored values that no longer validate', () => {
     const s = resolveSettings({
       enabled: false,
@@ -125,7 +125,7 @@ describe('resolveSettings', () => {
     expect(s).toEqual({
       ...DEFAULT_SETTINGS,
       enabled: false,
-      sites: { claude_web: false, chatgpt_web: true, perplexity_web: true, gemini_web: true },
+      sites: { claude_web: false, chatgpt_web: true, perplexity_web: false, gemini_web: false },
     });
   });
 

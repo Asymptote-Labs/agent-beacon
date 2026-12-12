@@ -92,7 +92,10 @@ id>`, which its reply shares. Every event of the call names the response it cont
 `raw["gateway.previous_response_id"]`, and the reply's events carry its own response id in
 `gen_ai.response.id`, so a reader can put such a chain's turns back together. Such a request's
 new turn is recorded every time: the same short input twice ("yes", "go on") is two turns, never
-a retry.
+a retry. Every input item of such a request is recorded:
+the provider holds the earlier turns, so an item before the model turn it ends with is one the
+client wrote, and is recorded as unrecorded history is (see Events), with a model turn among
+them recorded as input the client sent.
 
 The cost of a turn being its own session: the Responses API does not carry `instructions` or
 `tools` across responses, so the client resends them every turn, and each turn records them again
@@ -121,7 +124,7 @@ header.
 | A call let through without its content analyzed (refused under load, over `max_body`, undecodable) | `gateway.call_unrecorded`, with the reason in `error.type` and no content |
 | A streamed reply past `max_body` | the events above for what arrived within `max_body`, and a `too_large` `gateway.call_unrecorded` for the rest |
 | Earlier user turns or tool results the caller's earlier calls did not carry | the events above, with `raw["gateway.history"]` `unverified`, and one `gateway.history_unverified` |
-| A model turn the client sent among them, or a reply it prefilled | `prompt.submitted`, with `raw["gateway.history"]` `unverified`: the turn's text, then each tool call's name and its arguments' member names and strings, in `prompt.text`; the turn in `gen_ai.input.messages` under the `assistant` role |
+| A model turn the client sent among them, or a reply it prefilled (a model turn counts as a reply when it matches a reply the gateway recorded for that caller, or follows a recorded request whose reply the gateway never recorded) | `prompt.submitted`, with `raw["gateway.history"]` `unverified`: the turn's text, then each tool call's name and its arguments' member names and strings, in `prompt.text`; the turn in `gen_ai.input.messages` under the `assistant` role |
 
 The gateway binds tool names from Claude Code, Codex, OpenCode, omp, Gemini CLI, and VS Code
 Copilot Chat. Unrecognized tool names produce `tool.invoked`.

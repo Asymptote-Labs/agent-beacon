@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
 // The summary groups by runtime, so every name one runtime is logged under is one row, and it
@@ -58,5 +61,18 @@ func TestSummarizeActionsCountsOnlyNamedCapturePaths(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Actions != 1 || rows[0].MultiPath != 0 {
 		t.Fatalf("rows = %+v, want one action reported on one capture path", rows)
+	}
+}
+
+// The summary column is cut to 80 bytes, and the cut must not split a character: a message
+// whose 77th byte falls inside a multi-byte character still prints as valid UTF-8.
+func TestActionSummaryTextCutsOnACharacterBoundary(t *testing.T) {
+	message := strings.Repeat("a", 76) + "日本語のパス/ファイル"
+	got := actionSummaryText(schema.Event{Message: message})
+	if !utf8.ValidString(got) {
+		t.Fatalf("summary is not valid UTF-8: %q", got)
+	}
+	if want := strings.Repeat("a", 76) + "..."; got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
 	}
 }

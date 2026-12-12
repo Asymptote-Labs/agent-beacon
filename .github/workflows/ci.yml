@@ -195,18 +195,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # The self-hosted install path: Chrome policy force-installs a CRX signed by
+  # The self-hosted install path: browser policy force-installs a CRX signed by
   # tools/pack-crx.mjs from a local update feed, with every other extension
-  # blocked and the settings locked through managed storage. Branded Google
-  # Chrome, because that is what fleets run and it no longer loads unpacked
-  # extensions from the command line. Linux reads machine policy from /etc with
-  # no device-management check, and the runner's passwordless sudo writes it.
+  # blocked and the settings locked through managed storage. Chrome and Edge
+  # legs: branded Chrome, because that is what fleets run and it no longer
+  # loads unpacked extensions from the command line. Linux reads machine
+  # policy from /etc (Chrome) or /etc/opt/edge/policies (Edge) with no
+  # device-management check, and the runner's passwordless sudo writes it.
   # Pinned to 26.04 for the reason browser-extension is.
   browser-extension-policy:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, msedge]
     env:
-      BROWSER_CHANNEL: chrome
+      BROWSER_CHANNEL: ${{ matrix.browser }}
       POLICY_E2E: "1"
     steps:
       - uses: actions/checkout@v7
@@ -229,7 +234,14 @@ jobs:
       # `--with-deps`, whose apt run against Ubuntu's mirrors failed this job in
       # a mirror outage.
       - name: Check the runner's Google Chrome
+        if: matrix.browser == 'chrome'
         run: /opt/google/chrome/chrome --version
+
+      # Edge stable is the runner image's own, at /opt/microsoft/msedge
+      # where the msedge channel looks for it.
+      - name: Check the runner's Microsoft Edge
+        if: matrix.browser == 'msedge'
+        run: /opt/microsoft/msedge/msedge --version
 
       - name: Policy install e2e
         working-directory: browser-extension
@@ -239,7 +251,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: browser-extension-policy-playwright-report
+          name: browser-extension-policy-playwright-report-${{ matrix.browser }}
           path: |
             browser-extension/playwright-report/
             browser-extension/test-results/

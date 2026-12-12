@@ -27,8 +27,10 @@ records written before connection. Metadata-only mode applies a local Vector
 transform first, removing retained prompts, responses, reasoning, tool
 arguments/results, tool descriptions and definitions, retrieval queries and
 documents, approval and policy reasons, command output, raw fields, diffs, inventory content, and MCP
-definitions while preserving stable ids, hashes, counts, actions, paths, token
-usage, and other structured metadata. How the ids, hashes and byte counts are
+definitions while preserving stable ids, hashes, counts, actions, paths, command
+lines, token usage, and other structured metadata. A command line is kept whole
+after local redaction, including any content an agent put on it (a here-document,
+an inline script, a prompt passed to another agent). How the ids, hashes and byte counts are
 written is the connect's [`--metadata-hash`](/cli/endpoint-connect#metadata-hashes)
 choice: `plain` (the default) keeps SHA-256 hashes, exact byte counts and the local
 `event.id`; `keyed` writes the hashes as `hmac:` values under a key that never leaves

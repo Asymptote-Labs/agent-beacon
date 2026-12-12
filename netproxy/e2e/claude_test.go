@@ -3,6 +3,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -133,6 +134,89 @@ func TestAClaudeTurnBecomesBeaconEvents(t *testing.T) {
 			}
 			if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,tool.invoked,agent.message" {
 				t.Fatalf("events %v", actions)
+			}
+		})
+	}
+}
+
+// A completion is a single POST. Neither of the Connect calls runs for this turn.
+func TestClaudeCompletionThroughProxy(t *testing.T) {
+	gzipBody := func(s string) []byte {
+		var buf bytes.Buffer
+		z := gzip.NewWriter(&buf)
+		if _, err := io.WriteString(z, s); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	request := gzipBody(`{"prompt":"hello","model":"requested","attachments":[{"content":"private-file"}]}`)
+	response := gzipBody(`event: message_start
+data: {"type":"message_start","message":{"uuid":"reply-id","parent_uuid":"prompt-id","model":"actual"}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello there!"}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`)
+	for harness, program := range map[string]string{
+		"claude_web":     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"claude_desktop": "/Applications/Claude.app/Contents/MacOS/Claude",
+	} {
+		t.Run(harness, func(t *testing.T) {
+			var out lockedBuffer
+			events := emit.New(emit.Config{Out: &out})
+			defer events.Close()
+			a := claude.New(claude.Config{Sink: events})
+			e := newEnvWithTap(t, openTap(a.Open), "claude.ai")
+			e.setApp(program)
+			e.upstream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got, err := io.ReadAll(r.Body)
+				if err != nil || !bytes.Equal(got, request) || r.Header.Get("Cookie") != secretCookie {
+					t.Error("the upstream did not receive the original request")
+				}
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Write(response)
+			}), "claude.ai")
+			const url = "https://claude.ai/api/organizations/private-org/chat_conversations/conv-id/completion"
+			req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(request))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Encoding", "gzip")
+			req.Header.Set("Cookie", secretCookie)
+			resp, err := e.client(true, e.proxyCA).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || !bytes.Equal(got, response) {
+				t.Fatal("the client did not receive the original stream")
+			}
+			evs := eventsOnce(t, &out, events, "agent.message")
+			if len(evs) != 2 || evs[0].Event.Action != "prompt.submitted" || evs[1].Event.Action != "agent.message" {
+				t.Fatalf("want a prompt and reply, got %s", out.b.String())
+			}
+			for _, ev := range evs {
+				if ev.Harness.Name != harness || ev.Harness.CollectionMethod != "proxy" || ev.User.UID != "501" ||
+					ev.Session == nil || ev.Session.ID != "conv-id" || ev.Prompt == nil || ev.Prompt.ID != "prompt-id" {
+					t.Errorf("wrong attribution or turn: %+v", ev)
+				}
+			}
+			answer, _ := json.Marshal(evs[1].GenAI.Output)
+			if evs[0].Prompt.Text != "hello" || !bytes.Contains(answer, []byte("Hello there!")) ||
+				evs[1].GenAI.Response.ID != "reply-id" || evs[1].GenAI.Response.Model != "actual" {
+				t.Errorf("wrong turn: %s", out.b.String())
+			}
+			if strings.Contains(out.b.String(), "private-") || strings.Contains(out.b.String(), "sk-ant-sid01") {
+				t.Error("organization, attachment or cookie leaked into the log")
 			}
 		})
 	}
