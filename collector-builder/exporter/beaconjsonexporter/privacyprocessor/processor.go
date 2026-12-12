@@ -3,7 +3,9 @@
 package privacyprocessor
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -78,12 +80,76 @@ func (r redactor) str(value string) string {
 }
 
 func (r redactor) redactMap(attrs pcommon.Map) error {
-	return attrs.FromRaw(asymptoteobserve.SanitizeMap(attrs.AsRaw(), r.privacy))
+	raw := attrs.AsRaw()
+	if r.limit <= 0 {
+		return attrs.FromRaw(asymptoteobserve.SanitizeMap(raw, r.privacy))
+	}
+	return attrs.FromRaw(r.limitMap(raw))
+}
+
+// limitMap is SanitizeMap at the limit, except that a string holding a JSON object or array too
+// long to keep whole (Claude Code's tool_parameters, gen_ai.input.messages, Codex's arguments) is
+// cut leaf by leaf and written back as JSON, as beaconjson decodes and cuts it: cutting its text
+// would leave Splunk a fragment no search can parse.
+func (r redactor) limitMap(input map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(input))
+	rest := make(map[string]interface{}, len(input))
+	for key, value := range input {
+		switch typed := value.(type) {
+		case map[string]interface{}:
+			out[key] = r.limitMap(typed)
+		case string:
+			if doc, ok := r.limitJSON(key, typed); ok {
+				out[key] = doc
+				continue
+			}
+			rest[key] = value
+		default:
+			rest[key] = value
+		}
+	}
+	for key, value := range asymptoteobserve.SanitizeMap(rest, r.privacy) {
+		out[key] = value
+	}
+	return out
+}
+
+// limitJSON is value, held under key, sanitized as a JSON document when it is an object or array
+// longer than the limit: every leaf redacted and cut (under key, so a field named for a
+// credential is still one), then encoded again. ok is false for any other string, and for one
+// held under a key named for a credential, which SanitizeMap redacts whole.
+func (r redactor) limitJSON(key, value string) (string, bool) {
+	trimmed := bytes.TrimSpace([]byte(value))
+	if len(value) <= r.limit || len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return "", false
+	}
+	if r.privacy.RedactSecrets && asymptoteobserve.IsSecretField(key, value) {
+		return "", false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	var doc interface{}
+	if decoder.Decode(&doc) != nil || decoder.More() {
+		return "", false
+	}
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if encoder.Encode(asymptoteobserve.SanitizeMap(map[string]interface{}{key: doc}, r.privacy)[key]) != nil {
+		return "", false
+	}
+	return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), true
 }
 
 func (r redactor) redactValue(value pcommon.Value) error {
 	switch value.Type() {
 	case pcommon.ValueTypeStr:
+		if r.limit > 0 {
+			if doc, ok := r.limitJSON("body", value.Str()); ok {
+				value.SetStr(doc)
+				return nil
+			}
+		}
 		value.SetStr(r.str(value.Str()))
 	case pcommon.ValueTypeMap:
 		return r.redactMap(value.Map())

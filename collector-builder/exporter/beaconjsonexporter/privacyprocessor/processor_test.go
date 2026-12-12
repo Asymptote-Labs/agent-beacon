@@ -211,6 +211,70 @@ func TestEveryMetricKindRedactsLabelsAndExemplars(t *testing.T) {
 // With string_limit, as the CLI renders it for the splunk_hec pipelines, every string leaves
 // redacted and cut at the limit, the way the JSONL writer stores a field: a 240 KB prompt does not
 // reach Splunk whole. Strings under the limit and numbers are unchanged.
+func TestStringLimitKeepsJSONDocumentsParseable(t *testing.T) {
+	const limit = 4096
+	big := strings.Repeat("p", 2*limit)
+	params, _ := json.Marshal(map[string]interface{}{
+		"command":  "cat <<'EOF' > notes.md\n" + big + "\nEOF",
+		"api_key":  "not-a-real-key-but-named-for-one",
+		"count":    json.Number("12345678901234567890"),
+		"markup":   "<b>&</b>",
+		"messages": []interface{}{map[string]interface{}{"role": "user", "content": "token=" + credential + " " + big}},
+	})
+	shortDoc := `{"a": 1}`
+	cfg := &Config{StringLimit: limit}
+	sink := new(consumertest.LogsSink)
+	lp, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), cfg, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := plog.NewLogs()
+	record := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	record.Attributes().PutStr("tool_parameters", string(params))
+	record.Attributes().PutEmptyMap("nested").PutStr("arguments", string(params))
+	record.Attributes().PutStr("short", shortDoc)
+	record.Attributes().PutStr("authorization", string(params))
+	record.Attributes().PutStr("broken", "{"+big)
+	record.Body().SetStr(string(params))
+	if err := lp.ConsumeLogs(context.Background(), logs); err != nil {
+		t.Fatal(err)
+	}
+	got := sink.AllLogs()[0].ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	nested, _ := got.Attributes().Get("nested")
+	arguments, _ := nested.Map().Get("arguments")
+	toolParameters, _ := got.Attributes().Get("tool_parameters")
+	for name, text := range map[string]string{"tool_parameters": toolParameters.Str(), "nested.arguments": arguments.Str(), "body": got.Body().Str()} {
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.UseNumber()
+		var doc map[string]interface{}
+		if err := decoder.Decode(&doc); err != nil {
+			t.Fatalf("%s is not JSON after the cut: %v (%.60q)", name, err, text)
+		}
+		command, _ := doc["command"].(string)
+		if len(command) == 0 || len(command) > limit || !strings.HasSuffix(command, "...[truncated]") {
+			t.Errorf("%s command is %d bytes, want cut to at most %d with the mark", name, len(command), limit)
+		}
+		if doc["api_key"] != "[REDACTED]" {
+			t.Errorf("%s api_key = %v, want redacted", name, doc["api_key"])
+		}
+		if doc["count"] != json.Number("12345678901234567890") || doc["markup"] != "<b>&</b>" {
+			t.Errorf("%s changed a value it had no reason to: count=%v markup=%v", name, doc["count"], doc["markup"])
+		}
+		if strings.Contains(text, credential) {
+			t.Errorf("%s kept the credential", name)
+		}
+	}
+	if short, _ := got.Attributes().Get("short"); short.Str() != shortDoc {
+		t.Errorf("short document = %q, want it as written", short.Str())
+	}
+	if auth, _ := got.Attributes().Get("authorization"); auth.Str() != "[REDACTED]" {
+		t.Errorf("authorization = %.40q, want redacted whole", auth.Str())
+	}
+	if broken, _ := got.Attributes().Get("broken"); len(broken.Str()) > limit || !strings.HasSuffix(broken.Str(), "...[truncated]") {
+		t.Errorf("text that is not JSON is %d bytes, want cut as text", len(broken.Str()))
+	}
+}
+
 func TestStringLimitCutsEveryString(t *testing.T) {
 	const limit = 4096
 	big := strings.Repeat("p", 240<<10)
