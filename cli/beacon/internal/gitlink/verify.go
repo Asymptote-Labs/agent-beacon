@@ -63,12 +63,17 @@ func TestCommands(line string, custom []string) [][]string {
 type parsedTest struct {
 	words        []string
 	cwd          string
-	afterCD      bool
+	dirChanged   bool
 	attributable bool
 	onlyCommand  bool
 }
 
 func parsedTestCommands(line string, custom []string) []parsedTest {
+	if script, ok := shellScript(line); ok {
+		// bash's exit status is its script's, so a lone `bash -lc '...'` (how Codex records every
+		// command) is judged by the same rules as the script run directly.
+		return parsedTestCommands(script, custom)
+	}
 	parsed := shellcmd.Read(line)
 	last := -1
 	for i := range parsed.Commands {
@@ -88,12 +93,55 @@ func parsedTestCommands(line string, custom []string) []parsedTest {
 				cwd = relative
 			}
 			out = append(out, parsedTest{
-				words: words, cwd: cwd, afterCD: command.AfterCD,
+				words: words, cwd: cwd, dirChanged: command.DirChanged(),
 				attributable: attributable, onlyCommand: attributable && onlyCommand,
 			})
 		}
 	}
 	return out
+}
+
+// shellScript returns the script of a line that is exactly one shell running one literal -c
+// script and nothing after it: `bash -lc 'go test ./...'`, `/bin/sh -c "make test"`.
+func shellScript(line string) (string, bool) {
+	if _, only := attributableTestOffset(line); !only {
+		return "", false
+	}
+	parsed := shellcmd.Read(line)
+	if parsed.Incomplete {
+		return "", false
+	}
+	var outer []shellcmd.Command
+	for _, command := range parsed.Commands {
+		if !command.Nested && !command.InScript {
+			outer = append(outer, command)
+		}
+	}
+	if len(outer) != 1 || !oneOf(outer[0].Name(), "sh", "bash", "zsh", "dash") {
+		return "", false
+	}
+	start := outer[0].ProgramIndex()
+	if start < 0 {
+		return "", false
+	}
+	args := outer[0].Argv[start+1:]
+	script := false
+	for i, arg := range args {
+		if !arg.Known {
+			return "", false
+		}
+		if script {
+			return arg.Text, i == len(args)-1 && arg.Text != ""
+		}
+		if arg.Text == "--login" {
+			continue
+		}
+		if len(arg.Text) < 2 || arg.Text[0] != '-' || strings.Trim(arg.Text[1:], "lceux") != "" {
+			return "", false
+		}
+		script = strings.Contains(arg.Text, "c")
+	}
+	return "", false
 }
 
 func parsedWords(command shellcmd.Command) []string {
@@ -237,12 +285,16 @@ func globMatch(pattern, value string) bool {
 
 // VerifySession judges a linked session against the files changed by one commit. Test commands
 // count only when their event cwd is within repo. A pathless write later than the last write to a
-// changed file is the conservative fallback baseline. Events after until do not affect the commit.
+// changed file is the conservative fallback baseline. Events after until do not affect the commit,
+// except a write by the command line that ran git commit itself: it is stamped once the line
+// finished, after git wrote the commit, so it may land up to commitTimeSlack later. until is a
+// committer time of whole seconds, so an event within that second still counts.
 func VerifySession(repo Repo, events []schema.Event, changedFiles []string, custom []string, until time.Time) SessionVerification {
+	within := func(at time.Time) bool { return until.IsZero() || at.Before(until.Add(time.Second)) }
 	bounded := make([]schema.Event, 0, len(events))
 	for _, event := range events {
 		at, err := schema.ParseTimestamp(event.Timestamp)
-		if err == nil && (until.IsZero() || !at.After(until)) {
+		if err == nil && (within(at) || at.Before(until.Add(commitTimeSlack)) && runsGitCommit(event)) {
 			bounded = append(bounded, event)
 		}
 	}
@@ -268,7 +320,7 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 			continue
 		}
 		at, err := schema.ParseTimestamp(event.Timestamp)
-		if err != nil || !until.IsZero() && at.After(until) {
+		if err != nil {
 			continue
 		}
 		paths := WrittenPaths(event)
@@ -297,13 +349,16 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 		result.Reason = "no recorded write to a file in the commit"
 		return result
 	}
-	exitAttributable := false
+	exitAttributable, testFailed := false, false
 	for _, event := range events {
-		if event.Event.Action != "command.executed" || event.Command == nil {
+		// A harness that logs a failed shell call as tool.failed keeps its command block, so a
+		// failing test run there counts as one exactly as a command.executed would.
+		failed := event.Event.Action == "tool.failed"
+		if event.Event.Action != "command.executed" && !failed || event.Command == nil {
 			continue
 		}
 		at, err := schema.ParseTimestamp(event.Timestamp)
-		if err != nil || !at.After(baseline) || !until.IsZero() && at.After(until) {
+		if err != nil || !at.After(baseline) || !within(at) {
 			continue
 		}
 		matches := parsedTestCommands(event.Command.Command, custom)
@@ -311,11 +366,13 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 			continue
 		}
 		for _, match := range matches {
-			if commandEventInsideRepo(repo, event, match.cwd, match.afterCD, sessionCWD) && (result.Test == nil || !at.Before(result.Test.At)) {
-				exitAttributable = match.attributable && (match.onlyCommand || event.Command.ExitCode != nil && *event.Command.ExitCode == 0)
+			if commandEventInsideRepo(repo, event, match.cwd, match.dirChanged, sessionCWD) && (result.Test == nil || !at.Before(result.Test.At)) {
+				exit := event.Command.ExitCode
+				exitAttributable = match.attributable && (match.onlyCommand || exit != nil && *exit == 0)
+				testFailed = failed && exit == nil
 				result.Test = &TestCommand{Words: match.words, At: at}
 				if exitAttributable {
-					result.Test.ExitCode = event.Command.ExitCode
+					result.Test.ExitCode = exit
 				}
 			}
 		}
@@ -325,6 +382,12 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 	}
 	if !exitAttributable {
 		result.Reason = "exit code not attributable to the test command"
+		return result
+	}
+	if result.Test.ExitCode == nil && testFailed {
+		// The harness reported the lone test call failed without its exit code.
+		result.Status = VerifyFail
+		result.Reason = "last test command failed"
 		return result
 	}
 	if result.Test.ExitCode == nil {
@@ -351,7 +414,37 @@ func eventRecordsWrite(event schema.Event) bool {
 	return len(WrittenPaths(event)) > 0
 }
 
-func commandEventInsideRepo(repo Repo, event schema.Event, parsedCWD string, afterCD bool, sessionCWD string) bool {
+// runsGitCommit reports whether event is a shell command whose line runs git commit.
+func runsGitCommit(event schema.Event) bool {
+	if event.Command == nil {
+		return false
+	}
+	line := event.Command.Command
+	if script, ok := shellScript(line); ok {
+		line = script
+	}
+	for _, command := range shellcmd.Read(line).Commands {
+		words := parsedWords(command)
+		if len(words) < 2 || !strings.EqualFold(words[0], "git") {
+			continue
+		}
+		for i := 1; i < len(words); i++ {
+			switch {
+			case words[i] == "-C" || words[i] == "-c":
+				i++
+			case strings.HasPrefix(words[i], "-"):
+			default:
+				if words[i] == "commit" {
+					return true
+				}
+				i = len(words)
+			}
+		}
+	}
+	return false
+}
+
+func commandEventInsideRepo(repo Repo, event schema.Event, parsedCWD string, dirChanged bool, sessionCWD string) bool {
 	cwd := sessionCWD
 	if event.Session != nil && strings.TrimSpace(event.Session.WorkingDirectory) != "" {
 		cwd = event.Session.WorkingDirectory
@@ -359,10 +452,15 @@ func commandEventInsideRepo(repo Repo, event schema.Event, parsedCWD string, aft
 	if cwd == "" {
 		return false
 	}
-	if afterCD && parsedCWD == "" {
+	if dirChanged && parsedCWD == "" {
 		return false
 	}
 	if parsedCWD != "" {
+		if !filepath.IsAbs(parsedCWD) && (strings.HasPrefix(parsedCWD, "/") || strings.HasPrefix(parsedCWD, `\`)) {
+			// A POSIX-rooted directory such as Git Bash's /c/other is not absolute on Windows,
+			// and joining it under the session cwd would place a test elsewhere inside the repo.
+			return false
+		}
 		if filepath.IsAbs(parsedCWD) {
 			cwd = parsedCWD
 		} else {

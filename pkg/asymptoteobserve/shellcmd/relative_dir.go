@@ -42,6 +42,13 @@ func (l Line) RelativeDir(index int) (string, bool) {
 	return "", false
 }
 
+// DirChanged reports whether a cd, pushd or popd earlier in the line changed the directory the
+// command runs in. Unlike AfterCD, a change inside a subshell or substitution that ended before
+// the command does not count.
+func (c Command) DirChanged() bool {
+	return c.dirSet
+}
+
 func relativeDirectoryTarget(command *Command) (string, bool) {
 	words, ok := command.Unwrapped()
 	if !ok {
@@ -63,6 +70,10 @@ func relativeDirectoryTarget(command *Command) (string, bool) {
 		break
 	}
 	if target == nil || !target.Known || target.Text == "" || target.Text == "-" || strings.HasPrefix(target.Text, "+") || path.IsAbs(target.Text) {
+		return "", false
+	}
+	// A drive letter (C:/x, C:x) or a backslash is a Windows path a POSIX clean cannot read.
+	if strings.Contains(target.Text, `\`) || len(target.Text) >= 2 && target.Text[1] == ':' {
 		return "", false
 	}
 	return path.Clean(target.Text), true

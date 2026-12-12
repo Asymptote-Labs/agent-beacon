@@ -513,6 +513,18 @@ func TestRelativeDirIsSeparateFromDir(t *testing.T) {
 	if got, ok := unknown.RelativeDir(1); ok || got != "" {
 		t.Fatalf("unknown RelativeDir = %q, %v; want empty, false", got, ok)
 	}
+
+	for _, windows := range []string{`cd C:/other && go test ./...`, `cd 'sub\dir' && go test ./...`} {
+		if got, ok := Read(windows).RelativeDir(1); ok {
+			t.Fatalf("%s: RelativeDir = %q, want declined", windows, got)
+		}
+	}
+
+	isolated := Read("(cd web && npm ci) && go test ./...")
+	last := isolated.Commands[len(isolated.Commands)-1]
+	if !last.AfterCD || last.DirChanged() {
+		t.Fatalf("isolated cd: AfterCD = %v, DirChanged = %v; want true, false", last.AfterCD, last.DirChanged())
+	}
 }
 
 func TestWords(t *testing.T) {

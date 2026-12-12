@@ -82,6 +82,15 @@ func TestVerifySessionVerdictsAndWorkingDirectories(t *testing.T) {
 		{"test alone failure is attributable", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "go test ./...", &exit1)}, VerifyFail, "failed"},
 		{"wrapper argument matching program name", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "sudo -u go go test ./...", &exit0)}, VerifyPass, "passed"},
 		{"last test wins", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "go test ./...", &exit1), verifyCommand(base.Add(2*time.Second), repo.Root, "go test ./...", &exit0)}, VerifyPass, "passed"},
+		{"failed tool call after pass wins", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "go test ./...", &exit0), verifyFailed(base.Add(2*time.Second), repo.Root, "go test ./...", nil)}, VerifyFail, "failed"},
+		{"failed tool call with exit code", []schema.Event{write, verifyFailed(base.Add(time.Second), repo.Root, "go test ./...", &exit1)}, VerifyFail, "failed"},
+		{"failed and chain tool call is not attributable", []schema.Event{write, verifyFailed(base.Add(time.Second), repo.Root, "make build && go test ./...", nil)}, VerifyUnverified, "exit code not attributable"},
+		{"bash -lc script passes", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "/bin/bash -lc 'go test ./...'", &exit0)}, VerifyPass, "passed"},
+		{"bash -c and chain passes", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, `bash -c "cd pkg && go test ./..."`, &exit0)}, VerifyPass, "passed"},
+		{"bash -lc script fails", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "bash -lc 'go test ./...'", &exit1)}, VerifyFail, "failed"},
+		{"bash -lc pipeline is not attributable", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "bash -lc 'go test ./... | tee out'", &exit0)}, VerifyUnverified, "exit code not attributable"},
+		{"bash script with arguments is not unwrapped", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "bash -c 'go test ./...' x y", &exit0)}, VerifyUnverified, "exit code not attributable"},
+		{"isolated cd keeps event cwd", []schema.Event{write, verifyCommand(base.Add(time.Second), repo.Root, "go test ./...", &exit0), verifyCommand(base.Add(2*time.Second), repo.Root, "(cd web && npm ci) && go test ./...", &exit1)}, VerifyUnverified, "exit code not attributable"},
 	}
 	for _, tc := range tests {
 		tc := tc
@@ -161,6 +170,45 @@ func TestVerifySessionStopsAtCommitTime(t *testing.T) {
 	if got := VerifySession(repo, reverse, []string{"a.go"}, nil, base.Add(5*time.Second)); got.Status != VerifyPass {
 		t.Fatalf("tested commit B = %+v, want pass", got)
 	}
+}
+
+func TestVerifySessionCountsWritesByTheCommittingLine(t *testing.T) {
+	r := newTestRepo(t)
+	repo := r.open()
+	base := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	exit0 := 0
+	write := verifyEvent(base, repo.Root, "file.modified", nil)
+	write.File = &schema.FileInfo{Path: filepath.Join(repo.Root, "main.go"), Operation: "modify"}
+	test := verifyCommand(base.Add(time.Second), repo.Root, "go test ./...", &exit0)
+	commitAt := base.Add(2 * time.Second)
+	// The committing line is stamped once it finishes, after git wrote the commit.
+	commit := verifyCommand(commitAt.Add(3*time.Second), repo.Root, "sed -i s/a/b/ main.go && git commit -am fix", &exit0)
+	if got := VerifySession(repo, []schema.Event{write, test, commit}, []string{"main.go"}, nil, commitAt); got.Status != VerifyUnverified {
+		t.Fatalf("VerifySession = %+v, want unverified", got)
+	}
+	// A later write by a line that does not commit is later work.
+	later := verifyCommand(commitAt.Add(3*time.Second), repo.Root, "sed -i s/a/b/ main.go", &exit0)
+	if got := VerifySession(repo, []schema.Event{write, test, later}, []string{"main.go"}, nil, commitAt); got.Status != VerifyPass {
+		t.Fatalf("VerifySession = %+v, want pass", got)
+	}
+	// Committer time drops sub-second precision, so a test in the commit's second still counts.
+	sameSecond := verifyCommand(commitAt.Add(500*time.Millisecond), repo.Root, "go test ./...", &exit0)
+	if got := VerifySession(repo, []schema.Event{write, sameSecond}, []string{"main.go"}, nil, commitAt); got.Status != VerifyPass {
+		t.Fatalf("VerifySession = %+v, want pass", got)
+	}
+}
+
+func TestCommandEventInsideRepoDeclinesPOSIXRootedDirOnWindows(t *testing.T) {
+	r := newTestRepo(t)
+	repo := r.open()
+	event := verifyEvent(time.Now(), repo.Root, "command.executed", nil)
+	if commandEventInsideRepo(repo, event, "/c/Users/me/other/", true, repo.Root) {
+		t.Fatal("slash-rooted directory outside the repo counted as inside it")
+	}
+}
+
+func verifyFailed(at time.Time, cwd, command string, exit *int) schema.Event {
+	return verifyEvent(at, cwd, "tool.failed", &schema.CommandInfo{Command: command, ExitCode: exit})
 }
 
 func verifyEvent(at time.Time, cwd, action string, command *schema.CommandInfo) schema.Event {

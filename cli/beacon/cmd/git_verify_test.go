@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/gitlink"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
 func TestGitVerifyTextJSONStrictAndCustomCommand(t *testing.T) {
@@ -264,8 +265,7 @@ func TestGitVerifyIgnoresGlobalTestCommands(t *testing.T) {
 	if err := os.WriteFile(globalConfig, []byte("[beacon]\n\ttestCommands = just global*\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", fakeHome)
-	t.Setenv("USERPROFILE", fakeHome)
+	testenv.SetHome(t, fakeHome)
 	t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 

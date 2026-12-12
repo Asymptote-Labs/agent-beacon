@@ -266,7 +266,11 @@ subcommand, while custom-glob matching skips that command conservatively.
 For each linked session, Beacon finds its last recorded write to a file changed by the commit,
 then considers test commands recorded after that write whose working directory is the repository
 root or a directory below it. Writes and tests after the commit's committer time are ignored, so
-later work in the same session cannot change an earlier commit's verdict. Beacon uses committer
+later work in the same session cannot change an earlier commit's verdict. Committer time has
+one-second precision, so events within that second still count. A write by the same command line
+that ran `git commit` (for example `sed -i ... && git commit -am fix`) counts even though it is
+recorded once the line finishes, so the commit is unverified rather than passed on an earlier test.
+Failed shell calls that a runtime records as `tool.failed` count as test runs too. Beacon uses committer
 time—not author time—because an amend, rebase, or cherry-pick can preserve an older author time
 even though the resulting commit legitimately includes later work.
 
@@ -283,12 +287,14 @@ all-`&&` chain such as `cd pkg && go test ./...`, exit code 0 is attributable be
 ran and the test passed. A non-zero exit is ambiguous because an earlier command may have stopped
 the chain before the test ran, so it is unverified. A test that is the only command is attributable
 for either exit 0 or non-zero. Lines using `||`, `;`, a pipeline, backgrounding, or negation are
-unverified.
+unverified. A line that is only a shell running one script, such as Codex's
+`/bin/bash -lc 'go test ./...'`, is judged by the same rules applied to the script.
 
 The verdicts are:
 
 - `✓ pass`: the last test command after the last edit reported exit code 0.
-- `✗ fail`: the last test command after the last edit reported a non-zero exit code.
+- `✗ fail`: the last test command after the last edit reported a non-zero exit code, or the runtime
+  reported that test call failed when it was the only command on the line.
 - `! unverified`: no test command followed the last edit, the linked session is unavailable
   locally, the runtime did not record an exit code, or the line's exit code cannot be attributed
   to the test command. Missing exit codes are reported as `exit code not reported`; Beacon never
