@@ -469,6 +469,7 @@
               "cli/feedback",
               "cli/lenses",
               "cli/git",
+              "cli/stats",
               "cli/token-usage",
               "cli/pricing",
               "cli/version",

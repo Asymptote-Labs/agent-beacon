@@ -1,0 +1,141 @@
+---
+title: "beacon stats"
+description: "Summarize local agent activity, spend, tokens, and reliability"
+---
+
+## Command overview
+
+`beacon stats` reads the local runtime JSONL log and its local-view archives and compares one period with the period immediately before it. It is read-only, local, and does not use the network.
+
+```bash title="Command syntax"
+beacon stats [--week | --day | --since <duration>] [--json | --markdown]
+```
+
+The default is `--week`.
+
+```bash
+beacon stats
+beacon stats --day
+beacon stats --since 24h
+beacon stats --since 7d --markdown
+beacon stats --week --json
+```
+
+`--week` is the current Monday-through-Sunday calendar week and `--day` is the current calendar day. Both use the machine's local time zone, including its daylight-saving transitions. `--since` is a rolling duration ending now; its comparison period has the same duration and ends where the current period starts. Durations accept Go duration units such as `24h` and whole days such as `7d`.
+
+The active log and the archives retained for local views are streamed once, in append order. Missing logs produce an empty report and malformed JSONL lines are skipped, as in the dashboard's event reader.
+
+## Metric definitions
+
+Periods are half-open: an event at the period start is included and an event exactly at the end belongs to the next period. Events with missing or invalid timestamps do not contribute.
+
+- **Sessions** is the number of distinct, non-empty `session.id` values with at least one activity event in the period. Beacon's after-the-fact `session.shared`, `session.share_requested`, and `session.commit_linked` bookkeeping records do not make an old session active. A session that spans a boundary is counted in both periods when it has activity in both. Sessions by agent and repository use the same rule within each non-empty normalized `harness.name` or `repository` value.
+- **Tokens** uses the same `internal/tokens` aggregation as [`beacon token-usage`](/cli/token-usage), including cumulative-counter differencing and overlapping-channel de-duplication. Total tokens are input + output + cache read + cache creation tokens.
+- **Spend** is effective spend from `internal/tokens`: runtime-reported cost where the runtime reported it and the local price estimate for the remaining usage. The text and Markdown reports show how many effective-spend dollars were estimated and their share of effective spend. Unpriced usage contributes tokens but no estimated dollars.
+- **Cache hit rate** is cache-read input tokens divided by uncached input + cache-read input + cache-creation input tokens. It is unavailable when that denominator is zero.
+- **Tool failure rate** counts each tool call once after it has a terminal result. Terminal results include `tool.completed`, `tool.failed`, `command.executed`, file result actions such as `file.read` and `file.modified`, `mcp.tool_invoked`, and post-tool `tool.invoked` reports that carry result evidence. Reports with the same runtime call identity are merged, and the call is failed when any report says it failed (`tool.failed`, an `error`, or a non-zero `command.exit_code`). Pre-tool invocation reports and payloadless Stop-hook turn ends are not in the denominator.
+- **Commits linked** is the number of distinct non-empty VCS commit revisions in `session.commit_linked` events.
+- **Approvals requested** and **approvals denied** are the numbers of `approval.requested` and `approval.denied` phases. Another capture path's report of the same phase counts once.
+- **By agent** and **by repository** report distinct sessions, effective spend, total tokens, tool events, tool failures, and tool failure rate for each recorded harness or repository. Missing grouping values are omitted.
+- **Top repositories** contains at most five repositories, ordered by effective spend, then session count, then repository name. Terminal text shortens both `/` and `\` paths to their final component; JSON and Markdown preserve the recorded repository value.
+- **Busiest day** is the local calendar date with the most distinct sessions active in the period. The earlier date wins a tie. It is unavailable when the period has no sessions.
+
+Text and Markdown comparisons show absolute changes for count metrics, percent changes for spend and tokens, and percentage-point changes for rates. A percent change is unavailable when the previous value is zero; a rate change is unavailable when either period has no denominator.
+
+## JSON schema
+
+`--json` emits the stable schema identified by `"schema_version": "beacon.stats/v1"`. All fields below are present. Empty groups are `[]`; unavailable rates, comparisons, and busiest days are `null`. Times are RFC 3339 values with their UTC offset.
+
+```json
+{
+  "schema_version": "beacon.stats/v1",
+  "generated_at": "2026-12-10T15:00:00-08:00",
+  "period": { "start": "2026-12-07T00:00:00-08:00", "end": "2026-12-14T00:00:00-08:00" },
+  "previous_period": { "start": "2026-11-30T00:00:00-08:00", "end": "2026-12-07T00:00:00-08:00" },
+  "current": {
+    "sessions": 42,
+    "tokens": {
+      "input_tokens": 100,
+      "output_tokens": 50,
+      "cache_read_input_tokens": 200,
+      "cache_creation_input_tokens": 25,
+      "total_tokens": 375,
+      "effective_spend_usd": 86.1,
+      "estimated_spend_usd": 12.3,
+      "estimated_spend_share": 0.142857,
+      "unpriced_events": 2,
+      "unpriced_tokens": 1200
+    },
+    "cache_hit_rate": 0.615385,
+    "tool_failure_rate": 0.041,
+    "tool_events": 1000,
+    "tool_failures": 41,
+    "commits_linked": 19,
+    "approvals_requested": 8,
+    "approvals_denied": 1,
+    "by_harness": [],
+    "by_repository": [],
+    "top_repositories": [],
+    "busiest_day": { "date": "2026-12-09", "sessions": 14 }
+  },
+  "previous": {
+    "sessions": 34,
+    "tokens": {
+      "input_tokens": 110,
+      "output_tokens": 55,
+      "cache_read_input_tokens": 150,
+      "cache_creation_input_tokens": 30,
+      "total_tokens": 345,
+      "effective_spend_usd": 100.12,
+      "estimated_spend_usd": 10.0,
+      "estimated_spend_share": 0.09988,
+      "unpriced_events": 0,
+      "unpriced_tokens": 0
+    },
+    "cache_hit_rate": 0.517241,
+    "tool_failure_rate": 0.053,
+    "tool_events": 1000,
+    "tool_failures": 53,
+    "commits_linked": 16,
+    "approvals_requested": 6,
+    "approvals_denied": 2,
+    "by_harness": [],
+    "by_repository": [],
+    "top_repositories": [],
+    "busiest_day": { "date": "2026-12-02", "sessions": 11 }
+  },
+  "comparison": {
+    "sessions": 8,
+    "effective_spend_pct": -14.0,
+    "tokens_pct": 8.7,
+    "cache_hit_rate_points": 9.8,
+    "tool_failure_rate_points": -1.2,
+    "commits_linked": 3,
+    "approvals_requested": 2,
+    "approvals_denied": -1
+  }
+}
+```
+
+Each `tokens` object also reports `unpriced_events` and `unpriced_tokens`. When either period contains unpriced usage, text and Markdown label spend as partial, or unknown when no priced or runtime-reported spend is available; unpriced usage is never presented as free. Each `by_harness`, `by_repository`, and `top_repositories` item has `name`, `sessions`, `tokens`, `effective_spend_usd`, `tool_events`, `tool_failures`, and nullable `tool_failure_rate`. `previous` has the same complete shape as `current`.
+
+## Output formats
+
+The default text format is intended for a terminal. `--markdown` emits the same metrics as Markdown tables for a local note or report. `--json` is intended for programs and uses the versioned schema above. `--json` and `--markdown` cannot be combined.
+
+## Flags
+
+| Flag | Description |
+| --- | --- |
+| `--week` | Current local calendar week; this is the default |
+| `--day` | Current local calendar day |
+| `--since <duration>` | Rolling duration such as `24h` or `7d` |
+| `--json` | Stable `beacon.stats/v1` JSON |
+| `--markdown` | Markdown tables |
+| `--log-path <path>` | Read another runtime JSONL log, including its local-view archives |
+| `--user` | Use per-user endpoint paths; the default |
+| `--system` | Use system endpoint paths |
+
+Only one period flag and one output-format flag may be used at a time.
+
+Automated weekly report files and notifications are not part of this command yet. Run `beacon stats --week --markdown` when you want a local Markdown report today.
