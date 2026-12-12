@@ -46,7 +46,7 @@ stdout.
   build allows every one (`policy.AllowAll`) and makes no network request of its own.
 - **Reading the chat.** On claude.ai, `adapter/claude` reads the JSON prompt and server-sent
   reply on a single `completion` or `retry_completion` POST. The URL names the conversation.
-  Regenerating a reply with an empty prompt records just the new reply. On clients using
+  An empty prompt on either route records just the reply. On clients using
   Connect, the prompt comes from `PerformAction` and the reply from `StreamTimeline`. Both
   paths record reasoning summaries and tool calls, and only follow sends from this machine.
   chatgpt.com sends a prompt as JSON and the reply as a gzip-compressed event stream in OpenAI's

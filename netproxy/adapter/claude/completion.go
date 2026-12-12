@@ -19,23 +19,22 @@ import (
 const maxCompletionStream = 16 << 20
 
 // completionPath matches only the two sends, never a conversation read or account action.
-func completionPath(path string) (conversation string, retry bool) {
+func completionPath(path string) string {
 	parts := strings.SplitN(path, "/", 8)
 	if len(parts) != 7 || parts[0] != "" || parts[1] != "api" || parts[2] != "organizations" ||
 		parts[3] == "" || parts[4] != "chat_conversations" || parts[5] == "" ||
 		(parts[6] != "completion" && parts[6] != "retry_completion") {
-		return "", false
+		return ""
 	}
-	return parts[5], parts[6] == "retry_completion"
+	return parts[5]
 }
 
 // A completion owns both sides of a turn. It never joins the Connect timeline's shared indexes.
 type completionFlow struct {
 	nopFlow
-	a     *Adapter
-	x     *proxy.Exchange
-	src   adapter.Source
-	retry bool
+	a   *Adapter
+	x   *proxy.Exchange
+	src adapter.Source
 
 	checked bool // Check saw the request
 	sent    bool // the prompt has been reported
@@ -66,7 +65,7 @@ func (f *completionFlow) Check(body []byte) *http.Response {
 		Prompt *string
 		Model  string
 	}
-	if json.Unmarshal(body, &req) != nil || req.Prompt == nil || (*req.Prompt == "" && !f.retry) {
+	if json.Unmarshal(body, &req) != nil || req.Prompt == nil {
 		f.missed(adapter.WhyUnreadable)
 		return nil
 	}
@@ -84,7 +83,7 @@ func (f *completionFlow) Check(body []byte) *http.Response {
 }
 
 // message_start usually supplies the prompt's UUID. A failed send still records the prompt.
-// A regeneration sends an empty prompt and must not manufacture another user message.
+// An attachment-only send or a regeneration can have a reply without new prompt text.
 func (f *completionFlow) sendPrompt() {
 	if !f.sent && f.prompt.Text != "" {
 		f.sent = true

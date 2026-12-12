@@ -188,8 +188,8 @@ func (a *Adapter) Open(x *proxy.Exchange) proxy.Flow {
 	case StreamTimelinePath:
 		return &timelineFlow{a: a, x: x}
 	}
-	if conv, retry := completionPath(x.Request.URL.Path); conv != "" {
-		return &completionFlow{a: a, x: x, src: source(x), retry: retry, prompt: adapter.Prompt{Conversation: conv}}
+	if conv := completionPath(x.Request.URL.Path); conv != "" {
+		return &completionFlow{a: a, x: x, src: source(x), prompt: adapter.Prompt{Conversation: conv}}
 	}
 	return nil
 }

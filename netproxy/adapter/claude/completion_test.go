@@ -83,25 +83,34 @@ data: {"type":"message_stop"}`
 	}
 }
 
-func TestRetryCompletionDoesNotInventAPrompt(t *testing.T) {
-	s := &sink{}
-	f := completionGate(t, newAdapter(s, nil), "retry_completion", "")
-	f.Check([]byte(`{"prompt":"","model":"requested"}`))
-	f.Response(&http.Response{StatusCode: http.StatusOK, Header: streamHeader()})
-	f.ResponseBody([]byte(`data: {"type":"message_start","message":{"uuid":"new","parent_uuid":"original"}}
+func TestEmptyCompletionPromptKeepsOnlyTheReply(t *testing.T) {
+	const response = `data: {"type":"message_start","message":{"uuid":"new","parent_uuid":"original"}}
 
 data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"again"}}
 
-data: {"type":"message_stop"}`))
-	f.Close(nil)
-	if len(s.prompts) != 0 || len(s.unrecorded) != 0 || len(s.replies) != 1 || s.replies[0].Prompt != "original" ||
-		s.replies[0].ID != "new" || s.replies[0].Model != "requested" || s.replies[0].Text != "again" {
-		t.Fatalf("prompts %+v replies %+v missed %v", s.prompts, s.replies, s.unrecorded)
+data: {"type":"message_stop"}`
+	for action, body := range map[string]string{
+		"completion":       `{"prompt":"","model":"requested","attachments":[{"content":"private-file"}]}`,
+		"retry_completion": `{"prompt":"","model":"requested"}`,
+	} {
+		t.Run(action, func(t *testing.T) {
+			s := &sink{}
+			f := completionGate(t, newAdapter(s, nil), action, "")
+			f.Check([]byte(body))
+			f.Response(&http.Response{StatusCode: http.StatusOK, Header: streamHeader()})
+			f.ResponseBody([]byte(response))
+			f.Close(nil)
+			want := adapter.Reply{Conversation: "conv", Prompt: "original", ID: "new", Text: "again", Model: "requested", Time: clock}
+			if len(s.prompts) != 0 || len(s.unrecorded) != 0 || !reflect.DeepEqual(s.replies, []adapter.Reply{want}) {
+				t.Fatalf("prompts %+v replies %+v missed %v", s.prompts, s.replies, s.unrecorded)
+			}
+		})
 	}
 }
 
 func TestCompletionFailures(t *testing.T) {
 	const good = `{"prompt":"hello"}`
+	const complete = `data: {"completion":"answer","stop_reason":"stop_sequence"}`
 	const partial = `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}`
 	for name, tc := range map[string]struct {
 		body, encoding, reply, replyEncoding string
@@ -109,8 +118,10 @@ func TestCompletionFailures(t *testing.T) {
 		prompts                              int
 		want                                 string
 	}{
-		"invalid JSON":              {body: "{", want: "unreadable"},
-		"unknown request":           {body: `{"history":"private"}`, want: "unreadable"},
+		"invalid JSON":              {body: "{", reply: complete, want: "unreadable"},
+		"missing prompt":            {body: `{"history":"private"}`, reply: complete, want: "unreadable"},
+		"null prompt":               {body: `{"prompt":null}`, reply: complete, want: "unreadable"},
+		"non-string prompt":         {body: `{"prompt":[]}`, reply: complete, want: "unreadable"},
 		"bad gzip":                  {body: good, encoding: "gzip", want: "unreadable"},
 		"unknown request encoding":  {body: good, encoding: "other", want: "unsupported_encoding"},
 		"unknown response encoding": {body: good, replyEncoding: "other", prompts: 1, want: "unsupported_encoding"},
