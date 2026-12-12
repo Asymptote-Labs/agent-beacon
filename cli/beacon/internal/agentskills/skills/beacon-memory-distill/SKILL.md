@@ -183,7 +183,9 @@ before writing your first draft.
 Recommend **reject** when the trace has no transferable lesson (it was routine, too
 specific to one moment, or the fix was later reverted), **supersede** when an
 existing memory already says the same thing, and **update** when an existing memory
-says nearly the same thing and this trace sharpens or corrects it. `beacon memory
+says nearly the same thing and this trace sharpens or corrects it (local memory only:
+memory held in Beacon Cloud is sharpened by approving the new lesson and superseding the
+old one). `beacon memory
 candidates show <candidate-id>` lists the memories a candidate looks like an update of
 under "likely update of"; read each one before choosing between supersede and update.
 
@@ -253,7 +255,10 @@ reconnect with write access (`beacon mcp connect`, then allow write on the appro
    terms, and `beacon_memory_candidates_list` for candidates still awaiting review.
 4. **Draft and review with the user**, exactly as in Steps 5 and 6: the shape in
    [references/lesson-quality.md](references/lesson-quality.md), a recommendation for
-   each, and nothing filed until the user confirms it.
+   each, and nothing filed until the user confirms it. Recommend approve, reject or
+   supersede only: **update** (`--updates`, `beacon memory edit`) versions local memory
+   and is not available through Beacon Cloud, so where a lesson sharpens an existing
+   memory, approve it and supersede the old memory with it.
 5. **File each confirmed draft** with `beacon_memory_candidate_create`: `session_id`,
    `event_ids`, `kind`, `title`, `body`, `applicability`, and `tags`. Set `repository`
    only when the session recorded none or the wrong one. Filing the same lesson twice
