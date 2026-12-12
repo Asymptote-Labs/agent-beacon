@@ -30,6 +30,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -323,15 +324,40 @@ func inventoryEnabledFromConfigFile(path string) bool {
 }
 
 // DefaultInventoryJobProgram is the binary the scheduled job should run: this one. Under the
-// package postinstall that is /opt/beacon/bin/beacon; under Homebrew it is the keg's binary.
+// package postinstall that is /opt/beacon/bin/beacon; under Homebrew it is the keg's binary, by
+// its linked path. A system job instead runs the package's beacon when root may not run this one
+// (service.CheckSystemProgram) and the package's is installed.
 func DefaultInventoryJobProgram(userMode bool) string {
 	if exe, err := os.Executable(); err == nil {
-		return stableProgramPath(exe)
+		program := stableProgramPath(exe)
+		// A system job runs as root, so a beacon another account could replace (a Homebrew one
+		// first on sudo's PATH) gives way to the package's when that one is installed and safe.
+		if !userMode && checkSystemProgram(userMode, program) != nil {
+			if system := systemBeaconPath(); systemProgramUsable(system) {
+				return system
+			}
+		}
+		return program
 	}
 	if !userMode {
 		return selfupdate.SystemBeaconPath()
 	}
 	return "beacon"
+}
+
+// checkSystemProgram and systemBeaconPath are variables so tests can stand in for root and the
+// package's install.
+var (
+	checkSystemProgram = service.CheckSystemProgram
+	systemBeaconPath   = selfupdate.SystemBeaconPath
+)
+
+// systemProgramUsable says program exists and root may run it.
+func systemProgramUsable(program string) bool {
+	if _, err := os.Stat(program); err != nil {
+		return false
+	}
+	return checkSystemProgram(false, program) == nil
 }
 
 // stableProgramPath keeps the scheduled unit pointing at a path that survives upgrades: a Homebrew
@@ -695,6 +721,11 @@ func scheduledWithoutLoad(job service.ScheduledJob, unitPath string, loaded bool
 func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
 	collectorBinary, err := endpointcollector.ResolveBinary(cfg.Collector.BinaryPath)
 	if err != nil {
+		return "", err
+	}
+	// A system collector runs as root, so one another account could replace (the collector beside
+	// a Homebrew beacon) is refused here, before install or repair changes anything.
+	if err := service.CheckSystemProgram(cfg.UserMode, collectorBinary); err != nil {
 		return "", err
 	}
 	if err := endpointcollector.CheckComponents(collectorBinary, cfg); err != nil {
@@ -1189,6 +1220,11 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 	// only the endpoint config, so a collector the install would refuse is refused first, while
 	// the endpoint still runs.
 	if _, err := usableCollectorBinary(buildConfig(opts)); err != nil {
+		return InstallResult{}, err
+	}
+	// The teardown also removes the scheduled jobs, and the install writes them again only for a
+	// program root may run, so a repair that could not put them back is refused here too.
+	if err := checkSystemProgram(opts.UserMode, DefaultInventoryJobProgram(opts.UserMode)); err != nil {
 		return InstallResult{}, err
 	}
 	_ = Uninstall(repairUninstallOptions(opts))
@@ -1815,15 +1851,20 @@ func discoverBackups(paths []string) []string {
 	return backups
 }
 
+// restoreBackups puts each backup back over the file it was taken from. Through userfile: a system
+// uninstall or rollback runs as root or SYSTEM, the paths come from the manifest, and the user
+// owns the directory both live in, so either may since have become a link. Root restores only
+// under its own home directory as it resolves now; a backup in another account's home is
+// confined to it, and one outside it is left alone.
 func restoreBackups(backups []string) {
 	for _, backup := range backups {
 		target := restoreTarget(backup)
 		if target == "" {
 			continue
 		}
-		data, err := os.ReadFile(backup)
+		data, err := userfile.ReadFile(backup)
 		if err == nil {
-			_ = os.WriteFile(target, data, 0600)
+			_ = userfile.WriteFile(target, data, 0600)
 		}
 	}
 }

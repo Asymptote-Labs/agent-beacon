@@ -48,6 +48,7 @@ interface Builder {
   rid: string;
   rcid: string;
   text: string;
+  firstSeenAt: number;
   complete: boolean;
   emitted: boolean;
 }
@@ -233,7 +234,7 @@ class GeminiParser implements TurnParser {
     if (this.emittedKeys.has(key)) return;
     let builder = this.builders.get(key);
     if (!builder) {
-      builder = { key, cid, rid, rcid, text: '', complete: false, emitted: false };
+      builder = { key, cid, rid, rcid, text: '', firstSeenAt: Date.now(), complete: false, emitted: false };
       this.builders.set(key, builder);
     }
     if (cid) builder.cid = cid;
@@ -259,11 +260,18 @@ class GeminiParser implements TurnParser {
     // every later reply in the session with the prompt before its own. A reply
     // with no text is still recorded, as its prompt alone.
     const prompt = takePrompt(this.sessionKey);
-    const turn = this.makeTurn(builder, completedAt, prompt ?? '');
+    // The downlink can stay open for many turns. Its open time is not the
+    // start of each reply, even when we never saw the matching uplink.
+    const turn = this.makeTurn(builder, completedAt, prompt?.text ?? '', prompt?.at ?? builder.firstSeenAt);
     if (turn) this.completedTurns.push(turn);
   }
 
-  private makeTurn(builder: Builder | undefined, completedAt: number | undefined, prompt: string): ChatTurn | null {
+  private makeTurn(
+    builder: Builder | undefined,
+    completedAt: number | undefined,
+    prompt: string,
+    startedAt = this.startedAt,
+  ): ChatTurn | null {
     const text = builder?.text ?? '';
     if (!text && !prompt) return null;
     const sessionId = builder?.cid || this.requestCid || this.sessionKey || `gemini-unknown-${this.reqId}`;
@@ -280,7 +288,7 @@ class GeminiParser implements TurnParser {
       responseText: text,
       toolCalls: [],
       usage: {}, // Gemini's web streams report no token counts
-      startedAt: this.startedAt,
+      startedAt,
       completedAt,
       captureMode: 'sse',
     };
@@ -374,7 +382,12 @@ const PROMPT_MAX_SESSIONS = 32;
 const PROMPT_MAX_PER_SESSION = 16;
 // Each prompt expires by its own age, so an old unanswered prompt never
 // expires a newer one queued behind it.
-const pendingPrompts = new Map<string, { text: string; at: number }[]>();
+interface PendingPrompt {
+  text: string;
+  at: number;
+}
+
+const pendingPrompts = new Map<string, PendingPrompt[]>();
 
 /** Drop a session's expired prompts; forget the session once none are left. */
 function expirePrompts(sessionKey: string, now: number): void {
@@ -400,11 +413,11 @@ function parkPrompt(sessionKey: string, prompt: string): void {
   while (queue.length > PROMPT_MAX_PER_SESSION) queue.shift();
 }
 
-function takePrompt(sessionKey: string): string | undefined {
+function takePrompt(sessionKey: string): PendingPrompt | undefined {
   if (!sessionKey) return undefined;
   expirePrompts(sessionKey, Date.now());
   const queue = pendingPrompts.get(sessionKey);
-  const prompt = queue?.shift()?.text;
+  const prompt = queue?.shift();
   if (queue && queue.length === 0) pendingPrompts.delete(sessionKey);
   return prompt;
 }

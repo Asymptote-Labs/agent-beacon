@@ -139,9 +139,10 @@ var (
 	newForwarderService = func(spec service.ForwarderSpec) forwarderService {
 		return service.ForwarderManager{Spec: spec}
 	}
-	findVector     = asymptote.FindVector
-	validateVector = asymptote.ValidateVectorConfig
-	ForwarderDir   = func() string {
+	findVector         = asymptote.FindVector
+	validateVector     = asymptote.ValidateVectorConfig
+	checkSystemProgram = service.CheckSystemProgram
+	ForwarderDir       = func() string {
 		return filepath.Join(endpointconfig.SystemBaseDir(), "forwarders", "sentinel")
 	}
 	now = time.Now
@@ -381,6 +382,11 @@ func Install(o InstallOptions) (InstallResult, error) {
 	}
 	vector, err := findVector(settings.VectorBin)
 	if err != nil {
+		return InstallResult{}, err
+	}
+	// The forwarder runs Vector as root: one another account could replace is refused before the
+	// running forwarder is stopped or its files rewritten.
+	if err := checkSystemProgram(false, vector.Path); err != nil {
 		return InstallResult{}, err
 	}
 	// A Vector chosen with --vector or BEACON_VECTOR_BIN is recorded as the binary it resolved to,
@@ -651,6 +657,9 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	}
 	vector, err := findVector(settings.VectorBin)
 	if err != nil {
+		return ReconcileResult{Warning: err.Error()}, err
+	}
+	if err := checkSystemProgram(false, vector.Path); err != nil {
 		return ReconcileResult{Warning: err.Error()}, err
 	}
 	dir := ForwarderDir()

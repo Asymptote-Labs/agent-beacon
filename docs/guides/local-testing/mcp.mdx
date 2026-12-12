@@ -86,7 +86,7 @@ Beacon reads the same local `runtime.jsonl` used by the [dashboard](/cli/dashboa
 beacon mcp serve
 ```
 
-Use stdio for desktop MCP clients that launch Beacon as a subprocess. Use HTTP only for local loopback testing or local tools that connect to a running server.
+Use stdio for desktop MCP clients that launch Beacon as a subprocess. Use HTTP only for local loopback testing or local tools that connect to a running server. The HTTP transport requires `Authorization: Bearer <token>` on every `/mcp` request: the token is printed once when the server starts, or read from the variable `--token-env` names (see [`beacon mcp serve`](/cli/mcp-serve)).
 
 <Warning>
   Do not expose `beacon mcp serve --transport http` on a non-loopback interface. Beacon MCP is designed for local activity inspection, not remote administration.
