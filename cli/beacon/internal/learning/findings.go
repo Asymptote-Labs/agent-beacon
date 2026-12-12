@@ -277,6 +277,9 @@ func deniedToolTarget(event asymptoteobserve.Event) (string, string) {
 // denialOccurrenceKey names one denied attempt. A denial and the call it blocked share the phase's
 // PhaseCallKey (the trusted call id and which call of that id it is); a denial the grouper filed
 // under no action still decides the call it names, so it is keyed as that call's approval.
+// PhaseCallKey leaves out the uid a runtime gives each call or approval of a reused id, and the
+// grouper counts no report that carries one (every such phase is call 1), so the uid is added
+// back here: without it, two denials of one reused id would be one attempt.
 func denialOccurrenceKey(phase asymptoteobserve.PhaseView, tool, target string) string {
 	event := phase.Event
 	callKey := phase.CallKey
@@ -284,6 +287,9 @@ func denialOccurrenceKey(phase asymptoteobserve.PhaseView, tool, target string) 
 		callKey = asymptoteobserve.PhaseCallKey(event, asymptoteobserve.ActionKindApproval, phase.Call)
 	}
 	if callKey != "" {
+		if uid := asymptoteobserve.ToolCallUID(&event); uid != "" {
+			callKey += "\x00uid\x00" + uid
+		}
 		return "tool-call\x00" + evidenceSessionID(event, evidenceTraceID(event)) + "\x00" + callKey
 	}
 	if event.Action != nil && strings.TrimSpace(event.Action.ID) != "" {
