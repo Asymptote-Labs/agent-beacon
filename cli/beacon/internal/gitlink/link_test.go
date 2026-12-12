@@ -56,8 +56,8 @@ func TestReadEvidence(t *testing.T) {
 		logEvent{at: in, harness: "claude_code", session: "s1", cwd: root, action: "file.modified", filePath: filepath.Join(root, "a.go"), operation: "modify"},
 		// A read is not a write.
 		logEvent{at: in, harness: "claude_code", session: "s1", cwd: root, action: "tool.invoked", filePath: filepath.Join(root, "read-only.go"), operation: "read"},
-		// A write-type operation on a tool event counts.
-		logEvent{at: in, harness: "claude_code", session: "s1", cwd: root, action: "tool.invoked", filePath: filepath.Join(root, "b.go"), operation: "create"},
+		// A write-type operation on a finished tool event counts.
+		logEvent{at: in, harness: "claude_code", session: "s1", cwd: root, action: "tool.completed", filePath: filepath.Join(root, "b.go"), operation: "create"},
 		// Outside the window on either side.
 		logEvent{at: since.Add(-time.Second), harness: "claude_code", session: "s1", action: "file.modified", filePath: filepath.Join(root, "old.go"), operation: "modify"},
 		logEvent{at: until.Add(time.Second), harness: "claude_code", session: "s1", action: "file.modified", filePath: filepath.Join(root, "late.go"), operation: "modify"},

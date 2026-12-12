@@ -163,7 +163,7 @@ Commit `.agents/plugins/beacon-endpoint/` only if you intentionally want the hoo
 | Prompts | Supported. `prompt.submitted` from `UserPromptSubmit`, read from the payload's `message` field |
 | Tool use | Supported for pre-tool and post-tool activity, correlated by `gen_ai.tool.call.id` |
 | Commands | Supported. `command.executed` with the command line. **No exit code and no output** — see [Known gaps](#known-gaps) |
-| File activity | Supported. `file.modified` with paths, operations, and diffs; `file.read` for directory listings and local image reads |
+| File activity | Supported. `file.created` and `file.modified` with paths, operations, and diffs; `file.read` for directory listings and local image reads |
 | MCP activity | Supported. Recognized from goose's `<extension>__<tool>` naming, with the server and tool split out |
 | Failed tools | Supported. `tool.failed` at high severity from `PostToolUseFailure` |
 | Token usage | Supported **through manual OTLP only**. Reported as `generic_otlp` coverage, because it arrives only when the export is configured |
@@ -180,7 +180,7 @@ goose registers its `developer` extension with `unprefixed_tools`, so its tools 
 | Tool | Recorded as |
 |------|-------------|
 | `shell` | `command.executed`, with the command line |
-| `write` | `file.modified`, operation `create`, with a diff of the new content |
+| `write` | `file.created`, operation `create`, with a diff of the new content |
 | `edit` | `file.modified`, operation `modify`, with a diff built from `before` and `after` |
 | `tree` | `file.read`, against the directory listed |
 | `read_image` | `file.read` when its `source` is a local path; `tool.invoked` when it is an http(s) URL |

@@ -10,11 +10,11 @@ import (
 	"strings"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 )
 
 const stateFileName = "inventory-state.json"
-const LogFileName = "inventory_state.jsonl"
 
 type Counts struct {
 	Configs    int `json:"configs"`
@@ -75,18 +75,20 @@ func StatePathForLog(runtimeLogPath string, userMode bool) string {
 	return filepath.Join(filepath.Dir(LogPath(runtimeLogPath, userMode)), stateFileName)
 }
 
+// LogPath is the inventory log the heartbeat appends to: siempack.InventoryLogName beside the
+// runtime log, or in the default log directory when none is given.
 func LogPath(runtimeLogPath string, userMode bool) string {
 	if runtimeLogPath != "" {
-		return filepath.Join(filepath.Dir(runtimeLogPath), LogFileName)
+		return siempack.InventoryLogPath(runtimeLogPath)
 	}
 	if userMode {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return filepath.Join(".", ".beacon", "endpoint", "logs", LogFileName)
+			return filepath.Join(".", ".beacon", "endpoint", "logs", siempack.InventoryLogName)
 		}
-		return filepath.Join(home, ".beacon", "endpoint", "logs", LogFileName)
+		return filepath.Join(home, ".beacon", "endpoint", "logs", siempack.InventoryLogName)
 	}
-	return filepath.Join(endpointconfig.SystemLogDir(), LogFileName)
+	return filepath.Join(endpointconfig.SystemLogDir(), siempack.InventoryLogName)
 }
 
 func LockState(path string) (*LockedState, State, error) {

@@ -1,16 +1,11 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/clinesession"
-	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/spf13/cobra"
 )
 
@@ -42,13 +37,8 @@ var endpointClineStatusCmd = &cobra.Command{
 }
 
 var endpointClineOpts struct {
-	clineDir    string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	clineDir string
+	sessionSyncFlags
 }
 
 func init() {
@@ -59,77 +49,28 @@ func init() {
 	for _, c := range []*cobra.Command{endpointClineSyncCmd, endpointClineStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointClineOpts.clineDir, "cline-dir", "", "Cline directory (default ~/.cline)")
-		f.StringVar(&endpointClineOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/cline-sessions.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointClineSyncCmd.Flags()
-	sync.StringVar(&endpointClineOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointClineOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointClineOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointClineOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointClineOpts.rotateBytes)
+	endpointClineOpts.register(endpointClineSyncCmd, endpointClineStatusCmd, clinesession.CursorFile.StateLocation)
 }
 
 func runEndpointClineSync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointClineOpts.rotateBytes); err != nil {
+	base, err := endpointClineOpts.options(cmd, clinesession.CursorFile.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := clinesession.CollectOptions{
-		RotateBytes: endpointClineOpts.rotateBytes,
-		ClineDir:    endpointClineOpts.clineDir,
-		Print:       endpointClineOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointClineOpts.print,
-		UserMode:    userMode,
-	}
-	if !endpointClineOpts.print {
-		opts.StatePath = resolveClineStatePath(endpointClineOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointClineOpts.logPath).EffectiveLogPath
-	}
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointClineOpts.watch && !endpointClineOpts.print {
-		return watchCline(ctx, cmd, opts)
-	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, clinesession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportClineSweep(cmd, summary)
-	return err
-}
-
-func watchCline(ctx context.Context, cmd *cobra.Command, opts clinesession.CollectOptions) error {
-	interval := endpointClineOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, clinesession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "cline sync error: %v\n", err)
-		}
-		reportClineSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[clinesession.CollectOptions, clinesession.Summary]{
+		flags: &endpointClineOpts.sessionSyncFlags,
+		options: clinesession.CollectOptions{
+			Options:  base,
+			ClineDir: endpointClineOpts.clineDir,
+		},
+		collect: clinesession.CollectOnce,
+		report:  reportClineSweep,
+	}.run(cmd)
 }
 
 func reportClineSweep(cmd *cobra.Command, summary clinesession.Summary) {
-	if endpointClineOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointClineOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "cline sync: %d traces, %d changed, %d events, %d errors\n",
@@ -163,7 +104,7 @@ func runEndpointClineStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := resolveClineStatePath(endpointClineOpts.statePath, endpointUserMode())
+	statePath := clinesession.CursorFile.Resolve(endpointClineOpts.statePath, endpointUserMode())
 	state, err := clinesession.LoadState(statePath)
 	if err != nil {
 		return err
@@ -182,12 +123,12 @@ func runEndpointClineStatus(cmd *cobra.Command, args []string) error {
 		Traces:      make([]clineStatusRef, 0, len(refs)),
 	}
 	for _, ref := range refs {
-		cursor := state.Traces[ref.Kind+":"+ref.ID]
+		cursor := state.Traces[clinesession.StateKey(ref)]
 		status := clineStatusRef{
 			ID:         ref.ID,
 			Source:     ref.Kind,
 			Workspace:  ref.Directory,
-			Collected:  cursor != nil && cursor.UpdatedAtMS >= ref.UpdatedAtUnixMS,
+			Collected:  state.Collected(ref),
 			SizeBytes:  ref.SizeBytes,
 			SourcePath: ref.SourcePath,
 		}
@@ -224,14 +165,4 @@ func runEndpointClineStatus(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout())
 	}
 	return nil
-}
-
-func resolveClineStatePath(path string, userMode bool) string {
-	if strings.TrimSpace(path) != "" {
-		return path
-	}
-	if userMode {
-		return clinesession.DefaultStatePath()
-	}
-	return filepath.Join(endpointconfig.BaseDir(false), "state", "cline-sessions.json")
 }

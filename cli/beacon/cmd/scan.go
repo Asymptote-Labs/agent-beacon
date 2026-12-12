@@ -24,6 +24,7 @@ var scanOpts struct {
 	minSeverity string
 	session     string
 	failOn      string
+	history     bool
 }
 
 var scanCmd = &cobra.Command{
@@ -36,6 +37,10 @@ Rules come from the local store (~/.beacon/endpoint/rules) plus every built-in b
 rule the store does not replace by id. Use --rules to scan with only an explicit rule
 directory, and
 'beacon rules add' / 'beacon rules pull' to manage the store.
+
+With --history, scans every session the local trace history holds instead, which can
+reach past the log's rotation window, and judges again only the sessions that changed
+since the last history scan. 'beacon endpoint traces reindex' sets the history up.
 
 Scanning is read-only and never touches the network.`,
 	SilenceUsage: true,
@@ -62,14 +67,28 @@ func runScan(cmd *cobra.Command, args []string) error {
 		failRank = r
 	}
 
-	// Correlation needs the full ordered stream, so the whole log is read into memory.
 	runtimeLog := lifecycle.ResolveRuntimeLog(userMode, scanOpts.logPath)
-	report, err := detect.Scan(userMode, scanOpts.rulesDir, func() ([]asymptoteobserve.Event, error) {
-		return dashboard.ReadScanEvents(runtimeLog.EffectiveLogPath, scanOpts.session)
-	})
+	rules, err := detect.LoadScanRules(userMode, scanOpts.rulesDir)
 	if err != nil {
 		// A *detect.NoRulesError names any skipped rules itself, so they are not also warned about.
 		return err
+	}
+	var report detect.ScanReport
+	source := runtimeLog.EffectiveLogPath
+	if scanOpts.history {
+		source = dashboard.TraceStorePath(runtimeLog.EffectiveLogPath)
+		scanned, err := dashboard.ScanHistory(runtimeLog.EffectiveLogPath, rules, scanOpts.session)
+		if err != nil {
+			return fmt.Errorf("scan --history: %w", err)
+		}
+		report = scanned.ScanReport
+	} else {
+		// Correlation needs the full ordered stream, so the whole log is read into memory.
+		reports, err := dashboard.ReadScanEvents(runtimeLog.EffectiveLogPath, scanOpts.session)
+		if err != nil {
+			return err
+		}
+		report = rules.Judge(reports)
 	}
 	detect.WarnSkipped(cmd.ErrOrStderr(), report.Skipped, report.Invalid)
 	warnOtherExcerptPlans(cmd, report)
@@ -96,7 +115,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	} else {
-		printFindings(cmd, findings, report.Scanned, runtimeLog.EffectiveLogPath)
+		printFindings(cmd, findings, report.Scanned, source)
 	}
 
 	var errs []error
@@ -202,5 +221,6 @@ func init() {
 	scanCmd.Flags().StringVar(&scanOpts.minSeverity, "min-severity", "", "Only report findings at or above this severity")
 	scanCmd.Flags().StringVar(&scanOpts.session, "session", "", "Only scan events for this session id")
 	scanCmd.Flags().StringVar(&scanOpts.failOn, "fail-on", "", "Exit non-zero if any finding is at or above this severity")
+	scanCmd.Flags().BoolVar(&scanOpts.history, "history", false, "Scan every session the local trace history holds, judging only sessions changed since the last history scan")
 	rootCmd.AddCommand(scanCmd)
 }

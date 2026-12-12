@@ -79,7 +79,7 @@ The local `beacon` server exposes these MCP tools:
 | `intel_check` | Check up to 50 MCP servers and skills in one call. |
 | `intel_check_installed` | Check the MCP servers and skills configured on this machine. |
 
-Search and summary tools accept filters such as `since`, `until`, `limit`, `q`, `harness`, `model`, `action`, `severity`, `category`, `repository`, `session`, `file`, `command`, `mcp`, `approval`, `decision`, `policy`, `review`, and `wazuh_level`.
+Search and summary tools accept the same filters as the dashboard: `since`, `until`, `limit`, `q`, `harness`, `model`, `action`, `severity`, `category`, `repository`, `session`, `trace`, `file`, `command`, `mcp`, `approval`, `outcome`, `decision`, `policy`, `review`, `wazuh_level`, and `session_state`. `outcome=failed` lists the events `summarize_activity` counts as `failed_tool_events`, and `outcome=denied` its `denied_approval_events`.
 
 A runtime can report one prompt or tool call on several capture paths: Claude Code's hook, its OpenTelemetry export and its transcript each write a prompt. The activity tools list each prompt, and each phase of a tool call or an approval (per file it touched), once, with what every path reported of it merged: the hook's prompt text when the export's copy was written first, a command's exit code beside its duration. A row's `id` is the line every reader lists for it; it also carries that line's `event_id`, the `action_id` every report of the action shares, the `collection_methods` that reported it, how many `reports` were merged, and, for a tool call, its `outcome` (`failed` when any path reported it failed). Filters match the merged row; `q` also finds a row when only one of its reports holds the words.
 

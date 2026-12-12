@@ -814,6 +814,67 @@ func TestDiscoverDevinDesktopDetectsAppSupport(t *testing.T) {
 	}
 }
 
+func TestDiscoverDevinDetectsDevinDesktopBundleAndAppSupport(t *testing.T) {
+	origAppPath := devinDesktopAppPath
+	t.Cleanup(func() { devinDesktopAppPath = origAppPath })
+
+	t.Run("not detected when absent", func(t *testing.T) {
+		home := t.TempDir()
+		testenv.SetHome(t, home)
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		devinDesktopAppPath = filepath.Join(t.TempDir(), "Devin.app")
+		t.Chdir(t.TempDir())
+
+		h := DiscoverDevin()
+		if h.Detected {
+			t.Fatalf("DiscoverDevin unexpectedly detected absent Devin: %#v", h)
+		}
+	})
+
+	t.Run("detects bundled devin CLI inside Devin.app", func(t *testing.T) {
+		home := t.TempDir()
+		testenv.SetHome(t, home)
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		appPath := filepath.Join(t.TempDir(), "Devin.app")
+		bundled := filepath.Join(appPath, "Contents", "Resources", "app", "extensions", "windsurf", "devin", "bin", "devin")
+		if err := os.MkdirAll(filepath.Dir(bundled), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bundled, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		devinDesktopAppPath = appPath
+		t.Chdir(t.TempDir())
+
+		h := DiscoverDevin()
+		if !h.Detected {
+			t.Fatalf("DiscoverDevin did not detect Devin.app bundled CLI: %#v", h)
+		}
+		if h.ExecutablePath != bundled {
+			t.Fatalf("ExecutablePath = %q, want %q", h.ExecutablePath, bundled)
+		}
+	})
+
+	t.Run("detects Devin Desktop Application Support dir", func(t *testing.T) {
+		home := t.TempDir()
+		testenv.SetHome(t, home)
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		devinDesktopAppPath = filepath.Join(t.TempDir(), "Devin.app")
+		if err := os.MkdirAll(filepath.Join(home, "Library", "Application Support", "Devin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(t.TempDir())
+
+		h := DiscoverDevin()
+		if !h.Detected {
+			t.Fatalf("DiscoverDevin did not detect Devin Application Support dir: %#v", h)
+		}
+	})
+}
+
 func TestDevinStatusVariants(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct {
@@ -1048,6 +1109,11 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 		"goose":     "hooks",
 	}
 	for _, h := range DiscoverAll() {
+		// Every row, not only the ones listed above: vscode and openclaw once reported their install
+		// names, so every reader joining discovery to events had to remember to normalize.
+		if got := asymptoteobserve.NormalizeHarnessName(h.Name); got != h.Name || asymptoteobserve.HarnessDisplayName(h.Name) != h.DisplayName {
+			t.Errorf("discovery reports %q (%q); the registry names it %q (%q)", h.Name, h.DisplayName, got, asymptoteobserve.HarnessDisplayName(got))
+		}
 		capability, ok := want[h.Name]
 		if !ok {
 			continue
@@ -1055,9 +1121,6 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 		delete(want, h.Name)
 		if h.Capability != capability {
 			t.Errorf("%s capability = %q, want %q", h.Name, h.Capability, capability)
-		}
-		if got := asymptoteobserve.NormalizeHarnessName(h.Name); got != h.Name {
-			t.Errorf("discovery reports %q, which normalizes to %q; discovery and telemetry would not join", h.Name, got)
 		}
 	}
 	if len(want) != 0 {

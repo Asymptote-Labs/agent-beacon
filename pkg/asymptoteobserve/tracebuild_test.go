@@ -60,9 +60,9 @@ func TestToolFailedProjectsAnErrorType(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatal(err)
 		}
-		// A report alone names a failure by its outcome (Outcome), which SetPhase reads.
+		// A report alone names a failure by its outcome (Outcome), which SetPhaseOf reads.
 		te := TraceEventFromEvent(event, "", 1)
-		te.SetPhase(Outcome("", []Event{event}), []ReportRef{RefOf(event)})
+		te.SetPhaseOf(TracePhase{Outcome: Outcome("", []Event{event}), Reports: []ReportRef{RefOf(event)}})
 		if te.Type != "tool_result" || te.Error == nil || te.Error.Type != ToolFailedErrorType {
 			t.Fatalf("%s: type=%q error=%+v, want tool_result with error.type %q", name, te.Type, te.Error, ToolFailedErrorType)
 		}
@@ -103,7 +103,7 @@ func TestAssistantActionsRetainTheirAnswerInTraceMessages(t *testing.T) {
 				}},
 				Usage: &GenAIUsageInfo{InputTokens: int64Ptr(10), OutputTokens: int64Ptr(4)},
 			}
-			event.Content = RetainedContent("The retained answer.", DefaultStringLimit)
+			event.Content = ContentMarker("The retained answer.")
 			builder := NewTraceBuilder("browser-answer", event)
 			projected := builder.Add(event, TraceEventFromEvent(event, "", 1))
 			if projected.Type != "agent_message" || projected.Actor != "assistant" || projected.Content == nil || projected.Content.Text != "The retained answer." {
@@ -203,7 +203,7 @@ func TestTraceEventTypeKeepsUnrelatedClassifications(t *testing.T) {
 		{"session.ended", "session", "session"},
 		{"agent.unknown", "agent", "other"},
 		{"AGENT.RESPONSE", "agent", "agent_message"},
-		{" agent.response", "agent", "other"},
+		{" agent.response", "agent", "agent_message"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			if got := TraceEventType(Event{Event: EventInfo{Action: tc.action, Category: tc.category}}); got != tc.want {
@@ -339,5 +339,43 @@ func TestEventKindIsTheCategoryBeforeTheBlocks(t *testing.T) {
 		if got := EventKind(tc.event); got != tc.want {
 			t.Errorf("%s: kind = %q, want %q", tc.event.Event.Action, got, tc.want)
 		}
+	}
+}
+
+// A Claude Code prompt queued into a running turn shares prompt.id with the turn's first prompt
+// and is distinguished by prompt.message_id (giving it its own prompt action id). TraceMessages
+// must keep both prompts rather than collapsing the queued one into the first.
+func TestTraceMessagesKeepsQueuedPromptSharingPromptID(t *testing.T) {
+	first := Event{
+		Timestamp: "2026-12-11T10:00:00Z",
+		Harness:   HarnessInfo{Name: HarnessClaudeCode, CollectionMethod: CollectionMethodPoll},
+		Session:   &SessionInfo{ID: "s1"},
+		Event:     EventInfo{ID: "e1", Action: "prompt.submitted", Category: "prompt"},
+		Prompt:    &PromptInfo{ID: "p1", MessageID: "msg-1", Text: "start the build"},
+	}
+	queued := Event{
+		Timestamp: "2026-12-11T10:00:03Z",
+		Harness:   HarnessInfo{Name: HarnessClaudeCode, CollectionMethod: CollectionMethodPoll},
+		Session:   &SessionInfo{ID: "s1"},
+		Event:     EventInfo{ID: "e2", Action: "prompt.submitted", Category: "prompt"},
+		Prompt:    &PromptInfo{ID: "p1", MessageID: "msg-2", Text: "also run the linter"},
+	}
+	first.Action = ActionOf(first)
+	queued.Action = ActionOf(queued)
+	if first.Action == nil || queued.Action == nil || first.Action.ID == queued.Action.ID {
+		t.Fatalf("expected distinct prompt action ids: first=%+v queued=%+v", first.Action, queued.Action)
+	}
+	bundle := TraceBundleV1{
+		Events: []TraceEventV1{
+			TraceEventFromEvent(first, "e1", 1),
+			TraceEventFromEvent(queued, "e2", 2),
+		},
+	}
+	msgs := TraceMessages(bundle)
+	if len(msgs) != 2 {
+		t.Fatalf("TraceMessages returned %d messages, want 2 (first + queued): %+v", len(msgs), msgs)
+	}
+	if msgs[0].Text != "start the build" || msgs[1].Text != "also run the linter" {
+		t.Fatalf("prompt texts = [%q, %q], want both preserved", msgs[0].Text, msgs[1].Text)
 	}
 }

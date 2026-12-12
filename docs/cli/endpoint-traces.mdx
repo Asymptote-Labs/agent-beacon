@@ -139,7 +139,9 @@ local history is a possible follow-up.
 | `--before <n>` | Events before `--around-event`. Defaults to `3` |
 | `--after <n>` | Events after `--around-event`. Defaults to `3` |
 
-With `--event-type`, `--around-event` still takes the original event number, and `--before` and `--after` count matching events.
+Use `--before 0 --after 0` to show only the anchor event. With `--event-type`, `--around-event`
+still takes the original event number, and `--before` and `--after` count matching events. If the
+filter excludes the anchor, a zero-width window returns no events.
 
 ## Examples
 

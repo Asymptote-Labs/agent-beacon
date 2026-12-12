@@ -64,7 +64,7 @@ func scanSkills(home, wd, redaction string, runtimes []string, co contentOptions
 }
 
 func filterSkillRoots(items []skillRoot, runtimes []string) []skillRoot {
-	allowed := runtimeSet(runtimes)
+	allowed := RuntimeSet(runtimes)
 	if len(allowed) == 0 {
 		return items
 	}
@@ -80,14 +80,14 @@ func filterSkillRoots(items []skillRoot, runtimes []string) []skillRoot {
 func skillRoots(home, wd string) []skillRoot {
 	items := []skillRoot{}
 	if dir := claudesession.ConfigDir(home); dir != "" {
-		items = append(items, skillRoot{runtime: "claude_code", path: filepath.Join(dir, "skills"), scope: ScopeUser})
+		items = append(items, skillRoot{runtime: asymptoteobserve.HarnessClaudeCode, path: filepath.Join(dir, "skills"), scope: ScopeUser})
 	}
 	items = append(items, []skillRoot{
-		{runtime: "claude_code", path: filepath.Join(wd, ".claude", "skills"), scope: ScopeProject},
-		{runtime: "cursor", path: filepath.Join(home, ".cursor", "skills"), scope: ScopeUser},
-		{runtime: "cursor", path: filepath.Join(wd, ".cursor", "skills"), scope: ScopeProject},
-		{runtime: "cursor", path: filepath.Join(home, ".cursor", "skills-cursor"), scope: ScopeUser},
-		{runtime: "cursor", path: filepath.Join(wd, ".cursor", "skills-cursor"), scope: ScopeProject},
+		{runtime: asymptoteobserve.HarnessClaudeCode, path: filepath.Join(wd, ".claude", "skills"), scope: ScopeProject},
+		{runtime: asymptoteobserve.HarnessCursor, path: filepath.Join(home, ".cursor", "skills"), scope: ScopeUser},
+		{runtime: asymptoteobserve.HarnessCursor, path: filepath.Join(wd, ".cursor", "skills"), scope: ScopeProject},
+		{runtime: asymptoteobserve.HarnessCursor, path: filepath.Join(home, ".cursor", "skills-cursor"), scope: ScopeUser},
+		{runtime: asymptoteobserve.HarnessCursor, path: filepath.Join(wd, ".cursor", "skills-cursor"), scope: ScopeProject},
 		{runtime: "agent_skills", path: filepath.Join(home, ".agents", "skills"), scope: ScopeUser},
 		{runtime: "agent_skills", path: filepath.Join(wd, ".agents", "skills"), scope: ScopeProject},
 	}...)

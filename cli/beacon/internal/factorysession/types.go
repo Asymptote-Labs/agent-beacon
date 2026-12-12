@@ -13,10 +13,12 @@ package factorysession
 import (
 	"encoding/json"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
-const Harness = "factory"
+const Harness = asymptoteobserve.HarnessFactory
 
 const (
 	RecordSessionStart    = "session_start"

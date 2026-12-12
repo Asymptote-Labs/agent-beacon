@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
@@ -66,7 +68,7 @@ func TestRealGrokShellSessionMapsFromItsUpdateStream(t *testing.T) {
 		"prompt.submitted", "agent.reasoning", "agent.message", "tool.invoked", "approval.requested", "approval.allowed",
 		"command.executed", "agent.message", "session.context", "token.usage",
 		"prompt.submitted", "tool.invoked", "approval.requested", "approval.allowed", "tool.completed",
-		"session.context", "tool.invoked", "approval.requested", "approval.allowed", "file.read", "agent.message",
+		"session.context", "tool.invoked", "approval.requested", "approval.allowed", "tool.failed", "agent.message",
 		"session.context", "token.usage",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -105,14 +107,14 @@ func TestRealGrokShellSessionMapsFromItsUpdateStream(t *testing.T) {
 	if read := byAction["file.read"][0]; read.File == nil || read.File.Path != "README.md" {
 		t.Fatalf("read = %+v", read.File)
 	}
-	// The read that failed is still a file read, marked failed.
-	reads := byAction["file.read"]
-	failed := reads[len(reads)-1]
-	if result, _ := failed.GenAI.Tool.Call.Result.(string); failed.Tool.Name != "read_file" || failed.Severity != schema.SeverityHigh || failed.Error == nil || failed.Error.Type != "tool_execution_failed" || !strings.Contains(result, "missing.txt does not exist") {
-		t.Fatalf("failed read = %+v %+v error %+v", failed.Tool, failed.GenAI.Tool.Call, failed.Error)
+	// The read that failed is tool.failed, keeping the file it tried to read.
+	failures := byAction["tool.failed"]
+	if len(failures) != 1 {
+		t.Fatalf("%d tool.failed events, want the failed read", len(failures))
 	}
-	if len(byAction["tool.failed"]) != 0 {
-		t.Fatalf("%d tool.failed events, want the failed read reported as a file read", len(byAction["tool.failed"]))
+	failed := failures[0]
+	if result, _ := failed.GenAI.Tool.Call.Result.(string); failed.Tool.Name != "read_file" || failed.File == nil || failed.File.Operation != "read" || failed.Severity != schema.SeverityHigh || failed.Error == nil || failed.Error.Type != "tool_execution_failed" || !strings.Contains(result, "missing.txt does not exist") {
+		t.Fatalf("failed read = %+v %+v error %+v", failed.Tool, failed.GenAI.Tool.Call, failed.Error)
 	}
 
 	// One token.usage per turn, from turn_completed. Grok's input count includes the cache reads,
@@ -126,8 +128,8 @@ func TestRealGrokShellSessionMapsFromItsUpdateStream(t *testing.T) {
 		t.Fatalf("first turn usage prompt/model = %+v %q", first.Prompt, first.Model)
 	}
 	u := first.GenAI.Usage
-	if *u.InputTokens != 600 || *u.CacheRead.InputTokens != 3000 || *u.CacheCreation.InputTokens != 0 || *u.OutputTokens != 120 || *u.Reasoning.OutputTokens != 0 {
-		t.Fatalf("first turn usage = in %d, cache read %d, cache write %d, out %d, reasoning %d", *u.InputTokens, *u.CacheRead.InputTokens, *u.CacheCreation.InputTokens, *u.OutputTokens, *u.Reasoning.OutputTokens)
+	if *u.InputTokens != 600 || *u.CacheRead.InputTokens != 3000 || u.CacheCreation != nil || *u.OutputTokens != 120 || u.Reasoning != nil {
+		t.Fatalf("first turn usage = %+v, want in 600, cache read 3000, out 120, no cache write or reasoning", u)
 	}
 	if got := *usage[1].GenAI.Usage.Reasoning.OutputTokens; got != 8 {
 		t.Fatalf("second turn reasoning tokens = %d, want 8", got)
@@ -165,7 +167,7 @@ func TestRealGrokShellSessionMapsFromItsUpdateStream(t *testing.T) {
 
 func TestCollectOnceReadsARealShellSessionOnce(t *testing.T) {
 	root := copyTree(t, shellSessionDir)
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	first, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatalf("first sweep: %v", err)
@@ -201,7 +203,7 @@ func TestStreamedReplyIsOneMessageWrittenOnceItEnds(t *testing.T) {
 			`{"timestamp":1796756400,"timestamp_us":1796756400100000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"say hello"},"_meta":{"modelId":"grok-4.7"}},"_meta":{"eventId":"s-stream-2"}}}`+"\n"+
 			`{"timestamp":1796756401,"timestamp_us":1796756401000000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hel"}},"_meta":{"eventId":"s-stream-3","promptId":"p-1"}}}`+"\n"+
 			`{"timestamp":1796756401,"timestamp_us":1796756401200000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"lo"}},"_meta":{"eventId":"s-stream-4","promptId":"p-1"}}}`+"\n")
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +229,9 @@ func TestStreamedReplyIsOneMessageWrittenOnceItEnds(t *testing.T) {
 	messages, _ := msg.GenAI.Output.Messages.([]interface{})
 	var text interface{}
 	if len(messages) == 1 {
-		text = messages[0].(map[string]interface{})["content"]
+		if parts, _ := messages[0].(map[string]interface{})["parts"].([]interface{}); len(parts) == 1 {
+			text = parts[0].(map[string]interface{})["content"]
+		}
 	}
 	if text != "Hello!" || msg.Timestamp != "2026-12-08T19:00:01.000000000Z" {
 		t.Fatalf("message = %v at %s, want the chunks joined, stamped at the first", msg.GenAI.Output.Messages, msg.Timestamp)
@@ -246,7 +250,7 @@ func TestStreamedReplyIsOneMessageWrittenOnceItEnds(t *testing.T) {
 func TestASessionCollectedFromChatHistoryStaysThere(t *testing.T) {
 	root := t.TempDir()
 	dir := writeFixtureSession(t, root, "/tmp/project", "session-chat")
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +275,7 @@ func TestASessionCollectedFromChatHistoryStaysThere(t *testing.T) {
 func TestARewrittenUpdateStreamIsReadAgainUnderNewIDs(t *testing.T) {
 	root := copyTree(t, shellSessionDir)
 	updates := sessionUpdatesPath(t, root)
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +300,7 @@ func TestARewrittenUpdateStreamIsReadAgainUnderNewIDs(t *testing.T) {
 func TestAChatSessionStaysOnChatHistoryAfterARewriteThatWritesNothing(t *testing.T) {
 	root := t.TempDir()
 	dir := writeFixtureSession(t, root, "/tmp/project", "session-chat")
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +334,7 @@ func TestAChatSessionStaysOnChatHistoryAfterARewriteThatWritesNothing(t *testing
 func TestAnUpdatesSessionMapsNothingWhileItsUpdateStreamReadsEmpty(t *testing.T) {
 	root := copyTree(t, shellSessionDir)
 	updates := sessionUpdatesPath(t, root)
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +455,7 @@ func TestAReplyCutOffMidStreamIsWrittenOnceTheSessionSettles(t *testing.T) {
 		`{"timestamp":1796756400,"timestamp_us":1796756400000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"hook_execution","event_name":"user_prompt_submit","prompt_id":"p-1"},"_meta":{"eventId":"s-cut-1"}}}`+"\n"+
 			`{"timestamp":1796756400,"timestamp_us":1796756400100000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"say hello"}},"_meta":{"eventId":"s-cut-2"}}}`+"\n"+
 			`{"timestamp":1796756401,"timestamp_us":1796756401000000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hel"}},"_meta":{"eventId":"s-cut-3","promptId":"p-1"}}}`+"\n")
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +608,7 @@ func TestALongToolCompletionLineIsStillMapped(t *testing.T) {
 func TestARewriteThatKeepsTurnsDoesNotCountTheirUsageTwice(t *testing.T) {
 	root := copyTree(t, shellSessionDir)
 	updates := sessionUpdatesPath(t, root)
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +657,7 @@ func TestANewSessionIsNotPinnedToChatHistoryBeforeItsUpdateStream(t *testing.T) 
 	writeFile(t, chat, `{"type":"system","content":"You are Grok."}`+"\n"+
 		`{"type":"user","content":[{"type":"text","text":"<user_info>\nOS Version: macos\n</user_info>"}]}`+"\n")
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +703,7 @@ func TestASettledSessionWithoutAnUpdateStreamIsReadFromChatHistory(t *testing.T)
 		t.Fatal(err)
 	}
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -711,11 +715,10 @@ func TestASettledSessionWithoutAnUpdateStreamIsReadFromChatHistory(t *testing.T)
 	}
 }
 
-// A command Grok marks failed (a non-zero exit) is still command.executed, so every rule matching
-// commands sees it, with the failure marked on it: high severity, error tool_execution_failed, the
-// exit code, and the outcome. Its events.jsonl row says nothing more and is not mapped too. A tool
-// that is neither a command nor a file operation is reported as tool.failed.
-func TestAFailedGrokCommandIsStillACommand(t *testing.T) {
+// A command Grok marks failed (a non-zero exit) is tool.failed, as every failed call is, and keeps
+// what it was: its command block with the exit code, high severity, error tool_execution_failed and
+// the outcome. Its events.jsonl row says nothing more and is not mapped too.
+func TestAFailedGrokCommandIsToolFailedAndKeepsItsCommand(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, urlPathEscape("/tmp/fail"), "s-fail")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -746,11 +749,14 @@ func TestAFailedGrokCommandIsStillACommand(t *testing.T) {
 	for _, item := range MapSession(data, MapOptions{}) {
 		byAction[item.Event.Event.Action] = append(byAction[item.Event.Event.Action], item)
 	}
-	commands := byAction["command.executed"]
-	if len(commands) != 1 {
-		t.Fatalf("%d command.executed events, want the failed make", len(commands))
+	if n := len(byAction["command.executed"]); n != 0 {
+		t.Fatalf("%d command.executed events, want the failed make as tool.failed", n)
 	}
-	run := commands[0].Event
+	failures := byAction["tool.failed"]
+	if len(failures) != 2 {
+		t.Fatalf("tool.failed = %+v, want the make and the todo_write", failures)
+	}
+	run := failures[0].Event
 	if run.Command == nil || run.Command.Command != "make" || run.Command.ExitCode == nil || *run.Command.ExitCode != 2 {
 		t.Fatalf("failed make command = %+v", run.Command)
 	}
@@ -760,9 +766,8 @@ func TestAFailedGrokCommandIsStillACommand(t *testing.T) {
 	if grok, _ := run.Raw["grok"].(map[string]interface{}); grok["outcome"] != "failed" {
 		t.Fatalf("failed make raw = %v", run.Raw)
 	}
-	failures := byAction["tool.failed"]
-	if len(failures) != 1 || failures[0].SourceKind != SourceUpdates || failures[0].Event.Tool.Name != "todo_write" || failures[0].Event.Error == nil {
-		t.Fatalf("tool.failed = %+v, want only the todo_write, from updates.jsonl", failures)
+	if todo := failures[1]; todo.SourceKind != SourceUpdates || todo.Event.Tool.Name != "todo_write" || todo.Event.Error == nil || todo.Event.Command != nil {
+		t.Fatalf("todo_write = %+v, want a plain tool failure from updates.jsonl", todo)
 	}
 }
 
@@ -804,7 +809,7 @@ func TestNothingAfterAHeldRowIsMapped(t *testing.T) {
 		}
 	}
 
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -829,7 +834,7 @@ func TestRowsLeftOutStayOutAfterAnUpdateStreamRewrite(t *testing.T) {
 	root := copyTree(t, shellSessionDir)
 	updates := sessionUpdatesPath(t, root)
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -856,9 +861,15 @@ func TestRowsLeftOutStayOutAfterAnUpdateStreamRewrite(t *testing.T) {
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
+	// The failed read the first sweep wrote is the one tool.failed; a second would be the row the
+	// rewrite left out.
+	failures := 0
 	for _, ev := range readLogEvents(t, opts.LogPath) {
 		grok, _ := ev.Raw["grok"].(map[string]interface{})
-		if ev.Event.Action == "tool.failed" || (ev.Event.Action == "session.context" && grok["outcome"] != nil) {
+		if ev.Event.Action == "tool.failed" {
+			failures++
+		}
+		if failures > 1 || (ev.Event.Action == "session.context" && grok["outcome"] != nil) {
 			t.Fatalf("a row left out was written after the rewrite: %s %v", ev.Event.Action, grok)
 		}
 	}

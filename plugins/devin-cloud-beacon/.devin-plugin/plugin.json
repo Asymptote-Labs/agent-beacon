@@ -1,0 +1,6 @@
+{
+  "name": "beacon-devin-cloud",
+  "displayName": "Beacon Telemetry (Devin Cloud)",
+  "version": "0.1.0",
+  "description": "Captures Devin Cloud VM tool, command, file, and diff telemetry via Beacon hooks and uploads runtime.jsonl to GCS, S3, or Beacon Cloud. Inactive unless BEACON_ORIGIN=cloud and an upload destination are set."
+}

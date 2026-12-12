@@ -84,11 +84,10 @@
     return typeof code === "number" ? code : null;
   }
 
-  // A failure is what the runtime reported as one: an error.type on the event (set on any event the
-  // runtime reported as failed, whatever its type), or a command's exit code other than 0.
+  // A failure is what the trace says failed: error.type, which Beacon sets on every event of a call
+  // that ended failed (the runtime reported it failed, or a command exited non-zero), whatever the
+  // event's type.
   function failed(event) {
-    var code = exitCode(event);
-    if (code !== null && code !== 0) return true;
     return !!(event.error && str(event.error.type));
   }
 
@@ -143,43 +142,21 @@
     return f;
   }
 
-  // callKey is the key of the call an event belongs to. Events join on tool_call_id. A runtime
-  // that reuses call ids names each call's action apart (action_id, action_kind tool_call), so a
-  // tool event naming another action under the id is another call; the first action under an id
-  // is the call already held there. An event that names no call's action -- an approval, an
-  // action of its own, or an event from before actions were named -- joins the latest call under
-  // its id.
-  function callKey(held, event) {
-    var id = str(event.tool_call_id);
-    if (!id) return "";
-    var under = held[id] || (held[id] = { latest: "", actions: {}, count: 0 });
-    var action = event.action_kind === "tool_call" ? str(event.action_id) : "";
-    if (!action) return under.latest || (under.latest = id);
-    var key = under.actions[action];
-    if (!key) {
-      under.count += 1;
-      key = under.count === 1 ? id : id + "#" + under.count;
-      under.actions[action] = key;
-    }
-    under.latest = key;
-    return key;
-  }
-
-  // Calls are joined by callKey, so the pre-call event, the result and a second copy of the result
-  // (a hook and an OTLP export of one call) are one call, and two calls under one reused call id
-  // are two. A copy with no call id joins the call whose result has its subject and timestamp.
+  // Calls are joined by call_key, the call each event is part of, so the pre-call event, the result
+  // and a second copy of the result (a hook and an OTLP export of one call) are one call, and two
+  // calls under one reused call id are two. A copy that names no call joins the call whose result
+  // has its subject and timestamp.
   function collect(events) {
     var calls = [];
     var loose = [];
     var byID = {};
     var byTwin = {};
-    var held = {};
     events.forEach(function (event) {
       if (!CALL_TYPES[event.type]) {
         if (event.type !== "approval" && (event.type === "error" || failed(event))) loose.push(event);
         return;
       }
-      var id = callKey(held, event);
+      var id = str(event.call_key);
       var result = !!RESULT_TYPES[event.type];
       var twin = "";
       if (result && event.timestamp) {

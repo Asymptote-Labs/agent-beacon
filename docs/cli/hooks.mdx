@@ -206,7 +206,7 @@ Install all supported hook integrations:
 beacon endpoint hooks install --all
 ```
 
-When `--all` is used with `--level project`, Beacon skips Hermes Agent because Hermes shell hooks are user-level only.
+`--all` covers every hook integration, Claude Code included. When it is used with `--level project`, Beacon skips the runtimes that read hooks only from a user-level config: Hermes Agent, Muse Code, DeepSeek Harness, Kimi Code, and Junie CLI.
 
 Install Antigravity, Claude Code, Codex CLI, Cursor, Devin CLI, Devin Desktop, Factory, Grok Build, Hermes Agent, OpenCode, and Qwen Code hooks with the same runtime log:
 

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 )
 
@@ -43,7 +45,7 @@ func TestConfinedCollectSkipsWhatTheConsoleUserPlanted(t *testing.T) {
 	logPath := filepath.Join(state, "runtime.jsonl")
 	done := make(chan error, 1)
 	go func() {
-		_, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: filepath.Join(state, "claude.json"), LogPath: logPath, Write: true, UserMode: true})
+		_, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(state, "claude.json"), LogPath: logPath, Write: true, UserMode: true}, ProjectsDir: projects})
 		done <- err
 	}()
 	select {
@@ -86,7 +88,7 @@ func TestConfinedCollectReadsNothingThroughALinkedStore(t *testing.T) {
 
 	state := t.TempDir()
 	logPath := filepath.Join(state, "runtime.jsonl")
-	summary, err := CollectOnce(CollectOptions{ProjectsDir: filepath.Join(home, ".claude", "projects"), StatePath: filepath.Join(state, "claude.json"), LogPath: logPath, Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(state, "claude.json"), LogPath: logPath, Write: true, UserMode: true}, ProjectsDir: filepath.Join(home, ".claude", "projects")})
 	if err != nil {
 		t.Fatalf("CollectOnce: %v", err)
 	}

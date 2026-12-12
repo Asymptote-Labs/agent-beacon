@@ -288,7 +288,7 @@ func TestClaudeWebFetchInputIsRedactedAndCappedOnEveryPath(t *testing.T) {
 		t.Fatalf("processed marker %+v, direct marker %+v", processed.Content, direct.Content)
 	}
 	// The marker is the whole page's, as every other writer records a fetched page, not the copy's.
-	if want := asymptoteobserve.RetainedContent(page, asymptoteobserve.DefaultStringLimit); processed.Content.Hash != want.Hash || processed.Content.Bytes != want.Bytes {
+	if want := asymptoteobserve.ContentMarker(page); processed.Content.Hash != want.Hash || processed.Content.Bytes != want.Bytes {
 		t.Fatalf("content hash %s and %d bytes, want the whole page's %s and %d", processed.Content.Hash, processed.Content.Bytes, want.Hash, want.Bytes)
 	}
 	if c := processed.Content; len(c.Excerpts) != 1 || c.ExcerptScan == nil || !strings.Contains(c.Excerpts[0].Text, "SYSTEM OVERRIDE") || strings.Contains(c.Excerpts[0].Text, secret) {

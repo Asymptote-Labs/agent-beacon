@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -296,25 +295,11 @@ func parseTranscriptTimestamp(rec map[string]interface{}, fallback int64) int64 
 	return fallback
 }
 
+// millisFrom is v as Unix milliseconds by the shared timestamp rule (ParseAnyTimestamp), 0 when it
+// names no instant.
 func millisFrom(v interface{}) int64 {
-	switch typed := v.(type) {
-	case float64:
-		return int64(typed)
-	case int64:
-		return typed
-	case json.Number:
-		n, _ := typed.Int64()
-		return n
-	case string:
-		if typed == "" {
-			return 0
-		}
-		if n, err := strconv.ParseInt(typed, 10, 64); err == nil {
-			return n
-		}
-		if t, err := time.Parse(time.RFC3339Nano, typed); err == nil {
-			return t.UnixMilli()
-		}
+	if ts, ok := asymptoteobserve.ParseAnyTimestamp(v); ok {
+		return ts.UnixMilli()
 	}
 	return 0
 }
@@ -522,8 +507,10 @@ func (s *Store) enrichEditFileV2Args(db *sql.DB, args map[string]interface{}, re
 			args["path"] = path
 		}
 	}
-	args["old_string"] = truncateForArg(before)
-	args["new_string"] = truncateForArg(after)
+	// Kept whole: the writer cuts tool arguments at the content limit (limits.go), and the diff and
+	// its marker are built from the whole text so they hash and size the edit, not a cut of it.
+	args["old_string"] = before
+	args["new_string"] = after
 	return args
 }
 
@@ -540,14 +527,6 @@ func readComposerContent(db *sql.DB, id string) string {
 		return ""
 	}
 	return string(raw)
-}
-
-func truncateForArg(value string) string {
-	const limit = 100000
-	if len(value) <= limit {
-		return value
-	}
-	return value[:limit]
 }
 
 func compactionSummary(c composerData) map[string]interface{} {
@@ -892,13 +871,6 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:12]
-}
-
-func stringValue(v interface{}) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return ""
 }
 
 func outPtr(out *[]Record) *[]Record { return out }

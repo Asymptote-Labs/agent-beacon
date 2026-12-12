@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -75,7 +77,7 @@ func TestCollectOnceWritesTheHandoffLinkOnce(t *testing.T) {
 		`{"type":"user","content":[{"type":"text","text":"Read the brief.\n\n`+marker+`"}]}`)
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root}
 
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatalf("first CollectOnce: %v", err)

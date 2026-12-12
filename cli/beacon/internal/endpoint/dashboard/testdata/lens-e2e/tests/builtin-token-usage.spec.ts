@@ -62,7 +62,9 @@ test('token usage: without Beacon\'s count it bills what the events reported, an
 
 test('token usage: a gap between reported and counted usage is explained without overclaiming', async ({ page }) => {
   await editLensData(page, (data) => {
+    // Beacon's count is 1,000 input tokens lower; its total says so, as the server writes it.
     data.token_usage.totals.input_tokens -= 1000;
+    data.token_usage.totals.total_tokens -= 1000;
   });
   await page.goto('/session.html?id=rich&lens=token-usage');
   const frame = page.frameLocator('iframe.lens-frame');

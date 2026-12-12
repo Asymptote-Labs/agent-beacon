@@ -119,6 +119,9 @@ type PhaseView struct {
 	// whose tool call ids repeat (ActionGrouper), 1 for every other action, 0 for a report that
 	// names none.
 	Call int
+	// CallKey names the tool call the phase is part of, or decides (PhaseCallKey): the one key its
+	// trace event carries (TraceEventV1.CallKey) and a denial shares with the call it blocked.
+	CallKey string
 	Provenance
 }
 
@@ -178,6 +181,13 @@ type PhaseAssigner struct {
 }
 
 // NewPhaseAssigner is an assigner at the start of a log.
+func eventSessionKey(event Event) string {
+	if event.Session == nil {
+		return "session:"
+	}
+	return "session:" + jsonFieldString(event.Session.ID)
+}
+
 func NewPhaseAssigner() *PhaseAssigner {
 	return &PhaseAssigner{projector: NewPhaseProjector(newMemoryPhaseState()), index: map[string]int{}, named: map[string]int{}}
 }
@@ -194,7 +204,7 @@ func (a *PhaseAssigner) Add(event Event) (int, *PhaseView) {
 	if base == "" {
 		base = "report\x00" + place.ActionID
 		if place.Kind != "" {
-			base = "action\x00" + place.ActionID
+			base = "action\x00" + place.ActionID + "\x00" + eventSessionKey(event)
 		}
 	} else if _, ok := a.index[base]; !ok {
 		a.index[base] = a.phases
@@ -233,6 +243,7 @@ func MergePhase(place PhasePlace, reports []Event) PhaseView {
 	phase.Provenance = newProvenance(reports, sources)
 	phase.Event.Sequence = first.Sequence
 	phase.Outcome = Outcome(phase.Kind, reports)
+	phase.CallKey = PhaseCallKey(first, phase.Kind, phase.Call)
 	if phase.Kind == "" {
 		return phase
 	}

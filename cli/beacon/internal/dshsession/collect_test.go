@@ -84,9 +84,9 @@ func TestMapSessionPreservesDiffWhitespace(t *testing.T) {
 		mustRecord(t, 2, record("tool/call", map[string]interface{}{"callId": "call_1", "name": "write", "arguments": map[string]interface{}{"file_path": "/repo/a.txt", "content": "line with trailing spaces  \n"}})),
 		mustRecord(t, 3, record("tool/result", map[string]interface{}{"callId": "call_1", "toolName": "write", "content": "ok"})),
 	}
-	event := findAction(t, MapSession(ref, records, MapOptions{}), "file.modified")
-	if event.File == nil || !strings.Contains(event.File.Diff, "+line with trailing spaces  \n+\n") {
-		t.Fatalf("diff = %q, want trailing spaces and newline preserved", event.File.Diff)
+	event := findAction(t, MapSession(ref, records, MapOptions{}), "file.created")
+	if event.File == nil || event.File.Diff != "--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1,1 @@\n+line with trailing spaces  " {
+		t.Fatalf("diff = %q, want the shared builder's diff with trailing spaces preserved", event.File.Diff)
 	}
 }
 

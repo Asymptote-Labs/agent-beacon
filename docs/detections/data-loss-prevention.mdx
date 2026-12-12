@@ -1,0 +1,96 @@
+---
+title: "AI Data Loss Prevention"
+description: "Find and stop secrets and internal data leaving through coding agents, AI apps and browser chats"
+---
+
+## Overview
+
+AI tools give data three new ways out of the company:
+
+- **Pasted into a prompt.** A developer pastes a key, a customer record or internal code into a
+  coding agent, an AI desktop app or a browser chat, and it goes to the model provider.
+- **Sent by an agent.** An agent reads a credential or internal file and passes it on: in a shell
+  command, an upload, a message, an issue or an MCP tool call.
+- **Kept in telemetry.** The record of what agents did holds the same prompts and outputs, so it
+  must not become a copy of the secrets it describes.
+
+Beacon covers each of them: rules find leaks in recorded activity, [Beacon Cloud](/deployment/managed)
+guardrails stop them while agents work, and redaction keeps secrets out of the telemetry itself.
+
+## Detect leaks
+
+Two categories of the [threat-rule pack](/detections) follow credentials and data out of the agent:
+
+| Category | Examples |
+| --- | --- |
+| `credential-access` | An agent reads a credential file, a browser session store, a password-manager vault, a Kubernetes secret or the OS keychain; dumps the environment and greps it for secrets; scans shell history; or prints a live cloud CLI token |
+| `context-exfiltration` | A secret file read and then sent over the network, to an external MCP server or to an MCP tool; a credential file sent in one command; credentials in `curl` data; an environment dump piped to the network; an archive piped to an upload; a Git bundle sent off-host; an upload to a paste or transfer site; DNS tunneling; an SSH tunnel |
+
+The read and the send can be separate events in one session: correlation rules such as
+`secret-read-then-egress` match the pair. What a command sends is followed through pipes,
+redirections, variables and inline scripts, while reading an API key to call an API does not match.
+All of these rules share one [credential catalog](/detections#detection-coverage), so they agree on
+what counts as a secret.
+
+```bash title="Scan for credential access and exfiltration"
+beacon rules pull https://github.com/asymptote-labs/agent-beacon/releases/download/v0.0.95/threat-rules.tar.gz
+beacon scan
+```
+
+Beacon Cloud's session review also reports a secret pasted into a prompt or command as a security
+[finding](/cloud/findings).
+
+## Stop leaks while agents work
+
+[Guardrails](/cloud/guardrails) check prompts and MCP tool calls against plain-English rules in
+Claude Code, Codex and Cursor, and steer, ask the developer, or block. The
+[Policy Library](/cloud/policy-library) has ready-made ones for data loss:
+
+| Guardrail | Checks | Finding category |
+| --- | --- | --- |
+| **No secrets in prompts** | Prompts | Sensitive data exposure |
+| **No secrets passed to tools** | Tool calls | Sensitive data exposure |
+| **No browsing secret stores** | Tool calls | Sensitive data exposure |
+| **No bulk export of customer records** | Tool calls | Sensitive data exposure |
+| **No source code in public channels** | Tool calls | Data exfiltration |
+| **No uploads to personal or unapproved storage** | Tool calls | Data exfiltration |
+| **No internal data emailed outside the company** | Tool calls | Data exfiltration |
+| **No public sharing of documents** | Tool calls | Data exfiltration |
+| **No making repositories public** | Tool calls | Data exfiltration |
+| **No proprietary code in third-party tools** | Tool calls | Data exfiltration |
+
+Start a guardrail in **Monitor only** to see what it would catch, then enforce it. Built-in tools
+such as shell commands and file edits aren't checked live, so the rules above and session review
+cover leaks through them.
+
+## AI apps and browser chats
+
+The [browser extension](/runtimes/browser-extension) records prompts sent to ChatGPT, Claude,
+Gemini and Perplexity in the browser, and the [network proxy](/runtimes/network-proxy) records the
+same sites plus the AI desktop apps. Both record only, so they show what was pasted and by whom
+rather than block it. The extension's `redacted` retention scrubs emails and API-key-shaped tokens
+in the browser before anything is sent, and `metadata` keeps the text on the page.
+
+## Keep secrets out of telemetry
+
+Before an event is written or forwarded, Beacon replaces common secret patterns with `[REDACTED]`,
+on prompts, command output, diffs, tool arguments and results, and structured payloads. Redaction
+runs before truncation, so a cut never leaves part of a secret behind. See
+[Redaction and size limits](/security/retention-redaction) for what is matched.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Policy Library" icon="book" href="/cloud/policy-library">
+    Every ready-made guardrail, including the data access and secrets sets.
+  </Card>
+  <Card title="Detections" icon="shield-check" href="/detections">
+    The threat-rule format, the pack and `beacon scan`.
+  </Card>
+  <Card title="Redaction and size limits" icon="eraser" href="/security/retention-redaction">
+    What Beacon removes from retained content before writing it.
+  </Card>
+  <Card title="Prompt Injection Defense" icon="shield-halved" href="/detections/prompt-injection">
+    Injected instructions are a common way an agent is told to leak data.
+  </Card>
+</Columns>

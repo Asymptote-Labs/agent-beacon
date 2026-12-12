@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 // Cursor 3.33 (Grok Build's desktop app) writes fullConversationHeadersOnly empty and pages the
@@ -57,10 +59,9 @@ func TestCollectComposerWithChunkedConversationHeaders(t *testing.T) {
 
 	var out bytes.Buffer
 	summary, err := CollectOnce(CollectOptions{
+		Options:      sessionsync.Options{Print: true, Out: &out},
 		GlobalDBPath: dbPath,
 		ProjectsDir:  projects,
-		Print:        true,
-		Out:          &out,
 	})
 	if err != nil {
 		t.Fatalf("CollectOnce() error = %v", err)
@@ -122,7 +123,7 @@ func TestTranscriptTwinOfComposerWithoutHeadersYet(t *testing.T) {
 		t.Fatalf("List() = %+v, want the transcript kept for handoff", all)
 	}
 	var out bytes.Buffer
-	summary, err := CollectOnce(CollectOptions{GlobalDBPath: dbPath, ProjectsDir: projects, Print: true, Out: &out})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{Print: true, Out: &out}, GlobalDBPath: dbPath, ProjectsDir: projects})
 	if err != nil {
 		t.Fatalf("CollectOnce() error = %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/fxsession"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,21 +222,21 @@ func TestEndpointFxOnAMachineWithoutFxIsAQuietNoOp(t *testing.T) {
 // the case in some cron and service environments. A sweep with no cursor re-appends every session's
 // whole history on every run.
 func TestFxStatePathAlwaysResolvesSomewhereDurable(t *testing.T) {
-	if got := resolveFxStatePath("/explicit/path.json", true); got != "/explicit/path.json" {
+	if got := fxsession.CursorFile.Resolve("/explicit/path.json", true); got != "/explicit/path.json" {
 		t.Errorf("an explicit --state was overridden: %q", got)
 	}
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	got := resolveFxStatePath("", true)
+	got := fxsession.CursorFile.Resolve("", true)
 	if want := filepath.Join(home, ".beacon", "endpoint", "state", "fx.json"); got != want {
 		t.Errorf("resolveFxStatePath = %q, want %q", got, want)
 	}
 
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
-	fallback := resolveFxStatePath("", true)
+	fallback := fxsession.CursorFile.Resolve("", true)
 	if fallback == "" || !filepath.IsAbs(fallback) {
 		t.Errorf("with no home the cursor path is %q, which is not somewhere it can be written", fallback)
 	}

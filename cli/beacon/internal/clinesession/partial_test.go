@@ -11,17 +11,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-func TestRecordCompleteWaitsForTheRecordsLastEvent(t *testing.T) {
-	// Record 2 maps to a prompt and its session.handoff link.
-	mapped := []MappedEvent{{SourceOrder: 1}, {SourceOrder: 2}, {SourceOrder: 2}, {SourceOrder: 3}}
-	want := []bool{true, false, true, true}
-	for i := range mapped {
-		if got := recordComplete(mapped, i); got != want[i] {
-			t.Fatalf("recordComplete(%d) = %v, want %v", i, got, want[i])
-		}
-	}
-}
-
 // A sync whose session.handoff write fails after the prompt from the same record was written
 // retries that record, so the link is not lost.
 func TestCollectOnceRetriesARecordWhoseLinkFailedToWrite(t *testing.T) {

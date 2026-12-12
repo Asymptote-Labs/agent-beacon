@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 )
 
 // SessionEvidence is what the runtime log says one session did to the repository in the window.
@@ -22,16 +22,6 @@ type SessionEvidence struct {
 	WorkingDirectory string `json:"working_directory,omitempty"`
 	// Files maps each repository-relative path the session wrote to the time it last wrote it.
 	Files map[string]time.Time `json:"-"`
-}
-
-// writeOperations are the file.operation values that change a file. Reads and listings carry a
-// file path too, and a session that only read a file did not write the commit that changed it.
-var writeOperations = map[string]bool{
-	"create": true, "modify": true, "delete": true, "write": true, "edit": true, "rename": true, "move": true,
-}
-
-var writeActions = map[string]bool{
-	"file.created": true, "file.modified": true, "file.deleted": true, "file.edited": true,
 }
 
 // ReadEvidence scans the runtime log at logPath for sessions that wrote files inside repo between
@@ -119,12 +109,16 @@ func scanLogFile(ctx context.Context, path string, repo Repo, since, until time.
 		if n%4096 == 0 && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		line, err := readLine(reader, maxLineBytes)
-		if err == io.EOF {
+		// An oversized line is corrupt or foreign: skip it, never hand it on as an empty one. A
+		// final line with no newline is read like any other; the next read reports the end.
+		line, status, err := jsonl.ReadLine(reader, maxLineBytes)
+		switch status {
+		case jsonl.LineEOF:
 			return nil
-		}
-		if err != nil {
+		case jsonl.LineError:
 			return err
+		case jsonl.LineOversized:
+			continue
 		}
 		// Most lines are not about a session at all (collector health, inventory, metrics). A
 		// substring check is far cheaper than decoding them to find that out.
@@ -177,58 +171,22 @@ func scanLogFile(ctx context.Context, path string, repo Repo, since, until time.
 // corrupt or foreign, and is skipped rather than allowed to end the scan.
 const maxLineBytes = 4 * 1024 * 1024
 
-// readLine returns the next line without its newline. A line longer than max is consumed and
-// returned empty, so the caller moves past it. io.EOF comes only once no bytes remain.
-func readLine(r *bufio.Reader, max int) ([]byte, error) {
-	var line []byte
-	tooLong := false
-	for {
-		chunk, err := r.ReadSlice('\n')
-		if !tooLong {
-			if len(line)+len(chunk) > max {
-				tooLong, line = true, nil
-			} else {
-				line = append(line, chunk...)
-			}
-		}
-		switch err {
-		case nil:
-			if tooLong {
-				return []byte{}, nil
-			}
-			return bytes.TrimRight(line, "\r\n"), nil
-		case bufio.ErrBufferFull:
-			continue
-		case io.EOF:
-			if len(line) == 0 && !tooLong {
-				return nil, io.EOF
-			}
-			if tooLong {
-				return []byte{}, nil
-			}
-			return line, nil
-		default:
-			return nil, err
-		}
-	}
-}
-
 // writtenPaths returns the paths an event says were written, as recorded (absolute, or relative
 // to the session's working directory).
 //
-// A tool call that failed wrote nothing, though its tool.failed event still names the file it was
-// aimed at with the operation it attempted, and a failed apply_patch still carries its patch: an
-// Edit that found its file changed since it was read, or a Write refused for permission, is not
-// the session writing the file a commit changed. A shell command is the exception: one that failed
-// may have written before it did (`make && false`), so the files its command line writes count.
+// Its file block counts only when the event records the file changed (EventWroteFile): reads and
+// listings carry a file path too, a call only proposed or approved has not run, and a call that
+// failed wrote nothing, though its tool.failed event still names the file it was aimed at with the
+// operation it attempted -- an Edit that found its file changed since it was read, or a Write
+// refused for permission, is not the session writing the file a commit changed. A failed
+// apply_patch still carries its patch, which does not count either. A shell command is the
+// exception: one that failed may have written before it did (`make && false`), so the files its
+// command line writes count.
 func writtenPaths(event schema.Event) []string {
 	var paths []string
 	failed := event.Event.Action == "tool.failed"
-	if event.File != nil && event.File.Path != "" && !failed {
-		op := strings.ToLower(strings.TrimSpace(event.File.Operation))
-		if writeActions[event.Event.Action] || writeOperations[op] {
-			paths = append(paths, event.File.Path)
-		}
+	if event.File != nil && event.File.Path != "" && asymptoteobserve.EventWroteFile(&event) {
+		paths = append(paths, event.File.Path)
 	}
 	if event.Command != nil && event.Command.Command != "" {
 		paths = append(paths, ShellWrittenPaths(event.Command.Command)...)
