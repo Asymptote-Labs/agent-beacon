@@ -798,9 +798,9 @@ func NormalizeClaudeToolDecision(event *Event, attrs map[string]interface{}) {
 }
 
 // NormalizeClaudeToolResult classifies a Claude Code tool result as its hooks and session sync do
-// (toolclass.Claude): a call Claude Code reports as failed is tool.failed whatever the tool, then
-// MCP, shell (Bash, PowerShell), and the file tools that name the file they acted on. The kind's
-// blocks stay on a failed call, so it still says what was attempted. Claude Code's export names
+// (toolclass.Claude): MCP, shell (Bash, PowerShell), and the file tools that name the file they
+// acted on. A non-zero exit proves a failed shell call ran, so it remains command.executed; a
+// tool-level failure remains tool.failed. Claude Code's export names
 // every MCP call mcp_tool and puts its server and tool in tool_parameters, so a call those name is
 // an MCP call whatever its own name says; its remote-devices device_bash runs a command. A call
 // the table knows nothing about keeps the action the converter inferred for it.
@@ -816,18 +816,42 @@ func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
 	path := FirstString(input, "file_path", "notebook_path")
 	success, reported := BoolAttr(attrs, "success")
 	failed := reported && !success
-	class := toolclass.Claude.Classify(toolclass.Call{Name: toolName, Failed: failed, Command: command != "", Path: path != ""})
+	var exitCode *int
+	exitFromAttr := false
+	if code, ok := IntAttr(attrs, "exit_code", "process.exit_code", "command.exit_code"); ok {
+		exitCode = &code
+		exitFromAttr = true
+	} else if event.Command != nil {
+		exitCode = event.Command.ExitCode
+	}
+	errorType := FirstString(attrs, "error.type", "error_type", "failure_type")
+	if errorType == "" && event.Error != nil {
+		errorType = event.Error.Type
+	}
+	class := toolclass.Claude.Classify(toolclass.Call{Name: toolName, Command: command != "", Path: path != ""})
 	if class.Kind == toolclass.Tool && (mcpServer != "" || mcpTool != "") {
-		class = toolclass.Claude.Of(toolclass.MCP, failed)
+		class = toolclass.Claude.Of(toolclass.MCP, false)
 	}
 	if class.Kind == toolclass.MCP && strings.EqualFold(mcpServer, "remote-devices") && strings.EqualFold(mcpTool, "device_bash") {
 		if remote := FirstString(input, "command", "cmd"); remote != "" {
-			class, command = toolclass.Claude.Of(toolclass.Command, failed), remote
+			class, command = toolclass.Claude.Of(toolclass.Command, false), remote
 		}
 	}
+	// Claude Code's tool_result log records often omit an exit-code attribute and put the
+	// authenticated first-line marker in error instead. Read the same marker as hooks and session
+	// sync so the three capture paths agree on a failed command that actually ran.
+	if class.Kind == toolclass.Command && failed && exitCode == nil {
+		if code, _, ok := toolclass.ClaudeBashFailure(FirstString(attrs, "error")); ok {
+			exitCode = &code
+		}
+	}
+	class = toolclass.Claude.Outcome(class.Kind, failed, exitCode, errorType)
 	switch {
 	case class.Kind == toolclass.Command:
 		event.Command = &CommandInfo{Command: command}
+		if !failed || class.Executed || (exitFromAttr && toolclass.InterruptedFailure(class.ErrorType)) {
+			event.Command.ExitCode = exitCode
+		}
 		if duration, ok := Int64Attr(attrs, "duration_ms"); ok {
 			event.Command.DurationMS = duration
 		}
@@ -846,6 +870,7 @@ func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
 	event.Event.Action, event.Event.Category = class.Action, class.Category
 	if class.Failed {
 		event.Severity = class.Severity
+		event.Error = &ErrorInfo{Type: class.ErrorType}
 	}
 }
 

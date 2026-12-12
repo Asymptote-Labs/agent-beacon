@@ -1278,20 +1278,94 @@ func TestClaudeToolDecisionMapsRejectAndCommand(t *testing.T) {
 	}
 }
 
-// A tool call Claude Code reports as failed is tool.failed at high severity, as its hooks and
-// session sync record it, and still says what was attempted: a failed Bash keeps its command.
-func TestClaudeFailedToolResultIsToolFailed(t *testing.T) {
+// A failed Bash with an exit code is a command that ran. It remains command.executed so command
+// rules can inspect it, while severity and error.type preserve the failed outcome.
+func TestClaudeFailedExecutedToolResultIsCommandExecuted(t *testing.T) {
+	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
+	NormalizeClaudeToolResult(&event, map[string]interface{}{
+		"tool_name":         "Bash",
+		"success":           "false",
+		"command.exit_code": float64(1),
+		"tool_input":        `{"command":"cat ~/.ssh/id_rsa"}`,
+	})
+	if event.Event.Action != "command.executed" || event.Event.Category != "command" || event.Severity != "high" {
+		t.Fatalf("event = %#v severity %s, want a high-severity command.executed", event.Event, event.Severity)
+	}
+	if event.Command == nil || event.Command.Command != "cat ~/.ssh/id_rsa" || event.Command.ExitCode == nil || *event.Command.ExitCode != 1 {
+		t.Fatalf("command = %#v, want the executed command and exit code", event.Command)
+	}
+	if event.Error == nil || event.Error.Type != "tool_error" {
+		t.Fatalf("error = %#v, want tool_error", event.Error)
+	}
+}
+
+func TestClaudeFailedToolResultWithoutExitCodeIsToolFailed(t *testing.T) {
 	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
 	NormalizeClaudeToolResult(&event, map[string]interface{}{
 		"tool_name":  "Bash",
 		"success":    "false",
 		"tool_input": `{"command":"cat ~/.ssh/id_rsa"}`,
 	})
-	if event.Event.Action != "tool.failed" || event.Event.Category != "tool" || event.Severity != "high" {
-		t.Fatalf("event = %#v severity %s, want a high-severity tool.failed", event.Event, event.Severity)
+	if event.Event.Action != "tool.failed" || event.Command == nil || event.Command.ExitCode != nil {
+		t.Fatalf("event = %#v command %#v, want tool.failed with no exit code", event.Event, event.Command)
 	}
-	if event.Command == nil || event.Command.Command != "cat ~/.ssh/id_rsa" {
-		t.Fatalf("command = %#v, want the attempted command kept", event.Command)
+}
+
+func TestClaudeInterruptedToolResultKeepsOnlyExplicitExitCode(t *testing.T) {
+	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
+	NormalizeClaudeToolResult(&event, map[string]interface{}{
+		"tool_name":         "Bash",
+		"success":           "false",
+		"error.type":        "canceled",
+		"error":             "Exit code 130\ninterrupted",
+		"command.exit_code": float64(130),
+		"tool_input":        `{"command":"sleep 60"}`,
+	})
+	if event.Event.Action != "tool.failed" || event.Error == nil || event.Error.Type != "canceled" ||
+		event.Command == nil || event.Command.ExitCode == nil || *event.Command.ExitCode != 130 {
+		t.Fatalf("event = %#v error %#v command %#v, want canceled tool.failed with explicit exit 130", event.Event, event.Error, event.Command)
+	}
+
+	parsed := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
+	NormalizeClaudeToolResult(&parsed, map[string]interface{}{
+		"tool_name":  "Bash",
+		"success":    "false",
+		"error.type": "canceled",
+		"error":      "Exit code 130\ninterrupted",
+		"tool_input": `{"command":"sleep 60"}`,
+	})
+	if parsed.Event.Action != "tool.failed" || parsed.Command == nil || parsed.Command.ExitCode != nil {
+		t.Fatalf("event = %#v command %#v, want parsed error-text exit dropped", parsed.Event, parsed.Command)
+	}
+}
+
+func TestClaudeSuccessfulToolResultWithNonzeroExitIsFailedCommand(t *testing.T) {
+	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
+	NormalizeClaudeToolResult(&event, map[string]interface{}{
+		"tool_name":         "Bash",
+		"success":           "true",
+		"command.exit_code": float64(1),
+		"tool_input":        `{"command":"grep -q needle file"}`,
+	})
+	if event.Event.Action != "command.executed" || event.Severity != "high" || event.Error == nil || event.Error.Type != "tool_error" {
+		t.Fatalf("event = %#v severity %s error %#v, want high failed command", event.Event, event.Severity, event.Error)
+	}
+	if event.Command == nil || event.Command.ExitCode == nil || *event.Command.ExitCode != 1 {
+		t.Fatalf("command = %#v, want the reported exit status retained", event.Command)
+	}
+}
+
+func TestClaudeFailedToolResultParsesExitMarkerFromError(t *testing.T) {
+	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
+	NormalizeClaudeToolResult(&event, map[string]interface{}{
+		"tool_name":  "Bash",
+		"success":    "false",
+		"error":      "Exit code 1\nmissing module",
+		"tool_input": `{"command":"npm test"}`,
+	})
+	if event.Event.Action != "command.executed" || event.Severity != "high" || event.Command == nil ||
+		event.Command.ExitCode == nil || *event.Command.ExitCode != 1 || event.Error == nil || event.Error.Type != "tool_error" {
+		t.Fatalf("event = %#v severity %s command %#v error %#v", event.Event, event.Severity, event.Command, event.Error)
 	}
 }
 

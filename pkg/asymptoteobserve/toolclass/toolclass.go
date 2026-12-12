@@ -11,13 +11,15 @@
 // did, is data: one Table per runtime, covering both its hook and its session store, so a reader
 // comparing two runtimes compares two tables.
 //
-// A failure is decided before any name rule and the same way for every runtime: a call the runtime
-// recorded as failed is tool.failed. Its Kind still says what the call was, so a failed command
-// keeps its command block and a failed edit its file block.
+// A tool-level failure is decided before any name rule and the same way for every runtime: a call
+// rejected, denied, aborted, or otherwise failed without execution evidence is tool.failed. A
+// command with a real non-zero exit remains command.executed. Its Kind still says what the call
+// was, so either outcome keeps the command block and a failed edit keeps its file block.
 package toolclass
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -188,8 +190,131 @@ type Class struct {
 	Category string
 	Severity asymptoteobserve.Severity
 	Message  string
+	// ErrorType is the error.type a failed result contributes. It is set for an executed command
+	// with a non-zero exit and for a tool-level failure whose caller supplied a type.
+	ErrorType string
+	// Executed is true when a non-zero exit code proves a command ran. It distinguishes that
+	// result from a rejected, denied, aborted, or otherwise tool-level failure of a command tool.
+	Executed bool
 
 	split func(string) (string, string, bool)
+}
+
+// Outcome classifies a finished call after a result reader has attached execution evidence.
+// A non-zero exit proves a command ran, so it remains command.executed at high severity with a
+// failed outcome and error.type tool_error. A failure with no exit evidence, a zero exit, or an
+// explicit rejection/denial/abort remains tool.failed. Callers retain a code from a trusted
+// terminal record (a cancelled process can really exit 130), but drop one parsed from untrusted
+// result text when Executed is false: a rejected call did not run merely because text says it did.
+func (t Table) Outcome(kind Kind, failed bool, exitCode *int, errorType string) Class {
+	if kind == None {
+		kind = Tool
+	}
+	if kind == Command && exitCode != nil && *exitCode != 0 && (!failed || !toolLevelFailure(errorType)) {
+		class := t.class(kind, false)
+		class.Failed = true
+		class.Executed = true
+		class.Severity = asymptoteobserve.SeverityHigh
+		class.ErrorType = "tool_error"
+		return class
+	}
+	class := t.class(kind, failed)
+	if failed {
+		class.ErrorType = strings.TrimSpace(errorType)
+		if class.ErrorType == "" {
+			class.ErrorType = "tool_error"
+		}
+	}
+	return class
+}
+
+// FailureType returns a runtime's explicit failure type when it supplied one, otherwise it
+// classifies the exact failure text runtimes use for command-level denials and launch failures.
+// Text heuristics do not apply to ordinary tools: an EACCES from Read or a rejected Promise is an
+// ordinary tool error, not evidence that a command was denied before execution. Callers with an
+// authenticated process exit marker pass an empty text because command output is never an outcome
+// label.
+func FailureType(kind Kind, explicit, text string) string {
+	if explicit = strings.TrimSpace(explicit); explicit != "" {
+		return explicit
+	}
+	if kind != Command {
+		return "tool_error"
+	}
+	lower := strings.ToLower(strings.TrimSpace(text))
+	switch {
+	case lower == "permission denied by user", strings.HasPrefix(lower, "permission denied by user:"),
+		lower == "user denied permission", strings.HasPrefix(lower, "user denied permission:"):
+		return "permission_denied"
+	case lower == "rejected", lower == "rejected by user", strings.HasPrefix(lower, "rejected by user:"):
+		return "rejected"
+	case lower == "denied", lower == "denied by user", strings.HasPrefix(lower, "denied by user:"):
+		return "denied"
+	case lower == "cancelled", lower == "cancelled by user":
+		return "cancelled"
+	case lower == "canceled", lower == "canceled by user":
+		return "canceled"
+	case lower == "aborted", lower == "aborted by user":
+		return "aborted"
+	case lower == "command is unrunnable", strings.HasPrefix(lower, "failed to spawn "):
+		return "unrunnable"
+	default:
+		return "tool_error"
+	}
+}
+
+// FailureDecision returns a failure type only for a decision value that denied a call. Values
+// such as allow, ask, approve and true describe a successful or pending decision and are not error
+// types merely because a runtime placed them in a permissionDecision field.
+func FailureDecision(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "deny", "denied":
+		return "denied"
+	case "reject", "rejected":
+		return "rejected"
+	case "block", "blocked":
+		return "blocked"
+	case "decline", "declined":
+		return "declined"
+	default:
+		return ""
+	}
+}
+
+// InterruptedFailure reports a tool-level outcome that can happen after a process started. A
+// trusted terminal exit can therefore coexist with tool.failed for these labels. Rejection,
+// denial, blocking and launch failure instead mean no process ran and must not keep an exit code.
+func InterruptedFailure(errorType string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(errorType))
+	return strings.Contains(normalized, "cancel") || strings.Contains(normalized, "abort") || strings.Contains(normalized, "interrupt")
+}
+
+// toolLevelFailure reports whether an error type says the command did not complete as a process.
+// These are deliberately broad word families: runtimes spell permission denials as rejected,
+// denied, permission_denied, cancelled, aborted, or unrunnable.
+func toolLevelFailure(errorType string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(errorType))
+	for _, word := range []string{"reject", "deny", "deni", "permission", "cancel", "abort", "unrunnable", "failed_to_spawn", "failed to spawn"} {
+		if strings.Contains(normalized, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClaudeBashFailure reads Claude Code's authenticated first-line marker from a failed Bash
+// result. Its absence is not an exit code: the shell may have been rejected or failed to start.
+func ClaudeBashFailure(text string) (exitCode int, output string, ok bool) {
+	first, rest, _ := strings.Cut(text, "\n")
+	codeText, found := strings.CutPrefix(strings.TrimSpace(first), "Exit code ")
+	if !found {
+		return 0, "", false
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(codeText))
+	if err != nil {
+		return 0, "", false
+	}
+	return code, rest, true
 }
 
 // Classify returns the class of c under t: what its first matching rule says it was, or Tool when

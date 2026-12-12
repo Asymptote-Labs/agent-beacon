@@ -184,8 +184,10 @@ treating every unrecognized record as a tool invocation:
   `file.modified`, with the decoded path in `file.path`. An MCP call becomes
   `mcp.tool_invoked` with `mcp.server` and `mcp.tool`.
 - A `tool_result` Claude Code reports as unsuccessful becomes `tool.failed` at
-  high severity, whatever the tool, and keeps what was attempted: a failed
-  `Bash` keeps its command, a failed `Edit` its path.
+  high severity when it has no process exit status, and keeps what was
+  attempted. A shell result with a reported non-zero exit instead remains
+  `command.executed`, with severity `high`, `error.type: tool_error`, and the
+  exit status, so command rules still inspect the command that ran.
 - Accepted and rejected `tool_decision` records become `approval.allowed` and
   `approval.denied`. Bash decisions also retain the full command when Claude
   provides it.
@@ -196,19 +198,25 @@ treating every unrecognized record as a tool invocation:
 - MCP server connection lifecycle records become `mcp.connection`, not
   `mcp.tool_invoked`.
 
-Claude reports tool success and duration but does not provide an exact process
-exit status, so Beacon does not invent `command.exit_code`. The original OTLP
-attributes remain under `raw.attributes`, subject to the configured redaction
-and event-size controls. Future full-body `claude_code.*` lifecycle records
-default to `session.activity` until Beacon assigns a more specific mapping.
+Claude does not always provide an exact process exit status, so Beacon never
+infers one from `success: false`. When the OTLP record carries `exit_code`,
+`process.exit_code`, or `command.exit_code`, Beacon preserves it. For failed
+command results without one of those attributes, Beacon also reads Claude's
+first `error` line when it has the authenticated `Exit code N` form used by the
+hook and transcript. The original
+OTLP attributes remain under `raw.attributes`, subject to the configured
+redaction and event-size controls. Future full-body `claude_code.*` lifecycle
+records default to `session.activity` until Beacon assigns a more specific
+mapping.
 
 Hooks add detail that OTLP does not report. A pre-tool hook can appear
-as `tool.invoked`, and the Bash post-tool hook records the command's output in
+as `tool.invoked`, and Bash and PowerShell post-tool hooks record command output in
 `command.output`. For a successful command, Claude reports stdout and stderr
 separately, so Beacon stores stdout first and stderr after it. A command that
-exits with a non-zero status is `tool.failed` at severity `high`, like every
-failed call, and its command block keeps the command, the output and the exit
-code in `command.exit_code`. Output is redacted and size-limited like other
+exits with a non-zero status remains `command.executed` at severity `high`; its
+command block keeps the command, output, and `command.exit_code`, and
+`error.type` is `tool_error`. A denial or a command process that could not start is
+`tool.failed` with no exit code. Output is redacted and size-limited like other
 retained content.
 
 Detailed tool inputs can contain sensitive command arguments, paths, URLs, search terms, and MCP request data. Beacon sends this telemetry only to the configured local collector during normal endpoint execution; apply the same access, retention, and redaction controls used for other retained prompt and tool data.

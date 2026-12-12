@@ -13,7 +13,7 @@ import (
 
 // Each runtime's cases are the calls its hook and its collector used to sort, one or more per
 // branch of the classifiers the table replaced, so a change to a shared rule shows which runtime it
-// moved. A failed call is tool.failed whatever it was, so failures are checked once, below.
+// moved. Tool-level failures are checked once below; executed failures are checked separately.
 func TestClassifyKeepsEveryRuntimesClassification(t *testing.T) {
 	for _, tc := range []struct {
 		table Table
@@ -237,6 +237,115 @@ func TestClassifyFailureOutranksTheName(t *testing.T) {
 		}
 		if want := tc.table.Runtime + " tool failed"; class.Message != want {
 			t.Errorf("%s %+v: message = %q, want %q", tc.table.Runtime, tc.call, class.Message, want)
+		}
+	}
+}
+
+func TestOutcomeSeparatesExecutedCommandsFromToolFailures(t *testing.T) {
+	zero, one, two, oneThirty := 0, 1, 2, 130
+	for _, tc := range []struct {
+		name      string
+		kind      Kind
+		failed    bool
+		exitCode  *int
+		errorType string
+		action    string
+		executed  bool
+	}{
+		{"missing exit code", Command, true, nil, "tool_error", "tool.failed", false},
+		{"exit zero with is_error", Command, true, &zero, "tool_error", "tool.failed", false},
+		{"rejected with exit present", Command, true, &one, "rejected", "tool.failed", false},
+		{"hook deny with exit present", Command, true, &one, "deny", "tool.failed", false},
+		{"permission denied with exit present", Command, true, &two, "permission_denied", "tool.failed", false},
+		{"aborted with signal-style exit", Command, true, &oneThirty, "aborted", "tool.failed", false},
+		{"non-shell failure", Tool, true, &one, "tool_error", "tool.failed", false},
+		{"MCP failure", MCP, true, &one, "tool_error", "tool.failed", false},
+		{"bash nonzero", Command, true, &one, "tool_error", "command.executed", true},
+		{"PowerShell nonzero", Command, true, &two, "", "command.executed", true},
+		{"exit evidence without failure flag", Command, false, &one, "", "command.executed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			class := Claude.Outcome(tc.kind, tc.failed, tc.exitCode, tc.errorType)
+			if class.Action != tc.action || class.Executed != tc.executed {
+				t.Fatalf("class = %+v, want action %s executed %t", class, tc.action, tc.executed)
+			}
+			if tc.executed && (!class.Failed || class.Severity != asymptoteobserve.SeverityHigh || class.ErrorType != "tool_error") {
+				t.Fatalf("executed failure = %+v, want failed/high/tool_error", class)
+			}
+			if !tc.failed && tc.exitCode == nil && (class.Failed || class.ErrorType != "" || class.Severity != asymptoteobserve.SeverityInfo) {
+				t.Fatalf("runtime success = %+v, want unchanged info-severity base class", class)
+			}
+		})
+	}
+}
+
+func TestClaudeBashFailureRequiresTheRuntimeMarker(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text       string
+		code       int
+		output     string
+		recognized bool
+	}{
+		"runtime marker":    {"Exit code 7\nfailed\n", 7, "failed\n", true},
+		"no output line":    {"Exit code 7", 7, "", true},
+		"not first line":    {"failed\nExit code 7", 0, "", false},
+		"permission denial": {"Permission denied by user", 0, "", false},
+		"malformed code":    {"Exit code nope\nfailed", 0, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, output, ok := ClaudeBashFailure(tc.text)
+			if code != tc.code || output != tc.output || ok != tc.recognized {
+				t.Fatalf("ClaudeBashFailure(%q) = %d, %q, %t; want %d, %q, %t", tc.text, code, output, ok, tc.code, tc.output, tc.recognized)
+			}
+		})
+	}
+}
+
+func TestFailureTypeUsesExplicitTypeBeforeFailureText(t *testing.T) {
+	for _, tc := range []struct {
+		name, explicit, text, want string
+	}{
+		{"explicit type", "failed_to_spawn", "permission denied", "failed_to_spawn"},
+		{"permission denial", "", "Permission denied by user", "permission_denied"},
+		{"denied label", "", "Denied", "denied"},
+		{"canceled label", "", "Canceled", "canceled"},
+		{"cancelled label", "", "Cancelled", "cancelled"},
+		{"aborted", "", "Aborted", "aborted"},
+		{"unrunnable", "", "command is unrunnable", "unrunnable"},
+		{"failed to spawn", "", "Failed to spawn shell", "unrunnable"},
+		{"generic", "", "ordinary failure", "tool_error"},
+		{"ordinary permission error", "", "open /root/x: permission denied", "tool_error"},
+		{"promise rejection", "", "Promise rejected", "tool_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FailureType(Command, tc.explicit, tc.text); got != tc.want {
+				t.Fatalf("FailureType(Command, %q, %q) = %q, want %q", tc.explicit, tc.text, got, tc.want)
+			}
+		})
+	}
+	if got := FailureType(FileRead, "", "Permission denied by user"); got != "tool_error" {
+		t.Fatalf("FailureType(FileRead, denial text) = %q, want tool_error", got)
+	}
+}
+
+func TestFailureDecisionAcceptsOnlyDenials(t *testing.T) {
+	for value, want := range map[string]string{
+		"deny": "denied", "REJECTED": "rejected", "block": "blocked", "declined": "declined",
+		"approve": "", "allow": "", "ask": "", "true": "",
+	} {
+		if got := FailureDecision(value); got != want {
+			t.Errorf("FailureDecision(%q) = %q, want %q", value, got, want)
+		}
+	}
+}
+
+func TestInterruptedFailureCanKeepATrustedExit(t *testing.T) {
+	for value, want := range map[string]bool{
+		"cancelled": true, "aborted": true, "interrupted_by_user": true,
+		"rejected": false, "permission_denied": false, "failed_to_spawn": false,
+	} {
+		if got := InterruptedFailure(value); got != want {
+			t.Errorf("InterruptedFailure(%q) = %t, want %t", value, got, want)
 		}
 	}
 }

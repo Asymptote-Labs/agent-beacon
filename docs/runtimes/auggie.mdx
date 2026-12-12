@@ -103,7 +103,7 @@ A reinstall replaces Beacon's entries instead of adding a second copy. Uninstall
 | Prompts | Supported: `prompt.submitted` from `PromptSubmit` |
 | Agent replies | Not collected. See [Known gaps](#known-gaps) |
 | Tool use | Supported for pre-tool and post-tool activity |
-| Commands | Supported: `command.executed` with the command and its output. A command that exited non-zero is `tool.failed` at high severity, still carrying the command, its output and `command.exit_code` |
+| Commands | Supported: `command.executed` with the command and its output. A command that exited non-zero remains `command.executed` at high severity, carrying the command, output, `command.exit_code`, and `error.type: tool_error` |
 | File activity | Supported: `file.read`, `file.created` and `file.modified` with paths resolved against the session directory, operations, and diffs |
 | MCP activity | Supported: `mcp.tool_invoked`, with server and tool names from Auggie's MCP metadata |
 | Failed tools | Supported: `tool.failed` with the tool's error text |
@@ -132,7 +132,7 @@ Auggie sends `file_changes` for a failed write too, since it works them out from
 
 ### Commands and exit codes
 
-Auggie reports a shell command's output in `tool_output` and reports a non-zero exit as a failed call whose text ends `Command exited with code N`. Beacon records that as `tool.failed` at severity `high`, like every failed call, with the command, its output and `command.exit_code` set to `N`. A command that succeeded is `command.executed` and carries no exit code, because Auggie reports none, and Beacon does not write one. A failed `bash` call without that sentence, such as one that was aborted, is also `tool.failed`, with no exit code.
+Auggie reports a shell command's output in `tool_output` and reports a non-zero exit as a failed call whose text ends `Command exited with code N`. That marker proves the command ran, so Beacon records it as `command.executed` at severity `high`, with `error.type: tool_error`, the output, and `command.exit_code` set to `N`. A command that succeeded is `command.executed` and carries no exit code, because Auggie reports none, and Beacon does not write one. A failed `bash` call without that sentence, such as one that was aborted, remains `tool.failed`, with no exit code.
 
 ### MCP calls
 

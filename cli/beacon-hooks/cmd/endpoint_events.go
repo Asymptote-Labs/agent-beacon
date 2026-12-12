@@ -6,10 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/cloudshuttle"
@@ -348,11 +346,8 @@ func applyIngestedToolResult(event *asymptoteobserve.Event, action, toolName str
 	}
 }
 
-// claudeBashExitLine is the first line Claude Code writes into a failed Bash call's `error` when
-// the command ran and exited. Its absence means the shell itself could not be started.
-var claudeBashExitLine = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^Exit code (-?\d+)$`) })
-
-// applyClaudeBashResult maps the result of Claude Code's Bash tool onto the command field, and
+// applyClaudeBashResult maps the result of any Claude Code command tool (Bash or PowerShell) onto
+// the command field, and
 // reports whether the payload is a failure of a command that ran and exited.
 //
 // The two outcomes arrive in different shapes. A success (`PostToolUse`) carries `tool_response`
@@ -366,20 +361,15 @@ var claudeBashExitLine = sync.OnceValue(func() *regexp.Regexp { return regexp.Mu
 // Claude reports an interrupted command as a success with `interrupted` set, or as a failure with
 // `is_interrupt`, and its output is partial either way, so that is recorded beside it.
 func applyClaudeBashResult(event *asymptoteobserve.Event, input map[string]interface{}, toolName string, toolResponse map[string]interface{}) bool {
-	if !strings.EqualFold(strings.TrimSpace(toolName), "bash") {
+	if toolclass.Claude.Classify(toolclass.Call{Name: toolName}).Kind != toolclass.Command {
 		return false
 	}
 	var output string
 	var exitCode int
 	exited := false
 	if errText := getFirstStr(input, "error"); errText != "" {
-		firstLine, rest, _ := strings.Cut(errText, "\n")
-		match := claudeBashExitLine().FindStringSubmatch(strings.TrimSpace(firstLine))
-		if match == nil {
-			return false
-		}
-		code, err := strconv.Atoi(match[1])
-		if err != nil {
+		code, rest, ok := toolclass.ClaudeBashFailure(errText)
+		if !ok {
 			return false
 		}
 		output, exitCode, exited = rest, code, true

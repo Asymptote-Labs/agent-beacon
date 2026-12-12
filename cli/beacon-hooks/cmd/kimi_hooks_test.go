@@ -398,8 +398,8 @@ func TestKimiFailedCommandCarriesItsOutputAndExitCode(t *testing.T) {
 	}))
 
 	event := lastEndpointEvent(t, logPath)
-	if got := leaf(event, "event", "action"); got != "tool.failed" {
-		t.Fatalf("event.action = %q, want tool.failed", got)
+	if got := leaf(event, "event", "action"); got != "command.executed" {
+		t.Fatalf("event.action = %q, want command.executed", got)
 	}
 	command, _ := event["command"].(map[string]interface{})
 	if command == nil {
@@ -411,6 +411,9 @@ func TestKimiFailedCommandCarriesItsOutputAndExitCode(t *testing.T) {
 	code, ok := command["exit_code"].(float64)
 	if !ok || int(code) != 2 {
 		t.Fatalf("command.exit_code = %#v, want 2 from the runtime's exit sentence", command["exit_code"])
+	}
+	if got := leaf(event, "error", "type"); got != "tool_error" {
+		t.Fatalf("error.type = %q, want tool_error", got)
 	}
 }
 

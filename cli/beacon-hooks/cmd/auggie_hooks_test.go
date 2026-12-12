@@ -455,10 +455,10 @@ func TestAuggieShellResults(t *testing.T) {
 		wantCode   string // "" means exit_code must be absent
 		severity   string
 	}{
-		// A failed call is tool.failed whatever the tool; the command block keeps its exit code.
+		// A non-zero exit proves the command ran; a failure without one remains tool.failed.
 		{"success carries output and no claimed exit code", "ok\n", false, "command.executed", "", "info"},
-		{"non-zero exit is a failure, with its code", "FAIL\n\nCommand exited with code 2", true, "tool.failed", "2", "high"},
-		{"the last sentence decides, not one the command printed", "Command exited with code 7\nmore\n\nCommand exited with code 1", true, "tool.failed", "1", "high"},
+		{"non-zero exit is a failed command, with its code", "FAIL\n\nCommand exited with code 2", true, "command.executed", "2", "high"},
+		{"the last sentence decides, not one the command printed", "Command exited with code 7\nmore\n\nCommand exited with code 1", true, "command.executed", "1", "high"},
 		{"a failure with no exit sentence is a tool failure", "Command aborted", true, "tool.failed", "", "high"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

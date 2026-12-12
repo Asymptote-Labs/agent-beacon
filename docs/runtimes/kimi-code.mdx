@@ -149,7 +149,7 @@ Uninstall removes Beacon's entries and leaves your own hooks, settings, and comm
 | MCP activity | Supported. Recognized from `mcp__<server>__<tool>`, with the server and tool split out |
 | Subagents | Supported. `subagent.started` and `subagent.stopped` |
 | Context compaction | Supported. `session.compacting` and `session.compacted` |
-| Failed tools | Supported. `tool.failed` from `PostToolUseFailure` |
+| Failed tools | Supported. Tool-level `PostToolUseFailure` calls are `tool.failed`; a Bash result with a real non-zero exit remains `command.executed` and carries the failed outcome |
 | Approval decisions | **Supported.** See [Approvals and enforcement](#approvals-and-enforcement) |
 | Token usage and cost | Not collected. See [Known gaps](#known-gaps) |
 | Local JSONL and dashboard | Supported |
@@ -184,6 +184,8 @@ An appending `Write` is recorded as `file.modified` with operation `modify`, and
 Kimi Code sends no tool-response object. A successful call carries `tool_output` as a plain string, and a **failed** one carries no `tool_output` at all — its output is flattened into an `error` object, under `error.message`. Beacon reads both, so a failing command's own stderr reaches the log rather than being dropped.
 
 `Bash` reports a non-zero exit by appending `Command failed with exit code: N.` to that text, and that sentence is the only place an exit code reaches a hook. Beacon reads the **last** one: everything above it is the command's own output, and a command that prints something looking like the sentence — a test asserting on one, a log line quoting one — would otherwise decide the event's exit code.
+
+That marker proves the process ran. Beacon keeps the result as `command.executed` at severity `high`, with `command.exit_code` and `error.type: tool_error`, so command-scoped threat rules still inspect it. A failed Bash call without the marker remains `tool.failed` and carries no invented exit code.
 
 A missing marker is **not** read as exit 0. On this runtime a `Bash` result with no marker is either a command that exited cleanly *or* a background command that has only just been launched and whose result is a task id, and those are different facts.
 

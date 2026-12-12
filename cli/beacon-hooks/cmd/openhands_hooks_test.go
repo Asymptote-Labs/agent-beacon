@@ -371,6 +371,33 @@ func TestOpenHandsToolErrorIsRecordedAsAFailure(t *testing.T) {
 	}
 }
 
+func TestOpenHandsHookRetainsPriorFailureClassificationWithExitCode(t *testing.T) {
+	logPath := openHandsTestSetup(t)
+	one := 1
+
+	runHookWithInput(t, runPostTool, map[string]interface{}{
+		"event_type":  "PostToolUse",
+		"session_id":  "oh-session-1",
+		"working_dir": "/workspace/project",
+		"tool_name":   "terminal",
+		"tool_input":  map[string]interface{}{"kind": "TerminalAction", "command": "false"},
+		"tool_response": map[string]interface{}{
+			"kind":      "TerminalObservation",
+			"is_error":  true,
+			"command":   "false",
+			"exit_code": one,
+		},
+	})
+
+	event := lastEndpointEvent(t, logPath)
+	if got := leaf(event, "event", "action"); got != "tool.failed" {
+		t.Fatalf("event.action = %q, want prior tool.failed classification", got)
+	}
+	if got := event["command"].(map[string]interface{})["exit_code"]; got != float64(1) {
+		t.Fatalf("command.exit_code = %#v, want retained 1", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // file_editor
 // ---------------------------------------------------------------------------
