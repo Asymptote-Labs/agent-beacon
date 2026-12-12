@@ -73,8 +73,9 @@ stdout.
   so a request body held for a Gate counts against a budget per account and in all (room for
   four of the largest checked bodies per account, about 16 MiB, and four accounts' in all; a
   hold reserves its whole size before reading any of it, so requests never wait on one another
-  while each keeps part of the budget; past it the request waits for room up to the hold's idle
-  timeout and is otherwise answered 503, never forwarded unchecked, so one account cannot push
+  while each keeps part of the budget; past it an HTTP/1 request waits for room up to the hold's
+  idle timeout, and an HTTP/2 one, whose unread body would use up the receive window its
+  connection's other requests share, is answered at once; either is otherwise answered 503, never forwarded unchecked, so one account cannot push
   others' prompts past a policy), a held body
   that stalls for 30 seconds ends its request, and an account may have at most 128 connections
   open through the proxy (`proxy/limits.go`).

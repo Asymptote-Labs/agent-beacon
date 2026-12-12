@@ -202,7 +202,8 @@ func (t *tapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // account filling the budget must not let any request past a policy. A body whose next piece does
 // not arrive within the hold's idle timeout ends the request with an error.
 //
-// A hold reserves what it will read before it reads any of it, and only then waits: its declared
+// A hold reserves what it will read before it reads any of it, and only then waits (HTTP/1 only;
+// an HTTP/2 request is answered at once, see below): its declared
 // length and a byte to read the end, or maxHold when the length is not declared, never more than
 // the budget can ever give one account. No request waits while it keeps part of the budget, so
 // requests that each hold part of it can never wait on one another until all of them time out. A
@@ -224,12 +225,16 @@ func (t *tapTransport) hold(req *http.Request, gate Gate, g *guardedFlow, accoun
 		var chunk [holdChunk]byte
 		overBudget := false
 		var err error
-		whole := int64(maxHold)
-		if req.ContentLength >= 0 {
-			whole = min(whole, req.ContentLength+1)
+		// Only a request alone on its connection waits for room. HTTP/2 streams share their
+		// connection's receive window, and the body of a stream waiting here is not read, so
+		// it would use up that window and stall every other hold on the connection until all
+		// of them timed out; such a request is answered at once instead, for the app to retry.
+		wait := t.p.holdIdle
+		if req.ProtoMajor >= 2 {
+			wait = 0
 		}
-		whole = min(whole, t.p.held.limit())
-		if t.p.held.take(req.Context(), account, whole, t.p.holdIdle) {
+		whole := holdReservation(req.ContentLength, t.p.held.limit())
+		if t.p.held.take(req.Context(), account, whole, wait) {
 			reserved = whole
 		} else {
 			overBudget = true
@@ -285,6 +290,18 @@ func (t *tapTransport) hold(req *http.Request, gate Gate, g *guardedFlow, accoun
 		release()
 	}
 	return answer, nil
+}
+
+// holdReservation is what a hold reserves before it reads a body of the declared contentLength
+// (negative when not declared): the length and a byte to read its end, at most maxHold, and never
+// more than limit, the most the budget can ever give one account. The length is compared before
+// anything is added to it, because a client may declare any length up to math.MaxInt64.
+func holdReservation(contentLength, limit int64) int64 {
+	whole := int64(maxHold)
+	if contentLength >= 0 && contentLength < MaxHeldBody {
+		whole = contentLength + 1
+	}
+	return max(min(whole, limit), 1)
 }
 
 // holdBudgetAnswer is the reply to a request the proxy had no room to hold: 503, to be tried again.

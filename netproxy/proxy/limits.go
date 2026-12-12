@@ -52,8 +52,12 @@ func newHeldBudget(total, perAccount int64) *heldBudget {
 }
 
 // take reserves n bytes for account, waiting up to wait for them to be given back when there are
-// not enough, and reports whether it got them. It gives up early when ctx ends.
+// not enough, and reports whether it got them. It gives up early when ctx ends. Only a positive
+// amount can be reserved: a negative one would make room for others that is not there.
 func (b *heldBudget) take(ctx context.Context, account string, n int64, wait time.Duration) bool {
+	if n <= 0 {
+		return false
+	}
 	var timeout <-chan time.Time
 	for {
 		b.mu.Lock()
@@ -89,7 +93,7 @@ func (b *heldBudget) limit() int64 { return min(b.total, b.perAccount) }
 
 // give returns n bytes account reserved.
 func (b *heldBudget) give(account string, n int64) {
-	if n == 0 {
+	if n <= 0 {
 		return
 	}
 	b.mu.Lock()

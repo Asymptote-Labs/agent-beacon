@@ -115,16 +115,31 @@ func TestHeldBodiesAreBoundedPerAccount(t *testing.T) {
 			}
 		}
 
-		// A request waiting for room gets it when the held request finishes, and is checked.
+		// A request waiting for room gets it when the held request finishes, and is checked. Only
+		// HTTP/1 waits: an HTTP/2 request is answered at once (TestWaitingHoldDoesNotStallItsConnection),
+		// so it is sent once the room is back.
 		waiting := make(chan int, 1)
-		go func() { code, _ := post(second, strings.NewReader("waited")); waiting <- code }()
-		time.Sleep(200 * time.Millisecond)
-		close(stop)
-		<-trickled
-		pw.Write([]byte("end"))
-		pw.Close()
-		if code := <-first; code != http.StatusOK {
-			t.Fatalf("held request: %d", code)
+		if h2 {
+			close(stop)
+			<-trickled
+			pw.Write([]byte("end"))
+			pw.Close()
+			if code := <-first; code != http.StatusOK {
+				t.Fatalf("held request: %d", code)
+			}
+			code, _ := post(second, strings.NewReader("waited"))
+			waiting <- code
+		}
+		if !h2 {
+			go func() { code, _ := post(second, strings.NewReader("waited")); waiting <- code }()
+			time.Sleep(200 * time.Millisecond)
+			close(stop)
+			<-trickled
+			pw.Write([]byte("end"))
+			pw.Close()
+			if code := <-first; code != http.StatusOK {
+				t.Fatalf("held request: %d", code)
+			}
 		}
 		if code := <-waiting; code != http.StatusOK {
 			t.Fatalf("a request waiting for room: %d, want 200 once the held request gave it back", code)
@@ -292,14 +307,86 @@ func TestConcurrentLargeHoldsTakeTurns(t *testing.T) {
 			}()
 		}
 		start := time.Now()
+		ok := 0
 		for range n {
-			if code := <-codes; code != http.StatusOK {
-				t.Fatalf("a large request got %d, want every one to go through in turn", code)
+			switch code := <-codes; {
+			case code == http.StatusOK:
+				ok++
+			case h2 && code == http.StatusServiceUnavailable:
+				// HTTP/2 requests share a connection window and never wait: one with no room is
+				// answered for the app to retry.
+			default:
+				t.Fatalf("a large request got %d", code)
 			}
 		}
 		halves.Wait()
 		if took := time.Since(start); took > 2*time.Second {
 			t.Errorf("the requests took %v: they waited on one another rather than taking turns", took)
 		}
+		if !h2 && ok != n || ok == 0 {
+			t.Errorf("%d of %d requests went through", ok, n)
+		}
 	})
+}
+
+// TestWaitingHoldDoesNotStallItsConnection: an HTTP/2 request with no room in the budget is not
+// left unread on a connection other holds are reading on, where its body would use up the
+// connection's receive window and stall them until they timed out.
+func TestWaitingHoldDoesNotStallItsConnection(t *testing.T) {
+	var seen atomic.Int64
+	tap := &gateTap{upstreamSeen: &seen}
+	const size = 3 << 20
+	e := newEnvWithConfig(t, tap, func(c *proxy.Config) {
+		c.HeldBodyBudgetPerAccount = size + 1 // one of these bodies at a time
+		c.HoldIdleTimeout = 3 * time.Second
+	}, "chat.test")
+	e.setPeer("501", "/Applications/Uploader.app")
+	var mu sync.Mutex
+	var received []string
+	gateUpstream(t, e, &seen, &received, &mu)
+	app := e.client(true, e.proxyCA)
+
+	send := func(pr *io.PipeReader, codes chan<- int) {
+		req, err := http.NewRequest(http.MethodPost, "https://chat.test/held", pr)
+		if err != nil {
+			t.Error(err)
+			codes <- 0
+			return
+		}
+		req.ContentLength = size
+		resp, err := app.Do(req)
+		if err != nil {
+			t.Error(err)
+			codes <- 0
+			return
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		codes <- resp.StatusCode
+	}
+	firstR, firstW := io.Pipe()
+	first := make(chan int, 1)
+	go send(firstR, first)
+	firstW.Write(bytes.Repeat([]byte("x"), 64<<10)) // the first hold has its room and is reading
+
+	secondR, secondW := io.Pipe()
+	second := make(chan int, 1)
+	go send(secondR, second)
+	go func() {
+		secondW.Write(bytes.Repeat([]byte("y"), size))
+		secondW.Close()
+	}()
+	select {
+	case code := <-second:
+		if code != http.StatusServiceUnavailable {
+			t.Fatalf("the request with no room got %d, want 503", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request with no room was left waiting on the connection")
+	}
+	firstW.Write(bytes.Repeat([]byte("x"), size-64<<10))
+	firstW.Close()
+	if code := <-first; code != http.StatusOK {
+		t.Fatalf("the first hold got %d, want it to finish", code)
+	}
 }
