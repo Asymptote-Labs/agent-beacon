@@ -61,7 +61,9 @@ func TestConfigYAMLRendersTheConfiguredHealthPort(t *testing.T) {
 	if !strings.Contains(yaml, "health_check:\n    endpoint: 127.0.0.1:13143\n") {
 		t.Fatalf("collector config does not bind the configured health port:\n%s", yaml)
 	}
-	if strings.Contains(yaml, "13133") {
+	// Look for the port, not the digits: the config carries the test's temporary directory,
+	// whose random suffix can contain 13133.
+	if strings.Contains(yaml, ":13133") {
 		t.Fatalf("collector config still carries the fixed 13133:\n%s", yaml)
 	}
 }

@@ -149,7 +149,7 @@ func repairInstalledEndpointUserConfig() (endpointUserConfigRepairResult, error)
 	if cfg.LogPath == "" {
 		cfg.LogPath = writer.DefaultPath(false)
 	}
-	targets, err := resolveUserConfigTargets(splitCSV(endpointOpts.hookHarnesses))
+	targets, err := resolveUserConfigTargets(splitCSV(endpointOpts.userConfigHarnesses))
 	if err != nil {
 		return endpointUserConfigRepairResult{}, err
 	}
