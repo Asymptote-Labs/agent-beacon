@@ -57,27 +57,45 @@ func lastRepositorySegment(repository string) string {
 	return name
 }
 
+// memoryScan is one page of the store, the most learning lists at once.
 const memoryScan = 500
 
+// eachPage lists the store a page at a time until a short page, keeping what keep accepts. The
+// repository filter is applied here rather than in the store, so it has to see every record: a
+// limit applied first would leave out a repository whose memory is older than the newest page.
+func eachPage[T any](list func(page int) ([]T, error), keep func(T) bool) ([]T, error) {
+	var kept []T
+	for page := 1; ; page++ {
+		batch, err := list(page)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range batch {
+			if keep(item) {
+				kept = append(kept, item)
+			}
+		}
+		if len(batch) < memoryScan {
+			return kept, nil
+		}
+	}
+}
+
 func (s *Server) memories(a args) ([]asymptoteobserve.LearningMemoryV1, error) {
-	all, err := s.memory.ListMemories(learning.Query{
+	query := learning.Query{
 		// task is the local memory tools' name for the text query (mcpserver parseMemoryQuery).
 		Q:     a.str("query", "q", "task"),
 		Kind:  a.str("kind"),
 		Tags:  a.list("tags", "tag"),
 		Limit: memoryScan,
-	})
-	if err != nil {
-		return nil, err
 	}
 	repository := a.str("repository", "repo", "project")
-	kept := all[:0:0]
-	for _, memory := range all {
-		if projectMatches(memory.Project, repository) {
-			kept = append(kept, memory)
-		}
-	}
-	return kept, nil
+	return eachPage(func(page int) ([]asymptoteobserve.LearningMemoryV1, error) {
+		query.Page = page
+		return s.memory.ListMemories(query)
+	}, func(memory asymptoteobserve.LearningMemoryV1) bool {
+		return projectMatches(memory.Project, repository)
+	})
 }
 
 func (s *Server) candidates(a args) ([]asymptoteobserve.LearningCandidateV1, error) {
@@ -88,24 +106,33 @@ func (s *Server) candidates(a args) ([]asymptoteobserve.LearningCandidateV1, err
 	case "all", "any":
 		state = ""
 	}
-	all, err := s.memory.ListCandidates(learning.Query{
+	query := learning.Query{
 		State: state,
 		Q:     a.str("query", "q"),
 		Kind:  a.str("kind"),
 		Tags:  a.list("tags", "tag"),
 		Limit: memoryScan,
-	})
-	if err != nil {
-		return nil, err
 	}
 	repository := a.str("repository", "repo", "project")
-	kept := all[:0:0]
-	for _, candidate := range all {
-		if projectMatches(candidate.Project, repository) {
-			kept = append(kept, candidate)
-		}
+	return eachPage(func(page int) ([]asymptoteobserve.LearningCandidateV1, error) {
+		query.Page = page
+		return s.memory.ListCandidates(query)
+	}, func(candidate asymptoteobserve.LearningCandidateV1) bool {
+		return projectMatches(candidate.Project, repository)
+	})
+}
+
+// currentMemory is an approved memory still in use. A retired or superseded memory is no longer
+// guidance, so, as for the local get_memory, it is not found; its replacement is.
+func (s *Server) currentMemory(id string) (asymptoteobserve.LearningMemoryV1, error) {
+	memory, ok, err := s.memory.GetMemory(id)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
 	}
-	return kept, nil
+	if !ok || memory.SupersededBy != "" || memory.RetiredAt != "" {
+		return asymptoteobserve.LearningMemoryV1{}, errors.New("no such memory; find one with beacon_memory_search")
+	}
+	return memory, nil
 }
 
 func (s *Server) memoryTools() []hostedTool {
@@ -146,14 +173,7 @@ func (s *Server) memoryTools() []hostedTool {
 			props:       map[string]interface{}{"memory_id": prop("string", "The memory's id.")},
 			required:    []string{"memory_id"},
 			run: func(_ context.Context, a args) (interface{}, error) {
-				memory, ok, err := s.memory.GetMemory(a.str("memory_id", "id"))
-				if err != nil {
-					return nil, err
-				}
-				if !ok {
-					return nil, errors.New("no such memory; find one with beacon_memory_search")
-				}
-				return memory, nil
+				return s.currentMemory(a.str("memory_id", "id"))
 			},
 		},
 		{

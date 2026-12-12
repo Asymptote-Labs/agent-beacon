@@ -151,7 +151,7 @@ func init() {
 	flags.StringVar(&serverOpts.tlsKey, "tls-key", "", "TLS private key file")
 	flags.StringVar(&serverOpts.email, "email", "", "Email of the server's one account (default admin@<host>)")
 	flags.StringVar(&serverOpts.name, "name", "", "Name of the server's one account")
-	flags.IntVar(&serverOpts.logArchives, "log-archives", selfhost.DefaultLogArchives, "Rotated runtime log archives to keep (256 MB each); the oldest history is deleted past them")
+	flags.IntVar(&serverOpts.logArchives, "log-archives", selfhost.DefaultLogArchives, fmt.Sprintf("Rotated runtime log archives to keep, 1 to %d (256 MB each, the most the dashboard, search and MCP read); the oldest history is deleted past them", selfhost.MaxLogArchives))
 	serverCmd.AddCommand(serverServeCmd, serverResetAdminSecretCmd)
 	rootCmd.AddCommand(serverCmd)
 }

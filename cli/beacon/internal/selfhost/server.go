@@ -31,7 +31,9 @@ import (
 	"sync"
 	"time"
 
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/mcpserver"
 )
@@ -48,21 +50,23 @@ type Options struct {
 	Name  string
 	// RotateBytes is the size the unified runtime log rotates at; zero means DefaultRotateBytes.
 	RotateBytes int64
-	// LogArchives is how many rotated archives of the unified runtime log are kept; zero means
-	// DefaultLogArchives. The oldest archive is deleted when one more would exceed it, and with it
-	// the oldest sessions every device sent: shared traces and memory evidence built on them stop
-	// resolving.
+	// LogArchives is how many rotated archives of the unified runtime log are kept, from 1 to
+	// MaxLogArchives; zero means DefaultLogArchives. Past them the oldest archive is deleted, and
+	// with it the oldest sessions every device sent: shared traces and memory evidence built on
+	// them stop resolving.
 	LogArchives int
 	// Now replaces the clock in tests.
 	Now func() time.Time
 }
 
-// DefaultRotateBytes is where the unified runtime log rotates, and DefaultLogArchives how many
-// rotated archives are kept. Readers scan the live log and every kept archive; together they bound
-// the history the server keeps (about 13 GB by default), past which the oldest is deleted.
+// DefaultRotateBytes is where the unified runtime log rotates. Every reader the server uses (the
+// dashboard, trace search, MCP, shared links) reads the live log and the newest
+// writer.LocalViewArchives archives, so that is the most the server keeps: MaxLogArchives, about
+// 1.5 GB of history at DefaultRotateBytes. An archive past it would be on disk but in no view.
 const (
 	DefaultRotateBytes = 256 << 20
-	DefaultLogArchives = 50
+	MaxLogArchives     = writer.LocalViewArchives
+	DefaultLogArchives = MaxLogArchives
 )
 
 // Server is a self-hosted Beacon service.
@@ -110,6 +114,17 @@ func New(opts Options) (server *Server, adminSecret string, err error) {
 	}
 	if opts.LogArchives <= 0 {
 		opts.LogArchives = DefaultLogArchives
+	}
+	if opts.LogArchives > MaxLogArchives {
+		return nil, "", fmt.Errorf("the server keeps at most %d log archives, the ones its dashboard, search and MCP read; %d would keep history none of them can see", MaxLogArchives, opts.LogArchives)
+	}
+	// The dashboard readers answer from the local history store when one exists (BEACON_HISTORY_DB,
+	// else the account's own history.db) and catch it up from the log they read. Here that log is
+	// every device's, which would be copied into the operator's personal history and evict their
+	// own sessions at its cap. The store is pointed at a file under the data directory that is
+	// never created, so the readers scan the log instead.
+	if err := os.Setenv(endpointconfig.HistoryStoreEnv, filepath.Join(opts.DataDir, "no-history", endpointconfig.HistoryStoreFile)); err != nil {
+		return nil, "", err
 	}
 	st, adminSecret, err := openStore(opts.DataDir)
 	if err != nil {

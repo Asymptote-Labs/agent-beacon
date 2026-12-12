@@ -7,10 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -37,24 +39,67 @@ type runtimeLog struct {
 	path        string
 	rotateBytes int64
 	archives    int
-	// seen holds a digest of every event id in the log and its archives. A forwarder resends a
-	// batch it got no answer for, and a device that connects again resends its backfill.
-	seen map[[12]byte]struct{}
+	// seen holds a digest of every event id in the log and its kept archives, one set per file:
+	// seen[0] is the live file and seen[i] archive i. A forwarder resends a batch it got no answer
+	// for, and a device that connects again resends its backfill. A file's set goes when the file
+	// is pruned, so the sets hold only the history the server still keeps.
+	seen []map[[12]byte]struct{}
 }
 
 func openRuntimeLog(path string, rotateBytes int64, archives int) (*runtimeLog, error) {
-	l := &runtimeLog{path: path, rotateBytes: rotateBytes, archives: archives, seen: map[[12]byte]struct{}{}}
-	files, _ := filepath.Glob(path + ".*")
-	files = append(files, path)
-	for _, file := range files {
-		if err := l.index(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+	l := &runtimeLog{path: path, rotateBytes: rotateBytes, archives: archives}
+	if err := l.prune(); err != nil {
+		return nil, err
+	}
+	for i := 0; i <= archives; i++ {
+		set := map[[12]byte]struct{}{}
+		if err := indexFile(l.archivePath(i), set); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
+		l.seen = append(l.seen, set)
 	}
 	return l, nil
 }
 
-func (l *runtimeLog) index(file string) error {
+// archivePath is the live log for i 0 and archive i otherwise, as the rotation names them.
+func (l *runtimeLog) archivePath(i int) string {
+	if i == 0 {
+		return l.path
+	}
+	return fmt.Sprintf("%s.%d", l.path, i)
+}
+
+// prune deletes the archives past the ones the server keeps. The rotation keeps at least
+// asymptoteobserve.DefaultRuntimeLogRotateArchives whatever it is given, for a device's forwarding
+// queue; the server forwards nothing, and its readers see only the newest archives
+// (writer.LocalViewArchives), so an archive past l.archives would hold history no one can read.
+func (l *runtimeLog) prune() error {
+	files, err := filepath.Glob(l.path + ".*")
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		n, err := strconv.Atoi(strings.TrimPrefix(file, l.path+"."))
+		if err != nil || n <= l.archives {
+			continue
+		}
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *runtimeLog) has(digest [12]byte) bool {
+	for _, set := range l.seen {
+		if _, ok := set[digest]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func indexFile(file string, set map[[12]byte]struct{}) error {
 	f, err := os.Open(file)
 	if err != nil {
 		return err
@@ -64,7 +109,7 @@ func (l *runtimeLog) index(file string) error {
 	for {
 		line, err := reader.ReadBytes('\n')
 		if id := eventID(line); id != "" {
-			l.seen[idDigest(id)] = struct{}{}
+			set[idDigest(id)] = struct{}{}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -136,7 +181,7 @@ func (l *runtimeLog) append(lines [][]byte) (appendResult, error) {
 		}
 		if head.Event.ID != "" {
 			digest := idDigest(head.Event.ID)
-			if _, dup := l.seen[digest]; dup {
+			if l.has(digest) {
 				result.Duplicates++
 				continue
 			}
@@ -157,8 +202,17 @@ func (l *runtimeLog) append(lines [][]byte) (appendResult, error) {
 	if buf.Len() == 0 {
 		return result, nil
 	}
+	before := fileSize(l.path)
 	if err := asymptoteobserve.RotateRuntimeLog(l.path, l.rotateBytes, l.archives, int64(buf.Len())); err != nil {
 		return result, err
+	}
+	// A rotation moved the live file to archive 1 and each archive one along; the digests move
+	// with their files, and the archive pushed past the kept ones is deleted with its digests.
+	if before > 0 && fileSize(l.path) < before {
+		l.seen = append([]map[[12]byte]struct{}{{}}, l.seen...)[:l.archives+1]
+		if err := l.prune(); err != nil {
+			return result, err
+		}
 	}
 	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -172,9 +226,17 @@ func (l *runtimeLog) append(lines [][]byte) (appendResult, error) {
 		return result, err
 	}
 	for _, digest := range fresh {
-		l.seen[digest] = struct{}{}
+		l.seen[0][digest] = struct{}{}
 	}
 	return result, nil
+}
+
+func fileSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
 }
 
 // deviceAuth resolves the request's device key. 401 is what the CLI's status check reads as a
