@@ -59,7 +59,7 @@ func TestGeminiProtoResponseFieldsAndBlockedPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.ID != "r" || resp.Model != "m" || resp.StopReason != "STOP" || resp.Usage != (llm.Usage{InputTokens: 7, OutputTokens: 7, CacheRead: 1}) {
+	if resp.ID != "r" || resp.Model != "m" || resp.StopReason != "STOP" || resp.Usage != (llm.Usage{InputTokens: 7, OutputTokens: 7, CacheRead: 1, CacheReported: true}) {
 		t.Fatalf("response = %+v", resp)
 	}
 	blocked, err := DecodeResponse(llm.GeminiGenerateContent, []byte(`{"prompt_feedback":{"block_reason":"SAFETY"}}`))
@@ -208,7 +208,7 @@ func TestGeminiResponse(t *testing.T) {
 	if resp.ID != "resp-1" || resp.Model != "gemini-2.5-pro-001" || resp.StopReason != "STOP" {
 		t.Errorf("id, model, stop = %q, %q, %q", resp.ID, resp.Model, resp.StopReason)
 	}
-	if want := (llm.Usage{InputTokens: 12, OutputTokens: 10, CacheRead: 4}); resp.Usage != want {
+	if want := (llm.Usage{InputTokens: 12, OutputTokens: 10, CacheRead: 4, CacheReported: true}); resp.Usage != want {
 		t.Errorf("usage = %+v, want %+v", resp.Usage, want)
 	}
 	equalLines(t, "parts", describeResponse(resp), []string{
@@ -230,7 +230,7 @@ func TestGeminiStreamResponse(t *testing.T) {
 	if resp.ID != "resp-s" || resp.Model != "gemini-2.5-flash" || resp.StopReason != "STOP" || resp.Unread != 1 || resp.UnreadReason == "" {
 		t.Errorf("response metadata = %+v", resp)
 	}
-	if want := (llm.Usage{InputTokens: 23, OutputTokens: 7, CacheRead: 8}); resp.Usage != want {
+	if want := (llm.Usage{InputTokens: 23, OutputTokens: 7, CacheRead: 8, CacheReported: true}); resp.Usage != want {
 		t.Errorf("usage = %+v, want %+v", resp.Usage, want)
 	}
 	equalLines(t, "parts", describeResponse(resp), []string{

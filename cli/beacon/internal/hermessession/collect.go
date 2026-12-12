@@ -490,7 +490,9 @@ ORDER BY started_at, id`)
 func (s *Store) ReadMessages(sessionID string, afterID int64) ([]Message, error) {
 	origin := "id"
 	if s.messageCols["message_uid"] {
-		origin = "COALESCE((SELECT min(o.id) FROM messages o WHERE o.session_id = messages.session_id AND o.message_uid = messages.message_uid), id)"
+		// Exclude blank uids: SQLite treats '' = '' as equal, which would collapse every row
+		// written with an empty string onto the first one and skip them as already collected.
+		origin = "CASE WHEN trim(COALESCE(messages.message_uid, '')) = '' THEN id ELSE COALESCE((SELECT min(o.id) FROM messages o WHERE o.session_id = messages.session_id AND o.message_uid = messages.message_uid), id) END"
 	}
 	rows, err := s.db.Query(`
 SELECT id, session_id, role, `+columns(s.messageCols, "content", "tool_call_id", "tool_calls", "tool_name")+`, timestamp,

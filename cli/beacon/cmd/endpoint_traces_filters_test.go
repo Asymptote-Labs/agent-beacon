@@ -327,3 +327,25 @@ func TestEndpointTraceListAndSearchRegisterLocalFilterFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpointTracesShowHonorsExplicitZeroContext(t *testing.T) {
+	logPath, _, _ := traceHistoryFixture(t, false, "")
+	const fixture = `{"timestamp":"2026-12-03T10:00:00Z","event":{"id":"e1","action":"prompt.submitted","category":"prompt"},"harness":{"name":"cursor"},"session":{"id":"s1"},"prompt":{"text":"first"}}
+{"timestamp":"2026-12-03T10:01:00Z","event":{"id":"e2","action":"prompt.submitted","category":"prompt"},"harness":{"name":"cursor"},"session":{"id":"s1"},"prompt":{"text":"middle"}}
+{"timestamp":"2026-12-03T10:02:00Z","event":{"id":"e3","action":"prompt.submitted","category":"prompt"},"harness":{"name":"cursor"},"session":{"id":"s1"},"prompt":{"text":"last"}}
+`
+	if err := os.WriteFile(logPath, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runBeaconCLI(t, "endpoint", "traces", "show", "session:cursor:s1", "--log-path="+logPath, "--json", "--around-event=2", "--before=0", "--after=0")
+	if err != nil {
+		t.Fatalf("traces show: %v\n%s", err, out)
+	}
+	var got dashboard.TraceShowResultV1
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decode traces show: %v\n%s", err, out)
+	}
+	if got.Range.TotalEvents != 3 || len(got.Events) != 1 || got.Events[0].Number != 2 {
+		t.Fatalf("got %d returned of %d total events, want only event 2: %+v", len(got.Events), got.Range.TotalEvents, got.Events)
+	}
+}

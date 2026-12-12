@@ -3,6 +3,7 @@ package learning
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +46,8 @@ func TestRetiredColumnIsAddedToAnExistingStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
+		`CREATE TABLE evaluations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, trace_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, rubric_hash TEXT NOT NULL, evaluator TEXT NOT NULL, evaluation_json TEXT NOT NULL)`,
+		`CREATE TABLE candidates (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, source_evaluation_id TEXT, memory_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, candidate_json TEXT NOT NULL)`,
 		`CREATE TABLE memories (
 			id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, project_id TEXT NOT NULL,
 			kind TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -87,9 +90,9 @@ func TestRetiredColumnIsAddedToAnExistingStore(t *testing.T) {
 	}
 }
 
-// The schema version is read without a lock, so the retired_at migration must not depend on it:
-// a store that already has the column at user_version 1 (another process added it and then failed
-// to record the version) opens, and so do schema-1 stores opened by several processes at once.
+// The retired_at migration must not depend only on the version: a store that already has the
+// column at user_version 1 (an older interrupted migration) opens, and so do schema-1 stores
+// opened by several processes at once.
 func TestRetiredColumnMigrationIsIdempotent(t *testing.T) {
 	schemaOne := func(t *testing.T, withColumn bool) string {
 		t.Helper()
@@ -106,6 +109,8 @@ func TestRetiredColumnMigrationIsIdempotent(t *testing.T) {
 		// A real schema-1 store is already in WAL mode, which every open sets and the file keeps.
 		for _, stmt := range []string{
 			`PRAGMA journal_mode=WAL`,
+			`CREATE TABLE evaluations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, trace_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, rubric_hash TEXT NOT NULL, evaluator TEXT NOT NULL, evaluation_json TEXT NOT NULL)`,
+			`CREATE TABLE candidates (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, source_evaluation_id TEXT, memory_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, candidate_json TEXT NOT NULL)`,
 			`CREATE TABLE memories (
 				id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, project_id TEXT NOT NULL,
 				kind TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -121,28 +126,33 @@ func TestRetiredColumnMigrationIsIdempotent(t *testing.T) {
 
 	t.Run("column already added", func(t *testing.T) {
 		store := Open(schemaOne(t, true))
-		if _, err := store.ListMemories(Query{}); err != nil {
+		if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+			ID: "evaluation", Project: asymptoteobserve.LearningProjectV1{ID: "project"},
+			Trace: asymptoteobserve.LearningTraceRefV1{ID: "trace"}, RubricHash: "rubric",
+		}); err != nil {
 			t.Fatalf("opening a store that already has retired_at: %v", err)
 		}
 	})
 
-	t.Run("concurrent opens", func(t *testing.T) {
+	t.Run("concurrent writers", func(t *testing.T) {
 		path := schemaOne(t, false)
 		const opens = 8
 		errs := make(chan error, opens)
 		var start sync.WaitGroup
 		start.Add(1)
 		for i := 0; i < opens; i++ {
-			go func() {
+			go func(i int) {
 				start.Wait()
-				_, err := Open(path).ListMemories(Query{})
-				errs <- err
-			}()
+				errs <- Open(path).PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+					ID: fmt.Sprintf("evaluation-%d", i), Project: asymptoteobserve.LearningProjectV1{ID: "project"},
+					Trace: asymptoteobserve.LearningTraceRefV1{ID: fmt.Sprintf("trace-%d", i)}, RubricHash: "rubric",
+				})
+			}(i)
 		}
 		start.Done()
 		for i := 0; i < opens; i++ {
 			if err := <-errs; err != nil {
-				t.Fatalf("concurrent open: %v", err)
+				t.Fatalf("concurrent writer: %v", err)
 			}
 		}
 	})
@@ -410,7 +420,7 @@ func TestListMemoriesFiltersByTagBeforePaging(t *testing.T) {
 		{name: "one tag, second page", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Limit: 2, Page: 2}, want: []string{"ci-a"}},
 		{name: "every tag must match", query: Query{ProjectID: "project-1", Tags: []string{"ci", "macos"}}, want: []string{"ci-c", "ci-b"}},
 		{name: "case and spacing ignored", query: Query{ProjectID: "project-1", Tags: []string{" MacOS "}}, want: []string{"ci-c", "ci-b"}},
-		{name: "tag with text query", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Q: "ci-a"}, want: []string{"ci-a"}},
+		{name: "tag with text query", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Q: "ci-a", Match: MatchAll}, want: []string{"ci-a"}},
 		{name: "unknown tag", query: Query{ProjectID: "project-1", Tags: []string{"windows"}}, want: nil},
 		{name: "blank tags ignored", query: Query{ProjectID: "project-1", Tags: []string{"", " "}, Limit: 3}, want: []string{"other-d", "other-c", "other-b"}},
 	} {

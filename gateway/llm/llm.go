@@ -86,6 +86,16 @@ type Usage struct {
 	OutputTokens int64
 	CacheRead    int64
 	CacheWrite   int64
+	// CacheReported says the provider stated its cache accounting, a zero included. OpenAI-
+	// compatible servers often leave out prompt_tokens_details, and a count they never gave is
+	// not a measured zero: the events then carry no cache blocks, so a report cannot read the
+	// call as one that reused nothing.
+	CacheReported bool
+}
+
+// Empty reports that u counts no tokens of any kind, whatever it says of its cache accounting.
+func (u Usage) Empty() bool {
+	return u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheRead == 0 && u.CacheWrite == 0
 }
 
 // Message is one turn.

@@ -1,0 +1,98 @@
+---
+title: "beacon statusline"
+description: "Session and daily spend on a coding agent's status bar"
+---
+
+## Command overview
+
+`beacon statusline` prints one line a coding agent's status bar can show: what the current session has spent, what today has cost across every agent, that session's cache-hit rate, and how full its context window is.
+
+```bash title="Command syntax"
+beacon statusline [flags]
+beacon statusline install
+beacon statusline uninstall
+```
+
+```text
+◆ beacon  $1.84 session · $12.40 today (4 agents) · cache 91% · ctx 62%
+```
+
+The numbers are read from the local runtime log. The command does not contact the network, and `beacon endpoint install` does not turn it on.
+
+Claude Code is the runtime whose status bar runs a command. It passes the session as JSON on stdin and prints the command's first line of stdout under the prompt. Other status bars can pass `--session`.
+
+A cost Beacon estimated, because the runtime reported none, is marked with a tilde: `~$1.84`. A reported cost has no tilde. That is the same effective cost as [`beacon token-usage`](/cli/token-usage).
+
+## Install it on Claude Code
+
+```bash
+beacon statusline install
+```
+
+This writes Claude Code's user `statusLine` setting, and only when one is not already set. If you already have a status line, Beacon leaves it alone. Pipe it the status JSON that script already read:
+
+```bash
+line="$(printf '%s' "$input" | beacon statusline --no-color)"
+printf '%s\n' "$line"
+```
+
+```bash
+beacon statusline uninstall
+```
+
+Uninstall removes the setting only when it runs Beacon. A status line you wrote yourself stays.
+
+## Flags
+
+| Flag | Description |
+|------|-------------|
+| `--session <id>` | Session to summarize. Without it, the command reads Claude Code's status JSON on stdin when stdin is not a terminal. |
+| `--format <template>` | Line template. Fields: `{session_cost}`, `{today_cost}`, `{harnesses}`, `{cache}`, `{ctx}`, `{findings}`. |
+| `--json` | Print the numbers as one JSON object. |
+| `--no-color` | Do not color the line. |
+| `--log-path <path>` | Runtime JSONL log. Defaults to the local runtime log. |
+| `--user` | Use per-user endpoint paths. Enabled by default. |
+| `--system` | Use system endpoint paths. |
+| `--pricing-file <path>` | Pricing overrides file for the cost estimate. Same file as [`beacon token-usage`](/cli/token-usage). A file named here must be valid; an invalid default overrides file is ignored and costs are estimated from the built-in catalog. |
+
+`{findings}` prints `0`. Threat findings stay in [`beacon scan`](/cli/scan); this command does not run the rules.
+
+`--json` looks like this:
+
+```json
+{
+  "session_cost_usd": 1.84,
+  "session_cost_estimated": false,
+  "session_tokens": 12040,
+  "today_cost_usd": 12.4,
+  "today_cost_estimated": false,
+  "harnesses": 4,
+  "cache_hit_rate": 0.91,
+  "context_ratio": 0.62,
+  "findings": 0
+}
+```
+
+`cache_hit_rate` and `context_ratio` are omitted when the log does not have them.
+
+If the command cannot read the log, it prints `◆ beacon` and exits 0. A status bar keeps working.
+
+## What the numbers are
+
+- **Session cost** is that session's effective cost, from the whole log.
+- **Today** is effective cost since local midnight, across every agent, and the count of agents that contributed.
+- **Cache** is the session's cache reads divided by input plus cache reads plus cache writes.
+- **Context** is the session's latest context fill for the model the agent says it is running, when the model's window is known. Requests of other models in the same session, such as Claude Code's background Haiku calls and subagents, do not replace it; with no request of that model logged, it is the session's latest fill of any model.
+
+The command keeps a small cache under the endpoint directory and reads only the lines appended since last time. A rotated or truncated log is read again from the start.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon token-usage" icon="coins" href="/cli/token-usage">
+    The full token and cost report these numbers come from.
+  </Card>
+  <Card title="beacon scan" icon="shield" href="/cli/scan">
+    Run threat-detection rules over the local log.
+  </Card>
+</Columns>

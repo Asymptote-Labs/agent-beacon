@@ -343,9 +343,12 @@ func (b *builder) history() {
 	e.Event.Kind = obs.KindBeaconSystem
 	e.Severity = obs.SeverityLow
 	e.Message = fmt.Sprintf("request through %s carried history its caller's earlier calls did not: %d user turns or tool results and %d model turns the client sent, recorded now", b.t.Call.Gateway, len(d.History)-d.HistoryAssistant, d.HistoryAssistant)
-	if d.HistoryMatched {
+	switch {
+	case b.t.Call.Request != nil && b.t.Call.Request.Stateful():
+		e.Message = fmt.Sprintf("stateful request through %s carried, before the model turn it ends with, %d user turns or tool results and %d model turns the client sent, recorded now; the provider holds the conversation's earlier turns, so the client wrote these", b.t.Call.Gateway, len(d.History)-d.HistoryAssistant, d.HistoryAssistant)
+	case d.HistoryMatched:
 		e.Message += fmt.Sprintf("; its first %d messages matched what was recorded", d.HistoryFrom)
-	} else {
+	default:
 		e.Message += "; none of it matched what was recorded"
 	}
 	b.add(e, true)
@@ -579,9 +582,11 @@ func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*ob
 
 // usage is the reply's token counts as gen_ai.usage counts them: input, cache reads and cache
 // writes are disjoint. OpenAI's protocols and Gemini count cache reads inside the input
-// (asymptoteobserve.DisjointInput) and report no writes there; Anthropic counts both apart.
+// (asymptoteobserve.DisjointInput) and report no writes there; Anthropic counts both apart. A reply
+// that states no cache accounting (llm.Usage.CacheReported) gets no cache blocks: an absent count
+// is not a measured zero.
 func (b *builder) usage(u llm.Usage) *obs.GenAIUsageInfo {
-	if u == (llm.Usage{}) {
+	if u.Empty() {
 		return nil
 	}
 	input := u.InputTokens
@@ -589,12 +594,12 @@ func (b *builder) usage(u llm.Usage) *obs.GenAIUsageInfo {
 		input = obs.DisjointInput(input, u.CacheRead, 0)
 	}
 	output, read, write := u.OutputTokens, u.CacheRead, u.CacheWrite
-	return &obs.GenAIUsageInfo{
-		InputTokens:   &input,
-		OutputTokens:  &output,
-		CacheRead:     &obs.GenAIUsageCacheReadInfo{InputTokens: &read},
-		CacheCreation: obs.NewCacheCreationUsage(write, nil),
+	usage := &obs.GenAIUsageInfo{InputTokens: &input, OutputTokens: &output}
+	if u.CacheReported {
+		usage.CacheRead = &obs.GenAIUsageCacheReadInfo{InputTokens: &read}
+		usage.CacheCreation = obs.NewCacheCreationUsage(write, nil)
 	}
+	return usage
 }
 
 // target is the tool block of a bound call: its name, what it acts on, and for a target other than

@@ -1,0 +1,278 @@
+// Package userfile reads and writes files in a user's home directory on behalf of a process that
+// may be more privileged than that user.
+//
+// The harness configuration writers (Claude Code, Codex, Gemini and VS Code settings, their
+// backups, and the restore on uninstall) run in-process as root or SYSTEM on some paths: a system
+// install or repair, the MSI's user-config custom action on Windows, an install rollback. The home
+// directory they write into belongs to someone else, who can plant a symlink, a junction or a hard
+// link where Beacon is about to read or write. Ordinary file calls follow them, so a root writer
+// would copy a root-only file into the user's home or overwrite a system file with content the user
+// chose.
+//
+// So a privileged process (root on POSIX, LocalSystem or an elevated token on Windows) works out,
+// for every path, the directory another account controls that the path lies in: on POSIX the
+// first directory down the path that root does not own (the user's home, say), on Windows the
+// user profile the path is in. Every operation on such a path goes through an os.Root opened on
+// that directory: no link (symlink, junction or other reparse point) may lead out of it, and on
+// POSIX a file that is not a regular file, has another hard link, or belongs to neither that
+// directory's owner nor root is refused before anything is read or written. A path no other
+// account controls, and every path of an unprivileged process, takes the plain os call: a process
+// writing its own account's files gains nothing by being stopped at a link that account made, and
+// may follow a CODEX_HOME or CLAUDE_CONFIG_DIR it set outside its home.
+package userfile
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Anchor reports the directory that accesses to path are confined to, and whether they are: false
+// for an unprivileged process and for a path no other account controls. A variable so tests can
+// take the confined path without being root.
+var Anchor = anchorFor
+
+// ReadFile reads path.
+func ReadFile(path string) ([]byte, error) {
+	c, err := confine(path, true)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return os.ReadFile(path)
+	}
+	defer c.close()
+	f, err := c.root.OpenFile(c.rel, os.O_RDONLY|extraOpenFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := c.check(f); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
+// WriteFile replaces the contents of path, creating it with perm if it does not exist.
+func WriteFile(path string, data []byte, perm os.FileMode) error {
+	c, err := confine(path, true)
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return os.WriteFile(path, data, perm)
+	}
+	defer c.close()
+	// Not O_TRUNC: the file is checked before anything in it changes.
+	f, err := c.root.OpenFile(c.rel, os.O_WRONLY|os.O_CREATE|extraOpenFlags, perm)
+	if err != nil {
+		return err
+	}
+	if err := c.check(f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Truncate(0); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// CreateExclusive creates path with data and perm, failing with an error matching fs.ErrExist when
+// anything, a link included, is already there.
+func CreateExclusive(path string, data []byte, perm os.FileMode) error {
+	c, err := confine(path, false)
+	if err != nil {
+		return err
+	}
+	var f *os.File
+	if c == nil {
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	} else {
+		defer c.close()
+		f, err = c.root.OpenFile(c.rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|extraOpenFlags, perm)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// MkdirAll creates the directory path and any parents it lacks.
+func MkdirAll(path string, perm os.FileMode) error {
+	c, err := confine(path, true)
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return os.MkdirAll(path, perm)
+	}
+	defer c.close()
+	return c.root.MkdirAll(c.rel, perm)
+}
+
+// Remove removes path. A link is removed itself, never what it points at.
+func Remove(path string) error {
+	c, err := confine(path, false)
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return os.Remove(path)
+	}
+	defer c.close()
+	return c.root.Remove(c.rel)
+}
+
+// ErrOutsideHome is returned, wrapped, for a privileged access to a path outside every directory
+// it could be confined to.
+var ErrOutsideHome = errors.New("path is outside the home directory")
+
+type confined struct {
+	root   *os.Root
+	rel    string
+	path   string
+	anchor os.FileInfo
+}
+
+// confine opens the directory path's accesses are confined to, or returns nil when they are not.
+// followLast is false for an operation on the final name itself (Remove, CreateExclusive), whose
+// absolute in-home link is then left as written rather than replaced by its target.
+func confine(path string, followLast bool) (*confined, error) {
+	clean, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	anchor, ok, err := Anchor(clean)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to access %s with elevated rights: %w", path, err)
+	}
+	if !ok {
+		return nil, nil
+	}
+	anchor = filepath.Clean(anchor)
+	rel, err := filepath.Rel(anchor, clean)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, fmt.Errorf("refusing to access %s with elevated rights: %w %s", path, ErrOutsideHome, anchor)
+	}
+	// The directory examined, as the anchor is allowed to be (anchorInfo): a user-owned link
+	// there is refused rather than followed, and a Windows profile that is a junction is the
+	// folder it leads to.
+	before, err := anchorInfo(anchor)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to access %s with elevated rights: %w", path, err)
+	}
+	root, err := os.OpenRoot(anchor)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	// The directory opened must be the one examined: a directory the user owns whose parent they
+	// can also write could have been swapped for a link in between.
+	if !os.SameFile(before, info) {
+		_ = root.Close()
+		return nil, fmt.Errorf("refusing to access %s with elevated rights: %s changed while it was opened", path, anchor)
+	}
+	c := &confined{root: root, rel: rel, path: path, anchor: info}
+	if c.rel, err = c.inside(anchor, rel, followLast); err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("refusing to access %s with elevated rights: %w", path, err)
+	}
+	return c, nil
+}
+
+// maxLinks bounds the links inside follows, as the kernel bounds a lookup's.
+const maxLinks = 40
+
+// inside rewrites rel so os.Root can follow it: os.Root refuses every absolute link, even one
+// whose target is in the anchor (a dotfiles setup's ~/.claude/settings.json ->
+// /Users/me/dotfiles/claude.json), so each absolute link on the way is replaced by its target
+// relative to the anchor. A link whose target is outside the anchor is left for os.Root to
+// refuse. Nothing here widens what os.Root allows: the rewritten path is still opened through it,
+// so a link changed after it was read can no more leave the anchor than before. Without
+// followLast, the final component is never rewritten: removing or exclusively creating a link
+// must act on the link, not on the file it names.
+func (c *confined) inside(anchor, rel string, followLast bool) (string, error) {
+	anchors := []string{anchor}
+	if resolved, err := filepath.EvalSymlinks(anchor); err == nil && resolved != anchor {
+		anchors = append(anchors, resolved)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for hops, i := 0, 0; i < len(parts); i++ {
+		if !followLast && i == len(parts)-1 {
+			break
+		}
+		prefix := filepath.Join(parts[:i+1]...)
+		info, err := c.root.Lstat(prefix)
+		if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
+			if err != nil {
+				break // the rest does not exist yet: nothing more to follow
+			}
+			continue
+		}
+		target, err := c.root.Readlink(prefix)
+		if err != nil || !filepath.IsAbs(target) {
+			continue // a relative link os.Root follows itself, or one it will refuse
+		}
+		if hops++; hops > maxLinks {
+			return "", fmt.Errorf("too many links in %s", c.path)
+		}
+		var into string
+		ok := false
+		for _, a := range anchors {
+			if r, err := filepath.Rel(a, filepath.Clean(target)); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r) {
+				into, ok = r, true
+				break
+			}
+		}
+		if !ok {
+			continue // leads out of the anchor: os.Root refuses it
+		}
+		rest := append(strings.Split(into, string(filepath.Separator)), parts[i+1:]...)
+		if into == "." {
+			rest = parts[i+1:]
+		}
+		parts, i = rest, -1
+	}
+	if len(parts) == 0 {
+		return ".", nil
+	}
+	return filepath.Join(parts...), nil
+}
+
+func (c *confined) close() { _ = c.root.Close() }
+
+// check refuses an opened file that a privileged writer must not touch.
+func (c *confined) check(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return &fs.PathError{Op: "open", Path: c.path, Err: errors.New("refusing a file that is not a regular file")}
+	}
+	if err := checkOwner(info, c.anchor); err != nil {
+		return &fs.PathError{Op: "open", Path: c.path, Err: err}
+	}
+	return nil
+}

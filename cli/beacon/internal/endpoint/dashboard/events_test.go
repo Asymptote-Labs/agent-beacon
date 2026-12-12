@@ -37,6 +37,23 @@ func TestReadEventsSkipsMalformedLinesAndFilters(t *testing.T) {
 	}
 }
 
+func TestReadEventsMatchesCommaSeparatedActions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeTestLog(t, path,
+		testEvent("2026-05-13T01:00:00Z", "claude_code", "file.created", "file", "repo-a"),
+		testEvent("2026-05-13T01:01:00Z", "claude_code", "file.modified", "file", "repo-a"),
+		testEvent("2026-05-13T01:02:00Z", "claude_code", "file.read", "file", "repo-a"),
+	)
+
+	result, err := ReadEvents(path, EventQuery{Action: "file.created,file.modified", Limit: 10})
+	if err != nil {
+		t.Fatalf("ReadEvents returned error: %v", err)
+	}
+	if result.TotalMatched != 2 || len(result.Events) != 2 {
+		t.Fatalf("matched = total %d len %d, want 2/2", result.TotalMatched, len(result.Events))
+	}
+}
+
 func TestReadEventsInfersMissingCategory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	event := testSchemaEvent("2026-05-13T01:00:00Z", "codex_cli", "tool.invoked", "", "repo-a")

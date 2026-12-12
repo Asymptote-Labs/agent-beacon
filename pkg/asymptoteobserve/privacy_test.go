@@ -359,6 +359,19 @@ func TestRedactStringRedactsProviderTokenShapes(t *testing.T) {
 		{"supabase oauth token", "sbp_oauth_" + hex(40), "sbp_oauth_[REDACTED]"},
 		{"supabase secret key", `createClient(url, "sb_secret_` + alnum(10) + "-" + alnum(11) + "_" + alnum(8) + `")`, `createClient(url, "sb_secret_[REDACTED]")`},
 		{"netlify personal access token", "netlify deploy --auth nfp_" + alnum(36), "netlify deploy --auth nfp_[REDACTED]"},
+		{"gitlab deploy token", "git clone https://deployer:gldt-" + alnum(20) + "@gitlab.example/x", "git clone https://deployer:[REDACTED]@gitlab.example/x"},
+		{"gitlab deploy token unlabeled", "found gldt-" + alnum(20), "found gldt-[REDACTED]"},
+		{"gitlab runner authentication token", "token = \"glrt-" + alnum(20) + "\"", "token = \"[REDACTED]\""},
+		{"gitlab runner authentication token unlabeled", "runner glrt-t1_" + alnum(27), "runner glrt-[REDACTED]"},
+		{"gitlab runner registration token", "glrtr-" + alnum(20), "glrtr-[REDACTED]"},
+		{"gitlab ci job token", "echo glcbt-64_" + alnum(20), "echo glcbt-[REDACTED]"},
+		{"gitlab pipeline trigger token", "curl -F ref=main glptt-" + alnum(40) + " x", "curl -F ref=main glptt-[REDACTED] x"},
+		{"gitlab feed token", "feed glft-" + alnum(20), "feed glft-[REDACTED]"},
+		{"gitlab oauth application secret", "gloas-" + hex(64), "gloas-[REDACTED]"},
+		{"gitlab agent token", "glagent-" + alnum(50), "glagent-[REDACTED]"},
+		{"gitlab incoming mail token", "glimt-" + alnum(25), "glimt-[REDACTED]"},
+		{"gitlab scim token", "glsoat-" + alnum(20), "glsoat-[REDACTED]"},
+		{"gitlab feature flags client token", "glffct-" + alnum(20), "glffct-[REDACTED]"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -393,6 +406,8 @@ func TestRedactStringLeavesProviderTokenLookalikes(t *testing.T) {
 		"nfp_short",
 		"hvs.short",
 		"rapidapi" + strings.Repeat("0", 32),
+		"gldt-short",
+		"glftw" + strings.Repeat("a", 20),
 	} {
 		if got := RedactString(input); got != input {
 			t.Errorf("RedactString(%q) = %q, want it unchanged", input, got)

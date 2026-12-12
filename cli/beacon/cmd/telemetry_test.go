@@ -73,6 +73,9 @@ func TestTelemetryStaysOutOfCompletionAndGitHooks(t *testing.T) {
 	if telemetryApplies(gitHookPostCommitCmd) || telemetryApplies(gitHookPostRewriteCmd) {
 		t.Error("telemetry starts in a git hook entry point")
 	}
+	if telemetryApplies(statuslineCmd) || telemetryApplies(statuslineInstallCmd) {
+		t.Error("telemetry starts in statusline")
+	}
 	if telemetryApplies(completionCmd) {
 		t.Error("telemetry starts in shell completion")
 	}

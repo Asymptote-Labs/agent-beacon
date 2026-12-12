@@ -40,6 +40,7 @@ func emitEndpointEventWithFidelity(logger *logging.Logger, action, severity, mes
 		event = &asymptoteobserve.Event{}
 	}
 	seedCursorCloudRunID(input)
+	seedDevinCloudRunID(input)
 	enrichHookEvent(event, input, platformFlag, "")
 	if err := logger.EndpointEventWithFidelity(action, severity, message, fidelity, event); err != nil {
 		logger.Error("Failed to write endpoint event", "error", err.Error(), "action", action)

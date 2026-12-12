@@ -60,6 +60,10 @@ extensions:
   - gomod: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
     import: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/commandoutputplanextension
     path: ./exporter/beaconjsonexporter
+  # beacon_privacy_string_limit: beacon_privacy takes string_limit, which the splunk_hec pipelines use.
+  - gomod: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+    import: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/privacylimitextension
+    path: ./exporter/beaconjsonexporter
 
 replaces:
   - github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve => ../../../pkg/asymptoteobserve

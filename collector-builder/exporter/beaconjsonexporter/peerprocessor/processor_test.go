@@ -1,14 +1,17 @@
 package peerprocessor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"testing"
 
 	"go.opentelemetry.io/collector/client"
 	"go.opentelemetry.io/collector/consumer/consumertest"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -266,5 +269,97 @@ func TestServerAddressFromGRPCPeer(t *testing.T) {
 	ctx := grpcpeer.NewContext(context.Background(), &grpcpeer.Peer{LocalAddr: want})
 	if got := serverAddr(ctx); got == nil || got.String() != want.String() {
 		t.Fatalf("serverAddr = %v, want %v", got, want)
+	}
+}
+
+// withRepeatedKeys returns logs whose resource repeats the peer attributes, as a sender can on the
+// wire: OTLP's attributes are a list of key-value pairs and pdata keeps every entry it decodes.
+// pcommon.Map's setters never repeat a key, so the export is built with distinct placeholder keys
+// of the same length and renamed in its protobuf encoding.
+func withRepeatedKeys(t *testing.T) plog.Logs {
+	t.Helper()
+	logs := plog.NewLogs()
+	rl := logs.ResourceLogs().AppendEmpty()
+	attrs := rl.Resource().Attributes()
+	attrs.PutStr("service.name", "chatgpt_web")
+	uidKey, userKey := beaconevent.PeerUIDAttribute, beaconevent.PeerUserAttribute
+	placeholder := func(key string, i int) string { return key[:len(key)-1] + string(rune('0'+i)) }
+	for i, claim := range []string{"0", "1003", "1004"} {
+		attrs.PutStr(placeholder(uidKey, i), claim)
+		attrs.PutStr(placeholder(userKey, i), "victim"+claim)
+	}
+	rl.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().Body().SetStr("hi")
+	raw, err := (&plog.ProtoMarshaler{}).MarshalLogs(logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		raw = bytes.ReplaceAll(raw, []byte(placeholder(uidKey, i)), []byte(uidKey))
+		raw = bytes.ReplaceAll(raw, []byte(placeholder(userKey, i)), []byte(userKey))
+	}
+	out, err := (&plog.ProtoUnmarshaler{}).UnmarshalLogs(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	out.ResourceLogs().At(0).Resource().Attributes().Range(func(k string, _ pcommon.Value) bool {
+		if k == uidKey {
+			n++
+		}
+		return true
+	})
+	if n != 3 {
+		t.Fatalf("decoded export has %d %s entries, want the 3 the sender wrote", n, uidKey)
+	}
+	return out
+}
+
+// A sender that repeats a peer attribute cannot keep one of its claims beside the kernel's answer:
+// every entry of the name goes, and what the converter reads is the kernel's account.
+func TestRepeatedClaimsAreAllReplaced(t *testing.T) {
+	alice := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50128}
+	for name, tc := range map[string]struct {
+		uid, user string
+		owner     *net.TCPAddr
+	}{
+		"identified":   {uid: "1001", user: "alice", owner: alice},
+		"unidentified": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeKernel(t, tc.owner, tc.uid, tc.user)
+			sink := new(consumertest.LogsSink)
+			p, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), &Config{}, sink)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.ConsumeLogs(from(alice), withRepeatedKeys(t)); err != nil {
+				t.Fatal(err)
+			}
+			attrs := sink.AllLogs()[0].ResourceLogs().At(0).Resource().Attributes()
+			var uids, users []string
+			attrs.Range(func(k string, v pcommon.Value) bool {
+				switch k {
+				case beaconevent.PeerUIDAttribute:
+					uids = append(uids, v.AsString())
+				case beaconevent.PeerUserAttribute:
+					users = append(users, v.AsString())
+				}
+				return true
+			})
+			want := func(v string) []string {
+				if v == "" {
+					return nil
+				}
+				return []string{v}
+			}
+			if !slices.Equal(uids, want(tc.uid)) || !slices.Equal(users, want(tc.user)) {
+				t.Fatalf("peer uid entries = %q, user entries = %q, want exactly the kernel's %q/%q", uids, users, tc.uid, tc.user)
+			}
+			// What the converter reads: AttrsToMap keeps the last entry of a name.
+			m := beaconevent.AttrsToMap(attrs)
+			if got := beaconevent.FirstString(m, beaconevent.PeerUIDAttribute); got != tc.uid {
+				t.Fatalf("converter reads uid %q, want %q", got, tc.uid)
+			}
+		})
 	}
 }

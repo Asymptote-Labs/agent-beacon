@@ -119,6 +119,7 @@ func TestLevelReadsTheShippedRules(t *testing.T) {
 		{"", false, 0},
 		{"session.started", false, 3},
 		{"telemetry.disabled", false, 5},
+		{"file.created", false, 5},
 		{"file.modified", false, 5},
 		{"command.executed", false, 7},
 		{"tool.failed", false, 9},

@@ -437,3 +437,41 @@ func TestHermesExitCodeIsAStatusAProcessCanReport(t *testing.T) {
 		t.Fatal("a status past 32 bits was read as an exit code")
 	}
 }
+
+// Rows stored with an empty string message_uid must never collapse onto one another in OriginID.
+func TestStoreReadMessagesIgnoresBlankMessageUID(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, model TEXT, started_at REAL, ended_at REAL, end_reason TEXT);
+CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, timestamp REAL, active INTEGER DEFAULT 1, message_uid TEXT);
+INSERT INTO sessions VALUES ('s1', 'cli', 'gpt-5', 1780632000, NULL, NULL);
+INSERT INTO messages (session_id, role, content, timestamp, active, message_uid) VALUES
+  ('s1', 'user', 'first prompt', 1780632001, 1, ''),
+  ('s1', 'user', 'second prompt', 1780632002, 1, ''),
+  ('s1', 'user', 'third prompt', 1780632003, 1, '   ');
+`); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	msgs, err := store.ReadMessages("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("len(msgs) = %d, want 3", len(msgs))
+	}
+	for _, m := range msgs {
+		if m.OriginID != m.ID {
+			t.Errorf("message %d (uid=%q): OriginID = %d, want %d", m.ID, m.UID, m.OriginID, m.ID)
+		}
+	}
+}

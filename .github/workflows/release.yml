@@ -47,6 +47,9 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: cli/beacon/go.mod
+          # A job that holds signing keys restores no cache: CI on main writes the Actions cache,
+          # and a poisoned module or build cache would land in what this job signs.
+          cache: false
 
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
@@ -190,6 +193,9 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: cli/beacon/go.mod
+          # A job that holds signing keys restores no cache: CI on main writes the Actions cache,
+          # and a poisoned module or build cache would land in what this job signs.
+          cache: false
 
       - name: Compute version
         id: ver
