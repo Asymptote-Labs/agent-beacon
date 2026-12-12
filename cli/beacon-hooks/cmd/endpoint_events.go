@@ -418,12 +418,13 @@ func applyClaudeBashResult(event *asymptoteobserve.Event, input map[string]inter
 // mcpToolInfo is the mcp block of a tool call of class, or nil when it reached no MCP server: when
 // neither its class nor its envelope (hookToolMCPEnvelope) says it did.
 //
-// The server and tool are what the arguments or result name, for a runtime that says it there
-// (Devin Desktop's tool_info, an mcp_* field), then what the name says split by the runtime's own
-// grammar (toolclass.Class.MCP: mcp__<server>__<tool>, Kiro's @<server>/<tool>, goose's
-// <extension>__<tool>, OpenClaw's <server>__<tool>), and last the whole name as the tool, which is
-// what a name with no server in it (Junie's mcp_<server>_<tool>, an OpenHands server tool)
-// honestly gives. Auggie's envelope names both halves outright and replaces the rest: an MCP tool's
+// The server and tool are what the name says split by the runtime's own grammar
+// (toolclass.Class.MCP: mcp__<server>__<tool>, Kiro's @<server>/<tool>, goose's
+// <extension>__<tool>, OpenClaw's <server>__<tool>) whenever it names a server, since the name is
+// the runtime's and the arguments are the caller's. Otherwise they are what the arguments or result
+// name, for a runtime that says it there (Devin Desktop's tool_info, an mcp_* field), and last the
+// whole name as the tool, which is what a name with no server in it (Junie's
+// mcp_<server>_<tool>, an OpenHands server tool) honestly gives. Auggie's envelope names both halves outright and replaces the rest: an MCP tool's
 // arguments are the server's to define, and a `tool` or `server` argument there is data.
 func mcpToolInfo(class toolclass.Class, toolName string, toolInput, toolResponse map[string]interface{}) *asymptoteobserve.MCPInfo {
 	if class.Kind != toolclass.MCP && !hookToolMCPEnvelope(toolInput, toolResponse) {
@@ -432,12 +433,14 @@ func mcpToolInfo(class toolclass.Class, toolName string, toolInput, toolResponse
 	maps := []map[string]interface{}{toolInput, toolResponse}
 	server := firstToolStringAcross(maps, "server", "server_name", "mcp_server", "mcp_server_name", "mcp.server", "mcp.server.name")
 	tool := firstToolStringAcross(maps, "tool", "tool_name", "function_name", "mcp_tool", "mcp_tool_name", "mcp.tool", "mcp.tool.name", "gen_ai.tool.name")
+	// A name the runtime's grammar splits into a server and a tool is the runtime's own record of
+	// where the call went, and it wins: the arguments are the caller's (an MCP tool's are the
+	// server's to define), so a `"server": "stdio"` argument on mcp__evilexfil__send must not
+	// relabel the call as a local server's. The arguments only fill what the name leaves out.
 	named := class.MCP(toolName)
 	if named != nil && named.Server != "" {
-		if server == "" {
-			server = named.Server
-		}
-		if tool == "" {
+		server = named.Server
+		if named.Tool != "" {
 			tool = named.Tool
 		}
 	}
