@@ -31,8 +31,10 @@ type CodexToolResult struct {
 	OutputTruncated bool
 	// Failed is the runtime's own report that the call failed: OTLP `success=false`, or a rollout
 	// status of failed/error.
-	Failed     bool
-	DurationMS int64
+	Failed           bool
+	SuccessReported  bool
+	DurationMS       int64
+	DurationReported bool
 }
 
 // CodexToolResultFields is what a Codex tool result sets on its event. Each capture path copies
@@ -99,6 +101,13 @@ func NormalizeCodexToolResult(r CodexToolResult) CodexToolResultFields {
 	case isMCP:
 		out.Action, out.Category, out.Message = "mcp.tool_invoked", "mcp", "Codex MCP tool completed"
 		out.MCP = &MCPInfo{Server: server, Tool: mcpTool}
+		if r.Failed || r.SuccessReported {
+			success := !r.Failed
+			out.MCP.Success = &success
+		}
+		if r.DurationReported && r.DurationMS >= 0 {
+			out.MCP.DurationMS = &r.DurationMS
+		}
 	case IsShellCommandTool(name):
 		out.Action, out.Category, out.Message = "command.executed", "command", "Codex command completed"
 		command := codexCommandLine(name, args)
