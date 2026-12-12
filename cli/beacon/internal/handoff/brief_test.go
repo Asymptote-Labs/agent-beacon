@@ -381,7 +381,7 @@ func TestLogSession(t *testing.T) {
 		t.Fatalf("updated = %s", session.UpdatedAt)
 	}
 	brief := BuildBrief(session, events, FromRuntimeLog, briefNow)
-	if brief.FirstRequest != "rename the module" || !strings.Contains(brief.Render(), "a vscode_copilot session") {
+	if brief.FirstRequest != "rename the module" || !strings.Contains(brief.Render(), "a VS Code Copilot session") {
 		t.Fatalf("log brief = %+v", brief)
 	}
 	if _, _, found, err := LogSession(logPath, "missing", ""); found || err != nil {

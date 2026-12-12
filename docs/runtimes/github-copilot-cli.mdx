@@ -24,6 +24,8 @@ GitHub Copilot CLI exports OTLP HTTP telemetry to Beacon's local collector. Beac
 
 Beacon can also read committed session records from `$COPILOT_HOME/session-state` (default `~/.copilot/session-state`) through [`beacon endpoint copilot sync`](/cli/endpoint-copilot). Polling backfills assistant text, complete tool results, command and file activity, and Copilot's persisted token usage. Every event from that path is marked `harness.collection_method=poll`, so readers can tell it was observed after Copilot committed the record rather than during the live tool call.
 
+When Copilot continues a session's journal in a new file, it opens the file with checkpoint records that restate the session's history (`checkpoint: true`). Sync reads them for context, such as the model and the tool calls still open, and writes nothing for them, so that history is not recorded twice. An event Copilot forwarded from a sub-agent into its parent session (`occurredAt`) is recorded at the time it happened, not the time it was copied.
+
 Copilot CLI metrics are filtered from the local runtime JSONL log by default so endpoint timelines stay focused on user and agent activity. Use `--include-runtime-metrics` during install or repair only when you need low-level Copilot metrics for troubleshooting.
 
 ## Discovery and status
@@ -59,7 +61,7 @@ For a one-command local validation flow, see [Test GitHub Copilot CLI telemetry]
 
 | Area | Support |
 |------|---------|
-| Prompt telemetry | Supported from Copilot chat spans over OTLP HTTP and from local session polling |
+| Prompt telemetry | Supported from Copilot chat spans over OTLP HTTP and from local session polling. Both carry the user message's interaction id (`github.copilot.interaction_id` on the chat span, `interactionId` in the session store) as `prompt.id`, on the prompt and on every event of its turn, so the two reports of one prompt are one action |
 | Assistant text | Supported from local session polling |
 | Command, tool, and file telemetry | OTLP covers live tool and approval-like activity. Polling reconstructs complete tool calls/results, commands, and file reads or writes from session records |
 | Approvals | Supported from live OTLP permission activity. Polling does not synthesize approval decisions |

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,19 +158,19 @@ func TestEndpointCopilotStatusJSONDescribesSessions(t *testing.T) {
 }
 
 func TestCopilotStatePathAlwaysResolvesSomewhereDurable(t *testing.T) {
-	if got := resolveCopilotStatePath("/explicit/path.json", true); got != "/explicit/path.json" {
+	if got := copilotsession.CursorFile.Resolve("/explicit/path.json", true); got != "/explicit/path.json" {
 		t.Errorf("explicit --state overridden: %q", got)
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	got := resolveCopilotStatePath("", true)
+	got := copilotsession.CursorFile.Resolve("", true)
 	if want := filepath.Join(home, ".beacon", "endpoint", "state", "copilot.json"); got != want {
 		t.Errorf("resolveCopilotStatePath = %q, want %q", got, want)
 	}
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
-	fallback := resolveCopilotStatePath("", true)
+	fallback := copilotsession.CursorFile.Resolve("", true)
 	if fallback == "" || !filepath.IsAbs(fallback) {
 		t.Errorf("with no home the cursor path is %q", fallback)
 	}

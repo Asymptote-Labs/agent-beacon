@@ -8,9 +8,9 @@ description: "Beacon support details for Devin Desktop endpoint telemetry"
 Beacon supports Devin Desktop through Cascade/Windsurf-compatible hook payloads sent to `beacon-hooks`.
 
 <Note>
-  Since Devin Desktop 3.16, the agent in the app is **Devin Local**, which runs the [Devin CLI](/runtimes/devin) agent; Cascade is the legacy agent. Devin Local loads the Devin CLI hooks in `~/.config/devin/config.json`, so install the Devin CLI integration (`beacon endpoint install --harness devin-cli`) to record its sessions; they are labeled `devin-cli`. The Cascade hooks this page describes cover the legacy Cascade agent.
+  Since Devin Desktop 3.16, the agent in the app is **Devin Local**, which runs the [Devin CLI](/runtimes/devin) agent; Cascade is the legacy agent. Devin Local loads the Devin CLI hooks in `~/.config/devin/config.json`, and `beacon endpoint install` detects Devin Desktop (`/Applications/Devin.app` and its bundled CLI) so it installs the `devin-cli` hooks automatically on Desktop-only machines; sessions are labeled `devin-cli`. The Cascade hooks this page describes cover the legacy Cascade agent.
 
-  Tested on Devin Desktop 3.16.16: the Cascade hooks in `~/.codeium/windsurf/hooks.json` still fired in a Devin Local session for the prompt, shell commands and the reply, so those events appear a second time, labeled `devin-desktop`, beside the complete `devin-cli` record.
+  When both `~/.config/devin/config.json` and `~/.codeium/windsurf/hooks.json` are installed, Devin Local still fires the Cascade hooks beside the Devin CLI hooks; `beacon-hooks` recognizes those runs via `DEVIN_PROJECT_DIR` + matching `CLAUDE_PROJECT_DIR` + `DEVIN_TRACEPARENT`, suppresses the duplicate `devin-desktop` prompt and tool events whenever Beacon's user `devin-cli` hooks already record them live, and relabels `post_cascade_response` onto `devin-cli` (keyed by `trajectory_id`, which Devin sets to its `session_id`) so the live reply lands in the same `devin-cli` session instead of splitting into a reply-only `devin-desktop` session. Legacy Cascade sessions continue to record as `devin-desktop`.
 </Note>
 
 ## Prerequisites

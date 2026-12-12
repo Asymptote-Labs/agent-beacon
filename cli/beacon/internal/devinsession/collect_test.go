@@ -181,7 +181,7 @@ func newFixturePaths(t *testing.T) fixturePaths {
 }
 
 func collectOptions(p fixturePaths) CollectOptions {
-	return CollectOptions{DBPath: p.db, StatePath: p.state, LogPath: p.log, Write: true, UserMode: true}
+	return CollectOptions{Options: sessionsync.Options{StatePath: p.state, LogPath: p.log, Write: true, UserMode: true}, DBPath: p.db}
 }
 
 func readEvents(t *testing.T, path string) []schema.Event {
@@ -430,23 +430,25 @@ func TestCollectOnceMapsFailingAndPassingCommands(t *testing.T) {
 	if _, err := CollectOnce(collectOptions(p)); err != nil {
 		t.Fatalf("CollectOnce: %v", err)
 	}
+	// The failed call (success false) is tool.failed and keeps its command block; the passing one
+	// is command.executed.
 	var commands []schema.Event
 	for _, ev := range readEvents(t, p.log) {
-		if ev.Event.Action == "command.executed" {
+		if ev.Command != nil && (ev.Event.Action == "command.executed" || ev.Event.Action == "tool.failed") {
 			commands = append(commands, ev)
 		}
 	}
 	if len(commands) != 2 {
-		t.Fatalf("command.executed = %d, want 2", len(commands))
+		t.Fatalf("command events = %d, want 2", len(commands))
 	}
 	failed, passed := commands[0], commands[1]
-	if failed.Severity != schema.SeverityMedium || failed.Error == nil || failed.Error.Type != "command_failed" {
-		t.Fatalf("failed command = %#v / %#v", failed.Severity, failed.Error)
+	if failed.Event.Action != "tool.failed" || failed.Severity != schema.SeverityHigh || failed.Error == nil || failed.Error.Type != "command_failed" {
+		t.Fatalf("failed command = %s %#v / %#v", failed.Event.Action, failed.Severity, failed.Error)
 	}
 	if failed.GenAI.Tool.Call.ID != "call-fail" || *failed.Command.ExitCode != 1 {
 		t.Fatalf("failed command identity = %#v", failed)
 	}
-	if passed.Severity != schema.SeverityInfo || passed.Error != nil {
+	if passed.Event.Action != "command.executed" || passed.Severity != schema.SeverityInfo || passed.Error != nil {
 		t.Fatalf("passing command = %#v", passed)
 	}
 }
@@ -719,11 +721,11 @@ func TestRejectedToolCallEmitsToolFailedAndApprovalDenied(t *testing.T) {
 		t.Fatalf("CollectOnce: %v", err)
 	}
 	events := readEvents(t, p.log)
-	// The call carried a command, so its result is command.executed -- failed, medium severity,
-	// and typed by the rejection rather than an exit code (there is none: it never ran).
-	failed := findAction(t, events, "command.executed")
-	if failed.Error == nil || failed.Error.Type != "rejected" || failed.Severity != schema.SeverityMedium {
-		t.Fatalf("rejected command = %#v / %#v", failed.Severity, failed.Error)
+	// The call carried a command and failed, so its result is tool.failed with the command block,
+	// typed by the rejection rather than an exit code (there is none: it never ran).
+	failed := findAction(t, events, "tool.failed")
+	if failed.Command == nil || failed.Error == nil || failed.Error.Type != "rejected" || failed.Severity != schema.SeverityHigh {
+		t.Fatalf("rejected command = %#v / %#v / %#v", failed.Command, failed.Severity, failed.Error)
 	}
 	denied := findAction(t, events, "approval.denied")
 	if denied.Approval == nil || denied.Approval.Decision != "deny" || denied.Approval.Reason != "rejected by operator" {

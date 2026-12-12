@@ -855,7 +855,7 @@ func (st *chatStream) apply(chunk *chatResponse) {
 	}
 }
 
-// lenient appends what decodeOptions, which match names in any letter case and keep every value
+// lenient appends what jsonscan.DecodeOptions, which match names in any letter case and keep every value
 // of a repeated member, read in a chunk's choices beyond what streamOptions read (exact): each
 // such choice delta's parts, after the reply, rather than spliced into the text around them.
 func (st *chatStream) lenient(data []byte, exact *chatResponse) {

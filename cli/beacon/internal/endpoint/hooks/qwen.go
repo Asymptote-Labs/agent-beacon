@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/homepath"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Qwen Code hook timeouts are milliseconds.
@@ -76,7 +77,7 @@ type QwenStatus struct {
 }
 
 var qwenRuntime = hookRuntime{
-	displayName: "Qwen Code",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessQwenCode),
 	configPath:  QwenSettingsPath,
 	install:     installQwenSettings,
 	uninstall:   removeQwenEndpointHooks,

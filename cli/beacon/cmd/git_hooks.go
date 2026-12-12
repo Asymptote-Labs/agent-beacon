@@ -78,6 +78,18 @@ var gitHookPostRewriteCmd = &cobra.Command{
 	RunE:         runGitHookPostRewrite,
 }
 
+// gitShareSessionsConsent words the question `setup --share-sessions` asks before a visibility
+// whose traces anyone may open, and the error it returns without a terminal to ask on.
+func gitShareSessionsConsent(visibility string) (question, refusal string) {
+	const notes = "Each session's link is written into the git notes (refs/notes/beacon) that every push sends to the remote, so anyone who can fetch this repository can open the sessions."
+	if visibility == asymptoteobserve.ShareVisibilityPublic {
+		return "Share every session linked to a pushed commit publicly? Anyone can find and read them in Discover. " + notes + " [y/N] ",
+			"public sharing lists every session linked to a pushed commit in Discover, and pushes its link in the repository's git notes; pass --yes to set it up without a terminal to confirm"
+	}
+	return "Share every session linked to a pushed commit to anyone with its link? " + notes + " Use --share-visibility private to keep them to yourself. [y/N] ",
+		"direct sharing makes every session linked to a pushed commit readable by anyone with its link, and pushes that link in the repository's git notes to the remote; pass --yes to set it up without a terminal to confirm, or use --share-visibility private"
+}
+
 var gitSetupOpts struct {
 	allowHooksPath  bool
 	shareNotes      bool
@@ -109,11 +121,15 @@ func runGitSetup(cmd *cobra.Command, _ []string) error {
 		if !asymptoteobserve.ValidShareVisibility(visibility) {
 			return fmt.Errorf("--share-visibility must be public, direct or private, not %q", gitSetupOpts.shareVisibility)
 		}
-		if visibility == asymptoteobserve.ShareVisibilityPublic && !gitSetupOpts.yes {
+		if visibility != asymptoteobserve.ShareVisibilityPrivate && !gitSetupOpts.yes {
+			// A direct trace is readable by anyone with its link, and the pre-push hook writes
+			// each link into refs/notes/beacon, which it pushes: anyone who can fetch the remote
+			// can open the sessions. So direct asks first too, not only public.
+			question, refusal := gitShareSessionsConsent(visibility)
 			if !shareIsTTY() || isCIEnvironment() {
-				return errors.New("public sharing lists every session linked to a pushed commit in Discover; pass --yes to set it up without a terminal to confirm")
+				return errors.New(refusal)
 			}
-			fmt.Fprint(cmd.ErrOrStderr(), "Share every session linked to a pushed commit publicly? Anyone can find and read them in Discover. [y/N] ")
+			fmt.Fprint(cmd.ErrOrStderr(), question)
 			if !confirmNo(shareStdin) {
 				return errors.New("nothing was changed")
 			}
@@ -417,6 +433,6 @@ func init() {
 	gitSetupCmd.Flags().BoolVar(&gitSetupOpts.allowHooksPath, "hooks-path", false, "Install into core.hooksPath's directory when it is set")
 	gitSetupCmd.Flags().BoolVar(&gitSetupOpts.shareSessions, "share-sessions", false, "Also share the sessions linked to pushed commits to beacon.sh during each git push, and note their links (implies --share-notes; --share-sessions=false turns it off)")
 	gitSetupCmd.Flags().StringVar(&gitSetupOpts.shareVisibility, "share-visibility", asymptoteobserve.ShareVisibilityDirect, "With --share-sessions, the visibility of new traces: direct (anyone with the link), private or public")
-	gitSetupCmd.Flags().BoolVar(&gitSetupOpts.yes, "yes", false, "With --share-visibility public, set it up without asking")
+	gitSetupCmd.Flags().BoolVar(&gitSetupOpts.yes, "yes", false, "With --share-sessions and a direct or public visibility, set it up without asking")
 	gitSetupCmd.Flags().BoolVar(&gitSetupOpts.shareNotes, "share-notes", false, "Share links with remotes: push them with each git push and fetch teammates' (--share-notes=false turns it off)")
 }

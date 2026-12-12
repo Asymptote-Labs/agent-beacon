@@ -52,6 +52,33 @@ func ParseHandoffMarker(text string) (HandoffInfo, bool) {
 	return HandoffInfo{SourceHarness: NormalizeHarnessName(match[1]), SourceSessionID: match[2]}, true
 }
 
+// HandoffLink is the session.handoff event a prompt whose text carries the handoff marker reports
+// beside itself, false when text carries none: what every session collector writes after such a
+// prompt, from the prompt's own event, so the link has the prompt's session, harness, time and
+// provenance and nothing the prompt said. Its id and action are the writer's to derive, as for any
+// new event.
+func HandoffLink(prompt Event, text string) (Event, bool) {
+	info, ok := ParseHandoffMarker(text)
+	if !ok {
+		return Event{}, false
+	}
+	link := CloneEvent(prompt)
+	link.Event.ID, link.Event.Action, link.Event.Category = "", "session.handoff", InferEventCategory("session.handoff")
+	link.Event.Fidelity = FidelityObserved
+	link.Severity = SeverityInfo
+	link.Message = "Session continued from a " + info.SourceHarness + " session"
+	link.Action, link.Prompt, link.Content, link.Raw = nil, nil, nil, nil
+	if link.GenAI != nil {
+		link.GenAI.Input, link.GenAI.Output, link.GenAI.Usage, link.GenAI.Tool = nil, nil, nil, nil
+		link.GenAI.SystemInstructions = nil
+		if *link.GenAI == (GenAIInfo{}) {
+			link.GenAI = nil
+		}
+	}
+	link.Handoff = &info
+	return link, true
+}
+
 // handoffMarkerPrefix opens every handoff marker; text without it holds none.
 const handoffMarkerPrefix = "[beacon-handoff "
 

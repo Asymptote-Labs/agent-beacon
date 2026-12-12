@@ -2,6 +2,7 @@ package pisession
 
 import (
 	"bytes"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,10 +25,8 @@ func TestCollectOncePrintsAndAdvancesCursor(t *testing.T) {
 	statePath := filepath.Join(dir, "state.json")
 	var out bytes.Buffer
 	summary, err := Runtime.CollectOnce(piformat.CollectOptions{
+		Options:     sessionsync.Options{StatePath: statePath, Print: true, Out: &out},
 		SessionsDir: sessions,
-		StatePath:   statePath,
-		Print:       true,
-		Out:         &out,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -41,10 +40,8 @@ func TestCollectOncePrintsAndAdvancesCursor(t *testing.T) {
 
 	out.Reset()
 	summary, err = Runtime.CollectOnce(piformat.CollectOptions{
+		Options:     sessionsync.Options{StatePath: statePath, Print: true, Out: &out},
 		SessionsDir: sessions,
-		StatePath:   statePath,
-		Print:       true,
-		Out:         &out,
 	})
 	if err != nil {
 		t.Fatal(err)

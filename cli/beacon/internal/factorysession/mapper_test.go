@@ -41,7 +41,7 @@ func TestMapSessionFactoryRecords(t *testing.T) {
 			t.Fatalf("collection_method = %q, want poll", item.Event.Harness.CollectionMethod)
 		}
 	}
-	want := []string{"session.started", "prompt.submitted", "agent.reasoning", "agent.message", "tool.invoked", "tool.completed", "session.compacted", "token.usage"}
+	want := []string{"session.started", "prompt.submitted", "agent.reasoning", "agent.message", "tool.invoked", "command.executed", "session.compacted", "token.usage"}
 	if !equalStrings(actions, want) {
 		t.Fatalf("actions = %#v, want %#v", actions, want)
 	}

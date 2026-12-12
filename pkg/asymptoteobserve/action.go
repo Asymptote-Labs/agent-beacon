@@ -119,6 +119,16 @@ func dualPhaseAction(action string) bool {
 	return toolPhase(action) == toolPhaseInvocation || strings.EqualFold(strings.TrimSpace(action), "mcp.tool_invoked")
 }
 
+// ToolCallAction reports whether action reports a phase of one tool call (actionPhases), and
+// whether that phase is the call's invocation: a report written before the call ran, which says
+// nothing of its outcome. A reader that asks which actions belong to a tool call asks this, so an
+// action a runtime's rules newly record a call under (file.created, file.deleted) is one wherever
+// it is asked.
+func ToolCallAction(action string) (call, invocation bool) {
+	rank := toolPhase(action)
+	return rank != 0, rank == toolPhaseInvocation
+}
+
 // phaseOf is the phase an event action reports, if it reports one.
 func phaseOf(action string) (actionPhase, bool) {
 	phase, ok := actionPhases[strings.ToLower(strings.TrimSpace(action))]
@@ -131,14 +141,118 @@ func approvalRequest(action string) bool {
 	return ok && phase == actionPhases["approval.requested"]
 }
 
-// replyActions report what a model request said. Its text and reasoning arrive in blocks or chunks
-// that all carry the request's id -- a Claude transcript writes one record per content block, a
-// Copilot reply streams in chunks -- so the request id names a report of them only where every
-// path reports a request's reply whole (actionContract.replies), and then as the reply, never as
-// the request's usage.
-var replyActions = map[string]bool{
-	"agent.message":   true,
-	"agent.reasoning": true,
+// actionClass is what an event action says of the event by itself: the event.category it implies
+// and the kind it is (EventKind), where the action alone decides that. kind is "" for an action
+// whose event is what its category and blocks say it is, and eventKindNoise for one that reports
+// nothing the agent did. alias marks a spelling no writer writes any more, which readers still
+// recognize in lines written before.
+type actionClass struct {
+	category string
+	kind     string
+	alias    bool
+}
+
+// eventKindNoise is the kind of an action that reports nothing the agent did: Beacon's own
+// telemetry and a runtime's status pings. No reader shows it as the agent's work, and EventKind
+// never returns it.
+const eventKindNoise = "noise"
+
+// actionClasses is the one table that says what an event action is -- its category and its kind --
+// beside actionPhases, which says which phase of an action it reports. Every writer's category is
+// read from it where the writer gave none (PrepareEventForWrite), and every reader's kind from it:
+// EventKind and the trace projection's type, the trace message builder (classifyTraceMessage),
+// the share projection (shareClass), and the actions ActionOf names as a request's reply
+// (replyAction). Its exact rows are matched first, then the action's family prefix
+// (actionFamilies), which no two families share.
+//
+// The reply spellings marked alias are what writers once wrote for the agent's answer, before
+// every writer wrote agent.message: OpenCode's hook (agent.response), the Copilot CLI's store
+// record name (assistant.message), netproxy's answer (agent.response.completed), and agent.plan.
+// Lines under them are the agent's reply to every reader, and no writer derives an action from
+// them: they keep the model-request naming they were written under.
+//
+// agent.response.completed is still written by OpenCode's hook, for the session completion that
+// carries the turn's usage; its row's category is that writer's, session, so EventKind reads a
+// completion with no text as the session's. netproxy's lines wrote their own category, agent, and
+// keep it.
+var actionClasses = map[string]actionClass{
+	"agent.message":            {category: "agent", kind: EventKindAgentMessage},
+	"agent.reasoning":          {category: "agent", kind: EventKindAgentReasoning},
+	"agent.response":           {category: "agent", kind: EventKindAgentMessage, alias: true},
+	"agent.response.completed": {category: "session", kind: EventKindAgentMessage, alias: true},
+	"agent.plan":               {category: "agent", kind: EventKindAgentMessage, alias: true},
+	"assistant.message":        {category: "agent", kind: EventKindAgentMessage, alias: true},
+	"agent.detected":           {kind: eventKindNoise},
+	"session.activity":         {category: "session", kind: eventKindNoise},
+	"session.idle":             {category: "session", kind: eventKindNoise},
+	"session.status":           {category: "session", kind: eventKindNoise},
+	"session.lock":             {category: "session", kind: eventKindNoise},
+	"mcp.tool_listed":          {category: "mcp", kind: eventKindNoise},
+}
+
+// actionFamilies are the action families by prefix: every action of a family not named in
+// actionClasses. The agent's own work comes first, then the session around it and what it cost,
+// then Beacon's own telemetry, which carries the category its writer names (inventory, health,
+// telemetry, validation) and is noise to every reader of the agent's work.
+var actionFamilies = []struct {
+	prefix string
+	class  actionClass
+}{
+	{"prompt.", actionClass{category: "prompt", kind: EventKindUserMessage}},
+	{"agent.", actionClass{category: "agent"}},
+	{"assistant.", actionClass{category: "agent"}},
+	{"tool.", actionClass{category: "tool", kind: EventKindTool}},
+	{"command.", actionClass{category: "command"}},
+	{"file.", actionClass{category: "file"}},
+	{"mcp.", actionClass{category: "mcp"}},
+	{"approval.", actionClass{category: "approval", kind: EventKindApproval}},
+	{"policy.", actionClass{category: "approval", kind: EventKindApproval}},
+	{"session.", actionClass{category: "session"}},
+	{"subagent.", actionClass{category: "session"}},
+	{"model.", actionClass{category: "session"}},
+	{"token.", actionClass{category: "metric"}},
+	{"cost.", actionClass{category: "metric"}},
+	{"metric.", actionClass{category: "metric"}},
+	{"endpoint.", actionClass{kind: eventKindNoise}},
+	{"telemetry.", actionClass{kind: eventKindNoise}},
+	{"inventory.", actionClass{kind: eventKindNoise}},
+	{"destination.", actionClass{kind: eventKindNoise}},
+	{"health.", actionClass{kind: eventKindNoise}},
+	{"validation.", actionClass{kind: eventKindNoise}},
+}
+
+// classOf is what action says of its event (actionClasses), matched with case and surrounding
+// space ignored; the zero class for an action the table does not know.
+func classOf(action string) actionClass {
+	action = strings.ToLower(strings.TrimSpace(action))
+	if class, ok := actionClasses[action]; ok {
+		return class
+	}
+	for _, family := range actionFamilies {
+		if strings.HasPrefix(action, family.prefix) {
+			return family.class
+		}
+	}
+	return actionClass{}
+}
+
+// InferEventCategory is the event.category action implies (actionClasses), or "" for an action the
+// table does not know. A writer that leaves the category empty gets this one when the line is
+// written (PrepareEventForWrite), and a reader fills an older line's empty category from it
+// (NormalizeTraceEvent), so one action has one category whichever path wrote it.
+func InferEventCategory(action string) string {
+	return classOf(action).category
+}
+
+// replyAction reports an action that reports what a model request said: its text or its
+// reasoning, under the spelling a writer writes today. Its text and reasoning arrive in blocks or
+// chunks that all carry the request's id -- a Claude transcript writes one record per content
+// block, a Copilot reply streams in chunks -- so the request id names a report of them only where
+// every path reports a request's reply whole (actionContract.replies), and then as the reply, never
+// as the request's usage.
+func replyAction(action string) bool {
+	class := classOf(action)
+	return !class.alias && (class.kind == EventKindAgentMessage || class.kind == EventKindAgentReasoning)
 }
 
 // ActionOf is the action event reports, or nil when it reports nothing a runtime identifier
@@ -202,7 +316,7 @@ func ActionOf(event Event) *ActionInfo {
 	if readOffTheWire(&event) {
 		return nil
 	}
-	if replyActions[strings.ToLower(action)] {
+	if replyAction(action) {
 		if !contract.replies || !strings.EqualFold(action, "agent.message") || event.GenAI == nil || event.GenAI.Response == nil {
 			return nil
 		}
@@ -342,6 +456,13 @@ func ActionOfMap(event map[string]interface{}) *ActionInfo {
 // duplicate check (endpointDedupeCandidate) name its call and its target from. Each identity is
 // then derived once, from the struct, however the event was held. Identifiers are read as
 // identifiers (IdentifierString); everything else as the trimmed text a line holds.
+func nestedString(root map[string]interface{}, keys ...string) string {
+	if value, ok := nestedValue(root, keys...).(string); ok {
+		return jsonFieldString(value)
+	}
+	return ""
+}
+
 func identityEvent(event map[string]interface{}) Event {
 	stub := Event{
 		Event:   EventInfo{Action: nestedString(event, "event", "action")},
@@ -403,39 +524,28 @@ func StampReplay(event *Event, origin string) {
 	}
 }
 
-// StampActionMap is StampAction for a map-built event.
-func StampActionMap(event map[string]interface{}) {
-	if event == nil {
-		return
-	}
-	if _, ok := event["action"]; ok {
-		return
-	}
-	if action := stampedAction(identityEvent(event)); action != nil {
-		event["action"] = map[string]interface{}{"id": action.ID, "kind": action.Kind}
-	}
-}
-
-// RederiveActionMap replaces event's action block with the one a writer derives from the event
-// itself, for a line whose sender is not trusted to name actions: a restricted-mode socket peer,
-// which could otherwise merge its report into an action another account's reports name. A replay
-// mark survives only when the session it names derives the action the block claimed, as
+// RederiveAction replaces event's action with the one a writer derives from the event itself, for
+// a line whose sender is not trusted to name actions: a restricted-mode socket peer, which could
+// otherwise merge its report into an action another account's reports name. A replay mark
+// survives only when the session it names derives the action the sent block claimed, as
 // StampReplay derives it -- what a session sync legitimately sends for a fork's copied record.
-func RederiveActionMap(event map[string]interface{}) {
+func RederiveAction(event *Event) {
 	if event == nil {
 		return
 	}
-	sent, _ := event["action"].(map[string]interface{})
-	delete(event, "action")
-	if origin := strings.TrimSpace(nestedString(sent, "replay_of")); origin != "" {
-		copied := identityEvent(event)
-		StampReplay(&copied, origin)
-		if a := copied.Action; a != nil && a.ID == strings.TrimSpace(nestedString(sent, "id")) {
-			event["action"] = map[string]interface{}{"id": a.ID, "kind": a.Kind, "replay_of": a.ReplayOf}
-			return
+	sent := event.Action
+	event.Action = nil
+	if sent != nil {
+		if origin := strings.TrimSpace(sent.ReplayOf); origin != "" {
+			copied := *event
+			StampReplay(&copied, origin)
+			if a := copied.Action; a != nil && a.ID == strings.TrimSpace(sent.ID) {
+				event.Action = a
+				return
+			}
 		}
 	}
-	StampActionMap(event)
+	StampAction(event)
 }
 
 // newAction names an action by its kind, runtime and account and the identifiers its contract

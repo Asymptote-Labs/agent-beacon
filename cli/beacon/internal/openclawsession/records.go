@@ -143,7 +143,7 @@ func recordsFromMessage(baseID string, timestamp int64, msg *Message, raw map[st
 			})
 		}
 	}
-	if msg.Usage != nil && hasUsage(msg.Usage) {
+	if msg.Usage != nil && msg.Usage.genAI() != nil {
 		records = append(records, Record{
 			NativeID:    baseID + ":usage",
 			TimestampMS: ts,
@@ -204,8 +204,10 @@ func isToolResultBlock(kind string) bool {
 	}
 }
 
-func hasUsage(usage *Usage) bool {
-	return usage.Input > 0 || usage.Output > 0 || usage.CacheRead > 0 || usage.CacheWrite > 0 || usage.Reasoning > 0 || usage.ReasoningTokens > 0
+// genAI is the usage's gen_ai.usage block (asymptoteobserve.NewUsage), nil when it reports nothing,
+// so whether a usage record exists and what its event carries are one decision.
+func (usage *Usage) genAI() *asymptoteobserve.GenAIUsageInfo {
+	return asymptoteobserve.NewUsage(usage.Input, usage.Output, usage.CacheRead, usage.CacheWrite, firstNonZero(usage.Reasoning, usage.ReasoningTokens), 0)
 }
 
 func parseArgs(value any) map[string]any {

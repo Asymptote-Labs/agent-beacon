@@ -117,14 +117,14 @@ func TestScanJudgesEachPhaseOnce(t *testing.T) {
 		}
 	})
 
-	t.Run("a call's invocation is judged as an invocation", func(t *testing.T) {
-		call := `"gen_ai":{"usage":{"cost_usd":24.0},"tool":{"call":{"id":"toolu_C"}}}`
+	t.Run("a model request is judged once, and a session's total cost not at all", func(t *testing.T) {
 		found := scanReports(t,
-			report(t, line("00", "c0", "tool.invoked", "observed", "hook", "s1", `"tool":{"name":"Bash"},"command":{"command":"ls"},`+call)),
-			report(t, line("01", "c1", "command.executed", "observed", "hook", "s1", `"command":{"command":"ls","exit_code":0},"gen_ai":{"tool":{"call":{"id":"toolu_C"}}}`)),
-			report(t, line("02", "c2", "command.executed", "observed", "poll", "s1", `"command":{"command":"ls","exit_code":1},"gen_ai":{"tool":{"call":{"id":"toolu_C"}}}`)))
+			report(t, line("00", "c0", "session.activity", "observed", "otlp", "s1", `"gen_ai":{"response":{"id":"req_C"},"usage":{"input_tokens":900000,"cost_usd":24.0}}`)),
+			report(t, line("01", "c1", "token.usage", "observed", "poll", "s1", `"gen_ai":{"response":{"id":"req_C"},"usage":{"input_tokens":900000}}`)),
+			report(t, `{"timestamp":"2026-06-13T10:00:09Z","event":{"id":"c2","action":"token.usage","fidelity":"observed"},`+
+				`"harness":{"name":"copilot_cli","collection_method":"poll"},"session":{"id":"s2"},"gen_ai":{"usage":{"cost_usd":31.0}}}`))
 		if n := len(found["excessive-single-call-cost"]); n != 1 {
-			t.Fatalf("excessive-single-call-cost fired %d times, want once", n)
+			t.Fatalf("excessive-single-call-cost fired %d times, want once for the request", n)
 		}
 	})
 

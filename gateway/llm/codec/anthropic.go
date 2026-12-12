@@ -846,7 +846,7 @@ type anthropicEvent = struct {
 	Error *apiError       `json:"error"`
 }
 
-// anthropicLenientEvent is a delta event as decodeOptions read it: names in any letter case,
+// anthropicLenientEvent is a delta event as jsonscan.DecodeOptions read it: names in any letter case,
 // every value of a repeated member kept (anthropicLenientDelta).
 type anthropicLenientEvent struct {
 	Type  string `json:"type"`
@@ -1036,7 +1036,7 @@ events:
 	return unread.record(resp), nil
 }
 
-// anthropicLenientDelta appends what decodeOptions, which match names in any letter case and
+// anthropicLenientDelta appends what jsonscan.DecodeOptions, which match names in any letter case and
 // keep every value of a repeated member, read in a delta event beyond what exactOptions read
 // (e): its text as text parts of their own.
 func anthropicLenientDelta(extra []llm.Part, data []byte, e *anthropicEvent) []llm.Part {

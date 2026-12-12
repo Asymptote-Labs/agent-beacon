@@ -107,14 +107,18 @@ schema carries two ordering fields.
 | Field | Meaning |
 |-------|---------|
 | `timestamp` | The cross-source ordering key. Both capture paths stamp it from the same clock at nanosecond precision and at a fixed width, so two UTC timestamps compare the same way as strings and as instants. |
-| `sequence` | Optional. The emitting writer's monotonic emission counter for the event, starting at 1; absent means unsequenced. It breaks ties between events that share a timestamp. |
+| `sequence` | Optional. The order the emitting writer gives the event among events that share a timestamp, starting at 1; absent means unsequenced. It breaks ties between events that share a timestamp. |
 
 `sequence` numbers one writer's stream, not the log as a whole. The hook adapter runs as a
 fresh short-lived process per hook and the collector exporter runs as one long-lived export
-loop, so neither can see the other's counter, and a hook event numbered 1 may well have
-happened after an exporter event numbered 900. Order by `timestamp` first and use
-`sequence` only to separate events that tie on it, most often the datapoints of a single
-metric export, which all carry that export's collection instant.
+loop, each counting its own emissions, so neither can see the other's counter, and a hook event
+numbered 1 may well have happened after an exporter event numbered 900. Session sync numbers an
+event by the position of the store record it was read from, with its place in that record
+beneath it, so the events of one session's records keep the store's order and a record read
+again numbers its events as before; those numbers are large and not consecutive. Order by
+`timestamp` first and use `sequence` only to separate events that tie on it, most often the
+datapoints of a single metric export, which all carry that export's collection instant, or the
+events read from one store record.
 
 Do not order events by their position in the log. Append order is not emission order: a
 hook writes synchronously the moment it intercepts a tool call, while the exporter writes

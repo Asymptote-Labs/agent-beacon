@@ -11,7 +11,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-// applyPromptID records which user prompt a hook event belongs to, as prompt.id.
+// payloadPromptID is the id of the user prompt platform's payload input belongs to, or "".
 //
 // The runtime's own identifier is read from the payload's top level through the shared alias list,
 // so Cursor's generation_id and Codex's and Muse Code's turn_id land in the one field the collector
@@ -24,26 +24,12 @@ import (
 // Claude Code's hook payloads carry prompt_id only from 2.1.196, but every version carries the
 // transcript path, and Claude Code writes the prompt's id into that transcript; see
 // claudeTranscriptPromptID.
-//
-// Every event a payload produces gets the id -- a tool call and the file edits it caused belong to
-// the same prompt -- and an id a mapper already set is left alone.
-func applyPromptID(fields, input map[string]interface{}, platform string) {
-	if fields == nil || input == nil {
-		return
-	}
-	if prompt, ok := fields["prompt"].(map[string]interface{}); ok {
-		if id, _ := prompt["id"].(string); strings.TrimSpace(id) != "" {
-			return
-		}
-	}
+func payloadPromptID(input map[string]interface{}, platform string) string {
 	id := asymptoteobserve.PromptIDFromEnvelope(platform, input)
 	if id == "" && platform == "claude" && claudeTurnScopedHook(input) {
 		id = claudeTranscriptPromptID(resolveTranscriptPath(input, platform))
 	}
-	if id == "" {
-		return
-	}
-	fields["prompt"] = mergeNested(fields["prompt"], map[string]interface{}{"id": id})
+	return id
 }
 
 // claudeTurnScopedHook reports whether a Claude Code hook fires inside a prompt's turn, after the

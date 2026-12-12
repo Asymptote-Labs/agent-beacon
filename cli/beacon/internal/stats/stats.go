@@ -181,7 +181,7 @@ func summarizeWithContexts(events, tokenContexts []schema.Event, period Period, 
 			days[date][session] = struct{}{}
 		}
 
-		if action != "tool.completed" || !asymptoteobserve.PayloadlessTurnEnd(event) {
+		if action != "tool.completed" || !asymptoteobserve.IsPayloadlessTurnEnd(event) {
 			toolReports = append(toolReports, event)
 		}
 		switch action {

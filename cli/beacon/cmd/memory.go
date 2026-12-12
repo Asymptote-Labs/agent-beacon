@@ -28,6 +28,7 @@ var memoryOpts struct {
 	limit        int
 	page         int
 	query        string
+	match        string
 	harness      string
 	traceID      string
 	since        string
@@ -53,6 +54,8 @@ var memoryOpts struct {
 	bodyFile     string
 	applies      string
 	tags         []string
+	history      bool
+	updates      string
 }
 
 var memoryCmd = &cobra.Command{
@@ -73,6 +76,21 @@ var memoryShowCmd = &cobra.Command{
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE:         runMemoryShow,
+}
+
+var memoryEditCmd = &cobra.Command{
+	Use:   "edit <memory-id>",
+	Short: "Edit an approved memory, keeping the previous text as an earlier version",
+	Long: `Edit an approved memory by writing its next version.
+
+The new version keeps the memory's lineage and candidate, takes the next version
+number, and becomes the one list, search, MCP and skills read; the version it
+replaces is kept and shown by "memory show --history". Fields you do not pass keep
+their current value, and --tag replaces the current tags. Only the latest version
+of a memory that is not retired can be edited.`,
+	Args:         cobra.ExactArgs(1),
+	SilenceUsage: true,
+	RunE:         runMemoryEdit,
 }
 
 var memoryRetireCmd = &cobra.Command{
@@ -179,7 +197,8 @@ var memorySkillsListCmd = &cobra.Command{
 .agents/skills, with the memory each came from and a status:
 
   current     re-rendering the memory gives the installed file
-  stale       the memory exists but the file differs; reinstall with skills install --force
+  stale       the memory exists but the file differs, or the memory was edited since;
+              reinstall with skills install --force
   superseded  the memory was superseded; the replacement and how to install it are named
   missing     the memory is not in this machine's memory store, such as a teammate's install
 
@@ -225,6 +244,7 @@ func init() {
 	rootCmd.AddCommand(memoryCmd)
 	memoryCmd.AddCommand(memoryListCmd)
 	memoryCmd.AddCommand(memoryShowCmd)
+	memoryCmd.AddCommand(memoryEditCmd)
 	memoryCmd.AddCommand(memoryRetireCmd)
 	memoryCmd.AddCommand(memoryEvaluationsCmd)
 	memoryCmd.AddCommand(memoryCandidatesCmd)
@@ -242,7 +262,7 @@ func init() {
 	memorySkillsCmd.AddCommand(memorySkillsInstallCmd)
 	memorySkillsCmd.AddCommand(memorySkillsListCmd)
 
-	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryRetireCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
+	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryEditCmd, memoryRetireCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
 		c.Flags().BoolVar(&memoryOpts.userMode, "user", true, "Use per-user endpoint paths")
 		c.Flags().BoolVar(&memoryOpts.systemMode, "system", false, "Use system endpoint paths")
 		c.Flags().StringVar(&memoryOpts.logPath, "log-path", "", "Runtime JSONL log path")
@@ -266,6 +286,7 @@ func init() {
 	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter candidates by memory kind: "+strings.Join(learning.MemoryKinds, ", "))
 	memoryListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter approved memory by kind: "+strings.Join(learning.MemoryKinds, ", "))
 	memoryListCmd.Flags().StringSliceVar(&memoryOpts.tags, "tag", nil, "Filter approved memory by tag; repeat or comma-separate to require every tag")
+	memoryListCmd.Flags().StringVar(&memoryOpts.match, "match", learning.MatchAny, "Memory query matching: any (ranked) or all (legacy substring)")
 	memoryEvaluationsListCmd.Flags().StringVar(&memoryOpts.status, "status", "", "Filter evaluations by status: "+strings.Join(learning.EvaluationStatuses, ", "))
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.title, "title", "", "Title for the approved memory (defaults to the candidate title)")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.body, "body", "", "Lesson text for the approved memory (defaults to the candidate body)")
@@ -273,11 +294,20 @@ func init() {
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.applies, "applicability", "", "When the memory applies, such as \"when package smoke fails on macOS\"")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Memory kind: workflow, correction, debugging_pattern, gotcha, or convention")
 	memoryCandidatesApproveCmd.Flags().StringSliceVar(&memoryOpts.tags, "tag", nil, "Tag for the approved memory; repeat or comma-separate (replaces the candidate tags)")
+	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.updates, "updates", "", "Approve the candidate as the next version of this approved memory instead of as a separate memory")
 	for _, c := range []*cobra.Command{memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd} {
 		c.Flags().StringVar(&memoryOpts.reason, "reason", "", "Review reason recorded with the candidate")
 	}
 	memoryCandidatesSupersedeCmd.Flags().StringVar(&memoryOpts.replacement, "replacement", "", "Approved memory ID that supersedes this candidate")
 	memoryRetireCmd.Flags().StringVar(&memoryOpts.reason, "reason", "", "Reason the memory was retired")
+	memoryEditCmd.Flags().StringVar(&memoryOpts.title, "title", "", "New title (defaults to the current title)")
+	memoryEditCmd.Flags().StringVar(&memoryOpts.body, "body", "", "New lesson text (defaults to the current body)")
+	memoryEditCmd.Flags().StringVar(&memoryOpts.bodyFile, "body-file", "", "Read the new lesson text from a file, or - for stdin")
+	memoryEditCmd.Flags().StringVar(&memoryOpts.applies, "applicability", "", "When the memory applies, such as \"when package smoke fails on macOS\"")
+	memoryEditCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Memory kind: workflow, correction, debugging_pattern, gotcha, or convention")
+	memoryEditCmd.Flags().StringSliceVar(&memoryOpts.tags, "tag", nil, "Tag for the memory; repeat or comma-separate (replaces the current tags)")
+	memoryEditCmd.Flags().StringVar(&memoryOpts.reason, "reason", "", "Why the memory was edited, recorded with the new version")
+	memoryShowCmd.Flags().BoolVar(&memoryOpts.history, "history", false, "Show every version of the memory, oldest first; the ID may name any version")
 	memorySkillsInstallCmd.Flags().BoolVar(&memoryOpts.force, "force", false, "Overwrite an existing generated skill")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.harness, "harness", "", "Filter traces by harness")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.traceID, "trace", "", "Evaluate a single trace ID")
@@ -305,6 +335,7 @@ func runMemoryList(cmd *cobra.Command, args []string) error {
 	}
 	query.Kind = memoryOpts.kind
 	query.Tags = memoryOpts.tags
+	query.Match = memoryOpts.match
 	memories, err := memoryStore().ListMemories(query)
 	if err != nil {
 		return err
@@ -327,7 +358,71 @@ func runMemoryList(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// memoryHistoryResult is memory show --history: every version of one memory, oldest first.
+type memoryHistoryResult struct {
+	LineageID string                              `json:"lineage_id"`
+	LatestID  string                              `json:"latest_id"`
+	Versions  []asymptoteobserve.LearningMemoryV1 `json:"versions"`
+}
+
+func runMemoryShowHistory(cmd *cobra.Command, id string) error {
+	versions, ok, err := memoryStore().MemoryHistory(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("memory not found: %s", id)
+	}
+	lineageID, _ := asymptoteobserve.LearningMemoryLineage(versions[0])
+	result := memoryHistoryResult{LineageID: lineageID, Versions: versions}
+	for _, version := range versions {
+		if version.SupersededBy == "" {
+			result.LatestID = version.ID
+		}
+	}
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Lineage %s\n", lineageID)
+	for _, version := range versions {
+		_, number := asymptoteobserve.LearningMemoryLineage(version)
+		state := "latest"
+		switch {
+		case version.RetiredAt != "":
+			state = "retired"
+		case version.SupersededBy != "":
+			state = "superseded by " + version.SupersededBy
+		}
+		fmt.Fprintf(out, "\nv%d\t%s\t%s\t%s\n", number, version.ID, version.CreatedAt, state)
+		fmt.Fprintln(out, version.Title)
+		if version.EditReason != "" {
+			fmt.Fprintln(out, "Reason "+version.EditReason)
+		}
+	}
+	return nil
+}
+
+func runMemoryEdit(cmd *cobra.Command, args []string) error {
+	edits, err := memoryApprovalEdits(cmd)
+	if err != nil {
+		return err
+	}
+	memory, err := learning.EditMemory(memoryStore(), args[0], memoryOpts.reason, edits)
+	if err != nil {
+		return err
+	}
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Edited %s as version %d: %s\n", memory.PreviousVersionID, memory.Version, memory.ID)
+	return nil
+}
+
 func runMemoryShow(cmd *cobra.Command, args []string) error {
+	if memoryOpts.history {
+		return runMemoryShowHistory(cmd, args[0])
+	}
 	memory, ok, err := memoryStore().GetMemory(args[0])
 	if err != nil {
 		return err
@@ -520,17 +615,46 @@ func runMemoryCandidatesList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	candidates, err := memoryStore().ListCandidates(query)
+	store := memoryStore()
+	candidates, err := store.ListCandidates(query)
+	if err != nil {
+		return err
+	}
+	flagged, err := learning.FlagLikelyUpdates(store, candidates)
 	if err != nil {
 		return err
 	}
 	if memoryOpts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(candidates)
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(flagged)
 	}
-	for _, candidate := range candidates {
+	for _, candidate := range flagged {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", candidate.ID, candidate.State, candidate.Kind, candidate.Title)
+		printLikelyUpdates(cmd, candidate)
 	}
 	return nil
+}
+
+// printLikelyUpdates names the approved memories a candidate looks like an update of, each with
+// the approve command that writes the candidate as that memory's next version.
+func printLikelyUpdates(cmd *cobra.Command, candidate learning.FlaggedCandidate) {
+	for _, update := range candidate.LikelyUpdates {
+		reasons := strings.ReplaceAll(strings.Join(update.Reasons, ", "), "_", " ")
+		fmt.Fprintf(cmd.OutOrStdout(), "  likely update of %s (%s): %s\n", update.MemoryID, reasons,
+			memoryApproveUpdateCommand(candidate.ID, update.MemoryID))
+	}
+}
+
+// memoryApproveUpdateCommand is the approve command that writes a candidate as the next version
+// of a memory, naming the memory store the candidate was read from.
+func memoryApproveUpdateCommand(candidateID, memoryID string) string {
+	args := []string{"beacon", "memory", "candidates", "approve", candidateID, "--updates", memoryID}
+	if !memoryUserMode() {
+		args = append(args, "--system")
+	}
+	if strings.TrimSpace(memoryOpts.logPath) != "" {
+		args = append(args, "--log-path", memoryOpts.logPath)
+	}
+	return shellCommand(args...)
 }
 
 func runMemoryCandidatesShow(cmd *cobra.Command, args []string) error {
@@ -541,10 +665,18 @@ func runMemoryCandidatesShow(cmd *cobra.Command, args []string) error {
 	if !ok {
 		return fmt.Errorf("candidate not found: %s", args[0])
 	}
+	flagged, err := learning.FlagLikelyUpdates(memoryStore(), []asymptoteobserve.LearningCandidateV1{candidate})
+	if err != nil {
+		return err
+	}
 	if memoryOpts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(candidate)
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(flagged[0])
 	}
 	printCandidate(cmd, candidate)
+	if len(flagged[0].LikelyUpdates) > 0 {
+		fmt.Fprintln(cmd.OutOrStdout())
+		printLikelyUpdates(cmd, flagged[0])
+	}
 	return nil
 }
 
@@ -587,12 +719,24 @@ func runMemoryCandidatesApprove(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	candidate, memory, err := learning.ApproveCandidateWithEdits(memoryStore(), args[0], memoryOpts.reason, edits)
+	var (
+		candidate asymptoteobserve.LearningCandidateV1
+		memory    asymptoteobserve.LearningMemoryV1
+	)
+	if strings.TrimSpace(memoryOpts.updates) != "" {
+		candidate, memory, err = learning.ApproveCandidateAsUpdate(memoryStore(), args[0], strings.TrimSpace(memoryOpts.updates), memoryOpts.reason, edits)
+	} else {
+		candidate, memory, err = learning.ApproveCandidateWithEdits(memoryStore(), args[0], memoryOpts.reason, edits)
+	}
 	if err != nil {
 		return err
 	}
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]interface{}{"candidate": candidate, "memory": memory})
+	}
+	if memory.PreviousVersionID != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Approved %s as version %d of %s: %s\n", candidate.ID, memory.Version, memory.PreviousVersionID, memory.ID)
+		return nil
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Approved %s as memory %s\n", candidate.ID, memory.ID)
 	return nil
@@ -711,6 +855,9 @@ func runMemorySkillsList(cmd *cobra.Command, args []string) error {
 		switch skill.Status {
 		case learning.SkillStatusStale:
 			reinstall := memorySkillsReinstallCommand(skill.CandidateID, projectPath)
+			if skill.LatestMemoryID != "" {
+				fmt.Fprintf(&b, "  a newer version of the memory exists: %s\n", skill.LatestMemoryID)
+			}
 			if skill.ExpectedSlug != "" {
 				fmt.Fprintf(&b, "  skills install writes this memory to %s, not %s: remove %s, then run: %s\n",
 					filepath.Join(".agents", "skills", skill.ExpectedSlug), filepath.Dir(path), filepath.Dir(path), reinstall)

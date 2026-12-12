@@ -296,11 +296,11 @@ func TestOmpMCPNameAloneNamesNoServer(t *testing.T) {
 		if len(events) != 1 {
 			t.Fatalf("%s produced %d events, want 1", payload["type"], len(events))
 		}
-		if mcp, ok := events[0].fields["mcp"]; ok {
-			t.Fatalf("%s guessed an mcp block from the tool name: %v", payload["type"], mcp)
+		if mcp := events[0].event.MCP; mcp != nil {
+			t.Fatalf("%s guessed an mcp block from the tool name: %+v", payload["type"], mcp)
 		}
-		if tool, _ := events[0].fields["tool"].(map[string]interface{}); tool["name"] != "mcp__beacon_managed_beacon_lookup" {
-			t.Fatalf("%s tool = %v, want the tool name kept", payload["type"], tool)
+		if tool := events[0].event.Tool; tool == nil || tool.Name != "mcp__beacon_managed_beacon_lookup" {
+			t.Fatalf("%s tool = %+v, want the tool name kept", payload["type"], tool)
 		}
 	}
 }
@@ -317,8 +317,8 @@ func TestOmpNonMCPToolsHaveNoMCPBlock(t *testing.T) {
 			if len(events) != 1 {
 				t.Fatalf("produced %d events, want 1", len(events))
 			}
-			if _, ok := events[0].fields["mcp"]; ok {
-				t.Fatalf("%s grew an mcp block: %v", tool, events[0].fields["mcp"])
+			if mcp := events[0].event.MCP; mcp != nil {
+				t.Fatalf("%s grew an mcp block: %+v", tool, mcp)
 			}
 			if events[0].action == "mcp.tool_invoked" {
 				t.Fatalf("%s was recorded as MCP activity", tool)

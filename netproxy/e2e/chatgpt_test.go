@@ -73,7 +73,7 @@ func TestAChatGPTTurnBecomesBeaconEvents(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				out.mu.Lock()
-				done := strings.Contains(out.b.String(), "agent.response.completed")
+				done := strings.Contains(out.b.String(), "agent.message")
 				out.mu.Unlock()
 				if done || time.Now().After(deadline) {
 					break
@@ -111,14 +111,14 @@ func TestAChatGPTTurnBecomesBeaconEvents(t *testing.T) {
 					if ev.Tool == nil || ev.Tool.Name != "web_search" || ev.GenAI.Tool.Call.Arguments == nil {
 						t.Errorf("tool %+v %+v", ev.Tool, ev.GenAI.Tool)
 					}
-				case "agent.response.completed":
+				case "agent.message":
 					b, _ := json.Marshal(ev.GenAI.Output)
 					if !strings.Contains(string(b), turn.Answer) {
 						t.Errorf("answer %s", b)
 					}
 				}
 			}
-			if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,tool.invoked,agent.response.completed" {
+			if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,tool.invoked,agent.message" {
 				t.Fatalf("events %v", actions)
 			}
 		})

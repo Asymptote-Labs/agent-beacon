@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverOmp reports whether Oh My Pi is present and whether Beacon is observing it.
@@ -15,7 +16,7 @@ import (
 // what Beacon installs is one extension file, and what this function reports is the state of that
 // file.
 func DiscoverOmp() Harness {
-	h := Harness{Name: "omp", DisplayName: "Oh My Pi", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessOMP, "plugin")
 	detectExecutable(&h, "omp")
 
 	// A missing home directory leaves the config path empty rather than resolving to a relative

@@ -94,6 +94,7 @@ type Adapter struct {
 	owners   map[string]map[*turn]bool // streams delivering a conversation's current turn
 	handoffs map[string]parked
 	cutoffs  map[string]parked
+	waiting  map[string]*turn        // resumes that came before their send stream parked
 	recorded map[string]recordedTurn // by turn key
 }
 
@@ -114,6 +115,7 @@ func New(cfg Config) *Adapter {
 		owners:   map[string]map[*turn]bool{},
 		handoffs: map[string]parked{},
 		cutoffs:  map[string]parked{},
+		waiting:  map[string]*turn{},
 		recorded: map[string]recordedTurn{},
 	}
 	if a.policy == nil {
@@ -184,8 +186,15 @@ type turn struct {
 	snapshot  []map[string]any // a snapshot's answer messages, when one finished the turn
 	completed bool
 
-	resume    bool
-	adopted   bool
+	resume  bool
+	adopted bool
+	// awaits are the send streams that were still being read when this resume arrived, before
+	// any had parked: the browser reads the handoff as soon as it is relayed, while the stream
+	// decodes on a goroutine of its own. One of them may yet park, and this resume take it over.
+	awaits    map[*turn]bool
+	offset    float64
+	early     []stream.Event // the events read while awaiting, applied once it adopts
+	ended     bool
 	handedOff bool
 	owning    bool
 	held      bool
@@ -288,6 +297,8 @@ func (f *streamFlow) read(body []byte) bool {
 			}
 			if t.adopted {
 				a.own(t)
+			} else if t.conv != "" {
+				a.await(t, offset)
 			}
 			return nil
 		})
@@ -407,6 +418,10 @@ func (a *Adapter) handle(t *turn, e stream.Event) pending {
 	if len(data) == 0 || t.reported || t.claimed {
 		return nil
 	}
+	if t.awaits != nil {
+		t.early = append(t.early, stream.Event{Name: e.Name, Data: append([]byte(nil), e.Data...)})
+		return nil
+	}
 	if string(data) == "[DONE]" {
 		if !t.handedOff {
 			t.completed = true
@@ -441,6 +456,7 @@ func (a *Adapter) typed(t *turn, typ string, obj map[string]any) pending {
 			t.handedOff = true
 			a.disown(t)
 			a.park(a.handoffs, t)
+			return a.wake(a.handoffs, t)
 		}
 	case "resume_conversation_token", "input_message", "conversation_detail_metadata":
 		if t.conv == "" {
@@ -478,6 +494,10 @@ func (a *Adapter) finish(t *turn) pending {
 	if t.claimed || t.reported {
 		return nil
 	}
+	if t.awaits != nil {
+		t.ended = true // finished once it adopts, or not at all
+		return nil
+	}
 	out := a.sendPrompt(t)
 	switch {
 	case t.completed:
@@ -488,10 +508,65 @@ func (a *Adapter) finish(t *turn) pending {
 		// Cut off (most often a background tab returning): a resume or a snapshot may finish it.
 		t.held = true
 		a.park(a.cutoffs, t)
+		out = append(out, a.wake(a.cutoffs, t)...)
 	default:
 		return out
 	}
 	a.after(holdFor, func() { a.release(t) })
+	return out
+}
+
+// await keeps a resume that found nothing parked, when a send stream of its conversation is still
+// being read and may yet park, for holdFor. Called with a.mu held.
+func (a *Adapter) await(t *turn, offset float64) {
+	var sends map[*turn]bool
+	for o := range a.owners[t.key()] {
+		if !o.resume {
+			if sends == nil {
+				sends = map[*turn]bool{}
+			}
+			sends[o] = true
+		}
+	}
+	if sends == nil {
+		return
+	}
+	if w := a.waiting[t.key()]; w != nil {
+		w.awaits, w.early = nil, nil
+	}
+	t.awaits, t.offset = sends, offset
+	a.waiting[t.key()] = t
+	a.after(holdFor, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.waiting[t.key()] == t {
+			delete(a.waiting, t.key())
+		}
+		t.awaits, t.early = nil, nil
+	})
+}
+
+// wake lets a resume awaiting the send stream just parked in m take it over, applying the events it
+// read meanwhile and finishing it when it has ended. Called with a.mu held.
+func (a *Adapter) wake(m map[string]parked, from *turn) pending {
+	w := a.waiting[from.key()]
+	if w == nil || !w.awaits[from] || a.take(m, from.key(), nil) != from {
+		return nil
+	}
+	delete(a.waiting, w.key())
+	early := w.early
+	w.awaits, w.early = nil, nil
+	w.adopt(from, w.offset > 0)
+	var out pending
+	if !w.ended {
+		a.own(w)
+	}
+	for _, e := range early {
+		out = append(out, a.handle(w, e)...)
+	}
+	if w.ended {
+		out = append(out, a.finish(w)...)
+	}
 	return out
 }
 

@@ -9,11 +9,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
-	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type tokenUsageOptions struct {
@@ -132,15 +130,6 @@ func tokenUsagePricer(userMode bool, explicit string) (*pricing.Pricer, error) {
 // them would find every runtime covered and prove nothing. The window is what a reader is
 // actually asking about.
 func runTokenCoverage(cmd *cobra.Command, logPath string, query dashboard.EventQuery) error {
-	// The harness scope is applied here rather than handed to the event reader, so that both
-	// halves of the join -- the events and the installed list below -- are filtered on the
-	// canonical name by the same code.
-	//
-	// matchesQuery now normalizes too, so passing the scope through would also work. Keeping it
-	// explicit is deliberate: this join is only correct while both sides agree on what a harness
-	// name is, and an asymmetry between them is what reported a runtime that had spent tokens as
-	// inactive. That should not rest on the filter semantics of a function shared with the
-	// dashboard API, which can reasonably change for its own reasons.
 	events, _, err := dashboard.ReadTokenEventsAppendOrder(logPath, dashboard.EventQuery{
 		Since: query.Since,
 		Until: query.Until,
@@ -148,45 +137,7 @@ func runTokenCoverage(cmd *cobra.Command, logPath string, query dashboard.EventQ
 	if err != nil {
 		return err
 	}
-	want := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(query.Harness))
-	if want != "" {
-		scopedEvents := events[:0]
-		for _, event := range events {
-			if strings.EqualFold(asymptoteobserve.EventHarness(&event), want) {
-				scopedEvents = append(scopedEvents, event)
-			}
-		}
-		events = scopedEvents
-	}
-	// Installed runtimes come from the config scanner rather than from the log, because the whole
-	// question is which configured runtime is missing from the log. tokens.InstalledRuntimes keeps
-	// only the rows Beacon itself wired up; the scanner reports files a runtime might read, which
-	// is a different and much larger set.
-	configs := make([]tokens.InstalledConfig, 0)
-	for _, config := range endpointinventory.Scan(endpointinventory.Options{}).Configs {
-		configs = append(configs, tokens.InstalledConfig{
-			Runtime:       config.Runtime,
-			Path:          config.Path,
-			Kind:          config.ConfigKind,
-			BeaconManaged: config.BeaconManaged,
-			Exists:        config.Exists,
-		})
-	}
-	installed := tokens.InstalledRuntimes(configs)
-	// A harness scope narrows the events, so it has to narrow the installed list with them.
-	// Otherwise every other installed runtime has no events in the filtered set and is reported
-	// inactive -- which reads as "installed but unused this window" when the truth is only that
-	// the reader asked about a different runtime.
-	if want != "" {
-		kept := installed[:0]
-		for _, name := range installed {
-			if strings.EqualFold(asymptoteobserve.NormalizeHarnessName(name), want) {
-				kept = append(kept, name)
-			}
-		}
-		installed = kept
-	}
-	report := tokens.Coverage(events, installed)
+	report := dashboard.TokenCoverage(events, query.Harness)
 	out := cmd.OutOrStdout()
 	if tokenUsageOpts.jsonOutput {
 		encoder := json.NewEncoder(out)

@@ -18,7 +18,9 @@ async function fixture(page: Page) {
     const json = url.pathname === '/api/summary' ? {
       total_events: rows.length, active_sessions: rows.length,
       top_harnesses: counts('harness'), top_models: counts('model'), top_repositories: counts('repository'),
-    } : url.pathname === '/api/sessions' ? { sessions: rows } : url.pathname === '/api/events' ? { events: [] } : {};
+    } : url.pathname === '/api/sessions' ? { sessions: rows } : url.pathname === '/api/events' ? { events: [] }
+      // The status names every runtime as the registry does; the page labels runtimes from it.
+      : url.pathname === '/api/status' ? { harness_names: { codex_cli: 'Codex CLI', claude_code: 'Claude Code' } } : {};
     await route.fulfill({ json });
   });
   return requests;

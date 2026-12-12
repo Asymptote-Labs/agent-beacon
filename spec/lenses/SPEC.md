@@ -114,22 +114,31 @@ trace view uses. Its main parts:
   `content`, `tool`, `command`, `file`, `mcp`, `approval`, `policy`, `error`,
   `model`, `usage`, `tool_call_id`, `prompt_id` (the turn the event belongs to,
   where the runtime names one) and `trace` (span IDs). `error.type` is set
-  when the runtime reported the action as failed, which can happen on an event
-  whose `type` is not `error` (a failed MCP call keeps type `mcp`). Every
-  `tool.failed` carries one: it is a `tool_result`, with `error.type`
+  on every event of a call that ended failed, which can happen on an event
+  whose `type` is not `error` (a failed MCP call keeps type `mcp`): read it,
+  not the action or the exit code, to tell a failure. Every `tool.failed`
+  carries one: it is a `tool_result`, with `error.type`
   `tool_execution_failed` when the runtime named no type of its own.
+- `approval.outcome` is how an approval was decided: `allowed`, `denied` or
+  `requested`, resolved from the runtime's decision word (`approval.decision`,
+  kept verbatim), the action, or an enforcing policy's deny. Every event that
+  records an approval carries it, a policy's block with no approval block of
+  its own included. Count decisions by it rather than by the decision word.
+- `file.written` is true when the event changed its file: a finished create,
+  modify, delete, rename or copy. A read, a call only proposed or approved,
+  and a call that failed name a file they did not change.
 - An event can also name the action it is part of: `action_id`, `action_kind`
   (`prompt`, `tool_call`, `approval`, `model_request`, `reply`) and `replay_of` (the
   session a forked or branched session copied it from). A call's invocation
   and its result name the same `action_id`, and so does every capture path's
-  report of it; where a runtime gives several calls one `tool_call_id`, each
-  call names its own. Join a call's events on `tool_call_id`, and tell apart
-  the calls under one by their `action_id` (`action_kind` `tool_call`); an
-  approval is an action of its own and gates the latest call under its
-  `tool_call_id`. `collection_methods` are the capture paths that reported the
-  event (`hook`, `plugin`, `otlp`, `gateway`, `poll`): an event merged from
-  several paths' reports names each, and `ended_at` is when the last of them
-  reported it, when that is later than `timestamp`.
+  report of it. `call_key` names the one tool call an event is part of within
+  its session: its invocation, its result and the approval that decides it
+  share it, and where a runtime gives several calls one `tool_call_id`, each
+  call has its own. Join a call's events on `call_key`; an event without one
+  names no call Beacon can tell apart. `collection_methods` are the capture
+  paths that reported the event (`hook`, `plugin`, `otlp`, `gateway`, `poll`):
+  an event merged from several paths' reports names each, and `ended_at` is
+  when the last of them reported it, when that is later than `timestamp`.
 - `type` is one of `user_message`, `agent_message`, `agent_reasoning`,
   `tool_call`, `tool_result`, `command`, `file`, `mcp`, `approval`,
   `token_usage`, `session`, `error` or `other`. The list may grow (see
@@ -339,3 +348,14 @@ warns on the features above.
 - `lenses/v1` (additive): `trace.events[].action_id`, `action_kind`,
   `replay_of`, `collection_methods` and `ended_at`. The built-in lenses tell
   apart the calls under one reused `tool_call_id` by their `action_id`.
+- `lenses/v1` (additive): `trace.events[].call_key`, the one tool call an event is
+  part of within its session (its call id and which call of that id it is): a
+  call's invocation, its result and the approval that decides it share it. And
+  `total_tokens` in every usage object: input, output, cache reads and cache
+  writes, each counted once. Read it rather than summing the fields.
+- `lenses/v1` (additive): `approval.outcome` (`allowed`, `denied`, `requested`)
+  on every event that records an approval, including a policy's block that
+  carries no approval block, and `file.written` on every file block. The
+  built-in lenses join a call's events on `call_key` and read these fields
+  rather than keeping decision tables, write-operation sets or failure rules
+  of their own.

@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
@@ -137,11 +136,26 @@ func RunScan(userMode bool, logPath, rulesDir, session, minSeverity string) (Fin
 // the log and its rotated archives, every capture path's, in append order, or, when session is
 // set, those of the sessions whose ID contains it (case-insensitive).
 func ReadScanEvents(logPath, session string) ([]asymptoteobserve.Event, error) {
+	return readScanEvents(logPath, session, false)
+}
+
+// ReadScanEventsWithFallbackIDs is ReadScanEvents with the same line-record fallback IDs that
+// lensFindings uses. It is for consumers whose evidence must cite an event even when an older
+// writer left event.id empty; the runtime log itself is not changed.
+func ReadScanEventsWithFallbackIDs(logPath, session string) ([]asymptoteobserve.Event, error) {
+	return readScanEvents(logPath, session, true)
+}
+
+func readScanEvents(logPath, session string, fallbackIDs bool) ([]asymptoteobserve.Event, error) {
 	query := strings.ToLower(strings.TrimSpace(session))
 	var events []asymptoteobserve.Event
-	err := StreamReports(logPath, func(e schema.Event) error {
+	_, err := scanRecords(logPath, func(record EventRecord) error {
+		e := record.Event
 		if query != "" && (e.Session == nil || !strings.Contains(strings.ToLower(e.Session.ID), query)) {
 			return nil
+		}
+		if fallbackIDs && e.Event.ID == "" {
+			e.Event.ID = record.ID
 		}
 		events = append(events, e)
 		return nil

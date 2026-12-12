@@ -1,6 +1,7 @@
 package beaconevent
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -288,7 +289,7 @@ func TestClaudeWebFetchInputIsRedactedAndCappedOnEveryPath(t *testing.T) {
 		t.Fatalf("processed marker %+v, direct marker %+v", processed.Content, direct.Content)
 	}
 	// The marker is the whole page's, as every other writer records a fetched page, not the copy's.
-	if want := asymptoteobserve.RetainedContent(page, asymptoteobserve.DefaultStringLimit); processed.Content.Hash != want.Hash || processed.Content.Bytes != want.Bytes {
+	if want := asymptoteobserve.ContentMarker(page); processed.Content.Hash != want.Hash || processed.Content.Bytes != want.Bytes {
 		t.Fatalf("content hash %s and %d bytes, want the whole page's %s and %d", processed.Content.Hash, processed.Content.Bytes, want.Hash, want.Bytes)
 	}
 	if c := processed.Content; len(c.Excerpts) != 1 || c.ExcerptScan == nil || !strings.Contains(c.Excerpts[0].Text, "SYSTEM OVERRIDE") || strings.Contains(c.Excerpts[0].Text, secret) {
@@ -333,4 +334,36 @@ func TestSanitizeClaudeAPIBodyRecordDropsOtherBodiesAndLeavesOtherRecords(t *tes
 	if value, _ := other.Attributes().Get("body"); value.Str() != "not an API body" {
 		t.Fatal("the processor changed a record that is not an API body")
 	}
+}
+
+// A sender can repeat an attribute on the wire, and pdata keeps every entry it decodes; the
+// processor removes every copy of the body, not only the first.
+func TestRepeatedBodyAttributesAreAllRemoved(t *testing.T) {
+	body, err := json.Marshal(map[string]interface{}{"messages": []interface{}{map[string]interface{}{"role": "user", "content": "Web page content:\n---\npage"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := plog.NewLogs()
+	record := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	claudeBodyRecord("api_request_body", claudeWebFetchApplyQuerySource, string(body)).CopyTo(record)
+	// A second copy, itself a request body, that only a removal of every entry takes out.
+	record.Attributes().PutStr("bodX", strings.Replace(string(body), "Web page", "Second page", 1))
+	raw, err := (&plog.ProtoMarshaler{}).MarshalLogs(logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := (&plog.ProtoUnmarshaler{}).UnmarshalLogs(bytes.ReplaceAll(raw, []byte("bodX"), []byte("body")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record = decoded.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	if SanitizeClaudeAPIBodyRecord(record, true, nil, nil) {
+		t.Fatal("the processor dropped the summarizer request")
+	}
+	record.Attributes().Range(func(k string, v pcommon.Value) bool {
+		if k == "body" {
+			t.Fatalf("the processor forwarded a copy of body: %.60q", v.AsString())
+		}
+		return true
+	})
 }

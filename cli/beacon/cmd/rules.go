@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -23,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
@@ -210,21 +210,13 @@ func checkRulesPullURL(u *neturl.URL) error {
 		}
 		return nil
 	case "http":
-		if isLoopbackHost(u.Hostname()) {
+		if asymptoteobserve.IsLoopbackHost(u.Hostname()) {
 			return nil
 		}
 		return fmt.Errorf("url must use https:// (plain http:// is accepted only for a loopback host such as 127.0.0.1)")
 	default:
 		return fmt.Errorf("url must start with https://")
 	}
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // rulesPullCheckRedirect refuses a redirect that leaves https, and any redirect to a

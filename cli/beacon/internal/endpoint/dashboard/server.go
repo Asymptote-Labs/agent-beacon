@@ -54,7 +54,19 @@ type StatusResponse struct {
 	Collector   interface{}                `json:"collector"`
 	Service     interface{}                `json:"service"`
 	Diagnostics interface{}                `json:"diagnostics"`
+	// HarnessNames is every runtime's display name by canonical name (asymptoteobserve.Harnesses),
+	// which the dashboard script labels every runtime with, so it keeps no names of its own.
+	HarnessNames map[string]string `json:"harness_names"`
 }
+
+// harnessDisplayNames is the registry's display name of every runtime, by canonical name.
+var harnessDisplayNames = func() map[string]string {
+	names := map[string]string{}
+	for _, h := range asymptoteobserve.Harnesses() {
+		names[h.Name] = h.DisplayName
+	}
+	return names
+}()
 
 // InventoryResponse is the richer agent inventory served to the dashboard's
 // dedicated Agent Inventory tab. It combines runtime telemetry detection
@@ -71,7 +83,10 @@ type InventoryResponse struct {
 }
 
 type HookStatus struct {
-	Target     string `json:"target"`
+	Target string `json:"target"`
+	// Runtime is the canonical name of the runtime the target installs for (NormalizeHarnessName
+	// of the install name), which the dashboard labels and filters rows by.
+	Runtime    string `json:"runtime"`
 	Status     string `json:"status"`
 	Installed  bool   `json:"installed"`
 	Path       string `json:"path,omitempty"`
@@ -122,14 +137,15 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		status := getEndpointStatus(requestedUserMode, requestedLogPath)
 		writeJSON(w, StatusResponse{
-			Version:     status.Version,
-			ConfigPath:  status.ConfigPath,
-			LogPath:     status.LogPath,
-			RuntimeLog:  runtimeLog,
-			Harnesses:   status.Harnesses,
-			Collector:   status.Collector,
-			Service:     status.Service,
-			Diagnostics: status.Diagnostics,
+			Version:      status.Version,
+			ConfigPath:   status.ConfigPath,
+			LogPath:      status.LogPath,
+			RuntimeLog:   runtimeLog,
+			Harnesses:    status.Harnesses,
+			Collector:    status.Collector,
+			Service:      status.Service,
+			Diagnostics:  status.Diagnostics,
+			HarnessNames: harnessDisplayNames,
 		})
 	})
 	mux.HandleFunc("/api/inventory", func(w http.ResponseWriter, r *http.Request) {
@@ -422,7 +438,7 @@ func Handler(opts Options) (http.Handler, error) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, buildTokenCoverage(events, query.Harness))
+		writeJSON(w, TokenCoverage(events, query.Harness))
 	})
 	mux.HandleFunc("/api/detections", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -578,27 +594,9 @@ func parseQuery(r *http.Request, fallbackLimit int) EventQuery {
 	if limit == 0 {
 		limit = fallbackLimit
 	}
-	query := EventQuery{
-		Limit:        limit,
-		Q:            q.Get("q"),
-		Harness:      q.Get("harness"),
-		Model:        q.Get("model"),
-		Action:       q.Get("action"),
-		Severity:     q.Get("severity"),
-		Category:     q.Get("category"),
-		Repository:   q.Get("repository"),
-		Session:      q.Get("session"),
-		Trace:        q.Get("trace"),
-		File:         q.Get("file"),
-		Command:      q.Get("command"),
-		MCP:          q.Get("mcp"),
-		Approval:     q.Get("approval"),
-		Outcome:      q.Get("outcome"),
-		Decision:     q.Get("decision"),
-		Policy:       q.Get("policy"),
-		Review:       q.Get("review"),
-		WazuhLevel:   q.Get("wazuh_level"),
-		SessionState: q.Get("session_state"),
+	query := EventQuery{Limit: limit, Q: q.Get("q")}
+	for _, filter := range EventFilters() {
+		filter.Set(&query, q.Get(filter.Name))
 	}
 	if since := q.Get("since"); since != "" {
 		if parsed, err := time.Parse(time.RFC3339, since); err == nil {
@@ -627,81 +625,23 @@ func tokenOptions(r *http.Request) tokens.Options {
 	return opts
 }
 
+// hookStatuses reports every hook target at user level, from the same table the CLI installs from,
+// so a runtime Beacon can install hooks for is never missing from the inventory view.
 func hookStatuses(logPath string, userMode bool) []HookStatus {
+	opts := endpointhooks.RuntimeOptions{Level: endpointhooks.LevelUser, LogPath: logPath, UserMode: userMode}
 	out := []HookStatus{}
-	add := func(target string, installed bool, path, binaryPath, message string) {
-		status := "not_installed"
-		if installed {
-			status = "configured"
-		}
+	for _, target := range endpointhooks.Targets() {
+		status := target.Status(opts)
 		out = append(out, HookStatus{
-			Target:     target,
-			Status:     status,
-			Installed:  installed,
-			Path:       path,
-			BinaryPath: binaryPath,
-			Message:    message,
+			Target:     target.Name,
+			Runtime:    asymptoteobserve.NormalizeHarnessName(target.Name),
+			Status:     status.State(),
+			Installed:  status.Installed,
+			Path:       status.Path,
+			BinaryPath: status.BinaryPath,
+			Message:    status.Message,
 		})
 	}
-	level := endpointhooks.LevelUser
-	antigravity := endpointhooks.AntigravityHookStatus(endpointhooks.AntigravityOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("antigravity", antigravity.Installed, antigravity.ConfigPath, antigravity.BinaryPath, antigravity.Message)
-	if antigravity.NeedsReinstall {
-		// Installed, so repair rewrites the block, but Antigravity does not run its legacy schema.
-		out[len(out)-1].Status = "needs_reinstall"
-	}
-	cline := endpointhooks.ClineHookStatus(endpointhooks.ClineOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("cline", cline.Installed, cline.PluginPath, cline.BinaryPath, cline.Message)
-	cursor := endpointhooks.CursorHookStatus(endpointhooks.CursorOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("cursor", cursor.Installed, cursor.HooksJSONPath, cursor.BinaryPath, cursor.Message)
-	devin := endpointhooks.DevinHookStatus(endpointhooks.DevinOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("devin-cli", devin.Installed, devin.ConfigPath, devin.BinaryPath, devin.Message)
-	devinDesktop := endpointhooks.DevinDesktopHookStatus(endpointhooks.DevinDesktopOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("devin-desktop", devinDesktop.Installed, devinDesktop.ConfigPath, devinDesktop.BinaryPath, devinDesktop.Message)
-	factory := endpointhooks.FactoryHookStatus(endpointhooks.FactoryOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("factory", factory.Installed, factory.SettingsPath, factory.BinaryPath, factory.Message)
-	grok := endpointhooks.GrokHookStatus(endpointhooks.GrokOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("grok", grok.Installed, grok.HooksPath, grok.BinaryPath, grok.Message)
-	hermes := endpointhooks.HermesHookStatus(endpointhooks.HermesOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("hermes", hermes.Installed, hermes.ConfigPath, hermes.BinaryPath, hermes.Message)
-	opencode := endpointhooks.OpenCodeHookStatus(endpointhooks.OpenCodeOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("opencode", opencode.Installed, opencode.PluginPath, opencode.BinaryPath, opencode.Message)
-	openhands := endpointhooks.OpenHandsHookStatus(endpointhooks.OpenHandsOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("openhands", openhands.Installed, openhands.HooksPath, openhands.BinaryPath, openhands.Message)
-	kiro := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("kiro", kiro.Installed, kiro.HooksPath, kiro.BinaryPath, kiro.Message)
-	goose := endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("goose", goose.Installed, goose.HooksPath, goose.BinaryPath, goose.Message)
-	if goose.Installed && goose.Disabled {
-		out[len(out)-1].Status = "disabled"
-	} else if goose.Installed && goose.ShadowedBy != "" && strings.Contains(goose.Message, "shadowed") {
-		out[len(out)-1].Status = "shadowed"
-	}
-	// The hooks file is the path reported, because it is the one a person would open. The patch
-	// file that mounts the bridge at it is not shown here -- this row carries one path -- and
-	// `beacon endpoint hooks status` reports both.
-	dsh := endpointhooks.DshHookStatus(endpointhooks.DshOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("dsh", dsh.Installed, dsh.HooksPath, dsh.BinaryPath, dsh.Message)
-	kimi := endpointhooks.KimiHookStatus(endpointhooks.KimiOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("kimi", kimi.Installed, kimi.HooksPath, kimi.BinaryPath, kimi.Message)
-	cortex := endpointhooks.CortexHookStatus(endpointhooks.CortexOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("cortex", cortex.Installed, cortex.HooksPath, cortex.BinaryPath, cortex.Message)
-	auggie := endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("auggie", auggie.Installed, auggie.SettingsPath, auggie.BinaryPath, auggie.Message)
-	crush := endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("crush", crush.Installed, crush.ConfigPath, crush.BinaryPath, crush.Message)
-	junie := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("junie", junie.Installed, junie.ConfigPath, junie.BinaryPath, junie.Message)
-	vibe := endpointhooks.VibeHookStatus(endpointhooks.VibeOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("vibe", vibe.Installed, vibe.HooksPath, vibe.BinaryPath, vibe.Message)
-	muse := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("muse", muse.Installed, muse.HooksPath, muse.BinaryPath, muse.Message)
-	qwen := endpointhooks.QwenHookStatus(endpointhooks.QwenOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("qwen", qwen.Installed, qwen.SettingsPath, qwen.BinaryPath, qwen.Message)
-	vscode := endpointhooks.VSCodeHookStatus(endpointhooks.VSCodeOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("vscode", vscode.Installed, vscode.HooksPath, vscode.BinaryPath, vscode.Message)
-	amp := endpointhooks.AmpHookStatus(endpointhooks.AmpOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("amp", amp.Installed, amp.PluginPath, amp.BinaryPath, amp.Message)
 	return out
 }
 
