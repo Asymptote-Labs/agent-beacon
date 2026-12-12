@@ -228,7 +228,8 @@ beacon memory candidates from-failures --since 2026-12-01T00:00:00Z
 
 The command assigns every phase of a session to the first repository or working
 directory that session reports, then groups failures by project and a redacted,
-normalized signature made from the executable, subcommand, and a representative error line.
+normalized signature made from the executable, a plain subcommand identifier,
+and a representative error line.
 Python tracebacks use their final error or exception line, while other failures use
 the first matching error line. Runner verbs include their target (`npm run build`),
 and known flag values are skipped when choosing the subcommand that distinguishes
@@ -241,8 +242,10 @@ Each failure must be followed in the same session by a successful command with t
 same executable and subcommand. Shell setup prefixes and trivial trailing statements
 such as `cd`, `env`, `echo`, and `exit` are skipped, so `cd /repo && npm test; echo ok`
 is grouped under `npm test`; a call made entirely of those statements is ignored. A
-shell's `-c`/`-lc` script is inspected as the command, while a shell script file that
-cannot be inspected keeps the shell and script operand as its identity. A
+shell's `-c`/`-lc` script is inspected as the command; an uninspectable `-c`/`-lc`
+script falls back to the shell executable only, while a script file operand such as
+`bash ./deploy.sh` has the identity `bash <path>`. Path-like operands are written as
+`<path>` rather than copied. A
 pipeline uses its head unless that head only feeds input (`cat input.sql | psql db`
 is `psql`). File edits and intervening successful, state-changing calls become the
 draft resolution only after their phase finishes successfully; failed calls, pre-tool

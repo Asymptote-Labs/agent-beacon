@@ -32,6 +32,9 @@ var (
 	recurringRelativePathLine = regexp.MustCompile(`((?:\.\.?/|[A-Za-z0-9_.-]+/)[A-Za-z0-9_./-]*[A-Za-z0-9_.-]):\d+(?::\d+)?\b`)
 	recurringHexID            = regexp.MustCompile(`(?i)\b(?:0x)?[0-9a-f]{12,}\b|\b[0-9a-f]{8}-[0-9a-f-]{27,}\b`)
 	recurringDuration         = regexp.MustCompile(`(?i)\b(?:(?:\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h))+|\d+(?:\.\d+)?\s+(?:ns|µs|us|ms|s|m|h|milliseconds?|seconds?|secs?|sec|minutes?))\b`)
+	recurringANSICSI          = regexp.MustCompile("(?:\x1b\\[|\u009b)[0-?]*[ -/]*(?:[@-~]|$)")
+	recurringANSIOSC          = regexp.MustCompile("(?:\x1b\\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\\\|\u009c|$)")
+	recurringSimpleIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 )
 
 type recurringCommand struct {
@@ -311,7 +314,6 @@ func recurringCommandIdentity(event asymptoteobserve.Event) recurringCommand {
 			if identity := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: script}}); identity.name != "" {
 				return identity
 			}
-			shell.subcommand = safeRecurringText(script)
 		}
 		if inner := recurringSelectedCommand(line.Commands, true); inner != nil {
 			selected = inner
@@ -405,7 +407,7 @@ func recurringShellOperand(command shellcmd.Command) string {
 			i++
 		case strings.HasPrefix(arg, "-"):
 		default:
-			return safeRecurringText(arg)
+			return recurringOperandIdentity(arg)
 		}
 	}
 	return ""
@@ -429,7 +431,7 @@ func recurringCommandArgs(command shellcmd.Command) []string {
 
 func recurringSubcommand(command shellcmd.Command) string {
 	args := strings.Split(command.ArgsText(), "\n")
-	var positional []string
+	var runnerVerb string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -440,14 +442,32 @@ func recurringSubcommand(command shellcmd.Command) string {
 		case strings.HasPrefix(arg, "+"):
 		case strings.HasPrefix(arg, "-"):
 		default:
-			positional = append(positional, safeRecurringText(arg))
-			if len(positional) == 2 || len(positional) == 1 && !recurringRunnerVerb(positional[0]) {
-				return strings.Join(positional, " ")
+			identity := recurringOperandIdentity(arg)
+			if runnerVerb != "" {
+				if identity == "" {
+					return runnerVerb
+				}
+				return runnerVerb + " " + identity
 			}
+			if identity == "" || !recurringRunnerVerb(identity) {
+				return identity
+			}
+			runnerVerb = identity
 		}
 	}
-	if len(positional) > 0 {
-		return positional[0]
+	return runnerVerb
+}
+
+func recurringOperandIdentity(arg string) string {
+	arg = safeRecurringText(arg)
+	if arg == "" {
+		return ""
+	}
+	if strings.ContainsAny(arg, `/\\.`) || strings.HasPrefix(arg, "~") {
+		return "<path>"
+	}
+	if recurringSimpleIdentifier.MatchString(arg) {
+		return arg
 	}
 	return ""
 }
@@ -516,6 +536,11 @@ func recurringFailureLine(event asymptoteobserve.Event) string {
 	// influence a signature even transiently.
 	redacted := asymptoteobserve.RedactString(recurringOutput(event))
 	redacted = strings.ToValidUTF8(redacted, "�")
+	redacted = stripRecurringANSI(redacted)
+	redacted = strings.ReplaceAll(redacted, "\r\n", "\n")
+	redacted = strings.ReplaceAll(redacted, "\r", "\n")
+	redacted = stripHiddenText(redacted)
+	redacted = asymptoteobserve.RedactString(redacted)
 	lines := strings.Split(redacted, "\n")
 	pythonTraceback := false
 	for _, line := range lines {
@@ -872,11 +897,21 @@ func appendUniqueStrings(values []string, additions ...string) []string {
 }
 
 func safeRecurringText(value string) string {
-	value = asymptoteobserve.RedactString(strings.TrimSpace(strings.ToValidUTF8(value, "�")))
+	value = asymptoteobserve.RedactString(value)
+	value = strings.ToValidUTF8(value, "�")
+	value = stripRecurringANSI(value)
+	value = stripHiddenText(value)
+	value = asymptoteobserve.RedactString(value)
+	value = strings.TrimSpace(value)
 	value = strings.Join(strings.Fields(value), " ")
 	if utf8.RuneCountInString(value) <= recurringTextLimit {
 		return value
 	}
 	runes := []rune(value)
 	return string(runes[:recurringTextLimit-1]) + "…"
+}
+
+func stripRecurringANSI(value string) string {
+	value = recurringANSIOSC.ReplaceAllString(value, "")
+	return recurringANSICSI.ReplaceAllString(value, "")
 }

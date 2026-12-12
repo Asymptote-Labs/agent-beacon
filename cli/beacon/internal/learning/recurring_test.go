@@ -473,6 +473,72 @@ func TestRecurringFailureLineUsesSpecificRuntimeError(t *testing.T) {
 	}
 }
 
+func TestRecurringFailureLineStripsANSIAndCandidateApproves(t *testing.T) {
+	plain := recurringCommandEvent("one", "2026-12-10T10:00:00Z", "plain", "go test ./...", 1, "error: foo.go:12: x")
+	colored := recurringCommandEvent("one", "2026-12-10T10:00:00Z", "colored", "go test ./...", 1, "\x1b[31merror\x1b[0m: foo.go:12: x")
+	if got, want := recurringFailureLine(colored), recurringFailureLine(plain); got != want {
+		t.Fatalf("colored signature = %q, want plain signature %q", got, want)
+	}
+	if got := safeRecurringText("\x1b]0;window title\x07go\u202e test"); got != "go test" {
+		t.Fatalf("OSC and bidi text = %q, want %q", got, "go test")
+	}
+
+	events := []asymptoteobserve.Event{
+		colored,
+		recurringCommandEvent("one", "2026-12-10T10:01:00Z", "pass", "go test ./...", 0, "ok"),
+	}
+	candidates, _ := recurringCandidates(t, events, RecurringFailureOptions{MinSessions: 1, MinDays: 1})
+	if len(candidates) != 1 {
+		t.Fatalf("colored failure candidates = %#v", candidates)
+	}
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err := store.PutCandidate(candidates[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ApproveCandidate(store, candidates[0].ID, "reviewed"); err != nil {
+		t.Fatalf("ApproveCandidate: %v", err)
+	}
+}
+
+func TestRecurringFailureLineSeparatesCarriageReturnFrames(t *testing.T) {
+	event := recurringCommandEvent("one", "2026-12-10T10:00:00Z", "progress", "go test ./...", 1, "10%\r100%\rerror: x")
+	if got, want := recurringFailureLine(event), "error: x"; got != want {
+		t.Fatalf("failure line = %q, want %q", got, want)
+	}
+}
+
+func TestCandidatesFromRecurringFailuresDoNotCopyRawOperands(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		command   string
+		forbidden string
+		signature string
+	}{
+		{name: "absolute path", command: "python /Users/alice/private/run.py", forbidden: "/Users/alice/private/run.py", signature: "python <path>: FAIL package"},
+		{name: "shell script", command: `bash -c 'printf reviewer-secret'`, forbidden: "printf reviewer-secret", signature: "bash: FAIL package"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			events := []asymptoteobserve.Event{
+				recurringCommandEvent("one", "2026-12-10T10:00:00Z", "fail", test.command, 1, "FAIL package"),
+				recurringCommandEvent("one", "2026-12-10T10:01:00Z", "pass", test.command, 0, "ok"),
+			}
+			candidates, _ := recurringCandidates(t, events, RecurringFailureOptions{MinSessions: 1, MinDays: 1})
+			if len(candidates) != 1 {
+				t.Fatalf("candidates = %#v", candidates)
+			}
+			candidate := candidates[0]
+			if got := candidate.Signature; got != test.signature {
+				t.Fatalf("signature = %q, want %q", got, test.signature)
+			}
+			for field, value := range map[string]string{"title": candidate.Title, "body": candidate.Body, "signature": candidate.Signature} {
+				if strings.Contains(value, test.forbidden) {
+					t.Errorf("%s copied raw operand %q: %q", field, test.forbidden, value)
+				}
+			}
+		})
+	}
+}
+
 func TestRecurringCommandIdentitySkipsTrivialStatementsAndInputFeeders(t *testing.T) {
 	for command, want := range map[string]recurringCommand{
 		"go test ./... && echo ok": {name: "go", subcommand: "test"},
@@ -499,10 +565,10 @@ func TestRecurringCommandIdentityUnwrapsShellScripts(t *testing.T) {
 	}
 }
 
-func TestCandidatesFromRecurringFailuresKeepsShellScriptOperandIdentity(t *testing.T) {
+func TestCandidatesFromRecurringFailuresNormalizesShellScriptOperandIdentity(t *testing.T) {
 	for command, want := range map[string]recurringCommand{
-		"bash ./scripts/test.sh": {name: "bash", subcommand: "./scripts/test.sh"},
-		`sh -c "$CMD"`:           {name: "sh", subcommand: "$CMD"},
+		"bash ./scripts/test.sh": {name: "bash", subcommand: "<path>"},
+		`sh -c "$CMD"`:           {name: "sh"},
 	} {
 		if got := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: command}}); got != want {
 			t.Errorf("identity(%q) = %#v, want %#v", command, got, want)
@@ -512,8 +578,8 @@ func TestCandidatesFromRecurringFailuresKeepsShellScriptOperandIdentity(t *testi
 		recurringCommandEvent("one", "2026-12-10T10:00:00Z", "fail", "bash ./scripts/test.sh", 1, "Error: script failed"),
 		recurringCommandEvent("one", "2026-12-10T10:01:00Z", "other", "bash ./scripts/deploy.sh", 0, "ok"),
 	}
-	if candidates, _ := recurringCandidates(t, events, RecurringFailureOptions{MinSessions: 1, MinDays: 1}); len(candidates) != 0 {
-		t.Fatalf("different shell script resolved failure: %#v", candidates)
+	if candidates, _ := recurringCandidates(t, events, RecurringFailureOptions{MinSessions: 1, MinDays: 1}); len(candidates) != 1 {
+		t.Fatalf("normalized shell script operand did not resolve failure: %#v", candidates)
 	}
 }
 
@@ -542,6 +608,12 @@ func TestRecurringSubcommandIncludesRunnerTargetAndSkipsFlagValues(t *testing.T)
 	for command, want := range map[string]string{
 		"npm run build":              "run build",
 		"npm run lint":               "run lint",
+		"cargo x build":              "x build",
+		"pnpm dlx eslint":            "dlx eslint",
+		"docker compose up":          "compose up",
+		"go mod tidy":                "mod tidy",
+		"npm run ./scripts/build.js": "run <path>",
+		`npm run "$TARGET"`:          "run",
 		"npm --prefix web test":      "test",
 		"cargo +nightly -p app test": "test",
 	} {
