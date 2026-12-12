@@ -538,7 +538,7 @@ func (s *Server) sessionHosts() map[string][]string {
 		return s.hostCache.hosts
 	}
 	hosts := map[string][]string{}
-	_ = dashboard.StreamEvents(s.logPath, func(event asymptoteobserve.Event) error {
+	_ = dashboard.StreamReports(s.logPath, func(event asymptoteobserve.Event) error {
 		if event.Session == nil || event.Session.ID == "" || event.Endpoint.Hostname == "" {
 			return nil
 		}

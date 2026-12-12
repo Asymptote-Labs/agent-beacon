@@ -286,9 +286,14 @@ func (s *Server) traceBundle(trace SharedTrace) (asymptoteobserve.TraceBundleV1,
 		_ = json.Unmarshal(trace.Provenance, &bundle.Provenance)
 		return bundle, err
 	}
-	all, err := dashboard.ReadEventsAppendOrder(s.logPath, dashboard.EventQuery{Session: trace.SessionID, NoLimit: true})
+	result, err := dashboard.ReadEvents(s.logPath, dashboard.EventQuery{Session: trace.SessionID, NoLimit: true})
 	if err != nil {
 		return bundle, err
+	}
+	dashboard.SortRecordsAppendOrder(result.Events)
+	all := make([]asymptoteobserve.Event, 0, len(result.Events))
+	for _, record := range result.Events {
+		all = append(all, record.Event)
 	}
 	var events []asymptoteobserve.Event
 	workingDirectory := ""
