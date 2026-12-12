@@ -272,7 +272,7 @@ resends is recorded as the client's unless it matches a reply recorded for that 
 be checked only where the gateway recorded the reply to the request before it, so a turn that
 follows a recorded request whose reply the gateway never recorded is taken as that reply: a
 Portkey call that streams its reply (Portkey never hands it to the gateway), a deployment with no
-reply phase, a reply refused under load, or one still being analyzed when the next call arrives.
+reply phase, a reply refused under load, one the gateway saw only part of (cut at `max_body`, or with stream events that did not decode), or one still being analyzed when the next call arrives.
 A reply the gateway recorded but whose records were dropped is recorded as the client's when the
 next call resends it.
 

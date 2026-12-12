@@ -481,12 +481,18 @@ func modelRunEnd(msgs []llm.Message, i, end int) int {
 }
 
 // canonicalArguments is a call's arguments as compact JSON with members in sorted order and each
-// number in its shortest round-trip form, as JSON.stringify writes it (1.0, 1e0 and 1 are one
-// value); text that is not JSON (a custom tool's input) is kept trimmed, and none is "{}".
+// number in one exact form (canonicalNumber: 1.0, 1e0 and 1 are one value, as JSON.stringify
+// writes them, and two numbers a float64 cannot tell apart stay two); text that is not JSON (a
+// custom tool's input) is kept trimmed, and none is "{}". Arguments that name a member twice in
+// one object are kept as written: decoding keeps only the last, which a model may read
+// differently, so `{"command":"<injected>","command":"ls"}` must not match `{"command":"ls"}`.
 func canonicalArguments(args string) string {
 	t := strings.TrimSpace(args)
 	if t == "" {
 		return "{}"
+	}
+	if repeatsMember(t) {
+		return t
 	}
 	dec := json.NewDecoder(strings.NewReader(t))
 	dec.UseNumber()
@@ -501,14 +507,69 @@ func canonicalArguments(args string) string {
 	return string(b)
 }
 
-// canonicalNumbers rewrites each number of v in its shortest round-trip form; a number a float64
-// cannot hold is kept as written.
+// repeatsMember reports whether any object in the JSON text names a member twice, at any depth.
+// Text that does not decode reports false; canonicalArguments then keeps it as written anyway.
+func repeatsMember(text string) bool {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	// Each open container: the member names of an object (nil for an array), and whether the
+	// next token of an object is a name.
+	type frame struct {
+		names  map[string]bool
+		object bool
+		isName bool
+	}
+	var stack []frame
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		top := len(stack) - 1
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				if top >= 0 && stack[top].object {
+					stack[top].isName = true
+				}
+				stack = append(stack, frame{names: map[string]bool{}, object: true, isName: true})
+			case '[':
+				if top >= 0 && stack[top].object {
+					stack[top].isName = true
+				}
+				stack = append(stack, frame{})
+			default:
+				stack = stack[:top]
+				if len(stack) == 0 {
+					return false
+				}
+			}
+			continue
+		case string:
+			if top >= 0 && stack[top].object && stack[top].isName {
+				if stack[top].names[v] {
+					return true
+				}
+				stack[top].names[v] = true
+				stack[top].isName = false
+				continue
+			}
+		}
+		if top >= 0 && stack[top].object {
+			stack[top].isName = true
+		}
+		if top < 0 {
+			return false
+		}
+	}
+}
+
+// canonicalNumbers rewrites each number of v in its canonical form (canonicalNumber).
 func canonicalNumbers(v any) any {
 	switch x := v.(type) {
 	case json.Number:
-		if f, err := strconv.ParseFloat(string(x), 64); err == nil {
-			return json.Number(strconv.FormatFloat(f, 'g', -1, 64))
-		}
+		return canonicalNumber(x)
 	case map[string]any:
 		for k, e := range x {
 			x[k] = canonicalNumbers(e)
@@ -519,6 +580,38 @@ func canonicalNumbers(v any) any {
 		}
 	}
 	return v
+}
+
+// canonicalNumber writes a JSON number exactly, as its significant digits and a power of ten
+// ("15e-1" for 1.50, "1e3" for 1000 and 1e3, "0" for any zero): two literals of one value agree,
+// and two values stay apart however close, which a round trip through float64 would not keep
+// (12345678901234567890 and 12345678901234567891). It works on the text alone, so an exponent of
+// any size costs nothing.
+func canonicalNumber(n json.Number) json.Number {
+	s := string(n)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	mant, exp := s, "0"
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mant, exp = s[:i], s[i+1:]
+	}
+	e, err := strconv.ParseInt(strings.TrimPrefix(exp, "+"), 10, 64)
+	if err != nil {
+		return n
+	}
+	whole, frac, _ := strings.Cut(mant, ".")
+	digits := strings.TrimLeft(whole+frac, "0")
+	e -= int64(len(frac))
+	trimmed := strings.TrimRight(digits, "0")
+	e += int64(len(digits) - len(trimmed))
+	if trimmed == "" {
+		return "0"
+	}
+	out := trimmed + "e" + strconv.FormatInt(e, 10)
+	if neg {
+		out = "-" + out
+	}
+	return json.Number(out)
 }
 
 // repliedEntry is the store entry saying the reply to the request whose message array chains to

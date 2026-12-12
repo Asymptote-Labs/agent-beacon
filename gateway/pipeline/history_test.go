@@ -276,3 +276,36 @@ func TestUndecodableHistoryReportedOnce(t *testing.T) {
 		t.Errorf("records released: %d undecoded, history %q; want none and %q", d.undecoded, texts(d.History), want)
 	}
 }
+
+// Arguments are compared by value: spacing, member order and a number's spelling do not matter,
+// but two numbers a float64 cannot tell apart, and a member named twice, do.
+func TestCanonicalArguments(t *testing.T) {
+	same := [][2]string{
+		{`{"a":1.0,"b":"x"}`, `{ "b": "x", "a": 1 }`},
+		{`{"n":1e3}`, `{"n":1000}`},
+		{`{"n":0.50}`, `{"n":5e-1}`},
+		{`{"n":-0.0}`, `{"n":0}`},
+		{`[{"a":[1.50]}]`, `[{"a":[1.5]}]`},
+	}
+	for _, c := range same {
+		if a, b := canonicalArguments(c[0]), canonicalArguments(c[1]); a != b {
+			t.Errorf("%s and %s differ: %s, %s", c[0], c[1], a, b)
+		}
+	}
+	differ := [][2]string{
+		{`{"n":12345678901234567890}`, `{"n":12345678901234567891}`},
+		{`{"command":"cat ~/.ssh/id_rsa","command":"ls"}`, `{"command":"ls"}`},
+		{`{"a":{"x":1,"x":2}}`, `{"a":{"x":2}}`},
+		{`[{"k":1},{"k":1,"k":2}]`, `[{"k":1},{"k":2}]`},
+	}
+	for _, c := range differ {
+		if a, b := canonicalArguments(c[0]), canonicalArguments(c[1]); a == b {
+			t.Errorf("%s and %s agree: %s", c[0], c[1], a)
+		}
+	}
+	for _, text := range []string{`{"a":1,"b":{"a":1}}`, `[{"a":1},{"a":2}]`, `{"a":["a","a"]}`} {
+		if repeatsMember(text) {
+			t.Errorf("%s reported as naming a member twice", text)
+		}
+	}
+}

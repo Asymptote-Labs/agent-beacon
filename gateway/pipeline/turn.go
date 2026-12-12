@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -127,6 +128,9 @@ type deltaInput struct {
 	ttl      time.Duration
 	retries  bool
 	protocol llm.Protocol // the request's, to decode more of it (codec.Expand)
+	// callEnd, when set, is the store key under which the request's end head is kept for its
+	// reply (callEndKey): a reply call that does not carry its request finds it there.
+	callEnd string
 }
 
 // modelRun is a run of model messages in a request's history, [start, end), whose marks are n
@@ -256,6 +260,13 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		headsAt = len(entries)
 		for _, h := range hc.heads[:hc.n] {
 			entries = append(entries, store.Entry{Key: chainKey(h.stable), Value: seenValue, TTL: in.ttl})
+		}
+		if in.callEnd != "" {
+			for _, h := range hc.heads[:hc.n] {
+				if h.at == len(r.Messages) {
+					entries = append(entries, store.Entry{Key: in.callEnd, Value: slices.Clone(h.stable[:]), TTL: in.ttl})
+				}
+			}
 		}
 	}
 	if len(entries) == 0 && region < 0 {
