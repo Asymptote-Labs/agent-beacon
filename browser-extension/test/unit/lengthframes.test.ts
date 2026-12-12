@@ -88,4 +88,36 @@ describe('LengthFrameParser', () => {
     const bad = `${'{no}'.length + 1}\n{no}`;
     expect(feed(bad + frame([1]), 4)).toEqual([null, [1]]);
   });
+
+  it('reassembles frames split at every offset, including inside the digits, under both counts', () => {
+    const values = [['wrb.fr', null, '[]'], { candidates: [] }, [['noop']]];
+    const counts: Array<['newline' | 'payload', (json: string) => string]> = [
+      ['newline', (json) => `${json.length + 1}\n${json}`],
+      ['payload', (json) => `${json.length}\n${json}`],
+    ];
+    for (const [count, framed] of counts) {
+      const body = `)]}'\n${values.map((v) => framed(JSON.stringify(v))).join('')}`;
+      for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
+        const parser = new LengthFrameParser(count);
+        const out: unknown[] = [];
+        for (let i = 0; i < body.length; i += chunkSize) out.push(...parser.push(body.slice(i, i + chunkSize)));
+        out.push(...parser.flush());
+        expect(out, `${count} / chunk size ${chunkSize}`).toEqual(values);
+      }
+    }
+  });
+
+  it('keeps astral and CJK text from shifting the next frame at every chunk size', () => {
+    // Each is longer in UTF-8 bytes than in UTF-16 code units.
+    const astral = { text: '😀🚀 ok' };
+    const cjk = { text: '日本語のテキスト' };
+    const body = `)]}'\n${frame(astral)}${frame(cjk)}${frame([1])}`;
+    for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
+      expect(feed(body, chunkSize), `chunk size ${chunkSize}`).toEqual([astral, cjk, [1]]);
+    }
+  });
+
+  it('skips the blank lines between the prefix and the first frame', () => {
+    expect(feed(`)]}'\n\n\n${frame([1])}`, 2)).toEqual([[1]]);
+  });
 });

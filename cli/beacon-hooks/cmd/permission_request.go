@@ -33,6 +33,7 @@ func runPermissionRequest(cmd *cobra.Command, args []string) {
 	logger := newHookLogger("permission-request", platformFlag, sessionID)
 
 	if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePermissionRequest); denial != nil {
+		maybeUploadDevinCloudTelemetry(logger)
 		denial.emit()
 		return
 	}
@@ -65,6 +66,7 @@ func runPermissionRequest(cmd *cobra.Command, args []string) {
 	}
 
 	emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionRequested, "Permission request observed", asymptoteobserve.FidelityObserved)
+	maybeUploadDevinCloudTelemetry(logger)
 	outputJSON(emptyResponse)
 }
 

@@ -123,7 +123,7 @@ beacon endpoint uninstall --keep-config
 beacon endpoint uninstall --keep-logs --keep-config
 ```
 
-`beacon endpoint hooks uninstall` removes Beacon hook entries for supported harnesses and preserves existing non-Beacon hooks.
+`beacon endpoint hooks uninstall` removes Beacon hook entries and preserves existing non-Beacon hooks. Without `--harness` it acts on Cursor only; name the harnesses with `--harness` or pass `--all` to remove every supported harness's hooks.
 
 ## Related
 

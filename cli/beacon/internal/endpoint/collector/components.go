@@ -30,6 +30,9 @@ type capabilities struct {
 	// than the plan of the fields a collector from before command.output takes; see
 	// CommandOutputPlanExtension.
 	CommandOutputPlan bool
+	// PrivacyStringLimit gives splunk_hec pipelines of its own whose beacon_privacy takes
+	// string_limit; see PrivacyStringLimitExtension.
+	PrivacyStringLimit bool
 }
 
 // ExcerptPlanExtension is the marker a collector lists in `beacon-otelcol components` when its
@@ -46,13 +49,20 @@ const ExcerptPlanExtension = "beacon_excerpt_plan"
 // (textscan.CompatPlanPath). No config names the marker.
 const CommandOutputPlanExtension = "beacon_command_output_plan"
 
+// PrivacyStringLimitExtension is the marker a collector lists in `beacon-otelcol components` when
+// its beacon_privacy takes string_limit (collector-builder/.../privacylimitextension). A collector
+// from before the setting refuses it, so the config for it keeps splunk_hec in Beacon's own
+// pipelines, where what Splunk gets is redacted but not cut. No config names the marker.
+const PrivacyStringLimitExtension = "beacon_privacy_string_limit"
+
 // capabilitiesOf is what a collector that lists listing can take. A collector that cannot list its
 // components has the zero listing, and gets only what needs no marker.
 func capabilitiesOf(listing componentListing) capabilities {
 	return capabilities{
-		PeerAttribution:   PeerAttribution && (!peerLookupMarkerRequired || listing.has("extension", PeerLookupExtension)),
-		ExcerptPlan:       listing.has("extension", ExcerptPlanExtension),
-		CommandOutputPlan: listing.has("extension", CommandOutputPlanExtension),
+		PeerAttribution:    PeerAttribution && (!peerLookupMarkerRequired || listing.has("extension", PeerLookupExtension)),
+		ExcerptPlan:        listing.has("extension", ExcerptPlanExtension),
+		CommandOutputPlan:  listing.has("extension", CommandOutputPlanExtension),
+		PrivacyStringLimit: listing.has("extension", PrivacyStringLimitExtension),
 	}
 }
 

@@ -135,13 +135,22 @@ func (a *Applier) fetchSignedChecksums(ctx context.Context, links SignedChecksum
 // gpgv on most systems, and sqv (Sequoia) where it replaces gpgv, as on Debian trixie-based images.
 var signatureVerifiers = []string{"gpgv", "sqv"}
 
+// verifierPath finds a signature verifier: gpgv and sqv only in systemToolDirs, never through
+// PATH, because the updater runs as root. Any other name (a test's) is looked up on PATH.
+func verifierPath(name string) (string, error) {
+	if systemTools[name] {
+		return systemToolPath(name)
+	}
+	return exec.LookPath(name)
+}
+
 // goodSignatures verifies dir/checksums.txt.sig over dir/checksums.txt with the release key in dir
 // and returns the primary-key fingerprint of each good signature. A signature that does not verify
 // is a *signatureMismatchError, the one failure a second fetch can fix.
 func goodSignatures(ctx context.Context, dir string) ([]string, error) {
 	sig, sums, key := filepath.Join(dir, "checksums.txt.sig"), filepath.Join(dir, "checksums.txt"), filepath.Join(dir, releaseKeyAsset)
 	for _, verifier := range signatureVerifiers {
-		path, err := exec.LookPath(verifier)
+		path, err := verifierPath(verifier)
 		if err != nil {
 			continue
 		}

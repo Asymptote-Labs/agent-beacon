@@ -54,8 +54,8 @@ builds (`beacon version` prints `dev`) never send telemetry.
 
 Events are sent in the background and never slow down or fail a command: on exit the CLI
 waits at most 1.5 seconds for them, and any network error is ignored. The runtime hooks
-(`beacon-hooks`), the collector, shell completion and the git hook entry points never send
-CLI telemetry.
+(`beacon-hooks`), the collector, shell completion, `beacon statusline` and the git hook
+entry points never send CLI telemetry.
 
 ## What every event carries
 

@@ -39,8 +39,8 @@ func TestDevinExecPostToolCapturesOutputAndExitCode(t *testing.T) {
 
 	t.Run("non-zero exit with success true", func(t *testing.T) {
 		// Devin CLI reports non-zero shell exits with tool_response.success=true and the status in
-		// the trailing "Exit code: N" line. The call failed, so it is tool.failed, as Devin's session
-		// sync records it, and it keeps the command, its exit code and its output.
+		// the trailing "Exit code: N" line. The command executed, so it stays command.executed with
+		// high severity and error.type, matching Devin's session sync (devinsession/mapper.go).
 		payload := postToolPayload("exec",
 			map[string]interface{}{"command": "sh scripts/fail.sh; exit 3"},
 			map[string]interface{}{
@@ -50,8 +50,11 @@ func TestDevinExecPostToolCapturesOutputAndExitCode(t *testing.T) {
 			})
 		_, event := runPostToolOnce(t, "devin-cli", payload)
 
-		if event.Event.Action != "tool.failed" || event.Severity != "high" {
-			t.Fatalf("event = %s/%s, want high tool.failed", event.Event.Action, event.Severity)
+		if event.Event.Action != "command.executed" || event.Severity != "high" {
+			t.Fatalf("event = %s/%s, want high command.executed", event.Event.Action, event.Severity)
+		}
+		if event.Error == nil || event.Error.Type != "tool_error" {
+			t.Fatalf("error = %+v, want tool_error", event.Error)
 		}
 		if event.Command == nil || event.Command.ExitCode == nil || *event.Command.ExitCode != 3 {
 			t.Fatalf("command = %+v, want exit_code 3", event.Command)

@@ -453,7 +453,7 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	switch class {
 	case traceMessagePrompt:
 		text := tracePromptText(event)
-		key := strings.TrimSpace(event.PromptID)
+		key := promptMessageKey(event)
 		if existing := b.samePrompt(event, key, text); existing != nil {
 			// The same prompt from a second capture path: fill in the text if the first copy had
 			// none, and write nothing new.
@@ -496,9 +496,20 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	}
 }
 
-// samePrompt finds the user message an earlier capture of this prompt wrote. A prompt id match is
-// exact. Without one, the newest prompt counts as the same submission only when exactly one of the
-// two copies carries a prompt id (they came from different capture paths), they are within
+// promptMessageKey names the user prompt event for dedupe across capture paths: its prompt action
+// id when the action layer named it (which distinguishes a Claude Code message queued into an
+// active turn by its prompt.message_id even though both share prompt_id), else prompt_id for
+// older bundles written before action_id existed.
+func promptMessageKey(event TraceEventV1) string {
+	if event.ActionKind == ActionKindPrompt && strings.TrimSpace(event.ActionID) != "" {
+		return "action:" + strings.TrimSpace(event.ActionID)
+	}
+	return strings.TrimSpace(event.PromptID)
+}
+
+// samePrompt finds the user message an earlier capture of this prompt wrote. A key match is exact.
+// Without one, the newest prompt counts as the same submission only when exactly one of the two
+// copies carries a key (they came from different capture paths), they are within
 // tracePromptPairWindow, and their texts agree or one of them retained none.
 func (b *traceMessageBuilder) samePrompt(event TraceEventV1, key, text string) *TraceMessageV1 {
 	if key != "" {

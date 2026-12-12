@@ -53,13 +53,23 @@ Beacon's memory loop has four steps, and each has its own boundary.
    compatible internal endpoint) a bounded, redacted projection of the trace.
 3. **Review.** A candidate is a draft, not memory. Approving it is a person's
    decision, made in the CLI; the dashboard, MCP tools, and hooks cannot approve
-   or change one. Traces and candidates are treated as data, never as
-   instructions, because they can contain text an agent was shown by a
-   repository, a web page, or a tool.
+   or change one. `beacon memory candidates approve` (including `--updates`) and
+   `beacon memory edit` show the memory, with its evidence, and ask on a
+   terminal, and without one (or in CI) refuse unless `--yes` states that a
+   person approved it. `--yes` is a statement, not a proof: an agent with a
+   shell can pass it, so the Beacon skills tell agents to pass it only after the
+   person said yes to that exact text. Traces and candidates are treated as
+   data, never as instructions, because they can contain text an agent was
+   shown by a repository, a web page, or a tool; approval refuses text a
+   terminal would hide (escape sequences, bidirectional overrides, zero-width
+   and tag characters), so what was approved is what was shown.
 4. **Reuse.** Approved memory is served by the local MCP server
    (`search_memory`, `get_memory`, `get_memory_context`) or promoted into a
    repository as an Agent Skill with `beacon memory skills install`, which you
-   can review in the diff like any other change.
+   can review in the diff like any other change. Install asks on a terminal (or
+   needs `--yes`), writes only inside the project and never through a symbolic
+   link on the skill's path, and refuses a memory scoped to the home directory
+   unless `--project` names where the skill goes.
 
 Read more in [memory](https://docs.beacon.sh/cli/memory) and
 [cross-harness memory](https://docs.beacon.sh/concepts/cross-harness-memory).
@@ -73,7 +83,10 @@ started by you or turned off with a documented switch:
   Cloud in the install wizard): a Vector forwarder posts the local log over
   HTTPS with a per-device key kept in a `0600` secrets file outside Beacon
   configuration. Metadata-only mode removes prompts, responses, tool arguments
-  and results, command output, and diffs on the endpoint before upload.
+  and results, command output, and diffs on the endpoint before upload. It
+  keeps command lines and file paths (after local redaction), and a command
+  line can itself carry content: a here-document written to a file, an inline
+  script, or a prompt passed to another agent on its command line.
   Revoking the device stops ingestion. See
   [Beacon Cloud](https://docs.beacon.sh/log-forwarding/asymptote).
 - **Trace evaluation** (`beacon memory evaluations run`): described above.
@@ -103,8 +116,11 @@ memory store keeps evaluations, candidates, and approved memories, each scoped
 to a project and linked to the traces it came from.
 
 The optional browser extension observes only the chat streams on `claude.ai`,
-`chatgpt.com`, and `chat.openai.com`, posts them to the same loopback receiver, and never writes
-files or contacts a remote endpoint. Its retention defaults to `full`, so prompt
+`chatgpt.com`, `chat.openai.com`, `www.perplexity.ai`, and `gemini.google.com`, posts them to
+the same loopback receiver, and never writes files or contacts a remote endpoint. A site added
+by an update stays off on an existing install until the person or an administrator's policy
+turns it on. The extension does not check what is listening on the loopback port: any local
+process bound to the configured port receives the captured chats. Its retention defaults to `full`, so prompt
 and response text is kept locally unless an operator changes it.
 
 Review the full
@@ -130,7 +146,12 @@ configuration and log paths and a system service, and package installs default
 to [restricted log access](https://docs.beacon.sh/security/restricted-log-access),
 where only the root collector writes the shared log and readers are limited to
 the `beacon-log` group. System, package, MDM, and CI installs are noninteractive
-and need no account.
+and need no account. On macOS and Linux a system install refuses to register a
+program for a root service or job that another account could replace (not owned
+by root, or in a directory another account owns or can write, such as a Homebrew
+prefix), runs `--version` probes as root only of programs root controls, and the
+self-updater runs `pkgutil`, `installer`, `dpkg`, `rpm` and `gpgv` from the
+system directories rather than from `PATH`.
 
 See paths, permissions, network behavior, and uninstall guarantees in
 [endpoint operations](https://docs.beacon.sh/security/endpoint-operations).

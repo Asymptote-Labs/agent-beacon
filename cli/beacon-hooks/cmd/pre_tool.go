@@ -45,6 +45,8 @@ func runPreTool(cmd *cobra.Command, args []string) {
 
 	logger.Debug("Pre-tool observed")
 	if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePreTool); denial != nil {
+		// Upload before emit, because emit exits directly on a runtime that blocks by exit status.
+		maybeUploadDevinCloudTelemetry(logger)
 		// emit does not return on a runtime that blocks by exit status, so nothing after this line
 		// runs there -- which is correct: the telemetry for the denial has already been written by
 		// enforcePolicy, and the observing event below would describe a call that is not going to
@@ -64,6 +66,10 @@ func runPreTool(cmd *cobra.Command, args []string) {
 	} else {
 		emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionAllow, "Pre-tool observed", asymptoteobserve.FidelityInferred)
 	}
+	// Do not upload synchronously on the normal PreToolUse path: PostToolUse ships both the
+	// invocation and the result in one pass without delaying every tool call for a full-log
+	// gzip+PUT (matching Cursor Cloud). Policy denials above still flush before exiting, because
+	// a denied call never reaches PostToolUse.
 	writePreToolResponse()
 }
 

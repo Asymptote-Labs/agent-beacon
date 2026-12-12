@@ -1,0 +1,77 @@
+{
+  "SessionStart": [
+    {
+      "matcher": "",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh \"${DEVIN_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/beacon-hook.sh\" session-start"
+        }
+      ]
+    }
+  ],
+  "UserPromptSubmit": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh \"${DEVIN_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/beacon-hook.sh\" prompt-submit",
+          "timeout": 30
+        }
+      ]
+    }
+  ],
+  "PreToolUse": [
+    {
+      "matcher": "",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh \"${DEVIN_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/beacon-hook.sh\" pre-tool"
+        }
+      ]
+    }
+  ],
+  "PostToolUse": [
+    {
+      "matcher": "",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh \"${DEVIN_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/beacon-hook.sh\" post-tool"
+        }
+      ]
+    }
+  ],
+  "PermissionRequest": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh \"${DEVIN_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/beacon-hook.sh\" permission-request"
+        }
+      ]
+    }
+  ],
+  "Stop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh \"${DEVIN_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/beacon-hook.sh\" stop",
+          "timeout": 45
+        }
+      ]
+    }
+  ],
+  "SessionEnd": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh \"${DEVIN_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/beacon-hook.sh\" session-end"
+        }
+      ]
+    }
+  ]
+}

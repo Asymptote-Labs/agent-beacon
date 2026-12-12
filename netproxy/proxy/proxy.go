@@ -91,7 +91,75 @@ type Proxy struct {
 	addr      atomic.Value // string: the listener's address, for the PAC file
 	serveOnce sync.Once
 	closed    atomic.Bool
+	// handlers counts the requests the front and inner servers are handling: a handshake that
+	// ends in a bypass, or a relayed chat, hands the Tap its record from one, and Serve waits for
+	// them so the record reaches the Tap before Serve returns and the caller closes what the Tap
+	// writes to.
+	handlers handlerSet
 }
+
+// handlerSet counts running handlers. Once closed, it starts none, so Wait cannot race an Add.
+type handlerSet struct {
+	mu     sync.Mutex
+	n      int
+	closed bool
+	idle   chan struct{} // closed when n reaches 0 after close
+}
+
+func (h *handlerSet) start() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.n++
+	return true
+}
+
+func (h *handlerSet) done() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.n--
+	if h.closed && h.n == 0 && h.idle != nil {
+		close(h.idle)
+		h.idle = nil
+	}
+}
+
+// wait stops new handlers and waits up to limit for the running ones to return.
+func (h *handlerSet) wait(limit time.Duration) {
+	h.mu.Lock()
+	h.closed = true
+	if h.n == 0 {
+		h.mu.Unlock()
+		return
+	}
+	if h.idle == nil {
+		h.idle = make(chan struct{})
+	}
+	idle := h.idle
+	h.mu.Unlock()
+	select {
+	case <-idle:
+	case <-time.After(limit):
+	}
+}
+
+// tracked runs next as a counted handler, or refuses the request once the proxy is shutting down.
+func (p *Proxy) tracked(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !p.handlers.start() {
+			http.Error(w, "beacon-netd: shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		defer p.handlers.done()
+		next(w, r)
+	}
+}
+
+// shutdownWait bounds how long Serve waits, once the proxy is closed, for handlers still running:
+// closing the proxy closes their connections, so they end at once unless a Tap is slow.
+const shutdownWait = 5 * time.Second
 
 // New checks cfg and builds a Proxy.
 func New(cfg Config) (*Proxy, error) {
@@ -149,7 +217,7 @@ func New(cfg Config) (*Proxy, error) {
 		},
 	}
 	p.inner = &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: p.tracked(func(w http.ResponseWriter, r *http.Request) {
 			info := connInfoFrom(r.Context())
 			if info == nil {
 				http.Error(w, "beacon-netd: connection not recognized", http.StatusInternalServerError)
@@ -174,7 +242,7 @@ func New(cfg Config) (*Proxy, error) {
 		ErrorLog:          errLog,
 	}
 	p.front = &http.Server{
-		Handler:           http.HandlerFunc(p.serveFront),
+		Handler:           p.tracked(p.serveFront),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       time.Minute,
 		MaxHeaderBytes:    64 << 10,
@@ -198,6 +266,11 @@ func (p *Proxy) Serve(l net.Listener) error {
 		go func() { _ = p.inner.Serve(p.innerLn) }()
 	})
 	err := p.front.Serve(&trackingListener{Listener: l, conns: &p.conns})
+	// http.Server.Close does not wait for handlers, and a hijacked CONNECT is no longer the
+	// server's at all: wait for them here, so what they hand the Tap arrives before Serve returns.
+	if p.closed.Load() {
+		p.handlers.wait(shutdownWait)
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

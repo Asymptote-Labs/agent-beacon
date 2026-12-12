@@ -47,7 +47,7 @@ Kandji provides the deployment layer:
 The forward has its own collector pipelines, fed by the same receiver as Beacon's. The backend receives the OTLP logs, metrics and traces Claude Code and Codex send, in OTLP form rather than Beacon's event schema, with three differences from the raw export:
 
 - **Only Claude Code and Codex.** Other OTLP the collector receives stays local (it still reaches GCS through Beacon's log): Gemini CLI, VS Code, SDK apps, and Beacon's browser extension, which carries full claude.ai and ChatGPT chats. `--otlp-forward-harness` names a different list.
-- **Secrets redacted.** Credentials found in prompts, commands and tool arguments are replaced with `[REDACTED]`, the same redaction Beacon applies before Splunk and Falcon. Token counts, cost, models and session ids are untouched.
+- **Secrets redacted.** Credentials found in prompts, commands and tool arguments are replaced with `[REDACTED]`, the same redaction Beacon applies before Splunk and Falcon. Token counts, cost, models and session ids are untouched. Unlike Splunk HEC, strings are not cut to the runtime log's field limits: the forward stands in for the export the runtime sent this backend before Beacon, so a long prompt arrives as long as the runtime sent it.
 - **No raw API bodies.** Claude Code API body events get the same handling as in Beacon's own log.
 
 Hook events and session-file data never pass through the collector, so the forward does not carry them; they go to GCS.
