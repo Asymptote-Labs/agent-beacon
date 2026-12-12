@@ -1,4 +1,4 @@
-// Package netd installs and manages beacon-netd on a macOS or Windows endpoint: the proxy that reads
+// Package netd installs and manages beacon-netd on a system endpoint: the proxy that reads
 // AI chats from the traffic of desktop apps and of browsers (netproxy/).
 //
 // Enable does four things, which Disable undoes in reverse:
@@ -50,7 +50,7 @@ import (
 const (
 	// Label is the launchd label of the daemon.
 	Label = "com.beacon.endpoint.netd"
-	// PackagedBinaryPath is where the macOS package installs beacon-netd.
+	// PackagedBinaryPath is where a macOS or Linux package installs beacon-netd.
 	PackagedBinaryPath = "/opt/beacon/bin/beacon-netd"
 	// windowsBinaryName is beacon-netd's file name in the MSI's bin directory, beside beacon.exe.
 	windowsBinaryName = "beacon-netd.exe"
@@ -86,12 +86,14 @@ func notEnabledMessage(goos string) string {
 // WindowsService is the daemon's Service Control Manager name.
 const WindowsService = "BeaconNetd"
 
-// Spec is the daemon's launchd job and Windows service. It has no systemd unit: beacon-netd is
-// not offered on Linux. launchd binds the daemon's port for it (Sockets); the Windows service binds
-// its own.
+// launchd and systemd hold the loopback socket across service restarts.
+const SystemdUnit = "beacon-netd.service"
+
 func Spec() service.ForwarderSpec {
 	return service.ForwarderSpec{
 		Label:          Label,
+		SystemdUnit:    SystemdUnit,
+		SystemdSocket:  "beacon-netd.socket",
 		WindowsService: WindowsService,
 		Description:    "Beacon network proxy (beacon-netd)",
 		Sockets:        []service.LaunchdSocket{{Name: socketName, Address: "127.0.0.1", Port: Port}},
@@ -140,6 +142,9 @@ var (
 	}
 	findBinary = func() (string, error) {
 		packaged, name, pkg := PackagedBinaryPath, "beacon-netd", "the Beacon package for macOS"
+		if goos == "linux" {
+			pkg = "the Beacon Linux package"
+		}
 		if goos == "windows" {
 			packaged, name, pkg = windowsPackagedBinary(), windowsBinaryName, "the Beacon MSI"
 		}
@@ -195,6 +200,7 @@ type settings struct {
 	LogPath       string   `json:"log_path"`
 	RotateBytes   int64    `json:"rotate_bytes,omitempty"`
 	ExcerptPlan   string   `json:"excerpt_plan,omitempty"`
+	SystemdSocket bool     `json:"systemd_socket,omitempty"`
 	LaunchdSocket string   `json:"launchd_socket,omitempty"`
 	// Listen is the address the daemon binds itself, on Windows, where no launchd holds it.
 	Listen string `json:"listen,omitempty"`
@@ -246,6 +252,9 @@ func renderSettings(dir, logPath string, apps []string) ([]byte, error) {
 		RotateBytes:   writer.DefaultRotateBytes,
 		ExcerptPlan:   textscan.PlanPath(RulesDir()),
 		LaunchdSocket: socketName,
+	}
+	if goos == "linux" {
+		s.LaunchdSocket, s.SystemdSocket = "", true
 	}
 	if goos == "windows" {
 		// The Windows service binds its own port, exclusively.
@@ -332,6 +341,14 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if !svc.Supported() {
 		return EnableResult{}, errors.New(svc.UnsupportedReason())
 	}
+	if linux, ok := plat.(*linuxPlatform); ok {
+		if err := linux.preflight(); err != nil {
+			return EnableResult{}, err
+		}
+		if _, err := linux.checkOwned(); err != nil {
+			return EnableResult{}, err
+		}
+	}
 	services, err := plat.proxyTargets()
 	if err != nil {
 		return EnableResult{}, err
@@ -355,6 +372,9 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		if apps, err = ParseApps(opts.Apps); err != nil {
 			return EnableResult{}, err
 		}
+	}
+	if goos == "linux" && slices.Contains(apps, "granola") {
+		return EnableResult{}, errors.New("Granola desktop is not supported by the Linux browser proxy")
 	}
 	recorded := prior.Services
 	if recorded == nil {
@@ -490,7 +510,8 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 			// lost: what it had before is unknown, so Disable turns its proxy configuration off.
 			recorded[name] = PriorProxy{}
 		}
-		if !p.ours() {
+		// Linux installs the new trust anchor with the PAC, even when its URL is unchanged.
+		if !p.ours() || goos == "linux" {
 			prev, ok := recorded[name]
 			if !ok {
 				prev = p.prior()
@@ -541,8 +562,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 // the daemon, removes the CA's trust and the CA, and deletes the state directory. It
 // carries on past a step that fails and reports every failure. While a service or the CA's trust
 // could not be put back, it keeps the state directory, which records what is left to undo, so
-// running it again finishes the job. It does nothing off macOS and Windows, where beacon-netd never
-// runs.
+// running it again finishes the job. It does nothing on unsupported systems.
 func Disable() error {
 	plat, ok := platformFor(goos)
 	if !ok {
@@ -553,6 +573,9 @@ func Disable() error {
 		return err
 	}
 	enabled := err == nil
+	if !enabled && goos == "linux" {
+		return ErrNotEnabled
+	}
 	svc := newService()
 	var errs []error
 	unfinished := false
@@ -844,7 +867,10 @@ func ReadStatus() Status {
 		return Status{State: &state, Unfinished: true}
 	}
 	st := Status{Enabled: true, State: &state, Service: newService().Status()}
-	st.Answering = healthy(time.Second) == nil
+	// Probing an inactive socket-activated service would start it.
+	if goos != "linux" || st.Service.Running {
+		st.Answering = healthy(time.Second) == nil
+	}
 	if plat, ok := platformFor(goos); ok {
 		st.CATrusted, _ = plat.caTrusted(state.CA.SHA1)
 		st.Services = serviceStatuses(plat, state)

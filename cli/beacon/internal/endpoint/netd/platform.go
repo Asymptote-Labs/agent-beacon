@@ -60,12 +60,14 @@ type platformText struct {
 }
 
 // errUnsupported is what Enable returns on an operating system with no platform.
-var errUnsupported = errors.New("beacon-netd runs on macOS and Windows only")
+var errUnsupported = errors.New("beacon-netd runs on macOS, Windows and systemd Linux only")
 
 // platformFor returns the platform for an operating system (runtime.GOOS), or false where
 // beacon-netd does not run.
 func platformFor(goos string) (platform, bool) {
 	switch goos {
+	case "linux":
+		return linuxTarget(), true
 	case "darwin":
 		return macOS{}, true
 	case "windows":

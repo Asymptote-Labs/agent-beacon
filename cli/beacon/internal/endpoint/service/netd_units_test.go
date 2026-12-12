@@ -84,9 +84,12 @@ func TestNetdSupportedOnWindowsOnlyInSystemMode(t *testing.T) {
 			t.Fatalf("Label = %q", got)
 		}
 	}
-	// No systemd unit: beacon-netd is not offered on Linux.
-	if got := netd.Spec().SystemdUnit; got != "" {
-		t.Fatalf("netd spec has a systemd unit %q", got)
+}
+
+func TestNetdSystemdSocket(t *testing.T) {
+	spec := netd.Spec()
+	if spec.SystemdUnit != "beacon-netd.service" || spec.SystemdSocket != "beacon-netd.socket" {
+		t.Fatalf("netd spec %+v", spec)
 	}
 }
 

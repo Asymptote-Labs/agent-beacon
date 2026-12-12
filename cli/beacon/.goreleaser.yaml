@@ -7,6 +7,8 @@ before:
   hooks:
     - go mod tidy
     - bash -c 'cd ../beacon-hooks && go mod tidy'
+    # Linux packages only. Build in netproxy's own module, outside the archive build list.
+    - bash -c 'cd ../../netproxy && for a in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH="$a" go build -trimpath -ldflags "-s -w" -o "../cli/beacon/release-netd/linux_$a/beacon-netd" ./cmd/beacon-netd || exit 1; done'
     - rm -rf ./release-collectors
     - mkdir -p ./release-collectors/darwin_amd64 ./release-collectors/darwin_arm64 ./release-collectors/linux_amd64 ./release-collectors/linux_arm64 ./release-collectors/windows_amd64
     - cp ../../collector-builder/dist/beacon-otelcol/darwin_amd64/beacon-otelcol ./release-collectors/darwin_amd64/beacon-otelcol
@@ -145,6 +147,14 @@ nfpms:
     # it matches the macOS package layout, and selfupdate keys off this path.
     bindir: /opt/beacon/bin
     contents:
+      - src: release-netd/linux_{{ .Arch }}/beacon-netd
+        dst: /opt/beacon/bin/beacon-netd
+        file_info:
+          mode: 0755
+      - src: ../../packaging/linux/beacon-netd.socket
+        dst: /usr/lib/systemd/system/beacon-netd.socket
+        file_info:
+          mode: 0644
       - src: ../../collector-builder/dist/beacon-otelcol/linux_{{ .Arch }}/beacon-otelcol
         dst: /opt/beacon/bin/beacon-otelcol
         file_info:
