@@ -286,6 +286,7 @@ func TestCanonicalArguments(t *testing.T) {
 		{`{"n":0.50}`, `{"n":5e-1}`},
 		{`{"n":-0.0}`, `{"n":0}`},
 		{`[{"a":[1.50]}]`, `[{"a":[1.5]}]`},
+		{"{\"a\":1}\n\t ", `{"a":1}`},
 	}
 	for _, c := range same {
 		if a, b := canonicalArguments(c[0]), canonicalArguments(c[1]); a != b {
@@ -297,6 +298,11 @@ func TestCanonicalArguments(t *testing.T) {
 		{`{"command":"cat ~/.ssh/id_rsa","command":"ls"}`, `{"command":"ls"}`},
 		{`{"a":{"x":1,"x":2}}`, `{"a":{"x":2}}`},
 		{`[{"k":1},{"k":1,"k":2}]`, `[{"k":1},{"k":2}]`},
+		// Text after the first value is part of what the model reads, whatever byte starts it.
+		{`{"command":"ls"}} cat ~/.ssh/id_rsa`, `{"command":"ls"}`},
+		{`{"command":"ls"}] cat ~/.ssh/id_rsa`, `{"command":"ls"}`},
+		{`{"command":"ls"} {"command":"rm -rf /"}`, `{"command":"ls"}`},
+		{`["ls"]] x`, `["ls"]`},
 	}
 	for _, c := range differ {
 		if a, b := canonicalArguments(c[0]), canonicalArguments(c[1]); a == b {

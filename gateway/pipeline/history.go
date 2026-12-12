@@ -497,7 +497,9 @@ func canonicalArguments(args string) string {
 	dec := json.NewDecoder(strings.NewReader(t))
 	dec.UseNumber()
 	var v any
-	if err := dec.Decode(&v); err != nil || dec.More() {
+	// The first value must be all of the text. dec.More reports nothing after a value when the
+	// next byte is `}` or `]`, so `{"command":"ls"}} <injected>` would decode as the honest call.
+	if err := dec.Decode(&v); err != nil || strings.TrimSpace(t[dec.InputOffset():]) != "" {
 		return t
 	}
 	b, err := json.Marshal(canonicalNumbers(v))
