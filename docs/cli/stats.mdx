@@ -139,3 +139,63 @@ The default text format is intended for a terminal. `--markdown` emits the same 
 Only one period flag and one output-format flag may be used at a time.
 
 Automated weekly report files and notifications are not part of this command yet. Run `beacon stats --week --markdown` when you want a local Markdown report today.
+
+## Compare agents
+
+`beacon stats compare` shows the agents used on one repository as side-by-side columns. It does not rank agents or recommend one. The default repository is the git root containing the current directory, and the default window is the last 30 days. An explicit `--repo` path inside a Git checkout also resolves to that checkout's root. A path outside Git is used as its cleaned absolute path.
+
+```bash title="Command syntax"
+beacon stats compare [--repo <path>] [--since <duration>] [--json | --markdown]
+```
+
+```bash
+beacon stats compare
+beacon stats compare --repo ~/src/agent-beacon --since 14d
+beacon stats compare --repo . --since 30d --markdown
+beacon stats compare --repo . --json
+```
+
+A session matches when its recorded working directory or `repository` field is the selected repository or a directory below it. Matching uses path boundaries, so `/work/repo` does not include `/work/repo2`. The `--repo` argument is made absolute and cleaned before matching. Recorded paths are cleaned but not made absolute, so a relative recorded path does not match. The log and its local-view archives are read once per command.
+
+Agents are grouped by Beacon's normalized harness name. Each column reports:
+
+- **Sample size:** distinct sessions with activity in the repository and window. Columns with fewer than five sessions have `*` and a low-confidence note.
+- **Median and p90 spend per session:** effective spend from the same reported-cost and local-estimate logic as `beacon token-usage`. The median averages the two middle samples when the count is even; p90 uses nearest rank. Spend confidence uses the number of sessions with usable spend, not the total session count. `‡` marks partial spend when the samples include unpriced usage.
+- **Median turns per session:** recorded `prompt.submitted` events.
+- **Tool failure rate:** one outcome per terminal tool result, using the same merged action projection as `beacon stats`. Invocation-only reports are not counted. `tool.failed`, result errors, and non-zero command exit codes fail the call.
+- **Tests passed after last edit:** currently `n/a`. This metric will be populated by the git verify work tracked in [issue #1688](https://github.com/Asymptote-Labs/agent-beacon/issues/1688).
+- **Commits linked per session:** distinct revisions from `session.commit_linked`, divided by the sample size. Commit-link bookkeeping does not make an otherwise inactive session enter the sample.
+- **Cache hit rate:** cache-read input tokens divided by uncached input + cache-read input + cache-creation input tokens.
+
+`n/a` means the runtime did not expose the underlying data in the selected window; it never means zero. For example, an agent with invocation events but no terminal tool results has an `n/a` tool failure rate, and one without token telemetry has `n/a` spend and cache hit rate. The text and Markdown formats add a reason below the table. JSON uses `null` for unavailable metrics and includes the reason fields. Token-coverage reasons come from the same coverage classification as `beacon token-usage --coverage`.
+
+```text title="Example output"
+agent-beacon, Nov 12 3:30 PM–Dec 12 3:30 PM
+
+Metric                         claude_code  codex_cli*  cursor*
+Sample size                    12           4           2
+Median spend / session         $1.92        $1.10*      n/a
+P90 spend / session            $4.80        $2.35*      n/a
+Median turns / session         7.0          5.0         4.0
+Tool failure rate              3.4%         6.1%        n/a
+Tests passed after last edit   n/a†         n/a†        n/a†
+Commits linked / session       0.8          0.5         0.0
+Cache hit rate                 91.0%        84.0%       n/a
+
+† Tests-passed data will arrive with the git verify work in #1688.
+  cursor spend: n/a, runtime does not expose token usage: no usage on any hook payload.
+  cursor tool failure rate: n/a, runtime recorded no terminal tool results.
+* Fewer than 5 contributing samples; treat the marked column or value as low confidence.
+```
+
+### Compare flags
+
+| Flag | Description |
+| --- | --- |
+| `--repo <path>` | Repository to compare; Git subdirectories resolve to their root, and missing paths are errors |
+| `--since <duration>` | Rolling window such as `24h`, `14d`, or `30d`; defaults to `30d` |
+| `--json` | Stable `beacon.stats.compare/v1` JSON with `null` for unavailable metrics |
+| `--markdown` | Markdown table with availability and confidence notes |
+| `--log-path <path>` | Read another runtime JSONL log, including its local-view archives |
+| `--user` | Use per-user endpoint paths; the default |
+| `--system` | Use system endpoint paths |
