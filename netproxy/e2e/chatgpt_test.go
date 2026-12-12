@@ -23,12 +23,27 @@ const chatgptCookie = "__Secure-next-auth.session-token=not-a-real-session"
 // to a resume stream is recorded once.
 func TestAChatGPTTurnBecomesBeaconEvents(t *testing.T) {
 	const browser = "/Applications/Arc.app/Contents/Frameworks/ArcCore.framework/Helpers/Browser Helper (Aperitif).app/Contents/MacOS/Browser Helper (Aperitif)"
-	for name, handoffAt := range map[string]int{"one stream": 0, "handed off": 7} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		handoffAt int
+		imageOnly bool
+	}{
+		{name: "one stream"},
+		{name: "handed off", handoffAt: 7},
+		{name: "image only", imageOnly: true},
+		{name: "image only handed off", imageOnly: true, handoffAt: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handoffAt := tc.handoffAt
 			turn := chatgptfake.Turn{
 				Conversation: "6a0b7c3e-0000-4000-8000-0000000e2e01", UserMessageID: "user-e2e", Prompt: "Find me a good bakery nearby.",
 				Model: "fake-thinking", Search: []string{"bakery nearby open now"}, Thoughts: []string{"Looking up bakeries."},
 				AnswerID: "answer-e2e", Answer: "There is a well-reviewed bakery two streets away.",
+			}
+			if tc.imageOnly {
+				turn.NewConversation = true
+				turn.Image = true
+				turn.Prompt = ""
 			}
 			srv := &chatgptfake.Server{}
 			srv.Add(turn, handoffAt)
@@ -87,6 +102,9 @@ func TestAChatGPTTurnBecomesBeaconEvents(t *testing.T) {
 			out.mu.Unlock()
 			if strings.Contains(log, "not-a-real") || strings.Contains(strings.ToLower(log), "cookie") || strings.Contains(log, "Bearer") {
 				t.Fatal("a session token reached the events")
+			}
+			if strings.Contains(log, "fake-image") || strings.Contains(log, "asset_pointer") {
+				t.Fatal("an image reference reached the events")
 			}
 			var actions []string
 			sc := bufio.NewScanner(strings.NewReader(log))

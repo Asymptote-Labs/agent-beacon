@@ -23,6 +23,7 @@ type Turn struct {
 	NewConversation bool
 	UserMessageID   string
 	Prompt          string
+	Image           bool // send an image with Prompt as its caption, possibly empty
 	Model           string
 	// Search, when set, has the reply run a web search with these queries first.
 	Search []string
@@ -35,12 +36,17 @@ type Turn struct {
 
 // SendRequest is the POST /backend-api/f/conversation body that sends t's prompt.
 func SendRequest(t Turn) []byte {
+	content := map[string]any{"content_type": "text", "parts": []any{t.Prompt}}
+	if t.Image {
+		image := map[string]any{"content_type": "image_asset_pointer", "asset_pointer": "file-service://fake-image"}
+		content = map[string]any{"content_type": "multimodal_text", "parts": []any{image, t.Prompt}}
+	}
 	body := map[string]any{
 		"action": "next",
 		"messages": []any{map[string]any{
 			"id":       t.UserMessageID,
 			"author":   map[string]any{"role": "user"},
-			"content":  map[string]any{"content_type": "text", "parts": []any{t.Prompt}},
+			"content":  content,
 			"metadata": map[string]any{},
 		}},
 		"model":               t.Model,

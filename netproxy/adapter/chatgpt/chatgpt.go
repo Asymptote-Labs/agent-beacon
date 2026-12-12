@@ -178,6 +178,7 @@ type turn struct {
 
 	promptID   string
 	promptText string
+	hasPrompt  bool // an image can be sent without any text
 	model      string
 	promptSent bool
 	started    time.Time
@@ -307,14 +308,14 @@ func (f *streamFlow) read(body []byte) bool {
 	a.locked(func() pending {
 		t.conv = conv
 		t.model = str(req["model"])
-		t.promptText, t.promptID = promptOf(req)
+		t.promptText, t.promptID, t.hasPrompt = promptOf(req)
 		if t.conv != "" {
 			a.own(t)
 			return a.sendPrompt(t)
 		}
 		return nil
 	}).run()
-	return t.promptText != ""
+	return t.hasPrompt
 }
 
 // adopt takes over a held send stream's prompt, and its messages when resuming mid-turn. The held
@@ -323,7 +324,7 @@ func (t *turn) adopt(from *turn, continueMessages bool) {
 	from.claimed = true
 	t.adopted = true
 	t.promptText, t.promptID, t.model = from.promptText, from.promptID, from.model
-	t.promptSent = from.promptSent
+	t.hasPrompt, t.promptSent = from.hasPrompt, from.promptSent
 	t.started = from.started
 	if t.doc.userMessage == "" {
 		t.doc.userMessage = from.doc.userMessage
@@ -476,7 +477,7 @@ func (a *Adapter) typed(t *turn, typ string, obj map[string]any) pending {
 
 // sendPrompt reports a turn's prompt once its conversation is known. Called with a.mu held.
 func (a *Adapter) sendPrompt(t *turn) pending {
-	if t.promptSent || t.promptText == "" || t.resume && !t.adopted {
+	if t.promptSent || !t.hasPrompt || t.resume && !t.adopted {
 		return nil
 	}
 	t.promptSent = true
@@ -587,7 +588,7 @@ func (a *Adapter) release(t *turn) {
 
 // report reports a finished turn's reply, once. Called with a.mu held.
 func (a *Adapter) report(t *turn) pending {
-	if t.reported || t.promptText == "" {
+	if t.reported || !t.hasPrompt {
 		return nil
 	}
 	msgs := t.doc.list()
