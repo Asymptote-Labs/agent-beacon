@@ -287,7 +287,8 @@ Each flag left out keeps the candidate's value.
 Only a person approves memory. On a terminal, `approve` shows the memory exactly as it
 will be stored and asks before writing it. Without a terminal, or in CI, it refuses unless
 you pass `--yes`, which is how an agent records the approval you gave it after you read
-the draft. `--body-file -` reads the body from standard input, which the confirmation also
+the draft. The prompt also lists the evidence (each trace ID and its title), which is stored
+with the memory and written into its skill. `--body-file -` reads the body from standard input, which the confirmation also
 needs, so it works only with `--yes`.
 
 Approval refuses any reviewed field (title, body, applicability, kind or tag) that holds
@@ -295,8 +296,8 @@ text a terminal does not show as itself: control characters other than newline a
 (escape sequences, a carriage return that overwrites a line), bidirectional overrides,
 zero-width characters and Unicode tag characters, which can spell out a whole hidden
 message. A candidate drafted from a trace can carry such text from what the agent was
-shown, so rewrite it with `--title`, `--body` or the other flags. A body file saved with
-Windows line endings is read as plain newlines. Hidden characters in an evidence summary
+shown, so rewrite it with `--title`, `--body` or the other flags. A body saved with Windows
+line endings, read now or stored by an older release, is read as plain newlines. Hidden characters in an evidence summary
 (the trace's title) are removed rather than refused.
 
 ### Update an existing memory
@@ -326,6 +327,7 @@ The new version takes the candidate's text (with any of the approve flags above)
 memory's lineage, records the candidate it came from, and cites the memory's evidence followed by
 the candidate's. As with `memory edit`, the version it replaces is kept and superseded, and only
 the latest version of a memory that is not retired, in the candidate's project, can be updated.
+The confirmation shows the new version, and names the version it replaces, before writing it.
 
 Reject or supersede candidates:
 
@@ -425,6 +427,11 @@ marked superseded by the new one, so `memory show` on an old ID names the latest
 version of a memory that is not retired can be edited, and an edit that changes nothing is
 refused.
 
+An edit changes text every later agent reads, so it is approved like a candidate: on a terminal
+`edit` shows the new version and asks before writing it, and without a terminal, or in CI, it
+needs `--yes` (and `--body-file -` works only with `--yes`). It refuses text a terminal hides, as
+approval does.
+
 See every version of a memory, oldest first, from any of its IDs:
 
 ```bash
@@ -457,6 +464,9 @@ Preview the skill content without writing:
 beacon memory skills preview <candidate-id>
 ```
 
+The preview prints the skill on standard output and, on standard error, the file `install`
+would write (`path` with `--json`), or why it has no destination without `--project`.
+
 Install the skill into the project:
 
 ```bash
@@ -470,7 +480,7 @@ Beacon writes:
 ```
 
 Existing files are not overwritten unless you pass `--force`. On a terminal, `install`
-names the file and asks before writing it; without a terminal, or in CI, it needs
+shows the skill, names the file and asks before writing it; without a terminal, or in CI, it needs
 `--yes`.
 
 The project's own files decide where `.agents/skills` leads, and a cloned repository is

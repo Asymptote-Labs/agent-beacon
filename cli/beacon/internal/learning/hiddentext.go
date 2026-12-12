@@ -63,3 +63,10 @@ func CheckSkillContent(content string) error {
 	}
 	return nil
 }
+
+// normalizeLineEndings reads Windows line endings as newlines. Memory approved by older
+// releases can hold a body saved with CRLF, and that is the same lesson; a lone carriage
+// return, which can overwrite a line on a terminal, is left for the hidden-text checks.
+func normalizeLineEndings(value string) string {
+	return strings.ReplaceAll(value, "\r\n", "\n")
+}

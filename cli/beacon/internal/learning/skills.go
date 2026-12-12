@@ -63,18 +63,19 @@ func CandidateMemoryForSkill(store *Store, candidateID string) (asymptoteobserve
 }
 
 // RenderSkill renders an approved memory as a SKILL.md. The renderer lives in
-// pkg/asymptoteobserve so Beacon Cloud MCP produces the same file.
+// pkg/asymptoteobserve so Beacon Cloud MCP produces the same file. A body stored with Windows
+// line endings is rendered with newlines.
 func RenderSkill(candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1) string {
-	return asymptoteobserve.RenderLearningSkill(candidate, memory)
+	return normalizeLineEndings(asymptoteobserve.RenderLearningSkill(candidate, memory))
 }
 
 // SkillInstallOptions controls InstallSkillWithOptions.
 type SkillInstallOptions struct {
 	// Force overwrites an existing generated skill.
 	Force bool
-	// Confirm, when set, is called with the file about to be written, after every check has
-	// passed and before anything is written; an error stops the install.
-	Confirm func(path string) error
+	// Confirm, when set, is called with the file about to be written and its content, after
+	// every check has passed and before anything is written; an error stops the install.
+	Confirm func(path, content string) error
 }
 
 func InstallSkill(projectPath string, candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1, force bool) (SkillInstallResult, error) {
@@ -123,7 +124,7 @@ func InstallSkillWithOptions(projectPath string, candidate asymptoteobserve.Lear
 		return SkillInstallResult{}, fmt.Errorf("skill already exists: %s (use --force to overwrite)", path)
 	}
 	if opts.Confirm != nil {
-		if err := opts.Confirm(path); err != nil {
+		if err := opts.Confirm(path, content); err != nil {
 			return SkillInstallResult{}, err
 		}
 	}

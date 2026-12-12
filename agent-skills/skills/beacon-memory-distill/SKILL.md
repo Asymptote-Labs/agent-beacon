@@ -219,12 +219,13 @@ LESSON
 ```
 
 To update an existing memory instead, add `--updates <memory-id>` to the same approve
-command. The lesson becomes that memory's next version rather than a separate memory:
+command. The lesson becomes that memory's next version rather than a separate memory. The
+same rule holds: pass `--yes` only after the user confirmed this exact text as the update:
 
 ```bash
 beacon memory candidates approve <candidate-id> --updates <memory-id> \
   --reason "Reviewed with the user; sharpens the lesson with trace events <n>-<m>" \
-  --body-file - --json <<'LESSON'
+  --body-file - --yes --json <<'LESSON'
 <body>
 LESSON
 ```

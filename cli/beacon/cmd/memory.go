@@ -332,6 +332,7 @@ func init() {
 	memoryShowCmd.Flags().BoolVar(&memoryOpts.history, "history", false, "Show every version of the memory, oldest first; the ID may name any version")
 	memorySkillsInstallCmd.Flags().BoolVar(&memoryOpts.force, "force", false, "Overwrite an existing generated skill")
 	memoryCandidatesApproveCmd.Flags().BoolVar(&memoryOpts.yes, "yes", false, "Approve without asking: a person has read and approved this memory")
+	memoryEditCmd.Flags().BoolVar(&memoryOpts.yes, "yes", false, "Save without asking: a person has read and approved the new version")
 	memorySkillsInstallCmd.Flags().BoolVar(&memoryOpts.yes, "yes", false, "Install without asking: a person has approved writing this skill")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.harness, "harness", "", "Filter traces by harness")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.traceID, "trace", "", "Evaluate a single trace ID")
@@ -428,9 +429,23 @@ func runMemoryShowHistory(cmd *cobra.Command, id string) error {
 }
 
 func runMemoryEdit(cmd *cobra.Command, args []string) error {
+	if err := refuseMemoryBodyFromStdinWithoutYes(); err != nil {
+		return err
+	}
 	edits, err := memoryApprovalEdits(cmd)
 	if err != nil {
 		return err
+	}
+	// An edit changes approved text that every later agent reads, so it is approved like a
+	// candidate.
+	if !memoryOpts.yes {
+		preview, err := learning.PreviewEdit(memoryStore(), args[0], edits)
+		if err != nil {
+			return err
+		}
+		if err := confirmMemoryApproval(cmd.ErrOrStderr(), preview); err != nil {
+			return err
+		}
 	}
 	memory, err := learning.EditMemory(memoryStore(), args[0], memoryOpts.reason, edits)
 	if err != nil {
@@ -739,15 +754,21 @@ func runMemoryCandidatesCreate(cmd *cobra.Command, args []string) error {
 }
 
 func runMemoryCandidatesApprove(cmd *cobra.Command, args []string) error {
+	if err := refuseMemoryBodyFromStdinWithoutYes(); err != nil {
+		return err
+	}
 	edits, err := memoryApprovalEdits(cmd)
 	if err != nil {
 		return err
 	}
+	updates := strings.TrimSpace(memoryOpts.updates)
 	if !memoryOpts.yes {
-		if memoryOpts.bodyFile == "-" {
-			return errors.New("--body-file - reads the lesson from standard input, which the confirmation needs; pass --yes once a person has approved the memory, or read the body from a file")
+		var preview asymptoteobserve.LearningMemoryV1
+		if updates != "" {
+			preview, err = learning.PreviewUpdate(memoryStore(), args[0], updates, edits)
+		} else {
+			preview, err = learning.PreviewApproval(memoryStore(), args[0], edits)
 		}
-		preview, err := learning.PreviewApproval(memoryStore(), args[0], edits)
 		if err != nil {
 			return err
 		}
@@ -759,8 +780,8 @@ func runMemoryCandidatesApprove(cmd *cobra.Command, args []string) error {
 		candidate asymptoteobserve.LearningCandidateV1
 		memory    asymptoteobserve.LearningMemoryV1
 	)
-	if strings.TrimSpace(memoryOpts.updates) != "" {
-		candidate, memory, err = learning.ApproveCandidateAsUpdate(memoryStore(), args[0], strings.TrimSpace(memoryOpts.updates), memoryOpts.reason, edits)
+	if updates != "" {
+		candidate, memory, err = learning.ApproveCandidateAsUpdate(memoryStore(), args[0], updates, memoryOpts.reason, edits)
 	} else {
 		candidate, memory, err = learning.ApproveCandidateWithEdits(memoryStore(), args[0], memoryOpts.reason, edits)
 	}
@@ -781,6 +802,16 @@ func runMemoryCandidatesApprove(cmd *cobra.Command, args []string) error {
 // memoryApprovalEdits collects the reviewer-authored fields for an approval.
 // --body and --body-file are exclusive so it is never ambiguous which text was
 // approved.
+// refuseMemoryBodyFromStdinWithoutYes refuses --body-file - without --yes before standard input
+// is read: the confirmation reads it too, and a person typing the lesson there would otherwise
+// lose it to the refusal.
+func refuseMemoryBodyFromStdinWithoutYes() error {
+	if memoryOpts.bodyFile == "-" && !memoryOpts.yes {
+		return errors.New("--body-file - reads the lesson from standard input, which the confirmation needs; pass --yes once a person has approved the memory, or read the body from a file")
+	}
+	return nil
+}
+
 func memoryApprovalEdits(cmd *cobra.Command) (learning.ApprovalEdits, error) {
 	body := memoryOpts.body
 	if memoryOpts.bodyFile != "" {
@@ -843,12 +874,41 @@ func runMemorySkillsPreview(cmd *cobra.Command, args []string) error {
 	if err := learning.CheckSkillContent(content); err != nil {
 		return err
 	}
+	// The preview names where install would write, so a person approving the install sees the
+	// destination as well as the content.
 	result := learning.SkillInstallResult{Slug: learning.SkillSlug(memory), Content: content}
+	projectPath, projectErr := memorySkillProjectPath(candidate, memory)
+	if projectErr == nil {
+		result.Path = filepath.Join(projectPath, filepath.FromSlash(asymptoteobserve.LearningSkillPath(result.Slug)))
+	}
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	}
 	fmt.Fprint(cmd.OutOrStdout(), content)
+	if projectErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nNo install destination: %v\n", projectErr)
+	} else {
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nInstall writes %s\n", result.Path)
+	}
 	return nil
+}
+
+// memorySkillProjectPath is the project a memory's skill installs into: --project, or else the
+// memory's own project, which is where its trace's session ran. A session started in the home
+// directory would put the skill where every project under it reads it, so that destination has
+// to be named by the person.
+func memorySkillProjectPath(candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1) (string, error) {
+	if memoryOpts.projectPath != "" {
+		return memoryOpts.projectPath, nil
+	}
+	projectPath := asymptoteobserve.FirstNonEmpty(memory.Project.Path, candidate.Project.Path)
+	if strings.TrimSpace(projectPath) == "" {
+		return "", errors.New("project path is required to install a skill; pass --project")
+	}
+	if home, err := memoryHomeDir(); err == nil && learning.IsUserWideDir(projectPath, home) {
+		return "", fmt.Errorf("memory %s is scoped to %s, which is your home directory or above it, so its skill would be read by every project under it; pass --project with the repository to install it in", memory.ID, projectPath)
+	}
+	return projectPath, nil
 }
 
 func runMemorySkillsInstall(cmd *cobra.Command, args []string) error {
@@ -856,20 +916,14 @@ func runMemorySkillsInstall(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	projectPath := memoryOpts.projectPath
-	if projectPath == "" {
-		projectPath = asymptoteobserve.FirstNonEmpty(memory.Project.Path, candidate.Project.Path)
-		// The memory's project is where its trace's session ran. A session started in the home
-		// directory would put the skill where every project under it reads it, so that
-		// destination has to be named by the person.
-		if home, err := memoryHomeDir(); err == nil && learning.IsUserWideDir(projectPath, home) {
-			return fmt.Errorf("memory %s is scoped to %s, which is your home directory or above it, so its skill would be read by every project under it; pass --project with the repository to install it in", memory.ID, projectPath)
-		}
+	projectPath, err := memorySkillProjectPath(candidate, memory)
+	if err != nil {
+		return err
 	}
 	opts := learning.SkillInstallOptions{Force: memoryOpts.force}
 	if !memoryOpts.yes {
-		opts.Confirm = func(path string) error {
-			return confirmMemorySkillInstall(cmd.ErrOrStderr(), memory, path)
+		opts.Confirm = func(path, content string) error {
+			return confirmMemorySkillInstall(cmd.ErrOrStderr(), memory, path, content)
 		}
 	}
 	result, err := learning.InstallSkillWithOptions(projectPath, candidate, memory, opts)
@@ -1146,6 +1200,9 @@ func confirmMemoryApproval(errOut io.Writer, memory asymptoteobserve.LearningMem
 		return errors.New("only a person approves memory; pass --yes once a person has read and approved it, or run this on a terminal to confirm")
 	}
 	fmt.Fprintf(errOut, "Memory to approve for %s:\n\n", asymptoteobserve.FirstNonEmpty(memory.Project.Path, memory.Project.ID))
+	if memory.PreviousVersionID != "" {
+		fmt.Fprintf(errOut, "  Replaces:      %s (as version %d)\n", memory.PreviousVersionID, memory.Version)
+	}
 	fmt.Fprintf(errOut, "  Title:         %s\n", memory.Title)
 	fmt.Fprintf(errOut, "  Kind:          %s\n", memory.Kind)
 	if memory.Applicability != "" {
@@ -1155,6 +1212,15 @@ func confirmMemoryApproval(errOut io.Writer, memory asymptoteobserve.LearningMem
 		fmt.Fprintf(errOut, "  Tags:          %s\n", strings.Join(memory.Tags, ", "))
 	}
 	fmt.Fprintf(errOut, "\n%s\n\n", strings.TrimSpace(memory.Body))
+	// Evidence summaries are stored with the memory and written into its skill, so they are
+	// part of what is approved.
+	if len(memory.Evidence) > 0 {
+		fmt.Fprintln(errOut, "Evidence:")
+		for _, item := range memory.Evidence {
+			fmt.Fprintf(errOut, "  %s  %s\n", item.TraceID, item.Summary)
+		}
+		fmt.Fprintln(errOut)
+	}
 	fmt.Fprint(errOut, "Every later agent in this project can read this memory. Approve it? [y/N] ")
 	if !confirmNo(memoryStdin) {
 		return errors.New("not approved")
@@ -1164,11 +1230,12 @@ func confirmMemoryApproval(errOut io.Writer, memory asymptoteobserve.LearningMem
 
 // confirmMemorySkillInstall names the file about to be written and asks a person to confirm.
 // Without a terminal, or in CI, installing needs --yes.
-func confirmMemorySkillInstall(errOut io.Writer, memory asymptoteobserve.LearningMemoryV1, path string) error {
+func confirmMemorySkillInstall(errOut io.Writer, memory asymptoteobserve.LearningMemoryV1, path, content string) error {
 	if !memoryIsTTY() || isCIEnvironment() {
 		return errors.New("installing a skill changes what every agent in the project loads; pass --yes once a person has approved it, or run this on a terminal to confirm")
 	}
-	fmt.Fprintf(errOut, "Every skill-capable agent working under %s will load this skill.\n", filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(path)))))
+	fmt.Fprintf(errOut, "%s\n", strings.TrimRight(content, "\n"))
+	fmt.Fprintf(errOut, "\nEvery skill-capable agent working under %s will load this skill.\n", filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(path)))))
 	fmt.Fprintf(errOut, "Install %q to %s? [y/N] ", memory.Title, path)
 	if !confirmNo(memoryStdin) {
 		return errors.New("not installed")

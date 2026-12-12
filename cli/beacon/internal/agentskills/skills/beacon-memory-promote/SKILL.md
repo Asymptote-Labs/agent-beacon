@@ -65,17 +65,22 @@ memory.
 ## Step 2: preview
 
 ```bash
-beacon memory skills preview <candidate-id>
+beacon memory skills preview <candidate-id> --project <repository-root>
 ```
 
-Check the preview with the user:
+Pass `--project` with the root of the repository the user is working in, rather than relying
+on the path the memory's trace recorded. The preview prints the skill, then (on standard
+error) the file `install` will write. Check the preview with the user:
+
+- The destination: show the user the full path and confirm it is the repository they mean.
 
 - The `description` is the title plus the memory's applicability. It decides when a
   harness loads the skill, so it must name the trigger (a command, path, or error). If it
   is vague, the fix is a better memory: draft a sharper title and applicability with the
-  user and, once they confirm it, write it as the memory's next version with
-  `beacon memory edit <memory-id> --title "<title>" --applicability "<when>" --reason "<why>"`
-  and preview again. This is for local memory; memory approved through Beacon Cloud is
+  user and, once they confirm that exact text, write it as the memory's next version with
+  `beacon memory edit <memory-id> --title "<title>" --applicability "<when>" --reason "<why>" --yes`
+  and preview again. `edit` asks on a terminal and refuses without one unless `--yes` is
+  given; `--yes` states that the user approved the new text, so pass it only after they did. This is for local memory; memory approved through Beacon Cloud is
   handled as in [Memory approved through Beacon Cloud](#memory-approved-through-beacon-cloud).
 - The body must hold no secrets, hostnames, or personal details. It is about to become a
   file that is likely to be committed.
@@ -83,12 +88,13 @@ Check the preview with the user:
 ## Step 3: install, after the user confirms
 
 ```bash
-beacon memory skills install <candidate-id> --yes
+beacon memory skills install <candidate-id> --project <repository-root> --yes
 ```
 
 `install` asks for confirmation on a terminal and refuses without one unless `--yes` is
-given; pass `--yes` only after the user saw the preview and said yes to installing it here.
-This writes `.agents/skills/<slug>/SKILL.md` in the project (or the `--project` path). It
+given; pass `--yes` only after the user saw the preview, including the destination path,
+and said yes to installing it there. Use the same `--project` as the preview.
+This writes `.agents/skills/<slug>/SKILL.md` in that project. It
 refuses to write through a link on that path, and refuses a memory whose project is the home
 directory (a session started there) unless `--project` names a repository; ask the user which
 repository, never pass the home directory. It refuses to overwrite an existing file; pass `--force` only when the user wants to replace
@@ -115,7 +121,8 @@ Show the path and remind the user that:
 
 ## Boundaries
 
-- Never install without the user seeing the preview and confirming.
+- Never install without the user seeing the preview and the destination path, and
+  confirming.
 - Never approve memory here, locally or through Beacon Cloud. Use
   `beacon-memory-distill`.
 - Edit memory here only locally, with `beacon memory edit`, and only to sharpen the title,
