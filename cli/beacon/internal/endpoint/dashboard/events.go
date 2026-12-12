@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -194,6 +195,24 @@ func StreamReports(path string, fn func(schema.Event) error) error {
 		return fn(record.Event)
 	})
 	return err
+}
+
+// StreamEventsWithDiagnostics streams normalized reports, counts malformed records, and checks
+// for cancellation before opening the log and between records.
+func StreamEventsWithDiagnostics(ctx context.Context, path string, fn func(schema.Event) error) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	skipped, err := scanRecords(path, func(record EventRecord) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fn(record.Event)
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	return skipped, err
 }
 
 // EachLogLine gives fn every line of the runtime log and its rotated archives, oldest file first,

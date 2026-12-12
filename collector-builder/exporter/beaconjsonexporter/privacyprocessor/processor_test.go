@@ -390,8 +390,8 @@ func TestStringLimitRedactsSecretsInJSONKeys(t *testing.T) {
 	big := strings.Repeat("p", 2*limit)
 	params, _ := json.Marshal(map[string]interface{}{
 		keyToken: "top",
-		"env":      map[string]interface{}{keyToken: big},
-		"list":     []interface{}{map[string]interface{}{keyToken: "x"}},
+		"env":    map[string]interface{}{keyToken: big},
+		"list":   []interface{}{map[string]interface{}{keyToken: "x"}},
 	})
 	sink := new(consumertest.LogsSink)
 	lp, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), &Config{StringLimit: limit}, sink)

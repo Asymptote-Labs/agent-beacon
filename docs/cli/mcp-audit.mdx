@@ -1,0 +1,41 @@
+---
+title: "mcp audit"
+description: "Compare configured MCP servers with observed local tool usage"
+---
+
+```sh
+beacon mcp audit
+beacon mcp audit --since 7d --unused
+beacon mcp audit --unused --tool-catalog /path/to/mcp-tools.json
+beacon mcp audit --since 2026-06-15 --json
+```
+
+The audit scans MCP configuration for the current user and project, then reads the local runtime log and the recent archives available to Beacon’s local views. It matches usage by agent and server name, as the agent spells a server in a tool name (Claude Code calls a server configured as `my.server` through `mcp__my_server__<tool>`); two configured names that spell the same way are reported as possibly used rather than credited with each other's calls. Codex CLI and Desktop share an inventory configuration, so activity from both is shown under `codex_cli`; their call IDs are still tracked separately. Usage can come from any project in the local log, so a call does not prove which config file supplied the server. Servers observed in the log but absent from the current config scan appear separately.
+
+`--since` defaults to `30d`. It accepts durations such as `24h` and `7d`, a date at local midnight, or an RFC3339 timestamp. Calls are included by their recorded start time when available. For terminal-only calls, the report uses the result event time.
+
+`--unused` lists configured servers and known tools with no observed calls, including unused tools on a server that did receive calls. Results require MCP call telemetry for the agent in the window. Ambiguous activity suppresses affected candidates, skipped log records suppress unused results, and a config file that can define MCP servers but could not be read or parsed suppresses them for that agent's servers. This is evidence from the local log, not proof of non-use. Unused server entries include the config file and key path ([JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), including for TOML and YAML). The audit does not edit config, start or contact servers, or show tool arguments, results, or descriptions.
+
+Failure rates use calls with known outcomes. A call's outcome is known only when the agent reports it: a failed or succeeded result, or a structured MCP result with its `isError` flag. A plain text result is not an outcome. Calls without a reliable outcome still contribute to the call count. Latency percentiles appear only when the log contains explicit MCP call durations; `n` is the number of samples. An empty log or rotated-out events can’t prove a server never ran.
+
+## Where tool names come from
+
+Beacon combines calls with `mcp.tool_listed` events in the selected window when those listings name both a configured server and its tool. A listing is evidence that an agent was offered a tool, not a call or evidence that invocation capture worked. Some agents don't emit usable listings, and a retained log can contain only part of a tool list.
+
+If the log cannot name the tools you want to audit, pass `--tool-catalog` with a local JSON file. Use the names the agent reports for the server and its tools, with no descriptions, credentials, or connection settings. List the current tools for each agent/server you want to check; when multiple config entries share an agent/server name, supply the combined list. For example:
+
+```json
+{
+  "version": 1,
+  "servers": [
+    { "agent": "claude_code", "server": "github", "tools": ["get_issue", "list_issues"] },
+    { "agent": "cursor", "server": "filesystem", "tools": ["read_file", "write_file"] }
+  ]
+}
+```
+
+Catalog entries that don't match the current config scan are reported and ignored. If an observed call names a tool missing from its catalog, Beacon treats the catalog for that server as potentially stale and withholds unused-tool results for it. JSON reports `tool_coverage` as `observed_only` when no declarations were found, or `declared_and_observed` otherwise. The `advertised` and `in_catalog` flags show where each declared name came from; neither implies the list is exhaustive.
+
+When an event lacks an explicit server name, a single-underscore tool name with multiple possible splits is reported as unattributed. Current config cannot prove which historical server ran the tool.
+
+Use `--log-path` to read a specific runtime JSONL log or `--system` to select the system endpoint log. With `--system`, usage may include other accounts, but config is still scanned for the current user and project. A missing explicit log path is an error. If activity exceeds the audit’s memory budget, the command stops without a partial report; use `--log-path` with a smaller log snapshot. For security and package checks, see [`beacon intel`](/cli/intel) and [`beacon packages installed`](/cli/packages).
