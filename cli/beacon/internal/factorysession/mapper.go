@@ -1,16 +1,15 @@
 package factorysession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 type MapOptions struct {
@@ -28,7 +27,7 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 		ref:         ref,
 		opts:        opts,
 		model:       asymptoteobserve.NormalizeModelName(ref.Model),
-		pendingTool: map[string]string{},
+		pendingTool: map[string]pendingCall{},
 	}
 	for i := range records {
 		m.consume(&records[i])
@@ -44,8 +43,14 @@ type mapper struct {
 	opts        MapOptions
 	out         []MappedEvent
 	model       string
-	pendingTool map[string]string
-	order       uint64
+	pendingTool map[string]pendingCall
+}
+
+// pendingCall is a tool_use block a later tool_result answers: its name and the arguments that say
+// what command or file the result is about.
+type pendingCall struct {
+	name string
+	args any
 }
 
 func (m *mapper) consume(record *Record) {
@@ -53,14 +58,14 @@ func (m *mapper) consume(record *Record) {
 	switch record.Type {
 	case RecordSessionStart:
 		if emit && !m.opts.SkipSessionStarted {
-			ev := m.base(record, "session.started", "session", schema.SeverityInfo, "Factory Droid session started")
+			ev := m.base(record, "session.started", schema.SeverityInfo, "Factory Droid session started")
 			m.append(record, "session.started", ev)
 		}
 	case RecordTodoState:
 		return
 	case RecordCompactionState:
 		if emit {
-			ev := m.base(record, "session.compacted", "session", schema.SeverityInfo, "Factory Droid context compacted")
+			ev := m.base(record, "session.compacted", schema.SeverityInfo, "Factory Droid context compacted")
 			data := map[string]any{}
 			if record.SummaryText != "" {
 				data["summary"] = record.SummaryText
@@ -89,9 +94,11 @@ func (m *mapper) consume(record *Record) {
 		if record.Message.Visibility == "llm_only" {
 			if emit {
 				for _, text := range messageTexts(record.Message) {
-					ev := m.base(record, "error.observed", "error", schema.SeverityLow, "Factory Droid hidden message observed")
+					ev := m.base(record, "error.observed", schema.SeverityLow, "Factory Droid hidden message observed")
+					// The action table knows no error.* family, so this writer names the category.
+					ev.Event.Category = "error"
 					ev.Error = &schema.ErrorInfo{Type: "llm_only_message"}
-					ev.Content = asymptoteobserve.RetainedContent(text, 0)
+					ev.Content = asymptoteobserve.ContentMarker(text)
 					ev.Raw = map[string]any{"factory_error_message": text}
 					m.append(record, "llm_only.error", ev)
 				}
@@ -111,14 +118,12 @@ func (m *mapper) emitMessage(record *Record) {
 	switch msg.Role {
 	case RoleUser:
 		for i, text := range messageTexts(msg) {
-			ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, "Factory Droid prompt submitted")
+			ev := m.base(record, "prompt.submitted", schema.SeverityInfo, "Factory Droid prompt submitted")
 			ev.Prompt = &schema.PromptInfo{Text: text}
-			ev.Content = asymptoteobserve.RetainedContent(text, 0)
+			ev.Content = asymptoteobserve.ContentMarker(text)
 			ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
 			m.append(record, fmt.Sprintf("prompt.%d", i), ev)
-			if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-				link := m.base(record, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session")
-				link.Handoff = &info
+			if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 				m.append(record, fmt.Sprintf("prompt.%d.handoff", i), link)
 			}
 		}
@@ -127,20 +132,20 @@ func (m *mapper) emitMessage(record *Record) {
 		for i, block := range blocks {
 			switch normalizedBlockType(block.Type) {
 			case BlockThinking:
-				text := firstNonEmpty(block.Thinking, block.Text, rawString(block.Content))
+				text := asymptoteobserve.FirstNonEmpty(block.Thinking, block.Text, rawString(block.Content))
 				if text == "" {
 					continue
 				}
-				ev := m.base(record, "agent.reasoning", "agent", schema.SeverityInfo, "Factory Droid reasoning observed")
-				ev.Content = asymptoteobserve.RetainedContent(text, 0)
+				ev := m.base(record, "agent.reasoning", schema.SeverityInfo, "Factory Droid reasoning observed")
+				ev.Content = asymptoteobserve.ContentMarker(text)
 				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}}
 				m.append(record, fmt.Sprintf("reasoning.%d", i), ev)
 			case BlockToolUse:
-				callID := firstNonEmpty(block.ID, fmt.Sprintf("%s:tool:%d", record.ID, i))
-				name := firstNonEmpty(block.Name, "unknown")
+				callID := asymptoteobserve.FirstNonEmpty(block.ID, fmt.Sprintf("%s:tool:%d", record.ID, i))
+				name := asymptoteobserve.FirstNonEmpty(block.Name, "unknown")
 				args := parseObject(block.Input)
-				m.pendingTool[callID] = name
-				ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, "Factory Droid tool invoked")
+				m.pendingTool[callID] = pendingCall{name: name, args: args}
+				ev := m.base(record, "tool.invoked", schema.SeverityInfo, "Factory Droid tool invoked")
 				ev.Tool = &schema.ToolInfo{Name: name}
 				ev.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{
 					Name: name,
@@ -149,39 +154,48 @@ func (m *mapper) emitMessage(record *Record) {
 				ev.Raw = map[string]any{"factory_tool_input": args}
 				m.append(record, fmt.Sprintf("tool.%s.invoked", callID), ev)
 			case BlockToolResult:
-				callID := firstNonEmpty(block.ToolUseID, block.ID, fmt.Sprintf("%s:tool:%d", record.ID, i))
-				name := firstNonEmpty(m.pendingTool[callID], block.Name, "unknown")
+				callID := asymptoteobserve.FirstNonEmpty(block.ToolUseID, block.ID, fmt.Sprintf("%s:tool:%d", record.ID, i))
+				pending := m.pendingTool[callID]
+				name := asymptoteobserve.FirstNonEmpty(pending.name, block.Name, "unknown")
 				output := rawString(block.Content)
-				ev := m.base(record, "tool.completed", "tool", schema.SeverityInfo, "Factory Droid tool completed")
+				command := asymptoteobserve.ToolCommandLine(name, pending.args)
+				path := asymptoteobserve.ToolPath(pending.args)
+				class := toolclass.Factory.Classify(toolclass.Call{Name: name, Failed: block.IsError, Command: command != "", Path: path != ""})
+				ev := m.base(record, class.Action, class.Severity, class.Message)
 				ev.Tool = &schema.ToolInfo{Name: name}
 				ev.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{
 					Name: name,
 					Call: &schema.GenAIToolCallInfo{ID: callID, Result: output},
 				}}
 				if output != "" {
-					ev.Content = asymptoteobserve.RetainedContent(output, 0)
+					ev.Content = asymptoteobserve.ContentMarker(output)
 				}
-				if block.IsError {
-					ev.Severity = schema.SeverityHigh
-					ev.Event.Action = "tool.failed"
-					ev.Message = "Factory Droid tool failed"
+				switch {
+				case class.Kind == toolclass.Command:
+					ev.Tool.Command = command
+					ev.Command = &schema.CommandInfo{Command: command, Output: output}
+				case class.Kind.IsFile() && path != "":
+					ev.Tool.Path = path
+					ev.File = &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation(), Language: jsonmap.Language(path)}
+				case class.Kind == toolclass.MCP:
+					ev.MCP = class.MCP(name)
 				}
 				m.append(record, fmt.Sprintf("tool.%s.result", callID), ev)
 			default:
-				text := firstNonEmpty(block.Text, rawString(block.Content))
+				text := asymptoteobserve.FirstNonEmpty(block.Text, rawString(block.Content))
 				if text == "" {
 					continue
 				}
-				ev := m.base(record, "agent.message", "agent", schema.SeverityInfo, "Factory Droid assistant message")
-				ev.Content = asymptoteobserve.RetainedContent(text, 0)
+				ev := m.base(record, "agent.message", schema.SeverityInfo, "Factory Droid assistant message")
+				ev.Content = asymptoteobserve.ContentMarker(text)
 				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
 				m.append(record, fmt.Sprintf("assistant.%d", i), ev)
 			}
 		}
 	case RoleTool:
 		for i, text := range messageTexts(msg) {
-			ev := m.base(record, "tool.completed", "tool", schema.SeverityInfo, "Factory Droid tool result")
-			ev.Content = asymptoteobserve.RetainedContent(text, 0)
+			ev := m.base(record, "tool.completed", schema.SeverityInfo, "Factory Droid tool result")
+			ev.Content = asymptoteobserve.ContentMarker(text)
 			m.append(record, fmt.Sprintf("tool-message.%d", i), ev)
 		}
 	}
@@ -192,8 +206,8 @@ func (m *mapper) rememberToolCalls(msg *Message) {
 		if normalizedBlockType(block.Type) != BlockToolUse {
 			continue
 		}
-		callID := firstNonEmpty(block.ID, fmt.Sprintf("skipped:tool:%d", i))
-		m.pendingTool[callID] = firstNonEmpty(block.Name, "unknown")
+		callID := asymptoteobserve.FirstNonEmpty(block.ID, fmt.Sprintf("skipped:tool:%d", i))
+		m.pendingTool[callID] = pendingCall{name: asymptoteobserve.FirstNonEmpty(block.Name, "unknown"), args: parseObject(block.Input)}
 	}
 }
 
@@ -214,8 +228,8 @@ func (m *mapper) emitSettingsUsage(line int) {
 	if delta.empty() {
 		return
 	}
-	record := &Record{Line: line, Type: "settings", Timestamp: unixMilliToRFC3339(m.ref.SettingsUnixMS)}
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, "Factory Droid token usage")
+	record := &Record{Line: line, Type: "settings", Timestamp: unixMilliTimestamp(m.ref.SettingsUnixMS)}
+	ev := m.base(record, "token.usage", schema.SeverityInfo, "Factory Droid token usage")
 	ev.GenAI = &schema.GenAIInfo{Usage: usageInfo(delta)}
 	raw := map[string]any{"token_source": "settings_totals_delta"}
 	if m.ref.Settings.AssistantActiveTimeMs > 0 {
@@ -238,10 +252,9 @@ func (m *mapper) emitSettingsUsage(line int) {
 		current.CacheReadTokens, current.ThinkingTokens, current.FactoryCredits), ev)
 }
 
-func (m *mapper) base(record *Record, action, category string, severity schema.Severity, message string) schema.Event {
+func (m *mapper) base(record *Record, action string, severity schema.Severity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -251,15 +264,13 @@ func (m *mapper) base(record *Record, action, category string, severity schema.S
 			CollectionMethod: schema.CollectionMethodPoll,
 		},
 	})
-	if ts := parseTime(record.Timestamp); !ts.IsZero() {
+	if ts, ok := asymptoteobserve.ParseAnyTimestamp(record.Timestamp); ok {
 		ev.Timestamp = schema.FormatTimestamp(ts)
 	}
 	ev.Session = &schema.SessionInfo{ID: m.ref.ID, WorkingDirectory: m.ref.CWD}
 	if m.model != "" {
 		ev.Model = m.model
 	}
-	m.order++
-	ev.Sequence = m.order
 	return ev
 }
 
@@ -294,16 +305,7 @@ var factoryIDNamespace = [16]byte{
 // same Factory record always produces the same event ID regardless of how many
 // times it is read.
 func factoryEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(factoryIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50 // version 5
-	id[8] = (id[8] & 0x3f) | 0x80 // RFC 4122 variant
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(factoryIDNamespace, dedupID)
 }
 
 func messageTexts(msg *Message) []string {
@@ -313,7 +315,7 @@ func messageTexts(msg *Message) []string {
 		if normalizedBlockType(block.Type) != BlockText {
 			continue
 		}
-		text := firstNonEmpty(block.Text, rawString(block.Content))
+		text := asymptoteobserve.FirstNonEmpty(block.Text, rawString(block.Content))
 		if strings.TrimSpace(text) != "" {
 			out = append(out, stripUserQueryTags(text))
 		}
@@ -398,43 +400,15 @@ func rawString(raw json.RawMessage) string {
 }
 
 func usageInfo(usage UsageTotals) *schema.GenAIUsageInfo {
-	info := &schema.GenAIUsageInfo{}
-	if usage.InputTokens > 0 {
-		info.InputTokens = int64Ptr(usage.InputTokens)
-	}
-	if usage.OutputTokens > 0 {
-		info.OutputTokens = int64Ptr(usage.OutputTokens)
-	}
-	if usage.CacheCreationTokens > 0 {
-		info.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: int64Ptr(usage.CacheCreationTokens)}
-	}
-	if usage.CacheReadTokens > 0 {
-		info.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: int64Ptr(usage.CacheReadTokens)}
-	}
-	if usage.ThinkingTokens > 0 {
-		info.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: int64Ptr(usage.ThinkingTokens)}
-	}
-	return info
+	return asymptoteobserve.NewUsage(usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheCreationTokens, usage.ThinkingTokens, 0)
 }
 
-func parseTime(value string) time.Time {
-	if strings.TrimSpace(value) == "" {
-		return time.Time{}
-	}
-	if ts, err := time.Parse(time.RFC3339Nano, value); err == nil {
-		return ts.UTC()
-	}
-	if ts, err := time.Parse(time.RFC3339, value); err == nil {
-		return ts.UTC()
-	}
-	return time.Time{}
-}
-
-func unixMilliToRFC3339(ms int64) string {
+// unixMilliTimestamp is ms in the event timestamp format (schema.FormatTimestamp), "" for none.
+func unixMilliTimestamp(ms int64) string {
 	if ms <= 0 {
 		return ""
 	}
-	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
+	return schema.FormatTimestamp(time.UnixMilli(ms))
 }
 
 func stripUserQueryTags(text string) string {
@@ -446,14 +420,3 @@ func stripUserQueryTags(text string) string {
 	}
 	return text
 }
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
-}
-
-func int64Ptr(v int64) *int64 { return &v }

@@ -28,6 +28,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sumo"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
 // logPaths are the path shapes every pack must carry through unchanged: the system default on each
@@ -48,24 +49,24 @@ func TestTOMLLogPathsRoundTrip(t *testing.T) {
 		render    func(string) (string, error)
 		inventory bool
 		backfill  bool
-		// rotated packs also read the file a rotation renamed the log to.
-		rotated bool
+		// retained packs read the log and every archive its rotation keeps.
+		retained bool
 	}{
-		{name: "asymptote", install: asymptote.InstallPack, render: asymptote.VectorConfig, inventory: true, backfill: true, rotated: true},
+		{name: "asymptote", install: asymptote.InstallPack, render: asymptote.VectorConfig, inventory: true, backfill: true, retained: true},
 		{name: "cloudwatch", install: cloudwatch.InstallPack, render: cloudwatch.ConfigSnippet},
 		{name: "falcon", install: falcon.InstallPack, render: falcon.ConfigSnippet},
 		{name: "gcs", install: gcs.InstallPack, inventory: true},
 		{name: "rapid7", install: rapid7.InstallPack},
 		{name: "s3", install: s3.InstallPack, inventory: true},
-		{name: "sentinel", install: sentinel.InstallPack, rotated: true},
+		{name: "sentinel", install: sentinel.InstallPack, retained: true},
 		{name: "sumo", install: sumo.InstallPack},
 	}
 	for _, pack := range packs {
 		for _, path := range logPaths {
 			t.Run(pack.name+"/"+path.name, func(t *testing.T) {
 				want := map[string][]string{"beacon_runtime": {path.path}}
-				if pack.rotated {
-					want["beacon_runtime"] = append(want["beacon_runtime"], path.path+".1")
+				if pack.retained {
+					want["beacon_runtime"] = writer.RetainedLogPaths(path.path)
 				}
 				if pack.inventory {
 					want["beacon_inventory"] = []string{siempack.InventoryLogPath(path.path)}

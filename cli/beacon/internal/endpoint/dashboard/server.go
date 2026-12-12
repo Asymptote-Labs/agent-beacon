@@ -18,6 +18,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lensstore"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -53,7 +54,19 @@ type StatusResponse struct {
 	Collector   interface{}                `json:"collector"`
 	Service     interface{}                `json:"service"`
 	Diagnostics interface{}                `json:"diagnostics"`
+	// HarnessNames is every runtime's display name by canonical name (asymptoteobserve.Harnesses),
+	// which the dashboard script labels every runtime with, so it keeps no names of its own.
+	HarnessNames map[string]string `json:"harness_names"`
 }
+
+// harnessDisplayNames is the registry's display name of every runtime, by canonical name.
+var harnessDisplayNames = func() map[string]string {
+	names := map[string]string{}
+	for _, h := range asymptoteobserve.Harnesses() {
+		names[h.Name] = h.DisplayName
+	}
+	return names
+}()
 
 // InventoryResponse is the richer agent inventory served to the dashboard's
 // dedicated Agent Inventory tab. It combines runtime telemetry detection
@@ -70,7 +83,10 @@ type InventoryResponse struct {
 }
 
 type HookStatus struct {
-	Target     string `json:"target"`
+	Target string `json:"target"`
+	// Runtime is the canonical name of the runtime the target installs for (NormalizeHarnessName
+	// of the install name), which the dashboard labels and filters rows by.
+	Runtime    string `json:"runtime"`
 	Status     string `json:"status"`
 	Installed  bool   `json:"installed"`
 	Path       string `json:"path,omitempty"`
@@ -82,7 +98,7 @@ type MemoryResponse struct {
 	Status      asymptoteobserve.LearningStatusV1       `json:"status"`
 	Evaluations []asymptoteobserve.LearningEvaluationV1 `json:"evaluations"`
 	Candidates  []asymptoteobserve.LearningCandidateV1  `json:"candidates"`
-	Memories    []asymptoteobserve.LearningMemoryV1     `json:"memories"`
+	Memories    []learning.ReviewedMemory               `json:"memories"`
 }
 
 var (
@@ -98,6 +114,9 @@ func Handler(opts Options) (http.Handler, error) {
 	runtimeLog := resolveRuntimeLog(requestedUserMode, requestedLogPath)
 	opts.LogPath = runtimeLog.EffectiveLogPath
 	opts.UserMode = runtimeLog.EffectiveUserMode
+	// Every page polls, and a poll reads the log several times: they share one read while the log
+	// is unchanged.
+	cacheLogViews(opts.LogPath)
 	staticRoot, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		return nil, err
@@ -118,14 +137,15 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		status := getEndpointStatus(requestedUserMode, requestedLogPath)
 		writeJSON(w, StatusResponse{
-			Version:     status.Version,
-			ConfigPath:  status.ConfigPath,
-			LogPath:     status.LogPath,
-			RuntimeLog:  runtimeLog,
-			Harnesses:   status.Harnesses,
-			Collector:   status.Collector,
-			Service:     status.Service,
-			Diagnostics: status.Diagnostics,
+			Version:      status.Version,
+			ConfigPath:   status.ConfigPath,
+			LogPath:      status.LogPath,
+			RuntimeLog:   runtimeLog,
+			Harnesses:    status.Harnesses,
+			Collector:    status.Collector,
+			Service:      status.Service,
+			Diagnostics:  status.Diagnostics,
+			HarnessNames: harnessDisplayNames,
 		})
 	})
 	mux.HandleFunc("/api/inventory", func(w http.ResponseWriter, r *http.Request) {
@@ -207,6 +227,29 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		writeJSON(w, detail)
 	})
+	// The session page's conversation and meeting views, for apps whose sessions are chats or
+	// questions about a meeting.
+	mux.HandleFunc("/api/session-conversation", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w)
+			return
+		}
+		session := strings.TrimSpace(r.URL.Query().Get("session"))
+		if session == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("session is required"))
+			return
+		}
+		conversation, ok, err := BuildSessionConversation(opts.LogPath, session)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusNotFound, fmt.Errorf("session not found"))
+			return
+		}
+		writeJSON(w, conversation)
+	})
 	mux.HandleFunc("/api/traces", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w)
@@ -251,6 +294,30 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		writeJSON(w, trace)
+	})
+	mux.HandleFunc("/api/trace/diff", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w)
+			return
+		}
+		q := r.URL.Query()
+		idA := strings.TrimSpace(q.Get("a"))
+		idB := strings.TrimSpace(q.Get("b"))
+		if idA == "" || idB == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("trace ids a and b are required"))
+			return
+		}
+		diff, err := DiffTraces(opts.LogPath, idA, idB, TraceDiffOptions{UserMode: rulesUserMode})
+		if err != nil {
+			var notFound TraceNotFoundError
+			if errors.As(err, &notFound) {
+				writeError(w, http.StatusNotFound, err)
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, diff)
 	})
 	mux.HandleFunc("/api/lenses", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -303,7 +370,12 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		resp, err := ReadMemory(opts.LogPath, parseMemoryQuery(r))
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
+			code := http.StatusInternalServerError
+			var filterErr *learning.FilterError
+			if errors.As(err, &filterErr) {
+				code = http.StatusBadRequest
+			}
+			writeError(w, code, err)
 			return
 		}
 		writeJSON(w, resp)
@@ -317,12 +389,25 @@ func Handler(opts Options) (http.Handler, error) {
 		// unfiltered SessionStart context for user attribution. tokenOptions
 		// carries the session, so AggregateScopedWithContexts applies the exact
 		// session filter; the dashboard never scopes by run.
-		events, contexts, err := ReadTokenEventsAppendOrder(opts.LogPath, parseQuery(r, maxEventLimit))
+		// Both bounds are applied by the aggregator rather than the reader: it needs the complete
+		// series to difference cumulative counters before dropping out-of-window contributions.
+		query, err := ResolveSessionState(opts.LogPath, parseQuery(r, maxEventLimit))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		since := query.Since
+		until := query.Until
+		query.Since = time.Time{}
+		query.Until = time.Time{}
+		events, contexts, err := ReadTokenEventsAppendOrder(opts.LogPath, query)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		tokenOpts := tokenOptions(r)
+		tokenOpts.Since = since
+		tokenOpts.Until = until
 		// The same overrides file `beacon token-usage` reads by default, re-read on every request
 		// so an edit shows on the next reload. The dashboard only reads it. An invalid file does
 		// not fail the view: the estimate falls back to list prices and the response's
@@ -353,7 +438,7 @@ func Handler(opts Options) (http.Handler, error) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, buildTokenCoverage(events, query.Harness))
+		writeJSON(w, TokenCoverage(events, query.Harness))
 	})
 	mux.HandleFunc("/api/detections", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -375,12 +460,12 @@ func Handler(opts Options) (http.Handler, error) {
 		q := r.URL.Query()
 		resp, err := RunScan(rulesUserMode, opts.LogPath, "", q.Get("session"), q.Get("min_severity"))
 		var noRules *detect.NoRulesError
-		if errors.As(err, &noRules) && len(noRules.Skipped) > 0 {
-			// Every rule needs a newer Beacon: keep the error status, and carry the
-			// skip list so the UI can say which rules and versions.
+		if errors.As(err, &noRules) && (len(noRules.Skipped) > 0 || len(noRules.Invalid) > 0) {
+			// Every rule was set aside: keep the error status, and carry what was set aside and
+			// why, so the UI can say which rules need a newer Beacon and which do not load.
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "skipped": detect.SkippedStrings(noRules.Skipped)})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "skipped": detect.SkippedStrings(noRules.Skipped), "invalid": detect.InvalidStrings(noRules.Invalid)})
 			return
 		}
 		if err != nil {
@@ -395,7 +480,7 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		id := r.URL.Query().Get("id")
-		record, ok, err := FindEvent(opts.LogPath, id)
+		record, ok, err := FindPhase(opts.LogPath, id)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -417,12 +502,22 @@ func ListenAndServe(opts Options) error {
 	if err := ValidateLoopbackAddr(opts.Addr); err != nil {
 		return err
 	}
-	handler, err := servedHandler(opts)
-	if err != nil {
-		return err
+	if opts.Token == "" {
+		return errNoToken
 	}
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
+		if isAddrInUse(err) {
+			return fmt.Errorf("cannot listen on %s: another dashboard is probably running; stop it or pass --addr 127.0.0.1:0: %w", opts.Addr, err)
+		}
+		return err
+	}
+	// The bound address, not the configured one, names the cookie: every --addr 127.0.0.1:0 launch
+	// would otherwise share beacon_dashboard_0, and a second one would lock the first one's tab out.
+	opts.Addr = ln.Addr().String()
+	handler, err := servedHandler(opts)
+	if err != nil {
+		ln.Close()
 		return err
 	}
 	if opts.Ready != nil {
@@ -499,26 +594,9 @@ func parseQuery(r *http.Request, fallbackLimit int) EventQuery {
 	if limit == 0 {
 		limit = fallbackLimit
 	}
-	query := EventQuery{
-		Limit:        limit,
-		Q:            q.Get("q"),
-		Harness:      q.Get("harness"),
-		Model:        q.Get("model"),
-		Action:       q.Get("action"),
-		Severity:     q.Get("severity"),
-		Category:     q.Get("category"),
-		Repository:   q.Get("repository"),
-		Session:      q.Get("session"),
-		Trace:        q.Get("trace"),
-		File:         q.Get("file"),
-		Command:      q.Get("command"),
-		MCP:          q.Get("mcp"),
-		Approval:     q.Get("approval"),
-		Decision:     q.Get("decision"),
-		Policy:       q.Get("policy"),
-		Review:       q.Get("review"),
-		WazuhLevel:   q.Get("wazuh_level"),
-		SessionState: q.Get("session_state"),
+	query := EventQuery{Limit: limit, Q: q.Get("q")}
+	for _, filter := range EventFilters() {
+		filter.Set(&query, q.Get(filter.Name))
 	}
 	if since := q.Get("since"); since != "" {
 		if parsed, err := time.Parse(time.RFC3339, since); err == nil {
@@ -547,62 +625,23 @@ func tokenOptions(r *http.Request) tokens.Options {
 	return opts
 }
 
+// hookStatuses reports every hook target at user level, from the same table the CLI installs from,
+// so a runtime Beacon can install hooks for is never missing from the inventory view.
 func hookStatuses(logPath string, userMode bool) []HookStatus {
+	opts := endpointhooks.RuntimeOptions{Level: endpointhooks.LevelUser, LogPath: logPath, UserMode: userMode}
 	out := []HookStatus{}
-	add := func(target string, installed bool, path, binaryPath, message string) {
-		status := "not_installed"
-		if installed {
-			status = "configured"
-		}
+	for _, target := range endpointhooks.Targets() {
+		status := target.Status(opts)
 		out = append(out, HookStatus{
-			Target:     target,
-			Status:     status,
-			Installed:  installed,
-			Path:       path,
-			BinaryPath: binaryPath,
-			Message:    message,
+			Target:     target.Name,
+			Runtime:    asymptoteobserve.NormalizeHarnessName(target.Name),
+			Status:     status.State(),
+			Installed:  status.Installed,
+			Path:       status.Path,
+			BinaryPath: status.BinaryPath,
+			Message:    status.Message,
 		})
 	}
-	level := endpointhooks.LevelUser
-	antigravity := endpointhooks.AntigravityHookStatus(endpointhooks.AntigravityOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("antigravity", antigravity.Installed, antigravity.ConfigPath, antigravity.BinaryPath, antigravity.Message)
-	if antigravity.NeedsReinstall {
-		// Installed, so repair rewrites the block, but Antigravity does not run its legacy schema.
-		out[len(out)-1].Status = "needs_reinstall"
-	}
-	cline := endpointhooks.ClineHookStatus(endpointhooks.ClineOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("cline", cline.Installed, cline.PluginPath, cline.BinaryPath, cline.Message)
-	cursor := endpointhooks.CursorHookStatus(endpointhooks.CursorOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("cursor", cursor.Installed, cursor.HooksJSONPath, cursor.BinaryPath, cursor.Message)
-	devin := endpointhooks.DevinHookStatus(endpointhooks.DevinOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("devin-cli", devin.Installed, devin.ConfigPath, devin.BinaryPath, devin.Message)
-	devinDesktop := endpointhooks.DevinDesktopHookStatus(endpointhooks.DevinDesktopOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("devin-desktop", devinDesktop.Installed, devinDesktop.ConfigPath, devinDesktop.BinaryPath, devinDesktop.Message)
-	factory := endpointhooks.FactoryHookStatus(endpointhooks.FactoryOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("factory", factory.Installed, factory.SettingsPath, factory.BinaryPath, factory.Message)
-	grok := endpointhooks.GrokHookStatus(endpointhooks.GrokOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("grok", grok.Installed, grok.HooksPath, grok.BinaryPath, grok.Message)
-	hermes := endpointhooks.HermesHookStatus(endpointhooks.HermesOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("hermes", hermes.Installed, hermes.ConfigPath, hermes.BinaryPath, hermes.Message)
-	opencode := endpointhooks.OpenCodeHookStatus(endpointhooks.OpenCodeOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("opencode", opencode.Installed, opencode.PluginPath, opencode.BinaryPath, opencode.Message)
-	openhands := endpointhooks.OpenHandsHookStatus(endpointhooks.OpenHandsOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("openhands", openhands.Installed, openhands.HooksPath, openhands.BinaryPath, openhands.Message)
-	kiro := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("kiro", kiro.Installed, kiro.HooksPath, kiro.BinaryPath, kiro.Message)
-	// The hooks file is the path reported, because it is the one a person would open. The patch
-	// file that mounts the bridge at it is not shown here -- this row carries one path -- and
-	// `beacon endpoint hooks status` reports both.
-	dsh := endpointhooks.DshHookStatus(endpointhooks.DshOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("dsh", dsh.Installed, dsh.HooksPath, dsh.BinaryPath, dsh.Message)
-	kimi := endpointhooks.KimiHookStatus(endpointhooks.KimiOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("kimi", kimi.Installed, kimi.HooksPath, kimi.BinaryPath, kimi.Message)
-	muse := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("muse", muse.Installed, muse.HooksPath, muse.BinaryPath, muse.Message)
-	qwen := endpointhooks.QwenHookStatus(endpointhooks.QwenOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("qwen", qwen.Installed, qwen.SettingsPath, qwen.BinaryPath, qwen.Message)
-	vscode := endpointhooks.VSCodeHookStatus(endpointhooks.VSCodeOptions{Level: level, LogPath: logPath, UserMode: userMode})
-	add("vscode", vscode.Installed, vscode.HooksPath, vscode.BinaryPath, vscode.Message)
 	return out
 }
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type endpointTargetKind string
@@ -39,38 +40,59 @@ type endpointTargetSelection struct {
 	Automatic bool
 }
 
-// autoEndpointTargets maps discovery's canonical event names onto endpoint install's target
-// names. Some discovered runtimes deliberately have no install target: Beacon can observe their
-// presence, but enabling collection requires an external admin setting, launch environment, or a
-// poll command rather than a config file endpoint install may safely mutate.
+// autoEndpointTargets maps each runtime discovery detects, by its canonical registry name, onto
+// endpoint install's target names: the one place a detected runtime's install name is kept, so a
+// detection row carries only the canonical name every other reader compares. Some discovered
+// runtimes deliberately have no install target: Beacon can observe their presence, but enabling
+// collection requires an external admin setting, launch environment, or a poll command rather
+// than a config file endpoint install may safely mutate.
 var autoEndpointTargets = map[string]autoEndpointTarget{
-	"claude_code":      {OTLP: []string{"claude"}, Hooks: []string{"claude"}},
-	"codex_cli":        {OTLP: []string{"codex"}, Hooks: []string{"codex"}},
-	"gemini_cli":       {OTLP: []string{"gemini"}},
-	"antigravity_cli":  {Hooks: []string{"antigravity"}},
-	"copilot_cli":      {Skip: "its OTLP endpoint is managed through the Copilot CLI launch environment"},
-	"opencode":         {Hooks: []string{"opencode"}},
-	"cline":            {Hooks: []string{"cline"}},
-	"pi_cli":           {Hooks: []string{"pi"}},
-	"omp":              {Hooks: []string{"omp"}},
-	"openclaw":         {Hooks: []string{"openclaw"}},
-	"grok":             {Hooks: []string{"grok"}},
-	"prime_agent":      {Hooks: []string{"prime"}},
-	"omo_senpi":        {Hooks: []string{"omo"}},
-	"vercel_fx":        {Skip: "collection is enabled by running `beacon endpoint fx sync`"},
-	"deepseek_harness": {Hooks: []string{"dsh"}},
-	"qwen_code":        {Hooks: []string{"qwen"}},
-	"kimi_code":        {Hooks: []string{"kimi"}},
-	"kiro":             {Hooks: []string{"kiro"}},
-	"muse_code":        {Hooks: []string{"muse"}},
-	"openhands":        {Skip: "the CLI and GUI require project-level hooks installed from inside each repository"},
-	"hermes":           {Hooks: []string{"hermes"}},
-	"factory":          {Hooks: []string{"factory"}},
-	"vscode":           {OTLP: []string{"vscode"}, Hooks: []string{"vscode"}},
-	"cursor":           {Hooks: []string{"cursor"}},
-	"devin-cli":        {Hooks: []string{"devin-cli"}},
-	"devin-desktop":    {Hooks: []string{"devin-desktop"}},
-	"claude_cowork":    {Skip: "its OTLP endpoint requires Claude admin configuration"},
+	asymptoteobserve.HarnessClaudeCode:      {OTLP: []string{"claude"}, Hooks: []string{"claude"}},
+	asymptoteobserve.HarnessCodexCLI:        {OTLP: []string{"codex"}, Hooks: []string{"codex"}},
+	asymptoteobserve.HarnessGeminiCLI:       {OTLP: []string{"gemini"}},
+	asymptoteobserve.HarnessAntigravityCLI:  {Hooks: []string{"antigravity"}},
+	asymptoteobserve.HarnessCopilotCLI:      {Skip: "its OTLP endpoint is managed through the Copilot CLI launch environment"},
+	asymptoteobserve.HarnessOpenCode:        {Hooks: []string{"opencode"}},
+	asymptoteobserve.HarnessKiloCode:        {Hooks: []string{"kilo"}},
+	asymptoteobserve.HarnessCline:           {Hooks: []string{"cline"}},
+	asymptoteobserve.HarnessPiCLI:           {Hooks: []string{"pi"}},
+	asymptoteobserve.HarnessOMP:             {Hooks: []string{"omp"}},
+	asymptoteobserve.HarnessOpenClawGateway: {Hooks: []string{"openclaw"}},
+	asymptoteobserve.HarnessGrok:            {Hooks: []string{"grok"}},
+	asymptoteobserve.HarnessPrimeAgent:      {Hooks: []string{"prime"}},
+	asymptoteobserve.HarnessOMOSenpi:        {Hooks: []string{"omo"}},
+	asymptoteobserve.HarnessAmp:             {Hooks: []string{"amp"}},
+	asymptoteobserve.HarnessVercelFx:        {Skip: "collection is enabled by running `beacon endpoint fx sync`"},
+	asymptoteobserve.HarnessZedAgent:        {Skip: "Zed's built-in agent exposes no hook or OTLP surface; collection is enabled by running `beacon endpoint zed sync`"},
+	asymptoteobserve.HarnessWarp:            {Skip: "collection is enabled by running `beacon endpoint warp sync`"},
+	asymptoteobserve.HarnessDeepSeek:        {Hooks: []string{"dsh"}},
+	asymptoteobserve.HarnessQwenCode:        {Hooks: []string{"qwen"}},
+	asymptoteobserve.HarnessKimiCode:        {Hooks: []string{"kimi"}},
+	asymptoteobserve.HarnessCortexCode:      {Hooks: []string{"cortex"}},
+	asymptoteobserve.HarnessAuggie:          {Hooks: []string{"auggie"}},
+	asymptoteobserve.HarnessMistralVibe:     {Hooks: []string{"vibe"}},
+	asymptoteobserve.HarnessJunieCLI:        {Hooks: []string{"junie"}},
+	asymptoteobserve.HarnessCrush:           {Hooks: []string{"crush"}},
+	asymptoteobserve.HarnessKiro:            {Hooks: []string{"kiro"}},
+	asymptoteobserve.HarnessGoose:           {Hooks: []string{"goose"}},
+	asymptoteobserve.HarnessMuseCode:        {Hooks: []string{"muse"}},
+	asymptoteobserve.HarnessOpenHands:       {Skip: "the CLI and GUI require project-level hooks installed from inside each repository"},
+	asymptoteobserve.HarnessHermes:          {Hooks: []string{"hermes"}},
+	asymptoteobserve.HarnessFactory:         {Hooks: []string{"factory"}},
+	asymptoteobserve.HarnessVSCodeCopilot:   {OTLP: []string{"vscode"}, Hooks: []string{"vscode"}},
+	asymptoteobserve.HarnessCursor:          {Hooks: []string{"cursor"}},
+	asymptoteobserve.HarnessDevinCLI:        {Hooks: []string{"devin-cli"}},
+	asymptoteobserve.HarnessDevinDesktop:    {Hooks: []string{"devin-desktop"}},
+	asymptoteobserve.HarnessClaudeCowork:    {Skip: "its OTLP endpoint requires Claude admin configuration"},
+}
+
+// hookInstallTarget is the `--harness` name of a detected runtime's hook install: its automatic
+// hook target, else its canonical name, which every hook target also accepts.
+func hookInstallTarget(canonical string) string {
+	if target := autoEndpointTargets[canonical]; len(target.Hooks) > 0 {
+		return target.Hooks[0]
+	}
+	return canonical
 }
 
 // harnessTarget is one row of the supported-harness registry. It is the single
@@ -101,6 +123,13 @@ var harnessTargets = []harnessTarget{
 	{name: "cursor", endpointKind: endpointTargetHook, endpointAliases: []string{"cursor"}, hookAliases: []string{"cursor"}},
 	{name: "factory", endpointKind: endpointTargetHook, endpointAliases: []string{"factory", "droid"}, hookAliases: []string{"factory", "droid"}},
 	{name: "opencode", endpointKind: endpointTargetHook, endpointAliases: []string{"opencode"}, hookAliases: []string{"opencode"}},
+	// Kilo Code. "kilo" is the binary and the --platform value; "kilo-code" and "kilo_code" are
+	// the product's name and the canonical harness name events are written under, so a row read
+	// out of the runtime log and passed back to --harness resolves to the runtime it names.
+	// "kilocode" is the npm package's name. Bare "kilo code" with a space is deliberately not an
+	// alias here: it is what NormalizeHarnessName maps for event attribution, and a flag value
+	// with a space is a quoting accident waiting to happen.
+	{name: "kilo", endpointKind: endpointTargetHook, endpointAliases: []string{"kilo", "kilo-code", "kilo_code", "kilocode"}, hookAliases: []string{"kilo", "kilo-code", "kilo_code", "kilocode"}},
 	{name: "cline", endpointKind: endpointTargetHook, endpointAliases: []string{"cline"}, hookAliases: []string{"cline"}},
 	// pi_cli is accepted alongside pi because it is the canonical harness name events are written
 	// under, so anyone reading a Pi row out of the runtime log and passing it back to a --harness
@@ -134,6 +163,10 @@ var harnessTargets = []harnessTarget{
 	// than through this extension -- accepting either spelling here would claim a name that belongs
 	// to a different install, exactly the reason NormalizeHarnessName keeps them unmapped too.
 	{name: "omo", endpointKind: endpointTargetHook, endpointAliases: []string{"omo", "omo_senpi", "omo-senpi"}, hookAliases: []string{"omo", "omo_senpi", "omo-senpi"}},
+	// Amp (Sourcegraph's ampcode). "amp" is the binary, the --platform value and the canonical
+	// harness name; "ampcode" is the product's own domain name. Bare "sourcegraph" and "cody" are
+	// deliberately not aliases: they name the company and its earlier assistant.
+	{name: "amp", endpointKind: endpointTargetHook, endpointAliases: []string{"amp", "ampcode", "amp-code", "amp-cli"}, hookAliases: []string{"amp", "ampcode", "amp-code", "amp-cli"}},
 	// OpenHands. "open-hands" is accepted because the product is written as two words as often as
 	// one, and normalizeHarnessKey folds "open_hands" onto it. "openhands" is also the canonical
 	// harness name events are written under, so a row read out of the runtime log and passed back
@@ -160,6 +193,11 @@ var harnessTargets = []harnessTarget{
 	// people say it; Kiro's own documentation does not, which is why it is an alias and not the
 	// name.
 	{name: "kiro", endpointKind: endpointTargetHook, endpointAliases: []string{"kiro", "kiro-ide", "kiro-cli", "kiro-code"}, hookAliases: []string{"kiro", "kiro-ide", "kiro-cli", "kiro-code"}},
+	// goose (Block). One row covers the CLI and the desktop app because both discover plugins from
+	// the same `.agents/plugins/` directory. "goose-cli" and "goose_cli" both normalize through
+	// normalizeHarnessKey to "goose-cli". GooseAI spellings ("gooseai", "goose-ai", "goose.ai")
+	// are deliberately not aliases: GooseAI is a different company's LLM inference service.
+	{name: "goose", endpointKind: endpointTargetHook, endpointAliases: []string{"goose", "goose-cli", "goose_cli"}, hookAliases: []string{"goose", "goose-cli", "goose_cli"}},
 	// Kimi Code. One row for every surface, because the terminal CLI, the desktop app, the VS
 	// Code extension and the ACP server are front ends over one agent core that reads one
 	// user-level config.toml -- so one install covers all of them, and "kimi-code-cli" is an alias
@@ -174,6 +212,30 @@ var harnessTargets = []harnessTarget{
 	// unmapped. Bare "kimi" is accepted here and not there for the same reason it is accepted in
 	// the harness normalizer: it is the name of the thing the operator runs.
 	{name: "kimi", endpointKind: endpointTargetHook, endpointAliases: []string{"kimi", "kimi-code", "kimi-code-cli"}, hookAliases: []string{"kimi", "kimi-code", "kimi-code-cli"}},
+	// Snowflake Cortex Code. "cortex" is the binary and the --platform value; "cortex-code" and
+	// "cortex_code" are the product and the canonical harness name, so a row read out of the
+	// runtime log resolves to the runtime it names. Bare "snowflake" is deliberately not an alias:
+	// it is the vendor, and Snowflake ships other things called Cortex (Cortex Analyst, Cortex
+	// Search) that are services, not this agent.
+	{name: "cortex", endpointKind: endpointTargetHook, endpointAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}, hookAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}},
+	// Augment's Auggie CLI. "auggie" is the binary, the --platform value and the canonical harness
+	// name; "auggie-cli" is the product's name. Bare "augment" is not an alias: it names the
+	// company and its IDE extensions, which this installer does not configure.
+	{name: "auggie", endpointKind: endpointTargetHook, endpointAliases: []string{"auggie", "auggie-cli", "auggie_cli"}, hookAliases: []string{"auggie", "auggie-cli", "auggie_cli"}},
+	// Mistral Vibe. "vibe" is the binary and the --platform short name; "mistral-vibe"/"mistral_vibe"
+	// are the product's name and the canonical harness name events are written under, so a row read
+	// out of the runtime log resolves back to this install. Bare "mistral" is not an alias: it names
+	// the vendor and a model family, not this agent.
+	{name: "vibe", endpointKind: endpointTargetHook, endpointAliases: []string{"vibe", "mistral-vibe", "mistral_vibe", "vibe-cli", "vibe_cli"}, hookAliases: []string{"vibe", "mistral-vibe", "mistral_vibe", "vibe-cli", "vibe_cli"}},
+	// JetBrains Junie CLI. "junie" is the binary and the --platform value; "junie-cli" and
+	// "junie_cli" are the product's name and the canonical harness name events are written under,
+	// so a row read out of the runtime log resolves back to this install. Bare "jetbrains" is not
+	// an alias: it names the vendor of several AI products, not this agent.
+	{name: "junie", endpointKind: endpointTargetHook, endpointAliases: []string{"junie", "junie-cli", "junie_cli", "jetbrains-junie"}, hookAliases: []string{"junie", "junie-cli", "junie_cli", "jetbrains-junie"}},
+	// Charm's Crush. "crush" is the binary, the --platform value and the canonical harness name;
+	// "charm-crush" is how it is told apart from the ordinary word. Bare "charm" is not an alias:
+	// Charm ships many other tools.
+	{name: "crush", endpointKind: endpointTargetHook, endpointAliases: []string{"crush", "charm-crush"}, hookAliases: []string{"crush", "charm-crush"}},
 	// OpenClaw Gateway. One row, and it is the plugin row: `--harness openclaw` installs the
 	// Beacon-managed plugin, which is the path that collects the agent's work. The gateway's other
 	// surface, its own diagnostics-otel plugin, is configured inside OpenClaw rather than by

@@ -137,6 +137,16 @@ func cmdDoctor(args []string) error {
 				Fix:    "beacon-sandbox doctor --fix    (downloads it from the latest release)"})
 		}
 
+		// --- beacon-gateway, for the gateway scenarios only ---
+		gatewayPath := image.GatewayPath(root)
+		if fi, err := os.Stat(gatewayPath); err == nil && fi.Size() > 0 {
+			add(doctorCheck{Name: "gateway_binary", Status: statusOK, Detail: gatewayPath})
+		} else {
+			add(doctorCheck{Name: "gateway_binary", Status: statusWarn,
+				Detail: "missing " + gatewayPath + "; only the gateway scenarios (g*) need it",
+				Fix:    image.BuildGatewayHint})
+		}
+
 		// --- the trap: local exporter changes a downloaded collector will not contain ---
 		stale, reason := image.CollectorIsStale(root)
 		add(freshnessCheck(stale, reason))
@@ -209,7 +219,7 @@ func freshnessCheck(stale bool, reason string) doctorCheck {
 		Detail: reason,
 		Fix: "the telemetry normalization compiles into beacon-otelcol, not the beacon CLI, " +
 			"so rebuild the collector or your run will verify the wrong binary:\n" +
-			"      go install go.opentelemetry.io/collector/cmd/builder@v0.121.0\n" +
+			"      go install go.opentelemetry.io/collector/cmd/builder@v0.165.0\n" +
 			"      cd collector-builder && mkdir -p dist && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \"$(go env GOPATH)/bin/builder\" --config builder.yaml\n" +
 			"      cp dist/beacon-otelcol/beacon-otelcol dist/beacon-otelcol/linux_amd64/beacon-otelcol"}
 }

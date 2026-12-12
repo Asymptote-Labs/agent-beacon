@@ -10,19 +10,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
@@ -207,10 +205,19 @@ type sharePayload struct {
 	ExternalID string                          `json:"external_id"`
 	Trace      asymptoteobserve.ShareTraceV1   `json:"trace"`
 	Events     []asymptoteobserve.TraceEventV1 `json:"events"`
+	// earlierIDs are the ids an earlier share of the session may have used
+	// (asymptoteobserve.ShareEarlierExternalIDs), which sharedTrace looks for after ExternalID.
+	earlierIDs []string
 }
 
 // harness is the normalized runtime name a trace's summary carries.
 func (p sharePayload) harness() string { return p.Trace.Summary.Harness.Name }
+
+// traceIDs is every external id the session's trace may be under on beacon.sh: ExternalID, then
+// the ids an earlier share of the session may have used (earlierIDs).
+func (p sharePayload) traceIDs() []string {
+	return append([]string{p.ExternalID}, p.earlierIDs...)
+}
 
 func (o shareOptions) printOnly() bool { return o.print || o.dryRun }
 
@@ -230,7 +237,12 @@ func runShare(cmd *cobra.Command) error {
 		return err
 	}
 	readAt := shareNow()
-	payload, err := buildSharePayload(subject)
+	plan, err := prepareShare(subject)
+	if err != nil {
+		return err
+	}
+	subject = plan.subject
+	payload, err := plan.payload()
 	if err != nil && !(shareOpts.follow && errors.Is(err, errShareNothingYet)) {
 		return err
 	}
@@ -261,18 +273,30 @@ func runShare(cmd *cobra.Command) error {
 		fmt.Fprintf(errOut, "Sharing %s session %s (%d events)%s.\n", subject.session.Harness, subject.session.ID, len(payload.Events), shareSourceNote(subject))
 	}
 	ctx := commandContext(cmd)
-	state, found, err := client.GetTrace(ctx, payload.ExternalID)
+	payload, state, found, err := sharedTrace(ctx, client, payload)
 	if err != nil {
 		return err
 	}
+	externalID := payload.ExternalID
 	if found {
-		if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
+		var changed bool
+		if plan, changed, err = alignShare(plan, payload.ExternalID, state); err != nil {
 			return err
+		}
+		if changed {
+			subject = plan.subject
+			if payload, err = plan.payload(); err != nil {
+				return err
+			}
+			payload.ExternalID = externalID
 		}
 		if cmd.Flags().Changed("visibility") {
 			payload.Trace.Visibility = shareOpts.visibility
 		}
 		keepSharedTitle(cmd, &payload)
+	}
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events); err != nil {
+		return err
 	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
@@ -331,7 +355,12 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	readAt := shareNow()
-	payload, err := buildSharePayload(subject)
+	plan, err := prepareShare(subject)
+	if err != nil {
+		return err
+	}
+	subject = plan.subject
+	payload, err := plan.payload()
 	if err != nil {
 		return err
 	}
@@ -343,18 +372,30 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	ctx := commandContext(cmd)
-	state, found, err := client.GetTrace(ctx, payload.ExternalID)
+	payload, state, found, err := sharedTrace(ctx, client, payload)
 	if err != nil {
 		return err
 	}
+	externalID := payload.ExternalID
 	if !found {
 		return fmt.Errorf("%s is not shared yet: run `beacon share --session %s` first", payload.ExternalID, subject.session.ID)
 	}
-	if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
+	plan, changed, err := alignShare(plan, payload.ExternalID, state)
+	if err != nil {
 		return err
+	}
+	if changed {
+		subject = plan.subject
+		if payload, err = plan.payload(); err != nil {
+			return err
+		}
+		payload.ExternalID = externalID
 	}
 	keepSharedTitle(cmd, &payload)
 	pending := asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
+		return err
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return err
@@ -452,33 +493,22 @@ func shareDirectory() (string, error) {
 	return abs, nil
 }
 
-// alignShareSource keeps a re-share or refresh on the source the trace was first built from. The
-// same session read from its runtime's store and from Beacon's runtime log has different event ids,
-// so uploading the other source would add a second copy of every event. When the server's last
-// event is not in this projection, the other source is tried; when neither has it, the upload is
-// refused rather than duplicated.
-func alignShareSource(subject shareSubject, payload sharePayload, state *asymptoteobserve.ShareTraceStateV1) (shareSubject, sharePayload, error) {
-	if state == nil || state.LastEventID == "" || hasShareEvent(payload.Events, state.LastEventID) {
-		return subject, payload, nil
-	}
-	var other shareSubject
-	if subject.fromLog {
-		// A session found in the log carries no store path, which store readers match on, so the
-		// store's own listing has to name it.
-		if dirs, err := shareStoreDirs(); err == nil {
-			if session, err := handoff.Find(handoffSources(dirs), subject.session.Harness, subject.session.ID); err == nil {
-				other = shareSubject{session: session}
-			}
+// sharedTrace finds the session's trace on beacon.sh: under the payload's external id, else under
+// an id an earlier share of the session used (sharePayload.earlierIDs), which the payload then goes
+// to, so a session shared before its runtime's name had one spelling goes on updating the trace it
+// was shared as. The caller lines a found trace up with this copy of the session (alignShare).
+func sharedTrace(ctx context.Context, client *account.ShareClient, payload sharePayload) (sharePayload, *asymptoteobserve.ShareTraceStateV1, bool, error) {
+	for _, id := range payload.traceIDs() {
+		state, found, err := client.GetTrace(ctx, id)
+		if err != nil {
+			return payload, nil, false, err
 		}
-	} else if logSubject, err := resolveShareLog(subject.session); err == nil {
-		other = logSubject
-	}
-	if other.session.ID != "" {
-		if otherPayload, err := buildSharePayload(other); err == nil && hasShareEvent(otherPayload.Events, state.LastEventID) {
-			return other, otherPayload, nil
+		if found {
+			payload.ExternalID = id
+			return payload, state, true, nil
 		}
 	}
-	return subject, payload, fmt.Errorf("%s on beacon.sh was built from a different copy of this session than Beacon can read now (its store and the runtime log name events differently), so uploading it would duplicate every event; delete the shared trace and share it again to start over", payload.ExternalID)
+	return payload, nil, false, nil
 }
 
 // keepSharedTitle leaves an existing trace's title alone unless --title names a new one: the
@@ -490,22 +520,17 @@ func keepSharedTitle(cmd *cobra.Command, payload *sharePayload) {
 	}
 }
 
-func hasShareEvent(events []asymptoteobserve.TraceEventV1, id string) bool {
-	for _, e := range events {
-		if e.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
-// shareSubject is a session to share and, when it came from the runtime log, its events.
+// shareSubject is a session to share and, when it came from the runtime log, every capture path's
+// report of its events, in the order they were written (handoff.LogSessionReports).
 type shareSubject struct {
 	session   handoff.Session
 	fromLog   bool
 	logEvents []schema.Event
 	// selectedBy says how the session was chosen (see shareResult.SelectedBy).
 	selectedBy string
+	// alternate reads the session from its store the other way its runtime's source can
+	// (handoff.AlternateEvents): the way that names the events of the trace being continued.
+	alternate bool
 }
 
 func shareSourceNote(subject shareSubject) string {
@@ -554,7 +579,7 @@ func resolveShareID(sources []handoff.Source, harness, id string) (shareSubject,
 	var notFound *handoff.NotFoundError
 	isNotFound := errors.As(findErr, &notFound)
 	logPath := shareLogPath()
-	session, events, found, err := handoff.LogSession(logPath, id, harness)
+	session, events, found, err := handoff.LogSessionReports(logPath, id, harness)
 	if err != nil {
 		if !isNotFound {
 			return shareSubject{}, findErr
@@ -616,7 +641,7 @@ func resolveShareCurrent(sources []handoff.Source, harness string) (shareSubject
 			}
 		}
 	}
-	candidates, err := shareCandidateList(sources, harness, dir, 1)
+	candidates, err := shareCandidates(sources, harness, dir, 1)
 	if err != nil {
 		return shareSubject{}, err
 	}
@@ -635,10 +660,10 @@ func resolveShareCurrent(sources []handoff.Source, harness string) (shareSubject
 	// cannot read since falls back to the log when its events are read (shareEvents). A session
 	// only the log listed is read from the log: its store may be unreadable.
 	candidate := candidates[0]
-	if !candidate.fromLog && handoff.ReadsStore(candidate.session.Harness) {
-		return shareSubject{session: candidate.session, selectedBy: "recent"}, nil
+	if !candidate.FromLog && handoff.ReadsStore(candidate.Harness) {
+		return shareSubject{session: candidate, selectedBy: "recent"}, nil
 	}
-	subject, err := resolveShareLog(candidate.session)
+	subject, err := resolveShareLog(candidate)
 	subject.selectedBy = "recent"
 	return subject, err
 }
@@ -672,10 +697,10 @@ func shareEnvContradiction(sources []handoff.Source, dir string, subject shareSu
 			return newer(name, e.SessionID, e.LastSeen)
 		}
 	}
-	candidates, _ := shareCandidateList(sources, "", dir, 0)
+	candidates, _ := shareCandidates(sources, "", dir, 0)
 	for _, c := range candidates {
-		if c.session.Harness != session.Harness && c.session.UpdatedAt.After(session.UpdatedAt) {
-			return newer(c.session.Harness, c.session.ID, c.session.UpdatedAt)
+		if c.Harness != session.Harness && c.UpdatedAt.After(session.UpdatedAt) {
+			return newer(c.Harness, c.ID, c.UpdatedAt)
 		}
 	}
 	return nil
@@ -686,11 +711,11 @@ func shareEnvContradiction(sources []handoff.Source, dir string, subject shareSu
 // OTLP-only or poll runtime) never updates it, and an older entry would otherwise win over that
 // runtime's newer session. The entry is used when it is the newest candidate itself, or was seen at
 // least as recently as the newest candidate was updated.
-func shareActiveIsNewest(entry activesession.Entry, candidates []shareCandidate) bool {
+func shareActiveIsNewest(entry activesession.Entry, candidates []handoff.Session) bool {
 	if len(candidates) == 0 {
 		return true
 	}
-	newest := candidates[0].session
+	newest := candidates[0]
 	if newest.Harness == entry.Harness && newest.ID == entry.SessionID {
 		return true
 	}
@@ -699,7 +724,7 @@ func shareActiveIsNewest(entry activesession.Entry, candidates []shareCandidate)
 
 func resolveShareLog(session handoff.Session) (shareSubject, error) {
 	logPath := shareLogPath()
-	found, events, ok, err := handoff.LogSession(logPath, session.ID, session.Harness)
+	found, events, ok, err := handoff.LogSessionReports(logPath, session.ID, session.Harness)
 	if err != nil {
 		return shareSubject{}, fmt.Errorf("read runtime log %s: %w", logPath, err)
 	}
@@ -767,20 +792,7 @@ func shareActiveSession(dir, harness string) (activesession.Entry, bool) {
 // so the next command can name one.
 func shareNoSessionError(sources []handoff.Source, harness, dir string) error {
 	msg := fmt.Sprintf("no agent session found in %s", dir)
-	stored, _ := handoff.List(sources, handoff.Filter{Harness: harness, Limit: 5})
-	logged, _ := handoff.LogSessions(shareLogPath(), handoff.Filter{Harness: harness, Limit: 5})
-	seen := map[string]bool{}
-	var all []handoff.Session
-	for _, s := range append(stored, logged...) {
-		if key := s.Harness + "\x00" + s.ID; !seen[key] {
-			seen[key] = true
-			all = append(all, s)
-		}
-	}
-	sort.SliceStable(all, func(i, j int) bool { return all[i].UpdatedAt.After(all[j].UpdatedAt) })
-	if len(all) > 5 {
-		all = all[:5]
-	}
+	all, _ := handoff.ListWithLog(sources, shareLogPath(), handoff.Filter{Harness: harness, Limit: 5})
 	if len(all) == 0 {
 		return errors.New(msg + "; Beacon has no sessions recorded yet (is `beacon endpoint install` set up for this runtime?)")
 	}
@@ -793,50 +805,17 @@ func shareNoSessionError(sources []handoff.Source, harness, dir string) error {
 }
 
 // shareCandidates lists the sessions in dir, newest first: those in the runtimes' own stores, then
-// sessions only Beacon's runtime log has. A store that cannot be read is skipped; the log still
-// answers for it.
+// sessions only Beacon's runtime log has. Each session carries FromLog so a log-only session (its
+// store lost it, or cannot be read) is read from the log rather than sent back to its store. A
+// store that cannot be read is skipped; only a log failure with no usable store result stops the
+// listing.
 func shareCandidates(sources []handoff.Source, harness, dir string, limit int) ([]handoff.Session, error) {
-	candidates, err := shareCandidateList(sources, harness, dir, limit)
-	if err != nil {
-		return nil, err
+	sessions, err := handoff.ListWithLog(sources, shareLogPath(), handoff.Filter{Harness: harness, Directory: dir, Limit: limit})
+	var logErr *handoff.LogReadError
+	if len(sessions) == 0 && errors.As(err, &logErr) {
+		return nil, fmt.Errorf("read %w", logErr)
 	}
-	out := make([]handoff.Session, 0, len(candidates))
-	for _, c := range candidates {
-		out = append(out, c.session)
-	}
-	return out, nil
-}
-
-// shareCandidate is a listed session and whether only the runtime log listed it.
-type shareCandidate struct {
-	session handoff.Session
-	fromLog bool
-}
-
-// shareCandidateList is shareCandidates with each session's origin, so a session only the log has
-// (its store lost it, or cannot be read) is read from the log rather than sent back to the store.
-func shareCandidateList(sources []handoff.Source, harness, dir string, limit int) ([]shareCandidate, error) {
-	stored, _ := handoff.List(sources, handoff.Filter{Harness: harness, Directory: dir})
-	logged, logErr := handoff.LogSessions(shareLogPath(), handoff.Filter{Harness: harness, Directory: dir})
-	if logErr != nil && !errors.Is(logErr, os.ErrNotExist) && len(stored) == 0 {
-		return nil, fmt.Errorf("read runtime log: %w", logErr)
-	}
-	seen := map[string]bool{}
-	var out []shareCandidate
-	for _, s := range stored {
-		seen[s.Harness+"\x00"+s.ID] = true
-		out = append(out, shareCandidate{session: s})
-	}
-	for _, s := range logged {
-		if !seen[s.Harness+"\x00"+s.ID] {
-			out = append(out, shareCandidate{session: s, fromLog: true})
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].session.UpdatedAt.After(out[j].session.UpdatedAt) })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	return sessions, nil
 }
 
 func runShareList(cmd *cobra.Command, harness string) error {
@@ -873,7 +852,18 @@ func shareEvents(subject shareSubject) (shareSubject, []schema.Event, error) {
 	if err != nil {
 		return subject, nil, err
 	}
-	events, err := handoff.Events(handoffSources(dirs), subject.session)
+	sources := handoffSources(dirs)
+	var events []schema.Event
+	if subject.alternate {
+		var ok bool
+		if events, ok, err = handoff.AlternateEvents(sources, subject.session); err == nil && !ok {
+			// The session can no longer be read the other way: it is read the one way it can be.
+			subject.alternate = false
+		}
+	}
+	if !subject.alternate {
+		events, err = handoff.Events(sources, subject.session)
+	}
 	if err == nil {
 		return subject, events, nil
 	}
@@ -894,38 +884,67 @@ func shareEvents(subject shareSubject) (shareSubject, []schema.Event, error) {
 	return logSubject, logSubject.logEvents, nil
 }
 
-// shareHasProjectable reports whether any of events would be carried by a shared trace.
+// shareHasProjectable reports whether events hold activity of the session's own
+// (asymptoteobserve.SessionActivity): a session without any is empty in the dashboard too, and has
+// nothing to share.
 func shareHasProjectable(events []schema.Event) bool {
 	for _, event := range events {
-		if asymptoteobserve.ShareProjects(event) {
+		if asymptoteobserve.SessionActivity(event) {
 			return true
 		}
 	}
 	return false
 }
 
-// shareMetadataOnly reports whether this endpoint forwards to Beacon Cloud in Metadata-only mode
-// (user or system mode), or has a system-mode privacy mode this user cannot read. A share then
-// leaves out what forwarding leaves out, so publishing a session never sends more than the
-// endpoint's privacy mode allows.
-func shareMetadataOnly() bool {
-	_, mode := shareAutoCloud()
-	return mode == managedprivacy.MetadataOnly
+// sharePlan is one upload of a session: the copy of it that was read (subject, with its events),
+// what this endpoint's forwarding does with content, and the key the trace names its events under
+// (nil: by their own ids; see share_ids.go).
+type sharePlan struct {
+	subject shareSubject
+	events  []schema.Event
+	fwd     shareForwarding
+	key     []byte
 }
 
-func buildSharePayload(subject shareSubject) (sharePayload, error) {
+// prepareShare reads subject's events and plans their upload under the key proposedShareKey gives
+// the trace; alignShare settles it against what beacon.sh holds before anything is added to an
+// existing trace.
+func prepareShare(subject shareSubject) (sharePlan, error) {
 	subject, events, err := shareEvents(subject)
+	if err != nil {
+		return sharePlan{}, err
+	}
+	fwd := currentShareForwarding()
+	key, err := proposedShareKey(asymptoteobserve.ShareExternalID(subject.session.Harness, subject.session.ID), fwd)
+	if err != nil {
+		return sharePlan{}, err
+	}
+	return sharePlan{subject: subject, events: events, fwd: fwd, key: key}, nil
+}
+
+// payload builds what the plan uploads. A Metadata-only endpoint shares what its forwarding leaves
+// of each event, with digests and sizes as its metadata hash mode writes them (keyed under the
+// trace's key), so publishing a session never sends more than the endpoint's privacy mode allows.
+func (p sharePlan) payload() (sharePayload, error) {
+	session, events := p.subject.session, p.events
+	var metadata *asymptoteobserve.MetadataDigest
+	if p.fwd.metadataOnly {
+		var err error
+		if metadata, err = asymptoteobserve.NewMetadataDigest(p.fwd.hash, p.key); err != nil {
+			return sharePayload{}, err
+		}
+	}
+	metadataOnly := metadata != nil
+	eventIDs, err := shareIDDigest(p.key)
 	if err != nil {
 		return sharePayload{}, err
 	}
-	session := subject.session
-	sort.SliceStable(events, func(i, j int) bool { return shareEventTime(events[i]).Before(shareEventTime(events[j])) })
-	metadataOnly := shareMetadataOnly()
 	bundle := asymptoteobserve.BuildShareBundle(events, asymptoteobserve.ShareOptions{
 		WorkingDirectory: session.Directory,
 		BeaconVersion:    version.GetVersion(),
 		GeneratedAt:      shareNow(),
-		MetadataOnly:     metadataOnly,
+		Metadata:         metadata,
+		EventIDs:         eventIDs,
 	})
 	if len(bundle.Events) == 0 {
 		return sharePayload{}, fmt.Errorf("%s session %s %w", session.Harness, session.ID, errShareNothingYet)
@@ -957,27 +976,15 @@ func buildSharePayload(subject shareSubject) (sharePayload, error) {
 	} else {
 		trace.RelatedTo, trace.RelationshipType = asymptoteobserve.ShareRelation(events)
 	}
-	// The token aggregator resolves cumulative metric series and live-versus-backfill overlap,
-	// which the summary's plain sum of every event does not. Cost is what runtimes reported, never
-	// an estimate.
-	totals := tokens.Aggregate(events, tokens.Options{}).Totals
-	usage := asymptoteobserve.TraceUsageV1{
-		InputTokens:                totals.InputTokens,
-		OutputTokens:               totals.OutputTokens,
-		CacheReadInputTokens:       totals.CacheReadInputTokens,
-		CacheCreationInputTokens:   totals.CacheCreationInputTokens,
-		CacheCreation1hInputTokens: totals.CacheCreation1hInputTokens,
-		ReasoningOutputTokens:      totals.ReasoningOutputTokens,
-		CostUSD:                    totals.CostUSD,
-	}
-	trace.Summary.TokenUsage = nil
-	if usage != (asymptoteobserve.TraceUsageV1{}) {
-		trace.Summary.TokenUsage = &usage
-	}
+	// The trace's token total is counted as the local trace's is (dashboard.TraceTokenUsage): the
+	// token aggregator resolves cumulative metric series and live-versus-backfill overlap. Cost is
+	// what runtimes reported, never an estimate.
+	trace.Summary.TokenUsage = dashboard.TraceTokenUsage(events)
 	return sharePayload{
 		ExternalID: asymptoteobserve.ShareExternalID(session.Harness, session.ID),
 		Trace:      trace,
 		Events:     bundle.Events,
+		earlierIDs: asymptoteobserve.ShareEarlierExternalIDs(session.Harness, session.ID, events),
 	}, nil
 }
 
@@ -1005,14 +1012,6 @@ func shareSummaryFromSession(summary *asymptoteobserve.TraceSummaryV1, session h
 	} else {
 		summary.Repository = repo
 	}
-}
-
-func shareEventTime(event schema.Event) time.Time {
-	ts, err := schema.ParseTimestamp(event.Timestamp)
-	if err != nil {
-		return time.Time{}
-	}
-	return ts
 }
 
 func lastURLSegment(value string) string {

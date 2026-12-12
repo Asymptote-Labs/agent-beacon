@@ -51,6 +51,11 @@ func TestIsSecretField(t *testing.T) {
 		{"cached_content_token_count", "0", false}, {"token_usage", "42", false}, {"input_token_count", "sk-abc", true},
 		{"GITHUB_TOKEN", "abc", true}, {"github_token", "12345678", true}, {"token_id", "1234", true}, {"refresh_token", "77", true},
 		{"token_type", "Bearer", false}, {"author", "Ada", false}, {"PWD", "/home/ada", false}, {"keyboard", "dvorak", false},
+		// "pwd" after another word is a password; alone, or run into a word, it is a directory.
+		{"MYSQL_PWD", "x", true}, {"dbPwd", "x", true}, {"OLDPWD", "/home/ada", false}, {"_PWD", "/home/ada", false},
+		// Orca's remote-pairing code; other names that say "pairing" are not one.
+		{"ORCA_PAIRING_CODE", "x", true}, {"ORCA_REMOTE_PAIRING", "x", true}, {"pairingCode", "x", true},
+		{"pairing_status", "failed", false}, {"bluetooth_pairing", "on", false},
 	} {
 		if got := IsSecretField(tc.key, tc.value); got != tc.want {
 			t.Errorf("IsSecretField(%q, %#v) = %v, want %v", tc.key, tc.value, got, tc.want)

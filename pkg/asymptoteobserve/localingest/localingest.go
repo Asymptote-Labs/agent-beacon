@@ -43,12 +43,9 @@ package localingest
 
 import (
 	"bytes"
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -60,9 +57,10 @@ const (
 	// for events.
 	Preamble = "BEACON-INGEST/1"
 
-	// MaxLineBytes is the largest event the server accepts, without its newline. It is the runtime
-	// log's own per-event limit, which every writer already enforces before an event gets here.
-	MaxLineBytes = 64 * 1024
+	// MaxLineBytes is the largest event the server accepts, without its newline: the runtime log's
+	// own per-event limit, which every writer already enforces before an event gets here, so a
+	// line any writer fits is a line the socket takes.
+	MaxLineBytes = asymptoteobserve.DefaultMaxEventBytes
 
 	// MaxLinesPerConn bounds one batch. A client with more sends another connection.
 	MaxLinesPerConn = 256
@@ -143,11 +141,24 @@ func StampLine(line []byte, peer Peer, lookupName func(uid string) string) ([]by
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
 	}
-	if err := checkEnvelope(event); err != nil {
+	info, ok := event["event"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("%w: event must be an object", ErrRejected)
+	}
+	// The line is read as the Event it reports and held to what every writer holds its own lines
+	// to (Event.Validate), so the socket writes no line netproxy's or the hooks' writer would
+	// refuse. The action block is derived again first, as the event's id is: what the sender
+	// claims about which action its report describes is not taken on its word, and only the
+	// derived block is written back -- everything else stays as the sender spelled it (see above).
+	var reported asymptoteobserve.Event
+	if err := json.Unmarshal(line, &reported); err != nil {
+		return nil, fmt.Errorf("%w: not a Beacon event: %v", ErrRejected, err)
+	}
+	asymptoteobserve.RederiveAction(&reported)
+	if err := reported.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
 	}
 
-	info := event["event"].(map[string]interface{})
 	sentID, _ := info["id"].(string)
 	sentID = strings.TrimSpace(sentID)
 	delete(info, "id")
@@ -166,6 +177,20 @@ func StampLine(line []byte, peer Peer, lookupName func(uid string) string) ([]by
 		}
 	}
 	event["user"] = user
+	// The action block is derived again here, as the event's id is: what the sender claims about
+	// which action its report describes is not taken on its word. It is derived after the verified
+	// account replaces the one the sender wrote, since an action is scoped by its account.
+	if stamped, err := marshalLine(event); err == nil {
+		var reported asymptoteobserve.Event
+		if json.Unmarshal(stamped, &reported) == nil {
+			asymptoteobserve.RederiveAction(&reported)
+			if reported.Action != nil {
+				event["action"] = reported.Action
+			} else {
+				delete(event, "action")
+			}
+		}
+	}
 	withoutID, err := marshalLine(event)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
@@ -218,20 +243,9 @@ func stampEventID(sentID string, claimed, withoutID []byte, peer Peer) string {
 var scopedIDNamespace = [16]byte{0x6b, 0x2d, 0x1f, 0x9a, 0x4c, 0x37, 0x4e, 0x0b, 0x9f, 0x51, 0x8e, 0x2a, 0x77, 0xc3, 0x05, 0xd4}
 
 // scopedEventID is a version 5 UUID of the account (Peer.UID: a decimal uid or a SID) and the id
-// the sender chose.
+// the sender chose, joined by a 0 byte so no uid and id pair can spell another.
 func scopedEventID(uid string, sentID string) string {
-	digest := sha1.New()
-	digest.Write(scopedIDNamespace[:])
-	io.WriteString(digest, uid)
-	digest.Write([]byte{0})
-	io.WriteString(digest, sentID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(scopedIDNamespace, uid+"\x00"+sentID)
 }
 
 func decodeObject(line []byte) (map[string]interface{}, error) {
@@ -245,26 +259,6 @@ func decodeObject(line []byte) (map[string]interface{}, error) {
 		return nil, errors.New("not a JSON object")
 	}
 	return event, nil
-}
-
-func checkEnvelope(event map[string]interface{}) error {
-	if v, _ := event["vendor"].(string); v != asymptoteobserve.Vendor {
-		return fmt.Errorf("vendor must be %q", asymptoteobserve.Vendor)
-	}
-	if p, _ := event["product"].(string); p != asymptoteobserve.Product {
-		return fmt.Errorf("product must be %q", asymptoteobserve.Product)
-	}
-	if s, _ := event["schema_version"].(string); strings.TrimSpace(s) == "" {
-		return errors.New("schema_version is required")
-	}
-	info, ok := event["event"].(map[string]interface{})
-	if !ok {
-		return errors.New("event must be an object")
-	}
-	if action, _ := info["action"].(string); strings.TrimSpace(action) == "" {
-		return errors.New("event.action is required")
-	}
-	return nil
 }
 
 func marshalLine(event map[string]interface{}) ([]byte, error) {

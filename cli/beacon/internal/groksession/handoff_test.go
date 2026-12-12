@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -21,7 +23,9 @@ func TestMapSessionRecordsAHandoffLink(t *testing.T) {
 			{Type: "user", Content: plain, Index: 2},
 		},
 	}
-	mapped := MapSession(data, MapOptions{})
+	// A session whose chat history holds no reply yet is read from it only once told to be.
+	opts := MapOptions{Conversation: ConversationChat}
+	mapped := MapSession(data, opts)
 	var links []MappedEvent
 	for _, m := range mapped {
 		if m.Event.Event.Action == "session.handoff" {
@@ -48,7 +52,7 @@ func TestMapSessionRecordsAHandoffLink(t *testing.T) {
 	if link.Event.Event.ID == "" {
 		t.Fatal("the link has no id")
 	}
-	again := MapSession(data, MapOptions{})
+	again := MapSession(data, opts)
 	for _, m := range again {
 		if m.Event.Event.Action == "session.handoff" && m.Event.Event.ID != link.Event.Event.ID {
 			t.Fatal("the link's id must be deterministic, so reading the prompt again names the same link")
@@ -73,7 +77,7 @@ func TestCollectOnceWritesTheHandoffLinkOnce(t *testing.T) {
 		`{"type":"user","content":[{"type":"text","text":"Read the brief.\n\n`+marker+`"}]}`)
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: root}
 
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatalf("first CollectOnce: %v", err)

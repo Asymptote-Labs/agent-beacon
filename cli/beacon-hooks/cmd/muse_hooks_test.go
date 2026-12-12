@@ -249,8 +249,8 @@ func TestMuseFileEditsAreRecognizedBySnakeCaseToolNames(t *testing.T) {
 	platformFlag = "muse"
 
 	for _, name := range []string{"write_file", "edit_file", "create_file", "apply_patch", "str_replace_editor"} {
-		if !isFileEditTool("muse", name) {
-			t.Errorf("isFileEditTool(muse, %q) = false; a Muse file edit would never be recorded", name)
+		if !editsOn("muse", name) {
+			t.Errorf("editsOn(muse, %q) = false; a Muse file edit would never be recorded", name)
 		}
 	}
 	// The six confirmed subagent control tools drive the lead agent's own fan-out loop. Recording
@@ -259,8 +259,8 @@ func TestMuseFileEditsAreRecognizedBySnakeCaseToolNames(t *testing.T) {
 		"subagent_spawn", "subagent_status", "subagent_send_message",
 		"subagent_cancel", "subagent_wait", "subagent_read_result",
 	} {
-		if isFileEditTool("muse", name) {
-			t.Errorf("isFileEditTool(muse, %q) = true; a subagent control call is not a file edit", name)
+		if editsOn("muse", name) {
+			t.Errorf("editsOn(muse, %q) = true; a subagent control call is not a file edit", name)
 		}
 	}
 }
@@ -404,5 +404,43 @@ func TestMuseSessionStartCarriesTheCanonicalHarness(t *testing.T) {
 	}
 	if got := leaf(event, "raw", "muse", "source"); got != "startup" {
 		t.Fatalf("raw.muse.source = %q, want startup", got)
+	}
+}
+
+// Muse Code's Stop payload carries the agent's final reply in `last_assistant_message`. Promoting
+// it to an `agent.message` event ensures Muse sessions record answers alongside prompts and tool
+// calls, while a Stop payload without it writes no fabricated reply.
+func TestMuseStopRecordsLastAssistantMessage(t *testing.T) {
+	const reply = "Updated the parser and verified all tests pass."
+	logPath, _ := runHookProcess(t, map[string]interface{}{
+		"hook_event_name":        "Stop",
+		"session_id":             "muse-session-1",
+		"cwd":                    "/tmp/muse-project",
+		"turn_id":                "turn-11",
+		"last_assistant_message": reply,
+	}, "stop", "--platform", "muse")
+
+	msgs := assistantMessages(t, logPath)
+	if len(msgs) != 1 {
+		t.Fatalf("got %d agent.message events, want 1", len(msgs))
+	}
+	if got := outputText(t, msgs[0]); got != reply {
+		t.Fatalf("agent.message text = %q, want %q", got, reply)
+	}
+	if got := leaf(msgs[0], "harness", "name"); got != "muse_code" {
+		t.Fatalf("harness.name = %q, want muse_code", got)
+	}
+}
+
+func TestMuseStopWithoutLastAssistantMessageEmitsNoAgentMessage(t *testing.T) {
+	logPath, _ := runHookProcess(t, map[string]interface{}{
+		"hook_event_name": "Stop",
+		"session_id":      "muse-session-1",
+		"cwd":             "/tmp/muse-project",
+		"turn_id":         "turn-12",
+	}, "stop", "--platform", "muse")
+
+	if msgs := assistantMessages(t, logPath); len(msgs) != 0 {
+		t.Fatalf("got %d agent.message events without last_assistant_message, want 0", len(msgs))
 	}
 }

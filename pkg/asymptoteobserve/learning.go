@@ -119,6 +119,31 @@ type LearningMemoryV1 struct {
 	CreatedAt     string               `json:"created_at"`
 	UpdatedAt     string               `json:"updated_at"`
 	SupersededBy  string               `json:"superseded_by,omitempty"`
+	RetiredAt     string               `json:"retired_at,omitempty"`
+	RetiredReason string               `json:"retired_reason,omitempty"`
+	// LineageID names every version of one memory: the ID of its first version. Version counts
+	// them from 1, and PreviousVersionID is the version this one replaced. A memory written
+	// before versions existed carries none of the three and is version 1 of a lineage named by
+	// its own ID (LearningMemoryLineage). Only the latest version of a lineage has no
+	// SupersededBy.
+	LineageID         string `json:"lineage_id,omitempty"`
+	Version           int    `json:"version,omitempty"`
+	PreviousVersionID string `json:"previous_version_id,omitempty"`
+	// EditReason is why this version was written, as given to beacon memory edit.
+	EditReason string `json:"edit_reason,omitempty"`
+}
+
+// LearningMemoryLineage returns the lineage and version of a memory, reading a memory written
+// before versions existed as version 1 of a lineage named by its own ID.
+func LearningMemoryLineage(m LearningMemoryV1) (lineageID string, version int) {
+	lineageID, version = m.LineageID, m.Version
+	if lineageID == "" {
+		lineageID = m.ID
+	}
+	if version < 1 {
+		version = 1
+	}
+	return lineageID, version
 }
 
 type LearningStatusV1 struct {

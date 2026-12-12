@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -414,6 +415,25 @@ func TestScanReadsOpenCodePluginFromXDGConfigHome(t *testing.T) {
 	}
 }
 
+// The Amp plugin inventory reports is the one Amp loads, under XDG_CONFIG_HOME when it is set, and
+// only Beacon's own file counts as managed.
+func TestScanReportsTheAmpPlugin(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	work := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	writeFile(t, filepath.Join(xdg, "amp", "plugins", "beacon.ts"), "// beacon-managed-amp-plugin:v1\n")
+	writeFile(t, filepath.Join(work, ".amp", "plugins", "beacon.ts"), "export default function () {}\n")
+
+	result := Scan(Options{HomeDir: home, WorkingDir: work, Now: fixedNow})
+	if got := findConfig(result.Configs, "amp", filepath.Join(xdg, "amp", "plugins", "beacon.ts")); got == nil || !got.BeaconManaged {
+		t.Fatalf("Amp plugin under XDG_CONFIG_HOME not reported as managed: %#v", got)
+	}
+	if got := findConfig(result.Configs, "amp", filepath.Join(work, ".amp", "plugins", "beacon.ts")); got == nil || got.BeaconManaged {
+		t.Fatalf("an unmanaged project Amp plugin was not reported, or was reported as Beacon's: %#v", got)
+	}
+}
+
 // With CLAUDE_CONFIG_DIR set, the Claude Code files inventory reads are the ones Claude Code reads:
 // settings.json, .claude.json and skills all move with it.
 func TestScanReadsClaudeUserFilesFromClaudeConfigDir(t *testing.T) {
@@ -478,6 +498,11 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 	t.Setenv("GEMINI_CLI_HOME", "")
 	// Qwen Code's settings.json follows QWEN_HOME.
 	t.Setenv("QWEN_HOME", "")
+	// Cortex Code's hooks.json follows CORTEX_HOME, then SNOWFLAKE_HOME.
+	t.Setenv("CORTEX_HOME", "")
+	t.Setenv("SNOWFLAKE_HOME", "")
+	// goose's user plugin path follows an absolute GOOSE_PATH_ROOT.
+	t.Setenv("GOOSE_PATH_ROOT", "")
 	// Hermes's config.yaml follows HERMES_HOME, its data-dir suffix and, on Windows, LOCALAPPDATA.
 	hermesRoot := hermesDefaultRoot(t, home)
 
@@ -503,16 +528,20 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		{runtime: "gemini_cli", path: filepath.Join(home, ".gemini", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
 		{runtime: "antigravity_cli", path: filepath.Join(home, ".gemini", "config", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "antigravity_cli", path: filepath.Join(work, ".agents", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
-		{runtime: "vscode", path: vscodeUserSettingsPath(home), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: "vscode", path: filepath.Join(work, ".vscode", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
-		{runtime: "vscode", path: filepath.Join(home, ".copilot", "hooks", "beacon.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "vscode", path: filepath.Join(work, ".github", "hooks", "beacon.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: "vscode_copilot", path: vscodeUserSettingsPath(home), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: "vscode_copilot", path: filepath.Join(work, ".vscode", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+		{runtime: "vscode_copilot", path: filepath.Join(home, ".copilot", "hooks", "beacon.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "vscode_copilot", path: filepath.Join(work, ".github", "hooks", "beacon.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		{runtime: "factory", path: filepath.Join(home, ".bash_profile"), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile},
 		{runtime: "factory", path: filepath.Join(home, ".factory", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "factory", path: filepath.Join(work, ".factory", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		{runtime: "copilot_cli", path: filepath.Join(home, ".bash_profile"), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile},
 		{runtime: "opencode", path: filepath.Join(home, ".config", "opencode", "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
 		{runtime: "opencode", path: filepath.Join(work, ".opencode", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
+		// Kilo Code's plugin, at the user config directory (~/.config/kilo, as Kilo resolves it)
+		// and the project's .kilo.
+		{runtime: "kilo_code", path: filepath.Join(home, ".config", "kilo", "plugin", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
+		{runtime: "kilo_code", path: filepath.Join(work, ".kilo", "plugin", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
 		{runtime: "cline", path: filepath.Join(home, ".cline", "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
 		{runtime: "cline", path: filepath.Join(work, ".cline", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
 		// Pi's user extension directory carries an `agent` segment that its project directory does
@@ -532,6 +561,10 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// `agent` segment, the same shape Prime Agent uses and Pi and Oh My Pi do not.
 		{runtime: "omo_senpi", path: filepath.Join(home, ".omo", "agent", "extensions", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
 		{runtime: "omo_senpi", path: filepath.Join(work, ".omo", "agent", "extensions", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
+		// Amp keeps its user plugins under ~/.config/amp on every platform, and a workspace's
+		// under .amp/plugins.
+		{runtime: "amp", path: filepath.Join(home, ".config", "amp", "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
+		{runtime: "amp", path: filepath.Join(work, ".amp", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
 		// OpenClaw's candidate is the plugin entry rather than its directory, because the entry is
 		// what carries Beacon's marker -- the two manifests beside it are byte-identical for every
 		// install and identify nothing. Both scopes are reported: OpenClaw discovers a workspace
@@ -564,6 +597,10 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// above. Both can be live at once, so showing one would understate the install.
 		{runtime: "kiro", path: filepath.Join(home, ".kiro", "hooks", "beacon-endpoint.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "kiro", path: filepath.Join(work, ".kiro", "hooks", "beacon-endpoint.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		// goose keeps plugin hooks under .agents/plugins/beacon-endpoint/hooks/hooks.json at both
+		// scopes, with project scope shadowing user scope by plugin name.
+		{runtime: "goose", path: filepath.Join(home, ".agents", "plugins", "beacon-endpoint", "hooks", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "goose", path: filepath.Join(work, ".agents", "plugins", "beacon-endpoint", "hooks", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		// DeepSeek Harness is two files and no project entry. Both halves are reported because
 		// either one alone is inert and the runtime says nothing about it -- the Muse Code shape;
 		// the project scope is absent because dsh composes its plugin tree from the Harness home,
@@ -579,12 +616,25 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// rather than the file existing. The project scope is absent because Kimi Code reads one
 		// user-level config file and has no project-level config mechanism at all.
 		{runtime: "kimi_code", path: filepath.Join(kimiUserDir(home), "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+		// Cortex Code's user hooks.json and its own project settings file.
+		{runtime: "cortex_code", path: filepath.Join(home, ".snowflake", "cortex", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "cortex_code", path: filepath.Join(work, ".cortex", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		// Auggie CLI's whole settings, user and workspace; Beacon's hooks are merged into `hooks`.
+		{runtime: "auggie", path: filepath.Join(auggieUserDir(home), "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: "auggie", path: filepath.Join(work, ".augment", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+		// Junie CLI's config.json is its own file, holding every hook Junie runs; Beacon merges
+		// its hooks in, so it is KindNativeConfig and has no project row.
+		{runtime: "junie_cli", path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		// Mistral Vibe's user-level hooks.toml is the one file Beacon's hooks are merged into. It is
+		// the runtime's own hooks file and can carry other tools' hooks, so it is KindNativeConfig
+		// and matched on the hook command. No project row: Vibe reads one user-level hooks file.
+		{runtime: "mistral_vibe", path: filepath.Join(vibeUserDir(home), "hooks.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
 		// fx has no Beacon-written file, so all three are its own configuration. The two MCP files
 		// are the ones that carry information nothing else here reports: fx's profile server list
 		// and the workspace servers it shares with Claude-compatible runtimes.
-		{runtime: fxRuntime, path: filepath.Join(home, ".fx", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: fxRuntime, path: filepath.Join(home, ".fx", "mcp.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: fxRuntime, path: filepath.Join(work, ".mcp.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessVercelFx, path: filepath.Join(home, ".fx", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessVercelFx, path: filepath.Join(home, ".fx", "mcp.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessVercelFx, path: filepath.Join(work, ".mcp.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
 	}
 	if got, want := len(result.Configs), len(expected); got != want {
 		t.Fatalf("config candidates = %d, want %d", got, want)
@@ -1333,10 +1383,10 @@ func TestScanFxMCPInventory(t *testing.T) {
 	// One env key, and its name is withheld: DOCS_TOKEN reads as a secret, so the inventory counts
 	// it without naming it. The count is the point -- a server with credentials in its environment
 	// is worth knowing about even when the key names are not safe to print.
-	assertServer(t, result.MCPServers, fxRuntime, "docs", TransportStdio, true, 1, 0, 1)
-	assertServer(t, result.MCPServers, fxRuntime, "issues", TransportHTTP, false, 0, 0, 0)
+	assertServer(t, result.MCPServers, asymptoteobserve.HarnessVercelFx, "docs", TransportStdio, true, 1, 0, 1)
+	assertServer(t, result.MCPServers, asymptoteobserve.HarnessVercelFx, "issues", TransportHTTP, false, 0, 0, 0)
 
-	settings := findConfig(result.Configs, fxRuntime, filepath.Join(home, ".fx", "settings.json"))
+	settings := findConfig(result.Configs, asymptoteobserve.HarnessVercelFx, filepath.Join(home, ".fx", "settings.json"))
 	if settings == nil {
 		t.Fatal("fx settings.json is not in the inventory")
 	}

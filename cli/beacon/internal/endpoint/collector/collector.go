@@ -15,6 +15,8 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/brewpath"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 const (
@@ -166,7 +168,7 @@ const (
 // processor can ask the kernel who owns a loopback client socket (Linux: sock_diag or /proc/net/tcp;
 // macOS: the net.inet.tcp.pcblist_n table; Windows: GetExtendedTcpTable and the owning process's
 // token). Elsewhere it would name nobody, so the upstream HTTP receiver stays as it was. On macOS and
-// Windows it also takes a collector that can do the lookup (PeerAttributionFor). A var so tests on
+// Windows it also takes a collector that can do the lookup (capabilitiesOf). A var so tests on
 // any platform can render either form.
 var PeerAttribution = runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
@@ -185,56 +187,22 @@ const PeerLookupExtension = "beacon_peer_lookup"
 // marker and renders exactly as before. A var so tests on any platform can take either path.
 var peerLookupMarkerRequired = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
-// PeerAttributionFor reports whether the config for the collector binary renders peer attribution.
-// Where the marker is required, a binary that does not list it -- including one that cannot list
-// its components at all -- gets the config without peer attribution: it records the collector's
-// account, as before, rather than no one.
-func PeerAttributionFor(binary string) bool {
-	if !PeerAttribution {
-		return false
-	}
-	if !peerLookupMarkerRequired {
-		return true
-	}
-	if binary == "" {
-		return false
-	}
-	listed, ok := readComponents(binary)
-	return ok && listed.has("extension", PeerLookupExtension)
-}
-
-// peerAttributionForConfig is PeerAttributionFor the collector cfg runs: the binary install,
-// repair and the CI session resolve from cfg.Collector.BinaryPath, and check with
-// CheckComponentsFor, before they write the config.
-func peerAttributionForConfig(cfg endpointconfig.Config) bool {
-	if !PeerAttribution {
-		return false
-	}
-	if !peerLookupMarkerRequired {
-		return true
-	}
-	binary, err := ResolveBinary(cfg.Collector.BinaryPath)
-	if err != nil {
-		return false
-	}
-	return PeerAttributionFor(binary)
-}
-
-// ConfigYAML renders the collector config for cfg, with peer attribution where the collector cfg
-// runs can do the lookup (see PeerAttributionFor).
+// ConfigYAML renders the collector config for cfg, with what the collector cfg runs can take beyond
+// the baseline (see capabilities).
 func ConfigYAML(cfg endpointconfig.Config) string {
-	return ConfigYAMLWithPeer(cfg, peerAttributionForConfig(cfg))
+	return renderConfig(cfg, capabilitiesForConfig(cfg))
 }
 
-// ConfigYAMLWithPeer renders the collector config for cfg with or without peer attribution.
-func ConfigYAMLWithPeer(cfg endpointconfig.Config, peer bool) string {
+// renderConfig renders the collector config for cfg for a collector with caps. Every component or
+// setting some accepted collector lacks is written only under its field of caps.
+func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	endpointconfig.NormalizeDestinations(&cfg)
 	exporterNames := []string{"beaconjson"}
 	splunkExporter := splunkHECYAML(cfg)
 	if splunkExporter != "" {
 		exporterNames = append(exporterNames, "splunk_hec")
 	}
-	falconExporter := falconHECYAML(cfg, peer)
+	falconExporter := falconHECYAML(cfg, caps.PeerAttribution)
 	if falconExporter != "" {
 		exporterNames = append(exporterNames, "falcon_hec")
 	}
@@ -304,7 +272,7 @@ func ConfigYAMLWithPeer(cfg endpointconfig.Config, peer bool) string {
 	// writes, and only then. The OTLP forward's pipelines do not run it, so Beacon's attribution
 	// never reaches that backend.
 	receivers, httpReceiverYAML, otlpHTTPYAML, peerYAML, peerStep, peerExporterYAML := "[otlp]", "", "", "", "", ""
-	if peer {
+	if caps.PeerAttribution {
 		receivers = "[otlp, " + OTLPHTTPReceiver + "]"
 		httpReceiverYAML = fmt.Sprintf("  %s:\n    endpoint: 127.0.0.1:%d\n%s", OTLPHTTPReceiver, cfg.Collector.HTTPPort, loopbackHostAuthYAML("    "))
 		peerYAML = "  " + PeerProcessor + ": {}\n"
@@ -316,8 +284,12 @@ func ConfigYAMLWithPeer(cfg endpointconfig.Config, peer bool) string {
 	forwardPipelines = strings.ReplaceAll(forwardPipelines, "receivers: [otlp]", "receivers: "+receivers)
 	ingestYAML, extensions := "", "[health_check, loopback_host]"
 	if cfg.RestrictedLogAccess() {
-		ingestYAML = fmt.Sprintf("  %s:\n    log_path: %q\n    rotate_bytes: 10485760\n    rotate_archives: 5\n", IngestExtension, cfg.LogPath)
+		ingestYAML = fmt.Sprintf("  %s:\n    log_path: %q\n    rotate_bytes: %d\n", IngestExtension, cfg.LogPath, writer.DefaultRotateBytes)
 		extensions = "[health_check, loopback_host, " + IngestExtension + "]"
+	}
+	excerptPlan := ""
+	if caps.ExcerptPlan {
+		excerptPlan = excerptPlanYAML(cfg, caps)
 	}
 	return fmt.Sprintf(`receivers:
   otlp:
@@ -339,8 +311,7 @@ processors:
   beaconjson:
     path: %q
     max_event_bytes: 65536
-    rotate_bytes: 10485760
-    rotate_archives: 5
+    rotate_bytes: %d
     redact_secrets: true
 %s
 extensions:
@@ -366,13 +337,27 @@ service:
       receivers: %s
       processors: [memory_limiter, %s%sbatch]
       exporters: %s
-%s`, cfg.Collector.GRPCPort, grpcLimitYAML, otlpHTTPYAML, httpReceiverYAML, modelContextYAML, privacyYAML, peerYAML, cfg.LogPath,
-		runtimeMetricsYAML+codexSpansYAML+modelContextYAML+peerExporterYAML+splunkExporter+falconExporter+forwardExporter,
+%s`, cfg.Collector.GRPCPort, grpcLimitYAML, otlpHTTPYAML, httpReceiverYAML, modelContextYAML+excerptPlan, privacyYAML, peerYAML, cfg.LogPath,
+		writer.DefaultRotateBytes,
+		runtimeMetricsYAML+codexSpansYAML+modelContextYAML+peerExporterYAML+excerptPlan+splunkExporter+falconExporter+forwardExporter,
 		endpointconfig.HealthCheckPort(cfg.Collector), ingestYAML, extensions,
 		receivers, peerStep, privacyStep, exporters,
 		receivers, peerStep, privacyStep, exporters,
 		receivers, peerStep, privacyStep, exporters,
 		forwardPipelines)
+}
+
+// excerptPlanYAML points claude_api_body and beaconjson, the two that cut text rules read, at the
+// excerpt plan of the endpoint's rules store, which `beacon rules` and every install rewrite; each
+// reads it again when it changes. A collector that does not list CommandOutputPlanExtension gets
+// the store's plan of the fields it takes, which leaves out the rules on command.output.
+func excerptPlanYAML(cfg endpointconfig.Config, caps capabilities) string {
+	store := filepath.Join(endpointconfig.BaseDir(cfg.UserMode), "rules")
+	path := textscan.CompatPlanPath(store)
+	if caps.CommandOutputPlan {
+		path = textscan.PlanPath(store)
+	}
+	return fmt.Sprintf("    excerpt_plan: %q\n", path)
 }
 
 // loopbackHostAuthYAML attaches the loopback_host authenticator to an OTLP HTTP receiver, at the

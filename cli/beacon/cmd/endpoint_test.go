@@ -11,12 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
@@ -25,6 +27,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/updatecheck"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 func TestSplitCSV(t *testing.T) {
@@ -95,7 +98,7 @@ func TestDefaultInstallHarnessesCarryClaudeAndCodexHooks(t *testing.T) {
 func TestResolveEndpointTargetsAutoInstallsEveryDetectedInstallableRuntime(t *testing.T) {
 	selection, err := resolveEndpointTargets("auto", []harness.Harness{
 		{Name: "claude_code", DisplayName: "Claude Code", Detected: true},
-		{Name: "vscode", DisplayName: "VS Code", Detected: true},
+		{Name: "vscode_copilot", DisplayName: "VS Code Copilot", Detected: true},
 		{Name: "opencode", DisplayName: "opencode", Detected: true},
 		{Name: "vercel_fx", DisplayName: "fx", Detected: true},
 		{Name: "cursor", DisplayName: "Cursor", Detected: false},
@@ -183,7 +186,7 @@ func TestCanonicalHookTargetsNormalizesAliasesToSwitchNames(t *testing.T) {
 }
 
 // hostSchedulesJobs reports whether this host can schedule Beacon's jobs (launchd on macOS,
-// systemd as PID 1 on Linux; not Windows or a container), so a plan test expects what the install
+// systemd as PID 1 on Linux, Task Scheduler on Windows; not a container), so a plan test expects what the install
 // would do here. TestPlannedInstallActionsSkipJobsForASupervisedCollector covers the skip on any host.
 func hostSchedulesJobs() bool { return service.InventoryManager{UserMode: true}.Supported() }
 
@@ -305,7 +308,7 @@ func TestPlannedInstallActionsSkipJobsForASupervisedCollector(t *testing.T) {
 		}
 		if action.Action == "skip_unit" {
 			skipped++
-			if !strings.Contains(action.Message, "needs launchd or systemd") {
+			if !strings.Contains(action.Message, "needs launchd, systemd or Windows Task Scheduler") {
 				t.Errorf("skipped job does not say why: %+v", action)
 			}
 		}
@@ -353,7 +356,7 @@ func TestRepairInstalledEndpointUserConfigConfiguresNativeAndHooks(t *testing.T)
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = "claude,codex,cursor,gemini"
+	endpointOpts.userConfigHarnesses = "claude,codex,cursor,gemini"
 	endpointOpts.hookLevel = "user"
 	loadConfigForUserRepair = func(userMode bool, logPath string) endpointconfig.Config {
 		return endpointconfig.Default(userMode, logPath)
@@ -454,7 +457,7 @@ func TestRepairInstalledEndpointUserConfigAllowsNativeOnlyHarness(t *testing.T) 
 	home := t.TempDir()
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
-	endpointOpts.hookHarnesses = "gemini"
+	endpointOpts.userConfigHarnesses = "gemini"
 	stubConsoleUsers(t, consoleUserInfo{Username: "alice", HomeDir: home})
 	runHookRepairAsUser = func(info consoleUserInfo, args ...string) error {
 		t.Fatalf("native-only Gemini repair should not invoke hook repair, args=%v", args)
@@ -490,7 +493,7 @@ func TestRepairInstalledEndpointUserConfigHonorsHookOnlyAliases(t *testing.T) {
 	home := t.TempDir()
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
-	endpointOpts.hookHarnesses = "claude-hooks"
+	endpointOpts.userConfigHarnesses = "claude-hooks"
 	stubConsoleUsers(t, consoleUserInfo{Username: "alice", HomeDir: home})
 	var repairArgs []string
 	runHookRepairAsUser = func(info consoleUserInfo, args ...string) error {
@@ -1215,7 +1218,7 @@ func TestRepairInstalledEndpointHooksUsesExplicitHarnesses(t *testing.T) {
 		return nil
 	}
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = "claude,codex,cursor"
+	endpointOpts.repairHookHarnesses = "claude,codex,cursor"
 	endpointOpts.hookLevel = "user"
 
 	result, err := repairInstalledEndpointHooks()
@@ -1259,7 +1262,7 @@ func TestRepairInstalledEndpointHooksDetectsAlreadyInstalledBeaconHooks(t *testi
 		return nil
 	}
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = ""
+	endpointOpts.repairHookHarnesses = ""
 	endpointOpts.hookLevel = "user"
 
 	result, err := repairInstalledEndpointHooks()
@@ -1672,6 +1675,33 @@ func TestEndpointUpdateApplyRejectsHomebrew(t *testing.T) {
 	}
 }
 
+func TestEndpointUpdateOtherInstallSaysHowToUpdate(t *testing.T) {
+	oldCheck := endpointUpdateOpts.check
+	oldApply := endpointUpdateOpts.apply
+	oldInsecure := endpointUpdateOpts.allowInsecure
+	t.Cleanup(func() {
+		endpointUpdateOpts.check = oldCheck
+		endpointUpdateOpts.apply = oldApply
+		endpointUpdateOpts.allowInsecure = oldInsecure
+	})
+	endpointUpdateOpts.check = false
+	endpointUpdateOpts.allowInsecure = false
+	res := selfupdate.CheckResult{
+		ManifestResult: updatecheck.ManifestResult{UpdateAvailable: true},
+		Install:        selfupdate.Install{Kind: selfupdate.InstallOther},
+	}
+	for _, apply := range []bool{false, true} {
+		endpointUpdateOpts.apply = apply
+		got, err := captureStdout(t, func() error { return maybeReturnAfterUpdateReport(res) })
+		if apply != (err != nil) {
+			t.Fatalf("apply=%v: maybeReturnAfterUpdateReport = %v", apply, err)
+		}
+		if !strings.Contains(got, "Download: "+beaconReleasesURL) {
+			t.Fatalf("apply=%v: output = %q, want the release download", apply, got)
+		}
+	}
+}
+
 func TestRedactConfigScrubsDestinationTokens(t *testing.T) {
 	cfg := endpointconfig.Default(true, "/tmp/runtime.jsonl")
 	cfg.Destinations = &endpointconfig.Destinations{
@@ -1806,6 +1836,55 @@ func TestPlanDoctorFixesTreatsLaunchAgentsVolumeAsManual(t *testing.T) {
 	if len(unstaged.Fixes) != 0 || len(unstaged.Skipped) != 1 || unstaged.Skipped[0].Action != "manual_fix" ||
 		!strings.Contains(unstaged.Skipped[0].Message, "--no-start") {
 		t.Fatalf("an unstaged external-volume home should be a manual skip: %#v", unstaged)
+	}
+}
+
+// doctor --fix writes a plan the writers cannot use again, as install and repair do, and the check
+// it was planned from then passes; a rule file that does not load is the operator's to fix.
+func TestDoctorFixWritesTheExcerptPlan(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	store := detect.StoreDir(true)
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := textscan.PlanPath(store)
+	if err := os.WriteFile(plan, []byte(`{"version": 99}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status := lifecycle.Status{RuntimeLog: lifecycle.RuntimeLogSource{EffectiveUserMode: true}}
+	fixes := planDoctorFixes(doctorResult{Checks: []diagnostics.Check{
+		{Name: "excerpt_plan", Target: plan, Status: diagnostics.StatusWarn, Evidence: "excerpt_plan_unusable"},
+		{Name: "rules_store", Target: store, Status: diagnostics.StatusWarn, Evidence: "rules_store_rules_set_aside", Action: "fix or remove them"},
+	}}, status)
+	if len(fixes.Fixes) != 1 || fixes.Fixes[0].Action != "write_excerpt_plan" || len(fixes.Skipped) != 1 || fixes.Skipped[0].Action != "manual_fix" {
+		t.Fatalf("planned %#v", fixes)
+	}
+	if err := applyDoctorFixes(fixes, status); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := textscan.ReadPlanFile(plan); err != nil {
+		t.Fatalf("the plan doctor --fix wrote: %v", err)
+	}
+}
+
+// A collector config that leaves out the plan the collector takes is repaired; one for a collector
+// that does not take a plan is not, since repair would write it the same way: replacing the
+// collector is the operator's.
+func TestDoctorFixRepairsOnlyACollectorConfigRepairChanges(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	plan := textscan.PlanPath(detect.StoreDir(true))
+	status := lifecycle.Status{RuntimeLog: lifecycle.RuntimeLogSource{EffectiveUserMode: true}}
+	stale := planDoctorFixes(doctorResult{Checks: []diagnostics.Check{
+		{Name: "excerpt_plan", Target: plan, Status: diagnostics.StatusWarn, Evidence: "excerpt_plan_not_in_collector_config", Action: "beacon endpoint repair --user"},
+	}}, status)
+	if len(stale.Fixes)+len(stale.Skipped) != 1 || !slices.ContainsFunc(append(stale.Fixes, stale.Skipped...), func(a plannedAction) bool { return a.Action == "repair_collector_service" }) {
+		t.Fatalf("a stale collector config: %#v", stale)
+	}
+	old := planDoctorFixes(doctorResult{Checks: []diagnostics.Check{
+		{Name: "excerpt_plan", Target: plan, Status: diagnostics.StatusWarn, Evidence: "excerpt_plan_collector_predates_excerpts", Action: "replace the collector with the beacon-otelcol shipped with this Beacon"},
+	}}, status)
+	if len(old.Fixes) != 0 || len(old.Skipped) != 1 || old.Skipped[0].Action != "manual_fix" || !strings.Contains(old.Skipped[0].Message, "replace the collector") {
+		t.Fatalf("a collector that predates excerpts: %#v", old)
 	}
 }
 
@@ -2071,7 +2150,7 @@ func TestEndpointInstallHookFailureIsAWarningAndOtherHooksStillInstall(t *testin
 
 	var report, out bytes.Buffer
 	installHookTargetsFromEndpointInstall(&report, &out, []string{"claude", "codex"})
-	if !strings.Contains(report.String(), "Codex CLI endpoint hooks installed:") || strings.Contains(report.String(), "Warning:") {
+	if !strings.Contains(report.String(), "Codex CLI hooks installed:") || strings.Contains(report.String(), "Warning:") {
 		t.Fatalf("report = %q, want the Codex hooks written and no warnings", report.String())
 	}
 
@@ -2122,7 +2201,7 @@ func TestRepairInstalledEndpointUserConfigConfiguresEveryLoggedInUser(t *testing
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = ""
+	endpointOpts.userConfigHarnesses = ""
 	endpointOpts.hookLevel = "user"
 	loadConfigForUserRepair = func(userMode bool, logPath string) endpointconfig.Config {
 		return endpointconfig.Default(userMode, logPath)
@@ -2211,7 +2290,7 @@ func TestRepairInstalledEndpointUserConfigReportsNobodyToConfigure(t *testing.T)
 	var out strings.Builder
 	reportUserConfigRepair(&out, result)
 	if !strings.Contains(out.String(), "No logged-in user to configure") ||
-		!strings.Contains(out.String(), "sudo beacon endpoint user-config repair-installed --system") {
+		!strings.Contains(out.String(), diagnostics.ElevatedCommand("beacon endpoint user-config repair-installed --system")) {
 		t.Fatalf("report = %q, want the skip explained with the command to run", out.String())
 	}
 }

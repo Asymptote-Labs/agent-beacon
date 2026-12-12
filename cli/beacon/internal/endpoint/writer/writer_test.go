@@ -3,22 +3,31 @@ package writer
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/rulestore"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
-func TestAppendEventPrunesNumberedArchives(t *testing.T) {
+// A rotation drops the oldest archive past the log's count, never one inside it, even for a writer
+// that asks for fewer: every writer rotates the same log.
+func TestAppendEventPrunesOnlyArchivesPastTheLogsCount(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "runtime.jsonl")
-	for i := 0; i <= 3; i++ {
+	n := DefaultRotateArchives
+	for i := 0; i <= n; i++ {
 		target := path
 		if i > 0 {
 			target = path + "." + strconv.Itoa(i)
@@ -36,14 +45,13 @@ func TestAppendEventPrunesNumberedArchives(t *testing.T) {
 	if _, err := AppendEvent(event, Options{Path: path, RotateSize: 1, RotateArchives: 2}); err != nil {
 		t.Fatalf("AppendEvent returned error: %v", err)
 	}
-	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
-		t.Fatalf("expected .3 archive to be pruned, err=%v", err)
+	if _, err := os.Stat(path + "." + strconv.Itoa(n+1)); !os.IsNotExist(err) {
+		t.Fatalf("expected the archive past the count to be pruned, err=%v", err)
 	}
-	if data, err := os.ReadFile(path + ".1"); err != nil || string(data) != "log-0" {
-		t.Fatalf(".1 = %q err=%v, want prior active log", string(data), err)
-	}
-	if data, err := os.ReadFile(path + ".2"); err != nil || string(data) != "log-1" {
-		t.Fatalf(".2 = %q err=%v, want prior .1 archive", string(data), err)
+	for i := 1; i <= n; i++ {
+		if data, err := os.ReadFile(path + "." + strconv.Itoa(i)); err != nil || string(data) != "log-"+strconv.Itoa(i-1) {
+			t.Fatalf(".%d = %q err=%v, want what was log-%d", i, data, err, i-1)
+		}
 	}
 }
 
@@ -163,7 +171,7 @@ func TestSanitizeEventRedactsToolPolicyAndRawValues(t *testing.T) {
 		},
 	}
 
-	sanitized := SanitizeEvent(event, MaxEventBytes)
+	sanitized := asymptoteobserve.SanitizeEvent(event, asymptoteobserve.DefaultMaxEventBytes)
 	data, err := json.Marshal(sanitized)
 	if err != nil {
 		t.Fatalf("marshal sanitized event: %v", err)
@@ -264,14 +272,15 @@ func TestAppendEventStampsAStableEventIDAndDerivedTrace(t *testing.T) {
 	}
 }
 
-// The regression the call ID exists to fix: after harness normalization both
-// capture paths report claude_code, and the collector's batch lands seconds
-// after the hook's write. Nothing but a shared call ID can collapse that pair.
-func TestAppendEventCollapsesTheHookAndCollectorReportsOfOneCall(t *testing.T) {
+// After harness normalization both capture paths report claude_code, and the collector's batch
+// lands seconds after the hook's write. Each report is kept, under the one event.id and action.id
+// that let readers skip the repeat and the action layer merge the two; the same report sent again
+// is not written twice.
+func TestAppendEventKeepsEachPathsReportOfOneCallOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	hook := schema.NewEvent(schema.NewEventOptions{
 		Action:  "command.executed",
-		Harness: schema.HarnessInfo{Name: "claude_code"},
+		Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: schema.CollectionMethodHook},
 		Message: "Shell command executed",
 	})
 	hook.Timestamp = "2026-08-21T18:00:01Z"
@@ -280,22 +289,32 @@ func TestAppendEventCollapsesTheHookAndCollectorReportsOfOneCall(t *testing.T) {
 	hook.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Call: &schema.GenAIToolCallInfo{ID: "toolu_1"}}}
 
 	collector := hook
+	collector.Harness.CollectionMethod = schema.CollectionMethodOTLP
 	collector.Timestamp = "2026-08-21T18:00:07Z"
 	collector.Message = "Tool execution observed"
 
-	if _, err := AppendEvent(hook, Options{Path: path}); err != nil {
-		t.Fatalf("first AppendEvent returned error: %v", err)
-	}
-	if _, err := AppendEvent(collector, Options{Path: path}); err != nil {
-		t.Fatalf("second AppendEvent returned error: %v", err)
+	for _, event := range []schema.Event{hook, collector, hook} {
+		if _, err := AppendEvent(event, Options{Path: path}); err != nil {
+			t.Fatalf("AppendEvent returned error: %v", err)
+		}
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	if lines := strings.Split(strings.TrimSpace(string(data)), "\n"); len(lines) != 1 {
-		t.Fatalf("one Bash call was recorded %d times: %s", len(lines), string(data))
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("recorded %d lines, want the hook's and the collector's report once each: %s", len(lines), string(data))
+	}
+	var written [2]schema.Event
+	for i, line := range lines {
+		if err := json.Unmarshal([]byte(line), &written[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if written[0].Event.ID != written[1].Event.ID || written[0].Action == nil || written[1].Action == nil || written[0].Action.ID != written[1].Action.ID {
+		t.Fatalf("the two reports name different events or actions: %s", string(data))
 	}
 }
 
@@ -345,6 +364,20 @@ func TestRetainedLogPathsMatchesWhatRotationKeeps(t *testing.T) {
 	}
 }
 
+// The local view is the newest part of what rotation keeps: the live log and the archives numbered
+// up to LocalViewArchives, each at its own index, so a local reader that walks it reads the newest
+// events forwarding still holds and nothing older.
+func TestLocalViewLogPathsIsTheNewestPartOfTheRetainedLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	retained, view := RetainedLogPaths(path), LocalViewLogPaths(path)
+	if !slices.Equal(view, retained[:LocalViewArchives+1]) {
+		t.Fatalf("LocalViewLogPaths = %v, want the newest %d entries of %v", view, LocalViewArchives+1, retained)
+	}
+	if got := LocalViewLogPaths(""); got != nil {
+		t.Fatalf("LocalViewLogPaths(\"\") = %v, want nil", got)
+	}
+}
+
 // A tool call whose arguments hold many strings (a multi-edit, a long todo list) stays over the size
 // limit after raw is dropped and the message is cut, because each string is capped but their number
 // is not. The hook adapter and the collector exporter then drop the retained content and keep the
@@ -376,8 +409,8 @@ func TestAppendEventKeepsAnOversizedToolCallWithoutItsRetainedContent(t *testing
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	if len(data) > MaxEventBytes+1 {
-		t.Fatalf("line is %d bytes, over the %d byte limit", len(data), MaxEventBytes)
+	if len(data) > asymptoteobserve.DefaultMaxEventBytes+1 {
+		t.Fatalf("line is %d bytes, over the %d byte limit", len(data), asymptoteobserve.DefaultMaxEventBytes)
 	}
 	var decoded schema.Event
 	if err := json.Unmarshal(data, &decoded); err != nil {
@@ -420,11 +453,11 @@ func TestAppendEventDropsAnEmptiedGenAIObject(t *testing.T) {
 	}
 }
 
-// AppendEvent may write a JSON object of exactly MaxEventBytes and then a newline.
+// AppendEvent may write a JSON object of exactly asymptoteobserve.DefaultMaxEventBytes and then a newline.
 // The scanner has to hold that newline or it reports the legal line as too long.
 func TestLastLineReadsAMaxSizedEvent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	payload := append(append([]byte(`"`), bytes.Repeat([]byte("x"), MaxEventBytes-2)...), '"')
+	payload := append(append([]byte(`"`), bytes.Repeat([]byte("x"), asymptoteobserve.DefaultMaxEventBytes-2)...), '"')
 	if err := os.WriteFile(path, append(append([]byte("short\n"), payload...), '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -434,5 +467,125 @@ func TestLastLineReadsAMaxSizedEvent(t *testing.T) {
 	}
 	if line != string(payload) {
 		t.Fatalf("LastLine returned %d bytes, want %d", len(line), len(payload))
+	}
+}
+
+// A rules store plan the CLI's writers cannot use is warned about once a run, not passed over:
+// the events are searched with the plan of the built-in rules, which each names.
+func TestAppendEventWarnsOnceOfAPlanItCannotUse(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	rules := filepath.Join(endpointconfig.BaseDir(true), "rules")
+	if err := os.MkdirAll(rules, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := textscan.PlanPath(rules)
+	if err := os.WriteFile(plan, []byte(`{"version": 99}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var warnings bytes.Buffer
+	PlanWarnings = &warnings
+	t.Cleanup(func() { PlanWarnings = os.Stderr })
+
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	for i := range 2 {
+		event := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Harness: schema.HarnessInfo{Name: "test"}, Message: "prompt"})
+		event.Session = &schema.SessionInfo{ID: fmt.Sprint("s", i)}
+		event.Prompt = &schema.PromptInfo{Text: strings.Repeat("The build ran the tests and wrote the notes. ", 400)}
+		if _, err := AppendEvent(event, Options{Path: path, UserMode: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := warnings.String(); strings.Count(got, "beacon: warning:") != 1 || !strings.Contains(got, plan) || !strings.Contains(got, "version 99") {
+		t.Fatalf("warnings %q, want the refused plan once", got)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var event asymptoteobserve.Event
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Content == nil || event.Content.ExcerptScan == nil || event.Content.ExcerptScan.Plan != textscan.BaselinePlan().Short() {
+			t.Fatalf("event content %+v, want a scan with the built-in rules' plan", event.Content)
+		}
+	}
+}
+
+// A command's output longer than the log keeps, as session sync writes a polled command, keeps
+// the excerpt past the cut that an installed rule on command.output matches, and the rule matches
+// the line as written.
+func TestAppendEventKeepsTheExcerptOfACommandsOutput(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	store := filepath.Join(endpointconfig.BaseDir(true), "rules")
+	if _, err := rulestore.EnsureStore(store); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "output-marker.rule.yaml")
+	rule := `id: output-marker
+version: 1
+title: A marker in a command's output
+severity: low
+status: experimental
+posture: detect
+match: 'e.event.action == "command.executed" && e.command.output.matches("PROBE-MARK-[0-9]+")'
+emit:
+  reason: marker
+tests:
+  - name: marker
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: cat notes.txt, output: "PROBE-MARK-42" }
+`
+	if err := os.WriteFile(src, []byte(rule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rulestore.InstallFiles(store, src, false); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	event := schema.NewEvent(schema.NewEventOptions{Action: "command.executed", Harness: schema.HarnessInfo{Name: "test"}, Message: "Shell command executed"})
+	event.Session = &schema.SessionInfo{ID: "s"}
+	event.Command = &schema.CommandInfo{Command: "cat -- 'docs/large.txt'", Output: strings.Repeat("filler line of a large file\n", 300) + "PROBE-MARK-42\n"}
+	if _, err := AppendEvent(event, Options{Path: path, UserMode: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written asymptoteobserve.Event
+	if err := json.Unmarshal(bytes.TrimSpace(data), &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.Command == nil || strings.Contains(written.Command.Output, "PROBE-MARK") {
+		t.Fatalf("command = %+v, want the output cut before the marker", written.Command)
+	}
+	if c := written.Content; c == nil || len(c.Excerpts) != 1 || c.Excerpts[0].Field != textscan.FieldCommandOutput || !strings.Contains(c.Excerpts[0].Text, "PROBE-MARK-42") {
+		t.Fatalf("content = %+v, want the marker kept under command.output", written.Content)
+	}
+	loaded, err := rulestore.LoadActive(store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled []*threatrules.CompiledRule
+	for _, r := range loaded {
+		if r.Rule.ID == "output-marker" {
+			c, err := threatrules.Compile(r.Rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			compiled = append(compiled, c)
+		}
+	}
+	if got := threatrules.Scan(compiled, []asymptoteobserve.Event{written}).Findings; len(compiled) != 1 || len(got) != 1 {
+		t.Fatalf("findings = %+v, want the installed rule to match the line as written", got)
 	}
 }

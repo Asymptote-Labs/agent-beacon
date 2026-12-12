@@ -11,29 +11,19 @@
 const beaconArgv: string[] = ["__BEACON_ARGV__"]
 
 const debugEnabled = process.env.BEACON_PI_DEBUG === "1"
+const debugPrefix = "[beacon-pi]"
 
-// A send that has not finished in this long is abandoned. Pi awaits event handlers before
-// continuing the agent loop, so this is the worst case Beacon can add to a tool call.
-const sendTimeoutMs = 2000
+// Where this extension's tests install a function that captures payloads instead of spawning.
+const testSenderSymbol = Symbol.for("beacon.pi.testSender")
 
-// Pi's own event objects, narrowed to the fields Beacon reads.
+// Pi's handler context, narrowed to the fields Beacon reads: the shared session fields plus Pi's
+// run mode.
 //
-// Declared here rather than imported from @earendil-works/pi-coding-agent on purpose. The installed
-// file sits in ~/.pi/agent/extensions with no node_modules beside it, and Pi loads it through jiti,
-// which strips types without resolving them. A value import would fail at load; a type import would
-// resolve for nobody. Local structural types cost the compile-time link to Pi's definitions and buy
-// a file that loads wherever Pi does.
-type PiEvent = Record<string, unknown> & { type: string }
-
-interface PiSessionManager {
-  getSessionId?: () => string
-  getCwd?: () => string
-}
-
-interface PiContext {
-  cwd?: string
-  sessionManager?: PiSessionManager
-  model?: { id?: string; name?: string; provider?: string } | undefined
+// Declared here rather than imported from @earendil-works/pi-coding-agent, for the reason the
+// extension block gives for ExtensionEvent: the installed file sits in ~/.pi/agent/extensions with
+// no node_modules beside it, and Pi loads it through jiti, which strips types without resolving
+// them.
+interface ExtensionContext extends SessionContext {
   mode?: string
 }
 
@@ -63,15 +53,23 @@ const subscribedEvents = [
   "message_end",
 ] as const
 
+// BEGIN shared/debug-log
+// Generated from plugins/shared/debug-log.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// debugLog writes one diagnostic line to the host's stderr when the plugin's debug variable is set,
+// and nothing otherwise. Every failure a plugin swallows to keep the run it observes going is
+// reported here, so it is the one place an operator can see why an event never reached the log.
 function debugLog(message: string, extra?: unknown) {
   if (!debugEnabled) return
   try {
     // eslint-disable-next-line no-console
-    console.error("[beacon-pi]", message, extra ?? "")
+    console.error(debugPrefix, message, extra ?? "")
   } catch {
     // Debug logging must stay best-effort.
   }
 }
+// END shared/debug-log
 
 // BEGIN shared/safe-clone
 // Generated from plugins/shared/safe-clone.ts by `bun run sync`. Edit that file, not this block:
@@ -120,95 +118,172 @@ function safeClone(value: unknown, depth = 0, seen = new WeakSet<object>()): unk
 }
 // END shared/safe-clone
 
-async function sendToBeacon(payload: Record<string, unknown>): Promise<void> {
-  // Flattened before anything else sees it, so every consumer of this function is handed plain
-  // data rather than a live Pi event with cycles and functions still attached.
-  const safe = safeClone(payload)
+// BEGIN shared/send-to-beacon
+// Generated from plugins/shared/send-to-beacon.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
 
-  const testSender = (globalThis as Record<symbol, unknown>)[Symbol.for("beacon.pi.testSender")]
-  if (typeof testSender === "function") {
-    await (testSender as (value: unknown) => unknown)(safe)
-    return
-  }
+// A send that has not finished in this long is abandoned. The runtimes await a plugin's handlers
+// before continuing, so this is the worst case Beacon can add to a tool call.
+const sendTimeoutMs = 2000
 
-  let body: string
+// The most of the hook binary's reply that is read. The reply is one small object, {"recorded": n}.
+const maxReplyBytes = 4096
+
+// hookRecorded reads the hook binary's reply: whether it wrote at least one event. The exit status
+// cannot say, because the hook exits 0 whether or not it wrote anything -- a hook that failed must
+// not fail the run -- so a reply that is missing, unparseable or reports nothing means not recorded.
+function hookRecorded(reply: string): boolean {
   try {
-    body = JSON.stringify(safe)
-  } catch (err) {
-    debugLog("payload could not be serialized", err)
-    return
+    const parsed: unknown = JSON.parse(reply)
+    return typeof parsed === "object" && parsed !== null && "recorded" in parsed &&
+      typeof parsed.recorded === "number" && parsed.recorded > 0
+  } catch {
+    return false
   }
-  if (!body) return
+}
 
+// sendToBeacon spawns the hook binary from beaconArgv, writes payload to its stdin as one JSON
+// object, and resolves true only when the hook reports it recorded the event.
+//
+// The argv goes straight to the OS with no shell in between, which sidesteps quoting entirely: the
+// runtimes run on macOS, Linux and Windows alike, so there is no one shell whose quoting rules would
+// hold, and a Windows path is exactly the string a POSIX quoting would mangle.
+//
+// It never throws and never rejects. Telemetry must not interrupt the run it observes, and OpenClaw
+// registers `before_tool_call` fail-closed, so there a rejection would block the tool call. Every
+// failure goes to `log` instead -- a parameter rather than the plugin's own debugLog because
+// OpenCode logs through the client of the plugin instance that sent the event. Most callers ignore
+// the result; one that sends something once rather than per event needs to know whether to try
+// again.
+async function sendToBeacon(
+  payload: Record<string, unknown>,
+  log: (message: string, extra?: unknown) => unknown,
+): Promise<boolean> {
   try {
+    // Flattened before anything else sees it, so a test sender and the hook binary are each handed
+    // plain data rather than a live runtime object with cycles and functions still attached. And
+    // serialized before anything is spawned, so a payload that cannot be written never leaves a
+    // child waiting on a stdin that will not come.
+    const safe = safeClone(payload)
+    const testSender = Reflect.get(globalThis, testSenderSymbol)
+    if (typeof testSender === "function") return (await testSender(safe)) !== false
+    const body = JSON.stringify(safe)
+    if (!body) return false
+
     // Imported lazily so a host without node:child_process fails to send rather than failing to
-    // load: a throwing import at module scope would surface to the user as a broken extension, and
-    // Pi reports an extension that throws at load time rather than continuing without it.
+    // load: a runtime reports or disables a plugin that throws while loading rather than continuing
+    // without it.
     const { spawn } = await import("node:child_process")
-    await new Promise<void>((resolve) => {
-      let settled = false
-      const finish = () => {
-        if (settled) return
-        settled = true
-        resolve()
-      }
-      let child
-      try {
-        child = spawn(beaconArgv[0], beaconArgv.slice(1), {
-          stdio: ["pipe", "ignore", "ignore"],
-          windowsHide: true,
-        })
-      } catch (err) {
-        debugLog("hook binary could not be spawned", err)
-        finish()
-        return
-      }
+    // A Promise constructor rather than Promise.withResolvers, which older hosts -- Cline's VS Code
+    // extension host among them -- do not have. A spawn that throws rejects it, and lands below.
+    return await new Promise<boolean>((resolve) => {
+      const child = spawn(beaconArgv[0], beaconArgv.slice(1), {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      })
       const timer = setTimeout(() => {
         try {
           child.kill()
         } catch {
           // Already gone.
         }
-        debugLog("hook binary timed out", { type: payload?.type })
-        finish()
+        log("hook binary timed out", { type: payload.type ?? payload.hook })
+        resolve(false)
       }, sendTimeoutMs)
-      // An unreferenced timer cannot keep Pi alive at exit waiting on Beacon telemetry.
-      if (typeof timer.unref === "function") timer.unref()
-      const done = () => {
+      // An unreferenced timer cannot keep the host alive at exit waiting on Beacon telemetry.
+      timer.unref?.()
+      const done = (recorded: boolean) => {
         clearTimeout(timer)
-        finish()
+        resolve(recorded)
       }
       child.on("error", (err) => {
-        debugLog("hook binary failed", err)
-        done()
+        log("hook binary failed", err)
+        done(false)
       })
-      child.on("close", done)
+      let reply = ""
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (reply.length < maxReplyBytes) reply += chunk.toString("utf8")
+      })
+      child.stdout?.on("error", () => {})
+      // `close` fires after the child's stdio has closed, so the whole reply has arrived. A child
+      // the timer killed closes with no exit code, and was already reported.
+      child.on("close", (code: number | null) => {
+        if (code !== 0 && code !== null) log("hook binary exited non-zero", { code })
+        done(code === 0 && hookRecorded(reply))
+      })
       // Without this, a hook binary that exits before reading stdin turns an EPIPE into an
       // unhandled error event in the host process. Beacon telemetry must never do that.
       child.stdin?.on("error", () => {})
       try {
         child.stdin?.end(body)
       } catch (err) {
-        debugLog("payload could not be written", err)
+        log("payload could not be written", err)
       }
     })
   } catch (err) {
-    debugLog("send failed", err)
-    // Beacon telemetry must never interrupt Pi execution.
+    log("send failed", err)
+    return false
   }
 }
+// END shared/send-to-beacon
 
-// identity lifts the session and workspace fields Beacon needs to the top level of the envelope.
+// BEGIN shared/model-provider
+// Generated from plugins/shared/model-provider.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// joinModelProvider is the provider-prefixed model string Beacon records for a model and the
+// provider that served it.
 //
-// Pi keeps them on the handler context rather than on the event, and behind accessor functions
-// rather than as properties, so they have to be read per event: a session id captured once at
-// extension load would be wrong after `/new`, a resume, or a fork, all of which replace the session
-// without reloading the extension.
+// The provider is always prefixed, even onto a model that already names a provider of its own: a
+// router's call (provider openrouter, model anthropic/claude-sonnet-4-5) is
+// `openrouter/anthropic/claude-sonnet-4-5`, whose provider reads back as `openrouter/anthropic` --
+// the router first, the model's own provider after it, both recoverable. A model that already
+// starts with the provider is not prefixed twice. An empty provider leaves the model as given; an
+// empty model is "". The provider's slashes are trimmed by walking its ends: a pattern anchored only
+// at the end is tried from every slash of a long run, which is quadratic in what a runtime sent.
+function joinModelProvider(provider: string | undefined, model: string): string {
+  const trimmed = (provider ?? "").trim()
+  let start = 0
+  let end = trimmed.length
+  while (start < end && trimmed[start] === "/") start++
+  while (end > start && trimmed[end - 1] === "/") end--
+  const prefix = trimmed.slice(start, end)
+  const name = model.trim()
+  if (!name || !prefix) return name
+  const slash = name.indexOf("/")
+  if (slash >= 0 && name.slice(0, slash).toLowerCase() === prefix.toLowerCase()) return name
+  return `${prefix}/${name}`
+}
+// END shared/model-provider
+
+// BEGIN shared/session-identity
+// Generated from plugins/shared/session-identity.ts by `bun run sync`. Edit that file, not this
+// block: `bun run check` fails when the two differ.
+
+// What a Pi-family handler context offers for identity. Each extension's own context type extends
+// this with the fields only its runtime has.
+interface SessionContext {
+  cwd?: string
+  sessionManager?: {
+    getSessionId?: () => string
+    getCwd?: () => string
+    getHeader?: () => { parentSession?: unknown; continuationOf?: unknown } | null | undefined
+  }
+  model?: { id?: string; name?: string; provider?: string }
+}
+
+// sessionIdentity lifts the session and workspace fields Beacon needs to the top level of the
+// envelope.
 //
-// Each accessor is called defensively. `getSessionId` and `getCwd` are documented members of the
-// read-only session manager, but an extension that loses its session id loses the field that groups
-// every event of a run, so a throwing accessor costs that field rather than the event.
-function identity(ctx: PiContext | undefined): Record<string, unknown> {
+// The runtimes keep them on the handler context rather than on the event, and the session id behind
+// an accessor rather than as a property, so they have to be read per event: a session id captured
+// once at extension load would be wrong after `/new`, a resume, a fork, or a tree navigation, all of
+// which replace the session without reloading the extension.
+//
+// Each accessor is called defensively, even where a runtime's types mark it non-optional. An
+// extension that loses its session id loses the field that groups every event of a run, so a
+// throwing accessor costs that field rather than the event.
+function sessionIdentity(ctx: SessionContext | undefined): Record<string, unknown> {
   const fields: Record<string, unknown> = {}
   if (!ctx) return fields
   const manager = ctx.sessionManager
@@ -227,26 +302,94 @@ function identity(ctx: PiContext | undefined): Record<string, unknown> {
     }
   }
   if (cwd) fields.cwd = cwd
+  // The session this one continues, from the session file's header. A fork or branch names its
+  // parent (`parentSession`, a transcript path or a session id depending on how it started), and Oh
+  // My Pi, which moves to a new session id when another process writes its transcript, also names
+  // the session it continues (`continuationOf`). The id changes mid-conversation with no
+  // session_start, so without them the two halves read as unrelated sessions.
+  try {
+    const header = manager?.getHeader?.()
+    for (const key of ["parentSession", "continuationOf"] as const) {
+      const value = header?.[key]
+      if (typeof value === "string" && value) fields[key] = value
+    }
+  } catch (err) {
+    debugLog("session header could not be read", err)
+  }
   const model = ctx.model
   if (model) {
-    // Pi's Model carries an id and a provider separately. Joined here so the envelope's `model` is
-    // one string, matching how every other Beacon collection path reports it.
+    // The runtimes' Model carries an id and a provider separately. Joined here so the envelope's
+    // `model` is one provider-prefixed string, matching how every other Beacon collection path
+    // reports it.
     const name = model.id || model.name
-    if (name) fields.model = model.provider ? `${model.provider}/${name}` : name
+    const joined = name ? joinModelProvider(model.provider, name) : ""
+    if (joined) fields.model = joined
   }
-  if (ctx.mode) fields.piMode = ctx.mode
+  return fields
+}
+// END shared/session-identity
+
+// identity is the shared session identity plus Pi's run mode: tui, rpc, json or print.
+function identity(ctx: ExtensionContext | undefined): Record<string, unknown> {
+  const fields = sessionIdentity(ctx)
+  if (ctx?.mode) fields.piMode = ctx.mode
   return fields
 }
 
-type PiExtensionAPI = {
-  on: (event: string, handler: (event: PiEvent, ctx: PiContext) => Promise<void> | void) => void
+// createBeaconExtension builds the extension Pi loads through the default export below. Pi's events
+// are sent as they come, with nothing of the extension's own to add. Exported for tests.
+export function createBeaconExtension() {
+  return createExtension(subscribedEvents, identity)
 }
 
-// createBeaconExtension is exported for tests; Pi loads the default export below.
-export function createBeaconExtension() {
-  const forward = async (event: PiEvent, ctx: PiContext) => {
+// BEGIN shared/extension
+// Generated from plugins/shared/extension.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// The runtime's own event objects, narrowed to the `type` every one carries. The fields Beacon reads
+// are checked where they are read.
+//
+// Declared here rather than imported from the runtime's package on purpose. The installed file sits
+// in the runtime's extensions directory with no node_modules beside it, and the runtime loads it
+// stripping types without resolving them. A value import would fail at load; a type import would
+// resolve for nobody. Local structural types cost the compile-time link to the runtime's
+// definitions and buy a file that loads wherever the runtime does.
+type ExtensionEvent = Record<string, unknown> & { type: string }
+
+type ExtensionAPI = {
+  on: (event: string, handler: (event: ExtensionEvent, ctx: ExtensionContext) => Promise<void> | void) => void
+}
+
+// An extension's own work on one event before it is sent. It is handed the envelope that will be
+// sent, which it may add to; the session id that envelope carries ("" for none); and the identity
+// read off the context alone, for a payload built from that rather than from the event. It returns
+// false to send nothing, having sent what the event needed itself or because the event records
+// nothing.
+type ExtensionStep = (
+  event: ExtensionEvent,
+  ctx: ExtensionContext,
+  envelope: Record<string, unknown>,
+  sessionId: string,
+  fields: Record<string, unknown>,
+) => Promise<boolean | void> | boolean | void
+
+// createExtension subscribes to `events` and sends each, with the session `identity` reads off its
+// context, to Beacon.
+function createExtension(
+  events: readonly string[],
+  identity: (ctx: ExtensionContext | undefined) => Record<string, unknown>,
+  step?: ExtensionStep,
+) {
+  const forward = async (event: ExtensionEvent, ctx: ExtensionContext) => {
     try {
-      await sendToBeacon({ ...identity(ctx), ...event })
+      const fields = identity(ctx)
+      // The event is spread last so a field it carries itself wins over the context's: `user_bash`
+      // carries its own cwd, and Oh My Pi's approval events their own sessionId, and in each case
+      // the event's is the one that describes this action.
+      const envelope: Record<string, unknown> = { ...fields, ...event }
+      const sessionId = typeof envelope.sessionId === "string" ? envelope.sessionId : ""
+      if (step && (await step(event, ctx, envelope, sessionId, fields)) === false) return
+      await sendToBeacon(envelope, debugLog)
     } catch (err) {
       // Unreachable in practice: sendToBeacon swallows its own failures. Kept because a handler
       // that rejects is a handler that can break the run it was observing.
@@ -255,21 +398,25 @@ export function createBeaconExtension() {
   }
 
   return {
-    register(pi: PiExtensionAPI) {
-      for (const name of subscribedEvents) {
-        // Every handler returns undefined. Beacon observes; it never blocks a tool call, rewrites a
-        // prompt, transforms input, or replaces a message. Pi reads a returned object as a request
-        // to change behavior -- `{ block: true }` on tool_call, `{ action: "transform" }` on input
-        // -- so returning nothing is what keeps this extension an observer. Enforcement lives
-        // behind the policy provider seam in the hook adapter, not here.
+    register(pi: ExtensionAPI) {
+      for (const name of events) {
+        // Every handler returns undefined. Beacon observes; it never blocks a tool call, revises a
+        // tool's arguments, rewrites a prompt, transforms input, or replaces a message. The runtimes
+        // read a returned object as a request to change behavior -- `{ block: true }` or `{ input }`
+        // on tool_call, `{ action: "transform" }` on input, `{ content }` on tool_result,
+        // `{ operations }` or `{ result }` on user_bash and user_python, `{ message }` on
+        // message_end -- so returning nothing is what keeps the extension an observer. Enforcement
+        // lives behind the policy provider seam in the hook adapter, not here.
         pi.on(name, forward)
       }
     },
-    // Exposed so a test can assert the subscription list without a live Pi instance.
-    subscribedEvents: [...subscribedEvents],
+    // Exposed so a test can assert the subscription list without a live runtime.
+    subscribedEvents: [...events],
   }
 }
 
-export default function beaconExtension(pi: PiExtensionAPI) {
+// The runtime loads the default export; createBeaconExtension is exported for tests.
+export default function beaconExtension(pi: ExtensionAPI) {
   createBeaconExtension().register(pi)
 }
+// END shared/extension

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/accountname"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/accountname"
 	"net"
 	"os"
 	"path/filepath"
@@ -71,6 +71,8 @@ func start(t *testing.T, mutate func(*Config)) *fixture {
 	}
 }
 
+// event is a line a hook writes: whole enough to pass asymptoteobserve.Event.Validate, which the
+// socket checks every line against.
 func event(t *testing.T, i int, claimedUser string) []byte {
 	t.Helper()
 	data, err := json.Marshal(map[string]interface{}{
@@ -78,7 +80,10 @@ func event(t *testing.T, i int, claimedUser string) []byte {
 		"vendor":         asymptoteobserve.Vendor,
 		"product":        asymptoteobserve.Product,
 		"schema_version": asymptoteobserve.SchemaVersion,
-		"event":          map[string]interface{}{"action": "command.executed", "category": "command", "id": fmt.Sprintf("evt-%d", i)},
+		"event":          map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "command.executed", "category": "command", "id": fmt.Sprintf("evt-%d", i)},
+		"severity":       asymptoteobserve.SeverityInfo,
+		"endpoint":       map[string]interface{}{"hostname": "host", "os": "linux"},
+		"harness":        map[string]interface{}{"name": asymptoteobserve.HarnessClaudeCode, "collection_method": asymptoteobserve.CollectionMethodHook},
 		"session":        map[string]interface{}{"id": fmt.Sprintf("s-%d", i)},
 		"user":           map[string]interface{}{"name": claimedUser, "uid": "0"},
 		"message":        fmt.Sprintf("event %d", i),
@@ -154,6 +159,8 @@ func TestRejectedEventsNeverReachTheLog(t *testing.T) {
 	}
 }
 
+// The extension rotates through the shared writer, so a rotate_archives below the log's floor does
+// not delete archives another writer's forwarding still reads.
 func TestLogRotatesThroughTheSharedWriter(t *testing.T) {
 	f := start(t, func(c *Config) {
 		c.RotateBytes = 600
@@ -165,13 +172,10 @@ func TestLogRotatesThroughTheSharedWriter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, archive := range []string{f.log + ".1", f.log + ".2"} {
+	for _, archive := range []string{f.log + ".1", f.log + ".2", f.log + ".3"} {
 		if _, err := os.Stat(archive); err != nil {
 			t.Fatalf("expected archive %s: %v", filepath.Base(archive), err)
 		}
-	}
-	if _, err := os.Stat(f.log + ".3"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("kept more archives than configured")
 	}
 }
 

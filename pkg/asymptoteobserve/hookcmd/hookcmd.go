@@ -27,6 +27,53 @@ var CursorEvents = map[string][]string{
 	"session-end":    {"sessionEnd"},
 }
 
+// CortexEvents names the Snowflake Cortex Code hook event the installer wires each beacon-hooks
+// subcommand to. The installer writes Cortex Code's hooks from it, and the hooks binary reads it
+// to decide whether Beacon's Cortex Code hooks already record an event that Cortex Code is also
+// handing to Beacon's Claude Code hook: Cortex Code runs the hooks in ~/.claude/settings.json too.
+var CortexEvents = map[string]string{
+	"session-start":  "SessionStart",
+	"prompt-submit":  "UserPromptSubmit",
+	"pre-tool":       "PreToolUse",
+	"post-tool":      "PostToolUse",
+	"stop":           "Stop",
+	"session-end":    "SessionEnd",
+	"subagent-start": "SubagentStart",
+	"subagent-stop":  "SubagentStop",
+	"pre-compact":    "PreCompact",
+}
+
+// GrokEvents names the Grok Build hook event(s) the installer wires each beacon-hooks subcommand
+// to. The installer writes Grok's hook file from it, and the hooks binary reads it to decide
+// whether Beacon's Grok hooks already record an event that Grok is also handing to Beacon's Claude
+// Code or Cursor hook: Grok runs the hooks in ~/.claude/settings.json and ~/.cursor/hooks.json too.
+var GrokEvents = map[string][]string{
+	"session-start":  {"SessionStart"},
+	"prompt-submit":  {"UserPromptSubmit"},
+	"pre-tool":       {"PreToolUse"},
+	"post-tool":      {"PostToolUse", "PostToolUseFailure"},
+	"stop":           {"Stop"},
+	"session-end":    {"SessionEnd"},
+	"subagent-start": {"SubagentStart"},
+	"subagent-stop":  {"SubagentStop"},
+	"pre-compact":    {"PreCompact"},
+	"post-compact":   {"PostCompact"},
+}
+
+// DevinEvents names the Devin CLI hook event the installer wires each beacon-hooks subcommand to.
+// The installer writes Devin's hooks from it, and the hooks binary reads it to decide whether
+// Beacon's Devin hooks already record an event that Devin is also handing to Beacon's Claude Code
+// hook: Devin CLI, and Devin Local in Devin Desktop, run the hooks in ~/.claude/settings.json too.
+var DevinEvents = map[string]string{
+	"session-start":      "SessionStart",
+	"prompt-submit":      "UserPromptSubmit",
+	"pre-tool":           "PreToolUse",
+	"permission-request": "PermissionRequest",
+	"post-tool":          "PostToolUse",
+	"stop":               "Stop",
+	"session-end":        "SessionEnd",
+}
+
 // IsEndpointHook decides whether command is one an endpoint install wrote for platform ("" for
 // any platform).
 //
@@ -110,10 +157,21 @@ func binaries(fields []string) (beacon, legacy bool) {
 	return strings.HasSuffix(name, BinaryStem), strings.HasSuffix(name, LegacyBinaryStem)
 }
 
+// Executable returns the program a hook command runs, unquoted, with the same prefixes skipped
+// as executable: the path a runtime will start. It is "" when the command names no program.
+func Executable(command string) string {
+	return executable(Fields(command))
+}
+
 // executable returns the program a command runs, skipping the `env` and `VAR=value` prefixes
-// POSIX hook commands have been written with (Hermes's were `env BEACON_ENDPOINT_MODE=1 ...`).
+// POSIX hook commands have been written with (Hermes's were `env BEACON_ENDPOINT_MODE=1 ...`), and
+// PowerShell's call operator `&`, which a Windows command for a runtime that runs hooks through
+// PowerShell (Cortex Code) starts with so that the quoted path is run rather than printed.
 func executable(fields []string) string {
 	i := 0
+	if i < len(fields) && fields[i] == "&" {
+		i++
+	}
 	if i < len(fields) && fields[i][strings.LastIndex(fields[i], "/")+1:] == "env" {
 		i++
 	}
@@ -176,6 +234,12 @@ func hasPlatform(fields []string, platform string) bool {
 // hooks are single-quoted and Windows ones double-quoted. Backslash is not an escape: on Windows
 // it is a path separator. The one exception is \' outside quotes, which is how a single quote in
 // a value is written by closing the quoted run, writing \' and reopening it.
+//
+// A command that starts with PowerShell's call operator `&` (Cortex Code on Windows) is read with
+// PowerShell's rules where they differ. Inside single quotes two quotes in a row are one literal
+// quote, which is how powershellQuote writes a path such as C:\Users\o'brien. An unquoted `;` ends
+// the command, so the `; exit $LASTEXITCODE` that passes the hook's exit code on is not taken for
+// its arguments.
 func Fields(command string) []string {
 	var (
 		fields  []string
@@ -191,9 +255,16 @@ func Fields(command string) []string {
 		}
 	}
 	runes := []rune(command)
+	powershell := strings.HasPrefix(strings.TrimLeft(command, " \t"), "&")
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
 		switch {
+		case powershell && quote == '\'' && r == '\'' && i+1 < len(runes) && runes[i+1] == '\'':
+			current.WriteRune('\'')
+			i++
+		case powershell && quote == 0 && r == ';':
+			flush()
+			return fields
 		case quote != 0:
 			if r == quote {
 				quote = 0

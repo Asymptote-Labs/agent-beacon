@@ -13,6 +13,9 @@ type Commit struct {
 	SHA        string    `json:"sha"`
 	Parents    []string  `json:"parents,omitempty"`
 	CommitTime time.Time `json:"commit_time"`
+	// AuthorTime survives rebase, cherry-pick and amend, which reset CommitTime; cost windows
+	// order a session's commits by it.
+	AuthorTime time.Time `json:"author_time"`
 	Subject    string    `json:"subject"`
 	// ParentTime is the first parent's commit time; zero for a root commit.
 	ParentTime time.Time `json:"parent_time,omitempty"`
@@ -23,23 +26,28 @@ func ResolveCommit(ctx context.Context, g Git, rev string) (Commit, error) {
 	if rev == "" {
 		rev = "HEAD"
 	}
-	out, err := g.Run(ctx, nil, "show", "-s", "--no-notes", "--format=%H%x00%P%x00%ct%x00%s", rev+"^{commit}", "--")
+	out, err := g.Run(ctx, nil, "show", "-s", "--no-notes", "--format=%H%x00%P%x00%ct%x00%at%x00%s", rev+"^{commit}", "--")
 	if err != nil {
 		return Commit{}, fmt.Errorf("resolve commit %s: %w", rev, err)
 	}
-	fields := strings.SplitN(out, "\x00", 4)
-	if len(fields) != 4 {
+	fields := strings.SplitN(out, "\x00", 5)
+	if len(fields) != 5 {
 		return Commit{}, fmt.Errorf("resolve commit %s: unexpected output", rev)
 	}
 	seconds, err := strconv.ParseInt(strings.TrimSpace(fields[2]), 10, 64)
 	if err != nil {
 		return Commit{}, fmt.Errorf("resolve commit %s: commit time %q", rev, fields[2])
 	}
+	authorSeconds, err := strconv.ParseInt(strings.TrimSpace(fields[3]), 10, 64)
+	if err != nil {
+		return Commit{}, fmt.Errorf("resolve commit %s: author time %q", rev, fields[3])
+	}
 	commit := Commit{
 		SHA:        strings.TrimSpace(fields[0]),
 		Parents:    strings.Fields(fields[1]),
 		CommitTime: time.Unix(seconds, 0).UTC(),
-		Subject:    fields[3],
+		AuthorTime: time.Unix(authorSeconds, 0).UTC(),
+		Subject:    fields[4],
 	}
 	if len(commit.Parents) > 0 {
 		parent, err := g.Run(ctx, nil, "show", "-s", "--no-notes", "--format=%ct", commit.Parents[0], "--")

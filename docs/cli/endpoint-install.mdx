@@ -15,7 +15,7 @@ beacon endpoint install
 
 By default, Beacon discovers the runtimes installed for the invoking user and configures every integration it can safely install. This includes OTLP settings and supported hooks, plugins, or extensions; VS Code receives both its OTLP and hook configuration. An explicit `--harness` list disables automatic selection and configures only the runtimes it names: a hook-only list such as `--harness omp` leaves Claude Code's and Codex's settings untouched, and `--harness ""` installs the collector alone. If discovery finds no automatically installable runtime, Beacon installs the collector without changing any runtime configuration.
 
-Discovery can also find runtimes whose collection path cannot be enabled safely by a machine-wide default. Beacon reports these without treating them as install failures: GitHub Copilot CLI needs launch-environment settings, Claude Cowork needs admin configuration, poll-only fx needs `beacon endpoint fx sync`, and OpenHands CLI/GUI coverage requires project-level hooks installed from inside each repository. Factory Droid's hooks are installed automatically when Droid is detected, while its separate OTLP endpoint remains launch-environment managed.
+Discovery can also find runtimes whose collection path cannot be enabled safely by a machine-wide default. Beacon reports these without treating them as install failures: GitHub Copilot CLI needs launch-environment settings, Claude Cowork needs admin configuration, poll-only fx and Warp need `beacon endpoint fx sync` and `beacon endpoint warp sync`, and OpenHands CLI/GUI coverage requires project-level hooks installed from inside each repository. Factory Droid's hooks are installed automatically when Droid is detected, while its separate OTLP endpoint remains launch-environment managed.
 
 The `claude` harness writes both Claude Code's OpenTelemetry settings and its user-level hooks, because the OTLP export alone carries no session start or end, file activity, or subagent lifecycle; `beacon endpoint hooks uninstall --harness claude` removes the hooks again, and `beacon endpoint hooks install --harness claude --level project` adds project-level ones. A hook that cannot be written, for example into a settings file whose `hooks` key is not an object, is reported as a warning with the retry command; the endpoint itself is installed and `endpoint install` still exits 0. Codex uses OTLP logs plus one selective turn trace for tokens, and its required SessionStart hook adds local OS-user context. Beacon applies redaction, sanitization, truncation, and event-size limits before writing supported content fields.
 
@@ -24,9 +24,9 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | Flag | Description |
 |------|-------------|
 | `--user` | Use per-user endpoint paths. Enabled by default |
-| `--system` | Use system endpoint paths and launch daemon. Requires root |
+| `--system` | Use system endpoint paths and launch daemon. Requires root (an elevated shell on Windows). Run without it, system-mode commands such as `hooks install` and the per-harness `sync` fail with an error that says to rerun elevated, and `sync` prints no summary |
 | `--log-path <path>` | Runtime JSONL log path |
-| `--harness <selection>` | Harnesses to configure. Defaults to `auto`, which installs every detected integration Beacon can configure and reports detected manual or poll-only integrations. Use `all` to force every installable integration, or pass an exact comma-separated list such as `claude,codex,cursor,kimi`. DeepSeek Harness and Kimi Code are user-level only. An explicit list preserves exact-selection behavior |
+| `--harness <selection>` | Harnesses to configure. Defaults to `auto`, which installs every detected integration Beacon can configure and reports detected manual or poll-only integrations. Use `all` to force every installable integration, or pass an exact comma-separated list such as `claude,codex,cursor,kimi`. DeepSeek Harness, Junie CLI and Kimi Code are user-level only. An explicit list preserves exact-selection behavior |
 | `--otlp-grpc-port <port>` | Local OTLP gRPC port. Defaults to `4317` |
 | `--otlp-http-port <port>` | Local OTLP HTTP port. Defaults to `4318` |
 | `--health-port <port>` | Local collector health-check port. Defaults to `13133`, moved by the same amount as `--otlp-http-port` when that is changed (HTTP port `4328` gives `13143`), so a second collector on alternate OTLP ports does not collide with the first |
@@ -37,7 +37,7 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | `--dry-run` | Print planned actions without changing endpoint files or services |
 | `--include-runtime-metrics` | Include generic process, runtime, and harness operational OTLP metrics in Beacon JSONL. By default, low-signal metrics such as process CPU, memory, Node.js event loop, V8 heap, GitHub Copilot CLI, and OpenClaw operational metrics are filtered out |
 | `--include-codex-spans` | Include every high-volume Codex OTLP span for troubleshooting. By default, Beacon keeps semantic logs and only the usage-bearing completed turn span |
-| `--claude-capture-model-context` | Record context Claude Code gives the model that no other event reports: the pages its WebFetch tool fetches, and the MCP tool descriptions it shows the model as `mcp.tool_listed`. Turns on Claude Code's API-body logs; the collector keeps only that context and drops every body. Off by default; an install without the flag turns it off. See [Claude Code: model context from API bodies](/runtimes/claude-code#model-context-from-api-bodies) |
+| `--claude-capture-model-context` | Record context Claude Code gives the model that no other event reports: the pages its WebFetch tool fetches, the MCP tool descriptions it shows the model as `mcp.tool_listed`, and its system prompt and own tool definitions as `session.context`. Turns on Claude Code's API-body logs; the collector keeps only that context and drops every body. Off by default; an install without the flag turns it off. See [Claude Code: model context from API bodies](/runtimes/claude-code#model-context-from-api-bodies) |
 | `--splunk-hec-endpoint <url>` | Splunk HEC endpoint URL |
 | `--splunk-hec-token <token>` | Splunk HEC token |
 | `--splunk-index <index>` | Optional Splunk index |
@@ -67,6 +67,8 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | `--dashboard <mode>` | `enabled` (the default) or `disabled`: whether any account on this machine may run the [local dashboard](/cli/dashboard). See [Local dashboard](#local-dashboard). Omitted, an install keeps the recorded setting. System installs only |
 | `--no-backfill` | Skip the [session backfill](#session-backfill). `BEACON_BACKFILL=0` does the same |
 | `--connect` | After a successful install, attempt to connect this endpoint to Beacon Cloud ingest. User mode uses the signed-in CLI account; system mode opens browser approval. A connection failure does not roll back or fail the completed local install; verify with `beacon endpoint status --json` and retry with [`beacon endpoint connect`](/cli/endpoint-connect) |
+| `--metadata-hash <mode>` | With `--connect` or the wizard's Beacon Cloud choice: what Metadata-only forwarding writes for content hashes, byte counts and event ids, `plain` (default; SHA-256, exact sizes), `keyed` (HMACs under a key that stays on this machine, sizes rounded up to a power of two) or `omit` (no hashes or sizes, keyed ids). Ignored, with a note, when the install does not connect. See [Metadata hashes](/cli/endpoint-connect#metadata-hashes) |
+| `--email <address>` | Your email, for an install that does not sign in (for example one an agent or a script runs for you). Also read from `BEACON_EMAIL` (not the legacy `BEACON_ONBOARDING_EMAIL`, which fleets set to one address for every machine). Ignored when you are signed in. Beacon records it in `~/.beacon/profile.json` until onboarding is completed, and uses it only to know who installed Beacon (see [CLI telemetry](/cli/telemetry)); it is never added to your agent telemetry. A malformed `--email` stops the install before anything changes; a malformed variable is reported and ignored |
 
 ## Session backfill
 
@@ -75,7 +77,7 @@ runtime's own session store into the runtime log, so the [local dashboard](/cli/
 your recent sessions before any agent runs again. It is the same sweep each runtime's sync command
 runs (`beacon endpoint claude sync`, `codex sync`, `cursor sync`, `opencode sync`, `copilot sync`,
 `cline sync`, `factory sync`, `pi sync`, `prime sync`, `hermes sync`, `devin sync`, `dsh sync`,
-`fx sync`, `grok sync`, `antigravity sync`, `harness2 sync`, and `integrations openclaw sessions sync`), and its events carry
+`fx sync`, `grok sync`, `antigravity sync`, `harness2 sync`, `warp sync`, and `integrations openclaw sessions sync`), and its events carry
 `harness.collection_method=poll` like theirs. It is local only and never touches the network.
 
 The backfill is bounded so a machine with a lot of history cannot crowd live telemetry out of the
@@ -87,7 +89,7 @@ runtime log's rotation window:
 Nothing past a limit is lost. The collector cursors move only past what was written, and sessions
 left out are not touched, so the runtime's sync command reads the rest; install names the command
 for each runtime that hit the limit. A runtime also stops early, and is reported the same way,
-if writing more would rotate its own backfill out of the log, which takes heavy live activity
+if writing more would rotate its own backfill out of the part of the log local views read, which takes heavy live activity
 during the backfill. A runtime whose store cannot be read is reported as a warning
 and never fails the install. Re-running install reads only what changed since the last sweep.
 
@@ -115,13 +117,13 @@ sudo beacon endpoint sessions enable --system   # an endpoint that is already in
 sudo beacon endpoint sessions disable --system  # turn it off and remove the job
 ```
 
-`sessions enable` and `disable` change only this setting and the job. `install` and `repair` take `--session-sync` and `--no-session-sync` too, but repair rebuilds the endpoint from its flags: run without the ones the endpoint was set up with, it resets the harnesses and OTLP ports and drops a Splunk or Falcon HEC destination. For a package or MDM rollout, set `BEACON_SESSION_SYNC=1` in the environment of the package's install script (`/opt/beacon/scripts/install-endpoint.sh`), or run `/opt/beacon/bin/beacon endpoint sessions enable --system` on Macs that already have Beacon. `BEACON_SESSION_SYNC=0` turns it off, and leaving it unset keeps what the endpoint already has, so a package upgrade never changes it.
+`sessions enable` and `disable` change only this setting and the job. `install` and `repair` take `--session-sync` and `--no-session-sync` too, but repair rebuilds the endpoint from its flags: run without the ones the endpoint was set up with, it resets the harnesses and OTLP ports and drops a Splunk or Falcon HEC destination. For a package or MDM rollout, set `BEACON_SESSION_SYNC=1` in the environment of the package's install script (`/opt/beacon/scripts/install-endpoint.sh`), or for the Windows MSI as a value under `HKLM\SOFTWARE\Policies\Beacon\Endpoint` (see [Settings for fleet installs](/platforms/windows#settings-for-fleet-installs)), or run `/opt/beacon/bin/beacon endpoint sessions enable --system` on Macs that already have Beacon. `BEACON_SESSION_SYNC=0` turns it off, and leaving it unset keeps what the endpoint already has, so a package upgrade never changes it.
 
 It is off by default. Hooks and OTLP already capture sessions live, and the session stores add what only they record, such as Claude Code's per-request token usage and complete assistant text from its transcripts. Turning it on writes those records as poll events (`harness.collection_method=poll`) alongside the live ones, which matters when the runtime log is forwarded elsewhere. Token reports keep live usage authoritative over poll usage for the same session.
 
 ### How it runs
 
-- The job runs `beacon endpoint sessions sync` every 15 minutes: `com.beacon.endpoint.session-sync` (a LaunchDaemon in system mode, a LaunchAgent in user mode) or `beacon-session-sync.timer` on systemd. The first run is 15 minutes after the job is loaded by the install, a repair, a reboot or a package upgrade, never at load.
+- The job runs `beacon endpoint sessions sync` every 15 minutes: `com.beacon.endpoint.session-sync` (a LaunchDaemon in system mode, a LaunchAgent in user mode), `beacon-session-sync.timer` on systemd, or a Task Scheduler task on Windows (`BeaconSessionSync` as SYSTEM, or `BeaconSessionSync.<DOMAIN>_<name>` as that account while it is signed in). The first run is 15 minutes after the job is loaded by the install, a repair, a reboot or a package upgrade, never at load.
 - Each run is the same sweep as the backfill above, with the same 30-day window, size budget and, in system mode, the same confined read of the console user's stores. Each runtime's cursor makes a run read only what is new. With nobody logged in, a system run reads nothing.
 - In system mode a SQLite store (Cursor, OpenCode, Devin CLI, Hermes Agent) is read from a private copy, as the backfill does. A copy can approach 512 MiB and those runtimes are captured live by their hooks or plugins, so the scheduled job copies each one at most once an hour. A store over 512 MiB is skipped and named in the job's output; run that runtime's sync command as the user to read it.
 - Only one sync runs at a time. An install, connect, `beacon endpoint sessions sync` or `beacon endpoint <runtime> sync` waits for a sync already in progress and then reads only what it left. A scheduled run or a `--watch` sweep skips its turn while another sync is running, and `--print` dry runs never wait.
@@ -130,11 +132,11 @@ It is off by default. Hooks and OTLP already capture sessions live, and the sess
 
 ### What to expect when you turn it on
 
-The first runs catch up. When the backfill stopped at its size limit, the rest of the last 30 days is left for the job, and each run writes up to another 12 MiB per runtime (24 MiB in all) until it has read everything. After that, a run writes only what the agents recorded since the previous one. On a machine with a lot of agent history the catch-up takes a few runs, and because the runtime log rotates at 10 MiB and keeps five archives, it pushes older local events out of the log sooner than live telemetry alone would. A connected endpoint forwards the catch-up like any other new events.
+The first runs catch up. When the backfill stopped at its size limit, the rest of the last 30 days is left for the job, and each run writes up to another 12 MiB per runtime (24 MiB in all) until it has read everything. After that, a run writes only what the agents recorded since the previous one. On a machine with a lot of agent history the catch-up takes a few runs, and because the runtime log rotates at 10 MiB and keeps 50 archives, it pushes older local events out of the log sooner than live telemetry alone would. A connected endpoint forwards the catch-up like any other new events.
 
 ### Settings and status
 
-The setting is `session_sync.enabled` in `config.json`. Repair and package upgrades keep it, and `beacon endpoint sessions disable` or `--no-session-sync` turns it off and removes the job. A scheduled run also checks the setting, so a job left behind after the config was set to off reads nothing. `beacon endpoint status` shows `Session sync: every 15m0s; job loaded=true`, and `beacon endpoint sessions sync` runs the same sweep by hand. A host without launchd or systemd cannot run the job; run `beacon endpoint sessions sync` from your own scheduler there.
+The setting is `session_sync.enabled` in `config.json`. Repair and package upgrades keep it, and `beacon endpoint sessions disable` or `--no-session-sync` turns it off and removes the job. A scheduled run also checks the setting, so a job left behind after the config was set to off reads nothing. `beacon endpoint status` shows `Session sync: every 15m0s; job loaded=true`, and `beacon endpoint sessions sync` runs the same sweep by hand. A host without launchd, systemd or Windows Task Scheduler (a supervised collector in a container or under WSL) cannot run the job; run `beacon endpoint sessions sync` from your own scheduler there.
 
 ## Interactive onboarding wizard
 

@@ -22,15 +22,17 @@ Redaction runs on retained text (prompts, command output, diffs, tool arguments 
 
 | Form | Examples |
 |------|----------|
-| A value labeled as a secret | `token=…`, `GITHUB_TOKEN=…`, `AWS_SECRET_ACCESS_KEY=…`, `{"api_key": "…"}`, `client_secret: …`, and a URL query parameter `?api_key=…`, whose value ends at the next `&` or `#` so the other parameters stay |
-| A structured field named for a credential | the value of any field whose name ends in `password`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `authorization`, `credential(s)` or `cookie` |
+| A value labeled as a secret | `token=…`, `GITHUB_TOKEN=…`, `AWS_SECRET_ACCESS_KEY=…`, `DB_PASS=…`, `MYSQL_PWD=…`, `{"api_key": "…"}`, `client_secret: …`, and a URL query parameter `?api_key=…`, whose value ends at the next `&` or `#` so the other parameters stay. `PWD=` and `OLDPWD=`, the working directory, stay |
+| A structured field named for a credential | the value of any field whose name ends in `password`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `authorization`, `credential(s)` or `cookie`, or has a `pass` word, or a known environment password name such as `MYSQL_PWD` |
+| Command password flags | For directly invoked commands, including simple `sudo` and `env` prefixes: `mysql`/`mariadb` and their tools' `-p…` attached to the flag (`mysql -u root -p app` prompts, so `app` stays), `sshpass -p …`, `redis-cli -a …` and `--pass …`, `docker`/`podman`/`nerdctl login -p …`, `zip`/`unzip -P …`, `7z`/`7za`/`7zr`/`7zz`/`rar`/`unrar -p…` and rar's `-hp…` attached to the flag (`-p` alone prompts and `-p-` sets none, so they stay), `-w …` attached or not for `ldapsearch`, `ldapadd`, `ldapmodify`, `ldapdelete`, `ldapwhoami`, `ldapcompare`, `ldapmodrdn`, `ldappasswd`, `ldapexop` and `ldapvc` (`-W` prompts), and `ldappasswd`'s `-a …` and `-s …`, `mongosh`/`mongo -p …` (`-p` followed by another option prompts, so it stays), `sqlcmd -P …`, and the password after `%` in `smbclient -U user%…` or `--user user%…`, with the user quoted or not |
+| Service connection secrets | the `AccountKey`, `SharedAccessKey` or `SharedAccessSignature` of an Azure connection string, the path of a Slack webhook URL after `hooks.slack.com/services/` (or `/workflows/`, `/triggers/`), and an Orca remote-pairing code: `ORCA_PAIRING_CODE=…`, `ORCA_REMOTE_PAIRING=…`, `--pairing-code …` and the query and fragment of an `orca://pair?code=…` link, where Orca reads the code |
 | Authorization headers and flags | `Authorization: Bearer …`, `Authorization: Basic …`, an Authorization header with any other scheme, where the scheme goes with the credential (`Authorization: ApiKey …` becomes `Authorization: [REDACTED]`), and every parameter of a scheme that sends a list of them (Digest, Hawk, AWS Signature V4), along with any copy of the credential elsewhere in the same text, `--password …`, `--token=…`, and snake_case or key flags such as `--client_secret …`, `--api_key …`, `--private-key …`, `--secret-key …` |
 | URL credentials | the password in `postgres://user:…@host`, `https://x-access-token:…@github.com` |
 | Private keys | PEM and OpenSSH `PRIVATE KEY` blocks, including a block cut off before its end line |
 | Recognizable tokens (the public type prefix stays, as in `ghp_[REDACTED]`) | Anthropic and OpenAI `sk-…`, AWS `AKIA…`/`ASIA…`, GitHub `ghp_…`/`github_pat_…`, GitLab `glpat-…`, Slack `xox…-` and `xapp-…`, Stripe `sk_live_…` and webhook signing secrets `whsec_…`, Google `AIza…`, npm, Hugging Face, HashiCorp Vault `hvs.…`, Groq `gsk_…`, Perplexity `pplx-…`, Replicate `r8_…`, xAI `xai-…`, LangSmith `lsv2_…`, Pinecone `pcsk_…`, DigitalOcean `dop_v1_…`, Databricks `dapi…`, PyPI `pypi-…`, Shopify `shpat_…`, Linear `lin_api_…`, Doppler `dp.pt.…`, SendGrid `SG.…`, Postman `PMAK-…`, Docker Hub `dckr_pat_…`/`dckr_oat_…`, Supabase `sbp_…` and secret keys `sb_secret_…`, Netlify `nfp_…`, Beacon keys and tokens (`bcn_api_…`, `bcn_device_…`, `bcn_enfdev_…`, `bcn_mcp_…`, `bcn_mcprt_…`, and the `beacon login` token `bcn_cli_…` with its `bcn_code_…`, `bcn_client_…` and `bcn_exchange_…` values), and JWTs |
 | An AWS secret key beside its key id | the 40-character secret that follows an `AKIA…` or `ASIA…` key id within a few spaces, commas, colons, pipes or quotes, as in a credentials CSV (`AKIA…,wJalr…`) or a table |
 
-Redaction is pattern-based. A credential with no label and no recognizable shape, such as a bare random password, is not detected, so treat retained content as sensitive. Metadata-only forwarding is the control for keeping content off Beacon Cloud entirely, and [`beacon share`](/cli/share#metadata-only-endpoints) follows it: a Metadata-only endpoint shares no content either.
+Redaction is pattern-based. Short password flags inside nested shell strings or execution wrappers such as `docker exec` are not reliably recognized. A credential with no label and no recognizable shape, such as a bare random password, is not detected, so treat retained content as sensitive. Metadata-only forwarding is the control for keeping prompts, responses, tool arguments and results, command output and diffs off Beacon Cloud, and [`beacon share`](/cli/share#metadata-only-endpoints) follows it: a Metadata-only endpoint shares none of them either. It keeps command lines and file paths, which are redacted the same way but can carry content of their own: a here-document a command writes to a file, an inline `python -c` or `node -e` script, a prompt passed to another agent on its command line (`claude -p "..."`).
 
 ## Prompt event example
 
@@ -96,7 +98,13 @@ inventory lines as stored locally. Metadata-only mode adds a local Vector
 transform that removes retained text, tool arguments/results, tool definitions,
 retrieval queries and documents, approval and policy reasons, command output,
 raw fields, diffs, inventory content, and MCP definitions before buffering or
-upload while preserving stable metadata, hashes, counts, and token usage.
+upload while preserving stable metadata, hashes, counts, and token usage. Those hashes,
+byte counts and event ids are written as the connect's
+[`--metadata-hash`](/cli/endpoint-connect#metadata-hashes) says: `plain` (default) keeps
+SHA-256 hashes, exact sizes and the local `event.id`; `keyed` writes HMACs under a key that
+never leaves the machine (`hmac:` hashes, sizes rounded up to a power of two, keyed ids);
+`omit` drops the hashes and sizes and keys the ids. A plain hash beside a kept command line or
+path can confirm a guessed output or file version; keyed and omit cannot be tested that way.
 
 The per-string limit also bounds what Beacon Cloud MCP can search. Each retained
 string is capped at 4 KB (`DefaultStringLimit` in `pkg/asymptoteobserve/privacy.go`)

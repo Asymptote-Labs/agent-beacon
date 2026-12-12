@@ -3,6 +3,8 @@
 
 import '../adapters/claude.js'; // registers the Claude adapter (side effect)
 import '../adapters/chatgpt.js'; // registers the ChatGPT adapter (side effect)
+import '../adapters/perplexity.js'; // registers the Perplexity adapter (side effect)
+import '../adapters/gemini.js'; // registers the Gemini web adapter (side effect)
 import { ext } from '../shared/browser.js';
 import type { ChatTurn } from '../shared/types.js';
 import { getSettingsState, lockedIn, saveSettings, siteEnabled } from './settings.js';
@@ -39,6 +41,23 @@ function updateKeepAlive(): void {
 
 function finalizeAll(turns: ChatTurn[]): void {
   for (const turn of turns) void finalizeTurn(turn);
+  scheduleHeld();
+}
+
+// A held stream (a ChatGPT turn that may continue on another request) is recorded on its
+// own timer, seconds after it closed, well within the worker's idle limit: not on the
+// keepalive tick, which comes too late to rely on.
+let heldTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleHeld(): void {
+  if (heldTimer != null) clearTimeout(heldTimer);
+  heldTimer = undefined;
+  const due = assembler.nextHeldDue();
+  if (due === undefined) return;
+  heldTimer = setTimeout(() => {
+    heldTimer = undefined;
+    finalizeAll(assembler.releaseDue());
+    updateKeepAlive();
+  }, Math.max(0, due - Date.now()));
 }
 
 ext.runtime.onInstalled.addListener((details) => {

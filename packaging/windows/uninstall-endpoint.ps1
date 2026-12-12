@@ -12,8 +12,20 @@
 # recorded in its install manifest -- which includes config.json and otelcol.yaml -- unconditionally,
 # because that is what uninstall means at the CLI level. So the files are set aside and put back, the
 # same stash-and-restore packaging/linux/nfpm/preremove.sh performs and for the same reason.
+#
+# -UpgradingProductCode is the MSI's UPGRADINGPRODUCTCODE: set only when this removal is the first
+# half of a major upgrade. The script then sets BEACON_PACKAGE_UPGRADE=1 for `endpoint uninstall`,
+# so an edition that keeps state across upgrades (the enterprise edition keeps enforcement on) can
+# tell an upgrade from a removal. A removal passes an empty value.
+#
+# -Rollback is the MSI's BEACON_ROLLBACK, which beacon's self-updater sets to 1 when it removes a
+# package whose update failed before reinstalling the previous one. That removal is also the first
+# half of an upgrade, so it is treated as one.
 [CmdletBinding()]
-param()
+param(
+    [string]$UpgradingProductCode = '',
+    [string]$Rollback = ''
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -59,12 +71,69 @@ function Stop-BeaconService {
     $global:LASTEXITCODE = 0
 }
 
-# The services that hold a file the package is about to remove or replace: the collector, and the
-# Sentinel forwarder's Vector when one is set up.
+# The services that hold a file the package is about to remove or replace: the collector, the
+# Sentinel and Beacon Cloud forwarders' Vector when they are set up, and beacon-netd when it is
+# enabled. `endpoint uninstall --keep-config` keeps a Beacon Cloud connection's state and removes
+# only its service, which the install action of an upgrade registers again; during an upgrade it does
+# the same for beacon-netd (its trust, proxy settings and state stay).
 function Stop-BeaconServices {
     param([string]$InstallRoot)
     Stop-BeaconService -Name 'BeaconCollector' -Executable (Join-Path $InstallRoot 'bin\beacon-otelcol.exe')
     Stop-BeaconService -Name 'BeaconSentinelForwarder' -Executable (Join-Path $InstallRoot 'bin\vector.exe')
+    Stop-BeaconService -Name 'BeaconAsymptoteForwarder' -Executable (Join-Path $InstallRoot 'bin\vector.exe')
+    Stop-BeaconService -Name 'BeaconNetd' -Executable (Join-Path $InstallRoot 'bin\beacon-netd.exe')
+}
+
+# Ends the user-mode collectors and Beacon Cloud forwarders still running the package's own
+# beacon-otelcol.exe or vector.exe. Windows has no per-user service manager, so a user-mode endpoint
+# runs them as plain processes in that person's session, and nothing `endpoint uninstall --system`
+# does reaches them; the package could then neither replace nor remove those files. Only processes
+# whose image is this package's binary are touched, whichever account runs them. They come back at
+# that person's next `beacon endpoint repair` or install, which restarts them.
+function Stop-BeaconUserProcesses {
+    param([string]$InstallRoot)
+    $ErrorActionPreference = 'Continue'
+    foreach ($binary in @('beacon-otelcol.exe', 'vector.exe')) {
+        $image = Join-Path $InstallRoot "bin\$binary"
+        $processName = [System.IO.Path]::GetFileNameWithoutExtension($binary)
+        Get-Process -Name $processName -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and ($_.Path -eq $image) } |
+            ForEach-Object {
+                Write-BeaconPackageLog "terminating $processName process $($_.Id), which runs $image"
+                Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+            }
+    }
+}
+
+# Removes the Task Scheduler tasks of Beacon's scheduled jobs (the inventory heartbeat and the session
+# sync) that run this package's beacon.exe.
+#
+# A system endpoint's tasks are named BeaconInventory and BeaconSessionSync, and `endpoint uninstall
+# --system` deletes them; this is the fallback for when it could not finish. A user-mode endpoint's
+# tasks carry the account (BeaconInventory.DOMAIN_name), and nothing `endpoint uninstall --system`
+# does reaches them, so on a removal they would go on starting a beacon.exe that no longer exists.
+# -IncludeUserTasks removes those too, but only the ones whose action runs this package's beacon.exe:
+# a person's own beacon from elsewhere keeps its tasks. An upgrade keeps them, since the path they run
+# is the one the new version installs.
+function Remove-BeaconScheduledTasks {
+    param([string]$Beacon, [switch]$IncludeUserTasks)
+    $ErrorActionPreference = 'Continue'
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return }
+    Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue |
+        Where-Object { $_.TaskName -match '^Beacon(Inventory|SessionSync)(\..+)?$' } |
+        Where-Object {
+            $isSystemTask = $_.TaskName -notmatch '\.'
+            $runsPackage = @($_.Actions | Where-Object {
+                # Windows paths compare without regard to case, and a user task's path is the one
+                # beacon was launched by, so both checks ignore it (String.Contains would not).
+                ($_.Execute -eq $Beacon) -or ($_.Arguments -and $_.Arguments.IndexOf($Beacon, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+            }).Count -gt 0
+            ($isSystemTask -or $IncludeUserTasks) -and $runsPackage
+        } |
+        ForEach-Object {
+            Write-BeaconPackageLog "removing the scheduled task $($_.TaskName), which runs $Beacon"
+            Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
+        }
 }
 
 function Get-EnvOrDefault {
@@ -77,6 +146,17 @@ function Get-EnvOrDefault {
 $installRoot = Get-EnvOrDefault 'BEACON_INSTALL_ROOT' (Join-Path $env:ProgramFiles 'Beacon')
 $beaconBin = Get-EnvOrDefault 'BEACON_BIN' (Join-Path $installRoot 'bin\beacon.exe')
 $purge = Get-EnvOrDefault 'BEACON_PURGE' '0'
+# A package follows this removal: the upgrade's new one, or the previous one a rollback reinstalls.
+$reinstalling = (-not [string]::IsNullOrWhiteSpace($UpgradingProductCode)) -or ($Rollback -eq '1')
+if ($reinstalling) {
+    # Inherited by the bounded `endpoint uninstall` below (ProcessStartInfo copies this environment).
+    $env:BEACON_PACKAGE_UPGRADE = '1'
+    if ($Rollback -eq '1') {
+        Write-BeaconPackageLog "beacon: removing a failed update; the previous version is reinstalled next"
+    } else {
+        Write-BeaconPackageLog "beacon: removing the previous version as part of an upgrade to $UpgradingProductCode"
+    }
+}
 
 if (-not (Test-Path -LiteralPath $beaconBin)) {
     # Nothing to do, and not an error. An uninstall must not fail because the thing it removes is
@@ -163,6 +243,30 @@ if ($code -eq $script:BeaconTimeoutExitCode) {
     # uninstall` is idempotent -- so a non-zero exit is worth surfacing but not worth wedging an MSI
     # removal over. A user who cannot uninstall the package has a worse problem than a leftover file.
     Write-BeaconPackageLog "beacon: endpoint uninstall exited $code; check 'beacon endpoint status --system'"
+}
+# beacon-netd's state outlives `endpoint uninstall` on a removal only when its disable did not finish
+# (or never ran: a timeout), which leaves its CA trusted or the machine's proxy settings pointing at
+# a port nothing will answer on. The removal is about to delete the beacon.exe that could undo that,
+# so it tries once more here. An upgrade keeps beacon-netd enabled on purpose: only its service goes.
+$netdState = Join-Path $env:ProgramData 'Beacon\Endpoint\netd'
+if ((-not $reinstalling) -and (Test-Path -LiteralPath $netdState)) {
+    Write-BeaconPackageLog "beacon: beacon-netd is still set up; disabling it before the package is removed"
+    $netdCode = Invoke-BeaconBounded -Beacon $beaconBin -Arguments @('endpoint', 'proxy', 'disable', '--system') -TimeoutSeconds 90
+    if ($netdCode -ne 0) {
+        Write-BeaconPackageLog "beacon: 'beacon endpoint proxy disable --system' exited $netdCode; beacon-netd's certificate authority or proxy settings may remain (see $netdState)"
+    }
+    Stop-BeaconService -Name 'BeaconNetd' -Executable (Join-Path $installRoot 'bin\beacon-netd.exe')
+}
+# After `endpoint uninstall`, which has stopped the services, so what is left running the package's
+# binaries is a user-mode endpoint's.
+Stop-BeaconUserProcesses -InstallRoot $installRoot
+# The system tasks are `endpoint uninstall`'s to remove; this catches what a timed-out or failed run
+# left. A removal also takes the user-mode tasks that would start the package's beacon.exe once it
+# is gone; an upgrade keeps them, since they run the path the new version installs.
+if (-not $reinstalling) {
+    Remove-BeaconScheduledTasks -Beacon $beaconBin -IncludeUserTasks
+} else {
+    Remove-BeaconScheduledTasks -Beacon $beaconBin
 }
 
 if ($null -ne $stash) {

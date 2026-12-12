@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,13 +12,16 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/brewpath"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
@@ -25,9 +29,15 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
+
+// packageUpgradeEnv set to 1 says this uninstall is the first half of a package upgrade: the
+// Windows MSI's uninstall script sets it when Windows Installer removes the old product to install
+// the new one ([UPGRADINGPRODUCTCODE]), and not for a removal.
+const packageUpgradeEnv = "BEACON_PACKAGE_UPGRADE"
 
 var (
 	writeCollectorConfig = endpointcollector.WriteConfig
@@ -46,7 +56,7 @@ var (
 		updater.RemoveUnits()
 	}
 	// newInventoryJob and removeInventoryJob are the seams tests replace so Install, Uninstall
-	// and Repair can be exercised without touching launchd or systemd.
+	// and Repair can be exercised without touching launchd, systemd or Task Scheduler.
 	newInventoryJob = func(userMode bool, kind service.Kind) service.ScheduledJob {
 		return service.InventoryManager{UserMode: userMode, Kind: kind, Env: inventoryJobEnv(userMode)}
 	}
@@ -66,9 +76,17 @@ var (
 	// restarts a running forwarder, as the Sentinel one below does: an install or repair may have
 	// replaced the log with a copy (switching to restricted log access does), which Vector only
 	// notices when it restarts, and a package upgrade may have installed a new Vector.
-	reconcileManagedForwarder = func(userMode bool, logPath string) (asymptote.ReconcileResult, error) {
-		return asymptote.ReconcileForwarder(asymptote.ReconcileOptions{UserMode: userMode, LogPath: logPath, Restart: true})
+	// start false (Windows system installs only, see Install) registers a service the MSI's
+	// uninstall step removed without starting it, and restarts nothing.
+	reconcileManagedForwarder = func(userMode bool, logPath string, start bool) (asymptote.ReconcileResult, error) {
+		return asymptote.ReconcileForwarder(asymptote.ReconcileOptions{UserMode: userMode, LogPath: logPath, Restart: start, NoStart: !start})
 	}
+	// managedForwarderKeptByPackageUninstall says a system `endpoint uninstall --keep-config` that is
+	// the first half of a package upgrade (packageUpgradeEnv) keeps the Beacon Cloud connection and
+	// removes only its service. On Windows, where the MSI runs that command at the start of every
+	// upgrade to free vector.exe; elsewhere the package upgrade never uninstalls. Any other
+	// uninstall, a removal of the MSI included, keeps only the credentials, as it always has.
+	managedForwarderKeptByPackageUninstall = runtime.GOOS == "windows"
 	// reconcileSentinelForwarder and removeSentinelForwarder are the seams for the managed Sentinel
 	// forwarder. Install always restarts it: an install or repair may have replaced the log with a
 	// copy (switching log access does), which Vector only notices when it restarts.
@@ -77,6 +95,21 @@ var (
 	}
 	removeSentinelForwarder = sentinel.Remove
 	sentinelForwarderStatus = sentinel.ReadStatus
+	// reconcileNetd, removeNetd and netdStatus are the seams for beacon-netd. Install restarts it in
+	// place, keeping its port held, since an upgrade may have installed a new beacon-netd.
+	reconcileNetd = func(logPath string, start bool) (netd.ReconcileResult, error) {
+		return netd.Reconcile(netd.ReconcileOptions{LogPath: logPath, Restart: start, NoStart: !start})
+	}
+	removeNetd = func() error {
+		if err := netd.Disable(); err != nil && !errors.Is(err, netd.ErrNotEnabled) {
+			return err
+		}
+		return nil
+	}
+	// suspendNetd is the seam for the package upgrade's uninstall on Windows, which stops beacon-netd
+	// and removes its service but keeps it enabled, so the install that follows starts it again.
+	suspendNetd = netd.Suspend
+	netdStatus  = netd.ReadStatus
 )
 
 // InventoryJobOptions drives ReconcileInventoryJob.
@@ -149,9 +182,15 @@ func reconcileInventoryJobWith(job service.ScheduledJob, opts InventoryJobOption
 //   - CLINE_DIR is used whenever it is non-empty after trimming, as Cline uses it.
 //   - GEMINI_CLI_HOME is used whenever it is non-empty, as Gemini CLI uses it.
 //   - CLAUDE_CONFIG_DIR is used whenever it is non-empty after trimming, as Claude Code uses it.
+//   - Neither is recorded when it is the home Orca sets in its panes for an account it manages,
+//     which Orca rebuilds from the user's own (claudesession.InstallConfigDir,
+//     codexsession.InstallHomeDir): Orca's CLAUDE_CONFIG_DIR records the one it replaced, if any.
 //   - The rest are recorded whenever they are set, even to an empty value, because Oh My Pi's
 //     OMP_PROFILE and OMO's agent-directory overrides treat a set-but-empty variable differently
 //     from an unset one. See inventoryJobPathValue for how a path is recorded.
+//
+// On Windows a Task Scheduler task cannot hold an environment, so the same map is written to a
+// file beside the task's definition, which the task names with --job-env (service.JobEnvFlag).
 //
 // A variable that is unset records nothing, and the job falls back to the default as before.
 // System mode records nothing: this process's environment is root's, not the console user's.
@@ -161,7 +200,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 	}
 	env := map[string]string{}
 	if os.Getenv("CODEX_HOME") != "" {
-		if dir, err := codexsession.HomeDir(""); err == nil {
+		if dir, orca, err := codexsession.InstallHomeDir(""); err == nil && !orca {
 			env["CODEX_HOME"] = dir
 		}
 	}
@@ -181,17 +220,29 @@ func inventoryJobEnv(userMode bool) map[string]string {
 			env["GEMINI_CLI_HOME"] = dir
 		}
 	}
-	if value := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); value != "" {
+	if value, _ := claudesession.InstallConfigDir(""); value != "" {
 		if dir, err := filepath.Abs(value); err == nil {
 			env["CLAUDE_CONFIG_DIR"] = dir
 		}
 	}
 	for _, name := range inventoryJobPathEnv {
 		if value, ok := os.LookupEnv(name); ok {
+			if inventoryJobAbsoluteOnlyEnv[name] && !filepath.IsAbs(value) {
+				// The runtime ignores this value, so recording it made absolute would send
+				// the scan to a directory the installer never wrote.
+				continue
+			}
 			env[name] = inventoryJobPathValue(value)
 		}
 	}
 	for _, name := range inventoryJobNameEnv {
+		if value, ok := os.LookupEnv(name); ok {
+			env[name] = value
+		}
+	}
+	// The CLI telemetry opt-out is read by every beacon command, the job's included, so one set in
+	// the install's shell holds for the job too.
+	for _, name := range telemetry.OptOutVariables {
 		if value, ok := os.LookupEnv(name); ok {
 			env[name] = value
 		}
@@ -207,18 +258,32 @@ func inventoryJobEnv(userMode bool) map[string]string {
 // *PathForHome resolvers it calls), beyond the ones inventoryJobEnv resolves itself.
 var inventoryJobPathEnv = []string{
 	"KIRO_HOME",
+	"GOOSE_PATH_ROOT",
 	"KIMI_CODE_HOME",
+	"CORTEX_HOME",    // Cortex Code's hooks.json
+	"SNOWFLAKE_HOME", // Cortex Code, when CORTEX_HOME is unset
+	"AUGGIE_CODING_AGENT_DIR",
+	"AUGMENT_CACHE_DIR",
+	"JUNIE_HOME",
+	"CRUSH_GLOBAL_CONFIG",
+	"CRUSH_GLOBAL_DATA",
 	"DSH_HOME",
 	"OH_PERSISTENCE_DIR",
 	"OPENCLAW_STATE_DIR",
-	"XDG_CONFIG_HOME",              // Muse, OpenCode, and VS Code on Linux
+	"XDG_CONFIG_HOME",              // Amp, Muse, OpenCode, and VS Code on Linux
 	"OPENCODE_CONFIG_DIR",          // OpenCode
+	"KILO_CONFIG_DIR",              // Kilo Code
 	"PI_CODING_AGENT_DIR",          // Pi, Oh My Pi's default profile, and OMO's last fallback
 	"OMO_CODING_AGENT_DIR",         // OMO
 	"SENPI_CODING_AGENT_DIR",       // OMO's legacy name
 	"PRIME_AGENT_CODING_AGENT_DIR", // Prime Agent
 	"QWEN_HOME",                    // Qwen Code
 }
+
+// inventoryJobAbsoluteOnlyEnv are the inventoryJobPathEnv variables whose runtime uses them only
+// when they hold an absolute path and otherwise falls back to its default directory: goose ignores
+// a relative GOOSE_PATH_ROOT. A relative value is not recorded, so the job resolves the default too.
+var inventoryJobAbsoluteOnlyEnv = map[string]bool{"GOOSE_PATH_ROOT": true}
 
 // inventoryJobNameEnv are the variables the inventory scan reads as names rather than paths, so
 // they are recorded exactly as set: Oh My Pi's config directory name under the home directory and
@@ -394,6 +459,13 @@ type InstallResult struct {
 	// SentinelForwarder reports the managed Sentinel forwarder reconcile on a system install. Like
 	// ManagedForwarder it never fails the install.
 	SentinelForwarder *sentinel.ReconcileResult `json:"sentinel_forwarder,omitempty"`
+	// Netd reports the beacon-netd reconcile on a system install where it is enabled. It never
+	// fails the install.
+	Netd *netd.ReconcileResult `json:"netd,omitempty"`
+	// ExcerptPlanError says why the rules store's excerpt plan could not be written for this
+	// version's rules. It never fails the install: the writers then search past their cut with
+	// the plan they find, or the one built into Beacon, and say which in each event.
+	ExcerptPlanError string `json:"excerpt_plan_error,omitempty"`
 }
 
 type Status struct {
@@ -420,6 +492,8 @@ type Status struct {
 	// SentinelForwarder is the managed Sentinel forwarder, on a system endpoint where one is set up
 	// and this account can read its settings.
 	SentinelForwarder *sentinel.Status `json:"sentinel_forwarder,omitempty"`
+	// Netd is beacon-netd, on a system endpoint where it is enabled.
+	Netd *netd.Status `json:"netd,omitempty"`
 	// LogAccess is the system log's access mode, "shared" or "restricted"; empty in user mode.
 	LogAccess string `json:"log_access,omitempty"`
 	// Dashboard is "enabled" or "disabled": whether the system config lets anyone on this machine
@@ -609,6 +683,13 @@ func (r *installRollback) Rollback(manifest Manifest) {
 	}
 }
 
+// scheduledWithoutLoad reports whether a job an install wrote without loading it (--no-start) is
+// scheduled anyway. On Windows writing a job registers its task, so a rollback has to delete one
+// this install registered, and register again one it replaced, though Load never ran.
+func scheduledWithoutLoad(job service.ScheduledJob, unitPath string, loaded bool) bool {
+	return !loaded && unitPath != "" && job.Status().Loaded
+}
+
 // usableCollectorBinary resolves the collector an install of cfg runs and checks that it has every
 // component cfg's collector config needs.
 func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
@@ -616,16 +697,7 @@ func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var extensions []string
-	if cfg.RestrictedLogAccess() {
-		extensions = append(extensions, endpointcollector.IngestExtension)
-	}
-	var processors, exporters []string
-	if cfg.Destinations != nil && cfg.Destinations.OTLPForward != nil && cfg.Destinations.OTLPForward.Enabled {
-		processors = append(processors, endpointcollector.ForwardFilterProcessor)
-		exporters = append(exporters, endpointcollector.OTLPForwardExporters[cfg.Destinations.OTLPForward.Protocol])
-	}
-	if err := endpointcollector.CheckComponentsFor(collectorBinary, extensions, processors, exporters); err != nil {
+	if err := endpointcollector.CheckComponents(collectorBinary, cfg); err != nil {
 		return "", err
 	}
 	return collectorBinary, nil
@@ -740,7 +812,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		LogPath:  cfg.LogPath,
 		Load:     opts.StartService,
 	})
-	tx.InventoryLoaded = inventoryResult.Loaded
+	tx.InventoryLoaded = inventoryResult.Loaded || scheduledWithoutLoad(inventoryJob, inventoryResult.UnitPath, opts.StartService)
 	inventoryDetail := inventoryResult.Skipped
 	if inventoryErr != nil {
 		// Written but not enabled is not installed: report the failure, not the unit path.
@@ -763,7 +835,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		LogPath:  cfg.LogPath,
 		Load:     opts.StartService,
 	})
-	tx.SessionSyncLoaded = sessionSyncResult.Loaded
+	tx.SessionSyncLoaded = sessionSyncResult.Loaded || scheduledWithoutLoad(sessionSyncJob, sessionSyncResult.UnitPath, opts.StartService)
 	tx.SessionSyncRemoved = sessionSyncResult.Removed
 	if sessionSyncErr != nil {
 		sessionSyncResult.UnitPath = ""
@@ -855,10 +927,12 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	// place and without re-enrolling. After everything else, so it can never be the reason an
 	// install rolls back; and only when services are started, since it may restart the forwarder
 	// (the macOS package installs with --no-start and runs `beacon endpoint asymptote reconcile`
-	// itself once the collector is back).
+	// itself once the collector is back). A Windows system install runs it without StartService too,
+	// as the Sentinel one below does: an MSI upgrade can be told not to start services, and its
+	// uninstall step removed the registration, which only this puts back, registered and stopped.
 	var managedForwarder *asymptote.ReconcileResult
-	if opts.StartService {
-		reconciled, err := reconcileManagedForwarder(cfg.UserMode, cfg.LogPath)
+	if opts.StartService || (managedForwarderKeptByPackageUninstall && !cfg.UserMode) {
+		reconciled, err := reconcileManagedForwarder(cfg.UserMode, cfg.LogPath, opts.StartService)
 		if err != nil && reconciled.Warning == "" {
 			reconciled.Warning = err.Error()
 		}
@@ -875,9 +949,29 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		}
 		sentinelForwarder = &reconciled
 	}
+	// beacon-netd keeps its settings and job current on every install, repair and upgrade. It is
+	// never enabled here: that changes trust and proxy settings, which needs a person's consent.
+	var netdResult *netd.ReconcileResult
+	if !cfg.UserMode {
+		reconciled, err := reconcileNetd(cfg.LogPath, opts.StartService)
+		if err != nil && reconciled.Warning == "" {
+			reconciled.Warning = err.Error()
+		}
+		if !reconciled.Skipped || reconciled.Warning != "" {
+			netdResult = &reconciled
+		}
+	}
+	// Write the excerpt plan of this version's engine and baseline beside the rules store, which
+	// a package upgrade reaches through Repair, so writers do not keep cutting text under a plan
+	// an older Beacon generated. A plan that cannot be written is reported, not a failed install.
+	var excerptPlanError string
+	if _, err := detect.EnsureStore(cfg.UserMode); err != nil {
+		excerptPlanError = err.Error()
+	}
 	return InstallResult{
 		ManagedForwarder:       managedForwarder,
 		SentinelForwarder:      sentinelForwarder,
+		Netd:                   netdResult,
 		ConfigPath:             configPath,
 		CollectorConfigPath:    cfg.Collector.ConfigPath,
 		PlistPath:              plistPath,
@@ -893,10 +987,19 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		SessionSyncJobPath:     sessionSyncResult.UnitPath,
 		SessionSyncJobDetail:   sessionSyncResult.Skipped,
 		LogAccess:              logAccessOf(cfg),
+		ExcerptPlanError:       excerptPlanError,
 		LogReadersGroupCreated: logReadersGroupCreated,
 		LogReadersAdded:        logReadersAdded,
 		LogReaderErrors:        logReaderErrors,
 	}, nil
+}
+
+// packageUpgradeUninstall says this is a system `endpoint uninstall --keep-config` that is the first
+// half of a Windows package upgrade (packageUpgradeEnv): the MSI runs it only to free the binaries
+// it replaces, so what the endpoint is connected to and has enabled stays for the install that
+// follows.
+func packageUpgradeUninstall(cfg endpointconfig.Config, opts UninstallOptions) bool {
+	return opts.KeepConfig && !cfg.UserMode && managedForwarderKeptByPackageUninstall && os.Getenv(packageUpgradeEnv) == "1"
 }
 
 // Uninstall removes the endpoint and reports what it could not remove.
@@ -948,14 +1051,27 @@ func Uninstall(opts UninstallOptions) error {
 		// credential and read positions stay with --keep-config, which is how the MSI upgrade runs
 		// the old package's uninstall, so the install that follows brings it back where it was.
 		fail("remove the Sentinel forwarder", removeSentinelForwarder(opts.KeepConfig))
+		// beacon-netd goes whole, with or without --keep-config: its CA trusted with nothing to
+		// remove it later, or proxy settings pointing at a daemon that is gone, must not outlive it.
+		// Except in the MSI's uninstall at the start of an upgrade, which must only free
+		// beacon-netd.exe: disabling there would turn it off on every upgrade, since the install
+		// that follows never enables it (that needs a person's consent). It reconciles it instead.
+		if packageUpgradeUninstall(cfg, opts) {
+			fail("stop beacon-netd", suspendNetd())
+		} else {
+			fail("disable beacon-netd", removeNetd())
+		}
 	}
 	// The managed-ingest forwarder and its credentials go with the endpoint; server-side the
-	// device stays registered until it is revoked from the dashboard. Repair keeps all of it.
+	// device stays registered until it is revoked from the dashboard. Repair keeps all of it. On
+	// Windows a system uninstall that keeps config (the MSI's, on every upgrade) removes only the
+	// service, so vector.exe can be replaced and the install that follows resumes the connection.
 	if !opts.KeepManagedIngest {
 		fail("disconnect managed ingest", asymptote.Disconnect(asymptote.DisconnectOptions{
-			UserMode:        cfg.UserMode,
-			LogPath:         cfg.LogPath,
-			KeepCredentials: opts.KeepConfig,
+			UserMode:           cfg.UserMode,
+			LogPath:            cfg.LogPath,
+			KeepCredentials:    opts.KeepConfig,
+			KeepForwarderState: packageUpgradeUninstall(cfg, opts),
 		}))
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
@@ -998,6 +1114,9 @@ func Uninstall(opts UninstallOptions) error {
 		for _, path := range runtimeLogFiles(cfg.LogPath) {
 			fail("remove "+path, os.Remove(path))
 		}
+		// What Beacon Cloud forwarding had confirmed describes those files, and holds staged lines
+		// copied from them.
+		fail("remove the forwarding ledger", asymptote.RemoveForwardLedger(cfg.LogPath))
 		// With the logs gone there is nothing left for the restricted mode to protect, and a
 		// marker left behind would narrow the log a later shared install starts.
 		if !cfg.UserMode {
@@ -1023,7 +1142,7 @@ func Uninstall(opts UninstallOptions) error {
 
 // runtimeLogFiles lists the runtime log and everything rotation has produced from it.
 //
-// Removing only runtime.jsonl left up to five rotated archives holding retained prompt text and
+// Removing only runtime.jsonl left every rotated archive holding retained prompt text and
 // command lines on disk after an uninstall that was not asked to keep logs -- the opposite of what
 // the operator requested, and invisible because the file they would check was gone.
 func runtimeLogFiles(logPath string) []string {
@@ -1211,6 +1330,7 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		SessionSync:        sessionSyncStatus(requestedUserMode, runtimeLog.RequestedLogPath),
 		ScriptForwarders:   scriptForwarderStatuses(),
 		SentinelForwarder:  sentinelForwarderStatusFor(requestedUserMode),
+		Netd:               netdStatusFor(requestedUserMode),
 		LogAccess:          logAccessOf(effectiveCfg),
 		Dashboard:          dashboardMode,
 		DashboardError:     dashboardErr,
@@ -1258,6 +1378,17 @@ func sentinelForwarderStatusFor(userMode bool) *sentinel.Status {
 	}
 	status := sentinelForwarderStatus()
 	if !status.Installed {
+		return nil
+	}
+	return &status
+}
+
+func netdStatusFor(userMode bool) *netd.Status {
+	if userMode {
+		return nil
+	}
+	status := netdStatus()
+	if !status.Enabled && !status.Unfinished {
 		return nil
 	}
 	return &status
@@ -1637,6 +1768,8 @@ func configureHarnesses(cfg endpointconfig.Config) ([]string, error) {
 			paths = append(paths, path)
 		case "opencode":
 			return paths, fmt.Errorf("opencode telemetry is installed with `beacon endpoint hooks install --harness opencode`, not endpoint install")
+		case "kilo", "kilo_code", "kilo-code", "kilocode":
+			return paths, fmt.Errorf("Kilo Code telemetry is installed with `beacon endpoint hooks install --harness kilo`, not endpoint install")
 		case "cline":
 			return paths, fmt.Errorf("Cline telemetry is installed with `beacon endpoint hooks install --harness cline`, not endpoint install")
 		case "pi", "pi_cli":

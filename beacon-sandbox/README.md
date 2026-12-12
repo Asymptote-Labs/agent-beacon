@@ -101,6 +101,19 @@ on. It refuses to start unless that machine is a GitHub-hosted runner, because a
 Beacon and registers services for real — on a workstation that is damage, not a test. Override with
 `--allow-host-mutation` only on a VM you are happy to lose.
 
+## Testing the LLM gateway
+
+A gateway scenario (`g01-gateway-history`) sends the session's model calls through Envoy and your
+`beacon-gateway` build to the real API, and checks the gateway's own record of the session beside
+Beacon's: the prompt recorded once, every call recorded, and none of the session's history flagged
+as unverified. It reports how each call's history matched, which is what keeps the gateway's check
+cheap. Build the gateway first:
+
+```bash
+cd gateway && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/beacon-gateway-linux-amd64 ./cmd/beacon-gateway
+cd ../beacon-sandbox && go run ./cmd/beacon-sandbox run --scenario g01-gateway-history
+```
+
 ## Layout
 
 ```
@@ -124,8 +137,8 @@ go test ./...                                                        # no accoun
 go run ./cmd/beacon-sandbox verify --mutate corrupt-line runs/<id>/  # a PASS must become a FAIL
 ```
 
-Other options are `drop-commands`, `drop-action:<action>`, and `plant-secret`. Each should turn a
-`PASS` into a `FAIL`.
+Other options are `drop-commands`, `drop-action:<action>`, `plant-secret`, and, for a gateway run,
+`plant-unverified-history`. Each should turn a `PASS` into a `FAIL`.
 
 ## Limitations
 

@@ -1,0 +1,88 @@
+---
+title: "beacon endpoint antigravity"
+description: "Collect endpoint telemetry from Antigravity CLI conversations"
+---
+
+## Command overview
+
+`beacon endpoint antigravity` reads the transcripts Antigravity CLI commits locally and converts them into Beacon [endpoint events](/concepts/core-concepts#endpoint-event). It is also available as `beacon endpoint antigravity-cli`.
+
+```bash title="Command syntax"
+beacon endpoint antigravity [command]
+```
+
+The live Antigravity hook integration remains available through `beacon endpoint hooks install --harness antigravity`. This command reads the transcripts Antigravity commits under `~/.gemini/antigravity-cli/brain` and `~/.gemini/antigravity/brain`, with each conversation's working directory from `conversation_summaries.db` beside its brain directory, and maps them into endpoint events under the same session id the hooks use. It also reads the conversations [Orca](https://github.com/stablyai/orca)'s native chat runs through `agy acp`, each in a per-chat slot of Orca's application data: `<userData>/agy-sessions/<slot>/brain`, where `<userData>` is `~/Library/Application Support/orca` on macOS, `$XDG_CONFIG_HOME/orca` (default `~/.config/orca`) on Linux and `%APPDATA%\orca` on Windows, or `~/.gemini/sessions/<slot>/brain` on Windows when that folder is on another drive; each slot's own `conversation_summaries.db` gives its working directory. An explicit `--brain-dir` reads another brain directory instead; a conversation kept in more than one brain directory is read once, from the first of `antigravity-cli`, `antigravity`, then the Orca slots by name.
+
+Every event is marked `harness.collection_method=poll`. Beacon reads what Antigravity already wrote, so nothing here can hold, allow, or deny a tool call. Reading is local and offline. Nothing this command does reaches the network.
+
+`sync` records prompts, agent messages and reasoning, tool calls, commands with exit code and output, file reads and edits, and per-response token usage with the model that produced each response. Prompts are the text inside `<USER_REQUEST>`; planner responses yield reasoning, agent messages, one `tool.invoked` per call, and per-response token usage. The model comes from the `gen_metadata` table of the conversation's own database, `conversations/<conversationId>.db` beside the brain directory — the transcripts do not name it. `SYSTEM_MESSAGE` steps are skipped, and no session end or approval is synthesized. Conversations Antigravity keeps as an opaque `.pb` file instead, and responses whose database row never appears, have no model; Beacon never writes a cost for them — estimates are computed by `beacon token-usage` at report time.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `beacon endpoint antigravity sync` | Read new Antigravity CLI conversation steps into the runtime log |
+| `beacon endpoint antigravity status` | Show Antigravity CLI conversations on this machine and how much has been collected |
+
+## Flags
+
+Both subcommands accept:
+
+| Flag | Description |
+|------|-------------|
+| `--brain-dir <path>` | Antigravity CLI brain directory; `conversation_summaries.db` is read from beside it. Defaults to `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity/brain` and Orca's agy slots |
+| `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/antigravity-sessions.json` |
+| `--json` | Print the result as JSON |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths |
+
+`sync` also accepts:
+
+| Flag | Description |
+|------|-------------|
+| `--log-path <path>` | Runtime JSONL log path. Defaults to the resolved endpoint log |
+| `--print` | Print mapped events as JSON without writing them or advancing the cursor |
+| `--watch` | Sweep continuously on `--interval` instead of sweeping once and exiting |
+| `--interval <duration>` | Sweep interval for `--watch`. Defaults to `1m`, with a 5-second floor |
+| `--rotate-bytes <bytes>` | Rotate the runtime log at this many bytes while this sync writes it. Defaults to 10485760, the size every Beacon writer uses; must not be smaller. See [large backfills and log rotation](/runtimes/claude-code#large-backfills-and-log-rotation) |
+
+## Sweeping
+
+```bash title="Sweep once"
+beacon endpoint antigravity sync
+```
+
+```bash title="Preview without writing anything"
+beacon endpoint antigravity sync --print
+```
+
+`--print` is a dry run in both directions: it neither writes the runtime log nor advances the cursor.
+
+```bash title="Sweep continuously"
+beacon endpoint antigravity sync --watch --interval 5m
+```
+
+Unless the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) is on, nothing sweeps on its own. Run `sync` under whatever scheduler the platform already uses, or leave `--watch` running in the user context that owns Antigravity's brain directories.
+
+When the runtime log shows live hook coverage for a conversation, the sweep writes only what the hook payloads cannot carry — agent messages, reasoning, and token usage from the point the hooks started reporting it, plus any prompt the hooks did not record — and skips the rest, so nothing is counted twice. Prompts are matched to the hooks' by content hash, so the later prompts of a conversation recorded by v1.3.60 hooks, or a turn whose `PreInvocation` hook failed, are still backfilled. A response whose database row has not appeared yet is held back, with the rest of its conversation, for up to five minutes after the transcript last changed.
+
+A sweep reports lines it could not read, and how many events it skipped as already recorded by the live Antigravity hooks.
+
+## Status
+
+```bash title="Show Antigravity CLI conversations and collection progress"
+beacon endpoint antigravity status
+```
+
+Status reports how many conversations were found and how many Beacon has collected, and lists the brain directories checked when none are found. A conversation counts as `collected` when the cursor's recorded update time is at or past the conversation's last modification and at least one event was read from it. A conversation that changed since the last sweep stays uncollected until a sync catches up.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Antigravity CLI" icon="code" href="/runtimes/antigravity-cli">
+    Telemetry coverage, hook setup, session-file recovery, and known gaps for the runtime.
+  </Card>
+  <Card title="Hooks" icon="plug" href="/cli/hooks">
+    Install and inspect live Antigravity CLI hook telemetry.
+  </Card>
+</Columns>

@@ -19,9 +19,16 @@ type fakeHandler struct {
 	verdict gateway.Verdict
 	// refuse, when set, is the overload verdict Admit answers with.
 	refuse *gateway.Verdict
+	// unrecorded are the calls reported as gone through unrecorded, with why.
+	unrecorded []unrecorded
 }
 
-func (f *fakeHandler) Admit(context.Context, int64) (func(), gateway.Verdict, bool) {
+type unrecorded struct {
+	call *gateway.Call
+	why  gateway.Unrecorded
+}
+
+func (f *fakeHandler) Admit(context.Context, int64, int64) (func(), gateway.Verdict, bool) {
 	if f.refuse != nil {
 		return nil, *f.refuse, false
 	}
@@ -31,6 +38,10 @@ func (f *fakeHandler) Admit(context.Context, int64) (func(), gateway.Verdict, bo
 func (f *fakeHandler) Handle(_ context.Context, c *gateway.Call) gateway.Verdict {
 	f.calls = append(f.calls, c)
 	return f.verdict
+}
+
+func (f *fakeHandler) Unrecorded(c *gateway.Call, why gateway.Unrecorded, _ string) {
+	f.unrecorded = append(f.unrecorded, unrecorded{c, why})
 }
 
 // A saturated pipeline refuses before the body is read, and LiteLLM gets the refusal's verdict at

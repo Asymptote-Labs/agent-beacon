@@ -1,0 +1,135 @@
+# beacon packages shell-init fish: installs go through `beacon packages run`.
+# Skip once with `command <program> ...` or BEACON_PACKAGES_WRAP=0. Only an interactive shell
+# checks: scripts and agents that load these functions run the real program.
+function npm --wraps npm
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case install i in ins inst insta instal isnt isnta isntal isntall add
+                    command beacon packages run --pass-others -- npm $argv
+                    return $status
+            end
+        end
+    end
+    command npm $argv
+end
+function pnpm --wraps pnpm
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case add install i
+                    command beacon packages run --pass-others -- pnpm $argv
+                    return $status
+            end
+        end
+    end
+    command pnpm $argv
+end
+function yarn --wraps yarn
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case add
+                    command beacon packages run --pass-others -- yarn $argv
+                    return $status
+            end
+        end
+    end
+    command yarn $argv
+end
+function bun --wraps bun
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case add a install i
+                    command beacon packages run --pass-others -- bun $argv
+                    return $status
+            end
+        end
+    end
+    command bun $argv
+end
+function pip --wraps pip
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case install
+                    command beacon packages run --pass-others -- pip $argv
+                    return $status
+            end
+        end
+    end
+    command pip $argv
+end
+function pip3 --wraps pip3
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case install
+                    command beacon packages run --pass-others -- pip3 $argv
+                    return $status
+            end
+        end
+    end
+    command pip3 $argv
+end
+function uv --wraps uv
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case add install
+                    command beacon packages run --pass-others -- uv $argv
+                    return $status
+            end
+        end
+    end
+    command uv $argv
+end
+function poetry --wraps poetry
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case add
+                    command beacon packages run --pass-others -- poetry $argv
+                    return $status
+            end
+        end
+    end
+    command poetry $argv
+end
+function pipx --wraps pipx
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case install
+                    command beacon packages run --pass-others -- pipx $argv
+                    return $status
+            end
+        end
+    end
+    command pipx $argv
+end
+function cargo --wraps cargo
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case add install
+                    command beacon packages run --pass-others -- cargo $argv
+                    return $status
+            end
+        end
+    end
+    command cargo $argv
+end
+function go --wraps go
+    if test "$BEACON_PACKAGES_WRAP" != 0; and status is-interactive
+        for __beacon_word in $argv
+            switch $__beacon_word
+                case get install
+                    command beacon packages run --pass-others -- go $argv
+                    return $status
+            end
+        end
+    end
+    command go $argv
+end

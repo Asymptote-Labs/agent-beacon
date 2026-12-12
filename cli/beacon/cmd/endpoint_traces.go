@@ -16,6 +16,10 @@ import (
 
 var endpointTraceOpts struct {
 	query       string
+	harness     string
+	repository  string
+	since       string
+	until       string
 	limit       int
 	page        int
 	state       string
@@ -91,7 +95,7 @@ var endpointTracesStatusCmd = &cobra.Command{
 			return err
 		}
 		if endpointOpts.jsonOutput {
-			return json.NewEncoder(os.Stdout).Encode(status)
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(status)
 		}
 		printTraceStoreStatus(cmd.OutOrStdout(), logPath, status)
 		return nil
@@ -116,13 +120,18 @@ var endpointTracesListCmd = &cobra.Command{
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logPath := endpointTraceLogPath()
+		query, err := endpointTraceFilteredQuery()
+		if err != nil {
+			return err
+		}
+		warnFilteredTraceHistory(cmd, query)
 		offerTraceHistory(logPath, true)
-		result, err := dashboard.ReadTraceList(logPath, endpointTraceQuery())
+		result, err := dashboard.ReadTraceList(logPath, query)
 		if err != nil {
 			return err
 		}
 		if endpointOpts.jsonOutput {
-			return json.NewEncoder(os.Stdout).Encode(result)
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 		}
 		printPlainTraceList(cmd.OutOrStdout(), result)
 		return nil
@@ -135,25 +144,30 @@ var endpointTracesSearchCmd = &cobra.Command{
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		query := endpointTraceQuery()
+		query, err := endpointTraceFilteredQuery()
+		if err != nil {
+			return err
+		}
 		query.Q = args[0]
 		query.ResultLevel = endpointTraceOpts.resultLevel
 		logPath := endpointTraceLogPath()
+		warnFilteredTraceHistory(cmd, query)
 		offerTraceHistory(logPath, true)
 		result, err := dashboard.SearchTraces(logPath, query)
 		if err != nil {
 			return err
 		}
+		out := cmd.OutOrStdout()
 		if endpointOpts.jsonOutput {
-			return json.NewEncoder(os.Stdout).Encode(result)
+			return json.NewEncoder(out).Encode(result)
 		}
 		if result.ResultLevel == "event" {
 			for _, match := range result.Events {
-				fmt.Printf("%s\t#%d\t%s\t%s\n", match.Trace.ID, match.Event.Number, match.Event.Type, strings.Join(strings.Fields(traceFirstNonEmpty(match.Snippet, match.Event.Title, match.Event.Summary)), " "))
+				fmt.Fprintf(out, "%s\t#%d\t%s\t%s\n", match.Trace.ID, match.Event.Number, match.Event.Type, strings.Join(strings.Fields(traceFirstNonEmpty(match.Snippet, match.Event.Title, match.Event.Summary)), " "))
 			}
 		} else {
 			for _, trace := range result.Traces {
-				fmt.Printf("%s\t%s\t%s\n", trace.ID, trace.Harness.Name, strings.Join(strings.Fields(trace.Title), " "))
+				fmt.Fprintf(out, "%s\t%s\t%s\n", trace.ID, trace.Harness.Name, strings.Join(strings.Fields(trace.Title), " "))
 			}
 		}
 		return nil
@@ -168,28 +182,32 @@ var endpointTracesShowCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logPath := endpointTraceLogPath()
 		offerTraceHistory(logPath, true)
-		result, ok, err := dashboard.ShowTrace(logPath, args[0], endpointTraceQuery())
+		query := endpointTraceQuery()
+		query.BeforeSet = cmd.Flags().Changed("before")
+		query.AfterSet = cmd.Flags().Changed("after")
+		result, ok, err := dashboard.ShowTrace(logPath, args[0], query)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			return fmt.Errorf("trace not found: %s", args[0])
 		}
+		out := cmd.OutOrStdout()
 		if endpointOpts.jsonOutput {
-			return json.NewEncoder(os.Stdout).Encode(result)
+			return json.NewEncoder(out).Encode(result)
 		}
-		fmt.Printf("%s\t%s\n", result.Trace.ID, strings.Join(strings.Fields(result.Trace.Title), " "))
+		fmt.Fprintf(out, "%s\t%s\n", result.Trace.ID, strings.Join(strings.Fields(result.Trace.Title), " "))
 		for _, event := range result.Events {
-			fmt.Printf("#%d\t%s\t%s\n", event.Number, event.Type, strings.Join(strings.Fields(traceFirstNonEmpty(event.Title, event.Summary)), " "))
+			fmt.Fprintf(out, "#%d\t%s\t%s\n", event.Number, event.Type, strings.Join(strings.Fields(traceFirstNonEmpty(event.Title, event.Summary)), " "))
 			if event.Content != nil && event.Content.Text != "" {
-				fmt.Println(indentTraceText(event.Content.Text))
+				fmt.Fprintln(out, indentTraceText(event.Content.Text))
 			}
 			if event.Command != nil && event.Command.Command != "" {
-				fmt.Println(indentTraceText(event.Command.Command))
+				fmt.Fprintln(out, indentTraceText(event.Command.Command))
 			}
 		}
 		if result.Range.ReturnedEvents < result.Range.TotalEvents {
-			fmt.Printf("Showing %d of %d events from offset %d.\n", result.Range.ReturnedEvents, result.Range.TotalEvents, result.Range.Offset)
+			fmt.Fprintf(out, "Showing %d of %d events from offset %d.\n", result.Range.ReturnedEvents, result.Range.TotalEvents, result.Range.Offset)
 		}
 		return nil
 	},
@@ -198,6 +216,33 @@ var endpointTracesShowCmd = &cobra.Command{
 func endpointTraceLogPath() string {
 	runtimeLog := lifecycle.ResolveRuntimeLog(endpointUserMode(), endpointOpts.logPath)
 	return runtimeLog.EffectiveLogPath
+}
+
+func warnFilteredTraceHistory(cmd *cobra.Command, query dashboard.TraceQuery) {
+	if !dashboard.HistoryStoreEnabled() {
+		return
+	}
+	if query.Harness == "" && query.Repository == "" && query.Since.IsZero() && query.Until.IsZero() {
+		return
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), "Beacon: these filters read the runtime log only; results exclude traces kept only in local history.")
+}
+
+func endpointTraceFilteredQuery() (dashboard.TraceQuery, error) {
+	query := endpointTraceQuery()
+	query.Harness = endpointTraceOpts.harness
+	query.Repository = endpointTraceOpts.repository
+	var err error
+	if query.Since, err = parseMemoryTime("since", endpointTraceOpts.since); err != nil {
+		return dashboard.TraceQuery{}, err
+	}
+	if query.Until, err = parseMemoryTime("until", endpointTraceOpts.until); err != nil {
+		return dashboard.TraceQuery{}, err
+	}
+	if !query.Since.IsZero() && !query.Until.IsZero() && query.Since.After(query.Until) {
+		return dashboard.TraceQuery{}, fmt.Errorf("since must be at or before until")
+	}
+	return query, nil
 }
 
 func endpointTraceQuery() dashboard.TraceQuery {

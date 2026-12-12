@@ -47,13 +47,21 @@ FULL_CLEANUP_RECEIPT="$TMP_DIR/full-cleanup-receipt"
 FULL_CLEANUP_RUNTIME="$TMP_DIR/full-cleanup-runtime"
 FULL_CLEANUP_CONFIG="$TMP_DIR/full-cleanup-config"
 FULL_CLEANUP_OPT="$TMP_DIR/full-cleanup-opt"
-mkdir -p "$FULL_CLEANUP_BIN" "$FULL_CLEANUP_RUNTIME" "$FULL_CLEANUP_CONFIG" "$FULL_CLEANUP_OPT"
+FULL_CLEANUP_PROXY_ARGS="$TMP_DIR/full-cleanup-proxy-args"
+# beacon-netd's state is still there, as when uninstall could not turn it off.
+mkdir -p "$FULL_CLEANUP_BIN" "$FULL_CLEANUP_RUNTIME" "$FULL_CLEANUP_CONFIG/Endpoint/netd" "$FULL_CLEANUP_OPT"
 printf '%s\n' preserved >"$FULL_CLEANUP_RUNTIME/runtime.jsonl"
 cat >"$FULL_CLEANUP_BEACON" <<'STUB'
 #!/bin/sh
 case "$1" in
   version) echo "beacon test" ;;
-  endpoint) printf '%s\n' "$*" >"$FULL_CLEANUP_ARGS" ;;
+  endpoint)
+    if [ "$2" = proxy ]; then
+      printf '%s\n' "$*" >>"$FULL_CLEANUP_PROXY_ARGS"
+    else
+      printf '%s\n' "$*" >"$FULL_CLEANUP_ARGS"
+    fi
+    ;;
   *) exit 1 ;;
 esac
 STUB
@@ -82,6 +90,7 @@ chmod +x "$FULL_CLEANUP_BEACON" "$FULL_CLEANUP_BIN/launchctl" "$FULL_CLEANUP_BIN
 
 PATH="$FULL_CLEANUP_BIN:$PATH" \
 FULL_CLEANUP_ARGS="$FULL_CLEANUP_ARGS" \
+FULL_CLEANUP_PROXY_ARGS="$FULL_CLEANUP_PROXY_ARGS" \
 FULL_CLEANUP_LAUNCHCTL_LOG="$FULL_CLEANUP_LAUNCHCTL_LOG" \
 FULL_CLEANUP_RECEIPT="$FULL_CLEANUP_RECEIPT" \
 BEACON_BIN="$FULL_CLEANUP_BEACON" \
@@ -91,6 +100,7 @@ UPDATER_LABEL=com.test.beacon.updater \
 S3_FORWARDER_LABEL=com.test.beacon.s3 \
 GCS_FORWARDER_LABEL=com.test.beacon.gcs \
 FALCON_FORWARDER_LABEL=com.test.beacon.falcon \
+NETD_LABEL=com.test.beacon.netd \
 RUNTIME_DIR="$FULL_CLEANUP_RUNTIME" \
 SYSTEM_CONFIG_DIR="$FULL_CLEANUP_CONFIG" \
 OPT_BEACON_DIR="$FULL_CLEANUP_OPT" \
@@ -107,7 +117,11 @@ if [ "$(cat "$FULL_CLEANUP_RECEIPT")" != "ai.asymptote.beacon.endpoint" ]; then
   echo "full cleanup should forget only the known Beacon package receipt" >&2
   exit 1
 fi
-for label in com.test.beacon.collector com.test.beacon.updater com.test.beacon.s3 com.test.beacon.gcs com.test.beacon.falcon; do
+if [ "$(cat "$FULL_CLEANUP_PROXY_ARGS")" != "endpoint proxy disable --system" ]; then
+  echo "full cleanup should turn off beacon-netd when uninstall left its state" >&2
+  exit 1
+fi
+for label in com.test.beacon.netd com.test.beacon.collector com.test.beacon.updater com.test.beacon.s3 com.test.beacon.gcs com.test.beacon.falcon; do
   if ! grep -qx "bootout system/$label" "$FULL_CLEANUP_LAUNCHCTL_LOG"; then
     echo "full cleanup should boot out $label" >&2
     exit 1
@@ -201,6 +215,7 @@ printf '%s\n' secret-prompt >"$FULL_CLEANUP_LOCAL_RUNTIME/runtime.jsonl"
 PATH="$FULL_CLEANUP_USER_BIN:$FULL_CLEANUP_BIN:$PATH" \
 FULL_CLEANUP_HOME="$FULL_CLEANUP_LOCAL_HOME" \
 FULL_CLEANUP_ARGS="$FULL_CLEANUP_ARGS" \
+FULL_CLEANUP_PROXY_ARGS="$FULL_CLEANUP_PROXY_ARGS" \
 FULL_CLEANUP_RECEIPT="$FULL_CLEANUP_RECEIPT" \
 BEACON_BIN="$FULL_CLEANUP_BEACON" \
 COLLECTOR_LABEL=com.test.local.beacon.collector \
@@ -220,6 +235,10 @@ if grep -q -e OTEL_EXPORTER_OTLP_ENDPOINT -e CLAUDE_CODE_ENABLE_TELEMETRY -e OTE
 fi
 if [ "$(cat "$FULL_CLEANUP_ARGS")" != "endpoint uninstall --system" ]; then
   echo "full cleanup without BEACON_KEEP_LOGS should run a plain endpoint uninstall, got: $(cat "$FULL_CLEANUP_ARGS")" >&2
+  exit 1
+fi
+if [ "$(wc -l <"$FULL_CLEANUP_PROXY_ARGS" | tr -d ' ')" != 1 ]; then
+  echo "full cleanup should not run beacon-netd disable where beacon-netd left no state" >&2
   exit 1
 fi
 if [ -e "$FULL_CLEANUP_LOCAL_RUNTIME" ]; then
@@ -245,7 +264,11 @@ cat >"$PKG_TEST_ROOT/vector" <<'STUB'
 #!/bin/sh
 echo vector
 STUB
-chmod +x "$PKG_TEST_ROOT/cli/beacon/beacon" "$PKG_TEST_ROOT/collector-builder/dist/beacon-otelcol/darwin_arm64/beacon-otelcol" "$PKG_TEST_ROOT/vector"
+cat >"$PKG_TEST_ROOT/beacon-netd" <<'STUB'
+#!/bin/sh
+echo beacon-netd
+STUB
+chmod +x "$PKG_TEST_ROOT/cli/beacon/beacon" "$PKG_TEST_ROOT/collector-builder/dist/beacon-otelcol/darwin_arm64/beacon-otelcol" "$PKG_TEST_ROOT/vector" "$PKG_TEST_ROOT/beacon-netd"
 cat >"$PKG_TEST_BIN/git" <<'STUB'
 #!/bin/sh
 echo test-version
@@ -285,14 +308,19 @@ OUT_DIR="$PKG_TEST_OUT" \
 BEACON_BIN="$PKG_TEST_ROOT/cli/beacon/beacon" \
 BEACON_COLLECTOR="$PKG_TEST_ROOT/collector-builder/dist/beacon-otelcol/darwin_arm64/beacon-otelcol" \
 BEACON_VECTOR_BIN="$PKG_TEST_ROOT/vector" \
+BEACON_NETD_BIN="$PKG_TEST_ROOT/beacon-netd" \
 BEACON_APP_SIGN_IDENTITY="Developer ID Application: Example Corp (TEAMID)" \
 PKG_SIGN_IDENTITY="Developer ID Installer: Example Corp (TEAMID)" \
 PKG_TEST_LOG="$PKG_TEST_LOG" \
 PKG_CODESIGN_LOG="$PKG_CODESIGN_LOG" \
 "$PKG_BUILD_SCRIPT" >/dev/null
 
-if [ "$(wc -l < "$PKG_CODESIGN_LOG" | tr -d ' ')" != "3" ]; then
-  echo "expected codesign to sign beacon, beacon-otelcol, and vector" >&2
+if [ "$(wc -l < "$PKG_CODESIGN_LOG" | tr -d ' ')" != "4" ]; then
+  echo "expected codesign to sign beacon, beacon-otelcol, vector, and beacon-netd" >&2
+  exit 1
+fi
+if ! grep -q '/opt/beacon/bin/beacon-netd' "$PKG_CODESIGN_LOG"; then
+  echo "expected codesign to sign /opt/beacon/bin/beacon-netd" >&2
   exit 1
 fi
 if ! grep -q -- '--options runtime' "$PKG_CODESIGN_LOG"; then
@@ -388,6 +416,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     *=*)
+      [ -z "${SUDO_ENV_LOG:-}" ] || printf '%s\n' "$1" >>"$SUDO_ENV_LOG"
       shift
       ;;
     *)
@@ -404,7 +433,14 @@ FAKE_HOME="$FAKE_HOME" \
 BEACON_HOOK_HARNESSES="cursor,factory" \
 BEACON_HOOK_LEVEL="user" \
 STUB_LOG="$STUB_LOG" \
+SUDO_ENV_LOG="$TMP_DIR/cursor-hooks-sudo-env" \
 "$ROOT_DIR/packaging/macos/jamf/scripts/install-cursor-hooks.sh"
+
+# The console-user run is marked internal, so the CLI's telemetry notice stays out of the policy log.
+if ! grep -qx 'BEACON_INTERNAL_CHILD=1' "$TMP_DIR/cursor-hooks-sudo-env"; then
+  echo "install-cursor-hooks.sh does not mark its console-user run BEACON_INTERNAL_CHILD=1" >&2
+  exit 1
+fi
 
 HOOK_ARGS="$(cat "$STUB_LOG")"
 case "$HOOK_ARGS" in
@@ -430,7 +466,7 @@ esac
 
 # BEACON_SESSION_SYNC turns the scheduled session sync on or off from MDM; unset keeps the
 # endpoint's own setting, so no flag is passed (the cases above).
-for value in 1 0; do
+for value in 1 True TRUE 0 False FALSE; do
   BEACON_BIN="$STUB_BIN" \
   BEACON_COLLECTOR="/tmp/beacon-otelcol" \
   BEACON_SESSION_SYNC="$value" \
@@ -438,8 +474,8 @@ for value in 1 0; do
   "$INSTALL_SCRIPT"
 
   case "$value" in
-    1) want_flag="--session-sync" ;;
-    0) want_flag="--no-session-sync" ;;
+    1|True|TRUE) want_flag="--session-sync" ;;
+    0|False|FALSE) want_flag="--no-session-sync" ;;
   esac
   INSTALL_ARGS="$(cat "$STUB_LOG")"
   case "$INSTALL_ARGS" in
@@ -450,6 +486,23 @@ for value in 1 0; do
       ;;
   esac
 done
+
+# Every package boolean accepts mixed case, including the two forwarding TLS switches and no-start.
+BEACON_BIN="$STUB_BIN" \
+BEACON_COLLECTOR="/tmp/beacon-otelcol" \
+BEACON_SPLUNK_INSECURE_SKIP_VERIFY="yEs" \
+BEACON_FALCON_INSECURE_SKIP_VERIFY="TrUe" \
+BEACON_NO_START="True" \
+STUB_LOG="$STUB_LOG" \
+"$INSTALL_SCRIPT"
+INSTALL_ARGS="$(cat "$STUB_LOG")"
+case "$INSTALL_ARGS" in
+  *" --splunk-insecure-skip-verify"*" --falcon-insecure-skip-verify"*" --no-start") ;;
+  *)
+    echo "mixed-case package booleans did not reach endpoint install: $INSTALL_ARGS" >&2
+    exit 1
+    ;;
+esac
 
 # BEACON_LOG_ACCESS and BEACON_DASHBOARD pass straight through as --log-access and --dashboard;
 # unset passes nothing and keeps the endpoint's own setting (the cases above).
@@ -683,6 +736,11 @@ if ! grep -q 'sinks.falcon_hec' "$FORWARDER_BASE/falcon-vector.toml"; then
   echo "Falcon Vector config missing sink" >&2
   exit 1
 fi
+if ! grep -Fq 'inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]' "$FORWARDER_BASE/falcon-vector.toml" \
+  || ! grep -Fq 'route.marked = '\''contains(string!(.message), "\"repeat\"")'\''' "$FORWARDER_BASE/falcon-vector.toml"; then
+  echo "Falcon Vector config missing report-once repeat filter" >&2
+  exit 1
+fi
 if ! grep -q 'RunAtLoad' "$LAUNCHDAEMONS_DIR/com.beacon.endpoint.falcon-forwarder.plist"; then
   echo "Falcon Vector plist missing RunAtLoad" >&2
   exit 1
@@ -774,6 +832,11 @@ if ! grep -q "<string>$BEACON_FORWARDER_LOG_DIR/com.beacon.endpoint.s3-forwarder
 fi
 if ! grep -q 'sinks.beacon_runtime_s3' "$S3_FORWARDER_BASE/s3-vector.toml"; then
   echo "S3 Vector config missing sink" >&2
+  exit 1
+fi
+if ! grep -Fq 'inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]' "$S3_FORWARDER_BASE/s3-vector.toml" \
+  || ! grep -Fq 'route.marked = '\''contains(string!(.message), "\"repeat\"")'\''' "$S3_FORWARDER_BASE/s3-vector.toml"; then
+  echo "S3 Vector config missing report-once repeat filter" >&2
   exit 1
 fi
 if ! grep -q 'sinks.beacon_inventory_s3' "$S3_FORWARDER_BASE/s3-vector.toml"; then
@@ -948,6 +1011,8 @@ for expected in \
   'read_from = "beginning"' \
   'filename_extension = "jsonl"' \
   'filename_append_uuid = true' \
+  'inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]' \
+  'route.marked = '\''contains(string!(.message), "\"repeat\"")'\''' \
   '[sinks.beacon_runtime_gcs.healthcheck]' \
   '[sinks.beacon_inventory_gcs.healthcheck]' \
   'enabled = false'
@@ -1337,6 +1402,10 @@ if ! grep -qx "sudo -u hookuser mkdir -p $REPAIR_HOOKS_HOME/.beacon/endpoint/hoo
   echo "repair-hooks should create the hook directory as the console user and install hooks there" >&2
   exit 1
 fi
+if ! grep -q "^sudo -u hookuser HOME=$REPAIR_HOOKS_HOME BEACON_INTERNAL_CHILD=1 .*endpoint hooks install" "$REPAIR_HOOKS_CALLS"; then
+  echo "repair-hooks should mark its console-user hook install BEACON_INTERNAL_CHILD=1" >&2
+  exit 1
+fi
 # On a restricted endpoint (the marker beside the log) the script must leave the log's
 # root:beacon-log ownership and 0640 mode alone, grant nobody anything, and revoke the per-user
 # grants an earlier shared-mode run left on the log and its lock.
@@ -1492,13 +1561,22 @@ for expected in \
   'endpoint inventory install-daemon --system' \
   'endpoint sessions install-daemon --system' \
   'endpoint asymptote reconcile --system' \
-  'endpoint sentinel forwarder reconcile --system'
+  'endpoint sentinel forwarder reconcile --system' \
+  'endpoint proxy reconcile --system'
 do
   if ! grep -qxF "$expected" "$POSTINSTALL_BEACON_LOG"; then
     echo "postinstall should run: $expected" >&2
     exit 1
   fi
 done
+
+# beacon-netd stays loaded through an upgrade: launchd holds the port every account's proxy
+# settings point at only while its job is loaded, so preinstall must never boot it out.
+if grep -q 'com.beacon.endpoint.netd' "$ROOT_DIR/packaging/macos/scripts/preinstall" &&
+  grep -v '^[[:space:]]*#' "$ROOT_DIR/packaging/macos/scripts/preinstall" | grep -q 'com.beacon.endpoint.netd'; then
+  echo "preinstall must not boot out beacon-netd" >&2
+  exit 1
+fi
 
 # A forwarder that never comes back fails the install loudly instead of leaving it stopped.
 rm -rf "$POSTINSTALL_STATE" "$POSTINSTALL_DAEMONS"/*.plist

@@ -19,17 +19,18 @@ var cloudDevinCmd = &cobra.Command{
 }
 
 var devinPullOpts struct {
-	org        string
-	baseURL    string
-	state      string
-	logPath    string
-	print      bool
-	watch      bool
-	fullResync bool
-	interval   time.Duration
-	noUpload   bool
-	userMode   bool
-	systemMode bool
+	org         string
+	baseURL     string
+	state       string
+	logPath     string
+	print       bool
+	watch       bool
+	fullResync  bool
+	interval    time.Duration
+	noUpload    bool
+	userMode    bool
+	systemMode  bool
+	rotateBytes int64
 }
 
 var cloudDevinPullCmd = &cobra.Command{
@@ -43,6 +44,10 @@ centralized run captures every user's cloud sessions — no per-user or
 per-sandbox setup. Set DEVIN_API_KEY (the service key) and DEVIN_ORG_ID
 (or --org). When BEACON_CLOUD_GCS_* are set, each session's snapshot is also
 uploaded to GCS, matching the layout used by the in-sandbox hook providers.
+
+Like every sync, a pull stops writing the local runtime log before rotation would
+move what it wrote out of the local view, and the next pull writes the rest; it
+still uploads every session's snapshot, and a stop alone is not a failure.
 
 This command reaches the Devin API over the network; it is explicit and opt-in.`,
 	SilenceUsage: true,
@@ -65,6 +70,7 @@ func init() {
 	f.BoolVar(&devinPullOpts.noUpload, "no-upload", false, "Never upload to GCS even when BEACON_CLOUD_GCS_* is set")
 	f.BoolVar(&devinPullOpts.userMode, "user", true, "Use per-user endpoint log paths")
 	f.BoolVar(&devinPullOpts.systemMode, "system", false, "Use system endpoint log paths")
+	addSyncRotateBytesFlag(f, &devinPullOpts.rotateBytes)
 }
 
 func runCloudDevinPull(cmd *cobra.Command, args []string) error {
@@ -79,6 +85,9 @@ func runCloudDevinPull(cmd *cobra.Command, args []string) error {
 	if org == "" {
 		return fmt.Errorf("--org or DEVIN_ORG_ID is required")
 	}
+	if err := checkSyncRotateBytes(devinPullOpts.rotateBytes); err != nil {
+		return err
+	}
 
 	client := devincloud.New(org, apiKey, devincloud.WithBaseURL(devinPullOpts.baseURL))
 
@@ -90,6 +99,7 @@ func runCloudDevinPull(cmd *cobra.Command, args []string) error {
 		UserMode:     userMode,
 		UploadPrefix: devincloud.GCSPrefixFromEnv(),
 		ForceRefresh: devinPullOpts.fullResync,
+		RotateBytes:  devinPullOpts.rotateBytes,
 	}
 	// --print is a dry run: do not read or write dedup state (so every event is
 	// shown on each run) and do not resolve a log path to write to.
@@ -119,9 +129,13 @@ func runCloudDevinPull(cmd *cobra.Command, args []string) error {
 	}
 
 	sum, err := devincloud.PullOnce(ctx, client, opts)
-	if err != nil {
+	if err != nil && !onlyStopped(err) {
 		return err
 	}
+	// A pull that stopped writing the local log at its view has done what it could: what it
+	// wrote is in view, every snapshot it owed is uploaded when it uploads, and the next pull
+	// writes the rest. The summary says so, as the install backfill's does (onlyStopped), and it
+	// is not a failure.
 	reportDevinSweep(cmd, sum)
 	return nil
 }
@@ -133,7 +147,7 @@ func watchDevin(ctx context.Context, cmd *cobra.Command, client *devincloud.Clie
 	}
 	for {
 		sum, err := devincloud.PullOnce(ctx, client, opts)
-		if err != nil {
+		if err != nil && !onlyStopped(err) {
 			fmt.Fprintf(cmd.ErrOrStderr(), "devin pull error: %v\n", err)
 		} else {
 			reportDevinSweep(cmd, sum)
@@ -152,13 +166,11 @@ func reportDevinSweep(cmd *cobra.Command, sum devincloud.Summary) {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "devin pull: %d sessions, %d changed, %d events, %d uploaded, %d errors\n",
 		sum.Sessions, sum.SessionsChanged, sum.EventsEmitted, sum.Uploaded, sum.Errors)
+	reportSyncRetention(cmd.OutOrStdout(), sum.Retention)
 }
 
 func endpointDevinUserMode() bool {
-	if devinPullOpts.systemMode {
-		return false
-	}
-	return devinPullOpts.userMode
+	return flagsUserMode(devinPullOpts.userMode, devinPullOpts.systemMode)
 }
 
 // resolveDevinStatePath always returns a non-empty path so dedup state is

@@ -9,8 +9,7 @@ Use this integration to capture telemetry from **autonomous Devin Cloud agents**
 (sessions at [app.devin.ai](https://app.devin.ai)) for every user in your
 organization, using the Beacon CLI. Unlike the [Devin CLI](/runtimes/devin) and
 [Devin Desktop](/runtimes/devin-desktop) integrations, which capture telemetry
-through local hooks, the autonomous Devin Cloud agent does not run the Devin
-hook engine. Beacon instead pulls session activity from the Devin
+through local hooks, this integration pulls session activity from the Devin
 **organization API** with a single command you run centrally.
 
 <Info>
@@ -48,16 +47,79 @@ Beacon uses the Devin session id as the `run_id` and the Devin user id as
 `run.actor`, so cloud sessions are attributable per end-user.
 
 <Note>
-  Telemetry from the autonomous Devin Cloud agent is **message-level**: session
-  lifecycle, submitted prompts, Devin's responses, status, pull requests, and
-  ACU usage. The Devin API does not expose structured per-tool, per-command, or
-  per-file events for autonomous sessions, so command- and file-level detail is
-  not available through this path. For command and file telemetry, use the
-  [Devin CLI](/runtimes/devin) or [Devin Desktop](/runtimes/devin-desktop) hook
-  integrations.
+  Beacon offers two deployment paths for Devin Cloud telemetry. Choose one per
+  destination (or send them to separate prefixes/logs, since `beacon cloud devin pull`
+  does not deduplicate against plugin hook events and writing both to the same
+  log duplicates `session.started`, `prompt.submitted`, and `session.ended`):
+
+  - **In-sandbox plugin ([Devin Cloud plugin](#in-sandbox-tool-and-file-telemetry-devin-cloud-plugin)):**
+    Captures live `SessionStart`, `PreToolUse`, `PostToolUse` (with command
+    output, exit codes, file reads, edits, and diffs), `PermissionRequest`,
+    `Stop`, and `UserPromptSubmit`/`SessionEnd` (where Devin fires them) inside
+    Devin Cloud VMs and uploads via Beacon's cloud shuttle to GCS, S3, or Beacon
+    Cloud.
+  - **Central API pull (`beacon cloud devin pull`, below):**
+    Requires zero per-VM setup and captures org-wide **message-level** telemetry
+    from the Devin v3 API: session lifecycle, submitted prompts, Devin's
+    responses, status, pull requests, and ACU usage. The Devin API does not
+    expose structured per-tool, per-command, or per-file events.
 </Note>
 
-## Prerequisites
+## In-sandbox tool and file telemetry (Devin Cloud plugin)
+
+Devin Cloud VMs execute hooks from Personal-, Organization-, and Enterprise-scoped
+Devin plugins. Beacon ships a ready-to-install plugin at
+`plugins/devin-cloud-beacon` (or generate a version-pinned bundle locally with
+`beacon cloud devin write-plugin`):
+
+```bash title="Install the Devin Cloud Beacon plugin"
+devin plugins install asymptote-labs/agent-beacon#plugins/devin-cloud-beacon
+```
+
+Or write a self-contained plugin directory pinned to a specific release for
+Organization or Enterprise upload in Devin (**Customize → Plugins**):
+
+```bash title="Generate a version-pinned Devin Cloud plugin bundle"
+beacon cloud devin write-plugin --dir ./beacon-devin-cloud --version v1.4.0
+```
+
+Add `BEACON_ORIGIN=cloud` and your destination secrets in Devin Cloud
+(**Organization** or **Repository** secrets — the same destination variables
+`beacon cloud gcs setup` or `beacon cloud s3 setup` print, or your Beacon Cloud
+device key):
+
+- **Required in Devin Cloud secrets:** `BEACON_ORIGIN=cloud`
+- **GCS:** `BEACON_CLOUD_UPLOAD=gcs`, `BEACON_CLOUD_GCS_BUCKET`,
+  `BEACON_CLOUD_GCS_PREFIX`, `BEACON_CLOUD_GCS_CREDENTIALS_B64`
+- **S3:** `BEACON_CLOUD_UPLOAD=s3`, `BEACON_CLOUD_S3_BUCKET`,
+  `BEACON_CLOUD_S3_PREFIX`, `BEACON_CLOUD_S3_REGION`, `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`
+- **Beacon Cloud:** `BEACON_CLOUD_UPLOAD=asymptote`,
+  `BEACON_CLOUD_INGEST_URL`, `BEACON_CLOUD_DEVICE_KEY`
+- **Optional:** `BEACON_VERSION=v1.4.0` to pin the `beacon-hooks` release
+  bootstrapped into `/tmp/beacon/bin/beacon-hooks` (when unset, the checked-in
+  plugin resolves the latest published release tag once).
+
+To pre-install `/tmp/beacon/bin/beacon-hooks` during Devin Machine Setup (zero
+first-hook download latency, and compatible with egress-restricted VMs), run:
+
+```bash title="Print Devin Machine Setup script"
+beacon cloud devin print-setup --version v1.4.0
+```
+
+<Tip>
+  Devin Cloud VMs inject Organization and Repository secrets at runtime into
+  `/opt/.devin/.devin_secrets.sh` (which bash sources via `BASH_ENV`, not POSIX
+  `sh`) and record the cloud session id in `/opt/.devin/devin_id`. The plugin
+  wrapper loads `/opt/.devin/.devin_secrets.sh` and links `run_id` to
+  `/opt/.devin/devin_id` automatically when those user-owned VM files are
+  present. Because it still requires `BEACON_ORIGIN=cloud` alongside an upload
+  destination, local workstations — even ones with `BEACON_CLOUD_*` variables
+  exported — exit `0` immediately without downloading anything or uploading
+  local sessions.
+</Tip>
+
+## API pull prerequisites
 
 - Beacon CLI `v0.0.67` or later.
 - A Devin **organization service key** (`cog_` prefix) and your **organization
@@ -147,6 +209,13 @@ skipped. Use `--full-resync` to re-fetch and re-upload every session (for a
 backfill, or after enabling GCS on an existing runner). `--org` overrides `DEVIN_ORG_ID`, `--no-upload` keeps
 the run local even when the `BEACON_CLOUD_GCS_*` variables are set, and `--base-url` points at another Devin API host.
 
+A first pull of a large org can hold more than the local view of the runtime log
+(its newest ~60 MiB). Like every session sync, the pull then stops writing the
+local log before rotation would move its own events out of that view, and the
+next pull writes the rest. It still uploads every changed session's snapshot,
+says in its summary that it stopped, and exits successfully. `--rotate-bytes`
+raises the rotation size for this run so more fits in one pull.
+
 <Tip>
   For unattended capture, run the `--watch` command under a process supervisor
   (systemd, launchd, or a container) or invoke `beacon cloud devin pull` from a
@@ -178,9 +247,13 @@ vendor=beacon
 product=endpoint-agent
 schema_version=1.0
 origin=cloud
-harness.name=devin
+harness.name=devin_cloud
 run.provider=devin_cloud
 ```
+
+Releases before this one wrote `harness.name=devin`, which is also what older
+Devin CLI hooks wrote; Beacon now reads `devin` as Devin CLI (`devin-cli`), so
+Devin Cloud events carry their own name.
 
 ## Forward to a SIEM
 

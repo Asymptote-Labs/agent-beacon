@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { gzipSync, deflateSync, brotliCompressSync } from 'node:zlib';
-import { captureRequestBody, decodeBytes, MAX_BODY_CHARS } from '../../src/interceptor/request-body.js';
+import { captureRequestBody, captureXhrRequestBody, decodeBytes, MAX_BODY_CHARS } from '../../src/interceptor/request-body.js';
 
 const BODY = JSON.stringify({ prompt: 'What is the capital of France? Café ☕', model: 'claude-opus-5-5' });
 const URL = 'https://claude.ai/api/organizations/o/chat_conversations/c/completion';
@@ -94,5 +94,28 @@ describe('decodeBytes', () => {
 
   it('gives null for an uncompressed string over the limit', async () => {
     expect(await captureRequestBody(URL, { method: 'POST', body: 'a'.repeat(MAX_BODY_CHARS + 1) })).toBeNull();
+  });
+});
+
+describe('captureXhrRequestBody', () => {
+  it('reads the form bodies Gemini sends', async () => {
+    const form = new URLSearchParams({ 'f.req': JSON.stringify([null, '[["hi"]]']), at: 'secret' }).toString();
+    expect(await captureXhrRequestBody(form)).toBe(form);
+    expect(await captureXhrRequestBody(new URLSearchParams({ count: '0' }))).toBe('count=0');
+  });
+
+  it('reads string, bytes and Blob bodies', async () => {
+    const bytes = new TextEncoder().encode('count=0');
+    expect(await captureXhrRequestBody('count=0')).toBe('count=0');
+    expect(await captureXhrRequestBody(bytes)).toBe('count=0');
+    expect(await captureXhrRequestBody(bytes.buffer.slice(0))).toBe('count=0');
+    expect(await captureXhrRequestBody(new Blob(['count=0']))).toBe('count=0');
+  });
+
+  it('serializes textual FormData fields and gives null for no body', async () => {
+    const form = new FormData();
+    form.set('req0___data__', '[null]');
+    expect(await captureXhrRequestBody(form)).toBe('req0___data__=%5Bnull%5D');
+    expect(await captureXhrRequestBody(null)).toBeNull();
   });
 });

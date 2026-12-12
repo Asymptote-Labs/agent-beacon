@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,12 +14,14 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/auth"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/onboarding"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/spf13/cobra"
@@ -214,7 +217,8 @@ func otlpForwardFlags(forward *endpointconfig.OTLPForward) string {
 var errSetupCancelled = fmt.Errorf("setup cancelled; nothing was installed. Run `beacon endpoint install` again when you are ready, or set %s=0 to install without the guided setup", onboardingEnvEnabled)
 
 func runEndpointInstall(cmd *cobra.Command, args []string) error {
-	selection, err := resolveEndpointTargets(endpointOpts.harnesses, harness.DiscoverAll())
+	discovered := harness.DiscoverAll()
+	selection, err := resolveEndpointTargets(endpointOpts.harnesses, discovered)
 	if err != nil {
 		return err
 	}
@@ -232,10 +236,19 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if _, err := dashboardSwitchOption(); err != nil {
 		return err
 	}
+	if err := validateInstallEmailFlag(); err != nil {
+		return err
+	}
+	if _, err := asymptoteobserve.NormalizeMetadataHash(connectOpts.metadataHash); err != nil {
+		return fmt.Errorf("--metadata-hash: %w", err)
+	}
 	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr())
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedInstallActions(false, serviceKind, selection.OTLP, selection.Hooks))
 	}
+	installEvents := startInstallTelemetry(discovered)
+	// Before the wizard, which loads the profile this records the email in.
+	submitInstallEmail(cmd.ErrOrStderr())
 	// Asked once, on an interactive install, before anything is written to disk. Every
 	// non-interactive path (package postinstall, MDM, CI) is gated out inside.
 	onboarded, err := maybeRunOnboarding(cmd)
@@ -248,6 +261,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	// Confirming Beacon Cloud connects this endpoint; --connect does the same for
 	// the paths the wizard did not own.
 	connectAfterInstall := onboarded.Connect || endpointOpts.connect
+	if !connectAfterInstall && connectOpts.metadataHash != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "beacon: --metadata-hash applies to Beacon Cloud forwarding, which this install does not connect; pass it to `beacon endpoint connect`.")
+	}
 	// A wizard install that connects to Beacon Cloud closes on a short summary (cloudSummary)
 	// instead of the paths and per-runtime lines below, which are for operators and scripts.
 	// Warnings still go to stderr. With nothing else said, the install, the backfill and the
@@ -286,27 +302,35 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportLogAccess(details, result)
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
+	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installHookTargetsFromEndpointInstall(details, cmd.ErrOrStderr(), selection.Hooks)
 	refreshAgentSkills(cmd.ErrOrStderr())
 	installAgentSkillsFromOnboarding(cmd, onboarded)
 	// Read recent history from the agents' own session stores so the dashboard has sessions
 	// in it before any agent runs again. Local only, bounded, and never a reason to fail the
 	// install; a connect below ships what it wrote rather than sweeping again.
-	backfilled := false
+	var backfill *endpointBackfillResult
 	if endpointBackfillEnabled() {
 		backfillOut := cmd.OutOrStdout()
 		if summary != nil {
 			backfillOut = &summary.backfill
 		}
-		reportEndpointBackfill(backfillOut, runEndpointBackfill(result.LogPath, endpointUserMode()))
-		backfilled = true
+		swept := runEndpointBackfill(result.LogPath, endpointUserMode())
+		reportEndpointBackfill(backfillOut, swept)
+		backfill = &swept
 	} else {
 		recordSkippedBackfill(cmd.ErrOrStderr(), endpointUserMode())
 	}
-	finishCloudSetup(cmd, onboarded, connectAfterInstall, summary, func() error {
-		return connectEndpointFor(cmd, endpointUserMode(), result.LogPath, backfilled, summary)
+	connected := finishCloudSetup(cmd, onboarded, connectAfterInstall, summary, func() error {
+		return connectEndpointFor(cmd, endpointUserMode(), result.LogPath, backfill != nil, summary)
 	})
+	if backfill != nil {
+		// After the connect, which decides whether these sessions stay local.
+		recordLocalTraces(telemetry.TraceSourceBackfill, endpointUserMode(), *backfill)
+	}
+	installEvents.completed(selection, backfill, connected)
 	return nil
 }
 
@@ -337,15 +361,16 @@ var onboardingOpenDashboard = auth.OpenBrowser
 // finishCloudSetup connects the endpoint when the wizard or --connect asked for it, and then
 // registers Beacon Cloud MCP when the wizard kept it selected. MCP is registered only once the
 // endpoint forwards to Beacon Cloud, since there is nothing for it to search otherwise. summary is
-// non-nil when the install closes on the wizard's short summary; connect fills it in.
-func finishCloudSetup(cmd *cobra.Command, onboarded onboardingOutcome, connectAfterInstall bool, summary *cloudSummary, connect func() error) {
+// non-nil when the install closes on the wizard's short summary; connect fills it in. It reports
+// whether connect ran and succeeded.
+func finishCloudSetup(cmd *cobra.Command, onboarded onboardingOutcome, connectAfterInstall bool, summary *cloudSummary, connect func() error) bool {
 	if !connectAfterInstall {
 		if onboarded.ConnectCloudMCP {
 			// An endpoint that was already connected keeps its device key and is not
 			// re-enrolled, but the person still asked for Beacon Cloud MCP.
 			connectCloudMCPFromOnboarding(cmd, false)
 		}
-		return
+		return false
 	}
 	// The install is complete and stands on its own; a failed connect is reported with the
 	// retry command rather than turning a working install into an error.
@@ -360,7 +385,7 @@ func finishCloudSetup(cmd *cobra.Command, onboarded onboardingOutcome, connectAf
 		if onboarded.ConnectCloudMCP {
 			fmt.Fprintln(cmd.ErrOrStderr(), "beacon: Beacon Cloud MCP was not registered either; run `beacon mcp connect` once the endpoint is connected.")
 		}
-		return
+		return false
 	}
 	recordDestinationAsymptote(cmd)
 	if summary != nil {
@@ -368,9 +393,10 @@ func finishCloudSetup(cmd *cobra.Command, onboarded onboardingOutcome, connectAf
 	}
 	if onboarded.ConnectCloudMCP {
 		connectCloudMCPFromOnboarding(cmd, summary != nil)
-		return
+		return true
 	}
 	suggestMCPConnect(out, onboarded.Connect)
+	return true
 }
 
 // showDashboard names the hosted dashboard and opens it, since that is where someone who just
@@ -412,61 +438,136 @@ func suggestMCPConnect(out io.Writer, chosenInWizard bool) {
 func runEndpointStatus(cmd *cobra.Command, args []string) error {
 	status := lifecycle.GetStatus(endpointUserMode(), endpointOpts.logPath)
 	if endpointOpts.jsonOutput {
-		return json.NewEncoder(os.Stdout).Encode(status)
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			lifecycle.Status
+			Enforcement bool `json:"enforcement"`
+		}{status, enforcementOn()})
 	}
-	fmt.Printf("Beacon Endpoint Agent %s\n", status.Version)
-	fmt.Printf("Config: %s\n", status.ConfigPath)
-	fmt.Printf("Runtime log: %s\n", status.LogPath)
+	return writeEndpointStatus(os.Stdout, status)
+}
+
+func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
+	fmt.Fprintf(w, "Beacon Endpoint Agent %s\n", status.Version)
+	if statusHasUnknown(status) {
+		fmt.Fprintln(w, unknownStatusHint(endpointUserMode()))
+	}
+	fmt.Fprintf(w, "Config: %s\n", status.ConfigPath)
+	fmt.Fprintf(w, "Runtime log: %s\n", status.LogPath)
 	if status.RuntimeLog.Warning != "" {
-		fmt.Printf("Runtime log source: %s\n", status.RuntimeLog.Warning)
+		fmt.Fprintf(w, "Runtime log source: %s\n", status.RuntimeLog.Warning)
 	}
-	fmt.Printf("Collector: grpc=%t http=%t", status.Collector.GRPCReady, status.Collector.HTTPReady)
+	fmt.Fprintf(w, "Collector: grpc=%t http=%t", status.Collector.GRPCReady, status.Collector.HTTPReady)
 	if status.Collector.Message != "" {
-		fmt.Printf(" (%s)", status.Collector.Message)
+		fmt.Fprintf(w, " (%s)", status.Collector.Message)
 	}
-	fmt.Println()
-	fmt.Printf("Service: loaded=%t running=%t", status.Service.Loaded, status.Service.Running)
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Service: %s", loadedRunning(status.Service))
 	if status.Service.Message != "" {
-		fmt.Printf(" (%s)", status.Service.Message)
+		fmt.Fprintf(w, " (%s)", status.Service.Message)
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 	for _, h := range status.Harnesses {
 		if h.Detected {
-			fmt.Printf("Harness: %s %s telemetry=%s\n", h.DisplayName, h.Version, h.TelemetryStatus)
+			fmt.Fprintf(w, "Harness: %s %s telemetry=%s\n", h.DisplayName, h.Version, h.TelemetryStatus)
 		}
 	}
 	for _, check := range status.Diagnostics {
 		if check.Status != "ok" {
-			fmt.Printf("Diagnostic: %s %s (%s)\n", check.Name, check.Status, check.Message)
+			fmt.Fprintf(w, "Diagnostic: %s %s (%s)\n", check.Name, check.Status, check.Message)
+			if action := strings.TrimSpace(check.Action); action != "" {
+				fmt.Fprintf(w, "  -> %s\n", action)
+			}
 		}
 	}
 	if status.LogAccess != "" {
-		fmt.Printf("Runtime log access: %s\n", status.LogAccess)
+		fmt.Fprintf(w, "Runtime log access: %s\n", status.LogAccess)
 	}
-	fmt.Println(dashboardStatusLine(status))
+	fmt.Fprintln(w, dashboardStatusLine(status))
 	switch {
 	case status.LastEvent != "":
-		fmt.Println("Last event: present")
+		fmt.Fprintln(w, "Last event: present")
 	case status.LogAccess == asymptoteobserve.LogAccessRestricted && !readable(status.LogPath):
 		// A restricted log is unreadable to an account outside its readers group, which is not the
 		// same as empty.
-		fmt.Printf("Last event: unknown (this account cannot read the restricted log; run %s)\n", elevatedRunHint())
+		fmt.Fprintf(w, "Last event: unknown (this account cannot read the restricted log; run %s)\n", elevatedRunHint())
 	default:
-		fmt.Println("Last event: none")
+		fmt.Fprintln(w, "Last event: none")
 	}
 	for _, forwarder := range status.ScriptForwarders {
-		fmt.Println(scriptForwarderStatusLine(forwarder))
+		fmt.Fprintln(w, scriptForwarderStatusLine(forwarder))
 	}
 	if status.SentinelForwarder != nil {
-		fmt.Println(sentinelForwarderStatusLine(*status.SentinelForwarder))
+		fmt.Fprintln(w, sentinelForwarderStatusLine(*status.SentinelForwarder))
+	}
+	if status.Netd != nil {
+		fmt.Fprintln(w, netdStatusLine(*status.Netd))
 	}
 	otherForwarders := len(status.ScriptForwarders) > 0 || status.SentinelForwarder != nil
 	if line := cloudStatusLine(status.ManagedIngest, endpointUserMode(), otherForwarders); line != "" {
-		fmt.Println(line)
+		fmt.Fprintln(w, line)
 	}
-	fmt.Println(inventoryHeartbeatStatusLine(status.InventoryHeartbeat))
-	fmt.Println(sessionSyncStatusLine(status.SessionSync))
+	if line := enforcementStatusLine(); line != "" {
+		fmt.Fprintln(w, line)
+	}
+	fmt.Fprintln(w, inventoryHeartbeatStatusLine(status.InventoryHeartbeat))
+	fmt.Fprintln(w, sessionSyncStatusLine(status.SessionSync))
+	if hint := statusNextStepHint(status); hint != "" {
+		fmt.Fprintln(w, hint)
+	}
 	return nil
+}
+
+// statusNextStepHint returns a single next-step line when plain-text status shows a problem:
+// `beacon endpoint install` when endpoint config is missing, or `beacon endpoint doctor` when the
+// collector/service is down, a diagnostic is non-ok, or no event has been recorded yet.
+func statusNextStepHint(status lifecycle.Status) string {
+	hasNonOKDiagnostic := false
+	for _, check := range status.Diagnostics {
+		if check.Name == "config" && check.Status == diagnostics.StatusFail {
+			return "Run beacon endpoint install to configure Beacon"
+		}
+		if check.Status != diagnostics.StatusOK && check.Status != diagnostics.StatusUnknown {
+			hasNonOKDiagnostic = true
+		}
+	}
+	collectorDown := !status.Collector.GRPCReady || !status.Collector.HTTPReady
+	serviceDown := !status.Service.Unknown && (!status.Service.Loaded || !status.Service.Running)
+	restrictedUnreadable := status.LogAccess == asymptoteobserve.LogAccessRestricted && !readable(status.LogPath)
+	noLastEvent := status.LastEvent == "" && !restrictedUnreadable
+	if hasNonOKDiagnostic || collectorDown || serviceDown || noLastEvent {
+		return "Run beacon endpoint doctor for details"
+	}
+	return ""
+}
+
+// loadedRunning is a service's state as a status line prints it: "unknown" when this account could
+// not ask, rather than the false the zero values would read as.
+func loadedRunning(st service.Status) string {
+	if st.Unknown {
+		return "unknown"
+	}
+	return fmt.Sprintf("loaded=%t running=%t", st.Loaded, st.Running)
+}
+
+// statusHasUnknown reports whether any part of status could not be read for want of permission.
+func statusHasUnknown(status lifecycle.Status) bool {
+	if status.Service.Unknown || status.ManagedIngest.Unknown || status.ManagedIngest.Forwarder.Unknown {
+		return true
+	}
+	for _, check := range status.Diagnostics {
+		if check.Status == diagnostics.StatusUnknown {
+			return true
+		}
+	}
+	return false
+}
+
+func unknownStatusHint(userMode bool) string {
+	command := "beacon endpoint status"
+	if !userMode {
+		command += " --system"
+	}
+	return fmt.Sprintf("Some checks are unknown because this account cannot read them; run `%s` %s for a full status.", command, elevatedRunHint())
 }
 
 func runEndpointDiscover(cmd *cobra.Command, args []string) error {
@@ -528,12 +629,19 @@ func runEndpointUninstall(cmd *cobra.Command, args []string) error {
 	if err := lifecycle.Uninstall(lifecycle.UninstallOptions{UserMode: endpointUserMode(), LogPath: endpointOpts.logPath, KeepLogs: endpointOpts.keepLogs, KeepConfig: endpointOpts.keepConfig}); err != nil {
 		return err
 	}
+	// Here rather than in lifecycle.Uninstall, which repair runs too: repairing must keep enforcement.
+	if endpointUserMode() {
+		if err := removeUserEnforcement(); err != nil {
+			return fmt.Errorf("removing user-mode enforcement: %w", err)
+		}
+	}
 	fmt.Println("Endpoint service, config, and managed files removed.")
 	return nil
 }
 
 func runEndpointRepair(cmd *cobra.Command, args []string) error {
-	selection, err := resolveEndpointTargets(endpointOpts.harnesses, harness.DiscoverAll())
+	discovered := harness.DiscoverAll()
+	selection, err := resolveEndpointTargets(endpointOpts.harnesses, discovered)
 	if err != nil {
 		return err
 	}
@@ -549,6 +657,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if _, err := dashboardSwitchOption(); err != nil {
+		return err
+	}
+	if err := validateInstallEmailFlag(); err != nil {
 		return err
 	}
 	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr())
@@ -567,7 +678,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportLogAccess(os.Stdout, result)
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
+	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installHookTargetsFromEndpointInstall(os.Stdout, cmd.ErrOrStderr(), selection.Hooks)
 	refreshAgentSkills(cmd.ErrOrStderr())
 	return nil
@@ -582,6 +695,16 @@ func reportSessionSyncJob(out io.Writer, result lifecycle.InstallResult) {
 	case result.SessionSyncJobDetail != "":
 		fmt.Fprintf(out, "Scheduled session sync job not installed: %s\n", result.SessionSyncJobDetail)
 	}
+}
+
+// reportExcerptPlanError warns that install or repair could not write the rules store's excerpt
+// plan, which it never fails for.
+func reportExcerptPlanError(errOut io.Writer, result lifecycle.InstallResult) {
+	if result.ExcerptPlanError == "" {
+		return
+	}
+	fmt.Fprintf(errOut, "warning: %s\n", result.ExcerptPlanError)
+	fmt.Fprintln(errOut, "warning: past the first 4 KB of a prompt, tool description, tool result or command output, Beacon's writers keep only what an older plan, or the plan of the built-in rules, matches; fix the cause and run `beacon endpoint repair`.")
 }
 
 func reportEndpointTargetSelection(cmd *cobra.Command, selection endpointTargetSelection) {
@@ -650,9 +773,15 @@ func installHookTargetsFromEndpointInstall(report, out io.Writer, targets []stri
 	if endpointOpts.logPath != "" {
 		cfg.LogPath = endpointOpts.logPath
 	}
+	install := func(target string) error { return installEndpointHookTargetTo(report, os.Stdout, target, cfg) }
+	if bin, ok := enforcedHookBeacon(context.Background(), out, cfg); ok {
+		install = func(target string) error {
+			return installHooksWithEnterpriseBeacon(context.Background(), bin, cfg, "--harness", target)
+		}
+	}
 	var failed []string
 	for _, target := range targets {
-		if err := installEndpointHookTargetTo(report, os.Stdout, target, cfg); err != nil {
+		if err := install(target); err != nil {
 			failed = append(failed, target)
 			fmt.Fprintf(out, "Warning: %s hooks were not installed: %v\n", target, err)
 		}

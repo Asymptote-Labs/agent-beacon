@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"sync"
 	"syscall"
 
@@ -53,7 +54,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	adapters, err := cfg.gateways(log)
+	st, err := cfg.store(env)
 	if err != nil {
 		return err
 	}
@@ -61,7 +62,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	st, err := cfg.store(env)
+	adapters, err := cfg.gateways(log, st)
 	if err != nil {
 		return err
 	}
@@ -163,13 +164,30 @@ func adminHandler(p *pipeline.Pipeline, pprof bool) http.Handler {
 		}})
 	})
 	if pprof {
-		mux.HandleFunc("GET /debug/pprof/", httppprof.Index)
+		mux.HandleFunc("GET /debug/pprof/", capSeconds(httppprof.Index))
 		mux.HandleFunc("GET /debug/pprof/cmdline", httppprof.Cmdline)
-		mux.HandleFunc("GET /debug/pprof/profile", httppprof.Profile)
+		mux.HandleFunc("GET /debug/pprof/profile", capSeconds(httppprof.Profile))
 		mux.HandleFunc("GET /debug/pprof/symbol", httppprof.Symbol)
-		mux.HandleFunc("GET /debug/pprof/trace", httppprof.Trace)
+		mux.HandleFunc("GET /debug/pprof/trace", capSeconds(httppprof.Trace))
 	}
 	return mux
+}
+
+// maxProfileSeconds bounds how long one pprof request profiles or traces. A request ran for
+// whatever seconds it asked, with the server never timing out its reply.
+const maxProfileSeconds = 60
+
+// capSeconds refuses a pprof request for more than maxProfileSeconds.
+func capSeconds(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s := r.URL.Query().Get("seconds"); s != "" {
+			if n, err := strconv.ParseFloat(s, 64); err != nil || n > maxProfileSeconds {
+				http.Error(w, fmt.Sprintf("seconds: at most %d", maxProfileSeconds), http.StatusBadRequest)
+				return
+			}
+		}
+		h(w, r)
+	}
 }
 
 type runtimeStats struct {

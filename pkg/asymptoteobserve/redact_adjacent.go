@@ -1,6 +1,7 @@
 package asymptoteobserve
 
 import (
+	"io"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -374,6 +375,30 @@ func redactWorked(n int) {
 	}
 }
 
+// redactReach returns how much of s re, a pattern anchored at its start, reads to find its
+// match: Go's regexp reads on until every thread it started has died, often far short of the end
+// of s. It runs re again, over a reader that counts what is read, so only redactWork calls it.
+func redactReach(re *regexp.Regexp, s string) int {
+	r := redactCountingReader{s: s}
+	re.FindReaderIndex(&r)
+	return r.read
+}
+
+// redactCountingReader reads s a rune at a time and counts the bytes read.
+type redactCountingReader struct {
+	s    string
+	read int
+}
+
+func (r *redactCountingReader) ReadRune() (rune, int, error) {
+	if r.read == len(r.s) {
+		return 0, 0, io.EOF
+	}
+	c, n := utf8.DecodeRuneInString(r.s[r.read:])
+	r.read += n
+	return c, n, nil
+}
+
 // pattern is rule i's pattern anchored at the start of the text, without its opening \b.
 func (c *redactChain) pattern(i int) *regexp.Regexp {
 	slot := &c.engine.rules[i]
@@ -383,8 +408,11 @@ func (c *redactChain) pattern(i int) *regexp.Regexp {
 
 // find runs rule i's anchored pattern on t[q:end].
 func (c *redactChain) find(i, q, end int) []int {
-	redactWorked(end - q)
-	m := c.pattern(i).FindStringSubmatchIndex(c.t[q:end])
+	re := c.pattern(i)
+	if redactWork != nil {
+		redactWork(redactReach(re, c.t[q:end]))
+	}
+	m := re.FindStringSubmatchIndex(c.t[q:end])
 	for j := range m {
 		if m[j] >= 0 {
 			m[j] += q
@@ -925,7 +953,7 @@ func (e *redactEngine) redactAfterMarkers(t string) (string, bool) {
 			if m, use := c.followerAt(p); m != nil {
 				// The shape rules run after the followers, also over what a follower keeps of
 				// its match, ${1}: a URL whose scheme starts with a key.
-				replacement, end := use.rule.replacing(t, m)
+				replacement, end := use.rule.replacing(t, use.pattern, m)
 				var items [][]int
 				var uses []redactUse
 				if si, sm := c.secretAt(p); sm != nil && strings.HasPrefix(replacement, "${1}") {
@@ -1227,10 +1255,8 @@ func (c *redactChain) followerAt(p int) ([]int, redactUse) {
 			continue
 		}
 		rule, re := &redactionRules[f.rule], c.pattern(f.rule)
-		if rule.keep != nil {
-			if g := 2 * valueGroup(re, m); m[g] >= 0 && rule.keep(t[m[g]:m[g+1]]) {
-				continue
-			}
+		if rule.keeps(t, re, m) {
+			continue
 		}
 		return m, redactUse{re, rule}
 	}

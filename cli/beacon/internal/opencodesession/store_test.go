@@ -43,6 +43,10 @@ func TestSQLiteStoreReadsMessagesPartsAndTokenUsage(t *testing.T) {
 	insertJSON(t, db, `INSERT INTO part (id, message_id, session_id, time_created, data) VALUES (?, ?, ?, ?, ?)`, "part_user", "msg_user", "ses_1", 1770000000100, map[string]interface{}{
 		"id": "part_user", "type": "text", "text": "please run tests",
 	})
+	// OpenCode adds the text of an attached file as a second part of the same user message.
+	insertJSON(t, db, `INSERT INTO part (id, message_id, session_id, time_created, data) VALUES (?, ?, ?, ?, ?)`, "part_user_file", "msg_user", "ses_1", 1770000000101, map[string]interface{}{
+		"id": "part_user_file", "type": "text", "text": "Called the Read tool with notes.md", "synthetic": true,
+	})
 	insertJSON(t, db, `INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)`, "msg_assistant", "ses_1", 1770000000200, map[string]interface{}{
 		"id": "msg_assistant", "role": "assistant", "modelID": "claude-sonnet-4-5", "time": map[string]interface{}{"created": 1770000000200},
 		"tokens": map[string]interface{}{"input": 100, "output": 20, "reasoning": 3, "cache": map[string]interface{}{"read": 7, "write": 5}},
@@ -84,6 +88,13 @@ func TestSQLiteStoreReadsMessagesPartsAndTokenUsage(t *testing.T) {
 	}
 	if records[0].Type != "user_message" || records[1].Type != "tool_result" || records[2].Type != "token_usage" {
 		t.Fatalf("record types = %s, %s, %s", records[0].Type, records[1].Type, records[2].Type)
+	}
+	if records[0].MessageID != "msg_user" || records[0].Content != "please run tests\nCalled the Read tool with notes.md" {
+		t.Fatalf("prompt record = %q from %q, want the message's parts as one prompt", records[0].Content, records[0].MessageID)
+	}
+	// The usage names the assistant message, which the plugin reports the model request under.
+	if records[2].MessageID != "msg_assistant" {
+		t.Fatalf("usage record message = %q, want msg_assistant", records[2].MessageID)
 	}
 }
 

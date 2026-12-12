@@ -12,7 +12,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 var stopCmd = &cobra.Command{
@@ -50,7 +52,8 @@ func runStop(cmd *cobra.Command, args []string) {
 		return
 	}
 
-	sessionID, transcriptPath := resolveSessionIDWithTranscript(input, platformFlag)
+	sessionID := resolveSessionID(input, platformFlag)
+	transcriptPath := resolveTranscriptPath(input, platformFlag)
 
 	logger := newHookLogger("stop", platformFlag, sessionID)
 
@@ -61,9 +64,9 @@ func runStop(cmd *cobra.Command, args []string) {
 	// dropping it there would lose the message to protect a field it does not need.
 	emitStopAssistantResponse(logger, input, sessionID)
 	if sessionID == "" {
-		if isDevinLikePlatform(platformFlag) {
+		if platformOf(platformFlag).recordsWithoutSession {
 			logger.Info("stop completed")
-			emitHookEvent(logger, "tool.completed", "tool", "info", "Agent response completed", input, stopFields("", input))
+			emitTurnEnd(logger, input, stopEvent("", input))
 			uploadCloudTelemetry(logger, true)
 			outputJSON(stopResponse())
 			return
@@ -82,16 +85,22 @@ func runStop(cmd *cobra.Command, args []string) {
 
 	elapsed := time.Since(start)
 	logger.Info("stop completed", "duration_ms", elapsed.Milliseconds())
-	emitHookEvent(logger, "tool.completed", "tool", "info", "Agent response completed", input, stopFields(sessionID, input))
+	emitTurnEnd(logger, input, stopEvent(sessionID, input))
 	uploadCloudTelemetry(logger, true)
 	outputJSONAndExit(stopResponse())
 }
 
-// stopFields is the turn-end event's fields: the session, plus how the turn ended when the runtime
+// emitTurnEnd writes event as the turn-end marker (asymptoteobserve.NewTurnEndEvent), the one shape
+// every reader recognizes the end of an agent's turn by.
+func emitTurnEnd(logger *logging.Logger, input map[string]interface{}, event *asymptoteobserve.Event) {
+	end := asymptoteobserve.NewTurnEndEvent(*event)
+	emitEndpointEvent(logger, end.Event.Action, string(end.Severity), end.Message, input, &end)
+}
+
+// stopEvent is the turn-end event: the session, plus how the turn ended when the runtime
 // says so.
 //
-// The action and message stay tool.completed / "Agent response completed" on every runtime, because
-// the dashboard and TraceMessages recognize the turn end by that shape. What changes is that Cursor,
+// It is written as the turn-end marker on every runtime (emitTurnEnd). What changes is that Cursor,
 // whose stop hook sends status completed, aborted or error, now has that status recorded verbatim
 // as turn.status, so in the event log and to threat rules a stopped or failed turn no longer reads
 // exactly like a finished one.
@@ -101,49 +110,37 @@ func runStop(cmd *cobra.Command, args []string) {
 // and Qwen nest one per background task, which is not the turn's outcome), so a status key showing
 // up elsewhere is not known to mean how the turn ended. A payload with no status gets no turn block
 // at all rather than a default.
-func stopFields(sessionID string, input map[string]interface{}) map[string]interface{} {
-	fields := sessionFields(sessionID, input)
+func stopEvent(sessionID string, input map[string]interface{}) *asymptoteobserve.Event {
+	event := sessionEvent(sessionID, input)
+	if platformFlag == auggiePlatform {
+		auggieStop(event, input)
+		return event
+	}
 	if platformFlag != "cursor" {
-		return fields
+		return event
 	}
 	if status := strings.TrimSpace(getFirstStr(input, "status")); status != "" {
-		fields["turn"] = map[string]interface{}{"status": status}
+		event.Turn = &asymptoteobserve.TurnInfo{Status: status}
 	}
-	return fields
+	return event
 }
 
-// platformToTranscriptName maps the platform flag to the transcript platform identifier.
+// platformToTranscriptName maps the platform flag to the transcript platform identifier
+// (hookPlatform.transcriptName), claude_code for a row that names none.
 func platformToTranscriptName(platform string) string {
-	switch platform {
-	case "copilot":
-		return "copilot"
-	case "cursor":
-		return "cursor"
-	case "vscode":
-		return "vscode"
-	case "factory":
-		return "factory"
-	case "devin", "devin-cli", "devin-desktop":
-		return "devin"
-	default:
-		return "claude_code"
+	if name := platformOf(platform).transcriptName; name != "" {
+		return name
 	}
+	return "claude_code"
 }
 
-// extractMessages dispatches to the correct transcript parser based on platform.
+// extractMessages reads a transcript with the platform's parser (hookPlatform.transcriptMessages),
+// Claude Code's JSONL for a row that names none.
 func extractMessages(transcriptPath, platform string) []map[string]interface{} {
-	switch platform {
-	case "copilot":
-		return extractMessagesFromCopilotTranscript(transcriptPath)
-	case "cursor", "vscode":
-		return extractMessagesFromCursorTranscript(transcriptPath)
-	case "factory":
-		return extractMessagesFromFactoryTranscript(transcriptPath)
-	case "devin", "devin-cli", "devin-desktop":
-		return extractMessagesFromClaudeTranscript(transcriptPath)
-	default:
-		return extractMessagesFromClaudeTranscript(transcriptPath)
+	if extract := platformOf(platform).transcriptMessages; extract != nil {
+		return extract(transcriptPath)
 	}
+	return extractMessagesFromClaudeTranscript(transcriptPath)
 }
 
 // extractMessagesFromClaudeTranscript parses Claude Code's JSONL transcript format.

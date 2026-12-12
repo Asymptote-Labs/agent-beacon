@@ -23,10 +23,18 @@ const (
 	LaunchModeNewTerminal = "new-terminal"
 	LaunchModeTmux        = "tmux"
 
-	launchSpecVersion = 1
+	launchSpecVersion        = 1
+	launchSpecLockAttempts   = 10
+	launchSpecLockRetryDelay = 10 * time.Millisecond
 	// launchSpecLifetime is how long a launch specification stays valid. A caller waits seconds for
 	// its status, so a status file older than this has no caller left to read it.
 	launchSpecLifetime = 5 * time.Minute
+)
+
+var (
+	openLaunchSpecLock  = os.OpenFile
+	removeLaunchSpec    = os.Remove
+	sleepLaunchSpecLock = time.Sleep
 )
 
 // DetachedOptions controls how LaunchDetached opens the terminal surface. The exported hooks keep
@@ -78,6 +86,9 @@ var carriedEnvNames = []string{
 	"GEMINI_CLI_HOME",
 	"HERMES_DATA_DIR_SUFFIX",
 	"HERMES_HOME",
+	"KILO_CONFIG_DIR",
+	"KILO_DB",
+	"KILO_DISABLE_CHANNEL_DB",
 	"KIRO_HOME",
 	"OH_PERSISTENCE_DIR",
 	"OMP_PROFILE",
@@ -98,6 +109,14 @@ type launchStatus struct {
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
 }
+
+type cancelLaunchOutcome uint8
+
+const (
+	launchCancelled cancelLaunchOutcome = iota
+	launchClaimed
+	launchNotWithdrawn
+)
 
 type detachedFiles struct {
 	id         string
@@ -165,7 +184,7 @@ func LaunchDetached(plan Plan, opts DetachedOptions) (DetachedResult, error) {
 		return DetachedResult{}, err
 	}
 	cleanup := func() {
-		_ = os.Remove(files.specPath)
+		_, _ = cancelLaunchSpec(files.specPath)
 		_ = os.Remove(files.statusPath)
 		_ = os.Remove(files.scriptPath)
 	}
@@ -186,11 +205,14 @@ func LaunchDetached(plan Plan, opts DetachedOptions) (DetachedResult, error) {
 		// Withdraw the specification so a terminal that opens late finds nothing to run: the caller
 		// is told the launch failed and may retry, which must not start the runtime twice. When the
 		// terminal claimed it first, the runtime may be starting.
-		cancelled := cancelLaunchSpec(files.specPath)
+		cancelOutcome, cancelErr := cancelLaunchSpec(files.specPath)
 		_ = os.Remove(files.statusPath)
 		_ = os.Remove(files.scriptPath)
-		if !cancelled {
+		switch cancelOutcome {
+		case launchClaimed:
 			return DetachedResult{}, fmt.Errorf("%s opened and took the launch but the target runtime did not confirm startup: %w; it may still start there, so check %s before retrying", command.name, err, command.name)
+		case launchNotWithdrawn:
+			return DetachedResult{}, fmt.Errorf("%s did not confirm startup: %w; Beacon could not withdraw the launch (%v), so it may still start there; check %s before retrying", command.name, err, cancelErr, command.name)
 		}
 		return DetachedResult{}, fmt.Errorf("%s opened but the target runtime did not confirm startup: %w; the launch was cancelled", command.name, err)
 	}
@@ -252,7 +274,7 @@ func newDetachedFiles(dir string) (detachedFiles, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return detachedFiles{}, fmt.Errorf("restrict handoff directory: %w", err)
 	}
-	pruneStaleLaunchStatus(dir, time.Now())
+	pruneStaleLaunchFiles(dir, time.Now())
 	var random [12]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return detachedFiles{}, fmt.Errorf("generate handoff launch id: %w", err)
@@ -267,16 +289,17 @@ func newDetachedFiles(dir string) (detachedFiles, error) {
 	}, nil
 }
 
-// pruneStaleLaunchStatus removes status files no caller is waiting for: a terminal that confirms
-// after its caller gave up writes one that nobody reads.
-func pruneStaleLaunchStatus(dir string, now time.Time) {
+// pruneStaleLaunchFiles removes status files no caller is waiting for and locks left by a process
+// that crashed while claiming or cancelling a now-expired launch.
+func pruneStaleLaunchFiles(dir string, now time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, "launch-") || !strings.HasSuffix(name, ".status.json") {
+		if !strings.HasPrefix(name, "launch-") ||
+			(!strings.HasSuffix(name, ".status.json") && !strings.HasSuffix(name, ".json.lock")) {
 			continue
 		}
 		if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) > launchSpecLifetime {
@@ -589,12 +612,7 @@ func waitLaunchStatus(path string, opts DetachedOptions) (launchStatus, error) {
 
 // RunLaunchSpec consumes a one-time launch specification and runs its target in the new terminal.
 func RunLaunchSpec(path string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	claimed, err := claimLaunchSpec(path)
-	if err != nil {
-		return -1, err
-	}
-	spec, err := readLaunchSpecAt(claimed, path)
-	_ = os.Remove(claimed)
+	spec, err := claimLaunchSpec(path)
 	if err != nil {
 		return -1, err
 	}
@@ -623,41 +641,106 @@ func RunLaunchSpec(path string, stdin io.Reader, stdout, stderr io.Writer) (int,
 	return code, err
 }
 
-// claimLaunchSpec renames the specification out of the path the caller would withdraw it from to
-// cancel it, so either the caller cancels and the terminal finds nothing, or the terminal claims it
-// and the caller's cancel fails.
-func claimLaunchSpec(path string) (string, error) {
+// claimLaunchSpec exclusively takes a published specification for the terminal and consumes it.
+func claimLaunchSpec(path string) (launchSpec, error) {
 	if !filepath.IsAbs(path) {
-		return "", errors.New("handoff launch spec path must be absolute")
+		return launchSpec{}, errors.New("handoff launch spec path must be absolute")
 	}
-	claimed := path + ".claimed"
-	if err := os.Rename(path, claimed); err != nil {
-		if os.IsNotExist(err) {
-			return "", errors.New("handoff launch spec is gone: the launch was cancelled or has already run")
+	if strings.HasSuffix(path, ".lock") {
+		return launchSpec{}, errors.New("handoff launch spec path must not be a lock")
+	}
+	release, err := acquireLaunchSpecLock(path)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return launchSpec{}, launchSpecGoneError()
 		}
-		return "", fmt.Errorf("claim handoff launch spec: %w", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return launchSpec{}, launchSpecGoneError()
+		}
+		return launchSpec{}, fmt.Errorf("claim handoff launch spec: %w", err)
 	}
-	return claimed, nil
+	defer release()
+
+	spec, readErr := readLaunchSpec(path)
+	if readErr != nil {
+		if errors.Is(readErr, os.ErrNotExist) {
+			return launchSpec{}, launchSpecGoneError()
+		}
+		_ = os.Remove(path)
+		return launchSpec{}, readErr
+	}
+	if err := removeLaunchSpec(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return launchSpec{}, launchSpecGoneError()
+		}
+		return launchSpec{}, fmt.Errorf("claim handoff launch spec: %w", err)
+	}
+	return spec, nil
 }
 
-// cancelLaunchSpec withdraws a specification no terminal has claimed and reports whether it did.
-// Exactly one of it and claimLaunchSpec wins because both rename the published file. A plain
-// remove is not enough: on macOS, an unlink racing the claim can succeed although the claim did.
-func cancelLaunchSpec(path string) bool {
-	withdrawn := path + ".cancelled"
-	err := os.Rename(path, withdrawn)
-	if os.IsNotExist(err) {
-		return false
+// cancelLaunchSpec withdraws a specification no terminal has claimed and reports what happened.
+// The exclusive lock, rather than operations on the published spec, decides which side owns it.
+func cancelLaunchSpec(path string) (cancelLaunchOutcome, error) {
+	release, err := acquireLaunchSpecLock(path)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return launchClaimed, nil
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			// A missing parent directory means the published spec is gone, so it cannot start.
+			return launchCancelled, nil
+		}
+		return launchNotWithdrawn, err
+	}
+	defer release()
+
+	if err := removeLaunchSpec(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return launchClaimed, nil
+		}
+		return launchNotWithdrawn, err
+	}
+	return launchCancelled, nil
+}
+
+func acquireLaunchSpecLock(path string) (func(), error) {
+	lockPath := path + ".lock"
+	var (
+		file *os.File
+		err  error
+	)
+	for attempt := 0; attempt < launchSpecLockAttempts; attempt++ {
+		file, err = openLaunchSpecLock(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if attempt+1 < launchSpecLockAttempts {
+			sleepLaunchSpecLock(launchSpecLockRetryDelay)
+		}
 	}
 	if err != nil {
-		_ = os.Remove(path)
-		return true
+		return nil, err
 	}
-	_ = os.Remove(withdrawn)
-	return true
+	if err := file.Close(); err != nil {
+		_ = os.Remove(lockPath)
+		return nil, err
+	}
+	// Successful owners release only after the published spec is gone. Its absence then makes a
+	// late canceller report claimed. A crash keeps the lock until the stale-file sweep removes it.
+	return func() { _ = os.Remove(lockPath) }, nil
+}
+
+func launchSpecGoneError() error {
+	return errors.New("handoff launch spec is gone: the launch was cancelled or has already run")
 }
 
 func readLaunchSpec(path string) (launchSpec, error) {
+	if strings.HasSuffix(path, ".lock") {
+		return launchSpec{}, errors.New("handoff launch spec path must not be a lock")
+	}
 	return readLaunchSpecAt(path, path)
 }
 

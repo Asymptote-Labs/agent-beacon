@@ -1,0 +1,41 @@
+---
+title: "beacon cloud modal print-hooks"
+description: "Print Claude hook settings for agents running in Modal"
+---
+
+## Command overview
+
+`beacon cloud modal print-hooks` prints the Claude hook settings that
+[`beacon cloud modal print-setup`](/cli/cloud-modal-print-setup) installs.
+
+```bash title="Command syntax"
+beacon cloud modal print-hooks --binary-path /tmp/beacon/bin/beacon-hooks
+```
+
+This command is mostly useful for debugging or custom image builds. Each hook
+sets `BEACON_ORIGIN=cloud`, `BEACON_RUN_PROVIDER=modal` and
+`BEACON_RUN_EPHEMERAL=true`, and takes the run id from `BEACON_RUN_ID`,
+`MODAL_SANDBOX_ID` or `MODAL_TASK_ID`, the first one set.
+
+`--log-path` defaults to `/tmp/beacon/runtime.jsonl` and must name a file under `/tmp/beacon`, the only directory the cloud shuttle uploads from; any other path is rejected.
+
+## Examples
+
+Print hook settings for a Modal container:
+
+```bash title="Print hook settings for a Modal container"
+beacon cloud modal print-hooks \
+  --binary-path /tmp/beacon/bin/beacon-hooks \
+  --log-path /tmp/beacon/runtime.jsonl
+```
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud" icon="cloud" href="/cli/cloud">
+    Review cloud command group behavior.
+  </Card>
+  <Card title="beacon cloud modal print-setup" icon="cloud" href="/cli/cloud-modal-print-setup">
+    Print a script that installs Beacon while a Modal image builds.
+  </Card>
+</Columns>

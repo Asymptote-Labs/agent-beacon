@@ -21,6 +21,8 @@ import (
 	"github.com/asymptote-labs/agent-beacon/gateway"
 	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
+	"github.com/asymptote-labs/agent-beacon/gateway/store"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Path is where LiteLLM posts guardrail calls under the configured api_base.
@@ -35,24 +37,37 @@ const maxBody = 64 << 20
 
 // Config configures the adapter.
 type Config struct {
-	Name string `yaml:"name"`
-	Addr string `yaml:"addr"`
+	Name          string `yaml:"name"`
+	Addr          string `yaml:"addr"`
+	UsageCallback bool   `yaml:"usage_callback"`
 }
 
 type adapter struct {
-	cfg Config
-	log *slog.Logger
+	cfg        Config
+	log        *slog.Logger
+	usageStore store.Store
 }
 
 // New returns the adapter.
 func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
+	return NewWithStore(cfg, log, nil)
+}
+
+// NewWithStore uses the gateway's expiring store to join optional usage callbacks across replicas.
+func NewWithStore(cfg Config, log *slog.Logger, st store.Store) (gateway.Adapter, error) {
+	if cfg.UsageCallback && st == nil {
+		return nil, errors.New("litellm usage_callback requires a call store")
+	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	if cfg.Name == "" {
 		cfg.Name = "litellm"
 	}
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:4019"
 	}
-	return &adapter{cfg: cfg, log: log}, nil
+	return &adapter{cfg: cfg, log: log, usageStore: st}, nil
 }
 
 func (a *adapter) Name() string { return a.cfg.Name }
@@ -60,6 +75,9 @@ func (a *adapter) Name() string { return a.cfg.Name }
 func (a *adapter) Serve(ctx context.Context, h gateway.Handler) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+Path, func(w http.ResponseWriter, r *http.Request) { a.guardrail(w, r, h) })
+	if a.cfg.UsageCallback {
+		mux.HandleFunc("POST "+usagePath, func(w http.ResponseWriter, r *http.Request) { a.usage(w, r, h) })
+	}
 	return gateway.ServeHTTP(ctx, a.cfg.Addr, mux, a.log.With("gateway", a.cfg.Name))
 }
 
@@ -87,26 +105,17 @@ type request struct {
 	} `json:"request_data"`
 }
 
-// decodeOptions decode the payload as encoding/json (v1) does, without its legacy error
-// reporting, which scans the whole payload once more to validate it before decoding.
-var decodeOptions = json.JoinOptions(jsonv1.DefaultOptionsV1(), jsonv1.ReportErrorsWithLegacySemantics(false))
-
 type response struct {
 	Action        string `json:"action"`
 	BlockedReason string `json:"blocked_reason,omitempty"`
 }
 
 func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Handler) {
-	release, refused, ok := h.Admit(r.Context(), gateway.BodySize(r, maxBody))
-	if !ok {
-		gateway.DiscardBody(r, maxBody)
-		writeVerdict(w, refused)
-		return
-	}
-	defer release()
-	body, free, err := gateway.ReadBody(r, maxBody)
+	var res gateway.Reservation
+	defer res.Release()
+	body, free, err := gateway.ReadBody(r, maxBody, h, &res)
 	if err != nil {
-		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		gateway.RefuseUnread(w, r, h, a.cfg.Name, maxBody, err, func() { writeVerdict(w, res.Refused()) })
 		return
 	}
 	// The pipeline returns the body's buffer once it has read the call (Call.Release); a payload
@@ -119,11 +128,13 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 	}()
 	var req request
 	if err := decodeRequest(body, &req); err != nil {
+		h.Unrecorded(a.named(&req), gateway.Unreadable, "decode body: "+err.Error())
 		http.Error(w, "decode body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	c, err := a.call(req, body)
 	if err != nil {
+		h.Unrecorded(c, gateway.Unreadable, err.Error())
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -137,7 +148,52 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 		c.BodyBytes = int64(cap(c.Body) + cap(c.RequestBody))
 	}
 	handed = true
+	var correlate *store.Entry
+	if a.cfg.UsageCallback && c.ID != "" && c.Phase == gateway.PhaseRequest {
+		if entry, err := a.callEntry(c, req.RequestData.KeyHash, req.TraceID != ""); err != nil {
+			a.log.Warn("could not correlate LiteLLM token usage", "error", err)
+		} else {
+			correlate = &entry
+		}
+	}
 	writeVerdict(w, h.Handle(r.Context(), c))
+	if correlate != nil {
+		go a.remember(r.Context(), *correlate)
+	}
+}
+
+// named is the call as far as req names it: its callout id, phase, model, caller and session. A
+// payload that does not decode names as much as it decoded (decodeRequest), so that its
+// unrecorded call is its caller's, held to that caller's allowance of unrecorded-call events
+// rather than to what every call naming no caller shares.
+func (a *adapter) named(req *request) *gateway.Call {
+	rd := &req.RequestData
+	c := &gateway.Call{
+		Gateway: a.cfg.Name,
+		ID:      req.CallID,
+		Model:   req.Model,
+		Client: gateway.Client{
+			Headers: gateway.ClientHeaders(req.RequestHeaders, withheld),
+			Session: req.TraceID,
+			Identity: gateway.Identity{
+				User:  rd.UserID,
+				Email: rd.UserEmail,
+				Team:  rd.TeamID,
+				Org:   rd.OrgID,
+				Key:   asymptoteobserve.FirstNonEmpty(rd.KeyAlias, rd.KeyHash),
+			},
+		},
+	}
+	// From the filtered headers: names lowercased, and a value LiteLLM withheld ("[present]") is
+	// not taken for the user agent.
+	c.Client.UserAgent = c.Client.Headers["user-agent"]
+	switch req.InputType {
+	case "request":
+		c.Phase = gateway.PhaseRequest
+	case "response":
+		c.Phase = gateway.PhaseResponse
+	}
+	return c
 }
 
 // decodeRequest decodes LiteLLM's payload. The conversation members are taken as bytes of the
@@ -171,10 +227,14 @@ func decodeRequest(body []byte, req *request) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
+	small = append(small, '}')
+	if err == nil {
+		if err = json.Unmarshal(small, req, jsonscan.DecodeOptions); err == nil {
+			return nil
+		}
 	}
-	return json.Unmarshal(append(small, '}'), req, decodeOptions)
+	jsonscan.DecodeEach(small, req)
+	return err
 }
 
 // smallMembers are the payload members decodeRequest decodes.
@@ -192,36 +252,13 @@ func writeVerdict(w http.ResponseWriter, v gateway.Verdict) {
 // call builds the call from the decoded payload; a request's body is built over the payload's
 // buffer (requestBody), so nothing may read req's raw members, or the payload, afterwards.
 func (a *adapter) call(req request, payload []byte) (*gateway.Call, error) {
-	rd := req.RequestData
-	c := &gateway.Call{
-		Gateway:    a.cfg.Name,
-		ID:         req.CallID,
-		Enforce:    true,
-		Model:      req.Model,
-		Protocol:   llm.OpenAIChat,
-		Normalized: true,
-		Client: gateway.Client{
-			Headers: gateway.ClientHeaders(req.RequestHeaders, withheld),
-			Session: req.TraceID,
-			Identity: gateway.Identity{
-				User:  rd.UserID,
-				Email: rd.UserEmail,
-				Team:  rd.TeamID,
-				Org:   rd.OrgID,
-				Key:   firstNonEmpty(rd.KeyAlias, rd.KeyHash),
-			},
-		},
-	}
-	// From the filtered headers: names lowercased, and a value LiteLLM withheld ("[present]") is
-	// not taken for the user agent.
-	c.Client.UserAgent = c.Client.Headers["user-agent"]
+	c := a.named(&req)
+	c.Enforce, c.Protocol, c.Normalized = true, llm.OpenAIChat, true
 	var err error
-	switch req.InputType {
-	case "request":
-		c.Phase = gateway.PhaseRequest
+	switch c.Phase {
+	case gateway.PhaseRequest:
 		c.Body, c.BodyMessages, err = requestBody(req, payload)
-	case "response":
-		c.Phase = gateway.PhaseResponse
+	case gateway.PhaseResponse:
 		c.Body, err = responseBody(req)
 		// LiteLLM names the session by its trace id on both phases, and the pipeline reads a
 		// reply's request only when nothing names its session: a reply payload that also carries
@@ -231,7 +268,7 @@ func (a *adapter) call(req request, payload []byte) (*gateway.Call, error) {
 			c.RequestBody, _, err = requestBody(req, nil)
 		}
 	default:
-		return nil, errors.New("unknown input_type " + req.InputType)
+		err = errors.New("unknown input_type " + req.InputType)
 	}
 	return c, err
 }
@@ -375,7 +412,7 @@ func decodeTexts(raw jsontext.Value) ([]string, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	if err := json.Unmarshal(raw, &texts, decodeOptions); err != nil {
+	if err := json.Unmarshal(raw, &texts, jsonscan.DecodeOptions); err != nil {
 		return nil, errors.New("decode texts: " + err.Error())
 	}
 	return texts, nil
@@ -387,13 +424,4 @@ func nullable(raw jsontext.Value) jsontext.Value {
 		return nil
 	}
 	return raw
-}
-
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

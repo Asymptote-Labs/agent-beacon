@@ -1,11 +1,15 @@
 package beaconjsonexporter
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
+)
 
 const (
-	defaultMaxEventBytes  = 64 * 1024
-	defaultRotateBytes    = 10 * 1024 * 1024
-	defaultRotateArchives = 5
+	defaultRotateBytes    = runtimelog.DefaultRotateBytes
+	defaultRotateArchives = runtimelog.DefaultRotateArchives
 )
 
 // Config controls local JSONL export for Beacon endpoint events.
@@ -24,11 +28,15 @@ type Config struct {
 	// PeerUser records each event under the account the beacon_peer processor resolved; set only
 	// together with that processor in the pipeline. See beaconevent.Options.PeerUser.
 	PeerUser bool `mapstructure:"peer_user"`
+	// ExcerptPlan is the excerpt plan of the endpoint's rules store (.excerpt-plan-2.json); empty
+	// uses the plan of the rules embedded in Beacon, as does one the exporter cannot use, which it
+	// logs (beaconevent.WatchExcerptPlan). See asymptoteobserve.Excerpter.
+	ExcerptPlan string `mapstructure:"excerpt_plan"`
 }
 
 func createDefaultConfig() *Config {
 	return &Config{
-		MaxEventBytes:  defaultMaxEventBytes,
+		MaxEventBytes:  asymptoteobserve.DefaultMaxEventBytes,
 		RotateBytes:    defaultRotateBytes,
 		RotateArchives: defaultRotateArchives,
 		RedactSecrets:  true,

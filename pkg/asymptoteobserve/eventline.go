@@ -20,9 +20,10 @@ const eventLineMessageLimit = 1024
 // line is decoded and cut down, each step on top of the last, until it fits:
 //
 //  1. raw goes, the message is cut to 1 KiB, and field_truncated is set;
-//  2. retained content goes -- diffs, command output, prompt text, model input and output, tool
+//  2. the content marker's excerpts go, and its excerpt_scan says the search is not complete;
+//  3. retained content goes -- diffs, command output, prompt text, model input and output, tool
 //     arguments and results -- and the content marker says it was held back;
-//  3. only the blocks that identify and order the event remain.
+//  4. only the blocks that identify and order the event remain.
 //
 // An event still over maxBytes is an error. The id is derived from the bytes about to be written, so
 // a cut can never leave it describing an event that no longer exists, and an event already at the
@@ -40,7 +41,7 @@ func FitEventLine(line []byte, maxBytes int, stamp func(id string) ([]byte, erro
 		return nil, fmt.Errorf("decode oversized event: %w", err)
 	}
 	for _, cut := range []func(map[string]interface{}) map[string]interface{}{
-		dropRawAndMessage, compactRetainedContent, minimalEvent,
+		dropRawAndMessage, dropExcerpts, compactRetainedContent, minimalEvent,
 	} {
 		event = cut(event)
 		data, err := json.Marshal(event)
@@ -87,6 +88,23 @@ func dropRawAndMessage(event map[string]interface{}) map[string]interface{} {
 	return event
 }
 
+// dropExcerpts drops the excerpts a writer kept past its cut, before any of the text they extend,
+// and records in the scan that what it found is gone. minimalEvent keeps the content marker
+// whole, so this is also what keeps an excerpt from outliving the text it extends.
+func dropExcerpts(event map[string]interface{}) map[string]interface{} {
+	content, ok := event["content"].(map[string]interface{})
+	if !ok {
+		return event
+	}
+	if _, had := content["excerpts"]; had {
+		delete(content, "excerpts")
+		if scan, ok := content["excerpt_scan"].(map[string]interface{}); ok {
+			scan["complete"] = false
+		}
+	}
+	return event
+}
+
 // compactRetainedContent drops an event's retained text and records that it did, so a reader can
 // still tell what the event was about and that its content was held back rather than never
 // captured. The hash and byte count in the content marker describe the whole redacted text and stay.
@@ -118,6 +136,7 @@ func compactRetainedContent(event map[string]interface{}) map[string]interface{}
 	if content, ok := event["content"].(map[string]interface{}); ok {
 		content["included"] = false
 		content["truncated"] = true
+		delete(content, "excerpts")
 	}
 	return event
 }
@@ -125,7 +144,7 @@ func compactRetainedContent(event map[string]interface{}) map[string]interface{}
 // minimalEventKeys are the top-level blocks an event keeps when nothing else fits: what it was,
 // when, in what order, from whom and which session, and its provenance markers.
 var minimalEventKeys = []string{
-	"timestamp", "sequence", "vendor", "product", "schema_version", "event", "severity",
+	"timestamp", "sequence", "vendor", "product", "schema_version", "event", "action", "severity",
 	"endpoint", "user", "harness", "origin", "run", "session", "trace",
 	"error", "tool", "file", "command", "mcp", "approval", "policy",
 	"content", "destination", "health", "model", "repository",

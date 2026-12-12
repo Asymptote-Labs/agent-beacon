@@ -1,11 +1,13 @@
 # beacon-gateway configuration. Run: beacon-gateway -config deploy/beacon-gateway.yaml
-# ${VAR} references are expanded from the environment.
+# ${VAR} references in values are expanded from the environment, each value taken as it is; an
+# unset or empty variable is an error.
 
 # /healthz and /stats (calls, refused, analysis failures, records dropped per output, Go
 # runtime). "off" disables it.
 admin: 127.0.0.1:4029
 
-# Profiling on the admin listener. pprof exposes internals: keep the listener on localhost.
+# Profiling on the admin listener. pprof exposes internals, so it needs a loopback admin address
+# (reach it with kubectl port-forward or docker exec); a profile or trace runs at most 60 seconds.
 # debug:
 #   pprof: true
 #   mutex_profile_fraction: 100      # sample 1 in n contended locks
@@ -25,10 +27,13 @@ gateways:
     addr: 127.0.0.1:4019
   # - type: envoy             # Envoy ext_proc: Envoy, Envoy Gateway, Istio (deploy/envoy/envoy.yaml)
   #   addr: 0.0.0.0:4021
-  #   identity_headers: { user: x-user-id, team: x-team-id }   # set by jwt_authn or the gateway
+  #   identity_headers: { user: x-user-id, team: x-team-id }   # set by jwt_authn or the gateway; envoy.yaml strips the client's copies
   # - type: portkey           # Portkey default.webhook guardrail
   #   addr: 127.0.0.1:4022
   #   token: ${PORTKEY_WEBHOOK_TOKEN}
+  #   identity_metadata: { user: _user }   # default; a client sets it in x-portkey-metadata
+  #   identity_pinned: true                # only once _user is pinned on every Portkey API key (docs: Identity you can trust)
+  #   agent_metadata: _agent               # default; names the agent ("claude-cli/2.1.306") since Portkey drops User-Agent
 
 pipeline:
   # Request headers naming the conversation, in order of preference. Default:
@@ -51,9 +56,22 @@ store:
 
 # What recorded events keep of the content they describe: full (default) or metadata, which writes
 # them as Beacon's Metadata-only forwarding does (no prompt, reply, instructions, tool arguments or
-# results; identifiers, paths, commands, model and token usage stay).
+# results; identifiers, paths, commands, model and token usage stay). With full retention, a prompt,
+# tool description, tool result or command output cut to fit keeps the excerpts of the rest that
+# the rules match on; excerpt_plan names the rules' plan (<rules store>/.excerpt-plan-2.json, which
+# `beacon rules` writes; a gateway from before command.output was searched reads
+# .excerpt-plan.json, which holds the same plan without the rules on command.output), and without
+# it the plan of the rules built into Beacon is used. A plan named here that the gateway cannot use
+# (missing, a link, writable by others, or unreadable) stops it at start.
 content:
   retention: full
+  # excerpt_plan: /etc/beacon/rules/.excerpt-plan-2.json
+  # With metadata retention, what is written for the digests, sizes and ids that stay: plain
+  # (default; SHA-256 and exact sizes), keyed (HMACs under the key file's key, sizes rounded up to a
+  # power of two, event and root: session ids keyed) or omit (no digests or sizes, ids keyed). The
+  # key file holds 64 hex digits on a line (openssl rand -hex 32); replicas must share it.
+  # metadata_hash: keyed
+  # metadata_hash_key_file: ${BEACON_GATEWAY_METADATA_HASH_KEY_FILE}
 
 # Each output receives the record kinds listed (all kinds if none): beacon.event (lines in
 # runtime.jsonl's schema; `beacon scan --log-path` reads them) and finding.

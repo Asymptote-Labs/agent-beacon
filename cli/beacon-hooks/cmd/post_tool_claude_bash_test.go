@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // claudeBashFailurePayload is the PostToolUseFailure payload Claude Code's hook documentation
@@ -49,7 +51,7 @@ func runClaudePostTool(t *testing.T, payload map[string]interface{}, existing ..
 }
 
 // claudeCommandLine is a command.executed line for the call in claudeBashFailurePayload, in the
-// shape another capture path writes it.
+// shape another capture path writes it: under the account every writer on the device records.
 func claudeCommandLine(t *testing.T, fields map[string]interface{}) string {
 	t.Helper()
 	event := map[string]interface{}{
@@ -58,6 +60,7 @@ func claudeCommandLine(t *testing.T, fields map[string]interface{}) string {
 		"product":        "endpoint-agent",
 		"schema_version": "1.0",
 		"event":          map[string]interface{}{"action": "command.executed", "category": "command"},
+		"user":           map[string]interface{}{"uid": asymptoteobserve.ProcessUser().UID},
 		"tool":           map[string]interface{}{"name": "Bash", "command": "npm test"},
 		"gen_ai":         map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_743"}, "name": "Bash"}},
 	}
@@ -121,13 +124,13 @@ func TestClaudeBashPostToolJoinsStreams(t *testing.T) {
 }
 
 // A failed command reaches the hook with its exit status and interleaved output in `error`. It is
-// recorded as the command execution it was, with the exit code Claude reported, rather than as a
-// tool failure carrying nothing.
+// a tool failure, as every failed call is, and its command block keeps the exit code Claude
+// reported and the output.
 func TestClaudeBashFailureRecordsExitCodeAndOutput(t *testing.T) {
 	_, event := runPostToolOnce(t, "claude", claudeBashFailurePayload("Exit code 1\nError: Cannot find module 'express'"))
 
-	if event.Event.Action != "command.executed" || event.Severity != "high" {
-		t.Fatalf("event = %s/%s, want high-severity command.executed", event.Event.Action, event.Severity)
+	if event.Event.Action != "tool.failed" || event.Severity != "high" {
+		t.Fatalf("event = %s/%s, want high-severity tool.failed", event.Event.Action, event.Severity)
 	}
 	if event.Command == nil || event.Command.Command != "npm test" || event.Command.Output != "Error: Cannot find module 'express'" {
 		t.Fatalf("command = %+v, want the command and its output without the exit line", event.Command)
@@ -195,18 +198,73 @@ func TestClaudeBashOutputSurvivesAnEarlierCollectorReport(t *testing.T) {
 	}
 }
 
-// The transcript copy of a failed command is command.executed with the same call id and output. The
-// hook's copy matches it, so `claude sync` does not store the output a second time.
+// The transcript copy of a failed command is tool.failed with the same call id and output, as the
+// session sync classifies it. It is the hook's report again under the same event.id, so a reader
+// listing the log skips it and the output is not shown a second time.
 func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {
 	logPath, _ := runClaudePostTool(t, claudeBashFailurePayload("Exit code 1\nError: Cannot find module 'express'"))
 	poll := claudeCommandLine(t, map[string]interface{}{
+		"event":      map[string]interface{}{"action": "tool.failed", "category": "tool"},
 		"severity":   "high",
 		"harness":    map[string]interface{}{"name": "claude_code", "collection_method": "poll"},
 		"session":    map[string]interface{}{"id": "s-743", "working_directory": "/repo"},
 		"repository": "/repo",
 		"command":    map[string]interface{}{"command": "npm test", "output": "Exit code 1\nError: Cannot find module 'express'"},
 	})
-	if !asymptoteobserve.IsDuplicateEndpointEvent(logPath, []byte(poll), asymptoteobserve.EndpointDuplicateWindow) {
-		t.Fatal("the transcript copy of a failed command should be suppressed by the hook's")
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projector := asymptoteobserve.NewPhaseProjector(nil)
+	var repeats []bool
+	for _, line := range append(strings.Split(strings.TrimSpace(string(data)), "\n"), poll) {
+		var event asymptoteobserve.Event
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Event.ID == "" {
+			event.Event.ID = asymptoteobserve.EventID(event)
+		}
+		repeats = append(repeats, projector.Place(event).Repeat)
+	}
+	if !repeats[len(repeats)-1] {
+		t.Fatal("the transcript copy of a failed command should repeat the hook's report")
+	}
+}
+
+// A Bash command's output past the 4 KB cut is searched before it is cut: with the plan of an
+// installed rule `e.command.output.matches("PROBE-MARK-[0-9]+")` in the endpoint's rules store,
+// a marker at the end of 8.5 KB of stdout is kept in content.excerpts under command.output.
+func TestClaudeBashPostToolKeepsTheExcerptOfOutputPastTheCut(t *testing.T) {
+	plan := &textscan.Plan{EngineSpec: "test", Fields: map[string]*textscan.PlanField{
+		textscan.FieldCommandOutput: {
+			Patterns: []string{`PROBE-MARK-[0-9]+`},
+			Rules:    []textscan.PlanRule{{ID: "output-marker", When: textscan.Pattern(0)}},
+		},
+	}}
+	plan.Seal()
+	endpoint := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(endpoint, "rules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := textscan.WritePlanFile(textscan.PlanPath(filepath.Join(endpoint, "rules")), plan); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEACON_ENDPOINT_CONFIG", filepath.Join(endpoint, "config.json"))
+
+	stdout := strings.Repeat("filler line of build output, nothing to see here\n", 175) + "PROBE-MARK-42\n"
+	payload := postToolPayload("Bash", map[string]interface{}{"command": "sh scripts/probe.sh"},
+		map[string]interface{}{"stdout": stdout, "stderr": "", "interrupted": false})
+	_, event := runPostToolOnce(t, "claude", payload)
+
+	if event.Command == nil || len(event.Command.Output) > asymptoteobserve.DefaultStringLimit || strings.Contains(event.Command.Output, "PROBE-MARK") {
+		t.Fatalf("command = %+v, want the output cut before the marker", event.Command)
+	}
+	c := event.Content
+	if c == nil || c.ExcerptScan == nil || !c.ExcerptScan.Complete || c.ExcerptScan.Plan != plan.Short() || c.ExcerptScan.Candidates == 0 {
+		t.Fatalf("content = %+v, want a complete scan with the installed plan", c)
+	}
+	if len(c.Excerpts) != 1 || c.Excerpts[0].Field != textscan.FieldCommandOutput || !strings.Contains(c.Excerpts[0].Text, "PROBE-MARK-42") {
+		t.Fatalf("excerpts = %+v, want the marker under command.output", c.Excerpts)
 	}
 }

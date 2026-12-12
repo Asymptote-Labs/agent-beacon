@@ -15,6 +15,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,6 +29,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/gateway/harness"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm/codec"
 	"github.com/asymptote-labs/agent-beacon/gateway/store"
+	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Config assembles a pipeline.
@@ -49,11 +52,17 @@ type Config struct {
 	// MaxBodyBytes bounds the bytes of call bodies being read and analyzed at once (default
 	// 1 GiB); MaxInFlight bounds the calls being analyzed at once (default 2 per CPU). A call
 	// waits up to QueueWait (default 250ms) for either, and is then refused with the policy's
-	// Overloaded verdict, so overload costs a gateway a fast answer rather than a timeout.
+	// Overloaded verdict, so overload costs a gateway a fast answer rather than a timeout. Only a
+	// call's first body reservation waits: one that holds some of the budget and needs more is
+	// refused at once when it cannot be granted (Admit).
 	MaxBodyBytes int64
 	MaxInFlight  int
 	QueueWait    time.Duration
 	Log          *slog.Logger
+	// Clock is the time the limits on writing unrecorded calls' records read, as a duration
+	// since any fixed start; nil is the system's monotonic clock. A test sets it to hold the
+	// limits still, so that what it sends is written up to them however slowly it sends.
+	Clock func() time.Duration
 }
 
 // DefaultSessionHeaders are the session headers harnesses are known to send.
@@ -66,15 +75,22 @@ type Pipeline struct {
 	slots  chan struct{}
 	out    *output
 	seen   *seenMemo
+	chains *chainMemo
 	log    *slog.Logger
 	// answerFirst is set when no verdict depends on analysis: Handle answers at admission.
 	answerFirst bool
 	// resent is set when an analyzer reads resent content.
 	resent bool
+	// sessionKey keys every id the pipeline derives and writes (SessionKeyer): root: session ids,
+	// and the call ids findings carry and a call's own session is named by (callID). Nil leaves
+	// root: ids SHA-256 and call ids as the gateway sent them.
+	sessionKey []byte
 	// pending counts analyses still running after their call was answered.
 	pending   sync.WaitGroup
 	closeOnce sync.Once
 	stats     struct{ calls, blocked, failed, refused atomic.Uint64 }
+	history   struct{ checked, memo, store, unmatched, unverified atomic.Uint64 }
+	unrec     *unrecordedState
 }
 
 // New builds a pipeline, starts its output routes and its background analyzers.
@@ -110,6 +126,8 @@ func New(cfg Config) *Pipeline {
 		slots:  make(chan struct{}, cfg.MaxInFlight),
 		out:    newOutput(cfg.Routes, cfg.Log),
 		seen:   newSeenMemo(),
+		chains: newChainMemo(),
+		unrec:  newUnrecordedState(cfg.Clock),
 		log:    cfg.Log,
 	}
 	for _, a := range cfg.Analyzers {
@@ -121,6 +139,9 @@ func New(cfg Config) *Pipeline {
 		}
 		if b, ok := a.(Background); ok {
 			b.Start(Env{Emit: p.out.emit, Store: cfg.Store, Log: cfg.Log})
+		}
+		if k, ok := a.(SessionKeyer); ok && k.SessionKey() != nil {
+			p.sessionKey = k.SessionKey()
 		}
 	}
 	p.answerFirst = answerFirst
@@ -155,8 +176,31 @@ type Stats struct {
 	InFlight int    `json:"in_flight"`
 	// BodyBytes is the bytes of call bodies admitted and not yet released.
 	BodyBytes int64 `json:"body_bytes"`
+	// Unrecorded counts calls that went through without their content being analyzed or
+	// recorded, by reason (gateway.Unrecorded); UnrecordedUnwritten, those of them not recorded
+	// as such either, past the rate at which their caller's are written or all callers' are;
+	// UnrecordedCeiling, those of UnrecordedUnwritten past the rate of all callers', or of the
+	// calls naming no caller.
+	Unrecorded          map[string]uint64 `json:"unrecorded"`
+	UnrecordedUnwritten uint64            `json:"unrecorded_unwritten"`
+	UnrecordedCeiling   uint64            `json:"unrecorded_ceiling"`
 	// Analyzers holds the counters of analyzers that report their own (StatsReporter).
 	Analyzers map[string]map[string]uint64 `json:"analyzers,omitempty"`
+	// History counts how requests' history was checked (requestDelta).
+	History HistoryStats `json:"history"`
+}
+
+// HistoryStats counts the requests whose history was checked against what their caller recorded:
+// how many matched a prefix this process held in memory, one the store held (another replica's,
+// or this process's before a restart), or none, and how many carried history no call had
+// recorded. In a steady conversation nearly every request matches in memory; one that matches
+// nothing hashes its whole history.
+type HistoryStats struct {
+	Checked    uint64 `json:"checked"`
+	Memo       uint64 `json:"matched_memo"`
+	Store      uint64 `json:"matched_store"`
+	Unmatched  uint64 `json:"unmatched"`
+	Unverified uint64 `json:"unverified"`
 }
 
 // StatsReporter is implemented by analyzers with counters worth exposing, such as work dropped
@@ -168,13 +212,23 @@ type StatsReporter interface {
 // Stats returns the pipeline's counters.
 func (p *Pipeline) Stats() Stats {
 	s := Stats{
-		Calls:     p.stats.calls.Load(),
-		Blocked:   p.stats.blocked.Load(),
-		Failed:    p.stats.failed.Load(),
-		Dropped:   p.out.stats(),
-		Refused:   p.stats.refused.Load(),
-		InFlight:  len(p.slots),
-		BodyBytes: p.bodies.inUse(),
+		Calls:               p.stats.calls.Load(),
+		Blocked:             p.stats.blocked.Load(),
+		Failed:              p.stats.failed.Load(),
+		Dropped:             p.out.stats(),
+		Refused:             p.stats.refused.Load(),
+		InFlight:            len(p.slots),
+		BodyBytes:           p.bodies.inUse(),
+		Unrecorded:          p.unrec.stats(),
+		UnrecordedUnwritten: p.unrec.unwritten.Load(),
+		UnrecordedCeiling:   p.unrec.pastCeiling.Load(),
+		History: HistoryStats{
+			Checked:    p.history.checked.Load(),
+			Memo:       p.history.memo.Load(),
+			Store:      p.history.store.Load(),
+			Unmatched:  p.history.unmatched.Load(),
+			Unverified: p.history.unverified.Load(),
+		},
 	}
 	for _, a := range p.cfg.Analyzers {
 		if r, ok := a.(StatsReporter); ok {
@@ -187,12 +241,50 @@ func (p *Pipeline) Stats() Stats {
 	return s
 }
 
+// countHistory counts how a request's history was checked (Stats.History).
+func (p *Pipeline) countHistory(d *Delta) {
+	if !d.checked {
+		return
+	}
+	p.history.checked.Add(1)
+	switch {
+	case d.viaMemo:
+		p.history.memo.Add(1)
+	case d.HistoryMatched:
+		p.history.store.Add(1)
+	default:
+		p.history.unmatched.Add(1)
+	}
+	if len(d.History) > 0 {
+		p.history.unverified.Add(1)
+	}
+}
+
 // Handle implements gateway.Handler.
 func (p *Pipeline) Handle(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	if !p.analyze(ctx) {
+		v := p.overloaded("analysis slots")
+		p.Unrecorded(c, gateway.Overloaded, "analysis slots")
 		released(c)
-		return p.overloaded("analysis slots")
+		return v
 	}
+	return p.handle(ctx, c)
+}
+
+// Report implements gateway.Reporter: it handles c as Handle does when an analysis slot frees in
+// time, and otherwise counts the refusal without recording c as gone through unrecorded.
+func (p *Pipeline) Report(ctx context.Context, c *gateway.Call) bool {
+	if !p.analyze(ctx) {
+		p.overloaded("analysis slots")
+		released(c)
+		return false
+	}
+	p.handle(ctx, c)
+	return true
+}
+
+// handle runs c in the analysis slot its caller took.
+func (p *Pipeline) handle(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	if c.Time.IsZero() {
 		c.Time = time.Now()
 	}
@@ -242,14 +334,29 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	p.stats.calls.Add(1)
 
 	var errs []error
-	if err := decode(c); err != nil {
-		errs = append(errs, err)
+	decodeErr := decode(c)
+	if decodeErr != nil {
+		errs = append(errs, decodeErr)
 	}
 	session, named, previous := p.sessionID(c)
 	t := &Turn{Call: c, SessionID: session, PreviousResponse: previous, Harness: harness.Identify(c.Client.UserAgent), Store: p.cfg.Store, wantsResent: p.resent}
+	if decodeErr != nil {
+		p.unrecorded(c, session, gateway.Unreadable, decodeErr.Error())
+	} else if r := c.Response; c.Phase == gateway.PhaseResponse && r.Unread > 0 {
+		// The reply is analyzed and recorded from the events that decoded; the ones that did
+		// not are recorded as having gone through unread.
+		p.unrecorded(c, session, gateway.Unreadable, fmt.Sprintf("%d stream events did not decode, the rest is recorded; first: %s", r.Unread, r.UnreadReason))
+	}
+	if c.Truncated {
+		// The reply is analyzed and recorded up to where the adapter cut it; what followed went
+		// through unread.
+		p.unrecorded(c, session, gateway.TooLarge, fmt.Sprintf("streamed reply cut at the adapter's limit: its first %d bytes are recorded, the rest is not", len(c.Body)))
+	}
 
 	var findings, standing []Finding
-	var recs []Record
+	var recs, report []Record
+	// callID is derived once, for the first finding: few calls have any.
+	var callID string
 	if len(errs) == 0 {
 		switch c.Phase {
 		case gateway.PhaseRequest:
@@ -257,10 +364,28 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			// named, and never for a stateful request, whose tail is only its new turn: a root
 			// shared by two conversations, or a repeated "yes", must never lose a prompt.
 			retries := named && !c.Request.Stateful()
-			var err error
-			if t.New, err = requestDelta(ctx, p.cfg.Store, p.seen, t.SessionID, c.Request, p.cfg.SeenTTL, retries); err != nil {
-				errs = append(errs, fmt.Errorf("store: %w", err))
+			in := deltaInput{
+				store: p.cfg.Store, seen: p.seen, chains: p.chains, scope: callScope(&c.Client), session: t.SessionID,
+				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol,
 			}
+			var err error
+			if t.New, t.claims, err = requestDelta(ctx, &in, c.Request); err != nil {
+				errs = append(errs, err)
+			}
+			if d := &t.New; d.undecoded > 0 {
+				// The request is analyzed and recorded from the history that decoded; the
+				// messages that did not went through unread. They are now marked reported, so
+				// the report carries those marks (and the chain heads stored past them) apart
+				// from the call's other records: dropped, or past its caller's allowance, it
+				// releases them, and the next request resending the messages reports them,
+				// while what the call's other records hold stays recorded.
+				var written bool
+				report, written = p.unrecordedRecords(c, session, gateway.Unreadable, fmt.Sprintf("%d messages of the history it resends did not decode, the rest is recorded; first: %v", d.undecoded, d.undecodedErr))
+				if !written {
+					d.undecodedClaims.release()
+				}
+			}
+			p.countHistory(&t.New)
 		case gateway.PhaseResponse:
 			t.New = Delta{Output: c.Response}
 		}
@@ -271,8 +396,11 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			}
 			for _, fs := range [][]Finding{rep.Findings, rep.Standing} {
 				for i := range fs {
+					if callID == "" {
+						callID = p.callID(c)
+					}
 					f := &fs[i]
-					f.Analyzer, f.Session, f.Gateway, f.CallID, f.Phase = a.Name(), t.SessionID, c.Gateway, c.ID, c.Phase.String()
+					f.Analyzer, f.Session, f.Gateway, f.CallID, f.Phase = a.Name(), t.SessionID, c.Gateway, callID, c.Phase.String()
 				}
 			}
 			findings = append(findings, rep.Findings...)
@@ -284,12 +412,12 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	v := p.cfg.Policy.Decide(t, append(findings[:len(findings):len(findings)], standing...))
 	if len(errs) > 0 {
 		p.stats.failed.Add(1)
-		p.log.Error("analysis incomplete", "gateway", c.Gateway, "call_id", c.ID, "phase", c.Phase, "err", errors.Join(errs...))
+		p.log.Error("analysis incomplete", append(p.callAttrs(c, callID), "phase", c.Phase, "err", errors.Join(errs...))...)
 		v = p.cfg.Policy.Incomplete(t, v, errs)
 	}
 	if v.Action == gateway.Block && c.Enforce {
 		p.stats.blocked.Add(1)
-		p.log.Warn("blocked", "gateway", c.Gateway, "call_id", c.ID, "phase", c.Phase, "session", t.SessionID, "rules", v.Rules)
+		p.log.Warn("blocked", append(p.callAttrs(c, callID), "phase", c.Phase, "session", t.SessionID, "rules", v.Rules)...)
 	}
 	for _, f := range findings {
 		recs = append(recs, Record{Kind: KindFinding, Value: f})
@@ -300,7 +428,15 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			recs = append(recs, obs.Observe(o)...)
 		}
 	}
-	p.out.emit(recs...)
+	if t.claims != nil {
+		for i := range recs {
+			recs[i].claims = t.claims
+		}
+	}
+	for i := range report {
+		report[i].claims = t.New.undecodedClaims
+	}
+	p.out.emit(append(recs, report...)...)
 	return v
 }
 
@@ -321,6 +457,9 @@ func decode(c *gateway.Call) error {
 			return fmt.Errorf("decode request: %w", err)
 		}
 		c.Request = r
+		if c.Stream {
+			r.Stream = true
+		}
 		if c.Model == "" {
 			c.Model = r.Model
 		}
@@ -331,7 +470,7 @@ func decode(c *gateway.Call) error {
 		if c.Body == nil {
 			return errors.New("response call carries no content")
 		}
-		r, err := codec.DecodeResponse(c.Protocol, c.Body)
+		r, err := codec.DecodeResponseWithRequest(c.Protocol, c.Body, c.RequestBody)
 		if err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
@@ -352,34 +491,90 @@ func decode(c *gateway.Call) error {
 // The session is a session header the client sent, or the gateway's own conversation id; failing
 // both, what the request's body says (callRoot; a reply reads the body of the request it answers,
 // Call.RequestBody): the provider's conversation id, or the conversation's root (rootSession);
-// failing those, the call itself. named reports that the client, the gateway or the provider named
-// it (a header, the gateway's conversation id, the provider's conversation id), not the pipeline:
-// only there is a resent tail taken for a retry. A request that continues previous_response_id,
-// with nothing else naming its conversation, is its own session: the response it continues is on
-// its events, and on its reply's, for whoever stitches the turns of such a chain together.
+// failing those, the call itself (callSession). named reports that the client, the gateway or the
+// provider named it (a header, the gateway's conversation id, the provider's conversation id), not
+// the pipeline: only there is a resent tail taken for a retry. A request that continues
+// previous_response_id, with nothing else naming its conversation, is its own session: the response
+// it continues is on its events, and on its reply's, for whoever stitches the turns of such a chain
+// together.
 func (p *Pipeline) sessionID(c *gateway.Call) (session string, named bool, previous string) {
 	for _, h := range p.cfg.SessionHeaders {
 		if v := c.Client.Headers[h]; v != "" {
-			return v, true, decodedPrevious(c)
+			return boundSession(v), true, decodedPrevious(c)
 		}
 	}
 	if c.Client.Session != "" {
-		return c.Client.Session, true, decodedPrevious(c)
+		return boundSession(c.Client.Session), true, decodedPrevious(c)
 	}
-	own := c.Gateway + ":" + c.ID
 	root, ok := callRoot(c)
 	switch {
 	case !ok:
 	case root.Conversation != "":
-		return root.Conversation, true, root.PreviousResponse
+		return boundSession(root.Conversation), true, root.PreviousResponse
 	case root.PreviousResponse != "":
-		return own, false, root.PreviousResponse
+		return p.callSession(c), false, root.PreviousResponse
 	default:
-		if s, ok := rootSession(c, &root); ok {
+		if s, ok := rootSession(c, &root, p.sessionKey); ok {
 			return s, false, ""
 		}
 	}
-	return own, false, ""
+	return p.callSession(c), false, ""
+}
+
+// callID is the id the pipeline writes for a call: on its findings, and in its own session's name
+// (callSession). Without a session key it is the gateway's id as the gateway sent it. With one it
+// is MetadataHashPrefix and an HMAC-SHA-256 under the key of the gateway and the id: an adapter may
+// have nothing but the call's content to correlate its two phases by (Portkey's id is checksums
+// and the length of the request body), and a plain digest of a request, beside an app whose
+// system text is known, confirms a guessed message. Keyed, both phases of a call and every replica
+// sharing the key still write the same id. The gateway's own log lines keep the id as sent, which
+// is how an operator finds a call in the gateway's logs.
+func (p *Pipeline) callID(c *gateway.Call) string {
+	if p.sessionKey == nil {
+		return c.ID
+	}
+	d := newDigest(p.sessionKey)
+	d.field("call")
+	d.field(c.Gateway)
+	d.field(c.ID)
+	return obs.MetadataHashPrefix + d.hex()
+}
+
+// callAttrs are the log attributes naming a call: the gateway, and the call's id as the gateway sent
+// it, which finds the call in the gateway's own logs. With a session key they add the keyed id its
+// findings and its own session carry (callID; written, when the run derived it already), which
+// joins those records to the line. The plain id stays in the operator's logs.
+func (p *Pipeline) callAttrs(c *gateway.Call, written string) []any {
+	attrs := []any{"gateway", c.Gateway, "call_id", c.ID}
+	if p.sessionKey == nil {
+		return attrs
+	}
+	if written == "" {
+		written = p.callID(c)
+	}
+	return append(attrs, "keyed_call_id", written)
+}
+
+// callSession is the session of a call nothing else names: the call's own, "<gateway>:<call id>",
+// by the id the pipeline writes for it (callID).
+func (p *Pipeline) callSession(c *gateway.Call) string {
+	return boundSession(c.Gateway + ":" + p.callID(c))
+}
+
+// maxSessionID is the longest session id kept as the client or gateway sent it. Harnesses send
+// UUIDs and the like; a longer one is a client's choice, and was copied into every store key and
+// memo entry of its session (one call with a 60 KiB id and 20,000 tools allocated 1.2 GiB) and
+// into every event.
+const maxSessionID = 256
+
+// boundSession is s, or, when longer than maxSessionID, "sha256:" and the hex SHA-256 of s:
+// fixed-size, and the same for every call that sends s, so a session stays one session.
+func boundSession(s string) string {
+	if len(s) <= maxSessionID {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // decodedPrevious is the response a decoded request continues. A reply whose session a header
@@ -410,7 +605,9 @@ func callRoot(c *gateway.Call) (codec.Root, bool) {
 // with every call: a digest of the gateway, the client's harness, the caller's identity (every
 // field the gateway resolved), the system text sent ahead of the conversation, as written, and
 // its first non-system message, as "root:<hex>". A call with no identity at all gets no root: the
-// root would then merge different people's conversations that open alike.
+// root would then merge different people's conversations that open alike. With key, the digest is
+// an HMAC-SHA-256 under it: the id is written on every event, and a plain one, for an app whose
+// system text and callers are known, confirms a guessed first message.
 //
 // It is a heuristic. Two conversations of one caller in one harness with the same system text
 // that open with the same message are one session; they share a session.id, and lose nothing, as
@@ -418,12 +615,12 @@ func callRoot(c *gateway.Call) (codec.Root, bool) {
 // through a conversation splits it into two sessions there. System text sent after the messages
 // (an Anthropic body may send it last) is not read, as that would mean reading past the whole
 // history. A stateful request has no root (sessionID).
-func rootSession(c *gateway.Call, root *codec.Root) (string, bool) {
+func rootSession(c *gateway.Call, root *codec.Root, key []byte) (string, bool) {
 	id := c.Client.Identity
 	if id == (gateway.Identity{}) || root.First == nil {
 		return "", false
 	}
-	d := newDigest()
+	d := newDigest(key)
 	d.field(c.Gateway)
 	d.field(harness.Identify(c.Client.UserAgent).Name)
 	for _, f := range [...]string{id.User, id.Email, id.Team, id.Org, id.Key} {

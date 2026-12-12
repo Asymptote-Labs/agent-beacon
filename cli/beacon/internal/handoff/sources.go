@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"sort"
 	"strings"
 	"time"
@@ -24,19 +25,18 @@ func oneLine(s string) string {
 
 type claudeSource struct{ dir string }
 
+// claudeStoreRecorded is the Store of a Claude Code session whose transcript lies outside the
+// projects directory, found through the transcripts Beacon's hooks recorded. Claude Code looks a
+// session id up under its projects directory only, so such a session reopens by its transcript
+// path.
+const claudeStoreRecorded = "recorded"
+
 func (s *claudeSource) Harness() string { return HarnessClaude }
 
 func (s *claudeSource) store() (*claudesession.Store, error) { return claudesession.NewStore(s.dir) }
 
 func (s *claudeSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -51,8 +51,11 @@ func (s *claudeSource) List() ([]Session, error) {
 			Subagent:   ref.IsSidechain,
 			ParentID:   ref.ParentSessionID,
 		}
+		if ref.Recorded {
+			session.Store = claudeStoreRecorded
+		}
 		if ref.Index != nil {
-			session.Title = oneLine(firstNonEmpty(ref.Index.Summary, ref.Index.FirstPrompt))
+			session.Title = oneLine(asymptoteobserve.FirstNonBlank(ref.Index.Summary, ref.Index.FirstPrompt))
 			session.Branch = ref.Index.GitBranch
 		}
 		if session.Title == "" || session.Branch == "" {
@@ -62,8 +65,8 @@ func (s *claudeSource) List() ([]Session, error) {
 				read := claudesession.ReadHead(ref.Path)
 				head = &read
 			}
-			session.Title = firstNonEmpty(session.Title, oneLine(head.FirstPrompt))
-			session.Branch = firstNonEmpty(session.Branch, head.GitBranch)
+			session.Title = asymptoteobserve.FirstNonBlank(session.Title, oneLine(head.FirstPrompt))
+			session.Branch = asymptoteobserve.FirstNonEmpty(session.Branch, head.GitBranch)
 		}
 		sessions = append(sessions, session)
 	}
@@ -77,14 +80,7 @@ func (s *codexSource) Harness() string { return HarnessCodex }
 func (s *codexSource) store() (*codexsession.Store, error) { return codexsession.NewStore(s.dir) }
 
 func (s *codexSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -123,21 +119,43 @@ func (s *openCodeSource) store() (*opencodesession.Store, error) {
 }
 
 func (s *openCodeSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
 	// OpenCode reads two stores; List returns what it could read alongside any error.
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	sessions := make([]Session, 0, len(refs))
 	for _, ref := range refs {
 		sessions = append(sessions, Session{
 			Harness:    HarnessOpenCode,
 			ID:         ref.ID,
-			Title:      oneLine(firstNonEmpty(ref.Title, ref.Preview)),
+			Title:      oneLine(asymptoteobserve.FirstNonBlank(ref.Title, ref.Preview)),
+			Directory:  ref.Directory,
+			SourcePath: ref.SourcePath,
+			Store:      string(ref.Kind),
+			UpdatedAt:  unixMS(ref.UpdatedAtUnixMS),
+			Subagent:   ref.RelationshipType == "subagent",
+			ParentID:   relatedParent(ref.RelationshipType, ref.RelatedTo),
+		})
+	}
+	return sessions, err
+}
+
+type kiloSource struct{ dir string }
+
+func (s *kiloSource) Harness() string { return HarnessKiloCode }
+
+func (s *kiloSource) store() (*opencodesession.Store, error) {
+	return opencodesession.NewStoreForHarness(s.dir, opencodesession.HarnessKilo)
+}
+
+func (s *kiloSource) List() ([]Session, error) {
+	// Kilo reads the same two stores OpenCode does; List returns what it could read alongside
+	// any error.
+	refs, err := listStore(s.store)
+	sessions := make([]Session, 0, len(refs))
+	for _, ref := range refs {
+		sessions = append(sessions, Session{
+			Harness:    HarnessKiloCode,
+			ID:         ref.ID,
+			Title:      oneLine(asymptoteobserve.FirstNonBlank(ref.Title, ref.Preview)),
 			Directory:  ref.Directory,
 			SourcePath: ref.SourcePath,
 			Store:      string(ref.Kind),
@@ -156,14 +174,7 @@ func (s *clineSource) Harness() string { return HarnessCline }
 func (s *clineSource) store() (*clinesession.Store, error) { return clinesession.NewStore(s.dir) }
 
 func (s *clineSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +192,7 @@ func (s *clineSource) List() ([]Session, error) {
 		byID[ref.ID] = Session{
 			Harness:    HarnessCline,
 			ID:         ref.ID,
-			Title:      oneLine(firstNonEmpty(ref.Title, ref.Preview)),
+			Title:      oneLine(asymptoteobserve.FirstNonBlank(ref.Title, ref.Preview)),
 			Directory:  ref.Directory,
 			SourcePath: ref.SourcePath,
 			UpdatedAt:  unixMS(ref.UpdatedAtUnixMS),
@@ -204,13 +215,4 @@ func relatedParent(relationship, relatedTo string) string {
 	}
 	parent, _, _ := strings.Cut(relatedTo, "#")
 	return parent
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }

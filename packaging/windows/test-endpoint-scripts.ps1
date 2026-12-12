@@ -20,7 +20,7 @@ function Fail {
     $script:failures++
 }
 
-$scripts = @('install-endpoint.ps1', 'uninstall-endpoint.ps1', 'package-common.ps1', 'build-msi.ps1', 'fetch-vector.ps1', 'smoke-restricted-log.ps1', 'smoke-sentinel-forwarder.ps1')
+$scripts = @('install-endpoint.ps1', 'uninstall-endpoint.ps1', 'package-common.ps1', 'build-msi.ps1', 'fetch-vector.ps1', 'smoke-restricted-log.ps1', 'smoke-sentinel-forwarder.ps1', 'smoke-netd.ps1')
 foreach ($name in $scripts) {
     $path = Join-Path $scriptDir $name
     if (-not (Test-Path -LiteralPath $path)) {
@@ -57,8 +57,53 @@ if ($install -notmatch "BEACON_LOG_ACCESS" -or $install -notmatch [regex]::Escap
 if ($install -notmatch "BEACON_LOG_READERS" -or $install -notmatch [regex]::Escape("'--log-readers'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_LOG_READERS on as --log-readers"
 }
+# Splunk and Falcon settings use the same names and flags as macOS. Each one must be read through
+# Get-BeaconSetting so the environment wins over the administrator-controlled policy key.
+$forwardingSettings = @(
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_HEC_ENDPOINT'; Flag = '--splunk-hec-endpoint'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_HEC_TOKEN'; Flag = '--splunk-hec-token'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_INDEX'; Flag = '--splunk-index'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_SOURCE'; Flag = '--splunk-source'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_SOURCETYPE'; Flag = '--splunk-sourcetype'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_INSECURE_SKIP_VERIFY'; Flag = '--splunk-insecure-skip-verify'; Default = '0' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_CA_FILE'; Flag = '--splunk-ca-file'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_HEC_ENDPOINT'; Flag = '--falcon-hec-endpoint'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_HEC_TOKEN'; Flag = '--falcon-hec-token'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_INDEX'; Flag = '--falcon-index'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_SOURCE'; Flag = '--falcon-source'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_SOURCETYPE'; Flag = '--falcon-sourcetype'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_INSECURE_SKIP_VERIFY'; Flag = '--falcon-insecure-skip-verify'; Default = '0' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_CA_FILE'; Flag = '--falcon-ca-file'; Default = '' }
+)
+foreach ($contract in $forwardingSettings) {
+    $read = "Get-BeaconSetting '$($contract.Setting)' '$($contract.Default)'"
+    if ($install -notmatch [regex]::Escape($read)) {
+        Fail "install-endpoint.ps1 no longer reads $($contract.Setting) through Get-BeaconSetting"
+    }
+    if ($install -notmatch [regex]::Escape("'$($contract.Flag)'")) {
+        Fail "install-endpoint.ps1 no longer passes $($contract.Setting) on as $($contract.Flag)"
+    }
+}
+foreach ($name in @('splunkInsecureSkipVerify', 'falconInsecureSkipVerify')) {
+    if ($install -notmatch [regex]::Escape("`$$name -in @('1', 'true', 'yes')")) {
+        Fail "install-endpoint.ps1 no longer accepts 1, true and yes for $name"
+    }
+}
+# BEACON_NO_START accepts 1, true and yes, like the macOS and Linux scripts: a
+# configuration manager that writes true or yes must not silently lose the setting.
+if ($install -notmatch [regex]::Escape("-in @('1', 'true', 'yes')")) {
+    Fail "install-endpoint.ps1 no longer accepts true/yes for BEACON_NO_START"
+}
 if ($install -notmatch [regex]::Escape('HKLM:\SOFTWARE\Policies\Beacon\Endpoint')) {
     Fail "install-endpoint.ps1 no longer reads install settings from the HKLM:\SOFTWARE\Policies\Beacon\Endpoint policy key"
+}
+if ($install -notmatch [regex]::Escape('[StringComparison]::OrdinalIgnoreCase') -or
+    $install -notmatch [regex]::Escape('BEACON_POLICY_TEST_TRUSTED_SIDS')) {
+    Fail 'install-endpoint.ps1 must ignore the packaging trusted-SID hook for the real policy key without regard to path case'
+}
+if ($install -notmatch [regex]::Escape('GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])') -or
+    $install -notmatch [regex]::Escape('the ACL could not be checked:')) {
+    Fail 'install-endpoint.ps1 must read ACL identities as SIDs and log a fail-closed ACL-check exception'
 }
 # The first-install restricted default applies only where the collector is a Windows service, as on
 # Linux only where it is a systemd one: a supervised collector (BEACON_SERVICE=none) is restarted by
@@ -94,6 +139,43 @@ foreach ($needle in @('--keep-logs', '--keep-config', 'BEACON_PURGE')) {
     if ($uninstall -notmatch [regex]::Escape($needle)) {
         Fail "uninstall-endpoint.ps1 no longer honors '$needle'; removing the product must not destroy configuration or logs by default"
     }
+}
+
+# An upgrade removes the old product first, through this script. The MSI tells it so, and the script
+# tells `endpoint uninstall` (BEACON_PACKAGE_UPGRADE), so an edition can keep its state across the
+# upgrade (the enterprise edition keeps enforcement on) instead of treating it as a removal.
+if ($wxs -notmatch [regex]::Escape('-UpgradingProductCode &quot;[UPGRADINGPRODUCTCODE]&quot;')) {
+    Fail "beacon.wxs no longer passes [UPGRADINGPRODUCTCODE] to uninstall-endpoint.ps1"
+}
+if ($uninstall -notmatch [regex]::Escape("`$env:BEACON_PACKAGE_UPGRADE = '1'")) {
+    Fail "uninstall-endpoint.ps1 no longer sets BEACON_PACKAGE_UPGRADE during an upgrade"
+}
+# The self-updater's rollback removes the failed package before reinstalling the previous one, and
+# says so with BEACON_ROLLBACK; that removal must keep what an upgrade keeps (beacon-netd stays on).
+if ($wxs -notmatch [regex]::Escape('-Rollback &quot;[BEACON_ROLLBACK]&quot;')) {
+    Fail "beacon.wxs no longer passes [BEACON_ROLLBACK] to uninstall-endpoint.ps1"
+}
+if ($wxs -notmatch [regex]::Escape('<Property Id="BEACON_ROLLBACK" Secure="yes" />')) {
+    Fail "beacon.wxs no longer declares BEACON_ROLLBACK as a secure property"
+}
+if ($uninstall -notmatch [regex]::Escape("(`$Rollback -eq '1')")) {
+    Fail "uninstall-endpoint.ps1 no longer treats a rollback's removal as the first half of an upgrade"
+}
+
+# A user-mode endpoint runs the package's beacon-otelcol.exe and vector.exe as plain processes that
+# `endpoint uninstall --system` does not reach; left running they hold those files through an upgrade.
+if ($uninstall -notmatch [regex]::Escape('Stop-BeaconUserProcesses -InstallRoot $installRoot')) {
+    Fail "uninstall-endpoint.ps1 no longer stops user-mode processes running the package's binaries"
+}
+# Likewise the user-mode scheduled jobs' Task Scheduler tasks, which would keep starting a beacon.exe
+# the removal deleted.
+if ($uninstall -notmatch [regex]::Escape('Remove-BeaconScheduledTasks -Beacon $beaconBin -IncludeUserTasks')) {
+    Fail "uninstall-endpoint.ps1 no longer removes the scheduled tasks that run the package's beacon.exe"
+}
+# A user task names beacon.exe by the path it was launched by, whose case can differ from the
+# package's; String.Contains would miss it and leave the task starting a deleted binary.
+if ($uninstall -notmatch [regex]::Escape('$_.Arguments.IndexOf($Beacon, [StringComparison]::OrdinalIgnoreCase)')) {
+    Fail "uninstall-endpoint.ps1 no longer matches a scheduled task's beacon.exe path without regard to case"
 }
 
 # Every beacon.exe call a package script makes is bounded and logged (package-common.ps1). A bare
@@ -133,6 +215,31 @@ foreach ($entry in $quoting.GetEnumerator()) {
     }
 }
 
+# The package runner logs command lines on start, failure, timeout and exit. Token values are
+# redacted in the shared display string without changing the argument array sent to beacon.exe.
+$redactionSecret = 'windows-package-token-secret'
+$equalsRedactionSecret = 'windows-package-equals-token-secret'
+$redacted = Format-BeaconArgumentsForLog @(
+    'endpoint', 'install', '--splunk-hec-token', $redactionSecret,
+    '--falcon-hec-token', $redactionSecret,
+    "--splunk-hec-token=$equalsRedactionSecret",
+    "--falcon-hec-token=$equalsRedactionSecret",
+    '--falcon-source', 'beacon'
+)
+if ($redacted -match [regex]::Escape($redactionSecret) -or $redacted -match [regex]::Escape($equalsRedactionSecret)) {
+    Fail 'Format-BeaconArgumentsForLog included a Splunk or Falcon token'
+}
+if (([regex]::Matches($redacted, [regex]::Escape('[REDACTED]'))).Count -ne 4) {
+    Fail "Format-BeaconArgumentsForLog did not redact split and equals-form token values: $redacted"
+}
+if ($redacted -notmatch [regex]::Escape('--falcon-source beacon')) {
+    Fail "Format-BeaconArgumentsForLog removed a non-secret forwarding argument: $redacted"
+}
+$protected = Protect-BeaconLogText "before $redactionSecret after" @($redactionSecret)
+if ($protected -match [regex]::Escape($redactionSecret) -or $protected -ne 'before [REDACTED] after') {
+    Fail "Protect-BeaconLogText did not redact a token from process output: $protected"
+}
+
 # A call that outlives its bound is stopped, reported as a timeout and recorded, and an ordinary
 # call returns its own exit code. Windows-only programs stand in for beacon.exe.
 if ($IsWindows -or $env:OS -eq 'Windows_NT') {
@@ -140,6 +247,14 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
     Open-BeaconPackageLog 'selftest'
     $code = Invoke-BeaconBounded -Beacon $cmd -Arguments @('/d', '/c', 'exit 7') -TimeoutSeconds 30
     if ($code -ne 7) { Fail "Invoke-BeaconBounded returned $code for a call that exited 7" }
+    $code = Invoke-BeaconBounded -Beacon $cmd -Arguments @(
+        '/d', '/c', 'echo',
+        '--splunk-hec-token', $redactionSecret,
+        '--falcon-hec-token', $redactionSecret,
+        "--splunk-hec-token=$equalsRedactionSecret",
+        "--falcon-hec-token=$equalsRedactionSecret"
+    ) -TimeoutSeconds 30
+    if ($code -ne 0) { Fail "Invoke-BeaconBounded returned $code for the token redaction log check" }
     $started = Get-Date
     $code = Invoke-BeaconBounded -Beacon $cmd -Arguments @('/d', '/c', 'ping -n 60 127.0.0.1 >nul') -TimeoutSeconds 3
     $elapsed = ((Get-Date) - $started).TotalSeconds
@@ -160,8 +275,232 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
         if ($logText -notmatch 'exit 7:') { Fail "the package log does not record the exit code" }
         if ($logText -notmatch 'could not start') { Fail "the package log does not record a failed start" }
         if (([regex]::Matches($logText, 'TIMEOUT:')).Count -ne 1) { Fail "the package log records a timeout that did not happen" }
+        if ($logText -match [regex]::Escape($redactionSecret)) { Fail "the package log contains a Splunk or Falcon token" }
+        if ($logText -match [regex]::Escape($equalsRedactionSecret)) { Fail "the package log contains an equals-form Splunk or Falcon token" }
+        if (([regex]::Matches($logText, [regex]::Escape('[REDACTED]'))).Count -lt 2) { Fail "the package log did not redact both token values" }
+        $redactedOutput = 'stdout> --splunk-hec-token [REDACTED] --falcon-hec-token [REDACTED] --splunk-hec-token=[REDACTED] --falcon-hec-token=[REDACTED]'
+        if ($logText -notmatch [regex]::Escape($redactedOutput)) { Fail "the package log did not redact echoed split and equals-form tokens" }
         Remove-Item -LiteralPath $logPath -Force
         Write-Output 'ok: Invoke-BeaconBounded returns exit codes, stops a call past its bound, reports a failed start, and logs all three'
+    }
+}
+
+# BEACON_SESSION_SYNC from the environment or the policy key reaches `endpoint install`, and unset
+# passes neither flag, so an upgrade keeps the endpoint's setting. The install script runs for real
+# against a stub beacon.exe that records its arguments, with the policy key under HKCU and the
+# system config in a temporary directory, so nothing needs elevation or touches the machine.
+if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('beacon-session-sync-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $stub = Join-Path $work 'beacon.cmd'
+    $argsFile = Join-Path $work 'args.txt'
+    Set-Content -LiteralPath $stub -Value '@echo %*>>"%BEACON_TEST_ARGS%"' -Encoding Ascii
+    $testPolicy = 'HKCU:\Software\BeaconPackagingTest-' + [Guid]::NewGuid().ToString('N')
+    $shell = (Get-Process -Id $PID).Path
+    $vars = @('BEACON_BIN', 'BEACON_POLICY_KEY', 'BEACON_SYSTEM_CONFIG', 'BEACON_SYSTEM_LOG', 'BEACON_TEST_ARGS', 'BEACON_SESSION_SYNC', 'BEACON_SERVICE')
+    $saved = @{}
+    foreach ($name in $vars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:BEACON_BIN = $stub
+        $env:BEACON_POLICY_KEY = $testPolicy
+        $env:BEACON_SYSTEM_CONFIG = Join-Path $work 'config.json'
+        $env:BEACON_SYSTEM_LOG = Join-Path $work 'runtime.jsonl'
+        $env:BEACON_TEST_ARGS = $argsFile
+        $env:BEACON_SERVICE = 'none'
+        $cases = @(
+            @{ Name = 'environment 1'; Env = '1'; Policy = $null; Want = '--session-sync' },
+            @{ Name = 'environment No'; Env = 'No'; Policy = $null; Want = '--no-session-sync' },
+            @{ Name = 'policy true'; Env = $null; Policy = 'true'; Want = '--session-sync' },
+            @{ Name = 'environment over policy'; Env = '0'; Policy = '1'; Want = '--no-session-sync' },
+            @{ Name = 'unset'; Env = $null; Policy = $null; Want = '' }
+        )
+        foreach ($case in $cases) {
+            Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+            if ($null -ne $case.Policy) {
+                New-Item -Path $testPolicy -Force | Out-Null
+                New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_SESSION_SYNC' -Value $case.Policy | Out-Null
+            }
+            [Environment]::SetEnvironmentVariable('BEACON_SESSION_SYNC', $case.Env)
+            & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'install-endpoint.ps1') *> $null
+            $installCall = @(Get-Content -LiteralPath $argsFile -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^endpoint install ' } | Select-Object -First 1
+            $got = @(-split $installCall | Where-Object { $_ -in @('--session-sync', '--no-session-sync') }) -join ' '
+            if (-not $installCall) {
+                Fail "BEACON_SESSION_SYNC $($case.Name): install-endpoint.ps1 did not run endpoint install"
+            } elseif ($got -ne $case.Want) {
+                Fail "BEACON_SESSION_SYNC $($case.Name): endpoint install got '$got', want '$($case.Want)'"
+            }
+        }
+        Write-Output 'ok: BEACON_SESSION_SYNC from the environment or the policy key reaches endpoint install, and unset passes neither flag'
+    } finally {
+        foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# HEC tokens from the policy key are accepted only when its owner and every ACE that can read or
+# re-permission it belong to SYSTEM, Administrators, or the packaging test's explicitly trusted SID.
+# The environment wins regardless of the policy ACL. Protected HKCU test keys exercise every path
+# without elevation; the test-only SID hook lets them trust the hosted runner's account.
+if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('beacon-policy-token-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $stub = Join-Path $work 'beacon.cmd'
+    $argsFile = Join-Path $work 'args.txt'
+    Set-Content -LiteralPath $stub -Value '@echo %*>>"%BEACON_TEST_ARGS%"' -Encoding Ascii
+    $testPolicy = 'HKCU:\Software\BeaconPackagingTokenTest-' + [Guid]::NewGuid().ToString('N')
+    $shell = (Get-Process -Id $PID).Path
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $vars = @(
+        'BEACON_BIN', 'BEACON_POLICY_KEY', 'BEACON_POLICY_TEST_TRUSTED_SIDS',
+        'BEACON_SYSTEM_CONFIG', 'BEACON_SYSTEM_LOG', 'BEACON_TEST_ARGS', 'BEACON_SERVICE',
+        'BEACON_SPLUNK_HEC_ENDPOINT', 'BEACON_SPLUNK_HEC_TOKEN',
+        'BEACON_FALCON_HEC_ENDPOINT', 'BEACON_FALCON_HEC_TOKEN', 'TEMP', 'TMP'
+    )
+    $saved = @{}
+    foreach ($name in $vars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:BEACON_BIN = $stub
+        $env:BEACON_POLICY_KEY = $testPolicy
+        $env:BEACON_SYSTEM_CONFIG = Join-Path $work 'config.json'
+        $env:BEACON_SYSTEM_LOG = Join-Path $work 'runtime.jsonl'
+        $env:BEACON_TEST_ARGS = $argsFile
+        $env:BEACON_SERVICE = 'none'
+        $env:TEMP = $work
+        $env:TMP = $work
+
+        $cases = @(
+            @{ Name = 'untrusted owner'; Trusted = $false; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = $null; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted owner with environment endpoint'; Trusted = $false; Environment = $false; EndpointEnvironment = $true; EmptyToken = $false; UntrustedRights = $null; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted query value ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]::QueryValues; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted generic read ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = ([Enum]::ToObject([System.Security.AccessControl.RegistryRights], [int32]::MinValue)); WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted change permissions ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]::ChangePermissions; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted take ownership ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]::TakeOwnership; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted generic all ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = ([Enum]::ToObject([System.Security.AccessControl.RegistryRights], 268435456)); WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted enumerate-only ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]::EnumerateSubKeys; WantSplunk = 'policy-splunk-token'; WantFalcon = 'policy-falcon-token'; Warn = $false; Skip = $false },
+            @{ Name = 'empty policy token'; Trusted = $false; Environment = $false; EndpointEnvironment = $false; EmptyToken = $true; UntrustedRights = $null; WantSplunk = ''; WantFalcon = ''; Warn = $false; Skip = $false },
+            @{ Name = 'unprotected environment token'; Trusted = $false; Environment = $true; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = $null; WantSplunk = 'env-splunk-token'; WantFalcon = 'env-falcon-token'; Warn = $false; Skip = $false },
+            @{ Name = 'protected policy'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = $null; WantSplunk = 'policy-splunk-token'; WantFalcon = 'policy-falcon-token'; Warn = $false; Skip = $false },
+            @{ Name = 'protected environment'; Trusted = $true; Environment = $true; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = $null; WantSplunk = 'env-splunk-token'; WantFalcon = 'env-falcon-token'; Warn = $false; Skip = $false }
+        )
+        foreach ($case in $cases) {
+            Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
+            Get-ChildItem -LiteralPath $work -Filter 'beacon-package-install-*.log' -ErrorAction SilentlyContinue |
+                Remove-Item -Force
+            if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+            New-Item -Path $testPolicy -Force | Out-Null
+            $policySplunkToken = if ($case.EmptyToken) { '' } else { 'policy-splunk-token' }
+            $policyFalconToken = if ($case.EmptyToken) { '' } else { 'policy-falcon-token' }
+            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_SPLUNK_HEC_TOKEN' -Value $policySplunkToken | Out-Null
+            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_FALCON_HEC_TOKEN' -Value $policyFalconToken | Out-Null
+            foreach ($property in @(
+                @{ Name = 'BEACON_SPLUNK_HEC_ENDPOINT'; Value = 'https://policy-splunk.invalid' },
+                @{ Name = 'BEACON_SPLUNK_INDEX'; Value = 'policy-index' },
+                @{ Name = 'BEACON_SPLUNK_SOURCE'; Value = 'policy-source' },
+                @{ Name = 'BEACON_SPLUNK_SOURCETYPE'; Value = 'policy-sourcetype' },
+                @{ Name = 'BEACON_SPLUNK_INSECURE_SKIP_VERIFY'; Value = 'true' },
+                @{ Name = 'BEACON_SPLUNK_CA_FILE'; Value = 'policy-splunk-ca.pem' },
+                @{ Name = 'BEACON_FALCON_HEC_ENDPOINT'; Value = 'https://policy-falcon.invalid' },
+                @{ Name = 'BEACON_FALCON_INDEX'; Value = 'policy-repository' },
+                @{ Name = 'BEACON_FALCON_SOURCE'; Value = 'policy-source' },
+                @{ Name = 'BEACON_FALCON_SOURCETYPE'; Value = 'policy-parser' },
+                @{ Name = 'BEACON_FALCON_INSECURE_SKIP_VERIFY'; Value = 'true' },
+                @{ Name = 'BEACON_FALCON_CA_FILE'; Value = 'policy-falcon-ca.pem' }
+            )) {
+                New-ItemProperty -LiteralPath $testPolicy -Name $property.Name -Value $property.Value | Out-Null
+            }
+
+            $acl = Get-Acl -Path $testPolicy
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }
+            $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier($currentSid)))
+            foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $currentSid)) {
+                $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+                $rule = New-Object System.Security.AccessControl.RegistryAccessRule(
+                    $identity,
+                    [System.Security.AccessControl.RegistryRights]::FullControl,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                [void]$acl.AddAccessRule($rule)
+            }
+            if ($null -ne $case.UntrustedRights) {
+                $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+                $untrustedRule = New-Object System.Security.AccessControl.RegistryAccessRule(
+                    $users,
+                    $case.UntrustedRights,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                [void]$acl.AddAccessRule($untrustedRule)
+            }
+            Set-Acl -Path $testPolicy -AclObject $acl
+
+            if ($case.Trusted) {
+                $env:BEACON_POLICY_TEST_TRUSTED_SIDS = $currentSid
+            } else {
+                Remove-Item Env:BEACON_POLICY_TEST_TRUSTED_SIDS -ErrorAction SilentlyContinue
+            }
+            if ($case.Environment) {
+                $env:BEACON_SPLUNK_HEC_TOKEN = 'env-splunk-token'
+                $env:BEACON_FALCON_HEC_TOKEN = 'env-falcon-token'
+            } else {
+                Remove-Item Env:BEACON_SPLUNK_HEC_TOKEN -ErrorAction SilentlyContinue
+                Remove-Item Env:BEACON_FALCON_HEC_TOKEN -ErrorAction SilentlyContinue
+            }
+            if ($case.EndpointEnvironment) {
+                $env:BEACON_SPLUNK_HEC_ENDPOINT = 'https://environment-splunk.invalid'
+                $env:BEACON_FALCON_HEC_ENDPOINT = 'https://environment-falcon.invalid'
+            } else {
+                Remove-Item Env:BEACON_SPLUNK_HEC_ENDPOINT -ErrorAction SilentlyContinue
+                Remove-Item Env:BEACON_FALCON_HEC_ENDPOINT -ErrorAction SilentlyContinue
+            }
+
+            & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'install-endpoint.ps1') *> $null
+            $installCall = @(Get-Content -LiteralPath $argsFile -ErrorAction SilentlyContinue) |
+                Where-Object { $_ -match '^endpoint install ' } | Select-Object -First 1
+            if (-not $installCall) {
+                Fail "policy token $($case.Name): install-endpoint.ps1 did not run endpoint install"
+                continue
+            }
+            foreach ($token in @('policy-splunk-token', 'policy-falcon-token', 'env-splunk-token', 'env-falcon-token')) {
+                $wanted = $token -eq $case.WantSplunk -or $token -eq $case.WantFalcon
+                if ($wanted -ne ($installCall -match [regex]::Escape($token))) {
+                    Fail "policy token $($case.Name): endpoint install token selection was incorrect"
+                }
+            }
+            if ($case.Skip -and ($installCall -match '(?:^| )--splunk-' -or $installCall -match '(?:^| )--falcon-')) {
+                Fail "policy token $($case.Name): rejected provider forwarding flags reached endpoint install"
+            }
+
+            $log = Get-ChildItem -LiteralPath $work -Filter 'beacon-package-install-*.log' | Select-Object -First 1
+            if (-not $log) {
+                Fail "policy token $($case.Name): install created no package log"
+                continue
+            }
+            $logText = Get-Content -Raw -LiteralPath $log.FullName
+            foreach ($token in @('policy-splunk-token', 'policy-falcon-token', 'env-splunk-token', 'env-falcon-token')) {
+                if ($logText -match [regex]::Escape($token)) {
+                    Fail "policy token $($case.Name): package log contained a token value"
+                }
+            }
+            foreach ($warningCase in @(
+                @{ Provider = 'Splunk'; Setting = 'BEACON_SPLUNK_HEC_TOKEN' },
+                @{ Provider = 'Falcon'; Setting = 'BEACON_FALCON_HEC_TOKEN' }
+            )) {
+                $warning = "skipped $($warningCase.Provider) forwarding settings because $($warningCase.Setting) from policy key $testPolicy was rejected"
+                $warningCount = ([regex]::Matches($logText, [regex]::Escape($warning))).Count
+                if ($case.Warn -and $warningCount -ne 1) {
+                    Fail "policy token $($case.Name): expected one ACL warning for $($warningCase.Setting), got $warningCount"
+                } elseif (-not $case.Warn -and $warningCount -ne 0) {
+                    Fail "policy token $($case.Name): unexpected ACL warning for $($warningCase.Setting)"
+                }
+            }
+        }
+        Write-Output 'ok: policy HEC tokens require trusted ownership and ACLs, rejection skips each provider, environment tokens win, and warnings contain no token values'
+    } finally {
+        foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -191,6 +530,21 @@ if ($wxs -notmatch [regex]::Escape('scripts\package-common.ps1') -or $build -not
 # Vector ships in the MSI as it does in the .pkg and the Linux packages, and only from the pinned build.
 if ($wxs -notmatch [regex]::Escape('bin\vector.exe') -or $build -notmatch [regex]::Escape("'bin\vector.exe'")) {
     Fail "the MSI no longer ships bin\vector.exe"
+}
+# beacon-netd ships in the MSI as it does in the .pkg, and a build without it fails rather than
+# producing a package whose `beacon endpoint proxy enable` finds no daemon.
+if ($wxs -notmatch [regex]::Escape('bin\beacon-netd.exe') -or $build -notmatch [regex]::Escape("'bin\beacon-netd.exe'") -or
+    $build -notmatch [regex]::Escape('[Parameter(Mandatory = $true)][string]$NetdExe')) {
+    Fail "the MSI no longer ships bin\beacon-netd.exe, or build-msi.ps1 no longer requires -NetdExe"
+}
+# The uninstall step must free beacon-netd.exe for an upgrade (its service is stopped and removed by
+# `endpoint uninstall`, or by the fallback here), and a removal must not leave beacon-netd's trust or
+# proxy settings behind once beacon.exe is gone.
+if ($uninstall -notmatch [regex]::Escape("Stop-BeaconService -Name 'BeaconNetd'")) {
+    Fail "uninstall-endpoint.ps1 no longer stops the BeaconNetd service before the package replaces beacon-netd.exe"
+}
+if ($uninstall -notmatch [regex]::Escape("@('endpoint', 'proxy', 'disable', '--system')")) {
+    Fail "uninstall-endpoint.ps1 no longer finishes disabling beacon-netd on a removal"
 }
 $fetch = Get-Content -Raw -LiteralPath (Join-Path $scriptDir 'fetch-vector.ps1')
 if ($fetch -notmatch [regex]::Escape('packaging\vector\vector-$Version-SHA256SUMS') -or $fetch -match '(?i)timber\.io[^\n]*SHA256SUMS') {

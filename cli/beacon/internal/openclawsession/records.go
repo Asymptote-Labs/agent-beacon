@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func recordsFromEntries(entries []RawEntry, fallbackTimestamp int64) []Record {
@@ -12,7 +14,7 @@ func recordsFromEntries(entries []RawEntry, fallbackTimestamp int64) []Record {
 	for i, entry := range entries {
 		kind := strings.ToLower(strings.TrimSpace(entry.Type))
 		timestamp := parseTimestamp(entry.Timestamp, fallbackTimestamp)
-		nativeID := firstNonEmpty(entry.ID, fmt.Sprintf("line-%d", i+1))
+		nativeID := asymptoteobserve.FirstNonEmpty(entry.ID, fmt.Sprintf("line-%d", i+1))
 		switch kind {
 		case "session", "session.started":
 			records = append(records, Record{
@@ -21,7 +23,7 @@ func recordsFromEntries(entries []RawEntry, fallbackTimestamp int64) []Record {
 				TimestampMS: timestamp,
 				Type:        "session_started",
 				Content:     entry.CWD,
-				ModelID:     firstNonEmpty(entry.ModelID, entry.Model),
+				ModelID:     asymptoteobserve.FirstNonEmpty(entry.ModelID, entry.Model),
 				Raw:         map[string]any{"entry": entry.Raw},
 			})
 			order++
@@ -58,7 +60,7 @@ func recordsFromEntries(entries []RawEntry, fallbackTimestamp int64) []Record {
 				NativeID:    nativeID + ":error",
 				TimestampMS: timestamp,
 				Type:        "error",
-				Content:     firstNonEmpty(textFromAny(entry.Content), textFromAny(entry.Error)),
+				Content:     asymptoteobserve.FirstNonBlank(textFromAny(entry.Content), textFromAny(entry.Error)),
 				Raw:         map[string]any{"entry": entry.Raw},
 			})
 			order++
@@ -70,7 +72,7 @@ func recordsFromEntries(entries []RawEntry, fallbackTimestamp int64) []Record {
 func recordsFromMessage(baseID string, timestamp int64, msg *Message, raw map[string]any) []Record {
 	role := strings.ToLower(strings.TrimSpace(msg.Role))
 	ts := parseTimestamp(msg.Timestamp, timestamp)
-	model := firstNonEmpty(msg.ModelID, msg.Model)
+	model := asymptoteobserve.FirstNonEmpty(msg.ModelID, msg.Model)
 	blocks := normalizeContentBlocks(msg.Content)
 	var records []Record
 	type callContext struct {
@@ -79,25 +81,25 @@ func recordsFromMessage(baseID string, timestamp int64, msg *Message, raw map[st
 	}
 	calls := map[string]callContext{}
 	for i, block := range blocks {
-		blockID := firstNonEmpty(block.ID, fmt.Sprintf("%d", i+1))
+		blockID := asymptoteobserve.FirstNonEmpty(block.ID, fmt.Sprintf("%d", i+1))
 		blockType := strings.ToLower(strings.TrimSpace(block.Type))
 		nativeID := baseID + ":" + blockID
 		switch {
 		case role == "user" && (blockType == "" || blockType == "text"):
-			if text := firstNonEmpty(block.Text, textFromAny(block.Content)); text != "" {
+			if text := asymptoteobserve.FirstNonBlank(block.Text, textFromAny(block.Content)); text != "" {
 				records = append(records, Record{NativeID: nativeID + ":user", TimestampMS: ts, Type: "user_message", Role: role, Content: cleanUserText(text), ModelID: model, Raw: map[string]any{"message": raw, "block": block.Raw}})
 			}
 		case role == "assistant" && (blockType == "" || blockType == "text"):
-			if text := firstNonEmpty(block.Text, textFromAny(block.Content)); text != "" {
+			if text := asymptoteobserve.FirstNonBlank(block.Text, textFromAny(block.Content)); text != "" {
 				records = append(records, Record{NativeID: nativeID + ":assistant", TimestampMS: ts, Type: "assistant_text", Role: role, Content: cleanAssistantText(text), ModelID: model, Raw: map[string]any{"message": raw, "block": block.Raw}})
 			}
 		case role == "assistant" && (blockType == "thinking" || blockType == "reasoning"):
-			if text := firstNonEmpty(block.Text, textFromAny(block.Content)); text != "" {
+			if text := asymptoteobserve.FirstNonBlank(block.Text, textFromAny(block.Content)); text != "" {
 				records = append(records, Record{NativeID: nativeID + ":reasoning", TimestampMS: ts, Type: "agent_reasoning", Role: role, Content: text, ModelID: model, Raw: map[string]any{"message": raw, "block": block.Raw}})
 			}
 		case isToolCallBlock(blockType):
-			callID := firstNonEmpty(block.CallID, block.CallIDAlt, block.ID, blockID)
-			name := firstNonEmpty(block.ToolName, block.ToolNameAlt, block.Tool, block.Name)
+			callID := asymptoteobserve.FirstNonEmpty(block.CallID, block.CallIDAlt, block.ID, blockID)
+			name := asymptoteobserve.FirstNonEmpty(block.ToolName, block.ToolNameAlt, block.Tool, block.Name)
 			args := parseArgs(firstPresent(block.Input, block.Args, block.Arguments, block.Content))
 			if callID != "" {
 				calls[callID] = callContext{name: name, args: args}
@@ -115,14 +117,14 @@ func recordsFromMessage(baseID string, timestamp int64, msg *Message, raw map[st
 				Raw:         map[string]any{"message": raw, "block": block.Raw},
 			})
 		case isToolResultBlock(blockType):
-			callID := firstNonEmpty(block.CallID, block.CallIDAlt, block.ID, blockID)
-			name := firstNonEmpty(block.ToolName, block.ToolNameAlt, block.Tool, block.Name)
+			callID := asymptoteobserve.FirstNonEmpty(block.CallID, block.CallIDAlt, block.ID, blockID)
+			name := asymptoteobserve.FirstNonEmpty(block.ToolName, block.ToolNameAlt, block.Tool, block.Name)
 			args := map[string]any(nil)
 			if ctx, ok := calls[callID]; ok {
-				name = firstNonEmpty(name, ctx.name)
+				name = asymptoteobserve.FirstNonEmpty(name, ctx.name)
 				args = ctx.args
 			}
-			status := strings.ToLower(firstNonEmpty(block.Status, "success"))
+			status := strings.ToLower(asymptoteobserve.FirstNonEmpty(block.Status, "success"))
 			if block.Error != nil && textFromAny(block.Error) != "" {
 				status = "error"
 			}
@@ -141,7 +143,7 @@ func recordsFromMessage(baseID string, timestamp int64, msg *Message, raw map[st
 			})
 		}
 	}
-	if msg.Usage != nil && hasUsage(msg.Usage) {
+	if msg.Usage != nil && msg.Usage.genAI() != nil {
 		records = append(records, Record{
 			NativeID:    baseID + ":usage",
 			TimestampMS: ts,
@@ -202,8 +204,10 @@ func isToolResultBlock(kind string) bool {
 	}
 }
 
-func hasUsage(usage *Usage) bool {
-	return usage.Input > 0 || usage.Output > 0 || usage.CacheRead > 0 || usage.CacheWrite > 0 || usage.Reasoning > 0 || usage.ReasoningTokens > 0
+// genAI is the usage's gen_ai.usage block (asymptoteobserve.NewUsage), nil when it reports nothing,
+// so whether a usage record exists and what its event carries are one decision.
+func (usage *Usage) genAI() *asymptoteobserve.GenAIUsageInfo {
+	return asymptoteobserve.NewUsage(usage.Input, usage.Output, usage.CacheRead, usage.CacheWrite, firstNonZero(usage.Reasoning, usage.ReasoningTokens), 0)
 }
 
 func parseArgs(value any) map[string]any {
@@ -242,7 +246,7 @@ func extractText(value any) string {
 	blocks := normalizeContentBlocks(value)
 	for _, block := range blocks {
 		if strings.ToLower(block.Type) == "text" || block.Type == "" {
-			return firstNonEmpty(block.Text, textFromAny(block.Content))
+			return asymptoteobserve.FirstNonBlank(block.Text, textFromAny(block.Content))
 		}
 	}
 	return textFromAny(value)

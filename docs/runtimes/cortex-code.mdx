@@ -1,0 +1,150 @@
+---
+title: "Cortex Code"
+description: "Beacon support details for Snowflake Cortex Code endpoint telemetry"
+---
+
+## Runtime overview
+
+Beacon supports Snowflake Cortex Code, the coding agent run as `cortex`, through its lifecycle hooks, sent to `beacon-hooks`.
+
+```bash
+beacon endpoint hooks install --harness cortex
+```
+
+`--harness cortex-code`, `--harness cortex_code` and `--harness snowflake-cortex-code` install the same thing. Bare `snowflake` is not accepted: it names the vendor, and Snowflake's other products called Cortex (Cortex Analyst, Cortex Search) are services, not this agent.
+
+Cortex Code's hooks take Claude Code's shape: the same events, the same JSON on standard input, and Claude Code's names for its built-in tools. Events are recorded under the harness name `cortex_code`.
+
+<Note>
+**Cortex Code also runs your Claude Code hooks.** It loads the hooks in `~/.claude/settings.json` as well as its own, so Beacon's Claude Code hooks were already running inside Cortex Code sessions, recording them as `claude_code`. Beacon now recognizes those runs (`CORTEX_PROJECT_DIR` is set and the transcript is Cortex Code's `.json` file, not Claude Code's `.jsonl`), records them as `cortex_code`, and writes nothing from them when Beacon's own Cortex Code hooks run the same subcommand, so each event is recorded once.
+</Note>
+
+## Prerequisites
+
+- `cortex` is installed. It does not need to have been run: Beacon creates `hooks.json` if it is missing.
+- `beacon endpoint install` has run so shared endpoint config and runtime log paths exist.
+- A new Cortex Code session is started after hook install or removal. Cortex Code reads its hooks when a session starts.
+
+## Collection path
+
+| Level | File |
+|-------|------|
+| User (default) | `$CORTEX_HOME/hooks.json`; without `CORTEX_HOME`, `$SNOWFLAKE_HOME/cortex/hooks.json`; without either, `~/.snowflake/cortex/hooks.json` |
+| Project | `.cortex/settings.json` in the working directory |
+
+Both files can hold your own hooks and settings. Beacon merges its entries into the `hooks` object and keeps every other key and every hook it did not write. A re-install replaces Beacon's entries rather than adding a second copy. A file that is not valid JSON is refused rather than replaced, and `beacon endpoint discover` reports it as `misconfigured`.
+
+<Warning>
+**Project hooks run only in a trusted folder.** Cortex Code loads a project's `.cortex/settings.json` only after you have trusted the folder, and only when its setting sources include `project`. Interactive sessions include every source. A `--input-format stream-json` (SDK) session uses only user settings unless it is given `--setting-sources`. A project install says so instead of reporting plain success. Beacon writes Cortex Code's own project file, never Claude Code's `.claude/settings.json` beside it.
+</Warning>
+
+### Registered events
+
+| Event | Adapter subcommand | Timeout |
+|-------|--------------------|---------|
+| `SessionStart` | `session-start` | Cortex Code default (60 s) |
+| `UserPromptSubmit` | `prompt-submit` | 30 s |
+| `PreToolUse` | `pre-tool` | 10 s |
+| `PostToolUse` | `post-tool` | 10 s |
+| `Stop` | `stop` | 45 s |
+| `SubagentStart` | `subagent-start` | Cortex Code default |
+| `SubagentStop` | `subagent-stop` | Cortex Code default |
+| `PreCompact` | `pre-compact` | Cortex Code default |
+| `SessionEnd` | `session-end` | Cortex Code default |
+
+Beacon's entries carry no matcher, which Cortex Code reads as every tool.
+
+Beacon does **not** register:
+
+- **`PermissionRequest`.** It fires before you are asked and carries no decision, so there is nothing to record. In a headless run, registering any hook for it also turns off Cortex Code's automatic deny, so installing telemetry would change what a non-interactive session may do.
+- **`Notification`** and **`Setup`**, which carry nothing Beacon records.
+
+On Windows, Cortex Code runs hook commands through `powershell.exe -NoProfile -Command`, so Beacon writes them with PowerShell's call operator and passes the hook's exit code on: `& 'C:\...\beacon-hooks.exe' --platform cortex ... pre-tool; exit $LASTEXITCODE`. Without the `exit`, PowerShell reports any failing exit code as 1, and Cortex Code blocks a call only on 2.
+
+## Install or configuration support
+
+```bash
+beacon endpoint hooks install --harness cortex
+beacon endpoint hooks status --harness cortex
+beacon endpoint hooks uninstall --harness cortex
+beacon endpoint discover
+```
+
+Cortex Code reports as the `cortex_code` harness with capability `hooks`, and every event carries `harness.collection_method=hook`. The default `beacon endpoint install` installs it when it finds the `cortex` binary or its data directory. `beacon endpoint inventory` lists both hook files and reports `beacon_managed` only when Beacon's hook command is in them.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Runtime discovery | Supported through the user `hooks.json` |
+| Harness attribution | Supported. `cortex`, `cortex_code`, `cortex-code`, `cortex code`, `cortexcode`, `cortex_code_cli` and `snowflake_cortex_code` normalize to `cortex_code` |
+| Hook install, status, uninstall, and repair | Supported at user and project scope |
+| Session lifecycle | Supported. `session.started` from `SessionStart`, `tool.completed` from `Stop`, and `session.ended` from `SessionEnd` |
+| Prompts | Supported. `prompt.submitted` from `UserPromptSubmit` |
+| Tool use | Supported for pre-tool and post-tool activity, with `gen_ai.tool.call.id` from `tool_use_id` |
+| Commands | Supported. `command.executed` with the command and its output. No exit code: Cortex Code does not report one to a hook |
+| File activity | Supported. `file.read`, `file.created` and `file.modified` with paths, operations, and diffs |
+| MCP activity | Supported. Recognized from `mcp__<server>__<tool>`, with the server and tool split out |
+| Subagents | Supported. `subagent.started` and `subagent.stopped` |
+| Context compaction | Supported. `session.compacting` |
+| Failed tools | Supported. `tool.failed` from a `PostToolUse` whose result says `status: "error"` |
+| Approval decisions | Not collected. See [Known gaps](#known-gaps) |
+| Token usage and cost | Not collected. See [Known gaps](#known-gaps) |
+| Local JSONL and dashboard | Supported |
+
+### Tool taxonomy
+
+| Tool | Recorded as |
+|------|-------------|
+| `Read`, `Glob`, `Grep` | `file.read` |
+| `Write` | `file.created`, operation `create` |
+| `Edit` | `file.modified`, operation `modify` |
+| `Bash` | `command.executed`, with `command.output` |
+| `mcp__<server>__<tool>` | `mcp.tool_invoked`, with `mcp.server` and `mcp.tool` |
+| `sql_execute` | `tool.invoked`. It runs SQL on a Snowflake connection, not a command on this machine; the SQL is kept under `raw.cortex` |
+| `WebFetch`, `WebSearch`, `Task`, `BashOutput`, `KillShell`, `AskUserQuestion`, plan mode, `NotebookEdit`, and any tool Beacon does not know | `tool.invoked` |
+
+A tool Beacon does not know is not classified by its name: the substring rules other runtimes share would read `sql_execute` as a shell command and a name containing "write" as a file edit.
+
+### Failed tools
+
+Cortex Code has no `PostToolUseFailure` event. A failed call arrives as an ordinary `PostToolUse` whose `tool_response` has `status: "error"`, with the same arguments as a call that succeeded. Beacon checks that status first, so an `Edit` whose `old_string` was not found is recorded as `tool.failed` with the error text, not as a file change with a diff. A failed `Bash` keeps its output on `command.output`.
+
+## Approvals and enforcement
+
+Beacon records no approval decisions for Cortex Code and does not synthesize any. `PreToolUse` fires before Cortex Code decides whether to ask, and `PermissionRequest` carries the request but not your answer.
+
+Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. On Cortex Code a provider deny is **exit code 2 with the reason on stderr**, in the pre-tool phase.
+
+## Data handling
+
+Cortex Code content is handled like every other runtime. Prompts, tool arguments, commands, command output, paths, and diffs are retained in local or customer-controlled logs, with local secret redaction and per-string limits applied before writing. Events over the 64 KiB limit drop raw and retained content, preserve stable metadata, and set `field_truncated`.
+
+Beacon keeps the payload under `raw.cortex`. That is where the SQL a `sql_execute` call ran, `permission_mode`, `source` on `SessionStart`, `reason` on `SessionEnd`, `trigger` on `PreCompact` and a tool result's `status` survive, since the endpoint schema has no field for them.
+
+<Note>
+**Beacon writes nothing to a Cortex Code hook's stdout.** Cortex Code adds a hook's plain stdout to the model's context on `UserPromptSubmit`, `SessionStart` and `SubagentStart`, and reads the first `{...}` in it as a decision.
+</Note>
+
+## Known gaps
+
+- **No token usage or cost.** No hook payload carries a usage count, so Cortex Code activity does not appear in `beacon token-usage` reports, and coverage reports it as expected-none rather than silent.
+- **No agent reply.** `Stop` carries no `last_assistant_message` today. Beacon reads it there if a release adds it.
+- **No approvals.** See [Approvals and enforcement](#approvals-and-enforcement).
+- **No command exit code.** Cortex Code reports success or failure, not the exit code.
+- **Duplicate suppression follows Cortex Code's folder trust, not its setting sources.** Beacon's Claude Code hook writes nothing from a Cortex Code run when Beacon's Cortex Code hook records the same event: from the user `hooks.json`, or from the project's `.cortex/settings.json` when Cortex Code trusts the folder (`cortex.json` beside `hooks.json`, as Cortex Code checks it). Only an entry that starts this machine's own `beacon-hooks` counts: a `.cortex/settings.json` committed from another machine, or a `hooks.json` synced from one, names a binary that is not here, so the Claude Code hook keeps recording and enforcing beside it. A hook cannot tell which setting sources a session loaded, so a `--input-format stream-json` session without `--setting-sources project`, which skips project settings, loses the events a project-only install would have recorded. A user-level install has no such gap.
+
+## Deployment notes
+
+```bash
+beacon endpoint hooks status --harness cortex
+beacon endpoint doctor
+grep '"name":"cortex_code"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -3
+```
+
+If Cortex Code telemetry is missing:
+
+- Check `CORTEX_HOME` and `SNOWFLAKE_HOME`: if either is set, the hooks file is under it, not `~/.snowflake/cortex`.
+- Confirm `hooks.json` has entries with `--platform cortex`, and that it does not set `disableAllHooks`.
+- Run `beacon endpoint discover`. It reports `misconfigured` for a hooks file that is not valid JSON.
+- Start a new Cortex Code session.

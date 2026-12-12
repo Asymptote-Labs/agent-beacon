@@ -60,6 +60,9 @@ type Confinement struct {
 	scratchParent string
 	// oversized lists databases refused as too large to snapshot, until TakeOversized.
 	oversized []string
+	// unstable holds the databases whose last snapshot was refused because they changed during
+	// every copy attempt, for SnapshotUnstable.
+	unstable map[string]bool
 }
 
 // Options configures a confinement.
@@ -129,6 +132,39 @@ func (c *Confinement) DropSnapshots() {
 
 // DropSnapshots drops the active confinement's SQLite snapshots; a no-op when unconfined.
 func DropSnapshots() { active.Load().DropSnapshots() }
+
+// DropSnapshot removes the snapshot of one database, for a store that reads many databases once
+// each (one per conversation) and would otherwise keep every copy until the runtime's sweep ends.
+// The next SQLitePath of that database copies it again.
+func (c *Confinement) DropSnapshot(path string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	copyPath, ok := c.snapshots[path]
+	delete(c.snapshots, path)
+	c.mu.Unlock()
+	if ok {
+		_ = os.RemoveAll(filepath.Dir(copyPath))
+	}
+}
+
+// DropSnapshot drops the active confinement's snapshot of one database; a no-op when unconfined.
+func DropSnapshot(path string) { active.Load().DropSnapshot(path) }
+
+// SnapshotUnstable reports whether the last snapshot of a database was refused because it changed
+// during every copy attempt: a store its runtime is writing right now, which a later sweep can
+// usually copy. The refusal itself reads as absent like any other; a caller for which the store is
+// worth waiting for asks this to tell the two apart. False when unconfined.
+func SnapshotUnstable(path string) bool {
+	c := active.Load()
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unstable[path]
+}
 
 // refuse records a refused read and returns the error the caller sees: a not-exist error, so the
 // path is skipped like an absent one.
@@ -210,6 +246,43 @@ func Open(path string) (*os.File, error) {
 		return os.Open(path)
 	}
 	return c.open("open", path)
+}
+
+// OpenOwned opens a file for reading that no store's own layout led to, one a hook recorded, and
+// admits only a regular file owned by the account reading it (confined, the console user). It
+// opens non-blocking and checks the opened file, not the path, so a recorded path can never turn a
+// sweep onto another account's file, a FIFO or a device, whatever replaced it since. Anything else
+// reads as absent.
+func OpenOwned(path string) (*os.File, error) {
+	c := active.Load()
+	var f *os.File
+	var err error
+	if c != nil {
+		// The confinement's open already admits only the console user's regular files and
+		// directories.
+		f, err = c.open("open", path)
+	} else {
+		f, err = os.OpenFile(path, os.O_RDONLY|openNonblock, 0)
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	owned := info.Mode().IsRegular()
+	if owned && c == nil {
+		if owner, ok := ownerUID(info); ok && owner != os.Getuid() {
+			owned = false
+		}
+	}
+	if !owned {
+		_ = f.Close()
+		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	return f, nil
 }
 
 func (c *Confinement) open(op, path string) (*os.File, error) {
@@ -484,11 +557,18 @@ func (c *Confinement) snapshotSQLite(path string) (string, error) {
 				c.snapshots = map[string]string{}
 			}
 			c.snapshots[path] = copyPath
+			delete(c.unstable, path)
 			c.mu.Unlock()
 			return copyPath, nil
 		}
 		_ = os.RemoveAll(target)
 	}
+	c.mu.Lock()
+	if c.unstable == nil {
+		c.unstable = map[string]bool{}
+	}
+	c.unstable[path] = true
+	c.mu.Unlock()
 	return "", c.refuse("open", path, errSnapshotUnstable.Error())
 }
 

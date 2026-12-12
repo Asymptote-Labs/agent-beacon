@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -47,7 +48,7 @@ type CursorStatus struct {
 }
 
 var cursorRuntime = hookRuntime{
-	displayName: "Cursor",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessCursor),
 	configPath:  cursorHooksJSONPath,
 	install:     installCursorHooksJSON,
 	uninstall:   removeCursorEndpointHooks,

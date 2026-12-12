@@ -13,6 +13,18 @@ export interface TurnParser {
   onDone(): void;
   /** Best-effort snapshot of the turn so far (null if nothing captured yet). */
   getTurn(): ChatTurn | null;
+  /**
+   * Optional. Asked after onDone: how long (ms) to hold this closed stream before calling
+   * getTurn, because a later request may still take its turn over (ChatGPT continues a
+   * turn on another request). 0 or absent: record it now.
+   */
+  holdMs?(): number;
+  /**
+   * Optional. Turns a parser completed before its stream closed, consumed after every chunk.
+   * A long-lived stream (Gemini's processSession downlink) produces one turn per reply,
+   * not one turn when the request ends. getTurn still reports an unfinished final turn.
+   */
+  takeTurns?(): ChatTurn[];
 }
 
 export interface SiteAdapter {
@@ -39,7 +51,7 @@ export function adapterForHost(host: string): SiteAdapter | undefined {
 export function looksLikeChatRequest(url: string): boolean {
   // Over-matches on purpose (the SW's adapter.matchesRequest makes the precise
   // call); must include ChatGPT's /f/conversation variant so it gets teed.
-  return /(\/backend-(api|anon)\/(f\/)?conversation|chat_conversations\/.+\/(completion|retry_completion)|\/completion\b)/.test(
+  return /(\/backend-(api|anon)\/(f\/)?conversation|chat_conversations\/.+\/(completion|retry_completion)|\/completion\b|\/rest\/sse\/perplexity_ask|\/assistant\.lamda\.BardFrontendService\/StreamGenerate|geminiweb-pa\.clients6\.google\.com\/v1\/processSession)/.test(
     url,
   );
 }

@@ -1,20 +1,24 @@
 package antigravitysession
 
 import (
-	"bufio"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 )
+
+// maxLineBytes bounds one transcript line with its newline.
+const maxLineBytes = 16 * 1024 * 1024
 
 const (
 	fullTranscriptName = "transcript_full.jsonl"
@@ -31,13 +35,66 @@ type Store struct {
 	DBPath string
 }
 
-// DefaultBrainDir is ~/.gemini/antigravity-cli/brain.
+// DefaultBrainDir is the first of Antigravity's default brain directories. NewStores reads
+// ~/.gemini/antigravity-cli/brain, ~/.gemini/antigravity/brain and Orca's agy slots by default.
 func DefaultBrainDir() string {
+	return DefaultBrainDirs()[0]
+}
+
+// DefaultBrainDirs are the brain directories used by Antigravity CLI installations, followed by
+// those of the agy conversations Orca's native chat runs (orcaBrainDirs).
+func DefaultBrainDirs() []string {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return filepath.Join(".", ".gemini", "antigravity-cli", "brain")
+		home = "."
 	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	return append([]string{
+		filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
+		filepath.Join(home, ".gemini", "antigravity", "brain"),
+	}, orcaBrainDirs(home)...)
+}
+
+// orcaBrainDirs are the brain directories of the agy conversations Orca's native chat runs. Orca
+// starts each chat's `agy acp` with an --app-data-dir slot of its own, <userData>/agy-sessions/<slot>
+// (or <gemini dir>/sessions/<slot> on Windows when userData is on another drive), which holds the
+// slot's brain directory and conversation_summaries.db. Only slots with a brain directory are
+// listed, in slot-name order, so a conversation in two slots is read from the same one every sweep.
+func orcaBrainDirs(home string) []string {
+	var dirs []string
+	for _, root := range []string{
+		filepath.Join(orcaUserDataDir(home), "agy-sessions"),
+		filepath.Join(home, ".gemini", "sessions"),
+	} {
+		entries, _ := sessionfs.ReadDir(root)
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			brain := filepath.Join(root, entry.Name(), "brain")
+			if info, err := sessionfs.Stat(brain); err == nil && info.IsDir() {
+				dirs = append(dirs, brain)
+			}
+		}
+	}
+	return dirs
+}
+
+// orcaUserDataDir is Orca's Electron userData directory, named after its app name, orca.
+func orcaUserDataDir(home string) string {
+	switch runtime.GOOS {
+	case "darwin":
+		return filepath.Join(home, "Library", "Application Support", "orca")
+	case "windows":
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			return filepath.Join(appData, "orca")
+		}
+		return filepath.Join(home, "AppData", "Roaming", "orca")
+	default:
+		if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+			return filepath.Join(xdg, "orca")
+		}
+		return filepath.Join(home, ".config", "orca")
+	}
 }
 
 // NewStore reads dir as the brain directory, or DefaultBrainDir when dir is empty. The summaries
@@ -47,6 +104,73 @@ func NewStore(dir string) *Store {
 		dir = DefaultBrainDir()
 	}
 	return &Store{BrainDir: dir, DBPath: filepath.Join(filepath.Dir(dir), summariesDBName)}
+}
+
+// Stores reads conversations from every brain directory Antigravity may use.
+type Stores []*Store
+
+// NewStores reads an explicit brain directory, or every default brain directory when dir is empty.
+func NewStores(dir string) Stores {
+	if strings.TrimSpace(dir) != "" {
+		return Stores{NewStore(dir)}
+	}
+	dirs := DefaultBrainDirs()
+	stores := make(Stores, 0, len(dirs))
+	for _, dir := range dirs {
+		stores = append(stores, NewStore(dir))
+	}
+	return stores
+}
+
+// Dirs returns the brain directories these stores read, in search order.
+func (s Stores) Dirs() []string {
+	dirs := make([]string, 0, len(s))
+	for _, store := range s {
+		dirs = append(dirs, store.BrainDir)
+	}
+	return dirs
+}
+
+// List returns every conversation across the stores, oldest first. A conversation found in more
+// than one brain directory is read from the first directory that has it, in search order, and only
+// takes the summary or the conversation database of a later one when its own directory has none. The choice is fixed rather than
+// by modification time because the collector's cursor is keyed by conversation id: a copy that
+// changed from sweep to sweep would apply one file's line position to the other's lines.
+func (s Stores) List() ([]SessionRef, error) {
+	byID := map[string]SessionRef{}
+	var errs []error
+	for _, store := range s {
+		refs, err := store.List()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", store.BrainDir, err))
+		}
+		for _, ref := range refs {
+			first, ok := byID[ref.ID]
+			if !ok {
+				byID[ref.ID] = ref
+				continue
+			}
+			if first.Summary == nil && ref.Summary != nil {
+				first.Summary = ref.Summary
+			}
+			// The conversation database names the model whichever root keeps it.
+			if first.GenerationsPath == "" && ref.GenerationsPath != "" {
+				first.GenerationsPath = ref.GenerationsPath
+			}
+			byID[ref.ID] = first
+		}
+	}
+	refs := make([]SessionRef, 0, len(byID))
+	for _, ref := range byID {
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].ModTimeUnixMS == refs[j].ModTimeUnixMS {
+			return refs[i].ID < refs[j].ID
+		}
+		return refs[i].ModTimeUnixMS < refs[j].ModTimeUnixMS
+	})
+	return refs, errors.Join(errs...)
 }
 
 func (s *Store) Exists() bool {
@@ -87,6 +211,7 @@ func (s *Store) List() ([]SessionRef, error) {
 		} else {
 			continue
 		}
+		ref.GenerationsPath = generationsPath(s.BrainDir, ref.ID)
 		refs = append(refs, ref)
 	}
 	if len(refs) == 0 {
@@ -184,9 +309,24 @@ func firstWorkspacePath(raw string) string {
 
 // Read parses the conversation's transcript.
 func (s *Store) Read(ref SessionRef) (SessionData, Stats, error) {
+	return readSession(ref)
+}
+
+func readSession(ref SessionRef) (SessionData, Stats, error) {
 	data := SessionData{Ref: ref}
 	steps, lines, malformed, err := readTranscript(ref.TranscriptPath, ref.Full)
 	data.Steps, data.Lines = steps, lines
+	if err == nil {
+		// The model is an addition to what the transcript says, so a conversation database that
+		// cannot be read leaves the events without one rather than failing the conversation, unless
+		// a later sweep can expect to read it: then the conversation fails this sweep, with its
+		// cursor untouched, rather than write its planner responses for good without a model.
+		generations, genErr := readGenerations(ref.GenerationsPath)
+		if genErr != nil && generationsRetryable(ref.GenerationsPath, genErr) {
+			err = genErr
+		}
+		data.Generations = generations
+	}
 	return data, Stats{Malformed: malformed}, err
 }
 
@@ -208,32 +348,25 @@ func readTranscript(path string, full bool) ([]Step, int, int, error) {
 	}
 	defer f.Close()
 	var out []Step
-	malformed, lineNo := 0, 0
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		// Physical line numbers, so a half-written line at the tail of a live conversation does
-		// not renumber the lines after it once it lands.
-		lineNo++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
+	// Physical line numbers, so a half-written line at the tail of a live conversation does not
+	// renumber the lines after it once it lands. The tail is read like any other line, as
+	// bufio.Scanner read it, since the line count is what a rewrite is noticed by.
+	read, err := jsonl.Decode(f, maxLineBytes, true, func(line []byte, n int) error {
 		var step Step
-		if err := json.Unmarshal([]byte(line), &step); err != nil {
-			malformed++
-			continue
+		if err := json.Unmarshal(line, &step); err != nil {
+			return err
 		}
-		step.Line = lineNo
+		step.Line = n
 		for i := range step.ToolCalls {
 			step.ToolCalls[i].Arguments = decodeArgs(step.ToolCalls[i].Args, !full)
 		}
 		out = append(out, step)
+		return nil
+	})
+	if err != nil {
+		return out, read.Lines, read.Malformed, fmt.Errorf("read %s: %w", path, err)
 	}
-	if err := scanner.Err(); err != nil {
-		return out, lineNo, malformed, fmt.Errorf("read %s: %w", path, err)
-	}
-	return out, lineNo, malformed, nil
+	return out, read.Lines, read.Malformed, nil
 }
 
 // decodeArgs decodes a call's arguments. transcript.jsonl writes each value JSON-encoded as a

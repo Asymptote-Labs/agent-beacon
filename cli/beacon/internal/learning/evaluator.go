@@ -170,12 +170,17 @@ func Evaluate(ctx context.Context, opts EvaluatorOptions, input EvaluationInput)
 	if strings.TrimSpace(opts.Endpoint) == "" {
 		opts.Endpoint = defaultEndpoint(opts)
 	}
-	resp, err := callEvaluator(ctx, opts, projection)
-	if err != nil {
+	// A failure comes back as a failed evaluation alongside the error, so the caller can store it
+	// and the trace can be found and retried.
+	fail := func(err error) (asymptoteobserve.LearningEvaluationV1, error) {
 		evaluation.Status = asymptoteobserve.LearningEvaluationStatusFailed
 		evaluation.Error = err.Error()
 		evaluation.ID = EvaluationID(evaluation)
 		return evaluation, err
+	}
+	resp, err := callEvaluator(ctx, opts, projection)
+	if err != nil {
+		return fail(err)
 	}
 	questions := questionsFromJevAnswers(resp.Answers)
 	if len(questions) == 0 {
@@ -185,7 +190,7 @@ func Evaluate(ctx context.Context, opts EvaluatorOptions, input EvaluationInput)
 		questions = resp.Results
 	}
 	if len(questions) == 0 {
-		return asymptoteobserve.LearningEvaluationV1{}, fmt.Errorf("%s response did not include answers, questions, or results", providerLabel(opts))
+		return fail(fmt.Errorf("%s response did not include answers, questions, or results", providerLabel(opts)))
 	}
 	evaluation.Questions = normalizeQuestionResults(questions)
 	evaluation.Score = evaluationScore(evaluation.Questions)
@@ -231,7 +236,7 @@ func BuildProjection(show asymptoteobserve.TraceShowResultV1) Projection {
 		Harness: show.Trace.Harness.Name,
 	}
 	if show.Trace.Repository != nil {
-		projection.Repository = firstNonEmpty(show.Trace.Repository.RemoteURL, show.Trace.Repository.Path)
+		projection.Repository = asymptoteobserve.FirstNonEmpty(show.Trace.Repository.RemoteURL, show.Trace.Repository.Path)
 	}
 	for _, question := range RubricQuestions {
 		projection.Questions = append(projection.Questions, ProjectedQuestion{ID: question.ID, Prompt: question.Prompt})

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"hash/maphash"
 	"math/rand/v2"
 	"os"
@@ -76,12 +77,21 @@ func compareSkim(t testing.TB, p llm.Protocol, body []byte) (int, *llm.Request) 
 		}
 	}
 	elided := 0
+	array := slices.IndexFunc(skim.Messages, func(m llm.Message) bool { return m.Raw != nil })
 	for i, m := range skim.Messages {
 		fm := full.Messages[i]
 		must := i >= start || fm.Role == llm.RoleSystem
 		for _, c := range llm.ToolCalls(fm.Parts) {
 			must = must || referenced[c.ID]
 		}
+		// The element a message came from is the skim's alone. In a request with a message
+		// array, only the messages sent apart from it, ahead of it, have none: system
+		// instructions, and a Responses input given as text as well as an array.
+		if array >= 0 && i > array && m.Raw == nil && m.Role != llm.RoleSystem {
+			t.Fatalf("%s: message %d has no element\nbody: %s", p, i, body)
+		}
+		bare := m
+		bare.Raw, bare.RawHash, bare.ChainHash = nil, 0, 0
 		switch {
 		case m.Elided && must:
 			t.Fatalf("%s: message %d elided, but analysis reads it\nbody: %s", p, i, body)
@@ -90,7 +100,7 @@ func compareSkim(t testing.TB, p llm.Protocol, body []byte) (int, *llm.Request) 
 			if m.Parts != nil {
 				t.Fatalf("%s: elided message %d has parts", p, i)
 			}
-		case !reflect.DeepEqual(m, fm):
+		case !reflect.DeepEqual(bare, fm):
 			t.Fatalf("%s: message %d\nskim %s\nfull %s\nbody: %s", p, i, describeMessages([]llm.Message{m}), describeMessages([]llm.Message{fm}), body)
 		}
 	}
@@ -124,9 +134,10 @@ func toolCalls(r *llm.Request) map[string]llm.ToolCall {
 // skimTurn is a model turn and a user turn in each protocol, appended to make what precedes
 // them history.
 var skimTurn = map[llm.Protocol]string{
-	llm.AnthropicMessages: `{"role":"assistant","content":"ok"},{"role":"user","content":"next"}`,
-	llm.OpenAIChat:        `{"role":"assistant","content":"ok"},{"role":"user","content":"next"}`,
-	llm.OpenAIResponses:   `{"type":"message","role":"assistant","content":"ok"},{"type":"message","role":"user","content":"next"}`,
+	llm.AnthropicMessages:     `{"role":"assistant","content":"ok"},{"role":"user","content":"next"}`,
+	llm.GeminiGenerateContent: `{"role":"model","parts":[{"text":"ok"}]},{"role":"user","parts":[{"text":"next"}]}`,
+	llm.OpenAIChat:            `{"role":"assistant","content":"ok"},{"role":"user","content":"next"}`,
+	llm.OpenAIResponses:       `{"type":"message","role":"assistant","content":"ok"},{"type":"message","role":"user","content":"next"}`,
 }
 
 // withHistory appends skimTurn to the last message array of body, so that every message it had
@@ -135,6 +146,8 @@ func withHistory(p llm.Protocol, body []byte) []byte {
 	key := "messages"
 	if p == llm.OpenAIResponses {
 		key = "input"
+	} else if p == llm.GeminiGenerateContent {
+		key = "contents"
 	}
 	dec := jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
 	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
@@ -178,6 +191,15 @@ func skimCase(t *testing.T, p llm.Protocol, body string) {
 // Message elements in each protocol: the shapes clients send and adversarial ones (escapes,
 // invalid UTF-8, member order and case, duplicate members, nulls), each measured as history.
 var skimElements = map[llm.Protocol][]string{
+	llm.GeminiGenerateContent: {
+		`{"role":"user","parts":[{"text":"plain"}]}`,
+		`{"role":"model","parts":[{"thought":true,"text":"thinking"},{"text":"answer"}]}`,
+		`{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.go"}}}]}`,
+		`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{"text":"done"}}}]}`,
+		`{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA"}},{"fileData":{"mimeType":"application/pdf","fileUri":"gs://bucket/a.pdf"}}]}`,
+		`null`,
+		`{}`,
+	},
 	llm.AnthropicMessages: {
 		`{"role":"user","content":"plain"}`,
 		`{"role":"user","content":"esc \" \\ \/ \b\f\n\r\t \u00e9 \u20AC \ud83d\ude00 lone \ud800 x \udc00 bad pair \ud800\u0041 \ud800\ud800\udc00 end"}`,
@@ -267,6 +289,11 @@ var skimElements = map[llm.Protocol][]string{
 
 // skimInvalid are message elements a decode rejects, as history or not.
 var skimInvalid = map[llm.Protocol][]string{
+	llm.GeminiGenerateContent: {
+		`{"role":"user","parts":true}`,
+		`{"role":"user","parts":[5]}`,
+		`"string"`,
+	},
 	llm.AnthropicMessages: {
 		`{"role":"user","content":42}`,
 		`{"role":7,"content":"x"}`,
@@ -312,13 +339,15 @@ func skimBody(p llm.Protocol, msgs ...string) string {
 	switch p {
 	case llm.AnthropicMessages:
 		return `{"model":"claude-x","system":[{"type":"text","text":"Top system."}],"tools":[{"name":"Read","description":"Reads.","input_schema":{"type":"object"}}],"messages":[` + joined + `],"stream":true}`
+	case llm.GeminiGenerateContent:
+		return `{"systemInstruction":{"parts":[{"text":"Top system."}]},"tools":[{"functionDeclarations":[{"name":"read","description":"Reads.","parameters":{"type":"object"}}]}],"contents":[` + joined + `]}`
 	case llm.OpenAIChat:
 		return `{"model":"gpt-x","tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}],"tool_choice":"auto","messages":[` + joined + `]}`
 	}
 	return `{"model":"gpt-x","instructions":"Top system.","tools":[{"type":"function","name":"shell","parameters":{}}],"input":[` + joined + `],"store":false}`
 }
 
-var skimProtocols = []llm.Protocol{llm.AnthropicMessages, llm.OpenAIChat, llm.OpenAIResponses}
+var skimProtocols = []llm.Protocol{llm.AnthropicMessages, llm.GeminiGenerateContent, llm.OpenAIChat, llm.OpenAIResponses}
 
 func TestSkimElements(t *testing.T) {
 	for _, p := range skimProtocols {
@@ -520,6 +549,20 @@ func synthRequest(s *synth.Script, p llm.Protocol, k int, bad synth.Bad) []byte 
 	switch p {
 	case llm.AnthropicMessages:
 		pieces = s.AnthropicRequest(nil, k, []byte("user_skim"), bad)
+	case llm.GeminiGenerateContent:
+		var b strings.Builder
+		b.WriteString(`{"systemInstruction":{"parts":[{"text":"You are a coding agent."}]},"tools":[{"functionDeclarations":[{"name":"read","description":"Read a file.","parameters":{"type":"object"}}]},{"functionDeclarations":[{"name":"shell","description":"Run a command.","parameters":{"type":"object"}}]}],"contents":[`)
+		for i := range k {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"role":"user","parts":[{"text":"request %d"}]},{"role":"model","parts":[{"text":"answer %d"}]}`, i, i)
+		}
+		if k > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"role":"user","parts":[{"text":"user_skim"}]}]}`)
+		return []byte(b.String())
 	case llm.OpenAIChat:
 		pieces = s.ChatRequest(nil, k, []byte("user_skim"), bad)
 	default:

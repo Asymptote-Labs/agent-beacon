@@ -48,10 +48,12 @@ from. A turn with no token attribution is a turn whose runtime never reported an
 | Oh My Pi | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) | Yes | Yes |
 | Prime Agent | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) | Yes | Yes |
 | Senpi | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) | Yes | Yes |
+| Amp | input, output, cache read, cache creation | Not reported by Amp; estimated at list price | Yes, per assistant message | Yes |
 | Hermes Agent | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`): Hermes's actual cost, or its own estimate when it recorded no actual | Yes, from `beacon endpoint hermes sync` | Yes |
 | Factory Droid | input, output, cache read, cache creation, reasoning | Not reported in USD; Factory credits stay in `raw` | Yes, from `beacon endpoint factory sync` | Yes |
 | DeepSeek Harness | input, output, cache read, cache creation | Not reported | Yes, from committed session records | Yes |
 | fx (Vercel Labs) | input, output, cache read, cache creation | Reported (`cost_usd`) | Yes | Yes |
+| Warp | input, output, cache read, cache creation | Reported (`cost_usd`) when Warp billed the request; Warp's list-price estimate is not recorded | Yes, from `beacon endpoint warp sync` | Yes |
 | Harness² | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) when the OpenCode executor reports it; not emitted by Codex. Neither stream names the model, so there is no list-price estimate | Yes, per rollout from `beacon endpoint harness2 sync` | Yes |
 | GitHub Copilot CLI | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) for sessions started on or after 2026-06-01, from AI credits | Yes | Yes |
 | OpenClaw Gateway | input, output, cache read, cache creation | Not reported on the hook | Yes, per model response | Yes |
@@ -104,9 +106,14 @@ A runtime that reports occupancy and no spend still shows as `not_instrumented` 
 | Qwen Code | The `Stop` payload carries session-level context counters, not per-call usage. Those counters are recorded as context occupancy rather than spend -- see [Context occupancy](#context-occupancy) below. See [Qwen Code](/runtimes/qwen-code) |
 | OpenHands | None of the six hook payloads carries token counts, and OpenHands exposes no other hook that would. See [OpenHands](/runtimes/openhands) |
 | Kiro | No Kiro hook payload carries token counts. See [Kiro](/runtimes/kiro) |
+| Cortex Code | No hook payload carries a token count. See [Cortex Code](/runtimes/cortex-code) |
+| Auggie CLI | No hook payload carries a token count. See [Auggie CLI](/runtimes/auggie) |
+| Junie CLI | No hook payload carries a token count. See [Junie CLI](/runtimes/junie-cli) |
+| Crush | No hook payload carries a token count. See [Crush](/runtimes/crush) |
 | Kimi Code | No hook payload carries a token count on any of the twenty events. Kimi Code does count tokens -- the TUI shows context occupancy and `PreCompact` carries a `token_count` -- but neither is per-call spend. See [Kimi Code](/runtimes/kimi-code) |
 | Claude.ai | The adapter parses counts, but no recorded claude.ai stream has carried a usage object. See [Claude.ai](/runtimes/claude-web#limits) |
 | ChatGPT | The chat stream reports no token counts |
+| AI apps through the network proxy: Claude, ChatGPT, Granola, Perplexity and Gemini | Read by [`beacon-netd`](/runtimes/network-proxy) from the apps' chat traffic, which carries no token counts |
 | Devin Cloud | Devin bills ACUs rather than tokens. The count is preserved in the Devin raw block; there is no token or USD equivalent to normalize it into |
 
 Legacy metric-only Codex rows written before the turn trace existed remain visible in historical totals, but cannot be assigned to a session or user. See the [Codex CLI](/runtimes/codex-cli#token-usage-and-cost) and [Claude Code](/runtimes/claude-code) runtime pages for details.
@@ -216,8 +223,8 @@ Filters can be combined to narrow the report to a time range, model, agent harne
 
 | Flag | Description |
 |------|-------------|
-| `--since <timestamp>` | Only include events at or after this RFC3339 timestamp |
-| `--until <timestamp>` | Only include events at or before this RFC3339 timestamp |
+| `--since <time>` | Only include events at or after this time: a duration back from now such as `24h` or `7d`, a date `YYYY-MM-DD` (local midnight), or an RFC3339 timestamp |
+| `--until <time>` | Only include events at or before this time, in the same forms as `--since` |
 | `--session <id>` | Filter to one session and include per-step detail |
 | `--model <name>` | Filter by model name |
 | `--harness <name>` | Filter by harness name |

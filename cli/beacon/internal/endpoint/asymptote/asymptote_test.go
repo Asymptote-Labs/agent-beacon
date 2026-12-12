@@ -4,16 +4,19 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -23,7 +26,6 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 		t.Fatalf("VectorConfig returned error: %v", err)
 	}
 	for _, want := range []string{
-		`include = ["/tmp/beacon/runtime.jsonl", "/tmp/beacon/runtime.jsonl.1"]`,
 		`include = ["/tmp/beacon/inventory_state.jsonl"]`,
 		`read_from = "end"`,
 		`read_from = "beginning"`,
@@ -43,7 +45,6 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 		`Content-Type = "application/x-ndjson"`,
 		`max_bytes = 5000000`,
 		`max_events = 5000`,
-		`type = "disk"`,
 		`when_full = "block"`,
 		`retry_max_duration_secs = 300`,
 	} {
@@ -51,7 +52,9 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 			t.Fatalf("vector config missing %q:\n%s", want, got)
 		}
 	}
-	for _, forbidden := range []string{"{{LOG_PATH}}", "{{INVENTORY_LOG_PATH}}", "bcn_device", "parse_json"} {
+	// Standard privacy ships lines byte for byte. The shared fold's remap reads a line and writes
+	// only Vector metadata, so the transform that rewrites events is what must be absent.
+	for _, forbidden := range []string{"{{LOG_PATH}}", "{{INVENTORY_LOG_PATH}}", "{{REPORT_ONCE", "bcn_device", "[transforms.beacon_runtime_metadata]", "del("} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("vector config must not contain %q:\n%s", forbidden, got)
 		}
@@ -61,6 +64,63 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 	if strings.Count(got, "SECRET[beacon.device_key]") != 2 {
 		t.Fatalf("expected the two sinks to reference the secret exactly once each:\n%s", got)
 	}
+}
+
+// The logs are the forwarder's only queue: the runtime source reads every file the rotation keeps,
+// so a backlog the log rotated past is still read, and both sinks keep nothing on disk and move a
+// source's checkpoint only once the ingest service has accepted the lines (end-to-end
+// acknowledgements), so a checkpoint is what has been confirmed sent. Vector accepts misplaced keys
+// without a word, so this reads the parsed config.
+func TestVectorConfigQueuesOnlyInTheLogsAndCheckpointsOnlyWhatWasAccepted(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	got, err := VectorConfig(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Sources map[string]struct {
+			Include  []string `toml:"include"`
+			ReadFrom string   `toml:"read_from"`
+		} `toml:"sources"`
+		Sinks map[string]struct {
+			Buffer struct {
+				Type string `toml:"type"`
+			} `toml:"buffer"`
+			Acknowledgements struct {
+				Enabled bool `toml:"enabled"`
+			} `toml:"acknowledgements"`
+		} `toml:"sinks"`
+	}
+	if err := toml.Unmarshal([]byte(got), &config); err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	runtime := config.Sources[runtimeSourceID]
+	if !sameMembers(runtime.Include, writer.RetainedLogPaths(logPath)) {
+		t.Fatalf("runtime source reads %v, want every retained log file %v", runtime.Include, writer.RetainedLogPaths(logPath))
+	}
+	for _, sink := range []string{"asymptote_runtime", "asymptote_inventory"} {
+		s, ok := config.Sinks[sink]
+		if !ok || s.Buffer.Type != "memory" || !s.Acknowledgements.Enabled {
+			t.Fatalf("%s: buffer %q, acknowledgements %t; want memory and on", sink, s.Buffer.Type, s.Acknowledgements.Enabled)
+		}
+	}
+	if runtime.ReadFrom != "end" {
+		t.Fatalf("hand-run runtime source reads from %q, want end", runtime.ReadFrom)
+	}
+	managed, err := RenderVectorConfig(RenderOptions{LogPath: logPath, IngestURL: "https://ingest.example.test", SecretsFile: "/s", DataDir: "/d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := toml.Unmarshal([]byte(managed), &config); err != nil {
+		t.Fatal(err)
+	}
+	if from := config.Sources[runtimeSourceID].ReadFrom; from != "beginning" {
+		t.Fatalf("the managed runtime source reads from %q, want beginning", from)
+	}
+}
+
+func sameMembers(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 // A new user's first sessions should reach the dashboard within seconds of connecting, so the
@@ -224,7 +284,7 @@ func TestRenderVectorConfigReplacesEveryEnvironmentReference(t *testing.T) {
 		`uri = "https://ingest.example.test/v1/ingest/runtime"`,
 		`uri = "https://ingest.example.test/v1/ingest/inventory"`,
 		`uri = "https://ingest.example.test/v1/ingest/health"`,
-		`include = ["/Users/me/.beacon/endpoint/logs/runtime.jsonl", "/Users/me/.beacon/endpoint/logs/runtime.jsonl.1"]`,
+		`include = ["/Users/me/.beacon/endpoint/logs/runtime.jsonl", "/Users/me/.beacon/endpoint/logs/runtime.jsonl.1", `,
 		`token = "SECRET[beacon.device_key]"`,
 	} {
 		if !strings.Contains(got, want) {
@@ -281,19 +341,132 @@ func TestRenderVectorConfigSelectsMetadataOnlyTransforms(t *testing.T) {
 	}
 }
 
+// Pipeline validation events are not user activity, so the managed forwarder filters them out ahead
+// of both privacy modes, and the one addressed to this destination (the delivery check of
+// `beacon endpoint asymptote validate`) and every other line still ship.
+func TestRuntimeSinkShipsOnlyWhatTheValidationFilterAdmits(t *testing.T) {
+	for _, mode := range []string{"standard", "metadata_only"} {
+		got, err := RenderVectorConfig(RenderOptions{
+			LogPath:     "/tmp/runtime.jsonl",
+			IngestURL:   "https://ingest.example.test",
+			SecretsFile: "/tmp/secrets.json",
+			DataDir:     "/tmp/vector-data",
+			PrivacyMode: mode,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		filter := "[transforms.beacon_runtime_shippable]\ntype = \"filter\"\ninputs = [\"beacon_runtime\", \"beacon_backfill\"]\n"
+		if !strings.Contains(got, filter) {
+			t.Fatalf("%s config has no validation filter over the runtime and backfill sources:\n%s", mode, got)
+		}
+		// The fragment reads only what the filter admits, and whatever ships reads only the fragment.
+		if !strings.Contains(got, "[transforms.beacon_report_compared]\ntype = \"route\"\ninputs = [\"beacon_runtime_shippable\"]") ||
+			strings.Count(got, `"beacon_runtime_shippable"`) != 1 {
+			t.Fatalf("%s config does not drop repeats over exactly the validation filter's lines:\n%s", mode, got)
+		}
+		folded := `inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]`
+		sinkInput := "[sinks.asymptote_runtime]\ntype = \"http\"\n" + folded
+		if mode == "metadata_only" {
+			sinkInput = "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_metadata\"]"
+			if !strings.Contains(got, "[transforms.beacon_runtime_metadata]\ntype = \"remap\"\n"+folded) {
+				t.Fatalf("metadata transform reads around the fold:\n%s", got)
+			}
+		}
+		if !strings.Contains(got, sinkInput) {
+			t.Fatalf("%s runtime sink reads around the fold:\n%s", mode, got)
+		}
+	}
+}
+
+func TestValidationFilterDropsOnlyOtherDestinationsValidationEventsWithVector(t *testing.T) {
+	vector := os.Getenv("BEACON_TEST_VECTOR_BIN")
+	if vector == "" {
+		t.Skip("set BEACON_TEST_VECTOR_BIN to run the validation filter with Vector")
+	}
+	var config struct {
+		Transforms map[string]struct {
+			Condition string `toml:"condition"`
+		} `toml:"transforms"`
+	}
+	if err := toml.Unmarshal([]byte(mustRead(vectorAsset)), &config); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	program := filepath.Join(dir, "filter.vrl")
+	if err := os.WriteFile(program, []byte(config.Transforms["beacon_runtime_shippable"].Condition), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		line string
+		ship bool
+	}{
+		{"generic test-event", `{"event":{"category":"validation"},"destination":{"type":"pipeline"}}`, false},
+		{"another destination's validate", `{"event":{"category":"validation"},"destination":{"type":"wazuh"}}`, false},
+		{"validation without a destination", `{"event":{"category":"validation"}}`, false},
+		{"asymptote validate", `{"event":{"category":"validation"},"destination":{"type":"asymptote"}}`, true},
+		{"real event", `{"event":{"category":"command"},"harness":{"name":"claude-code"}}`, true},
+		{"prompt quoting the word", `{"event":{"category":"prompt"},"prompt":{"text":"\"validation\""}}`, true},
+		{"validation key outside event.category", `{"event":{"category":"command"},"raw":{"category":"validation"}}`, true},
+		{"not JSON", `plain "validation" text`, true},
+		{"JSON that is not an object", `5 "validation"`, true},
+	}
+	var input strings.Builder
+	for _, c := range cases {
+		wrapped, _ := json.Marshal(map[string]string{"message": c.line})
+		input.Write(append(wrapped, '\n'))
+	}
+	inputPath := filepath.Join(dir, "input.jsonl")
+	if err := os.WriteFile(inputPath, []byte(input.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(vector, "vrl", "--input", inputPath, "--program", program).Output()
+	if err != nil {
+		t.Fatalf("vector vrl: %v", err)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "true" || line == "false" {
+			got = append(got, line)
+		}
+	}
+	if len(got) != len(cases) {
+		t.Fatalf("got %d results for %d cases:\n%s", len(got), len(cases), out)
+	}
+	for i, c := range cases {
+		if want := fmt.Sprint(c.ship); got[i] != want {
+			t.Errorf("%s: filter = %s, want %s", c.name, got[i], want)
+		}
+	}
+}
+
 func TestRenderedPrivacyConfigsValidateWithVector(t *testing.T) {
 	vector := os.Getenv("BEACON_TEST_VECTOR_BIN")
 	if vector == "" {
 		t.Skip("set BEACON_TEST_VECTOR_BIN to validate rendered configs with Vector")
 	}
-	for _, mode := range []string{"standard", "metadata_only"} {
+	keyFile := writeTestHashKey(t)
+	for _, mode := range []string{"standard", "metadata_only", "keyed", "omit"} {
 		t.Run(mode, func(t *testing.T) {
+			privacy, hash := mode, ""
+			if mode == "keyed" || mode == "omit" {
+				privacy, hash = "metadata_only", mode
+			}
+			// Vector resolves secrets while validating, so the file the config names must exist, as
+			// connect writes it before it validates.
+			secrets := filepath.Join(t.TempDir(), "secrets.json")
+			if err := os.WriteFile(secrets, []byte(`{"device_key": "bcn_device_test_validate"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			rendered, err := RenderVectorConfig(RenderOptions{
-				LogPath:     filepath.Join(t.TempDir(), "runtime.jsonl"),
-				IngestURL:   "https://ingest.example.test",
-				SecretsFile: filepath.Join(t.TempDir(), "secrets.json"),
-				DataDir:     t.TempDir(),
-				PrivacyMode: mode,
+				LogPath:             filepath.Join(t.TempDir(), "runtime.jsonl"),
+				IngestURL:           "https://ingest.example.test",
+				SecretsFile:         secrets,
+				DataDir:             t.TempDir(),
+				PrivacyMode:         privacy,
+				MetadataHash:        hash,
+				MetadataHashKeyFile: keyFile,
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
@@ -49,7 +51,9 @@ func shipAway(t *testing.T, logPath string, batch int) []schema.Event {
 	return events
 }
 
-const smallWindow = 4096
+// smallWindow rotates the log so the guard's window, the live file and the archives of the local
+// view, holds about 24 KiB.
+const smallWindow = (24 << 10) / (writer.LocalViewArchives + 1)
 
 // #619: a backfill larger than the rotation window used to rotate its own output away and report
 // errors: 0. The sweep now stops before the rotation that would discard what it wrote, says so,
@@ -57,9 +61,9 @@ const smallWindow = 4096
 // was written: sessions the sweep stopped before stay pending, so repeated sweeps (with the log
 // shipped in between) collect every prompt exactly once.
 func TestCollectOnceStopsAtTheRotationWindowAndLeavesTheRestForTheNextSweep(t *testing.T) {
-	const sessions = 20
+	sessions := 3 * (writer.DefaultRotateArchives + 1)
 	projects, statePath, logPath := backfillFixture(t, sessions)
-	opts := CollectOptions{ProjectsDir: projects, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: smallWindow}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: smallWindow}, ProjectsDir: projects}
 
 	seen := map[string]int{}
 	limited := 0
@@ -113,7 +117,7 @@ func TestCollectOnceStopsAtTheRotationWindowAndLeavesTheRestForTheNextSweep(t *t
 // none, so a stop in one growing session must not report the whole history as pending.
 func TestCollectOncePendingCountsOnlySessionsWithRecordsLeft(t *testing.T) {
 	projects, statePath, logPath := backfillFixture(t, 10)
-	full := CollectOptions{ProjectsDir: projects, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: 1 << 20}
+	full := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: 1 << 20}, ProjectsDir: projects}
 	if _, err := CollectOnce(full); err != nil {
 		t.Fatalf("initial sweep: %v", err)
 	}
@@ -122,7 +126,7 @@ func TestCollectOncePendingCountsOnlySessionsWithRecordsLeft(t *testing.T) {
 	// first and stops inside it with 9 already-collected sessions after it.
 	grown := filepath.Join(projects, "-tmp-repo", "sess-000.jsonl")
 	body := userLine("sess-000", "u-sess-000", "prompt sess-000") + "\n"
-	for i := range 50 {
+	for i := range 3 * (writer.DefaultRotateArchives + 1) {
 		body += userLine("sess-000", fmt.Sprintf("u-more-%d", i), fmt.Sprintf("more %d", i)) + "\n"
 	}
 	writeFile(t, grown, body)
@@ -131,7 +135,7 @@ func TestCollectOncePendingCountsOnlySessionsWithRecordsLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summary, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: smallWindow})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: smallWindow}, ProjectsDir: projects})
 	if !errors.Is(err, writer.ErrRetentionWindowFull) {
 		t.Fatalf("err = %v, want ErrRetentionWindowFull", err)
 	}

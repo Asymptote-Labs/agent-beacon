@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -142,8 +144,8 @@ func TestPerRuntimeSyncWaitsForTheSweepLock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := runClaudeSync(t); !errors.Is(err, errEndpointSweepBusy) {
-		t.Fatalf("sync during a sweep = %v, want busy", err)
+	if out, err := runClaudeSync(t); !errors.Is(err, errEndpointSweepBusy) || strings.Contains(out, "sync:") {
+		t.Fatalf("sync during a sweep = %v, output %q; want busy and no summary", err, out)
 	}
 	if _, statErr := os.Stat(f.logPath); !os.IsNotExist(statErr) {
 		t.Fatal("a sync that could not take the lock wrote the runtime log")
@@ -237,7 +239,7 @@ func TestSkippedBackfillFloorsOnlyRuntimesWithoutCursors(t *testing.T) {
 	cursors := t.TempDir()
 	withState := func(name string) endpointBackfillRunner {
 		state := filepath.Join(cursors, name+".json")
-		return endpointBackfillRunner{Name: name, Sync: "beacon endpoint x sync",
+		return endpointBackfillRunner{Harness: asymptoteobserve.NormalizeHarnessName(name), Name: name, Sync: "beacon endpoint x sync",
 			State: func(bool) []string { return []string{"", state} },
 			Run:   func(endpointBackfillRun) (int, error) { return 0, nil }}
 	}
@@ -249,14 +251,58 @@ func TestSkippedBackfillFloorsOnlyRuntimesWithoutCursors(t *testing.T) {
 
 	recordSkippedBackfill(&bytes.Buffer{}, true)
 	floors := readSessionSyncFloors(true)
-	if _, ok := floors["Claude Code"]; ok || !floors["Codex CLI"].Equal(first) {
+	if _, ok := floors[asymptoteobserve.HarnessClaudeCode]; ok || !floors[asymptoteobserve.HarnessCodexCLI].Equal(first) {
 		t.Fatalf("floors = %v, want only Codex CLI at %s", floors, first)
 	}
 
 	endpointBackfillNow = func() time.Time { return first.Add(time.Hour) }
 	recordSkippedBackfill(&bytes.Buffer{}, true)
-	if got := readSessionSyncFloors(true)["Codex CLI"]; !got.Equal(first) {
+	if got := readSessionSyncFloors(true)[asymptoteobserve.HarnessCodexCLI]; !got.Equal(first) {
 		t.Fatalf("a second skipped backfill moved the floor to %s, want %s", got, first)
+	}
+}
+
+// A floor recorded while runners were keyed by their old display names ("OpenCode", "fx") still
+// holds for the runtime once its name changes, so a rename cannot hand the sync the window the
+// operator opted out of. The runtimes have cursors, as after the first floored sweep, so nothing
+// floors them again: the recorded floor is the only one they get.
+func TestFloorUnderAnOldRunnerNameStillApplies(t *testing.T) {
+	isolateSweepState(t)
+	floor := endpointBackfillNow().Add(-48 * time.Hour)
+	data, err := json.Marshal(sessionSyncFloors{NotBefore: map[string]time.Time{"OpenCode": floor, "fx": floor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(sessionSyncFloorPath(true)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionSyncFloorPath(true), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	since := map[string]time.Time{}
+	cursors := t.TempDir()
+	runner := func(harness string) endpointBackfillRunner {
+		name := asymptoteobserve.HarnessDisplayName(harness)
+		cursor := filepath.Join(cursors, harness+".json")
+		if err := os.WriteFile(cursor, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return endpointBackfillRunner{Harness: harness, Name: name, Sync: "beacon endpoint x sync",
+			State: func(bool) []string { return []string{cursor} },
+			Run: func(r endpointBackfillRun) (int, error) {
+				since[name] = r.Since
+				return 0, nil
+			}}
+	}
+	stubBackfill(t, 1<<20, 1<<20, runner(asymptoteobserve.HarnessOpenCode), runner(asymptoteobserve.HarnessVercelFx))
+	runSessionSweep(filepath.Join(t.TempDir(), "runtime.jsonl"), true, true)
+	for name, got := range since {
+		if !got.Equal(floor) {
+			t.Errorf("%s read from %s, want the floor %s recorded under its old name", name, got, floor)
+		}
+	}
+	if len(since) != 2 {
+		t.Fatalf("ran %v, want both runtimes", since)
 	}
 }
 
@@ -272,7 +318,7 @@ func TestRuntimeAddedAfterASkippedBackfillReadsFromTheEarliestFloor(t *testing.T
 
 	var since time.Time
 	cursor := filepath.Join(t.TempDir(), "antigravity-sessions.json")
-	added := endpointBackfillRunner{Name: "Antigravity", Sync: "beacon endpoint antigravity sync",
+	added := endpointBackfillRunner{Harness: asymptoteobserve.HarnessAntigravityCLI, Name: "Antigravity", Sync: "beacon endpoint antigravity sync",
 		State: func(bool) []string { return []string{cursor} },
 		Run: func(r endpointBackfillRun) (int, error) {
 			since = r.Since
@@ -286,6 +332,22 @@ func TestRuntimeAddedAfterASkippedBackfillReadsFromTheEarliestFloor(t *testing.T
 		if !since.Equal(skipped) {
 			t.Fatalf("sweep %d read a runtime added after the skip from %s, want the skip's floor %s", sweep+1, since, skipped)
 		}
+	}
+}
+
+// Every session-store runner is keyed by a canonical harness name, the one a persisted floor's key
+// is read back under (byRuntimeKey), so what a sweep records for a runtime is found for it again.
+func TestEveryBackfillRunnerIsKeyedByItsCanonicalName(t *testing.T) {
+	seen := map[string]string{}
+	for _, runner := range endpointBackfillRunners() {
+		key := runner.key()
+		if key == "" || asymptoteobserve.NormalizeHarnessName(key) != key {
+			t.Errorf("%s is keyed %q, which reads back as %q", runner.Name, key, asymptoteobserve.NormalizeHarnessName(key))
+		}
+		if other, ok := seen[key]; ok {
+			t.Errorf("%s and %s share the key %q", runner.Name, other, key)
+		}
+		seen[key] = runner.Name
 	}
 }
 
@@ -317,7 +379,7 @@ func TestScheduledSystemSyncCopiesSQLiteStoresHourly(t *testing.T) {
 	isolateSweepState(t)
 	runs := map[string]int{}
 	runner := func(name string, sqlite bool) endpointBackfillRunner {
-		return endpointBackfillRunner{Name: name, Sync: "beacon endpoint x sync", SQLite: sqlite, Run: func(endpointBackfillRun) (int, error) {
+		return endpointBackfillRunner{Harness: asymptoteobserve.NormalizeHarnessName(name), Name: name, Sync: "beacon endpoint x sync", SQLite: sqlite, Run: func(endpointBackfillRun) (int, error) {
 			runs[name]++
 			return 0, nil
 		}}

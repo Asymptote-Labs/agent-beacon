@@ -5,22 +5,26 @@ import "reflect"
 // StripToMetadata removes from ev every field Beacon Cloud's Metadata-only forwarding removes: the
 // prompt's text, the message, raw, command output, the file diff, gen_ai input, output and system
 // instructions, a tool's description, definitions, call arguments and result, retrieval queries and
-// documents, an evaluation's explanation, an agent's description, stop sequences, and approval and
-// policy reasons. What stays is the metadata that forwarding keeps: identifiers, names, paths, the
+// documents, an evaluation's explanation, an agent's description, stop sequences, approval and
+// policy reasons, and a meeting's title and participants. What stays is the metadata that forwarding keeps: identifiers, names, paths, the
 // command line, decisions, model and token usage. A content marker the event carries is rewritten to
-// say so (retention metadata, not included, redacted).
+// say so (retention metadata, not included, redacted). digest decides what happens to the digests,
+// sizes and event id that stay (MetadataDigest; nil is plain): keyed or omitted, they no longer
+// confirm a guessed text.
 //
 // It mirrors the beacon_runtime_metadata Vector transform (metadata-transforms.toml in the
 // forwarding pack), including which emptied blocks are dropped, so anything else that publishes an
 // endpoint's events in Metadata-only mode, such as `beacon share`, sends no more than forwarding
-// would. A test in the forwarding pack holds the two to the same list of fields.
+// would. A test in the forwarding pack holds the two to the same list of fields and the same keyed
+// values.
 //
 // Only ev changes: every block it edits is copied first, so another event that shares one of ev's
 // pointers keeps its content.
-func StripToMetadata(ev *Event) {
+func StripToMetadata(ev *Event, digest *MetadataDigest) {
 	if ev == nil {
 		return
 	}
+	ev.Event.ID = digest.EventID(ev.Event.ID)
 	ev.Message = ""
 	ev.Raw = nil
 	if ev.Prompt != nil {
@@ -34,9 +38,18 @@ func StripToMetadata(ev *Event) {
 		command.Output = ""
 		ev.Command = &command
 	}
+	if ev.Meeting != nil {
+		// The meeting's id stays; its title and who was in it are what people wrote.
+		meeting := *ev.Meeting
+		meeting.Title = ""
+		meeting.Participants = nil
+		ev.Meeting = nonZeroOrNil(meeting)
+	}
 	if ev.File != nil {
 		file := *ev.File
 		file.Diff = ""
+		file.DiffHash = digest.Hash(file.DiffHash)
+		file.DiffBytes = digest.Size(file.DiffBytes)
 		ev.File = &file
 	}
 	if ev.Approval != nil {
@@ -57,6 +70,12 @@ func StripToMetadata(ev *Event) {
 		content.Retention = ContentRetentionMetadata
 		content.Included = false
 		content.Redacted = true
+		// Excerpts are retained text, and that a scan kept any says a content rule matched.
+		content.Excerpts = nil
+		content.ExcerptScan = nil
+		content.redaction = nil
+		content.Hash = digest.Hash(content.Hash)
+		content.Bytes = digest.Size(content.Bytes)
 		ev.Content = &content
 	}
 }
@@ -76,6 +95,7 @@ func stripGenAIToMetadata(genAI GenAIInfo) *GenAIInfo {
 			call.Arguments = nil
 			call.Result = nil
 			call.ResultText = ""
+			call.ArgumentsText = ""
 			tool.Call = nonZeroOrNil(call)
 		}
 		genAI.Tool = nonZeroOrNil(tool)

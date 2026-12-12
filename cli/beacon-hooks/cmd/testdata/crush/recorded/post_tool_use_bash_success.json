@@ -1,0 +1,1 @@
+{"event":"PostToolUse","hook_event_name":"PostToolUse","session_id":"3d9ef9c6-798e-439b-83e6-a18876d8c841","cwd":"/work/project","tool_name":"bash","tool_input":{"command":"echo ok","description":"print ok"},"tool_use_id":"call_3","tool_response":"ok\n\n\n\u003ccwd\u003e/work/project\u003c/cwd\u003e"}

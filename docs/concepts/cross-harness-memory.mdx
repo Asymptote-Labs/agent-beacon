@@ -15,7 +15,7 @@ memory, and expose approved knowledge back to future agents through MCP or Agent
 Skills.
 
 Nothing in this workflow runs from hooks. Normal endpoint capture stays local and
-does not call Jev or any other external evaluator.
+does not call Jev, SubQ, or any other external evaluator.
 
 ## Workflow
 
@@ -32,16 +32,24 @@ The loop is:
 This is deliberately review-gated. Evaluator probabilities help rank and classify traces;
 they do not automatically rewrite instructions, install skills, or execute actions.
 
-## Jev evaluation
+## Walkthrough
 
-`beacon memory evaluations run` can call TypeSafe Jev's System One API with a
-bounded, redacted trace projection. Beacon sends typed yes/no questions such as:
+New to the loop? [Memory walkthrough](/concepts/memory-walkthrough) takes one
+recorded session — a Claude Code session that fixed a tricky bug — from trace to
+approved memory to installed Agent Skill, with no evaluator API key.
+
+## Trace evaluation
+
+`beacon memory evaluations run` can call an external System One evaluator—TypeSafe
+Jev by default, or SubQ with `--evaluator subq` (`BEACON_EVALUATOR=subq`)—with a
+bounded, redacted trace projection (up to 80 events, with text fields redacted and
+capped at 1,200 characters). Beacon sends typed yes/no questions such as:
 
 - Did the trace complete the engineering task successfully?
 - Does the trace contain a reusable correction or debugging pattern?
 - Is the reusable lesson supported by concrete trace evidence?
 
-Jev returns probabilities. TypeSafe System One models do not generate
+Both evaluators return probabilities. System One models do not generate
 explanations or rationale. Beacon stores those probabilities with the trace
 provenance, evaluator model, and usage metadata when the API reports it.
 
@@ -73,6 +81,11 @@ using `SUBQ_API_KEY` or `BEACON_SUBQ_API_KEY`. See
 
 Learning artifacts are stored in `memory.db` next to the endpoint runtime log base
 directory. The database is durable local state, unlike the rebuildable trace index.
+Approved memory is indexed locally with SQLite FTS5. Opening an older store for its first write
+atomically creates and backfills the index and advances the store schema to version 3. CLI,
+dashboard, and MCP reads do not create or migrate the file; a pre-v3 store remains readable and
+uses the earlier all-term substring search until a write migrates it. Older Beacon binaries reject
+a v3 store as newer than they support rather than reading or downgrading it.
 
 Approved memory is scoped to the resolved project. Cross-project or user-global
 memory is not automatic. If you install a skill, Beacon writes it under the current
@@ -95,6 +108,36 @@ Beacon exposes approved memory in two local ways:
   Skill with Beacon provenance in the frontmatter.
 
 `beacon memory list|show` reads the same approved records from the CLI.
+
+Memory queries match any user term across title, body, applicability, kind, and tags and rank the
+results with BM25; recency only breaks equal-relevance ties. Terms of at least three characters
+are prefix phrases, so `dash` finds `dashboard`; shorter terms match exact tokens. A whole-query
+memory-ID equality or prefix also matches. Query operators and
+punctuation cannot become FTS syntax; when a query has no indexable letters or numbers, Beacon
+falls back to literal legacy substring matching. Set `match` to `all` in `search_memory`,
+`get_memory_context`, or the dashboard query, or pass CLI `--match all`, to require every legacy
+substring instead. The dashboard applies ranked matching to approved memory; its candidate and
+evaluation sections retain all-term substring matching because those records are not in the
+approved-memory index.
+
+Those CLI reads and the dashboard's Memory page derive a `needs_review` signal when a conservative
+path reference in the memory body or evidence is no longer in the recorded project's Git index.
+Slash tokens need a familiar filename or extension in the last segment, unless a trailing `/`
+explicitly names a directory. Relative file and directory references match exact paths or
+segment-bounded suffixes, with a case-insensitive fallback, while host-native absolute paths inside
+the root remain exact. Bare uppercase-stem `.js` product names such as `Node.js` are skipped. Beacon
+checks at most 32 unique references per memory from a lookup built by one five-second-bounded
+`git ls-files --cached --stage` call per root; gitlinks cover files below submodules, and ignored or
+untracked worktree paths are accepted before a reference is called missing. CLI reads prefer a
+matching operator checkout and fall back to the recorded root; the dashboard uses only the recorded
+root. URLs, globs, flags, home paths, paths outside the project and other ambiguous tokens are
+ignored. A failed or timed-out Git inspection advances to the next candidate root. If every
+candidate root fails or times out, review state is omitted. The marker is advisory and never retires a memory
+automatically. Command recommendations are not checked yet because that requires the failure data
+tracked in issue #1664.
+
+The local MCP tools `search_memory`, `get_memory`, and `get_memory_context` do not carry the derived
+`review` field in this change. MCP parity is a possible follow-up.
 
 This is what makes the memory portable across harnesses: one agent's reviewed trace
 can become project knowledge that another MCP-capable or skill-capable agent can
@@ -153,10 +196,15 @@ install and publishing matrix.
 
 ## Privacy boundary
 
-- Hooks never call Jev or SubQ.
-- Dry runs do not call an evaluator.
-- Evaluator calls are made only by the explicit `beacon memory evaluations run` command.
-- Trace projections are bounded and redacted before being sent.
+- Hooks and normal endpoint capture remain local and never call Jev, SubQ, or any other
+  external evaluator.
+- Dry runs (`--dry-run`) build previews locally and make no network request.
+- External evaluation calls (`https://api.typesafe.ai/v1/systemone` for Jev or
+  `https://api.subq.ai/v1/systemone` for SubQ, unless overridden) are made only by the
+  explicit `beacon memory evaluations run` command.
+- Sent payloads contain only `model`, rubric questions and metadata, and the bounded,
+  secret-redacted trace projection (up to 80 events, 1,200 characters per text field);
+  see the [`beacon memory` network boundary](/cli/memory#network-boundary).
 - Candidate approval and skill installation are explicit CLI actions.
 - The dashboard's Memory page is read-only; review transitions and skill writes stay
   in the CLI.

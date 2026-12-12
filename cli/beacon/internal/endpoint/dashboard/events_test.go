@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/wazuh"
 )
 
 func TestReadEventsSkipsMalformedLinesAndFilters(t *testing.T) {
@@ -33,6 +34,23 @@ func TestReadEventsSkipsMalformedLinesAndFilters(t *testing.T) {
 	}
 	if result.Events[0].Event.Event.Action != "command.executed" {
 		t.Fatalf("unexpected event action: %s", result.Events[0].Event.Event.Action)
+	}
+}
+
+func TestReadEventsMatchesCommaSeparatedActions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeTestLog(t, path,
+		testEvent("2026-05-13T01:00:00Z", "claude_code", "file.created", "file", "repo-a"),
+		testEvent("2026-05-13T01:01:00Z", "claude_code", "file.modified", "file", "repo-a"),
+		testEvent("2026-05-13T01:02:00Z", "claude_code", "file.read", "file", "repo-a"),
+	)
+
+	result, err := ReadEvents(path, EventQuery{Action: "file.created,file.modified", Limit: 10})
+	if err != nil {
+		t.Fatalf("ReadEvents returned error: %v", err)
+	}
+	if result.TotalMatched != 2 || len(result.Events) != 2 {
+		t.Fatalf("matched = total %d len %d, want 2/2", result.TotalMatched, len(result.Events))
 	}
 }
 
@@ -111,7 +129,7 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 				Model:     "claude-4-sonnet",
 				Session:   &schema.SessionInfo{ID: "s2"},
 				MCP:       &schema.MCPInfo{Server: "github", Tool: "get_issue"},
-			}, WazuhLevel: WazuhLevel("mcp.tool_invoked")},
+			}, WazuhLevel: wazuh.Level("mcp.tool_invoked", false)},
 			{Event: schema.Event{
 				Timestamp: "2026-05-13T01:02:00Z",
 				Event:     schema.EventInfo{Action: "approval.denied", Category: "approval"},
@@ -119,7 +137,7 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 				Harness:   schema.HarnessInfo{Name: "cursor"},
 				Session:   &schema.SessionInfo{ID: "s3"},
 				Approval:  &schema.ApprovalInfo{Decision: "denied"},
-			}, WazuhLevel: WazuhLevel("approval.denied")},
+			}, WazuhLevel: wazuh.Level("approval.denied", false)},
 			{Event: schema.Event{
 				Timestamp:  "2026-05-13T01:03:00Z",
 				Event:      schema.EventInfo{Action: "policy.blocked", Category: "approval"},
@@ -150,8 +168,9 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 	if len(summary.TopModels) != 2 {
 		t.Fatalf("top models = %#v, want 2 models", summary.TopModels)
 	}
-	if summary.NeedsReviewEvents != 3 || summary.DeniedApprovalEvents != 1 || summary.PolicyBlockedEvents != 1 {
-		t.Fatalf("review counts = needs %d denied %d blocked %d, want 3/1/1", summary.NeedsReviewEvents, summary.DeniedApprovalEvents, summary.PolicyBlockedEvents)
+	// A policy's block is a denied approval too (ApprovalOutcomeOf): the call did not run.
+	if summary.NeedsReviewEvents != 3 || summary.DeniedApprovalEvents != 2 || summary.PolicyBlockedEvents != 1 {
+		t.Fatalf("review counts = needs %d denied %d blocked %d, want 3/2/1", summary.NeedsReviewEvents, summary.DeniedApprovalEvents, summary.PolicyBlockedEvents)
 	}
 }
 
@@ -179,7 +198,7 @@ func TestDashboardAPIsSurfaceVSCodeEvents(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
 		t.Fatalf("unmarshal summary: %v", err)
 	}
-	if summary.CountsByHarness["vscode"] != 2 || summary.CountsByHarness["vscode_copilot"] != 1 {
+	if summary.CountsByHarness["vscode_copilot"] != 3 || len(summary.CountsByHarness) != 1 {
 		t.Fatalf("VS Code harness counts = %#v", summary.CountsByHarness)
 	}
 	if summary.PromptEvents != 1 || summary.ToolEvents != 1 || summary.FileEvents != 1 {
@@ -771,6 +790,32 @@ func writeTestLog(t *testing.T, path string, lines ...[]byte) {
 	}
 }
 
+// Every reader of the log reads it through one scanner, so a capture path's repeat of a report is
+// one phase to every reader that lists phases, StreamReports reads every line, and a malformed line
+// is counted where it is reported.
+func TestLogReadersAgreeOnRepeats(t *testing.T) {
+	call := func(id, method string) []byte {
+		return []byte(`{"timestamp":"2026-08-02T18:00:01.000000000Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"id":"` + id + `","kind":"agent_runtime","action":"command.executed","category":"command"},"severity":"info","harness":{"name":"claude_code","collection_method":"` + method + `"},"session":{"id":"s1"},"tool":{"name":"Bash"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"command":{"command":"ls"}}`)
+	}
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeTestLog(t, path, call("evt-hook", "hook"), []byte("{not-json"), call("evt-otlp", "otlp"))
+
+	result, err := ReadEvents(path, EventQuery{NoLimit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TotalMatched != 1 || result.MalformedLines != 1 || result.Events[0].Event.Event.ID != "evt-hook" {
+		t.Fatalf("ReadEvents = %d matched, %d malformed, want the hook's report once and 1 malformed: %+v", result.TotalMatched, result.MalformedLines, result.Events)
+	}
+	n := 0
+	if err := StreamReports(path, func(schema.Event) error { n++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("StreamReports read %d lines, want both paths' 2", n)
+	}
+}
+
 func testEvent(ts, harness, action, category, repo string) []byte {
 	event := testSchemaEvent(ts, harness, action, category, repo)
 	data, _ := json.Marshal(event)
@@ -811,4 +856,48 @@ func marshalEvents(t *testing.T, events ...schema.Event) [][]byte {
 		lines = append(lines, data)
 	}
 	return lines
+}
+
+func TestInsertEventRecord(t *testing.T) {
+	t0, _ := time.Parse(time.RFC3339, "2026-05-13T01:00:00Z")
+	t1 := t0.Add(1 * time.Minute)
+	t2 := t0.Add(2 * time.Minute)
+	t3 := t0.Add(3 * time.Minute)
+
+	r0 := EventRecord{ID: "line-1", Parsed: t0}
+	r1 := EventRecord{ID: "line-2", Parsed: t1}
+	r2 := EventRecord{ID: "line-3", Parsed: t2}
+	r3 := EventRecord{ID: "line-4", Parsed: t3}
+
+	// Insert into empty list with limit 2
+	var events []EventRecord
+	events = insertEventRecord(events, r1, 2)
+	if len(events) != 1 || events[0].ID != "line-2" {
+		t.Fatalf("unexpected events after first insert: %+v", events)
+	}
+
+	// Insert older event (should go to end)
+	events = insertEventRecord(events, r0, 2)
+	if len(events) != 2 || events[0].ID != "line-2" || events[1].ID != "line-1" {
+		t.Fatalf("unexpected events after second insert: %+v", events)
+	}
+
+	// Insert event older than the oldest (r0) with limit 2 (should be rejected in O(1))
+	old := EventRecord{ID: "line-0", Parsed: t0.Add(-1 * time.Minute)}
+	events = insertEventRecord(events, old, 2)
+	if len(events) != 2 || events[0].ID != "line-2" || events[1].ID != "line-1" {
+		t.Fatalf("unexpected events after older insert: %+v", events)
+	}
+
+	// Insert newer event (r2) - should displace r0 and be at the front
+	events = insertEventRecord(events, r2, 2)
+	if len(events) != 2 || events[0].ID != "line-3" || events[1].ID != "line-2" {
+		t.Fatalf("unexpected events after newer insert: %+v", events)
+	}
+
+	// Insert newest event (r3) - should displace r1
+	events = insertEventRecord(events, r3, 2)
+	if len(events) != 2 || events[0].ID != "line-4" || events[1].ID != "line-3" {
+		t.Fatalf("unexpected events after newest insert: %+v", events)
+	}
 }

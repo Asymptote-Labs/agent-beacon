@@ -156,8 +156,8 @@ func ReasoningOutputMessages(text string) []interface{} {
 	return GenAIMessages(RoleAssistant, GenAIPartTypeReasoning, text)
 }
 
-// RetainedContent builds the content marker for an event that keeps text
-// verbatim -- a prompt, an assistant response, command output, a diff.
+// ContentMarker is the content marker of text stored in a content field -- a prompt, an assistant
+// response, command output, a tool result, a diff.
 //
 // Hash is computed over the whole text after secret redaction (RedactString)
 // and before the writer's truncation; Bytes is the size of the original text.
@@ -173,69 +173,98 @@ func ReasoningOutputMessages(text string) []interface{} {
 // says nothing the stored text does not. Text with nothing to redact hashes
 // exactly as it is.
 //
-// storeLimit is the per-string truncation limit the writer emitting this event
-// will apply to the text, and it is a parameter rather than a constant because
-// the two writers do not agree on one: the hook adapter sanitizes a whole event
-// map at DefaultStringLimit, while the collector applies DefaultRawStringLimit
-// to gen_ai and DefaultStringLimit to prompt.text. Truncated has to describe the
-// limit that actually applied, or it is a claim about a copy of the text that
-// nobody stored. Pass 0 to leave Truncated unset.
-//
-// Returns nil for empty text: an event with nothing retained gets no marker
-// rather than one asserting it retained the empty string.
-func RetainedContent(text string, storeLimit int) *ContentInfo {
+// Every content field is cut at the content class's limit (fieldLimits), so Truncated answers
+// against that limit, read here rather than passed in: a caller that passed none left a cut text
+// reading as stored whole. Empty text gets no marker rather than one asserting it retained the
+// empty string.
+func ContentMarker(text string) *ContentInfo {
+	return retainedContent(text, contentField.limit())
+}
+
+// retainedContent is the content marker of text cut at storeLimit, for ContentMarker and for the
+// writers in this package that set Truncated themselves (a listing cut entry by entry, a result
+// Codex cut at its source).
+func retainedContent(text string, storeLimit int) *ContentInfo {
 	if text == "" {
 		return nil
 	}
 	redacted := RedactString(text)
-	sum := sha256.Sum256([]byte(redacted))
-	info := &ContentInfo{
-		Retention: ContentRetentionFull,
-		Included:  true,
-		Hash:      hex.EncodeToString(sum[:]),
-		Bytes:     len(text),
-	}
+	info := wholeContent(text, redacted)
 	if storeLimit > 0 && len(text) > storeLimit {
 		info.Truncated = true
 	}
-	if redacted != text {
-		info.Redacted = true
+	// A text a writer can cut is one it may search for excerpts, over this same redaction.
+	if len(text) > DefaultRawStringLimit {
+		info.redaction = &redaction{text: text, redacted: redacted}
 	}
 	return info
 }
 
-// RetainedDiff is RetainedContent for a retained diff, together with the
-// file.diff_hash and file.diff_bytes that sit beside it. All three come from one
-// redaction of diff, so diff_hash is the marker's hash of the redacted diff,
-// diff_bytes its original size, and every capture path computes them the same
-// way. An empty diff returns nil, "" and 0.
-func RetainedDiff(diff string, storeLimit int) (content *ContentInfo, diffHash string, diffBytes int) {
-	content = RetainedContent(diff, storeLimit)
+// CutContent is ContentMarker for a writer that cuts text itself before it builds the event, and
+// hands on only the copy it keeps (the collector's Claude Code API body policy, whose processor
+// forwards that copy in place of the body). It returns that copy, text redacted and cut at limit
+// (head); the whole redacted text, for the excerpts past the cut; and the marker of the whole text,
+// with Truncated set when the cut removed anything.
+//
+// The marker is the one to keep with head wherever head goes: a marker computed later over head
+// would hash and size the copy rather than the text, so two texts that differ only past the cut
+// would carry one identity, and the same text would not carry the identity every other writer
+// gives it. Returns nil for empty text, as ContentMarker does.
+func CutContent(text string, limit int) (head, redacted string, content *ContentInfo) {
+	if text == "" {
+		return "", "", nil
+	}
+	redacted = RedactString(text)
+	head = TruncateString(redacted, limit)
+	content = wholeContent(text, redacted)
+	content.Truncated = head != redacted
+	return head, redacted, content
+}
+
+// wholeContent is the marker of text, whose redaction is redacted, before any cut.
+func wholeContent(text, redacted string) *ContentInfo {
+	sum := sha256.Sum256([]byte(redacted))
+	return &ContentInfo{
+		Retention: ContentRetentionFull,
+		Included:  true,
+		Redacted:  redacted != text,
+		Hash:      hex.EncodeToString(sum[:]),
+		Bytes:     len(text),
+	}
+}
+
+// redaction is a text and RedactString of it.
+type redaction struct{ text, redacted string }
+
+// redactionOf returns the marker's redaction of text, when it was computed over exactly that text.
+func (c *ContentInfo) redactionOf(text string) (string, bool) {
+	if c == nil || c.redaction == nil || c.redaction.text != text {
+		return "", false
+	}
+	return c.redaction.redacted, true
+}
+
+// DiffMarker is ContentMarker for file.diff, together with the file.diff_hash and file.diff_bytes
+// that sit beside it. All three come from one redaction of diff, so diff_hash is the marker's hash
+// of the redacted diff, diff_bytes its original size, and every capture path computes them the
+// same way. An empty diff returns nil, "" and 0.
+func DiffMarker(diff string) (content *ContentInfo, diffHash string, diffBytes int) {
+	return retainedDiff(ContentMarker(diff))
+}
+
+func retainedDiff(content *ContentInfo) (*ContentInfo, string, int) {
 	if content == nil {
 		return nil, "", 0
 	}
 	return content, content.Hash, content.Bytes
 }
 
-// RetainedDiffFields is RetainedDiff in the map form used by the hook adapter.
-func RetainedDiffFields(diff string, storeLimit int) (content map[string]interface{}, diffHash string, diffBytes int) {
-	info, diffHash, diffBytes := RetainedDiff(diff, storeLimit)
-	return contentFields(info), diffHash, diffBytes
-}
-
-// RetainedContentFields is RetainedContent in the map form used by the hook
-// adapter, which assembles events as maps rather than as the Event struct.
-//
-// The two forms must serialize identically -- a marker written by a hook and one
-// written by the collector are the same object under the same keys -- and
-// TestRetainedContentFieldsMatchesTheTypedMarker is what holds them together.
-// Built field by field rather than round-tripped through JSON so the numbers stay
-// integers: a float64 byte count would serialize the same but sit next to
-// file.diff_bytes, an int, in the same fields map.
-func RetainedContentFields(text string, storeLimit int) map[string]interface{} {
-	return contentFields(RetainedContent(text, storeLimit))
-}
-
+// contentFields is a marker in the map form a skill listing's map event carries (SkillListing.Fields).
+// The two forms must serialize identically -- a reader cannot be asked to know which writer
+// produced an event before it reads the marker -- and TestContentFieldsMatchTheTypedMarker holds
+// them together. Built field by field rather than round-tripped through JSON so the numbers stay
+// integers: a float64 byte count would serialize the same but sit next to file.diff_bytes, an int,
+// in the same fields map.
 func contentFields(info *ContentInfo) map[string]interface{} {
 	if info == nil {
 		return nil
@@ -252,5 +281,29 @@ func contentFields(info *ContentInfo) map[string]interface{} {
 	if info.Redacted {
 		fields["redacted"] = true
 	}
+	setExcerptFields(fields, info.Excerpts, info.ExcerptScan)
 	return fields
+}
+
+// setExcerptFields puts excerpts and their scan in a content marker of the map form, as the
+// typed marker serializes them.
+func setExcerptFields(fields map[string]interface{}, excerpts []ContentExcerpt, scan *ExcerptScanInfo) {
+	if len(excerpts) > 0 {
+		list := make([]interface{}, len(excerpts))
+		for i, x := range excerpts {
+			entry := map[string]interface{}{"field": x.Field, "offset": x.Offset, "text": x.Text}
+			if x.Folded {
+				entry["folded"] = true
+			}
+			list[i] = entry
+		}
+		fields["excerpts"] = list
+	}
+	if scan != nil {
+		entry := map[string]interface{}{"plan": scan.Plan, "scanned": scan.Scanned, "complete": scan.Complete}
+		if scan.Candidates > 0 {
+			entry["candidates"] = scan.Candidates
+		}
+		fields["excerpt_scan"] = entry
+	}
 }

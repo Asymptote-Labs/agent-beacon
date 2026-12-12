@@ -24,8 +24,6 @@ import (
 // the exporter before the prompt log that names its conversation. Sort holds such a record until
 // its conversation is named or codexHoldWindow runs out.
 
-const codexCLIHarness = "codex_cli"
-
 // maxCodexConversations bounds the conversations remembered, least recently used first out. A
 // Codex conversation's records arrive within its own lifetime, so a few thousand recent
 // conversations cover any real machine.
@@ -59,6 +57,9 @@ type heldCodexEvent struct {
 type codexConversation struct {
 	id      string
 	surface string
+	// orca is whether Orca's native Codex chat runs the conversation, which its records name as
+	// their user agent.
+	orca bool
 }
 
 // The collector builds a separate exporter for each pipeline (logs, traces, metrics) from one
@@ -117,17 +118,18 @@ func (s *CodexSurfaces) settle(event *Event, attrs map[string]interface{}) {
 		conversation = event.Session.ID
 	}
 	if conversation == "" {
-		conversation = FirstString(attrs, "conversation.id", "thread.id", "conversation_id", "thread_id")
+		conversation = FirstString(attrs, asymptoteobserve.SessionIDKeys...)
 	}
-	surface := ""
+	surface, orca := "", false
 	if originator := strings.TrimSpace(FirstString(attrs, "originator")); originator != "" {
-		surface = asymptoteobserve.CodexSurface(originator)
-		s.remember(conversation, surface)
+		surface, orca = asymptoteobserve.CodexSurface(originator), asymptoteobserve.IsOrcaCodexOriginator(originator)
+		s.remember(conversation, surface, orca)
 	} else {
-		surface = s.recall(conversation)
+		surface, orca = s.recall(conversation)
 	}
+	markOrca(event, orca)
 	if surface == "" {
-		surface = codexCLIHarness
+		surface = asymptoteobserve.HarnessCodexCLI
 		if s != nil {
 			event.codexConversation = conversation
 		}
@@ -193,9 +195,18 @@ func (s *CodexSurfaces) nameLocked(event *Event) bool {
 		return false
 	}
 	s.recent.MoveToFront(element)
-	event.Harness.Name = element.Value.(*codexConversation).surface
+	named := element.Value.(*codexConversation)
+	event.Harness.Name = named.surface
+	markOrca(event, named.orca)
 	event.codexConversation = ""
 	return true
+}
+
+// markOrca names Orca as the user agent of a record of an Orca conversation that names none.
+func markOrca(event *Event, orca bool) {
+	if orca && event.UserAgent == nil {
+		event.UserAgent = &UserAgentInfo{Name: asymptoteobserve.OrcaUserAgentName}
+	}
 }
 
 // release removes held record i and returns it as it stands, without the hold marker. s.mu is held.
@@ -206,21 +217,22 @@ func (s *CodexSurfaces) release(i int) Event {
 	return event
 }
 
-func (s *CodexSurfaces) remember(conversation, surface string) {
+func (s *CodexSurfaces) remember(conversation, surface string, orca bool) {
 	if s == nil || conversation == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if element, known := s.byID[conversation]; known {
-		element.Value.(*codexConversation).surface = surface
+		named := element.Value.(*codexConversation)
+		named.surface, named.orca = surface, orca
 		s.recent.MoveToFront(element)
 		return
 	}
 	if s.byID == nil {
 		s.byID = make(map[string]*list.Element)
 	}
-	s.byID[conversation] = s.recent.PushFront(&codexConversation{id: conversation, surface: surface})
+	s.byID[conversation] = s.recent.PushFront(&codexConversation{id: conversation, surface: surface, orca: orca})
 	for s.recent.Len() > maxCodexConversations {
 		oldest := s.recent.Back()
 		s.recent.Remove(oldest)
@@ -228,16 +240,18 @@ func (s *CodexSurfaces) remember(conversation, surface string) {
 	}
 }
 
-func (s *CodexSurfaces) recall(conversation string) string {
+// recall returns the surface remembered for a conversation and whether Orca runs it.
+func (s *CodexSurfaces) recall(conversation string) (string, bool) {
 	if s == nil || conversation == "" {
-		return ""
+		return "", false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	element, known := s.byID[conversation]
 	if !known {
-		return ""
+		return "", false
 	}
 	s.recent.MoveToFront(element)
-	return element.Value.(*codexConversation).surface
+	named := element.Value.(*codexConversation)
+	return named.surface, named.orca
 }

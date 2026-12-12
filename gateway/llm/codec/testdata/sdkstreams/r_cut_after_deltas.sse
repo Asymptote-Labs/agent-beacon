@@ -1,0 +1,18 @@
+event: response.created
+data: {"type": "response.created", "response": {"id": "resp_1", "object": "response", "created_at": 1, "model": "gpt-x", "status": "in_progress", "output": [], "parallel_tool_calls": true, "tool_choice": "auto", "tools": []}, "sequence_number": 0}
+
+event: response.output_item.added
+data: {"type": "response.output_item.added", "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}, "sequence_number": 1}
+
+event: response.content_part.added
+data: {"type": "response.content_part.added", "output_index": 0, "item_id": "msg_1", "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}, "sequence_number": 2}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "output_index": 0, "item_id": "msg_1", "content_index": 0, "delta": "shown to the user", "sequence_number": 3}
+
+event: response.output_item.added
+data: {"type": "response.output_item.added", "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "shell", "arguments": "", "status": "in_progress"}, "sequence_number": 5}
+
+event: response.function_call_arguments.delta
+data: {"type": "response.function_call_arguments.delta", "output_index": 1, "item_id": "fc_1", "delta": "{\"cmd\":\"rm", "sequence_number": 6}
+

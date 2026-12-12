@@ -98,6 +98,40 @@ func TestDrainSessionAdmitsOnlyTheSessionsOwnHookEvents(t *testing.T) {
 	}
 }
 
+// A line a hook staged before it kept excerpts carries its prompt cut and no scan. The drain that
+// appends it says so: its scan is not complete, and nothing is searched in what is left of it.
+func TestDrainedLineCutWithoutAScanSaysItsScanIsNotComplete(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	ws := t.TempDir()
+	s := Session{Workspace: ws, Harness: "opencode", ID: "s1"}
+	old := testEvent("opencode", "s1", ws, "prompt.submitted")
+	old.Prompt = &schema.PromptInfo{Text: asymptoteobserve.TruncateString(strings.Repeat("The build ran the tests. ", 2000), asymptoteobserve.DefaultStringLimit)}
+	stage(t, s, line(t, old))
+
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	emit := func(event schema.Event) error {
+		_, err := writer.AppendEvent(event, writer.Options{Path: logPath, UserMode: true})
+		return err
+	}
+	var summary Summary
+	if err := DrainSession(s, emit, &summary); err != nil || summary.Events != 1 {
+		t.Fatalf("drain = %v, %+v", err, summary)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written schema.Event
+	if err := json.Unmarshal(bytes.TrimSpace(data), &written); err != nil {
+		t.Fatal(err)
+	}
+	if c := written.Content; c == nil || c.ExcerptScan == nil || c.ExcerptScan.Complete || c.ExcerptScan.Scanned != 0 || len(c.Excerpts) != 0 {
+		t.Fatalf("drained content %+v, want a scan that is not complete", written.Content)
+	}
+}
+
 func TestDrainSessionStopsOnEmitErrorAndKeepsTheRest(t *testing.T) {
 	ws := t.TempDir()
 	s := Session{Workspace: ws, Harness: "opencode", ID: "s1"}

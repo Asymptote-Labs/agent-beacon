@@ -11,7 +11,10 @@
 // and reading {"verdict": bool} back (plugins/default/webhook.ts). request.json is the body the
 // client sent, before Portkey translates it for the provider; response.json is Portkey's
 // client-format reply (OpenAI chat for chatComplete, Anthropic for messages). Portkey deletes the
-// client's headers from the payload, and metadata is the client's x-portkey-metadata header.
+// client's headers from the payload. metadata is the client's x-portkey-metadata header, merged
+// on Portkey's platform with the API key's and workspace's metadata, which win over the
+// request's from gateway 1.10.20; nothing in the payload names the key, workspace or user Portkey
+// authenticated (Config.IdentityPinned).
 //
 // Portkey only blocks on a false verdict when the guardrail is configured with deny: true; it
 // then answers the client 446 with error.type "hooks_failed" and the hook results. A webhook that
@@ -50,6 +53,18 @@ type Config struct {
 	Token string `yaml:"token"`
 	// IdentityMetadata names the x-portkey-metadata keys that carry the caller's identity.
 	IdentityMetadata IdentityMetadata `yaml:"identity_metadata"`
+	// IdentityPinned declares that a client cannot set the keys IdentityMetadata names: they are
+	// pinned in the metadata of every Portkey API key or workspace that calls the webhook, which
+	// Portkey (gateway 1.10.20 and later) lets win over a request's own, or a proxy in front of
+	// Portkey replaces the client's x-portkey-metadata. The webhook payload carries only the
+	// merged metadata, never the API key, workspace or user Portkey authenticated, so nothing in
+	// it tells a pinned value from one the client sent: the operator has to say which it is.
+	IdentityPinned bool `yaml:"identity_pinned"`
+	// AgentMetadata names the x-portkey-metadata key that names the client's agent, read as a
+	// User-Agent is ("claude-cli/2.1.306", "codex_cli/0.50.0", "claude_code"): Portkey removes the
+	// client's headers from the payload, so the metadata is the only place a harness can be named.
+	// Default "_agent".
+	AgentMetadata string `yaml:"agent_metadata"`
 }
 
 // IdentityMetadata maps identity fields to metadata keys; an empty key leaves the field unset.
@@ -58,6 +73,17 @@ type IdentityMetadata struct {
 	Team string `yaml:"team"`
 	Org  string `yaml:"org"`
 	Key  string `yaml:"key"`
+}
+
+// keys lists the metadata keys m reads.
+func (m IdentityMetadata) keys() []string {
+	keys := make([]string, 0, 4)
+	for _, k := range [...]string{m.User, m.Team, m.Org, m.Key} {
+		if k != "" {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 // sessionKey is the metadata key read as the client's session id.
@@ -73,6 +99,10 @@ type adapter struct {
 
 // New validates cfg and applies defaults. Portkey's own `_user` metadata key is the default
 // user identity, since Portkey documents it as the field for the end user.
+//
+// An identity that is not pinned is warned about whatever the listener's address: clients reach
+// Portkey, not the webhook, so a webhook on loopback beside a self-hosted Portkey reads metadata
+// that is wholly the client's (the open-source gateway has no API key or workspace metadata).
 func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
 	if cfg.Name == "" {
 		cfg.Name = "portkey"
@@ -86,13 +116,23 @@ func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
 	if cfg.Path[0] != '/' {
 		return nil, fmt.Errorf("portkey: path %q must start with /", cfg.Path)
 	}
+	if cfg.AgentMetadata == "" {
+		cfg.AgentMetadata = "_agent"
+	}
 	if cfg.IdentityMetadata == (IdentityMetadata{}) {
 		cfg.IdentityMetadata.User = "_user"
 	}
 	if log == nil {
 		log = slog.Default()
 	}
-	return &adapter{cfg: cfg, log: log.With("gateway", cfg.Name)}, nil
+	log = log.With("gateway", cfg.Name)
+	if cfg.Token == "" && !gateway.Loopback(cfg.Addr) {
+		log.Warn("portkey webhook listens beyond loopback without a token: anything that reaches it can submit calls to record or block; set token", "addr", cfg.Addr)
+	}
+	if !cfg.IdentityPinned {
+		log.Warn("portkey identity comes from x-portkey-metadata, which a client sets per request: a caller can record its calls as another user's and share that user's record of what was recorded; pin the keys in each Portkey API key's or workspace's metadata and set identity_pinned", "metadata_keys", cfg.IdentityMetadata.keys())
+	}
+	return &adapter{cfg: cfg, log: log}, nil
 }
 
 func (a *adapter) Name() string { return a.cfg.Name }
@@ -121,11 +161,6 @@ type envelope struct {
 	requestMessages [][]byte
 }
 
-// decodeOptions decode the envelope with encoding/json's (v1) semantics in one pass: v1's decoder
-// scans the whole payload once to validate it before decoding, and the payload carries the whole
-// conversation.
-var decodeOptions = json.JoinOptions(jsonv1.DefaultOptionsV1(), jsonv1.ReportErrorsWithLegacySemantics(false))
-
 type reply struct {
 	Verdict bool `json:"verdict"`
 	// Data is what Portkey reports back to the client as hook_results[].checks[].data.responseData.
@@ -144,16 +179,11 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		release, refused, admitted := h.Admit(r.Context(), gateway.BodySize(r, maxBody))
-		if !admitted {
-			gateway.DiscardBody(r, maxBody)
-			writeVerdict(w, refused)
-			return
-		}
-		defer release()
-		body, free, err := gateway.ReadBody(r, maxBody)
+		var res gateway.Reservation
+		defer res.Release()
+		body, free, err := gateway.ReadBody(r, maxBody, h, &res)
 		if err != nil {
-			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+			gateway.RefuseUnread(w, r, h, a.cfg.Name, maxBody, err, func() { writeVerdict(w, res.Refused()) })
 			return
 		}
 		// The pipeline returns the body's buffer once it has read the call (Call.Release); a
@@ -167,6 +197,7 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 		}()
 		var env envelope
 		if err := decodeEnvelope(body, &env); err != nil {
+			h.Unrecorded(a.named(&env), gateway.Unreadable, "decode payload: "+err.Error())
 			http.Error(w, "bad webhook payload: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -180,6 +211,27 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 		writeVerdict(w, h.Handle(r.Context(), c))
 	})
 	return mux
+}
+
+// named is the call as far as env names it: its caller, session and agent, from the metadata. A payload
+// that does not decode names as much as it decoded (decodeEnvelope), so that its unrecorded call
+// is its caller's, held to that caller's allowance of unrecorded-call events rather than to what
+// every call naming no caller shares.
+func (a *adapter) named(env *envelope) *gateway.Call {
+	return &gateway.Call{
+		Gateway: a.cfg.Name,
+		Client: gateway.Client{
+			// The agent is the client's claim, as a User-Agent header is on every other gateway.
+			UserAgent: metadata(env.Metadata, a.cfg.AgentMetadata),
+			Session:   metadata(env.Metadata, sessionKey),
+			Identity: gateway.Identity{
+				User: metadata(env.Metadata, a.cfg.IdentityMetadata.User),
+				Team: metadata(env.Metadata, a.cfg.IdentityMetadata.Team),
+				Org:  metadata(env.Metadata, a.cfg.IdentityMetadata.Org),
+				Key:  metadata(env.Metadata, a.cfg.IdentityMetadata.Key),
+			},
+		},
+	}
 }
 
 // decodeEnvelope decodes the webhook payload in one pass over it. request.json and response.json
@@ -239,15 +291,19 @@ func decodeEnvelope(body []byte, env *envelope) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
 	for p, buf := range phases {
 		if buf != nil {
 			small = add(small, [2]string{"request", "response"}[p], append(buf, '}'))
 		}
 	}
-	return json.Unmarshal(append(small, '}'), env, decodeOptions)
+	small = append(small, '}')
+	if err == nil {
+		if err = json.Unmarshal(small, env, jsonscan.DecodeOptions); err == nil {
+			return nil
+		}
+	}
+	jsonscan.DecodeEach(small, env)
+	return err
 }
 
 func writeVerdict(w http.ResponseWriter, v gateway.Verdict) {
@@ -273,23 +329,8 @@ func (a *adapter) call(env *envelope) (*gateway.Call, bool) {
 		return nil, false
 	}
 	// Model is left to the pipeline, which reads it from the body it decodes anyway.
-	c := &gateway.Call{
-		Gateway:    a.cfg.Name,
-		ID:         callID(env.Request.JSON),
-		Enforce:    true,
-		Time:       time.Now(),
-		Protocol:   proto,
-		Normalized: true,
-		Client: gateway.Client{
-			Session: metadata(env.Metadata, sessionKey),
-			Identity: gateway.Identity{
-				User: metadata(env.Metadata, a.cfg.IdentityMetadata.User),
-				Team: metadata(env.Metadata, a.cfg.IdentityMetadata.Team),
-				Org:  metadata(env.Metadata, a.cfg.IdentityMetadata.Org),
-				Key:  metadata(env.Metadata, a.cfg.IdentityMetadata.Key),
-			},
-		},
-	}
+	c := a.named(env)
+	c.ID, c.Enforce, c.Time, c.Protocol, c.Normalized = callID(env.Request.JSON), true, time.Now(), proto, true
 	switch env.EventType {
 	case "beforeRequestHook":
 		c.Phase = gateway.PhaseRequest
@@ -346,7 +387,7 @@ func metadata(md map[string]jsontext.Value, key string) string {
 		return ""
 	}
 	var s string
-	if json.Unmarshal(raw, &s, decodeOptions) == nil {
+	if json.Unmarshal(raw, &s, jsonscan.DecodeOptions) == nil {
 		return s
 	}
 	return string(raw)

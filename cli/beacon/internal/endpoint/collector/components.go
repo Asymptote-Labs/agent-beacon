@@ -4,17 +4,85 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"sort"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 )
 
-// requiredComponents are the components ConfigYAML always writes that a collector older than this
-// CLI does not have. A collector refuses a whole config that names a component it does not know,
-// so one of these missing stops capture for every runtime, not just the one it serves.
-var requiredComponents = map[string][]string{
-	"processor": {"claude_api_body", "beacon_privacy"},
-	"extension": {"loopback_host"},
+// capabilities are the parts of the collector config that a collector this CLI accepts may not be
+// able to take. A collector refuses a whole config that names a component or a setting it does not
+// have, and with it every pipeline, for every runtime. So renderConfig writes each of these only
+// where its field is set, and ConfigYAML sets the fields from the collector the config is for
+// (capabilitiesFor); with none set, renderConfig writes only what every collector CheckComponents
+// accepts can take. A new optional component or setting is added here, with how a collector shows
+// it has it -- a marker extension it lists, like ExcerptPlanExtension -- never rendered on its own.
+type capabilities struct {
+	// PeerAttribution renders the beacon_otlp_http receiver, the beacon_peer processor and
+	// peer_user; see PeerAttribution and PeerLookupExtension.
+	PeerAttribution bool
+	// ExcerptPlan renders excerpt_plan on claude_api_body and beaconjson; see ExcerptPlanExtension.
+	ExcerptPlan bool
+	// CommandOutputPlan points excerpt_plan at the store's whole plan (textscan.PlanPath) rather
+	// than the plan of the fields a collector from before command.output takes; see
+	// CommandOutputPlanExtension.
+	CommandOutputPlan bool
+}
+
+// ExcerptPlanExtension is the marker a collector lists in `beacon-otelcol components` when its
+// claude_api_body and beaconjson take excerpt_plan (collector-builder/.../excerptplanextension).
+// A collector from before excerpts refuses that setting, so the config for it leaves it out, and it
+// cuts text as it always did. No config names the marker.
+const ExcerptPlanExtension = "beacon_excerpt_plan"
+
+// CommandOutputPlanExtension is the marker a collector lists in `beacon-otelcol components` when
+// the excerpt plan its claude_api_body and beaconjson read may hold command.output
+// (collector-builder/.../commandoutputplanextension). A collector that lists only
+// ExcerptPlanExtension refuses a whole plan that names that field, and with it the excerpts of
+// every rule, so the config for it names the store's plan of the fields it takes
+// (textscan.CompatPlanPath). No config names the marker.
+const CommandOutputPlanExtension = "beacon_command_output_plan"
+
+// capabilitiesOf is what a collector that lists listing can take. A collector that cannot list its
+// components has the zero listing, and gets only what needs no marker.
+func capabilitiesOf(listing componentListing) capabilities {
+	return capabilities{
+		PeerAttribution:   PeerAttribution && (!peerLookupMarkerRequired || listing.has("extension", PeerLookupExtension)),
+		ExcerptPlan:       listing.has("extension", ExcerptPlanExtension),
+		CommandOutputPlan: listing.has("extension", CommandOutputPlanExtension),
+	}
+}
+
+// capabilitiesFor is what the collector binary can take, from the components it lists; "" is no
+// collector at all.
+func capabilitiesFor(binary string) capabilities {
+	var listing componentListing
+	if binary != "" {
+		listing, _ = readComponents(binary)
+	}
+	return capabilitiesOf(listing)
+}
+
+// capabilitiesForConfig is capabilitiesFor the collector cfg runs: the binary install, repair and
+// the CI session resolve from cfg.Collector.BinaryPath, and that install and repair check with
+// CheckComponents, before they write the config.
+func capabilitiesForConfig(cfg endpointconfig.Config) capabilities {
+	binary, err := ResolveBinary(cfg.Collector.BinaryPath)
+	if err != nil {
+		binary = ""
+	}
+	return capabilitiesFor(binary)
+}
+
+// TakesExcerptPlan reports whether the config install and repair render for cfg gives the
+// collector the excerpt plan: whether the collector cfg runs lists ExcerptPlanExtension. When it
+// does not (it predates excerpts, or cannot list its components), rendering the config again
+// leaves the plan out again; only another collector binary changes that.
+func TakesExcerptPlan(cfg endpointconfig.Config) bool {
+	return capabilitiesForConfig(cfg).ExcerptPlan
 }
 
 // listComponents runs `beacon-otelcol components`, which prints what the binary was built with.
@@ -72,88 +140,63 @@ func readComponents(binary string) (componentListing, bool) {
 	return listed, true
 }
 
-// CheckComponents refuses a collector binary that is older than the config this CLI writes.
+// CheckComponents refuses a collector binary that lacks a component named by the config cfg
+// renders for it.
 //
 // Packages and archives ship the collector beside the CLI from the same release, so this fails only
 // when something else is picked up: an older beacon-otelcol earlier on PATH, or one passed with
 // --collector. Without it, install writes the config, the collector rejects it at start, and
 // nothing is captured until someone reads the collector's own log.
 //
+// The components required are read from that config itself -- the one the binary gets, with the
+// capabilities its listing shows -- so whatever the config names, for whatever cfg turns on (the
+// restricted log access mode's beacon_ingest, an OTLP forward's exporter, a HEC destination), is
+// required, and nothing it leaves out is.
+//
 // A binary that cannot list its components -- a stand-in, or a build that does not support the
 // command -- is not refused: there is nothing to judge it on, and it fails at start as it would
 // have before.
-//
-// extensions names the extensions the config will use beyond health_check -- beacon_ingest, in the
-// restricted log access mode -- which are refused the same way.
-func CheckComponents(binary string, extensions ...string) error {
-	return CheckComponentsFor(binary, extensions, nil, nil)
-}
-
-// CheckComponentsFor is CheckComponents with the processors and exporters the config will use
-// beyond Beacon's own -- the OTLP forward's -- refused the same way. Where ConfigYAML renders peer
-// attribution, its receiver and processor are required too.
-//
-// Which config that is depends on the collector: on macOS and Windows peer attribution is rendered
-// only for a collector that lists PeerLookupExtension (see PeerAttributionFor), so its receiver and
-// processor are required exactly when the listing says the config will name them.
-func CheckComponentsFor(binary string, extensions, processors, exporters []string) error {
-	listed, ok := readComponents(binary)
+func CheckComponents(binary string, cfg endpointconfig.Config) error {
+	listing, ok := readComponents(binary)
 	if !ok {
 		return nil
 	}
-	var receivers []string
-	if PeerAttribution && (!peerLookupMarkerRequired || listed.has("extension", PeerLookupExtension)) {
-		processors = append(append([]string{}, processors...), PeerProcessor)
-		receivers = append(receivers, OTLPHTTPReceiver)
+	var rendered struct {
+		Receivers  map[string]any `yaml:"receivers"`
+		Processors map[string]any `yaml:"processors"`
+		Exporters  map[string]any `yaml:"exporters"`
+		Extensions map[string]any `yaml:"extensions"`
 	}
-	have := map[string]bool{}
-	for _, c := range listed.Processors {
-		have["processor/"+c.Name] = true
+	if err := yaml.Unmarshal([]byte(renderConfig(cfg, capabilitiesOf(listing))), &rendered); err != nil {
+		return fmt.Errorf("render the collector config: %w", err)
 	}
-	for _, c := range listed.Extensions {
-		have["extension/"+c.Name] = true
-	}
-	want := map[string][]string{
-		"processor": append(append([]string{}, requiredComponents["processor"]...), processors...),
-		"extension": requiredComponents["extension"],
-	}
-	for _, kind := range []string{"processor", "extension"} {
-		for _, name := range want[kind] {
-			if !have[kind+"/"+name] {
-				return fmt.Errorf("collector %s is older than this beacon CLI: it has no %q %s, which the collector config needs; "+
-					"use the %s from the same Beacon release, or pass --collector with one", binary, name, kind, BinaryName)
+	var missing []string
+	for _, section := range []struct {
+		kind  string
+		named map[string]any
+	}{
+		{"receiver", rendered.Receivers},
+		{"processor", rendered.Processors},
+		{"exporter", rendered.Exporters},
+		{"extension", rendered.Extensions},
+	} {
+		absent := map[string]bool{}
+		for id := range section.named {
+			// An ID is type[/name]; the collector lists types.
+			if name, _, _ := strings.Cut(id, "/"); !listing.has(section.kind, name) {
+				absent[fmt.Sprintf("%q %s", name, section.kind)] = true
 			}
 		}
-	}
-	haveReceiver := map[string]bool{}
-	for _, receiver := range listed.Receivers {
-		haveReceiver[receiver.Name] = true
-	}
-	for _, name := range receivers {
-		if !haveReceiver[name] {
-			return fmt.Errorf("collector %s is older than this beacon CLI: it has no %q receiver, which the collector config needs; "+
-				"use the %s from the same Beacon release, or pass --collector with one", binary, name, BinaryName)
+		names := make([]string, 0, len(absent))
+		for name := range absent {
+			names = append(names, name)
 		}
+		sort.Strings(names)
+		missing = append(missing, names...)
 	}
-	haveExtension := map[string]bool{}
-	for _, extension := range listed.Extensions {
-		haveExtension[extension.Name] = true
-	}
-	for _, name := range extensions {
-		if !haveExtension[name] {
-			return fmt.Errorf("collector %s is older than this beacon CLI: it has no %q extension, which the restricted log access mode needs; "+
-				"use the %s from the same Beacon release, or pass --collector with one", binary, name, BinaryName)
-		}
-	}
-	haveExporter := map[string]bool{}
-	for _, exporter := range listed.Exporters {
-		haveExporter[exporter.Name] = true
-	}
-	for _, name := range exporters {
-		if !haveExporter[name] {
-			return fmt.Errorf("collector %s is older than this beacon CLI: it has no %q exporter, which OTLP forwarding needs; "+
-				"use the %s from the same Beacon release, or pass --collector with one", binary, name, BinaryName)
-		}
+	if len(missing) > 0 {
+		return fmt.Errorf("collector %s is older than this beacon CLI: it has no %s, which the collector config needs; "+
+			"use the %s from the same Beacon release, or pass --collector with one", binary, strings.Join(missing, ", "), BinaryName)
 	}
 	return nil
 }
@@ -165,5 +208,5 @@ var componentsTimeout = 10 * time.Second
 // output pipes to close. A child the binary started keeps them open after the binary is killed (a
 // shell script's commands are such children), and without a bound Output() would wait for that child
 // however long it runs, so a binary that hangs on `components` would stall install, repair and every
-// config render on macOS and Windows, which consult this listing to decide on peer attribution.
+// config render, which consult this listing for the config's capabilities.
 const componentsWaitDelay = 2 * time.Second

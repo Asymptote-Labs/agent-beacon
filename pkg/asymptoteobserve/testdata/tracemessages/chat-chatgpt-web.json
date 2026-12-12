@@ -1,0 +1,91 @@
+{
+  "description": "chatgpt.com in Safari through beacon-netd: one turn with a reasoning summary and a web search with its queries; the chat view.",
+  "meeting": null,
+  "messages": [
+    {
+      "id": "51ad502b-b2c5-5a48-9716-74307560298a",
+      "role": "user",
+      "kind": "prompt",
+      "order": 1,
+      "timestamp": "2026-12-09T18:10:00Z",
+      "model": "gpt-6-sol",
+      "text": "What changed in the EU AI Act this month?",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "What changed in the EU AI Act this month?"
+          }
+        }
+      ]
+    },
+    {
+      "id": "503d0e54-42c1-51b0-b19b-74bd84babe54",
+      "role": "assistant",
+      "kind": "thinking",
+      "order": 2,
+      "timestamp": "2026-12-09T18:10:15Z",
+      "model": "gpt-6-sol",
+      "text": "Looking for this month's official announcements.",
+      "parts": [
+        {
+          "type": "thinking",
+          "order": 1,
+          "content": {
+            "text": "Looking for this month's official announcements."
+          }
+        }
+      ]
+    },
+    {
+      "id": "c1c0a64a-aff2-563c-866c-5216dee7a1a1",
+      "role": "assistant",
+      "kind": "tool_call",
+      "order": 3,
+      "timestamp": "2026-12-09T18:10:15Z",
+      "model": "gpt-6-sol",
+      "text": "web_search",
+      "parts": [
+        {
+          "type": "tool_call",
+          "order": 1,
+          "content": {
+            "callId": "msg-assistant-1:search",
+            "toolName": "web_search",
+            "toolKind": "web_search",
+            "args": {
+              "queries": [
+                "EU AI Act December 2026 delegated act"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "da9a8132-c0d7-5c64-ba8b-a79610e2b236",
+      "role": "assistant",
+      "kind": "assistant_text",
+      "order": 4,
+      "timestamp": "2026-12-09T18:10:15Z",
+      "model": "gpt-6-sol",
+      "text": "Two delegated acts took effect: one on transparency labels and one on incident reporting.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Two delegated acts took effect: one on transparency labels and one on incident reporting."
+          }
+        }
+      ]
+    }
+  ],
+  "events": [
+    {"content":{"bytes":41,"hash":"6bcebd1180b1d4fbaf160f73afc1a3c2136bbd109fb9c1ac5bed2e60ff0729b5","included":true,"retention":"full"},"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"prompt.submitted","category":"prompt","fidelity":"observed","id":"51ad502b-b2c5-5a48-9716-74307560298a","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-chatgpt"},"input":{"messages":[{"parts":[{"content":"What changed in the EU AI Act this month?","type":"text"}],"role":"user"}]},"provider":{"name":"openai"},"request":{"model":"gpt-6-sol"}},"harness":{"collection_method":"proxy","executable_path":"/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking","name":"chatgpt_web"},"message":"chatgpt_web prompt.submitted","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"msg-user-1","text":"What changed in the EU AI Act this month?"},"raw":{"proxy":{"host":"chatgpt.com","pid":5150}},"schema_version":"1.0","sequence":1,"session":{"id":"conv-chatgpt"},"severity":"info","timestamp":"2026-12-09T18:10:00.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.reasoning","category":"session","fidelity":"observed","id":"503d0e54-42c1-51b0-b19b-74bd84babe54","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-chatgpt"},"output":{"messages":[{"parts":[{"content":"Looking for this month's official announcements.","type":"reasoning"}],"role":"assistant"}]},"provider":{"name":"openai"},"request":{"model":"gpt-6-sol"}},"harness":{"collection_method":"proxy","executable_path":"/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking","name":"chatgpt_web"},"message":"chatgpt_web agent.reasoning","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"msg-user-1"},"raw":{"proxy":{"host":"chatgpt.com","pid":5150}},"schema_version":"1.0","sequence":2,"session":{"id":"conv-chatgpt"},"severity":"info","timestamp":"2026-12-09T18:10:15.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"tool.invoked","category":"tool","fidelity":"observed","id":"c1c0a64a-aff2-563c-866c-5216dee7a1a1","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-chatgpt"},"provider":{"name":"openai"},"request":{"model":"gpt-6-sol"},"tool":{"call":{"arguments":"{\"queries\":[\"EU AI Act December 2026 delegated act\"]}","id":"msg-assistant-1:search"},"name":"web_search"}},"harness":{"collection_method":"proxy","executable_path":"/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking","name":"chatgpt_web"},"message":"chatgpt_web tool.invoked web_search","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"msg-user-1"},"raw":{"proxy":{"host":"chatgpt.com","pid":5150}},"schema_version":"1.0","sequence":3,"session":{"id":"conv-chatgpt"},"severity":"info","timestamp":"2026-12-09T18:10:15.000000000Z","tool":{"name":"web_search"},"user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.response.completed","category":"agent","fidelity":"observed","id":"da9a8132-c0d7-5c64-ba8b-a79610e2b236","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-chatgpt"},"output":{"messages":[{"parts":[{"content":"Two delegated acts took effect: one on transparency labels and one on incident reporting.","type":"text"}],"role":"assistant"}]},"provider":{"name":"openai"},"request":{"model":"gpt-6-sol"},"response":{"id":"msg-assistant-1","model":"gpt-6-sol"}},"harness":{"collection_method":"proxy","executable_path":"/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking","name":"chatgpt_web"},"message":"chatgpt_web agent.response.completed","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"msg-user-1"},"raw":{"proxy":{"host":"chatgpt.com","pid":5150}},"schema_version":"1.0","sequence":4,"session":{"id":"conv-chatgpt"},"severity":"info","timestamp":"2026-12-09T18:10:15.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"}
+  ]
+}

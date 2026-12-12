@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -102,7 +104,7 @@ type museHookRef struct {
 }
 
 var museRuntime = hookRuntime{
-	displayName: "Muse Code",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessMuseCode),
 	configPath:  museHooksPath,
 	install:     installMuseHooks,
 	uninstall:   removeMuseHooks,
@@ -225,11 +227,28 @@ func museManagedHooksPathIsFree(settingsPath, hooksPath string) error {
 	if existing == "" || sameFilePath(existing, hooksPath) {
 		return nil
 	}
-	return fmt.Errorf(
-		"Muse Code already registers a managed hooks file at %s; Muse reads only one, so Beacon "+
+	return &MuseManagedHooksOccupiedError{Owner: existing, SettingsPath: settingsPath}
+}
+
+// MuseManagedHooksOccupiedError is returned when Muse Code's managed_hooks_path already names a
+// file Beacon did not write (Orca claims it for its own hooks, for one). Like
+// UnreadableConfigError it is a property of the machine: named explicitly it is an error, and a
+// --all sweep skips Muse Code with a warning instead of aborting every target after it.
+type MuseManagedHooksOccupiedError struct {
+	Owner        string
+	SettingsPath string
+}
+
+func (e *MuseManagedHooksOccupiedError) Error() string {
+	owner := ""
+	if strings.HasSuffix(filepath.ToSlash(e.Owner), "/.orca/agent-hooks/muse-hooks.json") {
+		owner = " (Orca's)"
+	}
+	return fmt.Sprintf(
+		"Muse Code already registers a managed hooks file at %s%s; Muse reads only one, so Beacon "+
 			"will not replace it. Merge Beacon's hooks into that file, or clear %q in %s and run "+
 			"the install again",
-		existing, museManagedHooksKey, settingsPath)
+		e.Owner, owner, museManagedHooksKey, e.SettingsPath)
 }
 
 // setMuseManagedHooksPath rewrites settings.json with the key set, preserving every other key.

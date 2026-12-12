@@ -96,6 +96,91 @@ func TestEvaluateFailsOpenOnTimeout(t *testing.T) {
 	}
 }
 
+// EvaluateAnswered tells a real answer from every fail-open path, so a caller asking about several
+// files at once can tell "the provider allowed it" from "the provider could not be asked".
+func TestEvaluateAnsweredSaysWhetherTheProviderAnswered(t *testing.T) {
+	// The default Timeout for the providers that answer: under the race detector, starting the
+	// helper process alone takes about a second.
+	for behavior, want := range map[string]bool{"allow": true, "deny": true, "exit-error": false, "garbage": false} {
+		t.Run(behavior, func(t *testing.T) {
+			t.Setenv(ProviderEnv, "fake")
+			fakeProvider(t, behavior)
+			if _, answered := EvaluateAnswered(context.Background(), sampleRequest()); answered != want {
+				t.Fatalf("answered = %v for %q, want %v", answered, behavior, want)
+			}
+		})
+	}
+	// A short Timeout for the one that never answers, as TestEvaluateFailsOpenOnTimeout uses, so the
+	// killed helper is gone long before the package ends (Windows cannot delete a running test binary).
+	t.Run("timeout", func(t *testing.T) {
+		t.Setenv(ProviderEnv, "fake")
+		fakeProvider(t, "sleep")
+		orig := Timeout
+		Timeout = 20 * time.Millisecond
+		t.Cleanup(func() { Timeout = orig })
+		if _, answered := EvaluateAnswered(context.Background(), sampleRequest()); answered {
+			t.Fatal("answered = true for a provider that timed out")
+		}
+	})
+	t.Run("no provider", func(t *testing.T) {
+		t.Setenv(ProviderEnv, "")
+		if _, answered := EvaluateAnswered(context.Background(), sampleRequest()); answered {
+			t.Fatal("answered = true with no provider")
+		}
+	})
+}
+
+// TestEvaluateDoesNotWaitForChildHoldingStdout covers a provider that starts a
+// child which inherits its stdout (a shell script's commands are such
+// children). The pipe then stays open after the provider has exited or been
+// killed, and Evaluate must not wait for that child.
+func TestEvaluateDoesNotWaitForChildHoldingStdout(t *testing.T) {
+	// The provider answers deny and exits 0 well inside Timeout; its child
+	// keeps stdout open for 3s.
+	t.Run("deny-then-child", func(t *testing.T) {
+		t.Setenv(ProviderEnv, "fake")
+		fakeProvider(t, "deny-then-child")
+		start := time.Now()
+		got := Evaluate(context.Background(), sampleRequest())
+		if elapsed := time.Since(start); elapsed > Timeout {
+			t.Errorf("timeout not enforced, took %s", elapsed)
+		}
+		if !got.Denied() || got.RuleID != "test-rule" || got.Reason != "blocked" {
+			t.Errorf("expected the deny the provider printed before exiting, got %+v", got)
+		}
+	})
+
+	// The provider never answers; the timeout kills it, and its child keeps
+	// stdout open for 3s.
+	t.Run("child-then-sleep", func(t *testing.T) {
+		t.Setenv(ProviderEnv, "fake")
+		fakeProvider(t, "child-then-sleep")
+		orig := Timeout
+		Timeout = 20 * time.Millisecond
+		t.Cleanup(func() { Timeout = orig })
+
+		start := time.Now()
+		got := Evaluate(context.Background(), sampleRequest())
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("timeout not enforced, took %s", elapsed)
+		}
+		if got.Denied() {
+			t.Errorf("expected fail-open allow on timeout, got %+v", got)
+		}
+	})
+}
+
+// startChildHoldingStdout starts a second helper process that inherits this
+// process's stdout and outlives it.
+func startChildHoldingStdout() {
+	child := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
+	child.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "HELPER_BEHAVIOR=hold-stdout")
+	child.Stdout = os.Stdout
+	if err := child.Start(); err != nil {
+		os.Exit(4)
+	}
+}
+
 // TestHelperProcess is not a real test: it is the fake provider invoked by
 // fakeProvider via the test binary.
 func TestHelperProcess(t *testing.T) {
@@ -115,6 +200,14 @@ func TestHelperProcess(t *testing.T) {
 	case "sleep":
 		time.Sleep(3 * time.Second)
 		os.Stdout.WriteString(`{"decision":"deny"}`)
+	case "deny-then-child":
+		os.Stdout.WriteString(`{"decision":"deny","reason":"blocked","rule_id":"test-rule","severity":"high","mode":"enforce"}`)
+		startChildHoldingStdout()
+	case "child-then-sleep":
+		startChildHoldingStdout()
+		time.Sleep(3 * time.Second)
+	case "hold-stdout":
+		time.Sleep(3 * time.Second) // writes nothing; only keeps the inherited stdout open
 	}
 	os.Exit(0)
 }

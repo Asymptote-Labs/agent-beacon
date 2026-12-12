@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
@@ -142,6 +145,34 @@ func TestMapCodexDesktopRolloutIsCodexDesktop(t *testing.T) {
 	}
 }
 
+// Orca's native Codex chat names itself "orca_desktop" to codex app-server. It is not OpenAI's
+// desktop app: its events are codex_cli, with Orca as the user agent.
+func TestMapOrcaRolloutIsCodexCLIInOrca(t *testing.T) {
+	ref := SessionRef{ID: "sess-o", Path: "/tmp/codex.jsonl", Workspace: "/tmp/repo"}
+	meta := strings.Replace(sessionMetaLine("sess-o", "/tmp/repo"), `"originator":"codex-tui"`, `"originator":"orca_desktop"`, 1)
+	records := decodeFixture(t, []string{
+		meta,
+		turnContextLine("turn-1", "gpt-6-astra"),
+		messageLine("user", "msg-user", "add a health endpoint"),
+	})
+	for _, opts := range []MapOptions{{}, {MinLine: 1, SkipSessionStarted: true}} {
+		mapped := MapSession(ref, records, opts)
+		if len(mapped) == 0 {
+			t.Fatalf("MinLine %d: nothing mapped", opts.MinLine)
+		}
+		for _, item := range mapped {
+			if item.Event.Harness.Name != "codex_cli" || item.Event.UserAgent == nil || item.Event.UserAgent.Name != "Orca" {
+				t.Fatalf("MinLine %d: %s harness = %q user_agent = %#v, want codex_cli in Orca", opts.MinLine, item.Event.Event.Action, item.Event.Harness.Name, item.Event.UserAgent)
+			}
+		}
+	}
+	for _, item := range MapSession(ref, decodeFixture(t, []string{sessionMetaLine("sess-o", "/tmp/repo")}), MapOptions{}) {
+		if item.Event.UserAgent != nil {
+			t.Fatalf("%s: user_agent = %#v for the terminal CLI, want none", item.Event.Event.Action, item.Event.UserAgent)
+		}
+	}
+}
+
 func TestCollectOnceUsesCursor(t *testing.T) {
 	dir := t.TempDir()
 	codexDir := filepath.Join(dir, ".codex")
@@ -150,7 +181,7 @@ func TestCollectOnceUsesCursor(t *testing.T) {
 	statePath := filepath.Join(dir, "state", "codex.json")
 	logPath := filepath.Join(dir, "runtime.jsonl")
 
-	opts := CollectOptions{CodexDir: codexDir, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, CodexDir: codexDir}
 	first, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatalf("first CollectOnce: %v", err)
@@ -181,7 +212,7 @@ func TestPrintSweepShowsEveryEventAndLeavesTheSessionForSync(t *testing.T) {
 	writeFile(t, sessionPath, sessionMetaLine("sess-1", "/tmp/repo")+"\n"+messageLine("user", "u1", "first")+"\n")
 
 	var printed strings.Builder
-	summary, err := CollectOnce(CollectOptions{CodexDir: codexDir, Print: true, Out: &printed})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{Print: true, Out: &printed}, CodexDir: codexDir})
 	if err != nil {
 		t.Fatalf("print CollectOnce: %v", err)
 	}
@@ -202,7 +233,7 @@ func TestPrintSweepShowsEveryEventAndLeavesTheSessionForSync(t *testing.T) {
 	}
 
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	real, err := CollectOnce(CollectOptions{CodexDir: codexDir, StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true})
+	real, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true}, CodexDir: codexDir})
 	if err != nil {
 		t.Fatalf("sync after print: %v", err)
 	}
@@ -318,17 +349,17 @@ func i64(v int64) string {
 
 func TestTokenCountEmitsEveryModelCompletionOnce(t *testing.T) {
 	ref := SessionRef{ID: "sess-1", Path: "/tmp/codex.jsonl", Workspace: "/tmp/repo"}
-	first := &TokenUsage{InputTokens: 100, CachedInputTokens: 90, OutputTokens: 8, TotalTokens: 108}
-	second := &TokenUsage{InputTokens: 40, CachedInputTokens: 30, OutputTokens: 12, TotalTokens: 52}
+	first := &asymptoteobserve.CodexTokenUsage{InputTokens: 100, CachedInputTokens: 90, OutputTokens: 8, TotalTokens: 108}
+	second := &asymptoteobserve.CodexTokenUsage{InputTokens: 40, CachedInputTokens: 30, OutputTokens: 12, TotalTokens: 52}
 	records := decodeFixture(t, []string{
 		sessionMetaLine("sess-1", "/tmp/repo"),
 		turnContextLine("turn-1", "gpt-6-astra"),
 		// An empty snapshot before the first completion carries no usage.
-		tokenCountLine("turn-1", &TokenUsage{}, &TokenUsage{}),
+		tokenCountLine("turn-1", &asymptoteobserve.CodexTokenUsage{}, &asymptoteobserve.CodexTokenUsage{}),
 		tokenCountLine("turn-1", first, first),
 		// Codex re-emits the same snapshot without a new completion.
 		tokenCountLine("turn-1", first, first),
-		tokenCountLine("turn-1", second, &TokenUsage{InputTokens: 140, CachedInputTokens: 120, OutputTokens: 20, TotalTokens: 160}),
+		tokenCountLine("turn-1", second, &asymptoteobserve.CodexTokenUsage{InputTokens: 140, CachedInputTokens: 120, OutputTokens: 20, TotalTokens: 160}),
 	})
 
 	mapped := MapSession(ref, records, MapOptions{})
@@ -353,7 +384,7 @@ func TestTokenCountEmitsEveryModelCompletionOnce(t *testing.T) {
 
 func TestTokenCountYieldsToTokenUsageRecord(t *testing.T) {
 	ref := SessionRef{ID: "sess-1", Path: "/tmp/codex.jsonl", Workspace: "/tmp/repo"}
-	snapshot := &TokenUsage{InputTokens: 120, CachedInputTokens: 90, OutputTokens: 8, TotalTokens: 128}
+	snapshot := &asymptoteobserve.CodexTokenUsage{InputTokens: 120, CachedInputTokens: 90, OutputTokens: 8, TotalTokens: 128}
 	records := decodeFixture(t, []string{
 		sessionMetaLine("sess-1", "/tmp/repo"),
 		turnContextLine("turn-1", "gpt-6-astra"),
@@ -381,8 +412,8 @@ func TestTokenCountWithoutLastUsageReportsDelta(t *testing.T) {
 	records := decodeFixture(t, []string{
 		sessionMetaLine("sess-1", "/tmp/repo"),
 		turnContextLine("turn-1", "gpt-6-astra"),
-		tokenCountLine("turn-1", nil, &TokenUsage{InputTokens: 100, CachedInputTokens: 90, OutputTokens: 8, TotalTokens: 108}),
-		tokenCountLine("turn-1", nil, &TokenUsage{InputTokens: 140, CachedInputTokens: 120, OutputTokens: 20, TotalTokens: 160}),
+		tokenCountLine("turn-1", nil, &asymptoteobserve.CodexTokenUsage{InputTokens: 100, CachedInputTokens: 90, OutputTokens: 8, TotalTokens: 108}),
+		tokenCountLine("turn-1", nil, &asymptoteobserve.CodexTokenUsage{InputTokens: 140, CachedInputTokens: 120, OutputTokens: 20, TotalTokens: 160}),
 	})
 
 	mapped := MapSession(ref, records, MapOptions{})
@@ -398,7 +429,7 @@ func TestTokenCountWithoutLastUsageReportsDelta(t *testing.T) {
 	}
 }
 
-func tokenCountLine(turnID string, last, total *TokenUsage) string {
+func tokenCountLine(turnID string, last, total *asymptoteobserve.CodexTokenUsage) string {
 	info := map[string]interface{}{"model_context_window": 272000}
 	if last != nil {
 		info["last_token_usage"] = last

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type CodexOptions struct {
@@ -22,7 +23,7 @@ type CodexStatus struct {
 }
 
 var codexRuntime = hookRuntime{
-	displayName: "Codex CLI",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessCodexCLI),
 	configPath:  codexHooksPath,
 	install:     installCodexHooks,
 	uninstall:   removeCodexEndpointHooks,
@@ -135,7 +136,7 @@ func codexHooksPath(level Level) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		dir, err := codexsession.HomeDir(home)
+		dir, _, err := codexsession.InstallHomeDir(home)
 		if err != nil {
 			return "", err
 		}

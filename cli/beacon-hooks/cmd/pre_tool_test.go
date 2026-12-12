@@ -344,7 +344,7 @@ func TestRunPromptSubmitRecordsEachAntigravityTurnOnce(t *testing.T) {
 			t.Errorf("turn %d repository = %q, want /repo", i+1, got)
 		}
 	}
-	if got, want := prompts[1]["content"].(map[string]interface{})["hash"], asymptoteobserve.RetainedContent(asymptoteobserve.AntigravityPrompt("<USER_REQUEST>\nnow say done\n</USER_REQUEST>"), 0).Hash; got != want {
+	if got, want := prompts[1]["content"].(map[string]interface{})["hash"], asymptoteobserve.ContentMarker(asymptoteobserve.AntigravityPrompt("<USER_REQUEST>\nnow say done\n</USER_REQUEST>")).Hash; got != want {
 		t.Errorf("turn 2 content.hash = %v, want the hash the sync gives the transcript's copy (%s)", got, want)
 	}
 }
@@ -433,8 +433,8 @@ func TestRunPromptSubmitEmitsDevinDesktopPromptWithDesktopHarness(t *testing.T) 
 		t.Fatalf("harness = %q, want devin-desktop", harness)
 	}
 	session := event["session"].(map[string]interface{})
-	if session["id"] != "cascade-session" || session["execution_id"] != "cascade-turn" {
-		t.Fatalf("session = %#v, want Cascade trajectory and execution IDs", session)
+	if session["id"] != "cascade-session" || leaf(event, "raw", "session", "execution_id") != "cascade-turn" {
+		t.Fatalf("session = %#v, raw = %#v, want Cascade trajectory and execution IDs", session, event["raw"])
 	}
 	if got := event["repository"]; got != "/repo" {
 		t.Fatalf("repository = %q, want Cascade workspace path", got)
@@ -713,6 +713,159 @@ func TestRunPreToolRetriesAntigravityPromptUntilTranscriptExists(t *testing.T) {
 	}
 }
 
+func TestAntigravityTranscriptFallbackReadsAlternateBrainDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-alternate-brain"
+	preferredPath := filepath.Join(home, ".gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(preferredPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeAntigravityTranscript(t, home, "antigravity", sessionID, "prompt from alternate brain")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from alternate brain" {
+		t.Fatalf("prompt = %q, want prompt from alternate brain", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackPrefersCLIBrainDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-both-brains"
+	writeAntigravityTranscript(t, home, "antigravity-cli", sessionID, "prompt from cli brain")
+	writeAntigravityTranscript(t, home, "antigravity", sessionID, "prompt from alternate brain")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from cli brain" {
+		t.Fatalf("prompt = %q, want prompt from cli brain", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackRetriesAfterMissingTranscript(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-missing-transcript"
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "" {
+		t.Fatalf("prompt = %q, want empty for a missing transcript", got)
+	}
+	if got := defaultAntigravityTranscriptPath(sessionID); len(got) != 0 {
+		t.Fatalf("default transcript paths = %q, want none", got)
+	}
+
+	writeAntigravityTranscript(t, home, "antigravity-cli", sessionID, "prompt from retry")
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from retry" {
+		t.Fatalf("prompt after transcript creation = %q, want prompt from retry", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackReadsFullFromCLIBrainDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-cli-full-only"
+	writeAntigravityTranscriptFile(t, home, "antigravity-cli", sessionID, "transcript_full.jsonl", "prompt from cli full transcript")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from cli full transcript" {
+		t.Fatalf("prompt = %q, want prompt from cli full transcript", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackPrefersFullWithinBrainDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-cli-both-transcripts"
+	writeAntigravityTranscriptFile(t, home, "antigravity-cli", sessionID, "transcript.jsonl", "prompt from regular transcript")
+	writeAntigravityTranscriptFile(t, home, "antigravity-cli", sessionID, "transcript_full.jsonl", "prompt from full transcript")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from full transcript" {
+		t.Fatalf("prompt = %q, want prompt from full transcript", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackUsesRegularWhenFullHasNoPrompt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-cli-empty-full"
+	writeAntigravityTranscriptBytes(t, home, "antigravity-cli", sessionID, "transcript_full.jsonl", nil)
+	writeAntigravityTranscriptFile(t, home, "antigravity-cli", sessionID, "transcript.jsonl", "prompt from regular transcript")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from regular transcript" {
+		t.Fatalf("prompt = %q, want prompt from regular transcript", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackContinuesToAlternateRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-cli-full-without-user"
+	writeAntigravityTranscriptBytes(t, home, "antigravity-cli", sessionID, "transcript_full.jsonl", []byte("{\"source\":\"MODEL\",\"type\":\"MODEL_RESPONSE\",\"content\":\"not a prompt\"}\n"))
+	writeAntigravityTranscriptFile(t, home, "antigravity", sessionID, "transcript.jsonl", "prompt from alternate regular transcript")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from alternate regular transcript" {
+		t.Fatalf("prompt = %q, want prompt from alternate regular transcript", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackReadsFullFromAlternateBrainDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-alternate-full-only"
+	writeAntigravityTranscriptFile(t, home, "antigravity", sessionID, "transcript_full.jsonl", "prompt from alternate full transcript")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from alternate full transcript" {
+		t.Fatalf("prompt = %q, want prompt from alternate full transcript", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackPrefersRootOverFilename(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-root-before-filename"
+	writeAntigravityTranscriptFile(t, home, "antigravity-cli", sessionID, "transcript.jsonl", "prompt from cli regular transcript")
+	writeAntigravityTranscriptFile(t, home, "antigravity", sessionID, "transcript_full.jsonl", "prompt from alternate full transcript")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from cli regular transcript" {
+		t.Fatalf("prompt = %q, want prompt from cli regular transcript", got)
+	}
+}
+
+func writeAntigravityTranscript(t testing.TB, home, brainDir, sessionID, prompt string) {
+	t.Helper()
+	writeAntigravityTranscriptFile(t, home, brainDir, sessionID, "transcript.jsonl", prompt)
+}
+
+func writeAntigravityTranscriptFile(t testing.TB, home, brainDir, sessionID, filename, prompt string) {
+	t.Helper()
+	entry, err := json.Marshal(map[string]interface{}{
+		"source":  "USER_EXPLICIT",
+		"type":    "USER_INPUT",
+		"content": prompt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAntigravityTranscriptBytes(t, home, brainDir, sessionID, filename, append(entry, '\n'))
+}
+
+func writeAntigravityTranscriptBytes(t testing.TB, home, brainDir, sessionID, filename string, content []byte) {
+	t.Helper()
+	path := filepath.Join(home, ".gemini", brainDir, "brain", sessionID, ".system_generated", "logs", filename)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunSessionLifecycleEmitsDevinEventsWithoutSession(t *testing.T) {
 	setupHookConfigDirs(t)
 	platformFlag = "devin"
@@ -866,7 +1019,10 @@ func setupHookConfigDirs(t testing.TB) {
 		"factory":     &hookconfig.FactoryDir,
 		"grok":        &hookconfig.GrokDir,
 		"hermes":      &hookconfig.HermesDir,
+		"junie":       &hookconfig.JunieDir,
+		"auggie":      &hookconfig.AuggieDir,
 		"kimi":        &hookconfig.KimiDir,
+		"cortex":      &hookconfig.CortexDir,
 		"muse":        &hookconfig.MuseDir,
 		"openhands":   &hookconfig.OpenHandsDir,
 		"opencode":    &hookconfig.OpenCodeDir,

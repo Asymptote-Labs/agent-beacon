@@ -224,8 +224,8 @@ WantedBy=multi-user.target
 		strings.Contains(plist, "EnvironmentVariables") {
 		t.Fatalf("plist changed:\n%s", plist)
 	}
-	if (ForwarderManager{}).spec().WindowsService != "" {
-		t.Fatal("the Asymptote forwarder must not be offered as a Windows service")
+	if got := (ForwarderManager{}).spec().WindowsService; got != ForwarderWindowsService {
+		t.Fatalf("the Asymptote forwarder's Windows service = %q, want %q", got, ForwarderWindowsService)
 	}
 }
 
@@ -274,16 +274,39 @@ func TestForwarderSpecReachesTheUnitPlistAndNames(t *testing.T) {
 	}
 }
 
-// A forwarder with a Windows service is supported only by a system install on Windows; the
-// Asymptote forwarder keeps refusing there with the message it always had.
+// A forwarder with a Windows service is supported by a system install on Windows, and that
+// includes the Asymptote forwarder; one without a Windows service is refused there. A user-mode
+// Asymptote forwarder runs supervised on Windows (TestWindowsUserForwarderIsSupervised), so it is
+// supported there but never has a registration to restore.
 func TestForwarderWindowsServiceSupport(t *testing.T) {
 	spec := ForwarderSpec{WindowsService: "BeaconTestForwarder", Label: "l", SystemdUnit: "u.service"}
 	system := ForwarderManager{Kind: KindWindowsService, Spec: spec}
 	user := ForwarderManager{Kind: KindWindowsService, Spec: spec, UserMode: true}
-	asymptote := ForwarderManager{Kind: KindWindowsService}
+	asymptoteSystem := ForwarderManager{Kind: KindWindowsService}
+	asymptoteUser := ForwarderManager{Kind: KindWindowsService, UserMode: true}
+	noWindows := ForwarderManager{Kind: KindWindowsService, Spec: ForwarderSpec{Label: "l", SystemdUnit: "u.service"}}
 
-	if asymptote.Supported() || !strings.Contains(asymptote.UnsupportedReason(), "install-pack") {
-		t.Fatalf("Asymptote forwarder on Windows: supported=%t reason=%q", asymptote.Supported(), asymptote.UnsupportedReason())
+	if noWindows.Supported() || !strings.Contains(noWindows.UnsupportedReason(), "install-pack") {
+		t.Fatalf("forwarder without a Windows service: supported=%t reason=%q", noWindows.Supported(), noWindows.UnsupportedReason())
+	}
+	if asymptoteUser.RestoresRegistration() || asymptoteUser.Supported() != (runtime.GOOS == "windows") {
+		t.Fatalf("user-mode Asymptote forwarder: supported=%t (want only on Windows) restores=%t",
+			asymptoteUser.Supported(), asymptoteUser.RestoresRegistration())
+	}
+	if got := asymptoteSystem.Label(); got != ForwarderWindowsService {
+		t.Fatalf("Asymptote Windows label = %q", got)
+	}
+	if runtime.GOOS == "windows" {
+		if !asymptoteSystem.Supported() || !asymptoteSystem.RestoresRegistration() {
+			t.Fatalf("system Asymptote forwarder on Windows: supported=%t reason=%q", asymptoteSystem.Supported(), asymptoteSystem.UnsupportedReason())
+		}
+	} else if asymptoteSystem.Supported() || asymptoteSystem.RestoresRegistration() || asymptoteSystem.Installed() {
+		t.Fatal("off Windows the Asymptote Windows service must be neither supported, restored nor installed")
+	}
+	for _, kind := range []Kind{KindLaunchd, KindSystemd} {
+		if (ForwarderManager{Kind: kind}).RestoresRegistration() {
+			t.Fatalf("%s forwarder must not re-register a removed unit", kind)
+		}
 	}
 	if user.Supported() {
 		t.Fatal("a user-mode forwarder must be refused on Windows")
@@ -302,5 +325,61 @@ func TestForwarderWindowsServiceSupport(t *testing.T) {
 	}
 	if err := system.Unload(); err != nil {
 		t.Fatalf("Unload off Windows must be a no-op, got %v", err)
+	}
+}
+
+// Sockets reach the launchd plist, and only it: launchd holds them for the job.
+func TestForwarderSocketsReachThePlist(t *testing.T) {
+	spec := ForwarderSpec{
+		Label:   "com.beacon.endpoint.netd",
+		Sockets: []LaunchdSocket{{Name: "Listener", Address: "127.0.0.1", Port: 8899}},
+	}
+	plist := forwarderPlist(spec, "/opt/beacon/bin/beacon-netd", "/x/netd.json", "/l/o", "/l/e")
+	want := "  <key>Sockets</key>\n  <dict>\n    <key>Listener</key>\n    <dict>\n" +
+		"      <key>SockNodeName</key>\n      <string>127.0.0.1</string>\n" +
+		"      <key>SockServiceName</key>\n      <string>8899</string>\n" +
+		"      <key>SockType</key>\n      <string>stream</string>\n" +
+		"      <key>SockFamily</key>\n      <string>IPv4</string>\n    </dict>\n  </dict>\n"
+	if !strings.Contains(plist, want) {
+		t.Fatalf("plist missing its sockets:\n%s", plist)
+	}
+	if unit := forwarderUnitFile(spec, "/b", "/c", false); strings.Contains(unit, "Sock") {
+		t.Fatalf("systemd unit names launchd sockets:\n%s", unit)
+	}
+}
+
+// Restart keeps a launchd job loaded, so the sockets launchd holds for it are never released: it
+// kickstarts the program rather than booting the job out.
+func TestForwarderRestartKeepsTheJobLoaded(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd only")
+	}
+	shrinkLaunchdWaits(t)
+	testenv.SetHome(t, t.TempDir())
+	var calls []string
+	oldRun := runLaunchctlCommand
+	runLaunchctlCommand = func(args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch args[0] {
+		case "kickstart":
+			return "", nil
+		case "print":
+			return "state = running\npid = 300\n", nil
+		}
+		return "", fmt.Errorf("unexpected launchctl call: %s", strings.Join(args, " "))
+	}
+	t.Cleanup(func() { runLaunchctlCommand = oldRun })
+
+	m := ForwarderManager{Kind: KindLaunchd, Spec: ForwarderSpec{Label: "com.beacon.endpoint.netd"}}
+	if err := m.Restart(); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if len(calls) == 0 || calls[0] != "kickstart -k system/com.beacon.endpoint.netd" {
+		t.Fatalf("launchctl calls %#v, want a kickstart and no bootout", calls)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "bootout") {
+			t.Fatalf("Restart booted the job out: %#v", calls)
+		}
 	}
 }

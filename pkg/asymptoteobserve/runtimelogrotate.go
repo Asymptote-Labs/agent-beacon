@@ -9,9 +9,20 @@ import (
 	"strings"
 )
 
-// DefaultRuntimeLogRotateArchives is how many archives a runtime log keeps when a writer passes
-// none: path.1 through path.5 beside the live file.
-const DefaultRuntimeLogRotateArchives = 5
+// DefaultRuntimeLogRotateBytes is the size every writer of a runtime log rotates it at: the hooks,
+// the endpoint writer, the session collectors and the OTLP exporter append to one file, so they
+// must agree on when it is full, and the retention check that sizes a budget against it reads it
+// here.
+const DefaultRuntimeLogRotateBytes = 10 * 1024 * 1024
+
+// DefaultRuntimeLogRotateArchives is how many archives a runtime log keeps at least: path.1 through
+// path.50 beside the live file, about 510 MiB at DefaultRuntimeLogRotateBytes. Beacon Cloud
+// forwarding reads unsent lines from the log itself rather than from a buffer of its own, and the
+// SIEM packs read every one of these archives, so this is also how much an endpoint that cannot
+// reach its destination holds for it. Every writer of a log rotates it, and a rotation removes what
+// is past its count, so RotateRuntimeLog never keeps fewer than this whatever a writer asks for: one
+// writer configured with fewer cannot delete what forwarding still has to read.
+const DefaultRuntimeLogRotateArchives = 50
 
 // ErrRuntimeLogRotationDeferred reports a rotation that was not started, because a file it would
 // rename or remove cannot be renamed or removed right now. Nothing moved, and the next write tries
@@ -44,8 +55,8 @@ func RuntimeLogNeedsRotation(path string, maxSize, nextWriteBytes int64) (bool, 
 
 // RotateRuntimeLog rotates the runtime log at path when appending nextWriteBytes would take it past
 // maxSize: the live file becomes path.1, each archive moves up one, and the archive at path.archives
-// (and anything numbered past it, which no reader looks at) is removed. The caller holds the log's
-// lock.
+// (and anything numbered past it, which no reader looks at) is removed. archives is raised to
+// DefaultRuntimeLogRotateArchives when it is lower. The caller holds the log's lock.
 //
 // Every writer of the log -- the endpoint CLI, the hook adapter and the collector -- rotates through
 // this one function and appends its line whatever it returns. A rotation that cannot happen now is
@@ -68,9 +79,7 @@ func RotateRuntimeLog(path string, maxSize int64, archives int, nextWriteBytes i
 	if err != nil || !rotate {
 		return err
 	}
-	if archives < 1 {
-		archives = DefaultRuntimeLogRotateArchives
-	}
+	archives = max(archives, DefaultRuntimeLogRotateArchives)
 	archive := func(i int) string { return fmt.Sprintf("%s.%d", path, i) }
 
 	remove, err := runtimeLogArchivesPast(path, archives)

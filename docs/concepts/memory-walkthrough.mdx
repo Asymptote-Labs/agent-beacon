@@ -1,0 +1,217 @@
+---
+title: "Memory Walkthrough: From a Fixed Bug to a Shared Agent Skill"
+description: "Take one recorded session from a fixed bug to approved project memory and a shared Agent Skill, without an evaluator API key"
+---
+
+## What this walkthrough does
+
+Your agent just fixed a tricky bug. This walkthrough takes that session from a
+recorded trace to approved project memory, and then to an Agent Skill every
+agent in the repository can load — so the next agent that hits the same failure
+already knows the fix.
+
+No evaluator API key is needed anywhere here. Scoring
+(`beacon memory evaluations run`) is the one step that calls an external
+evaluator, and this path skips it: instead of a score, you read the trace
+yourself and write the lesson with `beacon memory candidates create`, which is
+entirely local.
+
+Before you start, you need the Beacon CLI installed with endpoint capture on,
+and a finished session in a repository where an agent fixed something
+non-obvious. A session updated in the last few minutes may still be written —
+wait until it settles, since a lesson drafted from half a session is usually
+wrong about how it ended.
+
+The worked example below follows a Claude Code session in this repository. The
+trace ID is a placeholder: substitute the ID of your own session.
+
+## 1. Find the session
+
+List recent traces, narrowing by topic when you know what the session was about:
+
+```bash
+beacon endpoint traces list --limit 20
+beacon endpoint traces list --limit 20 -q "hooks binary"
+```
+
+Only `session:` IDs are sessions. IDs starting `event:` are single events with
+no session, almost always OTLP metric samples, which arrive every few seconds
+and sort to the top — raise `--limit` until you have sessions, and never pass
+an `event:` ID to `--trace`. Prefer a trace from the repository the memory is
+for: a candidate is filed under the repository its trace recorded.
+
+If you would rather browse, `beacon traces` shows the interactive trace list,
+and `beacon endpoint dashboard` opens the local dashboard (its Memory page is
+read-only; review stays in the CLI).
+
+Copy the trace ID. It looks like `session:claude_code:03d6d4a7-...`.
+
+## 2. Write the lesson
+
+Read the trace before drafting anything. Filter the read to the event types
+that carry substance, and save it to a file:
+
+```bash
+beacon endpoint traces show <trace-id> --json \
+  --event-type user_message,tool_call,command,tool_result,approval,error \
+  --limit 150 > trace.json
+```
+
+An unfiltered session is mostly `token_usage` and `session` events, so filter
+every read. Work out, from the events themselves:
+
+- What the agent was asked (the first prompt).
+- What went wrong: a failed command, a wrong assumption, a correction from you.
+- What finally worked, with the specific command, file, flag, or order of steps.
+- How the agent confirmed it worked (a passing test, a clean build).
+
+The strongest evidence is a failed command followed by a different command
+that succeeded.
+
+Then check the lesson is not already recorded:
+
+```bash
+beacon memory list --json -q "hooks binary"
+```
+
+For example, a Claude Code session that hit the fresh-checkout failure fixed
+in #1541: the first test run failed because the embedded hooks binary had not
+been built yet. Write the lesson to a file:
+
+```text title="lesson.md"
+On a fresh checkout, build the embedded hooks binary before running the tests
+in cli/beacon: the tests shell out to internal/embedded/hooks.bin, which is
+gitignored, so the first run fails with "no hooks binary embedded" instead of
+test results. Run `make build-hooks-current` first (or `make test`, which now
+builds it as a dependency), and the same tests pass.
+```
+
+File the candidate. `--trace` is the trace the lesson came from; its events
+become the candidate's evidence. `--kind`, `--title`, and a body from `--body`
+or `--body-file` are required:
+
+```bash
+beacon memory candidates create \
+  --trace session:claude_code:03d6d4a7-... \
+  --kind workflow \
+  --title "Build the embedded hooks binary before running cli/beacon tests" \
+  --applicability "when running go test in cli/beacon on a fresh checkout" \
+  --body-file lesson.md
+```
+
+The candidate waits for approval like any other, and it has no
+`source_evaluation_id`, which is how you tell an authored candidate from an
+evaluator-scored one in `candidates list --json`.
+
+Keep secrets out of the lesson. Memory is shared with every future agent in
+this project, so never put tokens, credentials, internal hostnames, customer
+data, or personal information into a title, body, tag, or reason — describe
+them instead ("the staging API key from 1Password").
+
+## 3. Review it
+
+List the review queue and inspect the candidate:
+
+```bash
+beacon memory candidates list
+beacon memory candidates show <candidate-id>
+```
+
+Read it before you approve it: the body should be the lesson you wrote. A
+candidate the evaluator scored says "no lesson text was extracted" instead —
+never approve that as-is; write the lesson yourself first.
+
+Approve with the reviewed text. Pass any field you changed and leave the rest:
+
+```bash
+beacon memory candidates approve <candidate-id> \
+  --title "Build the embedded hooks binary before running cli/beacon tests" \
+  --kind workflow \
+  --applicability "when running go test in cli/beacon on a fresh checkout" \
+  --reason "reviewed against the source trace" \
+  --body-file lesson.md
+```
+
+If the trace holds no transferable lesson — routine work, too specific to one
+moment, or a fix that was later reverted — reject it instead. If an existing
+memory already says the same thing, supersede it with the replacement:
+
+```bash
+beacon memory candidates reject <candidate-id> --reason "too specific"
+beacon memory candidates supersede <candidate-id> --replacement <memory-id>
+```
+
+## 4. Reuse it
+
+List and read the approved memory for the resolved project:
+
+```bash
+beacon memory list
+beacon memory show <memory-id>
+```
+
+`-q` matches any term against the memory ID, title, body, applicability, kind, and tags, ranks
+matches by relevance, and uses newest-first only to break ties. Terms of at least three characters
+match word prefixes; shorter terms match exact tokens. Exact memory-ID prefixes match too, and
+punctuation-only text uses literal substring matching. Pass `--match all` for the
+earlier all-terms substring behavior. The local MCP tools expose the same `match` choice, as does
+the dashboard query; dashboard candidates and evaluations retain all-term substring matching.
+`--kind` filters by kind. These are the same records the MCP memory tools return, for harnesses and scripts without MCP: `beacon mcp serve` exposes
+`search_memory`, `get_memory`, and `get_memory_context` as read-only tools, so
+a future agent in any harness can recall the lesson.
+
+The FTS5 index is schema version 3. Beacon creates and backfills it atomically on the first write
+to an older store. Reads never migrate or create `memory.db` and fall back on pre-v3 stores; older
+Beacon binaries reject a v3 store as newer than they support.
+
+To load the lesson automatically instead of recalling it, install it as a
+project skill. Preview first, then install:
+
+```bash
+beacon memory skills preview <candidate-id>
+beacon memory skills install <candidate-id>
+```
+
+Beacon writes `.agents/skills/<slug>/SKILL.md` in the current project.
+Existing files are not overwritten unless you pass `--force`. The skill file
+carries Beacon provenance in its frontmatter metadata
+(`beacon_memory_id`, `beacon_candidate_id`, `beacon_memory_kind`, and
+`beacon_tags`), so a future reviewer can trace the instruction back to the
+approved memory and the source trace.
+
+## 5. The same loop, driven by an Agent Skill
+
+The workflow above also ships as installable Agent Skills, so an agent in any
+harness can drive it:
+
+- `beacon-memory-recall` retrieves approved memory before a task.
+- `beacon-memory-distill` runs this loop: it dry-runs first, asks before the
+  evaluation call, drafts each lesson from the source trace, and approves only
+  what you confirm. Without an evaluator key it skips scoring and drafts from
+  the trace, exactly as in step 2.
+- `beacon-memory-promote` installs approved memory as a project skill.
+
+Install them with the harness's plugin marketplace, or with the skills CLI for
+any skills-capable agent:
+
+```bash
+# Claude Code
+/plugin marketplace add asymptote-labs/agent-beacon
+/plugin install beacon@beacon
+
+# Codex, GitHub Copilot CLI, and Factory Droid read the same marketplace
+codex plugin marketplace add asymptote-labs/agent-beacon
+
+# Cursor, OpenCode, Amp, goose, Cline, and others
+npx skills add asymptote-labs/agent-beacon
+```
+
+## Pitfalls
+
+- Never approve a candidate whose body still says no lesson text was
+  extracted. That text is a placeholder, not a lesson.
+- Do not draft from a session that is still being written, or from a single
+  `event:` ID. Pick a finished `session:` trace.
+- Approved memory is scoped to the repository the trace recorded. Run the list
+  and show commands from inside that repository, or pass `--project <path>`.
+- Never edit `memory.db` or the runtime log directly. Use the CLI.

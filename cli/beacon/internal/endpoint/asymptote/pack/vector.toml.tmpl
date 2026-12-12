@@ -9,10 +9,17 @@
 #   BEACON_ASYMPTOTE_INGEST_URL    https URL returned by device enrollment
 #   BEACON_ASYMPTOTE_SECRETS_FILE  path to a {"device_key": "<device key>"} file (mode 0600)
 # Optional:
-#   BEACON_ASYMPTOTE_DATA_DIR      Vector data_dir for checkpoints and the disk buffer
+#   BEACON_ASYMPTOTE_DATA_DIR      Vector data_dir for the read positions (checkpoints)
 #
 # `beacon endpoint connect` writes this file with the values filled in and runs
 # Vector as a service; this template is for running the same forwarder by hand.
+#
+# There is no disk buffer. A line counts as sent once the ingest service has
+# answered 2xx for it (end-to-end acknowledgements on both sinks), and only then
+# does its source's checkpoint move past it, so the logs themselves hold
+# everything not yet sent: through an outage, a restart, or a change of privacy
+# mode or metadata hash, it is read again from the log and shaped by the config
+# Vector is running then. Nothing already shaped waits anywhere to be sent.
 
 data_dir = "${BEACON_ASYMPTOTE_DATA_DIR:-/var/lib/vector/beacon-asymptote}"
 
@@ -22,22 +29,30 @@ path = "${BEACON_ASYMPTOTE_SECRETS_FILE}"
 
 [sources.beacon_runtime]
 type = "file"
-# The first rotated file too, as the Sentinel pack reads it. Vector recognizes a file by its first
-# line, so when the log is replaced by a copy (switching to restricted log access does) it keeps
-# reading the replaced file until it restarts or the log rotates. At the rotation it finds its file
-# again as the .1, reopens it and resumes at its checkpoint, so the lines written in between ship
-# instead of being lost. A rotated file it was already reading is the same file to Vector, so
-# nothing is read twice.
-include = ["{{LOG_PATH}}", "{{LOG_PATH}}.1"]
-# Nothing recorded before the device was approved is shipped.
+# The live log and every archive its rotation keeps, so a backlog that built up
+# while uploads failed is still read after the log rotated past it. Vector
+# recognizes a file by its first line: an archive it was reading keeps its
+# position under its new name, and when the log is replaced by a copy
+# (switching to restricted log access does) it resumes in the copy where it
+# left off, so nothing is read twice.
+include = ["{{RETAINED_LOG_PATHS}}"]
+# Nothing recorded before the device was approved is shipped. A hand-run
+# forwarder starts every file it has no checkpoint for at its end. With the
+# acknowledgements below a file has a checkpoint only once a line of it was
+# accepted, so if a hand-run Vector restarts during an outage, a file the log
+# rotated into since is started at its end and its lines are skipped. Restart a
+# hand-run forwarder while it can upload. The managed forwarder reads such a
+# file from its beginning instead, because connect and reconcile record where
+# the connection starts in the checkpoints, with the forwarder stopped, before
+# it runs this config, so any file without one was written after that.
 read_from = "end"
 
-# The bounded session backfill every connect stages from the agents' own
-# session stores, so the dashboard shows recent history at once. Each connect
-# replaces the file atomically; fingerprinting by inode makes every restaged
-# copy a new file read from the beginning, where a content checksum could take
-# a restaged copy that starts with the same event for the old one and resume
-# at a stale offset. Lines already shipped carry the same event.id as before.
+# The bounded session backfill a connect stages from the agents' own session
+# stores, with any lines an earlier connection recorded but never had
+# confirmed. Each connect that stages one replaces the file atomically;
+# fingerprinting by inode makes every staged copy a new file read from the
+# beginning, where a content checksum could take a copy that starts with the
+# same event for the old one and resume at a stale offset.
 [sources.beacon_backfill]
 type = "file"
 include = ["{{BACKFILL_LOG_PATH}}"]
@@ -49,11 +64,39 @@ type = "file"
 include = ["{{INVENTORY_LOG_PATH}}"]
 read_from = "beginning"
 
+# Pipeline validation events (`beacon endpoint test-event` and the other destinations' `validate`
+# verbs) are not user activity, so they are not shipped. `beacon endpoint asymptote validate` writes
+# one addressed to this destination (destination.type = "asymptote"), which is the delivery check it
+# promises, and ships. A line that is not a JSON object ships unchanged.
+[transforms.beacon_runtime_shippable]
+type = "filter"
+inputs = ["beacon_runtime", "beacon_backfill"]
+condition = '''
+raw = string(.message) ?? ""
+if !contains(raw, "\"validation\"") {
+  true
+} else {
+  event, err = parse_json(raw)
+  if err != null || !is_object(event) {
+    true
+  } else {
+    event.event.category != "validation" || event.destination.type == "asymptote"
+  }
+}
+'''
+
+# A runtime reports a prompt, a reply, an approval or a phase of a tool call from up to three capture paths (Claude Code's
+# hook, its export and its transcript), and the transcript's lines carry event.ids of their own, so
+# the ingest service's event.id dedupe cannot fold them. The writer marks every report that repeats
+# another path's with event.repeat, and the shared fragment drops the marked lines, across the live
+# log and the backfill, so one report per prompt, per reply, per approval and per call phase is sent.
+{{REPORT_ONCE:beacon_runtime_shippable}}
+
 # BEACON_PRIVACY_TRANSFORMS
 
 [sinks.asymptote_runtime]
 type = "http"
-inputs = ["beacon_runtime", "beacon_backfill"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 uri = "${BEACON_ASYMPTOTE_INGEST_URL}/v1/ingest/runtime"
 method = "post"
 compression = "gzip"
@@ -80,10 +123,13 @@ max_events = 5000
 timeout_secs = 10
 
 [sinks.asymptote_runtime.buffer]
-# Survives offline periods and forwarder restarts; drains on reconnect.
-type = "disk"
-max_size = 536870912
+# In memory: a line leaves the log's backlog only once it is acknowledged (below).
+type = "memory"
+max_events = 2000
 when_full = "block"
+
+[sinks.asymptote_runtime.acknowledgements]
+enabled = true
 
 [sinks.asymptote_runtime.request]
 timeout_secs = 30
@@ -126,9 +172,12 @@ max_events = 5000
 timeout_secs = 60
 
 [sinks.asymptote_inventory.buffer]
-type = "disk"
-max_size = 268435488
+type = "memory"
+max_events = 2000
 when_full = "block"
+
+[sinks.asymptote_inventory.acknowledgements]
+enabled = true
 
 [sinks.asymptote_inventory.request]
 timeout_secs = 30

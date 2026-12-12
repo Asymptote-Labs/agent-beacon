@@ -1,0 +1,12 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "view",
+  "tool_input": {
+    "file_path": "/repo/main.go"
+  },
+  "tool_use_id": "call_1",
+  "tool_response": "<file>\n1|package main\n</file>"
+}

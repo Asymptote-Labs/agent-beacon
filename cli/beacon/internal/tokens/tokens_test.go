@@ -153,6 +153,39 @@ func TestAggregateAttributesAuxiliaryCodexSessionToUniqueEndpointUser(t *testing
 	}
 }
 
+// Codex sync writes session.context for the context in a rollout, as the sync process: same user
+// name, no UID. It must neither take a session from the hook's user, nor claim a session no hook
+// named, nor make the endpoint's user ambiguous for the sessions that fall back to it.
+func TestAggregateKeepsTheHookUserWhenSyncAddsSessionContext(t *testing.T) {
+	hookContext := schema.Event{
+		Timestamp: "2026-06-11T09:59:00Z",
+		Event:     schema.EventInfo{Kind: "agent_runtime", Action: "session.context", Category: "session"},
+		Endpoint:  schema.EndpointInfo{Hostname: "host-a", OS: "darwin"},
+		User:      schema.UserInfo{Name: "shukan", UID: "501"},
+		Harness:   schema.HarnessInfo{Name: "codex_cli", CollectionMethod: schema.CollectionMethodHook},
+		Session:   &schema.SessionInfo{ID: "main-session"},
+	}
+	syncedContext := hookContext
+	syncedContext.Timestamp = "2026-06-11T09:59:01Z"
+	syncedContext.User = schema.UserInfo{Name: "shukan"}
+	syncedContext.Harness.CollectionMethod = schema.CollectionMethodPoll
+	usage := func(session string, input int64) schema.Event {
+		return usageEventFixture("2026-06-11T10:00:05Z", "codex_cli", session, "gpt-5.6-sol", func(e *schema.Event) {
+			e.Endpoint = schema.EndpointInfo{Hostname: "host-a", OS: "darwin"}
+			e.User = schema.UserInfo{Name: "root", UID: "0"}
+			e.Harness.CollectionMethod = schema.CollectionMethodOTLP
+			e.GenAI.Usage.InputTokens = int64Ptr(input)
+		})
+	}
+	for name, synced := range map[string]string{"the hook's session": "main-session", "a session no hook named": "title-session"} {
+		syncedContext.Session = &schema.SessionInfo{ID: synced}
+		report := Aggregate([]schema.Event{hookContext, syncedContext, usage("main-session", 10), usage("title-session", 20)}, Options{})
+		if len(report.ByUser) != 1 || report.ByUser[0].Key != "shukan [501]" || report.ByUser[0].Usage.InputTokens != 30 {
+			t.Errorf("synced context for %s: by_user = %#v, want all Codex usage on the hook's user", name, report.ByUser)
+		}
+	}
+}
+
 func TestAggregateDedupesDualChannelUsage(t *testing.T) {
 	// Claude Code reports each request's usage on both a claude_code.api_request
 	// log record (no metric_name) and the claude_code.token.usage metric, under
@@ -294,6 +327,70 @@ func TestAggregateDedupesCumulativeSeries(t *testing.T) {
 	report := Aggregate(events, Options{})
 	if report.Totals.InputTokens != 450 {
 		t.Fatalf("cumulative input total = %d, want 450 (100+150+150+50)", report.Totals.InputTokens)
+	}
+}
+
+// A window that starts inside a cumulative series counts only the growth inside it: the first
+// in-window point is differenced against the last point before since, not against zero.
+func TestAggregateSinceDifferencesCumulativeSeriesFromPreWindowPoint(t *testing.T) {
+	cumulative := func(ts string, value int64) schema.Event {
+		return usageEventFixture(ts, "claude_code", "s1", "claude-sonnet-4-5", func(e *schema.Event) {
+			e.GenAI.Usage.InputTokens = int64Ptr(value)
+			e.Raw = map[string]interface{}{
+				"metric_name":        "claude_code.token.usage",
+				"metric_temporality": "cumulative",
+			}
+		})
+	}
+	events := []schema.Event{
+		cumulative("2026-06-10T10:00:00Z", 1000),
+		cumulative("2026-06-10T11:00:00Z", 5000), // last point before since
+		cumulative("2026-06-11T10:00:00Z", 5200),
+		cumulative("2026-06-11T10:01:00Z", 5300),
+	}
+	since := time.Date(2026, 6, 11, 0, 0, 0, 0, time.UTC)
+	report := Aggregate(events, Options{Since: since, BucketSize: time.Hour})
+	if report.Totals.InputTokens != 300 {
+		t.Fatalf("input tokens = %d, want 300 (5300 - 5000, the growth inside the window)", report.Totals.InputTokens)
+	}
+	if report.TotalEvents != 2 || report.EventsWithUsage != 2 {
+		t.Fatalf("total/with-usage events = %d/%d, want 2/2 (only the in-window points)", report.TotalEvents, report.EventsWithUsage)
+	}
+	if len(report.Series) != 1 || report.Series[0].Usage.InputTokens != 300 {
+		t.Fatalf("series = %#v, want the one in-window hour", report.Series)
+	}
+}
+
+// Both window bounds are applied to the resolved deltas, not to the raw cumulative points. The
+// post-window point is therefore available while the series is differenced but contributes no
+// tokens or events to the report.
+func TestAggregateUntilDropsCumulativeDeltasAfterDifferencing(t *testing.T) {
+	cumulative := func(ts string, value int64) schema.Event {
+		return usageEventFixture(ts, "claude_code", "s1", "claude-sonnet-4-5", func(e *schema.Event) {
+			e.GenAI.Usage.InputTokens = int64Ptr(value)
+			e.Raw = map[string]interface{}{
+				"metric_name":        "claude_code.token.usage",
+				"metric_temporality": "cumulative",
+			}
+		})
+	}
+	events := []schema.Event{
+		cumulative("2026-06-11T09:59:00Z", 100),
+		cumulative("2026-06-11T10:00:00Z", 250),
+		cumulative("2026-06-11T10:01:00Z", 400),
+		cumulative("2026-06-11T10:02:00Z", 900),
+	}
+	since := time.Date(2026, 6, 11, 10, 0, 0, 0, time.UTC)
+	until := time.Date(2026, 6, 11, 10, 1, 0, 0, time.UTC)
+	report := Aggregate(events, Options{Since: since, Until: until, BucketSize: time.Minute})
+	if report.Totals.InputTokens != 300 {
+		t.Fatalf("input tokens = %d, want 300 ((250-100)+(400-250))", report.Totals.InputTokens)
+	}
+	if report.TotalEvents != 2 || report.EventsWithUsage != 2 {
+		t.Fatalf("total/with-usage events = %d/%d, want 2/2", report.TotalEvents, report.EventsWithUsage)
+	}
+	if len(report.Series) != 2 || report.Series[0].Usage.InputTokens != 150 || report.Series[1].Usage.InputTokens != 150 {
+		t.Fatalf("series = %#v, want two in-window deltas", report.Series)
 	}
 }
 
@@ -744,6 +841,7 @@ func TestAggregatePrefersLiveCaptureOverPollBackfill(t *testing.T) {
 		hook   = schema.CollectionMethodHook
 		poll   = schema.CollectionMethodPoll
 		gw     = schema.CollectionMethodGateway
+		proxy  = schema.CollectionMethodProxy
 	)
 
 	cases := []struct {
@@ -1057,6 +1155,18 @@ func TestAggregatePrefersLiveCaptureOverPollBackfill(t *testing.T) {
 				event("2026-06-11T10:00:00Z", "claude_code", gw, "g1", "prompt.submitted", nil, nil),
 				event("2026-06-11T10:00:04Z", "claude_code", poll, "g1", "agent.response", &tokens{input: 12, output: 40}, model("claude-opus-4-6")),
 				event("2026-06-11T10:00:05Z", "claude_code", gw, "g1", "agent.message", &tokens{input: 12, output: 40}, model("claude-opus-4-6")),
+			},
+			want:       tokens{input: 12, output: 40},
+			wantEvents: 1,
+			suppressed: 1,
+		},
+		{
+			// beacon-netd reads a chat from the app's traffic as it happens, so it is live.
+			name: "proxy is a live channel",
+			events: []schema.Event{
+				event("2026-06-11T10:00:00Z", "claude_desktop", proxy, "p1", "prompt.submitted", nil, nil),
+				event("2026-06-11T10:00:04Z", "claude_desktop", poll, "p1", "agent.response", &tokens{input: 12, output: 40}, model("claude-opus-4-6")),
+				event("2026-06-11T10:00:05Z", "claude_desktop", proxy, "p1", "agent.response.completed", &tokens{input: 12, output: 40}, model("claude-opus-4-6")),
 			},
 			want:       tokens{input: 12, output: 40},
 			wantEvents: 1,

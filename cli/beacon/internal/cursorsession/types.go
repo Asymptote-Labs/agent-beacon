@@ -11,10 +11,13 @@ package cursorsession
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-const Harness = "cursor"
+const Harness = asymptoteobserve.HarnessCursor
 
 type SourceKind string
 
@@ -64,6 +67,8 @@ type composerData struct {
 	CreatedAt                   jsonTimeOrNumber         `json:"createdAt"`
 	LastUpdatedAt               jsonTimeOrNumber         `json:"lastUpdatedAt"`
 	FullConversationHeadersOnly []conversationHeader     `json:"fullConversationHeadersOnly"`
+	HeaderLog                   json.RawMessage          `json:"headerLog"`
+	WorkspaceIdentifier         json.RawMessage          `json:"workspaceIdentifier"`
 	ModelConfig                 *composerModelConfig     `json:"modelConfig"`
 	Context                     map[string]interface{}   `json:"context"`
 	LatestConversationSummary   *latestConversationState `json:"latestConversationSummary"`
@@ -77,6 +82,41 @@ type composerData struct {
 
 type composerModelConfig struct {
 	ModelName string `json:"modelName"`
+}
+
+// composerHeaderLog describes where Cursor 3.33 and later keep a composer's conversation headers:
+// no longer inline in fullConversationHeadersOnly (written empty) but in ChunkCount
+// `composerConvHeaders:<composerId>:<chunk>` keys, Count headers in all.
+type composerHeaderLog struct {
+	ChunkCount int `json:"chunkCount"`
+	Count      int `json:"count"`
+}
+
+// headerLog decodes the composer's headerLog on its own, so a shape this reader does not know
+// only leaves the headers unpaged instead of dropping the whole composer.
+func (c composerData) headerLog() (composerHeaderLog, bool) {
+	var log composerHeaderLog
+	if len(c.HeaderLog) == 0 || json.Unmarshal(c.HeaderLog, &log) != nil {
+		return composerHeaderLog{}, false
+	}
+	return log, true
+}
+
+// workspaceIdentifier is the folder a Cursor 3.33+ composer was opened in.
+type workspaceIdentifier struct {
+	URI struct {
+		FSPath string `json:"fsPath"`
+	} `json:"uri"`
+}
+
+// workspacePath is the composer's workspaceIdentifier folder, or "" when it is absent or has a
+// shape this reader does not know.
+func (c composerData) workspacePath() string {
+	var ws workspaceIdentifier
+	if len(c.WorkspaceIdentifier) == 0 || json.Unmarshal(c.WorkspaceIdentifier, &ws) != nil {
+		return ""
+	}
+	return strings.TrimSpace(ws.URI.FSPath)
 }
 
 type conversationHeader struct {
@@ -143,20 +183,16 @@ func (t *jsonTimeOrNumber) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		return nil
 	}
-	var n float64
-	if err := json.Unmarshal(data, &n); err == nil {
-		t.Millis = int64(n)
-		return nil
-	}
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
+	var value interface{}
+	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
-	if s == "" {
+	if parsed, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
+		t.Millis = parsed.UnixMilli()
 		return nil
 	}
-	if parsed, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		t.Millis = parsed.UnixMilli()
+	s, _ := value.(string)
+	if s == "" {
 		return nil
 	}
 	if parsed, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", s); err == nil {

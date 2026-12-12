@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,8 +230,9 @@ func TestInstallMuseHooksRefusesToStealAnExistingRegistration(t *testing.T) {
 	writeMuseSettings(t, settingsPath, map[string]interface{}{museManagedHooksKey: theirs})
 
 	err := installMuseHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json")
-	if err == nil {
-		t.Fatal("installMuseHooks succeeded over somebody else's managed hooks registration")
+	var occupied *MuseManagedHooksOccupiedError
+	if !errors.As(err, &occupied) || occupied.Owner != theirs || strings.Contains(err.Error(), "(Orca's)") {
+		t.Fatalf("installMuseHooks over somebody else's registration = %v, want a MuseManagedHooksOccupiedError naming %s", err, theirs)
 	}
 	// Nothing is written when the check fails, so a refused install leaves no half-installed file
 	// behind for a later status to find.
@@ -240,6 +242,14 @@ func TestInstallMuseHooksRefusesToStealAnExistingRegistration(t *testing.T) {
 	settings := readMuseSettingsForTest(t, settingsPath)
 	if got := museManagedHooksPathValue(settings); got != theirs {
 		t.Fatalf("%s = %q, want the existing registration %q untouched", museManagedHooksKey, got, theirs)
+	}
+}
+
+// Orca claims the slot for its own hooks file, which it rewrites, so the refusal says whose it is.
+func TestMuseManagedHooksOccupiedErrorNamesOrca(t *testing.T) {
+	err := &MuseManagedHooksOccupiedError{Owner: filepath.Join("home", ".orca", "agent-hooks", "muse-hooks.json"), SettingsPath: "settings.json"}
+	if !strings.Contains(err.Error(), "(Orca's)") {
+		t.Fatalf("error for Orca's hooks file = %q, want it named as Orca's", err)
 	}
 }
 

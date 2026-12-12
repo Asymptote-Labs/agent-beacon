@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,14 +22,7 @@ func (s *grokSource) Harness() string { return HarnessGrok }
 func (s *grokSource) store() (*groksession.Store, error) { return groksession.NewStore(s.dir) }
 
 func (s *grokSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -38,9 +32,9 @@ func (s *grokSource) List() ([]Session, error) {
 		if ref.Summary != nil {
 			summary = *ref.Summary
 		}
-		title := oneLine(firstNonEmpty(summary.GeneratedTitle, summary.SessionSummary))
+		title := oneLine(asymptoteobserve.FirstNonBlank(summary.GeneratedTitle, summary.SessionSummary))
 		if title == "" {
-			title = oneLine(readGrokFirstPrompt(filepath.Join(ref.SourcePath, "chat_history.jsonl")))
+			title = oneLine(groksession.ReadFirstPrompt(filepath.Join(ref.SourcePath, "chat_history.jsonl")))
 		}
 		sessions = append(sessions, Session{
 			Harness:    HarnessGrok,
@@ -59,13 +53,55 @@ func (s *grokSource) List() ([]Session, error) {
 }
 
 func (s *grokSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
+	data, opts, err := s.read(session)
 	if err != nil {
 		return nil, err
 	}
-	refs, err := store.List()
+	return grokEvents(groksession.MapSession(data, opts)), nil
+}
+
+// BriefEvents reads the session as it stands. Events, which `beacon share` reads, holds back what
+// the sync holds back -- a reply still streaming, the rows of a turn not yet over -- for the ids a
+// later read gives them; a brief is read once, and its next agent needs the session's last prompt
+// and reply.
+func (s *grokSource) BriefEvents(session Session) ([]schema.Event, error) {
+	data, opts, err := s.read(session)
 	if err != nil {
 		return nil, err
+	}
+	opts.Settled = true
+	return grokEvents(groksession.MapSession(data, opts)), nil
+}
+
+// AlternateEvents reads a ~/.grok/sessions session's conversation from the file Events does not:
+// chat_history.jsonl for one Events reads from updates.jsonl, and the other way round. A trace
+// shared before Beacon read updates.jsonl names its events by chat_history.jsonl's lines, and is
+// continued under them.
+func (s *grokSource) AlternateEvents(session Session) ([]schema.Event, bool, error) {
+	data, opts, err := s.read(session)
+	if err != nil {
+		return nil, false, err
+	}
+	alternate, ok := groksession.AlternateMapOptions(data, opts)
+	if !ok {
+		return nil, false, nil
+	}
+	return grokEvents(groksession.MapSession(data, alternate)), true, nil
+}
+
+// read reads session from the store, with the options that map it as the sync did. The sync's
+// counts of file rewrites keep the ids of a compacted session's events apart from the ones its
+// earlier version produced, and the file it read the conversation from keeps them the ids the log
+// has; a share upserts by id. The per-user sync's cursors come first, then the system sync's,
+// which `--system` and the install-time backfill keep.
+func (s *grokSource) read(session Session) (groksession.SessionData, groksession.MapOptions, error) {
+	store, err := s.store()
+	if err != nil {
+		return groksession.SessionData{}, groksession.MapOptions{}, err
+	}
+	refs, err := store.List()
+	if err != nil {
+		return groksession.SessionData{}, groksession.MapOptions{}, err
 	}
 	for _, ref := range refs {
 		if ref.ID != session.ID || ref.SourcePath != session.SourcePath {
@@ -73,16 +109,15 @@ func (s *grokSource) Events(session Session) ([]schema.Event, error) {
 		}
 		data, _, err := store.Read(ref)
 		if err != nil {
-			return nil, err
+			return groksession.SessionData{}, groksession.MapOptions{}, err
 		}
-		mapped := groksession.MapSession(data, groksession.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
+		return data, groksession.SyncedMapOptions(ref.ID, groksession.CursorFile.Path(true), groksession.CursorFile.Path(false)), nil
 	}
-	return nil, errSessionGone(session)
+	return groksession.SessionData{}, groksession.MapOptions{}, errSessionGone(session)
+}
+
+func grokEvents(mapped []groksession.MappedEvent) []schema.Event {
+	return mappedEvents(mapped, func(m *groksession.MappedEvent) schema.Event { return m.Event })
 }
 
 // grokWorkingDirectory is where the session ran. The store names its group directory by the
@@ -98,22 +133,4 @@ func grokWorkingDirectory(ref groksession.SessionRef) string {
 		}
 	}
 	return ref.Workspace
-}
-
-// readGrokFirstPrompt returns the first thing a person typed in a Grok chat history.
-func readGrokFirstPrompt(path string) string {
-	var prompt string
-	scanHead(path, func(line []byte) bool {
-		var msg struct {
-			Type            string          `json:"type"`
-			Content         json.RawMessage `json:"content"`
-			SyntheticReason string          `json:"synthetic_reason"`
-		}
-		if json.Unmarshal(line, &msg) != nil || msg.Type != "user" || msg.SyntheticReason != "" {
-			return false
-		}
-		prompt = piContentText(msg.Content)
-		return prompt != ""
-	})
-	return prompt
 }

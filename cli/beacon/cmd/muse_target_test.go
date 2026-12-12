@@ -3,26 +3,24 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/dshtest"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
 // The install -> status -> uninstall round trip for Muse Code, through the CLI entry points rather
-// than the package API.
-//
-// Wiring a runtime into `beacon endpoint hooks` means five separate switches (install, uninstall,
-// status collection, status printing, repair) plus a registry row, and every one of them fails by
-// omission rather than by error. TestEveryHookTargetIsWired proves each switch has a case; this
-// proves the cases do the thing their name claims -- and for Muse that means both files, since
-// either one alone is a broken install the runtime says nothing about.
+// than the package API. For Muse that means both files, since either one alone is a broken install
+// the runtime says nothing about.
 func TestEndpointHooksInstallAndUninstallMuse(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -78,6 +76,52 @@ func TestEndpointHooksInstallAndUninstallMuse(t *testing.T) {
 	}
 }
 
+// Muse reads one managed hooks file, and Orca claims it for its own. Named explicitly, an occupied
+// slot is an error; swept up by --all, Muse Code is skipped with a warning and the targets after it
+// still install.
+func TestHooksSweepSkipsOccupiedMuseSlot(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("KIRO_HOME", "")
+	cfg := endpointconfig.Config{LogPath: filepath.Join(home, "runtime.jsonl"), UserMode: true}
+	origLevel := endpointOpts.hookLevel
+	t.Cleanup(func() { endpointOpts.hookLevel = origLevel })
+	endpointOpts.hookLevel = "user"
+
+	orca := filepath.Join(home, ".orca", "agent-hooks", "muse-hooks.json")
+	settingsPath := filepath.Join(home, ".config", "muse", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := `{"managed_hooks_path":` + strconv.Quote(orca) + `}`
+	if err := os.WriteFile(settingsPath, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kiroHooks := filepath.Join(home, ".kiro", "hooks", "beacon-endpoint.json")
+
+	var warnings bytes.Buffer
+	var occupied *endpointhooks.MuseManagedHooksOccupiedError
+	if err := installEndpointHookTargets(&warnings, []string{"muse", "kiro"}, cfg, false); !errors.As(err, &occupied) {
+		t.Fatalf("explicit install err = %v, want MuseManagedHooksOccupiedError", err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("explicit target warned instead of failing: %q", warnings.String())
+	}
+	if err := installEndpointHookTargets(&warnings, []string{"muse", "kiro"}, cfg, true); err != nil {
+		t.Fatalf("install sweep err = %v, want muse skipped", err)
+	}
+	if _, err := os.Stat(kiroHooks); err != nil {
+		t.Fatalf("the target after muse was not installed: %v", err)
+	}
+	if got := warnings.String(); !strings.Contains(got, "Warning: skipped Muse Code") || !strings.Contains(got, "(Orca's)") {
+		t.Fatalf("warnings = %q, want Muse Code skipped naming Orca's file", got)
+	}
+	if data, _ := os.ReadFile(settingsPath); string(data) != settings {
+		t.Fatalf("Muse settings were rewritten: %s", data)
+	}
+}
+
 // Every alias the hook registry advertises resolves to its own target, in both namespaces, and the
 // names of models and vendors that share a runtime's name resolve to nothing. Runtimes that share
 // a prefix (pi, omp, prime; opencode, openhands) never resolve to one another: an operator asking
@@ -126,9 +170,19 @@ func TestAllHookTargetsForLevelSkipsUserScopeOnlyTargetsAtProjectLevel(t *testin
 	origLevel := endpointOpts.hookLevel
 	t.Cleanup(func() { endpointOpts.hookLevel = origLevel })
 
+	userScopeOnly := []string{}
+	for _, target := range endpointhooks.Targets() {
+		if target.UserScopeOnly {
+			userScopeOnly = append(userScopeOnly, target.Name)
+		}
+	}
+	if !containsTarget(userScopeOnly, "muse") || !containsTarget(userScopeOnly, "hermes") {
+		t.Fatalf("muse and hermes refuse project scope, but the target table does not say so: %v", userScopeOnly)
+	}
+
 	endpointOpts.hookLevel = "user"
 	user := allHookTargetsForLevel()
-	for name := range userScopeOnlyHookTargets {
+	for _, name := range userScopeOnly {
 		if !containsTarget(user, name) {
 			t.Fatalf("user-level --all dropped %q; it is user scope only, so it belongs there:\n%v", name, user)
 		}
@@ -136,7 +190,7 @@ func TestAllHookTargetsForLevelSkipsUserScopeOnlyTargetsAtProjectLevel(t *testin
 
 	endpointOpts.hookLevel = "project"
 	project := allHookTargetsForLevel()
-	for name := range userScopeOnlyHookTargets {
+	for _, name := range userScopeOnly {
 		if containsTarget(project, name) {
 			t.Fatalf("project-level --all still carries %q, whose installer refuses project scope:\n%v", name, project)
 		}

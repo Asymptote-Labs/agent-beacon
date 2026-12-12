@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -50,7 +52,7 @@ func TestMapClaudeTranscriptProducesEndpointEvents(t *testing.T) {
 
 	mapped := MapSession(ref, records, MapOptions{})
 	got := actions(mapped)
-	want := []string{"session.started", "prompt.submitted", "tool.invoked", "agent.message", "token.usage", "command.executed"}
+	want := []string{"session.started", "prompt.submitted", "tool.invoked", "token.usage", "agent.message", "command.executed"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
@@ -161,7 +163,7 @@ func TestPrintSweepShowsEveryEventAndLeavesTheSessionForSync(t *testing.T) {
 	writeFile(t, filepath.Join(projects, "-tmp-repo", "sess-1.jsonl"), userLine("sess-1", "u1", "first")+"\n")
 
 	var printed strings.Builder
-	summary, err := CollectOnce(CollectOptions{ProjectsDir: projects, Print: true, Out: &printed})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{Print: true, Out: &printed}, ProjectsDir: projects})
 	if err != nil {
 		t.Fatalf("print CollectOnce: %v", err)
 	}
@@ -182,7 +184,7 @@ func TestPrintSweepShowsEveryEventAndLeavesTheSessionForSync(t *testing.T) {
 	}
 
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	real, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: filepath.Join(dir, "state", "claude.json"), LogPath: logPath, Write: true, UserMode: true})
+	real, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state", "claude.json"), LogPath: logPath, Write: true, UserMode: true}, ProjectsDir: projects})
 	if err != nil {
 		t.Fatalf("sync after print: %v", err)
 	}
@@ -367,5 +369,87 @@ func TestDefaultProjectsDirFollowsClaudeConfigDir(t *testing.T) {
 	}
 	if len(refs) != 1 || refs[0].ID != "sess-1" {
 		t.Fatalf("List under CLAUDE_CONFIG_DIR = %+v, want sess-1", refs)
+	}
+}
+
+// Orca's native Claude chat runs Claude Code with entrypoint "orca", and every event of its
+// transcript names Orca as the user agent; harness.name stays claude_code.
+func TestMapOrcaTranscriptNamesOrcaAsUserAgent(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
+	orca := func(line string) string {
+		return strings.Replace(line, `{"parentUuid"`, `{"entrypoint":"orca","parentUuid"`, 1)
+	}
+	mapped := MapSession(ref, decodeFixture(t, []string{
+		orca(userLine("sess-1", "u1", "add a health endpoint")),
+		orca(assistantLine("sess-1", "a1")),
+		orca(toolResultLine("sess-1", "r1", "toolu_bash", "ok", false)),
+	}), MapOptions{})
+	if len(mapped) == 0 {
+		t.Fatal("no events mapped")
+	}
+	for _, item := range mapped {
+		if item.Event.UserAgent == nil || item.Event.UserAgent.Name != "Orca" || item.Event.Harness.Name != Harness {
+			t.Fatalf("%s: user_agent = %#v, harness = %q, want Orca on %s", item.Event.Event.Action, item.Event.UserAgent, item.Event.Harness.Name, Harness)
+		}
+	}
+	for _, item := range MapSession(ref, decodeFixture(t, []string{userLine("sess-1", "u1", "hi")}), MapOptions{}) {
+		if item.Event.UserAgent != nil {
+			t.Fatalf("%s: user_agent = %#v outside Orca, want none", item.Event.Event.Action, item.Event.UserAgent)
+		}
+	}
+}
+
+// Orca sets CLAUDE_CONFIG_DIR in its panes to a profile it rebuilds from the user's own config
+// directory, so what Beacon's install writes goes to the user's, and the user's own
+// CLAUDE_CONFIG_DIR is never mistaken for Orca's.
+func TestInstallConfigDirPassesOverOrcasProfile(t *testing.T) {
+	home := t.TempDir()
+	profile := filepath.Join(t.TempDir(), "claude-profiles", "id", "home")
+	user := filepath.Join(t.TempDir(), "my-claude")
+	for _, tc := range []struct {
+		name, configured, injected, userDir string
+		want                                string
+		orca                                bool
+	}{
+		{name: "no orca", want: filepath.Join(home, ".claude")},
+		{name: "own config dir without orca", configured: user, want: user},
+		{name: "orca profile over own dir", configured: profile, injected: profile, userDir: user, want: user, orca: true},
+		{name: "orca profile over default", configured: profile + string(filepath.Separator), injected: profile, want: filepath.Join(home, ".claude"), orca: true},
+		{name: "own dir set after orca", configured: user, injected: profile, userDir: user, want: user},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", tc.configured)
+			t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", tc.injected)
+			t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", tc.userDir)
+			got, orca := InstallConfigDir(home)
+			if got != tc.want || orca != tc.orca {
+				t.Fatalf("InstallConfigDir = %q, %v; want %q, %v", got, orca, tc.want, tc.orca)
+			}
+		})
+	}
+}
+
+func TestInstallStateFilePassesOverOrcasProfile(t *testing.T) {
+	home := t.TempDir()
+	profile := filepath.Join(t.TempDir(), "claude-profiles", "id", "home")
+	user := filepath.Join(t.TempDir(), "my-claude")
+	for _, tc := range []struct {
+		name, configured, injected, userDir string
+		want                                string
+	}{
+		{name: "no orca", want: filepath.Join(home, ".claude.json")},
+		{name: "own config dir without orca", configured: user, want: filepath.Join(user, ".claude.json")},
+		{name: "orca profile over own dir", configured: profile, injected: profile, userDir: user, want: filepath.Join(user, ".claude.json")},
+		// Beside ~/.claude, not in it, as Claude Code keeps it by default.
+		{name: "orca profile over default", configured: profile, injected: profile, want: filepath.Join(home, ".claude.json")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", tc.configured)
+			t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", tc.injected)
+			t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", tc.userDir)
+			if got := InstallStateFile(home); got != tc.want {
+				t.Fatalf("InstallStateFile = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

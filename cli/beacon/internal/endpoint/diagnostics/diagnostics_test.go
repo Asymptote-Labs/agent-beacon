@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/rulestore"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 func TestCheckFileRequiredOptionalAndDirectory(t *testing.T) {
@@ -196,3 +199,123 @@ func TestLaunchAgentVolumeCheck(t *testing.T) {
 		t.Fatalf("unstaged external-volume check = %#v", unstaged)
 	}
 }
+
+// Doctor says whether the writers search past their cut with the plan of the store's rules, and
+// how to write it again when they cannot. It is quiet where the writers are: a store with no
+// rules of its own needs no plan. When the collector's config gives it none, it says whether
+// repair fixes that (the collector there takes a plan) or only a newer collector does, and it
+// names the store rules that do not load, which scan and the plan leave out.
+func TestDoctorChecksTheExcerptPlan(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	cfg := endpointconfig.Default(true, filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl"))
+	store := filepath.Join(endpointconfig.BaseDir(true), "rules")
+	plan := textscan.PlanPath(store)
+	checkNamed := func(name string) Check {
+		t.Helper()
+		for _, check := range Run(cfg) {
+			if check.Name == name {
+				return check
+			}
+		}
+		t.Fatalf("doctor ran no %s check", name)
+		return Check{}
+	}
+	writeCollectorConfig := func(planPath string) {
+		t.Helper()
+		config := "exporters:\n  beaconjson:\n    path: /tmp/runtime.jsonl\n"
+		if planPath != "" {
+			config += fmt.Sprintf("    excerpt_plan: %q\n", planPath)
+		}
+		if err := os.MkdirAll(filepath.Dir(cfg.Collector.ConfigPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg.Collector.ConfigPath, []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if check := checkNamed("excerpt_plan"); check.Status != StatusOK || check.Evidence != "excerpt_plan_built_in" {
+		t.Fatalf("no store and no plan: %#v", check)
+	}
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rule := strings.ReplaceAll(storeRule, "%ID%", "zebra")
+	if err := os.WriteFile(filepath.Join(store, "zebra.rule.yaml"), []byte(rule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_missing" || check.Action != "beacon endpoint repair --user" {
+		t.Fatalf("store rules and no plan: %#v", check)
+	}
+	// Only the plan an earlier Beacon wrote, as after an upgrade alone: the writers search with it.
+	compat := (&textscan.Plan{EngineSpec: "test", Fields: map[string]*textscan.PlanField{}}).Only(textscan.CompatFields)
+	if err := textscan.WritePlanFile(textscan.CompatPlanPath(store), compat); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_missing" || !strings.Contains(check.Message, "earlier Beacon wrote") {
+		t.Fatalf("store rules and only the compat plan: %#v", check)
+	}
+	if err := os.WriteFile(plan, []byte(`{"version": 99}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_unusable" || !strings.Contains(check.Message, "version 99") {
+		t.Fatalf("a plan of another format: %#v", check)
+	}
+	if _, err := rulestore.EnsureStore(store); err != nil {
+		t.Fatal(err)
+	}
+	writeCollectorConfig(plan)
+	if check := checkNamed("excerpt_plan"); check.Status != StatusOK || check.Evidence != "excerpt_plan_usable" {
+		t.Fatalf("the plan install writes: %#v", check)
+	}
+	// A collector from before command.output is given the store's plan of the fields it takes.
+	writeCollectorConfig(textscan.CompatPlanPath(store))
+	if check := checkNamed("excerpt_plan"); check.Status != StatusOK || check.Evidence != "excerpt_plan_usable" {
+		t.Fatalf("the plan install writes for a collector from before command.output: %#v", check)
+	}
+	// A config written for another collector than the one there now, which takes a plan, gives it
+	// none: repair writes the config again.
+	takes := true
+	defer func(f func(endpointconfig.Config) bool) { collectorTakesExcerptPlan = f }(collectorTakesExcerptPlan)
+	collectorTakesExcerptPlan = func(endpointconfig.Config) bool { return takes }
+	writeCollectorConfig("")
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_not_in_collector_config" || check.Action != "beacon endpoint repair --user" {
+		t.Fatalf("a stale collector config: %#v", check)
+	}
+	// A collector that predates excerpts gets the same config from repair: only replacing it helps.
+	takes = false
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_collector_predates_excerpts" ||
+		!strings.Contains(check.Action, "replace the collector") || !strings.Contains(check.Message, "beacon_excerpt_plan") {
+		t.Fatalf("a collector that predates excerpts: %#v", check)
+	}
+
+	if check := checkNamed("rules_store"); check.Status != StatusOK {
+		t.Fatalf("a store whose rules load: %#v", check)
+	}
+	broken := filepath.Join(store, "broken.rule.yaml")
+	if err := os.WriteFile(broken, []byte("id: broken\nversion: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkNamed("rules_store"); check.Status != StatusWarn || check.Evidence != "rules_store_rules_set_aside" || !strings.Contains(check.Message, broken) {
+		t.Fatalf("a store with a rule that does not load: %#v", check)
+	}
+}
+
+const storeRule = `
+id: %ID%
+version: 1
+title: T
+severity: low
+status: experimental
+posture: detect
+match: 'e.event.action == "prompt.submitted" && e.prompt.text.matches("(?i)zebra\\s+crossing")'
+emit:
+  reason: ok
+tests:
+  - name: p
+    verdict: match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "a zebra crossing" }
+`

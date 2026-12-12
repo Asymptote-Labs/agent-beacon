@@ -1,6 +1,7 @@
-// Package sessionsync holds the sync machinery every session-store collector shares: its cursor
-// file, where its events go, and the read-only open of a runtime's SQLite store. Each collector
-// keeps only how it reads its runtime's store and maps the records to events.
+// Package sessionsync holds the sync machinery every session-store collector shares: the sweep
+// over its sessions (Sweep), its cursor file, where its events go, and the read-only open of a
+// runtime's SQLite store. Each collector keeps only how it reads its runtime's store and maps the
+// records to events.
 package sessionsync
 
 import (
@@ -25,8 +26,11 @@ import (
 
 // StateFile describes one collector's cursor file.
 type StateFile[S any] struct {
-	// Name is the collector an unreadable file's error names. Empty returns the decode error as is.
+	// Name is the collector an unreadable file's error names, the runtime's display name
+	// (asymptoteobserve.HarnessDisplayName). Empty returns the decode error as is.
 	Name string
+	// StateLocation is where the file lives when no path is given.
+	StateLocation
 	// New returns the state an empty path, a missing file or a file Valid rejects starts from.
 	New func() *S
 	// Valid reports whether a decoded file can be used, as a matching version does. Nil accepts any.
@@ -173,43 +177,27 @@ func (s Sink) Emit(event schema.Event) error {
 	return err
 }
 
-// GuardRetention gives a sweep that writes without printing a retention guard, so it stops with
-// writer.ErrRetentionWindowFull rather than rotate its own output out of the log.
-func (s *Sink) GuardRetention() {
-	if g := NewRetentionGuard(s.Print, s.Write); g != nil {
-		s.Log.Guard = g
-	}
-}
-
-// NewRetentionGuard is the guard for one sweep that writes without printing, or nil for one that
-// prints or does not write. A collector whose sink is built per event keeps it in its options for
-// the whole sweep, since the guard tracks every file the sweep's appends landed in.
-func NewRetentionGuard(print, write bool) *writer.RetentionGuard {
-	if write && !print {
-		return &writer.RetentionGuard{}
-	}
-	return nil
-}
-
 // Stopped reports whether err ends a sweep early without failing it: the budget ran out, or the
-// retention guard refused an append that would have rotated the sweep's own output away. Either
-// way nothing was written for the refused event, so a collector whose cursors move only past what
-// was emitted leaves the rest for the next sweep.
+// retention guard refused an append that would have rotated the sweep's own output out of the
+// local view. Either way nothing was written for the refused event, so a collector whose cursors
+// move only past what was emitted leaves the rest for the next sweep.
 func Stopped(err error) bool {
 	return errors.Is(err, writer.ErrBudgetSpent) || errors.Is(err, writer.ErrRetentionWindowFull)
 }
 
-// Retention is the part of a sweep's summary that says how much of what it wrote the runtime log
-// still holds. Collectors embed it, so the fields sit beside their own in --json output.
+// Retention is the part of a sweep's summary that says how much of what it wrote the local view
+// of the runtime log (writer.LocalViewLogPaths) still holds: what the dashboard, traces and local
+// reports show. Collectors embed it, so the fields sit beside their own in --json output.
 type Retention struct {
-	// EventsRetained is how many of the events this sweep wrote are still in the runtime log or
-	// its archives when it finishes. Events the writer suppressed as duplicates are in neither.
+	// EventsRetained is how many of the events this sweep wrote are still in the local view when
+	// it finishes. Events the writer suppressed as duplicates are in neither.
 	EventsRetained int `json:"events_retained"`
-	// EventsRotatedOut is how many events this sweep wrote that another writer's rotations
-	// discarded before it finished. The sweep never rotates out its own output.
+	// EventsRotatedOut is how many events this sweep wrote that another writer's rotations moved
+	// out of the local view before it finished; the log's older archives still hold them. The sweep
+	// never rotates out its own output.
 	EventsRotatedOut int `json:"events_rotated_out"`
 	// RetentionLimited is set when the sweep stopped because writing more would have rotated its
-	// own output out of the log. The sessions it had not finished keep their cursors.
+	// own output out of the local view. The sessions it had not finished keep their cursors.
 	RetentionLimited bool `json:"retention_limited"`
 }
 
@@ -224,9 +212,9 @@ func (r *Retention) Finish(s Sink, stopErr error) error {
 	return err
 }
 
-// Retention reports how many of the events the guarded sweep wrote are still in the runtime log or
-// its archives, and how many another writer's rotations discarded, with an error when any were.
-// Without a guard it reports nothing.
+// Retention reports how many of the events the guarded sweep wrote are still in the local view of
+// the runtime log, and how many another writer's rotations moved out of it, with an error when any
+// were. Without a guard it reports nothing.
 func (s Sink) Retention() (retained, rotatedOut int, err error) {
 	g := s.Log.Guard
 	if g == nil {
@@ -235,7 +223,7 @@ func (s Sink) Retention() (retained, rotatedOut int, err error) {
 	retained = g.Retained()
 	rotatedOut = g.Written() - retained
 	if rotatedOut > 0 {
-		err = fmt.Errorf("%d of the %d events this sweep wrote were rotated out of the runtime log by another writer before it finished",
+		err = fmt.Errorf("%d of the %d events this sweep wrote were rotated out of the local view of the runtime log by another writer before it finished",
 			rotatedOut, g.Written())
 	}
 	return retained, rotatedOut, err

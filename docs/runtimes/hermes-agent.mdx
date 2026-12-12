@@ -19,7 +19,7 @@ Before enabling Hermes Agent hooks, make sure:
 
 ## Collection path
 
-Beacon merges shell-hook entries into the `config.yaml` of the Hermes home directory, `~/.hermes/config.yaml` by default. Hermes invokes Beacon's hook adapter for supported lifecycle, prompt, tool, approval, and subagent events, and the adapter writes normalized endpoint events to the configured runtime JSONL log.
+Beacon merges shell-hook entries into the `config.yaml` of the Hermes home directory, `~/.hermes/config.yaml` by default. It rewrites only that file's top-level `hooks:` block and leaves the rest of the file, comments included, as it was. Hermes invokes Beacon's hook adapter for supported lifecycle, prompt, tool, approval, and subagent events, and the adapter writes normalized endpoint events to the configured runtime JSONL log.
 
 Beacon can also read Hermes Agent's committed SQLite session store:
 
@@ -66,6 +66,7 @@ The scheduled inventory job runs without your shell's environment, so a per-user
 |------|---------|
 | Prompt telemetry | Supported through Hermes `pre_llm_call` payloads, including `extra.user_message` where provided |
 | Command, tool, and file telemetry | Supported for observed pre-tool calls, post-tool results, command execution, file-like tools, and raw Hermes payload context |
+| MCP telemetry | Supported: tools Hermes names `mcp__<server>__<tool>` are recorded as MCP calls with the server and tool, never as command or file events |
 | Approval telemetry | Supported for Hermes approval request and response hooks, including allow, deny, timeout, and unknown decisions |
 | Session and subagent telemetry | Supported for session lifecycle events and subagent stop metadata where Hermes exposes role, status, summary, and duration |
 | Historical session sync | Supported through `beacon endpoint hermes sync`; marked as poll collection |
@@ -76,11 +77,15 @@ The scheduled inventory job runs without your shell's environment, so a per-user
 
 `beacon endpoint hermes sync` reads committed rows from Hermes Agent's state database after Hermes has written them. Session status, sync, and handoff use the `state.db` in the [Hermes home directory](#hermes-home-and-profiles), following `HERMES_HOME` and a sticky profile. Pass `--db <path>` to status/sync or `--store-dir hermes=<path>` to handoff to select a database explicitly.
 
+See [`beacon endpoint hermes`](/cli/endpoint-hermes) for the complete command and flag reference.
+
 Synced events record the Hermes home they were read from in `harness.config_path` and its profile in `harness.profile`: the `<name>` of a `<root>/profiles/<name>` home, and `default` otherwise.
 
 The cursor is stored in Beacon endpoint state and advances by session message id. Each Hermes home has its own cursor file, so syncing one profile or store never advances another's cursor: the native root (`~/.hermes`) keeps `hermes.json`, and any other home, a profile or a custom `HERMES_HOME`, uses `hermes-<profile>-<id>.json`, where `<id>` is derived from the home's path. The home a default sync resolves to starts its keyed cursor from `hermes.json`, which every default sync advanced before cursors were keyed, so upgrading does not re-collect it. Any other home starts with a new cursor the first time it is synced this way, so its retained history is collected once more. Use `--print` to preview mapped events without writing the runtime log or advancing the cursor.
 
 Synced events take their `event.id` from the session id, the Hermes message id and the kind of event, so syncing a session again names its events the same way. A cloned profile starts from a copy of the original home's `state.db`, so both homes hold the same session ids, and once the copies diverge their message ids count up independently. To keep the two homes from writing different events under one id, `hermes-session-homes.json`, beside the cursor files, records which home first synced each session id. That home keeps the ids above. Any other home that syncs a session with the same id for the first time derives that session's ids from its own path as well, and `beacon endpoint hermes status` marks such sessions `ids keyed by home` (`ids_keyed_by_home` in `--json`). A session keeps the ids it was first synced with, so a session two homes had both synced before this file existed keeps its original ids in both. A `--print` dry run claims no session for its home.
+
+Hermes compacts a long session in place by default: it archives the session's rows and inserts the compacted conversation and the tail it keeps as new rows, each copy carrying the `message_uid` of the message it copies. Sync tells a copy by its `message_uid`: a copy of a message an earlier sync collected writes nothing, and a copy no sync has read yet takes the `event.id` its original would have had. A session Hermes rotates into a new one (`compression.in_place: false`), or one `/branch` starts, begins with a copy of its parent's tail. Those copies are marked as replays of the session the message was first written in (`action.replay_of`), so the work they record is counted once. A synced prompt's `prompt.id` is its `message_uid`, carried on every event of its turn. Databases from Hermes versions before the column are synced as before.
 
 For scheduled collection, run `beacon endpoint hermes sync --watch`, or run one-shot `sync` from your scheduler. Live hooks remain the real-time path.
 

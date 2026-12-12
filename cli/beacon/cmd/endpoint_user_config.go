@@ -16,6 +16,7 @@ import (
 	"time"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/spf13/cobra"
@@ -56,7 +57,10 @@ type userConfigTargets struct {
 	hooks  []string
 }
 
-var loadConfigForUserRepair = loadConfigForMode
+var (
+	loadConfigForUserRepair = loadConfigForMode
+	userConfigGOOS          = runtime.GOOS
+)
 
 func runEndpointUserConfigRepairInstalled(cmd *cobra.Command, args []string) error {
 	result, err := repairInstalledEndpointUserConfig()
@@ -75,7 +79,8 @@ func runEndpointUserConfigRepairInstalled(cmd *cobra.Command, args []string) err
 func reportUserConfigRepair(w io.Writer, result endpointUserConfigRepairResult) {
 	if result.SkippedReason == "no_active_console_user" {
 		fmt.Fprintln(w, "No logged-in user to configure: nobody is logged in, or only root is, so no one's agent runtime points at the collector yet.")
-		fmt.Fprintln(w, "Each person who runs agents on this machine configures themselves once, logged in: sudo beacon endpoint user-config repair-installed --system")
+		fmt.Fprintln(w, "Each person who runs agents on this machine configures themselves once, logged in: "+
+			diagnostics.ElevatedCommand("beacon endpoint user-config repair-installed --system"))
 		return
 	}
 	for _, user := range result.Users {
@@ -98,10 +103,41 @@ func reportUserConfigRepair(w io.Writer, result endpointUserConfigRepairResult) 
 }
 
 func repairInstalledEndpointUserConfig() (endpointUserConfigRepairResult, error) {
+	if len(endpointOpts.configAccounts) > 0 && userConfigGOOS == "windows" {
+		err := fmt.Errorf("--account is supported on Linux and macOS only")
+		return endpointUserConfigRepairResult{Error: err.Error()}, err
+	}
 	if endpointUserMode() {
 		return endpointUserConfigRepairResult{SkippedReason: "requires_system_endpoint"}, fmt.Errorf("endpoint user-config repair-installed is intended for system endpoint installs; pass --system")
 	}
-	users, err := activeConsoleUsers()
+	var users []consoleUserInfo
+	var err error
+	if len(endpointOpts.configAccounts) > 0 {
+		seen := map[string]bool{}
+		var errs []error
+		for _, name := range endpointOpts.configAccounts {
+			name = strings.TrimSpace(name)
+			info, ok, lookupErr := lookupConsoleUser(name)
+			if lookupErr != nil {
+				errs = append(errs, fmt.Errorf("cannot configure account %q: %w", name, lookupErr))
+				continue
+			}
+			if !ok {
+				errs = append(errs, fmt.Errorf("cannot configure account %q: no such account, or it is root or has no home directory", name))
+				continue
+			}
+			if !seen[info.Username] {
+				users = append(users, info)
+				seen[info.Username] = true
+			}
+		}
+		if len(errs) > 0 {
+			joinedErr := errors.Join(errs...)
+			return endpointUserConfigRepairResult{Error: joinedErr.Error()}, joinedErr
+		}
+	} else {
+		users, err = activeConsoleUsers()
+	}
 	if err != nil {
 		return endpointUserConfigRepairResult{}, err
 	}
@@ -113,7 +149,7 @@ func repairInstalledEndpointUserConfig() (endpointUserConfigRepairResult, error)
 	if cfg.LogPath == "" {
 		cfg.LogPath = writer.DefaultPath(false)
 	}
-	targets, err := resolveUserConfigTargets(splitCSV(endpointOpts.hookHarnesses))
+	targets, err := resolveUserConfigTargets(splitCSV(endpointOpts.userConfigHarnesses))
 	if err != nil {
 		return endpointUserConfigRepairResult{}, err
 	}

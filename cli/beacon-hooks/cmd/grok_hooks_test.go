@@ -14,11 +14,14 @@ func TestGrokPromptSubmitRecordsPromptAndRawPayload(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_CONTENT_RETENTION", "full")
 
+	// Grok Build 2.x sends the turn as promptId, the turnId its usage.json records for the turn, so
+	// live prompts and the token usage `beacon endpoint grok sync` reads share a prompt.id.
 	out := runHookWithInput(t, runPromptSubmit, map[string]interface{}{
 		"hookEventName": "user_prompt_submit",
 		"sessionId":     "grok-session-1",
 		"workspaceRoot": "/tmp/grok-project",
 		"prompt":        "summarize token=grok-secret",
+		"promptId":      "f24470f7-4446-489d-9569-e87b6db3636d",
 	})
 	if len(out) != 0 {
 		t.Fatalf("response = %#v, want empty object", out)
@@ -32,6 +35,9 @@ func TestGrokPromptSubmitRecordsPromptAndRawPayload(t *testing.T) {
 	}
 	if got := event["prompt"].(map[string]interface{})["text"]; got != "summarize token=[REDACTED]" {
 		t.Fatalf("prompt.text = %q, want redacted prompt", got)
+	}
+	if got := leaf(event, "prompt", "id"); got != "f24470f7-4446-489d-9569-e87b6db3636d" {
+		t.Fatalf("prompt.id = %q, want Grok's promptId", got)
 	}
 	if got := event["session"].(map[string]interface{})["working_directory"]; got != "/tmp/grok-project" {
 		t.Fatalf("working_directory = %q, want workspace root", got)
@@ -221,8 +227,8 @@ func TestGrokPostToolSuccessfulWriteRetainsDiff(t *testing.T) {
 		t.Fatalf("events = %#v, want one successful edit", events)
 	}
 	event := events[0]
-	if action := event["event"].(map[string]interface{})["action"]; action != "file.modified" {
-		t.Fatalf("event.action = %v, want file.modified", action)
+	if action := event["event"].(map[string]interface{})["action"]; action != "file.created" {
+		t.Fatalf("event.action = %v, want file.created", action)
 	}
 	file := event["file"].(map[string]interface{})
 	diff, _ := file["diff"].(string)

@@ -9,15 +9,17 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudeotel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
+// The harnesses `beacon ci` configures, by the short names its --harness flag, its config and its
+// session environment use. Every spelling a person gives is resolved through the registry
+// (NormalizeHarness), so these are the only two CI tokens, not further names for the runtimes.
 const (
-	DefaultHarness        = "claude"
-	DefaultSessionHarness = "claude,codex"
+	DefaultHarness        = HarnessClaude
+	DefaultSessionHarness = HarnessClaude + "," + HarnessCodex
 	HarnessClaude         = "claude"
-	HarnessClaudeCode     = "claude_code"
 	HarnessCodex          = "codex"
-	HarnessCodexCLI       = "codex_cli"
 )
 
 type HarnessConfig struct {
@@ -121,13 +123,16 @@ func NormalizeHarnesses(value, fallback string) ([]string, error) {
 	return out, nil
 }
 
+// NormalizeHarness resolves any spelling of a runtime (asymptoteobserve.NormalizeHarnessName) to
+// the CI harness that configures it, the way validation resolves the same flag, so a name one of
+// them accepts the other does too. "" stays "".
 func NormalizeHarness(value string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
+	switch asymptoteobserve.NormalizeHarnessName(value) {
 	case "":
 		return "", nil
-	case HarnessClaude, HarnessClaudeCode:
+	case asymptoteobserve.HarnessClaudeCode:
 		return HarnessClaude, nil
-	case HarnessCodex, HarnessCodexCLI:
+	case asymptoteobserve.HarnessCodexCLI:
 		return HarnessCodex, nil
 	default:
 		return "", fmt.Errorf("unsupported CI harness %q; supported values are claude and codex", value)

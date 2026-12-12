@@ -3,9 +3,12 @@ package dashboard
 import (
 	"encoding/json"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -202,6 +205,99 @@ func TestMemoryEndpointServesReadOnlyLearningState(t *testing.T) {
 	if resp.Status.Evaluations != 1 || len(resp.Evaluations) != 1 || len(resp.Candidates) != 1 || len(resp.Memories) != 1 {
 		t.Fatalf("memory response = %#v", resp)
 	}
+
+	// state filters candidates, not evaluations, whose status takes different values.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?state=approved", nil))
+	resp = MemoryResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("memory?state=approved status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(resp.Evaluations) != 1 || len(resp.Candidates) != 1 {
+		t.Fatalf("memory?state=approved = %#v, want the evaluation and the approved candidate", resp)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?kind=anecdote", nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "kind must be one of") {
+		t.Fatalf("memory?kind=anecdote status = %d body=%s, want 400 naming the kinds", rec.Code, rec.Body.String())
+	}
+}
+
+// The dashboard is read-only: the Memory view of an endpoint that never used memory answers empty
+// and does not create the store (#1358).
+func TestMemoryEndpointDoesNotCreateTheStore(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "endpoint")
+	logPath := filepath.Join(base, "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := Handler(Options{UserMode: true, LogPath: logPath})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?project="+url.QueryEscape(t.TempDir()), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("memory status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp MemoryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status.Evaluations != 0 || len(resp.Evaluations) != 0 || len(resp.Candidates) != 0 || len(resp.Memories) != 0 {
+		t.Fatalf("memory response = %#v, want empty", resp)
+	}
+	if _, err := os.Stat(learning.PathForRuntimeLog(logPath)); !os.IsNotExist(err) {
+		t.Fatalf("GET /api/memory created the memory store (stat err = %v)", err)
+	}
+}
+
+func TestMemoryEndpointFlagsMissingPaths(t *testing.T) {
+	dir := t.TempDir()
+	projectPath := filepath.Join(dir, "project")
+	if err := os.MkdirAll(projectPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmdArgs := append([]string{"-C", projectPath}, args...)
+		if output, err := exec.Command("git", cmdArgs...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	git("init", "--quiet")
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID: "memory-deploy", CandidateID: "candidate-deploy", Project: project,
+		Kind: asymptoteobserve.LearningMemoryKindWorkflow, Title: "Deploy", Body: "Run `scripts/deploy.sh`.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := Handler(Options{UserMode: true, LogPath: logPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp MemoryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Memories) != 1 || resp.Memories[0].Review == nil || resp.Memories[0].Review.Status != learning.MemoryReviewNeedsReview || len(resp.Memories[0].Review.MissingPaths) != 1 {
+		t.Fatalf("memories = %#v", resp.Memories)
+	}
 }
 
 func itoa2(v int) string {
@@ -220,7 +316,7 @@ func TestTokensEndpointAggregatesUsage(t *testing.T) {
 		`{"timestamp":"2026-06-11T10:00:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"token.usage","category":"metric"},"severity":"info","endpoint":{"os":"darwin"},"harness":{"name":"claude_code"},"session":{"id":"local-session"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"output_tokens":40}},"message":"claude_code.token.usage","raw":{"metric_name":"claude_code.token.usage","metric_temporality":"Delta"}}`,
 		`{"timestamp":"2026-06-11T10:05:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"cost.usage","category":"metric"},"severity":"info","endpoint":{"os":"darwin"},"harness":{"name":"claude_code"},"session":{"id":"local-session"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"cost_usd":0.5}},"message":"claude_code.cost.usage","raw":{"metric_name":"claude_code.cost.usage","metric_temporality":"Delta"}}`,
 		// Cloud SDK span usage with trace identity.
-		`{"timestamp":"2026-06-11T11:00:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"tool.invoked","category":"tool"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"asymptote_observe"},"origin":"cloud","session":{"id":"cloud-session"},"trace":{"id":"trace-1","span_id":"span-1"},"model":"gpt-4o-mini","gen_ai":{"usage":{"input_tokens":60,"output_tokens":20}},"message":"agent.step"}`,
+		`{"timestamp":"2026-06-11T11:00:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"tool.invoked","category":"tool"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"asymptote_observe"},"origin":"cloud","repository":"github.com/acme/api","session":{"id":"cloud-session"},"trace":{"id":"trace-1","span_id":"span-1"},"model":"gpt-4o-mini","gen_ai":{"usage":{"input_tokens":60,"output_tokens":20}},"message":"agent.step"}`,
 	}
 	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
 		t.Fatalf("write fixture log: %v", err)
@@ -264,6 +360,10 @@ func TestTokensEndpointAggregatesUsage(t *testing.T) {
 	}
 	if len(report.Series) != 2 {
 		t.Fatalf("series = %#v", report.Series)
+	}
+	// Only the cloud event names a repository. The others are left out, as in the CLI report.
+	if len(report.ByRepository) != 1 || report.ByRepository[0].Key != "github.com/acme/api" || report.ByRepository[0].Usage.InputTokens != 60 {
+		t.Fatalf("by_repository = %#v", report.ByRepository)
 	}
 
 	// Session filter plus per-step detail for the cloud session.
@@ -579,6 +679,88 @@ func TestStaticDashboardPagesServe(t *testing.T) {
 	}
 }
 
+// TestTokensPageRendersEveryReportGroup keeps the Token Usage page in step with the report:
+// each by_* group in /api/tokens has a table on the page and is rendered into it.
+func TestTokensPageRendersEveryReportGroup(t *testing.T) {
+	handler, err := Handler(Options{UserMode: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl")})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+	get := func(path string) string {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	page, script := get("/tokens.html"), get("/app.js")
+	for id, field := range map[string]string{
+		"token-models":       "by_model",
+		"token-sessions":     "by_session",
+		"token-users":        "by_user",
+		"token-runs":         "by_run",
+		"token-harnesses":    "by_harness",
+		"token-repositories": "by_repository",
+	} {
+		if !strings.Contains(page, `id="`+id+`"`) {
+			t.Errorf("tokens.html has no #%s table", id)
+		}
+		if !strings.Contains(script, `renderUsageGroupRows("#`+id+`", report.`+field) {
+			t.Errorf("app.js does not render report.%s into #%s", field, id)
+		}
+	}
+}
+
+// TestTokensEndpointHonorsTheRangePillsQuery sends /api/tokens the query the Token Usage range
+// pills build: since from Date.prototype.toISOString (milliseconds and a Z suffix) and an hourly
+// bucket. Events before since must drop out of the totals and the series, and a cumulative
+// counter that started before since must count only its growth inside the window.
+func TestTokensEndpointHonorsTheRangePillsQuery(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := func(ts string, input int) string {
+		return `{"timestamp":"` + ts + `","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"tool.invoked","category":"tool"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"asymptote_observe"},"session":{"id":"s1"},"trace":{"id":"t1","span_id":"span-` + ts + `"},"model":"gpt-4o-mini","gen_ai":{"usage":{"input_tokens":` + strconv.Itoa(input) + `}},"message":"agent.step"}`
+	}
+	counter := func(ts string, output int) string {
+		return `{"timestamp":"` + ts + `","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"token.usage","category":"metric"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"claude_code"},"session":{"id":"s2"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"output_tokens":` + strconv.Itoa(output) + `}},"raw":{"metric_name":"claude_code.token.usage","metric_temporality":"cumulative"},"message":"token.usage"}`
+	}
+	lines := []string{
+		line("2026-06-01T10:00:00Z", 1000), // older than the range
+		counter("2026-06-02T10:00:00Z", 4000),
+		line("2026-06-10T10:00:00Z", 20),
+		counter("2026-06-10T10:00:00Z", 4500),
+		line("2026-06-11T09:00:00Z", 3),
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture log: %v", err)
+	}
+	handler, err := Handler(Options{UserMode: true, LogPath: logPath})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tokens?bucket=1h&since=2026-06-04T10:00:00.000Z", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var report tokens.Report
+	if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal tokens report: %v", err)
+	}
+	if report.Totals.InputTokens != 23 {
+		t.Fatalf("input tokens = %d, want 23 (the event before since must be left out)", report.Totals.InputTokens)
+	}
+	if report.Totals.OutputTokens != 500 {
+		t.Fatalf("output tokens = %d, want 500 (the counter's growth since its pre-window point)", report.Totals.OutputTokens)
+	}
+	if report.TotalEvents != 3 {
+		t.Fatalf("total events = %d, want 3 (only the events inside the range)", report.TotalEvents)
+	}
+	if len(report.Series) != 2 {
+		t.Fatalf("series = %#v, want one hour bucket per remaining timestamp", report.Series)
+	}
+}
+
 func TestRequireLoopbackHostRejectsRebindingHosts(t *testing.T) {
 	handler := RequireLoopbackHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -666,6 +848,41 @@ func TestTokensEndpointCountsALiveAndBackfilledRequestOnce(t *testing.T) {
 	}
 }
 
+// The hook writes Claude Code's prompt first, so readers skip the export's user_prompt as a repeat
+// of it. Token reads take every report: that user_prompt is still the first event over the live
+// OTLP channel, and without it the cutover moves past the backfilled copy of the first request.
+func TestTokensCutoverReadsTheExportsPromptBehindTheHooks(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := func(ts, method, action, extra string) string {
+		return `{"timestamp":"` + ts + `","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"` + action + `","category":"session"},"severity":"info","endpoint":{"os":"linux","hostname":"devbox"},"harness":{"name":"claude_code","collection_method":"` + method + `"},"session":{"id":"sess-hook-first"},"model":"claude-opus-4-6"` + extra + `,"message":"` + action + `"}`
+	}
+	usage := `,"gen_ai":{"usage":{"input_tokens":6,"output_tokens":120}}`
+	lines := []string{
+		line("2026-06-11T10:00:00Z", "hook", "prompt.submitted", `,"prompt":{"id":"p-1","text":"hi"}`),
+		line("2026-06-11T10:00:00Z", "otlp", "prompt.submitted", `,"prompt":{"id":"p-1"}`),
+		line("2026-06-11T10:00:02Z", "poll", "token.usage", usage),
+		line("2026-06-11T10:00:06Z", "otlp", "token.usage", usage),
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture log: %v", err)
+	}
+	listed, err := ReadEvents(logPath, EventQuery{NoLimit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed.TotalMatched != 3 {
+		t.Fatalf("readers list %d events, want 3: the export's prompt is a repeat of the hook's", listed.TotalMatched)
+	}
+	events, contexts, err := ReadTokenEventsAppendOrder(logPath, EventQuery{NoLimit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := tokens.AggregateScopedWithContexts(events, contexts, "", tokens.Options{})
+	if report.Totals.OutputTokens != 120 || report.SuppressedPollEvents != 1 {
+		t.Fatalf("totals = %+v suppressed = %d, want the request once (output 120) and the backfill copy suppressed", report.Totals, report.SuppressedPollEvents)
+	}
+}
+
 func mustParseTime(t *testing.T, value string) time.Time {
 	t.Helper()
 	parsed, err := time.Parse(time.RFC3339, value)
@@ -673,4 +890,27 @@ func mustParseTime(t *testing.T, value string) time.Time {
 		t.Fatal(err)
 	}
 	return parsed
+}
+
+func TestListenAndServeReportsAddressInUse(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen on an ephemeral port: %v", err)
+	}
+	defer occupied.Close()
+
+	err = ListenAndServe(Options{
+		Addr:    occupied.Addr().String(),
+		Token:   "test-token",
+		LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"),
+	})
+	if err == nil {
+		t.Fatal("ListenAndServe succeeded on an occupied address")
+	}
+	if !strings.Contains(err.Error(), "another dashboard is probably running") {
+		t.Errorf("error = %q, want it to say another dashboard is probably running", err)
+	}
+	if !strings.Contains(err.Error(), "--addr 127.0.0.1:0") {
+		t.Errorf("error = %q, want it to suggest --addr 127.0.0.1:0", err)
+	}
 }

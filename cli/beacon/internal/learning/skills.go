@@ -1,10 +1,15 @@
 package learning
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -31,8 +36,28 @@ func CandidateMemoryForSkill(store *Store, candidateID string) (asymptoteobserve
 	if err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
 	}
-	if !ok || memory.SupersededBy != "" {
+	// The candidate names the version it was approved as; a later edit is the same memory, so
+	// the skill is rendered from its latest version.
+	if ok {
+		memory, ok, err = latestVersion(store, memory)
+		if err != nil {
+			return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
+		}
+	}
+	if !ok || memory.SupersededBy != "" || memory.RetiredAt != "" {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("approved memory not found: %s", candidate.MemoryID)
+	}
+	// A version approved from another candidate (candidates approve --updates) is rendered with
+	// that candidate, which is the provenance the skill records.
+	if memory.CandidateID != "" && memory.CandidateID != candidate.ID {
+		latest, found, err := store.GetCandidate(memory.CandidateID)
+		if err != nil {
+			return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
+		}
+		if !found {
+			latest = asymptoteobserve.LearningCandidateV1{ID: memory.CandidateID, State: asymptoteobserve.LearningCandidateStateApproved, MemoryID: memory.ID, Project: memory.Project}
+		}
+		candidate = latest
 	}
 	return candidate, memory, nil
 }
@@ -45,7 +70,7 @@ func RenderSkill(candidate asymptoteobserve.LearningCandidateV1, memory asymptot
 
 func InstallSkill(projectPath string, candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1, force bool) (SkillInstallResult, error) {
 	if strings.TrimSpace(projectPath) == "" {
-		projectPath = firstNonEmpty(memory.Project.Path, candidate.Project.Path)
+		projectPath = asymptoteobserve.FirstNonEmpty(memory.Project.Path, candidate.Project.Path)
 	}
 	if strings.TrimSpace(projectPath) == "" {
 		return SkillInstallResult{}, fmt.Errorf("project path is required to install a skill")
@@ -71,4 +96,226 @@ func InstallSkill(projectPath string, candidate asymptoteobserve.LearningCandida
 
 func SkillSlug(memory asymptoteobserve.LearningMemoryV1) string {
 	return asymptoteobserve.LearningSkillSlug(memory)
+}
+
+// Statuses ListInstalledSkills reports for a generated skill.
+const (
+	// SkillStatusCurrent: re-rendering the memory gives the installed file.
+	SkillStatusCurrent = "current"
+	// SkillStatusStale: the memory exists but the installed file differs from a fresh render,
+	// or sits in a directory other than the one skills install writes it to.
+	SkillStatusStale = "stale"
+	// SkillStatusSuperseded: the memory was superseded by another approved memory.
+	SkillStatusSuperseded = "superseded"
+	// SkillStatusRetired: the memory was retired with no replacement, so the skill should be
+	// removed.
+	SkillStatusRetired = "retired"
+	// SkillStatusMissing: the memory is not in this machine's store, such as a skill a
+	// teammate installed.
+	SkillStatusMissing = "missing"
+)
+
+// InstalledSkill is a Beacon-generated Agent Skill found in a project, and how it compares
+// with the memory it came from.
+type InstalledSkill struct {
+	Path        string `json:"path"`
+	Slug        string `json:"slug"`
+	MemoryID    string `json:"memory_id"`
+	CandidateID string `json:"candidate_id,omitempty"`
+	Status      string `json:"status"`
+	// SupersededBy is the ID of the approved memory that replaced a superseded one.
+	SupersededBy string `json:"superseded_by,omitempty"`
+	// LatestMemoryID is set for a skill installed from an earlier version of a memory that has
+	// since been edited: the version in effect now. Such a skill is stale.
+	LatestMemoryID string `json:"latest_memory_id,omitempty"`
+	// RetiredReason is the reason a retired memory was taken out of use, when one was recorded.
+	RetiredReason string `json:"retired_reason,omitempty"`
+	// ExpectedSlug is set when the skill's directory is not the one skills install writes
+	// the memory to, such as a renamed directory or a slug rule that changed. Such a skill
+	// is stale: reinstalling writes a new directory and leaves this one in place.
+	ExpectedSlug string `json:"expected_slug,omitempty"`
+	// ReplacementCandidateID and ReplacementSlug name, for a superseded skill, the memory in
+	// effect now: the end of its chain of replacements. skills install takes the candidate and
+	// writes to .agents/skills/<ReplacementSlug>. Both are empty when that memory is not in the
+	// store.
+	ReplacementCandidateID string `json:"replacement_candidate_id,omitempty"`
+	ReplacementSlug        string `json:"replacement_slug,omitempty"`
+}
+
+// ListInstalledSkills finds the Beacon-generated skills in projectPath's .agents/skills and
+// reports each one's status against store. A skill is Beacon's when its front matter carries
+// metadata.beacon_memory_id; other skills are skipped. It only reads: it never writes or
+// deletes a file, and a missing store is read as empty.
+func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, error) {
+	if strings.TrimSpace(projectPath) == "" {
+		return nil, fmt.Errorf("project path is required to list skills")
+	}
+	// The directory LearningSkillPath installs into. It is read rather than globbed, so a
+	// project path holding glob characters such as [ still matches literally.
+	skillsDir := filepath.Join(projectPath, ".agents", "skills")
+	entries, err := os.ReadDir(skillsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []InstalledSkill{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []InstalledSkill{}
+	for _, entry := range entries {
+		if info, err := os.Stat(filepath.Join(skillsDir, entry.Name())); err != nil || !info.IsDir() {
+			continue
+		}
+		skillPath := filepath.Join(skillsDir, entry.Name(), "SKILL.md")
+		data, err := os.ReadFile(skillPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		memoryID, candidateID := skillProvenance(data)
+		if memoryID == "" {
+			continue
+		}
+		skill := InstalledSkill{
+			Path:        skillPath,
+			Slug:        entry.Name(),
+			MemoryID:    memoryID,
+			CandidateID: candidateID,
+		}
+		memory, ok, err := store.GetMemory(memoryID)
+		if err != nil {
+			return nil, err
+		}
+		// A skill installed from an earlier version of a memory compares with its latest
+		// version: an edit makes the skill stale, not superseded, and a retired latest version
+		// retires it.
+		if ok && memory.SupersededBy != "" {
+			latest, found, err := latestVersion(store, memory)
+			if err != nil {
+				return nil, err
+			}
+			if found && latest.ID != memory.ID {
+				skill.LatestMemoryID = latest.ID
+				memory = latest
+				// The latest version may come from another candidate (approve --updates);
+				// that is the one to reinstall from.
+				candidateID = asymptoteobserve.FirstNonEmpty(memory.CandidateID, candidateID)
+			}
+		}
+		switch {
+		case !ok:
+			skill.Status = SkillStatusMissing
+		case memory.SupersededBy != "":
+			skill.Status = SkillStatusSuperseded
+			skill.SupersededBy = memory.SupersededBy
+			replacement, found, err := memoryInEffect(store, memory)
+			if err != nil {
+				return nil, err
+			}
+			if found && replacement.CandidateID != "" {
+				skill.ReplacementCandidateID = replacement.CandidateID
+				skill.ReplacementSlug = SkillSlug(replacement)
+			}
+		case memory.RetiredAt != "":
+			skill.Status = SkillStatusRetired
+			skill.RetiredReason = memory.RetiredReason
+		default:
+			skill.CandidateID = asymptoteobserve.FirstNonEmpty(candidateID, memory.CandidateID)
+			// The renderer reads only the candidate's ID, so a candidate missing from the
+			// store still renders the same file.
+			candidate, found, err := store.GetCandidate(skill.CandidateID)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				candidate = asymptoteobserve.LearningCandidateV1{ID: skill.CandidateID}
+			}
+			if slug := SkillSlug(memory); slug != entry.Name() {
+				skill.ExpectedSlug = slug
+			}
+			// A checkout can turn the LF file the renderer writes into CRLF (Git for
+			// Windows' core.autocrlf), which is not a change to the skill.
+			normalized := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+			skill.Status = SkillStatusStale
+			if skill.ExpectedSlug == "" && skill.LatestMemoryID == "" && bytes.Equal(normalized, []byte(RenderSkill(candidate, memory))) {
+				skill.Status = SkillStatusCurrent
+			}
+		}
+		out = append(out, skill)
+	}
+	return out, nil
+}
+
+// memoryInEffect follows memory's replacements to the one not itself superseded. found is false
+// when a memory in the chain is not in the store, the chain loops, or it ends at a retired
+// memory, which skills install refuses.
+func memoryInEffect(store *Store, memory asymptoteobserve.LearningMemoryV1) (asymptoteobserve.LearningMemoryV1, bool, error) {
+	seen := map[string]bool{memory.ID: true}
+	for memory.SupersededBy != "" {
+		next, ok, err := store.GetMemory(memory.SupersededBy)
+		if err != nil || !ok || seen[next.ID] {
+			return asymptoteobserve.LearningMemoryV1{}, false, err
+		}
+		seen[next.ID] = true
+		memory = next
+	}
+	if memory.RetiredAt != "" {
+		return asymptoteobserve.LearningMemoryV1{}, false, nil
+	}
+	return memory, true, nil
+}
+
+// latestVersion follows memory's edits to the latest version of its lineage. It stops at a
+// replacement from another lineage, which is a supersession rather than an edit, so the result
+// may still be superseded. found is false when a version in the chain is not in the store or the
+// chain loops.
+func latestVersion(store *Store, memory asymptoteobserve.LearningMemoryV1) (asymptoteobserve.LearningMemoryV1, bool, error) {
+	return latestInLineage(store.GetMemory, memory)
+}
+
+// latestInLineage follows memory's SupersededBy links while they stay in its lineage and returns
+// the last version reached: the latest version, unless a later one was superseded by a memory of
+// another lineage, which is a different lesson. It reports false when a link names a memory that
+// is missing or loops back.
+func latestInLineage(get func(string) (asymptoteobserve.LearningMemoryV1, bool, error), memory asymptoteobserve.LearningMemoryV1) (asymptoteobserve.LearningMemoryV1, bool, error) {
+	lineageID, _ := asymptoteobserve.LearningMemoryLineage(memory)
+	seen := map[string]bool{memory.ID: true}
+	for memory.SupersededBy != "" {
+		next, ok, err := get(memory.SupersededBy)
+		if err != nil || !ok || seen[next.ID] {
+			return asymptoteobserve.LearningMemoryV1{}, false, err
+		}
+		if nextLineage, _ := asymptoteobserve.LearningMemoryLineage(next); nextLineage != lineageID {
+			break
+		}
+		seen[next.ID] = true
+		memory = next
+	}
+	return memory, true, nil
+}
+
+// skillProvenance reads metadata.beacon_memory_id and metadata.beacon_candidate_id from a
+// SKILL.md front matter. Both are empty when the file has no front matter, or front matter
+// that does not parse.
+func skillProvenance(data []byte) (memoryID, candidateID string) {
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return "", ""
+	}
+	frontMatter, _, ok := strings.Cut(strings.TrimPrefix(text, "---\n"), "\n---")
+	if !ok {
+		return "", ""
+	}
+	var parsed struct {
+		Metadata map[string]interface{} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal([]byte(frontMatter), &parsed); err != nil {
+		return "", ""
+	}
+	metadata := func(key string) string {
+		value, _ := parsed.Metadata[key].(string)
+		return strings.TrimSpace(value)
+	}
+	return metadata("beacon_memory_id"), metadata("beacon_candidate_id")
 }

@@ -196,6 +196,56 @@ func TestTraceAPIEndpoints(t *testing.T) {
 	}
 }
 
+func TestTraceAPIFiltersKeepCompleteSharingState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeTestLog(t, path, sharingLines(
+		`{"timestamp":"2026-06-11T10:00:00Z","event":{"id":"p1","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code"},"model":"opus","session":{"id":"shared-filter"},"prompt":{"text":"investigate dashboard filtering"}}`,
+		`{"timestamp":"2026-06-11T10:00:10Z","event":{"id":"f1","action":"file.modified","category":"file"},"harness":{"name":"claude_code"},"session":{"id":"shared-filter"},"file":{"path":"main.go","operation":"modify"}}`,
+		`{"timestamp":"2026-06-11T10:01:00Z","event":{"id":"s1","action":"session.shared","category":"session","fidelity":"inferred"},"harness":{"name":"claude_code"},"session":{"id":"shared-filter"},"raw":{"shared_url":"https://beacon.sh/s/shared-filter","visibility":"direct","shared_at":"2026-06-11T10:01:00Z","last_refreshed_at":"2026-06-11T10:01:00Z"}}`,
+	)...)
+	withoutHistory(t)
+
+	handler, err := Handler(Options{UserMode: true, LogPath: path})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name           string
+		query          string
+		wantEventCount int
+	}{
+		{name: "model and visibility", query: "model=opus&visibility=direct", wantEventCount: 1},
+		{name: "action and state", query: "action=prompt.submitted&state=shared", wantEventCount: 1},
+		{name: "file and visibility", query: "file=main.go&visibility=direct", wantEventCount: 1},
+		{name: "no filter", wantEventCount: 3},
+		{name: "free text only", query: "q=dashboard", wantEventCount: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traces?"+tc.query, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+
+			var got TraceListResultV1
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if got.TotalMatched != 1 || len(got.Traces) != 1 {
+				t.Fatalf("response %s: matched %d traces, want the shared trace", rec.Body.String(), got.TotalMatched)
+			}
+			trace := got.Traces[0]
+			if trace.EventCount != tc.wantEventCount {
+				t.Fatalf("event count = %d, want %d", trace.EventCount, tc.wantEventCount)
+			}
+			if trace.Sharing.State != "shared" || trace.Sharing.Visibility != "direct" {
+				t.Fatalf("sharing = %#v, want state shared and visibility direct", trace.Sharing)
+			}
+		})
+	}
+}
+
 func TestTraceTitlePrefersUserPromptOverEarlierLifecycleEvents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	started := testSchemaEvent("2026-06-11T10:00:00Z", "cursor", "session.started", "session", "repo-a")

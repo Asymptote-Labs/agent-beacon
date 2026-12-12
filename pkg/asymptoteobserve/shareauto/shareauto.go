@@ -19,6 +19,7 @@ package shareauto
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -158,9 +159,19 @@ func Load(path string) (Settings, error) {
 	return s, nil
 }
 
+// maxMarkerBytes bounds a project marker. A real one is a few dozen bytes; the bound keeps a
+// planted large file, or a link to a device that never ends, from costing a hook its memory.
+const maxMarkerBytes = 64 << 10
+
 // LoadMarker reads dir's project marker; ok is false when there is none or it cannot be read.
+//
+// dir is a session's working directory, so the marker sits in a checkout the agent and a cloned
+// repository can write, and every hook may read it. It is read only when it is a regular file no
+// larger than maxMarkerBytes, opened without blocking so a FIFO at its name cannot hang the hook.
+// A link to a regular file is followed: the marker is only parsed, and a repository that keeps it
+// behind a link still turns sharing off.
 func LoadMarker(dir string) (Marker, bool) {
-	data, err := os.ReadFile(MarkerPath(dir))
+	data, err := readMarker(MarkerPath(dir))
 	if err != nil {
 		return Marker{}, false
 	}
@@ -170,6 +181,32 @@ func LoadMarker(dir string) (Marker, bool) {
 	}
 	return m, true
 }
+
+// readMarker reads a marker file under the bounds LoadMarker describes.
+func readMarker(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|markerOpenFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxMarkerBytes {
+		return nil, errMarkerNotFile
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxMarkerBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxMarkerBytes {
+		return nil, errMarkerNotFile
+	}
+	return data, nil
+}
+
+var errMarkerNotFile = errors.New("shareauto: project marker is not a small regular file")
 
 // anyEnabled reports whether anything in s could turn auto-share on, so the hook path can skip
 // the directory walk entirely when the feature is not in use.

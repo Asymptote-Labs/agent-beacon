@@ -13,6 +13,11 @@
 # is built here, as it is on a developer machine. BEACON_SMOKE_BASE replaces the base image and always
 # builds locally, since the registry holds only the default bases.
 #
+# The registry holds linux/amd64 images only, which is what the CI runners are. A resolved image is
+# for BEACON_SMOKE_PLATFORM (the smoke scripts pass linux/<the architecture they test>), else for
+# this machine, so what a test installs or mounts in it runs natively; an image for any other
+# platform than linux/amd64 is always built here.
+#
 # --publish moves the tag CI pulls only after the new image has booted systemd to a running state, so
 # a broken base update stays out of every smoke job instead of failing them all until someone
 # notices. Each publish also carries a dated tag, <digest>-YYYYMMDD, which is what a rollback points
@@ -50,6 +55,20 @@ repo="beacon-smoke-$name"
 registry="${BEACON_SMOKE_REGISTRY:-}"
 base="${BEACON_SMOKE_BASE:-}"
 
+published_platform=linux/amd64
+platform="${BEACON_SMOKE_PLATFORM:-}"
+if [ -z "$platform" ]; then
+  if [ "$publish" = 1 ]; then
+    platform="$published_platform"
+  else
+    case "$(uname -m)" in
+      arm64|aarch64) platform=linux/arm64 ;;
+      x86_64|amd64)  platform=linux/amd64 ;;
+      *) echo "image.sh: unknown machine $(uname -m); set BEACON_SMOKE_PLATFORM" >&2; exit 1 ;;
+    esac
+  fi
+fi
+
 # boot_check IMAGE: systemd comes up as PID 1 in IMAGE and reaches running (or degraded, which a
 # container without every kernel facility always is), the state each smoke test waits for first.
 boot_check() {
@@ -76,8 +95,6 @@ if [ "$publish" = 1 ]; then
   [ -n "$registry" ] || { echo "image.sh: --publish needs BEACON_SMOKE_REGISTRY" >&2; exit 1; }
   ref="$registry/$repo:$digest"
   dated="$ref-$(date -u +%Y%m%d)"
-  # linux/amd64 is what the CI runners are, whatever machine publishes.
-  platform="${BEACON_SMOKE_PLATFORM:-linux/amd64}"
   # --pull so the weekly rebuild picks up the base image's security updates under the same tag.
   # The source label links the GHCR package to the repository, which is what lets a workflow's job
   # token pull and prune it; GHCR reads it only from a single image manifest, so no provenance index
@@ -95,18 +112,27 @@ fi
 
 if [ -n "$registry" ] && [ -z "$base" ]; then
   ref="$registry/$repo:$digest"
-  if docker pull -q "$ref" >/dev/null 2>&1; then
+  if [ "$platform" != "$published_platform" ]; then
+    echo "image.sh: $registry holds $published_platform images only; building $name for $platform locally" >&2
+  elif docker pull -q --platform "$platform" "$ref" >/dev/null 2>&1; then
     echo "$ref"
     exit 0
+  else
+    echo "image.sh: $ref is not available; building $name locally" >&2
   fi
-  echo "image.sh: $ref is not available; building $name locally" >&2
 fi
 
-ref="$repo:$digest"
+# The local tag names the platform too, so an amd64 and an arm64 build of one recipe never replace
+# each other.
+tag_platform="$(printf '%s' "${platform#*/}" | tr / -)"
 if [ -n "$base" ]; then
-  ref="$repo:local"
-  docker build --build-arg "BASE=$base" -t "$ref" -f "$dockerfile" "$dir" >&2
+  # No --pull: the replacement base may be an image that exists only on this machine.
+  ref="$repo:local-$tag_platform"
+  docker build --platform "$platform" --build-arg "BASE=$base" -t "$ref" -f "$dockerfile" "$dir" >&2
 else
-  docker build -t "$ref" -f "$dockerfile" "$dir" >&2
+  # --pull, as a publish does: the tag changes only with the Dockerfile, so without it a local image
+  # would keep whatever base was cached when it was first built.
+  ref="$repo:$digest-$tag_platform"
+  docker build --pull --platform "$platform" -t "$ref" -f "$dockerfile" "$dir" >&2
 fi
 echo "$ref"

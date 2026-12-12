@@ -75,11 +75,20 @@ type LensFindingsV1 struct {
 	Items          []LensFindingV1 `json:"items"`
 	// Skipped names rules that were not evaluated because they need a newer spec.
 	Skipped []string `json:"skipped,omitempty"`
+	// Invalid names the store's rules that were not evaluated because they do not load (a hand
+	// edit, an engine that changed): a newer Beacon would not load them either. Each entry names
+	// the file and why.
+	Invalid []string `json:"invalid,omitempty"`
+	// Failed names rules that could not be evaluated on some events of the trace (most often
+	// one past its cost limit): their verdict there is unknown, and Items leaves it out.
+	Failed []string `json:"failed,omitempty"`
 }
 
 // LensFindingV1 is one rule match. Evidence is referenced by trace event ID rather than copied, so
 // the bundle carries each event once. An ID may not resolve when the bundle is truncated.
 type LensFindingV1 struct {
+	// ID names the finding across scans: the same rule matching the same evidence is the same ID.
+	ID       string            `json:"id,omitempty"`
 	RuleID   string            `json:"rule_id"`
 	Title    string            `json:"title"`
 	Severity Severity          `json:"severity"`
@@ -87,6 +96,9 @@ type LensFindingV1 struct {
 	Reason   string            `json:"reason,omitempty"`
 	Taxonomy map[string]string `json:"taxonomy,omitempty"`
 	EventIDs []string          `json:"event_ids"`
+	// ActionIDs are the action each evidence event is part of, beside EventIDs and in its order
+	// ("" for an event that names none): every capture path's reports of that action carry it.
+	ActionIDs []string `json:"action_ids,omitempty"`
 }
 
 // LensTokenCoverageV1 is this trace's runtime's line from the token-usage coverage report. Status

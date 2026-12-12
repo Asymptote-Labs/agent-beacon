@@ -36,11 +36,15 @@ With `--token-env`, the config instead references a personal token, created with
 variable. For other harnesses it prints the steps to add the
 server by hand.
 
+`beacon mcp managed` is separate from both: it pushes MCP servers an administrator chooses, of any
+name, to every Claude Code and Codex user on a machine from MDM.
+
 ## Commands
 
 <span id="beacon-mcp-serve" />
 <span id="beacon-mcp-doctor" />
 <span id="beacon-mcp-connect" />
+<span id="beacon-mcp-managed" />
 
 <Columns cols={2}>
   <Card title="beacon mcp serve" icon="server" href="/cli/mcp-serve">
@@ -52,6 +56,12 @@ server by hand.
   <Card title="beacon mcp connect" icon="plug" href="/cli/mcp-connect">
     Register Beacon Cloud MCP in every harness, and remove or inspect it with `disconnect` and `status`.
   </Card>
+  <Card title="beacon mcp managed" icon="building" href="/cli/mcp-managed">
+    Push MCP servers to every Claude Code and Codex user on a machine from MDM.
+  </Card>
+  <Card title="beacon mcp audit" icon="chart-bar" href="/cli/mcp-audit">
+    Compare configured MCP servers with observed calls, failures, and latency.
+  </Card>
 </Columns>
 
 ## MCP tools
@@ -62,7 +72,7 @@ The local `beacon` server exposes these MCP tools:
 |------|-------------|
 | `search_activity` | Search local Beacon activity logs and return compact event summaries. |
 | `summarize_activity` | Summarize local Beacon activity over a time window and optional filters. |
-| `get_activity_event` | Fetch one compact event by an ID returned from `search_activity`. |
+| `get_activity_event` | Fetch one event by an ID returned from `search_activity`, another capture path's report of it, or its `event_id`, with every report it was merged from. |
 | `list_activity_filters` | List common filter values found in local Beacon activity logs. |
 | `search_memory` | Search approved Beacon project memory and return compact summaries. |
 | `get_memory` | Fetch one approved memory item by ID. |
@@ -72,7 +82,9 @@ The local `beacon` server exposes these MCP tools:
 | `intel_check` | Check up to 50 MCP servers and skills in one call. |
 | `intel_check_installed` | Check the MCP servers and skills configured on this machine. |
 
-Search and summary tools accept filters such as `since`, `until`, `limit`, `q`, `harness`, `model`, `action`, `severity`, `category`, `repository`, `session`, `file`, `command`, `mcp`, `approval`, `decision`, `policy`, `review`, and `wazuh_level`.
+Search and summary tools accept the same filters as the dashboard: `since`, `until`, `limit`, `q`, `harness`, `model`, `action`, `severity`, `category`, `repository`, `session`, `trace`, `file`, `command`, `mcp`, `approval`, `outcome`, `decision`, `policy`, `review`, `wazuh_level`, and `session_state`. `outcome=failed` lists the events `summarize_activity` counts as `failed_tool_events`, and `outcome=denied` its `denied_approval_events`.
+
+A runtime can report one prompt or tool call on several capture paths: Claude Code's hook, its OpenTelemetry export and its transcript each write a prompt. The activity tools list each prompt, and each phase of a tool call or an approval (per file it touched), once, with what every path reported of it merged: the hook's prompt text when the export's copy was written first, a command's exit code beside its duration. A row's `id` is the line every reader lists for it; it also carries that line's `event_id`, the `action_id` every report of the action shares, the `collection_methods` that reported it, how many `reports` were merged, and, for a tool call, its `outcome` (`failed` when any path reported it failed). Filters match the merged row; `q` also finds a row when only one of its reports holds the words.
 
 Memory tools read approved project memory only. They do not run Jev, approve
 candidates, install Agent Skills, or expose pending/rejected candidates. Use
@@ -93,6 +105,21 @@ environment and other arguments stay on the machine, and `dry_run` shows what wo
 `BEACON_INTEL=0` turns these tools off. See [`beacon intel`](/cli/intel) for risks and what
 each answer means.
 
+## MCP prompts
+
+The local server also offers MCP prompts, which most harnesses show as slash commands
+(in Claude Code, `/mcp__beacon__standup`).
+
+| Prompt | Arguments | What it does |
+|--------|-----------|--------------|
+| `standup` | `since`, `until` (RFC3339 or `YYYY-MM-DD`, local), `repository`, `harness`; all optional | Drafts your standup from the sessions Beacon recorded in every harness: by default yesterday, or Friday through Sunday on a Monday. `since` alone set to today gives today so far, and `until` alone set earlier gives the day before it. The prompt carries each session's harness, project, times, token count, first prompt and last agent message, plus counts of commands, failures, denied approvals and policy blocks, and asks the agent for **Yesterday**, **Today** and **Blockers**. |
+
+The prompt reads only the local log and sends nothing anywhere; the agent you run it in
+sees the session titles it includes. The log keeps a bounded number of rotated files, so when
+the window starts before the oldest event it still holds, the prompt says so instead of
+reporting part of the window as all of it. The [`beacon-standup`](/concepts/beacon-skills) skill
+does the same in harnesses without MCP prompts, and also reads Beacon Cloud when it is connected.
+
 ## Flags
 
 These flags apply to `serve` and `doctor`. For the flags of `connect`, `disconnect` and `status`,
@@ -105,11 +132,13 @@ see [`beacon mcp connect`](/cli/mcp-connect#flags).
 | `--log-path PATH` | Runtime JSONL log path |
 | `--transport stdio\|http` | MCP transport. Defaults to `stdio` |
 | `--addr ADDR` | Loopback HTTP JSON-RPC listen address for `--transport http`. Defaults to `127.0.0.1:8766` |
+| `--token-env NAME` | `serve` only, for `--transport http`: read the bearer token from this environment variable instead of generating one per run |
 
 <Note>
   `beacon mcp serve` and `beacon mcp doctor` only read local Beacon runtime logs and
   approved local memory. They do not require a Beacon account, and HTTP transport
-  should remain bound to loopback. `beacon mcp connect` is the one `beacon mcp`
+  should remain bound to loopback; it also requires a bearer token on every
+  request (see [`beacon mcp serve`](/cli/mcp-serve)). `beacon mcp connect` is the one `beacon mcp`
   command that makes a network request: an opt-in check of the Beacon Cloud MCP
   URL before it writes harness configs.
 </Note>

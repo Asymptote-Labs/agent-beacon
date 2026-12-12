@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 	"io"
 	"io/fs"
 	"os"
@@ -242,19 +243,19 @@ func sniffFormat(path string) (Format, error) {
 	}
 	defer f.Close()
 	br := bufio.NewReaderSize(f, 64*1024)
-	for i := 0; i < sniffLines; i++ {
-		line, partial, oversized, err := readLine(br)
-		if err != nil && !errors.Is(err, io.EOF) {
+	for range sniffLines {
+		line, status, err := jsonl.ReadLine(br, MaxLineBytes)
+		switch status {
+		case jsonl.LineError:
 			return "", err
-		}
-		// A line without its newline is still being written; it decides nothing until it is whole.
-		if !oversized && !partial {
+		case jsonl.LineEOF, jsonl.LinePartial:
+			// A line without its newline is still being written; it decides nothing until it is
+			// whole.
+			return "", nil
+		case jsonl.LineOK:
 			if format, decided := classifyFirstLine(line); decided {
 				return format, nil
 			}
-		}
-		if errors.Is(err, io.EOF) || partial {
-			return "", nil
 		}
 	}
 	return "", nil
@@ -300,76 +301,25 @@ func (s *Store) Read(ref TrajectoryRef) (Trajectory, Stats, error) {
 
 func decodeTrajectory(ref TrajectoryRef, r io.Reader) (Trajectory, Stats, error) {
 	out := Trajectory{Ref: ref}
-	var stats Stats
-	br := bufio.NewReaderSize(r, 64*1024)
-	lineNo := 0
-	for {
-		line, partial, oversized, err := readLine(br)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if partial {
-					stats.PartialTail = true
-				}
-				break
-			}
-			return out, stats, fmt.Errorf("read %s: %w", ref.Path, err)
-		}
-		lineNo++
-		out.LineCount = lineNo
-		if oversized {
-			stats.Malformed++
-			continue
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			continue
-		}
-		object, ok := decodeObject(trimmed)
+	read, err := jsonl.Decode(r, MaxLineBytes, false, func(line []byte, n int) error {
+		object, ok := decodeObject(bytes.TrimSpace(line))
 		if !ok {
-			stats.Malformed++
-			continue
+			return errNotAnObject
 		}
-		out.Lines = append(out.Lines, Line{Number: lineNo, Object: object})
+		out.Lines = append(out.Lines, Line{Number: n, Object: object})
+		return nil
+	})
+	out.LineCount = read.Lines
+	stats := Stats{Malformed: read.Malformed, PartialTail: read.PartialTail}
+	if err != nil {
+		return out, stats, fmt.Errorf("read %s: %w", ref.Path, err)
 	}
 	return out, stats, nil
 }
 
-// readLine returns one complete line without its trailing newline. A trailing fragment with no
-// newline is returned with partial set and io.EOF, so the caller leaves it for a later read; a line
-// longer than MaxLineBytes is consumed and reported as oversized so a corrupt file cannot dictate
-// memory use.
-func readLine(br *bufio.Reader) (line []byte, partial, oversized bool, err error) {
-	var buf []byte
-	for {
-		chunk, readErr := br.ReadSlice('\n')
-		if oversized || len(buf)+len(chunk) > MaxLineBytes {
-			oversized = true
-			buf = nil
-		} else {
-			buf = append(buf, chunk...)
-		}
-		if errors.Is(readErr, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(readErr, io.EOF) {
-			if oversized {
-				return nil, false, true, nil
-			}
-			if len(buf) > 0 {
-				return buf, true, false, io.EOF
-			}
-			return nil, false, false, io.EOF
-		}
-		if readErr != nil {
-			return nil, false, false, readErr
-		}
-		break
-	}
-	if oversized {
-		return nil, false, true, nil
-	}
-	return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), false, false, nil
-}
+// errNotAnObject is a complete line that is not a JSON object: other output the executor printed
+// to the same stream.
+var errNotAnObject = errors.New("line is not a JSON object")
 
 var (
 	attemptPattern = regexp.MustCompile(`_attempt(\d+)_`)

@@ -18,7 +18,7 @@ import (
 // of an unexpected type, JSON it does not accept) goes to the decoder the event always went to,
 // so the result and every error are what they were.
 
-// jsonReader reads one JSON value, validating it as the decoder does (decodeOptions: RFC 8259,
+// jsonReader reads one JSON value, validating it as the decoder does (jsonscan.DecodeOptions: RFC 8259,
 // invalid UTF-8 within strings and duplicate names allowed), while a fast path picks members
 // out of it. Every method reports false for input the decoder would reject, and may report false
 // for input it would accept (nesting deeper than maxFastDepth): a false only sends the event to
@@ -370,3 +370,11 @@ func (s jsonString) set(dst *string) {
 
 // empty reports that the string decodes to "".
 func (s jsonString) empty() bool { return len(s.q) == 2 }
+
+// equals reports that the string decodes to t, allocating only for one with escapes.
+func (s jsonString) equals(t string) bool {
+	if s.plain {
+		return string(s.q[1:len(s.q)-1]) == t
+	}
+	return unquote(s.q) == t
+}

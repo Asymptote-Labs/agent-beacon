@@ -77,6 +77,86 @@ func TestApproveRejectAndSupersedeCandidate(t *testing.T) {
 	}
 }
 
+func TestRetireMemory(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, ok := CandidateFromEvaluation(testLearningEvaluation())
+	if !ok {
+		t.Fatal("candidate not created")
+	}
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	_, memory, err := ApproveCandidate(store, candidate.ID, "reviewed")
+	if err != nil {
+		t.Fatalf("ApproveCandidate: %v", err)
+	}
+	before, err := store.ListMemories(Query{ProjectID: memory.Project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 1 {
+		t.Fatalf("listed %d memories before retire, want 1", len(before))
+	}
+
+	retired, err := RetireMemory(store, memory.ID, "obsolete after the API changed")
+	if err != nil {
+		t.Fatalf("RetireMemory: %v", err)
+	}
+	if retired.RetiredAt == "" || retired.RetiredReason != "obsolete after the API changed" {
+		t.Fatalf("retired = %#v", retired)
+	}
+
+	// The record is kept: GetMemory still returns it, carrying the retirement.
+	got, ok, err := store.GetMemory(memory.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetMemory: %v ok=%v", err, ok)
+	}
+	if got.RetiredAt == "" || got.RetiredReason != "obsolete after the API changed" {
+		t.Fatalf("stored memory = %#v", got)
+	}
+
+	// It is excluded from list like a superseded memory.
+	after, err := store.ListMemories(Query{ProjectID: memory.Project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 0 {
+		t.Fatalf("listed %d memories after retire, want 0", len(after))
+	}
+
+	// Retiring again keeps the first retirement time and records the new reason.
+	again, err := RetireMemory(store, memory.ID, "second reason")
+	if err != nil {
+		t.Fatalf("RetireMemory again: %v", err)
+	}
+	if again.RetiredAt != retired.RetiredAt || again.RetiredReason != "second reason" {
+		t.Fatalf("re-retired = %#v (first retiredAt %q)", again, retired.RetiredAt)
+	}
+
+	if _, err := RetireMemory(store, "memory_missing", "x"); err == nil {
+		t.Fatal("retiring an unknown memory should fail")
+	}
+}
+
+func TestSupersedeRefusesSelfReplacement(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, ok := CandidateFromEvaluation(testLearningEvaluation())
+	if !ok {
+		t.Fatal("candidate not created")
+	}
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	approved, memory, err := ApproveCandidate(store, candidate.ID, "reviewed")
+	if err != nil {
+		t.Fatalf("ApproveCandidate: %v", err)
+	}
+	// Superseding the candidate with its own approved memory is refused.
+	if _, err := SupersedeCandidate(store, approved.ID, memory.ID, "self"); err == nil {
+		t.Fatal("superseding a memory with itself should fail")
+	}
+}
+
 func testLearningEvaluation() asymptoteobserve.LearningEvaluationV1 {
 	return testLearningEvaluationWithID("eval-1", "trace-1")
 }

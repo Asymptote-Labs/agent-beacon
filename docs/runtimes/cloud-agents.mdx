@@ -1,0 +1,63 @@
+---
+title: "Cloud Agents"
+description: "Capture what coding agents do in cloud sandboxes and VMs, and where each platform's session logs can go"
+---
+
+## Overview
+
+Cloud agents run in sandboxes, VMs and containers that someone else manages and that last only as
+long as a task, so the long-running endpoint agent that laptops use has nowhere to live. Beacon
+captures them one of two ways instead:
+
+- **Hooks inside the sandbox.** A setup script installs `beacon-hooks` in the agent's environment
+  and registers Beacon's hooks with the agent. During a session the hooks write
+  `/tmp/beacon/runtime.jsonl` and upload it themselves. Claude Code Cloud Agents, Cursor and Grok
+  Build cloud agents, and Claude Code in Modal work this way.
+- **A central pull from the platform's API.** One runner you operate reads every user's sessions
+  from the platform's organization API and writes them as Beacon events. Nothing is installed per
+  user, repository or session. Devin Cloud works this way.
+
+Either way the sessions are written in the [runtime JSONL schema](/telemetry-schema/event-schema),
+so they read, search and run through [threat rules](/detections) like a laptop's. You prepare
+each one from your workstation with the [`beacon cloud`](/cli/cloud) commands.
+
+## Supported platforms
+
+| Platform | How Beacon runs | Where session logs go |
+|----------|-----------------|-----------------------|
+| [Claude Code Cloud Agents](/runtimes/claude-code-cloud-agents) | A setup script pasted into the Claude cloud environment installs hooks in the sandbox; the log is shipped when the agent stops | Beacon Cloud, GCS or S3 |
+| [Cursor Cloud Agents](/runtimes/cursor-cloud-agents) | The environment's install script runs at Build and writes hooks to `.cursor/hooks.json`, excluded from Git; the log is uploaded as the session runs | Beacon Cloud, GCS or S3 |
+| [Grok Cloud Agents](/runtimes/grok-cloud-agents) | Grok Build cloud agents are Cursor cloud agents: the Cursor setup, unchanged | Beacon Cloud, GCS or S3 |
+| [Modal](/runtimes/modal) | A setup script at image build installs Claude Code hooks as managed settings, so they run for every account in every Sandbox or Function from that image | Beacon Cloud, GCS or S3 |
+| [Devin Cloud Agents](/runtimes/devin-cloud-agents) | `beacon cloud devin pull` reads every user's sessions from the Devin organization API with a service key | Local runtime JSONL, a GCS bucket, or a SIEM through log forwarding |
+
+## Choose where session logs go
+
+- **[Beacon Cloud](/deployment/managed)**: give the environment a device key and the hooks post new
+  lines to managed ingest, the same endpoint the laptop forwarder uses. Sessions appear in the
+  dashboard beside your endpoints' sessions, attributed to the device you created for the
+  environment. Set `BEACON_CLOUD_UPLOAD=asymptote`.
+- **A GCS or S3 bucket you own**: [`beacon cloud gcs setup`](/cli/cloud-gcs-setup) or
+  [`beacon cloud s3 setup`](/cli/cloud-s3-setup) creates an upload path scoped to one prefix, and
+  each session becomes one readable JSONL object. Set `BEACON_CLOUD_UPLOAD=gcs` or `s3`.
+
+The upload settings are secrets in the agent's environment (Claude environment variables, Cursor
+or Grok Build runtime secrets, a Modal Secret), never committed to your repository. Each platform
+page covers its own setup, verification and troubleshooting.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud" icon="terminal" href="/cli/cloud">
+    The commands that create upload paths and print each platform's setup script.
+  </Card>
+  <Card title="Beacon Cloud" icon="cloud" href="/deployment/managed">
+    Managed ingest for cloud-agent sessions next to your endpoints' telemetry.
+  </Card>
+  <Card title="CI agent telemetry" icon="code-branch" href="/runtimes/claude-code-ci">
+    Capture agents that run inside CI jobs.
+  </Card>
+  <Card title="Runtime surface overview" icon="list-check" href="/runtimes">
+    Every harness Beacon supports and how it is collected.
+  </Card>
+</Columns>

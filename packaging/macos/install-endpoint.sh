@@ -97,6 +97,21 @@ fi
 # has, so a package upgrade never changes it.
 BEACON_SESSION_SYNC="${BEACON_SESSION_SYNC:-}"
 
+# Install-setting booleans are case-insensitive, matching the Linux and Windows packages.
+beacon_setting_is_true() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes) return 0 ;;
+  esac
+  return 1
+}
+
+beacon_setting_is_false() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no) return 0 ;;
+  esac
+  return 1
+}
+
 if [ -z "$BEACON_COLLECTOR" ] && [ -x "/opt/beacon/bin/beacon-otelcol" ]; then
   BEACON_COLLECTOR="/opt/beacon/bin/beacon-otelcol"
 fi
@@ -122,14 +137,11 @@ if [ -n "$BEACON_DASHBOARD" ]; then
   set -- "$@" --dashboard "$BEACON_DASHBOARD"
 fi
 
-case "$BEACON_SESSION_SYNC" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --session-sync
-    ;;
-  0|false|FALSE|no|NO)
-    set -- "$@" --no-session-sync
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_SESSION_SYNC"; then
+  set -- "$@" --session-sync
+elif beacon_setting_is_false "$BEACON_SESSION_SYNC"; then
+  set -- "$@" --no-session-sync
+fi
 
 if [ -n "$BEACON_SPLUNK_HEC_ENDPOINT" ]; then
   set -- "$@" --splunk-hec-endpoint "$BEACON_SPLUNK_HEC_ENDPOINT"
@@ -146,11 +158,9 @@ fi
 if [ -n "$BEACON_SPLUNK_SOURCETYPE" ]; then
   set -- "$@" --splunk-sourcetype "$BEACON_SPLUNK_SOURCETYPE"
 fi
-case "$BEACON_SPLUNK_INSECURE_SKIP_VERIFY" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --splunk-insecure-skip-verify
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_SPLUNK_INSECURE_SKIP_VERIFY"; then
+  set -- "$@" --splunk-insecure-skip-verify
+fi
 if [ -n "$BEACON_SPLUNK_CA_FILE" ]; then
   set -- "$@" --splunk-ca-file "$BEACON_SPLUNK_CA_FILE"
 fi
@@ -170,20 +180,17 @@ fi
 if [ -n "$BEACON_FALCON_SOURCETYPE" ]; then
   set -- "$@" --falcon-sourcetype "$BEACON_FALCON_SOURCETYPE"
 fi
-case "$BEACON_FALCON_INSECURE_SKIP_VERIFY" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --falcon-insecure-skip-verify
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_FALCON_INSECURE_SKIP_VERIFY"; then
+  set -- "$@" --falcon-insecure-skip-verify
+fi
 if [ -n "$BEACON_FALCON_CA_FILE" ]; then
   set -- "$@" --falcon-ca-file "$BEACON_FALCON_CA_FILE"
 fi
 
-case "$BEACON_NO_START" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --no-start
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_NO_START"; then
+  set -- "$@" --no-start
+fi
 
+# Tells the CLI this install came from the package, for its install telemetry (setup_path).
+export BEACON_INSTALL_SOURCE=package
 exec "$BEACON_BIN" "$@"
-

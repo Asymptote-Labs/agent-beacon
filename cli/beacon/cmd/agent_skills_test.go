@@ -38,7 +38,7 @@ func TestAgentSkillsFrontmatterFollowsSpec(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := normalizeNewlines(data)
+		text := string(data)
 		if !strings.HasPrefix(text, "---\n") {
 			t.Fatalf("%s: missing frontmatter", path)
 		}
@@ -86,7 +86,7 @@ func TestAgentSkillsReferenceRealCommandsAndFlags(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, command := range beaconCommandsInMarkdown(normalizeNewlines(data)) {
+		for _, command := range beaconCommandsInMarkdown(string(data)) {
 			checkBeaconCommand(t, path, command)
 			checked++
 		}
@@ -114,14 +114,15 @@ func TestAgentSkillsManifestsAgree(t *testing.T) {
 		return m
 	}
 	want := read("plugin.json")
-	for _, rel := range []string{".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", "gemini-extension.json", "kimi.plugin.json"} {
+	for _, rel := range []string{".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json", "kimi.plugin.json"} {
 		if got := read(rel); got != want {
 			t.Errorf("%s = %+v, want %+v (same as plugin.json)", rel, got, want)
 		}
 	}
 	// Claude Code's marketplace is also read by Codex, Copilot, Droid, Grok, Qwen,
 	// Oh My Pi, and OpenClaw. Cursor reads only its own, which names the source
-	// without "./" and takes the version from the plugin manifest.
+	// without "./" and takes the version from the plugin manifest. The agent-
+	// agnostic marketplace uses a nested local source object.
 	for _, market := range []struct {
 		rel, source    string
 		requireVersion bool
@@ -156,6 +157,39 @@ func TestAgentSkillsManifestsAgree(t *testing.T) {
 			t.Errorf("%s has no entry for %s", market.rel, market.source)
 		}
 	}
+	agentsMarketPath := filepath.Join(agentSkillsDir, "..", ".agents", "plugins", "marketplace.json")
+	agentsMarketData, err := os.ReadFile(agentsMarketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agentsMarketplace struct {
+		Plugins []struct {
+			manifest
+			Source struct {
+				Source string `json:"source"`
+				Path   string `json:"path"`
+			} `json:"source"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(agentsMarketData, &agentsMarketplace); err != nil {
+		t.Fatalf(".agents/plugins/marketplace.json: %v", err)
+	}
+	foundAgents := false
+	for _, p := range agentsMarketplace.Plugins {
+		if p.Source.Source != "local" || p.Source.Path != "./agent-skills" {
+			continue
+		}
+		foundAgents = true
+		if p.Name != want.Name {
+			t.Errorf(".agents/plugins/marketplace.json entry name = %q, want %q", p.Name, want.Name)
+		}
+		if p.Version != "" && p.Version != want.Version {
+			t.Errorf(".agents/plugins/marketplace.json entry version = %q, want %q", p.Version, want.Version)
+		}
+	}
+	if !foundAgents {
+		t.Errorf(".agents/plugins/marketplace.json has no local entry for ./agent-skills")
+	}
 	// Pi and Prime Agent install the whole repository, so the root package.json
 	// points them at the skills directory.
 	data, err := os.ReadFile(filepath.Join(agentSkillsDir, "..", "package.json"))
@@ -178,15 +212,10 @@ func TestAgentSkillsManifestsAgree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(normalizeNewlines(data), `version: "`+want.Version+`"`) {
+		if !strings.Contains(string(data), `version: "`+want.Version+`"`) {
 			t.Errorf("%s: metadata version should be %q like plugin.json", path, want.Version)
 		}
 	}
-}
-
-// normalizeNewlines undoes a CRLF checkout, which Windows runners may use.
-func normalizeNewlines(data []byte) string {
-	return strings.ReplaceAll(string(data), "\r\n", "\n")
 }
 
 func mustGlob(t *testing.T, pattern string) []string {

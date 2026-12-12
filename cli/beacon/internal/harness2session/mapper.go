@@ -1,12 +1,10 @@
 package harness2session
 
 import (
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -14,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // MappedEvent is one event mapped from a trajectory, with the line it came from so the collector can
@@ -78,10 +77,9 @@ func sessionIDOf(t Trajectory) string {
 
 func (m *mapper) emits(line Line) bool { return line.Number > m.opts.MinLine }
 
-func (m *mapper) base(line Line, timestampMS int64, action, category string, severity schema.Severity, fidelity, message string) schema.Event {
+func (m *mapper) base(line Line, timestampMS int64, action string, severity schema.Severity, fidelity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: fidelity,
 		Message:  message,
@@ -143,7 +141,7 @@ func (m *mapper) emitStarted(line Line, timestampMS int64, fidelity string) {
 	if m.opts.SkipStarted || !m.emits(line) {
 		return
 	}
-	ev := m.base(line, timestampMS, "session.started", "session", schema.SeverityInfo, fidelity, "Harness² "+m.ref.Format.Executor()+" rollout started")
+	ev := m.base(line, timestampMS, "session.started", schema.SeverityInfo, fidelity, "Harness² "+m.ref.Format.Executor()+" rollout started")
 	m.append(line, "session.started", ev)
 }
 
@@ -160,38 +158,33 @@ func (m *mapper) emitText(line Line, timestampMS int64, action, suffix, text str
 	}
 	var ev schema.Event
 	if action == "agent.reasoning" {
-		ev = m.base(line, timestampMS, action, "session", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor reasoning")
-		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []interface{}{map[string]interface{}{
-			"role":  "assistant",
-			"parts": []interface{}{map[string]interface{}{"type": "reasoning", "content": text}},
-		}}}}
+		ev = m.base(line, timestampMS, action, schema.SeverityInfo, schema.FidelityObserved, "Harness² executor reasoning")
+		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}}
 	} else {
-		ev = m.base(line, timestampMS, action, "session", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor message")
+		ev = m.base(line, timestampMS, action, schema.SeverityInfo, schema.FidelityObserved, "Harness² executor message")
 		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
 	}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	m.append(line, suffix, ev)
 }
 
+// emitError records an executor error. Its message is kept whole here: the sanitizer cuts every
+// raw string to the content limit (limits.go) on write.
 func (m *mapper) emitError(line Line, timestampMS int64, severity schema.Severity, errorType, message string) {
-	ev := m.base(line, timestampMS, "session.error", "session", severity, schema.FidelityObserved, "Harness² executor error")
-	ev.Error = &schema.ErrorInfo{Type: firstNonEmpty(errorType, "session_error")}
+	ev := m.base(line, timestampMS, "session.error", severity, schema.FidelityObserved, "Harness² executor error")
+	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(errorType, "session_error")}
 	if message = strings.TrimSpace(message); message != "" {
-		ev.Raw["error_message"] = truncate(message, 2000)
+		ev.Raw["error_message"] = message
 	}
 	m.append(line, "error", ev)
 }
 
-func usageEvent(usage *schema.GenAIUsageInfo) bool {
-	return usage != nil && (usage.InputTokens != nil || usage.OutputTokens != nil || usage.Reasoning != nil ||
-		usage.CacheRead != nil || usage.CacheCreation != nil || usage.CostUSD != nil)
-}
-
+// emitUsage records usage; nil (asymptoteobserve.NewUsage reports nothing) writes no event.
 func (m *mapper) emitUsage(line Line, timestampMS int64, usage *schema.GenAIUsageInfo) {
-	if !usageEvent(usage) {
+	if usage == nil {
 		return
 	}
-	ev := m.base(line, timestampMS, "token.usage", "metric", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor token usage")
+	ev := m.base(line, timestampMS, "token.usage", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor token usage")
 	ev.GenAI = &schema.GenAIInfo{Usage: usage}
 	m.append(line, "usage", ev)
 }
@@ -220,16 +213,7 @@ var harness2IDNamespace = [16]byte{
 // the session id, the source line and what the event is. A re-read of the same stream names every
 // event the same way, so a resent line is recognized rather than duplicated.
 func harness2EventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(harness2IDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(harness2IDNamespace, dedupID)
 }
 
 func object(m map[string]interface{}, key string) map[string]interface{} {
@@ -269,12 +253,11 @@ func num(m map[string]interface{}, key string) (int64, bool) {
 // Option<i32>, OpenCode's process exit code); anything outside that range is not one, and is left
 // out rather than wrapped into a plausible-looking value.
 func exitCode(m map[string]interface{}, key string) *int {
-	code, ok := num(m, key)
-	if !ok || code < math.MinInt32 || code > math.MaxInt32 {
+	code, ok := jsonmap.ExitCode(m[key])
+	if !ok {
 		return nil
 	}
-	exit := int(code)
-	return &exit
+	return &code
 }
 
 func positive(m map[string]interface{}, key string) int64 {
@@ -282,41 +265,4 @@ func positive(m map[string]interface{}, key string) int64 {
 		return value
 	}
 	return 0
-}
-
-func ptr(value int64) *int64 { return &value }
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	cut := n
-	for cut > 0 && (s[cut]&0xc0) == 0x80 {
-		cut--
-	}
-	return s[:cut]
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func outputText(value interface{}) string {
-	switch v := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return v
-	default:
-		data, err := json.Marshal(v)
-		if err != nil {
-			return ""
-		}
-		return string(data)
-	}
 }

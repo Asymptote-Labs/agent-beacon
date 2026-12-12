@@ -2,7 +2,6 @@ package codec
 
 import (
 	"bytes"
-	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 )
 
@@ -21,18 +21,10 @@ import (
 //
 // Every decode in this package goes through unmarshal, whose decoder parses the input slice in
 // place, so a jsontext.Value read from it stays valid until unmarshal returns, not only until
-// the next read; anthropicBlock relies on that to defer content it cannot classify yet.
+// the next read; anthropicBlock relies on that to defer content it cannot classify yet. It decodes
+// under jsonscan.DecodeOptions, as every gateway decode of a client's JSON does.
 
-// decodeOptions are encoding/json's (v1) semantics: member names match struct fields
-// case-insensitively, duplicate names are allowed (the last wins) and invalid UTF-8 is replaced
-// rather than rejected. Bodies come from clients, and a lenient decoder sees what a lenient
-// provider would. The one v1 behavior left out is legacy error reporting, which validates a
-// value in full again before every nested decode (each byte is scanned once per nesting level)
-// and keeps decoding past a type error; any error fails the whole decode here, so dropping it
-// changes nothing but cost.
-var decodeOptions = json.JoinOptions(jsonv1.DefaultOptionsV1(), jsonv1.ReportErrorsWithLegacySemantics(false))
-
-func unmarshal(b []byte, v any) error { return json.Unmarshal(b, v, decodeOptions) }
+func unmarshal(b []byte, v any) error { return json.Unmarshal(b, v, jsonscan.DecodeOptions) }
 
 // decodeFunc adapts a hand-written decoder to json.UnmarshalerFrom, so unmarshal runs it on a
 // pooled decoder, in place, and checks that nothing follows the value.
@@ -126,7 +118,7 @@ func eofUnexpected(err error) error {
 }
 
 // foldName lowers ASCII capitals, so hand-decoded objects match member names case-insensitively
-// as struct decoding under decodeOptions does.
+// as struct decoding under jsonscan.DecodeOptions does.
 func foldName(name []byte) []byte {
 	for _, c := range name {
 		if 'A' <= c && c <= 'Z' {
@@ -149,6 +141,16 @@ func readString(dec *jsontext.Decoder) (string, error) {
 		return "", nil
 	}
 	return "", fmt.Errorf("want a JSON string, got %v", v.Kind())
+}
+
+// readText reads a member that is text when it is a string, and skips it otherwise: a member the
+// codec reads only for its text (a document's title or context) must not fail a whole request over
+// a shape the codec does not expect.
+func readText(dec *jsontext.Decoder) (string, error) {
+	if dec.PeekKind() != '"' {
+		return "", dec.SkipValue()
+	}
+	return readString(dec)
 }
 
 // unquote decodes a validated JSON string with one allocation; jsontext.Token.String takes two
@@ -224,26 +226,176 @@ func (c compactText) params() []byte {
 
 // jsonText is a field protocols send either as a string (taken as is: free-form tool input, JSON
 // arguments already encoded) or as a JSON value (compacted). set reports that the field was
-// present and not null.
+// present and not null. A field sent more than once keeps its first value in text and the others
+// in more (see allText).
 type jsonText struct {
 	text string
 	set  bool
+	more []string
 }
 
 func (t *jsonText) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	var err error
+	var (
+		s   string
+		err error
+	)
 	switch dec.PeekKind() {
 	case 'n':
 		_, err = dec.ReadToken()
-		*t = jsonText{}
+		return err
 	case '"':
-		t.text, err = readString(dec)
-		t.set = true
+		s, err = readString(dec)
 	default:
-		t.text, err = readCompact(dec)
-		t.set = true
+		s, err = readCompact(dec)
+	}
+	if t.set {
+		t.more = append(t.more, s)
+	} else {
+		t.text, t.set = s, true
 	}
 	return err
+}
+
+// A body may carry a member twice, or under names that differ only in letter case, which
+// jsonscan.DecodeOptions match to the same field. Readers do not agree on which value counts: of the
+// providers scripts/differential measured, Anthropic keeps the last and OpenAI's Responses refuses
+// the body, encoding/json keeps the last whatever its case, other parsers the first. The content a
+// reader reads must be on record whichever reader it is, so a member that carries content keeps
+// every value it is given: text joined (allText), parts and messages appended, a call's input
+// repeated as a call of its own. A member sent once decodes as before, at no extra cost.
+
+// allText is a text member that keeps every value it is given, joined by newlines (String);
+// empty values add nothing, as appendText drops empty text. The values are kept apart until they
+// are read, so a body repeating the member n times decodes in time proportional to its size:
+// joining each value onto the text so far copied all of it every time, which made decoding
+// quadratic in the number of repeats.
+type allText struct {
+	first string
+	more  []string
+}
+
+func (t *allText) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	s, err := readString(dec)
+	t.add(s)
+	return err
+}
+
+// add keeps the member's next value.
+func (t *allText) add(s string) {
+	switch {
+	case s == "":
+	case t.first == "":
+		t.first = s
+	default:
+		t.more = append(t.more, s)
+	}
+}
+
+// String is every value, joined by newlines.
+func (t allText) String() string {
+	if len(t.more) == 0 {
+		return t.first
+	}
+	n := len(t.first) + len(t.more)
+	for _, s := range t.more {
+		n += len(s)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	b.WriteString(t.first)
+	for _, s := range t.more {
+		b.WriteByte('\n')
+		b.WriteString(s)
+	}
+	return b.String()
+}
+
+// empty reports that the member had no text.
+func (t allText) empty() bool { return t.first == "" }
+
+// equal reports that two members have the same text.
+func (t allText) equal(u allText) bool {
+	if len(t.more) == 0 && len(u.more) == 0 {
+		return t.first == u.first
+	}
+	return t.String() == u.String()
+}
+
+// joinParts appends more to parts. The first value is kept as given and later ones are appended
+// to it in place, so a member repeated n times costs O(n) instead of copying every earlier value
+// each time. That is safe because every value given first is either decoded for this request or
+// a memoized value (skimInput.member) that memberValue clipped, which the first append copies;
+// and the accumulator is not read until the object holding the member has been decoded.
+func joinParts[T any](parts, more []T) []T {
+	if len(parts) == 0 {
+		return more
+	}
+	return append(parts, more...)
+}
+
+// joinInventory adds the elided volume of a message array sent again.
+func joinInventory(inv, more llm.Inventory) llm.Inventory {
+	if inv == nil {
+		return more
+	}
+	inv.AddInventory(more)
+	return inv
+}
+
+// exactOptions decode a stream event as the SDKs that reassemble streams read one (Python's and
+// TypeScript's JSON, Rust's serde): member names match exactly and a repeated member's last
+// value wins, so that a delta's text joins the text around it as it does in the client. What
+// jsonscan.DecodeOptions read differently in the same event (a name in another letter case, an earlier
+// value) is recorded beside the reply, not spliced into it (see the stream decoders). They
+// carry no unmarshalers: with any set, json/v2 looks each decoded field's type up in a
+// sync.Map, which cost short streams several percent; event types whose fields are plain
+// strings take them.
+var exactOptions = json.JoinOptions(jsonscan.DecodeOptions, json.MatchCaseInsensitiveNames(false))
+
+// streamOptions are exactOptions for event types whose fields keep every value of a repeated
+// member under jsonscan.DecodeOptions (allText, chatContent, chatToolCalls, jsonText): each value
+// replaces the last instead. Only events a fast path leaves to the decoder pay for them.
+var streamOptions = json.JoinOptions(exactOptions,
+	json.WithUnmarshalers(json.JoinUnmarshalers(
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, t *allText) error {
+			s, err := readString(dec)
+			*t = allText{first: s}
+			return err
+		}),
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, c *chatContent) error {
+			*c = nil
+			return c.UnmarshalJSONFrom(dec)
+		}),
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, c *chatToolCalls) error {
+			*c = nil
+			return c.UnmarshalJSONFrom(dec)
+		}),
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, t *jsonText) error {
+			*t = jsonText{}
+			return t.UnmarshalJSONFrom(dec)
+		}),
+	)))
+
+func unmarshalStream(b []byte, v any) error { return json.Unmarshal(b, v, streamOptions) }
+
+func unmarshalExact(b []byte, v any) error { return json.Unmarshal(b, v, exactOptions) }
+
+// sameParts reports that two decodings of a value hold the same parts.
+func sameParts(a, b []llm.Part) bool {
+	return slices.EqualFunc(a, b, func(x, y llm.Part) bool {
+		switch {
+		case x.Kind != y.Kind || x.Text != y.Text:
+			return false
+		case (x.Media == nil) != (y.Media == nil) || x.Media != nil && *x.Media != *y.Media:
+			return false
+		case (x.Call == nil) != (y.Call == nil) || x.Call != nil && *x.Call != *y.Call:
+			return false
+		case (x.Result == nil) != (y.Result == nil):
+			return false
+		}
+		return x.Result == nil || x.Result.CallID == y.Result.CallID && x.Result.IsError == y.Result.IsError &&
+			sameParts(x.Result.Parts, y.Result.Parts)
+	})
 }
 
 // formatFields decodes the response-shaping fields of a request. They are listed in the order

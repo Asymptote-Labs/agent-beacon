@@ -32,6 +32,8 @@ type fakeForwarder struct {
 	loadErr   error
 	writeErr  error
 	onLoad    func()
+	// onUnload runs on every stop, as a graceful stop's effects do.
+	onUnload func()
 }
 
 func (f *fakeForwarder) Supported() bool           { return f.supported }
@@ -60,7 +62,13 @@ func (f *fakeForwarder) Load() error {
 	}
 	return f.loadErr
 }
-func (f *fakeForwarder) Unload() error { f.unloads++; return nil }
+func (f *fakeForwarder) Unload() error {
+	f.unloads++
+	if f.onUnload != nil {
+		f.onUnload()
+	}
+	return nil
+}
 func (f *fakeForwarder) RemoveUnits() {
 	f.removed++
 	if f.unitPath != "" {
@@ -86,6 +94,11 @@ type fakeVectorSpec struct {
 }
 
 func TestMain(m *testing.M) {
+	// Connect reports its backfill to the ingest host the fake enrollment names; tests that check
+	// the report record it themselves.
+	sendBackfillReport = func(context.Context, bool, string, BackfillReport) {}
+	// A fake forwarder sends nothing while it runs; tests that drive a real one set their own wait.
+	legacyDrainWait = 0
 	run := runCommandOutput
 	runCommandOutput = func(bin string, args ...string) ([]byte, error) {
 		if spec, ok := readFakeVector(bin); ok {
@@ -192,7 +205,7 @@ func TestConnectWritesSecretsConfigUnitAndEnrollmentInOrder(t *testing.T) {
 	}
 
 	dir := Dir(true)
-	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+	if info, err := os.Stat(dir); err != nil || (testenv.HasPOSIXFileModes() && info.Mode().Perm() != 0o700) {
 		t.Fatalf("asymptote dir mode: %v %v", info, err)
 	}
 	for name, mode := range map[string]os.FileMode{SecretsFileName: 0o600, EnrollmentFileName: 0o600, VectorConfigName: 0o644} {
@@ -200,11 +213,11 @@ func TestConnectWritesSecretsConfigUnitAndEnrollmentInOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if info.Mode().Perm() != mode {
+		if testenv.HasPOSIXFileModes() && info.Mode().Perm() != mode {
 			t.Fatalf("%s mode = %o, want %o", name, info.Mode().Perm(), mode)
 		}
 	}
-	if info, err := os.Stat(DataDir(true)); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+	if info, err := os.Stat(DataDir(true)); err != nil || !info.IsDir() || (testenv.HasPOSIXFileModes() && info.Mode().Perm() != 0o700) {
 		t.Fatalf("data dir: %v %v", info, err)
 	}
 
@@ -663,36 +676,6 @@ func TestLoopbackIngestURLIsAcceptedEndToEnd(t *testing.T) {
 	}
 }
 
-func TestConnectClearsBufferOnPrivacyModeChange(t *testing.T) {
-	home := t.TempDir()
-	testenv.SetHome(t, home)
-	isolateVectorDiscovery(t)
-	fd := newFakeDashboard(t)
-	fwd := &fakeForwarder{supported: true}
-	vector := fakeVector(t, "0.56.0", 0)
-
-	opts := connectOptions(t, fd, fwd, vector)
-	if _, err := Connect(context.Background(), opts); err != nil {
-		t.Fatal(err)
-	}
-	sentinel := filepath.Join(DataDir(true), "buffered-event")
-	if err := os.WriteFile(sentinel, []byte("old-standard-data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	opts2 := connectOptions(t, fd, fwd, vector)
-	opts2.PrivacyMode = "metadata-only"
-	if _, err := Connect(context.Background(), opts2); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
-		t.Fatal("switching to metadata-only must clear the buffer directory")
-	}
-	if _, err := os.Stat(DataDir(true)); os.IsNotExist(err) {
-		t.Fatal("data directory must be recreated after clearing")
-	}
-}
-
 func TestConnectRejectedConfigOnPrivacyChangeRotatesNoKeyAndKeepsForwarderRunning(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
@@ -758,7 +741,11 @@ func TestConnectRejectedConfigOnPrivacyChangeRotatesNoKeyAndKeepsForwarderRunnin
 	}
 }
 
-func TestConnectPreservesBufferWhenPrivacyModeUnchanged(t *testing.T) {
+// A re-connect goes on with the same connection whatever it changes about what is forwarded: the
+// forwarder's checkpoints are kept, so it resumes where Beacon Cloud last confirmed and writes
+// whatever it has not sent yet as configured now. Nothing shaped under the previous settings waits
+// on disk to be sent.
+func TestReconnectKeepsTheForwardersPositionWhateverItChanges(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	isolateVectorDiscovery(t)
@@ -770,17 +757,32 @@ func TestConnectPreservesBufferWhenPrivacyModeUnchanged(t *testing.T) {
 	if _, err := Connect(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
-	sentinel := filepath.Join(DataDir(true), "buffered-event")
-	if err := os.WriteFile(sentinel, []byte("in-flight-data"), 0o600); err != nil {
+	sentinel := filepath.Join(DataDir(true), runtimeSourceID, "checkpoints.json")
+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
 		t.Fatal(err)
 	}
-
-	opts2 := connectOptions(t, fd, fwd, vector)
-	if _, err := Connect(context.Background(), opts2); err != nil {
+	if err := os.WriteFile(sentinel, []byte(`{"version":"1","checkpoints":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(sentinel); err != nil {
-		t.Fatal("re-connect with the same privacy mode must not clear the buffer")
+	for _, change := range []func(*ConnectOptions){
+		func(o *ConnectOptions) {},
+		func(o *ConnectOptions) { o.PrivacyMode = "metadata-only" },
+		func(o *ConnectOptions) { o.PrivacyMode, o.MetadataHash = "metadata-only", "keyed" },
+		func(o *ConnectOptions) { o.PrivacyMode, o.MetadataHash = "metadata-only", "omit" },
+		func(o *ConnectOptions) { o.PrivacyMode = "standard" },
+	} {
+		again := connectOptions(t, fd, fwd, vector)
+		again.LogPath = opts.LogPath
+		change(&again)
+		if _, err := Connect(context.Background(), again); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(sentinel); err != nil || string(data) != `{"version":"1","checkpoints":[]}` {
+			t.Fatalf("a re-connect (%s, %s) replaced the forwarder's checkpoints: %q %v", again.PrivacyMode, again.MetadataHash, data, err)
+		}
+	}
+	if fwd.unloads != 0 {
+		t.Fatalf("a re-connect stopped the forwarder %d time(s) instead of restarting it", fwd.unloads)
 	}
 }
 
@@ -838,7 +840,7 @@ func TestConnectWithRealVectorOnAFreshMachine(t *testing.T) {
 	if _, err := Connect(context.Background(), opts); err != nil {
 		t.Fatalf("switch to metadata-only: %v", err)
 	}
-	if fwd.loads != 2 || fwd.unloads != 1 {
+	if fwd.loads != 2 || fwd.unloads != 0 {
 		t.Fatalf("loads=%d unloads=%d", fwd.loads, fwd.unloads)
 	}
 }

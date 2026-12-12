@@ -30,6 +30,7 @@
   <a href="https://trendshift.io/repositories/30512?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-30512" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/30512" alt="Asymptote-Labs%2Fagent-beacon | Trendshift" width="250" height="55" /></a>
   <a href="https://www.producthunt.com/products/asymptotelabs?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-beacon-sh" target="_blank" rel="noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=dark&period=daily&t=1793685827673" /><source media="(prefers-color-scheme: light)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=daily&t=1793685827673" /><img alt="beacon.sh - Open-source self-improving memory for AI coding agents | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=daily&t=1793685827673" /></picture></a>
   <a href="https://www.producthunt.com/products/asymptotelabs?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-beacon-sh" target="_blank" rel="noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=dark&period=weekly&t=1794218691353" /><source media="(prefers-color-scheme: light)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=weekly&t=1794218691353" /><img alt="beacon.sh - Open-source self-improving memory for AI coding agents | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=weekly&t=1794218691353" /></picture></a>
+  <a href="https://www.producthunt.com/products/asymptotelabs/launches/beacon-sh?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-beacon-sh" target="_blank" rel="noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=dark&period=monthly&t=1796122323589" /><source media="(prefers-color-scheme: light)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=monthly&t=1796122323589" /><img alt="beacon.sh - Open-source self-improving memory for AI coding agents | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=monthly&t=1796122323589" /></picture></a>
 </p>
 
 ⭐ *Help us reach more developers and grow the Beacon community. Star this repo!*
@@ -314,25 +315,32 @@ Beacon supports local agents, browser agents, cloud agents, CI workflows, and ag
 
 | Runtime | Collection | Session | Prompt | Tool | Command | File | Approval | MCP | Tokens | Skills |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Amp | Plugin | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ skills CLI |
 | Antigravity CLI | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ | ✅ skills CLI |
+| Auggie CLI | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | – |
 | Claude Code | OTLP + hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ Plugin |
 | Claude Cowork | OTLP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ Plugin |
 | Cline | Plugin + poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ `.cline/skills` |
 | Codex CLI | OTLP + hooks + poll | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ | ✅ Plugin |
 | Codex Desktop | OTLP | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ | ✅ Plugin |
+| Cortex Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ `~/.claude/skills` |
+| Crush | Hooks | ✅ | – | ✅ | ✅ | ✅ | ✅ | ✅ | – | – |
 | Cursor | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ Plugin |
 | DeepSeek Harness | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ `.agents/skills` |
 | Devin CLI | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ Plugin |
-| Devin Desktop | Hooks | – | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ via Devin CLI |
+| Devin Desktop | Hooks (Devin Local through Devin CLI hooks) | – | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ via Devin CLI |
 | Factory Droid | OTLP + hooks + poll | ✅ | ✅ | ✅ | – | ✅ | ✅ | – | – | ✅ Plugin |
 | fx (Vercel Labs) | Poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ `/skills install` |
 | Gemini CLI | OTLP | – | ✅ | ✅ | – | ✅ | ✅ | ✅ | – | ✅ `gemini skills install` |
 | GitHub Copilot CLI | OTLP + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ Plugin |
-| goose | Adapter only; manual hooks/OTLP | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ skills CLI |
+| goose | Hooks + manual OTLP | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ skills CLI |
 | Grok Build | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ Plugin |
 | Hermes Agent | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ `hermes skills install` |
+| Junie CLI | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | – |
+| Kilo Code | Plugin + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – |
 | Kimi Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ Plugin |
 | Kiro | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ Power |
+| Mistral Vibe | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | – |
 | Muse Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ `.agents/skills` |
 | Oh My Pi | Extension | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ Plugin |
 | OpenClaw Gateway | Plugin + OTLP + poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ~ | ✅ Plugin |
@@ -343,10 +351,12 @@ Beacon supports local agents, browser agents, cloud agents, CI workflows, and ag
 | Qwen Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ Plugin |
 | Senpi | Extension | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ | ✅ `.agents/skills` |
 | VS Code | OTLP + hooks | ✅ | ✅ | ✅ | ~ | ~ | – | ~ | – | ✅ Plugin |
+| Warp | Poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | – |
+| Zed Agent | Poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ | – |
 
 **Skills** shows how to install [Beacon Skills](https://docs.beacon.sh/concepts/beacon-skills), the Agent Skills that recall and distill project memory from these traces. Every runtime above loads Agent Skills:
 
-- **Plugin**: install the `beacon` plugin from this repository's marketplace, for example `/plugin marketplace add asymptote-labs/agent-beacon` in Claude Code.
+- **Plugin**: install the `beacon` plugin from this repository's marketplace (`.agents/plugins/marketplace.json`, plus Claude/Cursor overlays). For example `/plugin marketplace add asymptote-labs/agent-beacon` then `/plugin install beacon@beacon` in Claude Code, or `codex plugin marketplace add asymptote-labs/agent-beacon` then `codex plugin add beacon@beacon` in Codex.
 - **Package** (Pi, Prime Agent): `pi install git:github.com/asymptote-labs/agent-beacon`.
 - **Power** (Kiro): import `https://github.com/asymptote-labs/agent-beacon/tree/main/agent-skills` from the Powers panel.
 - **skills CLI**: `npx skills add asymptote-labs/agent-beacon`, optionally with `-a <agent>`.
@@ -360,6 +370,10 @@ The [Beacon Skills page](https://docs.beacon.sh/concepts/beacon-skills#install) 
 | --- | --- | --- | --- | --- | --- |
 | Claude.ai | Chromium + Firefox extension → local OTLP | ✅ | ✅ | ✅ | ~ |
 | ChatGPT | Chromium + Firefox extension → local OTLP | ✅ | ✅ | ✅ | – |
+| Perplexity | Chromium + Firefox extension → local OTLP | ✅ | ✅ | ✅ | – |
+| Gemini | Chromium + Firefox extension → local OTLP | ✅ | ✅ | – | – |
+| Claude and ChatGPT desktop, Claude.ai and ChatGPT web (macOS and Windows, beta) | [`beacon-netd`](https://docs.beacon.sh/runtimes/network-proxy) network proxy → local log | ✅ | ✅ | ✅ | – |
+| Granola questions about a meeting (macOS and Windows, beta, opt-in) | [`beacon-netd`](https://docs.beacon.sh/runtimes/network-proxy) network proxy → local log | ✅ | ✅ | – | – |
 
 ### Cloud Agents
 
@@ -367,7 +381,7 @@ The [Beacon Skills page](https://docs.beacon.sh/concepts/beacon-skills#install) 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code Cloud Agents | Sandbox hooks → GCS or S3 | ✅ | ✅ | ✅ | ✅ | ✅ | – |
 | Cursor Cloud Agents | Sandbox hooks → GCS or S3 | – | ✅ | ✅ | ✅ | ✅ | – |
-| Devin Cloud Agents | API poll → GCS | ✅ | ✅ | – | – | – | ✅ |
+| Devin Cloud Agents | Plugin hooks or API poll → GCS / S3 / Beacon Cloud | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | CI jobs | `beacon ci exec` → temporary local collector | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ### SDK Instrumentation
@@ -411,6 +425,8 @@ You can also forward the same normalized session history into infrastructure you
 | Customer-managed pipelines | Log aggregation | Forward directly from local Beacon JSONL |
 | AWS S3 | Object storage | Vector, CI upload, or cloud-agent snapshots |
 | Google Cloud Storage | Object storage | Vector, CI upload, or cloud-agent snapshots |
+
+Separately from your agents' telemetry, the `beacon` CLI sends a few product usage events (never prompts, code, file paths or session content), off by default for system-mode and root runs. `BEACON_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off. See [CLI telemetry](https://docs.beacon.sh/cli/telemetry).
 
 ---
 

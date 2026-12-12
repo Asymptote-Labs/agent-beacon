@@ -6,6 +6,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pisession"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverPi reports whether Pi (pi.dev) is present and whether Beacon is observing it.
@@ -15,7 +16,7 @@ import (
 // local collector. Its documented observation surface is the TypeScript extension API, so what
 // Beacon installs is one extension file, and what this function reports is the state of that file.
 func DiscoverPi() Harness {
-	h := Harness{Name: "pi_cli", DisplayName: "Pi", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessPiCLI, "plugin")
 	detectExecutable(&h, "pi")
 
 	// A missing home directory leaves the config path empty rather than resolving to a relative
@@ -36,7 +37,7 @@ func DiscoverPi() Harness {
 	// opencode, Cursor and Hermes probes make for the same reason.
 	if !h.Detected {
 		if home, err := os.UserHomeDir(); err == nil {
-			if agentDir, err := pisession.AgentDir(home); err == nil && dirExists(agentDir) {
+			if agentDir, err := pisession.Runtime.AgentDir(home); err == nil && dirExists(agentDir) {
 				h.Detected = true
 			}
 		}

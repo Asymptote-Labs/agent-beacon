@@ -1,0 +1,51 @@
+{
+  "version": "0.3.0",
+  "title": "Rename the config loader",
+  "model": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+  "request_token_usage": {
+    "u1": {
+      "input_tokens": 1000,
+      "output_tokens": 200,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0
+    },
+    "u2": {
+      "input_tokens": 1500,
+      "output_tokens": 300,
+      "cache_creation_input_tokens": 100,
+      "cache_read_input_tokens": 500
+    }
+  },
+  "cumulative_token_usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0
+  },
+  "messages": [
+    {
+      "User": {
+        "id": "u1",
+        "content": [{ "Text": "Rename loadConfig to readConfig" }]
+      }
+    },
+    {
+      "Agent": {
+        "content": [{ "Text": "Renamed it." }],
+        "tool_results": {}
+      }
+    },
+    {
+      "User": {
+        "id": "u2",
+        "content": [{ "Text": "Now update the callers" }]
+      }
+    },
+    {
+      "Agent": {
+        "content": [{ "Text": "Updated the callers." }],
+        "tool_results": {}
+      }
+    }
+  ]
+}

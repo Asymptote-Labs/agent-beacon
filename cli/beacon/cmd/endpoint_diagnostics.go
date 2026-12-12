@@ -19,8 +19,10 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/dshsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
@@ -29,10 +31,12 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/openclaw"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -167,7 +171,7 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	dshDetected := false
 	for _, h := range status.Harnesses {
 		checks = append(checks, harnessCheck(h, status.LogPath, status.RuntimeLog.EffectiveUserMode))
-		if h.Detected && h.Name == "codex_cli" {
+		if h.Detected && h.Name == asymptoteobserve.HarnessCodexCLI {
 			codexDetected = true
 		}
 		if h.Detected && h.Name == dshsession.Harness {
@@ -194,6 +198,12 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if check, ok := gitHookBudgetCheck(status.LogPath, generatedAt); ok {
 		checks = append(checks, check)
 	}
+	if check, ok := metadataHashKeyCheck(status.RuntimeLog.EffectiveUserMode); ok {
+		checks = append(checks, check)
+	}
+	if status.Netd != nil {
+		checks = append(checks, netdCheck(*status.Netd))
+	}
 	var spoolRoots []string
 	if cfg, err := endpointconfig.Load(status.RuntimeLog.EffectiveUserMode); err == nil {
 		spoolRoots = cfg.WorkspaceSpoolRoots
@@ -216,6 +226,7 @@ func printDoctorResult(result doctorResult) error {
 	fmt.Printf("Beacon endpoint doctor: %s\n", result.Status)
 	printDoctorChecks(result.Checks, diagnostics.StatusFail)
 	printDoctorChecks(result.Checks, diagnostics.StatusWarn)
+	printDoctorChecks(result.Checks, diagnostics.StatusUnknown)
 	if len(result.Fixes) > 0 {
 		fmt.Println("Applied fixes:")
 		for _, fix := range result.Fixes {
@@ -519,10 +530,36 @@ func runEndpointInventoryHeartbeat(cmd *cobra.Command, args []string) error {
 		scope = systemHeartbeatScope()
 	}
 	result, err := writeInventoryHeartbeat(cfg, settings, endpointOpts.inventoryHeartbeatForce, trigger, scope)
+	if endpointOpts.inventoryScheduled {
+		// The inventory job is on by default and runs as the user, so it is where a local-only
+		// endpoint's live sessions are counted.
+		recordLiveTraces(cfg.LogPath, cfg.UserMode)
+		switchLegacyForwarder(cfg.UserMode)
+	}
 	if endpointOpts.jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 	}
 	return err
+}
+
+// switchLegacyForwarder finishes, from the scheduled inventory job, an upgrade that left the Beacon
+// Cloud forwarder on an earlier version's config because stopping it left events queued in its
+// disk buffer (uploads were failing then). The reconcile it runs does what the upgrade did: waits
+// for the queue while the forwarder runs, stops it and switches it over if nothing is left, and
+// otherwise starts it again on its config. It costs a stat on every other endpoint, and nothing
+// once the forwarder has switched.
+func switchLegacyForwarder(userMode bool) {
+	if !asymptote.Connected(userMode) || !asymptote.LegacyForwarderRunning(userMode) {
+		return
+	}
+	result, err := asymptote.ReconcileForwarder(asymptote.ReconcileOptions{UserMode: userMode})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not switch the Beacon Cloud forwarder over: %v\n", err)
+		return
+	}
+	if msg := result.Message(); msg != "" {
+		fmt.Fprintln(os.Stderr, msg)
+	}
 }
 
 // systemHeartbeatScope resolves the console user a system-mode heartbeat should inventory. A
@@ -648,28 +685,7 @@ func writeInventoryHeartbeat(cfg endpointconfig.Config, settings endpointconfig.
 }
 
 func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointconfig.InventorySettings, result endpointinventory.Result, trigger, digest, previousDigest string, writeSnapshot bool) (inventoryHeartbeatWriteResult, error) {
-	counts := endpointinventory.CountsFor(result)
-	inventoryMeta := map[string]interface{}{
-		"generated_at":             result.GeneratedAt,
-		"runtimes":                 settings.Runtimes,
-		"trigger":                  trigger,
-		"snapshot_digest":          digest,
-		"previous_snapshot_digest": previousDigest,
-		"counts":                   counts,
-		// Metadata only (mode and hashes). It is what distinguishes a liveness heartbeat written
-		// with nobody at the console from one for an unchanged inventory.
-		"user_scope": result.UserScope,
-	}
-	if edition := version.ReportedEdition(); edition != "" {
-		inventoryMeta["edition"] = edition
-	}
-	if previousDigest == "" {
-		inventoryMeta["change_reason"] = "initial"
-	} else if previousDigest != digest {
-		inventoryMeta["change_reason"] = "changed"
-	} else {
-		inventoryMeta["change_reason"] = "unchanged"
-	}
+	run := endpointinventory.Run{Runtimes: settings.Runtimes, Trigger: trigger, Digest: digest, PreviousDigest: previousDigest, Edition: version.ReportedEdition()}
 	heartbeat := schema.NewEvent(schema.NewEventOptions{
 		Action:       "inventory.heartbeat",
 		Category:     "inventory",
@@ -678,7 +694,7 @@ func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointco
 		Harness:      schema.HarnessInfo{Name: "endpoint"},
 		Message:      "Agent configuration inventory heartbeat observed",
 	})
-	heartbeat.Raw = map[string]interface{}{"inventory": inventoryMeta}
+	heartbeat.Raw = map[string]interface{}{"inventory": endpointinventory.HeartbeatRaw(result, run)}
 	inventoryLogPath := endpointinventory.LogPath(cfg.LogPath, cfg.UserMode)
 	if _, err := writer.AppendEvent(heartbeat, writer.Options{Path: inventoryLogPath, UserMode: cfg.UserMode}); err != nil {
 		return inventoryHeartbeatWriteResult{SnapshotDigest: digest, PreviousDigest: previousDigest}, err
@@ -695,28 +711,7 @@ func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointco
 		Harness:      schema.HarnessInfo{Name: "endpoint"},
 		Message:      "Agent configuration inventory snapshot observed",
 	})
-	// The scanner has already redacted what it captures and cut file contents to max_content_bytes;
-	// an MCP server definition, whose keys come from the user's config, had the field-name and flag
-	// rules applied (inventory.redactStructured). CleanValue redacts every string in them again and
-	// leaves our own field names such as env_keys, a list of variable names, as they are. Its limit
-	// is max_content_bytes, so captured contents are not cut again, but never below the raw-field
-	// limit the event writer applies to other raw strings, so a small max_content_bytes does not cut
-	// paths, names and hashes.
-	contentLimit := max(endpointinventory.ContentLimit(settings.MaxContentBytes), asymptoteobserve.DefaultRawStringLimit)
-	snapshot.Raw = map[string]interface{}{
-		"inventory": map[string]interface{}{
-			"generated_at":             result.GeneratedAt,
-			"runtimes":                 settings.Runtimes,
-			"trigger":                  trigger,
-			"snapshot_digest":          digest,
-			"previous_snapshot_digest": previousDigest,
-			"counts":                   counts,
-			"user_scope":               result.UserScope,
-			"configs":                  asymptoteobserve.CleanValue(existingInventoryConfigs(result.Configs), contentLimit),
-			"mcp_servers":              asymptoteobserve.CleanValue(result.MCPServers, contentLimit),
-			"skills":                   asymptoteobserve.CleanValue(existingInventorySkills(result.Skills), contentLimit),
-		},
-	}
+	snapshot.Raw = map[string]interface{}{"inventory": endpointinventory.SnapshotRaw(result, run, settings.MaxContentBytes)}
 	if _, err := writer.AppendEvent(snapshot, writer.Options{Path: inventoryLogPath, UserMode: cfg.UserMode}); err != nil {
 		return out, err
 	}
@@ -724,34 +719,8 @@ func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointco
 	return out, nil
 }
 
-func existingInventoryConfigs(configs []endpointinventory.Config) []endpointinventory.Config {
-	out := make([]endpointinventory.Config, 0, len(configs))
-	for _, config := range configs {
-		if config.Exists {
-			out = append(out, config)
-		}
-	}
-	return out
-}
-
-func existingInventorySkills(skills []endpointinventory.Skill) []endpointinventory.Skill {
-	out := make([]endpointinventory.Skill, 0, len(skills))
-	for _, skill := range skills {
-		if skill.Exists {
-			out = append(out, skill)
-		}
-	}
-	return out
-}
-
 func filterInventoryResult(result endpointinventory.Result, runtimes []string) endpointinventory.Result {
-	allowed := map[string]bool{}
-	for _, runtime := range runtimes {
-		runtime = strings.TrimSpace(runtime)
-		if runtime != "" {
-			allowed[runtime] = true
-		}
-	}
+	allowed := endpointinventory.RuntimeSet(runtimes)
 	if len(allowed) == 0 {
 		return result
 	}
@@ -841,7 +810,7 @@ func runEndpointBundleDiagnostics(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if endpointOpts.includeEventSummaries || endpointOpts.includeRawEvents {
-		if err := writeEventBundleFiles(out, cfg.LogPath, endpointOpts.includeRawEvents); err != nil {
+		if err := writeEventBundleFiles(out, cfg.LogPath, endpointOpts.includeRawEvents, bundleLineHash()); err != nil {
 			return err
 		}
 	}
@@ -986,8 +955,9 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 }
 
 // plannedScheduledJob is the plan's line for one scheduled job, and whether the install will start
-// it. An install skips a job on a host with no scheduler for it (Windows, or a supervised collector
-// in a container or under WSL) and says why, so the plan says the same. It used to name a launchd
+// it. An install skips a job on a host with no scheduler for it (a supervised collector in a
+// container or under WSL) and says why, so the plan says the same; on Windows the target is the
+// Task Scheduler definition Beacon registers. It used to name a launchd
 // plist under ~/Library/LaunchAgents there, and a step that started the job, neither of which the
 // install does.
 func plannedScheduledJob(job service.ScheduledJob, name string) (plannedAction, bool) {
@@ -1046,10 +1016,10 @@ func printPlannedAction(action plannedAction) {
 }
 
 func inventoryHookTargets() ([]string, error) {
-	if endpointOpts.inventoryHooks && !endpointOpts.allTargets && strings.TrimSpace(endpointOpts.hookHarnesses) == "" {
+	if endpointOpts.inventoryHooks || endpointOpts.allTargets {
 		return allHookTargetsForLevel(), nil
 	}
-	return hookTargets()
+	return canonicalHookTargets([]string{"claude", "codex", "cursor"})
 }
 
 func hookTargets() ([]string, error) {
@@ -1059,38 +1029,21 @@ func hookTargets() ([]string, error) {
 	return canonicalHookTargets(splitCSV(endpointOpts.hookHarnesses))
 }
 
-// userScopeOnlyHookTargets are the targets whose installers refuse LevelProject outright, because
-// the runtime registers hooks only from a user-level config: Hermes has no project config at all,
-// Muse's project .muse/hooks.json is ignored by the shipping build, and DeepSeek Harness composes
-// its plugin tree from the Harness home, so there is nowhere in a repository to mount a hook
-// bridge from.
-//
-// They are filtered out of the project-level --all list rather than left in to fail. Install and
-// uninstall both return on the first target error, so one refusing target does not just report
-// itself -- it aborts the sweep and silently skips every target after it in the list.
-var userScopeOnlyHookTargets = map[string]bool{
-	"hermes": true,
-	"muse":   true,
-	"dsh":    true,
-	// Kimi Code reads one user-level config.toml and has no project-level config mechanism at
-	// all: its project-local .kimi-code directory holds a workspace override and an MCP server
-	// list, neither of which can register a hook.
-	"kimi": true,
-}
-
+// allHookTargetsForLevel is every hook target, less those whose installers refuse project scope
+// when the level is project. They are filtered out of the project-level --all list rather than
+// left in to fail: install and uninstall both return on the first target error, so one refusing
+// target does not just report itself -- it aborts the sweep and silently skips every target after
+// it in the list.
 func allHookTargetsForLevel() []string {
-	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "openhands", "kiro", "kimi", "dsh", "cline", "pi", "omp", "prime", "omo", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
-	if endpointOpts.hookLevel != "project" {
-		return all
-	}
-	filtered := all[:0:0]
-	for _, t := range all {
-		if userScopeOnlyHookTargets[t] {
+	project := endpointOpts.hookLevel == "project"
+	all := []string{}
+	for _, target := range endpointhooks.Targets() {
+		if project && target.UserScopeOnly {
 			continue
 		}
-		filtered = append(filtered, t)
+		all = append(all, target.Name)
 	}
-	return filtered
+	return all
 }
 
 func hookStatuses(targets []string) map[string]hookTargetResult {
@@ -1105,95 +1058,14 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		return statuses
 	}
 	for _, name := range canonical {
-		switch strings.TrimSpace(name) {
-		case "antigravity":
-			status := endpointhooks.AntigravityHookStatus(endpointhooks.AntigravityOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			result := hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
-			// Installed stays true for a legacy block so repair rewrites it, but Antigravity does
-			// not run it, so it must not read as configured.
-			if status.NeedsReinstall {
-				result.Status = "needs_reinstall"
-			}
-			statuses[name] = result
-		case "cursor":
-			status := endpointhooks.CursorHookStatus(endpointhooks.CursorOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksJSONPath, Raw: status}
-		case "claude":
-			status := endpointhooks.ClaudeHookStatus(endpointhooks.ClaudeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
-		case "codex":
-			status := endpointhooks.CodexHookStatus(endpointhooks.CodexOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "vscode":
-			status := endpointhooks.VSCodeHookStatus(endpointhooks.VSCodeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "factory":
-			status := endpointhooks.FactoryHookStatus(endpointhooks.FactoryOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
-		case "opencode":
-			status := endpointhooks.OpenCodeHookStatus(endpointhooks.OpenCodeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
-		case "cline":
-			status := endpointhooks.ClineHookStatus(endpointhooks.ClineOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
-		case "pi":
-			status := endpointhooks.PiHookStatus(endpointhooks.PiOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
-		case "omp":
-			status := endpointhooks.OmpHookStatus(endpointhooks.OmpOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
-		case "prime":
-			status := endpointhooks.PrimeHookStatus(endpointhooks.PrimeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
-		case "omo":
-			status := endpointhooks.OmoHookStatus(endpointhooks.OmoOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
-		case "openclaw":
-			status := endpointhooks.OpenClawHookStatus(endpointhooks.OpenClawOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
-		case "grok":
-			status := endpointhooks.GrokHookStatus(endpointhooks.GrokOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "openhands":
-			status := endpointhooks.OpenHandsHookStatus(endpointhooks.OpenHandsOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "dsh":
-			status := endpointhooks.DshHookStatus(endpointhooks.DshOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			// Path is the hooks file, which is the one a person would open. The patch file that
-			// mounts the bridge at it rides along in Raw, where the JSON output keeps it -- this
-			// struct carries one path and the install has two.
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "kimi":
-			status := endpointhooks.KimiHookStatus(endpointhooks.KimiOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "kiro":
-			status := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "muse":
-			status := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "qwen":
-			status := endpointhooks.QwenHookStatus(endpointhooks.QwenOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
-		case "hermes":
-			status := endpointhooks.HermesHookStatus(endpointhooks.HermesOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
-		case "devin-cli":
-			status := endpointhooks.DevinHookStatus(endpointhooks.DevinOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses["devin-cli"] = hookTargetResult{Target: "devin-cli", Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
-		case "devin-desktop":
-			status := endpointhooks.DevinDesktopHookStatus(endpointhooks.DevinDesktopOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses["devin-desktop"] = hookTargetResult{Target: "devin-desktop", Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
+		target, ok := endpointhooks.LookupTarget(name)
+		if !ok {
+			continue
 		}
+		status := target.Status(hookTargetOptions(cfg))
+		statuses[name] = hookTargetResult{Target: name, Status: status.State(), Installed: status.Installed, Message: status.Message, Path: status.Path, Raw: status.Raw}
 	}
 	return statuses
-}
-
-func targetStatus(installed bool) string {
-	if installed {
-		return "configured"
-	}
-	return "not_installed"
 }
 
 func configValidationCheck(userMode bool) diagnostics.Check {
@@ -1235,6 +1107,16 @@ func actionableChecks(checks []diagnostics.Check, runtimeLog lifecycle.RuntimeLo
 }
 
 func actionForCheck(check diagnostics.Check, runtimeLog lifecycle.RuntimeLogSource) string {
+	// This account could not look, so nothing below applies: a chmod or --fix would act on a state
+	// nobody has seen. The one useful step is to ask again with the permission the check lacked.
+	if check.Status == diagnostics.StatusUnknown {
+		if runtimeLog.EffectiveUserMode {
+			// A user install is this account's own files, so elevating is not the remedy; a root-owned
+			// file left by an earlier sudo run is the usual cause.
+			return "check that this account owns " + check.Target + ", then run beacon endpoint doctor again"
+		}
+		return diagnostics.ElevatedCommand("beacon endpoint doctor --system")
+	}
 	switch check.Name {
 	case "config", "collector_config", "launchd_plist", "collector_health":
 		return doctorRepairCommand(runtimeLog.EffectiveUserMode)
@@ -1282,7 +1164,7 @@ func aggregateCheckStatus(checks []diagnostics.Check) string {
 		if check.Status == diagnostics.StatusFail {
 			return diagnostics.StatusFail
 		}
-		if check.Status == diagnostics.StatusWarn {
+		if check.Status == diagnostics.StatusWarn || check.Status == diagnostics.StatusUnknown {
 			out = diagnostics.StatusWarn
 		}
 	}
@@ -1303,6 +1185,9 @@ func collectorCheck(status lifecycle.Status) diagnostics.Check {
 }
 
 func serviceCheck(status lifecycle.Status) diagnostics.Check {
+	if status.Service.Unknown {
+		return diagnostics.Check{Name: "service", Status: diagnostics.StatusUnknown, Severity: diagnostics.SeverityLow, Message: status.Service.Message, Evidence: "service_state_unknown"}
+	}
 	if status.Service.Running {
 		return diagnostics.Check{Name: "service", Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: status.Service.Message, Evidence: "service_running"}
 	}
@@ -1310,6 +1195,59 @@ func serviceCheck(status lifecycle.Status) diagnostics.Check {
 		return diagnostics.Check{Name: "service", Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium, Message: status.Service.Message, Evidence: "service_loaded_not_running", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
 	}
 	return diagnostics.Check{Name: "service", Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium, Message: status.Service.Message, Evidence: "service_not_loaded", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
+}
+
+// netdCheck reports an enabled beacon-netd that has lost what it needs to record chats: its
+// service, its CA's trust, or a network service's proxy settings. Only enable can restore the trust
+// and proxy settings, since macOS asks a person to approve a trust change.
+func netdCheck(st netd.Status) diagnostics.Check {
+	check := diagnostics.Check{Name: "network_proxy", Target: netd.Label}
+	if netdGOOS() == "windows" {
+		check.Target = netd.WindowsService
+	}
+	var missing []string
+	for _, s := range st.Services {
+		if !s.Proxy {
+			missing = append(missing, s.Name)
+		}
+	}
+	switch {
+	case st.Unfinished:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_disable_unfinished"
+		check.Message = "beacon-netd is off, but its last disable could not put back every proxy setting or remove its CA's trust"
+		check.Action = netdCommand("endpoint proxy disable --system")
+	case st.PortHolder != "":
+		// Checked before answering: another program on the port answers in beacon-netd's place.
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_port_owner_mismatch"
+		check.Message = fmt.Sprintf("port %d on 127.0.0.1, where apps are sent for beacon-netd, is held by %s, not the %s service; chats are not recorded", netd.Port, st.PortHolder, netd.WindowsService)
+		check.Action = "stop " + st.PortHolder + ", then " + netdCommand("endpoint repair --system")
+	case !st.Answering || (!st.Service.Running && !st.Service.Unknown):
+		// A service manager that cannot be asked (the Windows SCM, to a shell that is not elevated)
+		// leaves the daemon answering on its port as the evidence that it runs.
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
+		check.Message = "beacon-netd is enabled but not answering; the chats it records are not recorded"
+		check.Action = netdCommand("endpoint repair --system")
+	case !st.CATrusted:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
+		check.Message = "beacon-netd's certificate authority is no longer trusted, so apps refuse it and their chats are not recorded"
+		check.Action = netdCommand("endpoint proxy enable --system")
+	case len(missing) > 0:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_proxy_settings_missing"
+		check.Message = "these network services no longer use beacon-netd, so chats over them are not recorded: " + strings.Join(missing, ", ")
+		if netdGOOS() == "windows" {
+			check.Message = "the machine-wide proxy configuration no longer uses beacon-netd, so chats are not recorded"
+		}
+		check.Action = netdCommand("endpoint proxy enable --system")
+	case st.State != nil && netd.CAExpiring(st.State.CA):
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
+		check.Message = "beacon-netd's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +
+			"; enable beacon-netd again to make a new one for the same apps"
+		check.Action = netdCommand("endpoint proxy enable --system")
+	default:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusOK, diagnostics.SeverityInfo, "netd_running"
+		check.Message = "beacon-netd is recording AI chat apps"
+	}
+	return check
 }
 
 func lastEventCheck(status lifecycle.Status) diagnostics.Check {
@@ -1358,7 +1296,7 @@ func consoleUserConfigCheck() diagnostics.Check {
 			Message: fmt.Sprintf("%s has no agent runtime pointed at this collector, so their "+
 				"sessions are not being captured (%s)", info.Username, detail),
 			Evidence: "console_user_not_configured",
-			Action:   "sudo beacon endpoint user-config repair-installed --system",
+			Action:   diagnostics.ElevatedCommand("beacon endpoint user-config repair-installed --system"),
 		}
 	}
 	return diagnostics.Check{
@@ -1500,7 +1438,7 @@ func codexTokenAttributionCheck(logPath string, effectiveUserMode bool) diagnost
 	signals := endpointintegrations.ScanCodexUsageSignals(logPath)
 	check := diagnostics.Check{
 		Name:     "codex_token_attribution",
-		Target:   "codex_cli",
+		Target:   asymptoteobserve.HarnessCodexCLI,
 		Severity: diagnostics.SeverityInfo,
 	}
 	switch {
@@ -1531,15 +1469,26 @@ func codexTokenAttributionCheck(logPath string, effectiveUserMode bool) diagnost
 func harnessAction(h harness.Harness, effectiveUserMode bool) string {
 	switch h.Capability {
 	case "hooks", "plugin":
-		return "beacon endpoint hooks install --harness " + h.Name
+		if h.Name == "goose" {
+			if h.TelemetryStatus == harness.TelemetryDisabled && strings.Contains(h.Message, "disabled in ") {
+				return "remove \"beacon-endpoint\" from disabledPlugins or re-enable it in goose config"
+			}
+			if h.TelemetryStatus == harness.TelemetryMisconfigured && strings.Contains(h.Message, "shadowed") {
+				return "remove or rename the project .agents/plugins/beacon-endpoint directory so Beacon's hooks can run"
+			}
+		}
+		return "beacon endpoint hooks install --harness " + hookInstallTarget(h.Name)
 	case "otel_env", "otel_config":
 		return doctorRepairCommand(effectiveUserMode)
 	case "admin_otel":
 		return "beacon endpoint integrations claude-cowork setup"
-	// fx has nothing to install into, so the remedy is to run a collection sweep rather than to
-	// configure the runtime. Pointing at `hooks install` here would name a command that cannot
-	// succeed for this harness.
+	// fx and Warp have nothing to install into, so the remedy is to run that runtime's collection
+	// sweep rather than to configure the runtime. Pointing at `hooks install` here would name a
+	// command that cannot succeed for these harnesses.
 	case "session_log":
+		if h.Name == harness.WarpName {
+			return "beacon endpoint warp sync"
+		}
 		return "beacon endpoint fx sync"
 	// Grok has both paths. This check only runs when neither is carrying telemetry, and the hooks
 	// are the remedy worth naming: they capture live and cover sessions still open, where a sync
@@ -1554,7 +1503,7 @@ func harnessAction(h harness.Harness, effectiveUserMode bool) string {
 			filepath.Base(h.ConfigPath) == "beacon-endpoint-hooks.json" {
 			return "see the dsh_hook_bridge check; until then run beacon endpoint dsh sync"
 		}
-		return "beacon endpoint hooks install --harness " + h.Name
+		return "beacon endpoint hooks install --harness " + hookInstallTarget(h.Name)
 	}
 	return ""
 }
@@ -1566,25 +1515,28 @@ func checkCounts(checks []diagnostics.Check) (int, int) {
 		switch check.Status {
 		case diagnostics.StatusFail:
 			failures++
-		case diagnostics.StatusWarn:
+		case diagnostics.StatusWarn, diagnostics.StatusUnknown:
 			warnings++
 		}
 	}
 	return failures, warnings
 }
 
+// doctorRepairCommand and doctorInstallCommand are the commands doctor's actions name. A system
+// endpoint's goes through diagnostics.ElevatedCommand, so Windows is told to use an elevated shell
+// rather than sudo, which it does not have.
 func doctorRepairCommand(userMode bool) string {
 	if userMode {
 		return "beacon endpoint repair --user"
 	}
-	return "sudo beacon endpoint repair --system"
+	return diagnostics.ElevatedCommand("beacon endpoint repair --system")
 }
 
 func doctorInstallCommand(userMode bool) string {
 	if userMode {
 		return "beacon endpoint install --user"
 	}
-	return "sudo beacon endpoint install --system"
+	return diagnostics.ElevatedCommand("beacon endpoint install --system")
 }
 
 type doctorFixPlan struct {
@@ -1619,8 +1571,20 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		}
 	}
 
+	repairCollector := func() {
+		mgr := service.Manager{UserMode: status.RuntimeLog.EffectiveUserMode}
+		switch {
+		case !mgr.Available():
+			addSkip(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: mgr.UnsupportedReason()})
+		case configUsable:
+			addFix(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: "recreate managed collector config and " + mgr.ResolvedKind().ServiceNoun()})
+		default:
+			addSkip(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: "skipped because endpoint config is invalid"})
+		}
+	}
 	for _, check := range result.Checks {
-		if check.Status == diagnostics.StatusOK {
+		// An unreadable path is not a damaged one, and a repair here would only fail the same way.
+		if check.Status == diagnostics.StatusOK || check.Status == diagnostics.StatusUnknown {
 			continue
 		}
 		switch check.Name {
@@ -1660,15 +1624,27 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		// repair is only available on macOS", which stopped being true when systemd support
 		// landed.
 		case "collector_config", "launchd_plist", "systemd_unit", "collector_health", "collector_reachability", "service":
-			mgr := service.Manager{UserMode: status.RuntimeLog.EffectiveUserMode}
-			switch {
-			case !mgr.Available():
-				addSkip(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: mgr.UnsupportedReason()})
-			case configUsable:
-				addFix(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: "recreate managed collector config and " + mgr.ResolvedKind().ServiceNoun()})
-			default:
-				addSkip(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: "skipped because endpoint config is invalid"})
+			repairCollector()
+		// The plan is what install and repair write beside the rules store. A collector config
+		// that gives the collector none, though the collector there takes one, was written for
+		// another binary, and repair writes it again; for a collector that does not take one,
+		// repair would write the same config, and only replacing the collector helps.
+		case "excerpt_plan":
+			switch check.Evidence {
+			case "excerpt_plan_missing", "excerpt_plan_unusable":
+				addFix(plannedAction{Action: "write_excerpt_plan", Target: check.Target, Message: "write the excerpt plan of the store's rules again"})
+			case "excerpt_plan_not_in_collector_config":
+				repairCollector()
+			case "excerpt_plan_collector_predates_excerpts":
+				addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
 			}
+		// A rule file that does not load is the operator's to fix or remove; doctor names them.
+		case "rules_store":
+			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
+		// Restoring beacon-netd's trust or proxy settings changes them for every account, which
+		// needs the consent enable asks for; doctor names the command and never runs it.
+		case "network_proxy":
+			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: "run " + check.Action})
 		case "config", "config_valid":
 			if check.Status == diagnostics.StatusFail {
 				addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: "review endpoint config or run " + doctorInstallCommand(status.RuntimeLog.EffectiveUserMode)})
@@ -1718,6 +1694,11 @@ func applyDoctorFixes(plan doctorFixPlan, status lifecycle.Status) error {
 			// The same call install makes, so a repaired endpoint and a fresh one end up with the
 			// same ACL rather than two grants that drift.
 			if err := writer.EnsureSystemLogWritable(action.Target); err != nil {
+				errs = append(errs, fmt.Errorf("%s %s: %w", action.Action, action.Target, err))
+			}
+		// What install and repair do for the plan: write it again from the store's rules.
+		case "write_excerpt_plan":
+			if _, err := detect.EnsureStore(status.RuntimeLog.EffectiveUserMode); err != nil {
 				errs = append(errs, fmt.Errorf("%s %s: %w", action.Action, action.Target, err))
 			}
 		}
@@ -1921,7 +1902,50 @@ func writeJSONFile(path string, value interface{}) error {
 	return os.WriteFile(path, append(data, '\n'), 0644)
 }
 
-func writeEventBundleFiles(out, logPath string, includeRaw bool) error {
+// metadataHashKeyCheck reports, for an endpoint whose Metadata-only forwarding writes keyed or
+// omitted hashes, the mode and whether its key is there: Vector reads the key only when it starts
+// and `vector validate` never does, so a lost key shows up as a forwarder that will not start.
+func metadataHashKeyCheck(userMode bool) (diagnostics.Check, bool) {
+	if !asymptote.Connected(userMode) {
+		return diagnostics.Check{}, false
+	}
+	enrollment, err := asymptote.LoadEnrollment(userMode)
+	if err != nil || enrollment.PrivacyMode != managedprivacy.MetadataOnly {
+		return diagnostics.Check{}, false
+	}
+	mode := recordedMetadataHash(enrollment.MetadataHash)
+	if mode == asymptoteobserve.MetadataHashPlain {
+		return diagnostics.Check{}, false
+	}
+	path := asymptote.MetadataHashKeyPath(userMode)
+	check := diagnostics.Check{Name: "metadata_hash_key", Target: path, Evidence: "metadata_hash_" + mode}
+	if _, err := asymptote.ReadMetadataHashKey(path); err != nil {
+		check.Status, check.Severity = diagnostics.StatusFail, "high"
+		check.Message = fmt.Sprintf("Metadata-only forwarding writes %s hashes, but its key cannot be read, so the forwarder cannot start: %v", mode, err)
+		check.Action = "run `beacon endpoint repair` to make a new key; event ids and hashes forwarded from then on differ from earlier ones"
+		return check, true
+	}
+	check.Status, check.Severity = diagnostics.StatusOK, "info"
+	check.Message = fmt.Sprintf("Metadata-only forwarding writes %s hashes with this endpoint's key", mode)
+	return check, true
+}
+
+// bundleLineHash names a runtime line in event-summaries.json: by its SHA-256, or, when this
+// endpoint forwards Metadata-only with keyed hashes, by an HMAC under its key, and not at all with
+// omitted ones or a key this account cannot read. A digest of a whole line, content included,
+// confirms a guessed line just as a plain event.id does.
+func bundleLineHash() func(line string) string {
+	digest, err := forwardingMetadata()
+	switch {
+	case err != nil:
+		return func(string) string { return "" }
+	case digest.Mode() == asymptoteobserve.MetadataHashPlain:
+		return func(line string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(line))) }
+	}
+	return digest.Hash
+}
+
+func writeEventBundleFiles(out, logPath string, includeRaw bool, lineHash func(string) string) error {
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1939,15 +1963,17 @@ func writeEventBundleFiles(out, logPath string, includeRaw bool) error {
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			continue
 		}
-		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(line)))
-		summaries = append(summaries, map[string]interface{}{
+		summary := map[string]interface{}{
 			"timestamp": event.Timestamp,
 			"category":  event.Event.Category,
 			"action":    event.Event.Action,
 			"severity":  event.Severity,
-			"harness":   event.Harness.Name,
-			"hash":      hash,
-		})
+			"harness":   asymptoteobserve.EventHarness(&event),
+		}
+		if hash := lineHash(line); hash != "" {
+			summary["hash"] = hash
+		}
+		summaries = append(summaries, summary)
 	}
 	if err := writeJSONFile(filepath.Join(out, "event-summaries.json"), summaries); err != nil {
 		return err

@@ -21,7 +21,7 @@ The **endpoint agent** is the local Beacon service and configuration managed by 
 
 ## Runtime surface
 
-A **runtime surface** is the telemetry interface exposed by an agent harness. Beacon supports different surfaces because each [agent harness](/runtimes) exposes activity differently, including local OpenTelemetry configuration, hook adapters, CI wrappers, cloud sandbox hooks, SDK instrumentation, admin-configured OpenTelemetry, and gateway-configured OTLP/HTTP export. See [Runtime Surface Overview](/runtimes).
+A **runtime surface** is the telemetry interface exposed by an agent harness. Beacon supports different surfaces because each [agent harness](/runtimes) exposes activity differently, including local OpenTelemetry configuration, hook adapters, managed plugins, session files, the network proxy, CI wrappers, cloud sandbox hooks, SDK instrumentation, admin-configured OpenTelemetry, and gateway-configured OTLP/HTTP export. See [How Beacon captures telemetry](/concepts/capture-methods) and the [Runtime Surface Overview](/runtimes).
 
 ## Agent harness
 
@@ -56,6 +56,10 @@ The **local collector** is Beacon's OpenTelemetry Collector pipeline on the endp
 
 **Hooks** are runtime-managed integration points that invoke Beacon's `beacon-hooks` adapter. Supported hook runtimes capture session, prompt, tool, command, approval, MCP-like, permission, and file edit events where those runtimes expose payloads.
 
+## Network proxy
+
+The **network proxy**, `beacon-netd`, records AI apps that offer no hooks, plugins or telemetry, such as the Claude and ChatGPT desktop apps and Granola. It reads each conversation from the app's own traffic to its vendor, decrypting only the hosts of the apps an administrator chose, and writes events marked `harness.collection_method=proxy`. It runs on macOS and Windows with a system install and is off until enabled. See [Network proxy](/runtimes/network-proxy).
+
 ## Endpoint event
 
 An **endpoint event** is one normalized Beacon JSON object describing runtime activity. Endpoint events include a stable `event` action, endpoint context, harness context, severity, and any optional entities the source provides. CI and cloud telemetry paths use the same Beacon-compatible event model where their collection path emits normalized records. See [Endpoint event schema](/telemetry-schema/event-schema).
@@ -74,7 +78,7 @@ The **entity model** is Beacon's shared shape for runtime-specific payloads. Eac
 
 ## Runtime JSONL log
 
-The **runtime JSONL log** is Beacon's local audit log for endpoint collection. User-mode installs write to `~/.beacon/endpoint/logs/runtime.jsonl`; system-mode installs write to `/var/log/beacon-agent/runtime.jsonl`. Each line is a complete Beacon endpoint event. Beacon keeps that active `runtime.jsonl` path stable for dashboards and shippers, and rotates it at 10 MiB with five numbered local archives such as `runtime.jsonl.1`.
+The **runtime JSONL log** is Beacon's local audit log for endpoint collection. User-mode installs write to `~/.beacon/endpoint/logs/runtime.jsonl`; system-mode installs write to `/var/log/beacon-agent/runtime.jsonl`. Each line is a complete Beacon endpoint event. Beacon keeps that active `runtime.jsonl` path stable for dashboards and shippers, and rotates it at 10 MiB with 50 numbered local archives such as `runtime.jsonl.1`, about 510 MiB in all.
 
 ## Wazuh localfile
 

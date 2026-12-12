@@ -1,31 +1,40 @@
 package writer
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 const (
 	UserLogPath           = ".beacon/endpoint/logs/runtime.jsonl"
-	MaxEventBytes         = 64 * 1024
 	DefaultRotateBytes    = 10 * 1024 * 1024
 	DefaultRotateArchives = asymptoteobserve.DefaultRuntimeLogRotateArchives
 	RotateBytes           = DefaultRotateBytes
-	// MaxLineBytes bounds a scanner reading the runtime log. It has to hold a full-size event
-	// and the newline AppendEvent writes after it; at MaxEventBytes a legal line reads as too long.
-	MaxLineBytes = MaxEventBytes + 1024
+	// MaxLineBytes is the longest line Beacon's own writers append: a full-size event and the
+	// newline AppendEvent writes after it. Readers of the log read longer lines than this (see
+	// MaxReadLineBytes), because the log also holds lines other writers appended.
+	MaxLineBytes = asymptoteobserve.DefaultMaxEventBytes + 1024
+	// LocalViewArchives is how many archives beside the live file Beacon's local views of the
+	// runtime log read: path.1 through path.5, the newest ~60 MiB at DefaultRotateBytes. It is what
+	// the log kept in all before it became Beacon Cloud forwarding's queue; the archives past it
+	// (up to DefaultRotateArchives) exist for forwarding, and a local view that walked them all
+	// would read and hold eight times as much for no view of its own. A guarded sweep
+	// (RetentionGuard) keeps its output inside this window too. See LocalViewLogPaths.
+	LocalViewArchives = 5
 	// runtimeFileMode is the shared (system-mode) log's mode. A log inside the current user's home
 	// is private instead; asymptoteobserve.RuntimeLogModes decides, identically in all three writers.
 	runtimeFileMode = asymptoteobserve.SharedRuntimeLogFileMode
@@ -76,7 +85,7 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 		opts.Path = DefaultPath(opts.UserMode)
 	}
 	if opts.MaxBytes == 0 {
-		opts.MaxBytes = MaxEventBytes
+		opts.MaxBytes = asymptoteobserve.DefaultMaxEventBytes
 	}
 	if opts.RotateSize <= 0 {
 		opts.RotateSize = DefaultRotateBytes
@@ -85,7 +94,10 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 		opts.RotateArchives = DefaultRotateArchives
 	}
 	asymptoteobserve.AttachDerivedTrace(&event)
-	event = SanitizeEvent(event, opts.MaxBytes)
+	event = asymptoteobserve.PrepareEventForWrite(event, opts.MaxBytes, asymptoteobserve.EventSanitizeOptions{
+		RedactSecrets: true,
+		Excerpts:      Excerpts(opts.UserMode),
+	})
 	if err := event.Validate(); err != nil {
 		return "", err
 	}
@@ -231,75 +243,61 @@ func EnsureRuntimeFile(path string) error {
 	return f.Close()
 }
 
-func LastLine(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
+// Excerpts is how the CLI's writers keep the excerpts of the texts they cut (session sync and
+// every other event the CLI appends): with the excerpt plan of the endpoint's rules store, and
+// the budget of a writer that works after the fact. A plan the store holds that they cannot use
+// is warned about on PlanWarnings, once a run and again if the file changes into another one
+// they cannot use; the events then name the plan of the built-in rules they were searched with.
+// A store with no plan is the built-in rules' plan, and says nothing.
+func Excerpts(userMode bool) *asymptoteobserve.Excerpter {
+	plan := textscan.PlanPath(filepath.Join(endpointconfig.BaseDir(userMode), "rules"))
+	x := asymptoteobserve.ExcerptsFor(plan, asymptoteobserve.BackgroundExcerptBudget)
+	if _, watched := watchedPlans.LoadOrStore(x, true); !watched {
+		x.ReportPlanErrors(func(err error) {
+			if errors.Is(err, fs.ErrNotExist) {
+				return
+			}
+			fmt.Fprintf(PlanWarnings, "beacon: warning: %v; past the first 4 KB of a prompt, tool description, tool result or command output, events keep only what the built-in rules match until it is fixed (`beacon endpoint repair` writes it again)\n", err)
+		})
 	}
-	defer f.Close()
-	var last string
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), MaxLineBytes)
-	for scanner.Scan() {
-		last = scanner.Text()
-	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	return last, nil
+	return x
 }
 
-func SanitizeEvent(event schema.Event, maxBytes int) schema.Event {
-	return asymptoteobserve.SanitizeEvent(event, maxBytes)
-}
+// PlanWarnings is where Excerpts warns of a plan it cannot use; tests point it elsewhere.
+var PlanWarnings io.Writer = os.Stderr
 
-// Keep this file-mode contract mirrored with the hook adapter and beaconjson exporter; the rotation
-// itself is asymptoteobserve.RotateRuntimeLog for all three.
+// watchedPlans holds each Excerpter whose plan errors this process already reports.
+var watchedPlans sync.Map
+
+// appendJSONL is asymptoteobserve.AppendRuntimeLogLine with the backfill's limits decided under the
+// log's lock: the budget spent only on a line that is not a duplicate (a replay adds no bytes), and
+// the guard consulted before a rotation that could discard its own earlier output. Both count the
+// line as written, a repeat's mark included.
 func appendJSONL(path string, line []byte, rotateBytes int64, rotateArchives int, guard *RetentionGuard, budget *Budget) (err error) {
-	_, dirMode, _ := asymptoteobserve.RuntimeLogModes(path)
-	if asymptoteobserve.RuntimeLogDirCreatable(path) {
-		if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
-			return err
-		}
-	}
-	lock, err := openRuntimeFileAs(path+".lock", path, os.O_CREATE|os.O_RDWR)
-	if err != nil {
-		return err
-	}
-	held, err := filelock.Exclusive(lock)
-	if err != nil {
-		_ = lock.Close()
-		return err
-	}
-	// Unlock before closing. The previous form deferred the unlock first and the close second,
-	// which LIFO ordering ran in the opposite order -- it worked only because closing a descriptor
-	// releases the lock implicitly, leaving the explicit unlock to fail on a closed handle and have
-	// its error discarded.
-	defer lock.Close()
-	defer held.Release()
-	if asymptoteobserve.IsDuplicateEndpointEvent(path, line, asymptoteobserve.EndpointDuplicateWindow) {
-		return nil
-	}
-	// A replay adds no bytes. Reserve only after the duplicate check under the
-	// existing log lock, so suppressed events cannot spend backfill capacity.
-	if budget != nil {
-		if !budget.reserve(int64(len(line))) {
-			return ErrBudgetSpent
-		}
+	var hooks asymptoteobserve.RuntimeLogAppendHooks
+	if budget != nil || guard != nil {
+		var reserved int64
 		defer func() {
-			if err != nil {
-				budget.release(int64(len(line)))
+			if err != nil && reserved > 0 {
+				budget.release(reserved)
 			}
 		}()
-	}
-	if guard != nil {
-		// Decided under the lock, so no other Beacon writer can rotate between the check and the
-		// rotation it permits.
-		rotate, err := asymptoteobserve.RuntimeLogNeedsRotation(path, rotateBytes, int64(len(line)))
-		if err != nil {
-			return err
-		}
-		if rotate {
+		hooks.BeforeRotate = func(written []byte) error {
+			if budget != nil {
+				if !budget.reserve(int64(len(written))) {
+					return ErrBudgetSpent
+				}
+				reserved = int64(len(written))
+			}
+			if guard == nil {
+				return nil
+			}
+			// Decided under the lock, so no other Beacon writer can rotate between the check and
+			// the rotation it permits.
+			rotate, err := asymptoteobserve.RuntimeLogNeedsRotation(path, rotateBytes, int64(len(written)))
+			if err != nil || !rotate {
+				return err
+			}
 			discard, err := guard.rotationWouldDiscardOwnOutput(path, rotateArchives)
 			if err != nil {
 				return err
@@ -307,47 +305,41 @@ func appendJSONL(path string, line []byte, rotateBytes int64, rotateArchives int
 			if discard {
 				return ErrRetentionWindowFull
 			}
+			return nil
 		}
 	}
-	// A rotation that cannot happen now is deferred, never fatal, and the line is appended past the
-	// size limit for a later write to rotate. Two cases reach here. An unprivileged writer of a system
-	// log may not rename or delete in its directory: on POSIX it is root-owned 0755, and on Windows its
-	// ACL withholds those rights on purpose, since they would let a user redirect a SYSTEM write. And
-	// on Windows a reader that holds the log open without delete sharing blocks the rename for
-	// everyone until it lets go. asymptoteobserve.RotateRuntimeLog moves nothing in either case.
-	_ = asymptoteobserve.RotateRuntimeLog(path, rotateBytes, rotateArchives, int64(len(line)))
-	f, err := openRuntimeFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if _, err := f.Write(line); err != nil {
-		return err
-	}
 	if guard != nil {
-		info, statErr := f.Stat()
-		guard.record(path, rotateArchives, line, info, statErr)
+		hooks.AfterWrite = func(f *os.File, written []byte) {
+			info, statErr := f.Stat()
+			guard.record(path, rotateArchives, written, info, statErr)
+		}
 	}
-	return nil
+	return asymptoteobserve.AppendRuntimeLogLine(path, line, rotateBytes, rotateArchives, hooks)
 }
 
+// openRuntimeFile opens path (the log or its lock) with the mode the log calls for, through
+// asymptoteobserve.OpenRuntimeLogFile: a new file gets that mode whatever the umask, an existing
+// one is only ever narrowed toward it, by its owner, and root never follows a symlink or opens
+// anything but a regular file there.
 func openRuntimeFile(path string, flag int) (*os.File, error) {
-	return openRuntimeFileAs(path, path, flag)
-}
-
-// openRuntimeFileAs opens path (the log or its lock) with the mode logPath calls for, and settles
-// its mode through asymptoteobserve.OpenRuntimeLogFile: a new file gets that mode whatever the
-// umask, an existing one is only ever narrowed toward it, by its owner, and root never follows a
-// symlink or opens anything but a regular file there.
-func openRuntimeFileAs(path, logPath string, flag int) (*os.File, error) {
-	return asymptoteobserve.OpenRuntimeLogFile(path, logPath, flag)
+	return asymptoteobserve.OpenRuntimeLogFile(path, path, flag)
 }
 
 // RetainedLogPaths returns the runtime log at path followed by every archive the rotation contract
-// keeps for it, newest first: path, path.1, ..., path.N for N = DefaultRotateArchives. Readers that
-// need history older than the live file -- the last event of some kind, say -- walk this list
-// rather than guessing how many archives exist. The hook adapter and the beaconjson exporter rotate
-// with the same count, so the list covers whichever process wrote the log.
+// keeps for it, newest first: path, path.1, ..., path.N for N = DefaultRotateArchives, about
+// 510 MiB. This is forwarding's queue: Beacon Cloud forwarding and the SIEM packs read all of it,
+// and a test that ships the log away moves all of it. The local history store reads it as well:
+// it is the durable local record, and its catch-up reads each file once. A local view of the log
+// -- the dashboard, a report, a doctor check, anything a person waits on -- reads
+// LocalViewLogPaths instead.
 func RetainedLogPaths(path string) []string {
 	return retainedPaths(path, DefaultRotateArchives)
+}
+
+// LocalViewLogPaths returns the part of the runtime log at path that Beacon's local views read,
+// newest first: path, path.1, ..., path.N for N = LocalViewArchives. Element i is archive i (0 the
+// live file). It is the newest part of RetainedLogPaths; every local reader of the log walks this
+// list rather than the files it finds, so what it reads does not grow with forwarding's retention.
+func LocalViewLogPaths(path string) []string {
+	return retainedPaths(path, LocalViewArchives)
 }

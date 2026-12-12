@@ -13,7 +13,17 @@ runs a guardrail's checks before the provider call (`beforeRequestHook`) and aft
 | Hook | Portkey sends | Beacon records |
 |------|---------------|----------------|
 | Input guardrail (`beforeRequestHook`) | The body the client sent, before Portkey translates it for the provider | `session.context`, `mcp.tool_listed`, `prompt.submitted`, tool results |
-| Output guardrail (`afterRequestHook`) | Portkey's reply in the client's format | `agent.message`, `token.usage`, tool calls |
+| Output guardrail (`afterRequestHook`) | Portkey's reply in the client's format, for non-streamed calls only | `agent.message`, `token.usage`, tool calls |
+
+<Warning>
+  On Portkey, the reply side of a streamed call is not recorded: no model text, no tool calls
+  (`command.executed`, `file.read`, `mcp.tool_invoked`, `tool.invoked`) and no token usage.
+  Coding agents (Claude Code, Codex, Gemini CLI) stream by default, so for their Portkey traffic
+  `beacon-gateway` records the requests (prompts, tool results, tool definitions) and nothing
+  the model sent back, and threat rules about what the model asked to run or read do not see it.
+  Use [LiteLLM](/runtimes/gateways/litellm) or [Envoy](/runtimes/gateways/envoy), which record
+  streamed replies, or collect those agents on the endpoint.
+</Warning>
 
 `beacon-gateway` always answers `200` with `{"verdict": true}`, so the call goes ahead. Portkey
 blocks on a false verdict only when the check is configured with `deny: true`; leave it unset.
@@ -23,11 +33,12 @@ blocks on a false verdict only when the check is configured with `deny: true`; l
 | | |
 |---|---|
 | Protocols | Chat Completions (`chatComplete`) and Anthropic Messages (`messages`) requests. Other request types (completions, embeddings, OpenAI Responses) are ignored. |
-| Streaming | Requests are recorded. Replies to streamed requests are not: Portkey passes the stream through unparsed and sends the output hook no reply body. Non-streamed replies are recorded in full. |
+| Streaming | Requests are recorded. Replies to streamed requests are not, neither the model's text nor its tool calls: Portkey passes the stream through unparsed and sends the output hook no reply body. Non-streamed replies are recorded in full. |
 | Token usage | Yes, for non-streamed replies. |
 | Sessions | The `session_id` key of the client's `x-portkey-metadata` header, else a digest of the conversation's root when an identity is known, else one session per call. |
-| Identity | Keys of `x-portkey-metadata`. By default `_user` (Portkey's end-user field) is the user; `identity_metadata` maps others. |
-| Client headers | None. Portkey removes the client's headers from the webhook payload. |
+| Identity | Keys of the request's metadata. By default `_user` (Portkey's end-user field) is the user; `identity_metadata` maps others. A client sets them unless they are pinned on its Portkey API key or workspace: see [Identity you can trust](#identity-you-can-trust). |
+| Agent | The `_agent` key of the request's metadata (`agent_metadata` names another), read as a `User-Agent` header is: `claude-cli/2.1.306` or `claude_code` sets `harness.name` to `claude_code`, and the part after `/` sets `harness.version`. Without it `harness.name` is `unknown`. See [Name the agent](#name-the-agent). |
+| Client headers | None. Portkey removes the client's headers, `User-Agent` included, from the webhook payload. |
 
 ## Configure beacon-gateway
 
@@ -37,17 +48,81 @@ gateways:
     addr: 127.0.0.1:4022
     path: /portkey/webhook               # default
     token: ${PORTKEY_WEBHOOK_TOKEN}      # required as "Authorization: Bearer <token>" when set
-    identity_metadata:                   # x-portkey-metadata keys
+    identity_metadata:                   # metadata keys
       user: _user
       team: team
       org: org
+    identity_pinned: true                # only once the keys are pinned (see below)
+    agent_metadata: _agent               # default; the metadata key naming the agent
 outputs:
   - jsonl: /var/log/beacon/gateway-events.jsonl
     kinds: [beacon.event]
 ```
 
 Set `token` whenever the webhook is reachable by anything other than Portkey; `${VAR}` is
-expanded from the environment, so the token stays out of the file.
+expanded from the environment, so the token stays out of the file. The variable's value is taken
+as it is (a token may hold `#`, `&` or `$`), and a variable that is unset or empty stops
+`beacon-gateway` from starting rather than leaving the webhook without a token. Listening beyond
+loopback without a token logs a warning at startup.
+
+## Identity you can trust
+
+The webhook payload carries the request's metadata and nothing Portkey authenticated: no API key,
+workspace, organisation or user id
+([webhook request structure](https://portkey.ai/docs/integrations/guardrails/bring-your-own-guardrails#webhook-request-structure)).
+The user `beacon-gateway` records is whatever `_user` that metadata holds, and by default the
+client sets it in `x-portkey-metadata` (on Portkey's platform, a request body's `user` field is
+copied to `_user` too, [Metadata](https://portkey.ai/docs/product/observability/metadata)). A
+client that names another user is recorded as that user, and its calls join that user's record of
+what was already recorded: content it sends in one of that user's sessions counts as recorded
+when that user's own calls send it.
+
+Make the identity keys something a client cannot set, then set `identity_pinned: true`:
+
+- **Portkey's platform (Enterprise).** Metadata can be set on an API key and on a workspace, and
+  from gateway 1.10.20 the workspace's wins over the API key's, which wins over the request's
+  (before 1.10.20 the request's won)
+  ([Metadata precedence](https://portkey.ai/docs/product/administration/enforcing-request-metadata#metadata-precedence-order)).
+  Give each user or agent its own API key with `_user` (and any other key `identity_metadata`
+  names) in the key's metadata (`defaults.metadata` in the
+  [Admin API](https://portkey.ai/docs/api-reference/admin-api/control-plane/api-keys/update-api-key)).
+  Require it with an API Key Metadata Schema listing `_user` under `required`; Portkey checks the
+  schema only when a key is created or updated, so check the keys that already exist. Every key
+  that can reach the webhook needs it: a key without `_user` passes the client's through. Leave
+  `_user` off the workspace's metadata, which would win over every key's (a workspace is the
+  place for `team` or `org`). Pin the config that holds the webhook on the same keys
+  (`defaults.config_id` with `allow_config_override: false`), or a client can send its own
+  `x-portkey-config` without the guardrail and its calls are neither recorded nor reported as
+  unrecorded.
+- **Open-source gateway.** It has no API key or workspace metadata: the metadata is the
+  request's `x-portkey-metadata` header as the client sent it. Identity is trustworthy only
+  behind a proxy that authenticates the caller and writes the identity keys into
+  `x-portkey-metadata` itself, replacing any the client sent.
+
+Without `identity_pinned`, `beacon-gateway` logs a warning at startup naming the keys, whatever
+address it listens on (clients reach Portkey, not the webhook), and records the identity as the
+client gave it: treat `user` in its events as the client's claim. Calls are still kept apart per
+claimed identity, which separates clients that do not lie, and conversations still get sessions
+from their opening.
+
+## Name the agent
+
+Portkey does not pass the client's `User-Agent` to the webhook, so the agent is named in the
+metadata instead: put `_agent` in `x-portkey-metadata`, holding the agent's user agent or its
+Beacon harness name (`claude_code`, `codex_cli`, `gemini_cli`), optionally followed by
+`/<version>`. Like any metadata a client sends, it is the client's claim, as a `User-Agent`
+header is on the other gateways.
+
+Claude Code adds the headers in `ANTHROPIC_CUSTOM_HEADERS` (`Name: Value`, one per line) to its
+requests:
+
+```bash
+export ANTHROPIC_CUSTOM_HEADERS='x-portkey-metadata: {"_agent": "claude_code"}'
+```
+
+Any other client that can add a request header does the same. Send one `x-portkey-metadata`
+header holding every key the request needs (`_agent`, `session_id`, and `_user` when it is not
+pinned).
 
 ## Deploy
 
@@ -97,15 +172,19 @@ expanded from the environment, so the token stays out of the file.
     passing unless the check sets `failOnError`. Leave that off so a `beacon-gateway` outage
     never blocks model calls.
   </Step>
-  <Step title="Send session and identity metadata from clients">
-    Clients (or the app in front of Portkey) send them in the metadata header:
+  <Step title="Send session and identity metadata">
+    Clients (or the app in front of Portkey) send the session in the metadata header:
 
     ```http
-    x-portkey-metadata: {"_user": "jdoe", "session_id": "3f2c…", "team": "platform"}
+    x-portkey-metadata: {"session_id": "3f2c…", "_agent": "claude_code"}
     ```
 
-    Without `session_id`, calls are grouped by the conversation's opening only when `_user` (or
-    another mapped identity) is present; otherwise every call is its own session.
+    `_agent` names the agent ([Name the agent](#name-the-agent)).
+
+    The identity keys (`_user`, and any other `identity_metadata` names) come from the caller's
+    API key or workspace metadata, or a proxy, as [above](#identity-you-can-trust). Without
+    `session_id`, calls are grouped by the conversation's opening only when `_user` (or another
+    mapped identity) is present; otherwise every call is its own session.
   </Step>
   <Step title="Check it">
     ```bash
@@ -121,8 +200,11 @@ expanded from the environment, so the token stays out of the file.
   `beacon-gateway` pairs a reply with its request by a digest of the request body. Two calls with
   byte-identical bodies share a call id, and a guardrail that rewrites the request before the
   output hook breaks the pairing.
-- **Streamed replies** are not recorded (see above). Collect them from the endpoint, or have
-  clients that need reply coverage call without `stream`.
+- **Streamed replies** are not recorded (see above): the model's text, its tool calls and the
+  call's token usage are missing for every streamed call, which is most coding-agent traffic.
+  Collect those agents on the endpoint, route them through LiteLLM or Envoy, or have clients
+  that need reply coverage call without `stream`. Reading streamed replies from Portkey's own
+  logs or its OpenTelemetry export instead of the webhook is not implemented.
 
 ## Troubleshooting
 
@@ -131,7 +213,9 @@ expanded from the environment, so the token stays out of the file.
 | No events | The config is attached to the request (`x-portkey-config` or the virtual key's default config) and the webhook URL is reachable from where Portkey runs. |
 | `401` in `beacon-gateway`'s log | The `Authorization` header in the check does not match `token`. |
 | Prompts but no replies | The requests are streamed, or the output guardrail is missing. |
-| `user` is empty | `x-portkey-metadata` has no `_user` (or the key mapped in `identity_metadata`). |
+| `harness.name` is `unknown` | The request's metadata has no `_agent` (or the key `agent_metadata` names). See [Name the agent](#name-the-agent). |
+| `user` is empty | The request's metadata has no `_user` (or the key mapped in `identity_metadata`): it is not set on the API key, the workspace or the request. |
+| Startup warning `portkey identity comes from x-portkey-metadata` | `identity_pinned` is not set. Pin the identity keys as [above](#identity-you-can-trust), then set it. |
 
 ## Related
 

@@ -2,16 +2,19 @@ package factorysession
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 )
 
 const (
@@ -188,50 +191,21 @@ func (s *Store) Read(ref SessionRef) ([]Record, ReadStats, error) {
 		return nil, ReadStats{}, err
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), MaxLineBytes)
 	var records []Record
-	stats := ReadStats{}
-	lastLineMalformed := false
-	for scanner.Scan() {
-		stats.Lines++
-		lastLineMalformed = false
-		text := strings.TrimSpace(scanner.Text())
-		if text == "" {
-			continue
-		}
+	read, err := jsonl.Decode(file, MaxLineBytes, false, func(line []byte, n int) error {
+		text := bytes.TrimSpace(line)
 		var record Record
-		if err := json.Unmarshal([]byte(text), &record); err != nil {
-			stats.Malformed++
-			lastLineMalformed = true
-			continue
+		if err := json.Unmarshal(text, &record); err != nil {
+			return err
 		}
-		record.Line = stats.Lines
-		record.Raw = json.RawMessage(append([]byte(nil), text...))
+		record.Line = n
+		record.Raw = json.RawMessage(text)
 		records = append(records, record)
-	}
-	if err := scanner.Err(); err != nil {
-		stats.Partial = true
-		return records, stats, nil
-	}
-	// bufio.Scanner returns the last line even without a trailing newline, and
-	// Err() is nil. An unterminated tail is a record Factory is still writing;
-	// withhold it so the next sweep reads it complete.
-	if stats.Lines > 0 {
-		if pos, seekErr := file.Seek(-1, io.SeekEnd); seekErr == nil && pos >= 0 {
-			var buf [1]byte
-			if _, readErr := file.Read(buf[:]); readErr == nil && buf[0] != '\n' {
-				stats.Partial = true
-				if lastLineMalformed {
-					stats.Malformed--
-				} else if len(records) > 0 && records[len(records)-1].Line == stats.Lines {
-					records = records[:len(records)-1]
-				}
-				stats.Lines--
-			}
-		}
-	}
-	return records, stats, nil
+		return nil
+	})
+	// An unterminated tail is a record Factory is still writing, withheld so the next sweep reads
+	// it complete; a read that failed partway is read again the same way.
+	return records, ReadStats{Lines: read.Lines, Malformed: read.Malformed, Partial: read.PartialTail || err != nil}, err
 }
 
 func validateSessionID(id string) error {

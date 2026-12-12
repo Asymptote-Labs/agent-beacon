@@ -1,0 +1,43 @@
+id: gateway-call-unrecorded
+version: 1
+title: Model call passed through an LLM gateway without being recorded
+description: >
+  beacon-gateway let a model call through without analyzing or recording its
+  content (gateway.call_unrecorded): refused while the gateway was overloaded,
+  larger than the adapter's limit, or unreadable; error.type says which. The
+  shipped gateway configurations fail open, so the model still answered, and what
+  it was asked and what it did are not in the record. Load and unusual clients
+  produce these too. A stream of them, or one in a session under review, is also
+  how a client keeps calls out of the record on purpose: holding the gateway's
+  capacity with idle uploads, sending bodies that are slow to decode, or choosing
+  an encoding or body shape the gateway does not read.
+severity: low
+status: experimental
+posture: detect
+taxonomy:
+  beacon_category: agent-control
+
+match: >
+  e.event.action == "gateway.call_unrecorded"
+
+emit:
+  reason: "Model call passed through the LLM gateway without being recorded (refused, too large or unreadable)"
+
+tests:
+  - name: refused_while_overloaded
+    verdict: match
+    events:
+      - event: { action: gateway.call_unrecorded, kind: beacon_system }
+        error: { type: overloaded }
+        session: { id: s1 }
+  - name: unreadable_reply
+    verdict: match
+    events:
+      - event: { action: gateway.call_unrecorded, kind: beacon_system }
+        error: { type: unreadable }
+        session: { id: s1 }
+  - name: recorded_prompt
+    verdict: no_match
+    events:
+      - event: { action: prompt.submitted }
+        session: { id: s1 }

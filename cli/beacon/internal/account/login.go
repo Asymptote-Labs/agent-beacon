@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
 	"net"
 	"net/http"
@@ -42,6 +43,11 @@ const (
 	// /v1/traces on the sign-in's API (api.beacon.sh for a beacon.sh sign-in; see
 	// ShareAPIBaseURL). A session from an older `beacon login` lacks it.
 	ScopeTracesWrite = "traces:write"
+	// ScopeFeedbackWrite lets the account token sign the bug reports and feedback the person
+	// sends with `beacon feedback send` (POST /v1/feedback on the same API). It reads nothing.
+	// LoginScopes does not ask for it yet: beacon.sh's sign-in page must list it first, or a
+	// sign-in that asks for it is refused. Until then reports go anonymously.
+	ScopeFeedbackWrite = "feedback:write"
 )
 
 // LoginScopes are the permissions every `beacon login` asks for.
@@ -250,7 +256,7 @@ func Login(ctx context.Context, opts LoginOptions) (*Session, error) {
 		SchemaVersion:      SchemaVersion,
 		BaseURL:            baseURL,
 		AccessToken:        exchanged.AccessToken,
-		TokenType:          firstNonEmpty(exchanged.TokenType, "Bearer"),
+		TokenType:          asymptoteobserve.FirstNonEmpty(exchanged.TokenType, "Bearer"),
 		ExpiresAt:          exchanged.ExpiresAt,
 		CreatedAt:          now().UTC(),
 		User:               exchanged.User,
@@ -274,7 +280,7 @@ func Revoke(ctx context.Context, session Session, client *http.Client) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", firstNonEmpty(session.TokenType, "Bearer")+" "+session.AccessToken)
+	req.Header.Set("Authorization", asymptoteobserve.FirstNonEmpty(session.TokenType, "Bearer")+" "+session.AccessToken)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", CLIClientName)
@@ -291,7 +297,7 @@ func Revoke(ctx context.Context, session Session, client *http.Client) error {
 		Error  string `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload)
-	detail := firstNonEmpty(payload.Detail, payload.Error)
+	detail := asymptoteobserve.FirstNonEmpty(payload.Detail, payload.Error)
 	if detail != "" {
 		return errors.New(detail)
 	}
@@ -409,13 +415,4 @@ func validateExchange(result *exchangeResult, now time.Time) error {
 		return errors.New("exchange response returned an expired token")
 	}
 	return nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

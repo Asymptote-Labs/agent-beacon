@@ -21,13 +21,18 @@ Threat-rule expressions bind each Beacon event as `e`. Field paths mirror the ev
 |------------|-------------|
 | `e.event.action` | Match event type, such as `command.executed` or `file.read` |
 | `e.command.command` | Match executed command text |
-| `e.command.parsed_commands` | Match the commands a command line runs (name, argv, pipeline stage, file effects) rather than its text (derived by the engine; needs `spec: threat-rules/v1.2`) |
+| `e.command.output` | Match what a command printed when retained, with the excerpts kept past the 4 KB cut |
+| `e.command.parsed_commands` | Match the commands a command line runs rather than its text (derived by the engine; needs `spec: threat-rules/v1.2`, and some of each entry's fields need a later spec: `--markdown` lists them with the version each needs) |
+| `e.command.parsed_incomplete` | Tell a command line that was not read to its end, so a missing command proves nothing (derived by the engine; needs `spec: threat-rules/v2.0`) |
 | `e.file.path` | Match a file path |
-| `e.prompt.text` | Match prompt text when retained |
+| `e.prompt.text` | Match prompt text when retained, followed by the excerpts a writer kept past its 4 KB cut where a rule matched |
 | `e.prompt.id` | Group the events of one turn: the prompt and everything the agent did for it |
-| `e.gen_ai.tool.call.result_text` | Match text a file read, web fetch, or MCP tool returned, when retained (derived by the engine; empty for other actions) |
-| `e.gen_ai.system_instructions_text` | Match runtime-provided system instructions, such as the skill index on `session.context`, when retained (derived by the engine from text parts) |
-| `e.system_context.kind` | Tell a skill index (`skill_listing`) from other `session.context` events |
+| `e.gen_ai.tool.call.result_text` | Match text a file read, web fetch, MCP tool or resource, LSP query, or skill loader returned, when retained, with the excerpts kept past the cut (derived by the engine; empty for other actions) |
+| `e.gen_ai.tool.call.arguments_text` | Match what the agent asked an MCP tool to do, when retained, as compact JSON with keys sorted (derived by the engine; set only on events that name the MCP tool; needs `spec: threat-rules/v2.2`) |
+| `e.gen_ai.tool.description` | Match a tool's description, with the excerpts kept past the cut |
+| `e.content.excerpts`, `e.content.excerpt_scan` | Read the excerpts a writer kept past its cut and how far it searched (needs `spec: threat-rules/v2.1`) |
+| `e.gen_ai.system_instructions_text` | Match runtime-provided context, such as the skill index or a loaded `CLAUDE.md` on `session.context`, when retained (derived by the engine from text parts) |
+| `e.system_context.kind` | Tell what a `session.context` event holds: a skill index (`skill_listing`), an instruction file (`instructions`), hook output (`hook_output`), the subagent listing (`agent_listing`), git status (`workspace_state`), MCP server instructions (`mcp_instructions`), an attached file (`attached_file`), the system prompt (`system_prompt`) or the runtime's own tool definitions (`tool_definitions`) |
 | `e.gen_ai.usage.input_tokens` | Match normalized token usage fields |
 
 ## Examples
@@ -48,7 +53,7 @@ beacon rules fields --markdown
 
 | Flag | Description |
 |------|-------------|
-| `--markdown` | Render as a markdown reference table |
+| `--markdown` | Render as a markdown reference table, with the fields of a parsed command and the spec version each needs |
 
 ## Related
 

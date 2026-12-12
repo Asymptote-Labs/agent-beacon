@@ -24,6 +24,9 @@ var endpointOpts struct {
 	logPath                   string
 	harnesses                 string
 	hookHarnesses             string
+	userConfigHarnesses       string
+	repairHookHarnesses       string
+	configAccounts            []string
 	outputDir                 string
 	jsonOutput                bool
 	grpcPort                  int
@@ -41,6 +44,7 @@ var endpointOpts struct {
 	onboardingReset           bool
 	onboardingResend          bool
 	connect                   bool
+	email                     string
 	noBackfill                bool
 	sessionSync               bool
 	noSessionSync             bool
@@ -389,6 +393,7 @@ func init() {
 	endpointCmd.AddCommand(endpointDashboardCmd)
 	endpointCmd.AddCommand(endpointOnboardingCmd)
 	endpointCmd.AddCommand(endpointTracesCmd)
+	endpointCmd.AddCommand(newEndpointProxyCommand())
 	for _, c := range buildDestinationCommands() {
 		endpointCmd.AddCommand(c)
 	}
@@ -415,6 +420,7 @@ func init() {
 	endpointTracesCmd.AddCommand(endpointTracesListCmd)
 	endpointTracesCmd.AddCommand(endpointTracesSearchCmd)
 	endpointTracesCmd.AddCommand(endpointTracesShowCmd)
+	endpointTracesCmd.AddCommand(endpointTracesDiffCmd)
 	endpointTracesCmd.AddCommand(endpointTracesResetCmd)
 	endpointCoworkCmd.AddCommand(endpointCoworkPrintConfigCmd)
 	endpointCoworkCmd.AddCommand(endpointCoworkSetupCmd)
@@ -428,7 +434,7 @@ func init() {
 	endpointVSCodeCmd.AddCommand(endpointVSCodeStatusCmd)
 	endpointVSCodeCmd.AddCommand(endpointVSCodeValidateCmd)
 
-	for _, c := range []*cobra.Command{endpointInstallCmd, endpointStatusCmd, endpointDoctorCmd, endpointInventoryCmd, endpointInventoryHeartbeatCmd, endpointInventoryInstallDaemonCmd, endpointDiscoverCmd, endpointTestEventCmd, endpointBundleDiagnosticsCmd, endpointUninstallCmd, endpointRepairCmd, endpointConfigShowCmd, endpointConfigValidateCmd, endpointIntegrationsValidateCmd, endpointUserConfigRepairInstalledCmd, endpointTracesStatusCmd, endpointTracesReindexCmd, endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd, endpointTracesResetCmd, topLevelDoctorCmd, topLevelStatusCmd, topLevelInventoryCmd} {
+	for _, c := range []*cobra.Command{endpointInstallCmd, endpointStatusCmd, endpointDoctorCmd, endpointInventoryCmd, endpointInventoryHeartbeatCmd, endpointInventoryInstallDaemonCmd, endpointDiscoverCmd, endpointTestEventCmd, endpointBundleDiagnosticsCmd, endpointUninstallCmd, endpointRepairCmd, endpointConfigShowCmd, endpointConfigValidateCmd, endpointIntegrationsValidateCmd, endpointUserConfigRepairInstalledCmd, endpointTracesStatusCmd, endpointTracesReindexCmd, endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd, endpointTracesDiffCmd, endpointTracesResetCmd, topLevelDoctorCmd, topLevelStatusCmd, topLevelInventoryCmd} {
 		c.Flags().BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
 		c.Flags().BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")
 		c.Flags().StringVar(&endpointOpts.logPath, "log-path", "", "Runtime JSONL log path")
@@ -450,7 +456,9 @@ func init() {
 	endpointInstallCmd.Flags().StringVar(&endpointOpts.serviceKind, "service", "", "Service manager to use: auto (default), launchd, systemd, or none for a supervised collector process")
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned actions without changing endpoint files or services")
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.noBackfill, "no-backfill", false, "Skip reading the last 30 days of agent sessions from their local session stores into the runtime log (also "+endpointBackfillEnv+"=0)")
+	endpointInstallCmd.Flags().StringVar(&endpointOpts.email, "email", "", "Your email, so Beacon knows who installed it when you do not sign in (also "+installEmailEnv+"); never sent with your agent telemetry")
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.connect, "connect", false, "After installing, attempt to connect this endpoint to Beacon Cloud (user mode uses the signed-in account; system mode opens browser approval)")
+	endpointInstallCmd.Flags().StringVar(&connectOpts.metadataHash, "metadata-hash", "", metadataHashUsage+"; applies when this install connects")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.onboardingReset, "reset", false, "Clear the onboarding record so the question is asked again")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.onboardingResend, "resend", false, "Retry a signup that could not be delivered")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the onboarding record as JSON")
@@ -493,12 +501,18 @@ func init() {
 	endpointDashboardCmd.Flags().StringVar(&endpointOpts.dashboardAddr, "addr", dashboard.DefaultAddr, "Local dashboard listen address")
 	endpointDashboardCmd.Flags().BoolVar(&endpointOpts.dashboardOpen, "open", false, "Open the dashboard in a browser")
 
-	for _, c := range []*cobra.Command{endpointTracesStatusCmd, endpointTracesReindexCmd, endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd} {
+	for _, c := range []*cobra.Command{endpointTracesStatusCmd, endpointTracesReindexCmd, endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd, endpointTracesDiffCmd} {
 		c.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print machine-readable JSON")
 	}
 	for _, c := range []*cobra.Command{endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd} {
 		c.Flags().IntVar(&endpointTraceOpts.limit, "limit", 100, "Limit returned traces or events")
 		c.Flags().StringVar(&endpointTraceOpts.eventTypes, "event-type", "", "Filter trace events by comma-separated type")
+	}
+	for _, c := range []*cobra.Command{endpointTracesListCmd, endpointTracesSearchCmd} {
+		c.Flags().StringVar(&endpointTraceOpts.harness, "harness", "", "Filter events by harness (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.repository, "repository", "", "Filter events by repository substring (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.since, "since", "", "Filter events at or after an RFC3339 time (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.until, "until", "", "Filter events at or before an RFC3339 time (runtime log only)")
 	}
 	endpointTracesReindexCmd.Flags().IntVar(&endpointTraceHistoryOpts.retentionDays, "retention-days", 0, "Keep traces whose last event is newer than this many days (default 90; kept once set)")
 	endpointTracesReindexCmd.Flags().Int64Var(&endpointTraceHistoryOpts.maxSizeMB, "max-size-mb", 0, "Drop the oldest traces once the history reaches this size (default 1024; kept once set)")
@@ -536,6 +550,7 @@ func init() {
 	endpointInventoryHeartbeatCmd.Flags().StringVar(&endpointOpts.inventoryTrigger, "trigger", "", "Ignored; kept for hook commands written by older versions")
 	endpointInventoryHeartbeatCmd.Flags().StringVar(&endpointOpts.inventoryTriggerHarness, "trigger-harness", "", "Ignored; kept for hook commands written by older versions")
 	_ = endpointInventoryHeartbeatCmd.Flags().MarkHidden("scheduled")
+	addJobEnvFlag(endpointInventoryHeartbeatCmd)
 	_ = endpointInventoryHeartbeatCmd.Flags().MarkHidden("working-dir")
 	_ = endpointInventoryHeartbeatCmd.Flags().MarkHidden("trigger")
 	_ = endpointInventoryHeartbeatCmd.Flags().MarkHidden("trigger-harness")
@@ -604,12 +619,13 @@ func init() {
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.logPath, "log-path", "", "Runtime JSONL log path")
-	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
+	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.repairHookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
-	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")
+	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointUserConfigRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
+	endpointUserConfigRepairInstalledCmd.Flags().StringArrayVar(&endpointOpts.configAccounts, "account", nil, "Configure this account instead of the logged-in users (repeatable; Linux and macOS only), for an account with no login session")
 	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.harnesses, "harness", "claude,codex", "Comma-separated native runtime configs to write: claude, codex, gemini")
 	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
 	endpointUserConfigApplyNativeCmd.Flags().BoolVar(&applyNativeOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
@@ -764,7 +780,13 @@ func loadConfigForMode(userMode bool, logPath string) endpointconfig.Config {
 }
 
 func endpointUserMode() bool {
-	return endpointOpts.userMode && !endpointOpts.systemMode
+	return flagsUserMode(endpointOpts.userMode, endpointOpts.systemMode)
+}
+
+// flagsUserMode is the mode a command's --user and --system flags select: user mode when --user
+// is given and --system is not.
+func flagsUserMode(user, system bool) bool {
+	return user && !system
 }
 
 func splitCSV(value string) []string {
@@ -871,26 +893,22 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 }
 
 // otlpForwardHarnesses turns --otlp-forward-harness into canonical harness names; empty keeps the
-// default (Claude Code and Codex). Codex CLI and the desktop app export under one name, so
+// default (Claude Code and Codex). Naming a runtime forwards every surface of it
+// (asymptoteobserve.HarnessFamilyMembers): Codex CLI and the desktop app are one runtime, so
 // naming either forwards both.
 func otlpForwardHarnesses(value string) ([]string, error) {
 	var names []string
 	seen := map[string]bool{}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-	}
 	for _, raw := range splitHarnessCSV(value) {
-		name := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(raw))
-		if name == "" {
+		members := asymptoteobserve.HarnessFamilyMembers(raw)
+		if len(members) == 0 {
 			return nil, fmt.Errorf("--otlp-forward-harness: unknown runtime %q", raw)
 		}
-		add(name)
-		if name == "codex_cli" || name == "codex_desktop" {
-			add("codex_cli")
-			add("codex_desktop")
+		for _, name := range members {
+			if !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
 		}
 	}
 	return names, nil

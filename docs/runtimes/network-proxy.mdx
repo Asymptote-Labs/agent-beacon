@@ -1,0 +1,184 @@
+---
+title: "Network Proxy"
+description: "beacon-netd records AI apps that offer no hooks or telemetry, such as the Claude and ChatGPT desktop apps, Granola, and AI chat sites, from the apps' own traffic on macOS and Windows"
+---
+
+## Overview
+
+Beacon records coding agents through the hooks, plugins, OpenTelemetry and session files they offer (see [How Beacon captures telemetry](/concepts/capture-methods)). Most AI apps offer none of these. When someone opens the Claude desktop app, chatgpt.com or Granola and pastes in source code, a customer's data or an internal document, nothing about it reaches Beacon.
+
+`beacon-netd`, Beacon's network proxy, closes that gap. It reads each conversation from the network connection the app already makes to its vendor and writes it to Beacon's runtime log as prompt, reasoning, tool and reply events, attributed to the account and the app that sent it. The app needs nothing installed and works the same with it on or off. It is the way Beacon records AI apps that have no other telemetry, and each new app it supports needs only an adapter in `beacon-netd`.
+
+Today it records Claude (the desktop app and claude.ai), ChatGPT (the desktop app and chatgpt.com), questions asked in Granola about a meeting, and www.perplexity.ai and gemini.google.com in a browser. See [Supported AI apps](/runtimes/ai-apps).
+
+<Note>
+`beacon-netd` is in beta, on macOS with a system install of the signed Beacon package, and on Windows with a system install from the Beacon MSI. Linux is not supported. The apps' chat APIs are private and undocumented, so a change on a vendor's side can stop capture of that app until Beacon is updated. When that happens, Beacon records a `proxy.chat_unrecorded` event saying so.
+</Note>
+
+It is off until an administrator turns it on with one command per machine:
+
+```bash
+sudo beacon endpoint proxy enable --system
+```
+
+See [Set up the network proxy](/runtimes/network-proxy-setup).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  apps["AI apps<br/>and browsers"]
+  subgraph netd["beacon-netd"]
+    direction TB
+    relay["Decrypt and relay"]
+    adapters["App adapters<br/>and attribution"]
+    relay -.->|"copy"| adapters
+  end
+  hosts["Chosen apps' hosts<br/>claude.ai, chatgpt.com, ..."]
+  other["Every other site"]
+  log["Runtime log"]
+  dest["Your SIEM or storage,<br/>Beacon Cloud"]
+  apps -->|"1"| relay
+  relay -->|"2"| hosts
+  adapters -->|"3"| log
+  log -->|"4"| dest
+  apps -.->|"direct"| other
+```
+
+The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read the diagram by its numbers:
+
+1. **Only the chosen apps' hosts reach `beacon-netd`.** `enable` points the machine's automatic proxy configuration at a small PAC file that `beacon-netd` serves on `127.0.0.1:8899`. It sends the chosen apps' hosts to `beacon-netd`, and every other site connects directly, as before. `beacon-netd` completes the app's encrypted connection with a certificate signed by a certificate authority created on the machine.
+2. **It opens its own encrypted connection** to the app's host and relays requests and replies unchanged. A streamed reply is forwarded piece by piece as it arrives.
+3. **An adapter for the app reads a copy** of the conversation, and Beacon writes prompt, reasoning, tool and reply events to the runtime log, with the account and app the operating system names for the connection.
+4. **The events follow the rest of Beacon's telemetry** to the dashboard, `beacon scan`, and whatever forwarding you configured: your SIEM or object storage, or Beacon Cloud.
+
+### Connections
+
+| From | To | What travels |
+|---|---|---|
+| App | PAC file on `127.0.0.1:8899` | For each host: go through `beacon-netd`, or go directly |
+| App | `beacon-netd` | The app's encrypted traffic to a chosen app's host, which `beacon-netd` decrypts |
+| `beacon-netd` | The app's host | The same traffic over `beacon-netd`'s own encrypted connection. `beacon-netd` makes no request of its own |
+| App | Every other site | Direct connections. `beacon-netd` never sees them |
+| `beacon-netd` | Runtime log | Prompt, reasoning, tool and reply events, never headers, cookies or tokens |
+| Runtime log | Your destinations | Unchanged: the forwarding you already configured |
+
+### Components
+
+- **PAC file.** A short script that names only the chosen apps' hosts. If `beacon-netd` is not answering, apps fall back to connecting directly, so they keep working.
+- **Certificate authority.** Created on the machine when you enable `beacon-netd`. It can sign certificates only for the chosen apps' domains and their subdomains (`claude.ai` and `*.claude.ai`, for example), only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows. Choosing other apps makes a new certificate authority for their hosts and removes the old one, and `disable` deletes it.
+- **Relay.** Carries HTTP/1.1, HTTP/2, server-sent events and WebSockets unchanged. It refuses to connect anywhere but the chosen hosts on port 443.
+- **App adapters.** One per app, reading only that app's chat requests and replies. A request it cannot read is passed through and recorded as `proxy.chat_unrecorded`.
+- **Attribution.** For each connection, `beacon-netd` asks the operating system which account owns it and which program opened it. That decides the event's `user`, and whether a chat came from a desktop app (`claude_desktop`) or a browser (`claude_web`). The app's own claims are never used.
+
+## What it captures
+
+`beacon-netd` covers what the other ways of capturing miss:
+
+| Where people use AI | Hooks, OpenTelemetry or session files | Browser extension | `beacon-netd` |
+|---|---|---|---|
+| Claude and ChatGPT desktop app chats, including web search, connectors and other tools | No | No | Yes |
+| claude.ai, chatgpt.com, Perplexity and Gemini in Safari | No | No | Yes, Perplexity and Gemini when named with `--apps` |
+| The same sites in Chrome, Edge, Arc or Brave | No | Yes, once installed in each browser | Yes, in every browser at once, Perplexity and Gemini when named with `--apps` |
+| Questions asked in Granola about a meeting | No | No | Yes, when named with `--apps` |
+| Claude Code, Codex and other coding agents | Yes | No | Not needed: their hooks, OpenTelemetry and session files record them |
+
+In a chat, it records:
+
+- the prompt, as sent;
+- the reasoning summaries the app showed;
+- each tool the model used, such as web search, web fetch or a connector, with the input it showed;
+- the reply;
+- the account that sent it, and which app;
+- for Granola, which meeting the question was about: its title, start time and participants, never its transcript or notes.
+
+It records no token usage, which the apps' traffic does not carry. A reply is recorded only for a prompt sent from this machine: replies to prompts sent from a phone or another computer are not.
+
+See [How Beacon captures telemetry](/concepts/capture-methods) for a comparison of every method.
+
+## Events
+
+One turn produces:
+
+| Event | When |
+|-------|------|
+| `prompt.submitted` | The prompt is sent. It carries the prompt text, model and conversation |
+| `agent.reasoning` | The reply finishes, when the app showed summaries of the model's reasoning |
+| `tool.invoked` | The reply finishes, once per tool the model used, such as web search or a connector, with its call id and the input the app showed. A connector's MCP tool is `mcp.tool_invoked`, with its `mcp` server and tool |
+| `agent.message` | The reply finishes. It carries the answer text |
+
+Each event carries:
+
+| Field | Value |
+|-------|-------|
+| `harness.name` | `claude_desktop` or `chatgpt_desktop` for a desktop app; `claude_web`, `chatgpt_web`, `perplexity_web` or `gemini_web` for a browser; `granola` for Granola |
+| `harness.collection_method` | `proxy` |
+| `harness.version`, `harness.executable_path` | The app's version and path |
+| `session.id` | The conversation's id, the same on every turn of a conversation |
+| `prompt.id` | The prompt's id, shared by the events of one turn |
+| `user` | The account the operating system names as the owner of the app's connection |
+| `model` | The model the reply came from |
+| `meeting` | On Granola's events: the meeting's document `id`, `title`, `start` and `participants` |
+
+`beacon-netd` also records two events about itself:
+
+| Event | When |
+|-------|------|
+| `proxy.bypassed` | An app refused `beacon-netd`'s certificate, so its traffic to that host is passed through without being read, for that program and account, for 24 hours |
+| `proxy.chat_unrecorded` | A chat request or reply could not be read, so its turn is not recorded. `error.type` is `unreadable` or `unsupported_encoding`. At most one per app and reason an hour |
+
+In the [local dashboard](/cli/dashboard#conversation-and-meeting-views) and [Beacon Cloud](/cloud/sessions#ai-app-sessions), a chat opens as a conversation, and a Granola session as the meeting and the questions asked about it.
+
+## Trust and privacy
+
+### What is decrypted
+
+Only the hosts of the apps an administrator chose, listed in [Supported AI apps](/runtimes/ai-apps). Claude and ChatGPT are recorded by default, and any other app only when named with `--apps`. There is no "all apps" choice, so an update never starts recording a new app on its own.
+
+To check a site yourself, open your bank's site in Safari, click the padlock, and choose **Show Certificate**: the issuer is the bank's own certificate authority, not Beacon Local CA.
+
+### What is kept
+
+- **Full text.** The runtime log keeps the prompt, reasoning summaries, tool inputs and reply, as the browser extension does. Beacon's usual redaction and size limits apply.
+- **Never kept.** Request headers, cookies, session tokens and anything else that signs in to an app never reach an event. For Granola, the transcript, summary and notes the request carries are never written anywhere. Nothing about other sites is read or recorded.
+- **Who can read it on the machine.** The events go to the system runtime log. With shared log access any account can read it; with [restricted log access](/security/restricted-log-access), only root (or Administrators on Windows) and members of `beacon-log`.
+- **Forwarding.** Metadata-only forwarding to Beacon Cloud removes the prompt, reasoning, tool inputs and reply before upload, as for every other runtime, and a meeting's title and participants.
+
+### Consent
+
+`enable` is the consent point. It lists the apps it will record and the hosts it will decrypt, explains what it changes, and asks before changing anything. It records every account on the machine, so tell the people who use it that their chats in the chosen apps are recorded.
+
+## Limits
+
+- **macOS and Windows, system installs only.** Linux and user-mode installs are not supported. On Windows, x64 only, from the MSI.
+- **The listed apps only.** Apps without an adapter connect directly and are not recorded.
+- **ChatGPT chats, not Codex or Work.** The ChatGPT desktop app's Codex and Work threads are not read here. See [ChatGPT](/runtimes/ai-apps#chatgpt).
+- **Firefox** trusts the system's certificates by default from version 120 on macOS and Windows. An older Firefox, or one with that turned off (`security.enterprise_roots.enabled`), refuses the certificate authority: its traffic to the apps' hosts is passed through unread and recorded as `proxy.bypassed`.
+- **VPN apps.** A network service that will not take a proxy configuration is left alone, and chats over it are not recorded.
+- **No token usage.** The apps' chat traffic carries no token counts.
+- **The browser extension.** If the [browser extension](/runtimes/browser-extension) also records a site, a turn can be recorded twice, once with collection method `otlp` and once with `proxy`. Use one of them for each site.
+- **Another proxy.** A Mac whose network services already use a proxy, a PAC file or automatic proxy discovery, or a Windows PC whose machine settings, signed-in accounts or group policy set a proxy configuration, cannot use `beacon-netd` yet. See [On Windows](/runtimes/network-proxy-setup#on-windows).
+- **Records only.** `beacon-netd` never blocks or changes a conversation.
+
+## In Asymptote's enterprise platform
+
+`beacon-netd` is part of open-source Beacon, and the Beacon package in [Asymptote's enterprise platform](https://docs.asymptotelabs.ai/runtimes/network-proxy) carries the same `beacon-netd`, enabled with the same command. Its chats reach Asymptote with the rest of the machine's telemetry and open there as conversations and meetings, as they do in Beacon Cloud.
+
+`beacon-netd` records only. For controls over AI tools and their network activity, see [Guardrails](/cloud/guardrails) in Beacon Cloud or [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform, which steer, ask about or block prompts and tool calls in Claude Code, Codex and Cursor today.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Set up the network proxy" icon="screwdriver-wrench" href="/runtimes/network-proxy-setup">
+    Turn it on for macOS or Windows, check it, change the apps, and troubleshoot.
+  </Card>
+  <Card title="Supported AI apps" icon="grid-2" href="/runtimes/ai-apps">
+    What each app records and the hosts it decrypts.
+  </Card>
+  <Card title="beacon endpoint proxy" icon="terminal" href="/cli/endpoint-proxy">
+    The command reference.
+  </Card>
+  <Card title="How Beacon captures telemetry" icon="diagram-project" href="/concepts/capture-methods">
+    Every capture method, side by side.
+  </Card>
+</Columns>

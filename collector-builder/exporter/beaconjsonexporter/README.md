@@ -96,7 +96,7 @@ world-writable:
   their events to (`pkg/asymptoteobserve/localingest`).
 - Each event's `user` is replaced with the sender's kernel-verified uid and account name, so a
   user can describe their own sessions but cannot write an event under someone else's account.
-- Events are appended through `internal/runtimelog`, the same lock, rotation and file-mode handling
+- Events are appended through `pkg/asymptoteobserve/runtimelog`, the same lock, rotation and file-mode handling
   the exporter uses, so both writers can share one log.
 - Shutdown removes the socket; hooks then spool their events privately until the collector is back.
 
@@ -105,9 +105,12 @@ extensions:
   beacon_ingest:
     log_path: /var/log/beacon-agent/runtime.jsonl
     rotate_bytes: 10485760
-    rotate_archives: 5
 service:
   extensions: [health_check, beacon_ingest]
 ```
 
 `beacon endpoint install --system --log-access restricted` renders this; nothing else enables it.
+
+The log keeps at least 50 archives (`runtime.jsonl.1` through `.50`), which is what forwarding to
+Beacon Cloud and the SIEM packs reads from. Every writer rotates the same log, so `rotate_archives`
+on the exporter or this extension can only raise that: a smaller value is treated as 50.

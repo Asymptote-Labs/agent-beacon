@@ -23,6 +23,8 @@ type handoffOptions struct {
 	harness          string
 	here             bool
 	directory        string
+	since            string
+	query            string
 	includeSubagents bool
 	limit            int
 	claudeDir        string
@@ -137,7 +139,7 @@ func (subject handoffSubject) brief() (handoff.Brief, error) {
 	if err != nil {
 		return handoff.Brief{}, err
 	}
-	events, err := handoff.Events(handoffSources(dirs), session)
+	events, err := handoff.BriefEvents(handoffSources(dirs), session)
 	if err == nil {
 		return handoff.BuildBrief(session, events, handoff.FromSessionStore, handoffNow()), nil
 	}
@@ -188,6 +190,9 @@ func runHandoffExport(cmd *cobra.Command, args []string) error {
 	if handoffOpts.print && strings.TrimSpace(handoffOpts.outputDir) != "" {
 		return fmt.Errorf("--print and --output-dir cannot be combined")
 	}
+	if handoffOpts.print && handoffOpts.jsonOutput {
+		return fmt.Errorf("--print and --json cannot be combined")
+	}
 	brief, err := loadHandoffBrief(args[0])
 	if err != nil {
 		return err
@@ -218,9 +223,15 @@ func runHandoffList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	since, err := parseTimeFlag("--since", handoffOpts.since, handoffNow())
+	if err != nil {
+		return err
+	}
 	filter := handoff.Filter{
 		Harness:          harness,
 		Directory:        strings.TrimSpace(handoffOpts.directory),
+		Since:            since,
+		Query:            strings.TrimSpace(handoffOpts.query),
 		IncludeSubagents: handoffOpts.includeSubagents,
 		Limit:            handoffOpts.limit,
 	}
@@ -242,7 +253,8 @@ func runHandoffList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	sessions, listErr := handoff.List(handoffSources(dirs), filter)
+	filter.PromptlessLogSubagents = true
+	sessions, listErr := handoff.ListWithLog(handoffSources(dirs), handoffRuntimeLogPath(), filter)
 	out := cmd.OutOrStdout()
 	if handoffOpts.jsonOutput {
 		result := handoffListResult{Sessions: sessions}
@@ -401,6 +413,8 @@ func init() {
 	f.BoolVar(&handoffOpts.jsonOutput, "json", false, "Print sessions as JSON")
 	f.BoolVar(&handoffOpts.here, "here", false, "Only sessions that ran in the current directory or below it")
 	f.StringVar(&handoffOpts.directory, "dir", "", "Only sessions that ran in this directory or below it")
+	f.StringVar(&handoffOpts.since, "since", "", "Only sessions updated at or after this duration or date")
+	f.StringVarP(&handoffOpts.query, "query", "q", "", "Filter sessions by title or directory")
 	f.BoolVar(&handoffOpts.includeSubagents, "subagents", false, "Include subagent sessions")
 	f.IntVar(&handoffOpts.limit, "limit", 25, "Maximum sessions to list (0 for all)")
 }

@@ -1,120 +1,123 @@
 import { describe, it, expect } from 'vitest';
-import { LengthFrameParser, parseLengthFrames } from '../../src/adapters/lengthframes.js';
+import { LengthFrameParser } from '../../src/adapters/lengthframes.js';
 
-const PREFIX = ")]}'";
-
-/** A frame whose length counts only the JSON payload (the common reading). */
-const frame = (payload: string): string => `${payload.length}\n${payload}`;
-/** A frame whose length also counts the separator newline. */
-const frameCountingNewline = (payload: string): string => `${payload.length + 1}\n${payload}`;
-
-function feed(body: string, chunkSize: number): { payloads: string[]; desynced: boolean } {
-  const parser = new LengthFrameParser();
-  const payloads: string[] = [];
-  for (let i = 0; i < body.length; i += chunkSize) {
-    payloads.push(...parser.push(body.slice(i, i + chunkSize)));
-  }
-  payloads.push(...parser.flush());
-  return { payloads, desynced: parser.desynced };
+/** One frame as Google writes it: length in UTF-16 units, counting the newline. */
+function frame(value: unknown): string {
+  const json = JSON.stringify(value);
+  return `${json.length + 1}\n${json}`;
 }
 
-describe('lengthframes', () => {
-  it('reads the frames that follow the anti-XSSI prefix', () => {
-    const body = `${PREFIX}\n${frame('[1]')}${frame('[2]')}`;
-    expect(parseLengthFrames(body)).toEqual(['[1]', '[2]']);
+function feed(text: string, chunkSize = 1): unknown[] {
+  const parser = new LengthFrameParser();
+  const out: unknown[] = [];
+  for (let i = 0; i < text.length; i += chunkSize) out.push(...parser.push(text.slice(i, i + chunkSize)));
+  out.push(...parser.flush());
+  return out;
+}
+
+describe('LengthFrameParser', () => {
+  it('parses one prefixed frame', () => {
+    expect(feed(`)]}'\n\n${frame([['wrb.fr', null, '{}']])}`)).toEqual([[['wrb.fr', null, '{}']]]);
   });
 
-  it('skips the blank line Google puts between the prefix and the first frame', () => {
-    const body = `${PREFIX}\n\n${frame('[1]')}`;
-    expect(parseLengthFrames(body)).toEqual(['[1]']);
+  it('parses several frames, with or without the anti-XSSI prefix', () => {
+    const text = frame({ a: 1 }) + frame([2]) + frame('three');
+    expect(feed(text, 3)).toEqual([{ a: 1 }, [2], 'three']);
+    expect(feed(`)]}'${text}`, 3)).toEqual([{ a: 1 }, [2], 'three']);
   });
 
-  it('parses a body with no prefix at all', () => {
-    expect(parseLengthFrames(frame('{"a":1}'))).toEqual(['{"a":1}']);
+  it('counts UTF-16 code units, which differ from UTF-8 bytes', () => {
+    // "café ☕ 😀" is 9 UTF-16 code units but 14 UTF-8 bytes.
+    const value = ['café ☕ 😀'];
+    const text = frame(value);
+    expect(text.slice(text.indexOf('\n') + 1)).toBe(JSON.stringify(value));
+    expect(JSON.stringify(value).length).not.toBe(Buffer.byteLength(JSON.stringify(value)));
+    for (const size of [1, 2, 5, 17, 100]) expect(feed(text, size)).toEqual([value]);
   });
 
-  it('reads several frames delivered in one chunk', () => {
-    const body = `${PREFIX}\n${frame('[1]')}${frame('[2]')}${frame('[3]')}`;
-    expect(feed(body, body.length).payloads).toEqual(['[1]', '[2]', '[3]']);
-  });
-
-  it('reassembles frames split at every offset, including inside the digits', () => {
-    const payloads = ['["wrb.fr",null,"[]"]', '{"candidates":[]}', '[["noop"]]'];
-    const body = `${PREFIX}\n${payloads.map(frame).join('')}`;
-    for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
-      const result = feed(body, chunkSize);
-      expect(result.payloads, `chunk size ${chunkSize}`).toEqual(payloads);
-      expect(result.desynced, `chunk size ${chunkSize}`).toBe(false);
-    }
-  });
-
-  it('counts UTF-16 code units, not bytes, so astral characters do not shift the next frame', () => {
-    // Each of these is longer in UTF-8 bytes than in UTF-16 code units.
-    const astral = '{"text":"😀🚀 ok"}';
-    const cjk = '{"text":"日本語のテキスト"}';
-    expect(astral.length).toBeLessThan(Buffer.byteLength(astral, 'utf8'));
-    expect(cjk.length).toBeLessThan(Buffer.byteLength(cjk, 'utf8'));
-    const body = `${PREFIX}\n${frame(astral)}${frame(cjk)}${frame('[1]')}`;
-    for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
-      expect(feed(body, chunkSize).payloads, `chunk size ${chunkSize}`).toEqual([astral, cjk, '[1]']);
-    }
-  });
-
-  it('accepts a length that also counts the separator newline, and keeps the next frame aligned', () => {
-    const body = `${PREFIX}\n${frameCountingNewline('[1]')}${frameCountingNewline('[2,3]')}${frame('[4]')}`;
-    expect(parseLengthFrames(body)).toEqual(['[1]', '[2,3]', '[4]']);
-    for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
-      expect(feed(body, chunkSize).payloads, `chunk size ${chunkSize}`).toEqual(['[1]', '[2,3]', '[4]']);
-    }
-  });
-
-  it('drops a truncated trailing frame without throwing', () => {
-    const body = `${PREFIX}\n${frame('[1]')}12\n[2,`;
-    const result = feed(body, 3);
-    expect(result.payloads).toEqual(['[1]']);
-    expect(result.desynced).toBe(false);
-  });
-
-  it('reports desync on a header that is not a length, keeping the frames before it', () => {
-    const body = `${PREFIX}\n${frame('[1]')}not-a-length\n[2]`;
+  it('waits for a frame split inside a surrogate pair', () => {
+    const value = ['😀'];
+    const text = frame(value);
     const parser = new LengthFrameParser();
-    const payloads = parser.push(body);
-    expect(payloads).toEqual(['[1]']);
-    expect(parser.desynced).toBe(true);
-    // Nothing after the bad frame is reported.
-    expect(parser.push(frame('[3]'))).toEqual([]);
+    const cut = text.indexOf('😀') + 1; // between the surrogate halves
+    expect(parser.push(text.slice(0, cut))).toEqual([]);
+    expect(parser.push(text.slice(cut))).toEqual([value]);
+  });
+
+  it('keeps a truncated frame buffered instead of throwing', () => {
+    const text = frame({ ok: true });
+    const parser = new LengthFrameParser();
+    expect(parser.push(text.slice(0, text.length - 2))).toEqual([]);
     expect(parser.flush()).toEqual([]);
   });
-  it('reports desync on a one-line reply that is not framed, rather than an empty stream', () => {
-    for (const body of ['{"error":"unavailable"}', `${PREFIX}{"error":1}`, `${PREFIX}\nnot framed`]) {
-      for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
-        const result = feed(body, chunkSize);
-        expect(result.payloads, `${body} / chunk size ${chunkSize}`).toEqual([]);
-        expect(result.desynced, `${body} / chunk size ${chunkSize}`).toBe(true);
-      }
+
+  it('counts from after the newline for the WebChannel downlink', () => {
+    const payloadFrame = (value: unknown) => {
+      const json = JSON.stringify(value);
+      return `${json.length}\n${json}`;
+    };
+    const text = payloadFrame([[1, ['noop']]]) + payloadFrame([[2, ['café ☕ 😀']]]);
+    for (const size of [1, 3, 64]) {
+      const parser = new LengthFrameParser('payload');
+      const out: unknown[] = [];
+      for (let i = 0; i < text.length; i += size) out.push(...parser.push(text.slice(i, i + size)));
+      expect(out).toEqual([[[1, ['noop']]], [[2, ['café ☕ 😀']]]]);
     }
   });
 
-  it('treats digits cut off at the end of the stream as a truncated header, not a desync', () => {
-    const result = feed(`${PREFIX}\n${frame('[1]')}12`, 2);
-    expect(result.payloads).toEqual(['[1]']);
-    expect(result.desynced).toBe(false);
+  it('finds the next frame after a miscounted one instead of stalling', () => {
+    // A WebChannel frame read with the newline-counting convention loses its
+    // last character; the reader must skip the leftover and keep going.
+    const json = JSON.stringify([[1, ['first']]]);
+    const next = JSON.stringify([[2, ['second']]]);
+    const parser = new LengthFrameParser('newline');
+    const out = parser.push(`${json.length}\n${json}${next.length + 1}\n${next}`);
+    expect(out.filter((v) => v !== null)).toEqual([[[2, ['second']]]]);
+    // Later frames still parse.
+    expect(parser.push(frame(['third']))).toEqual([['third']]);
   });
 
-  it('reads a bare-number frame under either reading, split at every offset', () => {
-    const cases: Array<[string, string[]]> = [
-      [`${PREFIX}\n${frame('123')}${frame('[4]')}`, ['123', '[4]']],
-      [`${PREFIX}\n${frame('[4]')}${frame('123')}`, ['[4]', '123']],
-      [`${PREFIX}\n${frameCountingNewline('123')}${frame('[45]')}`, ['123', '[45]']],
-      [`${PREFIX}\n${frameCountingNewline('123')}${frameCountingNewline('[45]')}`, ['123', '[45]']],
-      [`${PREFIX}\n${frameCountingNewline('[4]')}${frameCountingNewline('42')}`, ['[4]', '42']],
+  it('keeps trailing digits that may start the next length line', () => {
+    const parser = new LengthFrameParser('payload');
+    const json = JSON.stringify(['ok']);
+    expect(parser.push(`garbage]${String(json.length).slice(0, 1)}`).filter((v) => v !== null)).toEqual([]);
+    expect(parser.push(`${String(json.length).slice(1)}\n${json}`)).toEqual([['ok']]);
+  });
+
+  it('skips an unreadable frame but still parses the next', () => {
+    const bad = `${'{no}'.length + 1}\n{no}`;
+    expect(feed(bad + frame([1]), 4)).toEqual([null, [1]]);
+  });
+
+  it('reassembles frames split at every offset, including inside the digits, under both counts', () => {
+    const values = [['wrb.fr', null, '[]'], { candidates: [] }, [['noop']]];
+    const counts: Array<['newline' | 'payload', (json: string) => string]> = [
+      ['newline', (json) => `${json.length + 1}\n${json}`],
+      ['payload', (json) => `${json.length}\n${json}`],
     ];
-    for (const [body, expected] of cases) {
+    for (const [count, framed] of counts) {
+      const body = `)]}'\n${values.map((v) => framed(JSON.stringify(v))).join('')}`;
       for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
-        const result = feed(body, chunkSize);
-        expect(result.payloads, `${JSON.stringify(body)} / chunk size ${chunkSize}`).toEqual(expected);
-        expect(result.desynced, `${JSON.stringify(body)} / chunk size ${chunkSize}`).toBe(false);
+        const parser = new LengthFrameParser(count);
+        const out: unknown[] = [];
+        for (let i = 0; i < body.length; i += chunkSize) out.push(...parser.push(body.slice(i, i + chunkSize)));
+        out.push(...parser.flush());
+        expect(out, `${count} / chunk size ${chunkSize}`).toEqual(values);
       }
     }
+  });
+
+  it('keeps astral and CJK text from shifting the next frame at every chunk size', () => {
+    // Each is longer in UTF-8 bytes than in UTF-16 code units.
+    const astral = { text: '😀🚀 ok' };
+    const cjk = { text: '日本語のテキスト' };
+    const body = `)]}'\n${frame(astral)}${frame(cjk)}${frame([1])}`;
+    for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
+      expect(feed(body, chunkSize), `chunk size ${chunkSize}`).toEqual([astral, cjk, [1]]);
+    }
+  });
+
+  it('skips the blank lines between the prefix and the first frame', () => {
+    expect(feed(`)]}'\n\n\n${frame([1])}`, 2)).toEqual([[1]]);
   });
 });

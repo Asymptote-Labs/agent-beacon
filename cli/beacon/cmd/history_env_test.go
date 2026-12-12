@@ -8,7 +8,10 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Every test in this package runs with the local history pointed at a path that does not exist, so
@@ -44,9 +47,21 @@ func TestMain(m *testing.M) {
 	// the developer's browser; tests that check the opening stub this themselves.
 	onboardingOpenDashboard = func(string) error { return nil }
 	_ = os.Unsetenv(account.APIURLEnv)
+	// A shell (an Orca pane on an account Orca manages, for one) may move Claude Code's and Codex's
+	// homes outside the test's home; an install under test must write the test's own.
+	_ = os.Unsetenv("CLAUDE_CONFIG_DIR")
+	_ = os.Unsetenv("CODEX_HOME")
+	// No command under test sends telemetry or writes its state, whatever version a test sets; a
+	// test of an event swaps the capture seam instead.
+	_ = os.Setenv(telemetry.EnvTelemetry, "0")
+	_ = os.Unsetenv(telemetry.EnvDoNotTrack)
 	shareAutoCloud = func() (bool, string) { return false, "" }
+	shareMetadataHash = func() (string, string) { return asymptoteobserve.MetadataHashPlain, "" }
 	// The dashboard commands must not depend on the system config of the machine running the tests.
 	dashboardSystemDisabled = func() (bool, error) { return false, nil }
+	// On Windows the scheduled jobs are Task Scheduler tasks: an install under test must not
+	// register real ones.
+	service.ReplaceTaskSchedulerForTests(service.AbsentTaskScheduler)
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

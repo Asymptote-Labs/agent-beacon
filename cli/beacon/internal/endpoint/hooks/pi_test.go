@@ -107,7 +107,7 @@ func TestPiFamilyRuntimesInstallToDifferentDirectories(t *testing.T) {
 func TestPiFamilyManagedExtensionMarkersAreStable(t *testing.T) {
 	for got, want := range map[string]string{
 		PiManagedExtensionMarker:    "beacon-managed-pi-extension:v1",
-		OmpManagedExtensionMarker:   "beacon-managed-omp-extension:v1",
+		OmpManagedExtensionMarker:   "beacon-managed-omp-extension:v2",
 		OmoManagedExtensionMarker:   "beacon-managed-omo-extension:v1",
 		PrimeManagedExtensionMarker: "beacon-managed-prime-extension:v1",
 	} {
@@ -120,12 +120,10 @@ func TestPiFamilyManagedExtensionMarkersAreStable(t *testing.T) {
 // piRenderedArgv extracts the argv the installer substituted into the extension.
 //
 // Parsed back out of the source rather than compared as a string: argv is the whole point of this
-// install shape, so the test asserts on the decoded array a host would spawn. The optional carriage
-// return is load-bearing for the same reason it is in the Cline test -- the extension source is a
-// checked-in file, and a Windows checkout converts its line endings.
+// install shape, so the test asserts on the decoded array a host would spawn.
 func piRenderedArgv(t *testing.T, source string) []string {
 	t.Helper()
-	match := regexp.MustCompile(`(?m)^const beaconArgv: string\[\] = (\[.*?\])\r?$`).FindStringSubmatch(source)
+	match := regexp.MustCompile(`(?m)^const beaconArgv: string\[\] = (\[.*?\])$`).FindStringSubmatch(source)
 	if len(match) != 2 {
 		t.Fatalf("no beaconArgv assignment in rendered extension:\n%s", source)
 	}
@@ -174,20 +172,6 @@ func TestRemovePiExtensionIsQuietWhenNothingIsInstalled(t *testing.T) {
 	}
 	if removed {
 		t.Fatal("removePiExtension reported removing a file that does not exist")
-	}
-}
-
-func TestPiEmbeddedExtensionMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(piEmbeddedExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("read embedded extension source: %v", err)
-	}
-	root, err := os.ReadFile(piRootExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("read root extension source: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("embedded Pi extension source drifted from root package source; run `bun run sync` in plugins/pi-beacon")
 	}
 }
 

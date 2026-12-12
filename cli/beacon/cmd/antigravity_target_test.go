@@ -45,7 +45,7 @@ func TestLegacyAntigravityHooksAreReportedAsNeedingReinstall(t *testing.T) {
 	}
 
 	check := harnessCheck(harness.DiscoverAntigravity(), cfg.LogPath, true)
-	if check.Status != diagnostics.StatusWarn || check.Message != want || check.Action != "beacon endpoint hooks install --harness antigravity_cli" {
+	if check.Status != diagnostics.StatusWarn || check.Message != want || check.Action != "beacon endpoint hooks install --harness antigravity" {
 		t.Fatalf("doctor check = %#v, want a warning carrying %q", check, want)
 	}
 }
@@ -62,5 +62,37 @@ func TestCurrentAntigravityHooksAreConfigured(t *testing.T) {
 	cfg := endpointconfig.Config{LogPath: filepath.Join(home, "runtime.jsonl"), UserMode: true}
 	if row := hookStatusesWithConfig([]string{"antigravity"}, cfg)["antigravity"]; !row.Installed || row.Status != "configured" {
 		t.Fatalf("inventory row = %#v, want configured", row)
+	}
+}
+
+func TestOutdatedClaudeHooksAreReportedAsNeedingReinstall(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Chdir(t.TempDir())
+	origOpts := endpointOpts
+	t.Cleanup(func() { endpointOpts = origOpts })
+	endpointOpts.hookLevel = "user"
+	endpointOpts.hookHarnesses = "claude"
+	endpointOpts.allTargets = false
+	endpointOpts.jsonOutput = false
+
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeTestFile(t, path, `{"hooks":{"PreToolUse":[{"matcher":"Bash|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|mcp__.*","hooks":[{"type":"command","command":"BEACON_ENDPOINT_MODE=1 beacon-hooks --platform claude pre-tool"}]}]}}`)
+	want := endpointhooks.ClaudeOutdatedHooksMessage(endpointhooks.LevelUser)
+
+	out, err := captureStdout(t, func() error { return runEndpointHooksStatus(nil, nil) })
+	if err != nil {
+		t.Fatalf("hooks status: %v", err)
+	}
+	if !strings.Contains(out, "Claude Code hooks: installed=true needs_reinstall=true path="+path+"\n"+want+"\n") {
+		t.Fatalf("hooks status output = %q, want the needs_reinstall line and %q", out, want)
+	}
+
+	cfg := endpointconfig.Config{LogPath: filepath.Join(home, "runtime.jsonl"), UserMode: true}
+	row := hookStatusesWithConfig([]string{"claude"}, cfg)["claude"]
+	if !row.Installed || row.Status != "needs_reinstall" || row.Message != want {
+		t.Fatalf("inventory row = %#v, want installed, needs_reinstall and %q", row, want)
 	}
 }

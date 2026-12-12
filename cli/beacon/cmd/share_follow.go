@@ -92,7 +92,7 @@ func runShareFollow(cmd *cobra.Command, client *account.ShareClient, subject sha
 		var readErr error
 		if subject.fromLog {
 			// A session read from the runtime log is re-read each time; one from a store is read
-			// fresh by buildSharePayload anyway.
+			// fresh by prepareShare anyway.
 			if fresh, err := resolveShareLog(subject.session); err == nil {
 				fresh.selectedBy = subject.selectedBy
 				subject = fresh
@@ -155,7 +155,8 @@ func runShareFollow(cmd *cobra.Command, client *account.ShareClient, subject sha
 				}
 			case ctx.Err() != nil:
 				// Interrupted mid-upload; the loop ends below.
-			case uploads == 0:
+			case uploads == 0 || isShareSecretsError(upErr):
+				// A likely secret stays in the session, so every later upload would refuse it too.
 				return upErr
 			default:
 				// beacon.sh or the network failed after the first upload: say so and retry on the
@@ -201,17 +202,17 @@ func runShareFollow(cmd *cobra.Command, client *account.ShareClient, subject sha
 // shareFollowState is a fingerprint of the session's trace events as they would be uploaded now, and
 // whether the session recorded its end.
 func shareFollowState(subject shareSubject) (string, bool, error) {
-	_, events, err := shareEvents(subject)
+	plan, err := prepareShare(subject)
 	if err != nil {
 		return "", false, err
 	}
 	// A resumed session keeps its old session.ended, so only an end that nothing but Beacon's own
 	// bookkeeping follows counts.
-	ended, latest := shareSessionEnd(events)
-	if !ended && !subject.fromLog {
-		ended = shareLogRecordsEnd(subject.session, latest)
+	ended, latest := shareSessionEnd(plan.events)
+	if !ended && !plan.subject.fromLog {
+		ended = shareLogRecordsEnd(plan.subject.session, latest)
 	}
-	payload, err := buildSharePayload(subject)
+	payload, err := plan.payload()
 	if err != nil {
 		return "", ended, err
 	}

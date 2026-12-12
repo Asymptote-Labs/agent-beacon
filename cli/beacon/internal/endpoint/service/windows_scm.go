@@ -42,10 +42,12 @@ func withManager(fn func(*mgr.Mgr) error) error {
 // on a machine where services.msc happens to be open. Reconfiguring has no such window, and an
 // upgrade that changes the binary path is the common case.
 func createOrUpdateService(spec scmService) error {
+	reg := spec.registration()
 	return withManager(func(m *mgr.Mgr) error {
 		cfg := mgr.Config{
-			DisplayName: spec.DisplayName,
-			Description: spec.Description,
+			DisplayName: reg.DisplayName,
+			Description: reg.Description,
+			// No ServiceStartName: the SCM runs the service as LocalSystem (reg.Account).
 			// Automatic is the equivalent of launchd's RunAtLoad and systemd's
 			// WantedBy=multi-user.target: the endpoint must come back after a reboot without
 			// anyone logging in.
@@ -53,7 +55,7 @@ func createOrUpdateService(spec scmService) error {
 			// The collector binds loopback and writes a local log. Delayed start keeps it out of
 			// the boot-time contention that would otherwise have it restarting while the network
 			// stack settles -- the same reasoning as the systemd unit's After=network.target.
-			DelayedAutoStart: true,
+			DelayedAutoStart: reg.DelayedAutoStart,
 		}
 
 		existing, err := m.OpenService(spec.Name)
@@ -74,7 +76,7 @@ func createOrUpdateService(spec scmService) error {
 			if err := setServiceEnvironment(spec); err != nil {
 				return err
 			}
-			return setRecoveryActions(existing, spec.Name)
+			return setRecoveryActions(existing, reg)
 		}
 
 		created, err := m.CreateService(spec.Name, spec.Program, cfg, spec.Args...)
@@ -85,7 +87,7 @@ func createOrUpdateService(spec scmService) error {
 		if err := setServiceEnvironment(spec); err != nil {
 			return err
 		}
-		return setRecoveryActions(created, spec.Name)
+		return setRecoveryActions(created, reg)
 	})
 }
 
@@ -151,7 +153,8 @@ func serviceCurrent(spec scmService) (bool, error) {
 			return err
 		}
 		current = strings.EqualFold(cfg.BinaryPathName, serviceBinaryPath(spec.Program, spec.Args...)) &&
-			cfg.StartType == mgr.StartAutomatic && slices.Equal(env, spec.Env)
+			cfg.StartType == mgr.StartAutomatic && cfg.DelayedAutoStart == !spec.NoDelayedStart &&
+			slices.Equal(env, spec.Env)
 		return nil
 	})
 	return current, err
@@ -164,16 +167,15 @@ func serviceCurrent(spec scmService) (bool, error) {
 // the supervised backend. Three escalating restarts rather than infinite immediate ones: a
 // collector that cannot start at all should stop thrashing and leave a visible stopped service,
 // not loop forever writing the same error.
-func setRecoveryActions(s *mgr.Service, name string) error {
-	actions := []mgr.RecoveryAction{
-		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+func setRecoveryActions(s *mgr.Service, reg scmRegistration) error {
+	actions := make([]mgr.RecoveryAction, 0, len(reg.RecoveryDelays))
+	for _, delay := range reg.RecoveryDelays {
+		actions = append(actions, mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: delay})
 	}
 	// The reset period returns the failure count to zero after a day of health, so a service that
 	// dies once a week does not eventually exhaust its restarts.
-	if err := s.SetRecoveryActions(actions, uint32((24 * time.Hour).Seconds())); err != nil {
-		return fmt.Errorf("set restart-on-failure for %s: %w", name, err)
+	if err := s.SetRecoveryActions(actions, uint32(reg.RecoveryReset.Seconds())); err != nil {
+		return fmt.Errorf("set restart-on-failure for %s: %w", reg.Name, err)
 	}
 	return nil
 }
@@ -251,6 +253,25 @@ func waitForServiceRunning(name string, timeout time.Duration) error {
 			time.Sleep(300 * time.Millisecond)
 		}
 	})
+}
+
+// serviceRegistered reports whether the SCM has a service by this name. Only the SCM's own "does
+// not exist" is false: a service it could not be asked about (no SCM access, any other error) counts
+// as registered, so a caller deciding whether to remove one never leaves it behind.
+func serviceRegistered(name string) bool {
+	registered := true
+	_ = withManager(func(m *mgr.Mgr) error {
+		s, err := m.OpenService(name)
+		if err != nil {
+			if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+				registered = false
+			}
+			return nil
+		}
+		s.Close()
+		return nil
+	})
+	return registered
 }
 
 // removeService stops and deletes the registration, treating an absent service as success.
@@ -424,7 +445,9 @@ func queryService(name string) Status {
 	err := withManager(func(m *mgr.Mgr) error {
 		s, err := m.OpenService(name)
 		if err != nil {
-			status.Message = "service not installed"
+			if !status.UnknownIfDenied(fmt.Errorf("open the %s service: %w", name, err)) {
+				status.Message = "service not installed"
+			}
 			return nil
 		}
 		defer s.Close()
@@ -434,10 +457,14 @@ func queryService(name string) Status {
 		cfg, cerr := s.Config()
 		if cerr == nil {
 			status.Loaded = cfg.StartType == mgr.StartAutomatic || cfg.StartType == mgr.StartManual
+		} else if status.UnknownIfDenied(fmt.Errorf("read the %s service configuration: %w", name, cerr)) {
+			return nil
 		}
 		st, qerr := s.Query()
 		if qerr != nil {
-			status.Message = "could not query the service: " + qerr.Error()
+			if !status.UnknownIfDenied(fmt.Errorf("query the %s service: %w", name, qerr)) {
+				status.Message = "could not query the service: " + qerr.Error()
+			}
 			return nil
 		}
 		status.Running = st.State == svc.Running
@@ -449,7 +476,7 @@ func queryService(name string) Status {
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !status.UnknownIfDenied(err) {
 		status.Message = firstLineOf(err.Error())
 	}
 	return status

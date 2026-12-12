@@ -24,25 +24,23 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
-	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 	_ "modernc.org/sqlite"
 )
 
 const (
-	// Harness must equal the hook path's --platform value (handoff.HarnessDevin, "devin-cli") so
-	// hook and poll events for the same Devin session merge under one harness.name. It is written
-	// as a literal rather than imported because internal/handoff imports every session collector,
-	// this one included.
-	Harness      = "devin-cli"
+	// Harness is the name the hook path's --platform value normalizes to, so hook and poll events
+	// for the same Devin session merge under one harness.name.
+	Harness      = asymptoteobserve.HarnessDevinCLI
 	StateVersion = 1
 
 	// rowPageSize bounds one page of message_nodes rows. A real session can hold tens of
@@ -65,6 +63,9 @@ type Cursor struct {
 	// LastModel is the last real generation_model seen in this session, used as the model for
 	// events that carry none of their own (prompts, session events, results of unknown calls).
 	LastModel string `json:"last_model,omitempty"`
+	// PromptID is the current turn's prompt id (the message_id of the latest operator user row),
+	// stamped onto events belonging to that turn across sweeps.
+	PromptID string `json:"prompt_id,omitempty"`
 	// Recent holds 16-hex-char prefixes of sha256(message_id), most recent last, capped at
 	// recentMessageIDLimit. It is what catches Devin's re-inserted rows across sweeps.
 	Recent []string `json:"recent_message_ids,omitempty"`
@@ -92,22 +93,8 @@ type State struct {
 }
 
 type CollectOptions struct {
-	DBPath    string
-	StatePath string
-	Write     bool
-	LogPath   string
-	UserMode  bool
-	Print     bool
-	Out       io.Writer
-	// RotateBytes is the size at which this sweep rotates the runtime log; zero means the size
-	// every Beacon writer uses.
-	RotateBytes int64
-	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
-	// sessions are not read and their cursors do not move, so a later sync still collects them.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
+	sessionsync.Options
+	DBPath string
 	// LiveCoverage, when set, marks the sessions the live Devin hooks have already reported. The
 	// hook payload carries prompts and tool calls but no assistant text, reasoning, token metrics
 	// or model, so the sweep keeps only what hooks cannot see from each covered session's first
@@ -123,13 +110,13 @@ type Summary struct {
 	// EventsSuppressedLive counts events the sweep mapped but did not emit because live hook
 	// coverage made them duplicates (see CollectOptions.LiveCoverage).
 	EventsSuppressedLive int `json:"events_suppressed_live"`
-	// EventsRetained is how many of the events this sweep wrote are still in the runtime log or
-	// its archives when it finishes. EventsRotatedOut is how many another writer's rotations
-	// discarded before it finished.
+	// EventsRetained is how many of the events this sweep wrote are still in the local view of the
+	// runtime log (writer.LocalViewLogPaths) when it finishes. EventsRotatedOut is how many
+	// another writer's rotations moved out of it before it finished.
 	EventsRetained   int `json:"events_retained"`
 	EventsRotatedOut int `json:"events_rotated_out"`
 	// RetentionLimited is set when the sweep stopped because writing more would have rotated its
-	// own output out of the log; SessionsPending is how many sessions still had rows to read.
+	// own output out of the local view; SessionsPending is how many sessions still had rows to read.
 	RetentionLimited bool `json:"retention_limited"`
 	SessionsPending  int  `json:"sessions_pending"`
 }
@@ -171,28 +158,18 @@ type MappedEvent struct {
 	Event       schema.Event
 }
 
-var stateFile = sessionsync.StateFile[State]{
-	Name:  "Devin",
-	New:   func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
-	Valid: func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
-	Stamp: func(s *State) { s.Version = StateVersion },
+// CursorFile is the collector's cursor file.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "devin.json", SystemFile: "devin-state.json"},
+	New:           func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
+	Stamp:         func(s *State) { s.Version = StateVersion },
 }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
-
-func (s *State) cursor(sessionID string) *Cursor {
-	if s.Sessions == nil {
-		s.Sessions = map[string]*Cursor{}
-	}
-	cursor := s.Sessions[sessionID]
-	if cursor == nil {
-		cursor = &Cursor{}
-		s.Sessions[sessionID] = cursor
-	}
-	return cursor
-}
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
 // rowJournal is the record of what mapping one row changed in the cursor. A row's events are
 // emitted right after it maps, and if an emit fails the journal rolls the row's changes back so
@@ -201,6 +178,7 @@ func (s *State) cursor(sessionID string) *Cursor {
 // would attribute its result wrongly.
 type rowJournal struct {
 	lastModel      string
+	promptID       string
 	recentLen      int
 	recentAdded    []string
 	recentEvicted  []string
@@ -228,66 +206,43 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	sessions = sessionwindow.Recent(sessions, opts.Since, func(s Session) int64 {
-		if s.LastActivityAtMS > s.CreatedAtMS {
-			return s.LastActivityAtMS
-		}
-		return s.CreatedAtMS
-	})
-	summary.Sessions = len(sessions)
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Devin collector state: %w", saveErr)
-		}
-	}()
+	opts.GuardRetention()
+	sink := opts.Sink()
+	res, err := sessionsync.Sweep[Session, State]{
+		State:     CursorFile,
+		StatePath: opts.StatePath,
+		Since:     opts.Since,
+		Modified: func(s Session) int64 {
+			if s.LastActivityAtMS > s.CreatedAtMS {
+				return s.LastActivityAtMS
+			}
+			return s.CreatedAtMS
+		},
+		Label:      func(s Session) string { return CursorFile.Name + " session " + s.ID },
+		SweepEmpty: true,
+		Collect: func(state *State, session Session) (bool, error) {
+			return collectSession(store, session, state, opts, sink, &summary)
+		},
+		Stop: func(state *State, rest []Session, err error) error {
+			if !errors.Is(err, writer.ErrRetentionWindowFull) {
+				return err
+			}
+			summary.SessionsPending = 1 + countPending(store, rest, state)
+			return fmt.Errorf("stopped after %d events with %d %s session(s) pending: %w",
+				summary.EventsEmitted, summary.SessionsPending, CursorFile.Name, err)
+		},
+		Sink: sink,
+	}.Run(sessions)
+	summary.Sessions, summary.SessionsChanged, summary.Errors = res.Listed, res.Changed, res.Errors
+	summary.EventsRetained, summary.EventsRotatedOut, summary.RetentionLimited = res.EventsRetained, res.EventsRotatedOut, res.RetentionLimited
+	return summary, err
+}
 
-	sink := opts.sink()
-	sink.GuardRetention()
-	var errs []error
-	for i, session := range sessions {
-		changed, collectErr := collectSession(store, session, state, opts, sink, &summary)
-		if errors.Is(collectErr, writer.ErrRetentionWindowFull) {
-			// Not a failed session: this one and the rest are left for the next sweep, with
-			// cursors that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
-			}
-			summary.RetentionLimited = true
-			summary.SessionsPending = 1 + countPending(store, sessions[i+1:], state)
-			errs = append(errs, fmt.Errorf("stopped after %d events with %d Devin CLI session(s) pending: %w",
-				summary.EventsEmitted, summary.SessionsPending, collectErr))
-			break
-		}
-		if errors.Is(collectErr, writer.ErrBudgetSpent) {
-			// Same: the budget is spent and the rest wait for a later sync.
-			if changed {
-				summary.SessionsChanged++
-			}
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Devin CLI session %s: %w", session.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	var rotatedOut error
-	summary.EventsRetained, summary.EventsRotatedOut, rotatedOut = sink.Retention()
-	if rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+// Collected reports whether the cursor has written the session through lastRowID, the store's
+// last message_nodes row for it, session.started included.
+func (s *State) Collected(sessionID string, lastRowID int64) bool {
+	c := s.Sessions[sessionID]
+	return c != nil && c.Started && c.LastRowID >= lastRowID
 }
 
 // countPending is how many of sessions have rows the cursor has not reached, which is what a
@@ -299,8 +254,7 @@ func countPending(store *Store, sessions []Session, state *State) int {
 		if err != nil {
 			continue
 		}
-		cursor := state.Sessions[session.ID]
-		if cursor == nil || cursor.LastRowID < last {
+		if !state.Collected(session.ID, last) {
 			n++
 		}
 	}
@@ -308,7 +262,7 @@ func countPending(store *Store, sessions []Session, state *State) int {
 }
 
 func collectSession(store *Store, session Session, state *State, opts CollectOptions, sink sessionsync.Sink, summary *Summary) (bool, error) {
-	cursor := state.cursor(session.ID)
+	cursor := sessionsync.Cursor(&state.Sessions, session.ID)
 	m := newMapper(session, cursor)
 	changed := false
 
@@ -320,7 +274,7 @@ func collectSession(store *Store, session Session, state *State, opts CollectOpt
 		if firstRows, err := store.ReadRows(session.ID, cursor.LastRowID, 1); err != nil {
 			return changed, err
 		} else if len(firstRows) > 0 {
-			if firstTS := rowTimestampMS(firstRows[0], mapValue(decodeObject(firstRows[0].ChatMessage)["metadata"])); firstTS > 0 && (startTS == 0 || firstTS < startTS) {
+			if firstTS := rowTimestampMS(firstRows[0], jsonmap.Map(jsonmap.DecodeObject(firstRows[0].ChatMessage)["metadata"])); firstTS > 0 && (startTS == 0 || firstTS < startTS) {
 				startTS = firstTS
 			}
 		}
@@ -355,7 +309,10 @@ func collectSession(store *Store, session Session, state *State, opts CollectOpt
 		// acceptable -- a row emits at most a handful of events.
 		for _, row := range rows {
 			journal := m.beginRow()
-			for _, item := range m.mapRow(row, priorIDs) {
+			items := m.mapRow(row, priorIDs)
+			sessionsync.Sequence(items, func(m *MappedEvent) *schema.Event { return &m.Event },
+				func(m *MappedEvent) (int64, bool) { return m.SourceRowID, true })
+			for _, item := range items {
 				if opts.LiveCoverage.Suppresses(session.ID, item.Event.Event.Action, item.TimestampMS) {
 					summary.EventsSuppressedLive++
 					continue
@@ -370,10 +327,6 @@ func collectSession(store *Store, session Session, state *State, opts CollectOpt
 			changed = true
 		}
 	}
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget}}
 }
 
 // Store is a read-only handle on sessions.db.

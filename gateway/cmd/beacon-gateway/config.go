@@ -54,7 +54,8 @@ type config struct {
 		SeenTTL        time.Duration `yaml:"seen_ttl"`
 		// MaxBodyBytes bounds the bytes of call bodies read and analyzed at once ("1GiB"; default
 		// a quarter of the GC memory limit, else 1GiB); MaxInFlight bounds the calls analyzed at
-		// once (default 2 per CPU). A call waits up to QueueWait for either before it is refused.
+		// once (default 2 per CPU). A call waits up to QueueWait for either before it is refused;
+		// a call that holds memory and needs more for a growing body is refused without waiting.
 		MaxBodyBytes string        `yaml:"max_body_bytes"`
 		MaxInFlight  int           `yaml:"max_in_flight"`
 		QueueWait    time.Duration `yaml:"queue_wait"`
@@ -75,14 +76,6 @@ type config struct {
 	Gateways []yaml.Node `yaml:"gateways"`
 }
 
-// adapters builds each gateway type from its config entry. The table is the whole registry:
-// adding a gateway is one package and one line here.
-var adapters = map[string]func(*yaml.Node, *slog.Logger) (gateway.Adapter, error){
-	"litellm": adapter(litellm.New),
-	"envoy":   adapter(envoy.New),
-	"portkey": adapter(portkey.New),
-}
-
 func adapter[C any](build func(C, *slog.Logger) (gateway.Adapter, error)) func(*yaml.Node, *slog.Logger) (gateway.Adapter, error) {
 	return func(n *yaml.Node, log *slog.Logger) (gateway.Adapter, error) {
 		var cfg C
@@ -101,17 +94,76 @@ func loadConfig(path string) (*config, error) {
 			return nil, err
 		}
 	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if err := expandEnv(&doc); err != nil {
+		return nil, err
+	}
 	var cfg config
-	if err := yaml.Unmarshal([]byte(os.ExpandEnv(string(data))), &cfg); err != nil {
+	if err := doc.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	if cfg.Admin == "" {
 		cfg.Admin = "127.0.0.1:4029"
 	}
+	// pprof shows the process's internals (its command line, goroutine stacks, heap) to whoever
+	// reaches the admin listener. Reach a loopback one with kubectl port-forward or docker exec.
+	if cfg.Debug.Pprof && cfg.Admin != "off" && !gateway.Loopback(cfg.Admin) {
+		return nil, fmt.Errorf("config: debug.pprof needs a loopback admin address, not %q", cfg.Admin)
+	}
 	if len(cfg.Gateways) == 0 {
 		return nil, fmt.Errorf("config: no gateways")
 	}
 	return &cfg, nil
+}
+
+// expandEnv replaces $VAR and ${VAR} in every scalar value of the parsed file with the
+// variable's value, once. Expanded before parsing, as the file once was, a value became YAML:
+// a token that began with & or # parsed as an anchor or a comment, and " #" cut it short, all to
+// an empty token, which turned the webhook's authentication off. A variable that is unset or
+// empty is an error rather than an empty setting; a setting meant to be absent is left out of the
+// file. A plain value that expanded is typed by what it expanded to, so numbers and durations
+// can come from the environment.
+func expandEnv(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if !strings.Contains(n.Value, "$") {
+			return nil
+		}
+		var missing []string
+		v := os.Expand(n.Value, func(name string) string {
+			s := os.Getenv(name)
+			if s == "" {
+				missing = append(missing, name)
+			}
+			return s
+		})
+		if len(missing) > 0 {
+			return fmt.Errorf("config line %d: environment variable %s is unset or empty", n.Line, strings.Join(missing, ", "))
+		}
+		if v != n.Value {
+			n.Value = v
+			if n.Style == 0 {
+				n.Tag = ""
+			}
+		}
+	case yaml.MappingNode:
+		// Keys are names, never expanded; values are.
+		for i := 1; i < len(n.Content); i += 2 {
+			if err := expandEnv(n.Content[i]); err != nil {
+				return err
+			}
+		}
+	case yaml.DocumentNode, yaml.SequenceNode:
+		for _, c := range n.Content {
+			if err := expandEnv(c); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // present reports whether a configuration node was given.
@@ -270,7 +322,14 @@ func (cfg *config) routes(env Env) ([]pipeline.Route, error) {
 	return out, nil
 }
 
-func (cfg *config) gateways(log *slog.Logger) ([]gateway.Adapter, error) {
+func (cfg *config) gateways(log *slog.Logger, st store.Store) ([]gateway.Adapter, error) {
+	adapters := map[string]func(*yaml.Node, *slog.Logger) (gateway.Adapter, error){
+		"litellm": adapter(func(c litellm.Config, log *slog.Logger) (gateway.Adapter, error) {
+			return litellm.NewWithStore(c, log, st)
+		}),
+		"envoy":   adapter(envoy.New),
+		"portkey": adapter(portkey.New),
+	}
 	out := make([]gateway.Adapter, 0, len(cfg.Gateways))
 	for i := range cfg.Gateways {
 		n := &cfg.Gateways[i]

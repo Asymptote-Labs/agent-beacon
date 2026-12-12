@@ -1,30 +1,16 @@
 ---
 title: "goose"
-description: "Manual Beacon adapter details for goose endpoint telemetry"
+description: "Configure Beacon endpoint telemetry for goose (Block) CLI and desktop"
 ---
 
 ## Runtime overview
 
-Beacon currently has a goose payload adapter, but not automatic goose installer
-wiring. There are no goose-specific endpoint install, hooks install, or discovery
-status paths yet.
+Beacon supports **goose** (Block) through a Beacon-managed Open Plugins hooks directory plus optional manual OTLP HTTP export:
 
-Manual goose coverage can combine two collection paths:
+- **Plugin hooks (managed by Beacon):** `beacon endpoint hooks install --harness goose` installs `.agents/plugins/beacon-endpoint/hooks/hooks.json` invoking `beacon-hooks --platform goose`. `beacon endpoint install` discovers goose automatically and installs these hooks.
+- **OpenTelemetry export (manual):** goose's own OTLP HTTP export pointed at the local Beacon collector (`http://127.0.0.1:4318`).
 
-- A manually written goose hooks file that invokes `beacon-hooks --platform goose`
-  subcommands.
-- goose's own OTLP HTTP export pointed at the local Beacon collector.
-
-The two paths are not alternatives. goose's hooks report prompts, tool calls,
-command lines and file edits; goose's OpenTelemetry export reports token usage,
-the model and provider, response ids and the agent's reasoning. **Neither path
-carries the other's data**, so an endpoint with only one configured is partial.
-
-<Warning>
-This page documents the current manual adapter contract. Until installer and
-discovery support are added, use it as implementation guidance rather than a
-turnkey `beacon endpoint install` workflow.
-</Warning>
+The two paths are not alternatives. goose's hooks report prompts, tool calls, command lines, and file edits; goose's OpenTelemetry export reports token usage, the model and provider, response ids, and the agent's reasoning. **Neither path carries the other's data**, so an endpoint with only hooks installed reports activity without token usage or model metadata until OTLP is configured.
 
 <Note>
 **One integration covers the CLI and the desktop app.** goose runs one agent core behind both, they discover plugins from the same directory, and both export under the same `service.name`. There is one harness name — `goose` — rather than one per surface.
@@ -36,33 +22,53 @@ turnkey `beacon endpoint install` workflow.
 
 ## Prerequisites
 
-Before manually enabling goose telemetry, make sure:
+Before enabling goose telemetry:
 
-- goose is installed, either the CLI or the desktop app.
-- `beacon endpoint install` has run for the endpoint generally so shared endpoint
-  config, the collector, and runtime log paths exist. The OTLP path needs the
-  collector actually listening; the hook path does not.
-- goose is restarted, or a new session started, after installing or removing hooks — plugins are discovered when a session begins.
+- goose is installed, either the CLI (`goose`) or the desktop app (`Goose.app`).
+- `beacon endpoint install` has run so shared endpoint config, the runtime log, and (if you also use OTLP) the local collector are in place. The OTLP path needs the collector listening on HTTP port `4318`; the hook path writes directly to the runtime log.
+- Start a new goose session (or restart the desktop app) after installing or removing hooks — plugins are discovered when a session begins.
 
 ## Collection path 1: plugin hooks
 
-goose discovers plugins as the **immediate subdirectories** of its plugins directory, names each plugin after its directory, and loads `<plugin-root>/hooks/hooks.json` from every plugin that is enabled. A future Beacon installer should own a **directory** rather than a file, and should not read or write any other plugin beside it.
+### Install, status, and uninstall
 
-| Scope | Directory | Covers |
-|-------|-----------|--------|
+Install user-level hooks (covers every repository on the machine):
+
+```bash title="Install user-level goose hooks"
+beacon endpoint hooks install --harness goose
+```
+
+Install project-level hooks inside a repository:
+
+```bash title="Install project-level goose hooks"
+beacon endpoint hooks install --harness goose --level project
+```
+
+Check status or remove Beacon's hooks:
+
+```bash title="Check status and uninstall goose hooks"
+beacon endpoint hooks status --harness goose
+beacon endpoint hooks uninstall --harness goose
+```
+
+`beacon endpoint install` also detects goose automatically (via the `goose` binary, the desktop app, or `~/.config/goose/config.yaml`) and installs the user-level hooks plugin.
+
+### Locations and ownership
+
+goose discovers plugins as the **immediate subdirectories** of its plugins directory, names each plugin after its directory, and loads `<plugin-root>/hooks/hooks.json` from every plugin that is enabled. Beacon owns only the `beacon-endpoint/` directory and writes `hooks/hooks.json` inside it; sibling plugins are never read or touched, and a `beacon-endpoint/` directory Beacon did not write (for example one containing `plugin.json` or non-Beacon hooks) is never overwritten or removed.
+
+| Scope | Path | Covers |
+|-------|------|--------|
 | User | `~/.agents/plugins/beacon-endpoint/hooks/hooks.json` | Every project on the machine |
 | Project | `<repo>/.agents/plugins/beacon-endpoint/hooks/hooks.json` | Sessions started in that repository |
 
-`$GOOSE_PATH_ROOT` relocates the user-scope location when it is set to an absolute path, matching how goose resolves its own directories. A relative value is ignored, exactly as goose ignores it.
+`$GOOSE_PATH_ROOT` relocates the user-scope location to `$GOOSE_PATH_ROOT/.agents/plugins/beacon-endpoint/hooks/hooks.json` when it is set to an absolute path, matching how goose resolves its own directories. A relative value is ignored, exactly as goose ignores it.
 
 <Warning>
 **The two scopes replace each other; they do not add up.** goose deduplicates plugins by **name**, taking project scope first — so a project-scope `beacon-endpoint` plugin replaces the user-scope one for sessions in that directory rather than running alongside it. Beacon installs the same directory name at both scopes deliberately: an operator who installs at both gets **one** registration, not two copies of every event.
 
-This is the opposite of [Kiro](/runtimes/kiro), where hook files merge across scopes, and it matches [OpenHands](/runtimes/openhands), where a project file shadows the user one.
+This is the opposite of [Kiro](/runtimes/kiro), where hook files merge across scopes, and it matches [OpenHands](/runtimes/openhands), where a project file shadows the user one. If a repository contains a non-Beacon `.agents/plugins/beacon-endpoint` plugin, `beacon endpoint hooks status`, `beacon endpoint discover`, and `beacon endpoint doctor` report that Beacon's user-scope plugin is shadowed.
 </Warning>
-
-Today, manually configured goose hooks are not reported as a first-class installed
-harness by `beacon endpoint discover` or `beacon endpoint hooks status`.
 
 <Note>
 **`.agents/plugins` is a shared directory, not goose's namespace.** It is the [Open Plugins](https://open-plugins.com) convention, so another agent implementing that specification would also discover this plugin and run its hooks — and those events would be attributed to goose, because nothing in a hook payload says which host invoked it. goose sets no distinguishing variable and the event schema has no field for the question.
@@ -97,28 +103,16 @@ Beacon's hooks carry no `matcher`. The field is a regex tested against goose's `
 goose runs a `command` action through `sh -c`, exports `PLUGIN_ROOT`, and sends the event as JSON on stdin. Beacon passes the endpoint log and config locations to `beacon-hooks` as `--log` and `--config` flags rather than through the environment, so a hook finds them wherever it runs.
 
 <Warning>
-**On goose, a hook's stdout is judged, not ignored.** `PreToolUse` and `Stop` run through goose's blocking path, which **classifies** what the hook wrote: a hook that exits 0 with stdout carrying no recognized decision is classified as a *failed hook*. goose logs one per tool call and per turn, and on a rule configured `on_failure: block` it **denies the tool call outright**.
+**On goose, non-empty stdout on a blocking hook is judged, not ignored.** `PreToolUse` and `Stop` run through goose's blocking path, which accepts exit 0 with empty stdout or `{"decision":"allow"}` as allow, and classifies exit 0 with any other non-empty stdout carrying no recognized `decision` as a *failed hook*. goose logs one per tool call and per turn, and on a rule configured `on_failure: block` it **denies the tool call outright**.
 
 The no-op `{}` that every other runtime reads as "no opinion" lands there, and so does `{"permission":"allow"}` — goose reads `decision`, and accepts only `allow` and `block`. Beacon therefore answers `{"decision":"allow"}` on both blocking events.
 
 **That allow approves nothing.** goose's hook chain is a plugin-policy layer inside `ToolExecutionOperation`, and the pipeline runs `ToolApprovalOperation` *before* it — so the operator's decision has already been made by the time a hook is consulted. It means "this policy hook does not object", and reaches no permission judge. This is the opposite of [Qwen Code](/runtimes/qwen-code), where answering "allow" would disarm the user's own prompts and Beacon therefore answers with an empty object.
 </Warning>
 
-### Manual plugin directory
+## Collection path 2: OpenTelemetry export (manual)
 
-Because goose loads every plugin it discovers, adding a Beacon-shaped plugin
-directory is additive by construction: your own plugins keep working, untouched.
-
-If you create the conventional `beacon-endpoint` directory by hand, keep it
-dedicated to Beacon hook commands and avoid mixing unrelated hooks into the same
-`hooks/hooks.json`. This mirrors the ownership boundary the eventual installer
-should enforce.
-
-## Collection path 2: OpenTelemetry export
-
-goose ships a real OpenTelemetry exporter emitting OTel GenAI semantic-convention
-spans. Configure it manually by pointing goose's own `config.yaml` at the local
-collector HTTP port:
+goose ships a real OpenTelemetry exporter emitting OTel GenAI semantic-convention spans. Configure it manually by pointing goose's own `config.yaml` at the local collector HTTP port:
 
 ```yaml
 otel_exporter_otlp_endpoint: http://127.0.0.1:4318
@@ -133,10 +127,7 @@ This path is what carries `gen_ai.usage.*` — including cache reads and writes 
 
 ### Your config.yaml stays yours
 
-`config.yaml` is a file you write by hand — your provider, your model, your
-extensions, your permissions. Beacon does not currently rewrite this file for
-goose; add or update the OTLP keys yourself and keep whatever backup practice you
-use for manual goose configuration.
+`config.yaml` is a file you write by hand — your provider, your model, your extensions, your permissions. Beacon does not rewrite `config.yaml` for goose; add or update the OTLP keys yourself.
 
 ### The file is not the whole answer
 
@@ -148,55 +139,39 @@ Three environment conditions leave the config file saying "local" while goose ex
 | `OTEL_SDK_DISABLED=true` | Disables every signal |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` set to a gRPC variant | goose **disables the signal** rather than panicking its exporter threads, with one stderr warning as the only sign |
 
-Beacon has no goose discovery or status check yet, so nothing reports these for you: check each variable yourself.
+## Discovery, status, and inventory
 
-## Discovery and status
+`beacon endpoint discover`, `beacon endpoint hooks status --harness goose`, `beacon endpoint doctor`, and the local dashboard all report goose and its plugin hooks:
 
-goose events normalize to the `goose` harness when the manual paths are
-configured. Hook events carry `harness.collection_method=hook` because the events,
-payload shapes, and hooks schema are goose's. OTLP events carry
-`harness.collection_method=otlp`.
+- **Detection:** `beacon endpoint discover` detects goose from the `goose` binary on `PATH`, the desktop app, `~/.config/goose/config.yaml` (or `$GOOSE_PATH_ROOT/config/config.yaml`), or an installed Beacon plugin.
+- **Disabled plugin detection:** goose lets you disable a plugin via `disabledPlugins` in `~/.config/goose/settings.json` (or `$GOOSE_PATH_ROOT/.config/goose/settings.json`), `<repo>/.config/goose/settings.json`, or `<repo>/.config/goose/settings.local.json`, or via `plugins.<path>.enabled: false` in `config.yaml`. Because a disabled plugin keeps its `hooks.json` on disk, `hooks status`, `discover`, `doctor`, and the dashboard inspect those files and report the plugin as `disabled` with the exact config path.
+- **Inventory:** `beacon endpoint inventory` lists `.agents/plugins/beacon-endpoint/hooks/hooks.json` at both user and project scopes and marks `beacon_managed: true` when it contains Beacon's `--platform goose` hook commands.
 
-<Note>
-**A hooks file on disk is a registration, not a guarantee.** goose lets you
-disable a plugin from the `plugins` map in `config.yaml` or from
-`disabledPlugins` in a `settings.json` at any of three scopes, and a disabled
-plugin keeps its hooks file. Run one session and check the log to confirm events
-are arriving.
-</Note>
+Hook events carry `harness.collection_method=hook` and OTLP events carry `harness.collection_method=otlp`, both normalized to the `goose` harness.
 
-## Manual configuration support
-
-Beacon does not yet create, status-check, or uninstall goose hook files. To test
-the adapter, write a goose `hooks.json` manually and point hook commands at the
-installed `beacon-hooks` binary with `--platform goose`. Use goose's own
-configuration to enable OTLP HTTP export to `http://127.0.0.1:4318`.
-
-Commit `.agents/plugins/beacon-endpoint/` only if you intentionally want the hooks
-to apply to everyone working in the repository, remembering that project scope
-replaces any user-scope plugin with the same name for sessions in that repository.
+Commit `.agents/plugins/beacon-endpoint/` only if you intentionally want the hooks to apply to everyone working in the repository, remembering that project scope replaces any user-scope plugin with the same name for sessions in that repository.
 
 ## Telemetry coverage
 
 | Area | Support |
 |------|---------|
-| Runtime discovery | Not first-class yet. Manual hooks and OTLP export can write `goose` events, but `beacon endpoint discover` does not install or report goose as a managed target |
+| Runtime discovery | Supported. `beacon endpoint discover` detects the `goose` binary, desktop app, or `config.yaml`, and `beacon endpoint install` auto-installs user hooks |
 | Harness attribution | Supported. `goose`, `goose_cli`, `goose-cli`, `goose cli`, `goosecli`, `goose_agent`, `goose-agent`, `goose agent`, `codename_goose`, `codename-goose`, `codename goose`, `block_goose`, `block-goose`, and `block goose` normalize to `goose` |
-| Hook install, status, uninstall, and repair | Not yet supported by `beacon endpoint hooks` |
-| OTLP export configuration | Manual. Write goose's own `config.yaml` to use the collector HTTP port |
+| Hook install, status, uninstall, and repair | Supported by `beacon endpoint hooks` (`--harness goose`, aliases `goose-cli` / `goose_cli`) at user and project scopes |
+| OTLP export configuration | Manual. Write goose's own `config.yaml` to use the collector HTTP port (`4318`) |
 | Session lifecycle | Supported. `session.started` from `SessionStart`, `session.ended` from `SessionEnd`, `tool.completed` from `Stop` |
 | Prompts | Supported. `prompt.submitted` from `UserPromptSubmit`, read from the payload's `message` field |
 | Tool use | Supported for pre-tool and post-tool activity, correlated by `gen_ai.tool.call.id` |
 | Commands | Supported. `command.executed` with the command line. **No exit code and no output** — see [Known gaps](#known-gaps) |
-| File activity | Supported. `file.modified` with paths, operations, and diffs; `file.read` for directory listings and local image reads |
+| File activity | Supported. `file.created` and `file.modified` with paths, operations, and diffs; `file.read` for directory listings and local image reads |
 | MCP activity | Supported. Recognized from goose's `<extension>__<tool>` naming, with the server and tool split out |
 | Failed tools | Supported. `tool.failed` at high severity from `PostToolUseFailure` |
-| Token usage | Supported **through OTLP only**. Reported as `generic_otlp` coverage, because it arrives only when the export is installed |
-| Model, provider, and reasoning | Supported through OTLP only |
+| Token usage | Supported **through manual OTLP only**. Reported as `generic_otlp` coverage, because it arrives only when the export is configured |
+| Model, provider, and reasoning | Supported through manual OTLP only |
 | Approval decisions | Not collected. See [Known gaps](#known-gaps) |
 | Reported cost | Not collected. goose reports tokens, not a price |
-| Local JSONL and dashboard | Supported when manual hook or OTLP telemetry reaches Beacon |
-| MDM deployment | Supported for the endpoint agent. goose hook and OTLP configuration remain manual until installer support lands |
+| Local JSONL, inventory, and dashboard | Supported |
+| MDM deployment | Supported for the endpoint agent and `beacon endpoint hooks install --harness goose`; OTLP export in `config.yaml` remains manual |
 
 ### Tool taxonomy
 
@@ -205,7 +180,7 @@ goose registers its `developer` extension with `unprefixed_tools`, so its tools 
 | Tool | Recorded as |
 |------|-------------|
 | `shell` | `command.executed`, with the command line |
-| `write` | `file.modified`, operation `create`, with a diff of the new content |
+| `write` | `file.created`, operation `create`, with a diff of the new content |
 | `edit` | `file.modified`, operation `modify`, with a diff built from `before` and `after` |
 | `tree` | `file.read`, against the directory listed |
 | `read_image` | `file.read` when its `source` is a local path; `tool.invoked` when it is an http(s) URL |
@@ -269,25 +244,25 @@ The OTLP path carries message content only when `OTEL_INSTRUMENTATION_GENAI_CAPT
 
 Plugins are discovered when a session starts, so an install taken while goose is running takes effect on the next session. Restart goose, or start a new session, after installing or removing hooks.
 
-Generate one goose event and check the log:
+Verify the installation and check the runtime log after running a goose session:
 
 ```bash
-beacon endpoint doctor --system
+beacon endpoint hooks status --harness goose
+beacon endpoint doctor
 rg '"name":"goose"' ~/.beacon/endpoint/logs/runtime.jsonl
 ```
 
 If goose hook telemetry is missing:
 
-- Confirm the plugin is enabled. Check the `plugins` map in `~/.config/goose/config.yaml` and `disabledPlugins` in any `settings.json` — a disabled plugin keeps its hooks file, so the install looks complete.
-- Check `$GOOSE_PATH_ROOT`: if it is set to an absolute path, the user-scope plugin is under that directory, not `~/.agents`.
-- Check for a project-scope install in the repository you are working in. It **replaces** the user-scope one rather than adding to it.
-- Confirm the file contains commands with `--platform goose`.
+- Run `beacon endpoint hooks status --harness goose` and `beacon endpoint doctor` to check whether `beacon-endpoint` is listed in `disabledPlugins` (`~/.config/goose/settings.json`, `<repo>/.config/goose/settings.json`, or `<repo>/.config/goose/settings.local.json`) or disabled under `plugins` in `config.yaml`.
+- Check `$GOOSE_PATH_ROOT`: if it is set to an absolute path, the user-scope plugin is under `$GOOSE_PATH_ROOT/.agents/plugins/beacon-endpoint/`, not `~/.agents/plugins/beacon-endpoint/`.
+- Check for a project-scope `.agents/plugins/beacon-endpoint/` in the repository you are working in. It **replaces** the user-scope one rather than adding to it.
 - Start a new session so the plugin is rediscovered.
 
 If goose token usage or model data is missing:
 
-- Confirm `otel_exporter_otlp_endpoint` is in `~/.config/goose/config.yaml` and names the collector's **HTTP** port, not the gRPC one.
-- Check `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SDK_DISABLED` and `OTEL_EXPORTER_OTLP_PROTOCOL` in goose's launch environment. Each can silently turn the export off or redirect it, and Beacon does not check them for goose.
+- Confirm `otel_exporter_otlp_endpoint` is in `~/.config/goose/config.yaml` and names the collector's **HTTP** port (`4318`), not the gRPC one (`4317`).
+- Check `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SDK_DISABLED` and `OTEL_EXPORTER_OTLP_PROTOCOL` in goose's launch environment. Each can silently turn the export off or redirect it.
 - Confirm the collector is running and listening on the HTTP port.
 
 ## Related

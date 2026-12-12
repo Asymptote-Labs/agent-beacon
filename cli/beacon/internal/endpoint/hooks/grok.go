@@ -87,22 +87,37 @@ func grokStatusFromRuntime(status runtimeStatus) GrokStatus {
 	}
 }
 
+// grokHookTimeouts is each subcommand's timeout in seconds; zero leaves Grok's default, which is
+// 5 seconds except for Stop, SubagentStop and PostToolUse, where it is 600. SubagentStop is a gate
+// that holds the subagent's turn open while its hooks run, and Beacon only records it, so it gets
+// post-tool's bound rather than ten minutes.
+var grokHookTimeouts = map[string]int{
+	"prompt-submit": 30,
+	"pre-tool":      10,
+	"post-tool":     10,
+	"stop":          45,
+	"subagent-stop": 10,
+}
+
+// installGrokHooks writes one matcher-less group per event in hookcmd.GrokEvents. The hooks binary
+// relies on both: it trusts a Beacon Grok entry for a subcommand only under that subcommand's
+// events and with no narrowing matcher, when deciding that Grok's run of Beacon's Claude Code hook
+// for the same event is a duplicate.
 func installGrokHooks(path, binaryPath, logPath, configPath string) error {
 	prefix := endpointCommandPrefix("grok", binaryPath, logPath, configPath)
 	hooks := grokHooksFile{
 		Description: "Beacon managed Grok endpoint telemetry hooks.",
 		Beacon:      grokManagedHookMarker,
-		Hooks: map[string][]grokHookGroup{
-			"SessionStart":     {{Hooks: []grokHookRef{{Type: "command", Command: prefix + " session-start"}}}},
-			"UserPromptSubmit": {{Hooks: []grokHookRef{{Type: "command", Command: prefix + " prompt-submit", Timeout: 30}}}},
-			"PreToolUse":       {{Hooks: []grokHookRef{{Type: "command", Command: prefix + " pre-tool", Timeout: 10}}}},
-			"PostToolUse":      {{Hooks: []grokHookRef{{Type: "command", Command: prefix + " post-tool", Timeout: 10}}}},
-			"PostToolUseFailure": {
-				{Hooks: []grokHookRef{{Type: "command", Command: prefix + " post-tool", Timeout: 10}}},
-			},
-			"Stop":       {{Hooks: []grokHookRef{{Type: "command", Command: prefix + " stop", Timeout: 45}}}},
-			"SessionEnd": {{Hooks: []grokHookRef{{Type: "command", Command: prefix + " session-end"}}}},
-		},
+		Hooks:       map[string][]grokHookGroup{},
+	}
+	for subcommand, events := range hookcmd.GrokEvents {
+		for _, event := range events {
+			hooks.Hooks[event] = []grokHookGroup{{Hooks: []grokHookRef{{
+				Type:    "command",
+				Command: prefix + " " + subcommand,
+				Timeout: grokHookTimeouts[subcommand],
+			}}}}
+		}
 	}
 	data, err := json.MarshalIndent(hooks, "", "  ")
 	if err != nil {

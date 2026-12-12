@@ -39,42 +39,56 @@ var metadataOnlyRemoved = []string{
 	"gen_ai.request.stop_sequences",
 	"approval.reason",
 	"policy.reason",
+	// What identifies a meeting to people: its title and who was in it.
+	"meeting.title",
+	"meeting.participants",
+	// Excerpts are retained text; their scan says a content rule matched.
+	"content.excerpts",
+	"content.excerpt_scan",
 }
 
 // metadataOnlyKept is every text-shaped event field (string, list, map or untyped value) that
-// Metadata-only forwarding keeps: identifiers, names, enums, versions, paths, the command line and
-// other structured metadata the docs promise. Numbers and booleans are metadata by nature and are not
-// listed. A new text-shaped field must be added here or to metadataOnlyRemoved, so that whoever adds
-// it decides whether it is content.
+// Metadata-only forwarding keeps as it is in every metadata hash mode: identifiers, names, enums,
+// versions, paths, the command line and other structured metadata the docs promise. Numbers and
+// booleans are metadata by nature and are not listed. A kept field that carries a digest of
+// content, or a value derived from one, is in metadataHashed instead. A new text-shaped field must
+// be added here, to metadataHashed or to metadataOnlyRemoved, so that whoever adds it decides
+// whether it is content.
 var metadataOnlyKept = []string{
 	"timestamp", "vendor", "product", "schema_version", "severity", "origin",
-	"event.id", "event.kind", "event.action", "event.category", "event.fidelity",
+	"event.kind", "event.action", "event.category", "event.fidelity",
+	"action.id", "action.kind", "action.replay_of",
 	"endpoint.hostname", "endpoint.os", "endpoint.agent_version",
 	"user.name", "user.uid",
-	"harness.name", "harness.version", "harness.executable_path", "harness.config_path", "harness.profile", "harness.collection_method",
+	"harness.name", "harness.version", "harness.executable_path", "harness.config_path", "harness.profile", "harness.compat_source", "harness.collection_method",
 	"error.type",
 	"run.provider", "run.run_id", "run.run_attempt", "run.workflow", "run.job", "run.event_name",
 	"run.commit", "run.repository", "run.branch", "run.pr", "run.pr_number", "run.actor",
 	"session.id", "session.working_directory",
 	"handoff.source_harness", "handoff.source_session_id",
+	"meeting.id", "meeting.start",
 	"share.visibility",
 	"trace.id", "trace.span_id", "trace.parent_span_id",
 	"jsonrpc.request.id", "jsonrpc.protocol.version",
 	"network.protocol.name", "network.protocol.version", "network.transport",
 	"rpc.response.status_code",
 	"server.address",
+	// The caller's address an LLM gateway saw.
+	"client.address",
 	// The command line is kept: the docs list commands among what Metadata-only keeps.
 	"tool.name", "tool.command", "tool.path",
-	"file.path", "file.operation", "file.language", "file.diff_hash",
+	// The name of the argument a gateway call's extra target came from (`path`, `cmd`), not its value.
+	"tool.argument",
+	"file.path", "file.operation", "file.language",
 	"command.command",
 	"mcp.server", "mcp.tool", "mcp.method.name", "mcp.protocol.version", "mcp.resource.uri", "mcp.session.id",
 	"approval.decision",
 	"policy.id", "policy.name", "policy.decision", "policy.enforcement",
-	"prompt.id",
+	"prompt.id", "prompt.message_id",
 	"turn.status",
 	"system_context.kind", "system_context.source",
 	"system_context.skills.skill_name", "system_context.skills.skill_name_hash",
-	"content.retention", "content.hash",
+	"content.retention",
 	"destination.type", "destination.mode", "destination.status",
 	// Beacon's own component health; the reason is Beacon-authored, not agent content.
 	"health.component", "health.status", "health.reason",
@@ -93,7 +107,7 @@ var metadataOnlyKept = []string{
 	"gen_ai.request.encoding_formats", "gen_ai.request.model",
 	"gen_ai.response.finish_reasons", "gen_ai.response.id", "gen_ai.response.model",
 	"gen_ai.token.type",
-	"gen_ai.tool.call.id", "gen_ai.tool.name", "gen_ai.tool.type",
+	"gen_ai.tool.call.id", "gen_ai.tool.call.uid", "gen_ai.tool.name", "gen_ai.tool.type",
 	"gen_ai.workflow.name",
 	"model", "repository", "branch",
 }
@@ -195,12 +209,18 @@ func TestMetadataOnlyClassifiesEveryEventField(t *testing.T) {
 		if !leaf.Text {
 			continue
 		}
-		removed, kept := removedByMetadataOnly(leaf.Path), contains(metadataOnlyKept, leaf.Path)
+		_, hashed := metadataHashed[leaf.Path]
+		classes := 0
+		for _, in := range []bool{removedByMetadataOnly(leaf.Path), contains(metadataOnlyKept, leaf.Path), hashed} {
+			if in {
+				classes++
+			}
+		}
 		switch {
-		case removed && kept:
-			t.Errorf("%s is listed as both removed and kept by Metadata-only forwarding", leaf.Path)
-		case !removed && !kept:
-			t.Errorf("event field %s (%s) is not classified: add it to metadataOnlyRemoved if it can carry content a person, model or server wrote, or to metadataOnlyKept if it is metadata", leaf.Path, leaf.Kind)
+		case classes > 1:
+			t.Errorf("%s is classified more than once among removed, kept and hashed by Metadata-only forwarding", leaf.Path)
+		case classes == 0:
+			t.Errorf("event field %s (%s) is not classified: add it to metadataOnlyRemoved if it can carry content a person, model or server wrote, to metadataHashed if it carries a digest of content or a value derived from one, or to metadataOnlyKept if it is metadata", leaf.Path, leaf.Kind)
 		}
 	}
 	// Both lists name only fields that exist, so a renamed field cannot leave a stale entry behind.
@@ -306,7 +326,7 @@ func TestStripToMetadataRemovesExactlyWhatTheTransformRemoves(t *testing.T) {
 	if err := json.Unmarshal(data, &event); err != nil {
 		t.Fatal(err)
 	}
-	asymptoteobserve.StripToMetadata(&event)
+	asymptoteobserve.StripToMetadata(&event, nil)
 	stripped, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/spf13/cobra"
 )
 
@@ -42,7 +43,7 @@ func stubBackfill(t *testing.T, maxBytes, shareBytes int64, runners ...endpointB
 }
 
 func writingRunner(name string, events int, since *time.Time) endpointBackfillRunner {
-	return endpointBackfillRunner{Name: name, Sync: "beacon endpoint " + strings.ToLower(name) + " sync", Run: func(r endpointBackfillRun) (int, error) {
+	return endpointBackfillRunner{Harness: asymptoteobserve.NormalizeHarnessName(name), Name: name, Sync: "beacon endpoint " + strings.ToLower(name) + " sync", Run: func(r endpointBackfillRun) (int, error) {
 		if since != nil {
 			*since = r.Since
 		}

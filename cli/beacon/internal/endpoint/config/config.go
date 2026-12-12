@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -243,6 +244,10 @@ type ManagedIngest struct {
 	DeviceID       string `json:"device_id,omitempty"`
 	OrganizationID string `json:"organization_id,omitempty"`
 	PrivacyMode    string `json:"privacy_mode,omitempty"`
+	// MetadataHash is the enrollment's metadata hash mode, here so `beacon share` and the
+	// diagnostics bundle, run by an account that cannot read the system enrollment, write digests
+	// and ids the way forwarding does.
+	MetadataHash string `json:"metadata_hash,omitempty"`
 }
 
 // AutoUpdate controls Beacon's endpoint update checker. Phase 1 supports
@@ -338,8 +343,10 @@ type OTLPForward struct {
 }
 
 // DefaultOTLPForwardHarnesses are the runtimes a forward carries when none are named: the two
-// whose OTLP export Beacon takes over.
-var DefaultOTLPForwardHarnesses = []string{"claude_code", "codex_cli", "codex_desktop"}
+// whose OTLP export Beacon takes over, each with every surface of it (HarnessFamilyMembers), as
+// naming them with --otlp-forward-harness gives.
+var DefaultOTLPForwardHarnesses = append(asymptoteobserve.HarnessFamilyMembers(asymptoteobserve.HarnessClaudeCode),
+	asymptoteobserve.HarnessFamilyMembers(asymptoteobserve.HarnessCodexCLI)...)
 
 // OTLPForwardSecretsPath holds the forward's header values, beside config.json and 0600.
 func OTLPForwardSecretsPath(userMode bool) string {

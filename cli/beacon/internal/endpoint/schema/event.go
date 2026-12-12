@@ -39,6 +39,7 @@ const (
 	CollectionMethodPlugin  = asymptoteobserve.CollectionMethodPlugin
 	CollectionMethodPoll    = asymptoteobserve.CollectionMethodPoll
 	CollectionMethodGateway = asymptoteobserve.CollectionMethodGateway
+	CollectionMethodProxy   = asymptoteobserve.CollectionMethodProxy
 
 	FidelityObserved = asymptoteobserve.FidelityObserved
 	FidelityInferred = asymptoteobserve.FidelityInferred
@@ -142,6 +143,12 @@ const (
 	ContentRetentionFull     = asymptoteobserve.ContentRetentionFull
 
 	SystemContextSkillListing       = asymptoteobserve.SystemContextSkillListing
+	SystemContextInstructions       = asymptoteobserve.SystemContextInstructions
+	SystemContextHookOutput         = asymptoteobserve.SystemContextHookOutput
+	SystemContextAgentListing       = asymptoteobserve.SystemContextAgentListing
+	SystemContextWorkspaceState     = asymptoteobserve.SystemContextWorkspaceState
+	SystemContextMCPInstructions    = asymptoteobserve.SystemContextMCPInstructions
+	SystemContextAttachedFile       = asymptoteobserve.SystemContextAttachedFile
 	SystemContextSourceSystemPrompt = asymptoteobserve.SystemContextSourceSystemPrompt
 	SystemContextSourceTranscript   = asymptoteobserve.SystemContextSourceTranscript
 )

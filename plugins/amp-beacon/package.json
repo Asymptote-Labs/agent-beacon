@@ -1,0 +1,18 @@
+{
+  "name": "@asymptote-labs/amp-beacon",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Beacon endpoint telemetry plugin for Amp",
+  "type": "module",
+  "scripts": {
+    "check": "bun ../shared/sync-shared.ts --check amp-beacon",
+    "sync": "bun ../shared/sync-shared.ts amp-beacon",
+    "test": "bun test src/beacon.test.ts"
+  },
+  "exports": {
+    ".": "./src/beacon.ts"
+  },
+  "files": [
+    "src/"
+  ]
+}

@@ -49,6 +49,53 @@ func historyShow(logPath, id string, query TraceQuery) (TraceShowResultV1, bool,
 	return store.show(sourceID, id, query)
 }
 
+// historyTraceRawEvents loads every stored event line of one trace from history.db in trace
+// sequence order and reports whether every row preserved the current raw-key set.
+func historyTraceRawEvents(logPath, id string) ([]schema.Event, bool, bool, error) {
+	store, sourceID, err := openCaughtUpHistory(logPath)
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer store.close()
+	return store.rawEvents(sourceID, id)
+}
+
+func (s *historyStore) rawEvents(sourceID int64, id string) ([]schema.Event, bool, bool, error) {
+	// Every capture path's report of the trace's phases, as the token aggregator reads the log.
+	rows, err := s.db.Query(`SELECT r.line, r.raw_keys_version FROM events e JOIN reports r ON r.event_row = e.id
+		WHERE e.source_id = ? AND e.trace_key = ? ORDER BY e.seq, r.id`, sourceID, id)
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer rows.Close()
+	var events []schema.Event
+	completeRawKeys := true
+	for rows.Next() {
+		var compressed []byte
+		var rawKeysVersion int
+		if err := rows.Scan(&compressed, &rawKeysVersion); err != nil {
+			return nil, false, false, err
+		}
+		if rawKeysVersion < historyRawKeysVersion {
+			completeRawKeys = false
+		}
+		raw, err := decompressLine(compressed)
+		if err != nil {
+			return nil, false, false, err
+		}
+		var event schema.Event
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, false, false, err
+		}
+		normalizeDashboardEvent(&event)
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, false, err
+	}
+	return events, completeRawKeys, len(events) > 0, nil
+}
+
 func openCaughtUpHistory(logPath string) (*historyStore, int64, error) {
 	store, err := openHistoryStore(false)
 	if err != nil {
@@ -65,26 +112,7 @@ func openCaughtUpHistory(logPath string) (*historyStore, int64, error) {
 // traceStoreSupportsQuery reports whether the store can answer a query. The store indexes free
 // text, sharing state and visibility; any other event filter is answered by the JSONL scan.
 func traceStoreSupportsQuery(query TraceQuery) bool {
-	eq := query.EventQuery
-	return eq.Since.IsZero() &&
-		eq.Until.IsZero() &&
-		eq.Harness == "" &&
-		eq.Model == "" &&
-		eq.Action == "" &&
-		eq.Severity == "" &&
-		eq.Category == "" &&
-		eq.Repository == "" &&
-		eq.Session == "" &&
-		eq.Trace == "" &&
-		eq.File == "" &&
-		eq.Command == "" &&
-		eq.MCP == "" &&
-		eq.Approval == "" &&
-		eq.Decision == "" &&
-		eq.Policy == "" &&
-		eq.Review == "" &&
-		eq.WazuhLevel == "" &&
-		eq.SessionState == ""
+	return !hasEventFilter(query.EventQuery)
 }
 
 // textMatch turns a free-text query into SQL that selects exactly what matchesAllTerms selects.
@@ -328,27 +356,16 @@ func (s *historyStore) searchEvents(sourceID int64, query TraceQuery, match text
 	return resp, nil
 }
 
-// loadTraceEvent projects one stored event, numbered as it was when stored.
+// loadTraceEvent projects one stored phase, numbered as it was when stored.
 func (s *historyStore) loadTraceEvent(id int64, seq int) (TraceEventV1, error) {
-	var recordID string
-	var line []byte
-	if err := s.db.QueryRow(`SELECT record_id, line FROM events WHERE id = ?`, id).Scan(&recordID, &line); err != nil {
-		return TraceEventV1{}, err
-	}
-	return projectStoredEvent(recordID, line, seq)
-}
-
-func projectStoredEvent(recordID string, compressed []byte, seq int) (TraceEventV1, error) {
-	raw, err := decompressLine(compressed)
+	loaded, err := loadHistoryPhases(s.db, `e.id = ?`, id)
 	if err != nil {
 		return TraceEventV1{}, err
 	}
-	var event schema.Event
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return TraceEventV1{}, err
+	if len(loaded) == 0 {
+		return TraceEventV1{}, sql.ErrNoRows
 	}
-	normalizeDashboardEvent(&event)
-	return traceEventFromRecord(EventRecord{ID: recordID, Event: event, Raw: raw}, seq), nil
+	return traceEventFromRecord(loaded[0].record, seq), nil
 }
 
 type historyShowRow struct {

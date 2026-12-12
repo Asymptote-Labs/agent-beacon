@@ -20,8 +20,11 @@ func TestIngestedContentScope(t *testing.T) {
 	}
 	for name, want := range map[string]bool{
 		"WebFetch": true, "web_fetch": true, "web-fetch": true, "WebSearch": true, "web_search": true,
-		"fetch": true, "fetch_url": true, "read_url": true, "mcp__tickets__get_issue": true, "MCP:get_organizations": true,
-		"Read": false, "Bash": false, "Write": false, "TodoWrite": false, "Task": false, "": false, "prefetch": false,
+		"fetch": true, "fetch_url": true, "read_url": true, "read_web_page": true, "mcp__tickets__get_issue": true, "MCP:get_organizations": true,
+		"read_mcp_resource": true, "list_mcp_resources": true, "list_mcp_resource_templates": true, "LSP": true,
+		"ReadMcpResourceTool": true, "ListMcpResourcesTool": true,
+		"skill": true, "Skill": true, "read_skill": true, "read-skill": true,
+		"Read": false, "Bash": false, "Write": false, "TodoWrite": false, "Task": false, "": false, "prefetch": false, "lsp_restart": false, "skill_create": false,
 	} {
 		if got := IngestedContentToolName(name); got != want {
 			t.Errorf("IngestedContentToolName(%q) = %v, want %v", name, got, want)

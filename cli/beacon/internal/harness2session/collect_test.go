@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +37,7 @@ func newSweepEnv(t *testing.T) sweepEnv {
 
 func (e sweepEnv) sweep(t *testing.T, mutate ...func(*CollectOptions)) Summary {
 	t.Helper()
-	opts := CollectOptions{RunsDirs: []string{e.root}, StatePath: e.statePath, LogPath: e.logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: e.statePath, LogPath: e.logPath, Write: true, UserMode: true}, RunsDirs: []string{e.root}}
 	for _, m := range mutate {
 		m(&opts)
 	}
@@ -243,7 +244,7 @@ func TestCollectOnceSinceLeavesOlderTrajectories(t *testing.T) {
 // the rest and nothing twice.
 func TestCollectOnceStopsOnTheBudgetAndResumes(t *testing.T) {
 	env := newSweepEnv(t)
-	opts := CollectOptions{RunsDirs: []string{env.root}, StatePath: env.statePath, LogPath: env.logPath, Write: true, UserMode: true, Budget: writer.NewBudget(6000)}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: env.statePath, LogPath: env.logPath, Write: true, UserMode: true, Budget: writer.NewBudget(6000)}, RunsDirs: []string{env.root}}
 	summary, err := CollectOnce(opts)
 	if !errors.Is(err, writer.ErrBudgetSpent) {
 		t.Fatalf("err = %v, want the budget refusal", err)
@@ -270,14 +271,18 @@ func TestCommitStopsAtTheFirstUnwrittenLine(t *testing.T) {
 	for _, tc := range []struct {
 		written, want int
 	}{
-		{0, 1}, // nothing written: lines before the first event mapped to nothing
-		{1, 4}, // line 5 has an unwritten event, so it stays behind the cursor
-		{2, 4}, // half of line 5 written is not line 5 written
-		{3, 8},
+		{0, 0}, // nothing written: the cursor stays
+		{1, 2}, // line 5 has an unwritten event, so it stays behind the cursor
+		{2, 2}, // half of line 5 written is not line 5 written
+		{3, 5},
 		{4, 12}, // everything written: the whole file, trailing lines included
 	} {
 		cursor := &Cursor{}
-		commit(cursor, mapped, tc.written, 12)
+		out := sessionsync.Emitted{Written: tc.written}
+		if tc.written < len(mapped) {
+			out.Err = writer.ErrBudgetSpent
+		}
+		commit(cursor, mapped, out, 12)
 		if cursor.Line != tc.want {
 			t.Errorf("written=%d: cursor line = %d, want %d", tc.written, cursor.Line, tc.want)
 		}
@@ -304,7 +309,7 @@ func TestCollectOnceKeepsWhatItWritesAcrossTheRotationWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	opts := CollectOptions{RunsDirs: []string{root}, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, RunsDirs: []string{root}}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)
@@ -320,7 +325,7 @@ func TestCollectOnceKeepsCollectingPastABrokenRoot(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	summary, err := CollectOnce(CollectOptions{RunsDirs: []string{bad, env.root}, StatePath: env.statePath, LogPath: env.logPath, Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: env.statePath, LogPath: env.logPath, Write: true, UserMode: true}, RunsDirs: []string{bad, env.root}})
 	if err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Fatalf("err = %v, want the broken root reported", err)
 	}

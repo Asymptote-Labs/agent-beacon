@@ -35,7 +35,34 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint' -Name BEACON_LO
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint' -Name BEACON_LOG_READERS -Value ''
 ```
 
-An empty `BEACON_LOG_READERS` value means nobody is added to `beacon-log` implicitly. A variable set in the install step's environment wins over the policy value. The values are read on every install and upgrade.
+An empty `BEACON_LOG_READERS` value means nobody is added to `beacon-log` implicitly. `BEACON_SESSION_SYNC` set to `1`, `true` or `yes` turns on the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync), `0`, `false` or `no` turns it off, and leaving it unset keeps what the endpoint already has. A variable set in the install step's environment wins over the policy value. The values are read on every install and upgrade.
+
+The MSI accepts these optional forwarding settings from the environment or policy key:
+
+| Forwarding setting | Value |
+|---|---|
+| `BEACON_SPLUNK_HEC_ENDPOINT` | Optional Splunk HEC URL |
+| `BEACON_SPLUNK_HEC_TOKEN` | Optional Splunk HEC token |
+| `BEACON_SPLUNK_INDEX` | Optional Splunk index |
+| `BEACON_SPLUNK_SOURCE` | Optional Splunk source |
+| `BEACON_SPLUNK_SOURCETYPE` | Optional Splunk sourcetype |
+| `BEACON_SPLUNK_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_SPLUNK_CA_FILE` | Optional CA certificate path |
+| `BEACON_FALCON_HEC_ENDPOINT` | Optional Falcon LogScale HEC URL |
+| `BEACON_FALCON_HEC_TOKEN` | Optional Falcon LogScale ingest token |
+| `BEACON_FALCON_INDEX` | Optional Falcon LogScale repository |
+| `BEACON_FALCON_SOURCE` | Optional Falcon LogScale source |
+| `BEACON_FALCON_SOURCETYPE` | Optional Falcon LogScale parser or sourcetype |
+| `BEACON_FALCON_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_FALCON_CA_FILE` | Optional Falcon LogScale CA certificate path |
+
+The installer accepts a HEC token from this policy key only when the key is owned by SYSTEM or
+Administrators and every Allow entry that can read or re-permission it belongs to one of them. If
+the check fails, the installer skips that provider's forwarding settings and logs a warning. Disable
+inheritance and remove every other applicable Allow entry with Group Policy or your security tooling,
+or set the token in the install process's environment instead.
+
+The package logs redact both HEC token values from the recorded command line.
 
 The `/l*v` log records what Windows Installer did, but not what Beacon's own install and uninstall steps printed. Those go to a separate log for each run, in the temporary directory of the account that ran the package (`C:\Windows\Temp` when a management agent installs as SYSTEM):
 
@@ -60,6 +87,22 @@ Each step has a time limit: 10 minutes for the install, 5 for configuring the si
   x64 only. There is no Windows ARM package, because there is no Windows ARM build of the collector to put in it. An installer that shipped the CLI without a collector would report "no collector found" on a machine where you had just installed Beacon.
 </Note>
 
+## Running `beacon` without the full path
+
+The MSI does not change `PATH`, so `beacon` on its own is not recognized in a new terminal. `%ProgramFiles%\Beacon\bin` also holds `vector.exe`, `beacon-otelcol.exe` and `beacon-netd.exe`, and a `PATH` entry for that folder could put them ahead of a `vector` or `beacon` you installed yourself. Run Beacon by its full path, `C:\Program Files\Beacon\bin\beacon.exe`:
+
+```powershell title="Run Beacon by its full path"
+& "$env:ProgramFiles\Beacon\bin\beacon.exe" version
+```
+
+For the current PowerShell window only, this alias lets you type `beacon` instead. It is gone when you close the window:
+
+```powershell title="Session-only alias"
+Set-Alias beacon "$env:ProgramFiles\Beacon\bin\beacon.exe"
+```
+
+The commands later on this page write `beacon` for short; run them through the full path or the alias. To keep Beacon's folder on your `PATH` permanently, add `C:\Program Files\Beacon\bin` to your user `Path` in **Settings → System → About → Advanced system settings → Environment Variables**. Add it after the existing entries, so a `vector` you already have keeps priority. The folder also contains `vector.exe`, so with no other `vector` on `PATH` that one is the packaged Vector.
+
 ## Confirm it worked
 
 ```powershell title="Verify the install"
@@ -79,7 +122,7 @@ Last event: present
 `running=true` alone does not tell you which backend you got. Beacon falls back to a supervised background collector when it cannot register a service, and the fallback also reports `running=true`. The JSON output names the backend:
 
 ```powershell title="Confirm you have a real service, not the fallback"
-beacon endpoint status --system --json | Select-String '"kind"'
+& "$env:ProgramFiles\Beacon\bin\beacon.exe" endpoint status --system --json | Select-String '"kind"'
 ```
 
 ```
@@ -144,16 +187,18 @@ See the [event schema](/telemetry-schema/event-schema) for the full field refere
 
 | Step | Result |
 |---|---|
-| Unpack | `beacon.exe`, `beacon-hooks.exe`, `beacon-otelcol.exe`, and `vector.exe` under `%ProgramFiles%\Beacon\bin` |
+| Unpack | `beacon.exe`, `beacon-hooks.exe`, `beacon-otelcol.exe`, `vector.exe`, and `beacon-netd.exe` under `%ProgramFiles%\Beacon\bin` |
 | System install | Config and collector config under `%ProgramData%\Beacon\Endpoint`, with `%ProgramData%\Beacon` owned by Administrators and locked down |
 | Service | `BeaconCollector`, registered with the SCM, automatic start, restart on failure |
 | Runtime log | `%ProgramData%\Beacon\Endpoint\logs\runtime.jsonl` |
 | Log permissions | `INTERACTIVE` may append to the runtime log files, and nothing more |
 | Agent runtime | Claude Code and Codex CLI settings for the interactive user, pointed at `127.0.0.1:4317` |
 
-`vector.exe` is [Vector](https://vector.dev) 0.56.0, the log forwarder the macOS and Linux packages also carry. The package only installs it: nothing runs it until you set up a forwarder.
+`vector.exe` is [Vector](https://vector.dev) 0.56.0, the log forwarder the macOS and Linux packages also carry. The package only installs it: nothing runs it until you set up a forwarder, such as [Beacon Cloud](/cli/endpoint-connect#on-windows) with `beacon endpoint connect` or the [Microsoft Sentinel forwarder](/log-forwarding/microsoft-sentinel#vector-and-the-logs-ingestion-api). An upgrade stops a forwarder's service so it can replace `vector.exe` and starts it again afterwards, keeping its connection and read position.
 
-If you run AppLocker or Windows Defender Application Control, allow the four programs in `%ProgramFiles%\Beacon\bin`. None of them is code-signed yet (see below), so a publisher rule cannot match them; use a path or file hash rule.
+`beacon-netd.exe` is [beacon-netd](/runtimes/network-proxy), Beacon's network proxy for AI chat apps (beta). The package only installs it: nothing runs it, and nothing changes the machine's trusted certificates or proxy settings, until an administrator runs `beacon endpoint proxy enable --system`. Once enabled, an upgrade stops its `BeaconNetd` service so it can replace `beacon-netd.exe` and starts it again afterwards, keeping it enabled; removing the package disables it.
+
+If you run AppLocker or Windows Defender Application Control, allow the five programs in `%ProgramFiles%\Beacon\bin`. None of them is code-signed yet (see below), so a publisher rule cannot match them; use a path or file hash rule.
 
 Two of those rows deserve explanation.
 
@@ -221,6 +266,8 @@ One limitation has no macOS or Linux equivalent: **Windows has no per-user servi
 - **Nothing restarts it.** If the collector exits, it stays down until you start it again.
 - **It does not survive sign-out.** Windows ends the session's processes at logoff.
 
+A user-mode endpoint connected to Beacon Cloud runs its forwarder the same way, with the same two limits. `beacon endpoint repair` starts both again; see [On Windows](/cli/endpoint-connect#on-windows).
+
 On Linux the equivalent gap is fixable with `loginctl enable-linger`. Windows has no counterpart, which is why system-mode install is the recommended path here even on a single-user machine.
 
 ## Which shell your agent uses
@@ -228,6 +275,10 @@ On Linux the equivalent gap is fixable with `loginctl enable-linger`. Windows ha
 This matters when you are debugging a hook that is not firing. Claude Code on Windows runs hook commands through **Git Bash**, not `cmd.exe` or PowerShell. Beacon's installed hook commands are written for that, and Git Bash ships with Git for Windows, which Claude Code already requires.
 
 If you write your own hook commands alongside Beacon's, bash parses those too.
+
+Antigravity CLI, Auggie CLI, Junie CLI and Kimi Code are different: they run hook commands through `cmd.exe`, so Beacon writes their commands with double-quoted paths. Antigravity hooks installed by an earlier Beacon used single quotes, which `cmd.exe` reads as part of the path, so every hook failed and Antigravity blocked every tool call. Rerun `beacon endpoint hooks install --harness antigravity` (or `beacon endpoint hooks repair-installed`) to rewrite them.
+
+Cortex Code runs hook commands through PowerShell (`powershell.exe -NoProfile -Command`), so Beacon starts its Cortex Code commands with PowerShell's call operator and ends them with `; exit $LASTEXITCODE`: `& 'C:\...\beacon-hooks.exe' --platform cortex ... pre-tool; exit $LASTEXITCODE`. The `exit` passes the hook's exit code on, because PowerShell otherwise reports any failure as 1 and Cortex Code blocks a call only on exit code 2.
 
 ## Updates
 
@@ -272,9 +323,11 @@ beacon endpoint uninstall --system
 | Gap | Status |
 |---|---|
 | The installer is unsigned | SmartScreen warns. Verify the published `.sha256`. Authenticode signing is planned |
+| The package's PowerShell scripts are unsigned | The MSI installs, upgrades and removes Beacon with them, so it fails with exit code 1603 where Group Policy sets the PowerShell execution policy to `AllSigned` or `Restricted`. Waiting on signing |
 | `beacon endpoint update --apply` | Not supported on Windows. It refuses rather than pretending. Waiting on signing |
 | `beacon ci exec` | Captures intermittently on Windows ([#320](https://github.com/asymptote-labs/agent-beacon/issues/320)). The installed-hook path on this page is unaffected |
 | User-mode collectors | Do not restart and do not survive sign-out, because Windows has no per-user service manager |
+| User-mode scheduled jobs | The inventory heartbeat and the session sync are Task Scheduler tasks that run as the person who installed them, only while that person is signed in, because Beacon stores no password. A system endpoint's tasks run as SYSTEM whether or not anyone is signed in. A user task runs under `conhost.exe --headless` so it opens no window, which needs Windows 10 1809 or later |
 | Windows ARM | No package, because there is no ARM collector build |
 | WSL | A Claude Code running inside WSL writes to the Linux filesystem and needs the Linux build, not this one |
 

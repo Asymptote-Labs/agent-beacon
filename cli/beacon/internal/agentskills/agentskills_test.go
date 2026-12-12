@@ -11,10 +11,6 @@ import (
 
 const publishedSkills = "../../../../agent-skills/skills"
 
-func normalize(data []byte) string {
-	return strings.ReplaceAll(string(data), "\r\n", "\n")
-}
-
 // The embedded copy is what onboarding installs; the published copy is what marketplaces ship.
 // They must be the same skills. Edit agent-skills/skills and copy it here.
 func TestEmbeddedSkillsMatchPublishedSkills(t *testing.T) {
@@ -25,7 +21,7 @@ func TestEmbeddedSkillsMatchPublishedSkills(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(publishedSkills, p)
 		data, err := os.ReadFile(p)
-		published[filepath.ToSlash(rel)] = normalize(data)
+		published[filepath.ToSlash(rel)] = string(data)
 		return err
 	})
 	if err != nil {
@@ -37,7 +33,7 @@ func TestEmbeddedSkillsMatchPublishedSkills(t *testing.T) {
 			return err
 		}
 		data, err := embedded.ReadFile(p)
-		embeddedFiles[strings.TrimPrefix(p, "skills/")] = normalize(data)
+		embeddedFiles[strings.TrimPrefix(p, "skills/")] = string(data)
 		return err
 	})
 	if err != nil {
@@ -155,6 +151,22 @@ func TestRootsAddClaudeOnlyWhenClaudeIsSetUp(t *testing.T) {
 	if roots := Roots(home); len(roots) != 1 || roots[0] != filepath.Join(home, ".agents", "skills") {
 		t.Fatalf("roots = %v", roots)
 	}
+	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if roots := Roots(home); len(roots) != 2 || roots[1] != filepath.Join(home, ".claude", "skills") {
+		t.Fatalf("roots = %v", roots)
+	}
+}
+
+// From a pane on an account Orca manages, skills go to the user's own Claude directory, not the
+// profile copy Orca rebuilds (CLAUDE_CONFIG_DIR = ORCA_CLAUDE_INJECTED_CONFIG_DIR).
+func TestRootsPassOverOrcasProfile(t *testing.T) {
+	home := t.TempDir()
+	profile := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", "")
 	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o700); err != nil {
 		t.Fatal(err)
 	}

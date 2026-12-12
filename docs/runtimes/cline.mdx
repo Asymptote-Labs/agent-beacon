@@ -34,7 +34,9 @@ beacon endpoint cline sync
 
 The sync path reads `data/tasks`, `tasks`, `data/sessions`, and `kanban/workspaces` under `$CLINE_DIR` (default `~/.cline`), plus Cline's VS Code global-storage task directory. It is local and offline, emits events with `harness.collection_method=poll`, and is useful for historical sessions or sessions that ran before the Beacon plugin was installed. Use `--print` to inspect mapped events without writing the runtime log or advancing the cursor.
 
-Plugin install, discovery, inventory, and session sync honor `CLINE_DIR` as Cline does: when it is set, it replaces `~/.cline`. The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `CLINE_DIR` it resolved into the job's launchd or systemd definition. If you change `CLINE_DIR` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it. Project-level `.cline` files are not affected.
+See [`beacon endpoint cline`](/cli/endpoint-cline) for the complete command and flag reference.
+
+Plugin install, discovery, inventory, and session sync honor `CLINE_DIR` as Cline does: when it is set, it replaces `~/.cline`. The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `CLINE_DIR` it resolved into the job's launchd, systemd or Windows Task Scheduler definition. If you change `CLINE_DIR` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it. Project-level `.cline` files are not affected.
 
 ## Discovery and status
 
@@ -60,7 +62,7 @@ beacon endpoint hooks install --harness cline
 | Session telemetry | Task start and end, cancels, and task-level errors |
 | Tool lifecycle | Invocation, completion, result, duration, and failure using `beforeTool` and `afterTool` |
 | Command telemetry | `execute_command` with command text, output, exit code, and duration |
-| File telemetry | `read_file`, `list_files`, `search_files`, and `list_code_definition_names` reads; `write_to_file` and `replace_in_file` modifications with diff hash and byte count |
+| File telemetry | `read_file`, `list_files`, `search_files`, and `list_code_definition_names` reads; `write_to_file` as `file.created` and `replace_in_file` as `file.modified`, with diff hash and byte count |
 | MCP telemetry | `use_mcp_tool` and `access_mcp_resource` normalized as MCP tool activity |
 | Model and usage | Model and provider (recorded as `model` and `gen_ai.provider.name`), token counts, cache reads, and runtime-reported cost, recorded once per task |
 | Approval telemetry | Not supported. See [Known gaps](#known-gaps) |

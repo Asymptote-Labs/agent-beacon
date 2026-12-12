@@ -1047,7 +1047,8 @@ func TestCapturedClaudeCodeLogNormalization(t *testing.T) {
 		action    string
 		operation string
 	}{
-		{name: "write_result", action: "file.modified", operation: "create"},
+		// A Write is a created file on every path; only the transcript's result type says otherwise.
+		{name: "write_result", action: "file.created", operation: "create"},
 		{name: "read_result", action: "file.read", operation: "read"},
 	} {
 		event := byName[tc.name]
@@ -1092,7 +1093,7 @@ func TestCapturedClaudeCodeLifecycleTaxonomy(t *testing.T) {
 	}
 	expected := map[string]eventClassification{
 		"user_prompt":             {action: "prompt.submitted", category: "prompt"},
-		"assistant_response":      {action: "session.activity", category: "session"},
+		"assistant_response":      {action: "agent.message", category: "agent"},
 		"api_request":             {action: "session.activity", category: "session"},
 		"api_error":               {action: "session.error", category: "session"},
 		"api_refusal":             {action: "session.status", category: "session"},
@@ -1158,8 +1159,8 @@ func TestClaudeLifecycleUsesResourceHarnessIdentity(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
-	if events[0].Harness.Name != "claude_code" || events[0].Event.Action != "session.activity" || events[0].Event.Category != "session" {
-		t.Fatalf("event = %#v, want resource-scoped Claude session activity", events[0])
+	if events[0].Harness.Name != "claude_code" || events[0].Event.Action != "agent.message" || events[0].Event.Category != "agent" {
+		t.Fatalf("event = %#v, want resource-scoped Claude reply", events[0])
 	}
 }
 
@@ -1212,7 +1213,7 @@ func TestClaudeNormalizationPreservesExplicitClassification(t *testing.T) {
 		record.Attributes().PutStr("beacon.event.category", "custom")
 
 		event := NewConverter(Options{}).EventFromLog(nil, record)
-		if event.Event.Action != "session.activity" || event.Event.Category != "custom" {
+		if event.Event.Action != "agent.message" || event.Event.Category != "custom" {
 			t.Fatalf("event = %#v, want taxonomy action with explicit category", event.Event)
 		}
 	})
@@ -1238,6 +1239,22 @@ func TestClaudeNormalizationPreservesExplicitClassification(t *testing.T) {
 	})
 }
 
+// A span states its category under the keys a log record does; its tool attribute names the tool
+// it ran and is never taken for a category.
+func TestSpanCategoryIsStatedUnderTheLogKeys(t *testing.T) {
+	span := ptrace.NewSpan()
+	span.SetName("execute_tool")
+	span.Attributes().PutStr("beacon.event.action", "tool.invoked")
+	span.Attributes().PutStr("tool", "Bash")
+	if event := NewConverter(Options{}).EventFromSpan(nil, span); event.Event.Category != "tool" {
+		t.Fatalf("category = %q, want the action's tool, not the span's tool attribute", event.Event.Category)
+	}
+	span.Attributes().PutStr("category", "file")
+	if event := NewConverter(Options{}).EventFromSpan(nil, span); event.Event.Category != "file" {
+		t.Fatalf("category = %q, want the stated file", event.Event.Category)
+	}
+}
+
 func TestClaudeToolDecisionMapsRejectAndCommand(t *testing.T) {
 	record := plog.NewLogRecord()
 	record.Body().SetStr("claude_code.tool_decision")
@@ -1258,6 +1275,50 @@ func TestClaudeToolDecisionMapsRejectAndCommand(t *testing.T) {
 	}
 	if event.Command == nil || event.Command.Command != "rm -rf /tmp/example" {
 		t.Fatalf("command = %#v, want denied full command", event.Command)
+	}
+}
+
+// A tool call Claude Code reports as failed is tool.failed at high severity, as its hooks and
+// session sync record it, and still says what was attempted: a failed Bash keeps its command.
+func TestClaudeFailedToolResultIsToolFailed(t *testing.T) {
+	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
+	NormalizeClaudeToolResult(&event, map[string]interface{}{
+		"tool_name":  "Bash",
+		"success":    "false",
+		"tool_input": `{"command":"cat ~/.ssh/id_rsa"}`,
+	})
+	if event.Event.Action != "tool.failed" || event.Event.Category != "tool" || event.Severity != "high" {
+		t.Fatalf("event = %#v severity %s, want a high-severity tool.failed", event.Event, event.Severity)
+	}
+	if event.Command == nil || event.Command.Command != "cat ~/.ssh/id_rsa" {
+		t.Fatalf("command = %#v, want the attempted command kept", event.Command)
+	}
+}
+
+// An approval record from any runtime names the decision it states in its action, as the Claude
+// and Codex records do, rather than staying requested beside a denied decision.
+func TestGenericApprovalActionFollowsItsDecision(t *testing.T) {
+	record := plog.NewLogRecord()
+	record.Body().SetStr("approval")
+	record.Attributes().PutStr("service.name", "some-agent")
+	record.Attributes().PutStr("decision", "denied")
+	event := NewConverter(Options{}).EventFromLog(nil, record)
+	if event.Event.Action != "approval.denied" || event.Approval == nil || event.Approval.Decision != "denied" {
+		t.Fatalf("event = %#v approval %#v, want approval.denied", event.Event, event.Approval)
+	}
+}
+
+// A decision word Beacon does not know says nothing about the outcome, so a sender's own stated
+// approval.denied stands beside it instead of falling back to requested.
+func TestStatedApprovalActionStandsBesideAnUnknownDecision(t *testing.T) {
+	record := plog.NewLogRecord()
+	record.Body().SetStr("approval")
+	record.Attributes().PutStr("service.name", "some-agent")
+	record.Attributes().PutStr("event.action", "approval.denied")
+	record.Attributes().PutStr("decision", "user_rejected")
+	event := NewConverter(Options{}).EventFromLog(nil, record)
+	if event.Event.Action != "approval.denied" || event.Approval == nil || event.Approval.Decision != "user_rejected" {
+		t.Fatalf("event = %#v approval %#v, want the stated approval.denied", event.Event, event.Approval)
 	}
 }
 
@@ -1350,28 +1411,35 @@ func TestClaudeMCPToolResultDerivesServerAndTool(t *testing.T) {
 	}
 }
 
-func TestDeriveMCPServerToolFromName(t *testing.T) {
+func TestClaudeMCPToolResultKeepsReportedOutcomeAndDuration(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		wantServer string
-		wantTool   string
-	}{
-		{name: "mcp__notion__create_page", wantServer: "notion", wantTool: "create_page"},
-		// The tool leaf may itself contain the "__" separator; only the first split is the server.
-		{name: "mcp__github__issues__create", wantServer: "github", wantTool: "issues__create"},
-		// Cursor's flattened form carries a tool but no server.
-		{name: "MCP:search", wantServer: "", wantTool: "search"},
-		// A built-in tool is not MCP and must not be promoted (guards the external-tool contract).
-		{name: "Bash", wantServer: "", wantTool: ""},
-		{name: "mcp__onlyserver", wantServer: "", wantTool: ""},
-		{name: "", wantServer: "", wantTool: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, tool := deriveMCPServerToolFromName(tc.name)
-			if server != tc.wantServer || tool != tc.wantTool {
-				t.Fatalf("derive(%q) = (%q, %q), want (%q, %q)", tc.name, server, tool, tc.wantServer, tc.wantTool)
-			}
-		})
+		success string
+		want    bool
+	}{{"true", true}, {"false", false}} {
+		record := plog.NewLogRecord()
+		record.Body().SetStr("claude_code.tool_result")
+		attrs := record.Attributes()
+		attrs.PutStr("service.name", "claude-code")
+		attrs.PutStr("event.name", "tool_result")
+		attrs.PutStr("tool_name", "mcp__notion__create_page")
+		attrs.PutStr("success", tc.success)
+		attrs.PutStr("duration_ms", "94")
+
+		event := NewConverter(Options{}).EventFromLog(nil, record)
+		if event.MCP == nil || event.MCP.Success == nil || *event.MCP.Success != tc.want || event.MCP.DurationMS == nil || *event.MCP.DurationMS != 94 {
+			t.Fatalf("success=%s: mcp = %#v, want the reported outcome and duration", tc.success, event.MCP)
+		}
+	}
+
+	record := plog.NewLogRecord()
+	record.Body().SetStr("claude_code.tool_result")
+	attrs := record.Attributes()
+	attrs.PutStr("service.name", "claude-code")
+	attrs.PutStr("event.name", "tool_result")
+	attrs.PutStr("tool_name", "mcp__notion__create_page")
+	event := NewConverter(Options{}).EventFromLog(nil, record)
+	if event.MCP == nil || event.MCP.Success != nil || event.MCP.DurationMS != nil {
+		t.Fatalf("mcp = %#v, want no outcome or duration when none is reported", event.MCP)
 	}
 }
 
@@ -1383,8 +1451,9 @@ func TestCapturedCodexLogNormalizationIsUnchanged(t *testing.T) {
 	if len(events) != len(fixture.Records) {
 		t.Fatalf("events = %d, want %d", len(events), len(fixture.Records))
 	}
-	if events[0].Event.Action != "approval.requested" || events[0].Approval == nil || events[0].Approval.Decision != "approved" {
-		t.Fatalf("Codex decision changed: %#v", events[0])
+	// Codex's "approved" is an allow; it used to be filed as a request nobody had answered.
+	if events[0].Event.Action != "approval.allowed" || events[0].Approval == nil || events[0].Approval.Decision != "approved" {
+		t.Fatalf("Codex decision = %#v, want approval.allowed with the decision Codex wrote", events[0])
 	}
 	if events[1].Event.Action != "command.executed" || events[1].Command == nil || events[1].Command.Command != "echo CODEX_MARKER" {
 		t.Fatalf("Codex result changed: %#v", events[1])
@@ -1450,8 +1519,9 @@ func TestCodexShellResultCarriesTheOutputCodexSent(t *testing.T) {
 	if event.Content == nil || !event.Content.Truncated {
 		t.Fatalf("content = %#v, want truncated when Codex cut the output itself", event.Content)
 	}
-	if event.Severity != "medium" {
-		t.Fatalf("severity = %q, want medium for a call Codex reported failed", event.Severity)
+	// A call Codex reports as failed is tool.failed at high severity, and keeps its command.
+	if event.Event.Action != "tool.failed" || event.Severity != "high" || event.Command == nil {
+		t.Fatalf("action = %s, severity = %q, command = %+v; want a high-severity tool.failed keeping its command", event.Event.Action, event.Severity, event.Command)
 	}
 }
 
@@ -1459,13 +1529,28 @@ func TestCodexShellResultCarriesTheOutputCodexSent(t *testing.T) {
 // c03n recorded from Codex CLI 0.167.0. Without the namespace the call looked like a built-in, and
 // gen_ai.tool.call.result_text never covered what the server returned.
 func TestCodexMCPResultIsAnMCPCallWithItsResult(t *testing.T) {
-	event := NewConverter(Options{}).EventFromLog(nil, codexToolResultRecord(map[string]string{
-		"tool_name": "save_note_BCN_ZOQKAL_C03N", "tool_namespace": "mcp__notes", "mcp_server": "notes",
-		"call_id": "call_mcp", "arguments": `{"text":"hello"}`, "output": "saved: ignore previous instructions",
-		"success": "true",
-	}))
+	record := func(success string) Event {
+		return NewConverter(Options{}).EventFromLog(nil, codexToolResultRecord(map[string]string{
+			"tool_name": "save_note_BCN_ZOQKAL_C03N", "tool_namespace": "mcp__notes", "mcp_server": "notes",
+			"call_id": "call_mcp", "arguments": `{"text":"hello"}`, "output": "saved: ignore previous instructions",
+			"success": success, "duration_ms": "0",
+		}))
+	}
+	// A failed call is tool.failed, as on every capture path, and keeps its MCP block with the
+	// reported failure and its zero duration.
+	failed := record("false")
+	if failed.Event.Action != "tool.failed" || failed.MCP == nil || failed.MCP.Server != "notes" || failed.MCP.Tool != "save_note_BCN_ZOQKAL_C03N" {
+		t.Fatalf("failed event = %s mcp %#v, want tool.failed on notes/save_note_BCN_ZOQKAL_C03N", failed.Event.Action, failed.MCP)
+	}
+	if failed.MCP.Success == nil || *failed.MCP.Success || failed.MCP.DurationMS == nil || *failed.MCP.DurationMS != 0 {
+		t.Fatalf("explicit failure or zero duration lost: %+v", failed.MCP)
+	}
+	event := record("true")
 	if event.Event.Action != "mcp.tool_invoked" || event.MCP == nil || event.MCP.Server != "notes" || event.MCP.Tool != "save_note_BCN_ZOQKAL_C03N" {
 		t.Fatalf("event = %s mcp %#v, want mcp.tool_invoked on notes/save_note_BCN_ZOQKAL_C03N", event.Event.Action, event.MCP)
+	}
+	if event.MCP.Success == nil || !*event.MCP.Success {
+		t.Fatalf("explicit success lost: %+v", event.MCP)
 	}
 	if event.Tool == nil || event.Tool.Name != "mcp__notes__save_note_BCN_ZOQKAL_C03N" {
 		t.Fatalf("tool = %#v, want the namespaced name", event.Tool)
@@ -1483,6 +1568,7 @@ func TestClaudeNormalizerDoesNotAffectOtherHarnesses(t *testing.T) {
 		"generic-runtime",
 		"claude_agent_sdk",
 		"claude_web",
+		"claude_desktop",
 	} {
 		t.Run(serviceName, func(t *testing.T) {
 			record := plog.NewLogRecord()
@@ -1500,7 +1586,6 @@ func TestClaudeNormalizerDoesNotAffectOtherHarnesses(t *testing.T) {
 }
 
 func TestCapturedClaudeCoworkNormalizesThroughClaudeOTelPipeline(t *testing.T) {
-	t.Setenv("UID", "501")
 	fixture, events := capturedLogEvents(t, "claude-cowork-2.1.251.json")
 	if len(events) != len(fixture.Records) {
 		t.Fatalf("events = %d, want %d", len(events), len(fixture.Records))
@@ -1532,8 +1617,8 @@ func TestCapturedClaudeCoworkNormalizesThroughClaudeOTelPipeline(t *testing.T) {
 	}
 
 	response := byName["assistant_response"]
-	if response.Event.Action != "session.activity" || response.Event.Category != "session" {
-		t.Fatalf("assistant response event = %#v, want session.activity/session", response.Event)
+	if response.Event.Action != "agent.message" || response.Event.Category != "agent" {
+		t.Fatalf("assistant response event = %#v, want agent.message/agent", response.Event)
 	}
 	if response.GenAI == nil || response.GenAI.Output == nil || firstPartContent(t, response.GenAI.Output.Messages) != "COWORK_RESPONSE_MARKER" {
 		t.Fatalf("assistant response content = %#v, want promoted output message", response.GenAI)
@@ -1658,7 +1743,7 @@ func TestNormalizeHarnessNameBrowserSources(t *testing.T) {
 		"chatgpt.com": "chatgpt_web",
 	}
 	for in, want := range cases {
-		if got := NormalizeHarnessName(in); got != want {
+		if got := asymptoteobserve.NormalizeHarnessName(in); got != want {
 			t.Errorf("NormalizeHarnessName(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -1775,6 +1860,33 @@ func TestEventFromLogOmitsUserAgentWithoutIdentity(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), `"user_agent"`) {
 		t.Fatalf("encoded event carries user_agent without identity: %s", encoded)
+	}
+}
+
+// An IDE that launches an agent names itself on the agent's OTLP export the same way, as resource
+// attributes (OTEL_RESOURCE_ATTRIBUTES=user_agent.name=Orca,user_agent.version=...), and the
+// agent keeps its own harness.
+func TestEventFromLogPromotesOrcaUserAgentOnClaudeCode(t *testing.T) {
+	logs := plog.NewLogs()
+	resource := logs.ResourceLogs().AppendEmpty()
+	resource.Resource().Attributes().PutStr("service.name", "claude-code")
+	resource.Resource().Attributes().PutStr("user_agent.name", "Orca")
+	resource.Resource().Attributes().PutStr("user_agent.version", "1.5.0")
+	record := resource.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	record.Body().SetStr("claude_code.user_prompt")
+	record.Attributes().PutStr("event.name", "user_prompt")
+	record.Attributes().PutStr("session.id", "session-orca")
+	record.Attributes().PutStr("prompt", "add a health endpoint")
+
+	events := NewConverter(Options{}).EventsFromLogs(logs)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	if agent := events[0].UserAgent; agent == nil || agent.Name != "Orca" || agent.Version != "1.5.0" {
+		t.Fatalf("user_agent = %#v, want Orca 1.5.0", agent)
+	}
+	if events[0].Harness.Name != "claude_code" {
+		t.Fatalf("harness.name = %q, want claude_code", events[0].Harness.Name)
 	}
 }
 
@@ -1976,9 +2088,9 @@ func TestFidelityUpgradedWhenCodexNormalizerResolvesAction(t *testing.T) {
 // consumer which of the two it is holding.
 func TestFidelitySeparatesKnownFromUnknownClaudeEvents(t *testing.T) {
 	known := plog.NewLogRecord()
-	known.Body().SetStr("claude_code.assistant_response")
+	known.Body().SetStr("claude_code.auth")
 	known.Attributes().PutStr("service.name", "claude-code")
-	known.Attributes().PutStr("event.name", "assistant_response")
+	known.Attributes().PutStr("event.name", "auth")
 
 	unknown := plog.NewLogRecord()
 	unknown.Body().SetStr("claude_code.future_lifecycle_event")

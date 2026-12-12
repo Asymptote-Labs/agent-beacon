@@ -32,15 +32,23 @@ var toolNameSeparators = strings.NewReplacer("_", "", "-", "")
 
 // IngestedContentToolName reports whether a tool's name says it brings outside content into the
 // agent's context whatever action it was classified as: an MCP tool (mcp__server__tool,
-// MCP:tool), or a web fetch or search. Those are recorded as tool.invoked or tool.completed on
-// most capture paths, so the action alone misses them.
+// MCP:tool), a web fetch or search (Amp's read_web_page among them), an MCP resource read or listing (Codex's
+// read_mcp_resource, list_mcp_resources, list_mcp_resource_templates: the server's resource
+// text, names and descriptions), a language-server query (Claude Code's LSP: the hover text,
+// symbols and references of files the agent did not write, a dependency's doc comment among
+// them), or a skill loader (Devin CLI's skill, Muse Code's read_skill: a SKILL.md body loaded
+// into context). Those are recorded as tool.invoked or tool.completed on most capture paths, so
+// the action alone misses them.
 func IngestedContentToolName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if strings.HasPrefix(lower, "mcp__") || strings.HasPrefix(lower, "mcp:") {
 		return true
 	}
 	switch toolNameSeparators.Replace(lower) {
-	case "webfetch", "websearch", "fetch", "fetchurl", "readurl":
+	case "webfetch", "websearch", "fetch", "fetchurl", "readurl", "readwebpage",
+		"readmcpresource", "listmcpresources", "listmcpresourcetemplates", "lsp",
+		"readmcpresourcetool", "listmcpresourcestool",
+		"skill", "readskill":
 		return true
 	}
 	return false
@@ -52,12 +60,34 @@ func IngestedContentToolName(name string) bool {
 // It exists for the runtimes whose general-purpose tools also fetch: Oh My Pi's `read` takes a URL
 // as well as a path and returns the page, recorded as a `read` with the URL as its target, which
 // neither the action nor the tool's name places in scope.
+//
+// A URL whose credentials Beacon redacted (https://user:[REDACTED]@host/) is still the address it
+// was: the marker's brackets read as an IPv6 literal to a URL parser, so it is read in their place.
 func IngestedContentTarget(target string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(target))
+	target = strings.ReplaceAll(strings.TrimSpace(target), redactedValue, "REDACTED")
+	parsed, err := url.Parse(target)
 	if err != nil || parsed.Host == "" {
 		return false
 	}
 	return strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")
+}
+
+// IngestedToolResult reports whether an event's tool result is content from outside the agent:
+// its action is one (IngestedContentAction), it names an MCP server or tool, its tool.path is a
+// web address (IngestedContentTarget), or its tool is named as one (IngestedContentToolName). The
+// engine exposes e.gen_ai.tool.call.result_text for these events only, and a writer keeps
+// excerpts of their cut results.
+func IngestedToolResult(event Event) bool {
+	if IngestedContentAction(event.Event.Action) {
+		return true
+	}
+	if event.MCP != nil && (event.MCP.Server != "" || event.MCP.Tool != "") {
+		return true
+	}
+	if event.Tool != nil && (IngestedContentTarget(event.Tool.Path) || event.Tool.Name != "" && IngestedContentToolName(event.Tool.Name)) {
+		return true
+	}
+	return event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Name != "" && IngestedContentToolName(event.GenAI.Tool.Name)
 }
 
 // ToolResultPlainText renders a tool result as text: a string as is; for an object or list (a
@@ -144,6 +174,39 @@ func SummarizeEncodedContent(blocks []interface{}) []interface{} {
 			out[i], _ = summarizeEncodedFields(block)
 		}
 	}
+	return out
+}
+
+// SummarizeFileMedia returns a read tool's response with the encoded bytes of the file it read
+// replaced by what they say: "bytes" (the decoded size), "sha256" (of the decoded data) and "text"
+// (MediaText, the text a PNG's text chunks or a PDF's text layer carry), keeping every other field.
+// Claude Code's Read returns an image or a PDF that way, as {"type": "image"|"pdf", "file":
+// {"base64": ..., ...}}, and base64 is no text a rule can read, so without this the text the model
+// was shown reached no rule. A response without base64 file bytes is returned as it is; the input
+// is not modified.
+//
+// The bytes are not kept, for the reason SummarizeEncodedContent gives.
+func SummarizeFileMedia(response map[string]interface{}) map[string]interface{} {
+	file, ok := response["file"].(map[string]interface{})
+	if !ok {
+		return response
+	}
+	encoded, ok := file["base64"].(string)
+	if !ok {
+		return response
+	}
+	media, ok := DecodeBase64Media(encoded, "")
+	if !ok {
+		return response
+	}
+	summary := maps.Clone(file)
+	delete(summary, "base64")
+	summary["bytes"], summary["sha256"] = media.Bytes, media.SHA256
+	if media.Text != "" {
+		summary["text"] = media.Text
+	}
+	out := maps.Clone(response)
+	out["file"] = summary
 	return out
 }
 

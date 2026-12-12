@@ -29,7 +29,7 @@ func TestValidateFidelityValues(t *testing.T) {
 }
 
 func TestValidateCollectionMethodValues(t *testing.T) {
-	for _, method := range []string{"", CollectionMethodHook, CollectionMethodOTLP, CollectionMethodPlugin, CollectionMethodPoll, CollectionMethodGateway} {
+	for _, method := range []string{"", CollectionMethodHook, CollectionMethodOTLP, CollectionMethodPlugin, CollectionMethodPoll, CollectionMethodGateway, CollectionMethodProxy} {
 		t.Run("accepts_"+method, func(t *testing.T) {
 			event := NewEvent(NewEventOptions{
 				Action:  "tool.invoked",
@@ -42,7 +42,7 @@ func TestValidateCollectionMethodValues(t *testing.T) {
 	}
 
 	event := NewEvent(NewEventOptions{Action: "tool.invoked", Harness: HarnessInfo{Name: "cursor", CollectionMethod: "webhook"}})
-	if err := event.Validate(); err == nil || !strings.Contains(err.Error(), "harness.collection_method must be hook, otlp, plugin, poll, or gateway") {
+	if err := event.Validate(); err == nil || !strings.Contains(err.Error(), "harness.collection_method must be hook, plugin, otlp, gateway, proxy, or poll") {
 		t.Fatalf("Validate error = %v, want collection_method error", err)
 	}
 }
@@ -142,6 +142,21 @@ func TestCollectionMethodForPlatform(t *testing.T) {
 		// `/reload`, and choosing it would have changed this field as a side effect of an install
 		// mechanic rather than of what runs on each event.
 		"kimi": CollectionMethodHook,
+		// Auggie is hook-shaped: Beacon adds command entries to the `hooks` object of the
+		// runtime's own settings.json, and each event runs the beacon-hooks binary. Auggie 1.x is
+		// built on pi, whose runtimes Beacon reaches through managed extensions (`plugin`), but
+		// Auggie's hooks are a separate system that Beacon uses instead, so this is `hook`.
+		"auggie": CollectionMethodHook,
+		"cortex": CollectionMethodHook,
+		// Junie CLI is hook-shaped: Beacon adds command entries to the `hooks` object of the
+		// runtime's own config.json, and each event runs the beacon-hooks binary. Junie's
+		// extensions can also ship hooks, which Beacon does not use, so this field describes what
+		// runs on each event rather than how the install happened to be packaged.
+		"junie": CollectionMethodHook,
+		// Crush is hook-shaped: Beacon adds command entries to the `hooks` object of the user
+		// crush.json, and each event runs the beacon-hooks binary. Crush's "plugins" are config-time
+		// shell scripts, not a runtime event API, so nothing about it is plugin-collected.
+		"crush": CollectionMethodHook,
 		// vscode is the case that justifies keying on --platform rather than on the normalized
 		// harness name: its hook and OTLP telemetry both normalize to vscode_copilot, so the
 		// harness name cannot distinguish them and only the flag can.
@@ -153,6 +168,10 @@ func TestCollectionMethodForPlatform(t *testing.T) {
 		"omp":      CollectionMethodPlugin,
 		"prime":    CollectionMethodPlugin,
 		"omo":      CollectionMethodPlugin,
+		"amp":      CollectionMethodPlugin,
+		// --platform kilo is what Kilo's plugin passes; kilo_code is the harness name.
+		"kilo":      CollectionMethodPlugin,
+		"kilo_code": CollectionMethodPlugin,
 		// Unset stays unset rather than defaulting to a method, so an event with no platform does
 		// not claim one.
 		"": "",

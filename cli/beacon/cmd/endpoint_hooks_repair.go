@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -14,8 +15,10 @@ import (
 	"time"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/osuser"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -47,7 +50,9 @@ var (
 	// lookupConsoleUser is a seam so the SUDO_USER-before-logind ordering can be tested without
 	// depending on which accounts happen to exist on the machine running the tests -- as root in
 	// a container, the obvious test skips, which left the ordering unverified.
-	lookupConsoleUser   = resolveConsoleUser
+	lookupConsoleUser = resolveConsoleUser
+	// lookupOSAccount is a seam so the uid-0 rule can be tested without a uid-0 alias on the test machine.
+	lookupOSAccount     = osuser.Lookup
 	runHookRepairAsUser = defaultRunHookRepairAsUser
 )
 
@@ -95,8 +100,8 @@ func repairHookTargetsForUser(info consoleUserInfo, logPath string, requestedTar
 		for _, target := range requestedTargets {
 			targetSet[target] = true
 		}
-	} else if strings.TrimSpace(endpointOpts.hookHarnesses) != "" {
-		targets, err := canonicalHookTargets(splitCSV(endpointOpts.hookHarnesses))
+	} else if strings.TrimSpace(endpointOpts.repairHookHarnesses) != "" {
+		targets, err := canonicalHookTargets(splitCSV(endpointOpts.repairHookHarnesses))
 		if err != nil {
 			return nil, err
 		}
@@ -124,7 +129,7 @@ func repairHookTargetsForUser(info consoleUserInfo, logPath string, requestedTar
 
 func orderedRepairTargets(targetSet map[string]bool) []string {
 	targets := []string{}
-	for _, target := range repairTargetOrder() {
+	for _, target := range endpointhooks.TargetNames() {
 		if targetSet[target] {
 			targets = append(targets, target)
 		}
@@ -133,10 +138,7 @@ func orderedRepairTargets(targetSet map[string]bool) []string {
 }
 
 func installedHookTargetsForUser(homeDir, logPath string) ([]string, error) {
-	candidates, err := canonicalHookTargets(repairTargetOrder())
-	if err != nil {
-		return nil, err
-	}
+	candidates := endpointhooks.TargetNames()
 	return withUserHome(homeDir, func() ([]string, error) {
 		cfg := endpointconfig.Default(false, logPath)
 		statuses := hookStatusesWithConfig(candidates, cfg)
@@ -148,10 +150,6 @@ func installedHookTargetsForUser(homeDir, logPath string) ([]string, error) {
 		}
 		return targets, nil
 	})
-}
-
-func repairTargetOrder() []string {
-	return []string{"claude", "codex", "cursor", "vscode", "factory", "opencode", "openhands", "kiro", "kimi", "dsh", "cline", "pi", "omp", "prime", "omo", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
 }
 
 // withUserHome runs fn as if it were executing inside another user's profile.
@@ -393,9 +391,9 @@ func describeLogindSession(id string) (logindSession, bool) {
 
 // resolveConsoleUser validates a username and resolves its home directory.
 //
-// root is rejected: a system install has already configured root, and treating it as the console
-// user would report success for configuring nobody. A user without a real home is rejected for
-// the same reason -- there is nowhere for a settings file to go.
+// root and any account resolved to uid 0 are rejected: a system install has already configured
+// root, and treating it as the console user would report success for configuring nobody. A user
+// without a real home is rejected for the same reason -- there is nowhere for a settings file to go.
 //
 // The lookup goes through osuser rather than os/user directly, and that is the whole difference
 // between working and not working on a directory-backed fleet. Beacon is built CGO_ENABLED=0, so
@@ -409,8 +407,11 @@ func resolveConsoleUser(username string) (consoleUserInfo, bool, error) {
 	if username == "" || username == "root" {
 		return consoleUserInfo{}, false, nil
 	}
-	u, err := osuser.Lookup(username)
+	u, err := lookupOSAccount(username)
 	if err != nil {
+		return consoleUserInfo{}, false, nil
+	}
+	if u.UID == 0 {
 		return consoleUserInfo{}, false, nil
 	}
 	if u.HomeDir == "" || u.HomeDir == "/" || u.HomeDir == "/nonexistent" {
@@ -472,6 +473,15 @@ func defaultRunHookRepairAsUser(info consoleUserInfo, args ...string) error {
 // macOS. Hook repair and native config repair share it so the two cannot disagree about who they
 // run as.
 func consoleUserCommand(ctx context.Context, info consoleUserInfo, bin string, args ...string) *exec.Cmd {
+	// Without root, the only hooks this can repair are the user's own (user-mode enforcement), so
+	// it runs bin directly: sudo would ask for a password to become who it already is.
+	if os.Geteuid() != 0 {
+		if me, err := user.Current(); err == nil && me.Username == info.Username {
+			child := exec.CommandContext(ctx, bin, args...)
+			child.Env = append(os.Environ(), telemetry.InternalChildEnv())
+			return child
+		}
+	}
 	launcher, cmdArgs := "sudo", []string{"-u", info.Username}
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
 		if path, err := exec.LookPath("runuser"); err == nil {
@@ -479,7 +489,11 @@ func consoleUserCommand(ctx context.Context, info consoleUserInfo, bin string, a
 		}
 	}
 	cmdArgs = append(cmdArgs, "env", "HOME="+info.HomeDir, "USER="+info.Username,
-		"LOGNAME="+info.Username, bin)
+		"LOGNAME="+info.Username)
+	// sudo and runuser reset the environment, so a CLI telemetry opt-out is passed on by hand.
+	cmdArgs = append(cmdArgs, telemetry.OptOutEnv()...)
+	cmdArgs = append(cmdArgs, telemetry.InternalChildEnv())
+	cmdArgs = append(cmdArgs, bin)
 	cmdArgs = append(cmdArgs, args...)
 	return exec.CommandContext(ctx, launcher, cmdArgs...)
 }
@@ -508,6 +522,8 @@ func runHookRepairInProfile(ctx context.Context, bin string, info consoleUserInf
 	for _, entry := range profileEnvironment(info.HomeDir) {
 		env = append(env, entry[0]+"="+entry[1])
 	}
+	env = append(env, telemetry.OptOutEnv()...)
+	env = append(env, telemetry.InternalChildEnv())
 	// Appended rather than replaced: a later assignment wins in Go's exec, so these override the
 	// inherited values while everything else the child needs -- PATH, SystemRoot -- survives. Dropping
 	// SystemRoot in particular makes Windows networking and crypto calls fail in ways that read as

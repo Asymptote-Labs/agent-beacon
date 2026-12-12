@@ -1,0 +1,117 @@
+---
+title: "Perplexity"
+description: "Beacon support details for perplexity.ai browser chat telemetry"
+---
+
+## Runtime overview
+
+Beacon collects Perplexity chat telemetry through the optional [browser extension](/runtimes/browser-extension). Every answer on www.perplexity.ai becomes prompt, response and web search events in the local runtime log, attributed to the `perplexity_web` harness.
+
+Perplexity lets a person pick the model per question, including Claude, GPT, Gemini and Grok models as well as its own. A Perplexity chat with a Claude model is still recorded as `perplexity_web`, with `gen_ai.provider.name` set to `perplexity`, because Perplexity served the request. The model that answered is in `gen_ai.response.model`.
+
+Support is in beta. Perplexity's web protocol is private and undocumented, so a change on the site can interrupt capture until the adapter is updated.
+
+<Note>
+On a Mac or Windows PC with a system install, [`beacon-netd`](/runtimes/network-proxy) also records www.perplexity.ai, in Safari and every Chromium browser at once with nothing installed in the browser, once `--apps` names `perplexity`. Use either it or the extension for perplexity.ai, or each answer is recorded twice. Firefox 120 and later trust the system's certificates by default, so `beacon-netd` reads Firefox too; keep the extension only in an older Firefox, or one with that turned off.
+</Note>
+
+## Prerequisites
+
+- The Beacon endpoint is installed and running, and the browser extension is loaded. See [Browser Extension](/runtimes/browser-extension) for both steps.
+- perplexity.ai is enabled in the extension's options page. It is enabled by default.
+
+## Collection path
+
+The extension's main-world interceptor tees the streamed answer from `POST /rest/sse/perplexity_ask`, a Server-Sent Event stream read over `fetch`. The Perplexity adapter keeps a copy of each block the stream describes and applies the JSON Patch operations later frames send against it, then rebuilds one turn:
+
+| Stream signal | What Beacon takes from it |
+|---------------|------------------------------|
+| The outbound request body | The query (`query_str`) and the model asked for (`params.model_preference`, the slug as sent, such as `turbo`) |
+| `context_uuid` | `session.id` and `gen_ai.conversation.id`. It names the thread and stays the same across follow-ups |
+| `backend_uuid` | The turn. Each answer has its own |
+| `display_model` | The model that answered, which can differ from the one asked for |
+| The `workflow_root` block's text item | The answer: its full text when the stream sends it, otherwise the chunks streamed so far |
+| The workflow's `search_web` step | Web searches: the queries Perplexity ran and the name and URL of each source |
+| `final_sse_message: true` or `event: end_of_stream` | Turn completion |
+
+The service worker then posts the turn to the local collector as OTLP GenAI logs. Events carry `harness.collection_method` of `otlp`.
+
+An answer stopped before it finished, or cut off by an error, is still delivered with whatever had streamed, recorded as `agent.response` rather than `agent.response.completed`.
+
+## Events
+
+One Perplexity answer produces:
+
+| Event | When |
+|-------|------|
+| `prompt.submitted` | Always: the request carries the query |
+| `agent.response.completed` | The stream finished normally |
+| `agent.response` | The stream ended early, so the response is partial |
+| `tool.invoked` | Once per answer that searched the web, recorded as a `web_search` call with the queries as arguments and the sources' names and URLs as the result |
+
+Answers in one thread share a session id, so a thread reads as a session in the dashboard.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Prompt telemetry | Supported, with full query text under `full` and `redacted` retention |
+| Assistant response telemetry | Supported, including the answer text, the model asked for, and the model that answered |
+| Reasoning telemetry | Not recorded. Perplexity's visible research plan and search steps are its search interface, not model reasoning |
+| Tool telemetry | Partial. Web searches are captured with their queries and sources. Page snippets are not recorded |
+| Token usage | Not available. The answer stream reports no token counts |
+| Cost | Not available. Perplexity does not report per-answer cost to the page |
+| Command and file telemetry | Not applicable. Browser chat performs no local commands or file edits |
+| Approval telemetry | Not available |
+| Session lifecycle | Partial. Answers are correlated by thread; there is no session start or stop signal |
+| Local JSONL and dashboard | Supported after events reach the collector |
+| MDM deployment | Not covered by Beacon's MDM assets. Distribute through browser policy instead |
+
+## Privacy
+
+- The extension reads only the ask stream on `www.perplexity.ai`, and never other paths on the site, other Perplexity origins, or the rendered page.
+- It never sends a request to Perplexity. It does not refetch a thread, read rate limits, or resume a stream itself.
+- From the request it reads only the query, the model asked for, and the search settings (`mode`, `search_focus`, `sources`, `query_source`). It never copies cookies, the thread's `read_write_token`, visitor or user ids, location (`client_coordinates`), browsing history summaries, or attachment URLs.
+- Retention defaults to `full`, so query text is kept. People often paste documents and code into Perplexity to ask about them. See [retained content](/runtimes/browser-extension#retained-content).
+
+## Confirm it is working
+
+Ask one question on perplexity.ai, then look for the event:
+
+```bash
+grep -c '"perplexity_web"' ~/.beacon/endpoint/logs/runtime.jsonl
+```
+
+To read the most recent one:
+
+```bash
+grep '"perplexity_web"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -1 | jq '{action: .event.action, harness: .harness.name, model, session: .session.id}'
+```
+
+On a system-mode install the log lives at `/var/log/beacon-agent/runtime.jsonl` instead, and reading it needs `sudo`.
+
+If nothing arrives, work through the [troubleshooting steps](/runtimes/browser-extension#troubleshooting) on the extension page.
+
+## Limits
+
+- **The stream format is private.** It has changed at least once in 2026. The adapter degrades to a partial turn rather than failing, but a site change can still stop capture until the adapter is updated.
+- **No token usage.** Nothing in the stream carries token counts, and Beacon does not estimate them. Perplexity's Pro and Research quotas are not token usage and are not read.
+- **An answer resumed after a reload is not captured.** Perplexity re-attaches to a running answer through a separate reconnect stream, which the adapter does not read yet.
+- **Not covered:** the assistant built into Perplexity's Comet browser and its browsing on the person's behalf, Perplexity Labs, the desktop and mobile apps, and the Sonar API (`api.perplexity.ai`). A perplexity.ai tab opened in Comet is an ordinary page and is captured if the extension is installed there.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Browser Extension" icon="download" href="/runtimes/browser-extension">
+    Install, configure, and verify the extension.
+  </Card>
+  <Card title="ChatGPT" icon="message" href="/runtimes/chatgpt-web">
+    Another supported browser chat surface.
+  </Card>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+  <Card title="Retention and redaction" icon="shield" href="/security/retention-redaction">
+    How retained content is handled once it reaches the endpoint.
+  </Card>
+</Columns>

@@ -68,13 +68,26 @@ type mcpFixture struct {
 	auth *requestLog
 }
 
+// mcpFixtureUnsetEnv are the variables newMCPFixture clears so that every harness, Beacon's
+// config writer and the real CLIs alike, resolves its config under the fixture's home: each one
+// moves a harness's config or state elsewhere (Gemini CLI, Copilot CLI and Hermes Agent have
+// homes of their own, and OpenCode keeps its data and state under the XDG base directories), and
+// the CI markers would make `connect` refuse to run.
+var mcpFixtureUnsetEnv = []string{
+	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+	"OPENCODE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "COPILOT_HOME",
+	"HERMES_HOME", "HERMES_DATA_DIR_SUFFIX",
+	"PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE",
+	"CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION",
+}
+
 // newMCPFixture isolates the home directory, stubs discovery and the terminal, serves resource
 // metadata for the MCP URL, and blocks every other HTTP request made in-process.
 func newMCPFixture(t *testing.T, detected ...string) *mcpFixture {
 	t.Helper()
 	fx := &mcpFixture{home: t.TempDir(), requests: &requestLog{}, strays: &requestLog{}, auth: &requestLog{}}
 	testenv.SetHome(t, fx.home)
-	for _, key := range []string{"XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE", "CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"} {
+	for _, key := range mcpFixtureUnsetEnv {
 		t.Setenv(key, "")
 		os.Unsetenv(key)
 	}
@@ -518,6 +531,39 @@ func TestMCPStatusCheckUsesTheRecordedURLWithoutAnEnrollment(t *testing.T) {
 	stdout, _, err = runMCP(t, "status", "--check")
 	if err == nil || !strings.Contains(stdout, "URL check: failed") {
 		t.Fatalf("err = %v\n%s", err, stdout)
+	}
+}
+
+// Antigravity CLI signs in from its own /mcp manager, which Beacon cannot see into, so status says
+// the entry is configured, that the sign-in state is not visible, and how to sign in.
+func TestMCPStatusReportsAntigravityEntryAndSignInStep(t *testing.T) {
+	fx := newMCPFixture(t)
+	path := filepath.Join(fx.home, ".gemini", "config", "mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"beacon-managed":{"serverUrl":"`+fx.url+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := runMCP(t, "status", "--harness", "antigravity", "--url", fx.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Antigravity CLI", "oauth", "sign-in state is not visible to Beacon", "run /mcp, select beacon-managed", "Authenticate"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("status lacks %q:\n%s", want, stdout)
+		}
+	}
+	stdout, _, err = runMCP(t, "status", "--harness", "antigravity", "--url", fx.url, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report mcpStatusReport
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Harnesses) != 1 || !report.Harnesses[0].Configured || report.Harnesses[0].Next == "" {
+		t.Fatalf("json: %+v", report)
 	}
 }
 

@@ -3,16 +3,18 @@ package asymptoteobserve
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
 // This file derives the chat view of a trace: TraceMessages turns a beacon.trace.v1 bundle's events
 // into the messages a reader scrolls through -- what the user asked, what the assistant said and
-// thought, each tool call paired with its result, approvals and lifecycle as system notes. It is
-// derived from the bundle and never stored or uploaded, so the local dashboard, beacon.sh and
-// anything else that holds a bundle show one trace as the same conversation.
+// thought, each tool call paired with its result, approvals and other runtime notices as system
+// notes. It is derived from the bundle and never stored or uploaded, so the local dashboard,
+// beacon.sh and anything else that holds a bundle show one trace as the same conversation.
 
 // Message roles.
 const (
@@ -78,6 +80,9 @@ type TraceMessageV1 struct {
 	Text       string               `json:"text"`
 	Parts      []TraceMessagePartV1 `json:"parts"`
 	TokenUsage *TraceUsageV1        `json:"token_usage,omitempty"`
+	// Meeting is the meeting a prompt asked about, for an app that answers questions about
+	// meetings. Only prompts carry it.
+	Meeting *TraceMeetingV1 `json:"meeting,omitempty"`
 }
 
 // TraceMessagePartV1 is one part of a message. Content is TraceTextContentV1 (text, thinking),
@@ -145,6 +150,9 @@ type TraceToolCallContentV1 struct {
 	Command  string                 `json:"command,omitempty"`
 	FilePath string                 `json:"filePath,omitempty"`
 	Diff     string                 `json:"diff,omitempty"`
+	// Input is the call's arguments when the runtime gave them as text rather than an object: the
+	// Claude app shows a web search as its query.
+	Input string `json:"input,omitempty"`
 }
 
 // TraceToolResultContentV1 is the content of a tool_result part.
@@ -165,7 +173,8 @@ type TraceErrorContentV1 struct {
 // TraceMessages derives the chat view of a trace from its events, in event order (Number, then the
 // order given):
 //
-//   - a prompt is a user message with a text part;
+//   - a prompt is a user message with a text part, and the meeting it asked about when its event
+//     names one;
 //   - assistant text and reasoning are assistant messages with a text or thinking part;
 //   - a tool invocation is an assistant message with a tool_call part, and its completion is a
 //     separate message with a tool_result part carrying the same callId. Hook runtimes report one
@@ -173,7 +182,11 @@ type TraceErrorContentV1 struct {
 //     no call id, by tool name with the most recent unanswered invocation. A call or result
 //     reported twice (a hook and an OTLP copy of one action) is written once, with the second copy
 //     only filling fields the first lacked. A completion with no invocation gets a tool_call
-//     message of its own just before it, so every result has a call;
+//     message of its own just before it, so every result has a call. One call can name several
+//     targets (the LLM gateway records a read naming two paths as a file.read for each, under the
+//     call's id): an invocation or a phase-less event that names a command or path other than the
+//     call's is a tool_call of its own, not the call's result, and a result naming that command or
+//     path answers it;
 //   - one prompt captured by two paths (a hook and the OTLP export) is written once;
 //   - approvals, policy decisions and session lifecycle are system messages with a system_event
 //     part; failures that are not a tool's are system messages with an error part.
@@ -189,7 +202,12 @@ func TraceMessages(bundle TraceBundleV1) []TraceMessageV1 {
 		calls:       map[string]*TraceToolCallContentV1{},
 		results:     map[string]*TraceToolResultContentV1{},
 		callMessage: map[string]*TraceMessageV1{},
+		targets:     map[string]traceToolTarget{},
+		targetCalls: map[string]string{},
+		callActions: map[string]map[string]string{},
 		prompts:     map[string]*TraceMessageV1{},
+
+		pendingNames: map[string]string{},
 	}
 	for _, event := range events {
 		b.add(event)
@@ -204,14 +222,26 @@ func TraceMessages(bundle TraceBundleV1) []TraceMessageV1 {
 
 type traceMessageBuilder struct {
 	messages []*TraceMessageV1
-	seen     map[string]bool
+	// seen folds an event delivered twice. Every event of a shared bundle has an id of its own
+	// (BuildShareBundle), so only a local bundle repeats one.
+	seen map[string]bool
 	// calls, results and callMessage are keyed by callId.
 	calls       map[string]*TraceToolCallContentV1
 	results     map[string]*TraceToolResultContentV1
 	callMessage map[string]*TraceMessageV1
+	// targets holds the command and path of the call held under a key, as the events that wrote it
+	// recorded them. targetCalls holds the key of a call keyed apart for another target of a call
+	// id, by the call id and that target (targetKey).
+	targets     map[string]traceToolTarget
+	targetCalls map[string]string
+	// callActions holds, by runtime call id, the key of the call each action under the id is held
+	// under (occurrenceKey).
+	callActions map[string]map[string]string
 	// pending holds call ids of invocations that named no runtime call id, newest last, waiting for
-	// a completion to pair with by tool name.
-	pending []string
+	// a completion to pair with by tool name. pendingNames holds each one's normalized tool name,
+	// worked out once rather than for every completion that looks through the queue.
+	pending      []string
+	pendingNames map[string]string
 	// prompts holds user messages by prompt id, so one prompt captured by two paths (a hook and the
 	// OTLP export) is written once. lastPrompt is the newest user message, for the copy that carries
 	// no prompt id (Claude Code's UserPromptSubmit hook runs before the prompt is recorded, so it
@@ -246,26 +276,40 @@ const (
 	traceMessageError
 )
 
-// shareBookkeepingActions are the events Beacon writes about a session rather than the session's
-// own activity: the record of a share, an auto-share request, and a commit link.
-var shareBookkeepingActions = map[string]bool{
-	"session.shared":          true,
-	"session.share_requested": true,
-	"session.commit_linked":   true,
+// traceNoise reports Beacon's own telemetry and runtime status pings: heartbeats, inventory,
+// validation, destination health, idle/activity status, MCP tool listings and runtime detection
+// (the noise rows of actionClasses), and an event a writer filed under one of Beacon's own
+// categories. None of it is something the agent did.
+func traceNoise(action, category string) bool {
+	switch category {
+	case "inventory", "health", "telemetry", "validation":
+		return true
+	}
+	return classOf(action).kind == eventKindNoise
 }
 
-// traceNoise reports Beacon's own telemetry and runtime status pings: heartbeats, inventory,
-// destination health, idle/activity status, MCP tool listings and runtime detection. None of it is
-// something the agent did.
-func traceNoise(action, category string) bool {
+// traceSkipped reports an event no reader of a session's work shows: one with no action, Beacon's
+// own (IsBeaconOnlyAction), noise (traceNoise), or a metric datapoint, whose usage a trace counts
+// apart from its events. The trace message builder skips these, and the share projection counts
+// none of them as the session's activity.
+func traceSkipped(action, category string) (skip, metric bool) {
 	switch {
-	case category == "inventory" || category == "health" || category == "telemetry" ||
-		strings.HasPrefix(action, "endpoint.") || strings.HasPrefix(action, "telemetry.") ||
-		strings.HasPrefix(action, "inventory.") || strings.HasPrefix(action, "destination.") ||
-		strings.HasPrefix(action, "health."):
-		return true
-	case action == "session.activity" || action == "session.idle" || action == "session.status" ||
-		action == "session.lock" || action == "mcp.tool_listed" || action == "agent.detected":
+	case action == "" || IsBeaconOnlyAction(action) || traceNoise(action, category):
+		return true, false
+	case category == "metric" || classOf(action).category == "metric":
+		return true, true
+	}
+	return false, false
+}
+
+// traceLifecycle reports a session's start or end, however a runtime spells it (session.started,
+// agent_session_ended, "Session started").
+func traceLifecycle(value string) bool {
+	words := strings.FieldsFunc(strings.ToLower(value), func(r rune) bool {
+		return r == '.' || r == '_' || r == '-' || unicode.IsSpace(r)
+	})
+	switch strings.Join(words, " ") {
+	case "session started", "agent session started", "session ended", "agent session ended":
 		return true
 	}
 	return false
@@ -274,39 +318,29 @@ func traceNoise(action, category string) bool {
 func classifyTraceMessage(event TraceEventV1) traceMessageClass {
 	action := strings.ToLower(strings.TrimSpace(event.Action))
 	category := strings.ToLower(strings.TrimSpace(event.Category))
+	if skip, _ := traceSkipped(action, category); skip {
+		return traceMessageSkip
+	}
+	class := classOf(action)
 	switch {
-	case action == "" || shareBookkeepingActions[action] || traceNoise(action, category):
-		return traceMessageSkip
-	case category == "metric" || strings.HasPrefix(action, "token.") || strings.HasPrefix(action, "metric."):
-		return traceMessageSkip
-	case category == "prompt" || strings.HasPrefix(action, "prompt."):
+	case category == "prompt" || class.kind == EventKindUserMessage:
 		return traceMessagePrompt
-	case strings.Contains(action, "reasoning") || strings.Contains(action, "thinking"):
+	case class.kind == EventKindAgentReasoning:
 		return traceMessageThinking
-	case action == "agent.message" || action == "assistant.message" || action == "agent.response" ||
-		action == "agent.response.completed" || action == "agent.plan":
+	case class.kind == EventKindAgentMessage:
 		return traceMessageAgentText
-	case category == "approval" || strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy."):
+	case category == "approval" || class.kind == EventKindApproval:
 		return traceMessageApproval
-	case action == "tool.completed" && tracePayloadlessTurnEnd(event):
+	case traceTurnEnd(event):
 		return traceMessageSkip
-	case strings.HasPrefix(action, "tool.") || strings.HasPrefix(action, "command.") ||
-		strings.HasPrefix(action, "file.") || action == "mcp.tool_invoked" || action == "mcp.tool_call" ||
-		category == "tool" || category == "command" || category == "file":
+	case class.category == "tool" || class.category == "command" || class.category == "file" ||
+		toolPhase(action) > 0 || category == "tool" || category == "command" || category == "file":
 		return traceMessageTool
 	case action == "session.error" || action == "agent.error" || strings.HasPrefix(action, "error.") ||
 		category == "error":
 		return traceMessageError
 	}
 	return traceMessageSystem
-}
-
-// tracePayloadlessTurnEnd reports the Stop hook's "Agent response completed": a tool.completed that
-// names no call and carries no tool, command, file or MCP payload. It marks the end of the agent's
-// turn, not a tool, and as a tool it showed as an empty "Used tool" with no output.
-func tracePayloadlessTurnEnd(event TraceEventV1) bool {
-	return strings.TrimSpace(event.ToolCallID) == "" && event.Tool == nil && event.Command == nil &&
-		event.File == nil && event.MCP == nil
 }
 
 // traceToolFamily groups tool kinds that one call can be reported as: an edit tool's call and the
@@ -339,43 +373,72 @@ func (b *traceMessageBuilder) callKey(callID string, event TraceEventV1, toolNam
 	return callID + "#" + normalizeToolName(toolName)
 }
 
+// toolReport is what a tool event says by itself of the phase of its call, read alike from an
+// endpoint event (toolReportOf) and from its trace projection (traceToolReport), so the action
+// grouper and the trace builder decide a report's phase by one rule.
+type toolReport struct {
+	action string
+	// result, output, exitCode, duration and errorType are what only a finished call carries;
+	// diff can also be the patch an edit's invocation is about to apply.
+	result, output, exitCode, duration, errorType, diff bool
+}
+
+func (r toolReport) evidence() bool {
+	return r.result || r.output || r.exitCode || r.duration || r.errorType
+}
+
+// invocation reports a report of the call before it runs: an action that names the call's
+// invocation (actionPhases) -- unless the event carries what only a finished call has, since the
+// hook adapter also labels a post-tool event tool.invoked for tools it has no more specific action
+// for (WebFetch, Task, Grep, ...).
+func (r toolReport) invocation() bool {
+	return toolPhase(r.action) == toolPhaseInvocation && !r.evidence()
+}
+
+// dualPhase reports a report under an action that names either phase of a call
+// (dualPhaseAction).
+func (r toolReport) dualPhase() bool {
+	return dualPhaseAction(r.action)
+}
+
+// completion reports a report that says the call finished: its action names its completion or its
+// failure, or it carries what only a finished call has.
+func (r toolReport) completion() bool {
+	phase := toolPhase(r.action)
+	return phase == toolPhaseCompletion || phase == toolPhaseFailure || r.diff || r.evidence()
+}
+
+func traceToolReport(event TraceEventV1) toolReport {
+	r := toolReport{action: strings.ToLower(strings.TrimSpace(event.Action))}
+	r.result = event.Tool != nil && event.Tool.Result != nil
+	if c := event.Command; c != nil {
+		r.output, r.exitCode, r.duration = c.Output != nil && c.Output.Text != "", c.ExitCode != nil, c.DurationMS > 0
+	}
+	r.errorType = event.Error != nil && event.Error.Type != ""
+	r.diff = event.File != nil && event.File.Diff != nil && event.File.Diff.Text != ""
+	return r
+}
+
+func toolReportOf(event Event) toolReport {
+	r := toolReport{action: strings.ToLower(strings.TrimSpace(event.Event.Action))}
+	r.result = event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil && event.GenAI.Tool.Call.Result != nil
+	if c := event.Command; c != nil {
+		r.output, r.exitCode, r.duration = c.Output != "", c.ExitCode != nil, c.DurationMS > 0
+	}
+	r.errorType = event.Error != nil && event.Error.Type != ""
+	r.diff = event.File != nil && event.File.Diff != ""
+	return r
+}
+
 // traceToolInvocation reports an event that names a tool call before it runs.
 func traceToolInvocation(event TraceEventV1) bool {
-	switch strings.ToLower(strings.TrimSpace(event.Action)) {
-	case "tool.invoked", "tool.started", "tool.call", "tool.execute.before", "tool.execution_start",
-		"command.invoked", "command.execute.before", "mcp.tool_call":
-		// The hook adapter also labels a post-tool event tool.invoked for tools it has no more
-		// specific action for (WebFetch, Task, Grep, ...). That event carries the finished call's
-		// result, and is a completion.
-		return !traceCompletionEvidence(event)
-	}
-	return false
+	return traceToolReport(event).invocation()
 }
 
 // traceToolCompletion reports an event that says a tool call finished: its action says so, or it
 // carries what only a finished call has (a result, output, an exit code, a diff, an error).
 func traceToolCompletion(event TraceEventV1) bool {
-	switch strings.ToLower(strings.TrimSpace(event.Action)) {
-	case "tool.completed", "tool.failed", "tool.execute.after", "tool.execution_complete", "tool.result":
-		return true
-	}
-	if event.File != nil && event.File.Diff != nil && event.File.Diff.Text != "" {
-		return true
-	}
-	return traceCompletionEvidence(event)
-}
-
-// traceCompletionEvidence reports an event that carries what only a finished call has: a result,
-// command output or exit code, or an error. A diff is not evidence on its own, because an edit's
-// invocation can carry the patch it is about to apply.
-func traceCompletionEvidence(event TraceEventV1) bool {
-	if event.Tool != nil && event.Tool.Result != nil {
-		return true
-	}
-	if event.Command != nil && ((event.Command.Output != nil && event.Command.Output.Text != "") || event.Command.ExitCode != nil || event.Command.DurationMS > 0) {
-		return true
-	}
-	return event.Error != nil && event.Error.Type != ""
+	return traceToolReport(event).completion()
 }
 
 func (b *traceMessageBuilder) add(event TraceEventV1) {
@@ -390,7 +453,7 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	switch class {
 	case traceMessagePrompt:
 		text := tracePromptText(event)
-		key := strings.TrimSpace(event.PromptID)
+		key := promptMessageKey(event)
 		if existing := b.samePrompt(event, key, text); existing != nil {
 			// The same prompt from a second capture path: fill in the text if the first copy had
 			// none, and write nothing new.
@@ -398,12 +461,16 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 				existing.Text = text
 				existing.Parts = []TraceMessagePartV1{{Type: TracePartText, Order: 1, Content: TraceTextContentV1{Text: text}}}
 			}
+			if existing.Meeting == nil {
+				existing.Meeting = traceMessageMeeting(event)
+			}
 			return
 		}
 		if text == "" {
 			text = tracePromptNotRetained
 		}
 		message := b.appendText(event, TraceRoleUser, TraceMessageKindPrompt, TracePartText, text)
+		message.Meeting = traceMessageMeeting(event)
 		if key != "" {
 			b.prompts[key] = message
 		}
@@ -422,16 +489,27 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	case traceMessageApproval:
 		b.addApproval(event)
 	case traceMessageError:
-		msg := traceFirstNonEmpty(event.Summary, traceErrorType(event), event.Action)
+		msg := FirstNonEmpty(event.Summary, traceErrorType(event), event.Action)
 		b.append(event, TraceRoleSystem, TraceMessageKindError, msg, TraceMessagePartV1{Type: TracePartError, Content: TraceErrorContentV1{Message: msg}})
 	default:
 		b.addSystem(event)
 	}
 }
 
-// samePrompt finds the user message an earlier capture of this prompt wrote. A prompt id match is
-// exact. Without one, the newest prompt counts as the same submission only when exactly one of the
-// two copies carries a prompt id (they came from different capture paths), they are within
+// promptMessageKey names the user prompt event for dedupe across capture paths: its prompt action
+// id when the action layer named it (which distinguishes a Claude Code message queued into an
+// active turn by its prompt.message_id even though both share prompt_id), else prompt_id for
+// older bundles written before action_id existed.
+func promptMessageKey(event TraceEventV1) string {
+	if event.ActionKind == ActionKindPrompt && strings.TrimSpace(event.ActionID) != "" {
+		return "action:" + strings.TrimSpace(event.ActionID)
+	}
+	return strings.TrimSpace(event.PromptID)
+}
+
+// samePrompt finds the user message an earlier capture of this prompt wrote. A key match is exact.
+// Without one, the newest prompt counts as the same submission only when exactly one of the two
+// copies carries a key (they came from different capture paths), they are within
 // tracePromptPairWindow, and their texts agree or one of them retained none.
 func (b *traceMessageBuilder) samePrompt(event TraceEventV1, key, text string) *TraceMessageV1 {
 	if key != "" {
@@ -493,16 +571,20 @@ func (b *traceMessageBuilder) appendText(event TraceEventV1, role, kind, partTyp
 
 func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 	toolName := traceMessageToolName(event)
-	callID := b.callKey(strings.TrimSpace(event.ToolCallID), event, toolName)
+	callID := b.callKey(b.occurrenceKey(event), event, toolName)
 	invocation := traceToolInvocation(event)
 	explicit := invocation
 	completion := !invocation && traceToolCompletion(event)
 
 	if !invocation && !completion {
 		// Neither phase is explicit (a file read a hook observed, an MCP call a transcript recorded).
-		// It completes a call already on the trace, and is a call of its own otherwise.
+		// It completes a call already on the trace that it names no other target of, and is a call
+		// of its own otherwise: one call can name several targets, each recorded as an event under
+		// the call's id (the LLM gateway records a read naming a path under two of its keys as a
+		// file.read for each), and the second is not the first's result.
 		if callID != "" && b.calls[callID] != nil {
-			completion = true
+			callID = b.targetKey(callID, event, true)
+			completion = b.calls[callID] != nil
 		} else if callID == "" {
 			if paired := b.pairPending(event, toolName); paired != "" {
 				callID = paired
@@ -515,8 +597,12 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 	}
 
 	if invocation {
+		// An invocation of another target of a call on the trace is a call of its own too (the
+		// gateway records omp's read naming a URL under two keys as a tool.invoked for each).
+		callID = b.targetKey(callID, event, true)
 		if callID != "" && b.calls[callID] != nil {
 			mergeTraceToolCall(b.calls[callID], traceToolCallContent(event, callID, toolName))
+			b.noteTarget(callID, event)
 			return
 		}
 		named := callID != ""
@@ -527,22 +613,29 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 		message := b.append(event, TraceRoleAssistant, TraceMessageKindToolCall, traceToolCallText(call), TraceMessagePartV1{Type: TracePartToolCall, Content: call})
 		b.calls[callID] = call
 		b.callMessage[callID] = message
+		b.noteTarget(callID, event)
 		// Only an explicit invocation waits for a result. A phase-less event promoted to a call is
 		// already whole; queuing it would turn the next read of the same file into its result.
 		if !named && explicit {
 			b.pending = append(b.pending, callID)
+			b.pendingNames[callID] = normalizeToolName(call.ToolName)
 		}
 		return
 	}
 
-	// A completion.
+	// A completion. One naming another target of a call that is on the trace apart answers that
+	// call; any other answers the call held under its id.
 	if callID == "" {
 		callID = b.pairPending(event, toolName)
+	} else if apart := b.targetKey(callID, event, false); b.calls[apart] != nil {
+		callID = apart
 	}
+
 	if callID != "" && b.results[callID] != nil {
 		mergeTraceToolResult(b.results[callID], traceToolResultContent(event, callID, toolName))
 		if call := b.calls[callID]; call != nil {
 			mergeTraceToolCall(call, traceToolCallContent(event, callID, toolName))
+			b.noteTarget(callID, event)
 		}
 		return
 	}
@@ -562,6 +655,7 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 		// The completion often carries what the invocation did not: the diff, the command line.
 		mergeTraceToolCall(b.calls[callID], traceToolCallContent(event, callID, toolName))
 	}
+	b.noteTarget(callID, event)
 	if toolName == "" {
 		toolName = b.calls[callID].ToolName
 	}
@@ -570,17 +664,113 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 	b.results[callID] = result
 }
 
+// occurrenceKey is the key an event's call is held under by its runtime call id. A runtime that
+// reuses call ids names several calls with one, and a shared trace names each call's action apart
+// (action_id, BuildShareBundle): the first action under an id is held under the id, and each later
+// one under the id and its number. Every action of a runtime whose call ids are unique is the one
+// action of its id, and an event that names none is keyed by its call id.
+func (b *traceMessageBuilder) occurrenceKey(event TraceEventV1) string {
+	callID := strings.TrimSpace(event.ToolCallID)
+	action := strings.TrimSpace(event.ActionID)
+	if callID == "" || action == "" {
+		return callID
+	}
+	keys := b.callActions[callID]
+	if keys == nil {
+		keys = map[string]string{}
+		b.callActions[callID] = keys
+	}
+	key, ok := keys[action]
+	if !ok {
+		key = callID
+		if n := len(keys); n > 0 {
+			key = callID + "@" + strconv.Itoa(n+1)
+		}
+		keys[action] = key
+	}
+	return key
+}
+
+// targetKey is the key of the call an event that names callID's call belongs to: callID itself
+// when the event names no target other than the call held there (no command or path, or the same
+// ones), and otherwise the key of a call of its own for that target under callID, which register
+// reserves when the event is to write that call. A command is compared with a command and a path
+// with a path, as pairPending does, so a capture path that records only one of them still
+// completes a call another recorded with both. They are compared as recorded: the gateway records
+// values that differ only in case or surrounding space as separate targets, which may be separate
+// files.
+func (b *traceMessageBuilder) targetKey(callID string, event TraceEventV1, register bool) string {
+	if callID == "" || b.calls[callID] == nil {
+		return callID
+	}
+	target := traceToolTargetOf(event)
+	held := b.targets[callID]
+	if !target.conflicts(held) {
+		return callID
+	}
+	k := callID + "\x00" + target.command + "\x00" + target.path
+	if key, ok := b.targetCalls[k]; ok || !register {
+		return key
+	}
+	key := callID + "#" + strconv.Itoa(len(b.targetCalls)+2)
+	b.targetCalls[k] = key
+	return key
+}
+
+// noteTarget records the command and path of the call held under key, each from the first event
+// of it that names one.
+func (b *traceMessageBuilder) noteTarget(key string, event TraceEventV1) {
+	held, target := b.targets[key], traceToolTargetOf(event)
+	if held.command == "" {
+		held.command = target.command
+	}
+	if held.path == "" {
+		held.path = target.path
+	}
+	if held != (traceToolTarget{}) {
+		b.targets[key] = held
+	}
+}
+
+// traceToolTarget is what a tool event acts on, as recorded: its command and its path, each ""
+// when it names none.
+type traceToolTarget struct{ command, path string }
+
+func traceToolTargetOf(event TraceEventV1) traceToolTarget {
+	var t traceToolTarget
+	switch {
+	case event.Command != nil && strings.TrimSpace(event.Command.Command) != "":
+		t.command = event.Command.Command
+	case event.Tool != nil && strings.TrimSpace(event.Tool.Command) != "":
+		t.command = event.Tool.Command
+	}
+	switch {
+	case event.File != nil && strings.TrimSpace(event.File.Path) != "":
+		t.path = event.File.Path
+	case event.Tool != nil && strings.TrimSpace(event.Tool.Path) != "":
+		t.path = event.Tool.Path
+	}
+	return t
+}
+
+// conflicts reports whether t names a command or a path other than held's.
+func (t traceToolTarget) conflicts(held traceToolTarget) bool {
+	return (t.command != "" && held.command != "" && t.command != held.command) ||
+		(t.path != "" && held.path != "" && t.path != held.path)
+}
+
 // pairPending finds the most recent unanswered invocation without a runtime call id for the same
 // tool, removes it from the queue and returns its call id.
 func (b *traceMessageBuilder) pairPending(event TraceEventV1, toolName string) string {
 	command, path := traceMessageCommand(event), traceMessageFilePath(event)
+	wanted := normalizeToolName(toolName)
 	for i := len(b.pending) - 1; i >= 0; i-- {
 		id := b.pending[i]
 		call := b.calls[id]
 		if call == nil || b.results[id] != nil {
 			continue
 		}
-		if normalizeToolName(call.ToolName) != normalizeToolName(toolName) {
+		if b.pendingNames[id] != wanted {
 			continue
 		}
 		if command != "" && call.Command != "" && command != call.Command {
@@ -590,6 +780,7 @@ func (b *traceMessageBuilder) pairPending(event TraceEventV1, toolName string) s
 			continue
 		}
 		b.pending = append(b.pending[:i], b.pending[i+1:]...)
+		delete(b.pendingNames, id)
 		return id
 	}
 	return ""
@@ -609,8 +800,22 @@ func traceToolCallContent(event TraceEventV1, callID, toolName string) *TraceToo
 	}
 	if call.Args == nil {
 		call.Args = map[string]interface{}{}
+		call.Input = traceToolTextInput(event)
 	}
 	return call
+}
+
+// traceToolTextInput is a call's arguments given as text that is not a JSON object, redacted and
+// bounded like the arguments of an object.
+func traceToolTextInput(event TraceEventV1) string {
+	if event.Tool == nil {
+		return ""
+	}
+	text, ok := event.Tool.Arguments.(string)
+	if !ok || strings.HasPrefix(strings.TrimSpace(text), "{") {
+		return ""
+	}
+	return CleanString(strings.TrimSpace(text), DefaultRawStringLimit, true)
 }
 
 func traceToolResultContent(event TraceEventV1, callID, toolName string) *TraceToolResultContentV1 {
@@ -630,7 +835,10 @@ func traceToolResultContent(event TraceEventV1, callID, toolName string) *TraceT
 			result.DurationMS = &ms
 		}
 	}
-	if traceToolFailed(event) {
+	// A failed call is one whose outcome is failed (Outcome): the projection names it by its
+	// error.type (TraceEventV1.SetPhase), and a non-zero exit is a failure by the same rule, which
+	// is all a bundle shared before the projection named failures carries of one.
+	if traceErrorType(event) != "" || (result.ExitCode != nil && *result.ExitCode != 0) {
 		result.Status = TraceToolStatusError
 	}
 	return result
@@ -654,6 +862,9 @@ func mergeTraceToolCall(dst, src *TraceToolCallContentV1) {
 	}
 	if dst.Diff == "" {
 		dst.Diff = src.Diff
+	}
+	if dst.Input == "" && len(dst.Args) == 0 {
+		dst.Input = src.Input
 	}
 }
 
@@ -712,7 +923,17 @@ func (b *traceMessageBuilder) addSystem(event TraceEventV1) {
 	putString(content, "fidelity", event.Fidelity)
 	summary := TruncateString(strings.TrimSpace(event.Summary), 500)
 	putString(content, "summary", summary)
-	b.append(event, TraceRoleSystem, TraceMessageKindSystem, traceFirstNonEmpty(summary, event.Action), TraceMessagePartV1{Type: TracePartSystemEvent, Content: content})
+	b.append(event, TraceRoleSystem, TraceMessageKindSystem, FirstNonEmpty(summary, event.Action), TraceMessagePartV1{Type: TracePartSystemEvent, Content: content})
+}
+
+// traceMessageMeeting is a copy of the event's meeting, so a message never shares the bundle's.
+func traceMessageMeeting(event TraceEventV1) *TraceMeetingV1 {
+	if event.Meeting == nil {
+		return nil
+	}
+	meeting := *event.Meeting
+	meeting.Participants = append([]string(nil), event.Meeting.Participants...)
+	return &meeting
 }
 
 func tracePromptText(event TraceEventV1) string {
@@ -755,7 +976,7 @@ func traceMessageToolName(event TraceEventV1) string {
 	}
 	if event.MCP != nil && strings.TrimSpace(event.MCP.Tool) != "" {
 		if event.MCP.Server != "" {
-			return "mcp__" + event.MCP.Server + "__" + event.MCP.Tool
+			return JoinMCPToolName(event.MCP.Server, event.MCP.Tool)
 		}
 		return event.MCP.Tool
 	}
@@ -847,17 +1068,6 @@ func traceToolOutput(event TraceEventV1) string {
 	return ""
 }
 
-func traceToolFailed(event TraceEventV1) bool {
-	action := strings.ToLower(event.Action)
-	if strings.Contains(action, "fail") || strings.Contains(action, "error") || strings.Contains(action, "denied") {
-		return true
-	}
-	if event.Error != nil && event.Error.Type != "" {
-		return true
-	}
-	return event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode != 0
-}
-
 func traceErrorType(event TraceEventV1) string {
 	if event.Error != nil {
 		return event.Error.Type
@@ -866,7 +1076,7 @@ func traceErrorType(event TraceEventV1) string {
 }
 
 func traceToolCallText(call *TraceToolCallContentV1) string {
-	detail := traceFirstNonEmpty(call.Command, call.FilePath)
+	detail := FirstNonEmpty(call.Command, call.FilePath)
 	if detail == "" {
 		return call.ToolName
 	}
@@ -885,13 +1095,8 @@ func traceToolResultText(result *TraceToolResultContentV1) string {
 
 // traceEventTime parses an event's timestamp.
 func traceEventTime(event TraceEventV1) (time.Time, bool) {
-	if ts, err := ParseTimestamp(event.Timestamp); err == nil {
-		return ts, true
-	}
-	if ts, err := time.Parse(time.RFC3339Nano, event.Timestamp); err == nil {
-		return ts, true
-	}
-	return time.Time{}, false
+	ts, err := ParseTimestamp(event.Timestamp)
+	return ts, err == nil
 }
 
 func traceMessageTimestamp(event TraceEventV1) string {
@@ -914,8 +1119,8 @@ func TraceToolKind(toolName, action, category string, isMCP bool) string {
 	lowerCategory := strings.ToLower(strings.TrimSpace(category))
 	rawLower := strings.ToLower(strings.TrimSpace(toolName))
 	switch {
-	case isMCP || lowerCategory == "mcp" || strings.HasPrefix(lowerAction, "mcp.") ||
-		strings.HasPrefix(rawLower, "mcp__") || strings.HasPrefix(rawLower, "mcp_") || strings.HasPrefix(rawLower, "mcp."):
+	case isMCP || lowerCategory == "mcp" || strings.HasPrefix(lowerAction, "mcp.") || IsMCPToolName(toolName) ||
+		strings.HasPrefix(rawLower, "mcp_") || strings.HasPrefix(rawLower, "mcp."):
 		return TraceToolKindMCP
 	case strings.HasPrefix(lowerAction, "command.") || lowerCategory == "command":
 		return TraceToolKindTerminalCommand
@@ -1006,7 +1211,7 @@ var traceToolKindsByName = func() map[string]string {
 			"websearch", "googlesearch", "googlewebsearch", "searchweb",
 		},
 		TraceToolKindWebFetch: {
-			"webfetch", "fetch", "fetchurl", "readurl", "urlfetch", "browse",
+			"webfetch", "fetch", "fetchurl", "readurl", "readwebpage", "urlfetch", "browse",
 		},
 		TraceToolKindTask: {
 			"task", "agent", "subagent", "spawnagent", "dispatchagent", "delegate", "newtask", "runsubagent",

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -205,6 +206,65 @@ func TestAddLinksCreatesMergesAndIsIdempotent(t *testing.T) {
 	}
 	if changed, err := AddLinks(ctx, g, sha, []Link{{Harness: "Bad Harness", SessionID: "x"}}); err != nil || changed {
 		t.Fatalf("invalid links must be ignored: %v %v", changed, err)
+	}
+}
+
+func TestReadNoteMissingIsLocaleIndependent(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	root := filepath.Join(base, "repo")
+	for _, dir := range []string{home, root} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &testRepo{t: t, root: root, env: IsolatedEnv(home)}
+	r.git("init", "-q", "-b", "main")
+	r.git("config", "commit.gpgsign", "false")
+	ctx := context.Background()
+	r.write("a", "1")
+	withNote := r.commitAt("with note", t0)
+	if _, err := AddLinks(ctx, r.gitClient(), withNote, []Link{{Harness: "codex", SessionID: "s1"}}); err != nil {
+		t.Fatal(err)
+	}
+	r.write("a", "2")
+	withoutNote := r.commitAt("without note", t0.Add(time.Minute))
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	wrapper := filepath.Join(bin, "git")
+	script := `#!/bin/sh
+saw_notes=
+for arg in "$@"; do
+	if [ "$arg" = notes ]; then
+		saw_notes=1
+	elif [ -n "$saw_notes" ] && [ "$arg" = show ]; then
+		if [ "${LC_ALL-}" != C ] || [ "${LANGUAGE-}" != C ]; then
+			echo "Keine Notiz für dieses Objekt gefunden" >&2
+			exit 1
+		fi
+		break
+	fi
+done
+exec "$REAL_GIT" "$@"
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	env := append([]string{}, r.env...)
+	for i, value := range env {
+		if strings.HasPrefix(value, "PATH=") {
+			env[i] = "PATH=" + bin + string(os.PathListSeparator) + strings.TrimPrefix(value, "PATH=")
+		}
+	}
+	env = append(env, "REAL_GIT="+realGit, "LANGUAGE=de")
+	note, err := ReadNote(ctx, Git{Dir: r.root, Env: env}, withoutNote)
+	if err != nil || note != "" {
+		t.Fatalf("missing note = %q, %v", note, err)
 	}
 }
 

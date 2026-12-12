@@ -19,6 +19,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
 )
 
 // The managed forwarder: Vector running the Logs Ingestion config as a system service, set up by
@@ -43,6 +44,13 @@ const (
 	secretBackend = "beacon_sentinel"
 
 	settingsVersion = 1
+
+	// runtimeSourceID is the pack's file source, whose checkpoints Vector keeps in
+	// <data dir>/beacon_runtime/.
+	runtimeSourceID = "beacon_runtime"
+	// originFileName, in Vector's data directory, records where the forwarder started in the
+	// runtime log it reads (vectorcheckpoint.Origin; see settleOrigin).
+	originFileName = "beacon-origin.json"
 
 	// vectorLogRetention is how long Vector's own daily warning logs are kept.
 	vectorLogRetention = 7 * 24 * time.Hour
@@ -310,7 +318,7 @@ func validCredential(name, value string) error {
 }
 
 // manualVectorConfig is the pack's vector.toml for running Vector by hand: values come from the
-// Vector service environment, and {{LOG_PATH}} is left for the pack installer.
+// Vector service environment, and the log path tokens are left for the pack installer.
 func manualVectorConfig() string {
 	note := `# Set in the Vector service environment, not in Beacon config:
 #   BEACON_SENTINEL_DCE_ENDPOINT      https://<dcr>.<region>-1.ingest.monitor.azure.com (the DCR's
@@ -439,6 +447,11 @@ func Install(o InstallOptions) (InstallResult, error) {
 	}
 	if settings.Credential != CredentialCertificate {
 		_ = os.Remove(certificatePath)
+	}
+	// The forwarder this replaces may be running, and the config is put in place only once the
+	// checkpoints say where it starts in the log it reads, which needs it stopped.
+	if _, err := settleOrigin(manager, dataDir, settings.LogPath, settings.ReadFrom, false); err != nil {
+		return InstallResult{}, err
 	}
 	if err := atomicfile.Write(configPath, []byte(renderForwarderConfig(final)), 0o600); err != nil {
 		return InstallResult{}, err
@@ -672,11 +685,14 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	current, readErr := os.ReadFile(configPath)
 	configChanged := string(current) != rendered
 	var rejected string
+	var holdStart error
+	stopped := false
 	if configChanged {
 		secrets := map[string]string{}
 		if data, err := os.ReadFile(secretsPath); err == nil {
 			_ = json.Unmarshal(data, &secrets)
 		}
+		var settleErr error
 		if err := validateConfig(vector.Path, dir, rendered, secrets); err != nil {
 			if readErr != nil {
 				// Nothing to fall back to.
@@ -686,7 +702,15 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 			// upgrade removed it before this install, and an old config running beats none.
 			rejected = "kept the previous config, which Vector still runs: " + err.Error()
 			configChanged = false
+		} else if stopped, settleErr = settleOrigin(manager, dataDir, settings.LogPath, settings.ReadFrom, opts.NoStart); settleErr != nil {
+			// Started on this config before its checkpoints say where it starts, the forwarder
+			// would send what was written before, so the previous config runs until they do.
+			rejected = "kept the previous config until the forwarder's checkpoints say where it starts in the runtime log; run `beacon endpoint repair`: " + settleErr.Error()
+			configChanged = false
 		} else if err := atomicfile.Write(configPath, []byte(rendered), 0o600); err != nil {
+			if stopped {
+				_ = manager.Load()
+			}
 			return ReconcileResult{Warning: err.Error()}, err
 		} else if logPathChanged {
 			// What status reports follows what Vector now reads.
@@ -694,12 +718,26 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 				_ = atomicfile.Write(settingsPath, append(data, '\n'), 0o600)
 			}
 		}
+	} else if readErr == nil {
+		// The config is current, but its checkpoints may no longer say where it starts (they were
+		// removed or damaged); it does not run again until they do.
+		stopped, holdStart = settleOrigin(manager, dataDir, settings.LogPath, settings.ReadFrom, opts.NoStart)
 	}
 	unitCurrent, _ := manager.UnitCurrent(vector.Path, configPath)
 	if !unitCurrent {
 		if _, err := manager.WriteUnit(vector.Path, configPath); err != nil {
+			if stopped {
+				_ = manager.Load()
+			}
 			return ReconcileResult{Warning: err.Error()}, err
 		}
+	}
+	if holdStart != nil {
+		why := "the forwarder's checkpoints could not be brought in line with the runtime log it reads; run `beacon endpoint repair`: " + holdStart.Error()
+		if stopped || !manager.Status().Running {
+			return ReconcileResult{NotStarted: true, Warning: "left the forwarder stopped: " + why}, nil
+		}
+		return ReconcileResult{Warning: why}, nil
 	}
 	if opts.NoStart {
 		return ReconcileResult{NotStarted: true, Warning: rejected}, nil
@@ -711,6 +749,69 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 		return ReconcileResult{Warning: err.Error()}, err
 	}
 	return ReconcileResult{Restarted: true, Warning: rejected}, nil
+}
+
+// settleOrigin makes Vector's checkpoints in dataDir say where the forwarder starts in every file of
+// the runtime log at logPath that existed when it started reading that log, before it runs a config
+// that reads every archive the log keeps and reads a file without a checkpoint as read_from says.
+// That point is recorded once, as the origin, when the forwarder first reads a log. On an install
+// or the first run of this pack (no origin yet) the live log and its newest archive start where
+// readFrom says, as they did when the pack read only those two, and every older archive at its
+// end, so an install or upgrade sends no more of the past than before. On a move to another log
+// every file that log already holds starts at its end, as Beacon Cloud's forwarder starts one, so
+// nothing written to it before the move is sent. A file written later is read whole. Checkpoints
+// lost or damaged later are written again from the origin. Nothing is written when the checkpoints
+// already say all this, which is the steady state.
+//
+// Vector rewrites its checkpoints from memory, so a running forwarder is stopped first (stopped
+// reports it); one that may not be restarted now (noStart) is an error, as is a failure, and either
+// way the config that needs them must not be put in place.
+func settleOrigin(manager forwarderService, dataDir, logPath, readFrom string, noStart bool) (stopped bool, err error) {
+	origin := readOrigin(dataDir)
+	before := func(file vectorcheckpoint.File) int64 {
+		if origin != nil || file.Index >= 2 || readFrom == "end" {
+			return file.End
+		}
+		return 0
+	}
+	plan, err := vectorcheckpoint.LoadPlan(dataDir, runtimeSourceID, logPath, origin, before)
+	if err != nil || !plan.Needed() {
+		return false, err
+	}
+	if plan.RewritesCheckpoints() && manager.Status().Running {
+		if noStart {
+			return false, errors.New("the forwarder is running and is not to be restarted now")
+		}
+		if err := manager.Unload(); err != nil {
+			return false, err
+		}
+		stopped = true
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return stopped, err
+	}
+	applied, err := plan.Apply(dataDir, runtimeSourceID, now())
+	if err != nil || !applied.OriginChanged() {
+		return stopped, err
+	}
+	data, err := json.Marshal(applied.Origin)
+	if err != nil {
+		return stopped, err
+	}
+	return stopped, atomicfile.Write(filepath.Join(dataDir, originFileName), data, 0o600)
+}
+
+// readOrigin is the origin recorded in dataDir, nil when there is none.
+func readOrigin(dataDir string) *vectorcheckpoint.Origin {
+	data, err := os.ReadFile(filepath.Join(dataDir, originFileName))
+	if err != nil {
+		return nil
+	}
+	var origin vectorcheckpoint.Origin
+	if json.Unmarshal(data, &origin) != nil || origin.LogPath == "" {
+		return nil
+	}
+	return &origin
 }
 
 // Status is what `forwarder status` and `endpoint status` show.

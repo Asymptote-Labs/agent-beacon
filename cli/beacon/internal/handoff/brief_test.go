@@ -239,6 +239,27 @@ func TestTruncateBytesKeepsValidUTF8(t *testing.T) {
 	}
 }
 
+// A cut keeps as much as fits: it backs off only past a rune the limit splits, never past a whole
+// character that ends exactly at the limit.
+func TestTruncateBytesKeepsEverythingThatFits(t *testing.T) {
+	for _, tc := range []struct {
+		s    string
+		max  int
+		want string
+	}{
+		{"abcdef", 3, "abc"},
+		{"aé", 2, "a"},
+		{"aéb", 3, "aé"},
+		{"日本語", 6, "日本"},
+		{"日本語", 7, "日本"},
+		{"abc", 0, ""},
+	} {
+		if got := truncateBytes(tc.s, tc.max); got != tc.want {
+			t.Errorf("truncateBytes(%q, %d) = %q, want %q", tc.s, tc.max, got, tc.want)
+		}
+	}
+}
+
 // Each runtime's store is read back through its own mapper, so a brief holds what the runtime
 // recorded rather than a Beacon-side copy.
 func TestEventsReadEachRuntimeStore(t *testing.T) {
@@ -360,7 +381,7 @@ func TestLogSession(t *testing.T) {
 		t.Fatalf("updated = %s", session.UpdatedAt)
 	}
 	brief := BuildBrief(session, events, FromRuntimeLog, briefNow)
-	if brief.FirstRequest != "rename the module" || !strings.Contains(brief.Render(), "a vscode_copilot session") {
+	if brief.FirstRequest != "rename the module" || !strings.Contains(brief.Render(), "a VS Code Copilot session") {
 		t.Fatalf("log brief = %+v", brief)
 	}
 	if _, _, found, err := LogSession(logPath, "missing", ""); found || err != nil {

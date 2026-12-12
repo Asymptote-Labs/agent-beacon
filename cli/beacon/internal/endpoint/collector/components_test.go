@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 )
 
 func stubComponents(t *testing.T, out string, err error) {
@@ -14,39 +16,102 @@ func stubComponents(t *testing.T, out string, err error) {
 	t.Cleanup(func() { listComponents = previous })
 }
 
-// The v1.3.32 release collector lists only these processors, and refuses a config that names
-// claude_api_body.
+// The v1.3.32 release collector lists these, and refuses a config that names claude_api_body.
 const releaseComponents = `buildinfo:
     command: beacon-otelcol
     version: 0.121.0
+receivers:
+    - name: otlp
 processors:
     - name: batch
       module: go.opentelemetry.io/collector/processor/batchprocessor v0.121.0
     - name: memory_limiter
       module: go.opentelemetry.io/collector/processor/memorylimiterprocessor v0.121.0
+exporters:
+    - name: beaconjson
+extensions:
+    - name: health_check
 `
+
+// baselineComponents is a collector with exactly the components the config names with no
+// capabilities and no destination.
+const baselineComponents = `buildinfo:
+    command: beacon-otelcol
+receivers:
+    - name: otlp
+processors:
+    - name: batch
+    - name: memory_limiter
+    - name: claude_api_body
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+exporters:
+    - name: beaconjson
+extensions:
+    - name: health_check
+    - name: loopback_host
+`
+
+// withComponent is listing with name added to its kind's list ("processors", "extensions", ...).
+func withComponent(listing, kinds, name string) string {
+	return strings.Replace(listing, kinds+":\n", kinds+":\n    - name: "+name+"\n", 1)
+}
 
 func TestCheckComponentsRefusesACollectorWithoutTheBodyProcessor(t *testing.T) {
 	stubComponents(t, releaseComponents, nil)
-	err := CheckComponents("/usr/local/bin/beacon-otelcol")
-	if err == nil || !strings.Contains(err.Error(), `"claude_api_body"`) || !strings.Contains(err.Error(), "/usr/local/bin/beacon-otelcol") {
+	err := CheckComponents("/usr/local/bin/beacon-otelcol", testConfig(t))
+	if err == nil || !strings.Contains(err.Error(), `"claude_api_body" processor`) || !strings.Contains(err.Error(), "/usr/local/bin/beacon-otelcol") {
 		t.Fatalf("CheckComponents = %v, want the missing processor and the binary named", err)
+	}
+	// Every missing component is named at once, so one replacement is enough.
+	if !strings.Contains(err.Error(), `"loopback_host" extension`) {
+		t.Fatalf("CheckComponents = %v, want the missing extension named too", err)
 	}
 }
 
 func TestCheckComponentsAcceptsACollectorWithTheBodyProcessor(t *testing.T) {
-	stubComponents(t, releaseComponents+"    - name: claude_api_body\n      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0\n"+
-		"    - name: beacon_privacy\n"+
-		"extensions:\n    - name: loopback_host\n      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0\n", nil)
-	if err := CheckComponents("beacon-otelcol"); err != nil {
+	stubComponents(t, baselineComponents, nil)
+	if err := CheckComponents("beacon-otelcol", testConfig(t)); err != nil {
 		t.Fatalf("CheckComponents = %v, want a collector that has claude_api_body accepted", err)
 	}
 }
 
-func TestCheckComponentsRefusesACollectorWithoutPrivacy(t *testing.T) {
-	stubComponents(t, releaseComponents+"    - name: claude_api_body\n", nil)
-	if err := CheckComponents("beacon-otelcol"); err == nil || !strings.Contains(err.Error(), `"beacon_privacy"`) {
-		t.Fatalf("CheckComponents = %v, want missing privacy processor", err)
+// What a destination adds to the config is required of the collector too -- its exporter, and
+// beacon_privacy, which redacts before the fanout -- so an install that turns one on is refused up
+// front rather than leaving a collector that will not start.
+func TestCheckComponentsRequiresWhatEachDestinationAdds(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		destinations *endpointconfig.Destinations
+		components   map[string]string // name -> listing section
+	}{
+		{"splunk", &endpointconfig.Destinations{SplunkHEC: &endpointconfig.SplunkHEC{Endpoint: "https://splunk.example/services/collector", Token: "t"}},
+			map[string]string{"splunk_hec": "exporters", "beacon_privacy": "processors"}},
+		{"falcon", &endpointconfig.Destinations{FalconHEC: &endpointconfig.FalconHEC{Endpoint: "https://falcon.example/api/v1/ingest/hec", Token: "t"}},
+			map[string]string{"falcon_hec": "exporters", "beacon_privacy": "processors"}},
+		{"otlp forward over HTTP", &endpointconfig.Destinations{OTLPForward: &endpointconfig.OTLPForward{Endpoint: "https://otel.example", Protocol: endpointconfig.OTLPForwardProtocolHTTP}},
+			map[string]string{"otlphttp": "exporters", ForwardFilterProcessor: "processors", "beacon_privacy": "processors"}},
+		{"otlp forward over gRPC", &endpointconfig.Destinations{OTLPForward: &endpointconfig.OTLPForward{Endpoint: "otel.example:4317"}},
+			map[string]string{"otlp": "exporters", ForwardFilterProcessor: "processors", "beacon_privacy": "processors"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.Destinations = tc.destinations
+			stubComponents(t, baselineComponents, nil)
+			err := CheckComponents("beacon-otelcol", cfg)
+			for name, kinds := range tc.components {
+				if want := `"` + name + `" ` + strings.TrimSuffix(kinds, "s"); err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("CheckComponents = %v, want %s named", err, want)
+				}
+			}
+			listing := baselineComponents
+			for name, kinds := range tc.components {
+				listing = withComponent(listing, kinds, name)
+			}
+			stubComponents(t, listing, nil)
+			if err := CheckComponents("beacon-otelcol", cfg); err != nil {
+				t.Fatalf("CheckComponents = %v, want a collector with them accepted", err)
+			}
+		})
 	}
 }
 
@@ -62,7 +127,7 @@ func TestCheckComponentsAcceptsABinaryThatCannotListComponents(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stubComponents(t, stub.out, stub.err)
-			if err := CheckComponents("beacon-otelcol"); err != nil {
+			if err := CheckComponents("beacon-otelcol", testConfig(t)); err != nil {
 				t.Fatalf("CheckComponents = %v, want nil", err)
 			}
 		})

@@ -139,7 +139,7 @@ func localShareURLs(logPath string) map[string]string {
 			var event schema.Event
 			if json.Unmarshal(line, &event) == nil && event.Event.Action == asymptoteobserve.ActionSessionShared && event.Session != nil && event.Session.ID != "" {
 				if u, _ := event.Raw["shared_url"].(string); gitlink.ValidShareURL(u) {
-					urls[gitShareKey(event.Harness.Name, event.Session.ID)] = u
+					urls[gitShareKey(asymptoteobserve.EventHarness(&event), event.Session.ID)] = u
 				}
 			}
 		}
@@ -362,7 +362,7 @@ func gitShareFindAndUpload(ctx context.Context, c *gitShareCollector, repo gitli
 			if !inLog[harness+"\x00"+link.SessionID] {
 				continue // a teammate's session, or one this machine no longer has
 			}
-			session, events, found, err := handoff.LogSession(logPath, link.SessionID, harness)
+			session, events, found, err := handoff.LogSessionReports(logPath, link.SessionID, harness)
 			if err != nil || !found || session.ID != link.SessionID || session.Harness != harness {
 				continue
 			}
@@ -376,6 +376,18 @@ func gitShareFindAndUpload(ctx context.Context, c *gitShareCollector, repo gitli
 	client, err := newShareClient()
 	if err != nil {
 		c.update(func() { c.skipped = "no Beacon credential" })
+		return
+	}
+	// One scanner run for every session, ahead of the uploads, which then find their text already
+	// scanned: a run per upload would spend the push's budget on starting TruffleHog. Each upload
+	// still decides from what it sends, so an event beacon.sh already holds refuses nothing.
+	ctx = withShareScanCache(ctx)
+	toScan := make([]shareSubject, len(subjects))
+	for i, ls := range subjects {
+		toScan[i] = ls.subject
+	}
+	if err := prescanShareSubjects(ctx, toScan); err != nil {
+		c.fail(err)
 		return
 	}
 	for _, ls := range subjects {

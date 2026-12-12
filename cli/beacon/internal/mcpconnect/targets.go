@@ -89,6 +89,14 @@ type Target struct {
 
 	// manual renders the steps for a manual target.
 	manual func(url string) string
+	// manualOwnsIntro is set when manual's text says itself how to authenticate, so ManualSteps
+	// does not open it with the token page.
+	manualOwnsIntro bool
+	// statusPath is set for a manual target whose config `beacon mcp status` may read (never
+	// write), so status can say whether the server is configured there.
+	statusPath func(home string) (string, error)
+	// statusURLKeys are the keys of a manual target's entry that hold its URL, in order.
+	statusURLKeys []string
 }
 
 // Targets is the catalog: every harness Beacon knows how to connect, automatic first.
@@ -249,14 +257,30 @@ func Targets() []Target {
 			},
 		},
 		{
+			// Antigravity CLI signs in to a remote MCP server with OAuth (dynamic client
+			// registration) from its own /mcp manager, which Beacon cannot drive, so connect writes
+			// nothing and status only reads the global config. Source:
+			// https://antigravity.google/docs/mcp?tab=cli
 			Name: "antigravity_cli", DisplayName: "Antigravity CLI", Aliases: []string{"antigravity", "antigravity-cli"},
+			manualOwnsIntro: true,
 			manual: func(url string) string {
-				return "Add to ~/.gemini/antigravity/mcp_config.json:\n" +
-					jsonSnippet("mcpServers", jsonc.Ordered{{Key: "serverUrl", Value: url}, {Key: "headers", Value: bearerPlaceholder()}})
+				return "Add to ~/.gemini/config/mcp_config.json (or a workspace's .agents/mcp_config.json):\n" +
+					jsonSnippet("mcpServers", jsonc.Ordered{{Key: "serverUrl", Value: url}}) + "\n" +
+					antigravityOAuthNext + "\n" +
+					"Without OAuth: create a token at " + TokenPage + " (or with `beacon mcp token create`) and add\n" +
+					"\"headers\": {\"Authorization\": \"Bearer <token>\"} to the entry. Antigravity does not expand\n" +
+					"variables in this file, so the token is stored in it as written."
 			},
+			statusPath:    homePath(".gemini", "config", "mcp_config.json"),
+			statusURLKeys: []string{"serverUrl", "url"},
+			oauthNext:     antigravityOAuthNext,
 		},
 	}
 }
+
+// antigravityOAuthNext is the sign-in Antigravity CLI documents for a remote MCP server.
+const antigravityOAuthNext = "Then in Antigravity CLI (agy) run /mcp, select " + ServerName + " (marked [Auth Needed]), choose\n" +
+	"Authenticate, finish the sign-in in the browser and paste the authorization code into the terminal."
 
 func bearerPlaceholder() jsonc.Ordered {
 	return jsonc.Ordered{{Key: "Authorization", Value: "Bearer <token>"}}
@@ -305,18 +329,20 @@ func homePath(parts ...string) func(string) (string, error) {
 	}
 }
 
-// claudeConfigPath is the file `claude mcp add --scope user` writes: claudesession.StateFile.
+// claudeConfigPath is the file `claude mcp add --scope user` writes: claudesession.StateFile, or
+// the user's own one from a pane Orca manages (claudesession.InstallStateFile).
 func claudeConfigPath(home string) (string, error) {
-	path := claudesession.StateFile(home)
+	path := claudesession.InstallStateFile(home)
 	if path == "" {
 		return "", errors.New("home directory is empty")
 	}
 	return path, nil
 }
 
-// codexConfigPath resolves CODEX_HOME exactly as Codex and Beacon's session reader do.
+// codexConfigPath resolves CODEX_HOME exactly as Codex and Beacon's session reader do, except that
+// a CODEX_HOME Orca injected is passed over for the user's own (codexsession.InstallHomeDir).
 func codexConfigPath(home string) (string, error) {
-	dir, err := codexsession.HomeDir(home)
+	dir, _, err := codexsession.InstallHomeDir(home)
 	if err != nil {
 		return "", err
 	}
@@ -385,6 +411,9 @@ func (t Target) NextStep(auth AuthMode, tokenEnv string) string {
 func (t Target) ManualSteps(url string) string {
 	if t.manual == nil {
 		return ""
+	}
+	if t.manualOwnsIntro {
+		return t.manual(url)
 	}
 	return "Create a token at " + TokenPage + ", then:\n" + t.manual(url)
 }

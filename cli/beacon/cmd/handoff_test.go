@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -34,6 +35,9 @@ func (s stubHandoffSource) Events(handoff.Session) ([]schema.Event, error) {
 
 func stubHandoffSources(t *testing.T, sources ...handoff.Source) *handoff.StoreDirs {
 	t.Helper()
+	previousLog := handoffOpts.logPath
+	handoffOpts.logPath = filepath.Join(t.TempDir(), "runtime.jsonl")
+	t.Cleanup(func() { handoffOpts.logPath = previousLog })
 	var seen handoff.StoreDirs
 	prev := handoffSources
 	handoffSources = func(dirs handoff.StoreDirs) []handoff.Source {
@@ -61,6 +65,8 @@ func runHandoff(t *testing.T, args ...string) (string, string, error) {
 			f.Changed = false
 		})
 	}
+	// Never inherit the developer runtime log when resetting command flags.
+	handoffOpts.logPath = filepath.Join(t.TempDir(), "runtime.jsonl")
 	var stdout, stderr bytes.Buffer
 	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(&stderr)
@@ -143,13 +149,16 @@ func TestHandoffListJSONIsAnEmptyArrayNotNull(t *testing.T) {
 
 func TestHandoffListFilters(t *testing.T) {
 	api, web := t.TempDir(), t.TempDir()
-	now := time.Now()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.Local)
+	previousNow := handoffNow
+	handoffNow = func() time.Time { return now }
+	t.Cleanup(func() { handoffNow = previousNow })
 	stubHandoffSources(t,
 		stubHandoffSource{harness: handoff.HarnessClaude, sessions: []handoff.Session{
-			{Harness: handoff.HarnessClaude, ID: "claude-1", Directory: api, UpdatedAt: now.Add(-time.Minute)},
+			{Harness: handoff.HarnessClaude, ID: "claude-1", Title: "Fix flaky health check", Directory: api, UpdatedAt: now.Add(-time.Minute)},
 		}},
 		stubHandoffSource{harness: handoff.HarnessCodex, sessions: []handoff.Session{
-			{Harness: handoff.HarnessCodex, ID: "codex-1", Directory: web, UpdatedAt: now.Add(-time.Hour)},
+			{Harness: handoff.HarnessCodex, ID: "codex-1", Title: "Update web release", Directory: web, UpdatedAt: now.Add(-25 * time.Hour)},
 		}},
 	)
 	for _, tc := range []struct {
@@ -160,11 +169,18 @@ func TestHandoffListFilters(t *testing.T) {
 		{[]string{"--dir", api}, "claude-1", "codex-1"},
 		{[]string{"--dir", web}, "codex-1", "claude-1"},
 		{[]string{"--limit", "1"}, "claude-1", "codex-1"},
+		{[]string{"--since", "30m"}, "claude-1", "codex-1"},
+		{[]string{"--since", "2026-12-06"}, "claude-1", "codex-1"},
+		{[]string{"--query", "HEALTH"}, "claude-1", "codex-1"},
+		{[]string{"--since", "30m", "-q", "flaky"}, "claude-1", "codex-1"},
 	} {
 		out, _, err := runHandoff(t, append([]string{"list"}, tc.args...)...)
 		if err != nil || !strings.Contains(out, tc.want) || strings.Contains(out, tc.without) {
 			t.Fatalf("list %q = %v (opts %+v)\n%s", tc.args, err, handoffOpts, out)
 		}
+	}
+	if _, _, err := runHandoff(t, "list", "--since", "last week"); err == nil || !strings.Contains(err.Error(), "invalid --since") {
+		t.Fatalf("invalid --since error = %v", err)
 	}
 }
 
@@ -222,6 +238,87 @@ func TestHandoffListRejectsUnknownRuntime(t *testing.T) {
 	stubHandoffSources(t)
 	if _, _, err := runHandoff(t, "list", "--harness", "no-such-runtime"); err == nil || !strings.Contains(err.Error(), "unsupported runtime") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestHandoffListIncludesLogOnlySession(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	stubHandoffSources(t)
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	promptRow, err := os.ReadFile(handoffLog(t, "gemini_cli", "gem-1", "hello from gemini"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	promptlessRow := `{"timestamp":"2026-09-25T09:05:00Z","harness":{"name":"omp"},"session":{"id":"omp-sub"},"event":{"action":"tool.invoked"}}` + "\n"
+	if err := os.WriteFile(logPath, append(promptRow, promptlessRow...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	previous := handoffOpts
+	t.Cleanup(func() { handoffOpts = previous })
+	handoffOpts = handoffOptions{jsonOutput: true, logPath: logPath}
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runHandoffList(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	var result handoffListResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Sessions) != 1 || result.Sessions[0].ID != "gem-1" {
+		t.Fatalf("want only top-level log-only gem-1 session, got %s", out.String())
+	}
+
+	// Promptless log-only sessions appear only when --subagents is requested.
+	out.Reset()
+	handoffOpts.includeSubagents = true
+	if err := runHandoffList(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	result = handoffListResult{}
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Sessions) != 2 || result.Sessions[0].ID != "omp-sub" || !result.Sessions[0].Subagent {
+		t.Fatalf("want promptless log-only session marked as subagent, got %s", out.String())
+	}
+
+	// An unreadable runtime log surfaces as a warning without failing the listing.
+	out.Reset()
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
+	handoffOpts = handoffOptions{logPath: t.TempDir()}
+	if err := runHandoffList(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr.String(), "warning: could not read runtime log ") {
+		t.Fatalf("stderr = %q, want runtime log warning", stderr.String())
+	}
+}
+
+func TestHandoffListIgnoresAmbientRuntimeLog(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	ambient := filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl")
+	data, err := os.ReadFile(handoffLog(t, "gemini_cli", "ambient-session", "synthetic ambient prompt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(ambient), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ambient, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubHandoffSources(t)
+	out, _, err := runHandoff(t, "list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "ambient-session") {
+		t.Fatalf("test read ambient session: %s", out)
 	}
 }
 
@@ -480,6 +577,17 @@ func TestHandoffExportErrors(t *testing.T) {
 
 	if _, _, err := runHandoff(t, "export", "claude-1", "--print", "--output-dir", "/tmp/x"); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
 		t.Fatalf("--print with --output-dir err = %v", err)
+	}
+}
+
+func TestHandoffExportRejectsPrintAndJSON(t *testing.T) {
+	stubHandoffSources(t, exportFixtureSource())
+	out, _, err := runHandoff(t, "export", "claude-1", "--print", "--json")
+	if err == nil || err.Error() != "--print and --json cannot be combined" {
+		t.Fatalf("--print with --json err = %v", err)
+	}
+	if out != "" {
+		t.Fatalf("--print with --json stdout = %q, want empty", out)
 	}
 }
 

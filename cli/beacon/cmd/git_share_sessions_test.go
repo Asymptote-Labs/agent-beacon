@@ -78,7 +78,7 @@ func TestGitPrePushSharesLinkedSessions(t *testing.T) {
 	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "agent work")
 	sha := mustGit(t, root, "rev-parse", "HEAD")
 	mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "add", "-m", "beacon:claude_code/"+shareTestSession+"\nbeacon:cursor/someone-else", sha)
-	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions"); err != nil {
+	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--yes"); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	if st := gitStatusJSON(t, root); !st.ShareSessions || st.ShareVisibility != "direct" {
@@ -131,7 +131,7 @@ func TestGitPrePushWithoutCredentialsSharesNothingQuietly(t *testing.T) {
 	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "agent work")
 	sha := mustGit(t, root, "rev-parse", "HEAD")
 	mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "add", "-m", "beacon:claude_code/"+shareTestSession, sha)
-	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions"); err != nil {
+	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--yes"); err != nil {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
@@ -159,6 +159,22 @@ func TestGitSetupShareSessionsRules(t *testing.T) {
 	t.Cleanup(func() { shareIsTTY = prev })
 	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--share-visibility", "public"); err == nil || !strings.Contains(err.Error(), "--yes") {
 		t.Fatalf("public without --yes: %v", err)
+	}
+	// A direct trace is open to anyone with its link, and the link is pushed in the notes, so
+	// direct (the default) asks too; private does not.
+	for _, args := range [][]string{{"--share-sessions"}, {"--share-sessions", "--share-visibility", "direct"}} {
+		if _, err := runGit(t, append([]string{"setup", "--cwd", root}, args...)...); err == nil || !strings.Contains(err.Error(), "--yes") || !strings.Contains(err.Error(), "git notes") {
+			t.Fatalf("direct without --yes (%v): %v", args, err)
+		}
+	}
+	if st := gitStatusJSON(t, root); st.ShareSessions {
+		t.Fatalf("status %+v, want nothing set up after a refusal", st)
+	}
+	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--share-visibility", "private"); err != nil {
+		t.Fatalf("private without --yes: %v", err)
+	}
+	if st := gitStatusJSON(t, root); !st.ShareSessions || st.ShareVisibility != "private" {
+		t.Fatalf("status %+v, want sessions shared privately", st)
 	}
 	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--share-visibility", "public", "--yes"); err != nil {
 		t.Fatalf("public --yes: %v", err)
@@ -192,7 +208,7 @@ func TestGitPrePushWithoutTheBlockLeavesStdinAloneAndSharesNothing(t *testing.T)
 	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "agent work")
 	sha := mustGit(t, root, "rev-parse", "HEAD")
 	mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "add", "-m", "beacon:claude_code/"+shareTestSession, sha)
-	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions"); err != nil {
+	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--yes"); err != nil {
 		t.Fatal(err)
 	}
 	stdin := "refs/heads/main " + sha + " refs/heads/main " + old + "\n"
@@ -240,7 +256,7 @@ func TestGitPrePushKeepsAnExistingTracesTitle(t *testing.T) {
 	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "agent work")
 	sha := mustGit(t, root, "rev-parse", "HEAD")
 	mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "add", "-m", "beacon:claude_code/"+shareTestSession, sha)
-	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions"); err != nil {
+	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--yes"); err != nil {
 		t.Fatal(err)
 	}
 	rootCmd.SetIn(strings.NewReader("refs/heads/main " + sha + " refs/heads/main " + old + "\n"))
@@ -370,7 +386,7 @@ func TestGitPrePushAbandonsAnUploadThatNeverReturns(t *testing.T) {
 	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "agent work")
 	sha := mustGit(t, root, "rev-parse", "HEAD")
 	mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "add", "-m", "beacon:claude_code/sess-fast\nbeacon:claude_code/sess-stuck", sha)
-	if out, err := runGit(t, "setup", "--cwd", root, "--share-sessions"); err != nil {
+	if out, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--yes"); err != nil {
 		t.Fatalf("setup: %v\n%s", err, out)
 	}
 	rootCmd.SetIn(strings.NewReader("refs/heads/main " + sha + " refs/heads/main " + old + "\n"))
@@ -412,7 +428,7 @@ func TestGitPrePushGivesThePushTheRemainingBudget(t *testing.T) {
 	old := mustGit(t, root, "rev-parse", "HEAD")
 	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "no links")
 	sha := mustGit(t, root, "rev-parse", "HEAD")
-	if out, err := runGit(t, "setup", "--cwd", root, "--share-sessions"); err != nil {
+	if out, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--yes"); err != nil {
 		t.Fatalf("setup: %v\n%s", err, out)
 	}
 	var left time.Duration
@@ -432,5 +448,59 @@ func TestGitPrePushGivesThePushTheRemainingBudget(t *testing.T) {
 	}
 	if left < gitShareBudget-2*time.Second {
 		t.Fatalf("the notes push got %s, want about the hook's %s", left, gitShareBudget)
+	}
+}
+
+// With a scanner installed, a push scans its sessions in one run before any upload, and a
+// session the scan flags is not uploaded.
+func TestGitPrePushScansSessionsOnceAndRefusesWhatIsFlagged(t *testing.T) {
+	relaxGitBudgets(t)
+	t.Setenv(gitlink.HookStdinEnv, "1")
+	root, remote := gitCommandTeam(t)
+	env := newShareEnv(t)
+	srv := newFakeShareServer(t)
+	srv.signIn(account.ScopeTracesWrite)
+	prevOpts := shareOpts
+	shareOpts = shareOptions{logPath: env.logPath}
+	t.Cleanup(func() { shareOpts = prevOpts })
+
+	old := mustGit(t, root, "rev-parse", "HEAD")
+	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "agent work")
+	sha := mustGit(t, root, "rev-parse", "HEAD")
+	mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "add", "-m", "beacon:claude_code/"+shareTestSession, sha)
+	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions", "--yes"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	stdin := "refs/heads/main " + sha + " refs/heads/main " + old + "\n"
+	push := func() string {
+		var stderr bytes.Buffer
+		rootCmd.SetIn(strings.NewReader(stdin))
+		t.Cleanup(func() { rootCmd.SetIn(nil) })
+		if _, err := runGitStderr(t, &stderr, "hook", "pre-push", "--cwd", root, "origin", remote); err != nil {
+			t.Fatalf("pre-push: %v", err)
+		}
+		return stderr.String()
+	}
+
+	var runs, scanned int
+	useShareSecretScanner(t, flagPartsWith("go test", &runs, &scanned))
+	stderr := push()
+	if runs != 1 {
+		t.Fatalf("the push ran the scanner %d times, want once", runs)
+	}
+	if len(srv.events) != 0 || srv.trace != nil {
+		t.Fatalf("a flagged session was uploaded: %d events", len(srv.events))
+	}
+	if !strings.Contains(stderr, "not sharing claude_code:"+shareTestSession) {
+		t.Fatalf("stderr %q does not name the refusal", stderr)
+	}
+
+	runs, scanned = 0, 0
+	useShareSecretScanner(t, flagPartsWith("", &runs, &scanned))
+	if stderr := push(); stderr != "" {
+		t.Fatalf("stderr %q", stderr)
+	}
+	if runs != 1 || len(srv.events) != 4 {
+		t.Fatalf("clean push: %d scanner runs, %d events uploaded", runs, len(srv.events))
 	}
 }

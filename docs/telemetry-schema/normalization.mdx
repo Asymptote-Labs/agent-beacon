@@ -38,7 +38,7 @@ A reported `limit_tokens` also takes precedence over Beacon's static context-win
 |---------------|----------------------------|
 | `gen_ai.request.model`, `gen_ai.response.model`, `model`, `ai.model` | `model`, canonicalized, plus `gen_ai.provider.name` from any provider prefix |
 | `gen_ai.tool.name`, `tool.name`, `beacon.tool.name`, `function_name`, `tool_name` | `tool.name` and `gen_ai.tool.name` |
-| `gen_ai.tool.call.arguments`, `function_args`, `arguments` | `tool.command` when command-like, plus `gen_ai.tool.call.arguments` |
+| `gen_ai.tool.call.arguments`, `function_args`, `arguments` | `tool.command` when command-like, plus `gen_ai.tool.call.arguments`, decoded when it is JSON text |
 | `gen_ai.tool.call.id`, `tool_use_id`, `call_id`, `tool_call_id`, `callId` | `gen_ai.tool.call.id` |
 | `gen_ai.tool.call.result` | `gen_ai.tool.call.result` |
 | `mcp.method.name`, `mcp.protocol.version`, `mcp.resource.uri`, `mcp.session.id` | `mcp.method.name`, `mcp.protocol.version`, `mcp.resource.uri`, `mcp.session.id` |
@@ -57,7 +57,8 @@ A reported `limit_tokens` also takes precedence over Beacon's static context-win
 | Prompt-like events | `prompt.submitted` |
 | Shell or exec events | `command.executed` |
 | MCP events | `mcp.tool_invoked` |
-| File, write, or edit events | `file.modified` |
+| Whole-file write events | `file.created` |
+| Edit events | `file.modified` |
 | Approval events | `approval.requested` |
 | Other tool activity | `tool.invoked` |
 
@@ -65,14 +66,17 @@ A reported `limit_tokens` also takes precedence over Beacon's static context-win
 
 OpenCode's managed plugin maps `chat.message` to `prompt.submitted`;
 `tool.execute.before` to `tool.invoked`; and successful terminal tool events to
-`command.executed`, `file.read`, `file.modified`, `mcp.tool_invoked`, or
-`tool.completed` according to tool semantics. Terminal tool errors become
-`tool.failed`.
+`command.executed`, `file.read`, `file.created`, `file.modified`, `mcp.tool_invoked`, or
+`tool.completed` according to tool semantics. A whole-file `write` is
+`file.created`, and `grep`, `glob`, `list` and `view` with a path are reads.
+Terminal tool errors become `tool.failed`.
 
 Completed assistant message metadata supplies model, finish reason,
-runtime-reported cost, and canonical `gen_ai.usage`. Completed text and reasoning
-parts use `gen_ai.output.messages`; reasoning additionally uses
-`agent.reasoning`. Permission replies map `once` and `always` to
+runtime-reported cost, and canonical `gen_ai.usage` (a zero count is left out);
+that completion is `agent.response.completed` under category `session`.
+Completed text parts are `agent.message` and reasoning parts `agent.reasoning`,
+both under category `agent`, with their text in `gen_ai.output.messages`.
+Permission replies map `once` and `always` to
 `approval.allowed`, `reject` to `approval.denied`, and unknown states to
 `approval.requested`.
 
@@ -85,8 +89,9 @@ real path and change. Empty/cumulative duplicate diffs do not create pathless
 Cline's managed plugin maps run start to `session.started`, and to
 `prompt.submitted` when the payload carries the message that started the task;
 `beforeTool` to `tool.invoked`; `afterTool` to `command.executed`, `file.read`,
-`file.modified`, `mcp.tool_invoked`, or `tool.completed` according to tool
-semantics, and to `tool.failed` when the payload reports an error; run end to
+`file.created` (`write_to_file`), `file.modified`, `mcp.tool_invoked`, or
+`tool.completed` according to tool semantics, and to `tool.failed` when the
+payload reports an error; run end to
 `session.ended`; task cancels to `session.ended` at info severity with
 `session.cancel_reason` set, since a cancel is an end rather than a failure; and
 task errors to `session.error`.
@@ -123,16 +128,140 @@ Every event carries two identity fields, and both are filled on the hook path an
 
 `gen_ai.tool.call.id` is the runtime's own name for one tool invocation, read from whichever
 attribute that runtime uses: Claude Code writes `tool_use_id`, Codex and OpenCode write `call_id`,
-Cline writes `callId`, and Qwen Code writes `tool_use_id` or `tool_call_id`. It is what links a tool call to its result, an approval to the execution it
-approved, and a hook event to the OTLP event describing the same action. Where two events share
-one, they describe one call, and the writer records that call once rather than twice.
+Cline writes `callId` (`toolCall.toolCallId` in its hook input), Qwen Code writes `tool_use_id` or
+`tool_call_id`, Antigravity writes `toolCall.id`, Hermes writes `extra.tool_call_id`, and Gemini
+CLI's tool spans write `gen_ai.tool.call_id`. It is what links a tool call to its result, an approval to the execution it
+approved, and a hook event to the OTLP event describing the same action. Where two events of one
+runtime share one and name the same target, they are two capture paths' reports of one call
+phase -- Claude Code's `PostToolUse` hook and its `tool_result` export of one Bash command -- and
+both are written: the action layer merges them, and the dashboard, `beacon scan`, the activity
+tools and the history store read each once, the first written. So do a prompt's reports: Claude
+Code's `UserPromptSubmit` hook, its `user_prompt` export and its transcript each write the
+`prompt.submitted` of one prompt, and readers list it once. So do an approval's: Codex's hook
+writes the grant it assumed when it let a call run and its export the decision it observed, and
+readers list one `approval.allowed`. A line repeats
+an earlier one when a different capture path (`harness.collection_method`) wrote that one with the
+same action, `event.action`, `session.id`, `file.path` and result flag; a second line from the same
+path is a report of its own. The result flag is set only on an action that names a call before it
+runs (`tool.invoked`, `tool.started`, `tool.call`, `tool.execute.before`, `tool.execution_start`,
+`command.invoked`, `command.execute.before`, `mcp.tool_call`, `mcp.tool_invoked`) whose line
+carries what only a finished call has: `gen_ai.tool.call.result`, a non-empty `command.output`,
+`command.exit_code`, a positive `command.duration_ms` or a non-empty `error.type`. A transcript's
+`mcp.tool_invoked` is the call and a hook's carries its result, so the two are separate reports;
+every other action names one phase by itself. The same report sent again (a sync re-run, a backfill) is written once,
+and so is one call reported by two installations, such as Cursor running a Claude Code hook. Where
+a runtime issues one call ID to several calls in a session (Devin CLI, Kimi Code, Hermes, Oh My Pi,
+oh-my-opencode Senpi, Vercel fx), `gen_ai.tool.call.uid` names which call or approval a line is
+about where the runtime provides one: Vercel fx names each call by its session-log record, Oh My Pi
+and oh-my-opencode Senpi's Beacon extensions mint one per call and send it with the call's result,
+and Oh My Pi's `approvalId` and Kimi Code's permission `id` name each approval. A line with one
+carries an `action` naming that one call or approval, and its call-keyed `event.id` differs from
+another call's under the same ID. Readers tell a line without one apart from the ID's other calls
+by order, so the ID's next call is not taken for a repeat; order cannot tell those calls' approvals
+apart, so each is listed.
+
+The writer marks each repeat as it writes it: a line that repeats another capture path's report of
+the same prompt, reply, approval or call phase carries `event.repeat: true`, the last key of its `event`
+block, and every other line, a path's own second report included, carries no `repeat` (it is never
+written `false`). Lines written by earlier Beacon versions never carry it; those writers dropped
+repeats rather than writing them. A consumer that drops marked lines sends one report per prompt,
+per reply, per approval and per call phase, including the tool calls of the runtimes whose call IDs are reused. The
+reply Claude Code's `Stop` hook reports names no request; it repeats the reply of its session with the
+same text (white space aside), whichever of the two reached the log first.
+The Beacon Cloud forwarder and
+every content pack do: the Vector packs in Vector, the Datadog pack with a log processing rule, the
+Elastic pack in Filebeat, Elastic Agent and its ingest pipeline, the Wazuh pack with a level-0 rule,
+and the Microsoft Sentinel pack in the DCR transform both of its paths run. A cloud agent's upload
+to S3 or GCS carries every line, marks included. See
+[Repeated reports](/log-forwarding#repeated-reports).
+
+One call can name several targets: the LLM gateway records a call whose arguments hold
+a path under two of the keys a read tool takes as one event per path, each with the call's ID, and
+every event but the one for the target the tool acts on carries the argument key it was read from
+in `tool.argument`.
 
 `event.id` is Beacon's own identity for the event: a deterministic UUID, so the same event is
-named the same way in any process and any release. Where the runtime named the action itself, the
-UUID is derived from the session, action, target, and call ID, and nothing else, so the hook's
-report and the collector's report of one action carry one `event.id` even though they are written
-seconds apart with different fields. Otherwise it is derived from the event's own content, which
+named the same way in any process and any release. Where the runtime named the call itself, with a
+call ID its runtime is known to keep to one call (see Action identity; on a runtime that reuses
+call IDs, only with the `gen_ai.tool.call.uid` naming the call), the UUID is derived from the
+session, action, target (with `tool.argument`, when the event carries one), and call, and nothing
+else, so the hook's report and the collector's report of one action carry one `event.id` even
+though they are written seconds apart with different fields. Session sync names its lines by their
+place in the transcript instead, so its report of a call carries an `event.id` of its own. The
+target is compared without case or surrounding space; `tool.argument` keeps apart the targets of
+one call that differ only in those. Otherwise it is derived from the event's own content, which
 makes re-reading a log produce the IDs it already had.
+
+## Action identity
+
+`action.id` names the action a report describes, and every report of that action carries the
+same one, whichever path wrote it. A
+Claude Code prompt reported by its `UserPromptSubmit` hook, its `claude_code.user_prompt` event and
+its transcript shares one `action.id`; so do the pre-tool hook, the post-tool hook, the
+`tool_result` event and the transcript's record of one tool call; so do the `api_request` event
+and the transcript usage of one model request; so do the `assistant_response` event and the
+transcript's reply to one model request.
+
+The ID is a deterministic UUID derived from the account that reported the action (`user.uid`) and
+identifiers the runtime itself assigns, read before any redaction or truncation: the session and
+prompt ID for a prompt (and the message's own ID for a message queued into a prompt already
+running), the session and tool call ID for a tool call or its approval, and the request ID for the
+usage a model request reported and for its reply. A
+reply is named by its request ID only where every path reports a request's reply whole: Claude
+Code's transcript writes each content block of a response as a record of its own, which session
+sync joins into one reply per request, and its `assistant_response` event carries the whole text.
+Reasoning, and a reply streamed in parts, are not named, and neither is the reply Claude Code's
+`Stop` hook reports, which names no request. The ID uses no timestamp, message, working directory
+or other text a capture path writes in its own words.
+
+Every capture path on a device records the account alike: the account the writing process runs as
+(its uid on Linux and macOS, its SID on Windows), the person a cloud agent run names in
+`BEACON_CLOUD_USER_ID_HASH`, or, for the restricted mode's socket and a peer-attributed export, the
+account the operating system verified. So one person's reports of an action share its ID, and a
+report another account writes under the same session and call IDs is an action of its own.
+
+A runtime's identifiers are used only where they are known to be unique, runtime by runtime. A
+Claude Code prompt ID is a random UUID on every path, so it names a prompt. A Kimi Code turn
+number restarts for every agent, and a Gemini CLI prompt ID restarts on resume, so neither does.
+An event whose runtime gives no such identifier carries no `action` block, and it is an action of
+its own. Where a runtime issues one tool call ID for several calls in a session (Devin CLI, Kimi
+Code, Hermes, Oh My Pi, oh-my-opencode Senpi, Vercel fx), the ID names none of them, so their tool
+calls and approvals carry no `action` block either; a reader that follows the log in order tells
+the calls apart.
+
+A forked or branched session starts with a copy of the conversation it came from. Session sync
+marks what it can tell is a copy with `action.replay_of`, the session the record was first written
+in, and names it as the original's action, so the copy is not counted as work done again. A copied
+call or approval of a runtime that reuses call IDs, which no `gen_ai.tool.call.uid` names, carries
+`kind` and `replay_of` without an `id`: its call ID names every call of the ID, and a reader names
+the copy as the call it copies by counting the fork's calls of the ID as its origin's. Claude
+Code marks every record a `/branch` copies and the assistant records a fork copies; sync counts
+a fork's copied prompts and tool results as copies too, by the copied reply that follows each
+prompt and the copied call each result answers. Codex marks nothing; sync takes every record of a
+forked rollout before the fork's own first turn as a copy, telling where that turn starts from the
+rollout's fork and settings records and the times its turn IDs carry. Hermes keeps a message's
+`message_uid` in every copy it makes; sync takes a row of a rotated or branched session whose
+`message_uid` a session it continues (`parent_session_id`) holds as a copy of the furthest such
+session. Pi and Prime Agent fork or branch into a new transcript whose header names its parent
+(`parentSession`), copying the parent's entries ahead of the session's own; sync takes an entry as
+a copy when an entry with its ID and timestamp is in a transcript up that chain.
+
+A reader takes a line's `action` block as the action a writer would name from the line today.
+A block written under an earlier rule (a runtime's request IDs once trusted, another spelling of
+its name) gives way to today's. The block stands as written only where the line's own IDs were
+redacted or cut on the way to the log, since only its writer saw them whole; a line with such an
+ID and no block names no action.
+
+`beacon endpoint actions` (experimental) reads the runtime log as actions. It groups each
+action's reports and merges them into one event that keeps what each path reported: the hook's
+command output and exit code, the export's duration, the highest severity. A present `0` or
+`false` is a value another path does not replace. Each text field (a prompt's text, a command's
+output, a diff, a tool's arguments and result, `raw`) comes whole from one report, a path's copy
+that was not cut before one that was, and `content` describes the report the text came from. A
+tool call any path reported as failed (`tool.failed`, an error, a nonzero exit code) shows outcome
+`failed`, even when another path reported the file it changed. It prints how many reports each
+runtime wrote against how many actions they describe, and with `--session`, each action of a
+session with its outcome.
 
 ## OpenTelemetry GenAI fields
 

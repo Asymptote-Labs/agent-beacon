@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -53,7 +54,7 @@ type antigravityConfig struct {
 }
 
 var antigravityRuntime = hookRuntime{
-	displayName: "Antigravity CLI",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessAntigravityCLI),
 	configPath:  antigravityConfigPath,
 	install:     installAntigravityHooks,
 	uninstall:   removeAntigravityEndpointHooks,
@@ -115,7 +116,8 @@ func installAntigravityHooks(path, binaryPath, logPath, configPath string) error
 	if err != nil {
 		return err
 	}
-	prefix := endpointCommandPrefix("antigravity", binaryPath, logPath, configPath)
+	// Antigravity runs hook commands through cmd.exe on Windows (reported in #1389).
+	prefix := cmdExeCommandPrefix("antigravity", binaryPath, logPath, configPath)
 	// PreInvocation runs before every model call; the adapter records the turn's prompt only on
 	// the first call of each turn (invocationNum 0), so it is the per-turn prompt hook.
 	block := antigravityHookBlock{

@@ -21,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/onboarding"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 var connectOpts struct {
@@ -29,7 +30,11 @@ var connectOpts struct {
 	vectorBin       string
 	keepCredentials bool
 	privacyMode     string
+	metadataHash    string
 }
+
+// metadataHashUsage is the --metadata-hash help, shared by connect and install.
+const metadataHashUsage = "Metadata-only forwarding: write content hashes, sizes and event ids plain (as computed), keyed (HMACs under a key that stays on this machine, sizes rounded up to a power of two) or omit (no hashes or sizes, ids keyed) (defaults to the recorded choice, else plain)"
 
 var (
 	connectAccountLoad     = account.Load
@@ -46,10 +51,14 @@ ingest key, stores that key in a private secrets file, and starts a Vector
 forwarder. The account token is never given to Vector or copied into endpoint
 configuration. System mode retains browser device approval.
 
-Requires Vector 0.50 or newer: the signed macOS package installs it at
-/opt/beacon/bin/vector, Homebrew provides it as "vector", and Linux packages are
-at https://vector.dev. Revoke a device from the dashboard's Beacon Endpoints
-page; run "beacon endpoint disconnect" to stop forwarding locally.`,
+Requires Vector 0.50 or newer: the signed macOS package and the Linux .deb and
+.rpm install it at /opt/beacon/bin/vector, Homebrew provides it, and the Windows
+MSI installs vector.exe beside beacon.exe in %ProgramFiles%\Beacon\bin. On
+Windows a system endpoint runs the forwarder as the BeaconAsymptoteForwarder
+service; a user endpoint runs it as a supervised process, like its collector,
+which nothing restarts and which stops at sign-out (install or repair starts it
+again). Revoke a device from the dashboard's Beacon Endpoints page; run
+"beacon endpoint disconnect" to stop forwarding locally.`,
 	SilenceUsage: true,
 	RunE:         runEndpointConnect,
 }
@@ -73,9 +82,10 @@ func init() {
 	}
 	endpointConnectCmd.Flags().StringVar(&connectOpts.dashboardURL, "dashboard-url", "", "Beacon service URL (defaults to "+auth.DefaultDashboardURL+", or "+auth.DashboardURLEnv+")")
 	endpointConnectCmd.Flags().BoolVar(&connectOpts.noBrowser, "no-browser", false, "System mode: print the device approval URL instead of opening a browser")
-	endpointConnectCmd.Flags().StringVar(&connectOpts.vectorBin, "vector-bin", "", "Vector binary to run (defaults to "+asymptote.VectorBinEnv+", "+asymptote.PackagedVectorPath+", Homebrew, then PATH)")
+	endpointConnectCmd.Flags().StringVar(&connectOpts.vectorBin, "vector-bin", "", "Vector binary to run (defaults to "+asymptote.VectorBinEnv+", the packaged Vector ("+asymptote.PackagedVectorPath+`, or vector.exe beside beacon.exe on Windows), Homebrew, then PATH)`)
 	endpointConnectCmd.Flags().BoolVar(&endpointOpts.noBackfill, "no-backfill", false, "Do not upload the last 30 days of agent sessions read from their local session stores (also "+endpointBackfillEnv+"=0)")
 	endpointConnectCmd.Flags().StringVar(&connectOpts.privacyMode, "privacy-mode", "", "Beacon Cloud forwarding privacy: standard or metadata-only (defaults to onboarding choice)")
+	endpointConnectCmd.Flags().StringVar(&connectOpts.metadataHash, "metadata-hash", "", metadataHashUsage)
 	endpointDisconnectCmd.Flags().BoolVar(&connectOpts.keepCredentials, "keep-credentials", false, "Keep the enrollment record and device key so a later connect can reuse this device")
 	endpointCmd.AddCommand(endpointConnectCmd)
 	endpointCmd.AddCommand(endpointDisconnectCmd)
@@ -111,14 +121,19 @@ func connectEndpointFor(cmd *cobra.Command, userMode bool, logPath string, backf
 	if err != nil {
 		return err
 	}
+	metadataHash, err := selectedMetadataHash(userMode)
+	if err != nil {
+		return err
+	}
 	options := asymptote.ConnectOptions{
-		UserMode:    userMode,
-		LogPath:     logPath,
-		VectorBin:   connectOpts.vectorBin,
-		PrivacyMode: privacyMode,
-		Backfill:    endpointConnectBackfill(out, userMode, logPath, backfilled),
-		Out:         out,
-		Quiet:       summary != nil,
+		UserMode:     userMode,
+		LogPath:      logPath,
+		VectorBin:    connectOpts.vectorBin,
+		PrivacyMode:  privacyMode,
+		MetadataHash: metadataHash,
+		Backfill:     endpointConnectBackfill(out, userMode, logPath, backfilled),
+		Out:          out,
+		Quiet:        summary != nil,
 		Enroll: asymptote.EnrollOptions{
 			DashboardURL: connectOpts.dashboardURL,
 			NoBrowser:    connectOpts.noBrowser,
@@ -179,7 +194,10 @@ func connectEndpointFor(cmd *cobra.Command, userMode bool, logPath string, backf
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "Forwarder: %s (loaded=%t running=%t)\n", result.Forwarder, result.ForwarderState.Loaded, result.ForwarderState.Running)
-	fmt.Fprintf(out, "Managed privacy: %s\n", managedprivacy.Label(result.Enrollment.PrivacyMode))
+	fmt.Fprintf(out, "Managed privacy: %s\n", managedprivacy.LabelWithHash(result.Enrollment.PrivacyMode, result.Enrollment.MetadataHash))
+	if result.Enrollment.PrivacyMode == managedprivacy.MetadataOnly && result.Enrollment.MetadataHash != asymptoteobserve.MetadataHashPlain {
+		fmt.Fprintf(out, "Metadata hash key: %s (never sent; readable by whoever can read the runtime log)\n", asymptote.MetadataHashKeyPath(userMode))
+	}
 	fmt.Fprintf(out, "Vector config: %s\n", result.VectorConfig)
 	fmt.Fprintf(out, "Device key: %s (never printed; the Vector forwarder reads it)\n", result.SecretsFile)
 	// Close on what to do next rather than on more state. Setup is finished here,
@@ -212,7 +230,7 @@ func connectedSummaryLine(enrollment asymptote.Enrollment, signedInAs string) st
 	if account != "" {
 		line += " as " + account
 	}
-	return fmt.Sprintf("%s (device %s, %s privacy).", line, enrollment.DeviceID, managedprivacy.Label(enrollment.PrivacyMode))
+	return fmt.Sprintf("%s (device %s, %s privacy).", line, enrollment.DeviceID, managedprivacy.LabelWithHash(enrollment.PrivacyMode, enrollment.MetadataHash))
 }
 
 func selectedManagedPrivacyMode(userMode bool) (string, error) {
@@ -229,6 +247,18 @@ func selectedManagedPrivacyMode(userMode bool) (string, error) {
 		}
 	}
 	return managedprivacy.Standard, nil
+}
+
+// selectedMetadataHash is --metadata-hash, else what the endpoint's enrollment records, so a
+// re-connect keeps the choice, else plain.
+func selectedMetadataHash(userMode bool) (string, error) {
+	if connectOpts.metadataHash != "" {
+		return asymptoteobserve.NormalizeMetadataHash(connectOpts.metadataHash)
+	}
+	if enrollment, err := asymptote.LoadEnrollment(userMode); err == nil {
+		return asymptoteobserve.NormalizeMetadataHash(enrollment.MetadataHash)
+	}
+	return asymptoteobserve.MetadataHashPlain, nil
 }
 
 func hasAccountScope(scopes []string, target string) bool {
@@ -286,7 +316,9 @@ func deviceIDOrEmpty(e *asymptote.Enrollment, err error) string {
 
 // connectBrowserOpener returns the browser opener for enrollment. A system-mode connect runs
 // as root, where opening a browser would start it as root (or fail under launchd); it opens
-// as the active console user instead, which is the person sitting at the machine.
+// as the active console user instead, which is the person sitting at the machine. On Windows
+// Geteuid is -1, so the default opener runs: an elevated connect there is run by the person at
+// the desktop, in their own session, and the browser opens for them.
 func connectBrowserOpener(userMode bool) func(string) error {
 	if userMode || os.Geteuid() != 0 {
 		return nil
@@ -338,7 +370,7 @@ func scriptForwarderStatusLine(status service.Status) string {
 	case "com.beacon.endpoint.falcon-forwarder":
 		name = "Falcon LogScale forwarder"
 	}
-	line := fmt.Sprintf("%s: loaded=%t running=%t", name, status.Loaded, status.Running)
+	line := fmt.Sprintf("%s: %s", name, loadedRunning(status))
 	if !status.Loaded && status.Message != "" {
 		line += " (" + status.Message + ")"
 	}
@@ -358,6 +390,9 @@ func dashboardHomeURL(base string) string {
 }
 
 func managedIngestStatusLine(status asymptote.ManagedIngestStatus) string {
+	if status.Unknown {
+		return "Beacon Cloud: unknown (" + status.Message + ")"
+	}
 	if !status.Enabled {
 		if status.Message != "" {
 			return "Beacon Cloud: not connected (" + status.Message + ")"
@@ -370,9 +405,9 @@ func managedIngestStatusLine(status asymptote.ManagedIngestStatus) string {
 		fmt.Fprintf(&b, " to %s", status.OrganizationName)
 	}
 	fmt.Fprintf(&b, " as device %s", status.DeviceID)
-	fmt.Fprintf(&b, "; forwarder loaded=%t running=%t", status.Forwarder.Loaded, status.Forwarder.Running)
+	fmt.Fprintf(&b, "; forwarder %s", loadedRunning(status.Forwarder))
 	if status.PrivacyMode != "" {
-		fmt.Fprintf(&b, "; privacy %s", managedprivacy.Label(status.PrivacyMode))
+		fmt.Fprintf(&b, "; privacy %s", managedprivacy.LabelWithHash(status.PrivacyMode, status.MetadataHash))
 	}
 	switch status.Credential {
 	case "valid":
@@ -382,8 +417,15 @@ func managedIngestStatusLine(status asymptote.ManagedIngestStatus) string {
 	case "unknown":
 		b.WriteString("; credential unknown (" + status.CredentialMessage + ")")
 	}
-	if status.BufferBytes > 0 {
-		fmt.Fprintf(&b, "; buffer %s", humanBytes(status.BufferBytes))
+	if status.UnsentBytes > 0 {
+		fmt.Fprintf(&b, "; %s not yet confirmed by Beacon Cloud", humanBytes(status.UnsentBytes))
+	}
+	if status.LegacyQueuedEvents > 0 {
+		fmt.Fprintf(&b, "; forwarder still runs an earlier Beacon version's config, with %d events in its disk queue (`beacon endpoint repair` stops it, which sends what it can, and switches it over if nothing is left", status.LegacyQueuedEvents)
+		if status.Credential == "revoked" {
+			b.WriteString("; with a revoked credential nothing can be sent until `beacon endpoint connect` gives it a new key, keeping its settings")
+		}
+		b.WriteString(")")
 	}
 	return b.String()
 }

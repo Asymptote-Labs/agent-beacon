@@ -1,17 +1,17 @@
 package groksession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // MapSession converts one Grok session directory into endpoint events.
@@ -21,17 +21,34 @@ import (
 // assistant line that may already have been collected on an earlier sweep. What opts controls is
 // what gets *emitted* -- everything at or below the cursor is rebuilt for context and dropped -- so
 // a session that grew since the last sweep yields only the records that grew.
+//
+// The conversation comes from updates.jsonl when the session has one, and from chat_history.jsonl
+// otherwise, unless opts.Conversation names the file. Both hold the same prompts, replies and tool
+// calls, so only one is ever read. updates.jsonl is the one Grok calls the session's authoritative
+// log, and every line of it carries the time it was written, where chat_history.jsonl carries none
+// and its events can only be stamped with the time of the sync.
 func MapSession(data SessionData, opts MapOptions) []MappedEvent {
+	return mapSession(data, opts).out
+}
+
+// mapSession is MapSession, returning the mapper so the collector also learns whether records
+// were held back for a later sweep (mapper.held).
+func mapSession(data SessionData, opts MapOptions) *mapper {
+	conversation := opts.conversationOf(data)
 	m := &mapper{
 		data:       data,
 		opts:       opts,
+		useUpdates: conversation == ConversationUpdates,
+		deferred:   conversation == "",
 		toolByID:   map[string]ToolCall{},
 		toolOutput: map[string]string{},
 	}
-	for _, msg := range data.Chat {
-		if msg.Type == "assistant" {
-			for _, call := range msg.ToolCalls {
-				m.toolByID[call.ID] = call
+	if conversation == ConversationChat {
+		for _, msg := range data.Chat {
+			if msg.Type == "assistant" {
+				for _, call := range msg.ToolCalls {
+					m.toolByID[call.ID] = call
+				}
 			}
 		}
 	}
@@ -40,23 +57,43 @@ func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 		switch v := item.value.(type) {
 		case ChatMessage:
 			m.consumeChat(v)
+		case updateItem:
+			m.consumeUpdate(v)
 		case LifecycleEvent:
 			m.consumeLifecycle(v)
 		}
 	}
-	return m.out
+	return m
 }
 
 type mapper struct {
-	data       SessionData
-	opts       MapOptions
-	out        []MappedEvent
-	toolByID   map[string]ToolCall
-	toolOutput map[string]string
+	data SessionData
+	opts MapOptions
+	// useUpdates is set when the conversation is read from updates.jsonl rather than
+	// chat_history.jsonl.
+	useUpdates bool
+	// deferred is set while it cannot yet be told which file the conversation is read from
+	// (conversationOf); nothing but session.started is mapped until it can.
+	deferred bool
+	// held is set when records were left for a later sweep, to be mapped once they are settled
+	// even if the session is not written again: a reply that may still be streaming, or events.jsonl
+	// rows of a turn updates.jsonl may not have finished reporting (lifecycleRows).
+	held bool
+	// lifecycleDecided is the last events.jsonl line through which every row has been decided:
+	// mapped, or left out for good (lifecycleRows). The collector moves its cursor past it once the
+	// rows' events are written, so a row left out is not decided again after a rewrite of
+	// updates.jsonl takes away what it was left out for.
+	lifecycleDecided int
+	out              []MappedEvent
+	toolByID         map[string]ToolCall
+	toolOutput       map[string]string
 	// chatLine and chatOrdinal number the events mapped from one chat_history.jsonl line, so each
-	// is named by where it was read (see chatEventID).
-	chatLine    int
-	chatOrdinal int
+	// is named by where it was read (see chatEventID); updatesLine and updatesOrdinal do the same
+	// for updates.jsonl.
+	chatLine       int
+	chatOrdinal    int
+	updatesLine    int
+	updatesOrdinal int
 }
 
 type orderedItem struct {
@@ -65,13 +102,85 @@ type orderedItem struct {
 	value interface{}
 }
 
+// conversationOf is the file the conversation of data is read from under o, or "" while that
+// cannot be told yet.
+//
+// A session without updates.jsonl is read from chat_history.jsonl -- and the collector keeps it
+// there (Cursor.Conversation) -- only once it is clear Grok will not write updates.jsonl for it:
+// chat_history.jsonl holds a reply, which the grok 1.x CLI writes only after updates.jsonl has the
+// prompt and the reply streamed into it, or the session has gone unwritten for pendingTurnSettle.
+// Before that, a 1.x session can be caught after Grok wrote its system and <user_info> lines to
+// chat_history.jsonl and before the first line of updates.jsonl, and pinning it to
+// chat_history.jsonl then would lose every later turn's times, prompt ids and token usage.
+func (o MapOptions) conversationOf(data SessionData) Conversation {
+	switch {
+	case o.Conversation != "":
+		return o.Conversation
+	case data.UpdatesLines > 0:
+		return ConversationUpdates
+	case sessionSettled(data, o):
+		return ConversationChat
+	}
+	for _, msg := range data.Chat {
+		if msg.Type == "assistant" {
+			return ConversationChat
+		}
+	}
+	return ""
+}
+
+// AlternateMapOptions is opts reading the session's conversation from its other file, for a caller
+// that has to match events named before Beacon read the file opts reads (a trace shared under
+// chat_history.jsonl's ids, continued after the upgrade that reads updates.jsonl). ok is false for
+// a session with only one of the two.
+func AlternateMapOptions(data SessionData, opts MapOptions) (_ MapOptions, ok bool) {
+	if data.ChatLines == 0 || data.UpdatesLines == 0 {
+		return opts, false
+	}
+	if opts.conversationOf(data) == ConversationUpdates {
+		opts.Conversation = ConversationChat
+	} else {
+		opts.Conversation = ConversationUpdates
+	}
+	return opts, true
+}
+
 func (m *mapper) orderedItems() []orderedItem {
-	items := make([]orderedItem, 0, len(m.data.Chat)+len(m.data.Lifecycle))
-	for _, msg := range m.data.Chat {
-		items = append(items, orderedItem{seq: msg.Index * 100, value: msg})
+	items := make([]orderedItem, 0, len(m.data.Chat)+len(m.data.Updates)+len(m.data.Lifecycle))
+	var skip map[int]bool
+	heldFrom := 0
+	if m.deferred {
+		// The session is read again until the file is known. events.jsonl rows wait too, since which
+		// of them updates.jsonl would report again is not known yet.
+		m.held = true
+		return items
+	}
+	if m.useUpdates {
+		settled := sessionSettled(m.data, m.opts)
+		updates, tailHeld := buildUpdateItems(m.data.Updates, settled)
+		plan := lifecycleRows(m.data, settled)
+		skip, heldFrom = plan.skip, plan.heldFrom
+		m.held = tailHeld || plan.retry
+		for _, item := range updates {
+			// Nothing is mapped that happened at or after a row held back: a reader that names the
+			// last event it has (a share's LastEventID) would otherwise be past the held row, and
+			// never take it once it is released.
+			if heldFrom > 0 && !plan.heldAt.IsZero() && !item.at.IsZero() && !item.at.Before(plan.heldAt) {
+				break
+			}
+			items = append(items, orderedItem{ts: item.at, seq: item.first * 100, value: item})
+		}
+	} else {
+		for _, msg := range m.data.Chat {
+			items = append(items, orderedItem{seq: msg.Index * 100, value: msg})
+		}
 	}
 	for _, ev := range m.data.Lifecycle {
-		if ev.Type == "turn_started" {
+		if heldFrom > 0 && ev.Index >= heldFrom {
+			break
+		}
+		m.lifecycleDecided = ev.Index
+		if ev.Type == "turn_started" || skip[ev.Index] {
 			continue
 		}
 		items = append(items, orderedItem{ts: parseTime(ev.TS), seq: ev.Index*100 + 50, value: ev})
@@ -92,45 +201,35 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 		if text == "" || msg.SyntheticReason != "" {
 			return
 		}
-		ev := m.base("", "prompt.submitted", "prompt", schema.SeverityInfo, schema.FidelityObserved, "Grok prompt submitted")
+		ev := m.base("", "prompt.submitted", schema.SeverityInfo, schema.FidelityObserved, "Grok prompt submitted")
 		ev.Prompt = &schema.PromptInfo{Text: text}
-		ev.Content = contentMarker(text)
+		ev.Content = asymptoteobserve.ContentMarker(text)
 		m.append(ev, SourceChat, msg.Index)
-		if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-			link := m.base("", "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
-			link.Handoff = &info
+		if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 			// The writer derives an event's id from its bytes, and a chat line carries no time, so
 			// this link is stamped with the time of the sync. It names its id from where it was
 			// read instead, so reading the prompt again always yields the same link.
-			link.Event.ID = grokEventID(fmt.Sprintf("%s:%s:%d:handoff", m.data.Ref.ID, m.data.Ref.SourcePath, msg.Index))
+			link.Event.ID = grokEventID(m.rewriteKey(sessionsync.EventCoordinate(m.data.Ref.ID, msg.Index, "handoff")))
 			m.append(link, SourceChat, msg.Index)
 		}
 	case "assistant":
-		model := firstNonEmpty(msg.ModelID, m.summary().CurrentModelID)
+		model := asymptoteobserve.FirstNonEmpty(msg.ModelID, m.summary().CurrentModelID)
 		if msg.Reasoning != nil && msg.Reasoning.Text != "" {
-			ev := m.base("", "agent.reasoning", "agent", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant reasoning")
+			ev := m.base("", "agent.reasoning", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant reasoning")
 			ev.Model = model
-			ev.GenAI = &schema.GenAIInfo{
-				Output: &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{
-					"role": "assistant",
-					"content": []map[string]string{{
-						"type": "reasoning",
-						"text": msg.Reasoning.Text,
-					}},
-				}}},
-			}
-			ev.Content = contentMarker(msg.Reasoning.Text)
+			ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(msg.Reasoning.Text)}}
+			ev.Content = asymptoteobserve.ContentMarker(msg.Reasoning.Text)
 			m.append(ev, SourceChat, msg.Index)
 		}
 		if text := contentText(msg.Content); text != "" {
-			ev := m.base("", "agent.message", "agent", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant message")
+			ev := m.base("", "agent.message", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant message")
 			ev.Model = model
-			ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{"role": "assistant", "content": text}}}}
-			ev.Content = contentMarker(text)
+			ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
+			ev.Content = asymptoteobserve.ContentMarker(text)
 			m.append(ev, SourceChat, msg.Index)
 		}
 		for _, call := range msg.ToolCalls {
-			ev := m.toolCallEvent(call, msg.Index)
+			ev := m.toolCallEvent("", call)
 			ev.Model = model
 			m.append(ev, SourceChat, msg.Index)
 		}
@@ -141,7 +240,7 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 			output = log
 		}
 		m.toolOutput[msg.ToolCallID] = output
-		ev := m.toolResultEvent(call, msg.ToolCallID, output)
+		ev := m.toolResultEvent("", call, msg.ToolCallID, output, false)
 		m.append(ev, SourceChat, msg.Index)
 	}
 }
@@ -149,14 +248,20 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 func (m *mapper) consumeLifecycle(ev LifecycleEvent) {
 	switch ev.Type {
 	case "permission_requested":
-		out := m.base(ev.TS, "approval.requested", "approval", schema.SeverityInfo, schema.FidelityObserved, "Grok requested tool approval")
+		out := m.base(ev.TS, asymptoteobserve.ApprovalAction(asymptoteobserve.ApprovalDecisionRequested), schema.SeverityInfo, schema.FidelityObserved, "Grok requested tool approval")
 		out.Tool = &schema.ToolInfo{Name: ev.ToolName}
 		out.Approval = &schema.ApprovalInfo{Required: true}
 		m.append(out, SourceLifecycle, ev.Index)
 	case "permission_resolved":
-		out := m.base(ev.TS, "approval."+normalizeDecision(ev.Decision), "approval", schema.SeverityInfo, schema.FidelityObserved, "Grok resolved tool approval")
+		// The decision is recorded as Grok wrote it and the outcome read from it, so the action and
+		// the decision every other runtime's approvals resolve through cannot disagree.
+		decision := strings.TrimSpace(ev.Decision)
+		if decision == "" {
+			decision = asymptoteobserve.ApprovalDecisionUnknown
+		}
+		out := m.base(ev.TS, asymptoteobserve.ApprovalAction(decision), schema.SeverityInfo, schema.FidelityObserved, "Grok resolved tool approval")
 		out.Tool = &schema.ToolInfo{Name: ev.ToolName}
-		out.Approval = &schema.ApprovalInfo{Required: true, Decision: normalizeDecision(ev.Decision)}
+		out.Approval = &schema.ApprovalInfo{Required: true, Decision: decision}
 		if ev.WaitMS > 0 {
 			out.Raw = map[string]interface{}{"grok": map[string]interface{}{"approval_wait_ms": ev.WaitMS}}
 		}
@@ -167,14 +272,14 @@ func (m *mapper) consumeLifecycle(ev LifecycleEvent) {
 		if strings.EqualFold(ev.Outcome, "success") {
 			return
 		}
-		out := m.base(ev.TS, "tool.failed", "tool", schema.SeverityHigh, schema.FidelityObserved, "Grok tool failed")
+		out := m.base(ev.TS, "tool.failed", schema.SeverityHigh, schema.FidelityObserved, "Grok tool failed")
 		out.Tool = &schema.ToolInfo{Name: ev.ToolName}
 		if ev.DurationMS > 0 {
 			out.Raw = map[string]interface{}{"grok": map[string]interface{}{"duration_ms": ev.DurationMS, "outcome": ev.Outcome}}
 		}
 		m.append(out, SourceLifecycle, ev.Index)
 	case "yolo_toggled":
-		out := m.base(ev.TS, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Grok YOLO mode changed")
+		out := m.base(ev.TS, "session.context", schema.SeverityInfo, schema.FidelityObserved, "Grok YOLO mode changed")
 		out.Raw = map[string]interface{}{"grok": ev}
 		m.append(out, SourceLifecycle, ev.Index)
 	case "turn_ended":
@@ -186,7 +291,7 @@ func (m *mapper) consumeLifecycle(ev LifecycleEvent) {
 		// session metadata that is not a lifecycle boundary. Grok exposes no session-end record at
 		// all, so Beacon writes no session.ended for this runtime rather than inventing one, the
 		// same posture fx and Kiro take.
-		out := m.base(ev.TS, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Grok turn ended")
+		out := m.base(ev.TS, "session.context", schema.SeverityInfo, schema.FidelityObserved, "Grok turn ended")
 		detail := map[string]interface{}{"lifecycle": "turn_ended"}
 		if ev.Outcome != "" {
 			detail["outcome"] = ev.Outcome
@@ -213,26 +318,20 @@ func (m *mapper) emitLifecycleStart() {
 	if ts == "" {
 		ts = m.summary().CreatedAt
 	}
-	ev := m.base(ts, "session.started", "session", schema.SeverityInfo, schema.FidelityObserved, "Grok session started")
-	if title := firstNonEmpty(m.summary().GeneratedTitle, m.summary().SessionSummary); title != "" {
+	ev := m.base(ts, "session.started", schema.SeverityInfo, schema.FidelityObserved, "Grok session started")
+	if title := asymptoteobserve.FirstNonEmpty(m.summary().GeneratedTitle, m.summary().SessionSummary); title != "" {
 		ev.Raw = map[string]interface{}{"grok": map[string]interface{}{"title": title}}
 	}
 	m.append(ev, SourceSession, 0)
 }
 
-func (m *mapper) toolCallEvent(call ToolCall, seq int) schema.Event {
+// toolCallEvent and toolResultEvent are stamped with ts, or with the time of the sync when it is
+// empty, as it is for a chat_history.jsonl line. Both name the command or file the call acts on,
+// by what toolclass.Grok says the tool is.
+func (m *mapper) toolCallEvent(ts string, call ToolCall) schema.Event {
 	args := decodeArgs(call.Arguments)
-	action := actionForTool(call.Name, false)
-	ev := m.base("", action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool invoked")
-	ev.Tool = &schema.ToolInfo{Name: call.Name}
-	if command := stringArg(args, "command"); command != "" {
-		ev.Tool.Command = command
-		ev.Command = &schema.CommandInfo{Command: command}
-	}
-	if path := pathArg(call.Name, args); path != "" {
-		ev.Tool.Path = path
-		ev.File = &schema.FileInfo{Path: path, Operation: fileOperation(call.Name)}
-	}
+	ev := m.base(ts, "tool.invoked", schema.SeverityInfo, schema.FidelityObserved, "Grok tool invoked")
+	m.applyTool(&ev, toolclass.Grok.Classify(toolclass.Call{Name: call.Name}), call.Name, args, "")
 	ev.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{
 		Name: call.Name,
 		Call: &schema.GenAIToolCallInfo{ID: call.ID, Arguments: args},
@@ -240,20 +339,17 @@ func (m *mapper) toolCallEvent(call ToolCall, seq int) schema.Event {
 	return ev
 }
 
-func (m *mapper) toolResultEvent(call ToolCall, callID, output string) schema.Event {
+func (m *mapper) toolResultEvent(ts string, call ToolCall, callID, output string, failed bool) schema.Event {
 	args := decodeArgs(call.Arguments)
-	action := actionForTool(call.Name, true)
-	ev := m.base("", action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool completed")
-	ev.Tool = &schema.ToolInfo{Name: call.Name}
-	if command := stringArg(args, "command"); command != "" {
-		ev.Tool.Command = command
-		ev.Command = &schema.CommandInfo{Command: command, Output: output}
-		ev.Content = contentMarker(output)
+	class := toolclass.Grok.Classify(toolclass.Call{Name: call.Name, Failed: failed})
+	// Grok's results have always read "Grok tool completed" or, failed, "Grok tool failed" (the
+	// shared message), whatever the tool; a tool event's id names its message, so they keep it.
+	message := class.Message
+	if !failed {
+		message = "Grok tool completed"
 	}
-	if path := pathArg(call.Name, args); path != "" {
-		ev.Tool.Path = path
-		ev.File = &schema.FileInfo{Path: path, Operation: fileOperation(call.Name)}
-	}
+	ev := m.base(ts, class.Action, class.Severity, schema.FidelityObserved, message)
+	m.applyTool(&ev, class, call.Name, args, output)
 	ev.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{
 		Name: call.Name,
 		Call: &schema.GenAIToolCallInfo{ID: callID, Arguments: args, Result: output},
@@ -261,10 +357,34 @@ func (m *mapper) toolResultEvent(call ToolCall, callID, output string) schema.Ev
 	return ev
 }
 
-func (m *mapper) base(ts, action, category string, severity schema.Severity, fidelity, message string) schema.Event {
+// applyTool fills the tool block, and the command, file or mcp block of the kind class names.
+func (m *mapper) applyTool(ev *schema.Event, class toolclass.Class, name string, args map[string]interface{}, output string) {
+	ev.Tool = &schema.ToolInfo{Name: name}
+	path := pathArg(name, args)
+	if path != "" {
+		ev.Tool.Path = path
+	}
+	switch {
+	case class.Kind == toolclass.Command:
+		if command := asymptoteobserve.ToolCommandLine(name, args); command != "" {
+			ev.Tool.Command = command
+			ev.Command = &schema.CommandInfo{Command: command, Output: output}
+			if output != "" {
+				ev.Content = asymptoteobserve.ContentMarker(output)
+			}
+		}
+	case class.Kind.IsFile():
+		if path != "" {
+			ev.File = &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation()}
+		}
+	case class.Kind == toolclass.MCP:
+		ev.MCP = class.MCP(name)
+	}
+}
+
+func (m *mapper) base(ts, action string, severity schema.Severity, fidelity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: fidelity,
 		Message:  message,
@@ -295,6 +415,9 @@ func (m *mapper) append(ev schema.Event, kind SourceKind, line int) {
 	if kind == SourceChat && ev.Event.ID == "" {
 		ev.Event.ID = m.chatEventID(ev, line)
 	}
+	if kind == SourceUpdates && ev.Event.ID == "" {
+		ev.Event.ID = m.updatesEventID(ev, line)
+	}
 	if m.collected(kind, line) {
 		return
 	}
@@ -305,14 +428,29 @@ func (m *mapper) append(ev schema.Event, kind SourceKind, line int) {
 // session, the line, and its place among that line's events. A chat line carries no time, so the
 // event is stamped with the time of the sync, and the id the writer would derive from its bytes
 // would differ on every sync; a resend after a sync stopped partway through a session would then
-// be a second event rather than the same one. The line is immutable and the whole session is
-// mapped on every sweep, so the same line always yields the same events in the same order.
+// be a second event rather than the same one. A line is immutable until Grok rewrites the file,
+// compacting the session or migrating its format, and the whole session is mapped on every sweep,
+// so within one version of the file the same line always yields the same events in the same order.
+// A rewritten file's lines are new records at old positions, so once the file has been rewritten
+// the count of rewrites is part of the key: without it the first line of a compacted session took
+// the id of the old first line's event, and two different prompts carried one id. A file never
+// rewritten keeps the key it always had.
 func (m *mapper) chatEventID(ev schema.Event, line int) string {
 	if line != m.chatLine {
 		m.chatLine, m.chatOrdinal = line, 0
 	}
 	m.chatOrdinal++
-	return grokEventID(fmt.Sprintf("%s:%s:%d:%d:%s", m.data.Ref.ID, m.data.Ref.SourcePath, line, m.chatOrdinal, ev.Event.Action))
+	return grokEventID(m.rewriteKey(sessionsync.EventCoordinate(m.data.Ref.ID, line, strconv.Itoa(m.chatOrdinal)+":"+ev.Event.Action)))
+}
+
+// rewriteKey adds the count of chat_history.jsonl rewrites to the key of an id named by a chat
+// line's position, once there has been one, so every such id (chatEventID's and the handoff
+// link's) names a line of one version of the file. A file never rewritten keeps its keys.
+func (m *mapper) rewriteKey(key string) string {
+	if m.opts.ChatRewrites > 0 {
+		key += fmt.Sprintf(":rewrite:%d", m.opts.ChatRewrites)
+	}
+	return key
 }
 
 func (m *mapper) collected(kind SourceKind, line int) bool {
@@ -321,6 +459,8 @@ func (m *mapper) collected(kind SourceKind, line int) bool {
 		return line <= m.opts.MinChatLine
 	case SourceLifecycle:
 		return line <= m.opts.MinLifecycleLine
+	case SourceUpdates:
+		return line <= m.opts.MinUpdatesLine
 	case SourceSession:
 		return m.opts.SkipStarted
 	default:
@@ -382,111 +522,32 @@ func decodeArgs(raw json.RawMessage) map[string]interface{} {
 	return nil
 }
 
-func actionForTool(name string, completed bool) string {
-	switch strings.ToLower(name) {
-	case "run_terminal_command":
-		if completed {
-			return "command.executed"
-		}
-		return "tool.invoked"
-	case "read_file", "list_dir", "grep":
-		if completed {
-			return "file.read"
-		}
-		return "tool.invoked"
-	case "search_replace", "write_file":
-		if completed {
-			return "file.modified"
-		}
-		return "tool.invoked"
-	default:
-		if completed {
-			return "tool.completed"
-		}
-		return "tool.invoked"
-	}
-}
-
-func categoryForAction(action string) string {
-	switch {
-	case strings.HasPrefix(action, "command."):
-		return "command"
-	case strings.HasPrefix(action, "file."):
-		return "file"
-	default:
-		return "tool"
-	}
-}
-
+// pathArg is the path a Grok tool acts on, read by the shared rule (ToolPath) from the keys each
+// tool spells it with.
 func pathArg(tool string, args map[string]interface{}) string {
 	switch strings.ToLower(tool) {
-	case "read_file":
-		return stringArg(args, "target_file", "path", "file")
+	case "read_file", "search_replace", "write_file":
+		return asymptoteobserve.ToolPath(args, "target_file", "path", "file")
 	case "list_dir":
-		return stringArg(args, "target_directory", "path", "directory")
+		return asymptoteobserve.ToolPath(args, "target_directory", "path", "directory")
 	case "grep":
-		return stringArg(args, "path", "glob")
-	case "search_replace", "write_file":
-		return stringArg(args, "target_file", "path", "file")
+		return asymptoteobserve.ToolPath(args, "path", "glob")
 	default:
-		return stringArg(args, "path", "target_file", "target_directory")
+		return asymptoteobserve.ToolPath(args, "path", "target_file", "target_directory")
 	}
-}
-
-func fileOperation(tool string) string {
-	switch strings.ToLower(tool) {
-	case "search_replace":
-		return "modify"
-	case "write_file":
-		return "write"
-	default:
-		return "read"
-	}
-}
-
-func stringArg(args map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if v, ok := args[key].(string); ok {
-			return v
-		}
-	}
-	return ""
-}
-
-func normalizeDecision(decision string) string {
-	switch strings.ToLower(strings.TrimSpace(decision)) {
-	case "allow", "allowed", "approve", "approved":
-		return "allowed"
-	case "deny", "denied", "block", "blocked":
-		return "denied"
-	default:
-		if decision == "" {
-			return "unknown"
-		}
-		return strings.ToLower(decision)
-	}
-}
-
-func contentMarker(text string) *schema.ContentInfo {
-	return asymptoteobserve.RetainedContent(text, 0)
 }
 
 func normalizeTimestamp(ts string) string {
-	t := parseTime(ts)
-	if t.IsZero() {
+	t, ok := asymptoteobserve.ParseAnyTimestamp(ts)
+	if !ok {
 		return schema.FormatTimestamp(time.Now())
 	}
 	return schema.FormatTimestamp(t)
 }
 
+// parseTime is ts by the shared timestamp rule (ParseAnyTimestamp), zero when it names no instant.
 func parseTime(ts string) time.Time {
-	if ts == "" {
-		return time.Time{}
-	}
-	t, err := time.Parse(time.RFC3339Nano, ts)
-	if err != nil {
-		return time.Time{}
-	}
+	t, _ := asymptoteobserve.ParseAnyTimestamp(ts)
 	return t
 }
 
@@ -497,23 +558,5 @@ var grokIDNamespace = [16]byte{
 
 // grokEventID is a version 5 UUID of coordinate under grokIDNamespace.
 func grokEventID(coordinate string) string {
-	digest := sha1.New()
-	digest.Write(grokIDNamespace[:])
-	io.WriteString(digest, coordinate)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
+	return asymptoteobserve.NamespacedUUID(grokIDNamespace, coordinate)
 }

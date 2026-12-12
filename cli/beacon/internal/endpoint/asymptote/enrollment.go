@@ -11,6 +11,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 )
 
 // Files under <BaseDir>/asymptote/. The directory is 0700 and the two credential-adjacent
@@ -44,6 +45,13 @@ func InstallIDPath(userMode bool) string    { return filepath.Join(Dir(userMode)
 func ConnectPendingPath(userMode bool) string {
 	return filepath.Join(Dir(userMode), ConnectPendingFileName)
 }
+
+// readFile and statFile are the seams tests use to make this account unable to read the files in the
+// system install's directory, which they cannot do by permissions when they run as root.
+var (
+	readFile = os.ReadFile
+	statFile = os.Stat
+)
 
 // ConnectIncomplete reports whether a connect got as far as the key exchange and then failed
 // before finishing. On a re-connect the server has already rotated the device key by then, so
@@ -141,6 +149,9 @@ type Enrollment struct {
 	VectorBin        string    `json:"vector_bin,omitempty"`
 	VectorVersion    string    `json:"vector_version,omitempty"`
 	PrivacyMode      string    `json:"privacy_mode,omitempty"`
+	// MetadataHash is what Metadata-only forwarding writes for digests, sizes and event ids
+	// (asymptoteobserve.MetadataHashPlain, Keyed or Omit). Empty predates the setting: plain.
+	MetadataHash string `json:"metadata_hash,omitempty"`
 }
 
 // ErrNotEnrolled is returned when no enrollment record exists.
@@ -148,7 +159,7 @@ var ErrNotEnrolled = errors.New("this endpoint is not connected to Asymptote man
 
 // LoadEnrollment reads the enrollment record.
 func LoadEnrollment(userMode bool) (*Enrollment, error) {
-	data, err := os.ReadFile(EnrollmentPath(userMode))
+	data, err := readFile(EnrollmentPath(userMode))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, ErrNotEnrolled
@@ -182,7 +193,14 @@ func WriteSecrets(userMode bool, deviceKey string) error {
 	if err := ensureDir(userMode); err != nil {
 		return err
 	}
-	return atomicfile.Write(SecretsPath(userMode), []byte(SecretsFileContent(deviceKey)), 0o600)
+	// Both are the same 0600 file off Windows. On Windows, where the mode means nothing, the file is
+	// created with a protected DACL: SYSTEM and Administrators for a system endpoint, since
+	// %ProgramData% lets every user read; this account and SYSTEM for a user endpoint.
+	content := []byte(SecretsFileContent(deviceKey))
+	if userMode {
+		return sysacl.WriteUserSecretFile(SecretsPath(userMode), content)
+	}
+	return sysacl.WriteSecretFile(SecretsPath(userMode), content)
 }
 
 // ReadDeviceKey returns the stored device key, for the credential check.
@@ -206,14 +224,16 @@ func ReadDeviceKey(userMode bool) (string, error) {
 }
 
 // RemoveState deletes the managed-ingest directory. With keepCredentials the enrollment record
-// and secrets file stay so a later connect can rotate in place without a new approval.
+// and secrets file stay so a later connect can rotate in place without a new approval. Without it
+// the metadata hash key goes too: it lives as long as the install id, which goes with the
+// directory, and the next connect is a new device with a new key.
 func RemoveState(userMode bool, keepCredentials bool) error {
 	dir := Dir(userMode)
 	if !keepCredentials {
 		if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		return nil
+		return removeMetadataHashKey(userMode)
 	}
 	// The forwarder is gone, so a pending connect has nothing left running on a dead key.
 	for _, path := range []string{VectorConfigPath(userMode), DataDir(userMode), ConnectPendingPath(userMode)} {
@@ -231,5 +251,15 @@ func ensureDir(userMode bool) error {
 	}
 	// MkdirAll leaves an existing directory's mode alone; tighten it in case it was created
 	// by an older tool or by hand.
-	return os.Chmod(dir, 0o700)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	// On Windows the mode means nothing, so the directory gets a protected DACL inherited by
+	// everything connect writes in it: SYSTEM and Administrators for the system directory, since
+	// %ProgramData% passes read access to every user; this account and SYSTEM for a user directory.
+	// Both are no-ops elsewhere, where the owner's 0700 directory is already private.
+	if userMode {
+		return sysacl.SecureUserSecretDir(dir)
+	}
+	return sysacl.SecureSecretDir(dir)
 }

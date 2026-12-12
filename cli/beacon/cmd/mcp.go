@@ -26,6 +26,7 @@ var mcpOpts struct {
 	logPath    string
 	transport  string
 	addr       string
+	tokenEnv   string
 }
 
 var mcpCmd = &cobra.Command{
@@ -35,7 +36,8 @@ var mcpCmd = &cobra.Command{
 
 serve and doctor run and check the local "beacon" server, which reads this machine's runtime
 log. connect, disconnect and status manage the "beacon-managed" entry that points your harnesses
-at Beacon Cloud MCP, which searches the session history this endpoint forwards.`,
+at Beacon Cloud MCP, which searches the session history this endpoint forwards. managed pushes
+MCP servers an administrator chooses to every Claude Code and Codex user on the machine.`,
 }
 
 var mcpServeCmd = &cobra.Command{
@@ -63,11 +65,15 @@ func init() {
 		c.Flags().StringVar(&mcpOpts.transport, "transport", mcpserver.TransportStdio, "MCP transport: stdio or http (HTTP JSON-RPC)")
 		c.Flags().StringVar(&mcpOpts.addr, "addr", defaultMCPHTTPAddr, "Loopback HTTP JSON-RPC listen address for --transport http")
 	}
+	mcpServeCmd.Flags().StringVar(&mcpOpts.tokenEnv, "token-env", "", "For --transport http: read the bearer token clients must send from this environment variable instead of generating one for this run")
 }
 
 func runMCPServe(cmd *cobra.Command, args []string) error {
 	if err := mcpserver.ValidateTransport(mcpOpts.transport); err != nil {
 		return err
+	}
+	if mcpOpts.tokenEnv != "" && normalizedTransport() != mcpserver.TransportHTTP {
+		return errors.New("--token-env applies only to --transport http")
 	}
 	runtimeLog := resolveMCPRuntimeLog()
 	server := mcpserver.New(mcpserver.Options{LogPath: runtimeLog.EffectiveLogPath})
@@ -78,12 +84,23 @@ func runMCPServe(cmd *cobra.Command, args []string) error {
 		if err := dashboard.ValidateLoopbackAddr(mcpOpts.addr); err != nil {
 			return err
 		}
+		token, generated, err := mcpHTTPToken(mcpOpts.tokenEnv, os.Getenv)
+		if err != nil {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "Beacon MCP server: http://%s/mcp\n", mcpOpts.addr)
 		fmt.Fprintf(os.Stderr, "Runtime log: %s\n", runtimeLog.EffectiveLogPath)
+		if generated {
+			// Printed once, here, for the person who started the server; never written to a file or
+			// the runtime log. It changes on every run: use --token-env for a stable value.
+			fmt.Fprintf(os.Stderr, "Authorization: Bearer %s\n", token)
+		} else {
+			fmt.Fprintf(os.Stderr, "Authorization: Bearer token from $%s\n", mcpOpts.tokenEnv)
+		}
 		ctx := cmd.Context()
 		httpServer := &http.Server{
 			Addr:              mcpOpts.addr,
-			Handler:           dashboard.RequireLoopbackHost(server.HTTPHandler()),
+			Handler:           mcpHTTPHandler(server, token),
 			ReadHeaderTimeout: 5 * time.Second,
 			BaseContext:       func(_ net.Listener) context.Context { return ctx },
 		}
@@ -93,7 +110,7 @@ func runMCPServe(cmd *cobra.Command, args []string) error {
 			defer cancel()
 			httpServer.Shutdown(shutdownCtx)
 		}()
-		err := httpServer.ListenAndServe()
+		err = httpServer.ListenAndServe()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -101,6 +118,34 @@ func runMCPServe(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("unsupported transport %q", mcpOpts.transport)
 	}
+}
+
+// mcpHTTPHandler is what --transport http serves: loopback Host names only, and a bearer token on
+// /mcp. Loopback keeps other machines out but not other accounts on this one, and every tool reads
+// the serving account's runtime log and approved memory.
+func mcpHTTPHandler(server *mcpserver.Server, token string) http.Handler {
+	return dashboard.RequireLoopbackHost(mcpserver.RequireBearer(token, server.HTTPHandler()))
+}
+
+// mcpHTTPToken returns the bearer token for --transport http: the value of the environment
+// variable --token-env names, or a fresh 256-bit secret for this run (generated true).
+func mcpHTTPToken(envName string, getenv func(string) string) (token string, generated bool, err error) {
+	envName = strings.TrimSpace(envName)
+	if envName == "" {
+		token, err = dashboard.NewToken()
+		if err != nil {
+			return "", false, fmt.Errorf("generate MCP HTTP token: %w", err)
+		}
+		return token, true, nil
+	}
+	token = strings.TrimSpace(getenv(envName))
+	if token == "" {
+		return "", false, fmt.Errorf("--token-env %s: the environment variable is not set or is empty", envName)
+	}
+	if len(token) < mcpserver.MinHTTPTokenLength {
+		return "", false, fmt.Errorf("--token-env %s: the token must be at least %d characters (for example, openssl rand -hex 32)", envName, mcpserver.MinHTTPTokenLength)
+	}
+	return token, false, nil
 }
 
 func runMCPDoctor(cmd *cobra.Command, args []string) error {
@@ -169,7 +214,7 @@ func resolveMCPRuntimeLog() lifecycle.RuntimeLogSource {
 }
 
 func mcpUserMode() bool {
-	return mcpOpts.userMode && !mcpOpts.systemMode
+	return flagsUserMode(mcpOpts.userMode, mcpOpts.systemMode)
 }
 
 func normalizedTransport() string {

@@ -14,12 +14,23 @@ import (
 )
 
 // These tests run the harnesses' own CLIs against the configs `beacon mcp connect` writes, in a
-// temporary home, and skip any CLI that is not installed. They are how the entry shapes were
-// verified: each harness must list beacon-managed at the connected URL, and where the CLI connects
-// while listing, a token-env config must make it send the token from the environment.
+// temporary home. They are how the entry shapes were verified: each harness must list
+// beacon-managed at the connected URL, and where the CLI connects while listing, a token-env
+// config must make it send the token from the environment.
+//
+// They run only when realCLIsEnv is 1, and then skip any CLI that is not installed. A plain
+// `go test ./...` on a machine with the harnesses installed would otherwise start each of them
+// for up to two minutes, and a CLI that reads a config variable the fixture does not clear would
+// write to the developer's own config.
+
+// realCLIsEnv opts in to the real-CLI tests.
+const realCLIsEnv = "BEACON_E2E_REAL_CLIS"
 
 func realCLI(t *testing.T, name string) string {
 	t.Helper()
+	if os.Getenv(realCLIsEnv) != "1" {
+		t.Skipf("set %s=1 to run the real %s CLI", realCLIsEnv, name)
+	}
 	if testing.Short() {
 		t.Skip("real-CLI tests are skipped in -short mode")
 	}
@@ -89,7 +100,11 @@ func TestMCPConnectEndToEndCodex(t *testing.T) {
 	bin := realCLI(t, "codex")
 	fx := realCLIFixture(t, "codex_cli")
 	// Codex refuses to create helper binaries under a temporary directory unless CODEX_HOME is
-	// set explicitly; it still works, but say where the config lives.
+	// set explicitly; it still works, but say where the config lives. An explicit CODEX_HOME must
+	// already exist, so create it first or connect skips Codex.
+	if err := os.MkdirAll(filepath.Join(fx.home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CODEX_HOME", filepath.Join(fx.home, ".codex"))
 	connectReal(t, fx, "codex", "--token-env", "BEACON_MCP_TOKEN")
 	out, err := runCLI(t, fx.home, bin, "mcp", "list", "--json")
@@ -205,6 +220,57 @@ func TestMCPConnectEndToEndCopilotManualStep(t *testing.T) {
 	}
 	if out, _ := runCLI(t, fx.home, bin, "mcp", "list"); !strings.Contains(out, "beacon-managed") {
 		t.Fatalf("copilot mcp list:\n%s", out)
+	}
+}
+
+// A plain `go test` runs no real CLI: only BEACON_E2E_REAL_CLIS=1 lets realCLI return one. The
+// test binary itself stands in for an installed CLI, since its absolute path is found whatever
+// PATH holds.
+func TestRealCLITestsRunOnlyWhenOptedIn(t *testing.T) {
+	installed, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"", "0", "true", "yes"} {
+		t.Setenv(realCLIsEnv, value)
+		var skipped bool
+		t.Run("value="+value, func(t *testing.T) {
+			defer func() { skipped = t.Skipped() }()
+			realCLI(t, installed)
+			t.Errorf("%s=%q ran a real CLI", realCLIsEnv, value)
+		})
+		if !skipped {
+			t.Errorf("%s=%q: realCLI did not skip", realCLIsEnv, value)
+		}
+	}
+	if testing.Short() {
+		return
+	}
+	t.Setenv(realCLIsEnv, "1")
+	var found string
+	t.Run("value=1", func(t *testing.T) { found = realCLI(t, installed) })
+	if found != installed {
+		t.Errorf("%s=1: realCLI = %q, want the installed CLI %q", realCLIsEnv, found, installed)
+	}
+}
+
+// Every variable that moves a harness's config away from the home directory is cleared, so a real
+// CLI run by these tests, or Beacon's writer, cannot reach the developer's own config through it.
+func TestMCPFixtureClearsEveryHarnessConfigVariable(t *testing.T) {
+	elsewhere := t.TempDir()
+	for _, key := range mcpFixtureUnsetEnv {
+		t.Setenv(key, filepath.Join(elsewhere, key))
+	}
+	newMCPFixture(t)
+	for _, key := range mcpFixtureUnsetEnv {
+		if value, set := os.LookupEnv(key); set {
+			t.Errorf("%s is still set to %q", key, value)
+		}
+	}
+	for _, key := range []string{"GEMINI_CLI_HOME", "COPILOT_HOME", "HERMES_HOME", "XDG_DATA_HOME"} {
+		if !containsString(mcpFixtureUnsetEnv, key) {
+			t.Errorf("the fixture does not clear %s", key)
+		}
 	}
 }
 

@@ -9,13 +9,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
-func TestBaselineRulePathUsesEmbedFSSeparator(t *testing.T) {
-	got := baselineRulePath("example.rule.yaml")
-	if got != "baseline/example.rule.yaml" {
-		t.Fatalf("embedded FS paths must use forward slashes, got %q", got)
-	}
-}
-
 const aRule = `
 id: %ID%
 version: 1
@@ -107,7 +100,7 @@ func TestLoadActiveStoreOverridesBaselineByID(t *testing.T) {
 		t.Fatalf("IsBaselineID disagrees with Baseline()")
 	}
 	store := t.TempDir()
-	if err := os.WriteFile(filepath.Join(store, id+RuleFileSuffix), []byte(ruleWithID(id)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(store, id+threatrules.RuleFileSuffix), []byte(ruleWithID(id)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := LoadActive(store, "")
@@ -172,7 +165,7 @@ func TestInstallRejectsInvalidRule(t *testing.T) {
 		t.Fatal("expected install to reject an invalid rule")
 	}
 	// Nothing should have been written.
-	if HasRuleFiles(store) {
+	if storeFiles(t, store) != "" {
 		t.Fatal("invalid rule must not be written to the store")
 	}
 }
@@ -191,7 +184,7 @@ func TestInstallRejectsFailingFixture(t *testing.T) {
 	if _, err := InstallFiles(store, src, false); err == nil {
 		t.Fatal("expected install to reject a rule with a failing fixture")
 	}
-	if HasRuleFiles(store) {
+	if storeFiles(t, store) != "" {
 		t.Fatal("rule with a failing fixture must not be written to the store")
 	}
 }
@@ -223,7 +216,7 @@ func TestInstallRollsBackWhenLaterWriteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	blockedDest := filepath.Join(store, "b-rule"+RuleFileSuffix)
+	blockedDest := filepath.Join(store, "b-rule"+threatrules.RuleFileSuffix)
 	if err := os.Mkdir(blockedDest, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +224,7 @@ func TestInstallRollsBackWhenLaterWriteFails(t *testing.T) {
 	if _, err := InstallFiles(store, srcDir, false); err == nil {
 		t.Fatal("expected install to fail on blocked destination")
 	}
-	if _, err := os.Stat(filepath.Join(store, "a-rule"+RuleFileSuffix)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(store, "a-rule"+threatrules.RuleFileSuffix)); !os.IsNotExist(err) {
 		t.Fatalf("first rule should have been rolled back, stat err=%v", err)
 	}
 	if info, err := os.Stat(blockedDest); err != nil || !info.IsDir() {
@@ -259,7 +252,7 @@ func TestForceInstallRestoresOverwrittenRuleWhenLaterWriteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	blockedDest := filepath.Join(store, "b-rule"+RuleFileSuffix)
+	blockedDest := filepath.Join(store, "b-rule"+threatrules.RuleFileSuffix)
 	if err := os.Mkdir(blockedDest, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +260,7 @@ func TestForceInstallRestoresOverwrittenRuleWhenLaterWriteFails(t *testing.T) {
 	if _, err := InstallFiles(store, srcDir, true); err == nil {
 		t.Fatal("expected force install to fail on blocked destination")
 	}
-	got, err := os.ReadFile(filepath.Join(store, "a-rule"+RuleFileSuffix))
+	got, err := os.ReadFile(filepath.Join(store, "a-rule"+threatrules.RuleFileSuffix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +323,7 @@ func srcOf(l []LoadedRule) []Source {
 // version might add, which a strict decode alone would report as unknown.
 const futureRule = `
 id: future-rule
-spec: threat-rules/v1.9
+spec: threat-rules/v2.9
 version: 1
 title: T
 severity: low
@@ -360,7 +353,7 @@ func TestInstallFilesSkippingLeavesNewerSpecOut(t *testing.T) {
 	if _, err := InstallFiles(store, src, false); err == nil || !strings.Contains(err.Error(), "upgrade Beacon") {
 		t.Fatalf("strict InstallFiles want the unsupported-spec error, got %v", err)
 	}
-	if HasRuleFiles(store) {
+	if storeFiles(t, store) != "" {
 		t.Fatal("strict InstallFiles must not write anything when it fails")
 	}
 
@@ -374,7 +367,7 @@ func TestInstallFilesSkippingLeavesNewerSpecOut(t *testing.T) {
 	if len(skipped) != 1 || skipped[0].Err.RuleID != "future-rule" {
 		t.Fatalf("want future-rule skipped, got %+v", skipped)
 	}
-	if _, err := os.Stat(filepath.Join(store, "future-rule"+RuleFileSuffix)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(store, "future-rule"+threatrules.RuleFileSuffix)); !os.IsNotExist(err) {
 		t.Fatalf("skipped rule must not land in the store (stat err %v)", err)
 	}
 }
@@ -387,7 +380,7 @@ func TestLoadActiveSkippingRunsTheRestOfTheStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store, "future-rule.rule.yaml"), []byte(futureRule), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	loaded, skipped, err := LoadActiveSkipping(store, "")
+	loaded, skipped, invalid, err := LoadActiveSkipping(store, "")
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -395,10 +388,72 @@ func TestLoadActiveSkippingRunsTheRestOfTheStore(t *testing.T) {
 	if len(fromStore) != 1 || fromStore[0].ID != "current-rule" {
 		t.Fatalf("want only current-rule from the store, got %d store rules", len(fromStore))
 	}
-	if len(skipped) != 1 || skipped[0].Err.RuleID != "future-rule" {
+	if len(skipped) != 1 || skipped[0].Err.RuleID != "future-rule" || len(invalid) != 0 {
 		t.Fatalf("want future-rule skipped, got %+v", skipped)
 	}
 	if _, err := LoadActive(store, ""); err == nil {
 		t.Fatal("strict LoadActive want an error for the newer-spec rule")
 	}
+}
+
+// Two files in the store that name one id (copied in by hand) are one rule: the first by path is
+// the copy that runs, the other is set aside, and `rules add --force` and `rules remove` act on
+// the copy that runs, so the new version is what runs after a forced add, whether or not that
+// copy loaded before.
+func TestADuplicateRuleIDIsTheCopyTheStoreRuns(t *testing.T) {
+	titled := func(title string) string { return strings.Replace(ruleWithID("dup"), "title: T", "title: "+title, 1) }
+	runs := func(t *testing.T, store string) (title string, invalid []threatrules.InvalidRule) {
+		t.Helper()
+		loaded, _, invalid, err := LoadActiveSkipping(store, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range bySource(loaded, SourceStore) {
+			if r.ID == "dup" {
+				title = r.Title
+			}
+		}
+		return title, invalid
+	}
+	for name, first := range map[string]string{"loads": titled("first"), "does not load": "id: dup\nversion: 1\n"} {
+		t.Run(name, func(t *testing.T) {
+			store := t.TempDir()
+			for file, body := range map[string]string{"a.rule.yaml": first, "b.rule.yaml": titled("second")} {
+				if err := os.WriteFile(filepath.Join(store, file), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			title, invalid := runs(t, store)
+			if want := map[bool]string{true: "first", false: ""}[name == "loads"]; title != want {
+				t.Fatalf("the store runs %q of dup, want %q", title, want)
+			}
+			if !slicesContainsPath(invalid, "b.rule.yaml") {
+				t.Fatalf("the later copy was not set aside: %v", invalid)
+			}
+
+			src := filepath.Join(t.TempDir(), "dup.rule.yaml")
+			if err := os.WriteFile(src, []byte(titled("replaced")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			installed, err := InstallFiles(store, src, true)
+			if err != nil || len(installed) != 1 || filepath.Base(installed[0].Path) != "a.rule.yaml" {
+				t.Fatalf("add --force = %+v, %v; want a.rule.yaml replaced", installed, err)
+			}
+			if title, _ := runs(t, store); title != "replaced" {
+				t.Fatalf("after add --force the store runs %q of dup", title)
+			}
+			if removed, err := Remove(store, "dup"); err != nil || filepath.Base(removed) != "a.rule.yaml" {
+				t.Fatalf("remove = %s, %v; want the copy that ran", removed, err)
+			}
+		})
+	}
+}
+
+func slicesContainsPath(invalid []threatrules.InvalidRule, base string) bool {
+	for _, r := range invalid {
+		if filepath.Base(r.Path) == base {
+			return true
+		}
+	}
+	return false
 }

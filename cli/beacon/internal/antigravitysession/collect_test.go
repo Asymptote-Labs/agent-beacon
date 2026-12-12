@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,17 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync/sessionsynctest"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
+
+// Orca's userData, where DefaultBrainDirs looks for agy slots, follows XDG_CONFIG_HOME on Linux, so
+// it is cleared: every default brain directory lands under the home a test sets, never in a
+// developer's real Orca data.
+func TestMain(m *testing.M) {
+	_ = os.Unsetenv("XDG_CONFIG_HOME")
+	os.Exit(m.Run())
+}
 
 const fixtureConversation = "11111111-2222-4333-8444-555555555555"
 
@@ -63,7 +73,7 @@ func newFixture(t *testing.T) fixture {
 }
 
 func (f fixture) options() CollectOptions {
-	return CollectOptions{BrainDir: f.brainDir, StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true}
+	return CollectOptions{Options: sessionsync.Options{StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true}, BrainDir: f.brainDir}
 }
 
 func (f fixture) transcript(id, name string) string {
@@ -102,6 +112,180 @@ func (f fixture) writeSummaries(t *testing.T, rows map[string]string) {
 			id, "Probe", uris, "default-cli-project", "99999999-0000-4000-8000-000000000000", 1, []byte{0x0a, 0x01}); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func onePrompt(text string) []string {
+	content, _ := json.Marshal("<USER_REQUEST>\n" + text + "\n</USER_REQUEST>")
+	return []string{`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-05-01T10:00:00Z","content":` + string(content) + `}`}
+}
+
+func TestCollectOnceFindsConversationsUnderTheAlternateDefaultBrainDir(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	brainDir := filepath.Join(home, ".gemini", "antigravity", "brain")
+	f := fixture{brainDir: brainDir, statePath: filepath.Join(home, "state.json"), logPath: filepath.Join(home, "runtime.jsonl")}
+	f.writeConversation(t, "alternate-only", fullTranscriptName, onePrompt("alternate"))
+
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Sessions != 1 || summary.SessionsChanged != 1 {
+		t.Fatalf("summary = %+v, want the alternate conversation collected", summary)
+	}
+}
+
+// A conversation in both brain directories is read once, always from the first directory, even
+// when the other copy is newer or the only full one: the collector's cursor is keyed by conversation
+// id, so the copy it reads must not change from one sweep to the next.
+func TestDefaultStoresMergeConversationsAndReadADuplicateFromTheFirstDir(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	dirs := DefaultBrainDirs()
+	statePath, logPath := filepath.Join(home, "state.json"), filepath.Join(home, "runtime.jsonl")
+	first := fixture{brainDir: dirs[0], statePath: statePath, logPath: logPath}
+	second := fixture{brainDir: dirs[1], statePath: statePath, logPath: logPath}
+	first.writeConversation(t, "first-only", fullTranscriptName, onePrompt("first"))
+	firstCopy := first.writeConversation(t, "duplicate", transcriptName, onePrompt("first copy"))
+	second.writeConversation(t, "second-only", fullTranscriptName, onePrompt("second"))
+	secondCopy := second.writeConversation(t, "duplicate", fullTranscriptName, onePrompt("second copy"))
+	second.writeSummaries(t, map[string]string{"duplicate": `["file:///work/from-second"]`})
+	old := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(firstCopy, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(secondCopy, old.Add(time.Hour), old.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	refs, err := NewStores("").List()
+	if err != nil || len(refs) != 3 {
+		t.Fatalf("List() = %d refs, %v; want 3", len(refs), err)
+	}
+	for _, ref := range refs {
+		if ref.ID != "duplicate" {
+			continue
+		}
+		if ref.TranscriptPath != firstCopy {
+			t.Fatalf("duplicate transcript = %q, want the first directory's %q", ref.TranscriptPath, firstCopy)
+		}
+		// The first directory has no summaries database, so the second one's row is used.
+		if ref.Summary == nil || ref.Summary.WorkingDirectory != "/work/from-second" {
+			t.Fatalf("duplicate summary = %+v, want the second directory's row", ref.Summary)
+		}
+	}
+
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}})
+	if err != nil || summary.Sessions != 3 {
+		t.Fatalf("CollectOnce() = %+v, %v; want 3 conversations", summary, err)
+	}
+	prompts := map[string][]string{}
+	for _, event := range readLog(t, logPath) {
+		if event.Event.Action == "prompt.submitted" {
+			prompts[event.Session.ID] = append(prompts[event.Session.ID], event.Prompt.Text)
+		}
+	}
+	if got := prompts["duplicate"]; len(got) != 1 || got[0] != "first copy" {
+		t.Fatalf("duplicate prompts = %v, want only the first directory's copy", got)
+	}
+	for _, id := range []string{"first-only", "second-only"} {
+		if len(prompts[id]) != 1 {
+			t.Fatalf("prompts[%s] = %v, want one", id, prompts[id])
+		}
+	}
+}
+
+func TestDefaultStoresReadEachBrainDirsOwnSummariesDatabase(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	dirs := DefaultBrainDirs()
+	first := fixture{brainDir: dirs[0]}
+	second := fixture{brainDir: dirs[1]}
+	first.writeConversation(t, "first", fullTranscriptName, onePrompt("first"))
+	second.writeConversation(t, "second", fullTranscriptName, onePrompt("second"))
+	first.writeSummaries(t, map[string]string{"first": `["file:///work/first"]`})
+	second.writeSummaries(t, map[string]string{"second": `["file:///work/second"]`})
+
+	refs, err := NewStores("").List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workdirs := map[string]string{}
+	for _, ref := range refs {
+		if ref.Summary != nil {
+			workdirs[ref.ID] = ref.Summary.WorkingDirectory
+		}
+	}
+	if workdirs["first"] != "/work/first" || workdirs["second"] != "/work/second" {
+		t.Fatalf("working directories = %v", workdirs)
+	}
+}
+
+// Orca's native chat runs each agy conversation in a slot of its own under Orca's userData (or
+// under ~/.gemini/sessions on Windows across drives). A slot's conversation is read with the slot's
+// own summaries, and one the CLI's directory also holds is still read from the CLI's directory.
+func TestDefaultStoresReadOrcaAgySlots(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	userData := filepath.Join(home, ".config", "orca")
+	switch runtime.GOOS {
+	case "darwin":
+		userData = filepath.Join(home, "Library", "Application Support", "orca")
+	case "windows":
+		userData = filepath.Join(home, "AppData", "Roaming", "orca")
+	}
+	defaults := DefaultBrainDirs()
+	cli := fixture{brainDir: defaults[0]}
+	slot := fixture{brainDir: filepath.Join(userData, "agy-sessions", "slot-a", "brain")}
+	crossDrive := fixture{brainDir: filepath.Join(home, ".gemini", "sessions", "slot-b", "brain")}
+	cliCopy := cli.writeConversation(t, "duplicate", fullTranscriptName, onePrompt("cli copy"))
+	slot.writeConversation(t, "duplicate", fullTranscriptName, onePrompt("slot copy"))
+	slot.writeConversation(t, "orca-chat", fullTranscriptName, onePrompt("from orca"))
+	slot.writeSummaries(t, map[string]string{"orca-chat": `["file:///work/orca"]`})
+	crossDrive.writeConversation(t, "cross-drive", fullTranscriptName, onePrompt("cross drive"))
+	// A slot agy has not written a conversation to yet has no brain directory and is not listed.
+	if err := os.MkdirAll(filepath.Join(userData, "agy-sessions", "slot-new", "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{defaults[0], defaults[1], slot.brainDir, crossDrive.brainDir}
+	if got := NewStores("").Dirs(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("Dirs() = %v, want %v", got, want)
+	}
+	refs, err := NewStores("").List()
+	if err != nil || len(refs) != 3 {
+		t.Fatalf("List() = %d refs, %v; want 3", len(refs), err)
+	}
+	byID := map[string]SessionRef{}
+	for _, ref := range refs {
+		byID[ref.ID] = ref
+	}
+	if got := byID["duplicate"].TranscriptPath; got != cliCopy {
+		t.Fatalf("duplicate transcript = %q, want the CLI directory's %q", got, cliCopy)
+	}
+	if summary := byID["orca-chat"].Summary; summary == nil || summary.WorkingDirectory != "/work/orca" {
+		t.Fatalf("orca-chat summary = %+v, want the slot's row", summary)
+	}
+	if _, ok := byID["cross-drive"]; !ok {
+		t.Fatalf("refs = %+v, want the cross-drive slot's conversation", refs)
+	}
+}
+
+func TestExplicitBrainDirReadsOnlyThatDirectory(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	dirs := DefaultBrainDirs()
+	first := fixture{brainDir: dirs[0]}
+	second := fixture{brainDir: dirs[1]}
+	first.writeConversation(t, "first", fullTranscriptName, onePrompt("first"))
+	second.writeConversation(t, "second", fullTranscriptName, onePrompt("second"))
+
+	stores := NewStores(second.brainDir)
+	refs, err := stores.List()
+	if err != nil || len(refs) != 1 || refs[0].ID != "second" {
+		t.Fatalf("explicit List() = %+v, %v", refs, err)
+	}
+	if dirs := stores.Dirs(); len(dirs) != 1 || dirs[0] != second.brainDir {
+		t.Fatalf("explicit dirs = %v", dirs)
 	}
 }
 
@@ -498,7 +682,7 @@ func TestLiveCoverageBackfillsThePromptsTheHooksDidNotRecord(t *testing.T) {
 	opts := f.options()
 	opts.LiveCoverage = sessionsync.LiveCoverage{
 		From:    map[string]time.Time{fixtureConversation: time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)},
-		Prompts: map[string]map[string]bool{fixtureConversation: {asymptoteobserve.RetainedContent("Run: cat notes.txt", 0).Hash: true}},
+		Prompts: map[string]map[string]bool{fixtureConversation: {asymptoteobserve.ContentMarker("Run: cat notes.txt").Hash: true}},
 	}
 
 	summary, err := CollectOnce(opts)
@@ -541,7 +725,7 @@ func TestPrintShowsEveryEventAndLeavesTheConversationForSync(t *testing.T) {
 	f := newFixture(t)
 	f.writeConversation(t, fixtureConversation, fullTranscriptName, fixtureSteps)
 	var printed strings.Builder
-	summary, err := CollectOnce(CollectOptions{BrainDir: f.brainDir, Print: true, Out: &printed})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{Print: true, Out: &printed}, BrainDir: f.brainDir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +809,7 @@ func TestGenericStepsPairWithCallsInOrder(t *testing.T) {
 	if read.Event.Action != "file.read" || read.File.Path != "/w/a.go" || read.File.Operation != "read" || read.GenAI.Tool.Call.Result != "package a" {
 		t.Fatalf("read = %+v %+v", read.Event, read.File)
 	}
-	if write.Event.Action != "file.modified" || write.File.Path != "/w/b.go" || write.File.Operation != "write" {
+	if write.Event.Action != "file.created" || write.File.Path != "/w/b.go" || write.File.Operation != "create" {
 		t.Fatalf("write = %+v %+v", write.Event, write.File)
 	}
 	if mcp.Event.Action != "mcp.tool_invoked" || mcp.MCP == nil || mcp.MCP.Tool != "mcp_github_search" {
@@ -638,7 +822,7 @@ func TestCollectOnceKeepsWhatItWritesAcrossTheRotationWindow(t *testing.T) {
 	for i := range 60 {
 		f.writeConversation(t, fmt.Sprintf("conversation-%03d", i), fullTranscriptName, fixtureSteps)
 	}
-	opts := CollectOptions{BrainDir: f.brainDir, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, BrainDir: f.brainDir}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)

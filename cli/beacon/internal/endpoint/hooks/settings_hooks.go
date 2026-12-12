@@ -26,7 +26,11 @@ type settingsHookGroup struct {
 type settingsHookRef struct {
 	Type    string `json:"type,omitempty"`
 	Command string `json:"command"`
-	Timeout int    `json:"timeout,omitempty"`
+	// Timeout is a number, not an integer: Claude Code's settings schema allows any number of
+	// seconds above zero, so a user's own hook can say `"timeout": 2.5`. As an int, that one hook
+	// made every read of the file fail, and install, status and uninstall with it. Beacon's own
+	// timeouts are whole numbers and encode as they always have (`30`, not `30.0`).
+	Timeout float64 `json:"timeout,omitempty"`
 	// Shell names the interpreter the runtime should parse Command with, for runtimes that let a
 	// hook say. Omitted by default, so the runtimes that do not expose the field are unaffected.
 	//
@@ -36,8 +40,30 @@ type settingsHookRef struct {
 	// picks the matching one.
 	Shell      string `json:"shell,omitempty"`
 	ShowOutput *bool  `json:"show_output,omitempty"`
+	// IncludeMCPMetadata is Augment Auggie's opt-in for an MCP call's server and tool names
+	// (`mcp_metadata`) on its PreToolUse and PostToolUse payloads. Omitted by default, so no other
+	// runtime's entries change.
+	//
+	// The key lives in a namespace users write too, and a JS loader that tests truthiness accepts
+	// `"true"` or `1` there, so a value that is not a JSON boolean reads as unset instead of failing
+	// every read of the file -- the failure Timeout's type once caused. Such a value is unchanged
+	// on read, so preserveUnmodelledJSON writes the user's own bytes back.
+	IncludeMCPMetadata lenientBool `json:"includeMCPMetadata,omitempty"`
 
 	raw json.RawMessage
+}
+
+// lenientBool decodes a JSON boolean and reads any other value as false, without an error.
+type lenientBool bool
+
+func (b *lenientBool) UnmarshalJSON(data []byte) error {
+	var value bool
+	if err := json.Unmarshal(data, &value); err != nil {
+		*b = false
+		return nil
+	}
+	*b = lenientBool(value)
+	return nil
 }
 
 // The alias types have the same fields and no methods, so the custom methods below can use the
