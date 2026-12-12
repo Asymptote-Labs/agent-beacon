@@ -15,8 +15,8 @@ const (
 	maxInjectedTitle    = 160
 	maxInjectedWhen     = 200
 
-	injectFetch  = "Before acting on one, read its full text with the Beacon MCP tool get_memory or `beacon memory show <id>`.\n"
-	injectMore   = "This project has more approved memories: find them with search_memory or `beacon memory list -q <words>`.\n"
+	injectFetch = "Before acting on one, read its full text with the Beacon MCP tool get_memory or `beacon memory show <id>`.\n"
+	injectMore  = "This project has more approved memories: find them with search_memory or `beacon memory list -q <words>`.\n"
 )
 
 // SessionStartBlock is the text the SessionStart hook adds to a new session's context: one line for
