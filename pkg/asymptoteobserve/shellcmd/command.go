@@ -271,6 +271,15 @@ func (c Command) Name() string {
 	return c.unwrapped.name
 }
 
+// ProgramIndex is the index in Argv of the unwrapped command's program name. It is -1 when the
+// wrappers do not run a command here, or the command name is absent or unknown.
+func (c Command) ProgramIndex() int {
+	if c.unwrapped.how != ran || c.unwrapped.name == "" || c.unwrapped.at >= len(c.Argv) {
+		return -1
+	}
+	return c.unwrapped.at
+}
+
 // ArgsText returns the words after the unwrapped command's name as text, one word per line, so
 // that one regular expression can ask for whole words that follow each other: "auth\ntoken" for
 // `sudo gh auth token`. A word whose value is unknown is an empty line, and a newline inside a

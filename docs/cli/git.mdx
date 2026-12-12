@@ -15,6 +15,7 @@ beacon git link [<commit>] [flags]
 beacon git notes [<revision>] [flags]
 beacon git notes push [<remote>] [flags]
 beacon git notes fetch [<remote>] [flags]
+beacon git verify [<range>] [flags]
 beacon git pr-summary [<base>..<head>] [flags]
 ```
 
@@ -216,6 +217,101 @@ spend information.
 | `--no-cost` | Hide the cost and token column in text output |
 | `-C`, `--cwd <dir>` | Repository to operate on |
 | `--json` | Print commits and their links (with `url` when present), plus `cost_usd`, `cost_source`, `tokens` and `unpriced_tokens`, as JSON |
+
+## Verify
+
+`beacon git verify [<range>]` checks the recorded work in each agent session linked to the
+range's commits. It reports what the agent ran; it never runs tests. Commits without a Beacon
+session link are `not_judged` in JSON and omitted from terminal output, so human-written commits
+are not judged.
+
+```bash
+beacon git verify origin/main..HEAD
+beacon git verify --strict
+beacon git verify --strict=unverified --json
+```
+
+Without a range, Beacon uses the current branch's upstream through `HEAD`. If the branch has no
+upstream, it uses the merge base of `HEAD` and `origin`'s default branch (falling back to the
+configured default branch, `main`, or `master`) through `HEAD`.
+
+An explicit range must contain `..` (including `...`) or end in `^!`. Other single-revision
+expressions such as `HEAD`, `HEAD^`, `HEAD~2^`, and `HEAD^@` are rejected because they could walk
+an unintended history. Use a bounded expression such as `origin/main..HEAD`, `HEAD^..HEAD`, or
+`HEAD^!`.
+
+Beacon recognizes these parsed commands by default:
+
+- `go test`, `go vet`
+- `npm test`, `npm run test`, `npm run check`, `npm run lint`
+- `pnpm test`, `yarn test`, `bun test`
+- `pytest`, `python -m pytest`
+- `cargo test`, `cargo check`, `cargo clippy`
+- `make test`, `make check`
+- `mvn test`, `gradle test`, `dotnet test`
+- `rspec`, `bundle exec rspec`, `phpunit`
+
+Detection uses the command words produced by Beacon's shell parser, not a regular expression over
+the raw command line. Quoted text such as `echo "go test ./..."` therefore does not count. Add
+repository-specific commands with a comma-separated local git config value:
+
+```bash
+git config --local beacon.testCommands 'just verify*,task check'
+```
+
+Each glob is matched against the normalized parsed command words joined with one space. `*`
+matches any run of characters (including `/`) and `?` matches one character. The config is local
+to the clone and can be given more than once with `git config --add`. If an expansion, glob, or
+empty argument has no known parsed value, default detection still uses the known program and
+subcommand, while custom-glob matching skips that command conservatively.
+
+For each linked session, Beacon finds its last recorded write to a file changed by the commit,
+then considers test commands recorded after that write whose working directory is the repository
+root or a directory below it. When that write is a shell line's, a test later in the same line
+counts too (`sed -i ... main.go && go test ./...`); one before the write does not. Writes and tests after the commit's committer time are ignored, so
+later work in the same session cannot change an earlier commit's verdict. Committer time has
+one-second precision, so events within that second still count. A write by the same command line
+that ran `git commit` (for example `sed -i ... && git commit -am fix`) counts even though it is
+recorded once the line finishes, so the commit is unverified rather than passed on an earlier test.
+Failed shell calls that a runtime records as `tool.failed` count as test runs too. Beacon uses committer
+time—not author time—because an amend, rebase, or cherry-pick can preserve an older author time
+even though the resulting commit legitimately includes later work.
+
+A command run outside the repository does not count. A single literal relative directory such as
+`cd pkg` is resolved from the event's working directory; an unknown target such as `cd "$DIR"`
+does not count. When a runtime reports a pathless write later than the last path-bearing write to
+a changed file, Beacon conservatively uses that pathless write as the baseline and identifies the
+fallback in text and JSON. Beacon's own `session.commit_linked`, `session.shared`, and
+`session.share_requested` bookkeeping events never count as edits.
+
+Beacon uses a recorded line's exit code only when the matched test is last, is not piped,
+backgrounded, or negated with `!`, and every earlier command is joined with `&&` only. For an
+all-`&&` chain such as `cd pkg && go test ./...`, exit code 0 is attributable because every command
+ran and the test passed. A non-zero exit is ambiguous because an earlier command may have stopped
+the chain before the test ran, so it is unverified. A test that is the only command is attributable
+for either exit 0 or non-zero. Lines using `||`, `;`, a pipeline, backgrounding, or negation are
+unverified. A line that is only a shell running one script, such as Codex's
+`/bin/bash -lc 'go test ./...'`, is judged by the same rules applied to the script.
+
+The verdicts are:
+
+- `✓ pass`: the last test command after the last edit reported exit code 0.
+- `✗ fail`: the last test command after the last edit reported a non-zero exit code, or the runtime
+  reported that test call failed when it was the only command on the line.
+- `! unverified`: no test command followed the last edit, the linked session is unavailable
+  locally, the runtime did not record an exit code, or the line's exit code cannot be attributed
+  to the test command. Missing exit codes are reported as `exit code not reported`; Beacon never
+  guesses.
+
+The default command always exits 0 after printing the report. `--strict` exits 1 when any linked
+commit fails; `--strict=true` is an alias. `--strict=unverified` (with `=`) exits 1 for a failure
+or an unverified linked commit. Text output always ends with one summary line such as
+`3 passed, 1 failed, 2 unverified, 4 not judged`; when no commit has a linked agent session it
+prints `no linked agent commits in <range>`. `--json`
+emits the stable `beacon.git.verify/v1` schema: top-level `schema`, `range`, `commits`, and
+`summary`; every commit has `sha`, a control-character-free one-line `subject`, `status`, and a
+`sessions` array; every session has `harness`, `id`, `status`, `reason`, `last_write_at`,
+`fallback_write`, and `test` (`null`, or an object with parsed `words`, `exit_code`, and `at`).
 
 ## PR summaries
 

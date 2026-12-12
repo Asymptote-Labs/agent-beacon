@@ -487,6 +487,46 @@ func TestCompoundStages(t *testing.T) {
 	}
 }
 
+func TestProgramIndexUsesResolvedWrapperPosition(t *testing.T) {
+	commands := Read("sudo -u go go test ./...").Commands
+	if len(commands) != 1 {
+		t.Fatalf("commands = %d", len(commands))
+	}
+	if got := commands[0].ProgramIndex(); got != 3 {
+		t.Fatalf("ProgramIndex = %d, want 3", got)
+	}
+}
+
+func TestRelativeDirIsSeparateFromDir(t *testing.T) {
+	line := Read("cd subdir && go test ./...")
+	if len(line.Commands) != 2 {
+		t.Fatalf("commands = %d", len(line.Commands))
+	}
+	if got := line.Commands[1].Dir; got != "" {
+		t.Fatalf("Dir = %q, want empty", got)
+	}
+	if got, ok := line.RelativeDir(1); !ok || got != "subdir" {
+		t.Fatalf("RelativeDir = %q, %v; want subdir, true", got, ok)
+	}
+
+	unknown := Read(`cd "$UNKNOWN" && go test ./...`)
+	if got, ok := unknown.RelativeDir(1); ok || got != "" {
+		t.Fatalf("unknown RelativeDir = %q, %v; want empty, false", got, ok)
+	}
+
+	for _, windows := range []string{`cd C:/other && go test ./...`, `cd 'sub\dir' && go test ./...`} {
+		if got, ok := Read(windows).RelativeDir(1); ok {
+			t.Fatalf("%s: RelativeDir = %q, want declined", windows, got)
+		}
+	}
+
+	isolated := Read("(cd web && npm ci) && go test ./...")
+	last := isolated.Commands[len(isolated.Commands)-1]
+	if !last.AfterCD || last.DirChanged() {
+		t.Fatalf("isolated cd: AfterCD = %v, DirChanged = %v; want true, false", last.AfterCD, last.DirChanged())
+	}
+}
+
 func TestWords(t *testing.T) {
 	commands, err := Parse(`rm {a,b}.txt ~/x 'q t' "d $v" C:\Tools\x.exe file\ two *.log ` +
 		`"$HOME/.aws/credentials" ~/.ssh/{id_rsa,id_*} $(pwd)/.env '$lit' $'a\tb' "a\"b"`)
