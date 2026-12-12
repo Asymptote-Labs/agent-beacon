@@ -62,7 +62,8 @@ func readStdinJSON() (map[string]interface{}, error) {
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
 		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
-		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok(input) && grokRecordsThisHook(hookCommand)
+		duplicateGrokRun = declaredPlatform != "grok" && (runsUnderGrok(input) || declaredPlatform == "cursor" && grokRunsCursorEntry(input)) &&
+			grokRecordsThisHook(hookCommand)
 		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
 			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
 		if platformFlag == "claude" {

@@ -369,3 +369,61 @@ func TestGrokHomeIgnoresRelativePath(t *testing.T) {
 		t.Fatalf("grokHomeDir() = %q, want %q", got, abs)
 	}
 }
+
+// grokCursorEntryPayload is the input Grok Build gives one of Cursor's own preToolUse entries in
+// ~/.cursor/hooks.json, the form Beacon's Cursor hooks take: what Cursor's shell executor sends,
+// with no camelCase copies (Grok Build 2.0.15's hooks guide, "Cursor Hook Compatibility").
+func grokCursorEntryPayload(command string) map[string]interface{} {
+	return map[string]interface{}{
+		"hook_event_name":      "preToolUse",
+		"cursor_version":       "1.0.0",
+		"conversation_id":      "g-cursor-entry",
+		"session_id":           "g-cursor-entry",
+		"generation_id":        "",
+		"workspace_roots":      []interface{}{"/work/grok-project"},
+		"tool_name":            "Shell",
+		"tool_input":           map[string]interface{}{"command": command, "cwd": ""},
+		"tool_use_id":          "call-1",
+		"tool_input_truncated": false,
+		"cwd":                  "",
+		"model":                "",
+	}
+}
+
+// Grok Build runs Beacon's Cursor preToolUse entry when its cursor_hook_entries feature is on,
+// with Cursor's input and no hookEventName. With Beacon's Grok hooks installed, that run is a
+// second record of the call, under cursor, and a second policy question, so it steps aside.
+func TestCursorEntryRunByGrokStepsAsideForBeaconGrokHooks(t *testing.T) {
+	_, grokHome := setupGrokCompatRun(t, "cursor", "pre-tool", "PreToolUse")
+	writeGrokHookFile(t, filepath.Join(grokHome, "hooks"), map[string]string{"PreToolUse": beaconGrokHook("pre-tool")})
+	logPath := os.Getenv("BEACON_ENDPOINT_LOG")
+	runHookWithInput(t, runPreTool, grokCursorEntryPayload("echo hi"))
+	if !duplicateGrokRun {
+		t.Fatal("Grok's run of the Cursor entry was not read as a duplicate of Beacon's Grok hook")
+	}
+	if n := countEndpointEvents(t, logPath); n != 0 {
+		t.Fatalf("Cursor entry run by Grok wrote %d events, want 0", n)
+	}
+}
+
+// Without Beacon's Grok hooks, or outside Grok, the Cursor entry's run is the only record and
+// keeps it.
+func TestGrokRunsCursorEntryNeedsGroksEventAndCursorsShape(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env   string
+		input map[string]interface{}
+		want  bool
+	}{
+		"grok runs the entry":           {"pre_tool_use", grokCursorEntryPayload("echo hi"), true},
+		"cursor runs the entry":         {"", grokCursorEntryPayload("echo hi"), false},
+		"another grok event":            {"post_tool_use", grokCursorEntryPayload("echo hi"), false},
+		"grok's own payload shape":      {"pre_tool_use", grokPayload("PreToolUse", "g", nil), false},
+		"cursor payload for other step": {"pre_tool_use", map[string]interface{}{"hook_event_name": "beforeShellExecution"}, false},
+		"nil payload":                   {"pre_tool_use", nil, false},
+	} {
+		t.Setenv("GROK_HOOK_EVENT", tc.env)
+		if got := grokRunsCursorEntry(tc.input); got != tc.want {
+			t.Errorf("%s: grokRunsCursorEntry = %v, want %v", name, got, tc.want)
+		}
+	}
+}

@@ -39,6 +39,29 @@ func runsUnderGrok(input map[string]interface{}) bool {
 	return strings.TrimSpace(payloadEvent) == event
 }
 
+// grokRunsCursorEntry reports whether this run of Beacon's Cursor hook is Grok Build running it as
+// one of Cursor's own entries in ~/.cursor/hooks.json, which is how Beacon writes its Cursor hooks.
+//
+// Grok runs such entries only under preToolUse, only for its shell tool, and only while its
+// `cursor_hook_entries` feature is on (off by default; Grok Build 2.0.15's hooks guide). It gives an
+// entry the input Cursor's own shell executor sends, `hook_event_name` "preToolUse" and no camelCase
+// copies, so runsUnderGrok's payload witness is never there. Grok's runner still sets
+// GROK_HOOK_EVENT on the entry's process. The payload cannot tell this run from Cursor's own, since
+// Grok sends Cursor's shape on purpose, so the witnesses are that the payload is Cursor's spelling
+// of the event GROK_HOOK_EVENT names, which is the one event Grok runs entries for. The
+// environment is the stronger half here than for the Claude Code hook: Cursor's hooks.json gives an
+// entry no `env`, so no project setting reaches the environment Cursor starts this hook with.
+func grokRunsCursorEntry(input map[string]interface{}) bool {
+	if strings.TrimSpace(os.Getenv("GROK_HOOK_EVENT")) != "pre_tool_use" {
+		return false
+	}
+	if _, camel := input["hookEventName"]; camel {
+		return false
+	}
+	event, _ := input["hook_event_name"].(string)
+	return strings.TrimSpace(event) == "preToolUse"
+}
+
 // grokHomeDir is the Grok Build home whose hooks/ directory holds the user-level hook files:
 // $GROK_HOME when it is an absolute path, else ~/.grok. A relative GROK_HOME would be read against
 // whatever directory the hook runs in, a repository's included, so it is ignored. Tests replace it.
