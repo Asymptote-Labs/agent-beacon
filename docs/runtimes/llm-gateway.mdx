@@ -264,8 +264,17 @@ which the prompt-injection rules read; `gen_ai.input.messages` holds the turn it
 `assistant` role. Its tool calls are not recorded as the commands, reads or MCP calls they ask
 for, because nothing says the model asked for them or that they ran; a call's result in the same
 history is recorded with the call's target, as any result is. Metadata-only retention drops the
-turn's text and calls, as it does a prompt's. A model turn that follows history the caller's
-earlier calls carried is taken to be the reply those calls recorded, and is not recorded again.
+turn's text and calls, as it does a prompt's. A model turn is taken to be a reply only when it
+is one: each reply the gateway records leaves a digest of its text (as one value, however the
+client splits it into parts or messages and whatever whitespace it puts between them) and of each
+tool call (name and arguments, however the client re-encodes them), and a model turn the client
+resends is recorded as the client's unless it matches a reply recorded for that caller. A turn can
+be checked only where the gateway recorded the reply to the request before it, so a turn that
+follows a recorded request whose reply the gateway never recorded is taken as that reply: a
+Portkey call that streams its reply (Portkey never hands it to the gateway), a deployment with no
+reply phase, a reply refused under load, one the gateway saw only part of (cut at `max_body`, or with stream events that did not decode), or one still being analyzed when the next call arrives.
+A reply the gateway recorded but whose records were dropped is recorded as the client's when the
+next call resends it.
 
 An OpenAI Responses request that continues provider-side state (`previous_response_id` or
 `conversation`) carries only input the client sends now, since the provider holds the earlier

@@ -68,7 +68,8 @@ type forwarderFixture struct {
 func newForwarderFixture(t *testing.T) *forwarderFixture {
 	t.Helper()
 	f := &forwarderFixture{dir: filepath.Join(t.TempDir(), "forwarders", "sentinel"), svc: &fakeService{}}
-	oldService, oldFind, oldValidate, oldDir, oldNow := newForwarderService, findVector, validateVector, ForwarderDir, now
+	oldService, oldFind, oldValidate, oldDir, oldNow, oldCheck := newForwarderService, findVector, validateVector, ForwarderDir, now, checkSystemProgram
+	checkSystemProgram = func(bool, string) error { return nil }
 	newForwarderService = func(spec service.ForwarderSpec) forwarderService { f.svc.spec = spec; return f.svc }
 	findVector = func(string) (asymptote.VectorInfo, error) {
 		return asymptote.VectorInfo{Path: "/opt/beacon/bin/vector", Version: "0.56.0"}, nil
@@ -80,7 +81,7 @@ func newForwarderFixture(t *testing.T) *forwarderFixture {
 	ForwarderDir = func() string { return f.dir }
 	now = func() time.Time { return time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC) }
 	t.Cleanup(func() {
-		newForwarderService, findVector, validateVector, ForwarderDir, now = oldService, oldFind, oldValidate, oldDir, oldNow
+		newForwarderService, findVector, validateVector, ForwarderDir, now, checkSystemProgram = oldService, oldFind, oldValidate, oldDir, oldNow, oldCheck
 	})
 	return f
 }
@@ -206,6 +207,38 @@ func TestForwarderInstallRejectedByVectorLeavesTheOldForwarder(t *testing.T) {
 	}
 	if f.svc.loads != 1 || len(f.svc.units) != 1 {
 		t.Fatalf("a rejected install touched the service: loads=%d units=%d", f.svc.loads, len(f.svc.units))
+	}
+}
+
+// A Vector root may not run (one beside a Homebrew beacon) is refused before the running forwarder
+// is stopped or any of its files rewritten, not only when its unit would be written.
+func TestForwarderInstallRefusesAVectorRootMayNotRunBeforeTouchingTheForwarder(t *testing.T) {
+	f := newForwarderFixture(t)
+	if _, err := Install(validInstall()); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, filepath.Join(f.dir, configFileName))
+	beforeSettings := readFile(t, filepath.Join(f.dir, settingsFileName))
+	unloads, loads := f.svc.unloads, f.svc.loads
+	checkSystemProgram = func(_ bool, program string) error {
+		return errors.New(program + " would run as root")
+	}
+	changed := validInstall()
+	changed.DCRImmutableID = "dcr-ffffffffffffffffffffffffffffffff"
+	if _, err := Install(changed); err == nil || !strings.Contains(err.Error(), "would run as root") {
+		t.Fatalf("Install = %v, want the Vector refused", err)
+	}
+	if readFile(t, filepath.Join(f.dir, configFileName)) != before || readFile(t, filepath.Join(f.dir, settingsFileName)) != beforeSettings {
+		t.Fatal("a refused install changed the installed config or settings")
+	}
+	if f.svc.unloads != unloads || f.svc.loads != loads || !f.svc.running {
+		t.Fatalf("a refused install touched the running forwarder: unloads %d->%d loads %d->%d", unloads, f.svc.unloads, loads, f.svc.loads)
+	}
+	if _, err := Reconcile(ReconcileOptions{}); err == nil {
+		t.Fatal("Reconcile must refuse the Vector too")
+	}
+	if f.svc.unloads != unloads || !f.svc.running {
+		t.Fatal("a refused reconcile stopped the forwarder")
 	}
 }
 

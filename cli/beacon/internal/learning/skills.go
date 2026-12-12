@@ -63,35 +63,151 @@ func CandidateMemoryForSkill(store *Store, candidateID string) (asymptoteobserve
 }
 
 // RenderSkill renders an approved memory as a SKILL.md. The renderer lives in
-// pkg/asymptoteobserve so Beacon Cloud MCP produces the same file.
+// pkg/asymptoteobserve so Beacon Cloud MCP produces the same file. A body stored with Windows
+// line endings is rendered with newlines.
 func RenderSkill(candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1) string {
-	return asymptoteobserve.RenderLearningSkill(candidate, memory)
+	return normalizeLineEndings(asymptoteobserve.RenderLearningSkill(candidate, memory))
+}
+
+// SkillInstallOptions controls InstallSkillWithOptions.
+type SkillInstallOptions struct {
+	// Force overwrites an existing generated skill.
+	Force bool
+	// Confirm, when set, is called with the file about to be written and its content, after
+	// every check has passed and before anything is written; an error stops the install.
+	Confirm func(path, content string) error
 }
 
 func InstallSkill(projectPath string, candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1, force bool) (SkillInstallResult, error) {
+	return InstallSkillWithOptions(projectPath, candidate, memory, SkillInstallOptions{Force: force})
+}
+
+// InstallSkillWithOptions writes the memory's SKILL.md under projectPath. The project's own
+// files decide where .agents/skills leads, and a repository is untrusted content: it can commit
+// .agents or .agents/skills as a link to anywhere. So the write is confined to projectPath
+// (os.Root refuses a link that leads out of it), and a link on the skill's own path (the
+// .agents, skills and skill directories, or SKILL.md) is refused outright.
+func InstallSkillWithOptions(projectPath string, candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1, opts SkillInstallOptions) (SkillInstallResult, error) {
 	if strings.TrimSpace(projectPath) == "" {
 		projectPath = asymptoteobserve.FirstNonEmpty(memory.Project.Path, candidate.Project.Path)
 	}
 	if strings.TrimSpace(projectPath) == "" {
 		return SkillInstallResult{}, fmt.Errorf("project path is required to install a skill")
 	}
+	content := RenderSkill(candidate, memory)
+	if err := CheckSkillContent(content); err != nil {
+		return SkillInstallResult{}, err
+	}
 	slug := SkillSlug(memory)
-	path := filepath.Join(projectPath, filepath.FromSlash(asymptoteobserve.LearningSkillPath(slug)))
-	if !force {
-		if _, err := os.Stat(path); err == nil {
-			return SkillInstallResult{}, fmt.Errorf("skill already exists: %s (use --force to overwrite)", path)
-		} else if !os.IsNotExist(err) {
+	rel := filepath.FromSlash(asymptoteobserve.LearningSkillPath(slug))
+	path := filepath.Join(projectPath, rel)
+	// A project directory that does not exist yet is created, as it always was, but only once
+	// the install is confirmed.
+	exists := false
+	if info, err := os.Stat(projectPath); err == nil {
+		if !info.IsDir() {
+			return SkillInstallResult{}, fmt.Errorf("project path is not a directory: %s", projectPath)
+		}
+		root, err := os.OpenRoot(projectPath)
+		if err != nil {
+			return SkillInstallResult{}, err
+		}
+		exists, err = checkSkillPathHasNoLinks(root, projectPath, rel)
+		root.Close()
+		if err != nil {
+			return SkillInstallResult{}, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return SkillInstallResult{}, err
+	}
+	if exists && !opts.Force {
+		return SkillInstallResult{}, fmt.Errorf("skill already exists: %s (use --force to overwrite)", path)
+	}
+	if opts.Confirm != nil {
+		if err := opts.Confirm(path, content); err != nil {
 			return SkillInstallResult{}, err
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(projectPath, 0755); err != nil {
 		return SkillInstallResult{}, err
 	}
-	content := RenderSkill(candidate, memory)
-	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+	root, err := os.OpenRoot(projectPath)
+	if err != nil {
+		return SkillInstallResult{}, err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Dir(rel), 0755); err != nil {
+		return SkillInstallResult{}, err
+	}
+	// Checked again now that the directories exist, in case one appeared as a link meanwhile.
+	if _, err := checkSkillPathHasNoLinks(root, projectPath, rel); err != nil {
+		return SkillInstallResult{}, err
+	}
+	file, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+	if err != nil {
+		return SkillInstallResult{}, err
+	}
+	if _, err := file.WriteString(content); err != nil {
+		file.Close()
+		return SkillInstallResult{}, err
+	}
+	if err := file.Close(); err != nil {
 		return SkillInstallResult{}, err
 	}
 	return SkillInstallResult{Path: path, Slug: slug, Written: true}, nil
+}
+
+// checkSkillPathHasNoLinks refuses a symbolic link (or, for SKILL.md, anything but a regular
+// file) at any component of rel under root, and reports whether SKILL.md exists.
+func checkSkillPathHasNoLinks(root *os.Root, projectPath, rel string) (bool, error) {
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i := range parts {
+		sub := filepath.Join(parts[:i+1]...)
+		info, err := root.Lstat(sub)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return false, fmt.Errorf("refusing to install a skill through the link %s: Beacon writes skills only into the project's own .agents/skills directory", filepath.Join(projectPath, sub))
+		}
+		last := i == len(parts)-1
+		if last && !info.Mode().IsRegular() {
+			return false, fmt.Errorf("refusing to install a skill over %s, which is not a regular file", filepath.Join(projectPath, sub))
+		}
+		if !last && !info.IsDir() {
+			return false, fmt.Errorf("refusing to install a skill under %s, which is not a directory", filepath.Join(projectPath, sub))
+		}
+	}
+	return true, nil
+}
+
+// IsUserWideDir reports whether dir is the home directory or one of its ancestors (such as
+// the filesystem root). A skill installed there is read by every project under it, not by
+// one repository. A memory's project comes from where its trace's session ran, so a session
+// started in the home directory yields one.
+func IsUserWideDir(dir, home string) bool {
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(home) == "" {
+		return false
+	}
+	dir, home = comparablePath(dir), comparablePath(home)
+	if dir == home {
+		return true
+	}
+	rel, err := filepath.Rel(dir, home)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func comparablePath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	return filepath.Clean(path)
 }
 
 func SkillSlug(memory asymptoteobserve.LearningMemoryV1) string {
