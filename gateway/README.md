@@ -92,7 +92,10 @@ id>`, which its reply shares. Every event of the call names the response it cont
 `raw["gateway.previous_response_id"]`, and the reply's events carry its own response id in
 `gen_ai.response.id`, so a reader can put such a chain's turns back together. Such a request's
 new turn is recorded every time: the same short input twice ("yes", "go on") is two turns, never
-a retry.
+a retry. Every input item of such a request is recorded:
+the provider holds the earlier turns, so an item before the model turn it ends with is one the
+client wrote, and is recorded as unrecorded history is (see Events), with a model turn among
+them recorded as input the client sent.
 
 The cost of a turn being its own session: the Responses API does not carry `instructions` or
 `tools` across responses, so the client resends them every turn, and each turn records them again
