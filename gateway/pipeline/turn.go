@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -129,7 +130,14 @@ type deltaInput struct {
 	ttl      time.Duration
 	retries  bool
 	protocol llm.Protocol // the request's, to decode more of it (codec.Expand)
+	// callEnd, when set, is the store key under which the request's end head is kept for its
+	// reply (callEndKey): a reply call that does not carry its request finds it there.
+	callEnd string
 }
+
+// modelRun is a run of model messages in a request's history, [start, end), whose marks are n
+// entries from entry (appendTurnEntries).
+type modelRun struct{ start, end, entry, n int }
 
 // requestDelta computes what a request adds, and the marks it added that say so (claims, nil when
 // it added none). The tail is stateless; system text and tool definitions are resent on every
@@ -200,6 +208,7 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 	// reports are the indexes in entries of the marks saying an element that did not decode was
 	// reported, in order.
 	var reports []int
+	var runs []modelRun
 	if !r.Stateful() && chainable(r) {
 		d.checked = true
 		var err error
@@ -229,7 +238,13 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 						reports = append(reports, len(entries)+1)
 						entries = append(entries, judged, reported)
 					}
-				case m.Role != llm.RoleAssistant:
+				case m.Role == llm.RoleAssistant:
+					run := modelRun{start: i, end: modelRunEnd(r.Messages, i, start), entry: len(entries)}
+					entries = appendTurnEntries(entries, in.scope, in.ttl, r.Messages[run.start:run.end])
+					run.n = len(entries) - run.entry
+					runs = append(runs, run)
+					i = run.end - 1
+				default:
 					entries = append(entries, msgEntry(in.scope, in.ttl, m))
 				}
 			}
@@ -247,6 +262,13 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		headsAt = len(entries)
 		for _, h := range hc.heads[:hc.n] {
 			entries = append(entries, store.Entry{Key: chainKey(h.stable), Value: seenValue, TTL: in.ttl})
+		}
+		if in.callEnd != "" {
+			for _, h := range hc.heads[:hc.n] {
+				if h.at == len(r.Messages) {
+					entries = append(entries, store.Entry{Key: in.callEnd, Value: slices.Clone(h.stable[:]), TTL: in.ttl})
+				}
+			}
 		}
 	}
 	if r.Stateful() {
@@ -311,8 +333,26 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		// what follows it the first time the scope judges it is taken as following unrecorded
 		// history, and after that as following any history the scope recorded, so the model
 		// turns after it are judged once, whether or not its report was written.
-		after, k := !hc.found, region
+		//
+		// A model turn after history the scope recorded is the model's when a reply the scope
+		// recorded said what it holds (appendTurnKeys). One no reply said is a turn the client
+		// wrote, after a "please continue" it sent before as surely as after a turn it never
+		// sent, with one exception: where a request the scope recorded ended (its chain head is
+		// stored) and its reply was not recorded (no repliedEntry: a Portkey stream, no reply
+		// phase, refused under load, still being analyzed), the turn cannot be checked and is
+		// taken as that reply. Taken on trust everywhere, as it once was, a client that had once
+		// sent any user turn could follow it with any model text or call it liked, and nothing
+		// was recorded. The exception needs the request's own chain head, not only its user
+		// turn: a client that re-encodes the history so no head matches has no reply to claim.
+		after, k, next := !hc.found, region, 0
 		judged, reported := false, false
+		type pick struct {
+			i int
+			// check indexes the run whose marks the pick waits on (checks), or is -1.
+			check int
+		}
+		var picks []pick
+		var checks []string
 		for i := hc.from; i < start; i++ {
 			m := &r.Messages[i]
 			switch {
@@ -327,17 +367,59 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 				}
 				after = judged
 			case m.Role == llm.RoleAssistant:
-				if after {
-					d.HistoryAssistant++
-					d.History = append(d.History, *m)
+				run := runs[next]
+				next++
+				unmarked := false
+				for j := k; j < k+run.n; j++ {
+					unmarked = unmarked || isNew(j)
+				}
+				k += run.n
+				i = run.end - 1
+				check := -1
+				if !after {
+					if !unmarked {
+						continue
+					}
+					// A start checkHistory did not fold ends no request it can name: the run
+					// is the client's.
+					if head, ok := hc.stableAt(run.start); ok {
+						check = len(checks) / 2
+						checks = append(checks, chainKey(head), repliedEntry(head, in.ttl).Key)
+					}
+				}
+				for j := run.start; j < run.end; j++ {
+					picks = append(picks, pick{i: j, check: check})
 				}
 			default:
 				after = isNew(k)
 				if after {
-					d.History = append(d.History, *m)
+					picks = append(picks, pick{i: i, check: -1})
 				}
 				k++
 			}
+		}
+		// unchecked[c]: run c starts where a recorded request ended whose reply was not recorded.
+		unchecked := make([]bool, len(checks)/2)
+		if len(checks) > 0 {
+			vals, gerr := in.store.Get(ctx, checks...)
+			for c := range unchecked {
+				// A failed lookup cannot say the reply was recorded: the run is not checked,
+				// as a failed lookup records no more than a working one.
+				unchecked[c] = gerr != nil || (vals[2*c] != nil && vals[2*c+1] == nil)
+			}
+			if gerr != nil {
+				errs = append(errs, fmt.Errorf("store: %w", gerr))
+			}
+		}
+		for _, p := range picks {
+			if p.check >= 0 && unchecked[p.check] {
+				continue
+			}
+			m := &r.Messages[p.i]
+			if m.Role == llm.RoleAssistant {
+				d.HistoryAssistant++
+			}
+			d.History = append(d.History, *m)
 		}
 	}
 	if err == nil {

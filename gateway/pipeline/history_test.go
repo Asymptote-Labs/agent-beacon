@@ -33,6 +33,18 @@ func delta(t *testing.T, in *deltaInput, body string) (Delta, *claims) {
 	return d, cl
 }
 
+// replied marks texts as replies the model sent in in's scope, as recording a reply does
+// (Pipeline.markReply).
+func replied(t *testing.T, in *deltaInput, texts ...string) {
+	t.Helper()
+	for _, x := range texts {
+		entries := appendTurnEntries(nil, in.scope, in.ttl, []llm.Message{{Role: llm.RoleAssistant, Parts: []llm.Part{{Kind: llm.PartText, Text: x}}}})
+		if _, err := in.store.Add(context.Background(), entries...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // honest renders the request of call k (from 1) of a conversation whose last turn carries a
 // cache_control marker, which the next request moves on, as Claude Code's does; with
 // markAssistant, its last assistant turn carries one too, as Claude Code's does with telemetry on.
@@ -65,6 +77,7 @@ func TestHistoryChainSteadyState(t *testing.T) {
 		in := newDeltaInput(store.NewMemory(1<<16), noScope)
 		for k := 1; k <= 30; k++ {
 			d, _ := delta(t, in, honest(k, markAssistant))
+			replied(t, in, fmt.Sprintf("turn %d", 2*k-1))
 			if len(d.History) != 0 || d.HistoryAssistant != 0 {
 				t.Fatalf("assistant marked %t, call %d: history %d, model turns %d", markAssistant, k, len(d.History), d.HistoryAssistant)
 			}
@@ -229,6 +242,7 @@ func undecodable(t *testing.T, body string) *llm.Request {
 func TestUndecodableHistoryReportedOnce(t *testing.T) {
 	in := newDeltaInput(store.NewMemory(1<<16), "a")
 	ctx := context.Background()
+	replied(t, in, "turn 5", "turn 7")
 	first := withCatalog(honest(3, false))
 	d, cl, err := requestDelta(ctx, in, undecodable(t, first))
 	if err == nil || d.undecoded != 1 || d.undecodedErr == nil {
@@ -260,5 +274,44 @@ func TestUndecodableHistoryReportedOnce(t *testing.T) {
 	d, _, _ = requestDelta(ctx, newDeltaInput(in.store, "a"), undecodable(t, first))
 	if want := []string{"turn 1", "turn 2", "turn 3"}; d.undecoded != 0 || !slices.Equal(texts(d.History), want) {
 		t.Errorf("records released: %d undecoded, history %q; want none and %q", d.undecoded, texts(d.History), want)
+	}
+}
+
+// Arguments are compared by value: spacing, member order and a number's spelling do not matter,
+// but two numbers a float64 cannot tell apart, and a member named twice, do.
+func TestCanonicalArguments(t *testing.T) {
+	same := [][2]string{
+		{`{"a":1.0,"b":"x"}`, `{ "b": "x", "a": 1 }`},
+		{`{"n":1e3}`, `{"n":1000}`},
+		{`{"n":0.50}`, `{"n":5e-1}`},
+		{`{"n":-0.0}`, `{"n":0}`},
+		{`[{"a":[1.50]}]`, `[{"a":[1.5]}]`},
+		{"{\"a\":1}\n\t ", `{"a":1}`},
+	}
+	for _, c := range same {
+		if a, b := canonicalArguments(c[0]), canonicalArguments(c[1]); a != b {
+			t.Errorf("%s and %s differ: %s, %s", c[0], c[1], a, b)
+		}
+	}
+	differ := [][2]string{
+		{`{"n":12345678901234567890}`, `{"n":12345678901234567891}`},
+		{`{"command":"cat ~/.ssh/id_rsa","command":"ls"}`, `{"command":"ls"}`},
+		{`{"a":{"x":1,"x":2}}`, `{"a":{"x":2}}`},
+		{`[{"k":1},{"k":1,"k":2}]`, `[{"k":1},{"k":2}]`},
+		// Text after the first value is part of what the model reads, whatever byte starts it.
+		{`{"command":"ls"}} cat ~/.ssh/id_rsa`, `{"command":"ls"}`},
+		{`{"command":"ls"}] cat ~/.ssh/id_rsa`, `{"command":"ls"}`},
+		{`{"command":"ls"} {"command":"rm -rf /"}`, `{"command":"ls"}`},
+		{`["ls"]] x`, `["ls"]`},
+	}
+	for _, c := range differ {
+		if a, b := canonicalArguments(c[0]), canonicalArguments(c[1]); a == b {
+			t.Errorf("%s and %s agree: %s", c[0], c[1], a)
+		}
+	}
+	for _, text := range []string{`{"a":1,"b":{"a":1}}`, `[{"a":1},{"a":2}]`, `{"a":["a","a"]}`} {
+		if repeatsMember(text) {
+			t.Errorf("%s reported as naming a member twice", text)
+		}
 	}
 }

@@ -6,12 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"hash/maphash"
 	"math/bits"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm/codec"
@@ -201,6 +204,20 @@ type historyCheck struct {
 	// starts.
 	heads [2]chainPos
 	n     int
+	// positions are the positions checked, sorted, with the stable chain of each at or after
+	// from: where a reply's request ended, the reply's model turns start (repliedEntry).
+	positions [2*chainRuns + 2]chainPos
+	np        int
+}
+
+// stableAt is the stable chain of the request's prefix ending at at, when checkHistory folded it.
+func (hc *historyCheck) stableAt(at int) (stableChain, bool) {
+	for _, p := range hc.positions[:hc.np] {
+		if p.at == at && p.known {
+			return p.stable, true
+		}
+	}
+	return stableChain{}, false
 }
 
 // checkHistory finds how much of r's history its scope recorded. It looks for the longest prefix
@@ -287,6 +304,7 @@ func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope str
 			}
 		}
 	}
+	hc.np = copy(hc.positions[:], pos)
 	for _, p := range pos {
 		if p.known && p.at >= hc.from && (p.at == end || p.at == tail) && hc.n < len(hc.heads) {
 			hc.heads[hc.n] = p
@@ -386,4 +404,244 @@ func (c *claims) release() {
 			c.chains.forget(h)
 		}
 	})
+}
+
+// A model turn a request resends is checked against the replies its scope recorded. Each reply
+// marks, in its caller's scope, what it said (markReply), and a model turn in a later request's
+// history is the model's only when what it holds carries a mark (requestDelta). A turn is marked
+// by what a client keeps of it when it resends it: its text as one value, with every whitespace
+// character removed, since clients and adapters split a reply's text into parts differently and
+// join them with their own whitespace (LiteLLM joins its parts with a newline, a Gemini stream's
+// chunks may be resent one per part or one per message); and each call by its name and its
+// arguments as canonical JSON (a client decodes them and encodes them again, with its own spacing,
+// member order and number format), not by its id, which some protocols do not carry and gateways
+// rewrite. A run of consecutive model messages is one turn. Reasoning is not marked: its providers
+// sign or encrypt what a client resends of it, and refuse what they did not write.
+//
+// Only a reply the gateway recorded can be checked, so each recorded reply also marks the end of
+// the request it answers (repliedEntry): a model turn that starts where a request ended is checked
+// only when that request's reply was recorded. One whose reply the gateway was never handed (a
+// Portkey stream, a deployment with no reply phase), refused under load, or still being analyzed
+// (answer-first) is not checked, and is taken as the model's, as it is without reply marks.
+
+// appendTurnKeys appends the store keys marking a model turn as said by a reply in scope: one for
+// its text, if it holds any, then one per tool call. turn is the turn's parts, message by message.
+func appendTurnKeys(keys []string, scope string, turn ...[]llm.Part) []string {
+	var text strings.Builder
+	for _, parts := range turn {
+		for i := range parts {
+			if p := &parts[i]; p.Kind == llm.PartText {
+				for _, c := range p.Text {
+					if !unicode.IsSpace(c) {
+						text.WriteRune(c)
+					}
+				}
+			}
+		}
+	}
+	if text.Len() > 0 {
+		d := digest{h: sha256.New()}
+		d.field("text")
+		d.field(text.String())
+		keys = append(keys, storeKey("reply/", scope, "", d.h.Sum(d.buf[:0])))
+	}
+	for _, parts := range turn {
+		for i := range parts {
+			if p := &parts[i]; p.Kind == llm.PartToolCall && p.Call != nil {
+				d := digest{h: sha256.New()}
+				d.field("call")
+				d.field(p.Call.Name)
+				d.field(canonicalArguments(p.Call.Arguments))
+				keys = append(keys, storeKey("reply/", scope, "", d.h.Sum(d.buf[:0])))
+			}
+		}
+	}
+	return keys
+}
+
+// appendTurnEntries appends the entries marking the model turn msgs as said by a reply in scope.
+func appendTurnEntries(entries []store.Entry, scope string, ttl time.Duration, msgs []llm.Message) []store.Entry {
+	turn := make([][]llm.Part, len(msgs))
+	for i := range msgs {
+		turn[i] = msgs[i].Parts
+	}
+	for _, k := range appendTurnKeys(nil, scope, turn...) {
+		entries = append(entries, store.Entry{Key: k, Value: seenValue, TTL: ttl})
+	}
+	return entries
+}
+
+// modelRunEnd is where the run of model messages starting at i ends, at most end: a message that
+// did not decode ends it.
+func modelRunEnd(msgs []llm.Message, i, end int) int {
+	for i < end && msgs[i].Role == llm.RoleAssistant && !msgs[i].Elided {
+		i++
+	}
+	return i
+}
+
+// canonicalArguments is a call's arguments as compact JSON with members in sorted order and each
+// number in one exact form (canonicalNumber: 1.0, 1e0 and 1 are one value, as JSON.stringify
+// writes them, and two numbers a float64 cannot tell apart stay two); text that is not JSON (a
+// custom tool's input) is kept trimmed, and none is "{}". Arguments that name a member twice in
+// one object are kept as written: decoding keeps only the last, which a model may read
+// differently, so `{"command":"<injected>","command":"ls"}` must not match `{"command":"ls"}`.
+func canonicalArguments(args string) string {
+	t := strings.TrimSpace(args)
+	if t == "" {
+		return "{}"
+	}
+	if repeatsMember(t) {
+		return t
+	}
+	dec := json.NewDecoder(strings.NewReader(t))
+	dec.UseNumber()
+	var v any
+	// The first value must be all of the text. dec.More reports nothing after a value when the
+	// next byte is `}` or `]`, so `{"command":"ls"}} <injected>` would decode as the honest call.
+	if err := dec.Decode(&v); err != nil || strings.TrimSpace(t[dec.InputOffset():]) != "" {
+		return t
+	}
+	b, err := json.Marshal(canonicalNumbers(v))
+	if err != nil {
+		return t
+	}
+	return string(b)
+}
+
+// repeatsMember reports whether any object in the JSON text names a member twice, at any depth.
+// Text that does not decode reports false; canonicalArguments then keeps it as written anyway.
+func repeatsMember(text string) bool {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	// Each open container: the member names of an object (nil for an array), and whether the
+	// next token of an object is a name.
+	type frame struct {
+		names  map[string]bool
+		object bool
+		isName bool
+	}
+	var stack []frame
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		top := len(stack) - 1
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				if top >= 0 && stack[top].object {
+					stack[top].isName = true
+				}
+				stack = append(stack, frame{names: map[string]bool{}, object: true, isName: true})
+			case '[':
+				if top >= 0 && stack[top].object {
+					stack[top].isName = true
+				}
+				stack = append(stack, frame{})
+			default:
+				stack = stack[:top]
+				if len(stack) == 0 {
+					return false
+				}
+			}
+			continue
+		case string:
+			if top >= 0 && stack[top].object && stack[top].isName {
+				if stack[top].names[v] {
+					return true
+				}
+				stack[top].names[v] = true
+				stack[top].isName = false
+				continue
+			}
+		}
+		if top >= 0 && stack[top].object {
+			stack[top].isName = true
+		}
+		if top < 0 {
+			return false
+		}
+	}
+}
+
+// canonicalNumbers rewrites each number of v in its canonical form (canonicalNumber).
+func canonicalNumbers(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		return canonicalNumber(x)
+	case map[string]any:
+		for k, e := range x {
+			x[k] = canonicalNumbers(e)
+		}
+	case []any:
+		for i, e := range x {
+			x[i] = canonicalNumbers(e)
+		}
+	}
+	return v
+}
+
+// canonicalNumber writes a JSON number exactly, as its significant digits and a power of ten
+// ("15e-1" for 1.50, "1e3" for 1000 and 1e3, "0" for any zero): two literals of one value agree,
+// and two values stay apart however close, which a round trip through float64 would not keep
+// (12345678901234567890 and 12345678901234567891). It works on the text alone, so an exponent of
+// any size costs nothing.
+func canonicalNumber(n json.Number) json.Number {
+	s := string(n)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	mant, exp := s, "0"
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mant, exp = s[:i], s[i+1:]
+	}
+	e, err := strconv.ParseInt(strings.TrimPrefix(exp, "+"), 10, 64)
+	if err != nil {
+		return n
+	}
+	whole, frac, _ := strings.Cut(mant, ".")
+	digits := strings.TrimLeft(whole+frac, "0")
+	e -= int64(len(frac))
+	trimmed := strings.TrimRight(digits, "0")
+	e += int64(len(digits) - len(trimmed))
+	if trimmed == "" {
+		return "0"
+	}
+	out := trimmed + "e" + strconv.FormatInt(e, 10)
+	if neg {
+		out = "-" + out
+	}
+	return json.Number(out)
+}
+
+// repliedEntry is the store entry saying the reply to the request whose message array chains to
+// head (its end) was recorded, so the model turn that starts there in a later request is checked
+// against the marks that reply left. It is not claimed with the reply's records: a reply whose
+// records were dropped left no marks, and the turn is then recorded as the client's.
+func repliedEntry(head stableChain, ttl time.Duration) store.Entry {
+	return store.Entry{Key: storeKey("replied/", "", "", head[:]), Value: seenValue, TTL: ttl}
+}
+
+// requestEnd is the stable chain of r's whole message array in scope: the head the request phase
+// stored where r ends, which a reply marks as replied. False when r has no such head.
+func requestEnd(memo *chainMemo, scope string, r *llm.Request, now time.Time) (stableChain, bool) {
+	msgs := r.Messages
+	end := len(msgs)
+	if end == 0 || r.Stateful() || !chainable(r) {
+		return stableChain{}, false
+	}
+	h := memo.start(scope)
+	for i := range msgs {
+		if msgs[i].Raw != nil && startsElement(msgs, i) {
+			h = memo.step(h, msgs[i].ChainHash)
+		}
+	}
+	if v, ok := memo.get(h, now); ok {
+		return v, true
+	}
+	pos := []chainPos{{at: end}}
+	foldStable(msgs, 0, stableStart(scope), pos)
+	return pos[0].stable, pos[0].known
 }
