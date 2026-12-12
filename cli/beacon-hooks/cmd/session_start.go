@@ -80,7 +80,7 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 	if err := exportClaudeSessionEnv(sessionID); err != nil {
 		logger.Warn("Failed to export the session id to CLAUDE_ENV_FILE", "error", err.Error())
 	}
-	outputJSON(emptyResponse)
+	outputJSON(sessionStartResponse(logger, input))
 }
 
 // claudeEnvSessionID is the shape of session id written to CLAUDE_ENV_FILE. The file is run as shell

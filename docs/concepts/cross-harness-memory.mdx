@@ -14,8 +14,10 @@ evaluate selected traces, review high-signal candidates, approve them into proje
 memory, and expose approved knowledge back to future agents through MCP or Agent
 Skills.
 
-Nothing in this workflow runs from hooks. Normal endpoint capture stays local and
-does not call Jev, SubQ, or any other external evaluator.
+Hooks never evaluate traces or write memory. The one thing a hook can do is opt-in:
+[list a project's approved memory](/cli/memory#add-memory-to-new-sessions) at the start of a
+Claude Code or Codex session, read from the local store. Normal endpoint capture stays local
+and does not call Jev, SubQ, or any other external evaluator.
 
 ## Workflow
 
@@ -27,7 +29,8 @@ The loop is:
 3. Review candidates with `beacon memory candidates`.
 4. Approve candidates into project memory, supplying the lesson text for a scored
    candidate as you do.
-5. Reuse approved memory through Beacon MCP or install it as an Agent Skill.
+5. Reuse approved memory through Beacon MCP, install it as an Agent Skill, or add it to new
+   sessions with `beacon memory inject enable`.
 
 This is deliberately review-gated. Evaluator probabilities help rank and classify traces;
 they do not automatically rewrite instructions, install skills, or execute actions.
@@ -100,12 +103,14 @@ memory for a specific project.
 
 ## Reuse surfaces
 
-Beacon exposes approved memory in two local ways:
+Beacon exposes approved memory in three local ways:
 
 - `beacon mcp serve` provides `search_memory`, `get_memory`, and `get_memory_context`
   as read-only MCP tools.
 - `beacon memory skills preview|install` renders an approved candidate as an Agent
   Skill with Beacon provenance in the frontmatter.
+- `beacon memory inject enable` makes the SessionStart hook of Claude Code and Codex list the
+  project's approved memories in each new session. It is off by default.
 
 `beacon memory list|show` reads the same approved records from the CLI.
 
