@@ -19,7 +19,9 @@ const error = $('status-error');
 type PopupPatch = Partial<Pick<Settings, 'enabled' | 'retention'>>;
 let revision = 0;
 let pendingWrites = 0;
-let changeUnconfirmed = false;
+// Shown once the settings are read again: the worker's reason for refusing a write, or that no
+// reply came, which does not prove nothing was saved.
+let saveError: string | null = null;
 
 function renderStatus(status: Status): void {
   enabled.indeterminate = false;
@@ -50,8 +52,8 @@ async function refresh(atRevision: number): Promise<void> {
     if (!status?.settings) throw new Error('Missing status');
     renderStatus(status);
     retry.hidden = true;
-    if (changeUnconfirmed) error.textContent = 'Could not confirm the change. Showing the current settings.';
-    changeUnconfirmed = false;
+    if (saveError) error.textContent = saveError;
+    saveError = null;
   } catch {
     if (atRevision !== revision) return;
     enabled.disabled = true;
@@ -67,6 +69,8 @@ async function refresh(atRevision: number): Promise<void> {
   }
 }
 
+const unconfirmed = 'Could not confirm the change. Showing the current settings.';
+
 async function save(input: HTMLInputElement | HTMLSelectElement, patch: PopupPatch): Promise<void> {
   if (input.disabled) return;
   // The worker serializes writes. Keep the other setting editable, but wait for
@@ -79,9 +83,10 @@ async function save(input: HTMLInputElement | HTMLSelectElement, patch: PopupPat
     const reply = (await ext.runtime.sendMessage({ type: 'SET_SETTINGS', patch })) as
       | { settings?: Settings; error?: string }
       | undefined;
-    if (!reply?.settings || reply.error != null) changeUnconfirmed = true;
+    if (reply?.error != null) saveError = `Could not save: ${reply.error}.`;
+    else if (!reply?.settings) saveError = unconfirmed;
   } catch {
-    changeUnconfirmed = true;
+    saveError = unconfirmed;
   } finally {
     pendingWrites--;
     if (pendingWrites === 0) await refresh(revision);

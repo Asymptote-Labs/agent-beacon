@@ -24,7 +24,7 @@ class PopupElement {
   }
 }
 
-type Failure = 'load' | 'save' | 'refresh' | 'concurrent';
+type Failure = 'load' | 'save' | 'refresh' | 'concurrent' | 'locked';
 
 async function openPopup(failure: Failure) {
   const elements = new Map<string, PopupElement>();
@@ -51,6 +51,9 @@ async function openPopup(failure: Failure) {
       return { settings: settings(), queueDepth: 8, active: 1 };
     }
     if (failure === 'save') throw new Error('Save rejected');
+    if (failure === 'locked') {
+      return { error: 'enabled is set by your organization and cannot be changed here', settings: settings() };
+    }
     if (failure === 'concurrent' && message.patch?.enabled !== undefined) await firstSave;
     enabled = message.patch?.enabled ?? enabled;
     retention = message.patch?.retention ?? retention;
@@ -149,5 +152,14 @@ describe('browser popup status', () => {
     await setImmediate();
     expect(capture.disabled).toBe(false);
     expect(capture.checked).toBe(false);
+  });
+
+  it('says why the worker refused a write instead of that it could not be confirmed', async () => {
+    const { capture, error } = await openPopup('locked');
+    capture.checked = false;
+    capture.fire('change');
+    await setImmediate();
+    expect(capture.checked).toBe(true);
+    expect(error?.textContent).toBe('Could not save: enabled is set by your organization and cannot be changed here.');
   });
 });
