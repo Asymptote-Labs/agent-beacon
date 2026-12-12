@@ -702,25 +702,27 @@ func quotedDelimiter(word *syntax.Word) bool {
 // do the backslashes right before them.
 func hereInput(hdoc *syntax.Word, body string) string {
 	var b strings.Builder
-	// unescape writes text without the backslashes the shell removes. The backslashes that end
-	// the text before a substitution stay as written: the shell that reads the script expands
+	// unescape writes text without the backslashes the shell removes. Before a substitution the
+	// run of backslashes the result ends with is doubled: the shell that reads the script expands
 	// the substitution, and a backslash left alone before it would quote its $ or ` instead
-	// (`echo \\$(date)` prints a backslash and the date; `echo \$(date)` does not parse).
+	// (`echo \\$(date)` prints a backslash and the date; `echo \$(date)` does not parse). The run
+	// is counted after unescaping, so a backslash-newline inside it (`\\\` at a line's end, then
+	// `$(...)`) cannot leave an odd count.
 	unescape := func(text string, beforeSubstitution bool) {
-		kept := ""
-		if beforeSubstitution {
-			rest := strings.TrimRight(text, `\`)
-			text, kept = rest, text[len(rest):]
-		}
+		var out strings.Builder
 		for i := 0; i < len(text); i++ {
 			if text[i] == '\\' && i+1 < len(text) && strings.IndexByte("$`\\\n", text[i+1]) >= 0 {
 				if i++; text[i] == '\n' {
 					continue
 				}
 			}
-			b.WriteByte(text[i])
+			out.WriteByte(text[i])
 		}
-		b.WriteString(kept)
+		written := out.String()
+		b.WriteString(written)
+		if beforeSubstitution {
+			b.WriteString(written[len(strings.TrimRight(written, `\`)):])
+		}
 	}
 	start, at := int(hdoc.Pos().Offset()), 0
 	for _, part := range hdoc.Parts {

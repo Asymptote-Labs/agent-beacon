@@ -662,6 +662,9 @@ func TestHereInput(t *testing.T) {
 		// The backslashes before an expansion stay as written, so the script still expands it:
 		// a backslash left alone there would quote its $ or `.
 		{"bash <<EOF\necho \\\\$x \\\\\\\\${y} \\\\\\$z\nEOF", "echo \\\\$x \\\\\\\\${y} \\$z\n", true},
+		// The run is counted after unescaping, so a backslash-newline inside it still leaves an
+		// even count before the expansion.
+		{"bash <<EOF\necho \\\\\\\n$HOME \\\\\\\n${y}\nEOF", "echo \\\\$HOME \\\\${y}\n", true},
 		{"bash <<'EOF'\nX=\\$(cat .env)\nEOF", "X=\\$(cat .env)\n", true},
 		{"bash <<\\EOF\nX=\\$(cat .env)\nEOF", "X=\\$(cat .env)\n", true},
 		{"cat <<EOF\nEOF", "", true},
