@@ -4,6 +4,7 @@ import (
 	"os"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverCortex reports whether Snowflake Cortex Code is present and whether Beacon's hooks are
@@ -12,7 +13,7 @@ import (
 // Its capability is "hooks": Cortex Code's OpenTelemetry settings belong to Snowflake's own
 // telemetry, and what Beacon configures is its Claude Code-shaped hook system.
 func DiscoverCortex() Harness {
-	h := Harness{Name: "cortex_code", DisplayName: "Cortex Code", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessCortexCode, "hooks")
 	detectExecutable(&h, "cortex")
 
 	hooksPath, err := hooks.CortexHooksPath(hooks.LevelUser)

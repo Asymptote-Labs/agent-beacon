@@ -18,14 +18,7 @@ func (s *dshSource) Harness() string { return HarnessDSH }
 func (s *dshSource) store() (*dshsession.Store, error) { return dshsession.NewStore(s.dir) }
 
 func (s *dshSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -52,28 +45,13 @@ func (s *dshSource) List() ([]Session, error) {
 }
 
 func (s *dshSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.Path != session.SourcePath {
-			continue
-		}
-		records, _, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := dshsession.MapSession(ref, records, dshsession.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	return nil, errSessionGone(session)
+	return storedEvents(s.store, session,
+		func(ref dshsession.SessionRef) bool { return ref.ID == session.ID && ref.Path == session.SourcePath },
+		func(store *dshsession.Store, ref dshsession.SessionRef) ([]schema.Event, error) {
+			records, _, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(dshsession.MapSession(ref, records, dshsession.MapOptions{}), func(m *dshsession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }

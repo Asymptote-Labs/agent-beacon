@@ -124,13 +124,13 @@ func TestClaudeBashPostToolJoinsStreams(t *testing.T) {
 }
 
 // A failed command reaches the hook with its exit status and interleaved output in `error`. It is
-// recorded as the command execution it was, with the exit code Claude reported, rather than as a
-// tool failure carrying nothing.
+// a tool failure, as every failed call is, and its command block keeps the exit code Claude
+// reported and the output.
 func TestClaudeBashFailureRecordsExitCodeAndOutput(t *testing.T) {
 	_, event := runPostToolOnce(t, "claude", claudeBashFailurePayload("Exit code 1\nError: Cannot find module 'express'"))
 
-	if event.Event.Action != "command.executed" || event.Severity != "high" {
-		t.Fatalf("event = %s/%s, want high-severity command.executed", event.Event.Action, event.Severity)
+	if event.Event.Action != "tool.failed" || event.Severity != "high" {
+		t.Fatalf("event = %s/%s, want high-severity tool.failed", event.Event.Action, event.Severity)
 	}
 	if event.Command == nil || event.Command.Command != "npm test" || event.Command.Output != "Error: Cannot find module 'express'" {
 		t.Fatalf("command = %+v, want the command and its output without the exit line", event.Command)
@@ -198,12 +198,13 @@ func TestClaudeBashOutputSurvivesAnEarlierCollectorReport(t *testing.T) {
 	}
 }
 
-// The transcript copy of a failed command is command.executed with the same call id and output. It
-// is the hook's report again under the same event.id, so a reader listing the log skips it and the
-// output is not shown a second time.
+// The transcript copy of a failed command is tool.failed with the same call id and output, as the
+// session sync classifies it. It is the hook's report again under the same event.id, so a reader
+// listing the log skips it and the output is not shown a second time.
 func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {
 	logPath, _ := runClaudePostTool(t, claudeBashFailurePayload("Exit code 1\nError: Cannot find module 'express'"))
 	poll := claudeCommandLine(t, map[string]interface{}{
+		"event":      map[string]interface{}{"action": "tool.failed", "category": "tool"},
 		"severity":   "high",
 		"harness":    map[string]interface{}{"name": "claude_code", "collection_method": "poll"},
 		"session":    map[string]interface{}{"id": "s-743", "working_directory": "/repo"},

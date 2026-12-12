@@ -5,6 +5,7 @@ import (
 	"unicode"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // typedCommand is a slash command the person typed, as Claude Code records it: a user entry whose
@@ -65,12 +66,12 @@ func (m *mapper) consumeExpansion(record Record) {
 		if call.Name != "" {
 			provenance["tool"] = call.Name
 		}
-		name := firstString(call.Input, "skill")
+		name := jsonmap.FirstString(call.Input, "skill")
 		var lineArgs string
 		if name == "" {
 			// A command line such as SlashCommand's {"command": "/review-pr 123"}: the name is its
 			// first word, the rest its args.
-			line := strings.TrimSpace(firstString(call.Input, "command"))
+			line := strings.TrimSpace(jsonmap.FirstString(call.Input, "command"))
 			if i := strings.IndexFunc(line, unicode.IsSpace); i >= 0 {
 				name, lineArgs = line[:i], strings.TrimSpace(line[i:])
 			} else {
@@ -80,7 +81,7 @@ func (m *mapper) consumeExpansion(record Record) {
 		if name = strings.TrimPrefix(name, "/"); name != "" {
 			provenance["command"] = name
 		}
-		if args := firstString(call.Input, "args"); args != "" {
+		if args := jsonmap.FirstString(call.Input, "args"); args != "" {
 			provenance["args"] = args
 		} else if lineArgs != "" {
 			provenance["args"] = lineArgs
@@ -93,7 +94,7 @@ func (m *mapper) consumeExpansion(record Record) {
 	default:
 		return
 	}
-	if server, prompt, _ := asymptoteobserve.SplitMCPToolName(stringValue(provenance["command"])); server != "" {
+	if server, prompt, _ := asymptoteobserve.SplitMCPToolName(jsonmap.String(provenance["command"])); server != "" {
 		provenance["mcp_server"], provenance["mcp_prompt"] = server, prompt
 	}
 	m.emitContextEvent(record, "expansion", asymptoteobserve.SystemContextInstructions, texts, "claude_command", provenance)
@@ -115,8 +116,8 @@ func contentTexts(content interface{}) []string {
 	var texts []string
 	for _, raw := range blocks {
 		block, ok := raw.(map[string]interface{})
-		if ok && stringValue(block["type"]) == "text" {
-			texts = append(texts, stringValue(block["text"]))
+		if ok && jsonmap.String(block["type"]) == "text" {
+			texts = append(texts, jsonmap.String(block["text"]))
 		}
 	}
 	return texts

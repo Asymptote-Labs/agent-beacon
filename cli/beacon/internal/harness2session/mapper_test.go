@@ -49,7 +49,7 @@ func roundTrip(t *testing.T, ev schema.Event) map[string]interface{} {
 
 func TestMapOpenCodeStream(t *testing.T) {
 	events := mapFixture(t, jbRel, MapOptions{})
-	want := []string{"session.started", "agent.reasoning", "file.read", "command.executed", "file.modified", "token.usage", "agent.message", "token.usage"}
+	want := []string{"session.started", "agent.reasoning", "file.read", "command.executed", "tool.failed", "token.usage", "agent.message", "token.usage"}
 	if got := actions(events); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("actions = %v\nwant      %v", got, want)
 	}
@@ -103,7 +103,9 @@ func TestMapOpenCodeStream(t *testing.T) {
 	if edit.Error == nil || edit.Error.Type != "tool_error" || edit.Raw["error_message"] != "oldString not found in content" {
 		t.Fatalf("failed edit error = %+v raw=%v", edit.Error, edit.Raw["error_message"])
 	}
-	if edit.File == nil || edit.File.Operation != "modify" || edit.File.Diff != "y" {
+	// A failed edit is tool.failed, keeping the file it tried and its operation, with no diff of a
+	// change that never landed.
+	if edit.File == nil || edit.File.Operation != "modify" || edit.File.Diff != "" {
 		t.Fatalf("failed edit file = %+v", edit.File)
 	}
 
@@ -144,7 +146,7 @@ func TestMapOpenCodeCapturedStdout(t *testing.T) {
 
 func TestMapCodexExecStream(t *testing.T) {
 	events := mapFixture(t, labRel, MapOptions{})
-	want := []string{"session.started", "agent.reasoning", "command.executed", "command.executed",
+	want := []string{"session.started", "agent.reasoning", "command.executed", "tool.failed",
 		"file.created", "file.modified", "file.modified", "mcp.tool_invoked", "agent.message", "token.usage"}
 	if got := actions(events); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("actions = %v\nwant      %v", got, want)
@@ -236,7 +238,7 @@ func TestEventIDsAreStableAndResumeSkipsWrittenLines(t *testing.T) {
 		seen[first[i].Event.Event.ID] = true
 	}
 	resumed := mapFixture(t, jbRel, MapOptions{MinLine: 4, SkipStarted: true})
-	if got := strings.Join(actions(resumed), ","); got != "file.modified,token.usage,agent.message,token.usage" {
+	if got := strings.Join(actions(resumed), ","); got != "tool.failed,token.usage,agent.message,token.usage" {
 		t.Fatalf("resumed actions = %s", got)
 	}
 	if resumed[0].Event.Event.ID != first[4].Event.Event.ID {

@@ -13,7 +13,6 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -23,6 +22,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 	"github.com/asymptote-labs/agent-beacon/gateway/store"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Path is where LiteLLM posts guardrail calls under the configured api_base.
@@ -105,10 +105,6 @@ type request struct {
 	} `json:"request_data"`
 }
 
-// decodeOptions decode the payload as encoding/json (v1) does, without its legacy error
-// reporting, which scans the whole payload once more to validate it before decoding.
-var decodeOptions = json.JoinOptions(jsonv1.DefaultOptionsV1(), jsonv1.ReportErrorsWithLegacySemantics(false))
-
 type response struct {
 	Action        string `json:"action"`
 	BlockedReason string `json:"blocked_reason,omitempty"`
@@ -119,18 +115,7 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 	defer res.Release()
 	body, free, err := gateway.ReadBody(r, maxBody, h, &res)
 	if err != nil {
-		switch {
-		case errors.Is(err, gateway.ErrRefused):
-			h.Unrecorded(a.unread(), gateway.Overloaded, "body budget")
-			gateway.DiscardBody(r, maxBody)
-			writeVerdict(w, res.Refused())
-		case errors.Is(err, gateway.ErrTooLarge):
-			h.Unrecorded(a.unread(), gateway.TooLarge, err.Error())
-			http.Error(w, "read body: "+err.Error(), http.StatusRequestEntityTooLarge)
-		default:
-			h.Unrecorded(a.unread(), gateway.Unreadable, "read body: "+err.Error())
-			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
-		}
+		gateway.RefuseUnread(w, r, h, a.cfg.Name, maxBody, err, func() { writeVerdict(w, res.Refused()) })
 		return
 	}
 	// The pipeline returns the body's buffer once it has read the call (Call.Release); a payload
@@ -176,12 +161,6 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 		go a.remember(r.Context(), *correlate)
 	}
 }
-
-// unread is a callout that goes unrecorded before its payload is read (refused, too large, cut
-// short): who made the call is in the payload, so it names only the gateway (the request's own
-// headers are LiteLLM's), and the pipeline holds it to what calls naming no caller share. It is
-// built only for such a callout, never on the way to Handle.
-func (a *adapter) unread() *gateway.Call { return &gateway.Call{Gateway: a.cfg.Name} }
 
 // named is the call as far as req names it: its callout id, phase, model, caller and session. A
 // payload that does not decode names as much as it decoded (decodeRequest), so that its
@@ -250,23 +229,12 @@ func decodeRequest(body []byte, req *request) error {
 	})
 	small = append(small, '}')
 	if err == nil {
-		if err = json.Unmarshal(small, req, decodeOptions); err == nil {
+		if err = json.Unmarshal(small, req, jsonscan.DecodeOptions); err == nil {
 			return nil
 		}
 	}
-	decodeEach(small, req)
+	jsonscan.DecodeEach(small, req)
 	return err
-}
-
-// decodeEach decodes each member of the object small into req as far as it decodes, ignoring
-// those that do not: the members a payload that failed to decode named before it failed, or
-// beside the one that failed, still name its call (named).
-func decodeEach(small []byte, req *request) {
-	_ = jsonscan.Object(small, func(name string, value []byte) error {
-		member, _ := jsontext.AppendQuote([]byte{'{'}, name)
-		_ = json.Unmarshal(append(append(append(member, ':'), value...), '}'), req, decodeOptions)
-		return nil
-	})
 }
 
 // smallMembers are the payload members decodeRequest decodes.
@@ -444,7 +412,7 @@ func decodeTexts(raw jsontext.Value) ([]string, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	if err := json.Unmarshal(raw, &texts, decodeOptions); err != nil {
+	if err := json.Unmarshal(raw, &texts, jsonscan.DecodeOptions); err != nil {
 		return nil, errors.New("decode texts: " + err.Error())
 	}
 	return texts, nil

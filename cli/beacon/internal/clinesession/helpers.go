@@ -3,11 +3,8 @@ package clinesession
 import (
 	"encoding/json"
 	"fmt"
-	"math"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -338,32 +335,11 @@ func tokenUsage(value interface{}) *TokenUsage {
 	return usage
 }
 
+// parseTimestampMS is a Cline timestamp in Unix milliseconds, read the way every collector reads
+// one (asymptoteobserve.ParseAnyTimestamp), or fallback when it names no instant.
 func parseTimestampMS(value interface{}, fallback int64) int64 {
-	switch v := value.(type) {
-	case int64:
-		if v > 0 && v < 1_000_000_000_000 {
-			return v * 1000
-		}
-		return v
-	case int:
-		return parseTimestampMS(int64(v), fallback)
-	case float64:
-		if !math.IsNaN(v) && v > 0 {
-			if v < 1_000_000_000_000 {
-				return int64(v * 1000)
-			}
-			return int64(v)
-		}
-	case string:
-		if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-			return parseTimestampMS(n, fallback)
-		}
-		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			return t.UnixMilli()
-		}
-		if t, err := time.Parse(time.RFC3339, v); err == nil {
-			return t.UnixMilli()
-		}
+	if t, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
+		return t.UnixMilli()
 	}
 	return fallback
 }
@@ -428,9 +404,4 @@ func truncate(value string, limit int) string {
 		return value
 	}
 	return value[:limit]
-}
-
-func fileLanguage(path string) string {
-	ext := strings.TrimPrefix(filepath.Ext(path), ".")
-	return ext
 }

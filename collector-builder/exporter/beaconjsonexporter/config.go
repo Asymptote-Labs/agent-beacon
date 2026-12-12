@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	defaultRotateBytes    = 10 * 1024 * 1024
+	defaultRotateBytes    = runtimelog.DefaultRotateBytes
 	defaultRotateArchives = runtimelog.DefaultRotateArchives
 )
 

@@ -782,7 +782,9 @@ func (u geminiUsage) usage() llm.Usage {
 	cached := firstNonzero(u.Cached, u.CachedProto)
 	thoughts := firstNonzero(u.Thoughts, u.ThoughtsProto)
 	toolUse := firstNonzero(u.ToolUsePrompt, u.ToolUsePromptProto)
-	return llm.Usage{InputTokens: prompt + toolUse, OutputTokens: candidates + thoughts, CacheRead: cached}
+	// Gemini's JSON leaves out a zero count, so a usage block without cachedContentTokenCount is a
+	// call that read nothing from the cache: its accounting is always stated.
+	return llm.Usage{InputTokens: prompt + toolUse, OutputTokens: candidates + thoughts, CacheRead: cached, CacheReported: true}
 }
 
 func firstNonzero(a, b int64) int64 {

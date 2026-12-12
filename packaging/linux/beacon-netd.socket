@@ -1,0 +1,5 @@
+[Unit]
+Description=Beacon network proxy loopback socket
+
+[Socket]
+ListenStream=127.0.0.1:8899

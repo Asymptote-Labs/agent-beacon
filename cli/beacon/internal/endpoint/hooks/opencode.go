@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	opencodeplugin "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/opencode"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -39,7 +41,7 @@ type OpenCodeStatus struct {
 }
 
 var opencodeRuntime = hookRuntime{
-	displayName: "opencode",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessOpenCode),
 	configPath:  opencodePluginPath,
 	install:     installOpenCodePlugin,
 	uninstall:   removeOpenCodePlugin,

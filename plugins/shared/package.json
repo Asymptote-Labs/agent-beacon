@@ -5,7 +5,7 @@
   "description": "Source shared by the Beacon runtime plugins, written into each one by `bun run sync`",
   "type": "module",
   "scripts": {
-    "check": "for f in safe-clone.ts send-to-beacon.ts session-identity.ts bounded-map.ts pending-calls.ts; do bun build --no-bundle $f >/dev/null || exit 1; done && bun sync-shared.ts --check",
+    "check": "bun sync-shared.ts --check",
     "sync": "bun sync-shared.ts",
     "test": "bun test"
   }

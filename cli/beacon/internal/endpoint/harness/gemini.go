@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // GeminiSettingsPath is the user-scope Gemini CLI settings file. Gemini CLI looks for its
@@ -19,7 +22,7 @@ func GeminiSettingsPath(home string) string {
 }
 
 func DiscoverGemini() Harness {
-	h := Harness{Name: "gemini_cli", DisplayName: "Gemini CLI", Capability: "otel_config"}
+	h := known(asymptoteobserve.HarnessGeminiCLI, "otel_config")
 	detectExecutable(&h, "gemini")
 	home, _ := os.UserHomeDir()
 	h.ConfigPath = GeminiSettingsPath(home)
@@ -59,14 +62,14 @@ func ConfigureGemini(opts ConfigureOptions) (string, error) {
 	delete(telemetry, "outfile")
 	settings["telemetry"] = telemetry
 
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	return path, os.WriteFile(path, data, 0600)
+	return path, userfile.WriteFile(path, data, 0600)
 }
 
 func geminiStatus(path string) (TelemetryStatus, string) {

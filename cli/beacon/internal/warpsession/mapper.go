@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // QuietPeriod is how long a conversation must go unmodified before Beacon maps what the agent is
@@ -197,14 +198,12 @@ func (m *mapper) consume(e entry) {
 		if text == "" {
 			return
 		}
-		ev := m.base(e, "prompt.submitted", "prompt", "Warp prompt submitted")
+		ev := m.base(e, "prompt.submitted", "Warp prompt submitted")
 		ev.Prompt = &schema.PromptInfo{ID: m.promptID, Text: text}
 		ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
-		ev.Content = asymptoteobserve.RetainedContent(text, 0)
+		ev.Content = asymptoteobserve.ContentMarker(text)
 		m.append(e, "prompt", ev)
-		if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-			link := m.base(e, "session.handoff", "session", "Session continued from a "+info.SourceHarness+" session")
-			link.Handoff = &info
+		if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 			m.append(e, "handoff", link)
 		}
 	case KindAgentOutput:
@@ -212,24 +211,24 @@ func (m *mapper) consume(e entry) {
 		if text == "" || !m.settled(msg) {
 			return
 		}
-		ev := m.base(e, "agent.message", "agent", "Warp agent message")
+		ev := m.base(e, "agent.message", "Warp agent message")
 		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
-		ev.Content = asymptoteobserve.RetainedContent(text, 0)
+		ev.Content = asymptoteobserve.ContentMarker(text)
 		m.append(e, "message", ev)
 	case KindAgentReasoning:
 		text := strings.TrimSpace(msg.Text)
 		if text == "" || !m.settled(msg) {
 			return
 		}
-		ev := m.base(e, "agent.reasoning", "agent", "Warp agent reasoning")
+		ev := m.base(e, "agent.reasoning", "Warp agent reasoning")
 		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}}
-		ev.Content = asymptoteobserve.RetainedContent(text, 0)
+		ev.Content = asymptoteobserve.ContentMarker(text)
 		m.append(e, "reasoning", ev)
 	case KindSummarization:
 		if !m.settled(msg) {
 			return
 		}
-		ev := m.base(e, "session.compacting", "session", "Warp summarized conversation history")
+		ev := m.base(e, "session.compacting", "Warp summarized conversation history")
 		m.append(e, "compaction", ev)
 	case KindToolCall:
 		if msg.ToolCall == nil || msg.ToolCall.Name == "" || !m.settled(msg) {
@@ -254,7 +253,7 @@ func (m *mapper) consume(e entry) {
 // conversation ending -- it can be resumed at any time -- so none is invented.
 func (m *mapper) emitStart(entries []entry) {
 	first := entries[0]
-	ev := m.base(first, "session.started", "session", "Warp session started")
+	ev := m.base(first, "session.started", "Warp session started")
 	ev.Prompt = nil
 	ev.Model = ""
 	detail := map[string]interface{}{}
@@ -292,7 +291,7 @@ func (m *mapper) surface() string {
 }
 
 func (m *mapper) emitCall(e entry, call *ToolCall) {
-	ev := m.base(e, "tool.invoked", "tool", "Warp tool invoked")
+	ev := m.base(e, "tool.invoked", "Warp tool invoked")
 	m.applyTool(&ev, call)
 	ev.GenAI = &schema.GenAIInfo{
 		Operation: &schema.GenAIOperationInfo{Name: "execute_tool"},
@@ -309,7 +308,7 @@ func (m *mapper) emitResult(e entry, result *ToolResult) {
 		call = &ToolCall{ID: result.CallID, Name: result.Name}
 	}
 	if result.Failure != "" {
-		ev := m.base(e, "tool.failed", "tool", "Warp tool failed")
+		ev := m.base(e, "tool.failed", "Warp tool failed")
 		ev.Severity = schema.SeverityHigh
 		m.applyTool(&ev, call)
 		ev.Error = &schema.ErrorInfo{Type: result.Failure}
@@ -339,7 +338,7 @@ func (m *mapper) emitResult(e entry, result *ToolResult) {
 	case "apply_file_diffs":
 		m.emitFiles(e, call, result, "", nil, call.Edits)
 	case "call_mcp_tool", "read_mcp_resource":
-		ev := m.base(e, "mcp.tool_invoked", "mcp", "Warp MCP tool invoked")
+		ev := m.base(e, "mcp.tool_invoked", "Warp MCP tool invoked")
 		m.applyTool(&ev, call)
 		ev.MCP = &schema.MCPInfo{Server: call.MCPServer, Tool: call.MCPTool}
 		if call.Resource != "" {
@@ -353,7 +352,7 @@ func (m *mapper) emitResult(e entry, result *ToolResult) {
 }
 
 func (m *mapper) emitTool(e entry, call *ToolCall, result *ToolResult) {
-	ev := m.base(e, "tool.completed", "tool", "Warp tool completed")
+	ev := m.base(e, "tool.completed", "Warp tool completed")
 	m.applyTool(&ev, call)
 	ev.GenAI = m.toolGenAI(call, result.Text)
 	m.append(e, "result", ev)
@@ -377,7 +376,7 @@ func (m *mapper) emitShellResult(e entry, call *ToolCall, result *ToolResult) {
 		}
 		m.finished[result.CommandID] = true
 	}
-	ev := m.base(e, "command.executed", "command", "Warp command executed")
+	ev := m.base(e, "command.executed", "Warp command executed")
 	m.applyTool(&ev, call)
 	command := firstNonEmpty(result.Command, call.Command)
 	ev.Tool.Command = command
@@ -386,7 +385,7 @@ func (m *mapper) emitShellResult(e entry, call *ToolCall, result *ToolResult) {
 	if !result.Started.IsZero() && !result.Ended.IsZero() && result.Ended.After(result.Started) {
 		ev.Command.DurationMS = result.Ended.Sub(result.Started).Milliseconds()
 	}
-	ev.Content = asymptoteobserve.RetainedContent(result.Output, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(result.Output)
 	ev.GenAI = m.toolGenAI(call, result.Output)
 	m.append(e, "result", ev)
 }
@@ -407,13 +406,13 @@ func (m *mapper) emitFiles(e entry, call *ToolCall, result *ToolResult, action s
 			case "delete":
 				act = "file.deleted"
 			}
-			ev := m.base(e, act, "file", "Warp file "+strings.TrimPrefix(act, "file."))
+			ev := m.base(e, act, "Warp file "+strings.TrimPrefix(act, "file."))
 			m.applyTool(&ev, call)
 			ev.Tool.Path = edit.Path
-			ev.File = &schema.FileInfo{Path: edit.Path, Operation: edit.Operation, Language: language(edit.Path)}
+			ev.File = &schema.FileInfo{Path: edit.Path, Operation: edit.Operation, Language: jsonmap.Language(edit.Path)}
 			if edit.Diff != "" {
 				var content *schema.ContentInfo
-				content, ev.File.DiffHash, ev.File.DiffBytes = asymptoteobserve.RetainedDiff(edit.Diff, asymptoteobserve.DefaultStringLimit)
+				content, ev.File.DiffHash, ev.File.DiffBytes = asymptoteobserve.DiffMarker(edit.Diff)
 				ev.File.Diff = edit.Diff
 				ev.Content = content
 			}
@@ -423,10 +422,10 @@ func (m *mapper) emitFiles(e entry, call *ToolCall, result *ToolResult, action s
 		return
 	}
 	for i, path := range paths {
-		ev := m.base(e, action, "file", "Warp file read")
+		ev := m.base(e, action, "Warp file read")
 		m.applyTool(&ev, call)
 		ev.Tool.Path = path
-		ev.File = &schema.FileInfo{Path: path, Operation: "read", Language: language(path)}
+		ev.File = &schema.FileInfo{Path: path, Operation: "read", Language: jsonmap.Language(path)}
 		var output interface{}
 		if i == 0 && result.Text != "" {
 			output = result.Text
@@ -448,7 +447,7 @@ func (m *mapper) emitRequest(e entry, msg Message) {
 		if info == nil {
 			continue
 		}
-		ev := m.base(e, "token.usage", "metric", "Warp token usage observed")
+		ev := m.base(e, "token.usage", "Warp token usage observed")
 		ev.GenAI = &schema.GenAIInfo{Usage: info}
 		if usage.Model != "" {
 			ev.GenAI.Request = &schema.GenAIRequestInfo{Model: usage.Model}
@@ -457,7 +456,7 @@ func (m *mapper) emitRequest(e entry, msg Message) {
 		m.append(e, "usage."+usage.Model, ev)
 	}
 	if meta.Outcome == 3 {
-		ev := m.base(e, "session.error", "session", "Warp agent request failed")
+		ev := m.base(e, "session.error", "Warp agent request failed")
 		ev.Severity = schema.SeverityHigh
 		ev.Error = &schema.ErrorInfo{Type: "request_errored"}
 		m.append(e, "error", ev)
@@ -535,10 +534,11 @@ func argsOrNil(args map[string]interface{}) interface{} {
 	return args
 }
 
-func (m *mapper) base(e entry, action, category, message string) schema.Event {
+// base starts an event from one Warp message. Its category is the one the action table gives
+// (NewEvent), as on every capture path.
+func (m *mapper) base(e entry, action, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: schema.SeverityInfo,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -593,10 +593,6 @@ func (m *mapper) append(e entry, suffix string, ev schema.Event) {
 // rewritten around it, so the same action has the same id on every sweep.
 func eventID(conversationID, messageID, suffix string) string {
 	return warpEventID(conversationID + ":" + messageID + ":" + suffix)
-}
-
-func language(path string) string {
-	return strings.TrimPrefix(filepath.Ext(path), ".")
 }
 
 var warpIDNamespace = [16]byte{

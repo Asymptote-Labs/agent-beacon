@@ -42,12 +42,3 @@ func DefaultDBPath() string {
 	}
 	return filepath.Join(home, ".local", "share", "devin", "cli", "sessions.db")
 }
-
-// DefaultStatePath is the per-user cursor file; same fallback as the other session collectors.
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "devin.json")
-}

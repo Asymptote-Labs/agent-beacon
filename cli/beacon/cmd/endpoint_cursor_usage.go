@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -165,20 +164,20 @@ func runEndpointCursorUsageSync(cmd *cobra.Command, args []string) error {
 
 	userMode := endpointUserMode()
 	collect := cursorusage.CollectOptions{
-		Fetcher:  fetcher,
-		Query:    query,
 		Since:    since,
-		Lookback: opts.lookback,
-		Now:      cursorUsageNow,
 		Print:    opts.print,
 		Out:      cmd.OutOrStdout(),
 		Write:    !opts.print,
 		UserMode: userMode,
+		Fetcher:  fetcher,
+		Query:    query,
+		Lookback: opts.lookback,
+		Now:      cursorUsageNow,
 	}
 	// --print is a dry run in both directions, like the other sync commands: no log write and no
 	// state advance, so running it twice shows the same events.
 	if !opts.print {
-		collect.StatePath = resolveCursorUsageStatePath(opts.statePath, userMode)
+		collect.StatePath = cursorusage.CursorFile.Resolve(opts.statePath, userMode)
 		collect.LogPath = lifecycle.ResolveRuntimeLog(userMode, opts.logPath).EffectiveLogPath
 	}
 
@@ -255,20 +254,6 @@ func parseCursorUsageSince(raw string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid --since %q: use YYYY-MM-DD or RFC 3339", raw)
 }
 
-// resolveCursorUsageStatePath mirrors the other collectors: a system-mode sync keeps its state
-// beside the system runtime log, everything else uses the per-user default.
-func resolveCursorUsageStatePath(override string, userMode bool) string {
-	if strings.TrimSpace(override) != "" {
-		return override
-	}
-	if !userMode {
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "cursor-usage-state.json")
-		}
-	}
-	return cursorusage.DefaultStatePath()
-}
-
 type cursorUsageScopeStatus struct {
 	Scope       string `json:"scope"`
 	CoveredFrom string `json:"covered_from,omitempty"`
@@ -294,7 +279,7 @@ func runEndpointCursorUsageStatus(cmd *cobra.Command, args []string) error {
 	if keyEnv == "" {
 		keyEnv = defaultCursorAdminKeyEnv
 	}
-	statePath := resolveCursorUsageStatePath(opts.statePath, endpointUserMode())
+	statePath := cursorusage.CursorFile.Resolve(opts.statePath, endpointUserMode())
 	state, err := cursorusage.LoadState(statePath)
 	if err != nil {
 		return err

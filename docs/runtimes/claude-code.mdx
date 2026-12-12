@@ -175,11 +175,17 @@ Beacon maps Claude Code's OTLP logs into canonical endpoint actions instead of
 treating every unrecognized record as a tool invocation:
 
 - `user_prompt` becomes `prompt.submitted`.
-- A successful or failed `Bash` `tool_result` becomes `command.executed`, with
-  the decoded command in `command.command` and the reported duration in
-  `command.duration_ms`.
-- `Read` results become `file.read`; `Write`, `Edit`, and `NotebookEdit` results
-  become `file.modified`, with the decoded path in `file.path`.
+- A `tool_result` is classified as the hooks and `beacon endpoint claude sync`
+  classify the same call. A `Bash` or `PowerShell` result becomes
+  `command.executed`, with the decoded command in `command.command` and the
+  reported duration in `command.duration_ms`. A `Read` or `NotebookRead` result
+  that names its file becomes `file.read`, a `Write` result `file.created`
+  (operation `create`), and an `Edit`, `MultiEdit` or `NotebookEdit` result
+  `file.modified`, with the decoded path in `file.path`. An MCP call becomes
+  `mcp.tool_invoked` with `mcp.server` and `mcp.tool`.
+- A `tool_result` Claude Code reports as unsuccessful becomes `tool.failed` at
+  high severity, whatever the tool, and keeps what was attempted: a failed
+  `Bash` keeps its command, a failed `Edit` its path.
 - Accepted and rejected `tool_decision` records become `approval.allowed` and
   `approval.denied`. Bash decisions also retain the full command when Claude
   provides it.
@@ -199,10 +205,11 @@ default to `session.activity` until Beacon assigns a more specific mapping.
 Hooks add detail that OTLP does not report. A pre-tool hook can appear
 as `tool.invoked`, and the Bash post-tool hook records the command's output in
 `command.output`. For a successful command, Claude reports stdout and stderr
-separately, so Beacon stores stdout first and stderr after it. When a command
-exits with a non-zero status, Beacon also records the exit code in
-`command.exit_code` and sets the event's severity to `high`. Output is redacted
-and size-limited like other retained content.
+separately, so Beacon stores stdout first and stderr after it. A command that
+exits with a non-zero status is `tool.failed` at severity `high`, like every
+failed call, and its command block keeps the command, the output and the exit
+code in `command.exit_code`. Output is redacted and size-limited like other
+retained content.
 
 Detailed tool inputs can contain sensitive command arguments, paths, URLs, search terms, and MCP request data. Beacon sends this telemetry only to the configured local collector during normal endpoint execution; apply the same access, retention, and redaction controls used for other retained prompt and tool data.
 

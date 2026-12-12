@@ -117,7 +117,7 @@ func TestToolResultTextEmptyWhenContentNotRetained(t *testing.T) {
 	}
 	t.Run("marker says retained", func(t *testing.T) {
 		event := toolResultEvent("file.read", "Read", injectedNotes)
-		event.Content = asymptoteobserve.RetainedContent(injectedNotes, asymptoteobserve.DefaultStringLimit)
+		event.Content = asymptoteobserve.ContentMarker(injectedNotes)
 		if ToolResultText(event) == "" {
 			t.Fatal("ToolResultText empty for a retained marker")
 		}

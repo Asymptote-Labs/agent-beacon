@@ -59,3 +59,31 @@ func TestSplitOpenClawMCPToolName(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitUnderscoreMCPToolName(t *testing.T) {
+	for _, tc := range []struct {
+		harness, name string
+		server, tool  string
+		ok            bool
+	}{
+		{HarnessGeminiCLI, "mcp_github_list_issues", "github", "list_issues", true},
+		{HarnessGeminiCLI, "mcp__github__list_issues", "github", "list_issues", true},
+		{HarnessVSCodeCopilot, "mcp_github_mcp_se_get_issue", "github_mcp_se", "get_issue", true},
+		{HarnessVSCodeCopilot, "mcp_linear_get", "linear", "get", true},
+		// Oh My Pi's minted spelling names no server, on any harness.
+		{HarnessGeminiCLI, "mcp__beacon_managed_beacon_lookup", "", "", false},
+		{HarnessGeminiCLI, "mcp_github_", "", "", false},
+		{HarnessGeminiCLI, "read_file", "", "", false},
+		// Another harness reads only the shared spellings.
+		{HarnessClaudeCode, "mcp_github_list_issues", "", "", false},
+		{HarnessClaudeCode, "MCP__github__list_issues", "github", "list_issues", true},
+	} {
+		server, tool, ok := SplitUnderscoreMCPToolName(tc.harness, tc.name)
+		if server != tc.server || tool != tc.tool || ok != tc.ok {
+			t.Errorf("SplitUnderscoreMCPToolName(%q, %q) = (%q, %q, %v), want (%q, %q, %v)", tc.harness, tc.name, server, tool, ok, tc.server, tc.tool, tc.ok)
+		}
+	}
+	if server, tool, ok := SplitMCPToolName(JoinMCPToolName("github", "issues__create")); !ok || server != "github" || tool != "issues__create" {
+		t.Fatalf("JoinMCPToolName does not read back: %q %q %v", server, tool, ok)
+	}
+}

@@ -54,8 +54,8 @@ echo "image: $IMAGE ($ARCH)"
 echo "starting systemd container"
 docker run -d --name "$CONTAINER" --platform "linux/$ARCH" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
-  -v "$BEACON_BIN":/beacon/beacon:ro \
-  -v "$COLLECTOR_BIN":/beacon/beacon-otelcol:ro \
+  -v "$BEACON_BIN":/mnt/beacon-src/beacon:ro \
+  -v "$COLLECTOR_BIN":/mnt/beacon-src/beacon-otelcol:ro \
   "$IMAGE" >/dev/null
 
 i=0
@@ -70,6 +70,12 @@ in_container() { docker exec "$CONTAINER" sh -c "$1"; }
 
 [ "$(in_container 'cat /proc/1/comm')" = "systemd" ] || fail "systemd is not PID 1"
 echo "ok: systemd is PID 1"
+
+# The binaries are mounted as the account that built them (the CI runner's), and install refuses a
+# system service whose program another account could replace. Copy them to a root-owned directory,
+# as the package puts them in /opt/beacon/bin.
+in_container 'install -d -o root -g root -m 0755 /beacon && install -o root -g root -m 0755 /mnt/beacon-src/beacon /mnt/beacon-src/beacon-otelcol /beacon/' \
+  || fail "could not copy the binaries to a root-owned directory"
 
 in_container '/beacon/beacon endpoint install --system --harness claude --collector /beacon/beacon-otelcol' >/dev/null \
   || fail "endpoint install failed"

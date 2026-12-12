@@ -86,7 +86,7 @@ func (m *mapper) emitStart() {
 	if m.opts.SkipStarted {
 		return
 	}
-	ev := m.base("session.started", "session", "Zed Agent session started", m.startTimestamp())
+	ev := m.base("session.started", "Zed Agent session started", m.startTimestamp())
 	ev.Event.ID = zedEventID(m.data.Ref.ID + ":session.started")
 	detail := map[string]interface{}{}
 	if title := m.title(); title != "" {
@@ -110,10 +110,10 @@ func (m *mapper) consumeUser(user UserMessage, index int) {
 	if text == "" && len(mentions) == 0 {
 		return
 	}
-	ev := m.base("prompt.submitted", "prompt", "Zed Agent prompt submitted", m.messageTimestamp())
+	ev := m.base("prompt.submitted", "Zed Agent prompt submitted", m.messageTimestamp())
 	ev.Prompt = &schema.PromptInfo{ID: user.ID, Text: text}
 	ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
-	ev.Content = contentMarker(text)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	if len(mentions) > 0 {
 		m.addRaw(&ev, "mentions", mentions)
 	}
@@ -130,18 +130,18 @@ func (m *mapper) consumeAgent(agent AgentMessage, promptID string, index int) {
 		switch part.Kind {
 		case AgentThinking:
 			if text := strings.TrimSpace(part.Thinking); text != "" {
-				ev := m.base("agent.reasoning", "agent", "Zed Agent reasoning", m.messageTimestamp())
+				ev := m.base("agent.reasoning", "Zed Agent reasoning", m.messageTimestamp())
 				m.withPrompt(&ev, promptID)
 				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(part.Thinking)}}
-				ev.Content = contentMarker(part.Thinking)
+				ev.Content = asymptoteobserve.ContentMarker(part.Thinking)
 				m.append(ev, index, fmt.Sprintf("%s:agent.reasoning:%d", turn, m.nextOrdinal(turn+":agent.reasoning")))
 			}
 		case AgentText:
 			if text := strings.TrimSpace(part.Text); text != "" {
-				ev := m.base("agent.message", "agent", "Zed Agent message", m.messageTimestamp())
+				ev := m.base("agent.message", "Zed Agent message", m.messageTimestamp())
 				m.withPrompt(&ev, promptID)
 				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(part.Text)}}
-				ev.Content = contentMarker(part.Text)
+				ev.Content = asymptoteobserve.ContentMarker(part.Text)
 				m.append(ev, index, fmt.Sprintf("%s:agent.message:%d", turn, m.nextOrdinal(turn+":agent.message")))
 			}
 		case AgentToolUse:
@@ -158,7 +158,7 @@ func (m *mapper) consumeAgent(agent AgentMessage, promptID string, index int) {
 
 func (m *mapper) toolEvent(tool ToolUse, result *ToolResult, promptID string) schema.Event {
 	action := actionForTool(tool.Name)
-	ev := m.base(action, categoryForAction(action), "Zed Agent "+toolMessage(action), m.messageTimestamp())
+	ev := m.base(action, "Zed Agent "+toolMessage(action), m.messageTimestamp())
 	m.withPrompt(&ev, promptID)
 	ev.Tool = &schema.ToolInfo{Name: tool.Name}
 	args := tool.Arguments()
@@ -180,7 +180,7 @@ func (m *mapper) toolEvent(tool ToolUse, result *ToolResult, promptID string) sc
 			output, exitCode := parseTerminalResult(resultText)
 			cmd.Output = output
 			cmd.ExitCode = exitCode
-			ev.Content = contentMarker(output)
+			ev.Content = asymptoteobserve.ContentMarker(output)
 			resultText = output
 		}
 		ev.Command = cmd
@@ -199,11 +199,11 @@ func (m *mapper) toolEvent(tool ToolUse, result *ToolResult, promptID string) sc
 	return ev
 }
 
-// base builds an event with the fields every Zed event carries.
-func (m *mapper) base(action, category, message, timestamp string) schema.Event {
+// base builds an event with the fields every Zed event carries. Its category is the one the action
+// table gives (NewEvent), as on every capture path.
+func (m *mapper) base(action, message, timestamp string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: schema.SeverityInfo,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -345,7 +345,7 @@ func RequestTokenUsageEvent(data SessionData, delta, request TokenUsage, promptI
 // names the event so re-emitting the same total reuses the id.
 func tokenUsageEvent(data SessionData, delta TokenUsage, promptID, coordinate string) schema.Event {
 	m := &mapper{data: data}
-	ev := m.base("token.usage", "metric", "Zed Agent token usage observed", m.messageTimestamp())
+	ev := m.base("token.usage", "Zed Agent token usage observed", m.messageTimestamp())
 	m.withPrompt(&ev, promptID)
 	ev.GenAI = &schema.GenAIInfo{Usage: mapUsage(delta)}
 	ev.Event.ID = zedEventID(data.Ref.ID + ":" + coordinate)
@@ -387,17 +387,6 @@ func actionForTool(name string) string {
 		return "file.deleted"
 	default:
 		return "tool.invoked"
-	}
-}
-
-func categoryForAction(action string) string {
-	switch {
-	case strings.HasPrefix(action, "command."):
-		return "command"
-	case strings.HasPrefix(action, "file."):
-		return "file"
-	default:
-		return "tool"
 	}
 }
 
@@ -509,10 +498,6 @@ func mapUsage(usage TokenUsage) *schema.GenAIUsageInfo {
 		out.CacheCreation = asymptoteobserve.NewCacheCreationUsage(usage.CacheCreationInputTokens, nil)
 	}
 	return out
-}
-
-func contentMarker(text string) *schema.ContentInfo {
-	return asymptoteobserve.RetainedContent(text, 0)
 }
 
 func normalizeTimestamp(ts string) string {

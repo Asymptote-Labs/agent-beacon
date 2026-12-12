@@ -7,11 +7,13 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
+// Name is the integration's command name (`beacon endpoint integrations vscode`); its events are
+// written under the registry's canonical name, asymptoteobserve.HarnessVSCodeCopilot.
 const (
-	Name        = harness.VSCodeName
-	CopilotName = harness.VSCodeCopilotName
+	Name        = "vscode"
 	DisplayName = "VS Code"
 )
 
@@ -117,21 +119,13 @@ func GetStatusForConfig(logPath, expectedEndpoint string, cfg Config) Status {
 	return status
 }
 
+// HasVSCodeEventSince and LastVSCodeEvent look for VS Code Copilot's canonical name, which every
+// spelling a VS Code event carries (the hook path's vscode, the OTLP path's vscode_copilot)
+// normalizes to, so one scan of the log covers both capture paths.
 func HasVSCodeEventSince(logPath string, since time.Time) bool {
-	if integrations.HasHarnessEventSince(logPath, Name, since) {
-		return true
-	}
-	return integrations.HasHarnessEventSince(logPath, CopilotName, since)
+	return integrations.HasHarnessEventSince(logPath, asymptoteobserve.HarnessVSCodeCopilot, since)
 }
 
 func LastVSCodeEvent(logPath string) (time.Time, bool) {
-	hookLast, hookOK := integrations.LastHarnessEvent(logPath, Name)
-	copilotLast, copilotOK := integrations.LastHarnessEvent(logPath, CopilotName)
-	if !hookOK {
-		return copilotLast, copilotOK
-	}
-	if !copilotOK || hookLast.After(copilotLast) {
-		return hookLast, true
-	}
-	return copilotLast, true
+	return integrations.LastHarnessEvent(logPath, asymptoteobserve.HarnessVSCodeCopilot)
 }

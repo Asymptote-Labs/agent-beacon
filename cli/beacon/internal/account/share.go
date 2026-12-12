@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // Shared traces: `beacon share` uploads one session to beacon.sh as a beacon.trace.v1 trace: its
@@ -27,7 +30,8 @@ import (
 // key (bcn_api_...) that carries the same scope. Either credential goes only in the Authorization
 // header of these requests, to the API of the service it belongs to (ShareAPIBaseURL: beacon.sh
 // serves its API from api.beacon.sh), and redirects are refused so it can never be resent somewhere
-// else.
+// else. BEACON_API_URL can move the API anywhere; the account token follows it only to a host of the
+// service it was issued by (APIBelongsToService), and an API key follows it wherever it points.
 
 const (
 	// TracesPath is the prefix of the shared-trace write API.
@@ -133,6 +137,11 @@ func ResolveShareCredential(opts ResolveShareCredentialOptions) (ShareCredential
 		// The sign-in belongs to another service than the one named. Sending the trace to the
 		// sign-in's service instead would publish it somewhere the person did not ask for.
 		loginErr = fmt.Errorf("signed in to %s, not %s: run `beacon login --auth-url %s`, or pass an API key for it", strings.TrimRight(session.BaseURL, "/"), explicitShareTarget(opts), explicitShareTarget(opts))
+	case !APIBelongsToService(ShareAPIBaseURL(session.BaseURL, opts.Getenv), session.BaseURL):
+		// BEACON_API_URL names a host outside the sign-in's service, where the account token is
+		// never sent (NewShareClient): an API key in the environment, meant for that host, is
+		// used instead.
+		loginErr = fmt.Errorf("%s names %s, which is not a host of %s, the service you are signed in to; the sign-in is not sent there: unset %s, or pass an API key for that service with --key or %s", APIURLEnv, ShareAPIBaseURL(session.BaseURL, opts.Getenv), strings.TrimRight(session.BaseURL, "/"), APIURLEnv, APIKeyEnv)
 	default:
 		return ShareCredential{BaseURL: strings.TrimRight(session.BaseURL, "/"), Token: session.AccessToken, Source: CredentialSourceLogin, User: session.User}, nil
 	}
@@ -186,11 +195,58 @@ func ShareAPIBaseURL(baseURL string, getenv func(string) string) string {
 	return base
 }
 
+// APIBelongsToService reports whether apiBase is a host of the service a sign-in at baseURL
+// belongs to, and so may be sent that sign-in's account token: the API host ShareAPIBaseURL knows
+// for it without an override, the sign-in's own host or a subdomain of it, a sibling under the same
+// parent when that parent is a registrable domain or below one (app.example.com and
+// api.example.com; never a public suffix such as co.uk or vercel.app, under which unrelated
+// parties register names), or, for a sign-in on loopback, another loopback address.
+func APIBelongsToService(apiBase, baseURL string) bool {
+	api, err := url.Parse(strings.TrimSpace(apiBase))
+	if err != nil {
+		return false
+	}
+	known, err := url.Parse(ShareAPIBaseURL(baseURL, nil))
+	if err != nil {
+		return false
+	}
+	apiHost, signInHost := strings.ToLower(api.Hostname()), strings.ToLower(known.Hostname())
+	if apiHost == "" || signInHost == "" {
+		return false
+	}
+	if apiHost == signInHost || strings.HasSuffix(apiHost, "."+signInHost) {
+		return true
+	}
+	if base, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		own := strings.ToLower(base.Hostname())
+		if apiHost == own || strings.HasSuffix(apiHost, "."+own) {
+			return true
+		}
+		if labels := strings.Split(own, "."); len(labels) >= 3 && net.ParseIP(own) == nil {
+			parent := strings.Join(labels[1:], ".")
+			registrable, err := publicsuffix.EffectiveTLDPlusOne(own)
+			if err == nil && (parent == registrable || strings.HasSuffix(parent, "."+registrable)) && strings.HasSuffix(apiHost, "."+parent) {
+				return true
+			}
+		}
+	}
+	return isLoopbackHost(signInHost) && isLoopbackHost(apiHost)
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // ShareClient talks to the shared-trace write API.
 type ShareClient struct {
 	cred ShareCredential
-	// apiBase is where the requests go: ShareAPIBaseURL of the credential's base URL, which stays
-	// the service that issued the credential.
+	// apiBase is where the requests go: ShareAPIBaseURL of the credential's base URL. For an
+	// account token NewShareClient holds it to the service that issued it (APIBelongsToService);
+	// an API key follows a BEACON_API_URL override wherever it points.
 	apiBase string
 	http    *http.Client
 }
@@ -204,6 +260,14 @@ func NewShareClient(cred ShareCredential, client *http.Client) (*ShareClient, er
 	apiBase := ShareAPIBaseURL(cred.BaseURL, os.Getenv)
 	if !secureURL(apiBase) {
 		return nil, fmt.Errorf("refusing to send the Beacon credential to an insecure URL (%s)", APIURLEnv)
+	}
+	if cred.Source == CredentialSourceLogin && !APIBelongsToService(apiBase, cred.BaseURL) {
+		// BEACON_API_URL can name any host. The account token is the person's sign-in to one
+		// service, so it goes only to that service's own hosts; an API key, which the person or
+		// the job hands over together with the URL, still follows the override.
+		// ResolveShareCredential already passed over the sign-in for BEACON_API_KEY, so only
+		// --key is left to suggest.
+		return nil, fmt.Errorf("%s names %s, which is not a host of %s, the service you are signed in to; the sign-in is not sent there: unset %s, or pass an API key for that service with --key", APIURLEnv, apiBase, strings.TrimRight(cred.BaseURL, "/"), APIURLEnv)
 	}
 	if strings.TrimSpace(cred.Token) == "" {
 		return nil, ErrNoShareCredential

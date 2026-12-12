@@ -10,12 +10,14 @@ package codexsession
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Harness is Codex's runtime name. The desktop app writes its rollouts to the same store, and
 // each rollout's events are named by the originator in its session_meta (codex_desktop for the
 // desktop app), the same mapping the live collector uses.
-const Harness = "codex_cli"
+const Harness = asymptoteobserve.HarnessCodexCLI
 
 type Entry struct {
 	Type      string          `json:"type"`
@@ -192,29 +194,20 @@ type EventMessage struct {
 }
 
 type TokenCountInfo struct {
-	TotalTokenUsage *TokenUsage `json:"total_token_usage,omitempty"`
-	LastTokenUsage  *TokenUsage `json:"last_token_usage,omitempty"`
-	ContextWindow   int64       `json:"model_context_window,omitempty"`
+	TotalTokenUsage *asymptoteobserve.CodexTokenUsage `json:"total_token_usage,omitempty"`
+	LastTokenUsage  *asymptoteobserve.CodexTokenUsage `json:"last_token_usage,omitempty"`
+	ContextWindow   int64                             `json:"model_context_window,omitempty"`
 }
 
 type TokenUsageRecord struct {
-	ThreadID         string      `json:"thread_id,omitempty"`
-	TurnID           string      `json:"turn_id,omitempty"`
-	SessionID        string      `json:"session_id,omitempty"`
-	RootTurnID       string      `json:"root_turn_id,omitempty"`
-	ResponseID       string      `json:"response_id,omitempty"`
-	Usage            *TokenUsage `json:"usage,omitempty"`
-	TurnTokenUsage   *TokenUsage `json:"turn_token_usage,omitempty"`
-	ThreadTokenUsage *TokenUsage `json:"thread_token_usage,omitempty"`
-}
-
-type TokenUsage struct {
-	InputTokens           int64 `json:"input_tokens,omitempty"`
-	CachedInputTokens     int64 `json:"cached_input_tokens,omitempty"`
-	CacheWriteInputTokens int64 `json:"cache_write_input_tokens,omitempty"`
-	OutputTokens          int64 `json:"output_tokens,omitempty"`
-	ReasoningOutputTokens int64 `json:"reasoning_output_tokens,omitempty"`
-	TotalTokens           int64 `json:"total_tokens,omitempty"`
+	ThreadID         string                            `json:"thread_id,omitempty"`
+	TurnID           string                            `json:"turn_id,omitempty"`
+	SessionID        string                            `json:"session_id,omitempty"`
+	RootTurnID       string                            `json:"root_turn_id,omitempty"`
+	ResponseID       string                            `json:"response_id,omitempty"`
+	Usage            *asymptoteobserve.CodexTokenUsage `json:"usage,omitempty"`
+	TurnTokenUsage   *asymptoteobserve.CodexTokenUsage `json:"turn_token_usage,omitempty"`
+	ThreadTokenUsage *asymptoteobserve.CodexTokenUsage `json:"thread_token_usage,omitempty"`
 }
 
 func decodeEntry(line []byte) (*Entry, error) {

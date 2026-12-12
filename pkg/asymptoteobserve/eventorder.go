@@ -13,8 +13,8 @@ import (
 //     clock.
 //   - Sequence next, for events at one instant: an unsequenced event (written before sequence
 //     stamping) comes before a sequenced one, and two sequenced events go by sequence. It orders
-//     one writer's stream, and is what separates a batch of metric datapoints that all carry one
-//     export's collection instant.
+//     one writer's stream: a batch of metric datapoints that all carry one export's collection
+//     instant, or the events a session sync mapped from one store record.
 //   - Position last: where the reader found the event (its place in the log, or in the input), so
 //     the order is total and one log always sorts one way.
 type OrderKey struct {

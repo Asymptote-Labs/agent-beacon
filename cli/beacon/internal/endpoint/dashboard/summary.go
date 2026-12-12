@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -164,23 +163,9 @@ func isNeedsReview(record EventRecord) bool {
 	return approvalDenied(event) || recordOutcome(record) == asymptoteobserve.OutcomeFailed || record.WazuhLevel >= 9
 }
 
-// approvalDenied reports an approval that was denied (approvalOutcome).
+// approvalDenied reports an approval that was denied (asymptoteobserve.ApprovalOutcomeOf).
 func approvalDenied(event schema.Event) bool {
-	return approvalOutcome(event) == asymptoteobserve.ApprovalOutcomeDenied
-}
-
-// approvalOutcome is how an approval was decided (asymptoteobserve.ApprovalOutcome): by its
-// decision as the runtime worded it (deny, rejected, cancelled, ...) or, for an event that carries
-// no decision, by the approval.* action its writer derived from one; "" for an event that is no
-// approval.
-func approvalOutcome(event schema.Event) string {
-	if event.Approval != nil && strings.TrimSpace(event.Approval.Decision) != "" {
-		return asymptoteobserve.ApprovalOutcome(event.Approval.Decision)
-	}
-	if decision, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(event.Event.Action)), "approval."); ok {
-		return asymptoteobserve.ApprovalOutcome(decision)
-	}
-	return ""
+	return asymptoteobserve.ApprovalOutcomeOf(event) == asymptoteobserve.ApprovalOutcomeDenied
 }
 
 func topCounts(counts map[string]int, limit int) []Count {

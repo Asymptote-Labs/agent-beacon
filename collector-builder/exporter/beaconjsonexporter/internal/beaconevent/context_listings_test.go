@@ -13,7 +13,7 @@ func listing(session, tool, description string) Event {
 	event := NewEvent("mcp.tool_listed", "mcp", "info", "claude_code", time.Unix(1, 0).UTC())
 	event.Session = &SessionInfo{ID: session}
 	event.GenAI = &GenAIInfo{Tool: &GenAIToolInfo{Name: tool, Description: description}}
-	event.Content = asymptoteobserve.RetainedContent(description, asymptoteobserve.DefaultStringLimit)
+	event.Content = asymptoteobserve.ContentMarker(description)
 	return event
 }
 

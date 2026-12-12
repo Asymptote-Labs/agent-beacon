@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverQwen reports whether Qwen Code is present and whether Beacon's hooks are installed for it.
@@ -14,7 +15,7 @@ import (
 // collector. What it does expose is a documented hook system, and what this function reports is the
 // state of Beacon's entries inside Qwen's own settings.json.
 func DiscoverQwen() Harness {
-	h := Harness{Name: "qwen_code", DisplayName: "Qwen Code", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessQwenCode, "hooks")
 	detectExecutable(&h, "qwen")
 
 	home, _ := os.UserHomeDir()

@@ -2,6 +2,7 @@ package hermessession
 
 import (
 	"database/sql"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"path/filepath"
 	"testing"
 
@@ -39,7 +40,7 @@ SELECT ?, role, content, tool_call_id, tool_calls, tool_name, timestamp, reasoni
 
 func collect(t *testing.T, dbPath, dir string) Summary {
 	t.Helper()
-	summary, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: filepath.Join(dir, "state.json"), LogPath: filepath.Join(dir, "runtime.jsonl"), Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: filepath.Join(dir, "runtime.jsonl"), Write: true, UserMode: true}, DBPath: dbPath})
 	if err != nil {
 		t.Fatalf("CollectOnce: %v", err)
 	}

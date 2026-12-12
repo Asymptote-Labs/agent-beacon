@@ -1,6 +1,7 @@
 package asymptoteobserve
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -123,12 +124,12 @@ func TestScreenEndpointLineDropsDuplicates(t *testing.T) {
 			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.read"},"harness":{"name":"hermes"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
 			candidate: `{"timestamp":"2026-08-21T18:00:30Z","event":{"action":"file.read"},"harness":{"name":"kimi_code"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
 		},
-		// A runtime with no key contract -- VS Code Copilot running a Claude Code hook -- names
+		// A runtime with no key contract -- Kiro running a Claude Code hook, say -- names
 		// the call it reports by its id as written, so an equal id settles it as one call however
 		// far apart the two installations write, as between two runtimes that have contracts.
 		{
 			name:      "a runtime with no key contract collapses on call ID",
-			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"vscode_copilot"},"session":{"id":"s1"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"kiro"},"session":{"id":"s1"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
 			candidate: `{"timestamp":"2026-08-21T18:00:07Z","event":{"action":"command.executed"},"harness":{"name":"claude_code"},"session":{"id":"s1"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
 			want:      true,
 		},
@@ -162,14 +163,13 @@ func TestScreenEndpointLineDropsDuplicates(t *testing.T) {
 // The alias rules still have to apply where they came from, or an MCP call reported as
 // "mcp__server__tool" by the hook stops matching the collector's separate server and tool fields.
 func TestDedupeTargetStillAliasesMCPNames(t *testing.T) {
-	hook := map[string]interface{}{
-		"mcp":  map[string]interface{}{"server": "clickhouse"},
-		"tool": map[string]interface{}{"name": "mcp__clickhouse__execute_sql"},
+	var hookEvent, collectorEvent Event
+	if err := json.Unmarshal([]byte(`{"mcp":{"server":"clickhouse"},"tool":{"name":"mcp__clickhouse__execute_sql"}}`), &hookEvent); err != nil {
+		t.Fatal(err)
 	}
-	collector := map[string]interface{}{
-		"mcp": map[string]interface{}{"server": "clickhouse", "tool": "clickhouse:execute_sql"},
+	if err := json.Unmarshal([]byte(`{"mcp":{"server":"clickhouse","tool":"clickhouse:execute_sql"}}`), &collectorEvent); err != nil {
+		t.Fatal(err)
 	}
-	hookEvent, collectorEvent := identityEvent(hook), identityEvent(collector)
 	if hookTarget, collectorTarget := eventDedupeTarget("mcp.tool_invoked", &hookEvent), eventDedupeTarget("mcp.tool_invoked", &collectorEvent); hookTarget != collectorTarget {
 		t.Fatalf("MCP targets diverged: hook %q, collector %q", hookTarget, collectorTarget)
 	}

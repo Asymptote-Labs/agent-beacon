@@ -82,7 +82,7 @@ func TestAPerplexityQuestionBecomesBeaconEvents(t *testing.T) {
 		t.Fatal("the site did not receive the request unchanged")
 	}
 
-	evs := eventsOnce(t, &out, events, "agent.response.completed")
+	evs := eventsOnce(t, &out, events, "agent.message")
 	var actions []string
 	for _, ev := range evs {
 		b, _ := json.Marshal(ev)
@@ -108,13 +108,13 @@ func TestAPerplexityQuestionBecomesBeaconEvents(t *testing.T) {
 			if ev.Tool == nil || ev.Tool.Name != "web_search" || ev.GenAI.Tool.Call.Arguments != `{"queries":["planet most moons 2026"]}` {
 				t.Errorf("tool %+v %+v", ev.Tool, ev.GenAI.Tool)
 			}
-		case "agent.response.completed":
+		case "agent.message":
 			if b, _ := json.Marshal(ev.GenAI.Output); !strings.Contains(string(b), turn.Answer) || ev.GenAI.Response.Model != "fake-model" {
 				t.Errorf("answer %s model %+v", b, ev.GenAI.Response)
 			}
 		}
 	}
-	if strings.Join(actions, ",") != "prompt.submitted,tool.invoked,agent.response.completed" {
+	if strings.Join(actions, ",") != "prompt.submitted,tool.invoked,agent.message" {
 		t.Fatalf("events %v", actions)
 	}
 }

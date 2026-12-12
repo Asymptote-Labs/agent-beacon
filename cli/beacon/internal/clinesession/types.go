@@ -12,7 +12,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-const Harness = "cline"
+const Harness = asymptoteobserve.HarnessCline
 
 const (
 	SourceHistory  = "history"

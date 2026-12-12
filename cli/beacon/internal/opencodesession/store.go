@@ -541,7 +541,7 @@ func sessionMessageRecords(id, typ string, created int64, raw map[string]interfa
 func sessionMessageUsage(id string, raw map[string]interface{}, created int64, model string) (Record, bool) {
 	completed := firstNonZero(normalizeMillis(intFromAny(mapFromAny(raw["time"])["completed"])), created)
 	tokens := tokenUsageFromAny(raw["tokens"])
-	// 2.x stores output without reasoning; a total that covers both tells outputTokens to add it back.
+	// 2.x stores output without reasoning; a total that covers both tells OpenCodeOutputTokens to add it back.
 	tokens.Total = tokens.Input + tokens.CacheRead + tokens.CacheWrite + tokens.Output + tokens.Reasoning
 	tokens.CostUSD = floatFromAny(raw["cost"])
 	if !hasUsage(tokens) {

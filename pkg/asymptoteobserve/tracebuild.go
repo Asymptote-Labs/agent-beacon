@@ -92,28 +92,6 @@ func traceMetricName(event *Event) string {
 	return ""
 }
 
-// InferEventCategory is the category an action's prefix implies, or "" when it implies none.
-func InferEventCategory(action string) string {
-	switch {
-	case strings.HasPrefix(action, "prompt."):
-		return "prompt"
-	case strings.HasPrefix(action, "command."):
-		return "command"
-	case strings.HasPrefix(action, "file."):
-		return "file"
-	case strings.HasPrefix(action, "mcp."):
-		return "mcp"
-	case strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy."):
-		return "approval"
-	case strings.HasPrefix(action, "metric."):
-		return "metric"
-	case strings.HasPrefix(action, "tool."):
-		return "tool"
-	default:
-		return ""
-	}
-}
-
 // TraceEventFromEvent projects one endpoint event into a trace event numbered number. The event's
 // ID is its event.id; fallbackID names it when the event carries none (the dashboard passes the
 // log line's ID).
@@ -172,6 +150,7 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 			Language:  event.File.Language,
 			DiffHash:  event.File.DiffHash,
 			DiffBytes: event.File.DiffBytes,
+			Written:   EventWroteFile(&event),
 		}
 		if event.File.Diff != "" {
 			te.File.Diff = contentFromText(event.File.Diff, event.Content)
@@ -208,8 +187,11 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 	if event.Error != nil && event.Error.Type != "" {
 		te.Error = &TraceErrorV1{Type: event.Error.Type}
 	}
-	if event.Approval != nil {
-		te.Approval = &TraceApprovalV1{Required: event.Approval.Required, Decision: event.Approval.Decision, Reason: event.Approval.Reason}
+	if outcome := ApprovalOutcomeOf(event); outcome != "" {
+		te.Approval = &TraceApprovalV1{Outcome: outcome}
+		if event.Approval != nil {
+			te.Approval.Required, te.Approval.Decision, te.Approval.Reason = event.Approval.Required, event.Approval.Decision, event.Approval.Reason
+		}
 	}
 	if event.Policy != nil {
 		te.Policy = &TracePolicyV1{
@@ -240,37 +222,54 @@ func traceMeeting(m *MeetingInfo) *TraceMeetingV1 {
 	}
 }
 
-// SetPhase describes te, projected from a phase's merged event (PhaseView), by the phase: the
-// capture paths that reported it, when the last of them did (EndedAt), and how the call ended
-// (outcome, PhaseView.Outcome). A failed call is named by its error.type, which is what a reader of
-// the trace checks for a failure: the error a report gave, or ToolFailedErrorType when none named
-// one (a tool.failed, a nonzero exit code).
-func (te *TraceEventV1) SetPhase(outcome string, reports []ReportRef) {
+// TracePhase is what a trace event projected from a phase's merged event (PhaseView) is described
+// by: how its call ended (PhaseView.Outcome), every capture path's report of it, and the call it is
+// part of (PhaseView.CallKey).
+type TracePhase struct {
+	Outcome string
+	Reports []ReportRef
+	CallKey string
+}
+
+// SetPhaseOf describes te by its phase: the capture paths that reported it, when the last of them
+// did (EndedAt), the call it is part of (CallKey), and how the call ended. A failed call is named
+// by its error.type, which is what a reader of the trace checks for a failure: the error a report
+// gave, or ToolFailedErrorType when none named one (a tool.failed, a nonzero exit). A failed call
+// changed no file, whatever file block it keeps.
+func (te *TraceEventV1) SetPhaseOf(phase TracePhase) {
 	var last time.Time
 	lastAt := ""
-	for _, report := range reports {
+	for _, report := range phase.Reports {
 		if t, err := ParseTimestamp(report.Timestamp); err == nil && (lastAt == "" || t.After(last)) {
 			last, lastAt = t, report.Timestamp
 		}
 	}
-	te.CollectionMethods = RefMethods(reports)
+	te.CollectionMethods = RefMethods(phase.Reports)
 	te.EndedAt = ""
 	if start, err := ParseTimestamp(te.Timestamp); lastAt != "" && err == nil && last.After(start) {
 		te.EndedAt = lastAt
 	}
-	if outcome == OutcomeFailed && te.Error == nil {
-		te.Error = &TraceErrorV1{Type: ToolFailedErrorType}
+	te.CallKey = phase.CallKey
+	if phase.Outcome == OutcomeFailed {
+		if te.Error == nil {
+			te.Error = &TraceErrorV1{Type: ToolFailedErrorType}
+		}
+		if te.File != nil {
+			te.File.Written = false
+		}
 	}
 }
 
 // TraceEventType is the trace event type an endpoint event projects to: its kind (EventKind), with
-// a tool's invocation (tool_call) told from its result (tool_result).
+// a tool's invocation (tool_call) told from its result (tool_result) by the rule the action
+// grouper reads (toolReport): an action that names the call's invocation (actionPhases), unless the
+// event carries what only a finished call has.
 func TraceEventType(event Event) string {
 	kind := EventKind(event)
 	if kind != EventKindTool {
 		return kind
 	}
-	if action := strings.ToLower(event.Event.Action); strings.HasPrefix(action, "tool.invoked") || action == "tool.started" {
+	if toolReportOf(event).invocation() {
 		return "tool_call"
 	}
 	return "tool_result"

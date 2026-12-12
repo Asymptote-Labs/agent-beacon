@@ -1,5 +1,7 @@
 package asymptoteobserve
 
+import "encoding/json"
+
 const TraceSchemaVersion = "beacon.trace.v1"
 
 type TraceBundleV1 struct {
@@ -155,6 +157,13 @@ type TraceEventV1 struct {
 	ActionID   string `json:"action_id,omitempty"`
 	ActionKind string `json:"action_kind,omitempty"`
 	ReplayOf   string `json:"replay_of,omitempty"`
+	// CallKey names the one tool call the event is part of within its session, the same for the
+	// call's invocation, its result and the approval that decides it (PhaseCallKey): the call id
+	// and which call of that id it is. Readers that pair events with their call -- a denial with
+	// the command it blocked, a retry with the attempt before it -- join on it rather than on
+	// tool_call_id, which a runtime can give several calls, or action_id, which an approval does
+	// not share with its call.
+	CallKey string `json:"call_key,omitempty"`
 	// CollectionMethods are the capture paths that reported the event, in canonical order
 	// (CanonicalMethods): more than one when it was merged from several paths' reports of it.
 	CollectionMethods []string `json:"collection_methods,omitempty"`
@@ -202,6 +211,11 @@ type TraceFileV1 struct {
 	Diff      *TraceContentV1 `json:"diff,omitempty"`
 	DiffHash  string          `json:"diff_hash,omitempty"`
 	DiffBytes int             `json:"diff_bytes,omitempty"`
+	// Written is set when the event records the file being changed (EventWroteFile): a finished
+	// call that created, modified, deleted, renamed or copied it. A read, a call only proposed or
+	// approved, and a call that failed name a file they did not change. Every view that lists
+	// changed files reads it rather than its own action and operation sets.
+	Written bool `json:"written,omitempty"`
 }
 
 type TraceMCPV1 struct {
@@ -212,10 +226,16 @@ type TraceMCPV1 struct {
 	SessionID   string `json:"session_id,omitempty"`
 }
 
+// TraceApprovalV1 is the approval an event records. Outcome is how it was decided
+// (ApprovalOutcomeOf): allowed, denied or requested, read from the runtime's decision word, the
+// action, or an enforcing policy's deny, so a reader of the trace never resolves the word itself.
+// Every event that records an approval carries one, a policy's block with no approval block of
+// its own included; Required, Decision and Reason are what the runtime's approval block said.
 type TraceApprovalV1 struct {
 	Required bool   `json:"required,omitempty"`
 	Decision string `json:"decision,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	Outcome  string `json:"outcome,omitempty"`
 }
 
 // TracePolicyV1 is the policy decision an event recorded, such as a deny from the policy seam's
@@ -259,6 +279,41 @@ type TraceUsageV1 struct {
 	CacheCreation1hInputTokens int64   `json:"cache_creation_1h_input_tokens,omitempty"`
 	ReasoningOutputTokens      int64   `json:"reasoning_output_tokens,omitempty"`
 	CostUSD                    float64 `json:"cost_usd,omitempty"`
+}
+
+// TotalTokens is every token the usage counts once: input, output, and the cache reads and writes,
+// which every source reports apart from input (DisjointInput). The breakdowns (one-hour cache
+// writes, reasoning output) are already inside those and are not added again. Every reader of a
+// trace's total -- the token report, the trace view, the trace diff, the dashboard, the Token
+// Usage lens -- reads this one sum, written as total_tokens.
+func (u TraceUsageV1) TotalTokens() int64 {
+	return u.InputTokens + u.OutputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+}
+
+// MarshalJSON writes the usage with its total_tokens (TotalTokens), so a reader of the JSON -- a
+// lens, the dashboard script -- reads the total rather than summing the fields its own way. The
+// total is derived: UnmarshalJSON accepts it and keeps only the fields it is the sum of.
+func (u TraceUsageV1) MarshalJSON() ([]byte, error) {
+	type fields TraceUsageV1
+	return json.Marshal(struct {
+		fields
+		TotalTokens int64 `json:"total_tokens,omitempty"`
+	}{fields(u), u.TotalTokens()})
+}
+
+// UnmarshalJSON reads usage written by MarshalJSON, total_tokens included, so a strict decoder of
+// a bundle reads it back.
+func (u *TraceUsageV1) UnmarshalJSON(data []byte) error {
+	type fields TraceUsageV1
+	var decoded struct {
+		fields
+		TotalTokens int64 `json:"total_tokens,omitempty"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*u = TraceUsageV1(decoded.fields)
+	return nil
 }
 
 type TraceSpanV1 struct {

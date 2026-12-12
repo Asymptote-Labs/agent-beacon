@@ -129,12 +129,11 @@ func TestOmpResourceTargetsAreNotFileActivity(t *testing.T) {
 				if events[0].action != action {
 					t.Fatalf("%s action = %q, want %q", typ, events[0].action, action)
 				}
-				if file, ok := events[0].fields["file"]; ok {
-					t.Fatalf("%s grew a file block: %v", typ, file)
+				if file := events[0].event.File; file != nil {
+					t.Fatalf("%s grew a file block: %+v", typ, file)
 				}
-				tool, _ := events[0].fields["tool"].(map[string]interface{})
-				if tool["name"] != tc.tool || tool["path"] != tc.target {
-					t.Fatalf("%s tool = %v, want %s on %s", typ, tool, tc.tool, tc.target)
+				if tool := events[0].event.Tool; tool == nil || tool.Name != tc.tool || tool.Path != tc.target {
+					t.Fatalf("%s tool = %+v, want %s on %s", typ, tool, tc.tool, tc.target)
 				}
 			}
 		})
@@ -154,7 +153,7 @@ func TestOmpFileURIIsRecordedAsItsPath(t *testing.T) {
 	if len(events) != 1 || events[0].action != "file.read" {
 		t.Fatalf("events = %+v, want one file.read", events)
 	}
-	if file, _ := events[0].fields["file"].(map[string]interface{}); file["path"] != want {
-		t.Fatalf("file = %v, want %s", file, want)
+	if file := events[0].event.File; file == nil || file.Path != want {
+		t.Fatalf("file = %+v, want %s", file, want)
 	}
 }

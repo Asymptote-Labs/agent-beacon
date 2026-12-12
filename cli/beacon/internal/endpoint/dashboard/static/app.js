@@ -29,6 +29,53 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 const navCollapsedStorageKey = "beacon.dashboard.navCollapsed";
+
+// Preferences (the collapsed nav, the lens tabs a person added) live in one cookie rather than
+// localStorage: the dashboard listens on a new port each launch, localStorage belongs to one
+// origin, port included, and cookies belong to the host. Any page on 127.0.0.1 can read or set it,
+// so it holds only choices, never anything secret, and every reader checks what it reads.
+const prefsCookieName = "beacon_ui";
+const prefsMaxAgeSeconds = 400 * 24 * 60 * 60;
+const prefsMaxBytes = 2048;
+
+function readPrefs() {
+  try {
+    for (const part of document.cookie.split(";")) {
+      const [name, ...rest] = part.trim().split("=");
+      if (name !== prefsCookieName) continue;
+      const value = JSON.parse(decodeURIComponent(rest.join("=")));
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    }
+  } catch (_) {
+    // A cookie this page cannot read is treated as no preferences.
+  }
+  return {};
+}
+
+// readPref returns a preference, falling back to what an earlier dashboard kept in localStorage
+// on its fixed port.
+function readPref(key, legacyKey) {
+  const prefs = readPrefs();
+  if (Object.prototype.hasOwnProperty.call(prefs, key)) return prefs[key];
+  try {
+    const legacy = localStorage.getItem(legacyKey);
+    return legacy === null ? undefined : JSON.parse(legacy);
+  } catch (_) {
+    return undefined;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    const prefs = readPrefs();
+    prefs[key] = value;
+    const encoded = encodeURIComponent(JSON.stringify(prefs));
+    if (encoded.length > prefsMaxBytes) return;
+    document.cookie = `${prefsCookieName}=${encoded}; Path=/; Max-Age=${prefsMaxAgeSeconds}; SameSite=Strict`;
+  } catch (_) {
+    // Remembering a choice is a convenience; a browser without cookies still works.
+  }
+}
 const isSessionsPage = document.body.dataset.page === "sessions";
 const isSessionDetailPage = document.body.dataset.page === "session-detail";
 const isOverviewPage = document.body.dataset.page === "overview";
@@ -68,16 +115,40 @@ const presets = {
   review: { review: "true", limit: "500" },
   "high-risk": { severity: "high", limit: "500" },
   commands: { action: "command.executed", limit: "500" },
-  writes: { action: "file.modified", limit: "500" },
+  writes: { action: "file.created,file.modified", limit: "500" },
   mcp: { category: "mcp", limit: "500" },
-  files: { action: "file.modified", limit: "500" },
+  files: { action: "file.created,file.modified", limit: "500" },
   approvals: { category: "approval", limit: "500" },
   failures: { outcome: "failed", limit: "500" },
   high: { severity: "high", limit: "500" },
 };
 
+// The access cookie lasts 12 hours after the last request (access.go, cookieMaxAge), and a tab
+// that sleeps or is frozen sends none, so a poll can find it gone. The pollers only log their
+// errors, so without this the page would go on showing stale data with no word of why.
+const accessNoticeText =
+  "This dashboard stopped updating: its access expired or the dashboard was restarted. Open the URL that `beacon endpoint dashboard` printed when it started (it ends in ?token=...).";
+
+function showAccessNotice(shown) {
+  let notice = document.getElementById("access-notice");
+  if (!shown) {
+    if (notice) notice.hidden = true;
+    return;
+  }
+  if (!notice) {
+    notice = document.createElement("div");
+    notice.id = "access-notice";
+    notice.className = "notice access-notice";
+    notice.setAttribute("role", "alert");
+    notice.textContent = accessNoticeText;
+    document.body.append(notice);
+  }
+  notice.hidden = false;
+}
+
 async function getJSON(path) {
   const response = await fetch(path);
+  showAccessNotice(response.status === 401);
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
     try {
@@ -576,7 +647,7 @@ function filteredSessionEvents() {
   const internalTypeSelected = internalSessionCategories.includes(filters.type);
   return state.events.map((record, index) => ({ record, index })).filter(({ record }) => {
     const event = record.event || {};
-    const type = sessionDisplayEventType(event);
+    const type = sessionDisplayEventType(record);
     if (!filters.showInternal && !internalTypeSelected && record.internal) return false;
     if (filters.type && type !== filters.type) return false;
     if (filters.severity && String(event.severity || "info").toLowerCase() !== filters.severity) return false;
@@ -592,7 +663,7 @@ function filteredSessionEvents() {
 function sessionEventRowHTML(record, index) {
   const event = record.event || {};
   const usage = event.gen_ai?.usage || {};
-  const type = sessionDisplayEventType(event);
+  const type = sessionDisplayEventType(record);
   const action = event.event?.action || "event";
   const eventID = event.event?.id || record.id || "";
   const value = sessionEventValue(event);
@@ -622,10 +693,10 @@ function sessionEventRowHTML(record, index) {
   `;
 }
 
-function sessionDisplayEventType(event) {
-  const category = String(event.event?.category || "").toLowerCase();
+function sessionDisplayEventType(record) {
+  const category = String(record.event?.event?.category || "").toLowerCase();
   if (category) return category;
-  return sessionEventCategory(event);
+  return sessionEventCategory(record);
 }
 
 // isDestructiveSessionEvent reads what the server decided of the event (needs_review: high
@@ -779,68 +850,38 @@ const inventoryViewLabels = {
   hooks: "Hooks",
 };
 
+// Runtime logos by canonical harness name: every runtime the API names (events, sessions,
+// detection, inventory and hook rows) is named the registry's one way.
 const inventoryRuntimeLogos = {
-  antigravity: "/runtime-logos/antigravity.png",
   antigravity_cli: "/runtime-logos/antigravity.png",
   chatgpt_desktop: "/runtime-logos/chatgpt.svg",
   chatgpt_web: "/runtime-logos/chatgpt.svg",
-  claude: "/runtime-logos/claude-code.png",
   claude_code: "/runtime-logos/claude-code.png",
   claude_cowork: "/runtime-logos/claude-code.png",
   claude_web: "/runtime-logos/claude-code.png",
   claude_desktop: "/runtime-logos/claude-code.png",
   cline: "/runtime-logos/cline.png",
-  cline_cli: "/runtime-logos/cline.png",
-  codex: "/runtime-logos/codex.png",
   codex_cli: "/runtime-logos/codex.png",
   codex_desktop: "/runtime-logos/codex.png",
-  copilot: "/runtime-logos/github-copilot.png",
   copilot_cli: "/runtime-logos/github-copilot.png",
-  github_copilot: "/runtime-logos/github-copilot.png",
-  github_copilot_cli: "/runtime-logos/github-copilot.png",
   cursor: "/runtime-logos/cursor.png",
-  devin: "/runtime-logos/devin.png",
   "devin-cli": "/runtime-logos/devin.png",
-  devin_cli: "/runtime-logos/devin.png",
   "devin-desktop": "/runtime-logos/devin.png",
-  devin_desktop: "/runtime-logos/devin.png",
+  devin_cloud: "/runtime-logos/devin.png",
   factory: "/runtime-logos/factory.png",
-  factory_droid: "/runtime-logos/factory.png",
   granola: "/runtime-logos/granola.png",
   grok: "/runtime-logos/grok-build.png",
-  grok_build: "/runtime-logos/grok-build.png",
-  "grok-build": "/runtime-logos/grok-build.png",
   hermes: "/runtime-logos/hermes-agent.png",
-  hermes_agent: "/runtime-logos/hermes-agent.png",
   kiro: "/runtime-logos/kiro.png",
-  kiro_cli: "/runtime-logos/kiro.png",
-  muse: "/runtime-logos/muse-code.png",
   muse_code: "/runtime-logos/muse-code.png",
-  "muse-code": "/runtime-logos/muse-code.png",
-  muse_cli: "/runtime-logos/muse-code.png",
   omp: "/runtime-logos/omp.png",
-  omp_cli: "/runtime-logos/omp.png",
-  "oh-my-pi": "/runtime-logos/omp.png",
-  oh_my_pi: "/runtime-logos/omp.png",
-  openclaw: "/runtime-logos/openclaw.png",
   openclaw_gateway: "/runtime-logos/openclaw.png",
   opencode: "/runtime-logos/opencode.png",
-  open_code: "/runtime-logos/opencode.png",
   openhands: "/runtime-logos/openhands.png",
-  open_hands: "/runtime-logos/openhands.png",
-  "open-hands": "/runtime-logos/openhands.png",
-  pi: "/runtime-logos/pi-agent.png",
   pi_cli: "/runtime-logos/pi-agent.png",
-  pi_agent: "/runtime-logos/pi-agent.png",
-  prime: "/runtime-logos/prime-agent.png",
   prime_agent: "/runtime-logos/prime-agent.png",
-  qwen: "/runtime-logos/qwen-code.png",
   qwen_code: "/runtime-logos/qwen-code.png",
-  qwen_cli: "/runtime-logos/qwen-code.png",
   vercel_fx: "/runtime-logos/vercel-fx.png",
-  fx: "/runtime-logos/vercel-fx.png",
-  fx_cli: "/runtime-logos/vercel-fx.png",
-  vscode: "/runtime-logos/visual-studio-code.png",
   vscode_copilot: "/runtime-logos/visual-studio-code.png",
 };
 
@@ -929,13 +970,13 @@ function renderInventoryFilterOptions(ctx) {
   }
   if (runtimeSelect) {
     const rows = inventoryRowsForView(state.inventoryView, ctx);
-    const runtimes = uniqueSorted(rows.map(inventoryRuntimeValue).filter(Boolean), runtimeLabel);
+    const runtimes = uniqueSorted(rows.map(inventoryRuntimeValue).filter(Boolean), harnessLabel);
     if (state.inventoryRuntime && !runtimes.includes(state.inventoryRuntime)) {
       state.inventoryRuntime = "";
       updateInventoryURL();
     }
     runtimeSelect.innerHTML = `<option value="">All runtimes</option>` + runtimes
-      .map((value) => `<option value="${escapeHTML(value)}"${state.inventoryRuntime === value ? " selected" : ""}>${escapeHTML(runtimeLabel(value))}</option>`)
+      .map((value) => `<option value="${escapeHTML(value)}"${state.inventoryRuntime === value ? " selected" : ""}>${escapeHTML(harnessLabel(value))}</option>`)
       .join("");
   }
 }
@@ -1076,7 +1117,7 @@ function inventoryTableForView(view, ctx) {
 
 function inventoryRuntimeCell(value) {
   if (!value) return `<span class="muted">-</span>`;
-  const label = runtimeLabel(value);
+  const label = harnessLabel(value);
   const initials = harnessInitials(value);
   const logo = inventoryRuntimeLogos[String(value).toLowerCase()];
   return `
@@ -1090,7 +1131,7 @@ function inventoryRuntimeCell(value) {
 }
 
 function harnessInitials(value) {
-  const label = runtimeLabel(value);
+  const label = harnessLabel(value);
   const words = label.split(/\s+/).filter(Boolean);
   if (!words.length) return "?";
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
@@ -1148,7 +1189,7 @@ function inventoryRowMatchesFilters(row) {
 function inventorySearchText(row) {
   return [
     inventoryRuntimeValue(row),
-    runtimeLabel(inventoryRuntimeValue(row)),
+    harnessLabel(inventoryRuntimeValue(row)),
     inventoryIdentity().user,
     inventoryIdentity().device,
     inventoryScopeValue(row),
@@ -1172,7 +1213,7 @@ function inventorySearchText(row) {
 }
 
 function compareInventoryRows(a, b) {
-  return runtimeLabel(inventoryRuntimeValue(a)).localeCompare(runtimeLabel(inventoryRuntimeValue(b)), undefined, { numeric: true, sensitivity: "base" })
+  return harnessLabel(inventoryRuntimeValue(a)).localeCompare(harnessLabel(inventoryRuntimeValue(b)), undefined, { numeric: true, sensitivity: "base" })
     || (inventoryScopeValue(a) || "").localeCompare(inventoryScopeValue(b) || "", undefined, { numeric: true, sensitivity: "base" })
     || inventorySearchText(a).localeCompare(inventorySearchText(b), undefined, { numeric: true, sensitivity: "base" });
 }
@@ -1250,7 +1291,7 @@ function renderInventoryConfigs(configs) {
   tbody.innerHTML = rows
     .map((config) => `
       <tr class="${config.exists ? "" : "row-absent"}">
-        <td>${escapeHTML(runtimeLabel(config.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(config.runtime))}</td>
         <td>${badge(config.scope || "unknown", "badge-muted")}</td>
         <td>${escapeHTML(configKindLabel(config.config_kind))}</td>
         <td>${parserBadge(config)}</td>
@@ -1275,7 +1316,7 @@ function renderInventoryMCP(servers, configs = []) {
   tbody.innerHTML = servers
     .map((server) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(server.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(server.runtime))}</td>
         <td>${escapeHTML(server.server_name || server.server_name_hash || "")}</td>
         <td>${badge(server.source_scope || "unknown", "badge-muted")}</td>
         <td>${badge(server.transport || "unknown", "badge-muted")}</td>
@@ -1300,7 +1341,7 @@ function renderInventorySkills(skills) {
   tbody.innerHTML = skills
     .map((skill) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(skill.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(skill.runtime))}</td>
         <td>${escapeHTML(skill.skill_name || skill.skill_name_hash || "")}</td>
         <td>${badge(skill.source_scope || "unknown", "badge-muted")}</td>
         <td>${parserBadge(skill)}</td>
@@ -1317,6 +1358,7 @@ function renderInventoryHooks(hooks, configs = []) {
   if (!tbody) return;
   const rows = hooks?.length ? hooks : configs.map((config) => ({
     target: config.runtime,
+    runtime: config.runtime,
     status: config.exists ? "configured" : "not_installed",
     installed: config.exists,
     path: config.path,
@@ -1332,7 +1374,7 @@ function renderInventoryHooks(hooks, configs = []) {
       const config = configByPath.get(hook.path) || {};
       return `
         <tr class="${hook.installed ? "" : "row-absent"}">
-          <td>${escapeHTML(runtimeLabel(hook.target))}</td>
+          <td>${escapeHTML(harnessLabel(hook.runtime))}</td>
           <td>${config.scope ? badge(config.scope, "badge-muted") : `<span class="muted">-</span>`}</td>
           <td>${hookStatusBadge(hook)}</td>
           <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1382,7 +1424,7 @@ function renderHookTargets(hooks, configs = []) {
       const config = configByPath.get(hook.path) || {};
       return `
         <tr class="${hook.installed ? "" : "row-absent"}">
-          <td>${escapeHTML(runtimeLabel(hook.target))}</td>
+          <td>${escapeHTML(harnessLabel(hook.runtime))}</td>
           <td>${hookStatusBadge(hook)}</td>
           <td>${config.scope ? badge(config.scope, "badge-muted") : `<span class="muted">-</span>`}</td>
           <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1405,7 +1447,7 @@ function renderHookManifests(hookConfigs) {
   tbody.innerHTML = hookConfigs
     .map((config) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(config.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(config.runtime))}</td>
         <td>${badge(config.scope || "unknown", "badge-muted")}</td>
         <td>${parserBadge(config)}</td>
         <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1495,33 +1537,6 @@ function configsByPath(configs) {
     }
   }
   return values;
-}
-
-function runtimeLabel(value) {
-  const labels = {
-    claude_code: "Claude Code",
-    codex_cli: "Codex CLI",
-    codex_desktop: "Codex Desktop",
-    cursor: "Cursor",
-    gemini_cli: "Gemini CLI",
-    antigravity: "Antigravity CLI",
-    antigravity_cli: "Antigravity CLI",
-    vscode: "VS Code",
-    factory: "Factory Droid",
-    copilot_cli: "GitHub Copilot CLI",
-    opencode: "opencode",
-    hermes: "Hermes Agent",
-    goose: "goose",
-    kiro: "Kiro",
-    "devin-cli": "Devin CLI",
-    "devin-desktop": "Devin Desktop",
-    grok: "Grok",
-    qwen: "Qwen Code",
-    qwen_code: "Qwen Code",
-    vercel_fx: "fx (Vercel Labs)",
-    agent_skills: "Agent Skills",
-  };
-  return labels[value] || harnessLabel(value);
 }
 
 function configKindLabel(kind) {
@@ -1880,7 +1895,7 @@ function renderSessionActivity(session, records) {
     ["other", "Other", "#cbd5e1"],
   ];
   const counts = Object.fromEntries(categoryConfig.map(([key]) => [key, 0]));
-  for (const record of records) counts[sessionEventCategory(record.event || {})]++;
+  for (const record of records) counts[sessionEventCategory(record)]++;
   const duration = durationLabel(session.first_event_at, session.last_event_at);
   setText("#session-activity-summary", `${duration} session · ${records.length} events · peak ${peakEventsPerBucket(records)} per interval`);
   $("#session-activity-legend").innerHTML = categoryConfig
@@ -1992,7 +2007,7 @@ function sessionActivityBuckets(records, bucketCount) {
   for (const record of records) {
     const timestamp = new Date(record.event?.timestamp || 0).getTime();
     const index = Number.isFinite(timestamp) ? Math.min(bucketCount - 1, Math.floor(((timestamp - start) / span) * bucketCount)) : 0;
-    const category = sessionEventCategory(record.event || {});
+    const category = sessionEventCategory(record);
     buckets[index].total++;
     buckets[index].counts[category]++;
   }
@@ -2003,16 +2018,12 @@ function peakEventsPerBucket(records) {
   return Math.max(0, ...sessionActivityBuckets(records, 24).map((bucket) => bucket.total));
 }
 
-function sessionEventCategory(event) {
-  const category = event.event?.category;
-  if (["tool", "command", "file", "prompt", "approval", "mcp"].includes(category)) return category;
-  if (event.command) return "command";
-  if (event.file) return "file";
-  if (event.mcp) return "mcp";
-  if (event.approval || event.policy) return "approval";
-  if (event.prompt?.text) return "prompt";
-  if (event.tool) return "tool";
-  return "other";
+// The chart's bucket for an event, from its kind as the server decided it (EventKind, the same kind
+// the session's counts come from): the page classifies no event itself.
+const sessionKindBuckets = { user_message: "prompt", tool: "tool", command: "command", file: "file", mcp: "mcp", approval: "approval" };
+
+function sessionEventCategory(record) {
+  return sessionKindBuckets[record.kind] || "other";
 }
 
 function firstNonEmpty(values) {
@@ -2169,29 +2180,18 @@ function renderDatalist(id, values) {
   list.innerHTML = values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(item.count)} events</option>`).join("");
 }
 
+// Labels for names the API reports beside runtimes that are no runtime: Beacon's own CLI, and the
+// shared .agents skills directory every skill-reading runtime loads.
+const nonRuntimeLabels = {
+  cli: "Beacon CLI",
+  agent_skills: "Agent Skills",
+};
+
+// harnessLabel is what a person is shown for a runtime: its display name in the registry the
+// server serves (status.harness_names), by canonical name. A name the registry does not know is
+// shown as written.
 function harnessLabel(value) {
-  const labels = {
-    chatgpt_web: "ChatGPT Web",
-    cline: "Cline",
-    cursor: "Cursor",
-    claude_code: "Claude Code",
-    claude_web: "Claude Web",
-    claude_desktop: "Claude Desktop",
-    chatgpt_desktop: "ChatGPT Desktop",
-    perplexity_web: "Perplexity Web",
-    gemini_web: "Gemini Web",
-    granola: "Granola",
-    codex_cli: "Codex CLI",
-    codex_desktop: "Codex Desktop",
-    copilot_cli: "GitHub Copilot CLI",
-    grok: "Grok Build",
-    goose: "goose",
-    kiro: "Kiro",
-    qwen_code: "Qwen Code",
-    vercel_fx: "fx (Vercel Labs)",
-    cli: "Beacon CLI",
-  };
-  return labels[value] || value;
+  return state.status?.harness_names?.[value] || nonRuntimeLabels[value] || value;
 }
 
 // harnessViews names the session view each harness gets on the session page: "chat" for chat apps,
@@ -2518,6 +2518,7 @@ function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   setText("#log-path", state.status?.log_path || "Runtime log unavailable");
   setText("#token-meta", `${report.events_with_usage} of ${report.total_events} events carry usage`);
   renderTokenCards(report.totals || {}, report.pricing);
+  renderTokenInsights(report.insights || [], report.insight_coverage || []);
   renderTokenThroughput(report.series || [], range);
   renderTokenSplit(report.totals || {});
   renderTokenBreakdowns(report);
@@ -2531,11 +2532,38 @@ function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   renderSessionDetail(report.session_detail, session);
 }
 
+function renderTokenInsights(insights, coverage) {
+  const panel = $("#token-insights");
+  if (!panel) return;
+  const notes = coverage.filter((rule) => rule.detail).map((rule) =>
+    `<p class="muted"><strong>${escapeHTML(rule.title)}:</strong> ${escapeHTML(rule.detail)}</p>`
+  );
+  if (!insights.length && !notes.length) {
+    panel.textContent = "No findings from the available cache and context telemetry in this window.";
+    return;
+  }
+  const cards = insights.map((item) => {
+    const sessions = item.sessions || [];
+    const links = sessions.slice(0, 5).map((session) => {
+      const params = new URLSearchParams(window.location.search);
+      params.set("session", session);
+      return `<a href="?${escapeHTML(params.toString())}">${escapeHTML(formatSessionID(session))}</a>`;
+    });
+    return `<article class="card">
+      <h3>${escapeHTML(item.title)} <span class="muted">${escapeHTML(item.harness)}</span></h3>
+      <p>${escapeHTML(item.detail)}</p>
+      <p>${escapeHTML(item.recommendation)}</p>
+      ${typeof item.impact_usd === "number" ? `<p class="muted">Estimated savings: $${escapeHTML(item.impact_usd.toFixed(6))}. ${escapeHTML(item.impact_assumption)}</p>` : ""}
+      ${links.length ? `<p>Sessions: ${links.join(", ")}${sessions.length > links.length ? ` and ${sessions.length - links.length} more` : ""}</p>` : ""}
+    </article>`;
+  });
+  panel.innerHTML = [...cards, ...notes].join("");
+}
+
+// The server writes every usage object's total (total_tokens: input, output, cache reads and
+// writes, each once), so every view shows the one total the CLI prints.
 function usageTotal(usage = {}) {
-  return (usage.input_tokens || 0) +
-    (usage.output_tokens || 0) +
-    (usage.cache_read_input_tokens || 0) +
-    (usage.cache_creation_input_tokens || 0);
+  return usage.total_tokens || 0;
 }
 
 // The estimate is labeled wherever it appears: it is a list price from the embedded catalog
@@ -3251,12 +3279,47 @@ function setupNavCollapse() {
     button.setAttribute("title", collapsed ? "Expand navigation" : "Collapse navigation");
   };
 
-  const initial = localStorage.getItem(navCollapsedStorageKey) === "1";
+  const initial = readPref("nav_collapsed", navCollapsedStorageKey) === 1;
   apply(initial);
   button.addEventListener("click", () => {
     const collapsed = !document.body.classList.contains("nav-collapsed");
-    localStorage.setItem(navCollapsedStorageKey, collapsed ? "1" : "0");
+    writePref("nav_collapsed", collapsed ? 1 : 0);
     apply(collapsed);
+  });
+}
+
+const themeStorageKey = "beacon.dashboard.theme";
+const themeIcons = {
+  light: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`,
+  dark: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+};
+
+// The theme follows the system until the person picks one; styles.css reads
+// data-theme through color-scheme and light-dark(). theme.js applies a saved
+// choice in <head>, before first paint.
+function setupThemeToggle() {
+  const root = document.documentElement;
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  const nav = $(".nav-toggle");
+  if (!nav) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "theme-toggle";
+  nav.append(button);
+
+  const isDark = () => (root.dataset.theme || (system.matches ? "dark" : "light")) === "dark";
+  const render = () => {
+    const next = isDark() ? "light" : "dark";
+    button.innerHTML = themeIcons[next];
+    button.setAttribute("aria-label", `Switch to ${next} theme`);
+    button.title = `Switch to ${next} theme`;
+  };
+  render();
+  system.addEventListener("change", render);
+  button.addEventListener("click", () => {
+    root.dataset.theme = isDark() ? "light" : "dark";
+    localStorage.setItem(themeStorageKey, root.dataset.theme);
+    render();
   });
 }
 
@@ -3356,6 +3419,7 @@ function formatScore(value) {
 
 decorateDashboardNav();
 setupNavCollapse();
+setupThemeToggle();
 
 $("#min-severity")?.addEventListener("change", (event) => {
   const params = new URLSearchParams(window.location.search);
@@ -3443,20 +3507,12 @@ function adoptNativeView(harness) {
 }
 
 function readAddedLenses() {
-  try {
-    const value = JSON.parse(localStorage.getItem(lensAddedStorageKey) || "[]");
-    return Array.isArray(value) ? value.filter((id) => typeof id === "string") : [];
-  } catch (_) {
-    return [];
-  }
+  const value = readPref("lenses", lensAddedStorageKey);
+  return Array.isArray(value) ? value.filter((id) => typeof id === "string") : [];
 }
 
 function writeAddedLenses(ids) {
-  try {
-    localStorage.setItem(lensAddedStorageKey, JSON.stringify(ids));
-  } catch (_) {
-    // Remembering tabs is a convenience; a browser without storage still works.
-  }
+  writePref("lenses", ids);
 }
 
 function lensByID(id) {

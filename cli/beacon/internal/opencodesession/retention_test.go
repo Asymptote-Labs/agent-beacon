@@ -2,6 +2,7 @@ package opencodesession
 
 import (
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func TestCollectOnceKeepsWhatItWritesAcrossTheRotationWindow(t *testing.T) {
 			})
 		}
 	}
-	opts := CollectOptions{DataDir: dir, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, DataDir: dir}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)

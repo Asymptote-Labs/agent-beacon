@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/wazuh"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -65,6 +67,9 @@ type EventQuery struct {
 	WazuhLevel      string
 	SessionState    string
 	sessionStateIDs map[string]bool
+
+	// IncludeTokenCompactions keeps compaction markers in the token reader's session context.
+	IncludeTokenCompactions bool
 }
 
 type EventResult struct {
@@ -112,6 +117,7 @@ func sortNewestFirst(records []EventRecord) {
 // time/model/session slice while session-level facts can reach back past it:
 //
 //   - every session.context event, so user attribution reaches back to SessionStart;
+//   - optional compaction markers even under a model filter, since a marker may not name a model;
 //   - for each session and live collection method, the earliest event that arrived
 //     over that method (tokens.LiveCaptureKey), so the live/poll cutover is where the
 //     live channel started capturing the session rather than where the window starts
@@ -138,6 +144,8 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 		first, start EventRecord
 	}
 	var matched, sessionContexts []EventRecord
+	compactionQuery := query
+	compactionQuery.Model = ""
 	liveStarts := map[string]*liveStart{}
 	_, err = scanRecords(path, func(record EventRecord) error {
 		if record.Event.Event.Action == "session.context" {
@@ -153,6 +161,9 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 					live.at, live.start = at, record
 				}
 			}
+		}
+		if query.IncludeTokenCompactions && tokens.IsCompactionEvent(record.Event.Event.Action) && matchesQuery(record, compactionQuery) {
+			sessionContexts = append(sessionContexts, record)
 		}
 		if matchesQuery(record, query) {
 			matched = append(matched, record)
@@ -178,7 +189,14 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 		contexts = append(contexts, record.Event)
 	}
 	for _, live := range starts {
-		contexts = append(contexts, live.start.Event)
+		event := live.start.Event
+		if tokens.IsCompactionEvent(event.Event.Action) {
+			// Keep only the live-channel cutover. The query-scoped copy supplies
+			// compaction evidence; neither copy should supply user attribution.
+			event.Event.Action = ""
+			event.User = schema.UserInfo{}
+		}
+		contexts = append(contexts, event)
 	}
 	return events, contexts, nil
 }
@@ -195,13 +213,31 @@ func StreamReports(path string, fn func(schema.Event) error) error {
 	return err
 }
 
+// StreamEventsWithDiagnostics streams normalized reports, counts malformed records, and checks
+// for cancellation before opening the log and between records.
+func StreamEventsWithDiagnostics(ctx context.Context, path string, fn func(schema.Event) error) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	skipped, err := scanRecords(path, func(record EventRecord) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fn(record.Event)
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	return skipped, err
+}
+
 // EachLogLine gives fn every line of the runtime log and its rotated archives, oldest file first,
-// as every reader of the log reads them (eachLine, maxLogLineBytes): the line's record ID (line-12,
+// as every reader of the log reads them (writer.EachLine): the line's record ID (line-12,
 // archive-1-line-4) and its bytes, nil for a line longer than any event. It is for a reader that
 // judges lines itself rather than reading the events they parse to (`beacon ci validate`). A
 // missing file is not an error; an error from fn stops the read and is returned.
 //
-// It gives a final line without a newline too, which eachLine leaves for a later read as a line
+// It gives a final line without a newline too, which writer.EachLine leaves for a later read as a line
 // another process is still writing. A reader judging a log no one writes any more is judging a
 // write that never finished -- a killed writer, a full disk -- and must see it.
 func EachLogLine(path string, fn func(id string, line []byte) error) error {
@@ -215,7 +251,7 @@ func EachLogLine(path string, fn func(id string, line []byte) error) error {
 		}
 		lineNo := 0
 		var fnErr error
-		read, err := eachLine(file, maxLogLineBytes, func(line []byte, _ int64, tooLong bool) bool {
+		read, err := writer.EachLine(file, func(line []byte, _ int64, tooLong bool) bool {
 			lineNo++
 			if tooLong {
 				line = nil
@@ -242,17 +278,17 @@ func EachLogLine(path string, fn func(id string, line []byte) error) error {
 	return nil
 }
 
-// unterminatedLine is the line of file from offset read, where eachLine stopped, to its end:
+// unterminatedLine is the line of file from offset read, where writer.EachLine stopped, to its end:
 // unread reports whether there is one, and line is nil when it is longer than any event. A file
-// that grew since eachLine stopped has that line finished, so it ends at the first newline.
+// that grew since writer.EachLine stopped has that line finished, so it ends at the first newline.
 func unterminatedLine(file *os.File, read int64) (line []byte, unread bool, err error) {
 	info, err := file.Stat()
 	if err != nil || info.Size() <= read {
 		return nil, false, err
 	}
 	n := info.Size() - read
-	if n > maxLogLineBytes+1 {
-		n = maxLogLineBytes + 1
+	if n > writer.MaxReadLineBytes+1 {
+		n = writer.MaxReadLineBytes + 1
 	}
 	line = make([]byte, n)
 	if _, err := file.ReadAt(line, read); err != nil && !errors.Is(err, io.EOF) {
@@ -261,7 +297,7 @@ func unterminatedLine(file *os.File, read int64) (line []byte, unread bool, err 
 	if end := bytes.IndexByte(line, '\n'); end >= 0 {
 		return line[:end], true, nil
 	}
-	if len(line) > maxLogLineBytes {
+	if len(line) > writer.MaxReadLineBytes {
 		return nil, true, nil
 	}
 	return line, true, nil
@@ -296,7 +332,7 @@ func scanRecords(path string, fn func(EventRecord) error) (int, error) {
 // and Wazuh level.
 func withTime(record EventRecord) EventRecord {
 	record.Parsed, _ = asymptoteobserve.ParseTimestamp(record.Event.Timestamp)
-	record.WazuhLevel = WazuhLevel(record.Event.Event.Action, reportOutcome(record.Event))
+	record.WazuhLevel = wazuh.Level(record.Event.Event.Action, reportOutcome(record.Event) == asymptoteobserve.OutcomeFailed)
 	return record
 }
 
@@ -601,7 +637,7 @@ func FindEvent(path, id string) (EventRecord, bool, error) {
 	var record EventRecord
 	found = false
 	current := 0
-	_, err = eachLine(file, maxLogLineBytes, func(line []byte, _ int64, tooLong bool) bool {
+	_, err = writer.EachLine(file, func(line []byte, _ int64, tooLong bool) bool {
 		if current++; current < lineNo {
 			return true
 		}
@@ -726,7 +762,7 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 	if query.Model != "" && !containsFold(event.Model, query.Model) {
 		return false
 	}
-	if query.Action != "" && !strings.EqualFold(event.Event.Action, query.Action) {
+	if query.Action != "" && !matchesActionFilter(event.Event.Action, query.Action) {
 		return false
 	}
 	if query.Severity != "" && !strings.EqualFold(string(event.Severity), query.Severity) {
@@ -796,6 +832,20 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 	return true
 }
 
+// matchesActionFilter reports whether action matches filter, which may be one action name or a
+// comma-separated list (such as "file.created,file.modified" for the dashboard's write presets).
+func matchesActionFilter(action, filter string) bool {
+	if !strings.Contains(filter, ",") {
+		return strings.EqualFold(action, strings.TrimSpace(filter))
+	}
+	for _, want := range strings.Split(filter, ",") {
+		if want = strings.TrimSpace(want); want != "" && strings.EqualFold(action, want) {
+			return true
+		}
+	}
+	return false
+}
+
 func containsFold(value, needle string) bool {
 	return strings.Contains(strings.ToLower(value), strings.ToLower(strings.TrimSpace(needle)))
 }
@@ -811,10 +861,11 @@ func matchesDecision(event schema.Event, decision string) bool {
 }
 
 // matchesOutcome reports a record whose call ended as want (recordOutcome) or whose approval was
-// decided as want (approvalOutcome), so a filter lists exactly what the summary counts.
+// decided as want (asymptoteobserve.ApprovalOutcomeOf), so a filter lists exactly what the summary
+// counts.
 func matchesOutcome(record EventRecord, want string) bool {
 	want = strings.TrimSpace(want)
-	return strings.EqualFold(recordOutcome(record), want) || strings.EqualFold(approvalOutcome(record.Event), want)
+	return strings.EqualFold(recordOutcome(record), want) || strings.EqualFold(asymptoteobserve.ApprovalOutcomeOf(record.Event), want)
 }
 
 func matchesCommand(event schema.Event, command string) bool {
@@ -918,44 +969,6 @@ func searchFields(record EventRecord) []string {
 	return fields
 }
 
-func activeFilters(query EventQuery) map[string]string {
-	filters := map[string]string{}
-	add := func(key, value string) {
-		value = strings.TrimSpace(value)
-		if value != "" {
-			filters[key] = value
-		}
-	}
-	add("harness", query.Harness)
-	add("model", query.Model)
-	add("action", query.Action)
-	add("severity", query.Severity)
-	add("category", query.Category)
-	add("repository", query.Repository)
-	add("session", query.Session)
-	add("trace", query.Trace)
-	add("file", query.File)
-	add("command", query.Command)
-	add("mcp", query.MCP)
-	add("approval", query.Approval)
-	add("outcome", query.Outcome)
-	add("decision", query.Decision)
-	add("policy", query.Policy)
-	add("review", query.Review)
-	add("wazuh_level", query.WazuhLevel)
-	add("session_state", query.SessionState)
-	if !query.Since.IsZero() {
-		filters["since"] = query.Since.Format(time.RFC3339)
-	}
-	if !query.Until.IsZero() {
-		filters["until"] = query.Until.Format(time.RFC3339)
-	}
-	if len(filters) == 0 {
-		return nil
-	}
-	return filters
-}
-
 func truthy(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1", "true", "yes", "review", "needs_review":
@@ -986,33 +999,4 @@ func parseRecordID(id string) (int, int, bool) {
 		return 0, 0, false
 	}
 	return 0, lineNo, true
-}
-
-// WazuhLevel is the Wazuh rule level of an event: by its action, and 9 for a call that failed
-// (asymptoteobserve.Outcome) -- a tool.failed, an error, a command that exited nonzero -- unless its
-// action ranks higher. outcome is the record's (recordOutcome), so a failure is the level whichever
-// capture path reported it.
-func WazuhLevel(action, outcome string) int {
-	level := actionWazuhLevel(action)
-	if outcome == asymptoteobserve.OutcomeFailed && level < 9 {
-		return 9
-	}
-	return level
-}
-
-func actionWazuhLevel(action string) int {
-	switch action {
-	case "endpoint.tamper_detected", "endpoint.health_failed":
-		return 12
-	case "approval.denied", "policy.blocked":
-		return 10
-	case "command.executed", "mcp.tool_invoked":
-		return 7
-	case "telemetry.disabled", "telemetry.misconfigured", "prompt.submitted", "tool.invoked", "tool.completed", "file.read", "file.modified":
-		return 5
-	case "":
-		return 0
-	default:
-		return 3
-	}
 }

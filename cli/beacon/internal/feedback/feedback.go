@@ -207,6 +207,10 @@ func hidesText(r rune) bool {
 // symbol before them and are invisible themselves.
 func isPresentationSelector(r rune) bool { return r == 0xFE0E || r == 0xFE0F }
 
+// HiddenTextAt is hiddenTextAt for other text a person approves from how a terminal shows it,
+// such as a memory before it is approved or installed as an Agent Skill.
+func HiddenTextAt(value string) int { return hiddenTextAt(value) }
+
 // hiddenTextAt returns the byte offset of the first character in value that a terminal would not
 // show, or -1. A presentation selector is allowed only straight after a symbol (category So, which
 // every emoji that takes one is), so it can carry no message: anywhere else, including after

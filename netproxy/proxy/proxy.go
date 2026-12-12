@@ -66,8 +66,23 @@ type Config struct {
 	// BypassFor is how long a host is tunneled after an app refused the certificate. Zero
 	// means DefaultBypassFor.
 	BypassFor time.Duration
+	// DisableBypass prevents an unidentified client from changing how other clients
+	// are handled when the platform cannot distinguish programs.
+	DisableBypass bool
 	// Logger receives the proxy's diagnostics. Nil discards them.
 	Logger *slog.Logger
+	// HeldBodyBudget bounds the request bytes held for every Gate at once, and
+	// HeldBodyBudgetPerAccount those held for one account's connections. A request that would
+	// take either past its bound waits up to HoldIdleTimeout for room and is otherwise answered
+	// 503, never forwarded unchecked. Zero means DefaultHeldBodyBudget and
+	// DefaultHeldBodyBudgetPerAccount.
+	HeldBodyBudget, HeldBodyBudgetPerAccount int64
+	// HoldIdleTimeout is how long the proxy waits for the next piece of a body it is holding, or
+	// for room in the held-body budget to hold it, before it gives up on the request. Zero means DefaultHoldIdleTimeout.
+	HoldIdleTimeout time.Duration
+	// MaxConnsPerAccount bounds the connections one account has open through the proxy; a
+	// CONNECT past it is refused. Zero means DefaultMaxConnsPerAccount.
+	MaxConnsPerAccount int
 }
 
 // Proxy is a running forward proxy. Create it with New and run it with Serve.
@@ -79,19 +94,94 @@ type Proxy struct {
 	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	log      *slog.Logger
 
-	front    *http.Server // CONNECT, the PAC file and /healthz
-	inner    *http.Server // decrypted requests
-	innerLn  *chanListener
-	upstream *http.Transport
-	bypass   *bypassList
-	conns    connSet
-	pending  sync.Map // *tls.Conn → *connInfo, until the inner server takes the connection
-	ids      atomic.Uint64
+	front         *http.Server // CONNECT, the PAC file and /healthz
+	inner         *http.Server // decrypted requests
+	innerLn       *chanListener
+	upstream      *http.Transport
+	bypass        *bypassList
+	disableBypass bool
+	conns         connSet
+	pending       sync.Map // *tls.Conn → *connInfo, until the inner server takes the connection
+	ids           atomic.Uint64
+
+	held      *heldBudget
+	holdIdle  time.Duration
+	accounts  *accountConns
+	heldWarn  throttle
+	connsWarn throttle
 
 	addr      atomic.Value // string: the listener's address, for the PAC file
 	serveOnce sync.Once
 	closed    atomic.Bool
+	// handlers counts the requests the front and inner servers are handling: a handshake that
+	// ends in a bypass, or a relayed chat, hands the Tap its record from one, and Serve waits for
+	// them so the record reaches the Tap before Serve returns and the caller closes what the Tap
+	// writes to.
+	handlers handlerSet
 }
+
+// handlerSet counts running handlers. Once closed, it starts none, so Wait cannot race an Add.
+type handlerSet struct {
+	mu     sync.Mutex
+	n      int
+	closed bool
+	idle   chan struct{} // closed when n reaches 0 after close
+}
+
+func (h *handlerSet) start() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.n++
+	return true
+}
+
+func (h *handlerSet) done() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.n--
+	if h.closed && h.n == 0 && h.idle != nil {
+		close(h.idle)
+		h.idle = nil
+	}
+}
+
+// wait stops new handlers and waits up to limit for the running ones to return.
+func (h *handlerSet) wait(limit time.Duration) {
+	h.mu.Lock()
+	h.closed = true
+	if h.n == 0 {
+		h.mu.Unlock()
+		return
+	}
+	if h.idle == nil {
+		h.idle = make(chan struct{})
+	}
+	idle := h.idle
+	h.mu.Unlock()
+	select {
+	case <-idle:
+	case <-time.After(limit):
+	}
+}
+
+// tracked runs next as a counted handler, or refuses the request once the proxy is shutting down.
+func (p *Proxy) tracked(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !p.handlers.start() {
+			http.Error(w, "beacon-netd: shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		defer p.handlers.done()
+		next(w, r)
+	}
+}
+
+// shutdownWait bounds how long Serve waits, once the proxy is closed, for handlers still running:
+// closing the proxy closes their connections, so they end at once unless a Tap is slow.
+const shutdownWait = 5 * time.Second
 
 // New checks cfg and builds a Proxy.
 func New(cfg Config) (*Proxy, error) {
@@ -111,15 +201,34 @@ func New(cfg Config) (*Proxy, error) {
 	if bypassFor == 0 {
 		bypassFor = DefaultBypassFor
 	}
+	heldTotal, heldPer := cfg.HeldBodyBudget, cfg.HeldBodyBudgetPerAccount
+	if heldTotal <= 0 {
+		heldTotal = DefaultHeldBodyBudget
+	}
+	if heldPer <= 0 {
+		heldPer = DefaultHeldBodyBudgetPerAccount
+	}
+	holdIdle := cfg.HoldIdleTimeout
+	if holdIdle <= 0 {
+		holdIdle = DefaultHoldIdleTimeout
+	}
+	maxConns := cfg.MaxConnsPerAccount
+	if maxConns <= 0 {
+		maxConns = DefaultMaxConnsPerAccount
+	}
 	p := &Proxy{
-		hosts:    cfg.Hosts,
-		ca:       cfg.CA,
-		tap:      cfg.Tap,
-		identify: cfg.Identify,
-		dial:     dial,
-		log:      log,
-		innerLn:  newChanListener(),
-		bypass:   newBypassList(bypassFor),
+		held:          newHeldBudget(heldTotal, heldPer),
+		holdIdle:      holdIdle,
+		accounts:      newAccountConns(maxConns),
+		hosts:         cfg.Hosts,
+		ca:            cfg.CA,
+		tap:           cfg.Tap,
+		identify:      cfg.Identify,
+		dial:          dial,
+		log:           log,
+		innerLn:       newChanListener(),
+		bypass:        newBypassList(bypassFor),
+		disableBypass: cfg.DisableBypass,
 	}
 	p.upstream = &http.Transport{
 		Proxy:               nil, // never through another proxy
@@ -149,7 +258,7 @@ func New(cfg Config) (*Proxy, error) {
 		},
 	}
 	p.inner = &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: p.tracked(func(w http.ResponseWriter, r *http.Request) {
 			info := connInfoFrom(r.Context())
 			if info == nil {
 				http.Error(w, "beacon-netd: connection not recognized", http.StatusInternalServerError)
@@ -161,6 +270,9 @@ func New(cfg Config) (*Proxy, error) {
 				http.Error(w, "beacon-netd: request is for another host", http.StatusMisdirectedRequest)
 				return
 			}
+			// A Gate's hold sets read deadlines through the request's own connection, so a body
+			// that stalls cannot hold the proxy's memory or a goroutine forever.
+			r = r.WithContext(context.WithValue(r.Context(), readDeadlineKey{}, http.NewResponseController(w)))
 			rp.ServeHTTP(w, r)
 		}),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
@@ -174,7 +286,7 @@ func New(cfg Config) (*Proxy, error) {
 		ErrorLog:          errLog,
 	}
 	p.front = &http.Server{
-		Handler:           http.HandlerFunc(p.serveFront),
+		Handler:           p.tracked(p.serveFront),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       time.Minute,
 		MaxHeaderBytes:    64 << 10,
@@ -198,6 +310,11 @@ func (p *Proxy) Serve(l net.Listener) error {
 		go func() { _ = p.inner.Serve(p.innerLn) }()
 	})
 	err := p.front.Serve(&trackingListener{Listener: l, conns: &p.conns})
+	// http.Server.Close does not wait for handlers, and a hijacked CONNECT is no longer the
+	// server's at all: wait for them here, so what they hand the Tap arrives before Serve returns.
+	if p.closed.Load() {
+		p.handlers.wait(shutdownWait)
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -291,7 +408,21 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	info := &connInfo{host: host, client: conn.RemoteAddr(), peer: p.peerOf(conn)}
+	// Any account on the machine can connect, so one account's connections are bounded: each
+	// holds buffers in a daemon that runs as root.
+	done, ok := p.accounts.open(info.peer.UID)
+	if !ok {
+		if p.connsWarn.allow(time.Now(), limitWarnEvery) {
+			p.log.Warn("refused a connection: the account has too many open through the proxy",
+				"uid", info.peer.UID, "app", info.peer.Executable, "host", host)
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		conn.Close()
+		return
+	}
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		done()
 		conn.Close()
 		return
 	}
@@ -300,7 +431,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		// The app sent the start of its TLS handshake without waiting for the 200.
 		client = &bufferedConn{Conn: conn, r: brw.Reader}
 	}
-	info := &connInfo{host: host, client: conn.RemoteAddr(), peer: p.peerOf(conn)}
+	client = &countedConn{Conn: client, done: done}
 	if p.bypass.active(info.bypassKey()) {
 		p.tunnel(client, net.JoinHostPort(host, "443"))
 		return
@@ -323,6 +454,10 @@ func (p *Proxy) intercept(client net.Conn, info *connInfo) {
 		client.Close()
 		if !refusedCertificate(err) {
 			p.log.Debug("app's TLS handshake failed", "host", info.host, "client", info.client, "err", err)
+			return
+		}
+		if p.disableBypass {
+			p.log.Warn("client refused the proxy's certificate; check browser trust policy", "host", info.host)
 			return
 		}
 		if p.bypass.add(info.bypassKey()) {

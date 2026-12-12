@@ -108,11 +108,7 @@ func (s *hermesSource) Events(session Session) ([]schema.Event, error) {
 		}
 		// A zero cursor includes session-total usage, as a first sync would.
 		mapped, _ := hermessession.MapSession(h, messages, &hermessession.Cursor{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
+		return mappedEvents(mapped, func(m *hermessession.MappedEvent) schema.Event { return m.Event }), nil
 	}
 	return nil, errSessionGone(session)
 }

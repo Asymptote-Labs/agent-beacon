@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 )
@@ -59,7 +61,7 @@ func (f *usageFixture) writeSettings(body string) {
 
 func (f *usageFixture) sweep() Summary {
 	f.t.Helper()
-	summary, err := CollectOnce(CollectOptions{SessionsDir: f.root, StatePath: f.statePath, Print: true, Out: &f.out})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: f.statePath, Print: true, Out: &f.out}, SessionsDir: f.root})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -279,7 +281,7 @@ func TestCollectOnceFactoryUsageRetriesAfterFailedWrite(t *testing.T) {
 		}
 		return original(event, opts)
 	}
-	_, err := CollectOnce(CollectOptions{SessionsDir: f.root, StatePath: f.statePath, Print: true, Out: &f.out})
+	_, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: f.statePath, Print: true, Out: &f.out}, SessionsDir: f.root})
 	emitEvent = original
 	if err == nil {
 		t.Fatal("expected the failed write to surface")

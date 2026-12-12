@@ -112,27 +112,7 @@ func openCaughtUpHistory(logPath string) (*historyStore, int64, error) {
 // traceStoreSupportsQuery reports whether the store can answer a query. The store indexes free
 // text, sharing state and visibility; any other event filter is answered by the JSONL scan.
 func traceStoreSupportsQuery(query TraceQuery) bool {
-	eq := query.EventQuery
-	return eq.Since.IsZero() &&
-		eq.Until.IsZero() &&
-		eq.Harness == "" &&
-		eq.Model == "" &&
-		eq.Action == "" &&
-		eq.Severity == "" &&
-		eq.Category == "" &&
-		eq.Repository == "" &&
-		eq.Session == "" &&
-		eq.Trace == "" &&
-		eq.File == "" &&
-		eq.Command == "" &&
-		eq.MCP == "" &&
-		eq.Approval == "" &&
-		eq.Decision == "" &&
-		eq.Outcome == "" &&
-		eq.Policy == "" &&
-		eq.Review == "" &&
-		eq.WazuhLevel == "" &&
-		eq.SessionState == ""
+	return !hasEventFilter(query.EventQuery)
 }
 
 // textMatch turns a free-text query into SQL that selects exactly what matchesAllTerms selects.

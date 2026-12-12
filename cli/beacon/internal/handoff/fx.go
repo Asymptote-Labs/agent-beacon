@@ -17,20 +17,13 @@ func (s *fxSource) Harness() string { return HarnessFx }
 func (s *fxSource) store() (*fxsession.Store, error) { return fxsession.NewStore(s.dir) }
 
 func (s *fxSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
 	sessions := make([]Session, 0, len(refs))
 	for _, ref := range refs {
-		head := readFxHead(ref.EventsLog)
+		head := fxsession.ReadHead(ref.EventsLog)
 		session := Session{
 			Harness:    HarnessFx,
 			ID:         ref.ID,
@@ -55,53 +48,15 @@ func (s *fxSource) List() ([]Session, error) {
 }
 
 func (s *fxSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.EventsLog != session.SourcePath {
-			continue
-		}
-		entries, _, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := fxsession.MapSession(ref, entries, fxsession.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	return nil, errSessionGone(session)
-}
-
-type fxHead struct {
-	Workspace   string
-	FirstPrompt string
-}
-
-// readFxHead reads where an fx session started and its first prompt from the start of its events
-// log. fx commits a whole turn, prompt included, as one line, so the first prompt is near the top.
-func readFxHead(path string) fxHead {
-	var head fxHead
-	scanHeadLines(path, fxsession.MaxFrameBytes, func(line []byte) bool {
-		event, err := fxsession.DecodeEnvelope(line)
-		if err != nil {
-			return false
-		}
-		if started := event.SessionStarted; started != nil && head.Workspace == "" {
-			head.Workspace = asymptoteobserve.FirstNonEmpty(started.WorkspaceRoot.String(), started.OriginWorkspaceRoot.String())
-		}
-		if turn := event.TurnCommitted; turn != nil && turn.Turn.User != nil {
-			head.FirstPrompt = turn.Turn.User.Text.String()
-		}
-		return head.FirstPrompt != ""
-	})
-	return head
+	return storedEvents(s.store, session,
+		func(ref fxsession.SessionRef) bool {
+			return ref.ID == session.ID && ref.EventsLog == session.SourcePath
+		},
+		func(store *fxsession.Store, ref fxsession.SessionRef) ([]schema.Event, error) {
+			entries, _, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(fxsession.MapSession(ref, entries, fxsession.MapOptions{}), func(m *fxsession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }

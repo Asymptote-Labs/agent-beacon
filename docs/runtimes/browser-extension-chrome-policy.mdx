@@ -160,10 +160,10 @@ Choose the settings employees should not change. Any setting you push is shown a
 | `enabled` | boolean | Capture on (`true`) or off (`false`) | `true` |
 | `retention` | string | `full` keeps prompt and answer text, `redacted` keeps it with email addresses and token-like strings masked, `metadata` keeps no text, only counts, models, and IDs | `full` |
 | `endpoint` | string | The Beacon collector's OTLP logs URL. Only `127.0.0.1`, `localhost`, or `[::1]` are accepted | `http://127.0.0.1:4318/v1/logs` |
-| `sites` | object | `claude_web`, `chatgpt_web`, `perplexity_web` and `gemini_web`, each `true` or `false` | `claude_web` and `chatgpt_web` `true`; `perplexity_web` and `gemini_web` `true` without a policy and `false` under any policy that leaves them out |
+| `sites` | object | `claude_web`, `chatgpt_web`, `perplexity_web` and `gemini_web`, each `true` or `false` | `claude_web` and `chatgpt_web` `true`; `perplexity_web` and `gemini_web` `true` for a new install without a policy, `false` for a copy installed before the version that added the site until someone turns it on, and `false` under any policy that leaves them out |
 
 <Note>
-  Perplexity capture arrived in version 0.3.0 and Gemini capture in 0.4.0. So that a fleet already under policy does not start capturing a new site when the extension updates, `perplexity_web` and `gemini_web` stay off and show as managed until your policy sets them. To capture those chats, add `"perplexity_web": true` or `"gemini_web": true` to `sites` and tell employees that the site is now captured.
+  Perplexity capture arrived in version 0.3.0 and Gemini capture in 0.4.0. So that a fleet already under policy does not start capturing a new site when the extension updates, `perplexity_web` and `gemini_web` stay off and show as managed until your policy sets them. To capture those chats, add `"perplexity_web": true` or `"gemini_web": true` to `sites` and tell employees that the site is now captured. A force-installed copy with no extension policy at all likewise keeps a new site off after an update until the person turns it on in the options page; only a new install starts with every site on.
 </Note>
 
 The examples lock capture on with full retention.

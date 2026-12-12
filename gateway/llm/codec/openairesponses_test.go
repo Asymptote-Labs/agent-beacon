@@ -99,7 +99,7 @@ func TestResponsesResponse(t *testing.T) {
 		`assistant Assistant text "Done."`,
 		`assistant Assistant call id=call_1 name=shell args={"command":["ls"]}`,
 	}
-	wantUsage := llm.Usage{InputTokens: 100, OutputTokens: 10, CacheRead: 64}
+	wantUsage := llm.Usage{InputTokens: 100, OutputTokens: 10, CacheRead: 64, CacheReported: true}
 	tests := []struct {
 		name  string
 		body  string

@@ -8,23 +8,22 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/shellcmd"
 )
 
-// shareActivity decides which of a session's events count as activity that makes its shared trace
+// shareActivity decides which of a session's phases count as activity that makes its shared trace
 // stale. Besides Beacon's own bookkeeping, a share made from inside the session is followed by
 // events about the share itself: the runtime's events for the `beacon share` command (its call and
-// its completion, matched by the call the runtime's key contract says they report:
-// asymptoteobserve.CallKey) and the agent's reply about it -- only when the session itself holds
-// that share call, in the reply's turn (prompt.id) or, for a runtime without turn ids, between its
-// last other activity and the record. Counting those would leave a session shared or refreshed from
-// inside itself stale forever. Anything else -- a new prompt, another tool call, a file write, a
-// command that is not the share -- still counts.
+// its completion, matched by the call they are part of: asymptoteobserve.PhaseCallKey) and the
+// agent's reply about it -- only when the session itself holds that share call, in the reply's turn
+// (prompt.id) or, for a runtime without turn ids, between its last other activity and the record.
+// Counting those would leave a session shared or refreshed from inside itself stale forever.
+// Anything else -- a new prompt, another tool call, a file write, a command that is not the share
+// -- still counts.
 //
-// It is state carried across a session's events in log order, so the trace projection persists it
+// It is state carried across a session's phases in log order, so the trace projection persists it
 // with the rest of its running state (traceAggregateState).
 type shareActivity struct {
-	// ShareCalls are the calls (CallKey) of `beacon share` invocations. A call id the runtime
-	// reuses names the share call only until it completes, so it is held per capture path, as the
-	// action layer counts such calls, and let go at that path's first report of it after the
-	// share: the next call under the id is another call, not the share's completion.
+	// ShareCalls are the calls (PhaseCallKey) of `beacon share` invocations. A call id the runtime
+	// reuses names each of its calls apart there, so a later call under the id is not the share's
+	// completion.
 	ShareCalls map[string]bool `json:"share_calls,omitempty"`
 	// SharePrompts are the turns (prompt.id) that ran `beacon share`.
 	SharePrompts map[string]bool `json:"share_prompts,omitempty"`
@@ -80,8 +79,9 @@ func isBeaconExecutable(raw string) bool {
 	return raw == "beacon" || raw == "beacon.exe"
 }
 
-// counts reports whether event is activity that makes a share stale, and updates the state.
-func (s *shareActivity) counts(event schema.Event) bool {
+// counts reports whether event, a phase's merged event, is activity that makes a share stale, and
+// updates the state. call is the call the phase is part of (RecordPhase.CallKey).
+func (s *shareActivity) counts(event schema.Event, call string) bool {
 	action := event.Event.Action
 	if action == "session.shared" {
 		s.QuietSinceShare = s.ShareCallPending
@@ -93,13 +93,10 @@ func (s *shareActivity) counts(event schema.Event) bool {
 	if !asymptoteobserve.ShareProjects(event) {
 		return false
 	}
-	call, reused := asymptoteobserve.CallKey(&event)
-	switch {
-	case reused:
-		call += "\x00" + event.Harness.CollectionMethod
-	case call == "":
-		// A runtime whose key contract names no call still pairs its share call's reports by the
-		// id it wrote, as ShareEventsAfter does for an event with no action.
+	if call == "" {
+		// A runtime whose key contract trusts none of its call ids names no call, but its share
+		// call's completion, which need not repeat the command, is told from new activity only by
+		// the id it wrote.
 		call = asymptoteobserve.ToolCallID(&event)
 	}
 	promptID := asymptoteobserve.PromptID(&event)
@@ -120,9 +117,6 @@ func (s *shareActivity) counts(event schema.Event) bool {
 		return false
 	}
 	if call != "" && s.ShareCalls[call] {
-		if reused {
-			delete(s.ShareCalls, call)
-		}
 		return false // the share call's completion, which may not repeat the command
 	}
 	if isAssistantOutput(event) {
@@ -143,37 +137,22 @@ func isShareCallEvent(event schema.Event) bool {
 }
 
 // isAssistantOutput is an event that only carries the agent's own output, what it cost, or the end
-// of its turn: no prompt, tool call, command or file activity. Turn ends include Claude Code's Stop
-// hook ("Agent response completed": tool.completed with no tool call id and no tool, command or
-// file payload) and the plugin runtimes' agent.response / agent.response.completed.
+// of its turn (asymptoteobserve.IsPayloadlessTurnEnd): no prompt, tool call, command or file
+// activity. What the event is comes from asymptoteobserve.EventKind, so every spelling of the
+// agent's reply and reasoning the trace shows as one is one here.
 func isAssistantOutput(event schema.Event) bool {
-	switch event.Event.Action {
-	case "agent.message", "agent.reasoning", "agent.response", "agent.response.completed":
+	switch asymptoteobserve.EventKind(event) {
+	case asymptoteobserve.EventKindAgentMessage, asymptoteobserve.EventKindAgentReasoning:
 		return true
-	case "tool.completed":
-		return isPayloadlessTurnEnd(event)
-	}
-	if event.Command != nil || event.Tool != nil || event.File != nil || event.MCP != nil {
+	case asymptoteobserve.EventKindTool:
+		return asymptoteobserve.IsPayloadlessTurnEnd(event)
+	case asymptoteobserve.EventKindUserMessage, asymptoteobserve.EventKindCommand, asymptoteobserve.EventKindFile,
+		asymptoteobserve.EventKindMCP, asymptoteobserve.EventKindApproval:
 		return false
 	}
-	if event.Prompt != nil && strings.TrimSpace(event.Prompt.Text) != "" {
-		return false
-	}
-	switch event.Event.Category {
-	case "prompt", "tool", "command", "file", "mcp", "approval":
+	// What a turn cost: usage, with no tool or prompt of its own.
+	if event.Tool != nil || event.Prompt != nil && strings.TrimSpace(event.Prompt.Text) != "" {
 		return false
 	}
 	return event.GenAI != nil && event.GenAI.Usage != nil
-}
-
-// isPayloadlessTurnEnd is a completion event that names no tool call: no call id and no tool,
-// command, file or MCP payload, which is how a turn-end hook (Claude Code's Stop) records itself.
-func isPayloadlessTurnEnd(event schema.Event) bool {
-	if asymptoteobserve.ToolCallID(&event) != "" || event.Command != nil || event.File != nil || event.MCP != nil {
-		return false
-	}
-	if event.Tool != nil && (event.Tool.Name != "" || event.Tool.Command != "" || event.Tool.Path != "") {
-		return false
-	}
-	return true
 }

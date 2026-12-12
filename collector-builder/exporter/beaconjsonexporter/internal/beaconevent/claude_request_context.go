@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -139,7 +138,7 @@ func readClaudeRequest(body string) (sections []string, tools []claudeToolDefini
 				if err := decoder.Decode(&tool); err != nil {
 					return err
 				}
-				text := claudeToolText(tool.Description, tool.InputSchema)
+				text := asymptoteobserve.ToolDefinitionText(tool.Description, tool.InputSchema)
 				if tool.Name == "" || text == "" {
 					return nil
 				}
@@ -230,48 +229,6 @@ func claudeTexts(value json.RawMessage) []string {
 		}
 	}
 	return texts
-}
-
-// claudeToolText is what the model reads of a tool definition: its description, then every
-// description in its input schema, one per line.
-func claudeToolText(description string, schema json.RawMessage) string {
-	texts := []string{}
-	if strings.TrimSpace(description) != "" {
-		texts = append(texts, description)
-	}
-	var value interface{}
-	if len(schema) > 0 && json.Unmarshal(schema, &value) == nil {
-		texts = schemaDescriptions(texts, value)
-	}
-	return strings.Join(texts, "\n")
-}
-
-// schemaDescriptions appends every description string in a JSON schema, the object's own before
-// those nested in it, in key order so the text, and the digest that tells it apart, are stable. A
-// property that is itself named "description" is a schema like any other.
-func schemaDescriptions(out []string, value interface{}) []string {
-	switch v := value.(type) {
-	case map[string]interface{}:
-		if description, ok := v["description"].(string); ok && strings.TrimSpace(description) != "" {
-			out = append(out, description)
-		}
-		keys := make([]string, 0, len(v))
-		for key := range v {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		for _, key := range keys {
-			if _, text := v[key].(string); key == "description" && text {
-				continue
-			}
-			out = schemaDescriptions(out, v[key])
-		}
-	case []interface{}:
-		for _, element := range v {
-			out = schemaDescriptions(out, element)
-		}
-	}
-	return out
 }
 
 // eachJSONElement calls next for each element of the array the decoder is at, which next must

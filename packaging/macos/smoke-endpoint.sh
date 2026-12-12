@@ -182,7 +182,7 @@ emit_opencode '{"type":"tool.execute.after","session_id":"ses_smoke","directory"
 emit_opencode '{"type":"permission.replied","session_id":"ses_smoke","properties":{"sessionID":"ses_smoke","requestID":"per_smoke","reply":"reject"}}'
 emit_opencode '{"type":"session.diff","session_id":"ses_smoke","properties":{"sessionID":"ses_smoke","diff":[]}}'
 
-for action in prompt.submitted command.executed file.modified approval.denied; do
+for action in prompt.submitted command.executed file.created approval.denied; do
   if ! grep -q "\"action\":\"$action\"" "$LOG_PATH"; then
     echo "expected OpenCode $action event in runtime log" >&2
     exit 1

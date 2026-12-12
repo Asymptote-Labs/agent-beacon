@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -103,7 +104,7 @@ type museHookRef struct {
 }
 
 var museRuntime = hookRuntime{
-	displayName: "Muse Code",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessMuseCode),
 	configPath:  museHooksPath,
 	install:     installMuseHooks,
 	uninstall:   removeMuseHooks,

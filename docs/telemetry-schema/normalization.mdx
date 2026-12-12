@@ -57,7 +57,8 @@ A reported `limit_tokens` also takes precedence over Beacon's static context-win
 | Prompt-like events | `prompt.submitted` |
 | Shell or exec events | `command.executed` |
 | MCP events | `mcp.tool_invoked` |
-| File, write, or edit events | `file.modified` |
+| Whole-file write events | `file.created` |
+| Edit events | `file.modified` |
 | Approval events | `approval.requested` |
 | Other tool activity | `tool.invoked` |
 
@@ -65,14 +66,17 @@ A reported `limit_tokens` also takes precedence over Beacon's static context-win
 
 OpenCode's managed plugin maps `chat.message` to `prompt.submitted`;
 `tool.execute.before` to `tool.invoked`; and successful terminal tool events to
-`command.executed`, `file.read`, `file.modified`, `mcp.tool_invoked`, or
-`tool.completed` according to tool semantics. Terminal tool errors become
-`tool.failed`.
+`command.executed`, `file.read`, `file.created`, `file.modified`, `mcp.tool_invoked`, or
+`tool.completed` according to tool semantics. A whole-file `write` is
+`file.created`, and `grep`, `glob`, `list` and `view` with a path are reads.
+Terminal tool errors become `tool.failed`.
 
 Completed assistant message metadata supplies model, finish reason,
-runtime-reported cost, and canonical `gen_ai.usage`. Completed text and reasoning
-parts use `gen_ai.output.messages`; reasoning additionally uses
-`agent.reasoning`. Permission replies map `once` and `always` to
+runtime-reported cost, and canonical `gen_ai.usage` (a zero count is left out);
+that completion is `agent.response.completed` under category `session`.
+Completed text parts are `agent.message` and reasoning parts `agent.reasoning`,
+both under category `agent`, with their text in `gen_ai.output.messages`.
+Permission replies map `once` and `always` to
 `approval.allowed`, `reject` to `approval.denied`, and unknown states to
 `approval.requested`.
 
@@ -85,8 +89,9 @@ real path and change. Empty/cumulative duplicate diffs do not create pathless
 Cline's managed plugin maps run start to `session.started`, and to
 `prompt.submitted` when the payload carries the message that started the task;
 `beforeTool` to `tool.invoked`; `afterTool` to `command.executed`, `file.read`,
-`file.modified`, `mcp.tool_invoked`, or `tool.completed` according to tool
-semantics, and to `tool.failed` when the payload reports an error; run end to
+`file.created` (`write_to_file`), `file.modified`, `mcp.tool_invoked`, or
+`tool.completed` according to tool semantics, and to `tool.failed` when the
+payload reports an error; run end to
 `session.ended`; task cancels to `session.ended` at info severity with
 `session.cancel_reason` set, since a cancel is an end rather than a failure; and
 task errors to `session.error`.

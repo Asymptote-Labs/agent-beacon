@@ -86,7 +86,7 @@ See [`beacon endpoint fx`](/cli/endpoint-fx) for the full flag reference.
 | Session context | Supported. `session.context` for a model or provider change and for a workspace rebind, since fx sessions are portable across directories |
 | Prompts | Supported. `prompt.submitted`, with the path and media type of any attached images. The event is stamped at the turn's start rather than at commit time, so a prompt does not sort after the tool calls it caused |
 | Tool use | Supported. `tool.invoked`, `tool.completed`, and `tool.failed`, joined by `gen_ai.tool.call.id`. A call that was in flight when the user interrupted the turn is recorded too, as a `tool.invoked` with no result |
-| Commands | Supported. `command.executed` for fx's `run_command` and `terminal` tools, with the exit status or signal and the captured output |
+| Commands | Supported. `command.executed` for fx's `run_command` and `terminal` tools, with the exit status or signal and the captured output. A command fx marks failed (a non-zero exit) is `tool.failed` and keeps its command, output and exit status |
 | File activity | Supported. `file.read`, `file.created`, and `file.modified`, with the diff, its hash, and its byte count on an edit |
 | MCP activity | Supported. `mcp.tool_invoked` for calls that went to a connected server. fx's own `mcp_search_tools`, `mcp_select_tool`, and `mcp_features` control tools share the `mcp_` prefix and are excluded, so the prefix stays a reliable signal |
 | Agent messages | Supported. `agent.message` when a turn's assistant reply is committed |

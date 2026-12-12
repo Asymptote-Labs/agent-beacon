@@ -228,7 +228,7 @@ func TestGrokEventsTakeTheSyncsChatRewriteCount(t *testing.T) {
 	}
 	before := ids()
 	state := &groksession.State{Version: groksession.StateVersion, Sessions: map[string]*groksession.Cursor{grokSessionID: {ChatRewrites: 1}}}
-	if err := state.Save(groksession.DefaultStatePath()); err != nil {
+	if err := state.Save(groksession.CursorFile.Path(true)); err != nil {
 		t.Fatal(err)
 	}
 	after := ids()

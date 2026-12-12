@@ -5,14 +5,19 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/wazuh"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // RecordPhase is what a record ReadEvents lists says beyond its event: the action the phase is
-// part of, how a call ended, and every capture path's report of it.
+// part of, the call it is part of or decides, how a call ended, and every capture path's report of
+// it.
 type RecordPhase struct {
 	ActionID string `json:"action_id,omitempty"`
 	Kind     string `json:"kind,omitempty"`
+	// CallKey names, within the session, the tool call the phase is part of or the approval decides
+	// (asymptoteobserve.PhaseCallKey): a denial and the call it blocked share it.
+	CallKey string `json:"call_key,omitempty"`
 	// Outcome is how a tool call ended (asymptoteobserve.Outcome), empty for anything else.
 	Outcome string `json:"outcome,omitempty"`
 	// Reports are the phase's reports in the order they were written; the first is the record's
@@ -245,8 +250,8 @@ func eachPhase(records []EventRecord, fn func(phase EventRecord, reports []int))
 func phaseRecord(head EventRecord, view asymptoteobserve.PhaseView, ids []string) EventRecord {
 	head.Event = view.Event
 	head.Parsed, _ = asymptoteobserve.ParseTimestamp(view.Event.Timestamp)
-	head.WazuhLevel = WazuhLevel(view.Event.Event.Action, view.Outcome)
-	phase := &RecordPhase{ActionID: view.ActionID, Kind: view.Kind, Outcome: view.Outcome, Reports: make([]PhaseReport, len(view.Reports))}
+	head.WazuhLevel = wazuh.Level(view.Event.Event.Action, view.Outcome == asymptoteobserve.OutcomeFailed)
+	phase := &RecordPhase{ActionID: view.ActionID, Kind: view.Kind, CallKey: view.CallKey, Outcome: view.Outcome, Reports: make([]PhaseReport, len(view.Reports))}
 	for k, report := range view.Reports {
 		phase.Reports[k].ReportRef = asymptoteobserve.RefOf(report)
 		if k < len(ids) {

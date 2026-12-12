@@ -3,7 +3,9 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,8 +19,11 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/devinsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/cowork"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/rootexec"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"gopkg.in/yaml.v3"
 )
@@ -42,6 +47,12 @@ type Harness struct {
 	TelemetryStatus TelemetryStatus `json:"telemetry_status"`
 	Capability      string          `json:"capability,omitempty"`
 	Message         string          `json:"message,omitempty"`
+}
+
+// known is the detection row of a runtime in Beacon's harness registry, named as the registry names
+// it, so the endpoint shows a runtime under the same name and title as every other reader.
+func known(name, capability string) Harness {
+	return Harness{Name: name, DisplayName: asymptoteobserve.HarnessDisplayName(name), Capability: capability}
 }
 
 type ConfigureOptions struct {
@@ -103,7 +114,7 @@ func DiscoverAll() []Harness {
 }
 
 func DiscoverAntigravity() Harness {
-	h := Harness{Name: "antigravity_cli", DisplayName: "Antigravity CLI", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessAntigravityCLI, "hooks")
 	detectExecutable(&h, "antigravity", "antigravity-cli", "agy")
 	home, _ := os.UserHomeDir()
 	userConfig := filepath.Join(home, ".gemini", "config", "hooks.json")
@@ -129,7 +140,7 @@ func DiscoverAntigravity() Harness {
 }
 
 func DiscoverClaude() Harness {
-	h := Harness{Name: "claude_code", DisplayName: "Claude Code", Capability: "otel_env"}
+	h := known(asymptoteobserve.HarnessClaudeCode, "otel_env")
 	detectExecutable(&h, "claude")
 	home, _ := os.UserHomeDir()
 	// The settings ConfigureClaude writes, which in an Orca pane are the user's own rather than the
@@ -163,7 +174,7 @@ func DiscoverClaude() Harness {
 }
 
 func DiscoverCodex() Harness {
-	h := Harness{Name: "codex_cli", DisplayName: "Codex CLI", Capability: "otel_config"}
+	h := known(asymptoteobserve.HarnessCodexCLI, "otel_config")
 	detectExecutable(&h, "codex")
 	home, _ := os.UserHomeDir()
 	// The config ConfigureCodex writes: in an Orca pane, the user's own home.
@@ -186,7 +197,7 @@ func DiscoverCodex() Harness {
 }
 
 func DiscoverFactory() Harness {
-	h := Harness{Name: "factory", DisplayName: "Factory Droid", Capability: "otel_env"}
+	h := known(asymptoteobserve.HarnessFactory, "otel_env")
 	detectExecutable(&h, "droid")
 	home, _ := os.UserHomeDir()
 	h.ConfigPath = factoryProfilePath(home)
@@ -202,7 +213,7 @@ func DiscoverFactory() Harness {
 }
 
 func DiscoverOpenCode() Harness {
-	h := Harness{Name: "opencode", DisplayName: "opencode", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessOpenCode, "plugin")
 	detectExecutable(&h, "opencode")
 	home, _ := os.UserHomeDir()
 	configDir, dirErr := hooks.OpenCodeConfigDir(home)
@@ -238,7 +249,7 @@ func DiscoverOpenCode() Harness {
 // installs. The ~/.cline directory is what every host shares, and the CLI binary is treated as an
 // extra signal rather than the deciding one.
 func DiscoverCline() Harness {
-	h := Harness{Name: "cline", DisplayName: "Cline", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessCline, "plugin")
 	detectExecutable(&h, "cline")
 	// The guard below is the point: Cline's project install is ".cline/plugins/beacon.ts", the user
 	// layout with the home prefix removed, so an unresolved home directory does not merely produce a
@@ -277,7 +288,7 @@ func DiscoverCline() Harness {
 }
 
 func DiscoverHermes() Harness {
-	h := Harness{Name: "hermes", DisplayName: "Hermes Agent", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessHermes, "hooks")
 	detectExecutable(&h, "hermes")
 	home, _ := os.UserHomeDir()
 	dir, err := hermessession.HomeDir(home)
@@ -302,7 +313,7 @@ func DiscoverHermes() Harness {
 }
 
 func DiscoverCursor() Harness {
-	h := Harness{Name: "cursor", DisplayName: "Cursor", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessCursor, "hooks")
 	detectExecutable(&h, "cursor")
 	home, _ := os.UserHomeDir()
 	h.ConfigPath = filepath.Join(home, ".cursor", "hooks.json")
@@ -325,8 +336,12 @@ func DiscoverCursor() Harness {
 	return h
 }
 
+// devinDesktopAppPath is the macOS Devin Desktop application bundle. Tests override it so host
+// installations do not bleed into isolated discovery checks.
+var devinDesktopAppPath = "/Applications/Devin.app"
+
 func DiscoverDevin() Harness {
-	h := Harness{Name: "devin-cli", DisplayName: "Devin CLI", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessDevinCLI, "hooks")
 	detectExecutable(&h, "devin")
 	home, _ := os.UserHomeDir()
 	userConfig := filepath.Join(home, ".config", "devin", "config.json")
@@ -336,6 +351,18 @@ func DiscoverDevin() Harness {
 		h.ConfigPath = projectConfig
 	}
 	if !h.Detected && (dirExists(filepath.Join(home, ".config", "devin")) || dirExists(".devin")) {
+		h.Detected = true
+	}
+	// Devin Desktop 3.16+ runs Devin Local via its bundled Devin CLI binary and loads user hooks
+	// from ~/.config/devin/config.json, so detecting Devin Desktop here lets `beacon endpoint install`
+	// wire devin-cli hooks on Desktop-only machines before a first session creates ~/.config/devin.
+	bundledCLI := filepath.Join(devinDesktopAppPath, "Contents", "Resources", "app", "extensions", "windsurf", "devin", "bin", "devin")
+	if fileExists(bundledCLI) {
+		h.Detected = true
+		if h.ExecutablePath == "" {
+			h.ExecutablePath = bundledCLI
+		}
+	} else if !h.Detected && (fileExists(filepath.Join(devinDesktopAppPath, "Contents", "Info.plist")) || dirExists(filepath.Join(home, "Library", "Application Support", "Devin"))) {
 		h.Detected = true
 	}
 	if dbPath := devinsession.DefaultDBPath(); fileExists(dbPath) {
@@ -354,10 +381,10 @@ func DiscoverDevin() Harness {
 }
 
 func DiscoverDevinDesktop() Harness {
-	h := Harness{Name: "devin-desktop", DisplayName: "Devin Desktop", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessDevinDesktop, "hooks")
 	home, _ := os.UserHomeDir()
 	appSupport := filepath.Join(home, "Library", "Application Support", "Devin")
-	appPath := "/Applications/Devin.app"
+	appPath := devinDesktopAppPath
 	if dirExists(appSupport) {
 		h.Detected = true
 		h.ExecutablePath = appSupport
@@ -391,7 +418,7 @@ func DiscoverDevinDesktop() Harness {
 }
 
 func DiscoverClaudeCowork() Harness {
-	h := Harness{Name: "claude_cowork", DisplayName: "Claude Cowork", Capability: "admin_otel"}
+	h := known(asymptoteobserve.HarnessClaudeCowork, "admin_otel")
 	// Detection asks the cowork package where Claude Desktop lives, rather than keeping a second copy
 	// of that list here. The two answers were allowed to drift and did: this one knew only the macOS
 	// path, so a Windows machine with Claude Desktop installed reported it as absent -- and an operator
@@ -459,14 +486,14 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 		delete(env, "CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH")
 	}
 	settings["env"] = env
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	return path, os.WriteFile(path, data, 0600)
+	return path, userfile.WriteFile(path, data, 0600)
 }
 
 func ConfigureCodex(opts ConfigureOptions) (string, error) {
@@ -480,17 +507,19 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	}
 	path := filepath.Join(dir, "config.toml")
 	var existing string
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := userfile.ReadFile(path); err == nil {
 		existing = string(data)
 		if err := backup(path, data); err != nil {
 			return "", err
 		}
-	}
-	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, true)
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	return path, os.WriteFile(path, []byte(updated), 0600)
+	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, true)
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return "", err
+	}
+	return path, userfile.WriteFile(path, []byte(updated), 0600)
 }
 
 func ValidateConfigured(endpoint string) []ValidationResult {
@@ -804,7 +833,14 @@ func detectExecutable(h *Harness, names ...string) {
 	}
 }
 
+// commandVersion runs `path --version`. As root (sudo install, repair, status, doctor) it runs
+// only a program root owns in directories only root can write (rootexec.Check): the PATH sudo
+// keeps often names directories an ordinary account writes, and an agent CLI found there would
+// otherwise run as root. Such a program's version is reported as unknown.
 func commandVersion(path string) string {
+	if runningAsRoot() && rootexec.Check(path) != nil {
+		return "unknown"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
@@ -814,6 +850,9 @@ func commandVersion(path string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+
+// runningAsRoot is a variable so tests can stand in for it.
+var runningAsRoot = func() bool { return os.Geteuid() == 0 }
 
 // claudeModelContextContentLimit is the inline content limit Beacon sets for Claude Code with
 // --claude-capture-model-context. A request body lists the conversation and system prompt before
@@ -840,7 +879,7 @@ func decodeSettings(product, path string, data []byte) (map[string]interface{}, 
 // file is an empty object. A file that does not parse is refused rather than replaced, because it
 // still holds the user's own settings; a file that does is backed up first.
 func readSettingsForUpdate(product, path string) (map[string]interface{}, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if os.IsNotExist(err) {
 		return map[string]interface{}{}, nil
 	}
@@ -857,12 +896,31 @@ func readSettingsForUpdate(product, path string) (map[string]interface{}, error)
 	return settings, nil
 }
 
+// backup copies data, the current contents of path, to a new file beside it named for the time.
+//
+// The file is created exclusively and never written through anything already at its name: the
+// name is predictable, and a link planted there would otherwise send the copy, as root or SYSTEM,
+// wherever it points (userfile). The nanoseconds keep two backups in one second apart; within a
+// second they still sort after one an older release named without them. A clock as coarse as
+// Windows' gives two backups in a row the same time, so a name already taken is counted
+// (<time>.2.bak) rather than retried at a time that may not have moved.
 func backup(path string, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	backupPath := fmt.Sprintf("%s.beacon.%s.bak", path, time.Now().UTC().Format("20060102T150405Z"))
-	return os.WriteFile(backupPath, data, 0600)
+	stamp := fmt.Sprintf("%s.beacon.%s", path, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	var err error
+	for n := 1; n <= 100; n++ {
+		backupPath := stamp + ".bak"
+		if n > 1 {
+			backupPath = fmt.Sprintf("%s.%d.bak", stamp, n)
+		}
+		err = userfile.CreateExclusive(backupPath, data, 0600)
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	return err
 }
 
 func validateEndpointMessage(status TelemetryStatus, msg, endpoint string) string {

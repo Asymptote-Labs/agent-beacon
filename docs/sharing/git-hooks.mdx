@@ -51,7 +51,7 @@ beacon git notes fetch upstream
 ## Share sessions on push
 
 ```bash
-beacon git setup --share-sessions                           # new traces are direct (link only)
+beacon git setup --share-sessions                           # new traces are direct (link only); asks first
 beacon git setup --share-sessions --share-visibility private
 ```
 
@@ -65,7 +65,9 @@ With `--share-sessions` (which implies `--share-notes`), every `git push` also:
 beacon:claude_code/5f0c1d2e-aaaa-4bbb-8ccc-000000000001 https://beacon.sh/s/k3x7q9m2a8c4d1e5f6g7h8j9
 ```
 
-The hook uses your `beacon login` sign-in or `BEACON_API_KEY`; without either it shares nothing and prints nothing. Uploads get six of the hook's ten seconds, and whatever finished in time is written to the notes. It never fails the push; a failure prints one line. `--share-visibility public` lists every linked session in Discover, so `setup` asks first, and without a terminal needs `--yes`.
+The hook uses your `beacon login` sign-in or `BEACON_API_KEY`; without either it shares nothing and prints nothing. Uploads get six of the hook's ten seconds, and whatever finished in time is written to the notes. It never fails the push; a failure prints one line.
+
+A `direct` trace can be read by anyone with its link, and the notes that carry the link are pushed to the remote, so anyone who can fetch the repository can open the sessions: on a public repository, that is anyone. `--share-visibility public` also lists every linked session in Discover. So with `direct` (the default) or `public`, `setup` asks first, and without a terminal needs `--yes`; `private` needs neither.
 
 The choice is stored in the repository's own git config (`beacon.shareSessions`, `beacon.shareVisibility`), so it applies to this clone only. Only `https` links on beacon.sh, or on the Beacon service the CLI is configured for, are written to or shown from notes, because a note can come from anyone who pushes to the remote.
 

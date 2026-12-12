@@ -26,7 +26,8 @@ func TestMapSessionPiTranscript(t *testing.T) {
 			"role": "user", "content": []interface{}{map[string]interface{}{"text": "inspect the repo"}},
 		}}},
 		{Line: 3, Data: map[string]interface{}{"type": "message", "timestamp": "2026-09-19T01:00:01Z", "message": map[string]interface{}{
-			"role": "assistant",
+			"role":       "assistant",
+			"responseId": "msg_1",
 			"usage": map[string]interface{}{
 				"input": 10.0, "output": 5.0, "cacheRead": 2.0, "reasoning": 1.0,
 				"cost": map[string]interface{}{"total": 0.01},
@@ -52,6 +53,7 @@ func TestMapSessionPiTranscript(t *testing.T) {
 		"agent.reasoning",
 		"agent.message",
 		"tool.invoked",
+		"token.usage",
 		"command.executed",
 		"session.compacting",
 		"tool.invoked",
@@ -71,12 +73,15 @@ func TestMapSessionPiTranscript(t *testing.T) {
 	if mapped[0].Event.Repository != "https://example.test/repo.git" || mapped[0].Event.Branch != "main" {
 		t.Fatalf("repo fields = %q %q", mapped[0].Event.Repository, mapped[0].Event.Branch)
 	}
-	command := mapped[5].Event.Command
+	command := mapped[6].Event.Command
 	if command == nil || command.Command != "ls" || command.Output != "README.md" {
 		t.Fatalf("command event = %#v", command)
 	}
-	if usage := mapped[4].Event.GenAI.Usage; usage == nil || usage.InputTokens == nil || *usage.InputTokens != 10 {
-		t.Fatalf("usage not attached to last assistant event: %#v", usage)
+	// The request's usage is its own event, named by the provider's response id the extension's
+	// message_end carries too.
+	usage := mapped[5].Event.GenAI
+	if usage == nil || usage.Usage == nil || usage.Usage.InputTokens == nil || *usage.Usage.InputTokens != 10 || usage.Response == nil || usage.Response.ID != "msg_1" {
+		t.Fatalf("usage event gen_ai = %#v, want the request's usage under msg_1", usage)
 	}
 	for _, item := range mapped {
 		if item.Event.Event.ID == "" {

@@ -420,6 +420,39 @@ func TestScreenEndpointLineMarksAnotherPathsRepeat(t *testing.T) {
 	}
 }
 
+// A phase whose action id is not scoped by session (model_request, reply) has the same phase id
+// whether the whole log is projected or one session is projected for `scan --history`.
+func TestPhaseIDsForSessionIndependentActionsAreStablePerSession(t *testing.T) {
+	request := func(session string) Event {
+		e := withRequest(actionEvent("pi_cli", CollectionMethodPoll, "token.usage", session), "msg_1", true)
+		StampAction(&e)
+		return e
+	}
+	all := ProjectPhases([]Event{request("s1"), request("s2")})
+	s2Only := ProjectPhases([]Event{request("s2")})
+	if len(all) != 2 || len(s2Only) != 1 || all[1].ID != s2Only[0].ID {
+		t.Fatalf("whole-log phases = %+v, s2 only = %+v; want the s2 phase id stable", all, s2Only)
+	}
+}
+
+// A model request reported live and by session sync is one phase and one forwarded report: the
+// plugin's agent.response.completed and the poll sync's token.usage are the same model request
+// when they carry the same response id.
+func TestModelRequestReportsAreOnePhase(t *testing.T) {
+	request := func(method, action string) Event {
+		e := withRequest(actionEvent("pi_cli", method, action, "s1"), "msg_1", true)
+		StampAction(&e)
+		return e
+	}
+	log := []Event{request(CollectionMethodPlugin, "agent.response.completed"), request(CollectionMethodPoll, "token.usage")}
+	if phases := ProjectPhases(log); len(phases) != 1 || phases[0].Kind != ActionKindModelRequest || len(phases[0].Reports) != 2 {
+		t.Fatalf("phases = %+v, want one model request phase with two reports", phases)
+	}
+	if got, want := screenEach(t, log), []bool{false, true}; !sameRepeats(got, want) {
+		t.Fatalf("marked = %v, want %v", got, want)
+	}
+}
+
 // The export's and the transcript's report of one request's reply are one reply, so the writer
 // marks whichever comes second; another request's reply, and the Stop hook's, which names no
 // request, are not repeats.

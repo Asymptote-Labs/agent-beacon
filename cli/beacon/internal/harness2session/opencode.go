@@ -1,11 +1,10 @@
 package harness2session
 
 import (
-	"path/filepath"
-	"strings"
-
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/opencodesession"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // mapOpenCode maps OpenCode's `run --format json` stream. Each line is
@@ -51,15 +50,8 @@ func (m *mapper) emitOpenCodeTool(line Line, ts int64, part map[string]interface
 		ts = end
 	}
 	args := object(state, "input")
-	action, category, severity, message := classifyOpenCodeTool(name, status)
-	ev := m.base(line, ts, action, category, severity, schema.FidelityObserved, message)
-	ev.Tool = &schema.ToolInfo{Name: name}
-	if path := argString(args, "filePath", "file_path", "path"); path != "" {
-		ev.Tool.Path = path
-	}
-	if command := argString(args, "command", "cmd"); command != "" {
-		ev.Tool.Command = command
-	}
+	class := toolclass.Harness2.Classify(toolclass.Call{Name: name, Failed: status == "error"})
+	ev := m.base(line, ts, class.Action, class.Severity, schema.FidelityObserved, class.Message)
 	var result interface{}
 	if output, ok := state["output"]; ok && output != nil {
 		result = output
@@ -69,119 +61,26 @@ func (m *mapper) emitOpenCodeTool(line Line, ts int64, part map[string]interface
 		callArgs = args
 	}
 	toolCall(&ev, name, asymptoteobserve.FirstNonEmpty(str(part, "callID"), str(part, "id")), callArgs, result)
-	output := outputText(result)
-	switch category {
-	case "command":
-		info := &schema.CommandInfo{Command: ev.Tool.Command, Output: output}
-		info.ExitCode = exitCode(object(state, "metadata"), "exit")
-		if output != "" {
-			ev.Content = asymptoteobserve.RetainedContent(output, asymptoteobserve.DefaultStringLimit)
-		}
-		ev.Command = info
-	case "file":
-		ev.File = openCodeFile(action, ev.Tool.Path, args, object(state, "metadata"))
-		if ev.File.Diff != "" {
-			ev.Content, ev.File.DiffHash, ev.File.DiffBytes = asymptoteobserve.RetainedDiff(ev.File.Diff, asymptoteobserve.DefaultStringLimit)
-		}
-	case "mcp":
-		ev.MCP = &schema.MCPInfo{Tool: name}
-	}
-	if status == "error" {
-		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
-		if text := str(state, "error"); text != "" {
-			ev.Raw["error_message"] = truncate(text, 2000)
-		}
+	opencodesession.ApplyToolPart(&ev, class, name, args, result, object(state, "metadata"))
+	if text := str(state, "error"); class.Failed && text != "" {
+		ev.Raw["error_message"] = text
 	}
 	m.append(line, "tool."+asymptoteobserve.FirstNonEmpty(str(part, "callID"), str(part, "id")), ev)
 }
 
-// classifyOpenCodeTool sorts OpenCode's tool names into Beacon's event families the way the OpenCode
-// session collector does (opencodesession.classifyTool), so a tool call reads the same whichever
-// path recorded it.
-func classifyOpenCodeTool(name, status string) (action, category string, severity schema.Severity, message string) {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case nameHasToken(lower, "mcp"):
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "Harness² executor MCP tool invoked"
-	case nameHasToken(lower, "bash") || nameHasToken(lower, "shell") || nameHasToken(lower, "terminal") || lower == "powershell":
-		return "command.executed", "command", schema.SeverityInfo, "Harness² executor command executed"
-	case nameHasToken(lower, "read") || nameHasToken(lower, "view") || nameHasToken(lower, "list") || nameHasToken(lower, "grep") || nameHasToken(lower, "glob"):
-		return "file.read", "file", schema.SeverityInfo, "Harness² executor file read"
-	case nameHasToken(lower, "write") || nameHasToken(lower, "create"):
-		return "file.created", "file", schema.SeverityInfo, "Harness² executor file created"
-	case nameHasToken(lower, "edit") || nameHasToken(lower, "patch") || lower == "applypatch" || lower == "multiedit":
-		return "file.modified", "file", schema.SeverityInfo, "Harness² executor file modified"
-	case status == "error":
-		return "tool.failed", "tool", schema.SeverityHigh, "Harness² executor tool failed"
-	default:
-		return "tool.completed", "tool", schema.SeverityInfo, "Harness² executor tool completed"
-	}
-}
-
-func openCodeFile(action, path string, args, metadata map[string]interface{}) *schema.FileInfo {
-	operation := "modify"
-	switch action {
-	case "file.read":
-		operation = "read"
-	case "file.created":
-		operation = "create"
-	}
-	file := &schema.FileInfo{Path: path, Operation: operation}
-	if path != "" {
-		file.Language = strings.TrimPrefix(filepath.Ext(path), ".")
-	}
-	if operation != "read" {
-		file.Diff = asymptoteobserve.FirstNonBlank(str(metadata, "diff"), argString(args, "diff", "patch", "patchText"), argString(args, "content", "newString", "new_string"))
-	}
-	return file
-}
-
-// openCodeUsage reads a finished step's tokens and cost. OpenCode's step usage has the shape it
-// stores on messages, so output follows the rule the OpenCode session collector documents on
-// opencodesession.TokenUsage.outputTokens: since v1.3.16 OpenCode stores output without reasoning,
-// and gen_ai.usage counts reasoning inside output, so it is added back when the provider total says
-// output left it out.
+// openCodeUsage reads a finished step's tokens and cost. The step carries the counts OpenCode
+// stores on its message, in the stored shape, so it is read as the OpenCode session collector reads
+// a stored message (asymptoteobserve.OpenCodeUsage, legacyWithoutTotal).
 func openCodeUsage(part map[string]interface{}) *schema.GenAIUsageInfo {
 	tokens := object(part, "tokens")
 	cache := object(tokens, "cache")
-	input, output, reasoning := positive(tokens, "input"), positive(tokens, "output"), positive(tokens, "reasoning")
-	cacheRead, cacheWrite, total := positive(cache, "read"), positive(cache, "write"), positive(tokens, "total")
-	if reasoning > 0 && (reasoning > output || (total > 0 && total >= input+cacheRead+cacheWrite+output+reasoning)) {
-		output += reasoning
-	}
-	usage := &schema.GenAIUsageInfo{}
-	if input > 0 {
-		usage.InputTokens = ptr(input)
-	}
-	if output > 0 {
-		usage.OutputTokens = ptr(output)
-	}
-	if reasoning > 0 {
-		usage.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: ptr(reasoning)}
-	}
-	if cacheRead > 0 {
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: ptr(cacheRead)}
-	}
-	if cacheWrite > 0 {
-		usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: ptr(cacheWrite)}
-	}
-	if cost, ok := part["cost"].(float64); ok && cost > 0 {
-		usage.CostUSD = &cost
-	}
-	return usage
-}
-
-func argString(args map[string]interface{}, keys ...string) string {
-	return str(args, keys...)
-}
-
-func nameHasToken(name, token string) bool {
-	for _, part := range strings.FieldsFunc(name, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
-	}) {
-		if part == token {
-			return true
-		}
-	}
-	return false
+	cost, _ := part["cost"].(float64)
+	return asymptoteobserve.OpenCodeUsage(asymptoteobserve.OpenCodeTokens{
+		Input:      positive(tokens, "input"),
+		Output:     positive(tokens, "output"),
+		Reasoning:  positive(tokens, "reasoning"),
+		CacheRead:  positive(cache, "read"),
+		CacheWrite: positive(cache, "write"),
+		Total:      positive(tokens, "total"),
+	}, cost, true)
 }

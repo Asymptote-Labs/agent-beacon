@@ -7,6 +7,7 @@ import (
 
 	piextension "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/pi"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pisession"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Pi (pi.dev) has no hooks configuration file and no OpenTelemetry support, so neither of Beacon's
@@ -47,7 +48,7 @@ type PiStatus struct {
 
 var piExtension = managedExtension{
 	platform:    "pi",
-	displayName: "Pi",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessPiCLI),
 	kind:        "extension",
 	marker:      PiManagedExtensionMarker,
 	template:    piextension.Template,

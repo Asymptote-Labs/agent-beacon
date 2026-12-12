@@ -32,7 +32,6 @@ func runCodexAssistantResponse(cmd *cobra.Command, args []string) {
 	}
 	sessionID := resolveSessionID(input, "codex")
 	logger := newHookLogger("codex-assistant-response", "codex", sessionID)
-	fields := sessionFieldsForPlatform(sessionID, input, "codex")
-	emitAssistantMessage(logger, input, fields, getFirstStr(input, "last_assistant_message"))
+	emitAssistantMessage(logger, input, sessionEventForPlatform(sessionID, input, "codex"), getFirstStr(input, "last_assistant_message"))
 	outputJSON(emptyResponse)
 }

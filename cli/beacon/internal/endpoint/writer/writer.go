@@ -1,8 +1,6 @@
 package writer
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,9 +24,9 @@ const (
 	DefaultRotateBytes    = 10 * 1024 * 1024
 	DefaultRotateArchives = asymptoteobserve.DefaultRuntimeLogRotateArchives
 	RotateBytes           = DefaultRotateBytes
-	// MaxLineBytes bounds a scanner reading the runtime log. It has to hold a full-size event
-	// and the newline AppendEvent writes after it; at asymptoteobserve.DefaultMaxEventBytes a
-	// legal line reads as too long.
+	// MaxLineBytes is the longest line Beacon's own writers append: a full-size event and the
+	// newline AppendEvent writes after it. Readers of the log read longer lines than this (see
+	// MaxReadLineBytes), because the log also holds lines other writers appended.
 	MaxLineBytes = asymptoteobserve.DefaultMaxEventBytes + 1024
 	// LocalViewArchives is how many archives beside the live file Beacon's local views of the
 	// runtime log read: path.1 through path.5, the newest ~60 MiB at DefaultRotateBytes. It is what
@@ -243,33 +241,6 @@ func EnsureRuntimeFile(path string) error {
 		return err
 	}
 	return f.Close()
-}
-
-// LastLine is the log's last line, read from its end, so the status every dashboard page polls
-// does not read the whole live log. A last line longer than MaxLineBytes is an error, as it is to
-// a scan of the file.
-func LastLine(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	// The last line and the newline that ends it.
-	start := max(info.Size()-int64(MaxLineBytes)-1, 0)
-	tail := make([]byte, info.Size()-start)
-	if _, err := f.ReadAt(tail, start); err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	tail = bytes.TrimSuffix(tail, []byte("\n"))
-	i := bytes.LastIndexByte(tail, '\n')
-	if i < 0 && start > 0 {
-		return "", bufio.ErrTooLong
-	}
-	return string(bytes.TrimSuffix(tail[i+1:], []byte("\r"))), nil
 }
 
 // Excerpts is how the CLI's writers keep the excerpts of the texts they cut (session sync and

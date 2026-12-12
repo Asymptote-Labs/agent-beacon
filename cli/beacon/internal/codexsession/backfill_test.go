@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
@@ -48,7 +50,7 @@ func TestBackfillReadsTheWindowNewestFirstWithinBudgetAndLeavesTheRestForSync(t 
 	probeDir := t.TempDir()
 	probe := writer.NewBudget(1 << 30)
 	writeDatedSession(t, filepath.Join(probeDir, ".codex"), "newest", now.Add(-time.Hour))
-	if _, err := CollectOnce(CollectOptions{CodexDir: filepath.Join(probeDir, ".codex"), StatePath: filepath.Join(probeDir, "state.json"), LogPath: filepath.Join(probeDir, "runtime.jsonl"), Write: true, UserMode: true, Since: since, Budget: probe}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(probeDir, "state.json"), LogPath: filepath.Join(probeDir, "runtime.jsonl"), Write: true, UserMode: true, Since: since, Budget: probe}, CodexDir: filepath.Join(probeDir, ".codex")}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -60,7 +62,7 @@ func TestBackfillReadsTheWindowNewestFirstWithinBudgetAndLeavesTheRestForSync(t 
 	statePath := filepath.Join(dir, "state", "codex.json")
 	logPath := filepath.Join(dir, "runtime.jsonl")
 
-	summary, err := CollectOnce(CollectOptions{CodexDir: codexDir, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, Since: since, Budget: writer.NewBudget(probe.Used())})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, Since: since, Budget: writer.NewBudget(probe.Used())}, CodexDir: codexDir})
 	if !errors.Is(err, writer.ErrBudgetSpent) {
 		t.Fatalf("budgeted backfill = %v, want ErrBudgetSpent", err)
 	}
@@ -75,7 +77,7 @@ func TestBackfillReadsTheWindowNewestFirstWithinBudgetAndLeavesTheRestForSync(t 
 	}
 
 	// A second windowed run picks up where the budget stopped, and still leaves the old session.
-	if _, err := CollectOnce(CollectOptions{CodexDir: codexDir, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, Since: since}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, Since: since}, CodexDir: codexDir}); err != nil {
 		t.Fatalf("second backfill: %v", err)
 	}
 	if got := sessionIDs(t, logPath); len(got) != 2 || got[1] != "recent" {
@@ -84,7 +86,7 @@ func TestBackfillReadsTheWindowNewestFirstWithinBudgetAndLeavesTheRestForSync(t 
 
 	// The session outside the window was never consumed: an ordinary sync still reads it, and
 	// nothing the backfill wrote is written again.
-	if _, err := CollectOnce(CollectOptions{CodexDir: codexDir, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, CodexDir: codexDir}); err != nil {
 		t.Fatalf("ordinary sync: %v", err)
 	}
 	if got := sessionIDs(t, logPath); len(got) != 3 || got[2] != "old" {

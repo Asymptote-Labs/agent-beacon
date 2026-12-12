@@ -3,6 +3,7 @@ package hermessession
 import (
 	"database/sql"
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +38,7 @@ func homeLog(dir string) string { return filepath.Join(dir, "runtime.jsonl") }
 
 func syncHermesHome(t *testing.T, dir string) Summary {
 	t.Helper()
-	summary, err := CollectOnce(CollectOptions{DBPath: filepath.Join(dir, "state.db"), StatePath: DefaultStatePath(dir), LogPath: homeLog(dir), Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: StatePath(dir, true), LogPath: homeLog(dir), Write: true, UserMode: true}, DBPath: filepath.Join(dir, "state.db")})
 	if err != nil {
 		t.Fatalf("sync %s: %v", dir, err)
 	}
@@ -60,13 +61,13 @@ func addHermesPrompt(t *testing.T, dir, text string) {
 
 func loadCursor(t *testing.T, dir string) *Cursor {
 	t.Helper()
-	state, err := LoadState(DefaultStatePath(dir))
+	state, err := LoadState(StatePath(dir, true))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cursor := state.Sessions["hermes-session-1"]
 	if cursor == nil {
-		t.Fatalf("no cursor for the fixture session in %s", DefaultStatePath(dir))
+		t.Fatalf("no cursor for the fixture session in %s", StatePath(dir, true))
 	}
 	return cursor
 }
@@ -224,15 +225,15 @@ func TestCollectOnceKeepsUnkeyedIDsOfSessionsCollectedBeforeHomesWereRecorded(t 
 	syncHermesHome(t, root)
 	syncHermesHome(t, profile)
 	// Undo what this change recorded, leaving both cursors as a sync before it would have.
-	if err := os.Remove(SessionHomesPath(DefaultStatePath(root))); err != nil {
+	if err := os.Remove(SessionHomesPath(StatePath(root, true))); err != nil {
 		t.Fatal(err)
 	}
-	state, err := LoadState(DefaultStatePath(profile))
+	state, err := LoadState(StatePath(profile, true))
 	if err != nil {
 		t.Fatal(err)
 	}
 	state.Sessions["hermes-session-1"].KeyedByHome = false
-	if err := state.Save(DefaultStatePath(profile)); err != nil {
+	if err := state.Save(StatePath(profile, true)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -250,7 +251,7 @@ func TestCollectOnceKeepsUnkeyedIDsOfSessionsCollectedBeforeHomesWereRecorded(t 
 	if loadCursor(t, profile).KeyedByHome || loadCursor(t, root).KeyedByHome {
 		t.Fatal("a cursor that already wrote unkeyed ids became keyed")
 	}
-	homes, err := sessionHomesFile.Load(SessionHomesPath(DefaultStatePath(root)))
+	homes, err := sessionHomesFile.Load(SessionHomesPath(StatePath(root, true)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,10 +263,10 @@ func TestCollectOnceKeepsUnkeyedIDsOfSessionsCollectedBeforeHomesWereRecorded(t 
 // A dry run reads no cursor and claims nothing, so it neither keys ids nor leaves a file behind.
 func TestCollectOncePrintClaimsNothing(t *testing.T) {
 	root, _ := clonedHermesHomes(t)
-	if _, err := CollectOnce(CollectOptions{DBPath: filepath.Join(root, "state.db"), Print: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{Print: true}, DBPath: filepath.Join(root, "state.db")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(SessionHomesPath(DefaultStatePath(root))); !os.IsNotExist(err) {
+	if _, err := os.Stat(SessionHomesPath(StatePath(root, true))); !os.IsNotExist(err) {
 		t.Fatalf("a dry run wrote the session home file: %v", err)
 	}
 }
@@ -281,7 +282,7 @@ func TestCollectOnceClaimsASessionForOneHomeWhenHomesSyncAtOnce(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, err := CollectOnce(CollectOptions{DBPath: filepath.Join(dir, "state.db"), StatePath: DefaultStatePath(dir), LogPath: homeLog(dir), Write: true, UserMode: true})
+				_, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: StatePath(dir, true), LogPath: homeLog(dir), Write: true, UserMode: true}, DBPath: filepath.Join(dir, "state.db")})
 				errs <- err
 			}()
 		}
@@ -304,21 +305,21 @@ func TestCollectOnceClaimsASessionForOneHomeWhenHomesSyncAtOnce(t *testing.T) {
 // another home already used.
 func TestCollectOnceStopsOnAnUnreadableSessionHomeFile(t *testing.T) {
 	root, _ := clonedHermesHomes(t)
-	homesPath := SessionHomesPath(DefaultStatePath(root))
+	homesPath := SessionHomesPath(StatePath(root, true))
 	if err := os.MkdirAll(filepath.Dir(homesPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(homesPath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := CollectOnce(CollectOptions{DBPath: filepath.Join(root, "state.db"), StatePath: DefaultStatePath(root), LogPath: homeLog(root), Write: true, UserMode: true})
+	_, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: StatePath(root, true), LogPath: homeLog(root), Write: true, UserMode: true}, DBPath: filepath.Join(root, "state.db")})
 	if err == nil || !strings.Contains(err.Error(), homesPath) {
 		t.Fatalf("err = %v, want one naming %s", err, homesPath)
 	}
 	if _, statErr := os.Stat(homeLog(root)); !os.IsNotExist(statErr) {
 		t.Fatalf("the sweep wrote events: %v", statErr)
 	}
-	if _, statErr := os.Stat(DefaultStatePath(root)); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(StatePath(root, true)); !os.IsNotExist(statErr) {
 		t.Fatalf("the sweep saved a cursor: %v", statErr)
 	}
 }

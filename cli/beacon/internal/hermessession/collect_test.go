@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,11 +23,8 @@ func TestCollectOnceMapsHermesStateDBAndAdvancesCursor(t *testing.T) {
 	statePath := filepath.Join(dir, "hermes-state.json")
 
 	summary, err := CollectOnce(CollectOptions{
-		DBPath:    dbPath,
-		StatePath: statePath,
-		LogPath:   logPath,
-		Write:     true,
-		UserMode:  true,
+		Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true},
+		DBPath:  dbPath,
 	})
 	if err != nil {
 		t.Fatalf("CollectOnce returned error: %v", err)
@@ -74,11 +72,8 @@ func TestCollectOnceMapsHermesStateDBAndAdvancesCursor(t *testing.T) {
 	}
 
 	second, err := CollectOnce(CollectOptions{
-		DBPath:    dbPath,
-		StatePath: statePath,
-		LogPath:   logPath,
-		Write:     true,
-		UserMode:  true,
+		Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true},
+		DBPath:  dbPath,
 	})
 	if err != nil {
 		t.Fatalf("second CollectOnce returned error: %v", err)
@@ -108,7 +103,7 @@ func TestCollectOnceReadsAStateDBWithoutLaterColumns(t *testing.T) {
 	}
 	db.Close()
 
-	summary, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: filepath.Join(dir, "state.json"), LogPath: filepath.Join(dir, "runtime.jsonl"), Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: filepath.Join(dir, "runtime.jsonl"), Write: true, UserMode: true}, DBPath: dbPath})
 	if err != nil {
 		t.Fatalf("CollectOnce returned error: %v", err)
 	}
@@ -162,7 +157,7 @@ func TestCollectOnceKeepsHermesProfilesApart(t *testing.T) {
 		}
 		dbPath := filepath.Join(dir, "state.db")
 		createHermesFixtureDB(t, dbPath)
-		if _, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: DefaultStatePath(dir), LogPath: logPath, Write: true, UserMode: true}); err != nil {
+		if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: StatePath(dir, true), LogPath: logPath, Write: true, UserMode: true}, DBPath: dbPath}); err != nil {
 			t.Fatalf("sync %s: %v", profile, err)
 		}
 	}
@@ -318,10 +313,8 @@ func TestCollectOnceKeepsCursorWhenAnEmitFails(t *testing.T) {
 
 	failing := &writerFailingAfter{limit: 3}
 	if _, err := CollectOnce(CollectOptions{
-		DBPath:    dbPath,
-		StatePath: statePath,
-		Print:     true,
-		Out:       failing,
+		Options: sessionsync.Options{StatePath: statePath, Print: true, Out: failing},
+		DBPath:  dbPath,
 	}); err == nil {
 		t.Fatal("CollectOnce returned no error although the writer failed mid-batch")
 	}
@@ -338,11 +331,8 @@ func TestCollectOnceKeepsCursorWhenAnEmitFails(t *testing.T) {
 
 	logPath := filepath.Join(dir, "runtime.jsonl")
 	if _, err := CollectOnce(CollectOptions{
-		DBPath:    dbPath,
-		StatePath: statePath,
-		LogPath:   logPath,
-		Write:     true,
-		UserMode:  true,
+		Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true},
+		DBPath:  dbPath,
 	}); err != nil {
 		t.Fatalf("second CollectOnce returned error: %v", err)
 	}
@@ -382,7 +372,7 @@ UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = 'hermes-sessio
 		t.Fatalf("trim fixture rows: %v", err)
 	}
 
-	opts := CollectOptions{DBPath: dbPath, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, DBPath: dbPath}
 	if _, err := CollectOnce(opts); err != nil {
 		db.Close()
 		t.Fatalf("first CollectOnce returned error: %v", err)
@@ -435,4 +425,53 @@ func (w *writerFailingAfter) Write(p []byte) (int, error) {
 		return 0, errors.New("destination unavailable")
 	}
 	return len(p), nil
+}
+
+// A Hermes result's exit code is one a process can report: a number past 32 bits under its key is
+// no exit code, and the next key is read instead of keeping it.
+func TestHermesExitCodeIsAStatusAProcessCanReport(t *testing.T) {
+	if code, ok := exitCode(map[string]interface{}{"exit_code": float64(1 << 40), "code": float64(2)}); !ok || code != 2 {
+		t.Fatalf("exitCode = %d, %t; want the 2 under code", code, ok)
+	}
+	if _, ok := exitCode(map[string]interface{}{"exit_code": "4294967297"}); ok {
+		t.Fatal("a status past 32 bits was read as an exit code")
+	}
+}
+
+// Rows stored with an empty string message_uid must never collapse onto one another in OriginID.
+func TestStoreReadMessagesIgnoresBlankMessageUID(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, model TEXT, started_at REAL, ended_at REAL, end_reason TEXT);
+CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, timestamp REAL, active INTEGER DEFAULT 1, message_uid TEXT);
+INSERT INTO sessions VALUES ('s1', 'cli', 'gpt-5', 1780632000, NULL, NULL);
+INSERT INTO messages (session_id, role, content, timestamp, active, message_uid) VALUES
+  ('s1', 'user', 'first prompt', 1780632001, 1, ''),
+  ('s1', 'user', 'second prompt', 1780632002, 1, ''),
+  ('s1', 'user', 'third prompt', 1780632003, 1, '   ');
+`); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	msgs, err := store.ReadMessages("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("len(msgs) = %d, want 3", len(msgs))
+	}
+	for _, m := range msgs {
+		if m.OriginID != m.ID {
+			t.Errorf("message %d (uid=%q): OriginID = %d, want %d", m.ID, m.UID, m.OriginID, m.ID)
+		}
+	}
 }

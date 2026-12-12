@@ -1,11 +1,12 @@
 package dashboard
 
 import (
+	"database/sql"
 	"strconv"
 )
 
-// migrateSchema1 moves a schema-1 store to schema 2, from the store alone: rotation may have
-// deleted the files its lines came from.
+// migrateSchema1 moves a schema-1 store to the current schema, from the store alone: rotation may
+// have deleted the files its lines came from.
 //
 // A schema-1 store kept each line the repeat filter kept as an events row, with its line, and each
 // line it set aside in call_lines. Both become reports, in the order they were read: by file, in
@@ -72,10 +73,14 @@ func (s *historyStore) migrateSchema1() error {
 		`DROP TABLE events_schema1`,
 		`DROP TABLE IF EXISTS call_lines`,
 	)
+	stmts = append(stmts, historyScanSchema...)
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
+	}
+	if err := fillReportSessions(tx); err != nil {
+		return err
 	}
 	if err := rebuildHistoryDerived(tx); err != nil {
 		return err
@@ -92,10 +97,10 @@ func (s *historyStore) migrateSchema1() error {
 	return nil
 }
 
-// migrateSchema2 moves a schema-2 store to schema 3, from the store alone. Schema 3 marks the
-// reports a token total counts (reports.counts_tokens); the rebuild places every stored report
-// again, which sets the mark, and recounts every trace from the marked reports. A store still
-// unmarked would recount each trace from only the reports its next catch-up adds.
+// migrateSchema2 moves a schema-2 store to schema 4, from the store alone: each report gets the
+// token-total marker (reports.counts_tokens), the session it is of (reports.session_id), and the
+// history scan tables. The rebuild places every stored report again, which sets the token mark and
+// recounts every trace from the marked reports; fillReportSessions sets the session from each line.
 //
 // It runs in one transaction under the store's lock, as migrateSchema1 does.
 func (s *historyStore) migrateSchema2() error {
@@ -114,13 +119,19 @@ func (s *historyStore) migrateSchema2() error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, stmt := range []string{
+	stmts := append([]string{
 		`ALTER TABLE reports ADD COLUMN counts_tokens INTEGER NOT NULL DEFAULT 0`,
 		historyTokenReportsIndex,
-	} {
+		`ALTER TABLE reports ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`,
+		historyReportsBySession,
+	}, historyScanSchema...)
+	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
+	}
+	if err := fillReportSessions(tx); err != nil {
+		return err
 	}
 	if err := rebuildHistoryDerived(tx); err != nil {
 		return err
@@ -133,4 +144,92 @@ func (s *historyStore) migrateSchema2() error {
 	}
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return nil
+}
+
+// migrateSchema3 moves a schema-3 store to schema 4: it already has the token-total marker,
+// so it adds the report sessions and scan cache only.
+func (s *historyStore) migrateSchema3() error {
+	unlock, err := s.lockExclusive()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if version, err := s.meta("schema_version"); err != nil {
+		return err
+	} else if version != "3" {
+		return s.ensureSchema()
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := append([]string{
+		`ALTER TABLE reports ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`,
+		historyReportsBySession,
+	}, historyScanSchema...)
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	if err := fillReportSessions(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE meta SET value = ? WHERE key = 'schema_version'`, strconv.Itoa(historySchemaVersion)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return nil
+}
+
+// fillReportSessions sets the session of every stored report from its line, for a store whose
+// reports were stored before they recorded it.
+func fillReportSessions(tx *sql.Tx) error {
+	set, err := tx.Prepare(`UPDATE reports SET session_id = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer set.Close()
+	type stored struct {
+		id   int64
+		line []byte
+	}
+	var last int64
+	for {
+		rows, err := tx.Query(`SELECT id, line FROM reports WHERE id > ? ORDER BY id LIMIT 2000`, last)
+		if err != nil {
+			return err
+		}
+		var batch []stored
+		for rows.Next() {
+			var row stored
+			if err := rows.Scan(&row.id, &row.line); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, row)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		for _, row := range batch {
+			last = row.id
+			event, err := decodeStoredEvent(row.line)
+			if err != nil {
+				return err
+			}
+			if session := reportSession(event); session != "" {
+				if _, err := set.Exec(session, row.id); err != nil {
+					return err
+				}
+			}
+		}
+	}
 }

@@ -158,7 +158,7 @@ func TestKimiToolActions(t *testing.T) {
 		{"ReadMediaFile", map[string]interface{}{"path": "/repo/shot.png"}, "file.read"},
 		{"Glob", map[string]interface{}{"pattern": "**/*.go", "path": "/repo/src"}, "file.read"},
 		{"Grep", map[string]interface{}{"pattern": "TODO", "path": "/repo"}, "file.read"},
-		{"Write", map[string]interface{}{"path": "/repo/new.go", "content": "package main\n"}, "file.modified"},
+		{"Write", map[string]interface{}{"path": "/repo/new.go", "content": "package main\n"}, "file.created"},
 		{"Write", map[string]interface{}{"path": "/repo/log.txt", "content": "x\n", "mode": "append"}, "file.modified"},
 		{"Edit", map[string]interface{}{"path": "/repo/main.go", "old_string": "a", "new_string": "b"}, "file.modified"},
 		{"Bash", map[string]interface{}{"command": "go build ./..."}, "command.executed"},
@@ -175,7 +175,7 @@ func TestKimiToolActions(t *testing.T) {
 		{"ExitPlanMode", nil, "tool.invoked"},
 	} {
 		t.Run(tc.tool+"/"+tc.want, func(t *testing.T) {
-			if got := actionForTool("PostToolUse", tc.tool, tc.input, nil); got != tc.want {
+			if got := hookActionFor(tc.tool, tc.input, nil); got != tc.want {
 				t.Fatalf("actionForTool(%s) = %q, want %q", tc.tool, got, tc.want)
 			}
 		})
@@ -212,42 +212,10 @@ func TestKimiFileOperations(t *testing.T) {
 		{"TodoList", nil, ""},
 	} {
 		t.Run(tc.tool+"/"+tc.want, func(t *testing.T) {
-			if got := fileOperation(tc.tool, tc.input); got != tc.want {
-				t.Fatalf("fileOperation(%s, %#v) = %q, want %q", tc.tool, tc.input, got, tc.want)
+			if got := hookToolKind(tc.tool, tc.input, nil).FileOperation(); got != tc.want {
+				t.Fatalf("hookToolKind(%s, %#v, nil).FileOperation() = %q, want %q", tc.tool, tc.input, got, tc.want)
 			}
 		})
-	}
-}
-
-// A tool this build has not seen -- an MCP tool, one added after the table was written -- must
-// fall through to the shared classifier rather than being told it does nothing.
-func TestKimiUnknownToolsFallThrough(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = kimiPlatform
-
-	if got := kimiToolAction("SomeFutureTool", nil); got != "" {
-		t.Fatalf("kimiToolAction(unknown) = %q, want the empty string that defers to the shared "+
-			"classifier", got)
-	}
-	if got := actionForTool("PostToolUse", "mcp__postgres__query", map[string]interface{}{"sql": "select 1"}, nil); got != "mcp.tool_invoked" {
-		t.Fatalf("actionForTool(mcp__postgres__query) = %q, want mcp.tool_invoked", got)
-	}
-}
-
-// An MCP server tool whose bare name collides with a built-in must still be read as MCP. Kimi Code
-// decorates MCP names with `mcp__`, and the taxonomy matches exactly, so `mcp__files__read` is not
-// the string `read` and never reaches the table.
-func TestKimiMCPToolNamesDoNotCollideWithBuiltins(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = kimiPlatform
-
-	if _, known := kimiToolKindFor("mcp__files__read"); known {
-		t.Fatal("kimiToolKindFor matched an MCP tool name; the table must match built-ins exactly")
-	}
-	if got := actionForTool("PostToolUse", "mcp__files__read", nil, nil); got != "mcp.tool_invoked" {
-		t.Fatalf("actionForTool(mcp__files__read) = %q, want mcp.tool_invoked", got)
 	}
 }
 
@@ -266,8 +234,8 @@ func TestKimiWriteProducesACreateDiff(t *testing.T) {
 	}))
 
 	event := lastEndpointEvent(t, logPath)
-	if got := leaf(event, "event", "action"); got != "file.modified" {
-		t.Fatalf("event.action = %q, want file.modified", got)
+	if got := leaf(event, "event", "action"); got != "file.created" {
+		t.Fatalf("event.action = %q, want file.created", got)
 	}
 	if got := leaf(event, "file", "path"); got != "/repo/new.go" {
 		t.Fatalf("file.path = %q, want /repo/new.go", got)

@@ -84,7 +84,7 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// Names Beacon itself logged or a person types for a runtime (handoff --harness): an older
 		// Devin CLI hook's plain devin, Factory's droid binary, Hermes and Grok Build by product name.
 		"devin-cli": {"devin", "Devin", "devin_cli", "Devin CLI", "devin-cli"},
-		"factory":   {"droid", "factory-droid", "Factory Droid", "Factory"},
+		"factory":   {"droid", "factory-droid", "factory_droid", "Factory Droid", "Factory"},
 		"hermes":    {"hermes-agent", "Hermes Agent", "hermes_agent", "HERMES"},
 		"grok":      {"grok-build", "grok_build", "Grok Build", "Grok"},
 		"":          {"", "   ", "\t"},
@@ -133,7 +133,7 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 		"copilot_cli", "claude_web", "chatgpt_web", "perplexity_web", "gemini_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
 		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "warp", "kilo_code", "zed_agent", "granola",
-		"devin-cli", "factory", "hermes", "grok",
+		"devin-cli", "factory", "hermes", "grok", "asymptote_observe",
 	}
 	for harness := range actionContracts {
 		canonical = append(canonical, harness)
@@ -141,6 +141,29 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 	for _, name := range canonical {
 		if got := NormalizeHarnessName(name); got != name {
 			t.Errorf("NormalizeHarnessName(%q) = %q; a canonical name must survive being normalized again", name, got)
+		}
+	}
+}
+
+// Every record of the registry must be reached by its own name and by each of its spellings: a
+// record shadowed by an earlier one's substring rule, or two records claiming one name, would file
+// one runtime's activity under another's. Every record also needs a display name, which the
+// endpoint shows for it.
+func TestEveryRegistryNameRoundTrips(t *testing.T) {
+	seen := map[string]bool{}
+	for _, h := range Harnesses() {
+		if seen[h.Name] {
+			t.Errorf("registry lists %q twice", h.Name)
+		}
+		seen[h.Name] = true
+		if h.DisplayName == "" || HarnessDisplayName(h.Name) != h.DisplayName {
+			t.Errorf("HarnessDisplayName(%q) = %q, want the record's %q", h.Name, HarnessDisplayName(h.Name), h.DisplayName)
+		}
+		spellings := append([]string{h.Name, strings.ToUpper(h.Name), " " + h.Name + " "}, h.exact...)
+		for _, spelling := range append(spellings, h.contains...) {
+			if got := NormalizeHarnessName(spelling); got != h.Name {
+				t.Errorf("NormalizeHarnessName(%q) = %q, want %q", spelling, got, h.Name)
+			}
 		}
 	}
 }

@@ -796,10 +796,9 @@ func utcOffsetSeconds(zone string) (int, bool) {
 	return sign * (h*3600 + m*60), true
 }
 
-func agentHostBase(ref AgentHostRef, ts int64, action, category, message string) schema.Event {
+func agentHostBase(ref AgentHostRef, ts int64, action, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: schema.SeverityInfo,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -817,7 +816,7 @@ func agentHostBase(ref AgentHostRef, ts int64, action, category, message string)
 }
 
 func agentHostStarted(ref AgentHostRef) schema.Event {
-	ev := agentHostBase(ref, firstPositive(ref.Meta.CreatedAtMS, ref.ModTimeUnixMS), "session.started", "session", "Grok session started")
+	ev := agentHostBase(ref, firstPositive(ref.Meta.CreatedAtMS, ref.ModTimeUnixMS), "session.started", "Grok session started")
 	ev.Event.ID = grokEventID(fmt.Sprintf("%s:%s:session.started", agentHostSource, ref.ID))
 	if title := strings.TrimSpace(ref.Meta.Title); title != "" {
 		ev.Raw = map[string]interface{}{"grok": map[string]interface{}{"title": title}}
@@ -834,7 +833,7 @@ func agentHostTokenUsage(ref AgentHostRef, turn AgentHostTurnUsage) (schema.Even
 	if turn.InputTokens == 0 && turn.OutputTokens == 0 && turn.CachedReadTokens == 0 && turn.CacheCreationTokens == 0 && turn.ReasoningTokens == 0 {
 		return schema.Event{}, false
 	}
-	ev := agentHostBase(ref, firstPositive(parseMillis(turn.EndedAt), ref.ModTimeUnixMS), "token.usage", "metric", "Grok token usage observed")
+	ev := agentHostBase(ref, firstPositive(parseMillis(turn.EndedAt), ref.ModTimeUnixMS), "token.usage", "Grok token usage observed")
 	ev.Event.ID = grokEventID(fmt.Sprintf("%s:%s:usage:%s", agentHostSource, ref.ID, turn.key()))
 	if turn.PrimaryModelID != "" {
 		ev.Model = asymptoteobserve.NormalizeModelName(turn.PrimaryModelID)
@@ -855,20 +854,11 @@ func agentHostTokenUsage(ref AgentHostRef, turn AgentHostTurnUsage) (schema.Even
 
 // tokenUsageGenAI is a token.usage event's usage block, from a turn's input (cache reads and
 // writes included), cache reads, cache writes, output and reasoning: input_tokens is the input the
-// cache did not serve, so it and the two cache counts add up to the input once.
+// cache did not serve (DisjointInput), so it and the two cache counts add up to the input once.
 func tokenUsageGenAI(conversationID string, input, cacheRead, cacheWrite, output, reasoning int64) *schema.GenAIInfo {
-	uncached := max(input-cacheRead-cacheWrite, 0)
-	cacheRead, cacheWrite = max(cacheRead, 0), max(cacheWrite, 0)
-	output, reasoning = max(output, 0), max(reasoning, 0)
 	return &schema.GenAIInfo{
 		Conversation: &schema.GenAIConversationInfo{ID: conversationID},
-		Usage: &schema.GenAIUsageInfo{
-			InputTokens:   &uncached,
-			CacheRead:     &schema.GenAIUsageCacheReadInfo{InputTokens: &cacheRead},
-			CacheCreation: &schema.GenAIUsageCacheCreationInfo{InputTokens: &cacheWrite},
-			OutputTokens:  &output,
-			Reasoning:     &schema.GenAIUsageReasoningInfo{OutputTokens: &reasoning},
-		},
+		Usage:        asymptoteobserve.NewUsage(asymptoteobserve.DisjointInput(input, cacheRead, cacheWrite), output, cacheRead, cacheWrite, reasoning, 0),
 	}
 }
 

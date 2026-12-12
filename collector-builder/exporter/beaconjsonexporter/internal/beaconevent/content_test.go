@@ -222,9 +222,9 @@ func TestCapturedClaudeLifecycleGainsAssistantTextAndContent(t *testing.T) {
 }
 
 func TestPromotedContentIsMarkedTruncatedAtTheCollectorLimit(t *testing.T) {
-	// Assistant text lands in gen_ai, which the collector sanitizes at the
-	// raw-attribute limit, so that is the limit the marker has to answer against.
-	long := make([]byte, asymptoteobserve.DefaultRawStringLimit+1)
+	// Assistant text lands in gen_ai's messages, which the collector sanitizes at
+	// the content limit, so that is the limit the marker has to answer against.
+	long := make([]byte, asymptoteobserve.DefaultStringLimit+1)
 	for i := range long {
 		long[i] = 'x'
 	}
@@ -233,7 +233,7 @@ func TestPromotedContentIsMarkedTruncatedAtTheCollectorLimit(t *testing.T) {
 		"response":   string(long),
 	})
 	if event.Content == nil || !event.Content.Truncated {
-		t.Fatalf("content marker = %#v, want truncated at the raw limit", event.Content)
+		t.Fatalf("content marker = %#v, want truncated at the content limit", event.Content)
 	}
 	if event.Content.Bytes != len(long) {
 		t.Fatalf("content bytes = %d, want the original %d", event.Content.Bytes, len(long))

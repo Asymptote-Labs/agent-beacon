@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/opencodesession"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,10 +12,10 @@ import (
 // /var/lib path is only the Linux spelling: on macOS and Windows it names a directory nothing
 // reads, and progress is silently lost on every run.
 func TestOpenCodeStatePathFollowsThePlatformEndpointRoots(t *testing.T) {
-	if got := resolveOpenCodeStatePath("/explicit/path.json", true); got != "/explicit/path.json" {
+	if got := opencodesession.CursorFile.Resolve("/explicit/path.json", true); got != "/explicit/path.json" {
 		t.Errorf("an explicit --state was overridden: %q", got)
 	}
-	if got := resolveOpenCodeStatePath("/explicit/path.json", false); got != "/explicit/path.json" {
+	if got := opencodesession.CursorFile.Resolve("/explicit/path.json", false); got != "/explicit/path.json" {
 		t.Errorf("an explicit --state was overridden in system mode: %q", got)
 	}
 
@@ -22,12 +23,12 @@ func TestOpenCodeStatePathFollowsThePlatformEndpointRoots(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	user := resolveOpenCodeStatePath("", true)
+	user := opencodesession.CursorFile.Resolve("", true)
 	if want := filepath.Join(home, ".beacon", "endpoint", "state", "opencode-sessions.json"); user != want {
 		t.Errorf("user cursor = %q, want %q", user, want)
 	}
 
-	system := resolveOpenCodeStatePath("", false)
+	system := opencodesession.CursorFile.Resolve("", false)
 	if !filepath.IsAbs(system) {
 		t.Errorf("system cursor = %q, which is not somewhere a sweep can reliably write", system)
 	}

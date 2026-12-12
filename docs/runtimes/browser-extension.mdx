@@ -72,7 +72,7 @@ To install it across a managed fleet, with no clicks on each machine, settings e
 
 Loaded by hand, the extension installs unpacked through Chrome's developer mode, so Chrome will not auto-update it. To move to a new version, download or build it again and reload.
 
-A version that adds a site also asks for that site's host permission: 0.3.0 adds `www.perplexity.ai` and 0.4.0 adds `gemini.google.com`. Chromium may disable an updated extension until the person accepts a new permission, so check `chrome://extensions` after updating. A copy force-installed by policy gets the new permission without a prompt.
+A version that adds a site also asks for that site's host permission: 0.3.0 adds `www.perplexity.ai` and 0.4.0 adds `gemini.google.com`. Chromium may disable an updated extension until the person accepts a new permission, so check `chrome://extensions` after updating. A copy force-installed by policy gets the new permission without a prompt. Either way, a site a version adds starts off on a copy that was already installed: turn it on in the options page, or through policy. A new install captures every site.
 
 ### Use a release archive
 
@@ -239,7 +239,7 @@ Coverage that is the same for every site:
 | Approval telemetry | Not available. No site exposes approval decisions to a page script |
 | Session lifecycle | Partial. Turns are correlated by conversation id; there is no session start or stop signal |
 | Local JSONL and dashboard | Supported after events reach the collector |
-| MDM deployment | Through browser policy, not Beacon's MDM assets. Google Chrome force-installs the signed build with locked settings; see [Deploy with Chrome policy](/runtimes/browser-extension-chrome-policy). Firefox can use [`ExtensionSettings`](#firefox-enterprise-policy) once a signed `.xpi` is published |
+| MDM deployment | Through browser policy, not Beacon's MDM assets. Google Chrome and Microsoft Edge force-install the signed build with locked settings; see [Deploy with Chrome policy](/runtimes/browser-extension-chrome-policy) and [Deploy with Edge policy](/runtimes/browser-extension-edge-policy). Firefox can use [`ExtensionSettings`](#firefox-enterprise-policy) once a signed `.xpi` is published |
 | Browser attribution | Supported. `user_agent.name` and `user_agent.version` name the browser on every event |
 
 Tool telemetry and token usage differ by site. See [Claude.ai](/runtimes/claude-web), [ChatGPT](/runtimes/chatgpt-web), [Perplexity](/runtimes/perplexity-web) and [Gemini](/runtimes/gemini-web).

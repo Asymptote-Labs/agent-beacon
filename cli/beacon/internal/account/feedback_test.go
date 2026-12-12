@@ -50,7 +50,9 @@ func TestResolveFeedbackSender(t *testing.T) {
 		}}, "https://beacon.example.com", false, AnonymousExpired},
 		{"--anonymous with a self-hosted sign-in still goes to its own service", ResolveFeedbackSenderOptions{Anonymous: true, Load: feedbackSession("https://beacon.example.com", ScopeFeedbackWrite)}, "https://beacon.example.com", false, AnonymousRequested},
 		{"--anonymous without a readable sign-in", ResolveFeedbackSenderOptions{Anonymous: true, Load: func() (*Session, error) { return nil, errors.New("bad json") }}, DefaultAPIURL, false, AnonymousRequested},
-		{"API URL override", ResolveFeedbackSenderOptions{Getenv: envOf(map[string]string{APIURLEnv: "https://api.example.com/"}), Load: feedbackSession(DefaultBaseURL, ScopeFeedbackWrite)}, "https://api.example.com", true, ""},
+		// BEACON_API_URL moves the report, but the sign-in goes only to a host of its own service.
+		{"API URL override to another service", ResolveFeedbackSenderOptions{Getenv: envOf(map[string]string{APIURLEnv: "https://api.example.com/"}), Load: feedbackSession(DefaultBaseURL, ScopeFeedbackWrite)}, "https://api.example.com", false, AnonymousAPIURL},
+		{"API URL override to the sign-in's own service", ResolveFeedbackSenderOptions{Getenv: envOf(map[string]string{APIURLEnv: "https://api.beacon.example.com/"}), Load: feedbackSession("https://beacon.example.com", ScopeFeedbackWrite)}, "https://api.beacon.example.com", true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

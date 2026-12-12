@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/homepath"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 // Runtime is one runtime that writes Pi's transcript format: where it keeps its transcripts, and
@@ -24,15 +25,15 @@ import (
 type Runtime struct {
 	// Harness is the harness.name its events carry.
 	Harness string
-	// Name is how messages, errors and the cursor file name the runtime.
+	// Name is how messages, errors and the cursor file name the runtime: its display name.
 	Name string
 	// RawKey is the key under raw that holds the runtime's own fields.
 	RawKey string
 	// IDNamespace is the namespace its event ids are derived under. It is a contract: changing it
 	// renames every event the collector has written.
 	IDNamespace [16]byte
-	// StateFile is its cursor file's name in the endpoint state directory.
-	StateFile string
+	// State is where its cursor file lives.
+	State sessionsync.StateLocation
 	// AgentDirEnv is the environment variable through which the runtime moves its agent directory,
 	// and HomeDir the directory under home that holds the default one, `agent` in it.
 	AgentDirEnv string
@@ -66,13 +67,4 @@ func (r Runtime) defaultAgentDir() (string, error) {
 		return "", fmt.Errorf("resolve home directory: %w", err)
 	}
 	return r.AgentDir(home)
-}
-
-// DefaultStatePath is the runtime's cursor file under ~/.beacon/endpoint/state.
-func (r Runtime) DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", r.StateFile)
 }

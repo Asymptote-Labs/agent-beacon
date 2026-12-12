@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
 )
 
@@ -36,7 +35,7 @@ func assertExporterPerm(t *testing.T, path string, want os.FileMode) {
 func TestUserModeExporterLogIsPrivate(t *testing.T) {
 	home := setExporterTestHome(t)
 	path := filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl")
-	w := jsonlWriter{path: path, maxEventBytes: asymptoteobserve.DefaultMaxEventBytes, rotateBytes: defaultRotateBytes, rotateArchives: defaultRotateArchives}
+	w := testWriter(path)
 	if err := w.append(beaconEvent{Message: "test"}); err != nil {
 		t.Fatal(err)
 	}

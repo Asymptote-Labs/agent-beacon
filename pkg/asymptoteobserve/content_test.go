@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-func TestRetainedContentDescribesTheOriginalText(t *testing.T) {
+func TestContentMarkerDescribesTheOriginalText(t *testing.T) {
 	text := "the quick brown fox"
 	sum := sha256.Sum256([]byte(text))
 
-	info := RetainedContent(text, DefaultStringLimit)
+	info := ContentMarker(text)
 	if info == nil {
-		t.Fatal("RetainedContent returned nil for non-empty text")
+		t.Fatal("ContentMarker returned nil for non-empty text")
 	}
 	if info.Retention != ContentRetentionFull || !info.Included {
 		t.Fatalf("marker = %#v, want full/included", info)
@@ -30,8 +30,8 @@ func TestRetainedContentDescribesTheOriginalText(t *testing.T) {
 		t.Fatalf("short clean text should be neither truncated nor redacted: %#v", info)
 	}
 	// An event that retained nothing must not claim it retained the empty string.
-	if info := RetainedContent("", DefaultStringLimit); info != nil {
-		t.Fatalf("RetainedContent(\"\") = %#v, want nil", info)
+	if info := ContentMarker(""); info != nil {
+		t.Fatalf("ContentMarker(\"\") = %#v, want nil", info)
 	}
 }
 
@@ -53,7 +53,7 @@ func TestRetainedContentHashesTheRedactedText(t *testing.T) {
 	if stored := CleanString(secretBearingText, DefaultStringLimit, true); stored != secretBearingStored {
 		t.Fatalf("stored text = %q, want %q", stored, secretBearingStored)
 	}
-	info := RetainedContent(secretBearingText, DefaultStringLimit)
+	info := ContentMarker(secretBearingText)
 	if info.Hash != sha256Hex(secretBearingStored) || info.Bytes != len(secretBearingText) {
 		t.Fatalf("marker = %#v, want the hash of the stored redacted text %s and the original size %d", info, sha256Hex(secretBearingStored), len(secretBearingText))
 	}
@@ -64,16 +64,12 @@ func TestRetainedContentHashesTheRedactedText(t *testing.T) {
 		t.Fatalf("marker = %#v, want redacted and not truncated", info)
 	}
 
-	content, diffHash, diffBytes := RetainedDiff(secretBearingText, DefaultStringLimit)
+	content, diffHash, diffBytes := DiffMarker(secretBearingText)
 	if !reflect.DeepEqual(content, info) || diffHash != info.Hash || diffBytes != info.Bytes {
-		t.Fatalf("RetainedDiff = %#v %q %d, want the RetainedContent marker and its hash and size", content, diffHash, diffBytes)
+		t.Fatalf("DiffMarker = %#v %q %d, want the ContentMarker marker and its hash and size", content, diffHash, diffBytes)
 	}
-	fields, fieldsHash, fieldsBytes := RetainedDiffFields(secretBearingText, DefaultStringLimit)
-	if fields["hash"] != info.Hash || fieldsHash != info.Hash || fieldsBytes != info.Bytes {
-		t.Fatalf("RetainedDiffFields = %#v %q %d, want the RetainedContent hash and size", fields, fieldsHash, fieldsBytes)
-	}
-	if content, diffHash, diffBytes := RetainedDiff("", DefaultStringLimit); content != nil || diffHash != "" || diffBytes != 0 {
-		t.Fatalf("RetainedDiff(\"\") = %#v %q %d, want nothing", content, diffHash, diffBytes)
+	if content, diffHash, diffBytes := DiffMarker(""); content != nil || diffHash != "" || diffBytes != 0 {
+		t.Fatalf("DiffMarker(\"\") = %#v %q %d, want nothing", content, diffHash, diffBytes)
 	}
 }
 
@@ -81,43 +77,38 @@ func TestRetainedContentHashOfTextWithoutSecretsIsUnchanged(t *testing.T) {
 	// Pinned from before hashes were taken after redaction: ordinary events keep
 	// the content.hash and file.diff_hash they always had.
 	const want = "9ecb36561341d18eb65484e833efea61edc74b84cf5e6ae1b81c63533e25fc8f"
-	if info := RetainedContent("the quick brown fox", DefaultStringLimit); info.Hash != want || info.Bytes != 19 || info.Redacted {
+	if info := ContentMarker("the quick brown fox"); info.Hash != want || info.Bytes != 19 || info.Redacted {
 		t.Fatalf("marker = %#v, want hash %s over 19 bytes", info, want)
 	}
-	if _, diffHash, diffBytes := RetainedDiff("the quick brown fox", DefaultStringLimit); diffHash != want || diffBytes != 19 {
+	if _, diffHash, diffBytes := DiffMarker("the quick brown fox"); diffHash != want || diffBytes != 19 {
 		t.Fatalf("diff = %q %d, want %s over 19 bytes", diffHash, diffBytes, want)
 	}
 }
 
-func TestRetainedContentTruncationFollowsTheWritersLimit(t *testing.T) {
-	// The same text is truncated by one writer and not the other, so the marker
-	// has to answer against the limit it is given rather than a constant.
-	text := strings.Repeat("a", DefaultRawStringLimit+1)
-
-	atRawLimit := RetainedContent(text, DefaultRawStringLimit)
-	if !atRawLimit.Truncated {
-		t.Fatalf("text over the raw limit should be marked truncated: %#v", atRawLimit)
+func TestContentMarkerAnswersAgainstTheContentLimit(t *testing.T) {
+	// Every content field is cut at DefaultStringLimit, so a longer text is marked truncated
+	// whichever writer built the marker: a writer that once passed no limit left a cut text
+	// reading as stored whole.
+	long := strings.Repeat("a", DefaultStringLimit+1)
+	if info := ContentMarker(long); !info.Truncated || info.Bytes != len(long) {
+		t.Fatalf("marker = %#v, want truncated over %d bytes", info, len(long))
 	}
-	atStringLimit := RetainedContent(text, DefaultStringLimit)
-	if atStringLimit.Truncated {
-		t.Fatalf("text under the string limit should not be marked truncated: %#v", atStringLimit)
+	if info := ContentMarker(long[:DefaultStringLimit]); info.Truncated {
+		t.Fatalf("text at the limit should not be marked truncated: %#v", info)
 	}
-	if atRawLimit.Bytes != len(text) || atStringLimit.Bytes != len(text) {
-		t.Fatalf("byte count must describe the original text regardless of limit: %#v %#v", atRawLimit, atStringLimit)
-	}
-	if RetainedContent(text, 0).Truncated {
+	if retainedContent(long, 0).Truncated {
 		t.Fatal("limit 0 means no truncation claim")
 	}
 }
 
-func TestRetainedContentFieldsMatchesTheTypedMarker(t *testing.T) {
-	// The map form is what the hook adapter writes and the typed form is what the
+func TestContentFieldsMatchTheTypedMarker(t *testing.T) {
+	// The map form is what a map-built event writes and the typed form is what the
 	// collector writes. They are the same object or a reader has to know which
 	// writer produced an event before it can read the marker.
 	text := strings.Repeat("b", DefaultStringLimit+1) + " password=abcdefghij"
-	fields := RetainedContentFields(text, DefaultStringLimit)
+	fields := contentFields(ContentMarker(text))
 
-	data, err := json.Marshal(RetainedContent(text, DefaultStringLimit))
+	data, err := json.Marshal(ContentMarker(text))
 	if err != nil {
 		t.Fatalf("marshal typed marker: %v", err)
 	}
@@ -133,7 +124,7 @@ func TestRetainedContentFieldsMatchesTheTypedMarker(t *testing.T) {
 	if fields["truncated"] != true || fields["redacted"] != true {
 		t.Fatalf("map marker lost its flags: %#v", fields)
 	}
-	if RetainedContentFields("", DefaultStringLimit) != nil {
+	if contentFields(ContentMarker("")) != nil {
 		t.Fatal("empty text should yield no map marker")
 	}
 }

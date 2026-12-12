@@ -124,8 +124,8 @@ func TestSecretsAreRedactedAndLongAnswersCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := ev.GenAI.Output.Messages.([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["content"].(string)
-	if len(text) > answerLimit+64 || len(text) < answerLimit/2 {
-		t.Errorf("answer kept at %d bytes, want about %d", len(text), answerLimit)
+	if len(text) > obs.ChatAnswerStringLimit+64 || len(text) < obs.ChatAnswerStringLimit/2 {
+		t.Errorf("answer kept at %d bytes, want about %d", len(text), obs.ChatAnswerStringLimit)
 	}
 }
 

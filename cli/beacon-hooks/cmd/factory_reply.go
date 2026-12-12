@@ -159,7 +159,7 @@ func emitFactoryTranscriptReply(logger *logging.Logger, input map[string]interfa
 	if fresh, err := st.MarkReplyRecorded(reply.id); err == nil && !fresh {
 		return
 	}
-	fields := sessionFields(sessionID, input)
-	fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"factory": map[string]interface{}{"reply_message_id": reply.id, "source": "transcript"}})
-	emitAssistantMessage(logger, input, fields, reply.text)
+	event := sessionEvent(sessionID, input)
+	event.Raw = map[string]interface{}{"factory": map[string]interface{}{"reply_message_id": reply.id, "source": "transcript"}}
+	emitAssistantMessage(logger, input, event, reply.text)
 }

@@ -72,7 +72,7 @@ func TestEverySubscribedTypeIsMappedToAnEvent(t *testing.T) {
 					t.Fatalf("no fixture for %q, which the %s extension subscribes to",
 						name, tc.runtime.platform)
 				}
-				if events := tc.runtime.endpointEvents(cloneFields(payload), "sess-1"); len(events) == 0 {
+				if events := tc.runtime.endpointEvents(clonePayload(t, payload), "sess-1"); len(events) == 0 {
 					t.Fatalf("%s subscribes to %q but the mapper produces nothing for it",
 						tc.runtime.platform, name)
 				}

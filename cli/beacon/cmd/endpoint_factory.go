@@ -1,14 +1,11 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/factorysession"
 	"github.com/spf13/cobra"
 )
@@ -43,12 +40,7 @@ var endpointFactoryStatusCmd = &cobra.Command{
 
 var endpointFactoryOpts struct {
 	sessionsDir string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	sessionSyncFlags
 }
 
 func init() {
@@ -59,77 +51,28 @@ func init() {
 	for _, c := range []*cobra.Command{endpointFactorySyncCmd, endpointFactoryStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointFactoryOpts.sessionsDir, "sessions-dir", "", "Factory session directory (default ~/.factory/sessions)")
-		f.StringVar(&endpointFactoryOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/factory.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointFactorySyncCmd.Flags()
-	sync.StringVar(&endpointFactoryOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointFactoryOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointFactoryOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointFactoryOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointFactoryOpts.rotateBytes)
+	endpointFactoryOpts.register(endpointFactorySyncCmd, endpointFactoryStatusCmd, factorysession.CursorFile.StateLocation)
 }
 
 func runEndpointFactorySync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointFactoryOpts.rotateBytes); err != nil {
+	base, err := endpointFactoryOpts.options(cmd, factorysession.CursorFile.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := factorysession.CollectOptions{
-		RotateBytes: endpointFactoryOpts.rotateBytes,
-		SessionsDir: endpointFactoryOpts.sessionsDir,
-		Print:       endpointFactoryOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointFactoryOpts.print,
-		UserMode:    userMode,
-	}
-	if !endpointFactoryOpts.print {
-		opts.StatePath = resolveFactoryStatePath(endpointFactoryOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointFactoryOpts.logPath).EffectiveLogPath
-	}
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointFactoryOpts.watch && !endpointFactoryOpts.print {
-		return watchFactory(ctx, cmd, opts)
-	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, factorysession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportFactorySweep(cmd, summary)
-	return err
-}
-
-func watchFactory(ctx context.Context, cmd *cobra.Command, opts factorysession.CollectOptions) error {
-	interval := endpointFactoryOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, factorysession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Factory sync error: %v\n", err)
-		}
-		reportFactorySweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[factorysession.CollectOptions, factorysession.Summary]{
+		flags: &endpointFactoryOpts.sessionSyncFlags,
+		options: factorysession.CollectOptions{
+			Options:     base,
+			SessionsDir: endpointFactoryOpts.sessionsDir,
+		},
+		collect: factorysession.CollectOnce,
+		report:  reportFactorySweep,
+	}.run(cmd)
 }
 
 func reportFactorySweep(cmd *cobra.Command, summary factorysession.Summary) {
-	if endpointFactoryOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointFactoryOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Factory sync: %d sessions, %d changed, %d events, %d errors\n",
@@ -166,7 +109,7 @@ func runEndpointFactoryStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := resolveFactoryStatePath(endpointFactoryOpts.statePath, endpointUserMode())
+	statePath := factorysession.CursorFile.Resolve(endpointFactoryOpts.statePath, endpointUserMode())
 	state, err := factorysession.LoadState(statePath)
 	if err != nil {
 		return err
@@ -196,12 +139,8 @@ func runEndpointFactoryStatus(cmd *cobra.Command, args []string) error {
 		}
 		if cursor := state.Sessions[ref.ID]; cursor != nil {
 			status.CollectedLine = cursor.LastLine
-			status.Collected = cursor.SourcePath == ref.Path &&
-				cursor.LastLine >= stats.Lines &&
-				cursor.ModTimeUnixMS == ref.ModTimeUnixMS &&
-				cursor.SizeBytes == ref.SizeBytes &&
-				cursor.SettingsUnixMS == ref.SettingsUnixMS
 		}
+		status.Collected = state.Collected(ref)
 		report.Sessions = append(report.Sessions, status)
 	}
 	if endpointOpts.jsonOutput {
@@ -222,16 +161,4 @@ func runEndpointFactoryStatus(cmd *cobra.Command, args []string) error {
 			session.SessionID, state, session.CollectedLine, session.Lines, session.Workspace)
 	}
 	return nil
-}
-
-func resolveFactoryStatePath(override string, userMode bool) string {
-	if strings.TrimSpace(override) != "" {
-		return override
-	}
-	if !userMode {
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "factory-state.json")
-		}
-	}
-	return factorysession.DefaultStatePath()
 }

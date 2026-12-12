@@ -1,12 +1,12 @@
 package harness2session
 
 import (
-	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // mapCodexExec maps Codex's `exec --json` stream (codex-rs/exec/src/exec_events.rs): thread.started
@@ -19,7 +19,7 @@ func (m *mapper) mapCodexExec(lines []Line) {
 	// event_processor_with_jsonl_output.rs), so each turn's own usage is the difference from the
 	// previous turn's. The previous total is tracked over every line, written or not, so a sweep
 	// that resumes mid-stream differences against the right base.
-	var previous codexUsage
+	var previous asymptoteobserve.CodexTokenUsage
 	for _, line := range lines {
 		switch str(line.Object, "type") {
 		case "thread.started":
@@ -27,7 +27,7 @@ func (m *mapper) mapCodexExec(lines []Line) {
 		case "turn.completed":
 			total := codexUsageOf(object(line.Object, "usage"))
 			if m.emits(line) {
-				m.emitUsage(line, 0, total.minus(previous).genAI())
+				m.emitUsage(line, 0, asymptoteobserve.CodexUsage(asymptoteobserve.CodexUsageDelta(total, previous)))
 			}
 			previous = total
 		case "turn.failed":
@@ -60,7 +60,7 @@ func (m *mapper) emitCodexItem(line Line, item map[string]interface{}) {
 	case "mcp_tool_call":
 		m.emitCodexMCP(line, id, item)
 	case "web_search":
-		ev := m.base(line, 0, "tool.completed", "tool", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor web search")
+		ev := m.base(line, 0, "tool.completed", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor web search")
 		ev.Tool = &schema.ToolInfo{Name: "web_search"}
 		toolCall(&ev, "web_search", id, map[string]interface{}{"query": str(item, "query")}, nil)
 		m.append(line, "tool."+id, ev)
@@ -73,14 +73,18 @@ func (m *mapper) emitCodexItem(line Line, item map[string]interface{}) {
 	}
 }
 
+// emitCodexCommand records a command item. A command Codex reports failed (a non-zero exit) or
+// declined is tool.failed, as every failed call is; it keeps its command block and exit code.
 func (m *mapper) emitCodexCommand(line Line, id string, item map[string]interface{}) {
 	status := str(item, "status")
 	command := str(item, "command")
-	action, severity, message := "command.executed", schema.SeverityInfo, "Harness² executor command executed"
+	class := toolclass.Harness2Codex.Classify(toolclass.Call{Name: "command_execution", Failed: status == "failed" || status == "declined"})
+	message := class.Message
 	if status == "declined" {
-		action, message = "tool.failed", "Harness² executor command declined"
+		// A declined command was already tool.failed, under this message; its event keeps both.
+		message = "Harness² executor command declined"
 	}
-	ev := m.base(line, 0, action, "command", severity, schema.FidelityObserved, message)
+	ev := m.base(line, 0, class.Action, class.Severity, schema.FidelityObserved, message)
 	ev.Tool = &schema.ToolInfo{Name: "shell", Command: command}
 	output := str(item, "aggregated_output")
 	info := &schema.CommandInfo{Command: command, Output: output}
@@ -89,7 +93,7 @@ func (m *mapper) emitCodexCommand(line Line, id string, item map[string]interfac
 	var result interface{}
 	if output != "" {
 		result = output
-		ev.Content = asymptoteobserve.RetainedContent(output, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(output)
 	}
 	toolCall(&ev, "shell", id, map[string]interface{}{"command": command}, result)
 	if status == "failed" || status == "declined" {
@@ -109,18 +113,15 @@ func (m *mapper) emitCodexFileChange(line Line, id string, item map[string]inter
 		if path == "" {
 			continue
 		}
-		action, operation := "file.modified", "modify"
-		switch str(change, "kind") {
-		case "add":
-			action, operation = "file.created", "create"
-		case "delete":
-			// A deletion stays in the file family, with its own operation word, as the Kiro and fx
-			// mappers record one: it is not a modification.
-			operation = "delete"
+		class := toolclass.Harness2Codex.Classify(toolclass.Call{Name: "file_change", Failed: failed, Args: map[string]any{"kind": str(change, "kind")}})
+		message := class.Message
+		if !failed {
+			// The message this collector always wrote for a change that landed.
+			message = "Harness² executor file " + class.Kind.FileOperation()
 		}
-		ev := m.base(line, 0, action, "file", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor file "+operation)
+		ev := m.base(line, 0, class.Action, class.Severity, schema.FidelityObserved, message)
 		ev.Tool = &schema.ToolInfo{Name: "apply_patch", Path: path}
-		ev.File = &schema.FileInfo{Path: path, Operation: operation, Language: strings.TrimPrefix(filepath.Ext(path), ".")}
+		ev.File = &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation(), Language: jsonmap.Language(path)}
 		toolCall(&ev, "apply_patch", id, map[string]interface{}{"path": path, "kind": str(change, "kind")}, nil)
 		if failed {
 			ev.Error = &schema.ErrorInfo{Type: "patch_failed"}
@@ -129,9 +130,12 @@ func (m *mapper) emitCodexFileChange(line Line, id string, item map[string]inter
 	}
 }
 
+// emitCodexMCP records an MCP item, which states its server and tool apart.
 func (m *mapper) emitCodexMCP(line Line, id string, item map[string]interface{}) {
 	server, tool := str(item, "server"), str(item, "tool")
-	ev := m.base(line, 0, "mcp.tool_invoked", "mcp", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor MCP tool invoked")
+	errObj := object(item, "error")
+	class := toolclass.Harness2Codex.Classify(toolclass.Call{Name: "mcp_tool_call", Failed: errObj != nil || str(item, "status") == "failed"})
+	ev := m.base(line, 0, class.Action, class.Severity, schema.FidelityObserved, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: asymptoteobserve.FirstNonEmpty(tool, "unknown")}
 	ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
 	var result interface{}
@@ -139,10 +143,10 @@ func (m *mapper) emitCodexMCP(line Line, id string, item map[string]interface{})
 		result = value
 	}
 	toolCall(&ev, ev.Tool.Name, id, item["arguments"], result)
-	if errObj := object(item, "error"); errObj != nil || str(item, "status") == "failed" {
+	if class.Failed {
 		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
 		if text := str(errObj, "message"); text != "" {
-			ev.Raw["error_message"] = truncate(text, 2000)
+			ev.Raw["error_message"] = text
 		}
 	}
 	m.append(line, "tool."+id, ev)
@@ -157,7 +161,7 @@ func (m *mapper) emitCodexCollab(line Line, id string, item map[string]interface
 	if str(item, "status") == "failed" {
 		action, severity = "tool.failed", schema.SeverityHigh
 	}
-	ev := m.base(line, 0, action, "tool", severity, schema.FidelityObserved, "Harness² executor agent collaboration")
+	ev := m.base(line, 0, action, severity, schema.FidelityObserved, "Harness² executor agent collaboration")
 	ev.Tool = &schema.ToolInfo{Name: tool}
 	args := map[string]interface{}{}
 	for _, key := range []string{"sender_thread_id", "receiver_thread_ids", "prompt"} {
@@ -169,50 +173,14 @@ func (m *mapper) emitCodexCollab(line Line, id string, item map[string]interface
 	m.append(line, "tool."+id, ev)
 }
 
-type codexUsage struct {
-	input, cached, output, reasoning int64
-}
-
-func codexUsageOf(m map[string]interface{}) codexUsage {
-	return codexUsage{
-		input:     positive(m, "input_tokens"),
-		cached:    positive(m, "cached_input_tokens"),
-		output:    positive(m, "output_tokens"),
-		reasoning: positive(m, "reasoning_output_tokens"),
+// codexUsageOf decodes a turn.completed usage object; the conversion is CodexUsage's.
+func codexUsageOf(m map[string]interface{}) asymptoteobserve.CodexTokenUsage {
+	return asymptoteobserve.CodexTokenUsage{
+		InputTokens:           positive(m, "input_tokens"),
+		CachedInputTokens:     positive(m, "cached_input_tokens"),
+		CacheWriteInputTokens: positive(m, "cache_write_input_tokens"),
+		OutputTokens:          positive(m, "output_tokens"),
+		ReasoningOutputTokens: positive(m, "reasoning_output_tokens"),
+		TotalTokens:           positive(m, "total_tokens"),
 	}
-}
-
-// minus is the growth from previous. A total smaller than the one before it is not a running total
-// any more -- a resumed thread restarting its count -- so it is taken whole.
-func (u codexUsage) minus(previous codexUsage) codexUsage {
-	if u.input < previous.input || u.cached < previous.cached || u.output < previous.output || u.reasoning < previous.reasoning {
-		return u
-	}
-	return codexUsage{
-		input:     u.input - previous.input,
-		cached:    u.cached - previous.cached,
-		output:    u.output - previous.output,
-		reasoning: u.reasoning - previous.reasoning,
-	}
-}
-
-// genAI converts Codex's counts the way the Codex session collector does (codexsession
-// usageFromCodex): Codex's input includes its cached input, which gen_ai.usage counts separately,
-// and its output already includes reasoning, which gen_ai.usage counts inside output too.
-func (u codexUsage) genAI() *schema.GenAIUsageInfo {
-	if u == (codexUsage{}) {
-		return nil
-	}
-	uncached := u.input - u.cached
-	if uncached < 0 {
-		uncached = 0
-	}
-	usage := &schema.GenAIUsageInfo{InputTokens: ptr(uncached), OutputTokens: ptr(u.output)}
-	if u.cached > 0 {
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: ptr(u.cached)}
-	}
-	if u.reasoning > 0 {
-		usage.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: ptr(u.reasoning)}
-	}
-	return usage
 }

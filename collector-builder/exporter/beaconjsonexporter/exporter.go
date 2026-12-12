@@ -8,7 +8,6 @@ import (
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
-	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -23,12 +22,6 @@ type beaconExporter struct {
 	writer    jsonlWriter
 	logger    *zap.Logger
 	converter beaconevent.Converter
-	// sequence numbers the events this exporter writes, in the order it walks them off
-	// the wire. Nanosecond timestamps order almost everything on their own, but one
-	// metric export flushes a batch of datapoints that all carry the same collection
-	// instant; the counter is what recovers their emission order without falling back
-	// to where the lines landed in the file.
-	sequence *asymptoteobserve.Sequencer
 	// listings keeps each MCP tool, system prompt section and tool definition once per session out
 	// of the copy Claude Code sends with every model request.
 	listings *beaconevent.ContextListings
@@ -75,14 +68,16 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 		cfg: cfg,
 		writer: jsonlWriter{
 			path:           cfg.Path,
-			maxEventBytes:  cfg.MaxEventBytes,
 			rotateBytes:    cfg.RotateBytes,
 			rotateArchives: cfg.RotateArchives,
-			redactSecrets:  cfg.RedactSecrets,
-			excerpts:       excerpts,
+			lines: beaconevent.LineWriter{
+				MaxEventBytes: cfg.MaxEventBytes,
+				RedactSecrets: cfg.RedactSecrets,
+				Excerpts:      excerpts,
+				Sequence:      &asymptoteobserve.Sequencer{},
+			},
 		},
 		logger:               set.Logger,
-		sequence:             &asymptoteobserve.Sequencer{},
 		listings:             &beaconevent.ContextListings{},
 		codexSurfaces:        codexSurfaces,
 		releaseCodexSurfaces: release,
@@ -105,7 +100,7 @@ func (e *beaconExporter) lifecycle() []exporterhelper.Option {
 // start logs an excerpt plan the exporter cannot use (beaconevent.WatchExcerptPlan), now and when
 // it changes, and runs the loop that writes Codex records once their wait runs out.
 func (e *beaconExporter) start(context.Context, component.Host) error {
-	e.stopPlanReports = beaconevent.WatchExcerptPlan(e.writer.excerpts, e.logger)
+	e.stopPlanReports = beaconevent.WatchExcerptPlan(e.writer.lines.Excerpts, e.logger)
 	e.stopCodexRelease = make(chan struct{})
 	e.codexReleaseDone = make(chan struct{})
 	go func() {
@@ -155,7 +150,6 @@ func (e *beaconExporter) sortCodex(events []beaconEvent) []beaconEvent {
 func (e *beaconExporter) writeEvents(events []beaconEvent) error {
 	var firstErr error
 	for _, event := range events {
-		e.stampSequence(&event)
 		if err := e.writer.append(event); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -166,8 +160,7 @@ func (e *beaconExporter) writeEvents(events []beaconEvent) error {
 func (e *beaconExporter) consumeLogs(ctx context.Context, logs plog.Logs) error {
 	_ = ctx
 	var firstErr error
-	for _, event := range e.sortCodex(e.listings.Filter(e.eventConverter().EventsFromLogs(logs))) {
-		e.stampSequence(&event)
+	for _, event := range e.sortCodex(e.listings.Filter(e.converter.EventsFromLogs(logs))) {
 		if err := e.writer.append(event); err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -181,124 +174,10 @@ func (e *beaconExporter) consumeLogs(ctx context.Context, logs plog.Logs) error 
 
 func (e *beaconExporter) consumeTraces(ctx context.Context, traces ptrace.Traces) error {
 	_ = ctx
-	return e.writeEvents(e.sortCodex(e.eventConverter().EventsFromTraces(traces)))
+	return e.writeEvents(e.sortCodex(e.converter.EventsFromTraces(traces)))
 }
 
 func (e *beaconExporter) consumeMetrics(ctx context.Context, metrics pmetric.Metrics) error {
 	_ = ctx
-	return e.writeEvents(e.sortCodex(e.eventConverter().EventsFromMetrics(metrics)))
-}
-
-// stampSequence gives the event this exporter's next emission number, unless the runtime
-// already supplied one of its own on the wire and the converter promoted it.
-func (e *beaconExporter) stampSequence(event *beaconEvent) {
-	if event.Sequence != 0 {
-		return
-	}
-	event.Sequence = e.sequence.Next()
-}
-
-func shouldDropLog(resourceAttrs map[string]interface{}, record plog.LogRecord) bool {
-	return beaconevent.ShouldDropLog(resourceAttrs, record)
-}
-
-func shouldDropMetric(resourceAttrs map[string]interface{}, name string, includeRuntimeMetrics bool) bool {
-	return beaconevent.ShouldDropMetric(resourceAttrs, name, includeRuntimeMetrics)
-}
-
-func (e *beaconExporter) eventFromLog(resourceAttrs map[string]interface{}, record plog.LogRecord) beaconEvent {
-	return e.eventConverter().EventFromLog(resourceAttrs, record)
-}
-
-func (e *beaconExporter) eventFromSpan(resourceAttrs map[string]interface{}, span ptrace.Span) beaconEvent {
-	return e.eventConverter().EventFromSpan(resourceAttrs, span)
-}
-
-func (e *beaconExporter) shouldDropSpan(resourceAttrs map[string]interface{}, span ptrace.Span) bool {
-	return e.eventConverter().ShouldDropSpan(resourceAttrs, span)
-}
-
-func (e *beaconExporter) normalizeCodexLogEvent(event *beaconEvent, attrs map[string]interface{}) {
-	e.eventConverter().NormalizeCodexLogEvent(event, attrs)
-}
-
-func codexLogEventName(attrs map[string]interface{}) string {
-	return beaconevent.CodexLogEventName(attrs)
-}
-
-func normalizeCodexToolResult(event *beaconEvent, attrs map[string]interface{}) {
-	beaconevent.NormalizeCodexToolResult(event, attrs)
-}
-
-func (e *beaconExporter) eventFromMetric(resourceAttrs map[string]interface{}, metric pmetric.Metric) beaconEvent {
-	return e.eventConverter().EventFromMetric(resourceAttrs, metric)
-}
-
-func (e *beaconExporter) populateCommon(event *beaconEvent, attrs map[string]interface{}) {
-	e.eventConverter().PopulateCommon(event, attrs)
-}
-
-func (e *beaconExporter) eventConverter() beaconevent.Converter {
-	if e == nil || e.cfg == nil {
-		return beaconevent.NewConverter(beaconevent.Options{})
-	}
-	return beaconevent.NewConverter(beaconevent.Options{
-		IncludeRuntimeMetrics: e.cfg.IncludeRuntimeMetrics,
-		IncludeCodexSpans:     e.cfg.IncludeCodexSpans,
-		CaptureModelContext:   e.cfg.CaptureModelContext,
-		PeerUser:              e.cfg.PeerUser,
-		CodexSurfaces:         e.codexSurfaces,
-	})
-}
-
-func attrsToMap(attrs pcommon.Map) map[string]interface{} {
-	return beaconevent.AttrsToMap(attrs)
-}
-
-func mergeMaps(a, b map[string]interface{}) map[string]interface{} {
-	return beaconevent.MergeMaps(a, b)
-}
-
-func intAttr(attrs map[string]interface{}, keys ...string) (int, bool) {
-	return beaconevent.IntAttr(attrs, keys...)
-}
-
-func int64Attr(attrs map[string]interface{}, keys ...string) (int64, bool) {
-	return beaconevent.Int64Attr(attrs, keys...)
-}
-
-func timestamp(ts time.Time) time.Time {
-	return beaconevent.Timestamp(ts)
-}
-
-func severity(text, number string) string {
-	return beaconevent.Severity(text, number)
-}
-
-func spanSeverity(status string) string {
-	return beaconevent.SpanSeverity(status)
-}
-
-func harnessName(attrs map[string]interface{}, hints ...string) string {
-	return beaconevent.HarnessName(attrs, hints...)
-}
-
-func inferAction(attrs map[string]interface{}, fallback string) string {
-	return beaconevent.InferAction(attrs, fallback)
-}
-
-func copilotAction(attrs map[string]interface{}, operation, text string) string {
-	return beaconevent.CopilotAction(attrs, operation, text)
-}
-
-func geminiToolAction(attrs map[string]interface{}) string {
-	return beaconevent.GeminiToolAction(attrs)
-}
-
-func geminiFileAction(attrs map[string]interface{}) string {
-	return beaconevent.GeminiFileAction(attrs)
-}
-
-func eventCategory(action, explicit string) string {
-	return beaconevent.EventCategory(action, explicit)
+	return e.writeEvents(e.sortCodex(e.converter.EventsFromMetrics(metrics)))
 }

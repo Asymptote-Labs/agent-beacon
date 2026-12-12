@@ -119,16 +119,7 @@ func TestOpenCodePromptRecordsAHandoffLink(t *testing.T) {
 	if len(events) != 2 || events[0].action != "prompt.submitted" || events[1].action != "session.handoff" {
 		t.Fatalf("events = %+v", events)
 	}
-	handoff, _ := events[1].fields["handoff"].(map[string]interface{})
-	if handoff["source_session_id"] != "src-session-1" {
-		t.Fatalf("handoff = %#v", events[1].fields["handoff"])
-	}
-	if _, ok := events[1].fields["prompt"]; ok {
-		t.Fatal("the link must not repeat the prompt")
-	}
-	if _, ok := events[0].fields["prompt"]; !ok {
-		t.Fatal("building the link must not strip the prompt event's own fields")
-	}
+	assertLinkedEvents(t, events)
 
 	plain := opencodeEndpointEvents(map[string]interface{}{"type": "chat.message", "prompt": "hello"}, "ses_new")
 	if len(plain) != 1 {
@@ -143,14 +134,14 @@ func assertLinkedEvents(t *testing.T, events []normalizedEvent) {
 	if len(events) != 2 || events[0].action != "prompt.submitted" || events[1].action != "session.handoff" {
 		t.Fatalf("events = %+v, want prompt.submitted then session.handoff", events)
 	}
-	handoff, _ := events[1].fields["handoff"].(map[string]interface{})
-	if handoff["source_harness"] != "claude_code" || handoff["source_session_id"] != "src-session-1" {
-		t.Fatalf("handoff = %#v", events[1].fields["handoff"])
+	link, prompt := events[1].event, events[0].event
+	if link.Handoff == nil || link.Handoff.SourceHarness != "claude_code" || link.Handoff.SourceSessionID != "src-session-1" {
+		t.Fatalf("handoff = %#v", link.Handoff)
 	}
-	if _, ok := events[1].fields["prompt"]; ok {
+	if link.Prompt != nil {
 		t.Fatal("the link must not repeat the prompt")
 	}
-	if _, ok := events[0].fields["prompt"]; !ok {
+	if prompt.Prompt == nil {
 		t.Fatal("building the link must not strip the prompt event's own fields")
 	}
 }
@@ -182,9 +173,14 @@ func TestPiFamilyPromptRecordsAHandoffLink(t *testing.T) {
 }
 
 func TestOpenClawPromptRecordsAHandoffLink(t *testing.T) {
-	assertLinkedEvents(t, openClawEvents(t, "message_received", map[string]interface{}{
+	openClaw := openClawEvents(t, "message_received", map[string]interface{}{
 		"content": handoffTestPrompt, "from": "U42",
-	}, nil))
+	}, nil)
+	events := make([]normalizedEvent, len(openClaw))
+	for i, e := range openClaw {
+		events[i] = e.normalizedEvent
+	}
+	assertLinkedEvents(t, events)
 	if got := openClawEvents(t, "message_received", map[string]interface{}{"content": "deploy staging"}, nil); len(got) != 1 {
 		t.Fatalf("a prompt without a marker yields only the prompt event, got %+v", got)
 	}

@@ -84,14 +84,6 @@ func ampStatusFromRuntime(status runtimeStatus) AmpStatus {
 	}
 }
 
-func ampEmbeddedPluginSourcePath() string {
-	return filepath.Clean(filepath.Join("assets", "amp", "beacon.ts"))
-}
-
-func ampRootPluginSourcePath() string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "plugins", "amp-beacon", "src", "beacon.ts"))
-}
-
 // AmpPluginPath returns the plugin file Beacon manages for a given install level. The user level
 // is the default, because it follows the operator rather than one checkout.
 func AmpPluginPath(level Level) (string, error) {

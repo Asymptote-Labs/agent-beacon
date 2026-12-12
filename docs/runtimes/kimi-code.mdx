@@ -145,7 +145,7 @@ Uninstall removes Beacon's entries and leaves your own hooks, settings, and comm
 | Tool use | Supported for pre-tool and post-tool activity, with `gen_ai.tool.call.id` from `tool_call_id` |
 | Turn identity | Supported. Kimi Code's numbered `turn_id` is promoted to `prompt.id` |
 | Commands | Supported. `command.executed` with the command and its output, plus `command.exit_code` on a failure |
-| File activity | Supported. `file.read` and `file.modified` with paths, operations, and diffs |
+| File activity | Supported. `file.read`, `file.created` and `file.modified` with paths, operations, and diffs |
 | MCP activity | Supported. Recognized from `mcp__<server>__<tool>`, with the server and tool split out |
 | Subagents | Supported. `subagent.started` and `subagent.stopped` |
 | Context compaction | Supported. `session.compacting` and `session.compacted` |
@@ -162,7 +162,7 @@ Kimi Code publishes its built-in tools, so classification is exhaustive over the
 | Tool | Recorded as |
 |------|-------------|
 | `Read`, `ReadMediaFile`, `Glob`, `Grep` | `file.read` |
-| `Write` | `file.modified`, operation `create` |
+| `Write` | `file.created`, operation `create` |
 | `Write` with `mode = "append"` | `file.modified`, operation `modify` |
 | `Edit` | `file.modified`, operation `modify` |
 | `Bash` | `command.executed`, with `command.output` |

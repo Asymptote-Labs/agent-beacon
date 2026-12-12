@@ -7,6 +7,7 @@ import (
 
 	omoextension "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/omo"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/homepath"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Senpi is the standalone edition of oh-my-openagent (OMO): an in-flight fork of pi-mono
@@ -92,7 +93,7 @@ type OmoStatus struct {
 
 var omoExtension = managedExtension{
 	platform:    "omo",
-	displayName: "Senpi",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessOMOSenpi),
 	kind:        "extension",
 	marker:      OmoManagedExtensionMarker,
 	template:    omoextension.Template,

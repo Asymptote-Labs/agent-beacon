@@ -10,9 +10,11 @@ package claudesession
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-const Harness = "claude_code"
+const Harness = asymptoteobserve.HarnessClaudeCode
 
 type Entry struct {
 	ParentUUID  string `json:"parentUuid,omitempty"`
@@ -35,9 +37,13 @@ type Entry struct {
 	SourceToolUseID  string                 `json:"sourceToolUseID,omitempty"`
 	Message          map[string]interface{} `json:"message,omitempty"`
 	Attachment       map[string]interface{} `json:"attachment,omitempty"`
-	RequestID        string                 `json:"requestId,omitempty"`
-	AttributionAgent string                 `json:"attributionAgent,omitempty"`
-	AgentID          string                 `json:"agentId,omitempty"`
+	// ToolUseResult is what Claude Code writes beside message on the user entry carrying a
+	// tool_result: the tool's structured result, which for Write says whether it created or
+	// updated the file ({"type":"create"|"update",...}).
+	ToolUseResult    interface{} `json:"toolUseResult,omitempty"`
+	RequestID        string      `json:"requestId,omitempty"`
+	AttributionAgent string      `json:"attributionAgent,omitempty"`
+	AgentID          string      `json:"agentId,omitempty"`
 	// RequestSessionID is set on a record replayed from another session: the session the record
 	// was first written in, followed back through every fork. A fork (--fork-session) sets it on
 	// the assistant records it copies; /branch on every record.

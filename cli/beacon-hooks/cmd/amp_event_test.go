@@ -116,7 +116,7 @@ func TestAmpEventEmptyPromptProducesNothing(t *testing.T) {
 func TestAmpEventChangesWorkflowPromptIsMarked(t *testing.T) {
 	platformFlag = ampPlatform
 	events := ampEndpointEvents(ampEnvelope("agent.start", map[string]interface{}{"message": "ship it", "changesWorkflow": "ship"}), "T-0001")
-	raw, _ := events[0].fields["raw"].(map[string]interface{})
+	raw, _ := encodedEvent(t, events[0].event)["raw"].(map[string]interface{})
 	if raw["amp_changes_workflow"] != "ship" {
 		t.Fatalf("raw = %v, want amp_changes_workflow=ship", raw)
 	}
@@ -225,7 +225,7 @@ func TestAmpEventFileTools(t *testing.T) {
 	}{
 		{"Read", map[string]interface{}{"path": "/repo/a.go"}, "file.read", "read", ""},
 		{"Grep", map[string]interface{}{"pattern": "TODO", "path": "/repo/src"}, "file.read", "read", ""},
-		{"create_file", map[string]interface{}{"path": "/repo/new.go", "content": "package main\n"}, "file.modified", "create", "+package main"},
+		{"create_file", map[string]interface{}{"path": "/repo/new.go", "content": "package main\n"}, "file.created", "create", "+package main"},
 		{"edit_file", map[string]interface{}{"path": "/repo/a.go", "old_str": "old line", "new_str": "new line"}, "file.modified", "modify", "+new line"},
 		{"delete_file", map[string]interface{}{"path": "/repo/gone.go"}, "file.modified", "delete", ""},
 	} {
@@ -291,7 +291,10 @@ func TestAmpEventApplyPatchIsOneEventPerFile(t *testing.T) {
 	runHookWithInput(t, runAmpEvent, ampEnvelope("tool.result", map[string]interface{}{
 		"tool": "apply_patch", "toolUseId": "toolu_1", "status": "done", "input": map[string]interface{}{"patchText": patch},
 	}))
-	edits := ampEventsByAction(t, logPath)["file.modified"]
+	// An added file is a creation, every other section an edit of a file that was there (one
+	// toolclass table per runtime).
+	byAction := ampEventsByAction(t, logPath)
+	edits := append(byAction["file.created"], byAction["file.modified"]...)
 	// Relative patch paths resolve against the cwd with the OS's own separator.
 	repoPath := func(rel string) string { return filepath.Join("/repo", filepath.FromSlash(rel)) }
 	mainGo, newMd, newName := repoPath("src/main.go"), repoPath("docs/new.md"), repoPath("src/new_name.go")
@@ -302,7 +305,7 @@ func TestAmpEventApplyPatchIsOneEventPerFile(t *testing.T) {
 		repoPath("tmp/scratch.txt"): "delete",
 	}
 	if len(edits) != len(want) {
-		t.Fatalf("%d file.modified events, want %d", len(edits), len(want))
+		t.Fatalf("%d file events, want %d", len(edits), len(want))
 	}
 	for _, edit := range edits {
 		file := nested(t, edit, "file")
@@ -390,8 +393,8 @@ func TestAmpEventCancelledTurn(t *testing.T) {
 	if len(events) != 1 || events[0].action != "tool.completed" {
 		t.Fatalf("events = %v, want only the turn end", events)
 	}
-	if turn, _ := events[0].fields["turn"].(map[string]interface{}); turn["status"] != "cancelled" {
-		t.Fatalf("turn = %v, want status cancelled", events[0].fields["turn"])
+	if turn, _ := encodedEvent(t, events[0].event)["turn"].(map[string]interface{}); turn["status"] != "cancelled" {
+		t.Fatalf("turn = %v, want status cancelled", encodedEvent(t, events[0].event)["turn"])
 	}
 }
 
@@ -402,8 +405,8 @@ func TestAmpEventAgentEndRawIsSummary(t *testing.T) {
 		"status": "done", "assistant": []interface{}{map[string]interface{}{"id": "m1", "text": "secret-ish reply"}},
 	}), "T-0001")
 	for _, event := range events {
-		if strings.Contains(fmt.Sprint(event.fields["raw"]), "secret-ish reply") {
-			t.Fatalf("%s raw repeats the reply: %v", event.action, event.fields["raw"])
+		if strings.Contains(fmt.Sprint(encodedEvent(t, event.event)["raw"]), "secret-ish reply") {
+			t.Fatalf("%s raw repeats the reply: %v", event.action, encodedEvent(t, event.event)["raw"])
 		}
 	}
 }
@@ -413,7 +416,7 @@ func TestAmpEventWithoutAWorkspaceHasNoWorkingDirectory(t *testing.T) {
 	envelope := ampEnvelope("session.start", nil)
 	delete(envelope, "cwd")
 	events := ampEndpointEvents(envelope, "T-0001")
-	if session, _ := events[0].fields["session"].(map[string]interface{}); session["working_directory"] != nil {
+	if session, _ := encodedEvent(t, events[0].event)["session"].(map[string]interface{}); session["working_directory"] != nil {
 		t.Fatalf("working_directory = %v, want none", session["working_directory"])
 	}
 }

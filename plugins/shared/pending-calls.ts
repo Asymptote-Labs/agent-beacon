@@ -59,16 +59,36 @@ function finishCall(pending: Map<string, PendingCall>, key: string): string {
 }
 
 // forgetSessionCalls forgets every call a session has pending. `/new`, a resume, a fork and a
-// shutdown all end the run a session's calls belonged to, so each plugin calls this on
-// session_start and session_shutdown: a call abandoned mid-flight is then never joined to a later
-// call reusing its id when the session is picked up again.
+// shutdown all end the run a session's calls belonged to, so trackCall calls this on session_start
+// and session_shutdown: a call abandoned mid-flight is then never joined to a later call reusing
+// its id when the session is picked up again.
 function forgetSessionCalls(pending: Map<string, PendingCall>, sessionId: string) {
   const prefix = `${sessionId}\0`
   for (const key of pending.keys()) {
     if (key.startsWith(prefix)) pending.delete(key)
   }
 }
+
+// trackCall keeps `pending` in step with one event: a tool_call proposes its call and a tool_result
+// finishes it, each envelope carrying the call's uid as beaconCallUid, and a session's start or end
+// forgets the calls it had pending. `call` builds whatever else the plugin keeps per call, and is
+// called only for a tool_call.
+function trackCall<T extends PendingCall>(
+  pending: Map<string, T>,
+  event: Record<string, unknown> & { type: string },
+  envelope: Record<string, unknown>,
+  sessionId: string,
+  call: () => Omit<T, "uid">,
+) {
+  if (event.type === "tool_call" || event.type === "tool_result") {
+    const key = pendingCallKey(sessionId, event)
+    const uid = event.type === "tool_call" ? proposeCall(pending, key, call()) : finishCall(pending, key)
+    if (uid) envelope.beaconCallUid = uid
+  } else if (event.type === "session_start" || event.type === "session_shutdown") {
+    forgetSessionCalls(pending, sessionId)
+  }
+}
 // END shared/pending-calls
 
-export { finishCall, forgetSessionCalls, maxPendingCalls, pendingCallKey, proposeCall }
+export { finishCall, forgetSessionCalls, maxPendingCalls, pendingCallKey, proposeCall, trackCall }
 export type { PendingCall }

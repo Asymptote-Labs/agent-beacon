@@ -1,12 +1,12 @@
 package integrations
 
 import (
-	"bufio"
 	"encoding/json"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -18,21 +18,14 @@ type CodexUsageSignals struct {
 
 // ScanCodexUsageSignals summarizes which Codex attribution source has reached
 // the active runtime log. It reads metadata only; prompt and tool content are
-// never decoded.
+// never decoded. Every surface of Codex counts (asymptoteobserve.HarnessFamily):
+// the desktop app's turn spans are Codex usage as much as the CLI's.
 func ScanCodexUsageSignals(logPath string) CodexUsageSignals {
 	var signals CodexUsageSignals
 	if logPath == "" {
 		return signals
 	}
-	file, err := os.Open(logPath)
-	if err != nil {
-		return signals
-	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
+	eachLogLine(logPath, func(line []byte) bool {
 		var event struct {
 			Event struct {
 				Action string `json:"action"`
@@ -42,9 +35,9 @@ func ScanCodexUsageSignals(logPath string) CodexUsageSignals {
 			} `json:"harness"`
 			Raw map[string]interface{} `json:"raw"`
 		}
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil ||
-			asymptoteobserve.NormalizeHarnessName(event.Harness.Name) != "codex_cli" {
-			continue
+		if err := json.Unmarshal(line, &event); err != nil ||
+			asymptoteobserve.HarnessFamily(event.Harness.Name) != asymptoteobserve.HarnessCodexCLI {
+			return true
 		}
 		source, _ := event.Raw["source"].(string)
 		// The SessionStart hook's event only: sync records the context Codex sent the model as
@@ -58,8 +51,22 @@ func ScanCodexUsageSignals(logPath string) CodexUsageSignals {
 		if metric, _ := event.Raw["metric_name"].(string); metric == "codex.turn.token_usage" {
 			signals.LegacyMetrics++
 		}
-	}
+		return true
+	})
 	return signals
+}
+
+// eachLogLine gives fn each line of the file at path that fits a reader, as every reader of the
+// log reads them (writer.EachLine), until fn returns false. A missing file has no lines.
+func eachLogLine(path string, fn func(line []byte) bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	_, _ = writer.EachLine(file, func(line []byte, _ int64, tooLong bool) bool {
+		return tooLong || fn(line)
+	})
 }
 
 func HasRecentHarnessEvent(logPath, harnessName string) bool {
@@ -101,62 +108,48 @@ func FirstEventTime(logPath string) (time.Time, bool) {
 	if logPath == "" {
 		return time.Time{}, false
 	}
-	file, err := os.Open(logPath)
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for lines := 0; lines < 100 && scanner.Scan(); lines++ {
+	var first time.Time
+	found := false
+	lines := 0
+	eachLogLine(logPath, func(line []byte) bool {
+		lines++
 		var event struct {
 			Timestamp string `json:"timestamp"`
 		}
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			continue
+		if err := json.Unmarshal(line, &event); err == nil {
+			if parsed, err := time.Parse(time.RFC3339Nano, event.Timestamp); err == nil {
+				first, found = parsed, true
+			}
 		}
-		if parsed, err := time.Parse(time.RFC3339Nano, event.Timestamp); err == nil {
-			return parsed, true
-		}
-	}
-	return time.Time{}, false
+		return !found && lines < 100
+	})
+	return first, found
 }
 
 func lastHarnessEvent(logPath, harnessName, method string) (time.Time, bool) {
 	if logPath == "" || strings.TrimSpace(harnessName) == "" {
 		return time.Time{}, false
 	}
-	file, err := os.Open(logPath)
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer file.Close()
-
-	// Compared canonically on both sides, because the two names come from different places and do
-	// not agree on spelling. Discovery names a runtime for the CLI surface -- "vscode" is what
-	// `--harness vscode` accepts -- while events carry the canonical telemetry name, which for that
-	// runtime is "vscode_copilot". An exact comparison therefore asks whether two unrelated
-	// vocabularies happen to coincide, and it silently answers "no" for a runtime that is working
-	// perfectly: doctor's harness_observed never clears, and the operator is told to run an agent
-	// they have already been running.
-	//
-	// This was wrong in both directions before it was normalized. Claude Code discovers as
-	// "claude_code" while its hooks emitted "claude", so its observed check never cleared either.
+	// Compared canonically on both sides, because the event side does not agree on spelling: a log
+	// holds whatever each writer of its time stamped -- Claude Code's hooks once wrote "claude", VS
+	// Code's hooks are installed as --platform vscode -- while discovery names a runtime by its
+	// canonical registry name. An exact comparison silently answers "no" for a runtime that is
+	// working perfectly: doctor's harness_observed never clears, and the operator is told to run an
+	// agent they have already been running. The runtime itself is compared, not its family:
+	// Cowork's events say nothing about whether Claude Code's own telemetry settings work.
 	want := asymptoteobserve.NormalizeHarnessName(harnessName)
 	var last time.Time
 	found := false
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
+	eachLogLine(logPath, func(line []byte) bool {
 		var event map[string]interface{}
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			continue
+		if err := json.Unmarshal(line, &event); err != nil {
+			return true
 		}
 		if harness, ok := event["harness"].(map[string]interface{}); ok {
 			if name, _ := harness["name"].(string); asymptoteobserve.NormalizeHarnessName(name) == want {
 				if method != "" {
 					if got, _ := harness["collection_method"].(string); got != method {
-						continue
+						return true
 					}
 				}
 				found = true
@@ -167,6 +160,7 @@ func lastHarnessEvent(logPath, harnessName, method string) (time.Time, bool) {
 				}
 			}
 		}
-	}
+		return true
+	})
 	return last, found
 }

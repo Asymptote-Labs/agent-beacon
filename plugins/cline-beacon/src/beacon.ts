@@ -12,19 +12,28 @@
 const beaconArgv: string[] = ["__BEACON_ARGV__"]
 
 const debugEnabled = process.env.BEACON_CLINE_DEBUG === "1"
+const debugPrefix = "[beacon-cline]"
 
 // Where this plugin's tests install a function that captures payloads instead of spawning.
 const testSenderSymbol = Symbol.for("beacon.cline.testSender")
 
+// BEGIN shared/debug-log
+// Generated from plugins/shared/debug-log.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// debugLog writes one diagnostic line to the host's stderr when the plugin's debug variable is set,
+// and nothing otherwise. Every failure a plugin swallows to keep the run it observes going is
+// reported here, so it is the one place an operator can see why an event never reached the log.
 function debugLog(message: string, extra?: unknown) {
   if (!debugEnabled) return
   try {
     // eslint-disable-next-line no-console
-    console.error("[beacon-cline]", message, extra ?? "")
+    console.error(debugPrefix, message, extra ?? "")
   } catch {
     // Debug logging must stay best-effort.
   }
 }
+// END shared/debug-log
 
 // BEGIN shared/safe-clone
 // Generated from plugins/shared/safe-clone.ts by `bun run sync`. Edit that file, not this block:

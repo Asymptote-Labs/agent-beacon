@@ -68,6 +68,10 @@ type SessionEventRecord struct {
 	RawEvent   json.RawMessage `json:"raw_event,omitempty"`
 	Parsed     time.Time       `json:"parsed_timestamp,omitempty"`
 	WazuhLevel int             `json:"wazuh_level,omitempty"`
+	// Kind is what the event is (asymptoteobserve.EventKind): the same kind the session's counts and
+	// the trace's event types come from, so the session page's chart and filters classify no event
+	// on their own.
+	Kind string `json:"kind"`
 	// Phase names the action the event is a phase of, how a call ended, and every capture path's
 	// report of it.
 	Phase *RecordPhase `json:"phase,omitempty"`
@@ -194,6 +198,7 @@ func ReadSessionDetail(path, id string) (SessionDetail, bool, error) {
 			RawEvent:    lines[i],
 			Parsed:      record.Parsed,
 			WazuhLevel:  record.WazuhLevel,
+			Kind:        asymptoteobserve.EventKind(record.Event),
 			Phase:       record.Phase,
 			Internal:    !asymptoteobserve.SessionActivity(record.Event),
 			NeedsReview: isNeedsReview(record),
@@ -231,7 +236,7 @@ func sharingOf(id string, phases []EventRecord) *SessionSharing {
 		if harness == "" {
 			harness = asymptoteobserve.EventHarness(&event)
 		}
-		stale.observe(event)
+		stale.observe(event, record.Phase.CallKey)
 		if event.Event.Action != asymptoteobserve.ActionSessionShared {
 			continue
 		}
@@ -275,7 +280,7 @@ func (acc *sessionAccumulator) add(record EventRecord) {
 	if isNeedsReview(record) {
 		acc.record.ReviewCount++
 	}
-	acc.record.MaxSeverity = maxSeverity(acc.record.MaxSeverity, string(event.Severity))
+	acc.record.MaxSeverity = string(maxSeverity(schema.Severity(acc.record.MaxSeverity), event.Severity))
 	if harness := asymptoteobserve.EventHarness(&event); harness != "" && acc.record.Harness == "" {
 		acc.record.Harness = harness
 	}
@@ -329,28 +334,13 @@ func sessionID(event schema.Event) string {
 	return event.Session.ID
 }
 
-func maxSeverity(a, b string) string {
-	if severityRank(b) > severityRank(a) {
+// maxSeverity is the higher of two severities by asymptoteobserve.Severity.Rank; any severity
+// replaces none.
+func maxSeverity(a, b schema.Severity) schema.Severity {
+	if a == "" || b.Rank() > a.Rank() {
 		return b
 	}
 	return a
-}
-
-func severityRank(value string) int {
-	switch value {
-	case "critical":
-		return 5
-	case "high":
-		return 4
-	case "medium":
-		return 3
-	case "low":
-		return 2
-	case "info":
-		return 1
-	default:
-		return 0
-	}
 }
 
 func parseSessionTime(value string) time.Time {

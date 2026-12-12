@@ -1,6 +1,7 @@
 package hermessession
 
 import (
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"path/filepath"
 	"testing"
 )
@@ -114,7 +115,7 @@ func TestCollectOnceKeepsEventIDsOfASessionOnlyOneHomeHolds(t *testing.T) {
 	createHermesFixtureDB(t, dbPath)
 	statePath := filepath.Join(dir, "state", "hermes.json")
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	if _, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, DBPath: dbPath}); err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]string{}

@@ -344,7 +344,7 @@ func TestRunPromptSubmitRecordsEachAntigravityTurnOnce(t *testing.T) {
 			t.Errorf("turn %d repository = %q, want /repo", i+1, got)
 		}
 	}
-	if got, want := prompts[1]["content"].(map[string]interface{})["hash"], asymptoteobserve.RetainedContent(asymptoteobserve.AntigravityPrompt("<USER_REQUEST>\nnow say done\n</USER_REQUEST>"), 0).Hash; got != want {
+	if got, want := prompts[1]["content"].(map[string]interface{})["hash"], asymptoteobserve.ContentMarker(asymptoteobserve.AntigravityPrompt("<USER_REQUEST>\nnow say done\n</USER_REQUEST>")).Hash; got != want {
 		t.Errorf("turn 2 content.hash = %v, want the hash the sync gives the transcript's copy (%s)", got, want)
 	}
 }
@@ -433,8 +433,8 @@ func TestRunPromptSubmitEmitsDevinDesktopPromptWithDesktopHarness(t *testing.T) 
 		t.Fatalf("harness = %q, want devin-desktop", harness)
 	}
 	session := event["session"].(map[string]interface{})
-	if session["id"] != "cascade-session" || session["execution_id"] != "cascade-turn" {
-		t.Fatalf("session = %#v, want Cascade trajectory and execution IDs", session)
+	if session["id"] != "cascade-session" || leaf(event, "raw", "session", "execution_id") != "cascade-turn" {
+		t.Fatalf("session = %#v, raw = %#v, want Cascade trajectory and execution IDs", session, event["raw"])
 	}
 	if got := event["repository"]; got != "/repo" {
 		t.Fatalf("repository = %q, want Cascade workspace path", got)

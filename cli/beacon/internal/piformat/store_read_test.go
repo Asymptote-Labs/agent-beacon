@@ -1,15 +1,13 @@
 package piformat
 
 import (
-	"bufio"
 	"bytes"
-	"errors"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 )
 
@@ -18,7 +16,7 @@ var testRuntime = Runtime{
 	Harness:         "test_pi_format",
 	Name:            "Test",
 	RawKey:          "test",
-	StateFile:       "test.json",
+	State:           sessionsync.StateLocation{File: "test.json"},
 	AgentDirEnv:     "BEACON_TEST_PI_FORMAT_AGENT_DIR",
 	HomeDir:         ".test-pi-format",
 	ArtifactsSubdir: "session-artifacts",
@@ -154,17 +152,6 @@ func TestReadKeepsLineContract(t *testing.T) {
 	}
 }
 
-func TestReadLineReportsAnIOError(t *testing.T) {
-	someErr := errors.New("read failed")
-	_, status, err := readLine(bufio.NewReader(iotest.ErrReader(someErr)))
-	if status != lineError {
-		t.Fatalf("status = %v, want lineError", status)
-	}
-	if !errors.Is(err, someErr) {
-		t.Fatalf("error = %v, want %v", err, someErr)
-	}
-}
-
 func TestReadReturnsAnIOError(t *testing.T) {
 	entries, stats, err := (&Store{}).Read(SessionRef{Path: t.TempDir()})
 	if err == nil {
@@ -197,11 +184,9 @@ func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 	statePath := filepath.Join(dir, "state.json")
 	var out bytes.Buffer
 	summary, err := testRuntime.CollectOnce(CollectOptions{
+		Options:      sessionsync.Options{StatePath: statePath, Print: true, Out: &out},
 		SessionsDir:  sessions,
 		ArtifactsDir: filepath.Join(dir, "session-artifacts"),
-		StatePath:    statePath,
-		Print:        true,
-		Out:          &out,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -235,11 +220,9 @@ func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 	}
 	out.Reset()
 	if _, err := testRuntime.CollectOnce(CollectOptions{
+		Options:      sessionsync.Options{StatePath: statePath, Print: true, Out: &out},
 		SessionsDir:  sessions,
 		ArtifactsDir: filepath.Join(dir, "session-artifacts"),
-		StatePath:    statePath,
-		Print:        true,
-		Out:          &out,
 	}); err != nil {
 		t.Fatal(err)
 	}

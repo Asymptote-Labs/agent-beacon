@@ -48,6 +48,51 @@ func IsMCPToolName(name string) bool {
 	return hasFoldPrefix(trimmed, mcpToolNamePrefix) && len(trimmed) > len(mcpToolNamePrefix)
 }
 
+// JoinMCPToolName is the `mcp__<server>__<tool>` name SplitMCPToolName reads back as server and
+// tool: the spelling Beacon records for an MCP call whose runtime reported the two halves apart, so
+// the call reads the same as one a runtime named that way itself.
+func JoinMCPToolName(server, tool string) string {
+	return mcpToolNamePrefix + server + "__" + tool
+}
+
+// vsCodeGitHubMCPServer is the server prefix VS Code 1.148.0 gives "GitHub MCP Server" after it
+// normalizes and truncates the name. It is the one underscore-spelled server whose name is known to
+// contain underscores itself, so it is matched whole before the first-separator split.
+const vsCodeGitHubMCPServer = "github_mcp_se"
+
+// SplitUnderscoreMCPToolName is SplitMCPToolName for a runtime that names an MCP tool
+// `mcp_<server>_<tool>`: Gemini CLI and VS Code Copilot Chat. The shared spellings are read first;
+// for any other harness nothing else is.
+//
+// The model-facing name has no separator distinct from the underscores a server or tool name may
+// contain, so the split is at the first underscore after the prefix. VS Code's normalized GitHub
+// server is the exception that is known, and is matched whole. Both halves must be non-empty.
+func SplitUnderscoreMCPToolName(harness, name string) (server, tool string, ok bool) {
+	if server, tool, ok := SplitMCPToolName(name); ok {
+		return server, tool, true
+	}
+	if harness != HarnessGeminiCLI && harness != HarnessVSCodeCopilot {
+		return "", "", false
+	}
+	trimmed := strings.TrimSpace(name)
+	if !hasFoldPrefix(trimmed, "mcp_") {
+		return "", "", false
+	}
+	rest := trimmed[len("mcp_"):]
+	if harness == HarnessVSCodeCopilot {
+		// The known server is the whole prefix: with nothing after it there is no tool, rather than
+		// a server "github" whose tool begins "mcp_se_".
+		if tool, found := strings.CutPrefix(rest, vsCodeGitHubMCPServer+"_"); found {
+			return vsCodeGitHubMCPServer, tool, tool != ""
+		}
+	}
+	server, tool, found := strings.Cut(rest, "_")
+	if !found || server == "" || tool == "" {
+		return "", "", false
+	}
+	return server, tool, true
+}
+
 // SplitOpenClawMCPToolName is SplitMCPToolName for OpenClaw, which names a tool from an MCP server
 // `<safeServerName>__<toolName>`: two segments, with no `mcp` in the name and nothing in the call
 // or its result that says where the tool came from. The separator is the only signal, so the

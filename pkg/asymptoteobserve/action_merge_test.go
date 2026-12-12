@@ -3,8 +3,10 @@ package asymptoteobserve
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -503,7 +505,7 @@ func TestRetainedTextFieldsAreWhatMetadataOnlyRemoves(t *testing.T) {
 	stripped := full
 	StripToMetadata(&stripped, nil)
 	var removed []string
-	diffPaths(eventMap(full), eventMap(stripped), "", &removed)
+	diffPaths(legacyEventMap(full), legacyEventMap(stripped), "", &removed)
 	var want []string
 	for _, field := range retainedTextFields {
 		want = append(want, strings.Join(field, "."))
@@ -710,4 +712,487 @@ func TestProjectPhasesAreTheLinesThatStartAPhase(t *testing.T) {
 func itoaAction(n int) string {
 	data, _ := json.Marshal(n)
 	return string(data)
+}
+
+// The typed merge is the JSON merge it replaced: for the groups this file merges, reports that
+// hold what JSON treats apart, and random groups of them all, it makes the same event, names the
+// same sources, and changes no report.
+func TestMergeReportsMatchesTheJSONMerge(t *testing.T) {
+	groups := mergeFixtureGroups()
+	var pool []Event
+	for _, group := range groups {
+		pool = append(pool, group...)
+	}
+	rng := rand.New(rand.NewPCG(7, 1394))
+	for range 3000 {
+		group := make([]Event, 2+rng.IntN(5))
+		for i := range group {
+			group[i] = pool[rng.IntN(len(pool))]
+		}
+		groups = append(groups, group)
+	}
+	for i, group := range groups {
+		before := mergeDump(reflect.ValueOf(group))
+		got, gotSources := mergeReports("merged", group)
+		want, wantSources := legacyMergeReports("merged", group)
+		if after := mergeDump(reflect.ValueOf(group)); after != before {
+			t.Fatalf("group %d: merging changed its reports:\n%s\nwas\n%s", i, after, before)
+		}
+		if g, w := mergeDump(reflect.ValueOf(got)), mergeDump(reflect.ValueOf(want)); g != w {
+			t.Fatalf("group %d: merged\n%s\nthe JSON merge made\n%s", i, g, w)
+		}
+		if !reflect.DeepEqual(gotSources, wantSources) {
+			t.Fatalf("group %d: sources %v, the JSON merge named %v", i, gotSources, wantSources)
+		}
+	}
+}
+
+// BenchmarkMergeReports merges one call's hook, export and pre-tool hook reports, by the typed
+// merge and by the JSON merge it replaced.
+func BenchmarkMergeReports(b *testing.B) {
+	reports := claudeBashReports()[:3]
+	for _, bench := range []struct {
+		name  string
+		merge func(string, []Event) (Event, map[string][]int)
+	}{{"typed", mergeReports}, {"json", legacyMergeReports}} {
+		b.Run(bench.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				bench.merge("a", reports)
+			}
+		})
+	}
+}
+
+// mergeFixtureGroups are the report groups this file's tests merge, and reports holding what a
+// JSON merge treats apart: blank text and blank blocks, a block whose only field is retained
+// text, fields JSON never holds, empty slices it leaves out, objects in interfaces, a report with
+// every field set.
+func mergeFixtureGroups() [][]Event {
+	bash := claudeBashReports()
+	groups := [][]Event{bash, bash[:3], {bash[1], bash[3]}}
+
+	prompt := func(method, id, text string, truncated bool, content *ContentInfo) Event {
+		e := actionEvent("claude_code", method, "prompt.submitted", "s1")
+		e.Event.ID = id
+		e.Prompt = &PromptInfo{ID: "p1", Text: text}
+		e.Truncated = truncated
+		e.Content = content
+		return e
+	}
+	cut := prompt(CollectionMethodHook, "hook", "hello wor", true, &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "h-cut", Bytes: 9})
+	whole := prompt(CollectionMethodPoll, "poll", "hello world", false, &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "h-whole", Bytes: 11})
+	metadata := prompt(CollectionMethodHook, "hook", "", false, &ContentInfo{Retention: ContentRetentionMetadata})
+	bare := prompt(CollectionMethodPoll, "poll", "hello world", false, nil)
+	groups = append(groups, []Event{cut, whole}, []Event{metadata, bare}, []Event{metadata, prompt(CollectionMethodOTLP, "otlp", "", false, nil)})
+
+	call := func(method, action, id string) Event {
+		e := withActionCall(actionEvent("claude_code", method, action, "s1"), "toolu_1")
+		e.Event.ID = id
+		return e
+	}
+	rawHook, rawExport := call(CollectionMethodHook, "command.executed", "raw-hook"), call(CollectionMethodOTLP, "command.executed", "raw-otlp")
+	rawHook.Raw = map[string]interface{}{"tool_input": "ls"}
+	rawExport.Raw = map[string]interface{}{"attributes": "x", "nested": map[string]interface{}{"n": 1.5}}
+	zero, two := 0, 2
+	exitHook, exitExport := call(CollectionMethodHook, "command.executed", "exit-hook"), call(CollectionMethodOTLP, "command.executed", "exit-otlp")
+	exitHook.Command = &CommandInfo{Command: "true", ExitCode: &zero}
+	exitExport.Command = &CommandInfo{Command: "true", ExitCode: &two, DurationMS: 4}
+	traced := call(CollectionMethodOTLP, "command.executed", "traced")
+	traced.Trace = &TraceInfo{ID: "0af7651916cd43dd8448eb211c80319c"}
+	inferred, observed := call(CollectionMethodHook, "approval.allowed", "inferred"), call(CollectionMethodOTLP, "approval.requested", "observed")
+	inferred.Event.Fidelity, observed.Event.Fidelity = FidelityInferred, FidelityObserved
+	denied := call(CollectionMethodPoll, "approval.denied", "denied")
+	usage := withRequest(actionEvent("claude_code", CollectionMethodOTLP, "session.activity", "s1"), "req_1", true)
+	usage.Event.ID, usage.Event.Category = "usage-otlp", "session"
+	tokens := withRequest(actionEvent("claude_code", CollectionMethodPoll, "token.usage", "s1"), "req_1", true)
+	tokens.Event.ID, tokens.Event.Category = "usage-poll", "metric"
+	original := actionEvent("claude_code", CollectionMethodPoll, "prompt.submitted", "s1")
+	original.Prompt = &PromptInfo{ID: "p1", Text: "hi"}
+	original.Event.ID = "orig"
+	copied := original
+	copied.Session = &SessionInfo{ID: "s2-fork"}
+	StampReplay(&copied, "s1")
+	swept, resept := call(CollectionMethodPoll, "command.executed", "same"), call(CollectionMethodPoll, "command.executed", "same")
+	swept.Command = &CommandInfo{Command: "ls", Output: "v1"}
+	resept.Command = &CommandInfo{Command: "ls", Output: "v2 mapper"}
+	groups = append(groups,
+		[]Event{rawExport, rawHook}, []Event{exitHook, exitExport}, []Event{traced, call(CollectionMethodHook, "command.executed", "untraced")},
+		[]Event{inferred, observed}, []Event{inferred, observed, denied}, []Event{usage, tokens}, []Event{original, copied},
+		[]Event{swept, resept, call(CollectionMethodHook, "command.executed", "hook")},
+	)
+
+	blank := call(CollectionMethodPoll, "command.executed", "blank")
+	blank.Timestamp, blank.Severity, blank.Model, blank.Message = "not a time", "", "  ", " "
+	blank.Command = &CommandInfo{Command: " ", Output: "  "}
+	blank.Prompt = &PromptInfo{Text: " "}
+	blank.Server = &ServerInfo{}
+	blank.Session = &SessionInfo{WorkingDirectory: "\t"}
+	blank.Raw = map[string]interface{}{"empty": "", "nested": map[string]interface{}{}}
+	blank.GenAI.Tool.Call.Arguments = map[string]interface{}{"blank": " "}
+	blank.GenAI.Request = &GenAIRequestInfo{StopSequences: []string{}}
+
+	textOnly := call(CollectionMethodHook, "tool.invoked", "text-only")
+	textOnly.Truncated = true
+	textOnly.Command = &CommandInfo{Output: "only output"}
+	textOnly.File = &FileInfo{Diff: "+a"}
+	textOnly.Approval = &ApprovalInfo{Reason: "asked"}
+	textOnly.GenAI = &GenAIInfo{
+		Tool:               &GenAIToolInfo{Description: "runs", Call: &GenAIToolCallInfo{ID: "toolu_1", Arguments: map[string]interface{}{"cmd": "ls", "blank": ""}, Result: "ok"}},
+		Request:            &GenAIRequestInfo{StopSequences: []string{"\n"}},
+		Input:              &GenAIInputInfo{Messages: []interface{}{map[string]interface{}{"role": "user"}}},
+		SystemInstructions: map[string]interface{}{"a": ""},
+	}
+	textOnly.Content = &ContentInfo{Retention: ContentRetentionFull, Included: true, Truncated: true, Hash: "h-text"}
+
+	hidden := call(CollectionMethodGateway, "command.executed", "hidden")
+	hidden.Command = &CommandInfo{Command: "go vet", ParsedCommands: []ParsedCommand{{Name: "go"}}, ParsedIncomplete: true}
+	hidden.GenAI.Tool.Call.ResultText = "result"
+	hidden.GenAI.SystemInstructionsText = "system"
+	hidden.GenAI.Response = &GenAIResponseInfo{ID: "resp", FinishReasons: []string{}}
+	hidden.Content = &ContentInfo{Retention: ContentRetentionFull, Excerpts: []ContentExcerpt{}}
+	hidden.Approval = &ApprovalInfo{Decision: "allow"}
+	hidden.Raw = map[string]interface{}{"nested": map[string]interface{}{"kept": "x"}}
+	hidden.Sequence = 7
+
+	var full Event
+	fillAll(reflect.ValueOf(&full).Elem(), 0)
+	full.Timestamp = "2026-12-04T10:00:00Z"
+	full.Event.ID = "full"
+	full.Harness.CollectionMethod = CollectionMethodPlugin
+	other := full
+	other.Event = EventInfo{ID: "full-2", Kind: "agent_runtime", Action: "tool.failed", Fidelity: FidelityObserved}
+	other.Harness.CollectionMethod = CollectionMethodHook
+	other.Action = &ActionInfo{ID: "a", Kind: ActionKindToolCall}
+	other.Command = &CommandInfo{Command: "2", Output: "2"}
+	other.GenAI = &GenAIInfo{Tool: &GenAIToolInfo{Name: "2"}, Usage: &GenAIUsageInfo{CostUSD: new(float64)}}
+	other.Raw = nil
+
+	return append(groups,
+		[]Event{blank, textOnly, hidden}, []Event{blank, bash[0]}, []Event{textOnly, cut, whole},
+		[]Event{full, blank}, []Event{full, other, textOnly}, []Event{hidden, full, original},
+	)
+}
+
+// mergeDump writes v whole for comparison: every field, unexported and `json:"-"` ones too, nil
+// told from empty, and an interface by its JSON, since a decoded value and the value it was
+// encoded from are one value to a reader.
+func mergeDump(v reflect.Value) string {
+	var b strings.Builder
+	mergeDumpTo(&b, v)
+	return b.String()
+}
+
+func mergeDumpTo(b *strings.Builder, v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Invalid:
+		b.WriteString("invalid")
+	case reflect.Pointer:
+		if v.IsNil() {
+			b.WriteString("nil")
+			return
+		}
+		b.WriteByte('&')
+		mergeDumpTo(b, v.Elem())
+	case reflect.Interface:
+		if v.IsNil() {
+			b.WriteString("nil")
+			return
+		}
+		data, err := json.Marshal(v.Interface())
+		if err != nil {
+			panic(err)
+		}
+		b.Write(data)
+	case reflect.Struct:
+		b.WriteByte('{')
+		for i := range v.NumField() {
+			fmt.Fprintf(b, "%s:", v.Type().Field(i).Name)
+			mergeDumpTo(b, v.Field(i))
+			b.WriteByte(' ')
+		}
+		b.WriteByte('}')
+	case reflect.Map:
+		if v.IsNil() {
+			b.WriteString("nil")
+			return
+		}
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+		b.WriteString("map[")
+		for _, key := range keys {
+			fmt.Fprintf(b, "%q:", key.String())
+			mergeDumpTo(b, v.MapIndex(key))
+			b.WriteByte(' ')
+		}
+		b.WriteByte(']')
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.IsNil() {
+			b.WriteString("nil")
+			return
+		}
+		b.WriteByte('[')
+		for i := range v.Len() {
+			mergeDumpTo(b, v.Index(i))
+			b.WriteByte(' ')
+		}
+		b.WriteByte(']')
+	case reflect.String:
+		b.WriteString(strconv.Quote(v.String()))
+	case reflect.Bool:
+		b.WriteString(strconv.FormatBool(v.Bool()))
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		b.WriteString(strconv.FormatInt(v.Int(), 10))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		b.WriteString(strconv.FormatUint(v.Uint(), 10))
+	case reflect.Float32, reflect.Float64:
+		b.WriteString(strconv.FormatFloat(v.Float(), 'g', -1, 64))
+	default:
+		panic("mergeDump: " + v.Kind().String())
+	}
+}
+
+// legacyMergeReports is mergeReports as it was before the typed merge, kept as the reference
+// TestMergeReportsMatchesTheJSONMerge holds it to: each report encoded to a JSON object, the
+// objects filled into one another, and the result decoded.
+func legacyMergeReports(id string, reports []Event) (Event, map[string][]int) {
+	if len(reports) == 0 {
+		return Event{}, nil
+	}
+	order := canonicalOrder(reports)
+	ordered := make([]Event, len(order))
+	for c, i := range order {
+		ordered[c] = reports[i]
+	}
+	if len(ordered) == 1 {
+		out := ordered[0]
+		out.Event.ID = id
+		out.Sequence = 0
+		return out, nil
+	}
+	maps := make([]map[string]interface{}, len(ordered))
+	for c, report := range ordered {
+		maps[c] = legacyEventMap(report)
+		delete(maps[c], "sequence")
+		delete(maps[c], "field_truncated")
+	}
+	merged, truncated, text := legacyMergeRetainedText(ordered, maps)
+	sources := map[string][]int{}
+	for field, c := range text {
+		sources[field] = []int{order[c]}
+	}
+	replayAll := true
+	for c, report := range ordered {
+		for _, key := range legacyFillEmpty(merged, maps[c]) {
+			sources[key] = append(sources[key], order[c])
+		}
+		replayAll = replayAll && replayRank(report) == 1
+	}
+	var out Event
+	data, err := json.Marshal(merged)
+	if err == nil {
+		err = json.Unmarshal(data, &out)
+	}
+	if err != nil {
+		return ordered[0], nil
+	}
+	out.Event.ID = id
+	out.Sequence = 0
+	out.Truncated = truncated
+	if out.Action != nil && !replayAll {
+		out.Action.ReplayOf = ""
+	}
+	out.Timestamp = ordered[0].Timestamp
+	if c := earliestReport(ordered); c >= 0 {
+		out.Timestamp = ordered[c].Timestamp
+		sources["timestamp"] = []int{order[c]}
+	}
+	c := highestSeverityReport(ordered)
+	out.Severity = ordered[c].Severity
+	sources["severity"] = []int{order[c]}
+	if anyObserved(ordered) {
+		out.Event.Fidelity = FidelityObserved
+	}
+	c = mostSpecificReport(ordered)
+	if c < 0 {
+		c = reportWithAction(ordered, "token.usage")
+	}
+	if c >= 0 {
+		out.Event.Action = ordered[c].Event.Action
+		out.Event.Category = ordered[c].Event.Category
+		sources["event.action"] = []int{order[c]}
+	}
+	for c := range ordered {
+		if strings.HasPrefix(TraceProjectionID(ordered[c]), "session:") {
+			out.Trace = ordered[c].Trace
+			sources["trace"] = []int{order[c]}
+			break
+		}
+	}
+	return out, sources
+}
+
+func legacyMergeRetainedText(ordered []Event, maps []map[string]interface{}) (map[string]interface{}, bool, map[string]int) {
+	byText := make([]int, len(ordered))
+	for i := range byText {
+		byText[i] = i
+	}
+	sort.SliceStable(byText, func(a, b int) bool {
+		return !ordered[byText[a]].Truncated && ordered[byText[b]].Truncated
+	})
+	rank := func(i int) int {
+		for r, j := range byText {
+			if j == i {
+				return r
+			}
+		}
+		return len(byText)
+	}
+	merged := map[string]interface{}{}
+	from := map[string]int{}
+	truncated := false
+	source := -1
+	for _, field := range retainedTextFields {
+		for _, i := range byText {
+			value, ok := legacyFieldAt(maps[i], field)
+			if !ok || legacyIsEmptyValue(value) {
+				continue
+			}
+			legacySetFieldAt(merged, field, value)
+			from[strings.Join(field, ".")] = i
+			truncated = truncated || ordered[i].Truncated
+			if actionText(field) && (source < 0 || rank(i) < rank(source)) {
+				source = i
+			}
+			break
+		}
+	}
+	if source >= 0 {
+		if content, ok := maps[source]["content"]; ok {
+			merged["content"] = content
+			from["content"] = source
+		}
+	} else {
+		for i := range maps {
+			if content, ok := maps[i]["content"]; ok {
+				merged["content"] = content
+				from["content"] = i
+				break
+			}
+		}
+	}
+	for i := range maps {
+		for _, field := range retainedTextFields {
+			legacyDeleteFieldAt(maps[i], field)
+		}
+		delete(maps[i], "content")
+	}
+	return merged, truncated, from
+}
+
+func legacyFieldAt(m map[string]interface{}, path []string) (interface{}, bool) {
+	for _, key := range path[:len(path)-1] {
+		inner, ok := m[key].(map[string]interface{})
+		if !ok {
+			return nil, false
+		}
+		m = inner
+	}
+	value, ok := m[path[len(path)-1]]
+	return value, ok
+}
+
+func legacySetFieldAt(m map[string]interface{}, path []string, value interface{}) {
+	for _, key := range path[:len(path)-1] {
+		inner, ok := m[key].(map[string]interface{})
+		if !ok {
+			inner = map[string]interface{}{}
+			m[key] = inner
+		}
+		m = inner
+	}
+	m[path[len(path)-1]] = value
+}
+
+func legacyDeleteFieldAt(m map[string]interface{}, path []string) {
+	if len(path) == 1 {
+		delete(m, path[0])
+		return
+	}
+	inner, ok := m[path[0]].(map[string]interface{})
+	if !ok {
+		return
+	}
+	legacyDeleteFieldAt(inner, path[1:])
+	if len(inner) == 0 {
+		delete(m, path[0])
+	}
+}
+
+// legacyEventMap is e as a decoded JSON object.
+func legacyEventMap(e Event) map[string]interface{} {
+	data, err := json.Marshal(e)
+	if err != nil {
+		return map[string]interface{}{}
+	}
+	var m map[string]interface{}
+	if json.Unmarshal(data, &m) != nil {
+		return map[string]interface{}{}
+	}
+	return m
+}
+
+func legacyFillEmpty(dst, src map[string]interface{}) []string {
+	var added []string
+	for key, value := range src {
+		if legacyFillField(dst, key, value) {
+			added = append(added, key)
+		}
+	}
+	return added
+}
+
+func legacyFillField(dst map[string]interface{}, key string, value interface{}) bool {
+	current, ok := dst[key]
+	if !ok || legacyIsEmptyValue(current) {
+		if !legacyIsEmptyValue(value) {
+			dst[key] = value
+			return true
+		}
+		if !ok {
+			dst[key] = value
+		}
+		return false
+	}
+	currentMap, isMap := current.(map[string]interface{})
+	valueMap, valueIsMap := value.(map[string]interface{})
+	if !isMap || !valueIsMap {
+		return false
+	}
+	added := false
+	for k, v := range valueMap {
+		if legacyFillField(currentMap, k, v) {
+			added = true
+		}
+	}
+	return added
+}
+
+func legacyIsEmptyValue(value interface{}) bool {
+	switch v := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(v) == ""
+	case []interface{}:
+		return len(v) == 0
+	case map[string]interface{}:
+		for _, inner := range v {
+			if !legacyIsEmptyValue(inner) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

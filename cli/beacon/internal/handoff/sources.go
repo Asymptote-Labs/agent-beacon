@@ -36,14 +36,7 @@ func (s *claudeSource) Harness() string { return HarnessClaude }
 func (s *claudeSource) store() (*claudesession.Store, error) { return claudesession.NewStore(s.dir) }
 
 func (s *claudeSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -87,14 +80,7 @@ func (s *codexSource) Harness() string { return HarnessCodex }
 func (s *codexSource) store() (*codexsession.Store, error) { return codexsession.NewStore(s.dir) }
 
 func (s *codexSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -133,15 +119,8 @@ func (s *openCodeSource) store() (*opencodesession.Store, error) {
 }
 
 func (s *openCodeSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
 	// OpenCode reads two stores; List returns what it could read alongside any error.
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	sessions := make([]Session, 0, len(refs))
 	for _, ref := range refs {
 		sessions = append(sessions, Session{
@@ -168,22 +147,15 @@ func (s *kiloSource) store() (*opencodesession.Store, error) {
 }
 
 func (s *kiloSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
 	// Kilo reads the same two stores OpenCode does; List returns what it could read alongside
 	// any error.
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	sessions := make([]Session, 0, len(refs))
 	for _, ref := range refs {
 		sessions = append(sessions, Session{
 			Harness:    HarnessKiloCode,
 			ID:         ref.ID,
-			Title:      oneLine(asymptoteobserve.FirstNonEmpty(ref.Title, ref.Preview)),
+			Title:      oneLine(asymptoteobserve.FirstNonBlank(ref.Title, ref.Preview)),
 			Directory:  ref.Directory,
 			SourcePath: ref.SourcePath,
 			Store:      string(ref.Kind),
@@ -202,14 +174,7 @@ func (s *clineSource) Harness() string { return HarnessCline }
 func (s *clineSource) store() (*clinesession.Store, error) { return clinesession.NewStore(s.dir) }
 
 func (s *clineSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}

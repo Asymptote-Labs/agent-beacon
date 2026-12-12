@@ -106,6 +106,7 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.handoff.source_harness` | string |
 | `e.handoff.source_session_id` | string |
 | `e.harness.collection_method` | string |
+| `e.harness.compat_source` | string |
 | `e.harness.config_path` | string |
 | `e.harness.executable_path` | string |
 | `e.harness.name` | string |

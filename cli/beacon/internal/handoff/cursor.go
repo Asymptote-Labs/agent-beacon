@@ -28,15 +28,8 @@ func (s *cursorSource) store() (*cursorsession.Store, error) {
 }
 
 func (s *cursorSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
 	// Cursor has two stores; List returns what it could read alongside any error.
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	byID := map[string]Session{}
 	for _, ref := range refs {
 		session := Session{
@@ -99,30 +92,17 @@ func cursorPrefer(candidate, current Session) bool {
 }
 
 func (s *cursorSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, listErr := store.List()
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.SourcePath != session.SourcePath {
-			continue
-		}
-		records, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := cursorsession.MapTrace(ref, records, cursorsession.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	if listErr != nil {
-		return nil, listErr
-	}
-	return nil, errSessionGone(session)
+	return storedEvents(s.store, session,
+		func(ref cursorsession.TraceRef) bool {
+			return ref.ID == session.ID && ref.SourcePath == session.SourcePath
+		},
+		func(store *cursorsession.Store, ref cursorsession.TraceRef) ([]schema.Event, error) {
+			records, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(cursorsession.MapTrace(ref, records, cursorsession.MapOptions{}), func(m *cursorsession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }
 
 // cursorCLIChat reports whether session is a chat cursor-agent can reopen with --resume. The CLI

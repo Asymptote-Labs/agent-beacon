@@ -293,6 +293,12 @@ func renderKiloPluginTemplate(template, binaryPath, logPath, configPath string) 
 		{"// The step is the one event that always names the model: OpenCode often creates a session",
 			"// The step is the one event that always names the model: Kilo often creates a session"},
 		{"opencode: ctx?.app?.version,", "kilo: ctx?.app?.version,"},
+		// Kilo's calls are classified by the table Kilo shares with the runtime it forked
+		// (toolclass.OpenCode.As("kilo")), so the comment names the table by what it is to Kilo.
+		{"// toolclass.OpenCode (pkg/asymptoteobserve/toolclass) classifies it:",
+			"// Kilo's tool table (pkg/asymptoteobserve/toolclass) classifies it:"},
+		{"// plugins/shared/testdata/opencode-mutating-tools.json, written from the table, pins this to it:",
+			"// The mutating-tools fixture in plugins/shared/testdata, written from the table, pins this to it:"},
 	}
 	source := template
 	for _, r := range replacements {

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	ompextension "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/omp"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Oh My Pi (`omp`) is integrated the same shape as Pi, which it forked: no hooks configuration file
@@ -143,7 +145,7 @@ type OmpStatus struct {
 
 var ompExtension = managedExtension{
 	platform:    "omp",
-	displayName: "Oh My Pi",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessOMP),
 	kind:        "extension",
 	marker:      OmpManagedExtensionMarker,
 	staleMarker: ompManagedExtensionMarkerFamily,

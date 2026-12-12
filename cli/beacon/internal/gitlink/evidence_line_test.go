@@ -1,35 +1,13 @@
 package gitlink
 
 import (
-	"bufio"
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-func TestReadLineSkipsOversizedLines(t *testing.T) {
-	input := "short\n" + strings.Repeat("x", 300) + "\nafter\r\nlast-no-newline"
-	r := bufio.NewReaderSize(strings.NewReader(input), 16)
-	var got []string
-	for {
-		line, err := readLine(r, 100)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, string(line))
-	}
-	want := []string{"short", "", "after", "last-no-newline"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
 
 func TestReadEvidenceSurvivesAnOversizedLine(t *testing.T) {
 	r := newTestRepo(t)

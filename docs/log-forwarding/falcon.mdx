@@ -311,7 +311,7 @@ sudo launchctl print system/com.beacon.endpoint.collector
 
 ## Content handling
 
-Beacon redacts secrets before events are written locally or forwarded through Falcon HEC. Truncation and event-size limits apply to the local runtime log only, so forwarded events can carry longer content than the log does. Review repository access, parser behavior, retention, and downstream consumers so retained telemetry matches your approved collection policy.
+Beacon redacts secrets before events are written locally or forwarded through Falcon HEC. Events forwarded through Falcon HEC are prepared as the local runtime log's are: the same truncation and event-size limits, and each carries an `event.id`, `action` and `sequence`. A tool call or tool result has the same `event.id` in LogScale as in the runtime log, so findings that cite it can be joined to the forwarded event. Review repository access, parser behavior, retention, and downstream consumers so retained telemetry matches your approved collection policy.
 
 ## Related
 

@@ -4,13 +4,14 @@ import (
 	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverKiro reports the user-level Kiro hook state. A project hook is not used as the
 // machine-wide status because Kiro merges both scopes and the default endpoint install writes the
 // user-level file that covers the local IDE and CLI across repositories.
 func DiscoverKiro() Harness {
-	h := Harness{Name: "kiro", DisplayName: "Kiro", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessKiro, "hooks")
 	detectExecutable(&h, "kiro-cli")
 	status := hooks.KiroHookStatus(hooks.KiroOptions{Level: hooks.LevelUser})
 	h.ConfigPath = status.HooksPath
@@ -30,7 +31,7 @@ func DiscoverKiro() Harness {
 // DiscoverMuse reports whether Muse Code is present and whether both halves of Beacon's managed
 // hook registration are installed. Muse has no working project-level hook registration.
 func DiscoverMuse() Harness {
-	h := Harness{Name: "muse_code", DisplayName: "Muse Code", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessMuseCode, "hooks")
 	detectExecutable(&h, "muse")
 	status := hooks.MuseHookStatus(hooks.MuseOptions{Level: hooks.LevelUser})
 	h.ConfigPath = status.SettingsPath
@@ -50,7 +51,7 @@ func DiscoverMuse() Harness {
 // DiscoverOpenHands checks both scopes because OpenHands resolves rather than merges them: the
 // repository file used by the CLI and GUI shadows the user-level SDK file.
 func DiscoverOpenHands() Harness {
-	h := Harness{Name: "openhands", DisplayName: "OpenHands", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessOpenHands, "hooks")
 	detectExecutable(&h, "openhands")
 	user := hooks.OpenHandsHookStatus(hooks.OpenHandsOptions{Level: hooks.LevelUser})
 	project := hooks.OpenHandsHookStatus(hooks.OpenHandsOptions{Level: hooks.LevelProject})

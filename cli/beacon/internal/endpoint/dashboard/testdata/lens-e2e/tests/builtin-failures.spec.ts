@@ -95,13 +95,14 @@ test('failures: a trace where nothing failed says so', async ({ page }) => {
 });
 
 test('failures: a long list pages, and later attempts past the first page still count', async ({ page }) => {
-  // Serve the real lens data with its events replaced: 250 failed commands, then a success of the first.
+  // Serve the real lens data with its events replaced: 250 failed commands, then a success of the
+  // first. Each failed command carries error.type, as the projection gives every failed call.
   await page.route('**/api/lens-data?*', async (route) => {
     const response = await route.fetch();
     const data = await response.json();
     const events = Array.from({ length: 250 }, (_, i) => ({
       id: `cmd-${i}`, number: i + 1, timestamp: '2026-06-16T08:00:00Z', type: 'command', action: 'command.executed',
-      command: { command: `step ${i}`, exit_code: 1 },
+      command: { command: `step ${i}`, exit_code: 1 }, error: { type: 'tool_execution_failed' },
     }));
     events.push({ id: 'cmd-ok', number: 251, timestamp: '2026-06-16T08:10:00Z', type: 'command', action: 'command.executed', command: { command: 'step 0', exit_code: 0 } });
     data.trace.events = events;

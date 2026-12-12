@@ -1,5 +1,7 @@
 package asymptoteobserve
 
+import "strconv"
+
 // PhaseState is what placing a log's reports into phases remembers of the reports placed so far:
 // for each repeat key, the capture path that reported it first (repeatFilter); for each action of
 // a runtime whose tool call ids repeat, the calls each path opened and closed (ActionGrouper); and
@@ -143,6 +145,8 @@ type PhasePlace struct {
 	ActionID string
 	Kind     string
 	Call     int
+	// CallKey names the tool call the report is part of, or decides (PhaseCallKey).
+	CallKey string
 }
 
 // Place places report.
@@ -151,5 +155,23 @@ func (p *PhaseProjector) Place(report Event) PhasePlace {
 	if key == "" {
 		name = p.filter.grouper.add(report)
 	}
-	return PhasePlace{Key: key, Also: also, Repeat: repeat, ActionID: name.id, Kind: name.kind, Call: name.call}
+	return PhasePlace{Key: key, Also: also, Repeat: repeat, ActionID: name.id, Kind: name.kind, Call: name.call, CallKey: PhaseCallKey(report, name.kind, name.call)}
+}
+
+// PhaseCallKey names, within its session, the one tool call a report of an action of kind is part
+// of -- the call's invocation and result (tool_call), or the approval that decides it (approval) --
+// as the call id its runtime's key contract trusts and which call of that id it is (call,
+// PhaseView.Call). It is the one key a denial and the call it blocked share: their action ids
+// differ by kind, and where a runtime gives the call and its approval uids of their own, by uid,
+// so the key never holds the uid. "" for a report of another kind, or one whose call id the
+// contract does not trust.
+func PhaseCallKey(report Event, kind string, call int) string {
+	if kind != ActionKindToolCall && kind != ActionKindApproval {
+		return ""
+	}
+	id, _ := contractOf(&report).trustedCall(&report)
+	if id == "" {
+		return ""
+	}
+	return id + "#" + strconv.Itoa(max(call, 1))
 }

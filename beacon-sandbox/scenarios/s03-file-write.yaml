@@ -18,10 +18,10 @@ expect:
     contains: ["{{canary}}"]
     why: Baseline.
 
-  - action: file.modified
+  - action: file.created
     fields: ["file.path"]
     min_count: 1
     why: >-
-      rules/sensitive-edit/ matches on e.file.path. Note Beacon emits file.created for some
-      runtimes and file.modified for others; if this fails, check the histogram in the
-      verdict for which action actually appeared.
+      rules/sensitive-edit/ matches on e.file.path. A Write of a new file is file.created on
+      every capture path (it is file.modified only when Claude Code reports it replaced a file
+      that existed); if this fails, check the histogram in the verdict for which action appeared.

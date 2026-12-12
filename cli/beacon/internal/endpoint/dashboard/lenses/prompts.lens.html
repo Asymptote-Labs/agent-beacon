@@ -54,8 +54,6 @@
   var MAX_ROWS = 300;
   var MAX_PROMPT = 2000;
   var fmt = new Intl.NumberFormat();
-  var WRITE_OPS = { create: 1, modify: 1, delete: 1, write: 1, edit: 1, rename: 1, move: 1 };
-  var WRITE_ACTIONS = { "file.created": 1, "file.modified": 1, "file.deleted": 1, "file.edited": 1 };
   var RESULT_TYPES = { tool_result: 1, command: 1, mcp: 1, file: 1 };
 
   // Every node is built with textContent: prompts, commands, paths and tool names are untrusted.
@@ -77,10 +75,10 @@
     return typeof code === "number" ? code : null;
   }
 
-  // Keep this definition aligned with the Failures lens.
+  // A failure is what the trace says failed: error.type, which Beacon sets on every event of a call
+  // that ended failed, as the Failures lens reads it.
   function failed(event) {
-    var code = exitCode(event);
-    return (code !== null && code !== 0) || !!(event.error && str(event.error.type));
+    return !!(event.error && str(event.error.type));
   }
 
   function isApproval(event) {
@@ -112,10 +110,10 @@
     };
   }
 
+  // A write is an event Beacon marks as having changed its file (file.written): not a read, a call
+  // only proposed or approved, or one that failed.
   function isWrite(event) {
-    if (!event.file || isApproval(event) || failed(event) || event.type === "tool_call" || event.action === "tool.invoked") return false;
-    var op = str(event.file.operation).toLowerCase();
-    return !!(WRITE_OPS[op] || WRITE_ACTIONS[event.action]);
+    return !!(event.file && event.file.written);
   }
 
   function fileOperation(event) {

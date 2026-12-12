@@ -24,10 +24,13 @@
 // Beacon sees an execution once Harness² recorded it, and nothing here can hold or deny a tool call.
 package harness2session
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+)
 
 // Harness is the canonical harness name every event from this collector carries.
-const Harness = "harness2"
+const Harness = asymptoteobserve.HarnessHarness2
 
 // Format names the stream format a trajectory file is written in.
 type Format string

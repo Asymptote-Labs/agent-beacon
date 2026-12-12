@@ -58,8 +58,12 @@ const (
 )
 
 // usageExpectation records, per canonical harness name, whether Beacon can read token usage from
-// that runtime and why. Keys are canonical harness names, so callers must normalize before
-// looking up.
+// that runtime and why. Keys are the registry's canonical names (asymptoteobserve.Harness*), so
+// callers must normalize before looking up; a surface of a runtime (asymptoteobserve.HarnessFamily)
+// has no row of its own and reads its runtime's.
+//
+// The table is the token reader's own rather than a field on the registry: it says how this report
+// reads each runtime's usage, which no other importer of the shared registry has a use for.
 //
 // This duplicates the per-runtime table in docs/cli/token-usage.mdx by necessity: the docs are for
 // a reader deciding whether to expect numbers, this is for the report deciding whether silence is
@@ -68,27 +72,26 @@ var usageExpectation = map[string]struct {
 	expect string
 	reason string
 }{
-	"claude_code":   {ExpectReported, "OTLP token and cost telemetry"},
-	"codex_cli":     {ExpectReported, "per-turn usage trace; Codex emits no cost"},
-	"codex_desktop": {ExpectReported, "per-turn usage trace; Codex emits no cost"},
-	"claude_cowork": {ExpectReported, "OTLP token and cost telemetry"},
-	"cline":         {ExpectReported, "plugin reports usage once per task"},
-	"opencode":      {ExpectReported, "plugin reports usage per assistant message"},
-	"kilo_code":     {ExpectReported, "plugin reports usage per assistant message"},
-	"pi_cli":        {ExpectReported, "extension reports usage and cost"},
-	"omp":           {ExpectReported, "extension reports usage and cost"},
-	"prime_agent":   {ExpectReported, "extension reports usage and cost"},
+	asymptoteobserve.HarnessClaudeCode:   {ExpectReported, "OTLP token and cost telemetry"},
+	asymptoteobserve.HarnessCodexCLI:     {ExpectReported, "per-turn usage trace; Codex emits no cost"},
+	asymptoteobserve.HarnessClaudeCowork: {ExpectReported, "OTLP token and cost telemetry"},
+	asymptoteobserve.HarnessCline:        {ExpectReported, "plugin reports usage once per task"},
+	asymptoteobserve.HarnessOpenCode:     {ExpectReported, "plugin reports usage per assistant message"},
+	asymptoteobserve.HarnessKiloCode:     {ExpectReported, "plugin reports usage per assistant message"},
+	asymptoteobserve.HarnessPiCLI:        {ExpectReported, "extension reports usage and cost"},
+	asymptoteobserve.HarnessOMP:          {ExpectReported, "extension reports usage and cost"},
+	asymptoteobserve.HarnessPrimeAgent:   {ExpectReported, "extension reports usage and cost"},
 	// Senpi's extension forwards the same finalized-message usage object as the rest of the Pi
 	// family, through the same mapper (cli/beacon-hooks/cmd/pi_family.go). Without its own key it
 	// fell to the unrecognized default and was described as a runtime nobody had looked at.
-	"omo_senpi": {ExpectReported, "extension reports usage and cost"},
+	asymptoteobserve.HarnessOMOSenpi: {ExpectReported, "extension reports usage and cost"},
 	// The plugin forwards each assistant message's usage from agent.end. Amp hands plugins no
 	// cost, so reports price it at list rates.
-	"amp": {ExpectReported, "plugin reports usage per assistant message; no cost"},
+	asymptoteobserve.HarnessAmp: {ExpectReported, "plugin reports usage per assistant message; no cost"},
 	// Read from Zed's thread store: the cumulative total when Zed keeps one, otherwise each user
 	// turn's per-request counts, which Zed overwrites on every request of a tool loop, so a turn
 	// that used tools is recorded as a lower bound. Zed records no cost.
-	"zed_agent": {ExpectReported, "thread store usage; per-turn counts are a lower bound when Zed keeps no cumulative total; no cost"},
+	asymptoteobserve.HarnessZedAgent: {ExpectReported, "thread store usage; per-turn counts are a lower bound when Zed keeps no cumulative total; no cost"},
 	// Reported live by the managed plugin's `llm_output` hook, the only OpenClaw hook that carries
 	// usage. It is a conversation hook, so OpenClaw withholds it from a non-bundled plugin until
 	// `plugins.entries.beacon-endpoint.hooks.allowConversationAccess` is set -- which is why an
@@ -96,23 +99,23 @@ var usageExpectation = map[string]struct {
 	// `beacon endpoint hooks status --harness openclaw` is where that gap is surfaced. The
 	// session-file sync reads the usage OpenClaw commits on each assistant message
 	// (openclawsession/records.go), and needs no grant.
-	"openclaw_gateway": {ExpectReported, "plugin reports usage per model response when conversation access is granted; beacon endpoint integrations openclaw sessions sync reads it from session files"},
-	"vercel_fx":        {ExpectReported, "session store carries cumulative usage and cost"},
-	"deepseek_harness": {ExpectReported, "native session backfill reports usage when DeepSeek persists it"},
+	asymptoteobserve.HarnessOpenClawGateway: {ExpectReported, "plugin reports usage per model response when conversation access is granted; beacon endpoint integrations openclaw sessions sync reads it from session files"},
+	asymptoteobserve.HarnessVercelFx:        {ExpectReported, "session store carries cumulative usage and cost"},
+	asymptoteobserve.HarnessDeepSeek:        {ExpectReported, "native session backfill reports usage when DeepSeek persists it"},
 	// Read from the server's account of each request that Warp stores with the conversation: tokens
 	// per model, and the charge Warp reported where it billed one (never its list-price estimate).
-	"warp": {ExpectReported, "beacon endpoint warp sync reads per-request usage per model and the reported charge"},
+	asymptoteobserve.HarnessWarp: {ExpectReported, "beacon endpoint warp sync reads per-request usage per model and the reported charge"},
 	// Read from the executor's own stream: OpenCode's per-step usage and cost, and Codex's per-turn
 	// thread totals, differenced. Neither stream names the model, so these tokens are unpriced
 	// unless OpenCode reported a cost.
-	"harness2":          {ExpectReported, "rollout streams carry per-step (OpenCode) or per-turn (Codex) usage; OpenCode reports cost"},
-	"copilot_cli":       {ExpectReported, "session store carries output tokens, cumulative model usage, and AI-credit cost"},
-	"asymptote_observe": {ExpectReported, "SDK spans carry semconv usage"},
+	asymptoteobserve.HarnessHarness2:         {ExpectReported, "rollout streams carry per-step (OpenCode) or per-turn (Codex) usage; OpenCode reports cost"},
+	asymptoteobserve.HarnessCopilotCLI:       {ExpectReported, "session store carries output tokens, cumulative model usage, and AI-credit cost"},
+	asymptoteobserve.HarnessAsymptoteObserve: {ExpectReported, "SDK spans carry semconv usage"},
 	// Read from Gemini CLI's own gemini_cli.api_response log, which it emits for every model
 	// response whenever its telemetry is on -- not from the semconv names -- so a Gemini session
 	// with events and no usage is a fault worth reporting. The record shape is pinned from Gemini
 	// CLI's telemetry source rather than from a recorded session.
-	"gemini_cli": {ExpectReported, "api_response log reports input, cache, thought and tool tokens; Gemini CLI emits no cost"},
+	asymptoteobserve.HarnessGeminiCLI: {ExpectReported, "api_response log reports input, cache, thought and tool tokens; Gemini CLI emits no cost"},
 
 	// Runtimes whose usage reaches Beacon only through a session-store sync. Their hooks carry no
 	// token counts, so a window of hook activity with no usage is spend missing from the total --
@@ -121,55 +124,52 @@ var usageExpectation = map[string]struct {
 	//
 	// Hermes keeps running per-session totals, cost included, in its state database, and the sync
 	// differences them into token.usage deltas (hermessession/collect.go, mapUsage).
-	"hermes": {ExpectReported, "beacon endpoint hermes sync reads session totals and cost; hook payloads carry none"},
+	asymptoteobserve.HarnessHermes: {ExpectReported, "beacon endpoint hermes sync reads session totals and cost; hook payloads carry none"},
 	// Factory keeps running totals in each session's settings file, and the sync differences them
 	// (factorysession/mapper.go, emitSettingsUsage). Its OTLP export still contributes when it
-	// carries the semconv names; the sync is the path Beacon reads Factory's own record from.
-	"factory": {ExpectReported, "beacon endpoint factory sync reads session settings totals; OTLP only if it emits GenAI semconv usage"},
-	// The factory_droid spelling never comes from the sync, which writes harness "factory" and is
-	// not normalized onto this name. It is what a Factory OTLP export can name itself, so it keeps
-	// the generic-OTLP expectation rather than pointing at a command that cannot clear it.
-	"factory_droid": {ExpectGenericOTLP, "only if it emits OTel GenAI semconv usage"},
+	// carries the semconv names; the sync is the path Beacon reads Factory's own record from. Every
+	// spelling Factory's OTLP export can name itself (factory_droid among them) normalizes here.
+	asymptoteobserve.HarnessFactory: {ExpectReported, "beacon endpoint factory sync reads session settings totals; OTLP only if it emits GenAI semconv usage"},
 
-	"vscode_copilot": {ExpectGenericOTLP, "only if it emits OTel GenAI semconv usage"},
+	asymptoteobserve.HarnessVSCodeCopilot: {ExpectGenericOTLP, "only if it emits OTel GenAI semconv usage"},
 	// goose's chat spans carry the full semconv usage set, but they reach Beacon only over OTLP
 	// configured by hand, and its hook adapter carries none. Without its own key it fell to the
 	// unrecognized default.
-	"goose": {ExpectGenericOTLP, "chat spans carry GenAI semconv usage, but only over manually configured OTLP"},
+	asymptoteobserve.HarnessGoose: {ExpectGenericOTLP, "chat spans carry GenAI semconv usage, but only over manually configured OTLP"},
 	// Grok Bot runs on a Cursor-hosted cloud computer and reaches Beacon only through Cursor's
 	// server-side OpenTelemetry export, so whether usage arrives depends on whether that export
 	// carries the semconv names -- the generic-OTLP case exactly, not a runtime Beacon reads.
-	"grok_bot": {ExpectGenericOTLP, "only if Cursor's server-side OTel export carries GenAI semconv usage"},
+	asymptoteobserve.HarnessGrokBot: {ExpectGenericOTLP, "only if Cursor's server-side OTel export carries GenAI semconv usage"},
 
-	"cursor": {ExpectNone, "no usage on any hook payload; preCompact reports context only"},
+	asymptoteobserve.HarnessCursor: {ExpectNone, "no usage on any hook payload; preCompact reports context only"},
 	// Antigravity CLI's hooks carry no token counts, but every planner response it commits to its
 	// transcript does, and `beacon endpoint antigravity sync` reads them -- same shape as Hermes
 	// above and Devin CLI below.
-	"antigravity_cli": {ExpectReported, "beacon endpoint antigravity sync reads per-response token counts; hook payloads carry none"},
-	"grok":            {ExpectNone, "hook payloads carry no token counts"},
+	asymptoteobserve.HarnessAntigravityCLI: {ExpectReported, "beacon endpoint antigravity sync reads per-response token counts; hook payloads carry none"},
+	asymptoteobserve.HarnessGrok:           {ExpectNone, "hook payloads carry no token counts"},
 	// Devin reaches the log under three names, and each needs an entry. The hook installer writes
 	// --platform devin-cli and devin-desktop, and Devin Cloud's poll writes devin_cloud; the plain
 	// devin an older hook install still writes is Devin CLI's (NormalizeHarnessName maps it to
 	// devin-cli). Keying only "devin" once left the others unrecognized, which classified a Devin
 	// session that correctly reported no tokens as silent -- the one status this table exists to
 	// keep clean.
-	"devin_cloud": {ExpectNone, "Devin Cloud bills ACUs, not tokens; the count stays in the event's devin block"},
+	asymptoteobserve.HarnessDevinCloud: {ExpectNone, "Devin Cloud bills ACUs, not tokens; the count stays in the event's devin block"},
 	// Devin CLI's committed session store carries per-message metrics and the per-turn model,
 	// which the hook payload never sees -- same shape as DeepSeek Harness above.
-	"devin-cli":      {ExpectReported, "beacon endpoint devin sync reads per-message token metrics; hook payloads carry none"},
-	"devin-desktop":  {ExpectNone, "Cascade/Windsurf hook payloads carry no token counts"},
-	"muse_code":      {ExpectNone, "usage arrives on PostLLMCall, which Beacon does not subscribe to"},
-	"qwen_code":      {ExpectNone, "Stop reports context occupancy, not per-call usage"},
-	"claude_web":     {ExpectNone, "no recorded claude.ai stream has carried a usage object"},
-	"chatgpt_web":    {ExpectNone, "the chat stream reports no token counts"},
-	"perplexity_web": {ExpectNone, "the answer stream reports no token counts"},
-	"gemini_web":     {ExpectNone, "the Gemini web streams report no token counts"},
+	asymptoteobserve.HarnessDevinCLI:      {ExpectReported, "beacon endpoint devin sync reads per-message token metrics; hook payloads carry none"},
+	asymptoteobserve.HarnessDevinDesktop:  {ExpectNone, "Cascade/Windsurf hook payloads carry no token counts"},
+	asymptoteobserve.HarnessMuseCode:      {ExpectNone, "usage arrives on PostLLMCall, which Beacon does not subscribe to"},
+	asymptoteobserve.HarnessQwenCode:      {ExpectNone, "Stop reports context occupancy, not per-call usage"},
+	asymptoteobserve.HarnessClaudeWeb:     {ExpectNone, "no recorded claude.ai stream has carried a usage object"},
+	asymptoteobserve.HarnessChatGPTWeb:    {ExpectNone, "the chat stream reports no token counts"},
+	asymptoteobserve.HarnessPerplexityWeb: {ExpectNone, "the answer stream reports no token counts"},
+	asymptoteobserve.HarnessGeminiWeb:     {ExpectNone, "the Gemini web streams report no token counts"},
 	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
-	"claude_desktop":  {ExpectNone, "the claude.ai chat stream carries no token counts"},
-	"chatgpt_desktop": {ExpectNone, "the chat stream reports no token counts"},
-	"granola":         {ExpectNone, "the answer stream reports no token counts"},
-	"openhands":       {ExpectNone, "hook payloads carry no token counts"},
-	"kiro":            {ExpectNone, "hook payloads carry no token counts"},
+	asymptoteobserve.HarnessClaudeDesktop:  {ExpectNone, "the claude.ai chat stream carries no token counts"},
+	asymptoteobserve.HarnessChatGPTDesktop: {ExpectNone, "the chat stream reports no token counts"},
+	asymptoteobserve.HarnessGranola:        {ExpectNone, "the answer stream reports no token counts"},
+	asymptoteobserve.HarnessOpenHands:      {ExpectNone, "hook payloads carry no token counts"},
+	asymptoteobserve.HarnessKiro:           {ExpectNone, "hook payloads carry no token counts"},
 	// Kimi Code assembles each hook payload from a fixed envelope plus per-event fields, and no
 	// usage count is among them on any of the twenty events it exposes. The runtime does count
 	// tokens -- the TUI shows context occupancy, and PreCompact carries a `token_count` for the
@@ -180,22 +180,24 @@ var usageExpectation = map[string]struct {
 	// Unlike DeepSeek Harness above, which moved to ExpectReported once it gained a session
 	// backfill, there is no poll path here to read usage from: Beacon collects Kimi Code through
 	// hooks only, and the runtime's own session store is not read.
-	"kimi_code": {ExpectNone, "hook payloads carry no token counts; PreCompact reports context only"},
+	asymptoteobserve.HarnessKimiCode: {ExpectNone, "hook payloads carry no token counts; PreCompact reports context only"},
 	// Auggie CLI's hook payloads carry no usage on any event, and Beacon reads no Auggie session
 	// store, so an Auggie session reporting no tokens is correct rather than a gap.
-	"auggie": {ExpectNone, "hook payloads carry no token counts"},
+	asymptoteobserve.HarnessAuggie: {ExpectNone, "hook payloads carry no token counts"},
 	// Junie CLI's hook payloads carry no usage on any event, and Beacon reads no Junie session
 	// store, so a Junie session reporting no tokens is correct rather than a gap.
-	"junie_cli": {ExpectNone, "hook payloads carry no token counts"},
+	asymptoteobserve.HarnessJunieCLI: {ExpectNone, "hook payloads carry no token counts"},
 	// Cortex Code's hook payloads carry no usage on any event, and Beacon reads no Cortex Code
 	// conversation store, so a Cortex Code session reporting no tokens is correct, not a gap.
-	"cortex_code": {ExpectNone, "hook payloads carry no token counts"},
+	asymptoteobserve.HarnessCortexCode: {ExpectNone, "hook payloads carry no token counts"},
 	// Crush's hook payloads carry no usage on any event, and Beacon reads no Crush session store,
 	// so a Crush session reporting no tokens is correct rather than a gap.
-	"crush": {ExpectNone, "hook payloads carry no token counts"},
+	asymptoteobserve.HarnessCrush: {ExpectNone, "hook payloads carry no token counts"},
 }
 
-// InstalledConfig is the part of a config-scanner row that install detection reads.
+// InstalledConfig is the part of a config-scanner row that install detection reads. tokens takes
+// it as plain data rather than reading the scanner's rows, because the scanner imports the
+// collectors whose tests import tokens.
 type InstalledConfig struct {
 	Runtime       string
 	Path          string
@@ -242,6 +244,37 @@ func InstalledRuntimes(configs []InstalledConfig) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// CoverageFor is the coverage report `beacon token-usage --coverage` and the dashboard both serve:
+// events joined against the runtimes Beacon configured among configs (the config scanner's rows),
+// both scoped to harness when one is given.
+//
+// Installed runtimes come from the config scanner rather than from the log, because the whole
+// question is which configured runtime is missing from the log. The harness scope is applied to
+// both sides of the join here, by one comparison on the canonical name: the join is only correct
+// while both sides agree on what a harness name is, and an asymmetry between them once reported a
+// runtime that had spent tokens as inactive. Narrowing the events without the installed list would
+// report every other installed runtime as inactive, when the reader only asked about another one.
+func CoverageFor(events []schema.Event, configs []InstalledConfig, harness string) CoverageReport {
+	installed := InstalledRuntimes(configs)
+	want := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(harness))
+	if want == "" {
+		return Coverage(events, installed)
+	}
+	scopedEvents := make([]schema.Event, 0, len(events))
+	for _, event := range events {
+		if strings.EqualFold(asymptoteobserve.EventHarness(&event), want) {
+			scopedEvents = append(scopedEvents, event)
+		}
+	}
+	scopedInstalled := make([]string, 0, 1)
+	for _, name := range installed {
+		if strings.EqualFold(asymptoteobserve.NormalizeHarnessName(name), want) {
+			scopedInstalled = append(scopedInstalled, name)
+		}
+	}
+	return Coverage(scopedEvents, scopedInstalled)
 }
 
 // RuntimeCoverage is one runtime's line in the coverage report.
@@ -390,7 +423,7 @@ func statusRank(status string) int {
 // no usage is the honest answer -- calling it not_instrumented would assert knowledge about a
 // runtime nobody has looked at.
 func expectationFor(harness string) (string, string) {
-	if entry, ok := usageExpectation[harness]; ok {
+	if entry, ok := usageExpectation[asymptoteobserve.HarnessFamily(harness)]; ok {
 		return entry.expect, entry.reason
 	}
 	return ExpectGenericOTLP, "unrecognized runtime; usage is read only from OTel GenAI semconv names"

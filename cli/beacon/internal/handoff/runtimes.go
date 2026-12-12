@@ -27,17 +27,11 @@ import (
 type Runtime struct {
 	// Harness is the name the endpoint event schema uses.
 	Harness string
-	// Label names the runtime to a person.
-	Label string
 	// Aliases are the shorter names a person may type for the runtime, shown in messages
 	// (RuntimeNames). Each is a spelling asymptoteobserve.NormalizeHarnessName resolves to Harness,
 	// which is where --harness and --agent are resolved, so a log row and a flag name one runtime
 	// alike.
 	Aliases []string
-	// Covers are the other canonical harnesses whose sessions this runtime's store holds, so a log
-	// row under one of them is a session this runtime lists, and --harness with one of them names
-	// this runtime.
-	Covers []string
 	// NewSource builds the runtime's session source, reading its store from dir, or from the
 	// runtime's default location when dir is empty. nil when Beacon reads no local store for the
 	// runtime; its sessions can then still be exported from the runtime log.
@@ -84,22 +78,21 @@ const (
 	HarnessZed      = zedsession.Harness
 
 	// Runtimes Beacon starts but whose sessions it reads only from the runtime log.
-	HarnessOhMyPi      = "omp"
-	HarnessGemini      = "gemini_cli"
-	HarnessQwen        = "qwen_code"
-	HarnessKiro        = "kiro"
-	HarnessAntigravity = "antigravity_cli"
-	HarnessDevin       = "devin-cli"
-	HarnessMuse        = "muse_code"
-	HarnessOpenHands   = "openhands"
-	HarnessGoose       = "goose"
+	HarnessOhMyPi      = asymptoteobserve.HarnessOMP
+	HarnessGemini      = asymptoteobserve.HarnessGeminiCLI
+	HarnessQwen        = asymptoteobserve.HarnessQwenCode
+	HarnessKiro        = asymptoteobserve.HarnessKiro
+	HarnessAntigravity = asymptoteobserve.HarnessAntigravityCLI
+	HarnessDevin       = asymptoteobserve.HarnessDevinCLI
+	HarnessMuse        = asymptoteobserve.HarnessMuseCode
+	HarnessOpenHands   = asymptoteobserve.HarnessOpenHands
+	HarnessGoose       = asymptoteobserve.HarnessGoose
 )
 
 // runtimes lists every runtime handoff supports, in display order.
 var runtimes = []Runtime{
 	{
 		Harness:   HarnessClaude,
-		Label:     "Claude Code",
 		Aliases:   []string{"claude", "claude-code"},
 		NewSource: func(dir string) Source { return &claudeSource{dir: dir} },
 		Command: &runtimeCommand{
@@ -121,12 +114,10 @@ var runtimes = []Runtime{
 		},
 	},
 	// The Codex desktop app keeps its rollouts in the same store, so a codex_desktop log row is a
-	// session this entry already lists.
+	// session this entry already lists (asymptoteobserve.HarnessFamily).
 	{
 		Harness:   HarnessCodex,
-		Label:     "Codex CLI",
 		Aliases:   []string{"codex", "codex-cli"},
-		Covers:    []string{"codex_desktop"},
 		NewSource: func(dir string) Source { return &codexSource{dir: dir} },
 		Command: &runtimeCommand{
 			Executable: "codex",
@@ -136,7 +127,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessOpenCode,
-		Label:     "OpenCode",
 		NewSource: func(dir string) Source { return &openCodeSource{dir: dir} },
 		Command: &runtimeCommand{
 			Executable: "opencode",
@@ -146,7 +136,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessKiloCode,
-		Label:     "Kilo Code",
 		NewSource: func(dir string) Source { return &kiloSource{dir: dir} },
 		Command: &runtimeCommand{
 			Executable: "kilo",
@@ -156,7 +145,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessCline,
-		Label:     "Cline",
 		NewSource: func(dir string) Source { return &clineSource{dir: dir} },
 		// Cline approves every tool call unless told otherwise. A session Beacon starts never gains
 		// that on Beacon's say-so; the user can still turn it on inside the TUI.
@@ -177,7 +165,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessPi,
-		Label:     "Pi",
 		Aliases:   []string{"pi", "pi-cli"},
 		NewSource: func(dir string) Source { return &piSource{dir: dir} },
 		Command: &runtimeCommand{
@@ -191,7 +178,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessPrime,
-		Label:     "Prime Agent",
 		Aliases:   []string{"prime", "prime-agent"},
 		NewSource: func(dir string) Source { return &primeSource{dir: dir} },
 		Command: &runtimeCommand{
@@ -209,7 +195,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessFactory,
-		Label:     "Factory Droid",
 		Aliases:   []string{"droid", "factory-droid"},
 		NewSource: func(dir string) Source { return &factorySource{dir: dir} },
 		// Droid's interactive mode asks before it acts. Beacon never passes --auto, so a session it
@@ -224,7 +209,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessCopilot,
-		Label:     "GitHub Copilot CLI",
 		Aliases:   []string{"copilot", "copilot-cli"},
 		NewSource: func(dir string) Source { return &copilotSource{dir: dir} },
 		Command: &runtimeCommand{
@@ -242,7 +226,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessHermes,
-		Label:     "Hermes Agent",
 		Aliases:   []string{"hermes-agent"},
 		NewSource: func(path string) Source { return &hermesSource{path: path} },
 		Command: &runtimeCommand{
@@ -265,7 +248,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessDSH,
-		Label:     "DeepSeek Harness",
 		Aliases:   []string{"dsh"},
 		NewSource: func(dir string) Source { return &dshSource{dir: dir} },
 		// dsh has no interactive terminal session to start: `--profile headless` answers one task
@@ -275,7 +257,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessZed,
-		Label:     "Zed Agent",
 		Aliases:   []string{"zed", "zed-agent", "zed agent"},
 		NewSource: func(dir string) Source { return &zedSource{dir: dir} },
 		// Zed's built-in agent has no CLI to reopen a thread or start one from a prompt (the `zed`
@@ -284,7 +265,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessFx,
-		Label:     "fx",
 		Aliases:   []string{"fx"},
 		NewSource: func(dir string) Source { return &fxSource{dir: dir} },
 		Command: &runtimeCommand{
@@ -300,7 +280,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessGrok,
-		Label:     "Grok Build",
 		Aliases:   []string{"grok-build"},
 		NewSource: func(dir string) Source { return &grokSource{dir: dir} },
 		// Grok's configured permission mode can be always-approve. A session Beacon starts or
@@ -323,7 +302,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessOpenClaw,
-		Label:     "OpenClaw Gateway",
 		Aliases:   []string{"openclaw", "openclaw-gateway"},
 		NewSource: func(dir string) Source { return &openClawSource{dir: dir} },
 		// The TUI is a client of the Gateway: it needs the Gateway running, and a conversation lives
@@ -344,7 +322,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness:   HarnessCursor,
-		Label:     "Cursor",
 		NewSource: func(dir string) Source { return &cursorSource{dir: dir} },
 		// cursor-agent asks before running commands unless given --force; Beacon never passes it.
 		Command: &runtimeCommand{
@@ -370,7 +347,6 @@ var runtimes = []Runtime{
 	// session Beacon starts.
 	{
 		Harness: HarnessOhMyPi,
-		Label:   "Oh My Pi",
 		Aliases: []string{"oh-my-pi"},
 		// Oh My Pi approves every tool call by default (tools.approvalMode "yolo").
 		Command: &runtimeCommand{
@@ -380,7 +356,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness: HarnessGemini,
-		Label:   "Gemini CLI",
 		Aliases: []string{"gemini", "gemini-cli"},
 		Command: &runtimeCommand{
 			Executable: "gemini",
@@ -391,7 +366,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness: HarnessQwen,
-		Label:   "Qwen Code",
 		Aliases: []string{"qwen", "qwen-code"},
 		// A positional prompt is one-shot in Qwen Code; --prompt-interactive keeps the session open.
 		Command: &runtimeCommand{
@@ -403,7 +377,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness: HarnessKiro,
-		Label:   "Kiro",
 		Aliases: []string{"kiro-cli"},
 		Command: &runtimeCommand{
 			Executable: "kiro-cli",
@@ -412,7 +385,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness: HarnessAntigravity,
-		Label:   "Antigravity CLI",
 		Aliases: []string{"antigravity", "agy"},
 		Command: &runtimeCommand{
 			Executable: "agy",
@@ -421,7 +393,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness: HarnessDevin,
-		Label:   "Devin CLI",
 		// Beacon's Devin CLI hooks record "devin-cli"; hooks written by older versions recorded
 		// "devin", which reaches this entry through its alias.
 		Aliases: []string{"devin"},
@@ -434,7 +405,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness: HarnessMuse,
-		Label:   "Muse Code",
 		Aliases: []string{"muse", "muse-code"},
 		Command: &runtimeCommand{
 			Executable: "muse",
@@ -443,7 +413,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness: HarnessOpenHands,
-		Label:   "OpenHands",
 		Command: &runtimeCommand{
 			Executable: "openhands",
 			NewSession: func(prompt string) []string { return []string{"--task", prompt} },
@@ -451,7 +420,6 @@ var runtimes = []Runtime{
 	},
 	{
 		Harness: HarnessGoose,
-		Label:   "goose",
 		// goose approves every tool call by default and has no flag for its mode, only GOOSE_MODE.
 		Command: &runtimeCommand{
 			Executable: "goose",
@@ -487,19 +455,12 @@ func LookupRuntime(harness string) (Runtime, bool) {
 }
 
 // runtimeHarness is the harness of the runtime that lists sessions logged under the canonical
-// harness name: the runtime itself, or the one that covers it (Runtime.Covers). "" when handoff
-// supports no such runtime.
+// harness name: the runtime itself, or the one it is a surface of (asymptoteobserve.HarnessFamily),
+// whose store holds its sessions too. "" when handoff supports no such runtime.
 func runtimeHarness(name string) string {
-	for _, r := range runtimes {
-		if r.Harness == name {
-			return name
-		}
-	}
-	for _, r := range runtimes {
-		for _, covered := range r.Covers {
-			if covered == name {
-				return r.Harness
-			}
+	for _, candidate := range []string{name, asymptoteobserve.HarnessFamily(name)} {
+		if _, ok := LookupRuntime(candidate); ok {
+			return candidate
 		}
 	}
 	return ""
@@ -543,10 +504,11 @@ func RuntimeNames() []string {
 	return names
 }
 
-// RuntimeLabel is how a brief names a runtime to a reader.
+// RuntimeLabel is how a brief names a runtime to a reader: its display name, or the harness name
+// for a runtime Beacon has no record of.
 func RuntimeLabel(harness string) string {
-	if r, ok := LookupRuntime(harness); ok {
-		return r.Label
+	if label := asymptoteobserve.HarnessDisplayName(harness); label != "" {
+		return label
 	}
 	return harness
 }

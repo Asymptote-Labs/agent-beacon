@@ -27,18 +27,4 @@ func TestPrepareEventForWriteNamesTheActionBeforeSanitizing(t *testing.T) {
 	if written.Action == nil || *written.Action != *want {
 		t.Fatalf("written action = %+v, want %+v", written.Action, want)
 	}
-
-	m := map[string]interface{}{
-		"event":   map[string]interface{}{"action": "file.read"},
-		"harness": map[string]interface{}{"name": "claude_code", "collection_method": CollectionMethodHook},
-		"user":    map[string]interface{}{"uid": ProcessUser().UID},
-		"session": map[string]interface{}{"id": "s1"},
-		"tool":    map[string]interface{}{"name": "Read", "argument": argument},
-		"gen_ai":  map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}},
-	}
-	line := PrepareEventMapForWrite(m, PrivacyOptions{RedactSecrets: true, StringLimit: DefaultStringLimit})
-	action, _ := line["action"].(map[string]interface{})
-	if action["id"] != want.ID || action["kind"] != want.Kind {
-		t.Fatalf("written map action = %v, want %+v", line["action"], want)
-	}
 }

@@ -181,7 +181,7 @@ func TestEveryScannedRuntimeHasAnExpectation(t *testing.T) {
 		"antigravity_cli", "claude_code", "cline", "codex_cli", "copilot_cli", "cortex_code", "cursor",
 		"deepseek_harness", "devin-cli", "devin-desktop", "factory", "gemini_cli", "grok", "hermes",
 		"amp", "junie_cli", "kilo_code", "kimi_code", "kiro", "muse_code", "omo_senpi", "omp", "openclaw_gateway", "opencode",
-		"openhands", "pi_cli", "prime_agent", "qwen_code", "vscode",
+		"openhands", "pi_cli", "prime_agent", "qwen_code", "vscode_copilot",
 	}
 	for _, runtime := range scanned {
 		harness := normalizedHarnessForTest(runtime)

@@ -148,7 +148,7 @@ func learningSearchCollections(store *Store) []struct {
 			}
 			return ids, err
 		}},
-		{"memories", Query{ProjectID: "project", Kind: "workflow"}, func(query Query) ([]string, error) {
+		{"memories", Query{ProjectID: "project", Kind: "workflow", Match: MatchAll}, func(query Query) ([]string, error) {
 			values, err := store.ListMemories(query)
 			var ids []string
 			for _, value := range values {
