@@ -413,10 +413,16 @@ func TestMemoryFTSMigrationIsAtomicAndConcurrent(t *testing.T) {
 			}(i)
 		}
 		start.Done()
+		// Every writer finishes before the test can fail: a failure returning early removed the
+		// store's directory under writers still mapping its WAL index, which crashed the run.
+		var failed error
 		for i := 0; i < writers; i++ {
-			if err := <-errs; err != nil {
-				t.Fatalf("concurrent writer: %v", err)
+			if err := <-errs; err != nil && failed == nil {
+				failed = err
 			}
+		}
+		if failed != nil {
+			t.Fatalf("concurrent writer: %v", failed)
 		}
 		assertSchemaVersionAndFTS(t, path, storeSchemaVersion, true)
 		db, err := sql.Open("sqlite", path)

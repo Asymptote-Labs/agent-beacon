@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func testConfig(t *testing.T) endpointconfig.Config {
@@ -80,6 +81,70 @@ func TestPrivacyRunsBeforeHECFanoutForEverySignal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// splunk_hec sends OTLP as it arrives, so a collector that can take string_limit gives it pipelines
+// of its own whose beacon_privacy cuts every string at the writer's per-field limit; Beacon's own
+// pipelines keep strings whole for the converter. An older collector keeps splunk_hec in Beacon's
+// pipelines (TestPrivacyRunsBeforeHECFanoutForEverySignal).
+func TestSplunkHECGetsPipelinesThatCutStrings(t *testing.T) {
+	for _, peer := range []bool{false, true} {
+		for _, withFalcon := range []bool{false, true} {
+			t.Run(fmt.Sprintf("peer=%v falcon=%v", peer, withFalcon), func(t *testing.T) {
+				cfg := testConfig(t)
+				cfg.Destinations = &endpointconfig.Destinations{
+					SplunkHEC: &endpointconfig.SplunkHEC{Endpoint: "https://splunk.example/services/collector", Token: "test-token"},
+				}
+				if withFalcon {
+					cfg.Destinations.FalconHEC = &endpointconfig.FalconHEC{Endpoint: "https://falcon.example/api/v1/ingest/hec", Token: "test-token"}
+				}
+				var rendered struct {
+					Processors map[string]map[string]any `yaml:"processors"`
+					Service    struct {
+						Pipelines map[string]struct {
+							Receivers  []string `yaml:"receivers"`
+							Processors []string `yaml:"processors"`
+							Exporters  []string `yaml:"exporters"`
+						} `yaml:"pipelines"`
+					} `yaml:"service"`
+				}
+				text := renderConfig(cfg, capabilities{PrivacyStringLimit: true, PeerAttribution: peer})
+				if err := yaml.Unmarshal([]byte(text), &rendered); err != nil {
+					t.Fatal(err)
+				}
+				if got := rendered.Processors[SplunkPrivacyProcessor]["string_limit"]; got != asymptoteobserve.DefaultStringLimit {
+					t.Fatalf("%s string_limit = %v, want %d", SplunkPrivacyProcessor, got, asymptoteobserve.DefaultStringLimit)
+				}
+				peerStep := ""
+				if peer {
+					peerStep = PeerProcessor + ","
+				}
+				for _, signal := range []string{"logs", "traces", "metrics"} {
+					main := rendered.Service.Pipelines[signal]
+					for _, exporter := range main.Exporters {
+						if exporter == "splunk_hec" {
+							t.Fatalf("%s still fans out to splunk_hec: %v", signal, main.Exporters)
+						}
+					}
+					if withFalcon != strings.Contains(strings.Join(main.Processors, ","), "beacon_privacy") {
+						t.Fatalf("%s processors = %v: beacon_privacy belongs there only for falcon_hec", signal, main.Processors)
+					}
+					splunk, ok := rendered.Service.Pipelines[signal+"/splunk_hec"]
+					if !ok {
+						t.Fatalf("no %s/splunk_hec pipeline:\n%s", signal, text)
+					}
+					want := "memory_limiter," + peerStep + SplunkPrivacyProcessor + ",batch"
+					if signal == "logs" {
+						want = "memory_limiter," + peerStep + "claude_api_body," + SplunkPrivacyProcessor + ",batch"
+					}
+					if strings.Join(splunk.Processors, ",") != want || strings.Join(splunk.Exporters, ",") != "splunk_hec" ||
+						strings.Join(splunk.Receivers, ",") != strings.Join(main.Receivers, ",") {
+						t.Fatalf("%s/splunk_hec = %+v, want processors %s from %v to splunk_hec", signal, splunk, want, main.Receivers)
+					}
+				}
+			})
+		}
 	}
 }
 
