@@ -92,6 +92,18 @@ func TestCompareSessionIdentityIncludesHarness(t *testing.T) {
 	}
 }
 
+func TestCompareSessionIdentityMatchesTokenCaseInsensitively(t *testing.T) {
+	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
+	events := []schema.Event{
+		fixtureEvent("2026-12-01T01:00:00Z", "ABC", "claude_code", "/repo", "prompt.submitted", "prompt", nil, nil),
+		usageEvent("2026-12-01T01:01:00Z", "abc", "claude_code", "/repo", 100, 10, 0, 0),
+	}
+	report := Compare(events, CompareOptions{Repository: "/repo", Period: period})
+	if len(report.Harnesses) != 1 || report.Harnesses[0].Sessions != 1 || report.Harnesses[0].SpendSamples != 1 {
+		t.Fatalf("case-insensitive session join = %#v", report.Harnesses)
+	}
+}
+
 func TestCompareCountsTerminalToolResultsOnceAndErrorsFail(t *testing.T) {
 	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
 	invoked := fixtureEvent("2026-12-01T01:00:00Z", "s1", "claude_code", "/repo", "tool.invoked", "tool", nil, nil)
@@ -134,7 +146,13 @@ func TestCompareSpendMarksPartialAndNamesUnpricedOnlyUsage(t *testing.T) {
 	unpricedMixed.Model = "model-without-a-price"
 	unpricedOnly := usageEvent("2026-12-01T02:00:00Z", "unknown", "cursor", "/repo", 100, 10, 0, 0)
 	unpricedOnly.Model = "another-model-without-a-price"
-	report := Compare([]schema.Event{priced, unpricedMixed, unpricedOnly}, CompareOptions{Repository: "/repo", Period: period})
+	report := Compare([]schema.Event{
+		fixtureEvent("2026-12-01T00:59:00Z", "mixed", "claude_code", "/repo", "prompt.submitted", "prompt", nil, nil),
+		priced,
+		unpricedMixed,
+		fixtureEvent("2026-12-01T01:59:00Z", "unknown", "cursor", "/repo", "prompt.submitted", "prompt", nil, nil),
+		unpricedOnly,
+	}, CompareOptions{Repository: "/repo", Period: period})
 	rows := map[string]HarnessCompare{}
 	for _, row := range report.Harnesses {
 		rows[row.Harness] = row
@@ -149,6 +167,63 @@ func TestCompareSpendMarksPartialAndNamesUnpricedOnlyUsage(t *testing.T) {
 	RenderCompareText(&text, report)
 	if !strings.Contains(text.String(), "‡") || !strings.Contains(text.String(), "includes unpriced usage") {
 		t.Fatalf("partial spend was not explained:\n%s", text.String())
+	}
+}
+
+func TestCompareDeduplicatesFamilySessionTokenCopies(t *testing.T) {
+	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
+	live := usageEvent("2026-12-01T01:00:00Z", "shared", "codex_cli", "/repo", 100, 10, 0, 0)
+	live.Harness.CollectionMethod = schema.CollectionMethodHook
+	pollCopy := usageEvent("2026-12-01T01:00:00Z", "shared", "codex_desktop", "", 100, 10, 0, 0)
+	pollCopy.Harness.CollectionMethod = schema.CollectionMethodPoll
+	unrelated := usageEvent("2026-12-01T02:00:00Z", "desktop-only", "codex_desktop", "/repo", 100, 10, 0, 0)
+	unrelated.Harness.CollectionMethod = schema.CollectionMethodPoll
+	events := []schema.Event{
+		fixtureEvent("2026-12-01T00:59:00Z", "shared", "codex_cli", "/repo", "prompt.submitted", "prompt", nil, nil),
+		live,
+		pollCopy,
+		unrelated,
+	}
+
+	report := Compare(events, CompareOptions{Repository: "/repo", Period: period})
+	statsReport := Aggregate([]schema.Event{live, pollCopy}, Options{Period: period})
+	rows := map[string]HarnessCompare{}
+	for _, row := range report.Harnesses {
+		rows[row.Harness] = row
+	}
+	cli := rows["codex_cli"]
+	if cli.SpendSamples != 1 || cli.MedianSpendPerSessionUSD == nil {
+		t.Fatalf("codex_cli spend = %#v", cli)
+	}
+	if len(report.Harnesses) != 1 {
+		t.Fatalf("token-only usage created a harness column: %#v", report.Harnesses)
+	}
+	if math.Abs(*cli.MedianSpendPerSessionUSD-statsReport.Current.Tokens.EffectiveSpendUSD) > 1e-12 {
+		t.Fatalf("compare spend = %v, beacon stats spend = %v", *cli.MedianSpendPerSessionUSD, statsReport.Current.Tokens.EffectiveSpendUSD)
+	}
+	if _, err := json.Marshal(report); err != nil {
+		t.Fatalf("marshal report with family poll copy: %v", err)
+	}
+}
+
+func TestCompareDoesNotMarkPricedSamplesPartialForSeparateUnpricedSession(t *testing.T) {
+	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
+	priced := usageEvent("2026-12-01T01:00:00Z", "priced", "claude_code", "/repo", 100, 10, 0, 0)
+	unpriced := usageEvent("2026-12-01T02:00:00Z", "unpriced", "claude_code", "/repo", 100, 10, 0, 0)
+	unpriced.Model = "model-without-a-price"
+
+	report := Compare([]schema.Event{
+		fixtureEvent("2026-12-01T00:59:00Z", "priced", "claude_code", "/repo", "prompt.submitted", "prompt", nil, nil),
+		priced,
+		fixtureEvent("2026-12-01T01:59:00Z", "unpriced", "claude_code", "/repo", "prompt.submitted", "prompt", nil, nil),
+		unpriced,
+	}, CompareOptions{Repository: "/repo", Period: period})
+	if len(report.Harnesses) != 1 {
+		t.Fatalf("harnesses = %#v", report.Harnesses)
+	}
+	row := report.Harnesses[0]
+	if row.SpendSamples != 1 || row.MedianSpendPerSessionUSD == nil || row.SpendPartial {
+		t.Fatalf("priced sample plus separate unpriced session = %#v", row)
 	}
 }
 
@@ -167,7 +242,10 @@ func TestCompareRenderersEscapeAndKeepCellsSingleLine(t *testing.T) {
 	report := CompareReport{
 		Repository: "/repo|line\nbreak",
 		Period:     Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)},
-		Harnesses:  []HarnessCompare{{Harness: "odd|agent\nname", Sessions: 1, LowConfidence: true, MedianSpendPerSessionUSD: &huge, CommitsLinkedPerSession: &zero}},
+		Harnesses: []HarnessCompare{{
+			Harness: "odd|agent\nname", Sessions: 1, LowConfidence: true, MedianSpendPerSessionUSD: &huge, CommitsLinkedPerSession: &zero,
+			ToolResultsUnavailableReason: "reason | <unsafe> & `quoted`",
+		}},
 	}
 	var markdown strings.Builder
 	RenderCompareMarkdown(&markdown, report)
@@ -180,6 +258,12 @@ func TestCompareRenderersEscapeAndKeepCellsSingleLine(t *testing.T) {
 	}
 	if strings.Contains(got, "agent\nname") {
 		t.Fatalf("cell contains newline:\n%s", got)
+	}
+	if !strings.Contains(got, "reason \\| &lt;unsafe&gt; &amp; \\`quoted\\`") {
+		t.Fatalf("Markdown reason was not escaped:\n%s", got)
+	}
+	if !strings.Contains(got, "reason \\| &lt;unsafe&gt; &amp; \\`quoted\\`.\n\n\\* Fewer") {
+		t.Fatalf("Markdown footer does not start after a blank line:\n%s", got)
 	}
 	if !strings.Contains(got, "Tests-passed data will arrive with the git verify work in [#1688]") {
 		t.Fatalf("tests-passed footnote does not refer to the issue work:\n%s", got)
@@ -197,14 +281,32 @@ func TestCompareRenderersEscapeAndKeepCellsSingleLine(t *testing.T) {
 			t.Errorf("compareMarkdownCell(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 	}
-	report.Harnesses[0].Harness = "plain<&>text"
+	report.Harnesses[0].Harness = "plain\t<&>text"
 	var text strings.Builder
 	RenderCompareText(&text, report)
-	if !strings.Contains(text.String(), "plain<&>text") || strings.Contains(text.String(), "&lt;") {
+	if !strings.Contains(text.String(), "plain <&>text") || strings.Contains(text.String(), "&lt;") || strings.Contains(text.String(), "\t") {
 		t.Fatalf("text renderer escaped plain text:\n%s", text.String())
 	}
 	if !strings.Contains(text.String(), "Tests-passed data will arrive with the git verify work in #1688.") {
 		t.Fatalf("text tests-passed footnote does not refer to the issue work:\n%s", text.String())
+	}
+}
+
+func TestCompareRenderersPrintOneLineWhenEmpty(t *testing.T) {
+	report := CompareReport{
+		Repository: "/work/repo",
+		Period:     Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)},
+		Harnesses:  []HarnessCompare{},
+	}
+	var text strings.Builder
+	RenderCompareText(&text, report)
+	if got, want := text.String(), "No agent sessions found for repo in Dec 1–1.\n"; got != want {
+		t.Fatalf("empty text = %q, want %q", got, want)
+	}
+	var markdown strings.Builder
+	RenderCompareMarkdown(&markdown, report)
+	if got, want := markdown.String(), "No agent sessions found for /work/repo in Dec 1–1.\n"; got != want {
+		t.Fatalf("empty Markdown = %q, want %q", got, want)
 	}
 }
 
@@ -226,6 +328,9 @@ func TestPathWithinRepositoryBoundariesAndWindowsSpelling(t *testing.T) {
 
 func TestRepositoryPathCaseFoldingByOS(t *testing.T) {
 	eval := func(value string) (string, error) { return value, nil }
+	base := t.TempDir()
+	root := filepath.Join(base, "Work", "Repo")
+	candidate := filepath.Join(base, "work", "repo", "sub")
 	for _, tc := range []struct {
 		goos string
 		want bool
@@ -234,7 +339,7 @@ func TestRepositoryPathCaseFoldingByOS(t *testing.T) {
 		{"windows", true},
 		{"linux", false},
 	} {
-		if got := newRepositoryMatcher("/Work/Repo", tc.goos, eval).matches("/work/repo/sub"); got != tc.want {
+		if got := newRepositoryMatcher(root, tc.goos, eval).matches(candidate); got != tc.want {
 			t.Errorf("%s case-fold match = %v, want %v", tc.goos, got, tc.want)
 		}
 	}
@@ -246,8 +351,10 @@ func TestRepositoryMatcherCachesDistinctPathResolution(t *testing.T) {
 		calls++
 		return value, nil
 	}
-	matcher := newRepositoryMatcher("/repo", "linux", eval)
-	if !matcher.matches("/repo/sub") || !matcher.matches("/repo/sub") {
+	root := filepath.Join(t.TempDir(), "repo")
+	child := filepath.Join(root, "sub")
+	matcher := newRepositoryMatcher(root, "linux", eval)
+	if !matcher.matches(child) || !matcher.matches(child) {
 		t.Fatal("cached matcher did not match child")
 	}
 	if calls != 2 {

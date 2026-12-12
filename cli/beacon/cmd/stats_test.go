@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -175,6 +176,7 @@ func TestStatsCompareJSONMarkdownRepositoryBoundaryAndWindow(t *testing.T) {
 		fmt.Sprintf(`{"timestamp":"2026-12-01T01:00:00Z","event":{"action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude"},"session":{"id":"claude-1","working_directory":%q},"repository":"/recorded/elsewhere"}`, filepath.Join(root, "sub")),
 		fmt.Sprintf(`{"timestamp":"2026-12-01T02:00:00Z","event":{"action":"token.usage","category":"metric"},"harness":{"name":"claude_code"},"session":{"id":"claude-1"},"repository":%q,"model":"claude-sonnet-4-5","gen_ai":{"usage":{"input_tokens":100,"output_tokens":20,"cache_read":{"input_tokens":80},"cache_creation":{"input_tokens":20}}}}`, root),
 		fmt.Sprintf(`{"timestamp":"2026-12-02T01:00:00Z","event":{"action":"prompt.submitted","category":"prompt"},"harness":{"name":"codex"},"session":{"id":"codex-1"},"repository":%q}`, root),
+		`{"timestamp":"2026-12-02T02:00:00Z","event":{"action":"token.usage","category":"metric"},"harness":{"name":"codex_desktop","collection_method":"poll"},"session":{"id":"codex-1"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"input_tokens":50,"output_tokens":10}}}`,
 		fmt.Sprintf(`{"timestamp":"2026-12-03T01:00:00Z","event":{"action":"prompt.submitted","category":"prompt"},"harness":{"name":"cursor"},"session":{"id":"cursor-1"},"repository":%q}`, root),
 		fmt.Sprintf(`{"timestamp":"2026-12-03T02:00:00Z","event":{"action":"tool.invoked","category":"tool"},"harness":{"name":"cursor"},"session":{"id":"cursor-1"},"repository":%q,"tool":{"name":"Read"}}`, root),
 		fmt.Sprintf(`{"timestamp":"2026-12-04T01:00:00Z","event":{"action":"prompt.submitted","category":"prompt"},"harness":{"name":"cursor"},"session":{"id":"sibling"},"repository":%q}`, sibling),
@@ -212,6 +214,9 @@ func TestStatsCompareJSONMarkdownRepositoryBoundaryAndWindow(t *testing.T) {
 	for _, row := range report.Harnesses {
 		if row.Sessions != 1 || !row.LowConfidence || row.TestsPassedRate != nil {
 			t.Fatalf("row = %#v", row)
+		}
+		if row.Harness == "codex_desktop" {
+			t.Fatalf("pathless poll copy created a harness column: %#v", row)
 		}
 		if row.Harness == "cursor" && (row.ToolFailureRate != nil || row.CacheHitRate != nil || row.MedianSpend != nil) {
 			t.Fatalf("cursor n/a values = %#v", row)
@@ -281,7 +286,16 @@ func TestStatsCompareExplicitSubdirectoryUsesGitRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output, `"repository": "`+root+`"`) || !strings.Contains(output, `"sessions": 1`) {
+	var report struct {
+		Repository string `json:"repository"`
+		Harnesses  []struct {
+			Sessions int `json:"sessions"`
+		} `json:"harnesses"`
+	}
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("unmarshal comparison: %v\n%s", err, output)
+	}
+	if report.Repository != root || len(report.Harnesses) != 1 || report.Harnesses[0].Sessions != 1 {
 		t.Fatalf("subdirectory did not select root sessions:\n%s", output)
 	}
 }
@@ -290,6 +304,27 @@ func TestStatsCompareRejectsMissingRepositoryPath(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
 	if _, err := runStatsCompareCommand(t, "--repo", missing); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("missing repository error = %v", err)
+	}
+}
+
+func TestStatsCompareExplicitRepositoryFallsBackOnGitExecError(t *testing.T) {
+	repository := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOpenRepo := statsOpenRepo
+	statsOpenRepo = func(context.Context, gitlink.Git) (gitlink.Repo, error) {
+		return gitlink.Repo{}, &exec.Error{Name: "git", Err: exec.ErrNotFound}
+	}
+	t.Cleanup(func() { statsOpenRepo = oldOpenRepo })
+
+	got, err := resolveStatsRepository(context.Background(), repository)
+	if err != nil {
+		t.Fatalf("explicit repository returned git exec error: %v", err)
+	}
+	if got != filepath.Clean(resolved) {
+		t.Fatalf("repository = %q, want %q", got, filepath.Clean(resolved))
 	}
 }
 

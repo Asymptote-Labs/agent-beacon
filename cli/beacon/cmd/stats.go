@@ -218,10 +218,10 @@ func resolveStatsRepository(parent context.Context, value string) (string, error
 		}
 		return root, nil
 	}
+	if explicit {
+		return abs, nil
+	}
 	if errors.Is(err, gitlink.ErrNotRepository) {
-		if explicit {
-			return abs, nil
-		}
 		return "", fmt.Errorf("find current git root: %w", gitlink.ErrNotRepository)
 	}
 	return "", fmt.Errorf("find git root for %q: %w", abs, err)

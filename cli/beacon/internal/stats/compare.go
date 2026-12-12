@@ -61,6 +61,11 @@ type sessionKey struct {
 	id      string
 }
 
+type tokenSessionKey struct {
+	family string
+	id     string
+}
+
 type compareAccumulator struct {
 	sessions map[sessionKey]struct{}
 	turns    map[sessionKey]int
@@ -70,6 +75,7 @@ type compareAccumulator struct {
 	usage    tokens.Usage
 	spend    []float64
 	unpriced bool
+	partial  bool
 }
 
 // Compare aggregates sessions in one repository and reporting period. Repository membership is
@@ -84,8 +90,6 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 	active := map[sessionKey]struct{}{}
 	matchedSessions := map[sessionKey]struct{}{}
 	byHarness := map[string]*compareAccumulator{}
-	eventsBySession := map[sessionKey][]schema.Event{}
-	contextsBySession := map[sessionKey][]schema.Event{}
 	window := make([]schema.Event, 0, len(events))
 	matcher := newRepositoryMatcher(opts.Repository, runtime.GOOS, filepath.EvalSymlinks)
 	for _, event := range events {
@@ -102,13 +106,13 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 		if _, ok := matchedSessions[key]; !ok {
 			continue
 		}
-		eventsBySession[key] = append(eventsBySession[key], event)
 		at, err := asymptoteobserve.ParseTimestamp(event.Timestamp)
 		if err != nil || at.Before(opts.Period.Start) || !at.Before(opts.Period.End) {
 			continue
 		}
 		window = append(window, event)
-		if sessionBookkeeping(strings.ToLower(strings.TrimSpace(event.Event.Action))) {
+		action := strings.ToLower(strings.TrimSpace(event.Event.Action))
+		if sessionBookkeeping(action) || action == "token.usage" {
 			continue
 		}
 		active[key] = struct{}{}
@@ -119,13 +123,6 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 			byHarness[harness] = &compareAccumulator{sessions: map[sessionKey]struct{}{}, turns: map[sessionKey]int{}, commits: map[sessionKey]map[string]struct{}{}}
 		}
 		return byHarness[harness]
-	}
-	for _, event := range contexts {
-		if key, ok := compareSessionKey(event); ok {
-			if _, activeSession := active[key]; activeSession {
-				contextsBySession[key] = append(contextsBySession[key], event)
-			}
-		}
 	}
 	for key := range active {
 		get(key.harness).sessions[key] = struct{}{}
@@ -181,17 +178,53 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 		}
 	}
 
-	// Token aggregation is deliberately per exact (harness, session id). Session ids alone are
-	// not globally unique across runtimes.
+	// Token aggregation uses the same logical session boundary as beacon stats. In particular,
+	// Codex CLI live events and Codex desktop poll copies share a family and must enter the token
+	// aggregator together so its live/poll preference can discard the duplicate. Distinct session
+	// ids remain separate, and surviving usage is credited only to an active owner in the family.
+	activeTokenSessions := map[tokenSessionKey]struct{}{}
+	activeTokenOwners := map[tokenSessionKey]map[string]struct{}{}
 	for key := range active {
-		usage := tokens.AggregateScopedWithContexts(eventsBySession[key], contextsBySession[key], "", tokens.Options{Since: opts.Period.Start, Until: opts.Period.End.Add(-time.Nanosecond), Pricer: opts.Pricer}).Totals
-		acc := get(key.harness)
-		acc.usage.InputTokens += usage.InputTokens
-		acc.usage.CacheReadInputTokens += usage.CacheReadInputTokens
-		acc.usage.CacheCreationInputTokens += usage.CacheCreationInputTokens
-		acc.unpriced = acc.unpriced || usage.UnpricedEvents > 0
-		if usage.Events > 0 && (usage.EffectiveCostUSD > 0 || usage.UnpricedEvents == 0) {
-			acc.spend = append(acc.spend, usage.EffectiveCostUSD)
+		tokenKey := tokenSessionKey{family: asymptoteobserve.HarnessFamily(key.harness), id: key.id}
+		activeTokenSessions[tokenKey] = struct{}{}
+		if activeTokenOwners[tokenKey] == nil {
+			activeTokenOwners[tokenKey] = map[string]struct{}{}
+		}
+		activeTokenOwners[tokenKey][key.harness] = struct{}{}
+	}
+	eventsByTokenSession := map[tokenSessionKey][]schema.Event{}
+	for _, event := range events {
+		if key, ok := compareTokenSessionKey(event); ok {
+			if _, activeSession := activeTokenSessions[key]; activeSession {
+				eventsByTokenSession[key] = append(eventsByTokenSession[key], event)
+			}
+		}
+	}
+	contextsByTokenSession := map[tokenSessionKey][]schema.Event{}
+	for _, event := range contexts {
+		if key, ok := compareTokenSessionKey(event); ok {
+			if _, activeSession := activeTokenSessions[key]; activeSession {
+				contextsByTokenSession[key] = append(contextsByTokenSession[key], event)
+			}
+		}
+	}
+	for key := range activeTokenSessions {
+		usageReport := tokens.AggregateScopedWithContexts(eventsByTokenSession[key], contextsByTokenSession[key], "", tokens.Options{Since: opts.Period.Start, Until: opts.Period.End.Add(-time.Nanosecond), Pricer: opts.Pricer})
+		for _, group := range usageReport.ByHarness {
+			owner := activeTokenOwner(group.Key, activeTokenOwners[key])
+			if owner == "" {
+				continue
+			}
+			usage := group.Usage
+			acc := get(owner)
+			acc.usage.InputTokens += usage.InputTokens
+			acc.usage.CacheReadInputTokens += usage.CacheReadInputTokens
+			acc.usage.CacheCreationInputTokens += usage.CacheCreationInputTokens
+			acc.unpriced = acc.unpriced || usage.UnpricedEvents > 0
+			if usage.Events > 0 && (usage.EffectiveCostUSD > 0 || usage.UnpricedEvents == 0) {
+				acc.spend = append(acc.spend, usage.EffectiveCostUSD)
+				acc.partial = acc.partial || usage.UnpricedEvents > 0
+			}
 		}
 	}
 
@@ -204,7 +237,7 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 		row := HarnessCompare{
 			Harness: harness, Sessions: len(acc.sessions), LowConfidence: len(acc.sessions) < 5,
 			SpendSamples: len(acc.spend), SpendLowConfidence: len(acc.spend) > 0 && len(acc.spend) < 5,
-			SpendPartial: acc.unpriced && len(acc.spend) > 0,
+			SpendPartial: acc.partial,
 		}
 		if len(acc.spend) > 0 {
 			row.MedianSpendPerSessionUSD = median(acc.spend)
@@ -235,8 +268,10 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 		for _, revisions := range acc.commits {
 			commits += len(revisions)
 		}
-		value := float64(commits) / float64(len(acc.sessions))
-		row.CommitsLinkedPerSession = &value
+		if len(acc.sessions) > 0 {
+			value := float64(commits) / float64(len(acc.sessions))
+			row.CommitsLinkedPerSession = &value
+		}
 		row.CacheHitRate = ratio(acc.usage.CacheReadInputTokens, acc.usage.InputTokens+acc.usage.CacheReadInputTokens+acc.usage.CacheCreationInputTokens)
 		if row.CacheHitRate == nil {
 			line := coverageByHarness[harness]
@@ -252,9 +287,30 @@ func compareSessionKey(event schema.Event) (sessionKey, bool) {
 	if event.Session == nil {
 		return sessionKey{}, false
 	}
-	id := strings.TrimSpace(event.Session.ID)
+	id := strings.ToLower(strings.TrimSpace(event.Session.ID))
 	harness := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(asymptoteobserve.EventHarness(&event)))
 	return sessionKey{harness: harness, id: id}, id != "" && harness != ""
+}
+
+func compareTokenSessionKey(event schema.Event) (tokenSessionKey, bool) {
+	key, ok := compareSessionKey(event)
+	if !ok {
+		return tokenSessionKey{}, false
+	}
+	return tokenSessionKey{family: asymptoteobserve.HarnessFamily(key.harness), id: key.id}, true
+}
+
+func activeTokenOwner(harness string, owners map[string]struct{}) string {
+	harness = asymptoteobserve.NormalizeHarnessName(harness)
+	if _, ok := owners[harness]; ok {
+		return harness
+	}
+	for _, member := range asymptoteobserve.HarnessFamilyMembers(harness) {
+		if _, ok := owners[member]; ok {
+			return member
+		}
+	}
+	return ""
 }
 
 func eventMatchesRepository(event schema.Event, matcher *repositoryMatcher) bool {
@@ -393,11 +449,15 @@ func nearestRank(values []float64, q float64) *float64 {
 
 // RenderCompareText writes the side-by-side terminal report.
 func RenderCompareText(w io.Writer, report CompareReport) {
+	if len(report.Harnesses) == 0 {
+		fmt.Fprintf(w, "No agent sessions found for %s in %s.\n", repositoryLabel(report.Repository), periodRange(report.Period))
+		return
+	}
 	fmt.Fprintf(w, "%s, %s\n\n", repositoryLabel(report.Repository), periodRange(report.Period))
 	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
 	fmt.Fprint(tw, "Metric")
 	for _, row := range report.Harnesses {
-		label := row.Harness
+		label := singleLine(row.Harness)
 		if row.LowConfidence {
 			label += "*"
 		}
@@ -427,6 +487,10 @@ func compareTextRow(w io.Writer, label string, rows []HarnessCompare, value func
 
 // RenderCompareMarkdown writes a single-line-safe, escaped Markdown table.
 func RenderCompareMarkdown(w io.Writer, report CompareReport) {
+	if len(report.Harnesses) == 0 {
+		fmt.Fprintf(w, "No agent sessions found for %s in %s.\n", compareMarkdownCell(report.Repository), periodRange(report.Period))
+		return
+	}
 	fmt.Fprintf(w, "# Agent comparison\n\nRepository: %s  \nPeriod: %s\n\n", compareMarkdownCell(report.Repository), periodRange(report.Period))
 	fmt.Fprint(w, "| Metric ")
 	for _, row := range report.Harnesses {
@@ -485,11 +549,16 @@ func writeCompareNotes(w io.Writer, report CompareReport, markdown bool) {
 				prefix = "  "
 			}
 			harness := singleLine(row.Harness)
+			reason := singleLine(note.reason)
 			if markdown {
 				harness = compareMarkdownCell(harness)
+				reason = compareMarkdownCell(reason)
 			}
-			fmt.Fprintf(w, "%s%s %s: n/a, %s.\n", prefix, harness, note.metric, singleLine(note.reason))
+			fmt.Fprintf(w, "%s%s %s: n/a, %s.\n", prefix, harness, note.metric, reason)
 		}
+	}
+	if markdown && (partial || low) {
+		fmt.Fprintln(w)
 	}
 	if partial {
 		fmt.Fprintln(w, "‡ Spend includes unpriced usage; displayed dollars are partial.")
