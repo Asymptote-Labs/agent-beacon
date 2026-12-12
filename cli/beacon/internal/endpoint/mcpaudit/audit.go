@@ -68,6 +68,19 @@ type Server struct {
 type Coverage struct {
 	SkippedLogRecords int `json:"skipped_log_records"`
 	IncompleteConfigs int `json:"incomplete_configs"`
+	// incompleteAgents names the configuration owners whose MCP-capable files
+	// could not be read in full. Only their servers lose unused candidates.
+	incompleteAgents map[string]bool
+}
+
+// ConfigIncomplete records that a file of runtime that can define MCP servers
+// could not be read or parsed in full, so its servers cannot be called unused.
+func (c *Coverage) ConfigIncomplete(runtime string) {
+	c.IncompleteConfigs++
+	if c.incompleteAgents == nil {
+		c.incompleteAgents = make(map[string]bool)
+	}
+	c.incompleteAgents[configAgent(agentName(runtime))] = true
 }
 
 type Report struct {
@@ -120,6 +133,10 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 	report := Report{Since: since.UTC(), Until: until.UTC(), UsageScope: "local log across projects", ToolCoverage: "observed_only", Servers: []Server{}, OutsideConfig: []Server{}}
 	rows := map[serverKey]*Server{}
 	configured := map[string][]string{}
+	// byCanonical maps a server name as a tool name spells it to the configured
+	// names that spell that way. Two configured names that collapse to one
+	// spelling cannot be told apart by activity, so neither can be attributed.
+	byCanonical := map[serverKey][]string{}
 	for _, entry := range config {
 		key := serverKey{configAgent(agentName(entry.Runtime)), normalize(entry.ServerName)}
 		if key.agent == "" || key.name == "" {
@@ -139,7 +156,11 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 		}
 		if rows[key] == nil {
 			rows[key] = &Server{Agent: key.agent, Name: key.name, tools: map[string]*Stats{}}
-			configured[key.agent] = append(configured[key.agent], key.name)
+			canonical := serverKey{key.agent, canonicalServer(key.name)}
+			if len(byCanonical[canonical]) == 0 {
+				configured[key.agent] = append(configured[key.agent], canonical.name)
+			}
+			byCanonical[canonical] = append(byCanonical[canonical], key.name)
 		}
 		rows[key].Locations = append(rows[key].Locations, locations...)
 	}
@@ -167,17 +188,27 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 		if found.server == "" || len(obs.conflictingTargets) > 0 {
 			report.UnattributedActivity++
 			for name := range obs.possible {
-				uncertain[serverKey{agent, name}] = true
+				uncertain[serverKey{agent, canonicalServer(name)}] = true
 			}
 			if found.server != "" {
-				uncertain[serverKey{agent, found.server}] = true
+				uncertain[serverKey{agent, canonicalServer(found.server)}] = true
 			}
 			for t := range obs.conflictingTargets {
-				uncertain[serverKey{agent, t.server}] = true
+				uncertain[serverKey{agent, canonicalServer(t.server)}] = true
 			}
 			return
 		}
-		key := serverKey{agent, found.server}
+		canonical := serverKey{agent, canonicalServer(found.server)}
+		key := canonical
+		switch names := byCanonical[canonical]; len(names) {
+		case 0:
+		case 1:
+			key.name = names[0]
+		default:
+			report.UnattributedActivity++
+			uncertain[canonical] = true
+			return
+		}
 		row := rows[key]
 		if row == nil {
 			row = &Server{Agent: agent, Name: found.server, tools: map[string]*Stats{}}
@@ -237,10 +268,14 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			if !inWindow(at) {
 				return nil
 			}
-			row := rows[serverKey{configOwner, normalize(mcp.Server)}]
 			// Require explicit attribution. Some producers emit only an opaque
 			// route name, which cannot be joined reliably to inventory.
-			if row == nil || len(row.Locations) == 0 || !validCatalogLabel(mcp.Tool) {
+			names := byCanonical[serverKey{configOwner, canonicalServer(mcp.Server)}]
+			if len(names) != 1 || !validCatalogLabel(mcp.Tool) {
+				return nil
+			}
+			row := rows[serverKey{configOwner, names[0]}]
+			if row == nil || len(row.Locations) == 0 {
 				return nil
 			}
 			records++
@@ -301,7 +336,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			}
 		}
 		if key.id == "" {
-			apply(agent, obs, action == "tool.invoked" || action == "mcp.tool_invoked")
+			apply(agent, obs, countsUnkeyedCall(action, event.Harness.CollectionMethod))
 		} else {
 			calls[key] = obs
 		}
@@ -324,9 +359,10 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			}
 			continue
 		}
+		canonical := serverKey{key.agent, canonicalServer(key.name)}
 		evidence := usageEvidence{
-			uncertain:  uncertain[key],
-			incomplete: coverage.SkippedLogRecords > 0 || coverage.IncompleteConfigs > 0,
+			uncertain:  uncertain[canonical] || len(byCanonical[canonical]) > 1,
+			incomplete: coverage.SkippedLogRecords > 0 || coverage.incompleteAgents[key.agent],
 			telemetry:  telemetry[key.agent],
 		}
 		row.Status = evidence.status(row.LastUsed != nil)
@@ -373,6 +409,35 @@ func (o *observation) observeTarget(t target) {
 }
 
 func normalize(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
+
+// canonicalServer spells a server name as runtimes write it into a tool name:
+// Claude Code replaces every character outside [a-zA-Z0-9_-] with "_" in
+// mcp__<server>__<tool>, so a configured "my.server" is called as "my_server".
+func canonicalServer(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, normalize(name))
+}
+
+// countsUnkeyedCall decides which record of a call without an id counts it.
+// Hook runtimes announce an MCP call before it runs (tool.invoked) and record it
+// again afterwards (mcp.tool_invoked, or tool.failed), so only the record after
+// the call counts there; a producer that writes one record per call counts it.
+func countsUnkeyedCall(action, collectionMethod string) bool {
+	hook := collectionMethod == asymptoteobserve.CollectionMethodHook
+	switch action {
+	case "mcp.tool_invoked":
+		return true
+	case "tool.invoked":
+		return !hook
+	case "tool.failed", "tool.completed":
+		return hook
+	}
+	return false
+}
 func agentName(value string) string { return asymptoteobserve.NormalizeHarnessName(normalize(value)) }
 
 // configAgent maps only surfaces known to share an inventory configuration.
@@ -412,7 +477,7 @@ func recordedToolName(e schema.Event) string {
 func qualifiedMCPName(raw string) target {
 	if qualified, ok := strings.CutPrefix(normalize(raw), "mcp__"); ok {
 		if server, tool, ok := strings.Cut(qualified, "__"); ok && server != "" && tool != "" {
-			return target{server, tool}
+			return target{canonicalServer(server), tool}
 		}
 	}
 	return target{}
@@ -420,6 +485,9 @@ func qualifiedMCPName(raw string) target {
 
 func resolve(agent string, mcp *schema.MCPInfo, toolName string, configured []string) (target, []string) {
 	server, tool := normalize(mcp.Server), normalize(mcp.Tool)
+	if server != "" {
+		server = canonicalServer(server)
+	}
 	raw := tool
 	if name := normalize(toolName); strings.HasPrefix(name, "mcp_") {
 		raw = name

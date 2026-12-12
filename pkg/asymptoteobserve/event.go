@@ -377,9 +377,11 @@ type MCPInfo struct {
 	Resource *MCPResourceInfo `json:"resource,omitempty"`
 	Session  *MCPSessionInfo  `json:"session,omitempty"`
 	// DurationMS is an explicit tool-call measurement, when the producer has one.
-	DurationMS *int64 `json:"duration_ms,omitempty"`
+	// It and Success are for reports such as `beacon mcp audit`, not rules: no spec
+	// version declares them, so they stay out of CEL (`cel:"-"`).
+	DurationMS *int64 `json:"duration_ms,omitempty" cel:"-"`
 	// Success is the result producer's explicit outcome, if reported.
-	Success *bool `json:"success,omitempty"`
+	Success *bool `json:"success,omitempty" cel:"-"`
 }
 
 type ApprovalInfo struct {

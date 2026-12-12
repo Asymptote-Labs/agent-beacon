@@ -31,9 +31,11 @@ func (o *callOutcome) observe(event schema.Event, agent string, at time.Time) {
 		failed = failed || !*event.MCP.Success
 		succeeded = *event.MCP.Success
 	} else if action == "tool.completed" || action == "mcp.tool_invoked" {
-		hasResult, resultFailed := recordedToolResult(event.GenAI)
+		// A text result (Codex's rollout output, for one) says nothing about the
+		// outcome; only a structured MCP result does.
+		structured, resultFailed := recordedToolResult(event.GenAI)
 		failed = failed || resultFailed
-		succeeded = !failed && (action == "tool.completed" || hasResult)
+		succeeded = !failed && (action == "tool.completed" || structured)
 	}
 	o.failed = o.failed || failed
 	o.succeeded = o.succeeded || succeeded
@@ -68,7 +70,7 @@ func (o callOutcome) resolve() outcome {
 	}
 }
 
-func recordedToolResult(genAI *schema.GenAIInfo) (present, failed bool) {
+func recordedToolResult(genAI *schema.GenAIInfo) (structured, failed bool) {
 	if genAI == nil || genAI.Tool == nil || genAI.Tool.Call == nil || genAI.Tool.Call.Result == nil {
 		return false, false
 	}
@@ -78,5 +80,5 @@ func recordedToolResult(genAI *schema.GenAIInfo) (present, failed bool) {
 		isError, _ := object["isError"].(bool)
 		return true, isError
 	}
-	return true, false
+	return false, false
 }

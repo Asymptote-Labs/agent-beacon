@@ -57,12 +57,14 @@ func newMCPAuditCmd() *cobra.Command {
 			config := inventory.Scan(inventory.Options{WorkingDir: cwd, MCPOnly: true})
 			var coverage mcpaudit.Coverage
 			for _, file := range config.Configs {
-				if file.ParserMode == "metadata_only" {
+				// Only a file that can define MCP servers withholds unused
+				// candidates, and only for its own runtime's servers.
+				if file.ParserMode == "metadata_only" || (file.ConfigKind != inventory.KindNativeConfig && file.ConfigKind != inventory.KindManagedConfig) {
 					continue
 				}
 				switch file.ParserStatus {
 				case inventory.StatusUnreadable, inventory.StatusParseFailed, inventory.StatusPartial, inventory.StatusUnsupported:
-					coverage.IncompleteConfigs++
+					coverage.ConfigIncomplete(file.Runtime)
 				}
 			}
 			report, err := mcpaudit.ScanWithCoverage(config.MCPServers, cwd, since, now, func(fn func(schema.Event) error) error {

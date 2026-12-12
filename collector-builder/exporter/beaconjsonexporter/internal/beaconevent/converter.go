@@ -784,6 +784,7 @@ func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
 	input := JSONMapAttr(attrs, "tool_input")
 	params := JSONMapAttr(attrs, "tool_parameters")
 	mcpServer, mcpTool := normalizeClaudeMCPTool(event, params)
+	mcpOutcomeFromAttrs(event.MCP, attrs)
 
 	switch strings.ToLower(toolName) {
 	// PowerShell alongside Bash, because they are the same signal under different names.
@@ -1642,7 +1643,23 @@ func MCPFromAttrs(attrs map[string]interface{}) *MCPInfo {
 	if session != "" {
 		out.Session = &MCPSessionInfo{ID: session}
 	}
+	mcpOutcomeFromAttrs(out, attrs)
 	return out
+}
+
+// mcpOutcomeFromAttrs copies a tool call's reported outcome and duration onto its MCP block, as
+// Claude Code's tool_result and Gemini CLI's tool_call records carry them. Absent attributes leave
+// the fields unset: an outcome is never inferred.
+func mcpOutcomeFromAttrs(mcp *MCPInfo, attrs map[string]interface{}) {
+	if mcp == nil {
+		return
+	}
+	if success, ok := BoolAttr(attrs, "success"); ok && mcp.Success == nil {
+		mcp.Success = &success
+	}
+	if duration, ok := Int64Attr(attrs, "duration_ms"); ok && duration >= 0 && mcp.DurationMS == nil {
+		mcp.DurationMS = &duration
+	}
 }
 
 type standardContext struct {

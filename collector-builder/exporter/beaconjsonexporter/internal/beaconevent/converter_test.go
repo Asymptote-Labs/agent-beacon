@@ -1350,6 +1350,38 @@ func TestClaudeMCPToolResultDerivesServerAndTool(t *testing.T) {
 	}
 }
 
+func TestClaudeMCPToolResultKeepsReportedOutcomeAndDuration(t *testing.T) {
+	for _, tc := range []struct {
+		success string
+		want    bool
+	}{{"true", true}, {"false", false}} {
+		record := plog.NewLogRecord()
+		record.Body().SetStr("claude_code.tool_result")
+		attrs := record.Attributes()
+		attrs.PutStr("service.name", "claude-code")
+		attrs.PutStr("event.name", "tool_result")
+		attrs.PutStr("tool_name", "mcp__notion__create_page")
+		attrs.PutStr("success", tc.success)
+		attrs.PutStr("duration_ms", "94")
+
+		event := NewConverter(Options{}).EventFromLog(nil, record)
+		if event.MCP == nil || event.MCP.Success == nil || *event.MCP.Success != tc.want || event.MCP.DurationMS == nil || *event.MCP.DurationMS != 94 {
+			t.Fatalf("success=%s: mcp = %#v, want the reported outcome and duration", tc.success, event.MCP)
+		}
+	}
+
+	record := plog.NewLogRecord()
+	record.Body().SetStr("claude_code.tool_result")
+	attrs := record.Attributes()
+	attrs.PutStr("service.name", "claude-code")
+	attrs.PutStr("event.name", "tool_result")
+	attrs.PutStr("tool_name", "mcp__notion__create_page")
+	event := NewConverter(Options{}).EventFromLog(nil, record)
+	if event.MCP == nil || event.MCP.Success != nil || event.MCP.DurationMS != nil {
+		t.Fatalf("mcp = %#v, want no outcome or duration when none is reported", event.MCP)
+	}
+}
+
 // Codex names its calls call_id rather than tool_use_id. Both are read from one
 // shared alias list, so a runtime cannot be supported on one capture path and
 // invisible on the other.
