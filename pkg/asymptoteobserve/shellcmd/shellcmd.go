@@ -58,6 +58,9 @@ type Redirect struct {
 	// Body is a here-document's text as written, expansions included, without the line that
 	// ends it.
 	Body string
+	// input is the text the here-document puts on standard input: Body, less the backslashes
+	// the shell removes from its literal text when the delimiter is not quoted.
+	input string
 }
 
 // redirKind is what a redirection does, by its operator.
@@ -667,8 +670,75 @@ func (p *parser) redirect(r *syntax.Redirect) Redirect {
 	}
 	if r.Hdoc != nil {
 		out.Body = hereBody(p.raw(r.Hdoc), out.Target.Unquoted, r.Op == syntax.DashHdoc)
+		out.input = out.Body
+		if r.Word == nil || !quotedDelimiter(r.Word) { // a quoted delimiter leaves the body literal
+			out.input = hereInput(r.Hdoc, out.Body)
+		}
 	}
 	return out
+}
+
+// quotedDelimiter reports whether a here-document's delimiter is quoted, which leaves the body
+// as written. As in bash, quoting any of the word counts: a backslash, '..', "..", $'..' or
+// $"..", around all of it or a part (`E$'O'F`). The word's unquoted text cannot tell, as it
+// keeps a $'..' part as written.
+func quotedDelimiter(word *syntax.Word) bool {
+	for _, part := range word.Parts {
+		switch part := part.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		case *syntax.Lit:
+			if strings.IndexByte(part.Value, '\\') >= 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hereInput returns the body of an unquoted here-document as the shell puts it on standard
+// input. Outside its substitutions a backslash quotes only $, ` and \, and one before a newline
+// joins the lines (`\$HOME` is $HOME, `\"` stays); the substitutions keep their source, and so
+// do the backslashes right before them.
+func hereInput(hdoc *syntax.Word, body string) string {
+	var b strings.Builder
+	// unescape writes text without the backslashes the shell removes. Before a substitution the
+	// run of backslashes the result ends with is doubled: the shell that reads the script expands
+	// the substitution, and a backslash left alone before it would quote its $ or ` instead
+	// (`echo \\$(date)` prints a backslash and the date; `echo \$(date)` does not parse). The run
+	// is counted after unescaping, so a backslash-newline inside it (`\\\` at a line's end, then
+	// `$(...)`) cannot leave an odd count.
+	unescape := func(text string, beforeSubstitution bool) {
+		var out strings.Builder
+		for i := 0; i < len(text); i++ {
+			if text[i] == '\\' && i+1 < len(text) && strings.IndexByte("$`\\\n", text[i+1]) >= 0 {
+				if i++; text[i] == '\n' {
+					continue
+				}
+			}
+			out.WriteByte(text[i])
+		}
+		written := out.String()
+		b.WriteString(written)
+		if beforeSubstitution {
+			b.WriteString(written[len(strings.TrimRight(written, `\`)):])
+		}
+	}
+	start, at := int(hdoc.Pos().Offset()), 0
+	for _, part := range hdoc.Parts {
+		if _, ok := part.(*syntax.Lit); ok {
+			continue
+		}
+		from, to := int(part.Pos().Offset())-start, int(part.End().Offset())-start
+		if from < at || from > to || to > len(body) {
+			continue
+		}
+		unescape(body[at:from], true)
+		b.WriteString(body[from:to])
+		at = to
+	}
+	unescape(body[at:], false)
+	return b.String()
 }
 
 // hereBody returns a here-document's text without the delimiter line that ends it, which the

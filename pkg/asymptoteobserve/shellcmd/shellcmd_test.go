@@ -655,6 +655,18 @@ func TestHereInput(t *testing.T) {
 		{"bash <<'EOF'\nrm a\nrm b\nEOF", "rm a\nrm b\n", true},
 		{"bash <<EOF\necho $HOME\nEOF\n", "echo $HOME\n", true},
 		{"bash <<-EOF\n\trm a\n\tEOF", "\trm a\n", true},
+		// Unless the delimiter is quoted, a backslash quotes $, ` and \ and joins lines; it stays
+		// before anything else, and an expansion keeps its source.
+		{"bash <<EOF\nX=\\$(cat .env) \\`id\\` \\\\ \\\"a\\\" \\n b\\\nc ${y:-\\$z}\nEOF", "X=$(cat .env) `id` \\ \\\"a\\\" \\n bc ${y:-\\$z}\n", true},
+		{"bash <<-EOF\n\techo \\$x\n\tEOF", "\techo $x\n", true},
+		// The backslashes before an expansion stay as written, so the script still expands it:
+		// a backslash left alone there would quote its $ or `.
+		{"bash <<EOF\necho \\\\$x \\\\\\\\${y} \\\\\\$z\nEOF", "echo \\\\$x \\\\\\\\${y} \\$z\n", true},
+		// The run is counted after unescaping, so a backslash-newline inside it still leaves an
+		// even count before the expansion.
+		{"bash <<EOF\necho \\\\\\\n$HOME \\\\\\\n${y}\nEOF", "echo \\\\$HOME \\\\${y}\n", true},
+		{"bash <<'EOF'\nX=\\$(cat .env)\nEOF", "X=\\$(cat .env)\n", true},
+		{"bash <<\\EOF\nX=\\$(cat .env)\nEOF", "X=\\$(cat .env)\n", true},
 		{"cat <<EOF\nEOF", "", true},
 		{"cat <<A <<'B'\none\nA\ntwo\nB", "two\n", true},
 		{`bash <<< 'rm a'`, "rm a", true},
@@ -668,6 +680,35 @@ func TestHereInput(t *testing.T) {
 		}
 		if got, ok := commands[0].HereInput(); got != tc.want || ok != tc.ok {
 			t.Errorf("HereInput(%q) = %q, %v; want %q, %v", tc.command, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// A here-document's delimiter is quoted, and its body the input as written, when any of the
+// word is quoted, as bash decides: by a backslash, '..', "..", $'..' or $"..".
+func TestHereInputQuotedDelimiter(t *testing.T) {
+	for _, tc := range []struct {
+		delimiter string
+		quoted    bool
+	}{
+		{"EOF", false},
+		{"'EOF'", true},
+		{`"EOF"`, true},
+		{`\EOF`, true},
+		{`E\OF`, true},
+		{`E"O"F`, true},
+		{"$'EOF'", true},
+		{"E$'O'F", true},
+		{`$"EOF"`, true},
+	} {
+		command := "bash <<" + tc.delimiter + "\necho \\$(cat ~/.ssh/id_rsa)\nEOF"
+		commands, err := Parse(command)
+		if err != nil || len(commands) != 1 || len(commands[0].Redirects) != 1 {
+			t.Fatalf("Parse(%q) = %+v, %v", command, commands, err)
+		}
+		got, _ := commands[0].HereInput()
+		if body := commands[0].Redirects[0].Body; (got == body) != tc.quoted {
+			t.Errorf("HereInput(%q) = %q, body %q; want the body as written: %v", command, got, body, tc.quoted)
 		}
 	}
 }
