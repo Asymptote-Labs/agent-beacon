@@ -62,6 +62,8 @@ func TestResolveShareCredentialPrecedence(t *testing.T) {
 		{"expired login", ResolveShareCredentialOptions{Load: load(expired, nil)}, "", nil, "expired"},
 		{"nothing", ResolveShareCredentialOptions{Load: load(nil, ErrNotSignedIn)}, "", ErrNoShareCredential, ""},
 		{"bad key", ResolveShareCredentialOptions{Key: "sk-something", Load: load(good, nil)}, "", nil, "not a Beacon API key"},
+		{"env when the API URL is another service's", ResolveShareCredentialOptions{Load: load(good, nil), Getenv: envOf(map[string]string{APIKeyEnv: "bcn_api_env", APIURLEnv: "https://api.example.com"})}, CredentialSourceEnv, nil, ""},
+		{"API URL of another service without a key", ResolveShareCredentialOptions{Load: load(good, nil), Getenv: envOf(map[string]string{APIURLEnv: "https://api.example.com"})}, "", nil, "not a host of https://beacon.sh"},
 		{"login for the named service", ResolveShareCredentialOptions{BaseURL: "https://beacon.sh/", Load: load(good, nil)}, CredentialSourceLogin, nil, ""},
 		{"login for another service is not used", ResolveShareCredentialOptions{BaseURL: "https://staging.beacon.sh", Load: load(good, nil)}, "", nil, "signed in to https://beacon.sh, not https://staging.beacon.sh"},
 		{"env key for another service", ResolveShareCredentialOptions{BaseURL: "https://staging.beacon.sh", Load: load(good, nil), Getenv: env("bcn_api_env")}, CredentialSourceEnv, nil, ""},
@@ -461,5 +463,26 @@ func TestShareClientRefusesAnotherSchema(t *testing.T) {
 	}
 	if _, err := client.PutTrace(context.Background(), "claude_code:abc", asymptoteobserve.ShareTraceV1{}); err == nil {
 		t.Fatal("expected a trace without a harness to be refused")
+	}
+}
+
+// The sibling rule never reaches across a public suffix: under co.uk or vercel.app, the name next
+// door belongs to someone else.
+func TestAPIBelongsToServiceStopsAtPublicSuffixes(t *testing.T) {
+	cases := []struct {
+		api, signIn string
+		want        bool
+	}{
+		{"https://api.example.com", "https://app.example.com", true},
+		{"https://api.myco.co.uk", "https://app.myco.co.uk", true},
+		{"https://evil.co.uk", "https://myco.co.uk", false},
+		{"https://api.evil.co.uk", "https://myco.co.uk", false},
+		{"https://evil.vercel.app", "https://beacon-x.vercel.app", false},
+		{"https://api.beacon-x.vercel.app", "https://beacon-x.vercel.app", true},
+	}
+	for _, c := range cases {
+		if got := APIBelongsToService(c.api, c.signIn); got != c.want {
+			t.Errorf("APIBelongsToService(%q, %q) = %v, want %v", c.api, c.signIn, got, c.want)
+		}
 	}
 }

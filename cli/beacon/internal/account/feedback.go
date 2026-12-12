@@ -66,6 +66,7 @@ const (
 	AnonymousExpired   = "the Beacon sign-in has expired"
 	AnonymousNoScope   = "this Beacon sign-in cannot sign reports"
 	AnonymousOtherHost = "the Beacon sign-in is for another service"
+	AnonymousAPIURL    = "BEACON_API_URL names a host outside the sign-in's service"
 	AnonymousUnread    = "the Beacon sign-in could not be read"
 )
 
@@ -141,7 +142,7 @@ func ResolveFeedbackSender(opts ResolveFeedbackSenderOptions) (FeedbackSender, e
 	case !APIBelongsToService(sender.APIBase, session.BaseURL):
 		// BEACON_API_URL points at a host of another service: the report still goes there, but
 		// the sign-in does not.
-		sender.Anonymous = AnonymousOtherHost
+		sender.Anonymous = AnonymousAPIURL
 	default:
 		sender.Token, sender.User = session.AccessToken, session.User
 	}
