@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -22,7 +23,7 @@ import (
 
 const (
 	storeFile          = "memory.db"
-	storeSchemaVersion = 2
+	storeSchemaVersion = 3
 
 	// MatchAny ranks memory by terms found anywhere in its searchable fields. MatchAll preserves
 	// the legacy behavior in which every whitespace-delimited term must be a substring.
@@ -242,10 +243,11 @@ func ensureSchemaTransaction(db schemaDB) error {
 			updated_at TEXT NOT NULL,
 			superseded_by TEXT,
 			retired_at TEXT,
-			memory_json TEXT NOT NULL
+			memory_json TEXT NOT NULL,
+			lineage_id TEXT,
+			version INTEGER NOT NULL DEFAULT 1
 		)`,
 		`CREATE INDEX IF NOT EXISTS memories_by_project_updated ON memories (project_id, updated_at DESC)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_candidate ON memories (candidate_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -257,6 +259,39 @@ func ensureSchemaTransaction(db schemaDB) error {
 	// migration (column added but version not recorded) can still complete safely.
 	if version < 2 {
 		if err := addColumnIfMissing(db, "memories", "retired_at", "TEXT"); err != nil {
+			return err
+		}
+	}
+	// Schema 3 added memory versions: lineage_id and version, which a store created before it
+	// lacks. An edited memory keeps its candidate, so a candidate now names one memory per version
+	// rather than one memory, and the unique index on candidate_id gives way to one on
+	// (candidate_id, version). A memory written before versions is version 1 of a lineage named
+	// by its own ID. Each step tolerates another process having done it already.
+	if version < 3 {
+		if err := addColumnIfMissing(db, "memories", "lineage_id", "TEXT"); err != nil {
+			return err
+		}
+		if err := addColumnIfMissing(db, "memories", "version", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+	}
+	// The backfill and the index drop run on every open, not only below schema 3: a schema-2 beacon
+	// that read the version before this upgrade recorded 3 can still create memories_by_candidate
+	// again, or insert a memory without a lineage, after these steps ran. Both are no-ops on a
+	// store that needs neither.
+	for _, stmt := range []string{
+		`UPDATE memories SET lineage_id = id WHERE lineage_id IS NULL OR lineage_id = ''`,
+		`DROP INDEX IF EXISTS memories_by_candidate`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_candidate_version ON memories (candidate_id, version)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_lineage_version ON memories (lineage_id, version)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
 			return err
 		}
 	}
@@ -825,16 +860,17 @@ func putMemory(db recordDB, m asymptoteobserve.LearningMemoryV1) error {
 	if m.ID == "" {
 		m.ID = MemoryID(m)
 	}
+	lineageID, version := asymptoteobserve.LearningMemoryLineage(m)
 	data, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, retired_at, memory_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, retired_at, memory_json, lineage_id, version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET candidate_id = excluded.candidate_id, project_id = excluded.project_id,
 		kind = excluded.kind, title = excluded.title, updated_at = excluded.updated_at,
 		superseded_by = excluded.superseded_by, retired_at = excluded.retired_at, memory_json = excluded.memory_json`,
-		m.ID, m.CandidateID, m.Project.ID, m.Kind, m.Title, m.CreatedAt, m.UpdatedAt, m.SupersededBy, m.RetiredAt, string(data))
+		m.ID, m.CandidateID, m.Project.ID, m.Kind, m.Title, m.CreatedAt, m.UpdatedAt, m.SupersededBy, m.RetiredAt, string(data), lineageID, version)
 	return err
 }
 
@@ -1201,6 +1237,56 @@ func getMemory(db recordDB, id string) (asymptoteobserve.LearningMemoryV1, bool,
 	}
 	var value asymptoteobserve.LearningMemoryV1
 	return value, true, json.Unmarshal([]byte(raw), &value)
+}
+
+// MemoryHistory returns every version of the memory id belongs to, oldest first. id may name
+// any version. found is false when no memory has that ID.
+func (s *Store) MemoryHistory(id string) (versions []asymptoteobserve.LearningMemoryV1, found bool, err error) {
+	db, ok, err := s.readDB()
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	defer db.Close()
+	memory, ok, err := getMemory(db, id)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	// Readers never migrate the store: one an older beacon last wrote may lack the version
+	// columns, and then holds no edits, so the memory is its own history.
+	if versioned, err := hasColumn(db, "memories", "lineage_id"); err != nil || !versioned {
+		return []asymptoteobserve.LearningMemoryV1{memory}, true, err
+	}
+	lineageID, _ := asymptoteobserve.LearningMemoryLineage(memory)
+	// Version 1 of a lineage is named by the lineage's ID; an older beacon writing after the
+	// migration may have left its lineage_id empty until the next write backfills it.
+	rows, err := db.Query(`SELECT memory_json FROM memories WHERE lineage_id = ? OR id = ? ORDER BY version ASC, created_at ASC, id ASC`, lineageID, lineageID)
+	if err != nil {
+		return nil, true, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, true, err
+		}
+		var value asymptoteobserve.LearningMemoryV1
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			return nil, true, err
+		}
+		versions = append(versions, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, true, err
+	}
+	if len(versions) == 0 {
+		versions = []asymptoteobserve.LearningMemoryV1{memory}
+	}
+	return versions, true, nil
+}
+
+// MemoryVersionID names version n of a lineage. Version 1 keeps the ID approval gave it.
+func MemoryVersionID(lineageID string, version int) string {
+	return idFor("memory", lineageID, "version", strconv.Itoa(version))
 }
 
 func (s *Store) getJSON(query, id string, dest *string) (bool, error) {
