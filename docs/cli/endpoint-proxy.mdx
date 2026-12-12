@@ -5,7 +5,7 @@ description: "Turn beacon-netd, Beacon's network proxy for AI chat apps such as 
 
 ## Proxy command
 
-Use `beacon endpoint proxy` to run `beacon-netd`, which records chats in AI chat apps on a Mac or a Windows PC from the apps' own traffic: Claude and ChatGPT in their desktop apps and on the web, and, when named with `--apps`, Granola, Perplexity and Gemini. See [Network proxy](/runtimes/network-proxy) for how it works, [Set up the network proxy](/runtimes/network-proxy-setup) for a walkthrough, and [Supported AI apps](/runtimes/ai-apps) for each app. macOS and Windows (x64, from the MSI), system installs only; Linux is not supported.
+Use `beacon endpoint proxy` to run `beacon-netd`, which records chats in AI chat apps on a Mac or a Windows PC from the apps' own traffic: Claude and ChatGPT in their desktop apps and on the web, and, when named with `--apps`, Granola, Perplexity, Gemini and Grok. See [Network proxy](/runtimes/network-proxy) for how it works, [Set up the network proxy](/runtimes/network-proxy-setup) for a walkthrough, and [Supported AI apps](/runtimes/ai-apps) for each app. macOS and Windows (x64, from the MSI), system installs only; Linux is not supported.
 
 On Windows, run the commands that change something (`enable`, `disable`) from an elevated shell, without `sudo`.
 
@@ -30,7 +30,7 @@ It lists the apps it will record and the hosts it will decrypt, explains what it
 ```bash
 sudo beacon endpoint proxy enable --system --apps claude
 sudo beacon endpoint proxy enable --system --apps claude,chatgpt,granola
-sudo beacon endpoint proxy enable --system --apps claude,chatgpt,perplexity,gemini
+sudo beacon endpoint proxy enable --system --apps claude,chatgpt,perplexity,gemini,grok
 ```
 
 Quit and reopen the apps and your browsers afterwards.

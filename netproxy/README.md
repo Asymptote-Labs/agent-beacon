@@ -57,9 +57,11 @@ stdout.
   does. gemini.google.com streams answers over a WebChannel on `geminiweb-pa.clients6.google.com`
   whose messages are base64 protobuf, paired with the prompt from a separate uplink request by the
   channel's session and the account; `adapter/gemini` reads them, and the older StreamGenerate
-  call, in Google's length-prefixed frames. `adapter/stream` decodes a compressed body (gzip,
-  deflate, brotli, zstd) on a goroutine of its own, behind a bounded queue, so the relay never
-  waits for it.
+  call, in Google's length-prefixed frames. grok.com sends a prompt as JSON (`message`) and the
+  answer as concatenated or newline-delimited JSON objects under `/rest/app-chat/...`;
+  `adapter/grok` reads them. Grok Bot.app's agent traffic uses Cursor hosts and is not decrypted.
+  `adapter/stream` decodes a compressed body (gzip, deflate, brotli, zstd) on a goroutine of its
+  own, behind a bounded queue, so the relay never waits for it.
 - **Events.** `emit/` writes `prompt.submitted`, `agent.reasoning`, `tool.invoked` (or
   `mcp.tool_invoked` with its `mcp` server and tool) and `agent.message`, shaped as the browser
   extension's chats are, with
@@ -94,6 +96,7 @@ stdout.
 | `adapter/granola/` | Granola's questions about a meeting, from stream.api.granola.ai traffic |
 | `adapter/perplexity/` | Perplexity questions and answers from www.perplexity.ai traffic |
 | `adapter/gemini/` | Gemini chats from gemini.google.com and its WebChannel's traffic |
+| `adapter/grok/` | Grok chats from grok.com traffic |
 | `adapter/stream/` | Content-Encoding decoding and server-sent events, off the relay |
 | `policy/` | Where a build could refuse a prompt; `AllowAll` here |
 | `emit/` | Beacon events for each turn, written as JSON lines |

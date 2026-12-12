@@ -49,6 +49,8 @@ const (
 	HarnessOpenCode        = "opencode"
 	HarnessPerplexityWeb   = "perplexity_web"
 	HarnessGeminiWeb       = "gemini_web"
+	HarnessGrokWeb         = "grok_web"
+	HarnessGrokDesktop     = "grok_desktop"
 	HarnessWarp            = "warp"
 	HarnessCrush           = "crush"
 	HarnessZedAgent        = "zed_agent"
@@ -172,6 +174,16 @@ var harnessRegistry = []Harness{
 		// substring would otherwise record it as the CLI.
 		Name: HarnessGeminiWeb, DisplayName: "Gemini", ChatApp: true,
 		exact: []string{"gemini-web", "gemini.google.com"},
+	},
+	{
+		// grok.com chat via beacon-netd (and the browser extension when it lands). Must precede
+		// Grok Build (`grok`) and must not share spellings with Grok Bot (`grok_bot`).
+		Name: HarnessGrokWeb, DisplayName: "Grok", ChatApp: true,
+		exact: []string{"grok-web", "grok.com", "www.grok.com"},
+	},
+	{
+		Name: HarnessGrokDesktop, DisplayName: "Grok Desktop", ChatApp: true,
+		exact: []string{"grok-desktop", "grok desktop"},
 	},
 	{
 		// Every remaining spelling that mentions Claude is Claude Code: claude_code, claude-code,
