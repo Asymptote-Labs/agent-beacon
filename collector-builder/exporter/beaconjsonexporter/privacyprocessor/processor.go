@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"go.opentelemetry.io/collector/component"
@@ -115,8 +117,8 @@ func (r redactor) limitMap(input map[string]interface{}) map[string]interface{} 
 }
 
 // limitJSON is value, held under key, sanitized as a JSON document when it is an object or array
-// longer than the limit: every leaf redacted and cut (under key, so a field named for a
-// credential is still one), then encoded again. ok is false for any other string, and for one
+// longer than the limit: every object key redacted (redactKeys), every leaf redacted and cut
+// (under key, so a field named for a credential is still one), then encoded again. ok is false for any other string, and for one
 // held under a key named for a credential, which SanitizeMap redacts whole.
 func (r redactor) limitJSON(key, value string) (string, bool) {
 	trimmed := bytes.TrimSpace([]byte(value))
@@ -135,10 +137,42 @@ func (r redactor) limitJSON(key, value string) (string, bool) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
 	encoder.SetEscapeHTML(false)
-	if encoder.Encode(asymptoteobserve.SanitizeMap(map[string]interface{}{key: doc}, r.privacy)[key]) != nil {
+	if encoder.Encode(asymptoteobserve.SanitizeMap(map[string]interface{}{key: redactKeys(doc)}, r.privacy)[key]) != nil {
 		return "", false
 	}
 	return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), true
+}
+
+// redactKeys redacts every object key in doc, at every depth. SanitizeMap cleans only values, and
+// RedactString over the document's text, which limitJSON replaces, also redacted a secret written
+// as a key. Two keys that redact to the same text are both kept, the later ones numbered, so
+// nothing is dropped; map order is not stable, so which one is numbered is by sorted original key.
+func redactKeys(doc interface{}) interface{} {
+	switch typed := doc.(type) {
+	case map[string]interface{}:
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		out := make(map[string]interface{}, len(typed))
+		for _, key := range keys {
+			name := asymptoteobserve.RedactString(key)
+			for n := 2; ; n++ {
+				if _, taken := out[name]; !taken {
+					break
+				}
+				name = fmt.Sprintf("%s (%d)", asymptoteobserve.RedactString(key), n)
+			}
+			out[name] = redactKeys(typed[key])
+		}
+		return out
+	case []interface{}:
+		for i, item := range typed {
+			typed[i] = redactKeys(item)
+		}
+	}
+	return doc
 }
 
 func (r redactor) redactValue(value pcommon.Value) error {

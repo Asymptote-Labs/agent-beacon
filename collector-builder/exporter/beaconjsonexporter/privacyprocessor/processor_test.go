@@ -379,3 +379,57 @@ func TestStringLimitCutsEveryString(t *testing.T) {
 		t.Error("a negative string_limit was accepted")
 	}
 }
+
+// keyToken has a GitHub token's shape, which RedactString recognizes wherever it is written.
+var keyToken = "ghp_" + strings.Repeat("A1b2C3d4E5", 4)[:36]
+
+// A secret written as an object key of a JSON document cut leaf by leaf is redacted, as it was
+// when the document's text was redacted whole, at every depth.
+func TestStringLimitRedactsSecretsInJSONKeys(t *testing.T) {
+	const limit = 4096
+	big := strings.Repeat("p", 2*limit)
+	params, _ := json.Marshal(map[string]interface{}{
+		keyToken: "top",
+		"env":      map[string]interface{}{keyToken: big},
+		"list":     []interface{}{map[string]interface{}{keyToken: "x"}},
+	})
+	sink := new(consumertest.LogsSink)
+	lp, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), &Config{StringLimit: limit}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := plog.NewLogs()
+	record := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	record.Attributes().PutStr("tool_parameters", string(params))
+	record.Body().SetStr(string(params))
+	if err := lp.ConsumeLogs(context.Background(), logs); err != nil {
+		t.Fatal(err)
+	}
+	got := sink.AllLogs()[0].ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	attr, _ := got.Attributes().Get("tool_parameters")
+	for name, text := range map[string]string{"tool_parameters": attr.Str(), "body": got.Body().Str()} {
+		if strings.Contains(text, keyToken) {
+			t.Errorf("%s still holds the keyToken written as a key: %.200q", name, text)
+		}
+		var doc map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			t.Fatalf("%s is not JSON: %v", name, err)
+		}
+		if len(doc) != 3 {
+			t.Errorf("%s has %d keys, want 3: %v", name, len(doc), doc)
+		}
+	}
+}
+
+func TestRedactKeysKeepsKeysThatCollide(t *testing.T) {
+	other := "ghp_" + strings.Repeat("Z9y8X7w6V5", 4)[:36]
+	doc := redactKeys(map[string]interface{}{keyToken: 1, other: 2}).(map[string]interface{})
+	if _, ok := doc["ghp_[REDACTED] (2)"]; len(doc) != 2 || !ok {
+		t.Fatalf("redacted keys %v, want both kept", doc)
+	}
+	for key := range doc {
+		if strings.Contains(key, keyToken) || strings.Contains(key, other) {
+			t.Fatalf("key %q still holds the keyToken", key)
+		}
+	}
+}
