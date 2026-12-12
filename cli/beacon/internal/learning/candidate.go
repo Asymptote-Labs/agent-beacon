@@ -137,24 +137,11 @@ func ApproveCandidateWithEdits(store *Store, id, reason string, edits ApprovalEd
 	if !ok {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate not found: %s", id)
 	}
-	if candidate.State != asymptoteobserve.LearningCandidateStateCandidate {
-		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate %s is %s, not candidate", id, candidate.State)
-	}
 	now := nowString()
-	memory := asymptoteobserve.LearningMemoryV1{
-		SchemaVersion: asymptoteobserve.LearningSchemaVersion,
-		CandidateID:   candidate.ID,
-		Kind:          asymptoteobserve.FirstNonEmpty(kind, candidate.Kind),
-		Title:         asymptoteobserve.FirstNonEmpty(edits.Title, candidate.Title),
-		Body:          asymptoteobserve.FirstNonEmpty(edits.Body, candidate.Body),
-		Applicability: asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
-		Tags:          approvedTags(edits.Tags, candidate.Tags),
-		Project:       candidate.Project,
-		Evidence:      append([]asymptoteobserve.LearningEvidenceV1(nil), candidate.Evidence...),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+	memory, err := approvedMemory(candidate, edits, now)
+	if err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
 	}
-	memory.ID = MemoryID(memory)
 	candidate.State = asymptoteobserve.LearningCandidateStateApproved
 	candidate.MemoryID = memory.ID
 	candidate.ApprovedAt = now
@@ -169,6 +156,64 @@ func ApproveCandidateWithEdits(store *Store, id, reason string, edits ApprovalEd
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
 	}
 	return candidate, memory, nil
+}
+
+// PreviewApproval returns the memory ApproveCandidateWithEdits would store for the same
+// candidate and edits, without writing anything, so a person can read exactly what they are
+// approving. It refuses what approval refuses.
+func PreviewApproval(store *Store, id string, edits ApprovalEdits) (asymptoteobserve.LearningMemoryV1, error) {
+	kind := strings.TrimSpace(edits.Kind)
+	if kind != "" && !ValidMemoryKind(kind) {
+		return asymptoteobserve.LearningMemoryV1{}, unknownMemoryKind(kind)
+	}
+	candidate, ok, err := store.GetCandidate(id)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if !ok {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate not found: %s", id)
+	}
+	return approvedMemory(candidate, edits, nowString())
+}
+
+// approvedMemory builds the memory a candidate becomes with a reviewer's edits. The reviewed
+// fields must hold nothing a terminal hides (escape sequences, bidirectional overrides,
+// zero-width and tag characters): a person approves the memory from how it is shown, and the
+// same text later reaches every agent that recalls it or loads its skill. Evidence summaries are
+// trace titles, not reviewed text, so their hidden characters are removed instead.
+func approvedMemory(candidate asymptoteobserve.LearningCandidateV1, edits ApprovalEdits, now string) (asymptoteobserve.LearningMemoryV1, error) {
+	if candidate.State != asymptoteobserve.LearningCandidateStateCandidate {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate %s is %s, not candidate", candidate.ID, candidate.State)
+	}
+	memory := asymptoteobserve.LearningMemoryV1{
+		SchemaVersion: asymptoteobserve.LearningSchemaVersion,
+		CandidateID:   candidate.ID,
+		Kind:          asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Kind), candidate.Kind),
+		Title:         asymptoteobserve.FirstNonEmpty(edits.Title, candidate.Title),
+		Body:          normalizeLineEndings(asymptoteobserve.FirstNonEmpty(edits.Body, candidate.Body)),
+		Applicability: asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
+		Tags:          approvedTags(edits.Tags, candidate.Tags),
+		Project:       candidate.Project,
+		Evidence:      reviewedEvidence(candidate.Evidence),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := checkReviewedMemory(memory); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	memory.ID = MemoryID(memory)
+	return memory, nil
+}
+
+// reviewedEvidence copies evidence with the hidden characters removed from each summary. A
+// summary is a trace's title, which the session sets, so it is cleaned rather than refused; the
+// approval prompt shows it with the rest of the memory.
+func reviewedEvidence(evidence []asymptoteobserve.LearningEvidenceV1) []asymptoteobserve.LearningEvidenceV1 {
+	out := append([]asymptoteobserve.LearningEvidenceV1(nil), evidence...)
+	for i := range out {
+		out[i].Summary = stripHiddenText(out[i].Summary)
+	}
+	return out
 }
 
 // approvedTags uses the reviewer's tags when any were given, trimmed and without
@@ -378,33 +423,11 @@ func EditMemory(store *Store, id, reason string, edits ApprovalEdits) (asymptote
 	if !ok {
 		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory not found: %s", id)
 	}
-	if current.SupersededBy != "" {
-		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was superseded by %s: edit the latest version instead", current.ID, current.SupersededBy)
+	next, err := editedMemory(current, reason, edits, nowString())
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
 	}
-	if current.RetiredAt != "" {
-		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was retired and cannot be edited", current.ID)
-	}
-	lineageID, version := asymptoteobserve.LearningMemoryLineage(current)
-	now := nowString()
-	next := current
-	next.Kind = asymptoteobserve.FirstNonEmpty(kind, current.Kind)
-	next.Title = asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Title), current.Title)
-	next.Body = asymptoteobserve.FirstNonEmpty(edits.Body, current.Body)
-	next.Applicability = asymptoteobserve.FirstNonEmpty(edits.Applicability, current.Applicability)
-	next.Tags = approvedTags(edits.Tags, current.Tags)
-	next.Evidence = append([]asymptoteobserve.LearningEvidenceV1(nil), current.Evidence...)
-	if !memoryContentChanged(current, next) {
-		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("the edit does not change memory %s", current.ID)
-	}
-	next.LineageID = lineageID
-	next.Version = version + 1
-	next.PreviousVersionID = current.ID
-	next.EditReason = strings.TrimSpace(reason)
-	next.ID = MemoryVersionID(lineageID, next.Version)
-	next.SupersededBy = ""
-	next.CreatedAt = now
-	next.UpdatedAt = now
-	current.LineageID, current.Version = lineageID, version
+	current.LineageID, current.Version = asymptoteobserve.LearningMemoryLineage(current)
 	current.SupersededBy = next.ID
 	if err := putMemory(tx, current); err != nil {
 		return asymptoteobserve.LearningMemoryV1{}, err
@@ -415,6 +438,58 @@ func EditMemory(store *Store, id, reason string, edits ApprovalEdits) (asymptote
 	if err := tx.Commit(); err != nil {
 		return asymptoteobserve.LearningMemoryV1{}, err
 	}
+	return next, nil
+}
+
+// PreviewEdit returns the version EditMemory would write for the same memory and edits, without
+// writing anything, so a person can read exactly what they are approving. It refuses what
+// EditMemory refuses.
+func PreviewEdit(store *Store, id string, edits ApprovalEdits) (asymptoteobserve.LearningMemoryV1, error) {
+	kind := strings.TrimSpace(edits.Kind)
+	if kind != "" && !ValidMemoryKind(kind) {
+		return asymptoteobserve.LearningMemoryV1{}, unknownMemoryKind(kind)
+	}
+	current, ok, err := store.GetMemory(id)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if !ok {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory not found: %s", id)
+	}
+	return editedMemory(current, "", edits, nowString())
+}
+
+// editedMemory builds the next version of current with a reviewer's edits. Like an approval, its
+// text must hold nothing a terminal hides: an edit is how a memory's text changes after approval.
+func editedMemory(current asymptoteobserve.LearningMemoryV1, reason string, edits ApprovalEdits, now string) (asymptoteobserve.LearningMemoryV1, error) {
+	if current.SupersededBy != "" {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was superseded by %s: edit the latest version instead", current.ID, current.SupersededBy)
+	}
+	if current.RetiredAt != "" {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was retired and cannot be edited", current.ID)
+	}
+	lineageID, version := asymptoteobserve.LearningMemoryLineage(current)
+	next := current
+	next.Kind = asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Kind), current.Kind)
+	next.Title = asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Title), current.Title)
+	next.Body = normalizeLineEndings(asymptoteobserve.FirstNonEmpty(edits.Body, current.Body))
+	next.Applicability = asymptoteobserve.FirstNonEmpty(edits.Applicability, current.Applicability)
+	next.Tags = approvedTags(edits.Tags, current.Tags)
+	next.Evidence = reviewedEvidence(current.Evidence)
+	if !memoryContentChanged(current, next) {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("the edit does not change memory %s", current.ID)
+	}
+	if err := checkReviewedMemory(next); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	next.LineageID = lineageID
+	next.Version = version + 1
+	next.PreviousVersionID = current.ID
+	next.EditReason = strings.TrimSpace(reason)
+	next.ID = MemoryVersionID(lineageID, next.Version)
+	next.SupersededBy = ""
+	next.CreatedAt = now
+	next.UpdatedAt = now
 	return next, nil
 }
 

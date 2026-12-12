@@ -217,6 +217,7 @@ func TestMemoryApproveWithEditsThenListAndShow(t *testing.T) {
 	var approveOut bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&approveOut)
+	memoryOpts.yes = true
 	if err := runMemoryCandidatesApprove(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemoryCandidatesApprove returned error: %v", err)
 	}
@@ -540,6 +541,7 @@ func TestMemorySkillsPreviewAndInstallCommands(t *testing.T) {
 
 	var install bytes.Buffer
 	cmd.SetOut(&install)
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
 	}
@@ -608,6 +610,7 @@ func TestMemorySkillsListReadsAnExplicitProjectAsGiven(t *testing.T) {
 	}
 	cmd := &cobra.Command{}
 	cmd.SetOut(io.Discard)
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
 	}
@@ -639,6 +642,7 @@ func TestMemorySkillsListSupersededHintInstallsTheReplacement(t *testing.T) {
 	}
 	cmd := &cobra.Command{}
 	cmd.SetOut(io.Discard)
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
 	}
@@ -668,6 +672,7 @@ func TestMemorySkillsListSupersededHintInstallsTheReplacement(t *testing.T) {
 	}
 
 	memoryOpts.force = true
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{replacementCandidate.ID}); err != nil {
 		t.Fatalf("installing the replacement: %v", err)
 	}
@@ -709,6 +714,7 @@ func TestMemorySkillsListSaysToRemoveARetiredSkill(t *testing.T) {
 	}
 	cmd := &cobra.Command{}
 	cmd.SetOut(io.Discard)
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
 	}
@@ -934,6 +940,7 @@ func TestMemoryCandidatesCreateScopesToTraceRepository(t *testing.T) {
 	memoryOpts.reason = "reviewed"
 	var approved bytes.Buffer
 	cmd.SetOut(&approved)
+	memoryOpts.yes = true
 	if err := runMemoryCandidatesApprove(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemoryCandidatesApprove returned error: %v", err)
 	}
@@ -1000,6 +1007,7 @@ func resetMemoryOpts(t *testing.T) {
 		bodyFile     string
 		applies      string
 		tags         []string
+		yes          bool
 		history      bool
 		updates      string
 	}{userMode: true, limit: 25, page: 1, match: learning.MatchAny, costPerTrace: learning.DefaultCostPerTrace}
@@ -1591,6 +1599,7 @@ func TestMemoryEditThenShowHistory(t *testing.T) {
 
 	memoryOpts.title = "Sharper lesson"
 	memoryOpts.reason = "clearer title"
+	memoryOpts.yes = true
 	var editOut bytes.Buffer
 	editCmd := &cobra.Command{}
 	editCmd.SetOut(&editOut)
@@ -1716,6 +1725,7 @@ func TestMemoryCandidatesFlagLikelyUpdatesAndApproveAsUpdate(t *testing.T) {
 
 	memoryOpts.jsonOutput = false
 	memoryOpts.updates = "memory_old"
+	memoryOpts.yes = true
 	var approveOut bytes.Buffer
 	approveCmd := &cobra.Command{}
 	approveCmd.SetOut(&approveOut)

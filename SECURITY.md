@@ -53,13 +53,23 @@ Beacon's memory loop has four steps, and each has its own boundary.
    compatible internal endpoint) a bounded, redacted projection of the trace.
 3. **Review.** A candidate is a draft, not memory. Approving it is a person's
    decision, made in the CLI; the dashboard, MCP tools, and hooks cannot approve
-   or change one. Traces and candidates are treated as data, never as
-   instructions, because they can contain text an agent was shown by a
-   repository, a web page, or a tool.
+   or change one. `beacon memory candidates approve` (including `--updates`) and
+   `beacon memory edit` show the memory, with its evidence, and ask on a
+   terminal, and without one (or in CI) refuse unless `--yes` states that a
+   person approved it. `--yes` is a statement, not a proof: an agent with a
+   shell can pass it, so the Beacon skills tell agents to pass it only after the
+   person said yes to that exact text. Traces and candidates are treated as
+   data, never as instructions, because they can contain text an agent was
+   shown by a repository, a web page, or a tool; approval refuses text a
+   terminal would hide (escape sequences, bidirectional overrides, zero-width
+   and tag characters), so what was approved is what was shown.
 4. **Reuse.** Approved memory is served by the local MCP server
    (`search_memory`, `get_memory`, `get_memory_context`) or promoted into a
    repository as an Agent Skill with `beacon memory skills install`, which you
-   can review in the diff like any other change.
+   can review in the diff like any other change. Install asks on a terminal (or
+   needs `--yes`), writes only inside the project and never through a symbolic
+   link on the skill's path, and refuses a memory scoped to the home directory
+   unless `--project` names where the skill goes.
 
 Read more in [memory](https://docs.beacon.sh/cli/memory) and
 [cross-harness memory](https://docs.beacon.sh/concepts/cross-harness-memory).

@@ -211,9 +211,6 @@ func ApproveCandidateAsUpdate(store *Store, id, memoryID, reason string, edits A
 	if !ok {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate not found: %s", id)
 	}
-	if candidate.State != asymptoteobserve.LearningCandidateStateCandidate {
-		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate %s is %s, not candidate", id, candidate.State)
-	}
 	current, ok, err := getMemory(tx, memoryID)
 	if err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
@@ -221,36 +218,12 @@ func ApproveCandidateAsUpdate(store *Store, id, memoryID, reason string, edits A
 	if !ok {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory not found: %s", memoryID)
 	}
-	if current.SupersededBy != "" {
-		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was superseded by %s: update the latest version instead", current.ID, current.SupersededBy)
-	}
-	if current.RetiredAt != "" {
-		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was retired and cannot be updated", current.ID)
-	}
-	if current.Project.ID != candidate.Project.ID {
-		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s belongs to a different project", current.ID)
-	}
-	lineageID, version := asymptoteobserve.LearningMemoryLineage(current)
 	now := nowString()
-	next := asymptoteobserve.LearningMemoryV1{
-		SchemaVersion:     asymptoteobserve.LearningSchemaVersion,
-		CandidateID:       candidate.ID,
-		Kind:              asymptoteobserve.FirstNonEmpty(kind, candidate.Kind),
-		Title:             asymptoteobserve.FirstNonEmpty(edits.Title, candidate.Title),
-		Body:              asymptoteobserve.FirstNonEmpty(edits.Body, candidate.Body),
-		Applicability:     asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
-		Tags:              approvedTags(edits.Tags, candidate.Tags),
-		Project:           current.Project,
-		Evidence:          mergeEvidence(current.Evidence, candidate.Evidence),
-		CreatedAt:         now,
-		UpdatedAt:         now,
-		LineageID:         lineageID,
-		Version:           version + 1,
-		PreviousVersionID: current.ID,
-		EditReason:        strings.TrimSpace(reason),
+	next, err := updatedMemory(candidate, current, reason, edits, now)
+	if err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
 	}
-	next.ID = MemoryVersionID(lineageID, next.Version)
-	current.LineageID, current.Version = lineageID, version
+	current.LineageID, current.Version = asymptoteobserve.LearningMemoryLineage(current)
 	current.SupersededBy = next.ID
 	candidate.State = asymptoteobserve.LearningCandidateStateApproved
 	candidate.MemoryID = next.ID
@@ -269,6 +242,74 @@ func ApproveCandidateAsUpdate(store *Store, id, memoryID, reason string, edits A
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
 	}
 	return candidate, next, nil
+}
+
+// PreviewUpdate returns the version ApproveCandidateAsUpdate would write for the same candidate,
+// memory and edits, without writing anything, so a person can read exactly what they are
+// approving. It refuses what ApproveCandidateAsUpdate refuses.
+func PreviewUpdate(store *Store, id, memoryID string, edits ApprovalEdits) (asymptoteobserve.LearningMemoryV1, error) {
+	kind := strings.TrimSpace(edits.Kind)
+	if kind != "" && !ValidMemoryKind(kind) {
+		return asymptoteobserve.LearningMemoryV1{}, unknownMemoryKind(kind)
+	}
+	if strings.TrimSpace(memoryID) == "" {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("the memory to update is required")
+	}
+	candidate, ok, err := store.GetCandidate(id)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if !ok {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate not found: %s", id)
+	}
+	current, ok, err := store.GetMemory(memoryID)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if !ok {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory not found: %s", memoryID)
+	}
+	return updatedMemory(candidate, current, "", edits, nowString())
+}
+
+// updatedMemory builds the version a candidate becomes when it is approved as the next version of
+// current. Its reviewed text is checked as an approval's is.
+func updatedMemory(candidate asymptoteobserve.LearningCandidateV1, current asymptoteobserve.LearningMemoryV1, reason string, edits ApprovalEdits, now string) (asymptoteobserve.LearningMemoryV1, error) {
+	if candidate.State != asymptoteobserve.LearningCandidateStateCandidate {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate %s is %s, not candidate", candidate.ID, candidate.State)
+	}
+	if current.SupersededBy != "" {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was superseded by %s: update the latest version instead", current.ID, current.SupersededBy)
+	}
+	if current.RetiredAt != "" {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was retired and cannot be updated", current.ID)
+	}
+	if current.Project.ID != candidate.Project.ID {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s belongs to a different project", current.ID)
+	}
+	lineageID, version := asymptoteobserve.LearningMemoryLineage(current)
+	next := asymptoteobserve.LearningMemoryV1{
+		SchemaVersion:     asymptoteobserve.LearningSchemaVersion,
+		CandidateID:       candidate.ID,
+		Kind:              asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Kind), candidate.Kind),
+		Title:             asymptoteobserve.FirstNonEmpty(edits.Title, candidate.Title),
+		Body:              normalizeLineEndings(asymptoteobserve.FirstNonEmpty(edits.Body, candidate.Body)),
+		Applicability:     asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
+		Tags:              approvedTags(edits.Tags, candidate.Tags),
+		Project:           current.Project,
+		Evidence:          reviewedEvidence(mergeEvidence(current.Evidence, candidate.Evidence)),
+		CreatedAt:         now,
+		UpdatedAt:         now,
+		LineageID:         lineageID,
+		Version:           version + 1,
+		PreviousVersionID: current.ID,
+		EditReason:        strings.TrimSpace(reason),
+	}
+	if err := checkReviewedMemory(next); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	next.ID = MemoryVersionID(lineageID, next.Version)
+	return next, nil
 }
 
 // mergeEvidence is a's evidence followed by b's, leaving out an item of b whose trace a already
