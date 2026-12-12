@@ -41,6 +41,8 @@ type ForwarderSpec struct {
 	Label string
 	// SystemdUnit is the systemd unit name.
 	SystemdUnit string
+	// SystemdSocket names a packaged socket unit that owns the listener across restarts.
+	SystemdSocket string
 	// WindowsService is the Service Control Manager name. Empty means the forwarder is not offered
 	// on Windows.
 	WindowsService string
@@ -463,7 +465,11 @@ func (m ForwarderManager) Unload() error {
 			return nil
 		}
 		unit := spec.SystemdUnit
-		if out, err := runSystemctlCommand(systemctlArgs(m.UserMode, "stop", unit)...); err != nil && !systemdUnitMissing(out) {
+		stop := []string{"stop", unit}
+		if spec.SystemdSocket != "" {
+			stop = append(stop, spec.SystemdSocket)
+		}
+		if out, err := runSystemctlCommand(systemctlArgs(m.UserMode, stop...)...); err != nil && !systemdUnitMissing(out) {
 			return systemctlError(out, err, "stop "+unit)
 		}
 		if out, err := runSystemctlCommand(systemctlArgs(m.UserMode, "disable", unit)...); err != nil && !systemdUnitMissing(out) {
@@ -540,6 +546,9 @@ func forwarderUnitFile(spec ForwarderSpec, program, configPath string, userMode 
 	fmt.Fprintf(&b, "Description=%s\n", spec.Description)
 	if spec.Documentation != "" {
 		fmt.Fprintf(&b, "Documentation=%s\n", spec.Documentation)
+	}
+	if spec.SystemdSocket != "" {
+		fmt.Fprintf(&b, "Requires=%s\nAfter=%s\n", spec.SystemdSocket, spec.SystemdSocket)
 	}
 	b.WriteString("After=network-online.target\n")
 	b.WriteString("Wants=network-online.target\n")

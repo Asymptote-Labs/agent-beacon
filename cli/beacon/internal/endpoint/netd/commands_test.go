@@ -84,7 +84,7 @@ func record(t *testing.T, f *fixture) *recorder {
 	return r
 }
 
-// TestCommandsRun pins the exact commands each operation runs on macOS, and that Linux runs none
+// TestCommandsRun pins the exact commands each operation runs on macOS, and that FreeBSD runs none
 // (Windows runs no commands: winproxy_test.go holds its registry and certificate store changes).
 // It was recorded before the macOS operations went behind the platform interface, so the refactor
 // is held to running byte for byte what it ran before.
@@ -142,8 +142,8 @@ func TestCommandsRun(t *testing.T) {
 	r.add(fmt.Sprintf("-> %v", Disable()))
 	out = append(out, r.lines...)
 
-	// Linux runs nothing, even with a state on disk.
-	for _, other := range []string{"linux"} {
+	// FreeBSD runs nothing, even with a state on disk.
+	for _, other := range []string{"freebsd"} {
 		f = newFixture(t)
 		f.enable(t)
 		r = record(t, f)

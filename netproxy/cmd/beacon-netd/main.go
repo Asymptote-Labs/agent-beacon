@@ -211,7 +211,12 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		t.trace = newPrinter(stderr)
 	}
 
-	p, err := proxy.New(proxy.Config{Hosts: hosts, CA: authority, Tap: t, Identify: attribution.Identify, Logger: log})
+	p, err := proxy.New(proxy.Config{
+		Hosts: hosts, CA: authority, Tap: t, Identify: attribution.Identify, Logger: log,
+		// Linux identifies the socket owner but not the program. A persistent bypass
+		// would also cover unrelated browsers belonging to the same person.
+		DisableBypass: cfg.SystemdSocket,
+	})
 	if err != nil {
 		return err
 	}
@@ -247,6 +252,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 // socket that cannot be had is an error, never a reason to bind the port itself: launchd holds that
 // port, and the daemon must not run without it.
 func listener(ctx context.Context, cfg Config) (net.Listener, error) {
+	if cfg.SystemdSocket {
+		return systemdListener()
+	}
 	if cfg.LaunchdSocket == "" {
 		return listen(ctx, cfg.Listen)
 	}

@@ -66,6 +66,9 @@ type Config struct {
 	// BypassFor is how long a host is tunneled after an app refused the certificate. Zero
 	// means DefaultBypassFor.
 	BypassFor time.Duration
+	// DisableBypass prevents an unidentified client from changing how other clients
+	// are handled when the platform cannot distinguish programs.
+	DisableBypass bool
 	// Logger receives the proxy's diagnostics. Nil discards them.
 	Logger *slog.Logger
 	// HeldBodyBudget bounds the request bytes held for every Gate at once, and
@@ -91,14 +94,15 @@ type Proxy struct {
 	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	log      *slog.Logger
 
-	front    *http.Server // CONNECT, the PAC file and /healthz
-	inner    *http.Server // decrypted requests
-	innerLn  *chanListener
-	upstream *http.Transport
-	bypass   *bypassList
-	conns    connSet
-	pending  sync.Map // *tls.Conn → *connInfo, until the inner server takes the connection
-	ids      atomic.Uint64
+	front         *http.Server // CONNECT, the PAC file and /healthz
+	inner         *http.Server // decrypted requests
+	innerLn       *chanListener
+	upstream      *http.Transport
+	bypass        *bypassList
+	disableBypass bool
+	conns         connSet
+	pending       sync.Map // *tls.Conn → *connInfo, until the inner server takes the connection
+	ids           atomic.Uint64
 
 	held      *heldBudget
 	holdIdle  time.Duration
@@ -213,17 +217,18 @@ func New(cfg Config) (*Proxy, error) {
 		maxConns = DefaultMaxConnsPerAccount
 	}
 	p := &Proxy{
-		held:     newHeldBudget(heldTotal, heldPer),
-		holdIdle: holdIdle,
-		accounts: newAccountConns(maxConns),
-		hosts:    cfg.Hosts,
-		ca:       cfg.CA,
-		tap:      cfg.Tap,
-		identify: cfg.Identify,
-		dial:     dial,
-		log:      log,
-		innerLn:  newChanListener(),
-		bypass:   newBypassList(bypassFor),
+		held:          newHeldBudget(heldTotal, heldPer),
+		holdIdle:      holdIdle,
+		accounts:      newAccountConns(maxConns),
+		hosts:         cfg.Hosts,
+		ca:            cfg.CA,
+		tap:           cfg.Tap,
+		identify:      cfg.Identify,
+		dial:          dial,
+		log:           log,
+		innerLn:       newChanListener(),
+		bypass:        newBypassList(bypassFor),
+		disableBypass: cfg.DisableBypass,
 	}
 	p.upstream = &http.Transport{
 		Proxy:               nil, // never through another proxy
@@ -449,6 +454,10 @@ func (p *Proxy) intercept(client net.Conn, info *connInfo) {
 		client.Close()
 		if !refusedCertificate(err) {
 			p.log.Debug("app's TLS handshake failed", "host", info.host, "client", info.client, "err", err)
+			return
+		}
+		if p.disableBypass {
+			p.log.Warn("client refused the proxy's certificate; check browser trust policy", "host", info.host)
 			return
 		}
 		if p.bypass.add(info.bypassKey()) {

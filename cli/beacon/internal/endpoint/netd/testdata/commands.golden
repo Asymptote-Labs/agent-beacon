@@ -265,11 +265,11 @@ run security remove-trusted-cert -d $ROOT/netd/ca/ca.pem
 run security delete-certificate -Z FEDCBA9876543210FEDCBA9876543210FEDCBA98 /Library/Keychains/System.keychain
 -> <nil>
 
-== enable on linux
--> error: beacon-netd runs on macOS and Windows only
+== enable on freebsd
+-> error: beacon-netd runs on macOS, Windows and systemd Linux only
 
-== disable on linux
+== disable on freebsd
 -> beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`
 
-== reconcile on linux
+== reconcile on freebsd
 -> {Skipped:true Unchanged:false Restarted:false NotStarted:false Warning:}
