@@ -10,7 +10,7 @@ Beacon supports CrowdStrike Falcon HEC forwarding in two ways:
 - **Collector forwarding** sends OTLP events that pass through Beacon's local collector directly to Falcon.
 - **Vector runtime-log forwarding** tails Beacon's local `runtime.jsonl` file and forwards hook-written events to Falcon.
 
-Use Vector runtime-log forwarding when Claude Code telemetry is produced by Beacon hooks, or when your organization manages Claude's OTLP settings separately. Beacon still writes every normalized endpoint event to the active [runtime JSONL log](/concepts/core-concepts#runtime-jsonl-log).
+Use Vector runtime-log forwarding when Claude Code telemetry is produced by Beacon hooks, or when your organization manages Claude's OTLP settings separately. Beacon still writes every normalized endpoint event to the active [runtime JSONL log](/concepts/core-concepts#runtime-jsonl-log). When two of a runtime's capture paths each report one prompt, one approval or one phase of a tool call, Beacon marks the line that repeats another path's report with `event.repeat: true`, and the generated Vector config drops marked lines, so it sends one report per prompt, approval and call phase; see [Repeated reports](/log-forwarding#repeated-reports).
 
 ## Runtime log paths
 
@@ -311,7 +311,7 @@ sudo launchctl print system/com.beacon.endpoint.collector
 
 ## Content handling
 
-Beacon redacts secrets before events are written locally or forwarded through Falcon HEC. Truncation and event-size limits apply to the local runtime log only, so forwarded events can carry longer content than the log does. Review repository access, parser behavior, retention, and downstream consumers so retained telemetry matches your approved collection policy.
+Beacon redacts secrets before events are written locally or forwarded through Falcon HEC. Events forwarded through Falcon HEC are prepared as the local runtime log's are: the same truncation and event-size limits, and each carries an `event.id`, `action` and `sequence`. A tool call or tool result has the same `event.id` in LogScale as in the runtime log, so findings that cite it can be joined to the forwarded event. Review repository access, parser behavior, retention, and downstream consumers so retained telemetry matches your approved collection policy.
 
 ## Related
 

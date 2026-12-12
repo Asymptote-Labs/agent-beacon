@@ -50,7 +50,7 @@ func TestCascadeResponseRecordsTheReply(t *testing.T) {
 		{[]string{"harness", "name"}, "devin-desktop"},
 		{[]string{"harness", "collection_method"}, "hook"},
 		{[]string{"session", "id"}, "cascade-session"},
-		{[]string{"session", "execution_id"}, "cascade-turn"},
+		{[]string{"raw", "session", "execution_id"}, "cascade-turn"},
 		{[]string{"raw", "cascade", "agent_action_name"}, "post_cascade_response"},
 	} {
 		if got := leaf(message, check.path...); got != check.want {

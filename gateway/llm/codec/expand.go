@@ -40,10 +40,10 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 			return i + 1
 		}
 		lo, hi := i, i+1
-		for lo > 0 && sameRaw(&msgs[lo-1], &msgs[i]) {
+		for lo > 0 && llm.SameElement(msgs[lo-1].Raw, msgs[i].Raw) {
 			lo--
 		}
-		for hi < len(msgs) && sameRaw(&msgs[hi], &msgs[i]) {
+		for hi < len(msgs) && llm.SameElement(msgs[hi].Raw, msgs[i].Raw) {
 			hi++
 		}
 		decoded, _, _, err := sc.decode(msgs[i].Raw, nil)
@@ -132,7 +132,7 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 			continue
 		}
 		if decode(i); m.Elided {
-			for i > 0 && sameRaw(&msgs[i-1], m) {
+			for i > 0 && llm.SameElement(msgs[i-1].Raw, m.Raw) {
 				i--
 			}
 			continue
@@ -147,11 +147,6 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 		r.Elided = vol.inventory()
 	}
 	return failed
-}
-
-// sameRaw reports that two messages come from the same element.
-func sameRaw(a, b *llm.Message) bool {
-	return unsafe.SliceData(a.Raw) == unsafe.SliceData(b.Raw) && len(a.Raw) == len(b.Raw)
 }
 
 func holdsAny(raw []byte, ids map[string]bool) bool {

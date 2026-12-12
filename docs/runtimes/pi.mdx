@@ -91,14 +91,14 @@ Install writes one file and refuses to touch a `beacon.ts` it did not write, so 
 | Harness attribution | Supported. `pi`, `pi.dev`, `pi_cli`, `pi-cli`, `pi_agent`, `pi-agent`, and `pi agent` all normalize to `pi_cli` |
 | Extension install, status, uninstall, and repair | Supported |
 | Session-store sync | Supported through `beacon endpoint pi sync`, with `--print`, `--watch`, and `--sessions-dir` |
-| Session lifecycle | Supported. `session.started` and `session.ended`, carrying why the session started or stopped |
+| Session lifecycle | Supported. `session.started` and `session.ended`, carrying why the session started or stopped. A forked or branched session's events carry its parent as `raw.pi.parentSession`; session sync marks the entries a fork copied from its parent as replays (`action.replay_of`), so their work is counted once |
 | Prompts | Supported. `prompt.submitted`, with whether the input was typed, delivered over RPC, or injected by another extension |
 | Tool use | Supported. `tool.invoked` before execution, then `tool.completed` or `tool.failed` |
 | Commands | Supported. `command.executed` for the agent's `bash` tool, with its output in `command.output`, and for commands you run with Pi's `!` prefix, which are marked as operator-initiated |
 | File activity | Supported. `file.read`, `file.created`, and `file.modified`, with the unified patch on an edit. A read's result is kept in `gen_ai.tool.call.result`, which rules match as `e.gen_ai.tool.call.result_text` |
 | Agent responses | Supported. `agent.message` from a finished assistant message's text parts |
 | Agent reasoning | Supported. `agent.reasoning` from an assistant message's thinking parts, in the OTel GenAI reasoning-part shape |
-| Token usage and cost | Supported. `token.usage` normalized into `gen_ai.usage`, including cache and reasoning tokens and runtime-reported cost |
+| Token usage and cost | Supported. `token.usage` normalized into `gen_ai.usage`, including cache and reasoning tokens and runtime-reported cost, one per model request and named by the provider's response id (`gen_ai.response.id`) where the provider gives one, so the extension's and session sync's reports of a request are one |
 | Approval decisions | Not available. Pi exposes no operator approval decision to observe. See [Known gaps](#known-gaps) |
 | Local JSONL and dashboard | Supported |
 | MDM deployment | Supported for the endpoint agent. The Pi extension installs separately in the logged-in user's context |

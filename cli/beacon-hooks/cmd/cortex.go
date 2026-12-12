@@ -8,10 +8,12 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // Snowflake Cortex Code ("CoCo") payload readers and tool taxonomy.
@@ -66,116 +68,6 @@ const cortexPlatform = "cortex"
 // UserPromptSubmit and SessionStart, so Beacon prints nothing on this runtime.
 const cortexBlockExitCode = 2
 
-type cortexToolKind int
-
-const (
-	cortexToolOther cortexToolKind = iota
-	cortexToolRead
-	cortexToolCreate
-	cortexToolModify
-	cortexToolShell
-)
-
-// cortexToolKinds maps the tool names Cortex Code sends a hook onto what they do, matched
-// lowercased and exactly.
-//
-// The renamed set is Cortex Code's own rename table. Both spellings of each are listed, so a
-// release that stops renaming one is still classified.
-var cortexToolKinds = map[string]cortexToolKind{
-	// Reads. `Glob` and `Grep` take a directory or file to search; recording that path as a read
-	// is the shape the other runtimes' taxonomies produce.
-	"read": cortexToolRead,
-	"glob": cortexToolRead,
-	"grep": cortexToolRead,
-
-	// Writes. `Write` writes a whole file, `Edit` replaces one span of an existing file.
-	"write": cortexToolCreate,
-	"edit":  cortexToolModify,
-
-	"bash": cortexToolShell,
-
-	// No filesystem or shell meaning of their own. `Task` starts a subagent whose own tool calls
-	// fire their own hooks, so classifying the wrapper as more would count its work twice.
-	// `BashOutput` and `KillShell` read and stop a background shell that was already recorded
-	// when it started. `sql_execute` runs SQL on a Snowflake connection, which is not a command
-	// on this machine.
-	"bashoutput":        cortexToolOther,
-	"bash_output":       cortexToolOther,
-	"killshell":         cortexToolOther,
-	"kill_shell":        cortexToolOther,
-	"task":              cortexToolOther,
-	"websearch":         cortexToolOther,
-	"web_search":        cortexToolOther,
-	"webfetch":          cortexToolOther,
-	"web_fetch":         cortexToolOther,
-	"askuserquestion":   cortexToolOther,
-	"ask_user_question": cortexToolOther,
-	"enterplanmode":     cortexToolOther,
-	"enter_plan_mode":   cortexToolOther,
-	"exitplanmode":      cortexToolOther,
-	"exit_plan_mode":    cortexToolOther,
-	"notebookedit":      cortexToolOther,
-	"notebook_edit":     cortexToolOther,
-	"sql_execute":       cortexToolOther,
-}
-
-func cortexToolKindFor(toolName string) (cortexToolKind, bool) {
-	kind, ok := cortexToolKinds[strings.ToLower(strings.TrimSpace(toolName))]
-	return kind, ok
-}
-
-// isCortexMCPTool reports whether a tool name is an MCP tool, which Cortex Code names
-// `mcp__<server>__<tool>`, the spelling the shared reader already splits.
-func isCortexMCPTool(toolName string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(toolName)), "mcp__")
-}
-
-// cortexToolAction maps a Cortex Code tool call onto an endpoint event action, or returns "" for
-// an MCP tool, which the shared classifier records.
-//
-// A name that is neither in the table nor an MCP tool is `tool.invoked` rather than left to the
-// substring rules, which read `execute`, `write` and `read` anywhere in a name.
-func cortexToolAction(toolName string) string {
-	if isCortexMCPTool(toolName) {
-		return ""
-	}
-	kind, _ := cortexToolKindFor(toolName)
-	switch kind {
-	case cortexToolRead:
-		return "file.read"
-	case cortexToolCreate, cortexToolModify:
-		return "file.modified"
-	case cortexToolShell:
-		return "command.executed"
-	default:
-		return "tool.invoked"
-	}
-}
-
-// cortexFileOperation is the `file.operation` value for a Cortex Code tool, or "".
-func cortexFileOperation(toolName string) string {
-	kind, known := cortexToolKindFor(toolName)
-	if !known {
-		return ""
-	}
-	switch kind {
-	case cortexToolRead:
-		return "read"
-	case cortexToolCreate:
-		return "create"
-	case cortexToolModify:
-		return "modify"
-	default:
-		return ""
-	}
-}
-
-// isCortexFileEditTool reports whether a Cortex Code tool changes a file.
-func isCortexFileEditTool(toolName string) bool {
-	kind, known := cortexToolKindFor(toolName)
-	return known && (kind == cortexToolCreate || kind == cortexToolModify)
-}
-
 // cortexToolResponse is the result object a PostToolUse payload carries, or nil.
 func cortexToolResponse(input map[string]interface{}) map[string]interface{} {
 	response, _ := input["tool_response"].(map[string]interface{})
@@ -215,30 +107,31 @@ func cortexResultText(toolResponse map[string]interface{}) string {
 }
 
 // applyCortexToolResult attaches what the shared toolFieldsWithResponse does not read from a
-// Cortex Code result: the file operation from the taxonomy, a shell command's output, and a
-// failed call's error text.
-func applyCortexToolResult(fields map[string]interface{}, toolName string, input map[string]interface{}) {
-	if operation := cortexFileOperation(toolName); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
-	}
+// Cortex Code result: a shell command's output, and a failed call's error text.
+func applyCortexToolResult(event *asymptoteobserve.Event, toolName string, input map[string]interface{}) {
 	toolResponse := cortexToolResponse(input)
 	text := cortexResultText(toolResponse)
 	if text == "" {
 		return
 	}
 	if cortexToolFailed(input) {
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"error": text})
+		// The schema's tool block has no error, so the failure's text is kept under raw.tool.error.
+		addRaw(event, map[string]interface{}{"tool": map[string]interface{}{"error": text}})
 	}
-	if kind, known := cortexToolKindFor(toolName); known && kind == cortexToolShell {
-		command := mutableChild(fields["command"])
-		command["output"] = text
-		fields["command"] = command
-		if _, exists := fields["content"]; !exists {
-			fields["content"] = retainedContentFields(text)
+	if hookToolKind(toolName, resolveToolInput(input), nil) == toolclass.Command {
+		commandOf(event).Output = text
+		if event.Content == nil {
+			event.Content = asymptoteobserve.ContentMarker(text)
 		}
 	}
+}
+
+// cortexRootedPath reports whether a tool's path already names a file without the working
+// directory. Besides filepath.IsAbs, that includes a path rooted at a separator: on Windows
+// `/repo/x.py` is not "absolute" (it has no drive), yet joining it to cwd would name
+// `\repo\repo\x.py`, a file that does not exist.
+func cortexRootedPath(path string) bool {
+	return filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`)
 }
 
 // parseCortexEdit turns one PostToolUse payload into the file edit it performed, or nil when it is
@@ -248,20 +141,13 @@ func applyCortexToolResult(fields map[string]interface{}, toolName string, input
 // parseClaudeCopilotInput. `Write` and `Edit` and their argument names are ones that reader
 // already knows, so it would build a correct diff for a write Cortex Code refused -- an Edit whose
 // `old_string` was not found arrives with the same arguments as one that landed.
-// cortexRootedPath reports whether a tool's path already names a file without the working
-// directory. Besides filepath.IsAbs, that includes a path rooted at a separator: on Windows
-// `/repo/x.py` is not "absolute" (it has no drive), yet joining it to cwd would name
-// `\repo\repo\x.py`, a file that does not exist.
-func cortexRootedPath(path string) bool {
-	return filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`)
-}
-
 func parseCortexEdit(input map[string]interface{}, logger *logging.Logger) *evaluationParams {
 	toolName := getFirstStr(input, "tool_name")
-	if !isCortexFileEditTool(toolName) || cortexToolFailed(input) {
+	toolInput := resolveToolInput(input)
+	kind := hookToolKind(toolName, toolInput, nil)
+	if !writesContent(kind) || cortexToolFailed(input) {
 		return nil
 	}
-	toolInput := resolveToolInput(input)
 	filePath := firstToolString(toolInput, "file_path", "path")
 	if filePath != "" && !cortexRootedPath(filePath) {
 		if cwd := getFirstStr(input, "cwd"); cwd != "" {
@@ -283,27 +169,27 @@ func parseCortexEdit(input map[string]interface{}, logger *logging.Logger) *eval
 		diffInput[key] = value
 	}
 	diffInput["file_path"] = filePath
-	diffStr := hookdiff.FromToolResponse(cortexDiffToolName(toolName), diffInput, nil)
+	diffStr := hookdiff.FromToolResponse(cortexDiffToolName(toolName, kind), diffInput, nil)
 	if diffStr == "" {
 		logger.Debug("Could not construct diff, skipping", "tool_name", toolName, "file_path", filePath)
 		return nil
 	}
 	return &evaluationParams{
-		sessionID:     resolveSessionID(input, cortexPlatform),
-		toolName:      toolName,
-		filePath:      filePath,
-		diffStr:       diffStr,
-		fileOperation: cortexFileOperation(toolName),
+		sessionID: resolveSessionID(input, cortexPlatform),
+		toolName:  toolName,
+		filePath:  filePath,
+		diffStr:   diffStr,
+		kind:      kind,
 	}
 }
 
 // cortexDiffToolName is the Claude Code name the shared diff builder knows a Cortex Code write
-// tool by, for a release that sends the native lowercase name.
-func cortexDiffToolName(toolName string) string {
-	switch kind, _ := cortexToolKindFor(toolName); kind {
-	case cortexToolCreate:
+// tool of kind by, for a release that sends the native lowercase name.
+func cortexDiffToolName(toolName string, kind toolclass.Kind) string {
+	switch kind {
+	case toolclass.FileCreated:
 		return "Write"
-	case cortexToolModify:
+	case toolclass.FileModified:
 		return "Edit"
 	default:
 		return toolName
@@ -380,20 +266,20 @@ func cortexRecordsThisHook(command string) bool {
 		return false
 	}
 	userPath := cortexHooksPath()
-	if cortexFileRunsHook(userPath, event, command) {
+	if settingsFileRunsHook(userPath, event, command, cortexPlatform) {
 		return true
 	}
 	project := strings.TrimSpace(os.Getenv("CORTEX_PROJECT_DIR"))
 	if project == "" || !cortexProjectTrusted(userPath, project) {
 		return false
 	}
-	return cortexFileRunsHook(filepath.Join(project, ".cortex", "settings.json"), event, command)
+	return settingsFileRunsHook(filepath.Join(project, ".cortex", "settings.json"), event, command, cortexPlatform)
 }
 
-// cortexFileRunsHook reports whether a Cortex Code hooks file (hooks.json or a settings.json, both
-// with a top-level `hooks` object) has an enabled, matcher-less Beacon entry running command under
-// event.
-func cortexFileRunsHook(path, event, command string) bool {
+// settingsFileRunsHook reports whether a hooks file with a top-level `hooks` object (Cortex Code's
+// hooks.json or settings.json, Devin's config.json) has an enabled, matcher-less Beacon entry for
+// one of platforms running command under event, started by this very binary.
+func settingsFileRunsHook(path, event, command string, platforms ...string) bool {
 	if path == "" {
 		return false
 	}
@@ -421,8 +307,13 @@ func cortexFileRunsHook(path, event, command string) bool {
 			if hook.Enabled != nil && !*hook.Enabled {
 				continue
 			}
-			if hookcmd.Runs(hook.Command, cortexPlatform, command) && entryRunsThisBinary(hook.Command) {
-				return true
+			if !entryRunsThisBinary(hook.Command) {
+				continue
+			}
+			for _, platform := range platforms {
+				if hookcmd.Runs(hook.Command, platform, command) {
+					return true
+				}
 			}
 		}
 	}

@@ -97,7 +97,7 @@ A reinstall replaces Beacon's entries instead of adding a second copy. Uninstall
 | Agent replies | Supported: `agent.message` from `last_assistant_message` on `Stop` |
 | Tool use | Supported for pre-tool and post-tool activity, with `gen_ai.tool.call.id` from `tool_use_id` |
 | Commands | Supported: `command.executed` with the command, its merged output, and `command.exit_code` when Junie reports one |
-| File activity | Supported: `file.read` and `file.modified` with paths, operations, and diffs, including multi-file `apply_patch` |
+| File activity | Supported: `file.read`, `file.created` and `file.modified` with paths, operations, and diffs, including multi-file `apply_patch` |
 | MCP activity | Supported: recognized from `mcp_<server>_<tool>` |
 | Failed tools | Not recorded. Junie fires `PostToolUse` only on success, and has no failure event yet |
 | Approval decisions | Not collected and not synthesized. See [Approvals and enforcement](#approvals-and-enforcement) |
@@ -109,9 +109,9 @@ A reinstall replaces Beacon's entries instead of adding a second copy. Uninstall
 | Tool | Recorded as |
 |------|-------------|
 | `Read`, `Grep`, `Glob` | `file.read` |
-| `Write` | `file.modified`, operation `create` |
+| `Write` | `file.created`, operation `create` |
 | `Edit` | `file.modified`, operation `modify` |
-| `apply_patch` | One `file.modified` per file in the patch: `create` for an added file, `modify` for an updated one, `delete` for a removed one. A move is two events, a `modify` of the destination carrying the diff and a `delete` of the source. Every file is recorded; the diff is attached only for the file types Beacon keeps diffs for, as with `Write` and `Edit` |
+| `apply_patch` | One event per file in the patch: `file.created` with operation `create` for an added file, `file.modified` with `modify` for an updated one and `delete` for a removed one. A move is two events, a `modify` of the destination carrying the diff and a `delete` of the source. Every file is recorded; the diff is attached only for the file types Beacon keeps diffs for, as with `Write` and `Edit` |
 | `Bash`, `powershell` | `command.executed`, with `command.output` |
 | `mcp_<server>_<tool>` | `mcp.tool_invoked` |
 | `WebFetch`, `WebSearch`, `AskUserQuestion`, `Agent`, `ExitPlanMode`, and the rest | `tool.invoked` |

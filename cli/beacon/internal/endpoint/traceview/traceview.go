@@ -4,6 +4,7 @@ package traceview
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
 	"strings"
 	"time"
@@ -544,7 +545,7 @@ func eventDetails(event dashboard.TraceEventV1, width int) []string {
 		lines = append(lines, accentStyle.Render(label))
 		lines = append(lines, wrapLines(value, width)...)
 	}
-	add("Summary", firstNonEmpty(contentText(event.Content), event.Summary))
+	add("Summary", asymptoteobserve.FirstNonEmpty(contentText(event.Content), event.Summary))
 	if event.Tool != nil {
 		add("Tool", strings.TrimSpace(strings.Join([]string{event.Tool.Name, event.Tool.Command, event.Tool.Path}, " ")))
 		addJSON := func(label string, value any) {
@@ -590,7 +591,7 @@ func contentText(content *dashboard.TraceContentV1) string {
 }
 
 func eventTitle(event dashboard.TraceEventV1) string {
-	return truncate(firstNonEmpty(event.Title, event.Summary, contentText(event.Content), event.Action), 100)
+	return truncate(asymptoteobserve.FirstNonEmpty(event.Title, event.Summary, contentText(event.Content), event.Action), 100)
 }
 
 func eventWindow(selected, total, size int) (int, int) {
@@ -649,7 +650,7 @@ func sharingLines(trace dashboard.TraceSummaryV1) []string {
 	if trace.Sharing.State == "stale" {
 		state = "stale: newer local activity"
 	}
-	lines := []string{fmt.Sprintf("Shared (%s, %s): %s", firstNonEmpty(trace.Sharing.Visibility, "direct"), state, trace.Sharing.URL)}
+	lines := []string{fmt.Sprintf("Shared (%s, %s): %s", asymptoteobserve.FirstNonEmpty(trace.Sharing.Visibility, "direct"), state, trace.Sharing.URL)}
 	if trace.Sharing.State == "stale" && trace.Sharing.RefreshCommand != "" {
 		lines = append(lines, "Refresh with: "+trace.Sharing.RefreshCommand)
 	}
@@ -674,7 +675,7 @@ func traceUsageLabel(trace dashboard.TraceSummaryV1) string {
 	if trace.TokenUsage == nil {
 		return ""
 	}
-	total := trace.TokenUsage.InputTokens + trace.TokenUsage.OutputTokens
+	total := trace.TokenUsage.TotalTokens()
 	if trace.TokenUsage.CostUSD > 0 {
 		return fmt.Sprintf(" · %d tokens · $%.4f", total, trace.TokenUsage.CostUSD)
 	}
@@ -704,13 +705,4 @@ func truncate(value string, width int) string {
 		return value
 	}
 	return ansi.Truncate(value, width, "…")
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

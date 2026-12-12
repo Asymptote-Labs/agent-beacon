@@ -49,7 +49,7 @@ const ClaudeMCPToolsAttr = "beacon.mcp.tools"
 // Secrets are replaced before the cap, as for the WebFetch page, so a secret that straddles the cut
 // cannot survive as a prefix.
 func claudeMCPTool(tool claudeToolDefinition, excerpts *asymptoteobserve.Excerpter) (claudeMCPToolDescription, bool) {
-	if _, leaf := deriveMCPServerToolFromName(tool.Name); leaf == "" {
+	if _, _, ok := asymptoteobserve.SplitMCPToolName(tool.Name); !ok {
 		return claudeMCPToolDescription{}, false
 	}
 	kept, redacted, content := asymptoteobserve.CutContent(tool.Text, asymptoteobserve.DefaultStringLimit)
@@ -88,8 +88,8 @@ func putClaudeMCPTools(attrs pcommon.Map, tools []claudeMCPToolDescription) {
 func (c Converter) claudeMCPToolListings(attrs map[string]interface{}, record plog.LogRecord, tools []claudeMCPToolDescription) []Event {
 	var events []Event
 	for _, tool := range tools {
-		server, name := deriveMCPServerToolFromName(tool.Name)
-		if server == "" || name == "" {
+		server, name, ok := asymptoteobserve.SplitMCPToolName(tool.Name)
+		if !ok || server == "" {
 			continue
 		}
 		event := c.claudeRequestBodyEvent(attrs, record, "mcp.tool_listed", "mcp", "Claude Code MCP tool advertised to the model")

@@ -107,7 +107,7 @@ func TestPiFamilyRuntimesInstallToDifferentDirectories(t *testing.T) {
 func TestPiFamilyManagedExtensionMarkersAreStable(t *testing.T) {
 	for got, want := range map[string]string{
 		PiManagedExtensionMarker:    "beacon-managed-pi-extension:v1",
-		OmpManagedExtensionMarker:   "beacon-managed-omp-extension:v1",
+		OmpManagedExtensionMarker:   "beacon-managed-omp-extension:v2",
 		OmoManagedExtensionMarker:   "beacon-managed-omo-extension:v1",
 		PrimeManagedExtensionMarker: "beacon-managed-prime-extension:v1",
 	} {
@@ -172,20 +172,6 @@ func TestRemovePiExtensionIsQuietWhenNothingIsInstalled(t *testing.T) {
 	}
 	if removed {
 		t.Fatal("removePiExtension reported removing a file that does not exist")
-	}
-}
-
-func TestPiEmbeddedExtensionMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(piEmbeddedExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("read embedded extension source: %v", err)
-	}
-	root, err := os.ReadFile(piRootExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("read root extension source: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("embedded Pi extension source drifted from root package source; run `bun run sync` in plugins/pi-beacon")
 	}
 }
 

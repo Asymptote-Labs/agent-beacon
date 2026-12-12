@@ -1,0 +1,87 @@
+{
+  "comment": "Written by pkg/asymptoteobserve/toolclass (go test ./toolclass -run OpenCodeMutating -update) from toolclass.OpenCode. A tool changes a file when no earlier rule claims it (mcp token, shell, read verbs) and its whole name is in exact or one of its [a-z0-9] runs is in tokens; cases are the table's answers.",
+  "exact": [
+    "applypatch",
+    "multiedit"
+  ],
+  "tokens": [
+    "create",
+    "edit",
+    "patch",
+    "write"
+  ],
+  "cases": [
+    {
+      "tool": "edit",
+      "mutating": true
+    },
+    {
+      "tool": "write",
+      "mutating": true
+    },
+    {
+      "tool": "patch",
+      "mutating": true
+    },
+    {
+      "tool": "create",
+      "mutating": true
+    },
+    {
+      "tool": "applypatch",
+      "mutating": true
+    },
+    {
+      "tool": "multiedit",
+      "mutating": true
+    },
+    {
+      "tool": "apply_patch",
+      "mutating": true
+    },
+    {
+      "tool": "file_write",
+      "mutating": true
+    },
+    {
+      "tool": "read",
+      "mutating": false
+    },
+    {
+      "tool": "list",
+      "mutating": false
+    },
+    {
+      "tool": "grep",
+      "mutating": false
+    },
+    {
+      "tool": "glob",
+      "mutating": false
+    },
+    {
+      "tool": "bash",
+      "mutating": false
+    },
+    {
+      "tool": "todowrite",
+      "mutating": false
+    },
+    {
+      "tool": "webfetch",
+      "mutating": false
+    },
+    {
+      "tool": "mcp_edit",
+      "mutating": false
+    },
+    {
+      "tool": "github_mcp_write",
+      "mutating": false
+    },
+    {
+      "tool": "thread_create_view",
+      "mutating": false
+    }
+  ]
+}

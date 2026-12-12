@@ -2,9 +2,10 @@
 //
 // Each plugin installs as a single self-contained file that its runtime loads directly, so a plugin
 // cannot import this module at run time. Instead the region between the two markers below is
-// written into each plugin by `bun run sync` (sync-safe-clone.ts), verbatim into the TypeScript
-// plugins and with its two type annotations removed into OpenClaw's JavaScript one. `bun run check`
-// in every plugin, and `bun test` here, fail when any copy differs from this file.
+// written into each plugin by `bun run sync` (sync-shared.ts), verbatim into the TypeScript plugins
+// and with its two type annotations removed into OpenClaw's JavaScript one. `bun run check` in
+// every plugin, and `bun test` here, fail when any copy differs from this file. The other files
+// beside this one are shared the same way.
 //
 // Edit the region here, never in a plugin, then run `bun run sync` in this directory.
 

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -190,7 +191,7 @@ type dshHookRef struct {
 }
 
 var dshRuntime = hookRuntime{
-	displayName: "DeepSeek Harness",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessDeepSeek),
 	configPath:  dshHooksPath,
 	install:     installDshHooks,
 	uninstall:   removeDshHooks,

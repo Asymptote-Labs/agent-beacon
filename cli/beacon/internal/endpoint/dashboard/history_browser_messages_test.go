@@ -33,7 +33,7 @@ func TestHistoryRebuildsVersion15LegacyBrowserMessages(t *testing.T) {
 				}
 				var originalLine, originalRecordID, originalEventID string
 				var originalRowID int64
-				if err := store.db.QueryRow(`SELECT id, record_id, event_id, hex(line) FROM events`).Scan(&originalRowID, &originalRecordID, &originalEventID, &originalLine); err != nil {
+				if err := store.db.QueryRow(`SELECT e.id, e.record_id, e.event_id, hex(r.line) FROM events e JOIN reports r ON r.id = e.id`).Scan(&originalRowID, &originalRecordID, &originalEventID, &originalLine); err != nil {
 					t.Fatal(err)
 				}
 				// Version 15 classified the completion as an agent message, but its
@@ -98,7 +98,7 @@ func TestHistoryRebuildsVersion15LegacyBrowserMessages(t *testing.T) {
 				var rowID int64
 				var count int
 				var recordID, eventID, storedLine string
-				if err := store.db.QueryRow(`SELECT count(*), id, record_id, event_id, hex(line) FROM events`).Scan(&count, &rowID, &recordID, &eventID, &storedLine); err != nil {
+				if err := store.db.QueryRow(`SELECT count(*), e.id, e.record_id, e.event_id, hex(r.line) FROM events e JOIN reports r ON r.id = e.id`).Scan(&count, &rowID, &recordID, &eventID, &storedLine); err != nil {
 					t.Fatal(err)
 				}
 				if count != 1 || rowID != originalRowID || recordID != originalRecordID || eventID != originalEventID || storedLine != originalLine {

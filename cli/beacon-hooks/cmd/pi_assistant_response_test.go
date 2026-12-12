@@ -78,7 +78,7 @@ func TestPiFamilyFinalizedAssistantReplyReachesChat(t *testing.T) {
 					t.Errorf("missing or duplicate event ID %q", id)
 				}
 				ids[id] = true
-				if got := leaf(event, "trace", "id"); got != asymptoteobserve.DerivedTraceIDForSession(runtime.harness, "final-reply-session") {
+				if got := leaf(event, "trace", "id"); got != asymptoteobserve.SessionTraceID(runtime.harness, "final-reply-session") {
 					t.Errorf("trace.id = %q", got)
 				}
 				timestamp, err := time.Parse(time.RFC3339Nano, leaf(event, "timestamp"))

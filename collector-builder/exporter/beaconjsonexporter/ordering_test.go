@@ -181,18 +181,23 @@ func TestConsumeLogsPromotesRuntimeSuppliedSequence(t *testing.T) {
 func TestPromotedSequenceRejectsNonPositiveValues(t *testing.T) {
 	// Zero is the schema's "unsequenced" and a negative counter is not a counter, so
 	// neither may displace the exporter's own number.
-	exp, _ := newTestExporter(t)
+	exp, path := newTestExporter(t)
+	logs := plog.NewLogs()
+	records := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords()
 	for _, supplied := range []int64{0, -7} {
-		record := plog.NewLogs().ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+		record := records.AppendEmpty()
 		record.Attributes().PutStr("beacon.event.action", "prompt.submitted")
 		record.Attributes().PutInt("event.sequence", supplied)
-		event := exp.eventFromLog(nil, record)
-		if event.Sequence != 0 {
+		if event := exp.converter.EventFromLog(nil, record); event.Sequence != 0 {
 			t.Fatalf("event.sequence=%d promoted to %d, want left unsequenced", supplied, event.Sequence)
 		}
-		exp.stampSequence(&event)
-		if event.Sequence == 0 {
-			t.Fatalf("event.sequence=%d left unstamped by the exporter", supplied)
+	}
+	if err := exp.consumeLogs(context.Background(), logs); err != nil {
+		t.Fatalf("consumeLogs returned error: %v", err)
+	}
+	for i, event := range writtenEvents(t, path) {
+		if event.Sequence != uint64(i+1) {
+			t.Fatalf("event %d sequence = %d, want the exporter's own %d", i, event.Sequence, i+1)
 		}
 	}
 }

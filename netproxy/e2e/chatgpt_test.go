@@ -23,12 +23,27 @@ const chatgptCookie = "__Secure-next-auth.session-token=not-a-real-session"
 // to a resume stream is recorded once.
 func TestAChatGPTTurnBecomesBeaconEvents(t *testing.T) {
 	const browser = "/Applications/Arc.app/Contents/Frameworks/ArcCore.framework/Helpers/Browser Helper (Aperitif).app/Contents/MacOS/Browser Helper (Aperitif)"
-	for name, handoffAt := range map[string]int{"one stream": 0, "handed off": 7} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		handoffAt int
+		imageOnly bool
+	}{
+		{name: "one stream"},
+		{name: "handed off", handoffAt: 7},
+		{name: "image only", imageOnly: true},
+		{name: "image only handed off", imageOnly: true, handoffAt: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handoffAt := tc.handoffAt
 			turn := chatgptfake.Turn{
 				Conversation: "6a0b7c3e-0000-4000-8000-0000000e2e01", UserMessageID: "user-e2e", Prompt: "Find me a good bakery nearby.",
 				Model: "fake-thinking", Search: []string{"bakery nearby open now"}, Thoughts: []string{"Looking up bakeries."},
 				AnswerID: "answer-e2e", Answer: "There is a well-reviewed bakery two streets away.",
+			}
+			if tc.imageOnly {
+				turn.NewConversation = true
+				turn.Image = true
+				turn.Prompt = ""
 			}
 			srv := &chatgptfake.Server{}
 			srv.Add(turn, handoffAt)
@@ -73,7 +88,7 @@ func TestAChatGPTTurnBecomesBeaconEvents(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				out.mu.Lock()
-				done := strings.Contains(out.b.String(), "agent.response.completed")
+				done := strings.Contains(out.b.String(), "agent.message")
 				out.mu.Unlock()
 				if done || time.Now().After(deadline) {
 					break
@@ -87,6 +102,9 @@ func TestAChatGPTTurnBecomesBeaconEvents(t *testing.T) {
 			out.mu.Unlock()
 			if strings.Contains(log, "not-a-real") || strings.Contains(strings.ToLower(log), "cookie") || strings.Contains(log, "Bearer") {
 				t.Fatal("a session token reached the events")
+			}
+			if strings.Contains(log, "fake-image") || strings.Contains(log, "asset_pointer") {
+				t.Fatal("an image reference reached the events")
 			}
 			var actions []string
 			sc := bufio.NewScanner(strings.NewReader(log))
@@ -111,14 +129,14 @@ func TestAChatGPTTurnBecomesBeaconEvents(t *testing.T) {
 					if ev.Tool == nil || ev.Tool.Name != "web_search" || ev.GenAI.Tool.Call.Arguments == nil {
 						t.Errorf("tool %+v %+v", ev.Tool, ev.GenAI.Tool)
 					}
-				case "agent.response.completed":
+				case "agent.message":
 					b, _ := json.Marshal(ev.GenAI.Output)
 					if !strings.Contains(string(b), turn.Answer) {
 						t.Errorf("answer %s", b)
 					}
 				}
 			}
-			if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,tool.invoked,agent.response.completed" {
+			if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,tool.invoked,agent.message" {
 				t.Fatalf("events %v", actions)
 			}
 		})

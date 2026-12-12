@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
@@ -31,6 +32,12 @@ func TestShowTraceAroundOriginalNumberWithTypeFilter(t *testing.T) {
 		total, offset, limit int
 	}{
 		{"defaults", TraceQuery{AroundEvent: 4, EventTypes: []string{"command"}}, []int{2, 4, 6}, 3, 1, 3},
+		{"zero context", traceAroundHTTPQuery("around_event=4&before=0&after=0"), []int{4}, 7, 4, 1},
+		{"zero before only", traceAroundHTTPQuery("around_event=4&before=0"), []int{4, 5, 6, 7}, 7, 4, 4},
+		{"zero after only", traceAroundHTTPQuery("around_event=4&after=0"), []int{1, 2, 3, 4}, 7, 1, 4},
+		{"zero context with filtered anchor", traceAroundHTTPQuery("around_event=4&before=0&after=0&event_type=command"), []int{4}, 3, 2, 1},
+		{"zero context without filtered anchor", traceAroundHTTPQuery("around_event=3&before=0&after=0&event_type=command"), nil, 3, 2, 0},
+		{"malformed before uses default", traceAroundHTTPQuery("around_event=4&before=nope&after=0"), []int{1, 2, 3, 4}, 7, 1, 4},
 		{"nonpositive context", TraceQuery{AroundEvent: 4, Before: -1, After: -2, EventTypes: []string{"command"}}, []int{2, 4, 6}, 3, 1, 3},
 		{"anchor", TraceQuery{AroundEvent: 4, Before: 1, After: 1, EventTypes: []string{"command"}}, []int{2, 4, 6}, 3, 1, 3},
 		{"filtered anchor", TraceQuery{AroundEvent: 3, Before: 1, After: 1, EventTypes: []string{"command"}}, []int{2, 4}, 3, 1, 2},
@@ -83,4 +90,8 @@ func TestShowTraceAroundOriginalNumberWithTypeFilter(t *testing.T) {
 			}
 		})
 	}
+}
+
+func traceAroundHTTPQuery(params string) TraceQuery {
+	return ParseTraceQuery(httptest.NewRequest("GET", "/?"+params, nil), 100)
 }

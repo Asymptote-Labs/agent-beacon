@@ -26,7 +26,7 @@ func DiscoverWarp() Harness {
 		h.Detected = true
 		h.ConfigPath = paths[0]
 	}
-	h.TelemetryStatus, h.Message = warpCollectionStatus(paths, warpsession.DefaultStatePath())
+	h.TelemetryStatus, h.Message = warpCollectionStatus(paths, warpsession.CursorFile.Path(true))
 	return h
 }
 
@@ -51,8 +51,7 @@ func warpCollectionStatus(paths []string, statePath string) (TelemetryStatus, st
 			continue
 		}
 		own++
-		if cursor := state.Sessions[ref.ID]; cursor != nil && len(cursor.Emitted) > 0 && !cursor.Pending &&
-			ref.ModTimeUnixMS > 0 && ref.ModTimeUnixMS <= cursor.UpdatedAtMS {
+		if state.Collected(ref) {
 			collected++
 		}
 	}

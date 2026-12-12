@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 )
@@ -158,8 +160,8 @@ func TestSplitResponseUsageIsCountedOnceWithTheFinalSnapshot(t *testing.T) {
 	if *u.InputTokens != 4 || *u.CacheRead.InputTokens != 30000 || *u.CacheCreation.InputTokens != 1200 {
 		t.Fatalf("usage = %+v, want the response's input, cache read and cache creation counted once", u)
 	}
-	if ev.GenAI.Response == nil || ev.GenAI.Response.ID != "msg_01A" {
-		t.Fatalf("response = %+v, want msg_01A", ev.GenAI.Response)
+	if ev.GenAI.Response == nil || ev.GenAI.Response.ID != "req_01A" {
+		t.Fatalf("response = %+v, want the request id req_01A, which Claude Code's OTLP api_request reports too", ev.GenAI.Response)
 	}
 	if err := ev.Validate(); err != nil {
 		t.Fatalf("usage event invalid: %v", err)
@@ -268,7 +270,7 @@ func TestSplitResponseAcrossSweepsOnDiskTotalsOnceAndIsIdempotent(t *testing.T) 
 	sessionPath := filepath.Join(projects, "-tmp-repo", "sess-1.jsonl")
 	statePath := filepath.Join(dir, "state", "claude.json")
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	opts := CollectOptions{ProjectsDir: projects, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, ProjectsDir: projects}
 
 	all := []string{userLine("sess-1", "r1-prompt", "run the tests")}
 	all = append(all, splitResponse("sess-1", "r1", "msg_01G", "req_01G", 312)...)
@@ -303,7 +305,7 @@ func TestSplitResponseAcrossSweepsOnDiskTotalsOnceAndIsIdempotent(t *testing.T) 
 	// A from-scratch sweep over the finished file names the same response the same way and
 	// reports the same totals.
 	freshLog := filepath.Join(dir, "fresh.jsonl")
-	if _, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: filepath.Join(dir, "fresh-state.json"), LogPath: freshLog, Write: true, UserMode: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "fresh-state.json"), LogPath: freshLog, Write: true, UserMode: true}, ProjectsDir: projects}); err != nil {
 		t.Fatalf("fresh sweep: %v", err)
 	}
 	fresh := readLog(t, freshLog)
@@ -349,7 +351,7 @@ func TestSidechainAndForkedTranscriptsCountEachResponseOnce(t *testing.T) {
 	forkPath := filepath.Join(project, "sess-2.jsonl")
 	writeFile(t, forkPath, strings.Join(fork, "\n")+"\n")
 
-	if _, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true}, ProjectsDir: projects}); err != nil {
 		t.Fatalf("CollectOnce: %v", err)
 	}
 	events := readLog(t, logPath)
@@ -359,7 +361,7 @@ func TestSidechainAndForkedTranscriptsCountEachResponseOnce(t *testing.T) {
 	}
 	var sawSubagent bool
 	for _, ev := range events {
-		if ev.Event.Action == "token.usage" && ev.GenAI != nil && ev.GenAI.Response != nil && ev.GenAI.Response.ID == "msg_01S" {
+		if ev.Event.Action == "token.usage" && ev.GenAI != nil && ev.GenAI.Response != nil && ev.GenAI.Response.ID == "req_01S" {
 			sawSubagent = ev.GenAI.Agent != nil && ev.GenAI.Agent.ID == "a1" && outputOf(t, ev) == 40
 		}
 	}

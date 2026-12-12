@@ -16,6 +16,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -146,6 +147,38 @@ func TestFeedbackAttachShareSharesThenSendsTheLinkedReport(t *testing.T) {
 	}
 	if _, events := f.uploaded(); events != 4 {
 		t.Fatalf("re-send duplicated events: %d", events)
+	}
+}
+
+// A session shared before its runtime's name had one spelling is still under that spelling on
+// beacon.sh. The share updates that trace, and the report must link it rather than refusing the id
+// the share went to.
+func TestFeedbackAttachShareLinksTheTraceAnEarlierSpellingWasSharedAs(t *testing.T) {
+	f := newFeedbackShareFixture(t)
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	previous := shareOpts.logPath
+	shareOpts.logPath = logPath
+	t.Cleanup(func() { shareOpts.logPath = previous })
+	const session = "agent-session-1"
+	for _, event := range shareFixtureEvents(t.TempDir()) {
+		event.Harness = schema.HarnessInfo{Name: "MyAgent", CollectionMethod: schema.CollectionMethodHook}
+		event.Session.ID = session
+		if _, err := writer.AppendEvent(event, writer.Options{Path: logPath, UserMode: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.share.id, f.share.trace, f.share.created = "MyAgent:"+session, &asymptoteobserve.ShareTraceV1{Visibility: "direct"}, "2026-09-01T00:00:00Z"
+
+	opts := f.attach(feedbackOptions{yes: true})
+	opts.shareSession = session
+	if _, stderr, err := f.run(opts); err != nil {
+		t.Fatalf("feedback: %v\n%s", err, stderr)
+	}
+	if f.share.id != "MyAgent:"+session || len(f.share.events) == 0 {
+		t.Fatalf("trace %q holds %d events, want the earlier trace updated", f.share.id, len(f.share.events))
+	}
+	if sent := f.sent(); len(sent) != 1 || sentSharedTrace(t, sent[0].body) != "MyAgent:"+session {
+		t.Fatalf("report = %+v, want it linked to MyAgent:%s", sent, session)
 	}
 }
 

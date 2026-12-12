@@ -76,7 +76,7 @@ func TestEndpointWriteFailureExplainsTheDshSandbox(t *testing.T) {
 	var writeErr error
 	stderr := captureStderr(t, func() {
 		logger := NewLoggerForPlatform("session-start", "dsh")
-		writeErr = logger.EndpointEvent("session.started", "session", "info", "Agent session started", nil)
+		writeErr = logger.EndpointEvent("session.started", "info", "Agent session started", nil)
 	})
 	if writeErr == nil {
 		t.Fatalf("EndpointEvent returned nil for an unwritable log; the caller could not tell the event was lost")
@@ -105,7 +105,7 @@ func TestEndpointWriteFailureIsExplainedOncePerPath(t *testing.T) {
 	stderr := captureStderr(t, func() {
 		logger := NewLoggerForPlatform("post-tool", "dsh")
 		for i := 0; i < 3; i++ {
-			_ = logger.EndpointEvent("tool.completed", "tool", "info", "Tool completed", nil)
+			_ = logger.EndpointEvent("tool.completed", "info", "Tool completed", nil)
 		}
 	})
 	if got := strings.Count(stderr, "this event was NOT recorded"); got != 1 {
@@ -126,7 +126,7 @@ func TestEndpointWriteFailureOnOtherRuntimesDoesNotBlameDsh(t *testing.T) {
 
 	stderr := captureStderr(t, func() {
 		logger := NewLoggerForPlatform("session-start", "cursor")
-		_ = logger.EndpointEvent("session.started", "session", "info", "Agent session started", nil)
+		_ = logger.EndpointEvent("session.started", "info", "Agent session started", nil)
 	})
 	if !strings.Contains(stderr, "this event was NOT recorded") || !strings.Contains(stderr, "beacon endpoint doctor") {
 		t.Fatalf("stderr lacks the generic explanation:\n%s", stderr)
@@ -145,7 +145,7 @@ func TestEndpointWriteSuccessIsSilentOnStderr(t *testing.T) {
 
 	stderr := captureStderr(t, func() {
 		logger := NewLoggerForPlatform("session-start", "dsh")
-		if err := logger.EndpointEvent("session.started", "session", "info", "Agent session started", nil); err != nil {
+		if err := logger.EndpointEvent("session.started", "info", "Agent session started", nil); err != nil {
 			t.Errorf("EndpointEvent: %v", err)
 		}
 	})

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -53,7 +54,7 @@ type devinConfig struct {
 }
 
 var devinRuntime = hookRuntime{
-	displayName: "Devin CLI",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessDevinCLI),
 	configPath:  devinConfigPath,
 	install:     installDevinCLIHooks,
 	uninstall:   removeDevinCLIEndpointHooks,
@@ -161,16 +162,12 @@ func installDevinHooksForPlatform(path, binaryPath, logPath, configPath, platfor
 		return err
 	}
 	prefix := endpointCommandPrefix(platform, binaryPath, logPath, configPath)
-	endpointHooks := map[string]devinHookGroup{
-		"SessionStart":      {Hooks: []devinHookRef{{Type: "command", Command: prefix + " session-start"}}},
-		"UserPromptSubmit":  {Hooks: []devinHookRef{{Type: "command", Command: prefix + " prompt-submit", Timeout: 30}}},
-		"PreToolUse":        {Matcher: "", Hooks: []devinHookRef{{Type: "command", Command: prefix + " pre-tool"}}},
-		"PermissionRequest": {Matcher: "", Hooks: []devinHookRef{{Type: "command", Command: prefix + " permission-request"}}},
-		"PostToolUse":       {Matcher: "", Hooks: []devinHookRef{{Type: "command", Command: prefix + " post-tool"}}},
-		"Stop":              {Hooks: []devinHookRef{{Type: "command", Command: prefix + " stop", Timeout: 45}}},
-		"SessionEnd":        {Hooks: []devinHookRef{{Type: "command", Command: prefix + " session-end"}}},
-	}
-	for eventName, group := range endpointHooks {
+	// One matcher-less group per event in hookcmd.DevinEvents, so every tool is selected. The hooks
+	// binary reads the same map to tell when Beacon's Claude Code hook, which Devin also runs, is a
+	// second recording of an event these hooks record.
+	timeouts := map[string]float64{"prompt-submit": 30, "stop": 45}
+	for subcommand, eventName := range hookcmd.DevinEvents {
+		group := devinHookGroup{Hooks: []devinHookRef{{Type: "command", Command: prefix + " " + subcommand, Timeout: timeouts[subcommand]}}}
 		config.hooks[eventName] = mergeDevinEndpointHook(config.hooks[eventName], group, replacePlatforms...)
 	}
 	data, err := config.marshal()

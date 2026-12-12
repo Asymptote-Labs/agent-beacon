@@ -136,7 +136,7 @@ func (l SkillListing) SystemContext() *SystemContextInfo {
 // the limit the writer applies to each string it stores, and Truncated says whether any one entry
 // is longer than that, because each entry is stored as its own string.
 func (l SkillListing) Content(storeLimit int) *ContentInfo {
-	info := RetainedContent(l.Text(), 0)
+	info := retainedContent(l.Text(), 0)
 	if info == nil {
 		return nil
 	}

@@ -68,9 +68,6 @@
   var NAME_KEYS = ["skill", "skill_name", "skillName", "name", "command"];
   var PATH_KEYS = ["path", "file_path", "skill_path", "location"];
   var TEXT_KEYS = ["content", "text", "output", "instructions", "body", "result"];
-  // The file.operation values and actions that change a file, as the Files Changed lens counts them.
-  var WRITE_OPS = { create: 1, modify: 1, delete: 1, write: 1, edit: 1, rename: 1, move: 1 };
-  var WRITE_ACTIONS = { "file.created": 1, "file.modified": 1, "file.deleted": 1, "file.edited": 1 };
   var PREVIEW_LINES = 400;
   var fmt = new Intl.NumberFormat();
 
@@ -146,8 +143,10 @@
     }
     var file = event.file;
     if (file && file.path) {
+      // A read: an event that says so, or one that names no operation and changed no file
+      // (file.written).
       var op = String(file.operation || "").toLowerCase();
-      var hit = !WRITE_OPS[op] && !WRITE_ACTIONS[event.action] && skillPath(file.path);
+      var hit = (op === "read" || !op && !file.written) && skillPath(file.path);
       if (hit) {
         return {
           name: hit.name, path: file.path, how: "Read of SKILL.md",
@@ -193,8 +192,9 @@
       }
       var found = classify(event);
       if (!found) return;
-      // A call and its result share a tool_call_id: they are one load, entered at the call.
-      var load = event.tool_call_id ? byCall[event.tool_call_id] : null;
+      // A call and its result are one load, entered at the call: they share its call_key.
+      var key = str(event.call_key);
+      var load = key ? byCall[key] : null;
       if (load) {
         if (!load.name && found.name) load.name = found.name;
         if (!load.path && found.path) load.path = found.path;
@@ -207,7 +207,7 @@
           name: found.name, path: found.path, how: found.how, text: found.text, withheld: found.withheld,
           result: found.result, entry: event, turn: turn, events: [event.number]
         };
-        if (event.tool_call_id) byCall[event.tool_call_id] = load;
+        if (key) byCall[key] = load;
         loads.push(load);
       }
     });

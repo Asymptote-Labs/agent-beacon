@@ -7,7 +7,17 @@ import { appendFile, mkdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join, posix } from "node:path"
 
-const beaconCommand = "__BEACON_COMMAND__"
+// The argv Beacon's installer writes, as an array rather than a command line.
+//
+// An argv array is passed straight to the OS with no shell in between, which sidesteps quoting
+// entirely -- the same reason every other Beacon plugin uses one. A command line run through
+// `/bin/sh -lc` would also read the user's login profile on every event, and does not exist on
+// Windows at all.
+const beaconArgv: string[] = ["__BEACON_ARGV__"]
+
+// Where this plugin's tests install a function that captures payloads instead of spawning.
+const testSenderSymbol = Symbol.for("beacon.opencode.testSender")
+
 const pluginID = "beacon.endpoint"
 const cleanupV1SessionSymbol = Symbol("beacon.opencode.cleanupSession")
 const maxTrackedV2Sessions = 2048
@@ -15,7 +25,6 @@ const debugEnabled = process.env.BEACON_OPENCODE_DEBUG === "1"
 // OpenCode 2.x gives plugins no logger and discards the server's stderr unless it runs
 // standalone with --print-logs, so debug lines without client.app.log go to this file.
 const debugFile = join(homedir(), ".beacon", "endpoint", "logs", "opencode-plugin-debug.log")
-const sendTimeoutMs = 2000
 const directHookTypes = new Set([
   "chat.message",
   "command.execute.before",
@@ -63,89 +72,161 @@ async function debugLog(client, message, extra) {
   }
 }
 
-// node:child_process equivalent of sendToBeacon for runtimes without Bun: Kilo may
-// load plugins under Node, where Bun.spawn does not exist. Same contract: a 2s
-// timeout, errors swallowed, and never anything that blocks the agent's tool calls.
-async function sendToBeaconWithNode(client, payload) {
-  let childProcess
+// BEGIN shared/safe-clone
+// Generated from plugins/shared/safe-clone.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// How deep into a payload the serializer will walk before giving up.
+const maxDepth = 8
+
+// safeClone turns a live runtime payload into something JSON.stringify accepts.
+//
+// Runtimes hand plugins live objects, not plain data: AbortSignals, SDK class instances, parent
+// references, provider message objects, and tool inputs that are mutable by design. JSON.stringify
+// throws on a circular reference and on a bigint, and silently flattens an Error to {}, so each is
+// handled here rather than losing the whole payload to one bad field.
+//
+// Cycles are tracked along the current path and released on the way out, so an object that legibly
+// appears twice -- the same file path referenced from two places in one edit -- is kept both times.
+// A WeakSet that never released would drop the second occurrence as if it were a cycle.
+function safeClone(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (value === null) return null
+  const kind = typeof value
+  if (kind === "function" || kind === "symbol" || kind === "undefined") return undefined
+  if (kind === "bigint") return String(value)
+  if (typeof value !== "object") return value
+  if (depth >= maxDepth) return undefined
+
+  if (seen.has(value)) return undefined
+  if (value instanceof Error) return { name: value.name, message: value.message }
+  // Match native JSON: an invalid Date is null, not a lost event.
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : null
+
+  seen.add(value)
   try {
-    childProcess = await import("node:child_process")
-  } catch {
-    return
+    if (Array.isArray(value)) {
+      return value.map((item) => safeClone(item, depth + 1, seen))
+    }
+    const out: Record<string, unknown> = {}
+    for (const [key, nested] of Object.entries(value)) {
+      const cloned = safeClone(nested, depth + 1, seen)
+      if (cloned !== undefined) out[key] = cloned
+    }
+    return out
+  } finally {
+    seen.delete(value)
   }
+}
+// END shared/safe-clone
+
+// BEGIN shared/send-to-beacon
+// Generated from plugins/shared/send-to-beacon.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// A send that has not finished in this long is abandoned. The runtimes await a plugin's handlers
+// before continuing, so this is the worst case Beacon can add to a tool call.
+const sendTimeoutMs = 2000
+
+// The most of the hook binary's reply that is read. The reply is one small object, {"recorded": n}.
+const maxReplyBytes = 4096
+
+// hookRecorded reads the hook binary's reply: whether it wrote at least one event. The exit status
+// cannot say, because the hook exits 0 whether or not it wrote anything -- a hook that failed must
+// not fail the run -- so a reply that is missing, unparseable or reports nothing means not recorded.
+function hookRecorded(reply: string): boolean {
   try {
-    await new Promise((resolve) => {
-      const proc = childProcess.spawn("/bin/sh", ["-lc", beaconCommand], {
-        stdio: ["pipe", "ignore", "ignore"],
-      })
-      const timer = setTimeout(() => {
-        proc.kill()
-        resolve()
-      }, sendTimeoutMs)
-      proc.on("error", () => {
-        clearTimeout(timer)
-        resolve()
-      })
-      proc.on("close", () => {
-        clearTimeout(timer)
-        resolve()
-      })
-      proc.stdin.on("error", () => {})
-      proc.stdin.write(JSON.stringify(payload))
-      proc.stdin.end()
-    })
-  } catch (err) {
-    await debugLog(client, "Beacon hook command failed", {
-      error: err instanceof Error ? err.message : String(err),
-      type: payload?.type,
-    })
-    // Beacon telemetry must never interrupt the agent's execution.
+    const parsed: unknown = JSON.parse(reply)
+    return typeof parsed === "object" && parsed !== null && "recorded" in parsed &&
+      typeof parsed.recorded === "number" && parsed.recorded > 0
+  } catch {
+    return false
   }
 }
 
-async function sendToBeacon(client, payload) {
-  const testSender = globalThis[Symbol.for("beacon.opencode.testSender")]
-  if (typeof testSender === "function") {
-    await testSender(payload)
-    return
-  }
-  // Kilo may load this plugin under Node rather than Bun, where Bun.spawn does not
-  // exist. Fall back to node:child_process so the same file works in both runtimes.
-  if (typeof Bun === "undefined") {
-    await sendToBeaconWithNode(client, payload)
-    return
-  }
-  let proc
+// sendToBeacon spawns the hook binary from beaconArgv, writes payload to its stdin as one JSON
+// object, and resolves true only when the hook reports it recorded the event.
+//
+// The argv goes straight to the OS with no shell in between, which sidesteps quoting entirely: the
+// runtimes run on macOS, Linux and Windows alike, so there is no one shell whose quoting rules would
+// hold, and a Windows path is exactly the string a POSIX quoting would mangle.
+//
+// It never throws and never rejects. Telemetry must not interrupt the run it observes, and OpenClaw
+// registers `before_tool_call` fail-closed, so there a rejection would block the tool call. Every
+// failure goes to `log` instead -- a parameter rather than the plugin's own debugLog because
+// OpenCode logs through the client of the plugin instance that sent the event. Most callers ignore
+// the result; one that sends something once rather than per event needs to know whether to try
+// again.
+async function sendToBeacon(
+  payload: Record<string, unknown>,
+  log: (message: string, extra?: unknown) => unknown,
+): Promise<boolean> {
   try {
-    proc = Bun.spawn(["/bin/sh", "-lc", beaconCommand], {
-      stdin: "pipe",
-      stdout: "ignore",
-      stderr: "ignore",
+    // Flattened before anything else sees it, so a test sender and the hook binary are each handed
+    // plain data rather than a live runtime object with cycles and functions still attached. And
+    // serialized before anything is spawned, so a payload that cannot be written never leaves a
+    // child waiting on a stdin that will not come.
+    const safe = safeClone(payload)
+    const testSender = Reflect.get(globalThis, testSenderSymbol)
+    if (typeof testSender === "function") return (await testSender(safe)) !== false
+    const body = JSON.stringify(safe)
+    if (!body) return false
+
+    // Imported lazily so a host without node:child_process fails to send rather than failing to
+    // load: a runtime reports or disables a plugin that throws while loading rather than continuing
+    // without it.
+    const { spawn } = await import("node:child_process")
+    // A Promise constructor rather than Promise.withResolvers, which older hosts -- Cline's VS Code
+    // extension host among them -- do not have. A spawn that throws rejects it, and lands below.
+    return await new Promise<boolean>((resolve) => {
+      const child = spawn(beaconArgv[0], beaconArgv.slice(1), {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      })
+      const timer = setTimeout(() => {
+        try {
+          child.kill()
+        } catch {
+          // Already gone.
+        }
+        log("hook binary timed out", { type: payload.type ?? payload.hook })
+        resolve(false)
+      }, sendTimeoutMs)
+      // An unreferenced timer cannot keep the host alive at exit waiting on Beacon telemetry.
+      timer.unref?.()
+      const done = (recorded: boolean) => {
+        clearTimeout(timer)
+        resolve(recorded)
+      }
+      child.on("error", (err) => {
+        log("hook binary failed", err)
+        done(false)
+      })
+      let reply = ""
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (reply.length < maxReplyBytes) reply += chunk.toString("utf8")
+      })
+      child.stdout?.on("error", () => {})
+      // `close` fires after the child's stdio has closed, so the whole reply has arrived. A child
+      // the timer killed closes with no exit code, and was already reported.
+      child.on("close", (code: number | null) => {
+        if (code !== 0 && code !== null) log("hook binary exited non-zero", { code })
+        done(code === 0 && hookRecorded(reply))
+      })
+      // Without this, a hook binary that exits before reading stdin turns an EPIPE into an
+      // unhandled error event in the host process. Beacon telemetry must never do that.
+      child.stdin?.on("error", () => {})
+      try {
+        child.stdin?.end(body)
+      } catch (err) {
+        log("payload could not be written", err)
+      }
     })
-    proc.stdin.write(JSON.stringify(payload))
-    proc.stdin.end()
-    const outcome = await Promise.race([
-      proc.exited.then((code) => ({ code })),
-      Bun.sleep(sendTimeoutMs).then(() => ({ timeout: true })),
-    ])
-    if ("timeout" in outcome) {
-      proc.kill()
-      await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(250)])
-      await debugLog(client, "Beacon hook command timed out", { type: payload?.type })
-      return
-    }
-    const code = outcome.code
-    if (code !== 0) {
-      await debugLog(client, "Beacon hook command exited non-zero", { code, type: payload?.type })
-    }
   } catch (err) {
-    await debugLog(client, "Beacon hook command failed", {
-      error: err instanceof Error ? err.message : String(err),
-      type: payload?.type,
-    })
-    // Beacon telemetry must never interrupt opencode execution.
+    log("send failed", err)
+    return false
   }
 }
+// END shared/send-to-beacon
 
 function sessionID(value) {
   const direct = value?.sessionID || value?.session_id || value?.session?.id || value?.info?.sessionID
@@ -155,11 +236,41 @@ function sessionID(value) {
   return ""
 }
 
+// BEGIN shared/model-provider
+// Generated from plugins/shared/model-provider.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// joinModelProvider is the provider-prefixed model string Beacon records for a model and the
+// provider that served it.
+//
+// The provider is always prefixed, even onto a model that already names a provider of its own: a
+// router's call (provider openrouter, model anthropic/claude-sonnet-4-5) is
+// `openrouter/anthropic/claude-sonnet-4-5`, whose provider reads back as `openrouter/anthropic` --
+// the router first, the model's own provider after it, both recoverable. A model that already
+// starts with the provider is not prefixed twice. An empty provider leaves the model as given; an
+// empty model is "". The provider's slashes are trimmed by walking its ends: a pattern anchored only
+// at the end is tried from every slash of a long run, which is quadratic in what a runtime sent.
+function joinModelProvider(provider: string | undefined, model: string): string {
+  const trimmed = (provider ?? "").trim()
+  let start = 0
+  let end = trimmed.length
+  while (start < end && trimmed[start] === "/") start++
+  while (end > start && trimmed[end - 1] === "/") end--
+  const prefix = trimmed.slice(start, end)
+  const name = model.trim()
+  if (!name || !prefix) return name
+  const slash = name.indexOf("/")
+  if (slash >= 0 && name.slice(0, slash).toLowerCase() === prefix.toLowerCase()) return name
+  return `${prefix}/${name}`
+}
+// END shared/model-provider
+
+// modelName is the model a hook or event names, joined with its provider when it names one.
 function modelName(value) {
-  if (value?.providerID && value?.modelID) return value.providerID + "/" + value.modelID
+  if (value?.providerID && value?.modelID) return joinModelProvider(String(value.providerID), String(value.modelID))
   const model = value?.model || value?.modelInfo
   if (!model || typeof model === "string") return model || ""
-  if (model.providerID && model.modelID) return model.providerID + "/" + model.modelID
+  if (model.providerID && model.modelID) return joinModelProvider(String(model.providerID), String(model.modelID))
   return model.modelID || model.id || model.name || ""
 }
 
@@ -175,13 +286,21 @@ function filePath(value) {
   )
 }
 
+// isFileMutationTool reports whether a tool call changes the file its arguments name, as
+// toolclass.OpenCode (pkg/asymptoteobserve/toolclass) classifies it: its rules are tried in order and
+// the first match decides, so a name an earlier rule claims -- an MCP tool, a shell, a read or view
+// -- is not a file change even when it also carries a write or edit token (`mcp_edit`,
+// `thread_create_view`). A name's tokens are its runs of lowercase letters and digits.
+// plugins/shared/testdata/opencode-mutating-tools.json, written from the table, pins this to it:
+// a call the two disagree on has its session.diff entry dropped or recorded twice.
 function isFileMutationTool(tool) {
-  const name = String(tool || "").toLowerCase()
+  const name = String(tool || "").trim().toLowerCase()
   const tokens = name.split(/[^a-z0-9]+/).filter(Boolean)
-  return (
-    ["edit", "write", "patch", "create"].some((part) => tokens.includes(part)) ||
-    ["applypatch", "multiedit"].includes(name)
-  )
+  const claimedEarlier =
+    name === "powershell" ||
+    ["mcp", "bash", "shell", "terminal", "read", "view", "list", "grep", "glob"].some((part) => tokens.includes(part))
+  if (claimedEarlier) return false
+  return ["applypatch", "multiedit"].includes(name) || ["create", "edit", "patch", "write"].some((part) => tokens.includes(part))
 }
 
 function shellMutationPaths(tool, args) {
@@ -232,7 +351,7 @@ export const BeaconEndpointPlugin = async ({ project, directory, worktree, clien
   const payload = (type, values = {}) => ({ type, ...values, ...context })
   const enqueue = (value) => {
     eventQueue = eventQueue
-      .then(() => sendToBeacon(client, value))
+      .then(() => sendToBeacon(value, (message, extra) => debugLog(client, message, extra)))
       .catch((err) => debugLog(client, "Beacon event queue failed", { error: String(err), type: value?.type }))
     return eventQueue
   }
@@ -493,15 +612,28 @@ export const BeaconEndpointPlugin = async ({ project, directory, worktree, clien
 // module realms or processes, per-instance state and move events still isolate them.
 const liveV2Instances = new Set()
 
-function setBounded(map, key, value, limit = maxTrackedV2Sessions) {
-  if (map.has(key)) map.delete(key)
+// BEGIN shared/bounded-map
+// Generated from plugins/shared/bounded-map.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// rememberBounded sets key to value in map, then evicts the oldest entries until at most limit
+// remain.
+//
+// The plugins key what they remember by ids the runtime hands out, and an entry is normally cleared
+// by a later event -- the call's result, the session's end. One that never comes (an aborted run, a
+// session torn down mid-tool) would otherwise keep its entry for the life of the process, so every
+// such Map is bounded. Re-inserting moves the key to the end of the Map's insertion order, which is
+// what makes eviction drop the entry set longest ago rather than the one first seen.
+function rememberBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
+  map.delete(key)
   map.set(key, value)
   while (map.size > limit) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) break
-    map.delete(oldest)
+    const oldest = map.keys().next()
+    if (oldest.done) break
+    map.delete(oldest.value)
   }
 }
+// END shared/bounded-map
 
 function nonEmptyString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : ""
@@ -739,7 +871,7 @@ function v2Events(event, models) {
         v2Model(data.info?.model) ||
         v2FlatModel(data.info) ||
         v2FlatModel(data)
-      if (sid && model) setBounded(models, sid, model)
+      if (sid && model) rememberBounded(models, sid, model, maxTrackedV2Sessions)
       if (event.type !== "session.created") return []
       const { info: rawInfo, ...restData } = data
       const nestedInfo = rawInfo && typeof rawInfo === "object" ? rawInfo : {}
@@ -862,7 +994,7 @@ export default {
         if (peer === instanceHandle) continue
         const model = peer.getModel(sid)
         if (model) {
-          setBounded(models, sid, model)
+          rememberBounded(models, sid, model, maxTrackedV2Sessions)
           return
         }
       }
@@ -874,7 +1006,7 @@ export default {
       },
       seedModel(sid, model) {
         if (disposed || !sid || !model || models.has(sid)) return
-        setBounded(models, sid, model)
+        rememberBounded(models, sid, model, maxTrackedV2Sessions)
       },
       matchesOwner(owner) {
         return !disposed && v2MatchesInstance(owner, identity)
@@ -882,7 +1014,7 @@ export default {
       releaseSession(sid) {
         if (disposed || !sid) return
         const wasOwned = sessions.get(sid)?.owned === true
-        setBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true })
+        rememberBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true }, maxTrackedV2Sessions)
         models.delete(sid)
         pendingCreated.delete(sid)
         if (wasOwned) hooks[cleanupV1SessionSymbol]?.(sid)
@@ -896,11 +1028,11 @@ export default {
       takePeerModel(id)
       const existing = sessions.get(id)
       const replay = existing?.createdForwarded ? undefined : takePendingCreated(id)
-      setBounded(sessions, id, {
+      rememberBounded(sessions, id, {
         owned: true,
         locked: true,
         createdForwarded: Boolean(existing?.createdForwarded || replay),
-      })
+      }, maxTrackedV2Sessions)
       for (const peer of liveV2Instances) {
         if (peer !== instanceHandle) peer.releaseSession(id)
       }
@@ -916,7 +1048,7 @@ export default {
         const wasOwned = existing?.owned === true
         if (!v2HasOwner(owner)) {
           if (existing) {
-            setBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true })
+            rememberBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true }, maxTrackedV2Sessions)
             models.delete(sid)
             if (wasOwned) hooks[cleanupV1SessionSymbol]?.(sid)
           }
@@ -926,7 +1058,7 @@ export default {
         if (owned) {
           takePeerModel(sid)
           const replay = existing?.createdForwarded ? undefined : takePendingCreated(sid)
-          setBounded(sessions, sid, { owned: true, locked: true, createdForwarded: true })
+          rememberBounded(sessions, sid, { owned: true, locked: true, createdForwarded: true }, maxTrackedV2Sessions)
           if (replay) return { forward: false, sid, replay }
         } else {
           if (wasOwned) {
@@ -937,7 +1069,7 @@ export default {
               }
             }
           }
-          setBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true })
+          rememberBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true }, maxTrackedV2Sessions)
           models.delete(sid)
           pendingCreated.delete(sid)
           if (wasOwned) hooks[cleanupV1SessionSymbol]?.(sid)
@@ -952,7 +1084,7 @@ export default {
         if (existing?.locked) {
           // A claimed session also takes the creation event whose projectID-only owner is ambiguous.
           if (existing.owned && (matches || v2AmbiguousForInstance(owner, identity)) && !existing.createdForwarded) {
-            setBounded(sessions, sid, { owned: true, locked: true, createdForwarded: true })
+            rememberBounded(sessions, sid, { owned: true, locked: true, createdForwarded: true }, maxTrackedV2Sessions)
             return { forward: true, sid }
           }
           return { forward: false, sid }
@@ -960,12 +1092,12 @@ export default {
         if (existing?.owned && matches && existing.createdForwarded) {
           return { forward: false, sid }
         }
-        setBounded(sessions, sid, { owned: matches, locked: false, createdForwarded: matches })
+        rememberBounded(sessions, sid, { owned: matches, locked: false, createdForwarded: matches }, maxTrackedV2Sessions)
         if (matches) {
           pendingCreated.delete(sid)
         } else {
           models.delete(sid)
-          if (v2AmbiguousForInstance(owner, identity)) setBounded(pendingCreated, sid, event)
+          if (v2AmbiguousForInstance(owner, identity)) rememberBounded(pendingCreated, sid, event, maxTrackedV2Sessions)
           else pendingCreated.delete(sid)
         }
         return { forward: matches, sid }

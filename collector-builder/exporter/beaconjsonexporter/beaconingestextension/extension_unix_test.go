@@ -71,6 +71,8 @@ func start(t *testing.T, mutate func(*Config)) *fixture {
 	}
 }
 
+// event is a line a hook writes: whole enough to pass asymptoteobserve.Event.Validate, which the
+// socket checks every line against.
 func event(t *testing.T, i int, claimedUser string) []byte {
 	t.Helper()
 	data, err := json.Marshal(map[string]interface{}{
@@ -78,7 +80,10 @@ func event(t *testing.T, i int, claimedUser string) []byte {
 		"vendor":         asymptoteobserve.Vendor,
 		"product":        asymptoteobserve.Product,
 		"schema_version": asymptoteobserve.SchemaVersion,
-		"event":          map[string]interface{}{"action": "command.executed", "category": "command", "id": fmt.Sprintf("evt-%d", i)},
+		"event":          map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "command.executed", "category": "command", "id": fmt.Sprintf("evt-%d", i)},
+		"severity":       asymptoteobserve.SeverityInfo,
+		"endpoint":       map[string]interface{}{"hostname": "host", "os": "linux"},
+		"harness":        map[string]interface{}{"name": asymptoteobserve.HarnessClaudeCode, "collection_method": asymptoteobserve.CollectionMethodHook},
 		"session":        map[string]interface{}{"id": fmt.Sprintf("s-%d", i)},
 		"user":           map[string]interface{}{"name": claimedUser, "uid": "0"},
 		"message":        fmt.Sprintf("event %d", i),

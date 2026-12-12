@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverAuggie reports whether Augment's Auggie CLI is present and whether Beacon's hooks are in
@@ -13,7 +14,7 @@ import (
 // Its capability is "hooks": Auggie exports no OpenTelemetry Beacon can point at the local
 // collector, so its hook system is the whole integration surface.
 func DiscoverAuggie() Harness {
-	h := Harness{Name: "auggie", DisplayName: "Auggie CLI", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessAuggie, "hooks")
 	detectExecutable(&h, "auggie")
 
 	settingsPath, err := hooks.AuggieSettingsPath(hooks.LevelUser)

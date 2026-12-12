@@ -410,13 +410,17 @@ func TestOrderedCorrelationMatchesExhaustiveSearch(t *testing.T) {
 			session.at = append(session.at, i)
 		}
 		for ri, c := range rules {
-			got := c.matchSessionInSequence(session, func(step, event int) bool {
+			at := c.matchSessionInSequence(session, func(step, event int) bool {
 				held, err := evalAlone(c.steps[step], events[event])
 				if err != nil {
 					t.Fatal(err)
 				}
 				return held
 			})
+			var got []asymptoteobserve.Event
+			for _, k := range at {
+				got = append(got, *session.event(k))
+			}
 			want, err := c.matchSessionInSequenceReference(events)
 			if err != nil {
 				t.Fatal(err)

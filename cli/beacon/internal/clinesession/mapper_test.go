@@ -64,7 +64,7 @@ func TestStoreListsTaskHistoryAndMapsEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	mapped := MapTrace(ref, records, MapOptions{})
-	wantActions := []string{"session.started", "prompt.submitted", "agent.reasoning", "tool.invoked", "file.modified"}
+	wantActions := []string{"session.started", "prompt.submitted", "agent.reasoning", "tool.invoked", "file.created"}
 	if len(mapped) != len(wantActions) {
 		t.Fatalf("mapped len = %d, want %d: %#v", len(mapped), len(wantActions), mapped)
 	}

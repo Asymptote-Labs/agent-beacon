@@ -3,6 +3,7 @@ package beaconevent
 import (
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -23,7 +24,6 @@ func peerLog(service string) (map[string]interface{}, plog.LogRecord) {
 // With the processor in the pipeline, the account the kernel named replaces the collector's own.
 func TestPeerUserNamesTheSendingAccount(t *testing.T) {
 	t.Setenv("USER", "root")
-	t.Setenv("UID", "0")
 	resource, record := peerLog("chatgpt_web")
 	event := NewConverter(Options{PeerUser: true}).EventFromLog(resource, record)
 	if event.User.Name != "alice" || event.User.UID != "1001" {
@@ -40,11 +40,10 @@ func TestPeerUserNamesTheSendingAccount(t *testing.T) {
 // Without the processor the attributes are only what the sender wrote, so they are ignored.
 func TestPeerUserIsIgnoredUnlessConfigured(t *testing.T) {
 	t.Setenv("USER", "root")
-	t.Setenv("UID", "0")
 	resource, record := peerLog("chatgpt_web")
 	event := NewConverter(Options{}).EventFromLog(resource, record)
-	if event.User.Name != "root" || event.User.UID != "0" {
-		t.Fatalf("user = %+v, want the collector's own account", event.User)
+	if want := asymptoteobserve.ProcessUser(); event.User != want {
+		t.Fatalf("user = %+v, want the collector's own account %+v", event.User, want)
 	}
 }
 
@@ -165,7 +164,6 @@ func TestPeerAttributesBelowTheResourceAreIgnored(t *testing.T) {
 // the collector's own account, which on a system install would read exactly like root's own.
 func TestAnUnidentifiedSenderCarriesNoUser(t *testing.T) {
 	t.Setenv("USER", "root")
-	t.Setenv("UID", "0")
 	_, record := peerLog("chatgpt_web")
 	event := NewConverter(Options{PeerUser: true}).EventFromLog(map[string]interface{}{"service.name": "chatgpt_web"}, record)
 	if event.User != (UserInfo{}) {

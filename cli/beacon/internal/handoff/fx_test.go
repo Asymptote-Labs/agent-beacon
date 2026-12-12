@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/fxsession"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -85,9 +86,9 @@ func TestFxOversizedFirstTurnStillListsTitle(t *testing.T) {
 	bigReply := strings.Repeat("x", 2<<20) // 2 MiB reply makes the turn exceed 1 MiB
 	writeFixture(t, log, fxStartedFrame(id, "/work/big")+fxTurnFrame(2, "deploy to prod", bigReply))
 
-	head := readFxHead(log)
+	head := fxsession.ReadHead(log)
 	if head.FirstPrompt != "deploy to prod" {
-		t.Fatalf("readFxHead missed oversized turn: FirstPrompt = %q", head.FirstPrompt)
+		t.Fatalf("fxsession.ReadHead missed oversized turn: FirstPrompt = %q", head.FirstPrompt)
 	}
 }
 
@@ -154,9 +155,9 @@ func TestPlanResumeRefusesToStartANewFxSession(t *testing.T) {
 				t.Fatalf("PlanResume = %+v, want an error: fx cannot start a session from a brief", plan)
 			}
 			// Another runtime's session is refused outright; fx's own names why it needs a brief.
-			want := "fx can only reopen its own sessions"
+			want := "fx (Vercel Labs) can only reopen its own sessions"
 			if tc.reason != ReasonOtherRuntime {
-				want = "fx cannot start a new session from a brief, which this session needs because " + ReasonText(tc.reason)
+				want = "fx (Vercel Labs) cannot start a new session from a brief, which this session needs because " + ReasonText(tc.reason)
 			}
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("error = %v, want it to say %q", err, want)

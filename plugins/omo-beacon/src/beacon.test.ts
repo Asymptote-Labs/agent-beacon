@@ -198,4 +198,30 @@ describe("beacon omo (senpi) extension", () => {
     // that reported "no".
     expect(sent[1].omoHasUi).toBeUndefined()
   })
+
+  // Senpi gives a later call the id of an earlier one. Each call's tool_call and tool_result carry
+  // the uid minted for it; a session's end forgets its pending calls, so a result after it carries
+  // none.
+  test("names each call under a reused id with a uid of its own", async () => {
+    const sent = captureSends()
+    const pi = fakePi()
+    createBeaconExtension().register(pi.api)
+
+    for (const event of [
+      { type: "tool_call", toolName: "read", toolCallId: "read_12" },
+      { type: "tool_result", toolName: "read", toolCallId: "read_12" },
+      { type: "tool_call", toolName: "read", toolCallId: "read_12" },
+      { type: "session_shutdown" },
+      { type: "tool_result", toolName: "read", toolCallId: "read_12" },
+    ]) {
+      await pi.fire(event, context())
+    }
+
+    const uids = sent.map((s) => s.beaconCallUid)
+    expect(typeof uids[0]).toBe("string")
+    expect(uids[1]).toBe(uids[0])
+    expect(typeof uids[2]).toBe("string")
+    expect(uids[2]).not.toBe(uids[0])
+    expect(uids[4]).toBeUndefined()
+  })
 })

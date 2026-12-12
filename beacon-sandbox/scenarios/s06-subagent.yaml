@@ -27,9 +27,10 @@ expect:
       Claude Code started exporting it. Making this required would just assert a known
       architectural boundary.
 
-  - action: file.modified
+  - action: file.created
     fields: ["file.path"]
     why: >-
+      The subagent writes a new file, which is file.created on every capture path.
       Even though subagent lifecycle is invisible on the OTel path, the subagent's actual work
       must still be captured. If this is absent, subagent tool activity is being dropped
       entirely rather than merely unlabelled -- a materially worse gap.

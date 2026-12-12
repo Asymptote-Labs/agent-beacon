@@ -94,3 +94,36 @@ func TestMetricsKeepListedHarness(t *testing.T) {
 		t.Fatalf("want only the Claude Code resource forwarded, got %+v", got)
 	}
 }
+
+// An unrecognised runtime is named by its own service.name, so listing that name forwards it; a
+// resource that names no runtime at all is never forwarded, even with the exporter's "otel"
+// fallback listed.
+func TestUnrecognisedAndNamelessResources(t *testing.T) {
+	for _, tc := range []struct {
+		attrs   map[string]any
+		forward bool
+	}{
+		{map[string]any{"service.name": "Acme Agent"}, true},
+		{map[string]any{"service.name": "other-agent"}, false},
+		{map[string]any{}, false},
+		{map[string]any{"service.name": "  "}, false},
+	} {
+		sink := new(consumertest.LogsSink)
+		proc, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), &Config{Harnesses: []string{"acme agent", "otel"}}, sink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logs := plog.NewLogs()
+		resource := logs.ResourceLogs().AppendEmpty()
+		if err := resource.Resource().Attributes().FromRaw(tc.attrs); err != nil {
+			t.Fatal(err)
+		}
+		resource.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().Body().SetStr("x")
+		if err := proc.ConsumeLogs(context.Background(), logs); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(sink.AllLogs()) == 1; got != tc.forward {
+			t.Errorf("%v forwarded = %v, want %v", tc.attrs, got, tc.forward)
+		}
+	}
+}

@@ -211,7 +211,7 @@ Uninstall removes Beacon's hooks file, its one patch element, and the Beacon-own
 | Assistant text and reasoning | Supported through native session poll |
 | Tool use | Supported for hook pre-tool/post-tool activity and persisted poll tool calls/results, including the tools a `run_code` program dispatches, with native call ids promoted to `gen_ai.tool.call.id` |
 | Commands | Supported. Hooks and poll both record `command.executed` with the command, output, and exit code when exposed |
-| File activity | Supported. Hooks and poll record `file.read` and `file.modified` with paths, operations, and diffs where available |
+| File activity | Supported. Hooks and poll record `file.read`, `file.created` and `file.modified` with paths, operations, and diffs where available |
 | MCP activity | Supported. Recognized from `mcp__<server>__<tool>`, with the server and tool split out |
 | Subagents | Supported. `subagent.started` and `subagent.stopped` |
 | Approval decisions | Not collected. See [Known gaps](#known-gaps) |
@@ -227,9 +227,9 @@ Uninstall removes Beacon's hooks file, its one patch element, and the Beacon-own
 | Tool | Recorded as |
 |------|-------------|
 | `read`, `read_image`, `glob`, `grep` | `file.read` |
-| `write` | `file.modified`, operation `create` |
+| `write` | `file.created`, operation `create` |
 | `edit` | `file.modified`, operation `modify` |
-| `str_replace_editor` | `file.read` or `file.modified`, per its `command` argument |
+| `str_replace_editor` | `file.read`, `file.created` or `file.modified`, per its `command` argument (`view`, `create`, `str_replace` or `insert`) |
 | `bash`, `pwsh` | `command.executed`, with `command.output` and `command.exit_code` |
 | `terminal_send` | `command.executed`, with the submitted `text` as the command |
 | `mcp__<server>__<tool>` | `mcp.tool_invoked`, with `mcp.server` and `mcp.tool` |

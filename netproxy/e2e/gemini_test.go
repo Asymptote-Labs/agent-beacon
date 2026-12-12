@@ -101,14 +101,14 @@ func TestAGeminiTurnBecomesBeaconEvents(t *testing.T) {
 			if ev.Prompt.Text != first.Prompt && ev.Prompt.Text != second.Prompt {
 				t.Errorf("prompt %q", ev.Prompt.Text)
 			}
-		case "agent.response.completed":
+		case "agent.message":
 			b, _ := json.Marshal(ev.GenAI.Output)
 			if !strings.Contains(string(b), "Pewter") && !strings.Contains(string(b), "Smoky") || ev.GenAI.Response.Model != "fake model" {
 				t.Errorf("answer %s model %+v", b, ev.GenAI.Response)
 			}
 		}
 	}
-	if strings.Join(actions, ",") != "prompt.submitted,agent.response.completed,prompt.submitted,agent.response.completed" ||
+	if strings.Join(actions, ",") != "prompt.submitted,agent.message,prompt.submitted,agent.message" ||
 		strings.Join(turns, ",") != "r_e2e0001,r_e2e0001,r_e2e0002,r_e2e0002" {
 		t.Fatalf("events %v turns %v", actions, turns)
 	}

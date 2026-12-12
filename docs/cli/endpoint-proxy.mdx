@@ -5,7 +5,7 @@ description: "Turn beacon-netd, Beacon's network proxy for AI chat apps such as 
 
 ## Proxy command
 
-Use `beacon endpoint proxy` to run `beacon-netd`, which records chats in AI chat apps on a Mac or a Windows PC from the apps' own traffic: Claude in the desktop app and on claude.ai, and ChatGPT in the desktop app and on chatgpt.com. See [AI chat apps (network proxy)](/runtimes/network-proxy) for what it records and how. macOS and Windows (x64, from the MSI), system installs only; Linux is not supported.
+Use `beacon endpoint proxy` to run `beacon-netd`, which records chats in AI chat apps on a Mac or a Windows PC from the apps' own traffic: Claude and ChatGPT in their desktop apps and on the web, and, when named with `--apps`, Granola, Perplexity and Gemini. See [Network proxy](/runtimes/network-proxy) for how it works, [Set up the network proxy](/runtimes/network-proxy-setup) for a walkthrough, and [Supported AI apps](/runtimes/ai-apps) for each app. macOS and Windows (x64, from the MSI), system installs only; Linux is not supported.
 
 On Windows, run the commands that change something (`enable`, `disable`) from an elevated shell, without `sudo`.
 
@@ -17,7 +17,7 @@ beacon endpoint proxy [command] --system
 
 Creates `beacon-netd`'s certificate authority for the chosen apps' hosts and trusts it in the System keychain for TLS, installs and starts `beacon-netd` as a system service, and points the automatic proxy configuration of every enabled network service at it.
 
-On Windows it trusts the certificate authority in the LocalMachine Root store, runs `beacon-netd` as the `BeaconNetd` service, and sets a machine-wide proxy auto-configuration that every account uses (`ProxySettingsPerUser` 0), including accounts not signed in now, overriding their own proxy settings while it is enabled. It refuses when the machine or any signed-in account already uses a proxy or a PAC file, or group policy already sets a machine-wide proxy configuration. See [On Windows](/runtimes/network-proxy#on-windows).
+On Windows it trusts the certificate authority in the LocalMachine Root store, runs `beacon-netd` as the `BeaconNetd` service, and sets a machine-wide proxy auto-configuration that every account uses (`ProxySettingsPerUser` 0), including accounts not signed in now, overriding their own proxy settings while it is enabled. It refuses when the machine or any signed-in account already uses a proxy or a PAC file, or group policy already sets a machine-wide proxy configuration. See [On Windows](/runtimes/network-proxy-setup#on-windows).
 
 ```bash
 sudo beacon endpoint proxy enable --system

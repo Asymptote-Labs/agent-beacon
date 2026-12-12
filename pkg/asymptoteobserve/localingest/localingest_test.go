@@ -18,7 +18,9 @@ func validLine(t *testing.T, mutate func(map[string]interface{})) []byte {
 		"vendor":         asymptoteobserve.Vendor,
 		"product":        asymptoteobserve.Product,
 		"schema_version": asymptoteobserve.SchemaVersion,
-		"event":          map[string]interface{}{"action": "tool.invoked", "category": "tool", "id": "fixed-id"},
+		"event":          map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "tool.invoked", "category": "tool", "id": "fixed-id"},
+		"severity":       "info",
+		"endpoint":       map[string]interface{}{"os": "darwin"},
 		"user":           map[string]interface{}{"name": "alice", "uid": "501"},
 		"harness":        map[string]interface{}{"name": "claude_code", "collection_method": "hook"},
 		"gen_ai":         map[string]interface{}{"usage": map[string]interface{}{"cost_usd": json.Number("0.10")}},
@@ -43,6 +45,89 @@ func decode(t *testing.T, line []byte) map[string]interface{} {
 		t.Fatalf("decode %s: %v", line, err)
 	}
 	return out
+}
+
+// callLine is a Claude Code tool result in session s1, with the action block the sender wrote.
+func callLine(t *testing.T, action map[string]interface{}) []byte {
+	return validLine(t, func(e map[string]interface{}) {
+		e["event"] = map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "command.executed", "category": "command"}
+		e["session"] = map[string]interface{}{"id": "s1"}
+		e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
+		if action != nil {
+			e["action"] = action
+		}
+	})
+}
+
+func stampedAction(t *testing.T, line []byte) map[string]interface{} {
+	t.Helper()
+	out, err := StampLine(line, Peer{UID: "1002"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, _ := decode(t, out)["action"].(map[string]interface{})
+	return action
+}
+
+// A peer cannot name which action its report describes: the block is derived again from the
+// event, so a report claiming another account's action joins only the action it really reports.
+func TestStampLineDerivesTheActionAgain(t *testing.T) {
+	derived := stampedAction(t, callLine(t, nil))
+	if derived == nil || derived["kind"] != "tool_call" {
+		t.Fatalf("action = %#v, want the call's tool_call action", derived)
+	}
+	forged := stampedAction(t, callLine(t, map[string]interface{}{"id": "someone-elses-action", "kind": "tool_call"}))
+	if forged["id"] != derived["id"] {
+		t.Fatalf("action = %#v, want the derived %v, not the sender's", forged, derived["id"])
+	}
+}
+
+// An action is one account's. A peer naming another account's session and call, even under that
+// account's uid, joins no action of that account: the action is derived under the verified peer.
+// The account's own report through the socket derives the action its hook and export name.
+func TestStampLineScopesTheActionToThePeersAccount(t *testing.T) {
+	claimingOwner := func() []byte {
+		return validLine(t, func(e map[string]interface{}) {
+			e["event"] = map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "command.executed", "category": "command"}
+			e["session"] = map[string]interface{}{"id": "s1"}
+			e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
+			e["user"] = map[string]interface{}{"uid": "1001"}
+		})
+	}
+	owners := asymptoteobserve.ActionOfMap(decode(t, claimingOwner()))
+	stamp := func(peer string) string {
+		out, err := StampLine(claimingOwner(), Peer{UID: peer}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		action, _ := decode(t, out)["action"].(map[string]interface{})
+		id, _ := action["id"].(string)
+		return id
+	}
+	if got := stamp("1001"); got != owners.ID {
+		t.Fatalf("the owner's report names %s, want its action %s", got, owners.ID)
+	}
+	if got := stamp("1002"); got == owners.ID || got == "" {
+		t.Fatalf("another account's report names %q, want an action of its own", got)
+	}
+}
+
+// A session sync marks a fork's copied record as a replay of its origin. The mark survives when
+// the origin session derives the action it claims, and not otherwise.
+func TestStampLineKeepsOnlyAReplayMarkTheOriginConfirms(t *testing.T) {
+	origin := stampedAction(t, validLine(t, func(e map[string]interface{}) {
+		e["event"] = map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "command.executed", "category": "command"}
+		e["session"] = map[string]interface{}{"id": "s0"}
+		e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
+	}))
+	kept := stampedAction(t, callLine(t, map[string]interface{}{"id": origin["id"], "kind": "tool_call", "replay_of": "s0"}))
+	if kept["id"] != origin["id"] || kept["replay_of"] != "s0" {
+		t.Fatalf("action = %#v, want the origin's action marked a replay of s0", kept)
+	}
+	forged := stampedAction(t, callLine(t, map[string]interface{}{"id": "someone-elses-action", "kind": "tool_call", "replay_of": "s0"}))
+	if _, marked := forged["replay_of"]; marked || forged["id"] == "someone-elses-action" {
+		t.Fatalf("action = %#v, want the line's own action with no replay mark", forged)
+	}
 }
 
 func TestStampLineReplacesTheClaimedUserWithThePeer(t *testing.T) {
@@ -174,6 +259,8 @@ func TestStampLineRejects(t *testing.T) {
 		"event not an object": validLine(t, func(e map[string]interface{}) { e["event"] = "tool.invoked" }),
 		"no action":           validLine(t, func(e map[string]interface{}) { delete(e["event"].(map[string]interface{}), "action") }),
 		"blank action":        validLine(t, func(e map[string]interface{}) { e["event"].(map[string]interface{})["action"] = " " }),
+		"no kind":             validLine(t, func(e map[string]interface{}) { delete(e["event"].(map[string]interface{}), "kind") }),
+		"unknown method":      validLine(t, func(e map[string]interface{}) { e["harness"].(map[string]interface{})["collection_method"] = "bogus" }),
 		"too long":            validLine(t, func(e map[string]interface{}) { e["message"] = strings.Repeat("a", MaxLineBytes) }),
 	}
 	for name, line := range cases {
@@ -270,7 +357,7 @@ func TestStampLineKeepsAnIDDerivedFromWhatIsWritten(t *testing.T) {
 // path give one call one id.
 func TestStampLineKeepsACallKeyedID(t *testing.T) {
 	call := func(e map[string]interface{}) {
-		e["event"] = map[string]interface{}{"action": "tool.invoked", "category": "tool"}
+		e["event"] = map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "tool.invoked", "category": "tool"}
 		e["session"] = map[string]interface{}{"id": "s-1"}
 		e["tool"] = map[string]interface{}{"name": "Bash"}
 		e["command"] = map[string]interface{}{"command": "ls"}

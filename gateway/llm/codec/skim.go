@@ -343,11 +343,6 @@ func (sk *skimmer) parse(raw []byte) error {
 	return nil
 }
 
-// sameElem reports that two messages come from the same element.
-func sameElem(a, b *skimMsg) bool {
-	return unsafe.SliceData(a.raw) == unsafe.SliceData(b.raw) && len(a.raw) == len(b.raw)
-}
-
 // keep marks message i kept, decoding the element it comes from and checking that it yields the
 // messages the measure counted.
 func (sk *skimmer) keep(i int) error {
@@ -356,10 +351,10 @@ func (sk *skimmer) keep(i int) error {
 		return nil
 	}
 	lo, hi := i, i+1
-	for lo > 0 && sameElem(&sk.msgs[lo-1], &sk.msgs[i]) {
+	for lo > 0 && llm.SameElement(sk.msgs[lo-1].raw, sk.msgs[i].raw) {
 		lo--
 	}
-	for hi < len(sk.msgs) && sameElem(&sk.msgs[hi], &sk.msgs[i]) {
+	for hi < len(sk.msgs) && llm.SameElement(sk.msgs[hi].raw, sk.msgs[i].raw) {
 		hi++
 	}
 	decoded, _, _, err := sk.codec.decode(sk.msgs[i].raw, nil)

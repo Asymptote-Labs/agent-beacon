@@ -3,6 +3,7 @@ package hermessession
 import (
 	"database/sql"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"path/filepath"
 	"testing"
 
@@ -32,7 +33,7 @@ SELECT ?, role, content, tool_call_id, tool_calls, tool_name, timestamp + ?, rea
 		}
 	}
 	db.Close()
-	opts := CollectOptions{DBPath: dbPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, DBPath: dbPath}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
@@ -157,7 +159,7 @@ func TestMapV4ToolCallsAndResults(t *testing.T) {
 		"c-grep":      "file.read",
 		"c-glob":      "file.read",
 		"c-edit":      "file.modified",
-		"c-write":     "file.modified",
+		"c-write":     "file.created",
 		"c-term":      "command.executed",
 		"c-mcp":       "mcp.tool_invoked",
 		"c-fail":      "tool.failed",
@@ -389,7 +391,7 @@ func TestCollectV4StoreIsIdempotentAndResumesAPartialFrame(t *testing.T) {
 
 	state := filepath.Join(root, "state.json")
 	log := filepath.Join(root, "runtime.jsonl")
-	opts := CollectOptions{DSHHome: root, StatePath: state, Write: true, LogPath: log, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: state, Write: true, LogPath: log, UserMode: true}, DSHHome: root}
 	summary, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -432,7 +434,7 @@ func TestCollectV4StoreIsIdempotentAndResumesAPartialFrame(t *testing.T) {
 		ids[ev.Event.ID] = true
 		actionsSeen[ev.Event.Action]++
 	}
-	if len(ids) != firstEvents+done.EventsEmitted || actionsSeen["command.executed"] != 1 || actionsSeen["file.modified"] != 1 {
+	if len(ids) != firstEvents+done.EventsEmitted || actionsSeen["command.executed"] != 1 || actionsSeen["file.created"] != 1 {
 		t.Fatalf("log = %v (%d ids)", actionsSeen, len(ids))
 	}
 }

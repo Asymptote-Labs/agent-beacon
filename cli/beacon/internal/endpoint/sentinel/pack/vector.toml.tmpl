@@ -26,9 +26,11 @@ type = "file"
 include = ["{{RETAINED_LOG_PATHS}}"]
 read_from = "{{READ_FROM}}"
 
+{{REPORT_ONCE:beacon_runtime}}
+
 [transforms.beacon_raw_record]
 type = "remap"
-inputs = ["beacon_runtime"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 source = '''
 raw = string!(.message)
 parsed, err = parse_json(raw)

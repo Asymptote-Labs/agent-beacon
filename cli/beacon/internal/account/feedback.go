@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Feedback: `beacon feedback send` posts one bug report or piece of feedback the person reviewed and
@@ -215,7 +217,7 @@ func feedbackStatusError(sender FeedbackSender, resp *http.Response, payload []b
 		Error  string `json:"error"`
 	}
 	_ = json.Unmarshal(payload, &failure)
-	detail := firstNonEmpty(failure.Detail, failure.Error, fmt.Sprintf("HTTP %d", resp.StatusCode))
+	detail := asymptoteobserve.FirstNonEmpty(failure.Detail, failure.Error, fmt.Sprintf("HTTP %d", resp.StatusCode))
 	if sender.Token != "" {
 		detail = strings.ReplaceAll(detail, sender.Token, "[REDACTED]")
 	}

@@ -100,7 +100,7 @@ func TestSessionsWrittenSinceCountsOnlyNewSessionStoreSessions(t *testing.T) {
 	write("codex", schema.CollectionMethodPoll, "")
 
 	got := sessionsWrittenSince(logPath, offset)
-	want := []sweptSession{{Harness: "claude_code", ID: "s1"}, {Harness: "codex", ID: "s1"}}
+	want := []sweptSession{{Harness: "claude_code", ID: "s1"}, {Harness: "codex_cli", ID: "s1"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("sessions = %+v, want %+v", got, want)
 	}
@@ -413,7 +413,7 @@ func TestInstallRecordsBackfillTracesOnlyWhenLocal(t *testing.T) {
 		}
 		var want []string
 		if !connected {
-			want = []string{"backfill:codex/c"}
+			want = []string{"backfill:codex_cli/c"}
 		}
 		if !reflect.DeepEqual(*calls, want) {
 			t.Fatalf("connected=%t: recorded %v, want %v", connected, *calls, want)

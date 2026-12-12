@@ -207,7 +207,7 @@ var derivedFieldDocs = map[string]string{
 		"  results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, MCP\n" +
 		"  resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,\n" +
 		"  `ReadMcpResourceTool`, `ListMcpResourcesTool`),\n" +
-		"  the language-server tool `LSP`, a `tool.path` that is an http(s) URL) whose content was\n" +
+		"  the language-server tool `LSP`, skill loaders (`skill`, `read_skill`), a `tool.path` that is an http(s) URL) whose content was\n" +
 		"  retained. String leaves of an\n" +
 		"  object or list result are joined one per line;\n" +
 		"  content blocks in a list contribute their text without metadata or encoded bytes.\n" +

@@ -76,7 +76,7 @@ search and return nothing. Drop terms if the first attempt is empty.
 Without either MCP server, use the CLI from inside the repository:
 
 ```bash
-# Up to five memories matching the task's key terms (every term must match)
+# Up to five memories ranked by any task term (3+ character prefixes match too)
 beacon memory list --json --limit 5 -q "<two or three distinctive terms>"
 
 # Everything approved for this project, newest first

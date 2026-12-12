@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -89,7 +90,7 @@ func buildUpdateItems(updates []Update, settled bool) (items []updateItem, held 
 			pending = body.PromptID
 			continue
 		}
-		if id := firstNonEmpty(u.Params.Meta.PromptID, body.PromptID); id != "" && turn > 0 && promptOf[turn] == "" {
+		if id := asymptoteobserve.FirstNonEmpty(u.Params.Meta.PromptID, body.PromptID); id != "" && turn > 0 && promptOf[turn] == "" {
 			promptOf[turn] = id
 		}
 		if body.Meta.ModelID != "" && modelOf[turn] == "" {
@@ -135,22 +136,20 @@ func sameRun(first, next Update) bool {
 func (m *mapper) consumeUpdate(item updateItem) {
 	ts := ""
 	if !item.at.IsZero() {
-		ts = item.at.UTC().Format(time.RFC3339Nano)
+		ts = schema.FormatTimestamp(item.at)
 	}
-	model := firstNonEmpty(item.model, m.summary().CurrentModelID)
+	model := asymptoteobserve.FirstNonEmpty(item.model, m.summary().CurrentModelID)
 	switch item.kind {
 	case "user_message_chunk":
 		text := strings.TrimSpace(item.text)
 		if text == "" {
 			return
 		}
-		ev := m.base(ts, "prompt.submitted", "prompt", schema.SeverityInfo, schema.FidelityObserved, "Grok prompt submitted")
+		ev := m.base(ts, "prompt.submitted", schema.SeverityInfo, schema.FidelityObserved, "Grok prompt submitted")
 		ev.Prompt = &schema.PromptInfo{Text: text, ID: item.promptID}
-		ev.Content = contentMarker(text)
+		ev.Content = asymptoteobserve.ContentMarker(text)
 		m.appendUpdate(ev, item)
-		if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-			link := m.base(ts, "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
-			link.Handoff = &info
+		if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 			link.Event.ID = grokEventID(m.updatesRewriteKey(fmt.Sprintf("%s:%s:updates:%d:handoff", m.data.Ref.ID, m.data.Ref.SourcePath, item.last)))
 			m.appendUpdate(link, item)
 		}
@@ -158,27 +157,24 @@ func (m *mapper) consumeUpdate(item updateItem) {
 		if item.text == "" {
 			return
 		}
-		ev := m.base(ts, "agent.reasoning", "agent", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant reasoning")
+		ev := m.base(ts, "agent.reasoning", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant reasoning")
 		ev.Model = model
-		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{
-			"role":    "assistant",
-			"content": []map[string]string{{"type": "reasoning", "text": item.text}},
-		}}}}
-		ev.Content = contentMarker(item.text)
+		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(item.text)}}
+		ev.Content = asymptoteobserve.ContentMarker(item.text)
 		m.appendUpdate(ev, item)
 	case "agent_message_chunk":
 		if item.text == "" {
 			return
 		}
-		ev := m.base(ts, "agent.message", "agent", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant message")
+		ev := m.base(ts, "agent.message", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant message")
 		ev.Model = model
-		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{"role": "assistant", "content": item.text}}}}
-		ev.Content = contentMarker(item.text)
+		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(item.text)}}
+		ev.Content = asymptoteobserve.ContentMarker(item.text)
 		m.appendUpdate(ev, item)
 	case "tool_call":
 		// rawInput is the model's arguments; the tool_call_update lines that follow restate them in
 		// Grok's own shape ({"variant":"Bash",...}), so the call keeps these.
-		call := ToolCall{ID: item.body.ToolCallID, Name: firstNonEmpty(item.body.Meta.Tool.Name, item.body.Title), Arguments: item.body.RawInput}
+		call := ToolCall{ID: item.body.ToolCallID, Name: asymptoteobserve.FirstNonEmpty(item.body.Meta.Tool.Name, item.body.Title), Arguments: item.body.RawInput}
 		m.toolByID[call.ID] = call
 		ev := m.toolCallEvent(ts, call)
 		ev.Model = model
@@ -190,13 +186,13 @@ func (m *mapper) consumeUpdate(item updateItem) {
 		if json.Unmarshal(item.body.Entries, &entries) != nil {
 			return
 		}
-		ev := m.base(ts, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Grok plan updated")
+		ev := m.base(ts, "session.context", schema.SeverityInfo, schema.FidelityObserved, "Grok plan updated")
 		ev.Raw = map[string]interface{}{"grok": map[string]interface{}{"lifecycle": "plan", "entries": entries}}
 		m.appendUpdate(ev, item)
 	case "turn_completed":
 		// The same session.context the events.jsonl turn_ended row maps to, for the same reason: a
 		// turn is not a session, and the next prompt continues it.
-		ev := m.base(ts, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Grok turn ended")
+		ev := m.base(ts, "session.context", schema.SeverityInfo, schema.FidelityObserved, "Grok turn ended")
 		detail := map[string]interface{}{"lifecycle": "turn_ended"}
 		if item.body.StopReason != "" {
 			detail["stop_reason"] = item.body.StopReason
@@ -233,27 +229,20 @@ func (m *mapper) consumeToolUpdate(ts string, item updateItem) {
 	id := item.body.ToolCallID
 	call, ok := m.toolByID[id]
 	if !ok {
-		call = ToolCall{ID: id, Name: firstNonEmpty(item.body.Meta.Tool.Name, item.body.Title)}
+		call = ToolCall{ID: id, Name: asymptoteobserve.FirstNonEmpty(item.body.Meta.Tool.Name, item.body.Title)}
 	}
 	output := acpText(item.body.Content)
 	if log := m.data.TerminalLogs[id]; log != "" {
 		output = log
 	}
 	m.toolOutput[id] = output
-	ev := m.toolResultEvent(ts, call, id, output)
+	ev := m.toolResultEvent(ts, call, id, output, status == "failed")
 	if ev.Command != nil {
 		ev.Command.ExitCode = item.body.RawOutput.ExitCode
 	}
 	if status == "failed" {
-		// A failure does not change what kind of action the call was: a command that ran and failed
-		// is still command.executed, and a failed read still file.read, so every rule that matches
-		// them still sees it. The failure is marked on the event, as the other session mappers do;
-		// only a tool that is neither becomes tool.failed.
-		if ev.Event.Action == "tool.completed" {
-			ev.Event.Action, ev.Event.Category = "tool.failed", "tool"
-		}
-		ev.Severity, ev.Message = schema.SeverityHigh, "Grok tool failed"
-		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
+		// A failed call is tool.failed (toolclass); its command or file block still says what it was.
+		ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.ToolFailedErrorType}
 		ev.Raw = map[string]interface{}{"grok": map[string]interface{}{"outcome": "failed"}}
 	}
 	m.appendUpdate(ev, item)
@@ -270,7 +259,7 @@ func (m *mapper) appendUpdate(ev schema.Event, item updateItem) {
 // token usage it has written: its prompt id, or failing that the time the line was written. Both
 // survive a rewrite of updates.jsonl that keeps the line, where its position does not.
 func turnKey(item updateItem) string {
-	if id := firstNonEmpty(item.body.PromptID, item.promptID); id != "" {
+	if id := asymptoteobserve.FirstNonEmpty(item.body.PromptID, item.promptID); id != "" {
 		return id
 	}
 	if !item.at.IsZero() {
@@ -421,7 +410,7 @@ func (m *mapper) turnTokenUsage(ts string, item updateItem) (schema.Event, bool)
 	if u == nil || (u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedReadTokens == 0 && u.CacheCreationTokens == 0 && u.ReasoningTokens == 0) {
 		return schema.Event{}, false
 	}
-	ev := m.base(ts, "token.usage", "metric", schema.SeverityInfo, schema.FidelityObserved, "Grok token usage observed")
+	ev := m.base(ts, "token.usage", schema.SeverityInfo, schema.FidelityObserved, "Grok token usage observed")
 	model := item.model
 	if len(u.ModelUsage) == 1 {
 		for name := range u.ModelUsage {
@@ -462,7 +451,7 @@ func (m *mapper) updatesEventID(ev schema.Event, line int) string {
 		m.updatesLine, m.updatesOrdinal = line, 0
 	}
 	m.updatesOrdinal++
-	return grokEventID(m.updatesRewriteKey(fmt.Sprintf("%s:%s:updates:%d:%d:%s", m.data.Ref.ID, m.data.Ref.SourcePath, line, m.updatesOrdinal, ev.Event.Action)))
+	return grokEventID(m.updatesRewriteKey(sessionsync.EventCoordinate(m.data.Ref.ID, line, "updates:"+strconv.Itoa(m.updatesOrdinal)+":"+ev.Event.Action)))
 }
 
 // updatesRewriteKey is rewriteKey for updates.jsonl: once the file has been rewritten, the count

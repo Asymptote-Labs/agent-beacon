@@ -98,7 +98,7 @@ func TestDefaultInstallHarnessesCarryClaudeAndCodexHooks(t *testing.T) {
 func TestResolveEndpointTargetsAutoInstallsEveryDetectedInstallableRuntime(t *testing.T) {
 	selection, err := resolveEndpointTargets("auto", []harness.Harness{
 		{Name: "claude_code", DisplayName: "Claude Code", Detected: true},
-		{Name: "vscode", DisplayName: "VS Code", Detected: true},
+		{Name: "vscode_copilot", DisplayName: "VS Code Copilot", Detected: true},
 		{Name: "opencode", DisplayName: "opencode", Detected: true},
 		{Name: "vercel_fx", DisplayName: "fx", Detected: true},
 		{Name: "cursor", DisplayName: "Cursor", Detected: false},
@@ -356,7 +356,7 @@ func TestRepairInstalledEndpointUserConfigConfiguresNativeAndHooks(t *testing.T)
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = "claude,codex,cursor,gemini"
+	endpointOpts.userConfigHarnesses = "claude,codex,cursor,gemini"
 	endpointOpts.hookLevel = "user"
 	loadConfigForUserRepair = func(userMode bool, logPath string) endpointconfig.Config {
 		return endpointconfig.Default(userMode, logPath)
@@ -457,7 +457,7 @@ func TestRepairInstalledEndpointUserConfigAllowsNativeOnlyHarness(t *testing.T) 
 	home := t.TempDir()
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
-	endpointOpts.hookHarnesses = "gemini"
+	endpointOpts.userConfigHarnesses = "gemini"
 	stubConsoleUsers(t, consoleUserInfo{Username: "alice", HomeDir: home})
 	runHookRepairAsUser = func(info consoleUserInfo, args ...string) error {
 		t.Fatalf("native-only Gemini repair should not invoke hook repair, args=%v", args)
@@ -493,7 +493,7 @@ func TestRepairInstalledEndpointUserConfigHonorsHookOnlyAliases(t *testing.T) {
 	home := t.TempDir()
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
-	endpointOpts.hookHarnesses = "claude-hooks"
+	endpointOpts.userConfigHarnesses = "claude-hooks"
 	stubConsoleUsers(t, consoleUserInfo{Username: "alice", HomeDir: home})
 	var repairArgs []string
 	runHookRepairAsUser = func(info consoleUserInfo, args ...string) error {
@@ -1218,7 +1218,7 @@ func TestRepairInstalledEndpointHooksUsesExplicitHarnesses(t *testing.T) {
 		return nil
 	}
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = "claude,codex,cursor"
+	endpointOpts.repairHookHarnesses = "claude,codex,cursor"
 	endpointOpts.hookLevel = "user"
 
 	result, err := repairInstalledEndpointHooks()
@@ -1262,7 +1262,7 @@ func TestRepairInstalledEndpointHooksDetectsAlreadyInstalledBeaconHooks(t *testi
 		return nil
 	}
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = ""
+	endpointOpts.repairHookHarnesses = ""
 	endpointOpts.hookLevel = "user"
 
 	result, err := repairInstalledEndpointHooks()
@@ -2150,7 +2150,7 @@ func TestEndpointInstallHookFailureIsAWarningAndOtherHooksStillInstall(t *testin
 
 	var report, out bytes.Buffer
 	installHookTargetsFromEndpointInstall(&report, &out, []string{"claude", "codex"})
-	if !strings.Contains(report.String(), "Codex CLI endpoint hooks installed:") || strings.Contains(report.String(), "Warning:") {
+	if !strings.Contains(report.String(), "Codex CLI hooks installed:") || strings.Contains(report.String(), "Warning:") {
 		t.Fatalf("report = %q, want the Codex hooks written and no warnings", report.String())
 	}
 
@@ -2201,7 +2201,7 @@ func TestRepairInstalledEndpointUserConfigConfiguresEveryLoggedInUser(t *testing
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = ""
+	endpointOpts.userConfigHarnesses = ""
 	endpointOpts.hookLevel = "user"
 	loadConfigForUserRepair = func(userMode bool, logPath string) endpointconfig.Config {
 		return endpointconfig.Default(userMode, logPath)

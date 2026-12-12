@@ -144,7 +144,7 @@ func compactRetainedContent(event map[string]interface{}) map[string]interface{}
 // minimalEventKeys are the top-level blocks an event keeps when nothing else fits: what it was,
 // when, in what order, from whom and which session, and its provenance markers.
 var minimalEventKeys = []string{
-	"timestamp", "sequence", "vendor", "product", "schema_version", "event", "severity",
+	"timestamp", "sequence", "vendor", "product", "schema_version", "event", "action", "severity",
 	"endpoint", "user", "harness", "origin", "run", "session", "trace",
 	"error", "tool", "file", "command", "mcp", "approval", "policy",
 	"content", "destination", "health", "model", "repository",

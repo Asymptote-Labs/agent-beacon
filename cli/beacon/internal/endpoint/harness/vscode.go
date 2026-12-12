@@ -9,11 +9,8 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/jsonc"
-)
-
-const (
-	VSCodeName        = "vscode"
-	VSCodeCopilotName = "vscode_copilot"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type VSCodeConfigOptions struct {
@@ -27,7 +24,7 @@ func DiscoverVSCode() Harness {
 }
 
 func discoverVSCode(expectedEndpoint string) Harness {
-	h := Harness{Name: VSCodeName, DisplayName: "VS Code", Capability: "otel_hooks"}
+	h := known(asymptoteobserve.HarnessVSCodeCopilot, "otel_hooks")
 	detectExecutable(&h, "code")
 	settingsPath, err := VSCodeUserSettingsPath()
 	if err == nil {
@@ -117,7 +114,7 @@ func ConfigureVSCode(opts VSCodeConfigOptions) (string, error) {
 	// settings.json is JSONC that people edit by hand. Each key is set in place so the rest of the
 	// file, comments included, stays exactly as it was.
 	text := ""
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := userfile.ReadFile(path); err == nil {
 		text = string(data)
 		if _, err := jsonc.Decode(text); err != nil {
 			return "", fmt.Errorf("VS Code settings JSON is invalid: %w", err)
@@ -140,10 +137,10 @@ func ConfigureVSCode(opts VSCodeConfigOptions) (string, error) {
 			return "", fmt.Errorf("cannot update VS Code settings %s: %w", path, err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
-	return path, os.WriteFile(path, []byte(text), 0600)
+	return path, userfile.WriteFile(path, []byte(text), 0600)
 }
 
 func VSCodeOTelStatus(path, expectedEndpoint string) (TelemetryStatus, string) {

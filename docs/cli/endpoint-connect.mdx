@@ -102,7 +102,7 @@ The onboarding wizard records one of two modes. `connect` uses that choice unles
 | Mode | Forwarded data |
 |------|----------------|
 | `standard` | The complete locally sanitized event, including retained prompts, responses, reasoning, tool arguments/results, command output, and diffs, and the redacted excerpts of a cut prompt, page or tool result that a detection rule matched (`content.excerpts`, at most 8 KB per event). Existing local redaction and size limits still apply. |
-| `metadata-only` | Omits prompts, responses, reasoning, tool arguments/results, command output, raw event fields, diffs, inventory file contents, and MCP definitions. It also removes tool descriptions and definitions (`gen_ai.tool.description`, `gen_ai.tool.definitions`), retrieval queries and documents (`gen_ai.retrieval`), evaluation explanations, agent descriptions, request stop sequences, the excerpts kept of text past a writer's cut and the record of that search (`content.excerpts`, `content.excerpt_scan`), and the free-text reason on approvals and policy decisions (`approval.reason`, `policy.reason`), which can hold an operator's typed feedback; the decision itself remains. Stable ids, hashes, byte counts, actions, timestamps, harness/session/trace identity, the `prompt.id` that groups a turn, token usage, commands, file paths, and other structured metadata remain; `--metadata-hash` (below) decides how the ids, hashes and byte counts are written. |
+| `metadata-only` | Omits prompts, responses, reasoning, tool arguments/results, command output, raw event fields, diffs, inventory file contents, and MCP definitions. It also removes tool descriptions and definitions (`gen_ai.tool.description`, `gen_ai.tool.definitions`), retrieval queries and documents (`gen_ai.retrieval`), evaluation explanations, agent descriptions, request stop sequences, the excerpts kept of text past a writer's cut and the record of that search (`content.excerpts`, `content.excerpt_scan`), and the free-text reason on approvals and policy decisions (`approval.reason`, `policy.reason`), which can hold an operator's typed feedback; the decision itself remains. Stable ids, hashes, byte counts, actions, timestamps, harness/session/trace identity, the `prompt.id` that groups a turn, token usage, command lines (`command.command`, `tool.command`), file paths, and other structured metadata remain; `--metadata-hash` (below) decides how the ids, hashes and byte counts are written. A command line is kept whole after local redaction, so whatever an agent put on it is forwarded too: a here-document it wrote to a file, an inline `python -c` or `node -e` script, a prompt it passed to another agent (`claude -p "..."`). |
 
 The transform runs locally in Vector before batching or HTTPS upload, and nothing it wrote is kept
 on disk: a line counts as sent only once Beacon Cloud has accepted it, and until then Vector reads it
@@ -113,7 +113,7 @@ mode changes is uploaded in the new mode, and nothing is resent.
 
 ### Metadata hashes
 
-A Metadata-only event keeps no text, but by default it keeps the text's SHA-256
+A Metadata-only event keeps none of the texts it removes, but by default it keeps each one's SHA-256
 (`content.hash`, `file.diff_hash`), its exact size (`content.bytes`, `file.diff_bytes`) and an
 `event.id` derived from the whole event. Beside the command line or file path the event also
 keeps, any of them lets someone holding the forwarded events confirm a guess: a command's

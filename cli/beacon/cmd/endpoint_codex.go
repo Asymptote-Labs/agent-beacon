@@ -1,15 +1,11 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
-	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/spf13/cobra"
 )
 
@@ -41,13 +37,8 @@ var endpointCodexStatusCmd = &cobra.Command{
 }
 
 var endpointCodexOpts struct {
-	codexDir    string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	codexDir string
+	sessionSyncFlags
 }
 
 func init() {
@@ -58,79 +49,28 @@ func init() {
 	for _, c := range []*cobra.Command{endpointCodexSyncCmd, endpointCodexStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointCodexOpts.codexDir, "codex-dir", "", "Codex directory (default $CODEX_HOME when nonempty, otherwise ~/.codex)")
-		f.StringVar(&endpointCodexOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/codex.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointCodexSyncCmd.Flags()
-	sync.StringVar(&endpointCodexOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointCodexOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointCodexOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointCodexOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointCodexOpts.rotateBytes)
+	endpointCodexOpts.register(endpointCodexSyncCmd, endpointCodexStatusCmd, codexsession.CursorFile.StateLocation)
 }
 
 func runEndpointCodexSync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointCodexOpts.rotateBytes); err != nil {
+	base, err := endpointCodexOpts.options(cmd, codexsession.CursorFile.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := codexsession.CollectOptions{
-		CodexDir:    endpointCodexOpts.codexDir,
-		RotateBytes: endpointCodexOpts.rotateBytes,
-		Print:       endpointCodexOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointCodexOpts.print,
-		UserMode:    userMode,
-	}
-	if !endpointCodexOpts.print {
-		opts.StatePath = resolveCodexStatePath(endpointCodexOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointCodexOpts.logPath).EffectiveLogPath
-	}
-
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointCodexOpts.watch && !endpointCodexOpts.print {
-		return watchCodex(ctx, cmd, opts)
-	}
-
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, codexsession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportCodexSweep(cmd, summary)
-	return err
-}
-
-func watchCodex(ctx context.Context, cmd *cobra.Command, opts codexsession.CollectOptions) error {
-	interval := endpointCodexOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, codexsession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "codex sync error: %v\n", err)
-		}
-		reportCodexSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[codexsession.CollectOptions, codexsession.Summary]{
+		flags: &endpointCodexOpts.sessionSyncFlags,
+		options: codexsession.CollectOptions{
+			Options:  base,
+			CodexDir: endpointCodexOpts.codexDir,
+		},
+		collect: codexsession.CollectOnce,
+		report:  reportCodexSweep,
+	}.run(cmd)
 }
 
 func reportCodexSweep(cmd *cobra.Command, summary codexsession.Summary) {
-	if endpointCodexOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointCodexOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "codex sync: %d sessions, %d changed, %d events, %d errors\n",
@@ -168,7 +108,7 @@ func runEndpointCodexStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := resolveCodexStatePath(endpointCodexOpts.statePath, endpointUserMode())
+	statePath := codexsession.CursorFile.Resolve(endpointCodexOpts.statePath, endpointUserMode())
 	state, err := codexsession.LoadState(statePath)
 	if err != nil {
 		return err
@@ -199,8 +139,8 @@ func runEndpointCodexStatus(cmd *cobra.Command, args []string) error {
 		}
 		if cursor := state.Files[ref.Path]; cursor != nil {
 			status.CollectedLine = cursor.LastLine
-			status.Collected = cursor.SizeBytes == ref.SizeBytes && cursor.ModTimeUnixMS == ref.ModTimeUnixMS
 		}
+		status.Collected = state.Collected(ref)
 		report.Sessions = append(report.Sessions, status)
 	}
 	if endpointOpts.jsonOutput {
@@ -222,14 +162,4 @@ func runEndpointCodexStatus(cmd *cobra.Command, args []string) error {
 			marker, session.SessionID, session.CollectedLine, session.SizeBytes, session.Workspace)
 	}
 	return nil
-}
-
-func resolveCodexStatePath(override string, userMode bool) string {
-	if override != "" {
-		return override
-	}
-	if userMode {
-		return codexsession.DefaultStatePath()
-	}
-	return filepath.Join(endpointconfig.BaseDir(false), "state", "codex.json")
 }

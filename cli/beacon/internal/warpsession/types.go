@@ -14,11 +14,12 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Harness is the canonical harness name every event from this collector carries, the one
 // asymptoteobserve.NormalizeHarnessName gives Warp's spellings.
-const Harness = "warp"
+const Harness = asymptoteobserve.HarnessWarp
 
 // SessionRef locates one conversation.
 type SessionRef struct {

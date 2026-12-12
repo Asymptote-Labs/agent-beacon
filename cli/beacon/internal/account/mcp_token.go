@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
 	"net/http"
 	"strings"
@@ -96,7 +97,7 @@ func CreateMCPToken(ctx context.Context, session Session, req MCPTokenRequest, c
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", firstNonEmpty(session.TokenType, "Bearer")+" "+session.AccessToken)
+	httpReq.Header.Set("Authorization", asymptoteobserve.FirstNonEmpty(session.TokenType, "Bearer")+" "+session.AccessToken)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 	httpReq.Header.Set("User-Agent", CLIClientName)
@@ -115,7 +116,7 @@ func CreateMCPToken(ctx context.Context, session Session, req MCPTokenRequest, c
 			Error  string `json:"error"`
 		}
 		_ = json.Unmarshal(payload, &failure)
-		detail := firstNonEmpty(failure.Detail, failure.Error, fmt.Sprintf("HTTP %d", resp.StatusCode))
+		detail := asymptoteobserve.FirstNonEmpty(failure.Detail, failure.Error, fmt.Sprintf("HTTP %d", resp.StatusCode))
 		switch resp.StatusCode {
 		case http.StatusUnauthorized:
 			return nil, fmt.Errorf("Beacon rejected the sign-in (%s): run `beacon login` again", detail)

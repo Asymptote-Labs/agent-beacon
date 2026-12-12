@@ -19,7 +19,7 @@ const reorderedLegacy = { ...legacy, events: [{ command: { command: 'echo legacy
   session: { id: 'same-session' }, event: { category: 'process', action: 'command.executed' },
   timestamp: '2026-10-17T12:00:00Z' }] };
 
-type Finding = ReturnType<typeof finding> | typeof legacy;
+type Finding = (ReturnType<typeof finding> | typeof legacy) & { id?: string };
 const cases: { name: string; before: Finding[]; after: Finding[]; expanded: string | null }[] = [
   { name: 'retains the chosen finding when a higher-severity match arrives',
     before: [first, second], after: [critical, first, second], expanded: 'first-event' },
@@ -43,6 +43,12 @@ const cases: { name: string; before: Finding[]; after: Finding[]; expanded: stri
   { name: 'preserves the evidence step order in correlation identity',
     before: [{ ...first, events: [...first.events, ...second.events] }],
     after: [{ ...first, events: [...second.events, ...first.events] }], expanded: null },
+  { name: 'retains a finding by its id while a late report enriches its evidence',
+    before: [{ ...first, id: 'finding-1' }], after: [{ ...first, id: 'finding-1', events: second.events }],
+    expanded: 'first-event' },
+  { name: 'tells apart findings with one evidence by their ids',
+    before: [{ ...first, id: 'finding-1' }, { ...first, id: 'finding-2' }],
+    after: [{ ...first, id: 'finding-2' }, { ...first, id: 'finding-1' }], expanded: 'first-event' },
 ];
 
 for (const fixture of cases) {

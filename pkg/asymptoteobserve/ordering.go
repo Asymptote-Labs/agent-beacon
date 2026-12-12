@@ -1,6 +1,10 @@
 package asymptoteobserve
 
 import (
+	"encoding/json"
+	"math"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -28,6 +32,64 @@ func FormatTimestamp(t time.Time) string {
 // so a log spanning an agent upgrade still reads back end to end.
 func ParseTimestamp(value string) (time.Time, error) {
 	return time.Parse(time.RFC3339Nano, value)
+}
+
+// ParseAnyTimestamp reads a timestamp in any shape a runtime's store writes one: a time.Time, an
+// RFC 3339 string (ParseTimestamp), or a Unix epoch as a JSON number, a Go number or a numeric
+// string. It is the one reading every session collector applies, so one store value dates its
+// event alike wherever it is read; ok is false for a value that names no instant.
+//
+// An epoch's unit is read from its size, the same for a number and a numeric string: below 1e12
+// it is seconds (1e12 seconds is the year 33658, and 1e12 milliseconds is 2001), below 1e15
+// milliseconds, below 1e18 microseconds, and nanoseconds above. A fractional epoch keeps its
+// fraction (1717000000.5 is half a second past). Zero, a negative number and NaN name no instant:
+// a store writes them for a time it does not have.
+func ParseAnyTimestamp(value interface{}) (time.Time, bool) {
+	switch v := value.(type) {
+	case time.Time:
+		return v.UTC(), !v.IsZero()
+	case float64:
+		return epochTimestamp(v)
+	case float32:
+		return epochTimestamp(float64(v))
+	case int:
+		return epochTimestamp(float64(v))
+	case int64:
+		return epochTimestamp(float64(v))
+	case json.Number:
+		n, err := v.Float64()
+		if err != nil {
+			return time.Time{}, false
+		}
+		return epochTimestamp(n)
+	case string:
+		text := strings.TrimSpace(v)
+		if n, err := strconv.ParseFloat(text, 64); err == nil {
+			return epochTimestamp(n)
+		}
+		if t, err := ParseTimestamp(text); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func epochTimestamp(n float64) (time.Time, bool) {
+	if math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 {
+		return time.Time{}, false
+	}
+	whole, frac := math.Modf(n)
+	switch {
+	case n < 1e12:
+		return time.Unix(int64(whole), int64(frac*1e9)).UTC(), true
+	case n < 1e15:
+		return time.UnixMilli(int64(whole)).Add(time.Duration(frac * 1e6)).UTC(), true
+	case n < 1e18:
+		return time.UnixMicro(int64(whole)).Add(time.Duration(frac * 1e3)).UTC(), true
+	case n < math.MaxInt64:
+		return time.Unix(0, int64(n)).UTC(), true
+	}
+	return time.Time{}, false
 }
 
 // Sequencer hands out the monotonic emission counter carried in Event.Sequence. It is

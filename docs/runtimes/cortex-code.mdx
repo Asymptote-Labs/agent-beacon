@@ -83,7 +83,7 @@ Cortex Code reports as the `cortex_code` harness with capability `hooks`, and ev
 | Prompts | Supported. `prompt.submitted` from `UserPromptSubmit` |
 | Tool use | Supported for pre-tool and post-tool activity, with `gen_ai.tool.call.id` from `tool_use_id` |
 | Commands | Supported. `command.executed` with the command and its output. No exit code: Cortex Code does not report one to a hook |
-| File activity | Supported. `file.read` and `file.modified` with paths, operations, and diffs |
+| File activity | Supported. `file.read`, `file.created` and `file.modified` with paths, operations, and diffs |
 | MCP activity | Supported. Recognized from `mcp__<server>__<tool>`, with the server and tool split out |
 | Subagents | Supported. `subagent.started` and `subagent.stopped` |
 | Context compaction | Supported. `session.compacting` |
@@ -97,7 +97,7 @@ Cortex Code reports as the `cortex_code` harness with capability `hooks`, and ev
 | Tool | Recorded as |
 |------|-------------|
 | `Read`, `Glob`, `Grep` | `file.read` |
-| `Write` | `file.modified`, operation `create` |
+| `Write` | `file.created`, operation `create` |
 | `Edit` | `file.modified`, operation `modify` |
 | `Bash` | `command.executed`, with `command.output` |
 | `mcp__<server>__<tool>` | `mcp.tool_invoked`, with `mcp.server` and `mcp.tool` |

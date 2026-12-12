@@ -7,8 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func writeCopilotFixture(t *testing.T, root string) (string, string) {
@@ -39,7 +42,7 @@ func writeCopilotFixture(t *testing.T, root string) (string, string) {
 		`{"id":"t2","timestamp":1770000000500,"type":"tool.execution_complete","data":{"toolCallId":"call_bash","turnId":"turn1","success":true,"result":{"content":"ok","detailedContent":"ok"},"toolTelemetry":{"properties":{"command":"go test ./..."}}}}`,
 		`{"id":"t3","timestamp":1770000000600,"type":"tool.execution_start","data":{"toolCallId":"call_view","toolName":"view","turnId":"turn1","arguments":{"path":"README.md"}}}`,
 		`{"id":"t4","timestamp":1770000000700,"type":"tool.execution_complete","data":{"toolCallId":"call_view","turnId":"turn1","success":true,"result":{"content":"# Beacon"}}}`,
-		`{"id":"a1","timestamp":1770000000800,"type":"assistant.message","data":{"content":"Done.","messageId":"msg1","model":"gpt-5.3-codex","outputTokens":20,"turnId":"turn1"}}`,
+		`{"id":"a1","timestamp":1770000000800,"type":"assistant.message","data":{"content":"Done.","messageId":"msg1","apiCallId":"chatcmpl-1","model":"gpt-5.3-codex","outputTokens":20,"turnId":"turn1"}}`,
 		`{"id":"x1","timestamp":1770000000900,"type":"session.shutdown","data":{"currentModel":"gpt-5.3-codex","modelMetrics":{"gpt-5.3-codex":{"requests":{"count":1,"cost":0.01},"totalNanoAiu":1000,"usage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":2,"cacheWriteTokens":3,"reasoningTokens":5}}},"totalPremiumRequests":1,"totalNanoAiu":1000}}`,
 	}
 	path := filepath.Join(dir, EventsFile)
@@ -88,12 +91,15 @@ func TestMapSessionReconstructsCommandsFilesAndUsage(t *testing.T) {
 	var command schema.Event
 	var fileRead schema.Event
 	var shutdownUsage schema.Event
+	var reply schema.Event
 	for _, item := range events {
 		switch item.Event.Event.Action {
 		case "command.executed":
 			command = item.Event
 		case "file.read":
 			fileRead = item.Event
+		case "agent.message":
+			reply = item.Event
 		case "token.usage":
 			if item.Event.GenAI != nil && item.Event.GenAI.Usage != nil && item.Event.GenAI.Usage.InputTokens != nil {
 				shutdownUsage = item.Event
@@ -105,6 +111,9 @@ func TestMapSessionReconstructsCommandsFilesAndUsage(t *testing.T) {
 	}
 	if fileRead.File == nil || fileRead.File.Path != "README.md" || fileRead.File.Operation != "read" {
 		t.Fatalf("file event = %+v", fileRead.File)
+	}
+	if reply.GenAI == nil || reply.GenAI.Response == nil || reply.GenAI.Response.ID != "chatcmpl-1" {
+		t.Fatalf("reply response = %+v, want the provider's apiCallId", reply.GenAI)
 	}
 	if shutdownUsage.GenAI == nil || shutdownUsage.GenAI.Usage == nil || shutdownUsage.GenAI.Usage.OutputTokens != nil {
 		t.Fatalf("shutdown usage double-counted output tokens: %+v", shutdownUsage.GenAI)
@@ -128,7 +137,7 @@ func TestPrintDoesNotWriteState(t *testing.T) {
 	_, _ = writeCopilotFixture(t, root)
 	statePath := filepath.Join(root, "state.json")
 	var printed bytes.Buffer
-	printSummary, err := CollectOnce(CollectOptions{CopilotDir: root, StatePath: statePath, Print: true, Out: &printed})
+	printSummary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &printed}, CopilotDir: root})
 	if err != nil {
 		t.Fatalf("print CollectOnce: %v", err)
 	}
@@ -238,6 +247,57 @@ func TestMapSessionAppliesLiveContextChangesToLaterEvents(t *testing.T) {
 	}
 	if prompt.Model != "newer-model" {
 		t.Fatalf("prompt model = %q, want newer-model", prompt.Model)
+	}
+}
+
+// A journal Copilot continues in a new file opens with a prefix of checkpoint records restating the
+// session: they inform what follows (the model, the calls still open) and report nothing new. A
+// sub-agent's event forwarded to its parent happened at occurredAt, not when it was copied.
+func TestCheckpointRecordsRestateAndForwardedEventsKeepTheirTime(t *testing.T) {
+	ref := SessionRef{ID: "session-1", Path: "/tmp/copilot/events.jsonl", ModTimeUnixMS: 1770000000000}
+	records := []Record{
+		{Line: 1, Type: "session.start", Checkpoint: true, Time: float64(1770000000000), Data: map[string]interface{}{"sessionId": "session-1", "selectedModel": "gpt-5"}},
+		{Line: 2, Type: "user.message", Checkpoint: true, Time: float64(1770000000100), Data: map[string]interface{}{"content": "run the tests"}},
+		{Line: 3, Type: "assistant.message", Checkpoint: true, Time: float64(1770000000200), Data: map[string]interface{}{
+			"toolRequests": []interface{}{map[string]interface{}{"toolCallId": "call_1", "name": "bash", "arguments": map[string]interface{}{"command": "go test ./..."}}},
+		}},
+		{Line: 4, Type: "tool.execution_complete", Time: float64(1770000000900), OccurredAt: "2026-02-02T02:40:00.300Z", Data: map[string]interface{}{
+			"toolCallId": "call_1", "success": true, "result": map[string]interface{}{"content": "ok"},
+		}},
+	}
+	events := MapSession(ref, records, MapOptions{})
+	if len(events) != 1 {
+		t.Fatalf("events = %d (%v), want only the result past the checkpoint", len(events), events)
+	}
+	result := events[0].Event
+	if result.Command == nil || result.Command.Command != "go test ./..." || result.Model != "gpt-5" {
+		t.Fatalf("result = %+v %+v, want the call and model the checkpoint restated", result.Command, result.Model)
+	}
+	if result.Timestamp != "2026-02-02T02:40:00.300000000Z" {
+		t.Fatalf("result timestamp = %s, want when it occurred", result.Timestamp)
+	}
+}
+
+// Copilot names a user message and the model calls and tool runs it led to by its interactionId,
+// the value its chat span exports: it is the prompt id of every event of the turn, including a
+// record that does not repeat it. The totals a shutdown reports belong to no one prompt.
+func TestEventsOfATurnCarryTheUserMessagesInteractionID(t *testing.T) {
+	ref := SessionRef{ID: "session-1", Path: "/tmp/copilot/events.jsonl", ModTimeUnixMS: 1770000000000}
+	records := []Record{
+		{Line: 1, Type: "user.message", Time: float64(1770000000100), Data: map[string]interface{}{"content": "run the tests", "interactionId": "interaction-1"}},
+		{Line: 2, Type: "tool.execution_start", Time: float64(1770000000200), Data: map[string]interface{}{"toolCallId": "call_1", "toolName": "bash", "arguments": map[string]interface{}{"command": "go test ./..."}}},
+		{Line: 3, Type: "tool.execution_complete", Time: float64(1770000000300), Data: map[string]interface{}{"toolCallId": "call_1", "interactionId": "interaction-1", "success": true, "result": map[string]interface{}{"content": "ok"}}},
+		{Line: 4, Type: "session.shutdown", Time: float64(1770000000400), Data: map[string]interface{}{"modelMetrics": map[string]interface{}{"gpt-5": map[string]interface{}{"usage": map[string]interface{}{"inputTokens": 10, "outputTokens": 5}}}}},
+	}
+	for _, item := range MapSession(ref, records, MapOptions{SkipSessionStarted: true}) {
+		ev := item.Event
+		want := "interaction-1"
+		if ev.Event.Category == "session" || ev.Event.Action == "token.usage" {
+			want = ""
+		}
+		if got := asymptoteobserve.PromptID(&ev); got != want {
+			t.Errorf("%s prompt id = %q, want %q", ev.Event.Action, got, want)
+		}
 	}
 }
 

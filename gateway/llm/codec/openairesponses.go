@@ -644,8 +644,8 @@ type responsesResponse struct {
 	Usage  *struct {
 		InputTokens        int64 `json:"input_tokens"`
 		OutputTokens       int64 `json:"output_tokens"`
-		InputTokensDetails struct {
-			CachedTokens int64 `json:"cached_tokens"`
+		InputTokensDetails *struct {
+			CachedTokens *int64 `json:"cached_tokens"`
 		} `json:"input_tokens_details"`
 	} `json:"usage"`
 	Error *apiError `json:"error"`
@@ -659,7 +659,10 @@ func (r *responsesResponse) response(items []responsesItem) *llm.Response {
 		resp.StopReason = r.IncompleteDetails.Reason
 	}
 	if u := r.Usage; u != nil {
-		resp.Usage = llm.Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheRead: u.InputTokensDetails.CachedTokens}
+		resp.Usage = llm.Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens}
+		if d := u.InputTokensDetails; d != nil && d.CachedTokens != nil {
+			resp.Usage.CacheRead, resp.Usage.CacheReported = *d.CachedTokens, true
+		}
 	}
 	var msgs []llm.Message
 	for i := range items {

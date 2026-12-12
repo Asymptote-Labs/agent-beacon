@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
-const Harness = "grok"
+const Harness = asymptoteobserve.HarnessGrok
 
 type SessionRef struct {
 	ID            string
@@ -276,13 +278,11 @@ type Stats struct {
 	Malformed int
 }
 
+// parseMillis is s as Unix milliseconds by the shared timestamp rule (ParseAnyTimestamp), 0 when
+// it names no instant.
 func parseMillis(s string) int64 {
-	if s == "" {
-		return 0
+	if t, ok := asymptoteobserve.ParseAnyTimestamp(s); ok {
+		return t.UnixMilli()
 	}
-	t, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		return 0
-	}
-	return t.UnixMilli()
+	return 0
 }

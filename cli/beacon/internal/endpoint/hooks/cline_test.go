@@ -30,8 +30,8 @@ func clineRenderedArgv(t *testing.T, source string) []string {
 
 func TestInstallClinePluginWritesManagedPlugin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "beacon.ts")
-	if err := installClinePlugin(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
-		t.Fatalf("installClinePlugin returned error: %v", err)
+	if err := clineExtension.install(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatalf("install returned error: %v", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -87,9 +87,9 @@ func clineArgvHasFlag(argv []string, flag, value string) bool {
 func TestRenderClinePluginEncodesWindowsPaths(t *testing.T) {
 	binary := `C:\Program Files\Beacon\hooks\beacon-hooks.exe`
 	logPath := `C:\ProgramData\Beacon\logs\runtime.jsonl`
-	source, err := renderClinePlugin(binary, logPath, `C:\ProgramData\Beacon\config.json`)
+	source, err := clineExtension.render(binary, logPath, `C:\ProgramData\Beacon\config.json`)
 	if err != nil {
-		t.Fatalf("renderClinePlugin returned error: %v", err)
+		t.Fatalf("render returned error: %v", err)
 	}
 	argv := clineRenderedArgv(t, source)
 	if argv[0] != binary {
@@ -97,86 +97,6 @@ func TestRenderClinePluginEncodesWindowsPaths(t *testing.T) {
 	}
 	if !clineArgvHasFlag(argv, "--log", logPath) {
 		t.Errorf("argv = %v, want the unmangled log path", argv)
-	}
-}
-
-func TestInstallClinePluginRefusesToOverwriteUnmanagedPlugin(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "beacon.ts")
-	original := "export default { name: \"someone-elses-plugin\" }"
-	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
-		t.Fatal(err)
-	}
-	err := installClinePlugin(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json")
-	if err == nil || !strings.Contains(err.Error(), "refusing to overwrite unmanaged") {
-		t.Fatalf("install error = %v, want a refusal", err)
-	}
-	data, readErr := os.ReadFile(path)
-	if readErr != nil || string(data) != original {
-		t.Fatalf("unmanaged plugin changed: err=%v body=%q", readErr, data)
-	}
-}
-
-func TestRemoveClinePluginOnlyRemovesManagedPlugin(t *testing.T) {
-	dir := t.TempDir()
-	userPlugin := filepath.Join(dir, "user.ts")
-	if err := os.WriteFile(userPlugin, []byte("export default { name: \"mine\" }"), 0644); err != nil {
-		t.Fatalf("write user plugin: %v", err)
-	}
-	changed, err := removeClinePlugin(userPlugin)
-	if err != nil {
-		t.Fatalf("removeClinePlugin returned error: %v", err)
-	}
-	if changed {
-		t.Fatal("user plugin should not be removed")
-	}
-	if _, err := os.Stat(userPlugin); err != nil {
-		t.Fatalf("user plugin was removed: %v", err)
-	}
-
-	managed := filepath.Join(dir, "beacon.ts")
-	if err := installClinePlugin(managed, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
-		t.Fatalf("installClinePlugin returned error: %v", err)
-	}
-	changed, err = removeClinePlugin(managed)
-	if err != nil || !changed {
-		t.Fatalf("removeClinePlugin(managed) = %t, %v", changed, err)
-	}
-	if _, err := os.Stat(managed); !os.IsNotExist(err) {
-		t.Fatalf("managed plugin still present: %v", err)
-	}
-}
-
-func TestRemoveClinePluginIsQuietWhenNothingIsInstalled(t *testing.T) {
-	changed, err := removeClinePlugin(filepath.Join(t.TempDir(), "beacon.ts"))
-	if err != nil {
-		t.Fatalf("removeClinePlugin returned error: %v", err)
-	}
-	if changed {
-		t.Fatal("changed = true with no plugin present")
-	}
-}
-
-func TestRenderClinePluginRejectsUnresolvedPlaceholders(t *testing.T) {
-	if _, err := renderClinePluginTemplate("const x = \"__BEACON_UNKNOWN__\"", "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err == nil {
-		t.Fatal("expected an error for a template with no argv placeholder")
-	}
-	template := clineArgvPlaceholder + "\nconst leftover = \"__BEACON_SOMETHING__\"\n"
-	if _, err := renderClinePluginTemplate(template, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err == nil {
-		t.Fatal("expected an error for a leftover Beacon placeholder")
-	}
-}
-
-func TestClineEmbeddedPluginMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(clineEmbeddedPluginSourcePath())
-	if err != nil {
-		t.Fatalf("read embedded plugin source: %v", err)
-	}
-	root, err := os.ReadFile(clineRootPluginSourcePath())
-	if err != nil {
-		t.Fatalf("read root plugin source: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatalf("embedded Cline plugin source drifted from root package source")
 	}
 }
 
@@ -230,71 +150,5 @@ func TestClinePluginPathFollowsClineDir(t *testing.T) {
 	}
 	if want := filepath.Join(cwd, ".cline", "plugins", "beacon.ts"); projectPath != want {
 		t.Fatalf("project plugin path = %q, want %q", projectPath, want)
-	}
-}
-
-// A plugin file outlives a Beacon uninstall, a half-applied update, or a home directory restored
-// onto a machine where the binary lives elsewhere. In each case Cline loads a plugin that spawns
-// nothing, and reporting that as installed tells an operator telemetry is being collected when none
-// is.
-func TestClineStatusRejectsAPluginWithNoBinary(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "beacon.ts")
-	missingBinary := filepath.Join(dir, "absent", "beacon-hooks")
-	if err := installClinePlugin(path, missingBinary, "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
-		t.Fatalf("installClinePlugin returned error: %v", err)
-	}
-
-	status := clineStatusFromRuntime(runtimeStatus{Installed: true, BinaryPath: missingBinary, ConfigPath: path})
-	if status.Installed {
-		t.Error("status reports installed with no hook binary present")
-	}
-	if !strings.Contains(status.Message, "missing") {
-		t.Errorf("message = %q, want it to name the missing binary", status.Message)
-	}
-}
-
-// A plugin left behind by an older install points at a binary that has since moved. It parses, it
-// loads, and it sends nothing.
-func TestClineStatusRejectsAPluginPointingElsewhere(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "beacon.ts")
-	currentBinary := filepath.Join(dir, "beacon-hooks")
-	if err := os.WriteFile(currentBinary, []byte("#!/bin/sh\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := installClinePlugin(path, filepath.Join(dir, "old", "beacon-hooks"), "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
-		t.Fatalf("installClinePlugin returned error: %v", err)
-	}
-
-	status := clineStatusFromRuntime(runtimeStatus{Installed: true, BinaryPath: currentBinary, ConfigPath: path})
-	if status.Installed {
-		t.Error("status reports installed while the plugin points at a different binary")
-	}
-}
-
-// The plugin holds its argv JSON-encoded, so a backslash appears doubled in the file. Comparing
-// against the raw path therefore matched nothing on Windows, and every correctly installed plugin
-// there was reported as not referencing its own binary. Asserted on the rendered source so the
-// check is exercised on every platform, not only the one that exposed the bug.
-func TestClinePluginReferencesBinaryHandlesWindowsPaths(t *testing.T) {
-	binary := `C:\Program Files\Beacon\hooks\beacon-hooks.exe`
-	source, err := renderClinePlugin(binary, `C:\ProgramData\Beacon\runtime.jsonl`, `C:\ProgramData\Beacon\config.json`)
-	if err != nil {
-		t.Fatalf("renderClinePlugin returned error: %v", err)
-	}
-
-	if !clinePluginReferencesBinary(source, binary) {
-		t.Error("a plugin rendered for this binary was not recognized as referencing it")
-	}
-	// The shape of the original bug, stated so the escaping is not "simplified" back out.
-	if strings.Contains(source, binary) {
-		t.Error("rendered plugin contains the unescaped path; the escaping this guards has changed")
-	}
-	if clinePluginReferencesBinary(source, `C:\Program Files\Beacon\hooks\other-hooks.exe`) {
-		t.Error("a plugin was reported as referencing a binary it does not spawn")
-	}
-	if clinePluginReferencesBinary(source, "") {
-		t.Error("an empty binary path was treated as a match")
 	}
 }

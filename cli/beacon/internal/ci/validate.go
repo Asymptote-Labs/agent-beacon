@@ -1,15 +1,17 @@
 package ci
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type ValidationOptions struct {
@@ -84,45 +86,55 @@ func Validate(opts ValidationOptions) ValidationResult {
 	return result
 }
 
+// readStructuredEvents validates every line of the runtime log and its rotated archives, oldest
+// first, read as every reader of the log reads them (dashboard.EachLogLine): a line longer than any
+// event is malformed, and so is a final line without a newline that is not a whole event, since
+// validation runs after capture and no writer is still finishing it.
 func readStructuredEvents(path string, since time.Time) ([]schema.Event, []string) {
-	file, err := os.Open(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return nil, []string{err.Error()}
 	}
-	defer file.Close()
 	var events []schema.Event
 	var malformed []string
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	lineNo := 0
 	filtering := !since.IsZero()
-	for scanner.Scan() {
-		lineNo++
-		line := bytes.TrimSpace(scanner.Bytes())
+	// Every line is validated; another capture path's repeat of a report already read is then not
+	// another event to count. The projector is given every line, oldest first.
+	projector := asymptoteobserve.NewPhaseProjector(nil)
+	err := dashboard.EachLogLine(path, func(id string, line []byte) error {
+		if line == nil {
+			if !filtering {
+				malformed = append(malformed, id+": line longer than any event")
+			}
+			return nil
+		}
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
-			continue
+			return nil
 		}
 		var event schema.Event
 		if err := json.Unmarshal(line, &event); err != nil {
-			if filtering {
-				continue
+			if !filtering {
+				malformed = append(malformed, fmt.Sprintf("%s: %v", id, err))
 			}
-			malformed = append(malformed, fmt.Sprintf("line %d: %v", lineNo, err))
-			continue
+			return nil
 		}
+		repeat := projector.Place(event).Repeat
 		if filtering {
 			ts, err := schema.ParseTimestamp(event.Timestamp)
 			if err != nil || ts.Before(since) {
-				continue
+				return nil
 			}
 		}
 		if err := event.Validate(); err != nil {
-			malformed = append(malformed, fmt.Sprintf("line %d: %v", lineNo, err))
-			continue
+			malformed = append(malformed, fmt.Sprintf("%s: %v", id, err))
+			return nil
 		}
-		events = append(events, event)
-	}
-	if err := scanner.Err(); err != nil {
+		if !repeat {
+			events = append(events, event)
+		}
+		return nil
+	})
+	if err != nil {
 		malformed = append(malformed, err.Error())
 	}
 	return events, malformed
@@ -135,37 +147,23 @@ func filterHarness(events []schema.Event, harness string) []schema.Event {
 	}
 	var out []schema.Event
 	for _, event := range events {
-		for _, want := range required {
-			if harnessMatches(event.Harness.Name, want) {
-				out = append(out, event)
-				break
-			}
+		if slices.Contains(required, asymptoteobserve.EventHarness(&event)) {
+			out = append(out, event)
 		}
 	}
 	return out
 }
 
+// validationHarnesses is the runtimes the comma-separated harness list names, each by its canonical
+// name (asymptoteobserve.NormalizeHarnessName), so every spelling of a runtime satisfies it.
 func validationHarnesses(harness string) []string {
 	var out []string
 	for _, part := range strings.Split(harness, ",") {
-		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			out = append(out, trimmed)
+		if canonical := asymptoteobserve.NormalizeHarnessName(part); canonical != "" {
+			out = append(out, canonical)
 		}
 	}
 	return out
-}
-
-func harnessMatches(got, want string) bool {
-	got = strings.TrimSpace(got)
-	switch strings.TrimSpace(want) {
-	case "claude", "claude_code":
-		return got == "claude" || got == "claude_code"
-	case "codex", "codex_cli":
-		return got == "codex" || got == "codex_cli"
-	default:
-		return got == want
-	}
 }
 
 func harnessValidationMessage(harness string) string {

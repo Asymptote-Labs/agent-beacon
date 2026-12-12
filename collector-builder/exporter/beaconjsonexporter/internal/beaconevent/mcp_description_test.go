@@ -250,7 +250,7 @@ func TestClaudeMCPListingMarkerDescribesTheWholeDescription(t *testing.T) {
 			if len(events) != 1 {
 				t.Fatalf("processor=%t: listings = %v", viaProcessor, actionsOf(events))
 			}
-			got, want := events[0].Content, asymptoteobserve.RetainedContent(description, asymptoteobserve.DefaultStringLimit)
+			got, want := events[0].Content, asymptoteobserve.ContentMarker(description)
 			if got.Hash != want.Hash || got.Bytes != want.Bytes || !got.Truncated || !got.Redacted {
 				t.Fatalf("processor=%t: content = %+v, want hash %s and %d bytes of the whole description, truncated and redacted", viaProcessor, got, want.Hash, want.Bytes)
 			}

@@ -1,5 +1,6 @@
 source
 | extend RawEvent = todynamic(RawData)
+| where tostring(RawEvent.event.repeat) != "true"
 | extend TimeGenerated = coalesce(todatetime(RawEvent.timestamp), TimeGenerated)
 | project
     TimeGenerated,

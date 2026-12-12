@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
@@ -44,7 +46,7 @@ func TestCollectOnceRetriesALineThatFailedPartway(t *testing.T) {
 		`{"type":"session_start","id":"session-1","cwd":"/repo"}`+"\n"+
 			`{"type":"message","id":"u1","timestamp":"2026-05-16T22:11:04.611Z","message":{"role":"user","content":[{"type":"text","text":"first block"},{"type":"text","text":"second block"}]}}`+"\n")
 	var out bytes.Buffer
-	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), Print: true, Out: &out}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), Print: true, Out: &out}, SessionsDir: root}
 
 	prev := emitEvent
 	t.Cleanup(func() { emitEvent = prev })

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 func TestCollectGlobalStorageComposer(t *testing.T) {
@@ -38,10 +40,9 @@ func TestCollectGlobalStorageComposer(t *testing.T) {
 
 	var out bytes.Buffer
 	summary, err := CollectOnce(CollectOptions{
+		Options:      sessionsync.Options{Print: true, Out: &out},
 		GlobalDBPath: dbPath,
 		ProjectsDir:  filepath.Join(t.TempDir(), "missing-projects"),
-		Print:        true,
-		Out:          &out,
 	})
 	if err != nil {
 		t.Fatalf("CollectOnce() error = %v", err)
@@ -82,10 +83,9 @@ func TestCollectTranscriptJSONL(t *testing.T) {
 
 	var out bytes.Buffer
 	summary, err := CollectOnce(CollectOptions{
+		Options:      sessionsync.Options{Print: true, Out: &out},
 		GlobalDBPath: filepath.Join(t.TempDir(), "missing.vscdb"),
 		ProjectsDir:  root,
-		Print:        true,
-		Out:          &out,
 	})
 	if err != nil {
 		t.Fatalf("CollectOnce() error = %v", err)
@@ -103,6 +103,23 @@ func TestCollectTranscriptJSONL(t *testing.T) {
 	context := nested(events[1], "gen_ai", "context")
 	if context["used_tokens"] != float64(42) || context["limit_tokens"] != float64(100) {
 		t.Fatalf("transcript context = %#v, want used/limit tokens", context)
+	}
+}
+
+// `status` reports a Cursor trace collected once its cursor has passed every record the trace holds
+// at the timestamp the trace has: the one a sweep stores, which a sweep itself does not skip.
+func TestUpToDateIsTheReadThroughNotTheSweepSkip(t *testing.T) {
+	ref := TraceRef{Kind: "composer", ID: "c1", UpdatedAtUnixMS: 1000}
+	state := &State{Traces: map[string]*Cursor{StateKey(ref): {UpdatedAtMS: 1000, LastOrder: 3}}}
+	if !state.UpToDate(ref, 3) || state.Collected(ref) {
+		t.Fatalf("UpToDate = %t, Collected = %t; want a swept, unchanged trace up to date and read again", state.UpToDate(ref, 3), state.Collected(ref))
+	}
+	if state.UpToDate(ref, 4) {
+		t.Fatal("a trace with a record past the cursor is up to date")
+	}
+	ref.UpdatedAtUnixMS = 1001
+	if state.UpToDate(ref, 3) {
+		t.Fatal("a trace whose timestamp moved past the cursor's is up to date")
 	}
 }
 

@@ -9,8 +9,14 @@ import (
 	"strings"
 )
 
+// DefaultRuntimeLogRotateBytes is the size every writer of a runtime log rotates it at: the hooks,
+// the endpoint writer, the session collectors and the OTLP exporter append to one file, so they
+// must agree on when it is full, and the retention check that sizes a budget against it reads it
+// here.
+const DefaultRuntimeLogRotateBytes = 10 * 1024 * 1024
+
 // DefaultRuntimeLogRotateArchives is how many archives a runtime log keeps at least: path.1 through
-// path.50 beside the live file, about 510 MiB at the writers' 10 MiB rotation size. Beacon Cloud
+// path.50 beside the live file, about 510 MiB at DefaultRuntimeLogRotateBytes. Beacon Cloud
 // forwarding reads unsent lines from the log itself rather than from a buffer of its own, and the
 // SIEM packs read every one of these archives, so this is also how much an endpoint that cannot
 // reach its destination holds for it. Every writer of a log rotates it, and a rotation removes what

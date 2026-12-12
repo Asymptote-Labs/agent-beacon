@@ -435,7 +435,7 @@ func (c *ShareClient) statusError(what string, status int, payload []byte) error
 		Error  string `json:"error"`
 	}
 	_ = json.Unmarshal(payload, &failure)
-	detail := firstNonEmpty(failure.Detail, failure.Error, fmt.Sprintf("HTTP %d", status))
+	detail := asymptoteobserve.FirstNonEmpty(failure.Detail, failure.Error, fmt.Sprintf("HTTP %d", status))
 	detail = strings.ReplaceAll(detail, c.cred.Token, "[REDACTED]")
 	switch status {
 	case http.StatusUnauthorized:

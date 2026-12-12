@@ -26,7 +26,7 @@ const ToolResultTextLimit = asymptoteobserve.DefaultStringLimit
 //   - The event is a read-type tool result: file.read, mcp.tool_invoked, a tool named as an
 //     MCP tool (mcp__server__tool, MCP:tool), a web fetch/search tool, an MCP resource tool
 //     (read_mcp_resource, list_mcp_resources, list_mcp_resource_templates), a language-server
-//     tool (LSP), or a tool whose tool.path is an http or https URL. These are the
+//     tool (LSP), a skill loader (skill, read_skill), or a tool whose tool.path is an http or https URL. These are the
 //     results whose content came from somewhere other than the agent itself, which is where
 //     indirect prompt injection arrives. A shell command's output already has its own field
 //     (command.output), and a write or edit echoes what the agent produced.

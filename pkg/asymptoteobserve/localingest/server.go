@@ -2,7 +2,6 @@ package localingest
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 )
 
 const (
@@ -445,33 +446,21 @@ func writeResponse(w io.Writer, resp Response) {
 	_, _ = w.Write(append(data, '\n'))
 }
 
-// readLine reads up to the next newline. A line longer than max is consumed to its end and
-// reported as tooLong with no content. err is the read error that ended the line, if any; a final
-// line with no newline before EOF is returned with io.EOF.
+// readLine is jsonl.ReadLine under the socket's policy: a line over max is reported as tooLong
+// with no content, so the batch rejects it and reads on, and the stream's end -- a final line with
+// no newline included -- comes back with io.EOF. err is any other read error that ended the line.
 func readLine(r *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
-	var buf []byte
-	for {
-		chunk, readErr := r.ReadSlice('\n')
-		if !tooLong {
-			if len(buf)+len(chunk) > max+1 {
-				tooLong = true
-				buf = nil
-			} else {
-				buf = append(buf, chunk...)
-			}
-		}
-		if readErr == bufio.ErrBufferFull {
-			continue
-		}
-		if tooLong {
-			return nil, true, readErr
-		}
-		buf = bytes.TrimSuffix(buf, []byte{'\n'})
-		if len(buf) > max {
-			return nil, true, readErr
-		}
-		return buf, false, readErr
+	line, status, err := jsonl.ReadLine(r, max)
+	switch status {
+	case jsonl.LineOversized:
+		return nil, true, nil
+	case jsonl.LinePartial:
+		// jsonl returns no bytes for a tail over the limit.
+		return line, line == nil, io.EOF
+	case jsonl.LineEOF:
+		return nil, false, io.EOF
 	}
+	return line, false, err
 }
 
 // bucket is a token bucket for one account.
