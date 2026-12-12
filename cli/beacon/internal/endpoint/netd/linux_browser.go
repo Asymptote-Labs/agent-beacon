@@ -125,7 +125,9 @@ func (p *linuxPlatform) conflicts() error {
 		}
 		for _, file := range files {
 			path := filepath.Join(dir, file.Name())
-			if path == p.path() || !strings.HasSuffix(file.Name(), ".json") {
+			// Chrome loads every file here whatever its name (corp-proxy, a .json.bak), so
+			// every one is checked.
+			if path == p.path() || file.IsDir() {
 				continue
 			}
 			data, err := os.ReadFile(path)

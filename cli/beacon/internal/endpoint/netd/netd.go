@@ -572,10 +572,9 @@ func Disable() error {
 	if err != nil && !errors.Is(err, ErrNotEnabled) {
 		return err
 	}
+	// Without state there is nothing to put back, but the daemon is still stopped and its units
+	// removed: an Enable interrupted between starting it and writing the state leaves it running.
 	enabled := err == nil
-	if !enabled && goos == "linux" {
-		return ErrNotEnabled
-	}
 	svc := newService()
 	var errs []error
 	unfinished := false

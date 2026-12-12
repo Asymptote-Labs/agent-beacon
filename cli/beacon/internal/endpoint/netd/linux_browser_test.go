@@ -74,7 +74,7 @@ func linuxFixture(t *testing.T) (*fixture, string) {
 
 func TestLinuxBrowserLifecycle(t *testing.T) {
 	f, path := linuxFixture(t)
-	if err := Disable(); !errors.Is(err, ErrNotEnabled) || len(f.svc.calls) != 0 {
+	if err := Disable(); !errors.Is(err, ErrNotEnabled) || strings.Join(f.svc.calls, " ") != "unload remove" {
 		t.Fatalf("disabled before enable: %v %v", err, f.svc.calls)
 	}
 	first := f.enable(t)
@@ -120,6 +120,24 @@ func TestLinuxBrowserLifecycle(t *testing.T) {
 	}
 }
 
+// An Enable killed after it started the daemon and before it wrote the state leaves the unit
+// running with no state. Disable still stops it and removes the unit, so uninstall does too.
+func TestLinuxDisableRemovesDaemonEnableLeftWithoutState(t *testing.T) {
+	f, _ := linuxFixture(t)
+	f.enable(t)
+	_, statePath, _ := paths(f.dir)
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.calls = nil
+	if err := Disable(); !errors.Is(err, ErrNotEnabled) {
+		t.Fatalf("Disable = %v, want ErrNotEnabled", err)
+	}
+	if strings.Join(f.svc.calls, " ") != "unload remove" || f.svc.unit != "" || f.svc.loaded {
+		t.Fatalf("daemon left behind: calls %v, unit %q, loaded %v", f.svc.calls, f.svc.unit, f.svc.loaded)
+	}
+}
+
 func TestLinuxBrowserPolicyConflictsAndEdits(t *testing.T) {
 	f, path := linuxFixture(t)
 	write := func(path, data string) {
@@ -137,6 +155,17 @@ func TestLinuxBrowserPolicyConflictsAndEdits(t *testing.T) {
 		t.Fatalf("conflict: %v %v", err, f.svc.calls)
 	}
 	write(other, `{"HomepageLocation":"https://example.org"}`)
+	// Chrome reads a policy file whatever its name.
+	for _, name := range []string{"corp-proxy", "corp.json.bak"} {
+		unnamed := filepath.Join(filepath.Dir(path), "..", "recommended", name)
+		write(unnamed, `{"ProxyServer":"corp.test:3128"}`)
+		if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil || !strings.Contains(err.Error(), "ProxyServer") || len(f.svc.calls) != 0 {
+			t.Fatalf("conflict in %s: %v %v", name, err, f.svc.calls)
+		}
+		if err := os.Remove(unnamed); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.enable(t)
 	data, _ := os.ReadFile(path)
 	write(path, strings.Replace(string(data), PACURL(), "http://admin.test/config", 1))
