@@ -128,6 +128,9 @@ type chatFlow struct {
 
 	prompt     *adapter.Prompt
 	promptSent bool
+	// promptID is the id the prompt was sent with; the reply points at it even when
+	// the response id arrives after the prompt has gone out.
+	promptID string
 
 	conv, answerID, model string
 	text, thinking        strings.Builder
@@ -180,7 +183,8 @@ func (f *chatFlow) sendPrompt() {
 	}
 	f.promptSent = true
 	p := *f.prompt
-	p.Conversation, p.ID = f.conv, f.turnID()
+	f.promptID = f.turnID()
+	p.Conversation, p.ID = f.conv, f.promptID
 	if p.Conversation == "" {
 		p.Conversation = "grok-unknown-" + strconv.FormatUint(f.x.ID, 10)
 	}
@@ -366,7 +370,7 @@ func (f *chatFlow) report() {
 	f.sendPrompt()
 	r := adapter.Reply{
 		Conversation: f.conv,
-		Prompt:       f.turnID(),
+		Prompt:       f.promptID,
 		ID:           f.answerID,
 		Text:         f.text.String(),
 		Model:        f.model,

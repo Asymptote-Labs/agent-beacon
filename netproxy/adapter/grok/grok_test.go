@@ -100,6 +100,9 @@ func TestANewChatBecomesPromptAndReply(t *testing.T) {
 	if len(s.replies) != 1 || s.replies[0].Text != turn.Answer || s.replies[0].Model != turn.Model {
 		t.Fatalf("replies %+v", s.replies)
 	}
+	if s.replies[0].Prompt != s.prompts[0].ID {
+		t.Fatalf("reply points at prompt %q, prompt was sent as %q", s.replies[0].Prompt, s.prompts[0].ID)
+	}
 	if len(s.replies[0].Reasoning) != 1 || s.replies[0].Reasoning[0] != turn.Thinking {
 		t.Fatalf("reasoning %+v", s.replies[0].Reasoning)
 	}
