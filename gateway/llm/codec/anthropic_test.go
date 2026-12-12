@@ -101,7 +101,7 @@ func TestAnthropicResponse(t *testing.T) {
 				`"usage":{"input_tokens":12,"output_tokens":34,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200}}`,
 			id:    "msg_01",
 			stop:  "tool_use",
-			usage: llm.Usage{InputTokens: 12, OutputTokens: 34, CacheRead: 1000, CacheWrite: 200},
+			usage: llm.Usage{InputTokens: 12, OutputTokens: 34, CacheRead: 1000, CacheWrite: 200, CacheReported: true},
 			parts: []string{
 				`assistant Assistant reasoning "Tests first."`,
 				`assistant Assistant text "Running them."`,
@@ -178,7 +178,7 @@ data: {"type":"message_stop"}
 `,
 			id:    "msg_02",
 			stop:  "tool_use",
-			usage: llm.Usage{InputTokens: 25, OutputTokens: 89, CacheRead: 5},
+			usage: llm.Usage{InputTokens: 25, OutputTokens: 89, CacheRead: 5, CacheReported: true},
 			parts: []string{
 				`assistant Assistant reasoning "Let me think."`,
 				`assistant Assistant text "Okay then."`,

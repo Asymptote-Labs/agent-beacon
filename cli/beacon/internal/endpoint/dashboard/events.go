@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +67,9 @@ type EventQuery struct {
 	WazuhLevel      string
 	SessionState    string
 	sessionStateIDs map[string]bool
+
+	// IncludeTokenCompactions keeps compaction markers in the token reader's session context.
+	IncludeTokenCompactions bool
 }
 
 type EventResult struct {
@@ -113,6 +117,7 @@ func sortNewestFirst(records []EventRecord) {
 // time/model/session slice while session-level facts can reach back past it:
 //
 //   - every session.context event, so user attribution reaches back to SessionStart;
+//   - optional compaction markers even under a model filter, since a marker may not name a model;
 //   - for each session and live collection method, the earliest event that arrived
 //     over that method (tokens.LiveCaptureKey), so the live/poll cutover is where the
 //     live channel started capturing the session rather than where the window starts
@@ -139,6 +144,8 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 		first, start EventRecord
 	}
 	var matched, sessionContexts []EventRecord
+	compactionQuery := query
+	compactionQuery.Model = ""
 	liveStarts := map[string]*liveStart{}
 	_, err = scanRecords(path, func(record EventRecord) error {
 		if record.Event.Event.Action == "session.context" {
@@ -154,6 +161,9 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 					live.at, live.start = at, record
 				}
 			}
+		}
+		if query.IncludeTokenCompactions && tokens.IsCompactionEvent(record.Event.Event.Action) && matchesQuery(record, compactionQuery) {
+			sessionContexts = append(sessionContexts, record)
 		}
 		if matchesQuery(record, query) {
 			matched = append(matched, record)
@@ -179,7 +189,14 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 		contexts = append(contexts, record.Event)
 	}
 	for _, live := range starts {
-		contexts = append(contexts, live.start.Event)
+		event := live.start.Event
+		if tokens.IsCompactionEvent(event.Event.Action) {
+			// Keep only the live-channel cutover. The query-scoped copy supplies
+			// compaction evidence; neither copy should supply user attribution.
+			event.Event.Action = ""
+			event.User = schema.UserInfo{}
+		}
+		contexts = append(contexts, event)
 	}
 	return events, contexts, nil
 }
@@ -194,6 +211,24 @@ func StreamReports(path string, fn func(schema.Event) error) error {
 		return fn(record.Event)
 	})
 	return err
+}
+
+// StreamEventsWithDiagnostics streams normalized reports, counts malformed records, and checks
+// for cancellation before opening the log and between records.
+func StreamEventsWithDiagnostics(ctx context.Context, path string, fn func(schema.Event) error) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	skipped, err := scanRecords(path, func(record EventRecord) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fn(record.Event)
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	return skipped, err
 }
 
 // EachLogLine gives fn every line of the runtime log and its rotated archives, oldest file first,

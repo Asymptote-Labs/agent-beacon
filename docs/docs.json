@@ -434,7 +434,8 @@
                   "cli/mcp-serve",
                   "cli/mcp-doctor",
                   "cli/mcp-connect",
-                  "cli/mcp-managed"
+                  "cli/mcp-managed",
+                  "cli/mcp-audit"
                 ]
               },
               "cli/memory",

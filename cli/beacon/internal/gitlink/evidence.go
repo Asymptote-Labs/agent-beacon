@@ -157,7 +157,7 @@ func scanLogFile(ctx context.Context, path string, repo Repo, since, until time.
 		if base == "" {
 			base = session.WorkingDirectory
 		}
-		for _, written := range WrittenPaths(event) {
+		for _, written := range writtenPaths(event) {
 			if rel, ok := repo.RelPath(written, base); ok {
 				session.recordFile(rel, at)
 			} else if !filepath.IsAbs(written) && base == "" {
@@ -171,8 +171,12 @@ func scanLogFile(ctx context.Context, path string, repo Repo, since, until time.
 // corrupt or foreign, and is skipped rather than allowed to end the scan.
 const maxLineBytes = 4 * 1024 * 1024
 
-// WrittenPaths returns the paths an event says were written, as recorded (absolute, or relative
-// to the session's working directory). Commit attribution and verification share this evidence.
+// WrittenPaths is writtenPaths for callers outside this package (beacon blame), so they read a
+// write exactly as attribution does.
+func WrittenPaths(event schema.Event) []string { return writtenPaths(event) }
+
+// writtenPaths returns the paths an event says were written, as recorded (absolute, or relative
+// to the session's working directory).
 //
 // Its file block counts only when the event records the file changed (EventWroteFile): reads and
 // listings carry a file path too, a call only proposed or approved has not run, and a call that
@@ -182,7 +186,7 @@ const maxLineBytes = 4 * 1024 * 1024
 // apply_patch still carries its patch, which does not count either. A shell command is the
 // exception: one that failed may have written before it did (`make && false`), so the files its
 // command line writes count.
-func WrittenPaths(event schema.Event) []string {
+func writtenPaths(event schema.Event) []string {
 	var paths []string
 	failed := event.Event.Action == "tool.failed"
 	if event.File != nil && event.File.Path != "" && asymptoteobserve.EventWroteFile(&event) {

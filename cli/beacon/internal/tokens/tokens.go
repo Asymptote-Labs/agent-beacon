@@ -155,6 +155,8 @@ type Options struct {
 	SessionID string
 	// TopLimit caps each group list (0 keeps all groups).
 	TopLimit int
+	// IncludeInsights derives findings from the same deduplicated usage as the totals.
+	IncludeInsights bool
 	// Pricer prices the list-price estimate: an overrides file over the catalog. Nil prices
 	// from the embedded catalog alone.
 	Pricer *pricing.Pricer
@@ -182,6 +184,8 @@ type Report struct {
 	SessionDetail   *SessionDetail     `json:"session_detail,omitempty"`
 	EventsWithUsage int                `json:"events_with_usage"`
 	TotalEvents     int                `json:"total_events"`
+	Insights        *[]Insight         `json:"insights,omitempty"`
+	InsightCoverage []InsightCoverage  `json:"insight_coverage,omitempty"`
 	// Pricing says where every estimate in the report came from: the catalog, the rates each
 	// model was priced at, and the models it could not price.
 	Pricing *PricingSummary `json:"pricing,omitempty"`
@@ -216,12 +220,14 @@ type usageEvent struct {
 	contextOnly  bool
 	contextUsed  int64
 	contextLimit int64
-	cumulative   bool
-	metricName   string
-	rawSource    string
-	sourceStart  time.Time
-	seriesField  string
-	seriesValue  float64
+	// Distinguish explicit zero counters from fields the producer did not report.
+	cacheAccounting bool
+	cumulative      bool
+	metricName      string
+	rawSource       string
+	sourceStart     time.Time
+	seriesField     string
+	seriesValue     float64
 
 	// collectionMethod is harness.collection_method, lowercased: whether this usage came from
 	// live capture or from a poll of the runtime's own session store. requestScoped (cost.go)
@@ -265,6 +271,12 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 		pricer = pricing.NewPricer(priceCatalog(), nil)
 	}
 	report.Pricing = priceUsageEvents(usageEvents, pricer)
+	modelWindows := resolveContextWindows(usageEvents)
+	if opts.IncludeInsights {
+		insights, coverage := buildInsights(usageEvents, events, contextEvents, opts, pricer, modelWindows)
+		report.Insights = &insights
+		report.InsightCoverage = coverage
+	}
 
 	byModel := map[string]*Usage{}
 	bySession := map[string]*Usage{}
@@ -304,7 +316,7 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 	report.ByHarness = sortedGroups(byHarness, opts.TopLimit)
 	report.ByRepository = sortedGroups(byRepository, opts.TopLimit)
 	report.ByRun = sortedGroups(byRun, opts.TopLimit)
-	report.Utilization = buildUtilization(usageEvents, opts.NearLimitRatio)
+	report.Utilization = buildUtilization(usageEvents, opts.NearLimitRatio, modelWindows)
 	report.Series = sortedBuckets(buckets)
 	if session := strings.TrimSpace(opts.SessionID); session != "" {
 		report.SessionDetail = buildSessionDetail(usageEvents, session)
@@ -436,7 +448,8 @@ func sessionUserContexts(events []schema.Event) sessionUserIndex {
 	ambiguousEndpoints := map[endpointContextKey]bool{}
 	ambiguousNames := map[endpointUserNameKey]bool{}
 	for _, event := range events {
-		if event.Session == nil || strings.TrimSpace(event.Session.ID) == "" {
+		// Compaction is evidence for insights, not a source of user attribution.
+		if IsCompactionEvent(event.Event.Action) || event.Session == nil || strings.TrimSpace(event.Session.ID) == "" {
 			continue
 		}
 		user := userKey(event.User)
@@ -635,6 +648,9 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 			ue.spanID = event.Trace.SpanID
 			ue.parentSpanID = event.Trace.ParentSpanID
 		}
+		ue.cacheAccounting = usage.InputTokens != nil &&
+			usage.CacheRead != nil && usage.CacheRead.InputTokens != nil &&
+			usage.CacheCreation != nil && usage.CacheCreation.InputTokens != nil
 		if usage.InputTokens != nil {
 			ue.usage.InputTokens = *usage.InputTokens
 		}
@@ -926,7 +942,7 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 		if ue.collectionMethod == schema.CollectionMethodPoll && !ue.contextOnly && !ue.ts.IsZero() {
 			if scope, ok := liveScopeFor(ue.endpoint, ue.harness, ue.session); ok {
 				if c := coverage[scope]; c != nil && c.fields.any() && !c.cutover.IsZero() && !ue.ts.Before(c.cutover) {
-					if !c.fields.clear(&ue.usage) {
+					if !c.fields.clearEvent(ue) {
 						if inWindowInclusive(ue.ts, since, until) {
 							suppressed++
 						}
@@ -1000,7 +1016,7 @@ func dedupeOverlappingChannels(events []*usageEvent) []*usageEvent {
 			if fs := logFields[ue.sourceScope()]; fs != nil {
 				// Drop a metric event left with no usage so it neither inflates
 				// event counts nor seeds an empty cumulative series.
-				if !fs.clear(&ue.usage) {
+				if !fs.clearEvent(ue) {
 					continue
 				}
 			}
@@ -1027,6 +1043,13 @@ func (fs *usageFieldSet) mark(u Usage) {
 
 func (fs *usageFieldSet) any() bool {
 	return fs.input || fs.output || fs.cacheRead || fs.cacheCreation || fs.reasoning || fs.cost
+}
+
+func (fs *usageFieldSet) clearEvent(ue *usageEvent) bool {
+	if fs.input || fs.cacheRead || fs.cacheCreation {
+		ue.cacheAccounting = false
+	}
+	return fs.clear(&ue.usage)
 }
 
 // clear zeroes the fields in the set on u and reports whether u still carries any usage.
@@ -1204,22 +1227,18 @@ func sortedBuckets(buckets map[time.Time]*Usage) []TimeBucket {
 	return out
 }
 
-func buildUtilization(events []*usageEvent, nearLimitRatio float64) []ModelUtilization {
+func buildUtilization(events []*usageEvent, nearLimitRatio float64, windows map[string]int64) []ModelUtilization {
 	type sample struct{ inputTotal int64 }
 	samples := map[string]map[string]*sample{}
-	reportedWindow := map[string]int64{}
 	for _, ue := range events {
 		if ue.model == "" {
 			continue
 		}
 		// A reported context size is the measurement; summing the usage fields only approximates
-		// it. Prefer the runtime's own number when it gave one, and take its window with it -- a
-		// reported limit reflects the tier actually in force, which a static model table cannot.
+		// it. Prefer the runtime's own number when it provided one.
 		inputTotal := ue.contextUsed
 		if inputTotal <= 0 {
 			inputTotal = ue.usage.InputTokens + ue.usage.CacheReadInputTokens + ue.usage.CacheCreationInputTokens
-		} else if ue.contextLimit > 0 && ue.contextLimit > reportedWindow[ue.model] {
-			reportedWindow[ue.model] = ue.contextLimit
 		}
 		if inputTotal <= 0 {
 			continue
@@ -1236,12 +1255,8 @@ func buildUtilization(events []*usageEvent, nearLimitRatio float64) []ModelUtili
 	out := make([]ModelUtilization, 0, len(samples))
 	for model, calls := range samples {
 		utilization := ModelUtilization{Model: model, Calls: len(calls)}
-		window, known := ContextWindow(model)
-		// A window the runtime reported beats the static table, which is a best-effort snapshot
-		// and cannot know which tier a call actually ran under.
-		if reported := reportedWindow[model]; reported > 0 {
-			window, known = reported, true
-		}
+		window := windows[model]
+		known := window > 0
 		if known {
 			utilization.ContextWindow = window
 		}
