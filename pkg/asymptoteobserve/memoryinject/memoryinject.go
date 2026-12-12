@@ -25,6 +25,11 @@ const (
 	// MaxBlockBytes bounds the block added to a session, about a thousand tokens. The CLI renders
 	// within it and the hook refuses anything longer.
 	MaxBlockBytes = 4096
+	// BlockHeader is the first line of every block `beacon memory inject render` prints. The hook
+	// accepts only output that starts with it, so whatever else the beacon it runs prints with
+	// exit code 0 (an older release's help text for a subcommand it lacks) never reaches a session
+	// as project memory.
+	BlockHeader = "Beacon project memory: lessons from earlier agent sessions that a person approved for this project. The code may have changed since, so check one before relying on it.\n"
 )
 
 // Project is the choice made for one project, named by its memory project ID, so every clone and

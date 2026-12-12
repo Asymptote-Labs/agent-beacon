@@ -20,7 +20,10 @@ const fakeMemoryCLIEnv = "BEACON_TEST_FAKE_MEMORY_CLI"
 func fakeMemoryCLI(mode string, args []string) int {
 	switch mode {
 	case "block":
-		fmt.Printf("block for %q\n", args)
+		fmt.Printf("%sblock for %q\n", memoryinject.BlockHeader, args)
+	case "help":
+		// What a beacon without `memory inject render` prints: cobra's help for `beacon memory`.
+		fmt.Print("Review and recall project memory\n\nUsage:\n  beacon memory [command]\n")
 	case "empty":
 	case "hang":
 		time.Sleep(2 * time.Minute)
@@ -82,7 +85,7 @@ func TestSessionStartAddsProjectMemory(t *testing.T) {
 				reply, logPath := startSession(t, tc.platform, tc.run, source, cwd)
 				want := map[string]interface{}{"hookSpecificOutput": map[string]interface{}{
 					"hookEventName":     "SessionStart",
-					"additionalContext": fmt.Sprintf("block for %q\n", []string{"memory", "inject", "render", "--", cwd}),
+					"additionalContext": fmt.Sprintf("%sblock for %q\n", memoryinject.BlockHeader, []string{"memory", "inject", "render", "--", cwd}),
 				}}
 				if !reflect.DeepEqual(reply, want) {
 					t.Fatalf("reply = %#v, want %#v", reply, want)
@@ -130,7 +133,7 @@ func TestSessionStartAddsNothing(t *testing.T) {
 
 // Whatever goes wrong with the CLI, the session starts, its event is recorded and nothing is added.
 func TestSessionStartSurvivesAFailingCLI(t *testing.T) {
-	for _, mode := range []string{"empty", "fail", "oversized", "hang"} {
+	for _, mode := range []string{"empty", "fail", "oversized", "hang", "help"} {
 		t.Run(mode, func(t *testing.T) {
 			enableMemoryInject(t, mode)
 			start := time.Now()

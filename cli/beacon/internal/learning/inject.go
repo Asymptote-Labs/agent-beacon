@@ -15,7 +15,6 @@ const (
 	maxInjectedTitle    = 160
 	maxInjectedWhen     = 200
 
-	injectHeader = "Beacon project memory: lessons from earlier agent sessions that a person approved for this project. The code may have changed since, so check one before relying on it.\n"
 	injectFetch  = "Before acting on one, read its full text with the Beacon MCP tool get_memory or `beacon memory show <id>`.\n"
 	injectMore   = "This project has more approved memories: find them with search_memory or `beacon memory list -q <words>`.\n"
 )
@@ -34,7 +33,7 @@ func (s *Store) SessionStartBlock(projectID string) (block string, listed int, e
 		return "", 0, err
 	}
 	var b strings.Builder
-	b.WriteString(injectHeader)
+	b.WriteString(memoryinject.BlockHeader)
 	room := memoryinject.MaxBlockBytes - len(injectFetch) - len(injectMore)
 	for _, m := range memories {
 		line := injectedLine(m)

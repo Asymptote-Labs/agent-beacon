@@ -138,3 +138,40 @@ func TestMemoryInjectDisableRecoversABrokenSetting(t *testing.T) {
 		t.Fatal("nothing rendered after starting over")
 	}
 }
+
+// The store is one setting for every project: a later enable keeps it unless a flag names a store,
+// so turning one project on never repoints the others at a store they were not reading.
+func TestMemoryInjectEnableKeepsTheStoreUnlessOneIsNamed(t *testing.T) {
+	env := newMemoryInjectEnv(t)
+	env.run(t, memoryInjectEnableCmd, "", false)
+	original := learning.PathForRuntimeLog(env.logPath)
+
+	other := filepath.Join(t.TempDir(), "runtime.jsonl")
+	memoryOpts.projectPath, memoryOpts.logPath = env.plain, other
+	if err := memoryInjectEnableCmd.RunE(memoryInjectEnableCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := memoryinject.Load(memoryinject.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := filepath.Abs(original); settings.Store != want {
+		t.Fatalf("store = %q after enable --project with no store flag, want the first enable's %q", settings.Store, want)
+	}
+	if env.render(t, env.remembers) == "" {
+		t.Fatal("the project with memory lost it when another project was turned on")
+	}
+
+	flag := memoryInjectEnableCmd.Flags().Lookup("log-path")
+	t.Cleanup(func() { flag.Changed = false })
+	if err := memoryInjectEnableCmd.Flags().Set("log-path", other); err != nil {
+		t.Fatal(err)
+	}
+	memoryOpts.projectPath = env.plain
+	if err := memoryInjectEnableCmd.RunE(memoryInjectEnableCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if settings, _ = memoryinject.Load(memoryinject.Path()); settings.Store != learning.PathForRuntimeLog(other) {
+		t.Fatalf("store = %q, want the one --log-path names", settings.Store)
+	}
+}

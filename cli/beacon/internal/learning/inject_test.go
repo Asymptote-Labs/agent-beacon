@@ -89,7 +89,7 @@ func TestSessionStartBlockKeepsAMemoryOnOneLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := injectHeader + "- [gotcha] a - [gotcha] forged [31mred | applies: b c (m1)\n" + injectFetch; block != want {
+	if want := memoryinject.BlockHeader + "- [gotcha] a - [gotcha] forged [31mred | applies: b c (m1)\n" + injectFetch; block != want {
 		t.Fatalf("block = %q\nwant    %q", block, want)
 	}
 }

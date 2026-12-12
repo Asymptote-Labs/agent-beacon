@@ -71,8 +71,8 @@ func init() {
 	for _, c := range []*cobra.Command{memoryInjectEnableCmd, memoryInjectDisableCmd, memoryInjectStatusCmd} {
 		c.Flags().BoolVar(&memoryOpts.jsonOutput, "json", false, "Print machine-readable JSON")
 	}
-	memoryInjectEnableCmd.Flags().BoolVar(&memoryOpts.userMode, "user", true, "Use per-user endpoint paths")
-	memoryInjectEnableCmd.Flags().BoolVar(&memoryOpts.systemMode, "system", false, "Use system endpoint paths")
+	memoryInjectEnableCmd.Flags().BoolVar(&memoryOpts.userMode, "user", true, "Read the per-user memory store (the default on the first enable; later ones keep the store set before)")
+	memoryInjectEnableCmd.Flags().BoolVar(&memoryOpts.systemMode, "system", false, "Read the system memory store")
 	memoryInjectEnableCmd.Flags().StringVar(&memoryOpts.logPath, "log-path", "", "Runtime JSONL log path whose memory store to read")
 	memoryInjectEnableCmd.Flags().StringVar(&memoryOpts.projectPath, "project", "", "Turn it on only for the project at this path")
 	memoryInjectDisableCmd.Flags().StringVar(&memoryOpts.projectPath, "project", "", "Turn it off only for the project at this path")
@@ -121,14 +121,29 @@ func runMemoryInjectSet(cmd *cobra.Command, on bool) error {
 	}
 	if on {
 		settings.CLI = beaconExecutable()
-		if settings.Store, err = filepath.Abs(memoryStore().Path()); err != nil {
-			return err
+		// Store is one setting for every project. An enable sets it the first time, and later only
+		// when a flag names the store, so `enable --project .` after `enable --system` does not
+		// quietly point every project at the user store.
+		if settings.Store == "" || memoryInjectStoreNamed(cmd) {
+			if settings.Store, err = filepath.Abs(memoryStore().Path()); err != nil {
+				return err
+			}
 		}
 	}
 	if err := memoryinject.Save(path, settings); err != nil {
 		return err
 	}
 	return printMemoryInjectStatus(cmd)
+}
+
+// memoryInjectStoreNamed reports whether the command line chose the memory store.
+func memoryInjectStoreNamed(cmd *cobra.Command) bool {
+	for _, name := range []string{"user", "system", "log-path"} {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
+			return true
+		}
+	}
+	return false
 }
 
 func runMemoryInjectStatus(cmd *cobra.Command, _ []string) error {

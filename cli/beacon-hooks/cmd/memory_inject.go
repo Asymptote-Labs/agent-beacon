@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
@@ -76,5 +77,11 @@ func memoryBlock(cwd string) (string, error) {
 	if stdout.Len() > memoryinject.MaxBlockBytes {
 		return "", errors.New("the memory block is larger than its limit")
 	}
-	return stdout.String(), nil
+	block := stdout.String()
+	if block != "" && !strings.HasPrefix(block, memoryinject.BlockHeader) {
+		// Not a block render wrote: the beacon at the recorded path may predate the command, and
+		// cobra answers an unknown subcommand with help text and exit code 0.
+		return "", errors.New("the beacon executable did not print a memory block; run `beacon memory inject enable` again with the current beacon")
+	}
+	return block, nil
 }
