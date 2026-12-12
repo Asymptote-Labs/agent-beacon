@@ -125,7 +125,14 @@ func TestSessionStartAddsNothing(t *testing.T) {
 	t.Run("Grok running the Claude Code hook", func(t *testing.T) {
 		enableMemoryInject(t, "block")
 		t.Setenv("GROK_HOOK_EVENT", "session_start")
-		if reply, _ := startSession(t, "claude", runSessionStart, "startup", cwd); len(reply) != 0 {
+		setupHookConfigDirs(t)
+		t.Setenv("BEACON_ENDPOINT_LOG", filepath.Join(t.TempDir(), "runtime.jsonl"))
+		original := platformFlag
+		platformFlag = "claude"
+		t.Cleanup(func() { platformFlag = original })
+		// Grok's payload names the event as GROK_HOOK_EVENT does (runsUnderGrok).
+		payload := grokPayload("SessionStart", "s1", map[string]interface{}{"source": "startup", "cwd": cwd})
+		if reply := runHookWithInput(t, runSessionStart, payload); len(reply) != 0 {
 			t.Fatalf("reply = %#v", reply)
 		}
 	})
