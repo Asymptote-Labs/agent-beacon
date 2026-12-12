@@ -38,7 +38,7 @@ var Anchor = anchorFor
 
 // ReadFile reads path.
 func ReadFile(path string) ([]byte, error) {
-	c, err := confine(path)
+	c, err := confine(path, true)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func ReadFile(path string) ([]byte, error) {
 
 // WriteFile replaces the contents of path, creating it with perm if it does not exist.
 func WriteFile(path string, data []byte, perm os.FileMode) error {
-	c, err := confine(path)
+	c, err := confine(path, true)
 	if err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 // CreateExclusive creates path with data and perm, failing with an error matching fs.ErrExist when
 // anything, a link included, is already there.
 func CreateExclusive(path string, data []byte, perm os.FileMode) error {
-	c, err := confine(path)
+	c, err := confine(path, false)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func CreateExclusive(path string, data []byte, perm os.FileMode) error {
 
 // MkdirAll creates the directory path and any parents it lacks.
 func MkdirAll(path string, perm os.FileMode) error {
-	c, err := confine(path)
+	c, err := confine(path, true)
 	if err != nil {
 		return err
 	}
@@ -126,7 +126,7 @@ func MkdirAll(path string, perm os.FileMode) error {
 
 // Remove removes path. A link is removed itself, never what it points at.
 func Remove(path string) error {
-	c, err := confine(path)
+	c, err := confine(path, false)
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,9 @@ type confined struct {
 }
 
 // confine opens the directory path's accesses are confined to, or returns nil when they are not.
-func confine(path string) (*confined, error) {
+// followLast is false for an operation on the final name itself (Remove, CreateExclusive), whose
+// absolute in-home link is then left as written rather than replaced by its target.
+func confine(path string, followLast bool) (*confined, error) {
 	clean, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -189,7 +191,7 @@ func confine(path string) (*confined, error) {
 		return nil, fmt.Errorf("refusing to access %s with elevated rights: %s changed while it was opened", path, anchor)
 	}
 	c := &confined{root: root, rel: rel, path: path, anchor: info}
-	if c.rel, err = c.inside(anchor, rel); err != nil {
+	if c.rel, err = c.inside(anchor, rel, followLast); err != nil {
 		_ = root.Close()
 		return nil, fmt.Errorf("refusing to access %s with elevated rights: %w", path, err)
 	}
@@ -204,14 +206,19 @@ const maxLinks = 40
 // /Users/me/dotfiles/claude.json), so each absolute link on the way is replaced by its target
 // relative to the anchor. A link whose target is outside the anchor is left for os.Root to
 // refuse. Nothing here widens what os.Root allows: the rewritten path is still opened through it,
-// so a link changed after it was read can no more leave the anchor than before.
-func (c *confined) inside(anchor, rel string) (string, error) {
+// so a link changed after it was read can no more leave the anchor than before. Without
+// followLast, the final component is never rewritten: removing or exclusively creating a link
+// must act on the link, not on the file it names.
+func (c *confined) inside(anchor, rel string, followLast bool) (string, error) {
 	anchors := []string{anchor}
 	if resolved, err := filepath.EvalSymlinks(anchor); err == nil && resolved != anchor {
 		anchors = append(anchors, resolved)
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
 	for hops, i := 0, 0; i < len(parts); i++ {
+		if !followLast && i == len(parts)-1 {
+			break
+		}
 		prefix := filepath.Join(parts[:i+1]...)
 		info, err := c.root.Lstat(prefix)
 		if err != nil || info.Mode()&fs.ModeSymlink == 0 {

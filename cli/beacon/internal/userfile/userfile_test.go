@@ -186,6 +186,56 @@ func TestUnprivilegedAccessIsThePlainCall(t *testing.T) {
 
 // An absolute link whose target is in the home (a dotfiles checkout) is followed as a relative one
 // would be, a linked directory on the way included; one whose target is outside is still refused.
+// Remove and CreateExclusive act on an absolute in-home link itself: the file it names is neither
+// deleted nor created.
+func TestPrivilegedRemoveAndCreateExclusiveDoNotFollowAbsoluteInHomeLinks(t *testing.T) {
+	home, _ := privilegedHome(t)
+	dotfiles := filepath.Join(home, "dotfiles")
+	if err := os.MkdirAll(dotfiles, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dotfiles, "settings.json")
+	if err := os.WriteFile(target, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(home, "settings.json.beacon.1.bak")
+	symlinkOrSkip(t, target, backup)
+	if err := CreateExclusive(backup, []byte("x"), 0o600); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("CreateExclusive over an absolute in-home link = %v, want fs.ErrExist", err)
+	}
+	missing := filepath.Join(home, "created.bak")
+	symlinkOrSkip(t, filepath.Join(dotfiles, "absent.json"), missing)
+	if err := CreateExclusive(missing, []byte("x"), 0o600); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("CreateExclusive over a dangling absolute in-home link = %v, want fs.ErrExist", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dotfiles, "absent.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("CreateExclusive created the link's target: %v", err)
+	}
+	if err := Remove(backup); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := os.Lstat(backup); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("link still present: %v", err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "{}" {
+		t.Fatalf("Remove touched the link's target: %q, %v", got, err)
+	}
+	// A link inside a directory reached through an absolute in-home link is still removed itself.
+	dirLink := filepath.Join(home, ".claude")
+	symlinkOrSkip(t, dotfiles, dirLink)
+	nested := filepath.Join(dotfiles, "nested.bak")
+	symlinkOrSkip(t, target, nested)
+	if err := Remove(filepath.Join(dirLink, "nested.bak")); err != nil {
+		t.Fatalf("Remove under a directory link: %v", err)
+	}
+	if _, err := os.Lstat(nested); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("nested link still present: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("nested Remove touched the target: %v", err)
+	}
+}
+
 func TestPrivilegedAccessFollowsAbsoluteLinksInsideTheHome(t *testing.T) {
 	home, outside := privilegedHome(t)
 	dotfiles := filepath.Join(home, "dotfiles")
