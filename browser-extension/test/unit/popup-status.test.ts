@@ -24,7 +24,7 @@ class PopupElement {
   }
 }
 
-type Failure = 'load' | 'save' | 'refresh';
+type Failure = 'load' | 'save' | 'refresh' | 'concurrent';
 
 async function openPopup(failure: Failure) {
   const elements = new Map<string, PopupElement>();
@@ -38,8 +38,11 @@ async function openPopup(failure: Failure) {
 
   let reads = 0;
   let enabled = true;
-  const settings = () => ({ enabled, retention: 'redacted', endpoint: 'http://127.0.0.1:4318/v1/logs' });
-  const sendMessage = vi.fn(async (message: { type: string; patch?: { enabled?: boolean } }) => {
+  let retention = 'redacted';
+  let releaseFirstSave = () => {};
+  const firstSave = new Promise<void>((resolve) => { releaseFirstSave = resolve; });
+  const settings = () => ({ enabled, retention, endpoint: 'http://127.0.0.1:4318/v1/logs' });
+  const sendMessage = vi.fn(async (message: { type: string; patch?: { enabled?: boolean; retention?: string } }) => {
     if (message.type === 'GET_STATUS') {
       reads++;
       if ((failure === 'load' && reads === 1) || (failure === 'refresh' && reads === 2)) {
@@ -48,7 +51,9 @@ async function openPopup(failure: Failure) {
       return { settings: settings(), queueDepth: 8, active: 1 };
     }
     if (failure === 'save') throw new Error('Save rejected');
+    if (failure === 'concurrent' && message.patch?.enabled !== undefined) await firstSave;
     enabled = message.patch?.enabled ?? enabled;
+    retention = message.patch?.retention ?? retention;
     return { settings: settings() };
   });
   vi.stubGlobal('chrome', {
@@ -65,6 +70,7 @@ async function openPopup(failure: Failure) {
     error: elements.get('status-error'),
     retry: elements.get('retry'),
     sendMessage,
+    releaseFirstSave,
   };
 }
 
@@ -101,6 +107,33 @@ describe('browser popup status', () => {
     expect(sendMessage.mock.calls.map(([message]) => message.type)).toEqual([
       'GET_STATUS', 'SET_SETTINGS', 'GET_STATUS',
     ]);
+  });
+
+  it('accepts an independent edit while a write is pending and refreshes after both finish', async () => {
+    const { capture, retention, sendMessage, releaseFirstSave } = await openPopup('concurrent');
+    capture.checked = false;
+    capture.fire('change');
+    expect(capture.disabled).toBe(true);
+    expect(retention.disabled).toBe(false);
+
+    retention.value = 'metadata';
+    retention.fire('change');
+    await setImmediate();
+    expect(sendMessage.mock.calls.map(([message]) => message)).toEqual([
+      { type: 'GET_STATUS' },
+      { type: 'SET_SETTINGS', patch: { enabled: false } },
+      { type: 'SET_SETTINGS', patch: { retention: 'metadata' } },
+    ]);
+    expect(capture.checked).toBe(false);
+    expect(retention.value).toBe('metadata');
+
+    releaseFirstSave();
+    await setImmediate();
+    expect(sendMessage).toHaveBeenLastCalledWith({ type: 'GET_STATUS' });
+    expect(capture.checked).toBe(false);
+    expect(retention.value).toBe('metadata');
+    expect(capture.disabled).toBe(false);
+    expect(retention.disabled).toBe(false);
   });
 
   it('clears stale readings if refreshing after a successful write fails', async () => {
