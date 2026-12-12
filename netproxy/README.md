@@ -15,7 +15,10 @@ stdout.
 - **The PAC file.** macOS and browsers ask a proxy auto-config script, for every connection, whether
   to use a proxy. The proxy serves one at `/proxy.pac` that sends HTTPS for the listed hosts to
   `127.0.0.1:<port>` and everything else direct. Its answer for a listed host is
-  `PROXY 127.0.0.1:<port>; DIRECT`, so when the proxy is not running, apps connect directly.
+  `PROXY 127.0.0.1:<port>; DIRECT`, so when nothing listens on the port, apps connect directly. The
+  PAC file is itself fetched from the port, so whatever listens there decides where every site
+  goes: on Windows, where nothing holds the port while the service is stopped, another account's
+  program could take it (doctor reports a port held by anything but `BeaconNetd`).
 - **CONNECT.** An app asks the proxy to connect it to `host:443`. Hosts that are not on the list,
   and any other port, are refused, so the proxy cannot be used to reach anything else, including
   services on this machine.
@@ -66,6 +69,15 @@ stdout.
   `harness.collection_method` `proxy`, the account that owns the connection as `user`, and the
   conversation as the session. Never headers, cookies or whole bodies. Writing happens apart from
   the relay, so a slow disk drops events rather than slowing apps down.
+- **What one account can make it hold.** Any account can connect, and the daemon runs as root,
+  so a request body held for a Gate counts against a budget per account and in all (room for
+  four of the largest checked bodies per account, about 16 MiB, and four accounts' in all; a
+  hold reserves its whole size before reading any of it, so requests never wait on one another
+  while each keeps part of the budget; past it the request waits for room up to the hold's idle
+  timeout and is otherwise answered 503, never forwarded unchecked, so one account cannot push
+  others' prompts past a policy), a held body
+  that stalls for 30 seconds ends its request, and an account may have at most 128 connections
+  open through the proxy (`proxy/limits.go`).
 - **Its port.** Installed, launchd binds the port as root and holds it for as long as the job is
   loaded; beacon-netd takes the socket over when it starts (`launchd/`). The proxy settings of
   every account point at that port, so it is never free for another account to take, not even

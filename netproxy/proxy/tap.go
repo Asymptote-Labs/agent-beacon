@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -85,7 +86,9 @@ type Flow interface {
 // request a policy may refuse, or one an adapter must read before the reply it causes can arrive
 // on another connection. The proxy reads the body, up to MaxHeldBody, and calls Check before
 // anything is sent upstream; the body then reaches RequestBody as it is sent, as for any Flow. A
-// larger body is forwarded unchecked, as it arrives.
+// larger body is forwarded unchecked, as it arrives. A body the proxy has no room to hold
+// (Config.HeldBodyBudget) is never forwarded unchecked: the app is answered 503 instead, and the
+// Flow is closed with ErrHoldBudget.
 type Gate interface {
 	Flow
 	// Check is called with the whole request body as the app sent it, still encoded by any
@@ -93,6 +96,10 @@ type Gate interface {
 	// instead, and the request never reaches the host.
 	Check(body []byte) *http.Response
 }
+
+// ErrHoldBudget is the Close error for a request a Gate would have held when the proxy had no room
+// to hold it; the app is answered 503 and the request never reaches the host.
+var ErrHoldBudget = errors.New("proxy: no room to hold the request body for checking")
 
 // ErrIncomplete is the Close error for a response the app stopped reading before its end.
 var ErrIncomplete = errors.New("proxy: response closed before its end")
@@ -147,7 +154,11 @@ func (t *tapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.rt.RoundTrip(req)
 	}
 	if gate, ok := g.f.(Gate); ok {
-		answer, err := t.hold(req, gate, g)
+		answer, err := t.hold(req, gate, g, info.peer.UID)
+		if errors.Is(err, ErrHoldBudget) {
+			g.close(err)
+			return holdBudgetAnswer(req), nil
+		}
 		if err != nil {
 			g.close(err)
 			return nil, err
@@ -185,40 +196,148 @@ func (t *tapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // hold reads req's body and asks gate about it. It returns gate's answer, or nil with req ready
 // to forward, its body replaced by what was read. A body over MaxHeldBody is not checked: req is
-// left to send what was read followed by the rest.
-func (t *tapTransport) hold(req *http.Request, gate Gate, g *guardedFlow) (*http.Response, error) {
+// left to send what was read followed by the rest, as the relay must go on. A body that would take
+// the proxy past what it may hold in total or for the account (Config.HeldBodyBudget) waits up to
+// the hold's idle timeout for room and otherwise ends with ErrHoldBudget, never unchecked: one
+// account filling the budget must not let any request past a policy. A body whose next piece does
+// not arrive within the hold's idle timeout ends the request with an error.
+//
+// A hold reserves what it will read before it reads any of it, and only then waits: its declared
+// length and a byte to read the end, or maxHold when the length is not declared, never more than
+// the budget can ever give one account. No request waits while it keeps part of the budget, so
+// requests that each hold part of it can never wait on one another until all of them time out. A
+// body that runs past what it reserved (a length the budget cut short) takes more only when room
+// is free at once, and otherwise ends with ErrHoldBudget.
+func (t *tapTransport) hold(req *http.Request, gate Gate, g *guardedFlow, account string) (*http.Response, error) {
 	var held []byte
+	release := func() {}
 	if req.Body != nil && req.Body != http.NoBody {
+		var reserved int64
+		var once sync.Once
+		release = func() { once.Do(func() { t.p.held.give(account, reserved) }) }
+		rc, _ := req.Context().Value(readDeadlineKey{}).(*http.ResponseController)
+		setDeadline := func(at time.Time) {
+			if rc != nil {
+				_ = rc.SetReadDeadline(at)
+			}
+		}
+		var chunk [holdChunk]byte
+		overBudget := false
 		var err error
-		held, err = io.ReadAll(io.LimitReader(req.Body, MaxHeldBody+1))
-		if err != nil {
+		whole := int64(maxHold)
+		if req.ContentLength >= 0 {
+			whole = min(whole, req.ContentLength+1)
+		}
+		whole = min(whole, t.p.held.limit())
+		if t.p.held.take(req.Context(), account, whole, t.p.holdIdle) {
+			reserved = whole
+		} else {
+			overBudget = true
+		}
+		for !overBudget && len(held) <= MaxHeldBody {
+			want := min(holdChunk, maxHold-len(held))
+			if room := reserved - int64(len(held)); room <= 0 {
+				if !t.p.held.take(req.Context(), account, holdChunk, 0) {
+					overBudget = true
+					break
+				}
+				reserved += holdChunk
+			} else {
+				want = min(want, int(room))
+			}
+			setDeadline(time.Now().Add(t.p.holdIdle))
+			var n int
+			n, err = req.Body.Read(chunk[:want])
+			held = append(held, chunk[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		setDeadline(time.Time{})
+		if err != nil && !errors.Is(err, io.EOF) {
+			release()
 			req.Body.Close()
 			return nil, fmt.Errorf("proxy: reading the request body: %w", err)
 		}
+		if overBudget {
+			release()
+			req.Body.Close()
+			if t.p.heldWarn.allow(time.Now(), limitWarnEvery) {
+				t.p.log.Warn("too many request bodies held at once; refused this one",
+					"host", req.Host, "path", req.URL.Path, "uid", account)
+			}
+			return nil, ErrHoldBudget
+		}
 		if len(held) > MaxHeldBody {
+			// The body did not end within MaxHeldBody: send what was read, then the rest.
 			t.p.log.Warn("request body too large to check; forwarding it unchecked",
 				"host", req.Host, "path", req.URL.Path, "limit", MaxHeldBody)
-			req.Body = &heldBody{Reader: io.MultiReader(bytes.NewReader(held), req.Body), orig: req.Body}
+			req.Body = &heldBody{held: bytes.NewReader(held), rest: req.Body, orig: req.Body, release: release}
 			return nil, nil
 		}
-		req.Body = &heldBody{Reader: bytes.NewReader(held), orig: req.Body}
+		req.Body = &heldBody{held: bytes.NewReader(held), orig: req.Body, release: release}
 		req.ContentLength = int64(len(held))
 	}
 	var answer *http.Response
 	g.call(func(Flow) { answer = gate.Check(held) })
 	if answer != nil && req.Body != nil {
 		req.Body.Close()
+		release()
 	}
 	return answer, nil
 }
 
-// heldBody reads a request body back from what was held, closing the original with it.
-type heldBody struct {
-	io.Reader
-	orig io.Closer
+// holdBudgetAnswer is the reply to a request the proxy had no room to hold: 503, to be tried again.
+func holdBudgetAnswer(req *http.Request) *http.Response {
+	const msg = "beacon-netd: too many requests held for checking; try again\n"
+	return &http.Response{
+		Status:        "503 Service Unavailable",
+		StatusCode:    http.StatusServiceUnavailable,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "Retry-After": {"1"}},
+		Body:          io.NopCloser(strings.NewReader(msg)),
+		ContentLength: int64(len(msg)),
+		Request:       req,
+	}
 }
 
-func (b *heldBody) Close() error { return b.orig.Close() }
+// readDeadlineKey carries the http.ResponseController of the app's request, through which a hold
+// sets read deadlines on the app's connection (or HTTP/2 stream).
+type readDeadlineKey struct{}
+
+// heldBody reads a request body back from what was held, then from rest if the body did not end
+// there, closing the original with it. It gives back what the hold took from the proxy's budget
+// once the held part is sent or the body is closed.
+type heldBody struct {
+	held    *bytes.Reader
+	rest    io.Reader // nil when the held part is the whole body
+	orig    io.Closer
+	release func()
+}
+
+func (b *heldBody) Read(p []byte) (int, error) {
+	if b.held != nil {
+		n, _ := b.held.Read(p)
+		if b.held.Len() == 0 {
+			b.held = nil
+			b.release()
+		}
+		if n > 0 {
+			return n, nil
+		}
+	}
+	if b.rest == nil {
+		return 0, io.EOF
+	}
+	return b.rest.Read(p)
+}
+
+func (b *heldBody) Close() error {
+	b.release()
+	return b.orig.Close()
+}
 
 type requestTee struct {
 	rc io.ReadCloser
