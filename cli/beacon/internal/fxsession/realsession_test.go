@@ -59,7 +59,7 @@ func TestRealFxSessionRecordCollectsEndToEnd(t *testing.T) {
 	want := []string{
 		"session.started",
 		"prompt.submitted",
-		"command.executed",
+		"tool.failed",
 		"file.read",
 		"file.created",
 		"agent.message",
@@ -72,10 +72,11 @@ func TestRealFxSessionRecordCollectsEndToEnd(t *testing.T) {
 
 // The command in the recorded session exited 3 through fx's `terminal` tool, which is the tool the
 // released binary actually runs commands with -- `run_command` is rejected as unsupported there.
-// Both names are classified as commands for that reason.
+// Both names are classified as commands for that reason; fx marks the non-zero exit failed, so the
+// event is tool.failed with the command block intact.
 func TestRealFxCommandCarriesItsExitCodeAndOutputHandle(t *testing.T) {
 	mapped := mapRealSession(t)
-	command := findMapped(t, mapped, "command.executed")
+	command := findMapped(t, mapped, "tool.failed")
 
 	if command.Tool == nil || command.Tool.Name != "terminal" {
 		t.Fatalf("tool = %+v, want fx's terminal tool", command.Tool)

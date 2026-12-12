@@ -40,10 +40,10 @@
   "use strict";
   var root = document.getElementById("root");
   var number = new Intl.NumberFormat();
-  // Runtimes spell decisions differently; these are the words Beacon resolves to an answer, the
-  // same table every writer derives event.action from. Any other word is a request.
-  var ALLOWED = { allow: 1, allowed: 1, approve: 1, approved: 1, approved_for_session: 1, accept: 1, accepted: 1, grant: 1, granted: 1, yes: 1, once: 1, session: 1, always: 1 };
-  var DENIED = { deny: 1, denied: 1, reject: 1, rejected: 1, block: 1, blocked: 1, decline: 1, declined: 1, no: 1, timeout: 1, cancelled: 1, error: 1, abort: 1 };
+  // How a decision was decided is the trace's approval.outcome: Beacon resolves every runtime's
+  // decision word, the approval action and an enforcing policy's deny into allowed, denied or
+  // requested, the same answer its denied counts read.
+  var DECIDED = { allowed: 1, denied: 1 };
 
   // Every node is built with textContent: commands and reasons are untrusted.
   function el(tag, text, className) {
@@ -54,11 +54,9 @@
   }
 
   function outcome(event) {
-    var raw = String((event.approval && event.approval.decision) || (event.policy && event.policy.decision) || "").trim().toLowerCase();
-    if (Object.prototype.hasOwnProperty.call(ALLOWED, raw)) return { kind: "allowed", label: "allowed" };
-    if (Object.prototype.hasOwnProperty.call(DENIED, raw)) return { kind: "denied", label: "denied" };
-    if (!raw && /\.(denied|rejected)$/.test(event.action || "")) return { kind: "denied", label: "denied" };
-    if (!raw && /\.(granted|approved|allowed)$/.test(event.action || "")) return { kind: "allowed", label: "allowed" };
+    var decided = event.approval && event.approval.outcome;
+    if (Object.prototype.hasOwnProperty.call(DECIDED, decided)) return { kind: decided, label: decided };
+    var raw = String((event.approval && event.approval.decision) || (event.policy && event.policy.decision) || "").trim();
     return { kind: "other", label: raw || "requested" };
   }
 

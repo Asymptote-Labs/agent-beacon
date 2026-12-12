@@ -84,7 +84,7 @@ func TestEventIDForLineKeysOnlyATrustedCall(t *testing.T) {
 		same                           bool
 	}{
 		"unique id":                  {"claude_code", "toolu_1", "", "", true},
-		"runtime with no contract":   {"factory", "call_1", "", "", false},
+		"runtime with no contract":   {"kiro", "call_1", "", "", false},
 		"constant the runtime mints": {"claude_code", "toolu_plugin_check", "", "", false},
 		"reused id without uid":      {"devin-cli", "read_12", "", "", false},
 		"reused id, same uid":        {"omp", "read_12", "u1", "u1", true},

@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/runenv"
 )
 
 func useSandbox(t *testing.T, dir string) {
@@ -444,10 +446,25 @@ func TestObjectNameStaysUnderPrefix(t *testing.T) {
 	}
 }
 
-func TestResolveRunIDUsesOnlyEnvironment(t *testing.T) {
+// The uploader uploads the log the event writer writes, and keys it under the provider the events
+// name: with both log variables set to different files in the sandbox, BEACON_ENDPOINT_LOG (what
+// --log sets) wins for both, and a cloud run that names no provider is claude_code_web in both.
+func TestConfigFromEnvAgreesWithTheEventWriter(t *testing.T) {
+	dir := t.TempDir()
+	useSandbox(t, dir)
+	t.Setenv("BEACON_ORIGIN", "cloud")
+	t.Setenv("BEACON_ENDPOINT_LOG", filepath.Join(dir, "endpoint.jsonl"))
+	t.Setenv("BEACON_CLOUD_LOG_PATH", filepath.Join(dir, "cloud.jsonl"))
+	t.Setenv("BEACON_RUN_PROVIDER", "")
+	t.Setenv("BEACON_RUN_ID", "")
 	t.Setenv("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_env")
-	if got := resolveRunID(); got != "cse_env" {
-		t.Fatalf("resolveRunID = %q, want cse_env", got)
+	cfg := ConfigFromEnv()
+	if cfg.LogPath != runenv.LogPath() || cfg.LogPath != filepath.Join(dir, "endpoint.jsonl") {
+		t.Fatalf("LogPath = %q, want the writer's %q", cfg.LogPath, runenv.LogPath())
+	}
+	run := runenv.Run()
+	if run == nil || cfg.Provider != run.Provider || cfg.RunID != run.RunID || cfg.Provider != "claude_code_web" || cfg.RunID != "cse_env" {
+		t.Fatalf("Provider, RunID = %q, %q; the writer's run is %+v", cfg.Provider, cfg.RunID, run)
 	}
 }
 

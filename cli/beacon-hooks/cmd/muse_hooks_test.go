@@ -249,8 +249,8 @@ func TestMuseFileEditsAreRecognizedBySnakeCaseToolNames(t *testing.T) {
 	platformFlag = "muse"
 
 	for _, name := range []string{"write_file", "edit_file", "create_file", "apply_patch", "str_replace_editor"} {
-		if !isFileEditTool("muse", name) {
-			t.Errorf("isFileEditTool(muse, %q) = false; a Muse file edit would never be recorded", name)
+		if !editsOn("muse", name) {
+			t.Errorf("editsOn(muse, %q) = false; a Muse file edit would never be recorded", name)
 		}
 	}
 	// The six confirmed subagent control tools drive the lead agent's own fan-out loop. Recording
@@ -259,8 +259,8 @@ func TestMuseFileEditsAreRecognizedBySnakeCaseToolNames(t *testing.T) {
 		"subagent_spawn", "subagent_status", "subagent_send_message",
 		"subagent_cancel", "subagent_wait", "subagent_read_result",
 	} {
-		if isFileEditTool("muse", name) {
-			t.Errorf("isFileEditTool(muse, %q) = true; a subagent control call is not a file edit", name)
+		if editsOn("muse", name) {
+			t.Errorf("editsOn(muse, %q) = true; a subagent control call is not a file edit", name)
 		}
 	}
 }

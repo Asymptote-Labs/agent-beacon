@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	openclawplugin "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/openclaw"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // OpenClaw Gateway is integrated as a Beacon-managed plugin, the Cline and Pi-family shape, with
@@ -86,7 +88,7 @@ type OpenClawStatus struct {
 }
 
 var openClawRuntime = hookRuntime{
-	displayName: "OpenClaw Gateway",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessOpenClawGateway),
 	configPath:  OpenClawEntryPath,
 	install:     installOpenClawPlugin,
 	uninstall:   removeOpenClawPlugin,

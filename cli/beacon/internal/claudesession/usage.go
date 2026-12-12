@@ -1,10 +1,12 @@
 package claudesession
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // Token usage is counted per API response, not per transcript record.
@@ -66,7 +68,7 @@ type lineOutput struct {
 
 // responseKey names the API response a record belongs to, or "" when the record does not say.
 func responseKey(entry Entry) string {
-	id := strings.TrimSpace(stringValue(entry.Message["id"]))
+	id := strings.TrimSpace(jsonmap.String(entry.Message["id"]))
 	if id == "" {
 		return ""
 	}
@@ -160,7 +162,7 @@ func planUsage(ref SessionRef, records []Record, minLine int, ledger responseLed
 }
 
 func recordCoordinate(ref SessionRef, record Record) string {
-	return asymptoteobserve.FirstNonEmpty(record.Entry.UUID, ref.Path+":"+itoa(record.Line))
+	return asymptoteobserve.FirstNonEmpty(record.Entry.UUID, ref.Path+":"+strconv.Itoa(record.Line))
 }
 
 // outputTokens orders snapshots of one response. A snapshot without an output count sorts below

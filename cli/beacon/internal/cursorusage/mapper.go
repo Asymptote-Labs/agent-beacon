@@ -8,12 +8,13 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Harness is the canonical harness name the events are recorded under: the same name Cursor's
 // hooks and local session reader use, so a token report groups Admin API spend with the rest of
 // Cursor's activity.
-const Harness = "cursor"
+const Harness = asymptoteobserve.HarnessCursor
 
 // Source is recorded under raw.cursor.source so a reader can tell these events from anything a
 // future local Cursor path might report.
@@ -23,11 +24,18 @@ const Source = "admin_api"
 // lists requests billed per request rather than by token, which carry no token block and often no
 // charge; an event with neither is a row of zeros and is not written.
 func HasUsage(ev UsageEvent) bool {
+	return usageOf(ev) != nil
+}
+
+// usageOf is gen_ai.usage of an event's counts and charge (asymptoteobserve.NewUsage), nil when it
+// reports neither.
+func usageOf(ev UsageEvent) *schema.GenAIUsageInfo {
 	t := ev.TokenUsage
-	if t.InputTokens > 0 || t.OutputTokens > 0 || t.CacheReadTokens > 0 || t.CacheWriteTokens > 0 {
-		return true
+	var charged float64
+	if ev.ChargedCents != nil {
+		charged = *ev.ChargedCents / 100
 	}
-	return ev.ChargedCents != nil && *ev.ChargedCents > 0
+	return asymptoteobserve.NewUsage(t.InputTokens, t.OutputTokens, t.CacheReadTokens, t.CacheWriteTokens, 0, charged)
 }
 
 // MapEvent converts one Admin API usage event into a Beacon token.usage event.
@@ -47,7 +55,6 @@ func HasUsage(ev UsageEvent) bool {
 func MapEvent(ev UsageEvent) schema.Event {
 	out := schema.NewEvent(schema.NewEventOptions{
 		Action:   "token.usage",
-		Category: "metric",
 		Severity: schema.SeverityInfo,
 		Fidelity: schema.FidelityObserved,
 		Message:  "Cursor usage event",
@@ -62,20 +69,13 @@ func MapEvent(ev UsageEvent) schema.Event {
 	out.Timestamp = schema.FormatTimestamp(ev.Timestamp)
 	out.Model = ev.Model
 
-	usage := &schema.GenAIUsageInfo{}
-	if n := ev.TokenUsage.InputTokens; n > 0 {
-		usage.InputTokens = &n
+	// A request Cursor states it charged nothing for keeps that cost of 0: it is a reported charge,
+	// not a missing one.
+	usage := usageOf(ev)
+	if usage == nil {
+		usage = &schema.GenAIUsageInfo{}
 	}
-	if n := ev.TokenUsage.OutputTokens; n > 0 {
-		usage.OutputTokens = &n
-	}
-	if n := ev.TokenUsage.CacheReadTokens; n > 0 {
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &n}
-	}
-	if n := ev.TokenUsage.CacheWriteTokens; n > 0 {
-		usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &n}
-	}
-	if ev.ChargedCents != nil {
+	if ev.ChargedCents != nil && usage.CostUSD == nil {
 		cost := *ev.ChargedCents / 100
 		usage.CostUSD = &cost
 	}

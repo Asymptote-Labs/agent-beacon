@@ -1,7 +1,6 @@
 package handoff
 
 import (
-	"bufio"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -60,16 +59,6 @@ func TestClaudeIndexProjectPathWinsOverTheTranscript(t *testing.T) {
 	for _, s := range sessions {
 		if s.ID == "claude-sess-1" && s.Directory != "/work/api" {
 			t.Fatalf("directory = %q, want the index projectPath", s.Directory)
-		}
-	}
-}
-
-func TestReadBoundedLine(t *testing.T) {
-	r := bufio.NewReaderSize(strings.NewReader("short\r\n"+strings.Repeat("y", 40)+"\nlast"), 16)
-	for _, want := range []string{"short", "", "last"} {
-		line, _ := readBoundedLine(r, 32)
-		if string(line) != want {
-			t.Fatalf("line = %q, want %q", line, want)
 		}
 	}
 }

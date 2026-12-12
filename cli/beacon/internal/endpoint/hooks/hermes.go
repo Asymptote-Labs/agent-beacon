@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"gopkg.in/yaml.v3"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
@@ -51,7 +52,7 @@ func (h hermesHook) node() *yaml.Node {
 }
 
 var hermesRuntime = hookRuntime{
-	displayName: "Hermes Agent",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessHermes),
 	configPath:  hermesConfigPath,
 	install:     installHermesConfig,
 	uninstall:   removeHermesEndpointHooks,

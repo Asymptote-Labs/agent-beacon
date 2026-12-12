@@ -97,38 +97,10 @@
     };
   }
 
-  // A call failed when the runtime recorded an error on the event (session-store mappers keep the
-  // mcp action and set error), the event is an error, or the MCP result says isError or carries an
-  // error member.
+  // A call failed when the trace says so: error.type, which Beacon sets on every event of a call
+  // that ended failed, whatever the runtime called the failure.
   function failed(event) {
-    if (event.error && event.error.type) return true;
-    if (event.type === "error" || /error|fail/i.test(String(event.action || ""))) return true;
-    var result = event.tool && event.tool.result;
-    if (!result || typeof result !== "object") return false;
-    if (result.isError === true || result.is_error === true || String(result.isError) === "true") return true;
-    return result.error !== undefined && result.error !== null && result.error !== false && result.error !== "";
-  }
-
-  // callKey is the key of the call an event belongs to. Events join on tool_call_id. A runtime
-  // that reuses call ids names each call's action apart (action_id, action_kind tool_call), so a
-  // tool event naming another action under the id is another call; the first action under an id
-  // is the call already held there. An event that names no call's action -- an approval, an
-  // action of its own, or an event from before actions were named -- joins the latest call under
-  // its id.
-  function callKey(held, event) {
-    var id = str(event.tool_call_id);
-    if (!id) return "";
-    var under = held[id] || (held[id] = { latest: "", actions: {}, count: 0 });
-    var action = event.action_kind === "tool_call" ? str(event.action_id) : "";
-    if (!action) return under.latest || (under.latest = id);
-    var key = under.actions[action];
-    if (!key) {
-      under.count += 1;
-      key = under.count === 1 ? id : id + "#" + under.count;
-      under.actions[action] = key;
-    }
-    under.latest = key;
-    return key;
+    return !!(event.error && str(event.error.type));
   }
 
   function collect(data) {
@@ -137,13 +109,13 @@
     events.sort(function (a, b) { return (a.number || 0) - (b.number || 0); });
     var calls = [];
     var byID = {};
-    var held = {};
     events.forEach(function (event) {
       var found = classify(event);
       if (!found) return;
       var tool = event.tool || {};
-      // The pre-tool and post-tool events of one call, and the approval of it, are one call.
-      var key = callKey(held, event);
+      // The pre-tool and post-tool events of one call, and the approval of it, are one call: they
+      // share its call_key.
+      var key = str(event.call_key);
       var call = key ? byID[key] : null;
       if (!call) {
         call = {
@@ -162,7 +134,7 @@
       if (!call.resource && found.resource) call.resource = found.resource;
       if (call.args === undefined && tool.arguments !== undefined && tool.arguments !== null) call.args = tool.arguments;
       if (tool.result !== undefined && tool.result !== null) call.result = tool.result;
-      if (event.approval && event.approval.decision) call.approval = event.approval.decision;
+      if (event.approval && event.approval.outcome) call.approval = event.approval;
       if (failed(event)) call.failed = true;
       call.events.push(event.number);
     });
@@ -220,7 +192,7 @@
     head.appendChild(el("span", call.tool, "mono"));
     if (call.method) head.appendChild(el("span", call.method, "mono muted"));
     if (call.failed) head.appendChild(el("span", "failed", "bad"));
-    if (call.approval) head.appendChild(el("span", "approval: " + call.approval, call.approval === "deny" ? "bad" : "muted"));
+    if (call.approval) head.appendChild(el("span", "approval: " + (call.approval.decision || call.approval.outcome), call.approval.outcome === "denied" ? "bad" : "muted"));
     var at = when(call.first.timestamp);
     if (at) head.appendChild(el("span", at, "muted"));
     if (call.first.fidelity === "inferred") head.appendChild(el("span", "inferred", "muted"));

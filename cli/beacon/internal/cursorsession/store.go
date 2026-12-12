@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 
 	_ "modernc.org/sqlite"
 )
@@ -465,7 +466,7 @@ func (s *Store) readGlobalStorage(ref TraceRef) ([]Record, error) {
 	}
 	if summary := compactionSummary(composer); summary != nil {
 		used, limit := contextFromAny(composer, composer.Context, summary)
-		records = append(records, Record{Order: 0, NativeID: "compaction:" + stringValue(summary["compacted_through_id"]), Type: "system_event", Subtype: "compaction", TimestampMS: ref.UpdatedAtUnixMS, ContextUsedTokens: used, ContextLimitTokens: limit, Data: summary})
+		records = append(records, Record{Order: 0, NativeID: "compaction:" + jsonmap.String(summary["compacted_through_id"]), Type: "system_event", Subtype: "compaction", TimestampMS: ref.UpdatedAtUnixMS, ContextUsedTokens: used, ContextLimitTokens: limit, Data: summary})
 	}
 	return records, nil
 }

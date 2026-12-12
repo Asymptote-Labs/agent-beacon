@@ -2,9 +2,12 @@
 // session, workspace and model off a handler context. Written into each of them by `bun run sync`
 // (sync-shared.ts); see safe-clone.ts for why the plugins carry copies rather than importing it.
 //
-// The region calls the plugin's own debugLog, which every plugin declares outside it.
+// The region calls the plugin's own debugLog, from the debug-log region, and joinModelProvider from
+// the model-provider region, which every plugin carrying this one also carries.
 //
 // Edit the region here, never in a plugin, then run `bun run sync` in this directory.
+
+import { joinModelProvider } from "./model-provider.ts"
 
 declare function debugLog(message: string, extra?: unknown): void
 
@@ -74,7 +77,8 @@ function sessionIdentity(ctx: SessionContext | undefined): Record<string, unknow
     // `model` is one provider-prefixed string, matching how every other Beacon collection path
     // reports it.
     const name = model.id || model.name
-    if (name) fields.model = model.provider ? `${model.provider}/${name}` : name
+    const joined = name ? joinModelProvider(model.provider, name) : ""
+    if (joined) fields.model = joined
   }
   return fields
 }

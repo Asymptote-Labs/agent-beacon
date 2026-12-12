@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	_ "modernc.org/sqlite"
 
@@ -20,7 +23,12 @@ import (
 
 const (
 	storeFile          = "memory.db"
-	storeSchemaVersion = 2
+	storeSchemaVersion = 3
+
+	// MatchAny ranks memory by terms found anywhere in its searchable fields. MatchAll preserves
+	// the legacy behavior in which every whitespace-delimited term must be a substring.
+	MatchAny = "any"
+	MatchAll = "all"
 )
 
 type Store struct {
@@ -30,6 +38,11 @@ type Store struct {
 type recordDB interface {
 	Exec(query string, args ...any) (sql.Result, error)
 	QueryRow(query string, args ...any) *sql.Row
+}
+
+type schemaDB interface {
+	recordDB
+	Query(query string, args ...any) (*sql.Rows, error)
 }
 
 // Query selects stored learning records.
@@ -49,6 +62,9 @@ type Query struct {
 	State string
 	Kind  string
 	Q     string
+	// Match controls memory text search. Empty and "any" use ranked FTS; "all" preserves the
+	// legacy all-term substring search. Candidate and evaluation lists always use legacy search.
+	Match string
 	Limit int
 	Page  int
 	// Tags keeps only records carrying every listed tag, compared case-insensitively. Only
@@ -81,6 +97,10 @@ func (s *Store) dsn() string {
 	return sqliteuri.File(s.dbPath, url.Values{"_pragma": {"busy_timeout(5000)"}, "_txlock": {"immediate"}})
 }
 
+func (s *Store) readDSN() string {
+	return sqliteuri.File(s.dbPath, url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(5000)"}})
+}
+
 // db opens the store for writing, creating it on first use. The file is created here rather than
 // by SQLite so its mode is 0600 from the first byte, as the trace history's is: it holds
 // evaluations, candidates and memories distilled from session traces. SQLite gives the -wal and
@@ -99,7 +119,7 @@ func (s *Store) db() (*sql.DB, error) {
 	if f != nil {
 		_ = f.Close()
 	}
-	return s.open()
+	return s.openWrite()
 }
 
 // readDB opens the store for reading. A store that does not exist yet holds nothing, and a read
@@ -115,14 +135,38 @@ func (s *Store) readDB() (db *sql.DB, ok bool, err error) {
 		}
 		return nil, false, err
 	}
-	db, err = s.open()
+	db, err = sql.Open("sqlite", s.readDSN())
 	if err != nil {
 		return nil, false, err
+	}
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, false, err
+	}
+	var tables int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('evaluations', 'candidates', 'memories')`).Scan(&tables); err != nil {
+		_ = db.Close()
+		return nil, false, err
+	}
+	// An interrupted first write can leave an empty SQLite file. Reads treat any store without
+	// the complete base schema as empty and never repair or create it.
+	if tables != 3 {
+		_ = db.Close()
+		return nil, false, nil
+	}
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		_ = db.Close()
+		return nil, false, err
+	}
+	if version > storeSchemaVersion {
+		_ = db.Close()
+		return nil, false, fmt.Errorf("memory store schema %d is newer than this beacon supports (%d)", version, storeSchemaVersion)
 	}
 	return db, true, nil
 }
 
-func (s *Store) open() (*sql.DB, error) {
+func (s *Store) openWrite() (*sql.DB, error) {
 	db, err := sql.Open("sqlite", s.dsn())
 	if err != nil {
 		return nil, err
@@ -139,6 +183,21 @@ func (s *Store) open() (*sql.DB, error) {
 }
 
 func ensureSchema(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := ensureSchemaTransaction(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ensureSchemaTransaction performs every schema change, the FTS backfill, and user_version
+// update under the connection's immediate write transaction. Readers therefore see either the
+// complete old schema or the complete new schema, and concurrent writers cannot double-backfill.
+func ensureSchemaTransaction(db schemaDB) error {
 	var version int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
@@ -184,10 +243,11 @@ func ensureSchema(db *sql.DB) error {
 			updated_at TEXT NOT NULL,
 			superseded_by TEXT,
 			retired_at TEXT,
-			memory_json TEXT NOT NULL
+			memory_json TEXT NOT NULL,
+			lineage_id TEXT,
+			version INTEGER NOT NULL DEFAULT 1
 		)`,
 		`CREATE INDEX IF NOT EXISTS memories_by_project_updated ON memories (project_id, updated_at DESC)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_candidate ON memories (candidate_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -195,11 +255,52 @@ func ensureSchema(db *sql.DB) error {
 		}
 	}
 	// Schema 2 added memories.retired_at, which a store created before it (user_version 1) lacks.
-	// The version was read without a lock, so another process may be adding the column at the same
-	// time, or may have added it and failed to record the version: ask the table, not the version,
-	// and accept a column that appeared while the ALTER was refused.
+	// Ask the table rather than trusting only the version so a store left by an older interrupted
+	// migration (column added but version not recorded) can still complete safely.
 	if version < 2 {
 		if err := addColumnIfMissing(db, "memories", "retired_at", "TEXT"); err != nil {
+			return err
+		}
+	}
+	// Schema 3 added memory versions: lineage_id and version, which a store created before it
+	// lacks. An edited memory keeps its candidate, so a candidate now names one memory per version
+	// rather than one memory, and the unique index on candidate_id gives way to one on
+	// (candidate_id, version). A memory written before versions is version 1 of a lineage named
+	// by its own ID. Each step tolerates another process having done it already.
+	if version < 3 {
+		if err := addColumnIfMissing(db, "memories", "lineage_id", "TEXT"); err != nil {
+			return err
+		}
+		if err := addColumnIfMissing(db, "memories", "version", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+	}
+	// The backfill and the index drop run on every open, not only below schema 3: a schema-2 beacon
+	// that read the version before this upgrade recorded 3 can still create memories_by_candidate
+	// again, or insert a memory without a lineage, after these steps ran. Both are no-ops on a
+	// store that needs neither.
+	for _, stmt := range []string{
+		`UPDATE memories SET lineage_id = id WHERE lineage_id IS NULL OR lineage_id = ''`,
+		`DROP INDEX IF EXISTS memories_by_candidate`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_candidate_version ON memories (candidate_id, version)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_lineage_version ON memories (lineage_id, version)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	ftsReady, err := hasMemoryFTS(db)
+	if err != nil {
+		return err
+	}
+	if !ftsReady {
+		if err := ensureMemoryFTS(db); err != nil {
 			return err
 		}
 	}
@@ -211,7 +312,71 @@ func ensureSchema(db *sql.DB) error {
 	return nil
 }
 
-func addColumnIfMissing(db *sql.DB, table, column, typ string) error {
+// ensureMemoryFTS creates and backfills the ranked memory index. Triggers keep every field that
+// affects search in step with the canonical JSON record, including approval edits, superseding,
+// retirement, and direct PutMemory updates.
+func ensureMemoryFTS(db recordDB) error {
+	for _, stmt := range memoryFTSStatements() {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hasMemoryFTS treats the virtual table and all of its sync triggers as one migration marker.
+// ensureSchema creates them in a transaction, so readers never observe a completed partial set;
+// checking every object also lets a later writer repair a manually damaged or interrupted store.
+func hasMemoryFTS(db schemaDB) (bool, error) {
+	var count int
+	err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE
+		(type = 'table' AND name = 'memory_fts') OR
+		(type = 'trigger' AND name IN ('memories_fts_insert', 'memories_fts_delete', 'memories_fts_update'))`).Scan(&count)
+	return count == 4, err
+}
+
+func memoryFTSStatements() []string {
+	applicability := fmt.Sprintf(`CASE json_extract(%%s.memory_json, '$.applicability')
+			WHEN %s THEN '' WHEN %s THEN ''
+			ELSE coalesce(json_extract(%%s.memory_json, '$.applicability'), '') END`,
+		sqlString(defaultTaskApplicability), sqlString(defaultWorkflowApplicability))
+	tags := fmt.Sprintf(`coalesce((SELECT group_concat(value, ' ') FROM json_each(%%s.memory_json, '$.tags')
+			WHERE value <> %s AND value <> %%s.kind), '')`, sqlString(beaconTag))
+	insertValues := func(prefix string) string {
+		return fmt.Sprintf(`%s.rowid, %s.id, %s.project_id, %s.title,
+			coalesce(json_extract(%s.memory_json, '$.body'), ''), %s, %s.kind, %s`,
+			prefix, prefix, prefix, prefix, prefix,
+			fmt.Sprintf(applicability, prefix, prefix), prefix,
+			fmt.Sprintf(tags, prefix, prefix))
+	}
+	return []string{
+		`CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+			memory_id UNINDEXED, project_id UNINDEXED, title, body, applicability, kind, tags,
+			tokenize = 'unicode61'
+		)`,
+		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS memories_fts_insert AFTER INSERT ON memories BEGIN
+			INSERT INTO memory_fts(rowid, memory_id, project_id, title, body, applicability, kind, tags)
+			VALUES (%s);
+		END`, insertValues("new")),
+		`CREATE TRIGGER IF NOT EXISTS memories_fts_delete AFTER DELETE ON memories BEGIN
+			DELETE FROM memory_fts WHERE rowid = old.rowid;
+		END`,
+		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS memories_fts_update AFTER UPDATE ON memories BEGIN
+			DELETE FROM memory_fts WHERE rowid = old.rowid;
+			INSERT INTO memory_fts(rowid, memory_id, project_id, title, body, applicability, kind, tags)
+			VALUES (%s);
+		END`, insertValues("new")),
+		`DELETE FROM memory_fts`,
+		fmt.Sprintf(`INSERT INTO memory_fts(rowid, memory_id, project_id, title, body, applicability, kind, tags)
+			SELECT %s FROM memories`, insertValues("memories")),
+	}
+}
+
+func sqlString(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+func addColumnIfMissing(db schemaDB, table, column, typ string) error {
 	if ok, err := hasColumn(db, table, column); err != nil || ok {
 		return err
 	}
@@ -225,7 +390,7 @@ func addColumnIfMissing(db *sql.DB, table, column, typ string) error {
 	return alterErr
 }
 
-func hasColumn(db *sql.DB, table, column string) (bool, error) {
+func hasColumn(db schemaDB, table, column string) (bool, error) {
 	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
 	if err != nil {
 		return false, err
@@ -514,7 +679,7 @@ func (s *Store) Status() (asymptoteobserve.LearningStatusV1, error) {
 	status.SizeBytes = fileSize(s.dbPath)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM evaluations`).Scan(&status.Evaluations)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM candidates`).Scan(&status.Candidates)
-	_ = db.QueryRow(`SELECT COUNT(*) FROM memories WHERE (superseded_by IS NULL OR superseded_by = '') AND (retired_at IS NULL OR retired_at = '')`).Scan(&status.ApprovedMemories)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM memories WHERE (superseded_by IS NULL OR superseded_by = '') AND coalesce(json_extract(memory_json, '$.retired_at'), '') = ''`).Scan(&status.ApprovedMemories)
 	return status, nil
 }
 
@@ -695,14 +860,17 @@ func putMemory(db recordDB, m asymptoteobserve.LearningMemoryV1) error {
 	if m.ID == "" {
 		m.ID = MemoryID(m)
 	}
+	lineageID, version := asymptoteobserve.LearningMemoryLineage(m)
 	data, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, retired_at, memory_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, superseded_by = excluded.superseded_by, retired_at = excluded.retired_at, memory_json = excluded.memory_json`,
-		m.ID, m.CandidateID, m.Project.ID, m.Kind, m.Title, m.CreatedAt, m.UpdatedAt, m.SupersededBy, m.RetiredAt, string(data))
+	_, err = db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, retired_at, memory_json, lineage_id, version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET candidate_id = excluded.candidate_id, project_id = excluded.project_id,
+		kind = excluded.kind, title = excluded.title, updated_at = excluded.updated_at,
+		superseded_by = excluded.superseded_by, retired_at = excluded.retired_at, memory_json = excluded.memory_json`,
+		m.ID, m.CandidateID, m.Project.ID, m.Kind, m.Title, m.CreatedAt, m.UpdatedAt, m.SupersededBy, m.RetiredAt, string(data), lineageID, version)
 	return err
 }
 
@@ -710,22 +878,281 @@ func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, 
 	if err := checkFilter("kind", query.Kind, MemoryKinds); err != nil {
 		return nil, err
 	}
+	if err := checkFilter("match", query.Match, []string{MatchAny, MatchAll}); err != nil {
+		return nil, err
+	}
 	query, err := s.scopeQuery(query)
 	if err != nil {
 		return nil, err
 	}
-	where, args := queryWhere(query, "project_id", "", "kind")
-	active := `(superseded_by IS NULL OR superseded_by = '') AND (retired_at IS NULL OR retired_at = '')`
+	where, args := queryWhere(query, "memories.project_id", "", "memories.kind")
+	// Read the canonical JSON so schema-1 stores, which predate the retired_at column, remain
+	// readable without a write migration.
+	active := `(superseded_by IS NULL OR superseded_by = '') AND coalesce(json_extract(memory_json, '$.retired_at'), '') = ''`
 	if where == "" {
 		where = ` WHERE ` + active
 	} else {
 		where += ` AND ` + active
+	}
+	if strings.TrimSpace(query.Q) != "" && query.Match != MatchAll {
+		return s.searchMemoriesFTS(query, where, args)
 	}
 	return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
 		return searchText(m.ID, m.Title, m.Body, m.Kind, m.Applicability, m.Tags)
 	}, func(m asymptoteobserve.LearningMemoryV1) []string {
 		return m.Tags
 	})
+}
+
+type rankedMemory struct {
+	memory    asymptoteobserve.LearningMemoryV1
+	bm25      float64
+	updatedAt string
+}
+
+// memoryRank is the extension point for an additional ranking signal such as usage or measured
+// effectiveness. It deliberately returns unmodified BM25 until such a signal has a defined source.
+func memoryRank(bm25 float64, _ asymptoteobserve.LearningMemoryV1) float64 {
+	return bm25
+}
+
+func (s *Store) searchMemoriesFTS(query Query, where string, args []interface{}) ([]asymptoteobserve.LearningMemoryV1, error) {
+	out := []asymptoteobserve.LearningMemoryV1{}
+	db, ok, err := s.readDB()
+	if err != nil || !ok {
+		return out, err
+	}
+	defer db.Close()
+	ftsReady, err := hasMemoryFTS(db)
+	if err != nil {
+		return nil, err
+	}
+	// Reads of a store without the complete FTS marker must stay read-only. Preserve its current
+	// all-word substring behavior until the next write performs the migration and backfill.
+	if !ftsReady {
+		return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
+			return searchText(m.ID, m.Title, m.Body, m.Kind, m.Applicability, m.Tags)
+		}, func(m asymptoteobserve.LearningMemoryV1) []string { return m.Tags })
+	}
+	expression := ftsAnyExpression(query.Q)
+	if expression == "" {
+		return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
+			return searchText(m.ID, m.Title, m.Body, m.Kind, m.Applicability, m.Tags)
+		}, func(m asymptoteobserve.LearningMemoryV1) []string { return m.Tags })
+	}
+	ftsWhere := " WHERE memory_fts MATCH ?"
+	ftsArgs := []interface{}{expression}
+	if where != "" {
+		ftsWhere += " AND " + strings.TrimPrefix(where, " WHERE ")
+		ftsArgs = append(ftsArgs, args...)
+	}
+	rows, err := db.Query(`SELECT memories.memory_json,
+		bm25(memory_fts, 0.0, 0.0, 10.0, 5.0, 3.0, 1.0, 1.0), memories.updated_at
+		FROM memory_fts JOIN memories ON memories.rowid = memory_fts.rowid`+ftsWhere, ftsArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	wantTags := normalizeTags(query.Tags)
+	var ranked []rankedMemory
+	seen := make(map[string]int)
+	for rows.Next() {
+		var raw string
+		var item rankedMemory
+		if err := rows.Scan(&raw, &item.bm25, &item.updatedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(raw), &item.memory); err != nil {
+			return nil, err
+		}
+		if !hasAllTags(item.memory.Tags, wantTags) {
+			continue
+		}
+		ranked = append(ranked, item)
+		seen[item.memory.ID] = len(ranked) - 1
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// unicode61 keeps an unbroken run of CJK (and similar scripts) as one token. Supplement FTS
+	// with substring matches only for those query terms, preserving BM25 ranking for ordinary text
+	// while retaining the legacy ability to find an inner word such as 数据库 in 修复数据库迁移失败.
+	if terms := scriptSubstringTerms(query.Q); len(terms) > 0 {
+		fallbackRows, err := db.Query(`SELECT memories.memory_json, memories.updated_at FROM memories`+where, args...)
+		if err != nil {
+			return nil, err
+		}
+		for fallbackRows.Next() {
+			var raw string
+			var item rankedMemory
+			if err := fallbackRows.Scan(&raw, &item.updatedAt); err != nil {
+				fallbackRows.Close()
+				return nil, err
+			}
+			if err := json.Unmarshal([]byte(raw), &item.memory); err != nil {
+				fallbackRows.Close()
+				return nil, err
+			}
+			if _, ok := seen[item.memory.ID]; ok || !hasAllTags(item.memory.Tags, wantTags) ||
+				!matchesAnySubstring(terms, searchText(item.memory.ID, item.memory.Title, item.memory.Body,
+					item.memory.Kind, item.memory.Applicability, item.memory.Tags)...) {
+				continue
+			}
+			ranked = append(ranked, item)
+			seen[item.memory.ID] = len(ranked) - 1
+		}
+		if err := fallbackRows.Err(); err != nil {
+			fallbackRows.Close()
+			return nil, err
+		}
+		if err := fallbackRows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	// The legacy search included IDs. Keep whole-query ID equality/prefix matching alongside FTS;
+	// it also preserves IDs containing punctuation that the tokenizer splits or discards.
+	idSQL := `SELECT memories.memory_json, memories.updated_at FROM memories` + where
+	if where == "" {
+		idSQL += ` WHERE `
+	} else {
+		idSQL += ` AND `
+	}
+	idSQL += `substr(lower(memories.id), 1, length(?)) = lower(?)`
+	idArgs := append(append([]interface{}{}, args...), strings.TrimSpace(query.Q), strings.TrimSpace(query.Q))
+	idRows, err := db.Query(idSQL, idArgs...)
+	if err != nil {
+		return nil, err
+	}
+	trimmedQuery := strings.TrimSpace(query.Q)
+	lowerQuery := strings.ToLower(trimmedQuery)
+	for idRows.Next() {
+		var raw string
+		var item rankedMemory
+		if err := idRows.Scan(&raw, &item.updatedAt); err != nil {
+			idRows.Close()
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(raw), &item.memory); err != nil {
+			idRows.Close()
+			return nil, err
+		}
+		if !hasAllTags(item.memory.Tags, wantTags) {
+			continue
+		}
+		// FTS5 scores better matches with smaller values. Exact IDs and plausible generated-ID
+		// prefixes are deliberately strongest. A query that only prefixes the generic "memory_"
+		// prefix must neither boost nor surface an unseen ID-only match.
+		boost := strings.EqualFold(item.memory.ID, trimmedQuery) || looksLikeMemoryIDPrefix(query.Q)
+		if index, ok := seen[item.memory.ID]; ok {
+			if boost {
+				ranked[index].bm25 = -1e9
+			}
+		} else {
+			if !boost && strings.HasPrefix("memory_", lowerQuery) {
+				continue
+			}
+			if boost {
+				item.bm25 = -1e9
+			}
+			ranked = append(ranked, item)
+		}
+	}
+	if err := idRows.Close(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		ri, rj := memoryRank(ranked[i].bm25, ranked[i].memory), memoryRank(ranked[j].bm25, ranked[j].memory)
+		if ri != rj {
+			return ri < rj
+		}
+		if ranked[i].updatedAt != ranked[j].updatedAt {
+			return ranked[i].updatedAt > ranked[j].updatedAt
+		}
+		return ranked[i].memory.ID < ranked[j].memory.ID
+	})
+	start := offset(query)
+	if start >= len(ranked) {
+		return out, nil
+	}
+	end := min(start+normalizeLimit(query.Limit), len(ranked))
+	for _, item := range ranked[start:end] {
+		out = append(out, item.memory)
+	}
+	return out, nil
+}
+
+func scriptSubstringTerms(q string) []string {
+	terms := strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+	out := terms[:0]
+	for _, term := range terms {
+		for _, r := range term {
+			if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Thai) {
+				out = append(out, term)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func matchesAnySubstring(terms []string, values ...string) bool {
+	haystack := strings.ToLower(strings.Join(values, "\n"))
+	for _, term := range terms {
+		if strings.Contains(haystack, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeMemoryIDPrefix(q string) bool {
+	q = strings.ToLower(strings.TrimSpace(q))
+	const prefix = "memory_"
+	if !strings.HasPrefix(q, prefix) || len(q) < len(prefix)+3 {
+		return false
+	}
+	for _, r := range q[len(prefix):] {
+		if !('0' <= r && r <= '9') && !('a' <= r && r <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// ftsAnyExpression extracts the same letter-and-number tokens FTS indexes, then turns them into
+// quoted terms joined only by an operator Beacon adds. Terms of at least three runes are prefix
+// queries; shorter terms stay exact tokens so searches such as "a" and "go" do not match nearly
+// every indexed word. Punctuation and user-typed FTS operators can therefore never become MATCH
+// syntax. Deduplication and caps keep hostile or accidentally huge tasks within FTS5's expression
+// limits without cutting a UTF-8 sequence.
+func ftsAnyExpression(q string) string {
+	terms := strings.FieldsFunc(q, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+	quoted := make([]string, 0, min(len(terms), 64))
+	seen := make(map[string]bool)
+	for _, term := range terms {
+		key := strings.ToLower(term)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		runes := []rune(term)
+		if len(runes) > 256 {
+			term = string(runes[:256])
+		}
+		quotedTerm := `"` + term + `"`
+		if len(runes) >= 3 {
+			quotedTerm += "*"
+		}
+		quoted = append(quoted, quotedTerm)
+		if len(quoted) == 64 {
+			break
+		}
+	}
+	return strings.Join(quoted, " OR ")
 }
 
 // listJSON runs selectSQL, a SELECT of one JSON column, newest first, and returns the requested
@@ -810,6 +1237,56 @@ func getMemory(db recordDB, id string) (asymptoteobserve.LearningMemoryV1, bool,
 	}
 	var value asymptoteobserve.LearningMemoryV1
 	return value, true, json.Unmarshal([]byte(raw), &value)
+}
+
+// MemoryHistory returns every version of the memory id belongs to, oldest first. id may name
+// any version. found is false when no memory has that ID.
+func (s *Store) MemoryHistory(id string) (versions []asymptoteobserve.LearningMemoryV1, found bool, err error) {
+	db, ok, err := s.readDB()
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	defer db.Close()
+	memory, ok, err := getMemory(db, id)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	// Readers never migrate the store: one an older beacon last wrote may lack the version
+	// columns, and then holds no edits, so the memory is its own history.
+	if versioned, err := hasColumn(db, "memories", "lineage_id"); err != nil || !versioned {
+		return []asymptoteobserve.LearningMemoryV1{memory}, true, err
+	}
+	lineageID, _ := asymptoteobserve.LearningMemoryLineage(memory)
+	// Version 1 of a lineage is named by the lineage's ID; an older beacon writing after the
+	// migration may have left its lineage_id empty until the next write backfills it.
+	rows, err := db.Query(`SELECT memory_json FROM memories WHERE lineage_id = ? OR id = ? ORDER BY version ASC, created_at ASC, id ASC`, lineageID, lineageID)
+	if err != nil {
+		return nil, true, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, true, err
+		}
+		var value asymptoteobserve.LearningMemoryV1
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			return nil, true, err
+		}
+		versions = append(versions, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, true, err
+	}
+	if len(versions) == 0 {
+		versions = []asymptoteobserve.LearningMemoryV1{memory}
+	}
+	return versions, true, nil
+}
+
+// MemoryVersionID names version n of a lineage. Version 1 keeps the ID approval gave it.
+func MemoryVersionID(lineageID string, version int) string {
+	return idFor("memory", lineageID, "version", strconv.Itoa(version))
 }
 
 func (s *Store) getJSON(query, id string, dest *string) (bool, error) {

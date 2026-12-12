@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -165,7 +166,7 @@ type kiroHookAction struct {
 }
 
 var kiroRuntime = hookRuntime{
-	displayName: "Kiro",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessKiro),
 	configPath:  kiroHooksPath,
 	install:     installKiroHooks,
 	uninstall:   removeKiroHooks,

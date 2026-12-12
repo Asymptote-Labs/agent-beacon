@@ -2,6 +2,7 @@ package pisession
 
 import (
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +30,7 @@ func TestCollectOnceKeepsWhatItWritesAcrossTheRotationWindow(t *testing.T) {
 		}
 		writePiJSONL(t, filepath.Join(sessionsDir, id+".jsonl"), lines)
 	}
-	opts := piformat.CollectOptions{SessionsDir: sessionsDir, Write: true, UserMode: true}
+	opts := piformat.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, SessionsDir: sessionsDir}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := Runtime.CollectOnce(opts)

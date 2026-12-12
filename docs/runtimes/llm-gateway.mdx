@@ -227,14 +227,18 @@ VS Code Copilot Chat.
 | Gemini CLI | `run_shell_command` | `read_file`, `read_many_files` |
 | VS Code Copilot Chat | `run_in_terminal` | `read_file` |
 
-The gateway recognizes the `mcp__<server>__<tool>` format used by Claude Code and Codex.
-It recognizes `mcp_<server>_<tool>` only for Gemini CLI and VS Code Copilot Chat.
+The gateway recognizes the `mcp__<server>__<tool>` format used by Claude Code and Codex, in any
+letter case, and Cursor's `MCP:<tool>`. A name in the `mcp__` namespace whose server cannot be read
+back, such as Oh My Pi's `mcp__beacon_managed_beacon_lookup`, is still `mcp.tool_invoked`, with no
+`mcp` block. It recognizes `mcp_<server>_<tool>` only for Gemini CLI and VS Code Copilot Chat.
 For Copilot Chat, the gateway recognizes VS Code's default GitHub MCP Server prefix,
 `github_mcp_se`. Other single-underscore names split at the first underscore after
 `mcp_`, so server titles with underscores can be ambiguous.
 
-For other bindings, the gateway matches tool names across clients. It records unrecognized tools
-as `tool.invoked`.
+A shell tool is any tool every Beacon capture path treats as one, including `Bash`, `PowerShell`,
+`shell_command`, `exec_command` and `run_in_terminal`, with its command line read from `command`,
+`cmd` or the other names runtimes give it. Other bindings match tool names across clients. The
+gateway records unrecognized tools as `tool.invoked`.
 For Gemini CLI's `read_many_files`, the gateway emits a `file.read` event for the first 65
 distinct paths or globs in each call. It reads `paths` before `include` and records the patterns
 as supplied by the client. If the cap omits a distinct target, the first event has

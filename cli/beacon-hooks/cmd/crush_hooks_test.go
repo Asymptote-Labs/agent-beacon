@@ -375,7 +375,9 @@ func TestCrushMCPNames(t *testing.T) {
 			if !ok {
 				t.Fatalf("no mcp block in %v", event)
 			}
-			if mcp["server"] != tc.server || mcp["tool"] != tc.tool {
+			// An unclaimed server is absent from the typed event (empty fields are omitted).
+			server, _ := mcp["server"].(string)
+			if server != tc.server || mcp["tool"] != tc.tool {
 				t.Fatalf("mcp server/tool = %v/%v, want %q/%q", mcp["server"], mcp["tool"], tc.server, tc.tool)
 			}
 		})

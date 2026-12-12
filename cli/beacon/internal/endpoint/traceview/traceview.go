@@ -675,7 +675,7 @@ func traceUsageLabel(trace dashboard.TraceSummaryV1) string {
 	if trace.TokenUsage == nil {
 		return ""
 	}
-	total := trace.TokenUsage.InputTokens + trace.TokenUsage.OutputTokens
+	total := trace.TokenUsage.TotalTokens()
 	if trace.TokenUsage.CostUSD > 0 {
 		return fmt.Sprintf(" · %d tokens · $%.4f", total, trace.TokenUsage.CostUSD)
 	}

@@ -32,8 +32,8 @@ func newHistoryPhases(tx *sql.Tx, sourceID int64) (*historyPhases, error) {
 		query string
 	}{
 		{&p.held, `SELECT EXISTS (SELECT 1 FROM reports WHERE source_id = ? AND file_key = ? AND offset = ?)`},
-		{&p.insert, `INSERT INTO reports (source_id, file_key, offset, line_no, event_row, repeat_key, action_id, kind, call, line, raw_keys_version, counts_tokens)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
+		{&p.insert, `INSERT INTO reports (source_id, file_key, offset, line_no, event_row, repeat_key, action_id, kind, call, line, raw_keys_version, counts_tokens, session_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
 		{&p.setPhase, `UPDATE reports SET event_row = ?, repeat_key = ?, action_id = ?, kind = ?, call = ?, counts_tokens = ? WHERE id = ?`},
 	} {
 		prepared, err := tx.Prepare(stmt.query)
@@ -82,7 +82,7 @@ func (p *historyPhases) add(fileKey string, offset int64, lineNo int, event sche
 		phase = p.state.phaseRow(place.Key)
 	}
 	tokens := countsTowardTokens(event)
-	result, err := p.insert.Exec(p.sourceID, fileKey, offset, lineNo, phase, place.Key, place.ActionID, place.Kind, place.Call, line, historyRawKeysVersion, tokens)
+	result, err := p.insert.Exec(p.sourceID, fileKey, offset, lineNo, phase, place.Key, place.ActionID, place.Kind, place.Call, line, historyRawKeysVersion, tokens, reportSession(event))
 	if err != nil {
 		return placed{}, err
 	}

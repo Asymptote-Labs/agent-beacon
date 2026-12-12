@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
 // generatedAt is the one part of a route's answer that changes between two identical reads.
@@ -150,7 +152,7 @@ func TestDashboardSkipsALineTooLongToBeAnEvent(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	prompt := `{"timestamp":"2026-12-04T10:00:00Z","schema_version":"1","vendor":"asymptote","product":"beacon","severity":"info","event":{"id":"p1","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"text":"after"}}`
 	var log bytes.Buffer
-	fmt.Fprintf(&log, `{"message":"%s"}`+"\n", strings.Repeat("x", maxLogLineBytes+10))
+	fmt.Fprintf(&log, `{"message":"%s"}`+"\n", strings.Repeat("x", writer.MaxReadLineBytes+10))
 	log.WriteString(prompt + "\n")
 	if err := os.WriteFile(logPath, log.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
