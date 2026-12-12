@@ -177,7 +177,9 @@ opens with `--open`). It is never written to a file, a log or JSON output.
 - The first request with the secret sets an `HttpOnly`, `SameSite=Strict` cookie for that port
   and redirects to the same page without `?token=`, so the secret leaves the address bar. The
   cookie expires 12 hours after the last request that carried it, so the cookies of past runs
-  do not pile up in the browser.
+  do not pile up in the browser. A tab that sent nothing for that long (a laptop asleep
+  overnight, a tab the browser froze) shows a notice saying it stopped updating, instead of
+  stale data; open the printed URL again to carry on.
 - Every other request needs that cookie. Without it the dashboard answers `401` (`403` for a
   wrong token) and says to open the URL the command printed. Stopping and restarting the
   dashboard makes a new secret, so an old link or tab stops working.

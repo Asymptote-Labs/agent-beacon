@@ -4466,3 +4466,25 @@ pre {
   font-size: 0.7rem;
   margin-left: 0.3rem;
 }
+
+/* Fixed over the content area, so it stays in view however far the page is scrolled. */
+.access-notice {
+  position: fixed;
+  top: 0.75rem;
+  right: 1rem;
+  left: calc(var(--sidebar-width) + 1rem);
+  z-index: 12;
+  margin: 0;
+  box-shadow: 0 8px 24px rgba(17, 24, 39, 0.12);
+}
+
+body.nav-collapsed .access-notice {
+  left: calc(var(--sidebar-collapsed-width) + 1rem);
+}
+
+@media (max-width: 980px) {
+  body.nav-collapsed .access-notice,
+  .access-notice {
+    left: 1rem;
+  }
+}

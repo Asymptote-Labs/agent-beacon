@@ -123,8 +123,32 @@ const presets = {
   high: { severity: "high", limit: "500" },
 };
 
+// The access cookie lasts 12 hours after the last request (access.go, cookieMaxAge), and a tab
+// that sleeps or is frozen sends none, so a poll can find it gone. The pollers only log their
+// errors, so without this the page would go on showing stale data with no word of why.
+const accessNoticeText =
+  "This dashboard stopped updating: its access expired or the dashboard was restarted. Open the URL that `beacon endpoint dashboard` printed when it started (it ends in ?token=...).";
+
+function showAccessNotice(shown) {
+  let notice = document.getElementById("access-notice");
+  if (!shown) {
+    if (notice) notice.hidden = true;
+    return;
+  }
+  if (!notice) {
+    notice = document.createElement("div");
+    notice.id = "access-notice";
+    notice.className = "notice access-notice";
+    notice.setAttribute("role", "alert");
+    notice.textContent = accessNoticeText;
+    document.body.append(notice);
+  }
+  notice.hidden = false;
+}
+
 async function getJSON(path) {
   const response = await fetch(path);
+  showAccessNotice(response.status === 401);
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
     try {

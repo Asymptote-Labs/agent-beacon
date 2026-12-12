@@ -36,3 +36,22 @@ test('the launch URL signs the browser in and the session page and its lenses wo
   const response = await page.goto('/');
   expect(response?.status()).toBe(200);
 });
+
+test('a page whose access lapsed says so instead of going stale, and recovers', async ({ page, context }) => {
+  await page.goto(`/?token=${encodeURIComponent(token)}`);
+  const notice = page.locator('#access-notice');
+  await expect(page.locator('main')).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  // The cookie expires (a tab asleep past its Max-Age): the next poll gets 401.
+  const cookies = await context.cookies();
+  await context.clearCookies();
+  await page.evaluate(() => (window as any).getJSON('/api/events').catch(() => {}));
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('printed');
+
+  // Opening the printed URL again (here: restoring its cookie) clears it on the next poll.
+  await context.addCookies(cookies);
+  await page.evaluate(() => (window as any).getJSON('/api/events').catch(() => {}));
+  await expect(notice).toBeHidden();
+});
