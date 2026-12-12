@@ -82,7 +82,9 @@ Beacon records locally first. Only a connected device forwards, and you choose h
   after local redaction and size limits.
 - **Metadata-only** strips prompts, responses, reasoning, tool arguments and results, tool
   definitions, retrieval documents, approval and policy reasons, command output, diffs and
-  inventory content on the device, before anything is uploaded.
+  inventory content on the device, before anything is uploaded. Command lines and file paths
+  are kept after local redaction, and a command line can carry content of its own, such as a
+  here-document, an inline script or a prompt passed to another agent.
 
 See [Beacon Cloud forwarding](/log-forwarding/asymptote#what-leaves-the-machine) for the full data
 flow.

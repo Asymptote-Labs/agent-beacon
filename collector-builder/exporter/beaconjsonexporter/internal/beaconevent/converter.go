@@ -626,20 +626,22 @@ func NormalizeCodexToolResult(event *Event, attrs map[string]interface{}) {
 	output, _ := attrs["output"].(string)
 	truncated, _ := BoolAttr(attrs, "output_truncated")
 	success, reported := BoolAttr(attrs, "success")
-	duration, _ := Int64Attr(attrs, "duration_ms")
+	duration, durationReported := Int64Attr(attrs, "duration_ms")
 	var args interface{}
 	if text := FirstString(attrs, "arguments", "function_args"); text != "" {
 		args = text
 	}
 	fields := asymptoteobserve.NormalizeCodexToolResult(asymptoteobserve.CodexToolResult{
-		Name:            asymptoteobserve.FirstNonBlank(FirstString(attrs, asymptoteobserve.ToolNameKeys...), FirstString(attrs, "tool")),
-		Namespace:       FirstString(attrs, "tool_namespace"),
-		CallID:          asymptoteobserve.ToolCallIDFrom(attrs),
-		Arguments:       args,
-		Output:          output,
-		OutputTruncated: truncated,
-		Failed:          reported && !success,
-		DurationMS:      duration,
+		Name:             asymptoteobserve.FirstNonBlank(FirstString(attrs, asymptoteobserve.ToolNameKeys...), FirstString(attrs, "tool")),
+		Namespace:        FirstString(attrs, "tool_namespace"),
+		CallID:           asymptoteobserve.ToolCallIDFrom(attrs),
+		Arguments:        args,
+		Output:           output,
+		OutputTruncated:  truncated,
+		Failed:           reported && !success,
+		SuccessReported:  reported,
+		DurationMS:       duration,
+		DurationReported: durationReported,
 	})
 	event.Event.Action = fields.Action
 	event.Event.Category = fields.Category
@@ -808,6 +810,8 @@ func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
 	input := JSONMapAttr(attrs, "tool_input")
 	params := JSONMapAttr(attrs, "tool_parameters")
 	mcpServer, mcpTool := normalizeClaudeMCPTool(event, params)
+	mcpOutcomeFromAttrs(event.MCP, attrs)
+
 	command := claudeCommand(input, params)
 	path := FirstString(input, "file_path", "notebook_path")
 	success, reported := BoolAttr(attrs, "success")
@@ -832,6 +836,7 @@ func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
 		if event.MCP == nil {
 			event.MCP = class.MCP(toolName)
 		}
+		mcpOutcomeFromAttrs(event.MCP, attrs)
 	case class.Kind.IsFile():
 		event.File = &FileInfo{Path: path, Operation: class.Kind.FileOperation()}
 		event.Tool.Path = path
@@ -1634,7 +1639,23 @@ func MCPFromAttrs(attrs map[string]interface{}) *MCPInfo {
 	if session != "" {
 		out.Session = &MCPSessionInfo{ID: session}
 	}
+	mcpOutcomeFromAttrs(out, attrs)
 	return out
+}
+
+// mcpOutcomeFromAttrs copies a tool call's reported outcome and duration onto its MCP block, as
+// Claude Code's tool_result and Gemini CLI's tool_call records carry them. Absent attributes leave
+// the fields unset: an outcome is never inferred.
+func mcpOutcomeFromAttrs(mcp *MCPInfo, attrs map[string]interface{}) {
+	if mcp == nil {
+		return
+	}
+	if success, ok := BoolAttr(attrs, "success"); ok && mcp.Success == nil {
+		mcp.Success = &success
+	}
+	if duration, ok := Int64Attr(attrs, "duration_ms"); ok && duration >= 0 && mcp.DurationMS == nil {
+		mcp.DurationMS = &duration
+	}
 }
 
 type standardContext struct {
