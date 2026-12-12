@@ -84,6 +84,28 @@ func TestTokenUsageJSONReport(t *testing.T) {
 	}
 }
 
+func TestTokenUsageInsightsOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := `{"timestamp":"2026-06-11T10:00:00Z","event":{"action":"token.usage"},"harness":{"name":"cursor"},"session":{"id":"s1"},"model":"claude-sonnet-4-5","gen_ai":{"context":{"used_tokens":93000,"limit_tokens":100000}}}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var notes bytes.Buffer
+	tokenUsageCmd.SetErr(&notes)
+	t.Cleanup(func() { tokenUsageCmd.SetErr(nil) })
+	out := runTokenUsageCommand(t, "--log-path", path, "--insights", "--json")
+	if !strings.Contains(notes.String(), "No input records reported all three cache accounting counters") {
+		t.Fatalf("missing telemetry note on stderr: %s", &notes)
+	}
+	var findings []tokens.Insight
+	if err := json.Unmarshal([]byte(out), &findings); err != nil || len(findings) != 1 || findings[0].Title != "Context pressure" {
+		t.Fatalf("insights JSON: %s (%v)", out, err)
+	}
+	if text := runTokenUsageCommand(t, "--log-path", path, "--insights"); !strings.Contains(text, "peak 93.0%") || !strings.Contains(text, "split the work") {
+		t.Fatalf("insights text: %s", text)
+	}
+}
+
 func TestTokenUsageTimeFilterKeepsEarlierUserContext(t *testing.T) {
 	logPath := writeTokensFixtureLog(t)
 	output := runTokenUsageCommand(t,
