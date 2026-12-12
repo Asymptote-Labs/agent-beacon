@@ -233,9 +233,5 @@ func findingTestEvent(session, eventID string) asymptoteobserve.Event {
 }
 
 func findingDenialPhases(events ...asymptoteobserve.Event) []asymptoteobserve.PhaseView {
-	phases := make([]asymptoteobserve.PhaseView, len(events))
-	for i, event := range events {
-		phases[i] = asymptoteobserve.PhaseView{Event: event, Call: 1}
-	}
-	return phases
+	return asymptoteobserve.ProjectPhases(events)
 }

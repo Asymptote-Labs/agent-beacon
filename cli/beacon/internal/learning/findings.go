@@ -3,7 +3,6 @@ package learning
 import (
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -68,7 +67,7 @@ func CandidatesFromFindings(project asymptoteobserve.LearningProjectV1, findings
 			continue
 		}
 		tool, target := deniedToolTarget(event)
-		occurrence := denialOccurrenceKey(event, phase.Call, tool, target)
+		occurrence := denialOccurrenceKey(phase, tool, target)
 		resolved := targets[occurrence]
 		if resolved.tool == "" || resolved.tool == "unknown tool" && tool != "unknown tool" {
 			resolved.tool = tool
@@ -85,7 +84,7 @@ func CandidatesFromFindings(project asymptoteobserve.LearningProjectV1, findings
 			continue
 		}
 		tool, target := deniedToolTarget(event)
-		occurrence := denialOccurrenceKey(event, phase.Call, tool, target)
+		occurrence := denialOccurrenceKey(phase, tool, target)
 		resolved := targets[occurrence]
 		tool, target = resolved.tool, resolved.target
 		key := "denial\x00" + tool + "\x00" + target
@@ -275,13 +274,17 @@ func deniedToolTarget(event asymptoteobserve.Event) (string, string) {
 	return safeFindingText(tool), safeFindingText(target)
 }
 
-func denialOccurrenceKey(event asymptoteobserve.Event, call int, tool, target string) string {
-	if key, reused := asymptoteobserve.CallKey(&event); key != "" {
-		occurrence := "tool-call\x00" + evidenceSessionID(event, evidenceTraceID(event)) + "\x00" + key
-		if reused {
-			occurrence += "\x00" + strconv.Itoa(call)
-		}
-		return occurrence
+// denialOccurrenceKey names one denied attempt. A denial and the call it blocked share the phase's
+// PhaseCallKey (the trusted call id and which call of that id it is); a denial the grouper filed
+// under no action still decides the call it names, so it is keyed as that call's approval.
+func denialOccurrenceKey(phase asymptoteobserve.PhaseView, tool, target string) string {
+	event := phase.Event
+	callKey := phase.CallKey
+	if callKey == "" {
+		callKey = asymptoteobserve.PhaseCallKey(event, asymptoteobserve.ActionKindApproval, phase.Call)
+	}
+	if callKey != "" {
+		return "tool-call\x00" + evidenceSessionID(event, evidenceTraceID(event)) + "\x00" + callKey
 	}
 	if event.Action != nil && strings.TrimSpace(event.Action.ID) != "" {
 		return "action\x00" + strings.TrimSpace(event.Action.ID)
