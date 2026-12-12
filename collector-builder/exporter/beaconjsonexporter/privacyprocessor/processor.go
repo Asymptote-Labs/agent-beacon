@@ -156,13 +156,22 @@ func redactKeys(doc interface{}) interface{} {
 		}
 		sort.Strings(keys)
 		out := make(map[string]interface{}, len(typed))
+		// Each key is redacted once, and each redacted name remembers the next number to try, so
+		// a document of many keys that redact alike costs one redaction and few probes per key.
+		next := map[string]int{}
 		for _, key := range keys {
-			name := asymptoteobserve.RedactString(key)
-			for n := 2; ; n++ {
-				if _, taken := out[name]; !taken {
-					break
+			base := asymptoteobserve.RedactString(key)
+			name := base
+			if _, taken := out[name]; taken {
+				n := max(next[base], 2)
+				for {
+					name = fmt.Sprintf("%s (%d)", base, n)
+					n++
+					if _, taken := out[name]; !taken {
+						break
+					}
 				}
-				name = fmt.Sprintf("%s (%d)", asymptoteobserve.RedactString(key), n)
+				next[base] = n
 			}
 			out[name] = redactKeys(typed[key])
 		}

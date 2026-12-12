@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -430,6 +432,29 @@ func TestRedactKeysKeepsKeysThatCollide(t *testing.T) {
 	for key := range doc {
 		if strings.Contains(key, keyToken) || strings.Contains(key, other) {
 			t.Fatalf("key %q still holds the keyToken", key)
+		}
+	}
+}
+
+// Many keys that redact alike are numbered in turn, each redacted once: the work grows with the
+// number of keys, not its square.
+func TestRedactKeysNumbersManyCollidingKeys(t *testing.T) {
+	const n = 5000
+	doc := make(map[string]interface{}, n)
+	for i := 0; i < n; i++ {
+		doc[fmt.Sprintf("ghp_%036d", i)] = i
+	}
+	start := time.Now()
+	out := redactKeys(doc).(map[string]interface{})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("redacting %d colliding keys took %v", n, elapsed)
+	}
+	if len(out) != n {
+		t.Fatalf("redacted to %d keys, want %d", len(out), n)
+	}
+	for _, name := range []string{"ghp_[REDACTED]", "ghp_[REDACTED] (2)", fmt.Sprintf("ghp_[REDACTED] (%d)", n)} {
+		if _, ok := out[name]; !ok {
+			t.Errorf("missing key %q", name)
 		}
 	}
 }
