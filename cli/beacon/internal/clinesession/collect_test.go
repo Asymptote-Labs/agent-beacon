@@ -2,6 +2,7 @@ package clinesession
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,11 +29,8 @@ func newSweepFixture(t *testing.T) sweepFixture {
 
 func (f sweepFixture) options() CollectOptions {
 	return CollectOptions{
-		ClineDir:  f.clineDir,
-		StatePath: f.statePath,
-		Write:     true,
-		LogPath:   f.logPath,
-		UserMode:  true,
+		Options:  sessionsync.Options{StatePath: f.statePath, Write: true, LogPath: f.logPath, UserMode: true},
+		ClineDir: f.clineDir,
 	}
 }
 

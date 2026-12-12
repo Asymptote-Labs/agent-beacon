@@ -1,5 +1,7 @@
 package telemetry
 
+import "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+
 // Every event, property and value the CLI sends is named here, so docs/cli/telemetry.mdx can be
 // checked against one list and nothing reaches PostHog under a name invented at a call site.
 
@@ -192,18 +194,16 @@ const (
 // NormalizeHarnessName passes through, so only names from this fixed list leave the machine.
 const TraceHarnessOther = "other"
 
-// traceHarnesses are the harness names cli_trace_recorded may carry: what NormalizeHarnessName
-// resolves to, and the hook platforms it passes through unchanged.
-var traceHarnesses = map[string]bool{
-	"antigravity_cli": true, "auggie": true, "chatgpt_desktop": true, "chatgpt_web": true, "claude_agent_sdk": true,
-	"claude_code": true, "claude_cowork": true, "claude_desktop": true, "claude_web": true, "cline": true, "codex_cli": true, "codex_desktop": true,
-	"copilot_cli": true, "cortex_code": true, "crush": true, "cursor": true, "deepseek_harness": true, "devin-cli": true, "devin_cloud": true,
-	"devin-desktop": true, "factory": true, "gemini_cli": true, "goose": true, "grok": true,
-	"amp": true, "granola": true, "grok_bot": true, "harness2": true, "hermes": true, "junie_cli": true, "kimi_code": true, "kilo_code": true, "kiro": true,
-	"mistral_vibe": true, "muse_code": true, "omo_senpi": true, "omp": true, "openclaw_gateway": true, "opencode": true,
-	"gemini_web": true, "openhands": true, "perplexity_web": true, "pi_cli": true, "prime_agent": true, "qwen_code": true, "vercel_fx": true,
-	"vscode_copilot": true, "warp": true, "zed_agent": true,
-}
+// traceHarnesses are the harness names cli_trace_recorded may carry: the canonical name of every
+// runtime in Beacon's harness registry, which is what NormalizeHarnessName resolves to and the hook
+// platforms it passes through unchanged.
+var traceHarnesses = func() map[string]bool {
+	names := map[string]bool{}
+	for _, h := range asymptoteobserve.Harnesses() {
+		names[h.Name] = true
+	}
+	return names
+}()
 
 // traceHarness is the harness property for name: name itself when it is in traceHarnesses, else
 // TraceHarnessOther.

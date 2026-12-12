@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -11,6 +12,13 @@ const (
 	Vendor        = "beacon"
 	Product       = "endpoint-agent"
 	SchemaVersion = "1.0"
+)
+
+// The event.kind values: what an agent runtime did (every capture path's event of a runtime), and
+// what Beacon itself did (its updates, its gateway's own state, its git linking budget).
+const (
+	KindAgentRuntime = "agent_runtime"
+	KindBeaconSystem = "beacon_system"
 )
 
 type Severity string
@@ -103,6 +111,9 @@ type HarnessInfo struct {
 	// Profile names the runtime profile the event came from, for runtimes that keep separate
 	// configuration and state per profile on one host.
 	Profile string `json:"profile,omitempty"`
+	// CompatSource is the foreign hook platform whose hook configuration ran this event, when a
+	// runtime executes another runtime's hooks and Beacon relabels the event to the actual runtime.
+	CompatSource string `json:"compat_source,omitempty"`
 	// CollectionMethod records the mechanism that carried this event off the runtime.
 	// See the CollectionMethod* constants in provenance.go. Empty for events Beacon emits
 	// about itself, which no harness collected.
@@ -195,7 +206,7 @@ type FileInfo struct {
 	DiffBytes int    `json:"diff_bytes,omitempty"`
 	// Diff is the retained unified diff for the edit. DiffHash is the hash of the
 	// whole diff after secret redaction and DiffBytes the original diff's size
-	// (RetainedDiff), so both stay stable when the stored copy is truncated and
+	// (DiffMarker), so both stay stable when the stored copy is truncated and
 	// the hash never confirms a guess at a secret the stored diff no longer
 	// shows; the accompanying Content marker says whether either happened.
 	//
@@ -402,6 +413,11 @@ type PolicyInfo struct {
 type PromptInfo struct {
 	ID   string `json:"id,omitempty"`
 	Text string `json:"text,omitempty"`
+	// MessageID names a message the user queued into a prompt already running, among the messages
+	// its prompt id covers: Claude Code gives a mid-turn message the running turn's prompt.id and a
+	// record uuid of its own. It is set only on such a message, never on the prompt's first, so
+	// every path's report of the first -- the hook's carries no message id -- names one prompt.
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // TurnInfo says how the agent's turn ended, as the runtime reported it on its turn-end hook.
@@ -907,16 +923,16 @@ type ClientInfo struct {
 
 type Event struct {
 	Timestamp string `json:"timestamp"`
-	// Sequence is the emitting writer's monotonic emission counter for this event,
-	// starting at 1; 0 means unsequenced. It breaks ties between events that share a
-	// timestamp -- routine while stamping was second-resolution, and still possible
-	// afterwards because one metric export flushes a batch of datapoints that all carry
-	// the same collection instant.
+	// Sequence orders events that share a timestamp, starting at 1; 0 means unsequenced. Ties are
+	// routine: one metric export flushes a batch of datapoints that all carry the same collection
+	// instant, one hook invocation can emit several events on a coarse clock, and one store record
+	// maps to several events stamped with the record's own time.
 	//
-	// It orders one writer's stream, not the log as a whole: the hook adapter runs as a
-	// fresh short-lived process per hook and the collector runs as one long-lived export
-	// loop, so neither can see the other's counter. Timestamp is the cross-writer
-	// ordering key and Sequence is the tiebreaker beneath it -- see
+	// Each writer numbers its own events, so it orders one writer's stream, not the log as a whole:
+	// the hook adapter counts emissions per hook process, the collector per export loop, and a
+	// session sync numbers an event by its store record's position and its place in that record
+	// (sessionsync.Sequence), so a re-read record numbers its events as before. Timestamp is the
+	// cross-writer ordering key and Sequence is the tiebreaker beneath it -- see
 	// threatrules.SortEvents, which is how correlation gets its ordered input.
 	Sequence      uint64    `json:"sequence,omitempty"`
 	Vendor        string    `json:"vendor"`
@@ -984,21 +1000,39 @@ type NewEventOptions struct {
 	Fidelity string
 }
 
+// NewEvent starts an agent-runtime event (KindAgentRuntime) at the current time, on this host, as
+// the process's own user.
 func NewEvent(opts NewEventOptions) Event {
 	hostname, _ := os.Hostname()
+	return NewEventAt(opts, hostname, ProcessUser(), time.Now())
+}
+
+// NewEventAt is NewEvent for a writer that knows the host, the user and the time itself: a gateway
+// records the identity it resolved for the call (never its service account), at the time of the
+// call, and looks its host up once rather than for every event.
+//
+// A Category left empty is the one the action table gives (InferEventCategory), so an event is
+// filed the same way whether a reader meets it straight from a mapper or from the log;
+// PrepareEventForWrite applies the same table to events built without this constructor. A caller
+// passes a Category only for an action the table does not know.
+func NewEventAt(opts NewEventOptions, hostname string, user UserInfo, at time.Time) Event {
 	severity := opts.Severity
 	if severity == "" {
 		severity = SeverityInfo
 	}
+	category := opts.Category
+	if category == "" {
+		category = InferEventCategory(opts.Action)
+	}
 	return Event{
-		Timestamp:     FormatTimestamp(time.Now()),
+		Timestamp:     FormatTimestamp(at),
 		Vendor:        Vendor,
 		Product:       Product,
 		SchemaVersion: SchemaVersion,
 		Event: EventInfo{
-			Kind:     "agent_runtime",
+			Kind:     KindAgentRuntime,
 			Action:   opts.Action,
-			Category: opts.Category,
+			Category: category,
 			Fidelity: opts.Fidelity,
 		},
 		Severity: severity,
@@ -1007,7 +1041,7 @@ func NewEvent(opts NewEventOptions) Event {
 			OS:           runtime.GOOS,
 			AgentVersion: opts.AgentVersion,
 		},
-		User:    ProcessUser(),
+		User:    user,
 		Harness: opts.Harness,
 		Origin:  opts.Origin,
 		Run:     opts.Run,
@@ -1022,10 +1056,10 @@ func (e Event) Validate() error {
 	if e.Product != Product {
 		return errors.New("product must be endpoint-agent")
 	}
-	if e.SchemaVersion == "" {
+	if strings.TrimSpace(e.SchemaVersion) == "" {
 		return errors.New("schema_version is required")
 	}
-	if e.Event.Kind == "" || e.Event.Action == "" {
+	if strings.TrimSpace(e.Event.Kind) == "" || strings.TrimSpace(e.Event.Action) == "" {
 		return errors.New("event.kind and event.action are required")
 	}
 	if e.Severity == "" {
@@ -1048,7 +1082,7 @@ func (e Event) Validate() error {
 		return errors.New("event.fidelity must be observed or inferred")
 	}
 	if e.Harness.CollectionMethod != "" && !ValidCollectionMethod(e.Harness.CollectionMethod) {
-		return errors.New("harness.collection_method must be hook, otlp, plugin, poll, gateway, or proxy")
+		return errors.New("harness.collection_method must be " + collectionMethodsText())
 	}
 	if e.Content != nil && e.Content.Retention != "" {
 		switch e.Content.Retention {
@@ -1057,8 +1091,8 @@ func (e Event) Validate() error {
 			return errors.New("content.retention must be metadata, redacted, or full")
 		}
 	}
-	if e.Action != nil && !e.Action.Valid() {
-		return errors.New("action needs an id and a known kind")
+	if e.Action != nil && !e.Action.Valid() && !e.Action.ReplayMark() {
+		return errors.New("action needs an id and a known kind, or a kind and replay_of")
 	}
 	return nil
 }

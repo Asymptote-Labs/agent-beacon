@@ -3,10 +3,12 @@ package claudesession
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // consumeAttachment records an attachment entry. Claude Code writes the context it puts in front of
@@ -22,7 +24,7 @@ import (
 // Attachment types that carry Claude Code's own boilerplate (date, environment, model, mode) are
 // not recorded.
 func (m *mapper) consumeAttachment(record Record, attachment map[string]interface{}) {
-	kind := stringValue(attachment["type"])
+	kind := jsonmap.String(attachment["type"])
 	switch kind {
 	case "skill_listing":
 		m.emitSkillListing(record, attachment)
@@ -30,37 +32,37 @@ func (m *mapper) consumeAttachment(record Record, attachment map[string]interfac
 		// One event per file, so each file's path stays with its own text.
 		files, _ := attachment["files"].([]interface{})
 		for i, raw := range files {
-			file := mapValue(raw)
-			m.emitContext(record, kind+"."+itoa(i), asymptoteobserve.SystemContextInstructions,
-				[]string{stringValue(file["content"])}, map[string]interface{}{
-					"path": stringValue(file["path"]), "scope": stringValue(file["type"]),
-					"reason": stringValue(attachment["reason"]),
+			file := jsonmap.Map(raw)
+			m.emitContext(record, kind+"."+strconv.Itoa(i), asymptoteobserve.SystemContextInstructions,
+				[]string{jsonmap.String(file["content"])}, map[string]interface{}{
+					"path": jsonmap.String(file["path"]), "scope": jsonmap.String(file["type"]),
+					"reason": jsonmap.String(attachment["reason"]),
 				})
 		}
 	case "nested_memory":
-		file := mapValue(attachment["content"])
+		file := jsonmap.Map(attachment["content"])
 		m.emitContext(record, kind, asymptoteobserve.SystemContextInstructions,
-			[]string{stringValue(file["content"])}, map[string]interface{}{
-				"path":  asymptoteobserve.FirstNonEmpty(stringValue(attachment["path"]), stringValue(file["path"])),
-				"scope": stringValue(file["type"]), "is_rule": file["isRule"] == true,
+			[]string{jsonmap.String(file["content"])}, map[string]interface{}{
+				"path":  asymptoteobserve.FirstNonEmpty(jsonmap.String(attachment["path"]), jsonmap.String(file["path"])),
+				"scope": jsonmap.String(file["type"]), "is_rule": file["isRule"] == true,
 			})
 	case "hook_success", "hook_additional_context", "hook_blocking_error":
-		if kind == "hook_success" && !hookStdoutReachesModel[stringValue(attachment["hookEvent"])] {
+		if kind == "hook_success" && !hookStdoutReachesModel[jsonmap.String(attachment["hookEvent"])] {
 			m.emitReplacedToolOutput(record, attachment)
 			return
 		}
 		texts := textList(attachment["content"])
 		if kind == "hook_blocking_error" {
-			texts = []string{stringValue(mapValue(attachment["blockingError"])["blockingError"])}
+			texts = []string{jsonmap.String(jsonmap.Map(attachment["blockingError"])["blockingError"])}
 		}
 		m.emitContext(record, kind, asymptoteobserve.SystemContextHookOutput, texts, map[string]interface{}{
-			"hook_event": stringValue(attachment["hookEvent"]), "hook_name": stringValue(attachment["hookName"]),
+			"hook_event": jsonmap.String(attachment["hookEvent"]), "hook_name": jsonmap.String(attachment["hookName"]),
 		})
 	case "agent_listing_delta":
 		m.emitContext(record, kind, asymptoteobserve.SystemContextAgentListing,
 			textList(attachment["addedLines"]), map[string]interface{}{"is_initial": attachment["isInitial"] == true})
 	case "session_context":
-		context := mapValue(attachment["context"])
+		context := jsonmap.Map(attachment["context"])
 		sections := make([]string, 0, len(context))
 		for section := range context {
 			sections = append(sections, section)
@@ -68,7 +70,7 @@ func (m *mapper) consumeAttachment(record Record, attachment map[string]interfac
 		sort.Strings(sections)
 		texts := make([]string, len(sections))
 		for i, section := range sections {
-			texts[i] = stringValue(context[section])
+			texts[i] = jsonmap.String(context[section])
 		}
 		// "sections", not "keys": the writers redact the value of any field named like a secret.
 		m.emitContext(record, kind, asymptoteobserve.SystemContextWorkspaceState, texts,
@@ -77,10 +79,10 @@ func (m *mapper) consumeAttachment(record Record, attachment map[string]interfac
 		m.emitContext(record, kind, asymptoteobserve.SystemContextMCPInstructions,
 			textList(attachment["addedBlocks"]), map[string]interface{}{"servers": textList(attachment["addedNames"])})
 	case "file":
-		file := mapValue(mapValue(attachment["content"])["file"])
+		file := jsonmap.Map(jsonmap.Map(attachment["content"])["file"])
 		m.emitContext(record, kind, asymptoteobserve.SystemContextAttachedFile,
-			[]string{stringValue(file["content"])}, map[string]interface{}{
-				"path": asymptoteobserve.FirstNonEmpty(stringValue(file["filePath"]), stringValue(attachment["filename"])),
+			[]string{jsonmap.String(file["content"])}, map[string]interface{}{
+				"path": asymptoteobserve.FirstNonEmpty(jsonmap.String(file["filePath"]), jsonmap.String(attachment["filename"])),
 			})
 	}
 }
@@ -101,16 +103,16 @@ var hookStdoutReachesModel = map[string]bool{
 // in when the transcript holds no result for the call. The event is hook output flagged
 // replaced_tool_output, and gen_ai.tool names the call it replaced and holds the result as sent.
 func (m *mapper) emitReplacedToolOutput(record Record, attachment map[string]interface{}) {
-	if stringValue(attachment["hookEvent"]) != "PostToolUse" {
+	if jsonmap.String(attachment["hookEvent"]) != "PostToolUse" {
 		return
 	}
 	var output struct {
 		HookSpecificOutput map[string]interface{} `json:"hookSpecificOutput"`
 	}
-	if json.Unmarshal([]byte(stringValue(attachment["stdout"])), &output) != nil {
+	if json.Unmarshal([]byte(jsonmap.String(attachment["stdout"])), &output) != nil {
 		return
 	}
-	call, found := m.tools[stringValue(attachment["toolUseID"])]
+	call, found := m.tools[jsonmap.String(attachment["toolUseID"])]
 	replacement := output.HookSpecificOutput["updatedToolOutput"]
 	if replacement == nil && found && strings.HasPrefix(call.Name, "mcp__") {
 		// Claude Code honors updatedMCPToolOutput only for an MCP tool and ignores it otherwise.
@@ -119,14 +121,14 @@ func (m *mapper) emitReplacedToolOutput(record Record, attachment map[string]int
 	if replacement == nil {
 		return
 	}
-	call.ID = stringValue(attachment["toolUseID"])
+	call.ID = jsonmap.String(attachment["toolUseID"])
 	text := toolResultText(m.results[call.ID])
 	if text == "" {
 		text = toolResultText(replacement)
 	}
 	ev, ok := m.contextEvent(record, asymptoteobserve.SystemContextHookOutput, []string{text}, "claude_attachment", map[string]interface{}{
-		"type":       stringValue(record.Entry.Attachment["type"]),
-		"hook_event": "PostToolUse", "hook_name": stringValue(attachment["hookName"]), "replaced_tool_output": true,
+		"type":       jsonmap.String(record.Entry.Attachment["type"]),
+		"hook_event": "PostToolUse", "hook_name": jsonmap.String(attachment["hookName"]), "replaced_tool_output": true,
 	})
 	if !ok {
 		return
@@ -137,7 +139,7 @@ func (m *mapper) emitReplacedToolOutput(record Record, attachment map[string]int
 
 // emitContext records an attachment's texts, with its source in raw.claude_attachment.
 func (m *mapper) emitContext(record Record, suffix, kind string, texts []string, provenance map[string]interface{}) {
-	provenance["type"] = stringValue(record.Entry.Attachment["type"])
+	provenance["type"] = jsonmap.String(record.Entry.Attachment["type"])
 	m.emitContextEvent(record, suffix, kind, texts, "claude_attachment", provenance)
 }
 
@@ -152,7 +154,7 @@ func (m *mapper) emitContextEvent(record Record, suffix, kind string, texts []st
 // contextEvent is the session.context event emitContextEvent writes, or false when texts hold no
 // text.
 func (m *mapper) contextEvent(record Record, kind string, texts []string, rawKey string, provenance map[string]interface{}) (schema.Event, bool) {
-	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved,
+	ev := m.base(record, "session.context", schema.SeverityInfo, schema.FidelityObserved,
 		"Claude Code context exposed to the model")
 	if !asymptoteobserve.ApplyContext(&ev, kind, asymptoteobserve.SystemContextSourceTranscript, texts) {
 		return ev, false
@@ -171,7 +173,7 @@ func (m *mapper) contextEvent(record Record, kind string, texts []string, rawKey
 // asymptoteobserve.ApplyContext records it, with its source_type. A block that holds no bytes or
 // text (a URL or file reference) records nothing.
 func (m *mapper) emitAttachedMedia(record Record, block int, content map[string]interface{}) {
-	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved,
+	ev := m.base(record, "session.context", schema.SeverityInfo, schema.FidelityObserved,
 		"Claude Code context exposed to the model")
 	var provenance map[string]interface{}
 	if texts, sourceType, ok := documentText(content); ok {
@@ -179,7 +181,7 @@ func (m *mapper) emitAttachedMedia(record Record, block int, content map[string]
 			asymptoteobserve.SystemContextSourceTranscript, texts) {
 			return
 		}
-		mediaType := stringValue(mapValue(content["source"])["media_type"])
+		mediaType := jsonmap.String(jsonmap.Map(content["source"])["media_type"])
 		provenance = asymptoteobserve.DecodeMedia([]byte(strings.Join(texts, "\n")), mediaType).Summary()
 		provenance["source_type"] = sourceType
 	} else {
@@ -190,22 +192,22 @@ func (m *mapper) emitAttachedMedia(record Record, block int, content map[string]
 		asymptoteobserve.ApplyAttachedMedia(&ev, asymptoteobserve.SystemContextSourceTranscript, media)
 		provenance = media.Summary()
 	}
-	provenance["type"] = stringValue(content["type"])
+	provenance["type"] = jsonmap.String(content["type"])
 	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), "claude_attachment": provenance}
-	m.append(record, "session.context:media."+itoa(block), ev)
+	m.append(record, "session.context:media."+strconv.Itoa(block), ev)
 }
 
 // documentText reads the text of a document block whose source is plain text: a "text" source's
 // data, or the text blocks of a "content" source. It returns the source's type, and reports false
 // for any other block.
 func documentText(content map[string]interface{}) ([]string, string, bool) {
-	if stringValue(content["type"]) != "document" {
+	if jsonmap.String(content["type"]) != "document" {
 		return nil, "", false
 	}
-	source := mapValue(content["source"])
-	switch sourceType := stringValue(source["type"]); sourceType {
+	source := jsonmap.Map(content["source"])
+	switch sourceType := jsonmap.String(source["type"]); sourceType {
 	case "text":
-		return []string{stringValue(source["data"])}, sourceType, true
+		return []string{jsonmap.String(source["data"])}, sourceType, true
 	case "content":
 		var texts []string
 		switch blocks := source["content"].(type) {
@@ -213,8 +215,8 @@ func documentText(content map[string]interface{}) ([]string, string, bool) {
 			texts = []string{blocks}
 		case []interface{}:
 			for _, raw := range blocks {
-				if block := mapValue(raw); stringValue(block["type"]) == "text" {
-					texts = append(texts, stringValue(block["text"]))
+				if block := jsonmap.Map(raw); jsonmap.String(block["type"]) == "text" {
+					texts = append(texts, jsonmap.String(block["text"]))
 				}
 			}
 		}
@@ -226,13 +228,13 @@ func documentText(content map[string]interface{}) ([]string, string, bool) {
 // blockMedia decodes the bytes of an image or document content block whose source is base64, and
 // reports false for any other block.
 func blockMedia(content map[string]interface{}) (asymptoteobserve.Media, bool) {
-	source := mapValue(content["source"])
-	if stringValue(source["type"]) != "base64" {
+	source := jsonmap.Map(content["source"])
+	if jsonmap.String(source["type"]) != "base64" {
 		return asymptoteobserve.Media{}, false
 	}
-	switch stringValue(content["type"]) {
+	switch jsonmap.String(content["type"]) {
 	case "image", "document":
-		return asymptoteobserve.DecodeBase64Media(stringValue(source["data"]), stringValue(source["media_type"]))
+		return asymptoteobserve.DecodeBase64Media(jsonmap.String(source["data"]), jsonmap.String(source["media_type"]))
 	}
 	return asymptoteobserve.Media{}, false
 }
@@ -245,7 +247,7 @@ func textList(value interface{}) []string {
 	case []interface{}:
 		out := make([]string, 0, len(v))
 		for _, item := range v {
-			if s := stringValue(item); s != "" {
+			if s := jsonmap.String(item); s != "" {
 				out = append(out, s)
 			}
 		}

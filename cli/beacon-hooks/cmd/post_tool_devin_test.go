@@ -39,7 +39,8 @@ func TestDevinExecPostToolCapturesOutputAndExitCode(t *testing.T) {
 
 	t.Run("non-zero exit with success true", func(t *testing.T) {
 		// Devin CLI reports non-zero shell exits with tool_response.success=true and the status in
-		// the trailing "Exit code: N" line.
+		// the trailing "Exit code: N" line. The command executed, so it stays command.executed with
+		// high severity and error.type, matching Devin's session sync (devinsession/mapper.go).
 		payload := postToolPayload("exec",
 			map[string]interface{}{"command": "sh scripts/fail.sh; exit 3"},
 			map[string]interface{}{
@@ -51,6 +52,9 @@ func TestDevinExecPostToolCapturesOutputAndExitCode(t *testing.T) {
 
 		if event.Event.Action != "command.executed" || event.Severity != "high" {
 			t.Fatalf("event = %s/%s, want high command.executed", event.Event.Action, event.Severity)
+		}
+		if event.Error == nil || event.Error.Type != "tool_error" {
+			t.Fatalf("error = %+v, want tool_error", event.Error)
 		}
 		if event.Command == nil || event.Command.ExitCode == nil || *event.Command.ExitCode != 3 {
 			t.Fatalf("command = %+v, want exit_code 3", event.Command)
@@ -260,7 +264,7 @@ func TestDevinEditPostToolCapturesSnippetContextAndGuardsFailures(t *testing.T) 
 		}
 	})
 
-	t.Run("failed MCP call stays mcp.tool_invoked with error.type", func(t *testing.T) {
+	t.Run("failed MCP call is tool.failed and keeps its server, tool and error", func(t *testing.T) {
 		payload := postToolPayload("mcp__ledger__approve",
 			map[string]interface{}{"entry": "42"},
 			map[string]interface{}{
@@ -270,8 +274,11 @@ func TestDevinEditPostToolCapturesSnippetContextAndGuardsFailures(t *testing.T) 
 			})
 		_, ev := runPostToolOnce(t, "devin-cli", payload)
 
-		if ev.Event.Action != "mcp.tool_invoked" {
-			t.Fatalf("action = %q, want mcp.tool_invoked", ev.Event.Action)
+		if ev.Event.Action != "tool.failed" {
+			t.Fatalf("action = %q, want tool.failed", ev.Event.Action)
+		}
+		if ev.MCP == nil || ev.MCP.Server != "ledger" || ev.MCP.Tool != "approve" {
+			t.Fatalf("mcp = %+v, want the ledger server's approve tool", ev.MCP)
 		}
 		if ev.Error == nil || ev.Error.Type != "tool_error" {
 			t.Fatalf("error = %+v, want tool_error", ev.Error)

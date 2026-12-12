@@ -28,6 +28,7 @@ var memoryOpts struct {
 	limit        int
 	page         int
 	query        string
+	match        string
 	harness      string
 	traceID      string
 	since        string
@@ -285,6 +286,7 @@ func init() {
 	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter candidates by memory kind: "+strings.Join(learning.MemoryKinds, ", "))
 	memoryListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter approved memory by kind: "+strings.Join(learning.MemoryKinds, ", "))
 	memoryListCmd.Flags().StringSliceVar(&memoryOpts.tags, "tag", nil, "Filter approved memory by tag; repeat or comma-separate to require every tag")
+	memoryListCmd.Flags().StringVar(&memoryOpts.match, "match", learning.MatchAny, "Memory query matching: any (ranked) or all (legacy substring)")
 	memoryEvaluationsListCmd.Flags().StringVar(&memoryOpts.status, "status", "", "Filter evaluations by status: "+strings.Join(learning.EvaluationStatuses, ", "))
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.title, "title", "", "Title for the approved memory (defaults to the candidate title)")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.body, "body", "", "Lesson text for the approved memory (defaults to the candidate body)")
@@ -333,6 +335,7 @@ func runMemoryList(cmd *cobra.Command, args []string) error {
 	}
 	query.Kind = memoryOpts.kind
 	query.Tags = memoryOpts.tags
+	query.Match = memoryOpts.match
 	memories, err := memoryStore().ListMemories(query)
 	if err != nil {
 		return err

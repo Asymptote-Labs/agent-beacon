@@ -119,6 +119,9 @@ type PhaseView struct {
 	// whose tool call ids repeat (ActionGrouper), 1 for every other action, 0 for a report that
 	// names none.
 	Call int
+	// CallKey names the tool call the phase is part of, or decides (PhaseCallKey): the one key its
+	// trace event carries (TraceEventV1.CallKey) and a denial shares with the call it blocked.
+	CallKey string
 	Provenance
 }
 
@@ -178,6 +181,13 @@ type PhaseAssigner struct {
 }
 
 // NewPhaseAssigner is an assigner at the start of a log.
+func eventSessionKey(event Event) string {
+	if event.Session == nil {
+		return "session:"
+	}
+	return "session:" + jsonFieldString(event.Session.ID)
+}
+
 func NewPhaseAssigner() *PhaseAssigner {
 	return &PhaseAssigner{projector: NewPhaseProjector(newMemoryPhaseState()), index: map[string]int{}, named: map[string]int{}}
 }
@@ -194,10 +204,15 @@ func (a *PhaseAssigner) Add(event Event) (int, *PhaseView) {
 	if base == "" {
 		base = "report\x00" + place.ActionID
 		if place.Kind != "" {
-			base = "action\x00" + place.ActionID
+			base = "action\x00" + place.ActionID + "\x00" + eventSessionKey(event)
 		}
 	} else if _, ok := a.index[base]; !ok {
 		a.index[base] = a.phases
+	}
+	if place.Also != "" {
+		if _, ok := a.index[place.Also]; !ok {
+			a.index[place.Also] = a.phases
+		}
 	}
 	a.named[base]++
 	id := base
@@ -228,6 +243,7 @@ func MergePhase(place PhasePlace, reports []Event) PhaseView {
 	phase.Provenance = newProvenance(reports, sources)
 	phase.Event.Sequence = first.Sequence
 	phase.Outcome = Outcome(phase.Kind, reports)
+	phase.CallKey = PhaseCallKey(first, phase.Kind, phase.Call)
 	if phase.Kind == "" {
 		return phase
 	}
@@ -358,12 +374,26 @@ func (g *ActionGrouper) named(event Event) actionName {
 
 // occurrence is the action event reports, nil for a report that names none, and which call or
 // approval of its id it is: the n-th of a runtime whose tool call ids repeat, 1 for every other
-// action. A report that names no action is not counted, and neither is one whose uid names its call
-// or approval (callNeedsOccurrence): its action already names that one.
+// action. The action is the one the line names (LineAction); a line of a runtime whose call ids
+// repeat that no uid names -- or a copy of one, which its replay mark names from the session it was
+// copied from -- is named by its id and counted. A report that names no action is not counted, and
+// neither is one whose uid names its call or approval (callNeedsOccurrence): its action already
+// names that one.
 func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
-	action := event.Action
-	if !action.Valid() {
-		action = ActionOf(event)
+	action := LineAction(event)
+	switch {
+	case action.ReplayMark():
+		original := event
+		original.Session = &SessionInfo{ID: action.ReplayOf}
+		if named := ActionOf(original); named != nil {
+			action = &ActionInfo{ID: named.ID, Kind: named.Kind, ReplayOf: action.ReplayOf}
+		} else {
+			action = nil
+		}
+	case action == nil && !identifiersDamaged(&event):
+		if named := ActionOf(event); named != nil && callNeedsOccurrence(&event) {
+			action = named
+		}
 	}
 	if action == nil {
 		return nil, 0

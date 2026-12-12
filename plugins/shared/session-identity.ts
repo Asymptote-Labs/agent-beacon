@@ -2,9 +2,12 @@
 // session, workspace and model off a handler context. Written into each of them by `bun run sync`
 // (sync-shared.ts); see safe-clone.ts for why the plugins carry copies rather than importing it.
 //
-// The region calls the plugin's own debugLog, which every plugin declares outside it.
+// The region calls the plugin's own debugLog, from the debug-log region, and joinModelProvider from
+// the model-provider region, which every plugin carrying this one also carries.
 //
 // Edit the region here, never in a plugin, then run `bun run sync` in this directory.
+
+import { joinModelProvider } from "./model-provider.ts"
 
 declare function debugLog(message: string, extra?: unknown): void
 
@@ -16,7 +19,11 @@ declare function debugLog(message: string, extra?: unknown): void
 // this with the fields only its runtime has.
 interface SessionContext {
   cwd?: string
-  sessionManager?: { getSessionId?: () => string; getCwd?: () => string }
+  sessionManager?: {
+    getSessionId?: () => string
+    getCwd?: () => string
+    getHeader?: () => { parentSession?: unknown; continuationOf?: unknown } | null | undefined
+  }
   model?: { id?: string; name?: string; provider?: string }
 }
 
@@ -50,13 +57,28 @@ function sessionIdentity(ctx: SessionContext | undefined): Record<string, unknow
     }
   }
   if (cwd) fields.cwd = cwd
+  // The session this one continues, from the session file's header. A fork or branch names its
+  // parent (`parentSession`, a transcript path or a session id depending on how it started), and Oh
+  // My Pi, which moves to a new session id when another process writes its transcript, also names
+  // the session it continues (`continuationOf`). The id changes mid-conversation with no
+  // session_start, so without them the two halves read as unrelated sessions.
+  try {
+    const header = manager?.getHeader?.()
+    for (const key of ["parentSession", "continuationOf"] as const) {
+      const value = header?.[key]
+      if (typeof value === "string" && value) fields[key] = value
+    }
+  } catch (err) {
+    debugLog("session header could not be read", err)
+  }
   const model = ctx.model
   if (model) {
     // The runtimes' Model carries an id and a provider separately. Joined here so the envelope's
     // `model` is one provider-prefixed string, matching how every other Beacon collection path
     // reports it.
     const name = model.id || model.name
-    if (name) fields.model = model.provider ? `${model.provider}/${name}` : name
+    const joined = name ? joinModelProvider(model.provider, name) : ""
+    if (joined) fields.model = joined
   }
   return fields
 }

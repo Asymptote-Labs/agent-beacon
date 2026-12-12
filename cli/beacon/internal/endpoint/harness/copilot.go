@@ -15,7 +15,7 @@ func DiscoverCopilotCLI() Harness {
 }
 
 func discoverCopilotCLI(expectedEndpoint string) Harness {
-	h := Harness{Name: "copilot_cli", DisplayName: "GitHub Copilot CLI", Capability: "otel_env"}
+	h := known(asymptoteobserve.HarnessCopilotCLI, "otel_env")
 	detectExecutable(&h, "copilot")
 	home, _ := os.UserHomeDir()
 	if dir, err := copilotsession.DefaultCopilotDir(); !h.Detected && err == nil && fileExists(filepath.Join(dir, "config.json")) {

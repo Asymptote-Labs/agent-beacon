@@ -1,20 +1,11 @@
 package claudesession
 
 import (
-	"bufio"
 	"encoding/json"
-	"io"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
-)
-
-// Bounds for reading the head of a transcript. Listing opens every transcript, so it reads only
-// enough to find where the session ran and what it was about.
-const (
-	headMaxLines    = 64
-	headMaxBytes    = 4 << 20
-	headMaxLineSize = 1 << 20
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 // Head is what the start of a transcript records about its session.
@@ -41,19 +32,10 @@ func readHead(open opener, path string) Head {
 		return head
 	}
 	defer f.Close()
-	reader := bufio.NewReaderSize(io.LimitReader(f, headMaxBytes), 64<<10)
-	for range headMaxLines {
-		line, status, _ := readLine(reader, headMaxLineSize)
-		if status == lineOK || status == linePartial {
-			head.consume(line)
-			if head.CWD != "" && head.GitBranch != "" && head.FirstPrompt != "" {
-				return head
-			}
-		}
-		if status != lineOK && status != lineOversized {
-			return head
-		}
-	}
+	sessionsync.ScanHead(f, sessionsync.HeadLineBytes, func(line []byte) bool {
+		head.consume(line)
+		return head.CWD != "" && head.GitBranch != "" && head.FirstPrompt != ""
+	})
 	return head
 }
 

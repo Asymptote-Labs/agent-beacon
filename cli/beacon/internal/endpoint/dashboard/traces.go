@@ -58,6 +58,9 @@ type TraceQuery struct {
 	AroundEvent int
 	Before      int
 	After       int
+	// Set flags distinguish an explicitly requested zero from the default.
+	BeforeSet bool
+	AfterSet  bool
 }
 
 // traceAggregate is one projected trace as the JSONL scan answers from it: its finished summary
@@ -95,14 +98,14 @@ func newTraceFold(id string, first schema.Event) *traceFold {
 // numbered.
 func (f *traceFold) add(event schema.Event, te TraceEventV1) TraceEventV1 {
 	te = f.builder.Add(event, te)
-	f.stale.observe(event)
+	f.stale.observe(event, te.CallKey)
 	return te
 }
 
 // fold folds event without keeping its projection, for the history, which stores events itself.
 func (f *traceFold) fold(event schema.Event, te TraceEventV1) {
 	f.builder.Fold(event, te)
-	f.stale.observe(event)
+	f.stale.observe(event, te.CallKey)
 }
 
 // summary is the finished summary with the sharing staleness and the token total applied. Neither
@@ -183,13 +186,14 @@ type traceStaleness struct {
 	Share           shareActivity `json:"share,omitempty"`
 }
 
-func (s *traceStaleness) observe(event schema.Event) {
+// observe folds in event, a phase's merged event, and the call the phase is part of (CallKey).
+func (s *traceStaleness) observe(event schema.Event, call string) {
 	if event.Event.Action == "session.shared" {
 		// What the upload covered (shared_through, when the session was read for it), or the
 		// record's own time for a record from before that field.
 		s.LastShareRecord = laterTimestamp(s.LastShareRecord, asymptoteobserve.FirstNonEmpty(rawString(event.Raw, "shared_through"), event.Timestamp))
 	}
-	if s.Share.counts(event) {
+	if s.Share.counts(event, call) {
 		s.LastActivity = laterTimestamp(s.LastActivity, event.Timestamp)
 	}
 }
@@ -486,11 +490,11 @@ func traceAggregatesFromPhases(phases, all []EventRecord) map[string]*traceAggre
 
 // traceEventFromRecord is the trace projection of a phase ReadEvents lists: the line's ID names an
 // event that carries no event.id, and every report merged into the phase says how its call ended
-// among them.
+// among them and which call it is.
 func traceEventFromRecord(record EventRecord, number int) TraceEventV1 {
 	te := asymptoteobserve.TraceEventFromEvent(record.Event, record.ID, number)
 	if record.Phase != nil {
-		te.SetPhase(record.Phase.Outcome, record.Phase.refs())
+		te.SetPhaseOf(asymptoteobserve.TracePhase{Outcome: record.Phase.Outcome, Reports: record.Phase.refs(), CallKey: record.Phase.CallKey})
 	}
 	return te
 }
@@ -596,10 +600,10 @@ func traceShowRange(query TraceQuery, total int, numberAt func(int) int) (int, i
 // aroundContext is how many events --around-event shows on each side, 3 unless set.
 func aroundContext(query TraceQuery) (before, after int) {
 	before, after = query.Before, query.After
-	if before <= 0 {
+	if before < 0 || (before == 0 && !query.BeforeSet) {
 		before = 3
 	}
-	if after <= 0 {
+	if after < 0 || (after == 0 && !query.AfterSet) {
 		after = 3
 	}
 	return before, after
@@ -789,8 +793,12 @@ func ParseTraceQuery(r *http.Request, fallbackLimit int) TraceQuery {
 	query.Page, _ = strconv.Atoi(q.Get("page"))
 	query.Offset, _ = strconv.Atoi(q.Get("offset"))
 	query.AroundEvent, _ = strconv.Atoi(q.Get("around_event"))
-	query.Before, _ = strconv.Atoi(q.Get("before"))
-	query.After, _ = strconv.Atoi(q.Get("after"))
+	if before, err := strconv.Atoi(q.Get("before")); err == nil {
+		query.Before, query.BeforeSet = before, true
+	}
+	if after, err := strconv.Atoi(q.Get("after")); err == nil {
+		query.After, query.AfterSet = after, true
+	}
 	return query
 }
 

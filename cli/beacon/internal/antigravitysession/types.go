@@ -11,6 +11,7 @@ package antigravitysession
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
@@ -18,7 +19,7 @@ import (
 // Harness is the canonical harness name every event from this collector carries. It is the name
 // asymptoteobserve.NormalizeHarnessName gives "antigravity" and the one the live hooks write, so
 // a conversation collected both ways is one runtime in every report.
-const Harness = "antigravity_cli"
+const Harness = asymptoteobserve.HarnessAntigravityCLI
 
 // SessionRef locates one conversation.
 type SessionRef struct {

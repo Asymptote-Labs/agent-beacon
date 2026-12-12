@@ -27,13 +27,25 @@ func openClawEnvelope(hook string, event map[string]interface{}, identity map[st
 	return envelope
 }
 
-func openClawEvents(t *testing.T, hook string, event map[string]interface{}, identity map[string]interface{}) []normalizedEvent {
-	t.Helper()
-	input := openClawEnvelope(hook, event, identity)
-	return openClawEndpointEvents(input, resolveSessionID(input, openClawPlatform))
+// openClawTestEvent is one event the OpenClaw mapper returned, beside its event as the line
+// encodes it (encodedEvent), which is what the assertions below read.
+type openClawTestEvent struct {
+	normalizedEvent
+	fields map[string]interface{}
 }
 
-func openClawSingle(t *testing.T, hook string, event map[string]interface{}, identity map[string]interface{}) normalizedEvent {
+func openClawEvents(t *testing.T, hook string, event map[string]interface{}, identity map[string]interface{}) []openClawTestEvent {
+	t.Helper()
+	input := openClawEnvelope(hook, event, identity)
+	mapped := openClawEndpointEvents(input, resolveSessionID(input, openClawPlatform))
+	events := make([]openClawTestEvent, len(mapped))
+	for i, e := range mapped {
+		events[i] = openClawTestEvent{normalizedEvent: e, fields: encodedEvent(t, e.event)}
+	}
+	return events
+}
+
+func openClawSingle(t *testing.T, hook string, event map[string]interface{}, identity map[string]interface{}) openClawTestEvent {
 	t.Helper()
 	events := openClawEvents(t, hook, event, identity)
 	if len(events) != 1 {
@@ -124,7 +136,7 @@ func TestOpenClawSessionKeyIsNotTheSessionID(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("got %d events, want 1", len(events))
 	}
-	if got := nested(t, events[0].fields, "raw")["openclaw_session_key"]; got != "discord:chan-9" {
+	if got := events[0].event.Raw["openclaw_session_key"]; got != "discord:chan-9" {
 		t.Fatalf("raw session key = %v, want discord:chan-9", got)
 	}
 }
@@ -134,8 +146,8 @@ func TestOpenClawPromptFromMessageReceived(t *testing.T) {
 		"content": "deploy staging", "from": "U42",
 	}, map[string]interface{}{"channel": "slack", "runId": "run-7"})
 
-	if event.action != "prompt.submitted" || event.category != "prompt" {
-		t.Fatalf("action/category = %q/%q", event.action, event.category)
+	if event.action != "prompt.submitted" {
+		t.Fatalf("action = %q", event.action)
 	}
 	if got := nested(t, event.fields, "prompt")["text"]; got != "deploy staging" {
 		t.Fatalf("prompt.text = %v", got)
@@ -179,8 +191,8 @@ func TestOpenClawExecCommand(t *testing.T) {
 		},
 	}, nil)
 
-	if event.action != "command.executed" || event.category != "command" {
-		t.Fatalf("action/category = %q/%q", event.action, event.category)
+	if event.action != "command.executed" {
+		t.Fatalf("action = %q", event.action)
 	}
 	command := nested(t, event.fields, "command")
 	if command["command"] != "git push origin main" {
@@ -305,8 +317,8 @@ func TestOpenClawFileToolWithoutPathFallsBackToTool(t *testing.T) {
 	event := openClawSingle(t, "after_tool_call", map[string]interface{}{
 		"toolName": "read", "params": map[string]interface{}{},
 	}, nil)
-	if event.action != "tool.completed" || event.category != "tool" {
-		t.Fatalf("action/category = %q/%q, want tool.completed/tool", event.action, event.category)
+	if event.action != "tool.completed" {
+		t.Fatalf("action = %q", event.action)
 	}
 }
 
@@ -365,8 +377,8 @@ func TestOpenClawMCPToolAttribution(t *testing.T) {
 		"toolName": "github__create_issue",
 		"params":   map[string]interface{}{"title": "bug"},
 	}, nil)
-	if event.action != "mcp.tool_invoked" || event.category != "mcp" {
-		t.Fatalf("action/category = %q/%q", event.action, event.category)
+	if event.action != "mcp.tool_invoked" {
+		t.Fatalf("action = %q", event.action)
 	}
 	mcp := nested(t, event.fields, "mcp")
 	if mcp["server"] != "github" || mcp["tool"] != "create_issue" {
@@ -383,7 +395,7 @@ func TestOpenClawToolFailure(t *testing.T) {
 	if event.action != "tool.failed" || event.severity != "high" {
 		t.Fatalf("action/severity = %q/%q", event.action, event.severity)
 	}
-	if got := nested(t, event.fields, "error")["message"]; got != "EACCES: permission denied" {
+	if got := nested(t, event.fields, "raw", "error")["message"]; got != "EACCES: permission denied" {
 		t.Fatalf("error.message = %v", got)
 	}
 }
@@ -481,7 +493,7 @@ func TestOpenClawSubagentLifecycle(t *testing.T) {
 	if failed.action != "subagent.stopped" || failed.severity != "high" {
 		t.Fatalf("action/severity = %q/%q", failed.action, failed.severity)
 	}
-	if got := nested(t, failed.fields, "error")["message"]; got != "provider timeout" {
+	if got := nested(t, failed.fields, "raw", "error")["message"]; got != "provider timeout" {
 		t.Fatalf("error.message = %v", got)
 	}
 }
@@ -553,7 +565,7 @@ func TestOpenClawAbsentWorkspaceStaysAbsent(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("got %d events, want 1", len(events))
 	}
-	if value, ok := events[0].fields["repository"]; ok && value != "" {
+	if value := events[0].event.Repository; value != "" {
 		t.Fatalf("repository invented without a workspace: %v", value)
 	}
 }

@@ -19,14 +19,7 @@ func (s *factorySource) store() (*factorysession.Store, error) {
 }
 
 func (s *factorySource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -45,28 +38,15 @@ func (s *factorySource) List() ([]Session, error) {
 }
 
 func (s *factorySource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.Path != session.SourcePath {
-			continue
-		}
-		records, _, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := factorysession.MapSession(ref, records, factorysession.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	return nil, errSessionGone(session)
+	return storedEvents(s.store, session,
+		func(ref factorysession.SessionRef) bool {
+			return ref.ID == session.ID && ref.Path == session.SourcePath
+		},
+		func(store *factorysession.Store, ref factorysession.SessionRef) ([]schema.Event, error) {
+			records, _, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(factorysession.MapSession(ref, records, factorysession.MapOptions{}), func(m *factorysession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }

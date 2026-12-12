@@ -30,7 +30,7 @@ import (
 // were whole: a Read result's strings each cut to the limit still join past what rules read, and
 // searching that would replace what the first writer found and say the search was complete. Only
 // the caller knows it is writing again a line that was already written, and says so
-// (DecodeWrittenEvent, ExcerptWrittenEventMap); a fresh event's texts are always searched, so
+// (DecodeWrittenEvent); a fresh event's texts are always searched, so
 // nothing in them can stop the search. A written line with no scan comes from a writer that kept
 // no excerpts: where its cut shows (cutByWriter), it gets a scan that is not complete, and no
 // search.
@@ -415,104 +415,6 @@ func textCut(event *Event, field, whole, head string) cutText {
 	return cutText{field: field, whole: whole, redacted: redacted, head: head}
 }
 
-// ExcerptEventMap is SanitizeEventWith's excerpts for an event in the map form the hook adapter
-// assembles, before it sanitizes the map: the texts are read as they are, the heads are what the
-// sanitizer will keep, and the excerpts and scan go in the event's content marker, made when the
-// event has none, exactly as the typed marker writes them. An event whose marker already records
-// a scan keeps it and its excerpts, cleaned as SanitizeEventWith cleans them, and is not searched
-// again (see above).
-func (x *Excerpter) ExcerptEventMap(event map[string]interface{}) {
-	x.excerptEventMap(event, false)
-}
-
-// ExcerptWrittenEventMap is ExcerptEventMap for an event decoded from a line a writer already wrote
-// (a line staged in a workspace spool), as DecodeWrittenEvent is for the typed writers.
-func (x *Excerpter) ExcerptWrittenEventMap(event map[string]interface{}) {
-	x.excerptEventMap(event, true)
-}
-
-func (x *Excerpter) excerptEventMap(event map[string]interface{}, written bool) {
-	content, _ := event["content"].(map[string]interface{})
-	if content != nil {
-		if content["excerpts"] != nil || content["excerpt_scan"] != nil {
-			cleanExcerptFields(content)
-		}
-		if content["excerpt_scan"] != nil {
-			return
-		}
-		if retention, _ := content["retention"].(string); retention == ContentRetentionMetadata {
-			return
-		}
-		if included, ok := content["included"].(bool); ok && !included {
-			return
-		}
-	}
-	child := func(m map[string]interface{}, key string) map[string]interface{} {
-		v, _ := m[key].(map[string]interface{})
-		return v
-	}
-	str := func(m map[string]interface{}, key string) string {
-		v, _ := m[key].(string)
-		return v
-	}
-	if ingested := ingestedToolResultOfMap(event); written && (cutByWriter(str(child(event, "prompt"), "text")) || cutByWriter(str(child(child(event, "gen_ai"), "tool"), "description")) ||
-		ingested && anyCutByWriter(child(child(child(event, "gen_ai"), "tool"), "call")["result"]) || cutByWriter(str(child(event, "command"), "output"))) {
-		if content == nil {
-			content = map[string]interface{}{"retention": ContentRetentionFull, "included": true}
-			event["content"] = content
-		}
-		setExcerptFields(content, nil, x.precutScan())
-		return
-	}
-	var texts []cutText
-	if text := str(child(event, "prompt"), "text"); len(text) > DefaultStringLimit {
-		texts = append(texts, cutText{field: textscan.FieldPromptText, whole: text, head: CleanString(text, DefaultStringLimit, true)})
-	}
-	genAI := child(event, "gen_ai")
-	tool := child(genAI, "tool")
-	if result, ok := child(tool, "call")["result"]; ok && result != nil && ingestedToolResultOfMap(event) {
-		if whole := ToolResultPlainText(result); len(whole) > DefaultStringLimit {
-			cut := SanitizeSlice([]interface{}{result}, PrivacyOptions{RedactSecrets: true, StringLimit: DefaultStringLimit})[0]
-			head := CleanString(ToolResultPlainText(cut), DefaultStringLimit, true)
-			texts = append(texts, cutText{field: textscan.FieldToolResultText, whole: whole, head: head})
-		}
-	}
-	if text := str(tool, "description"); len(text) > DefaultStringLimit {
-		texts = append(texts, cutText{field: textscan.FieldToolDescription, whole: text, head: CleanString(text, DefaultStringLimit, true)})
-	}
-	if text := str(child(event, "command"), "output"); len(text) > DefaultStringLimit {
-		texts = append(texts, cutText{field: textscan.FieldCommandOutput, whole: text, head: CleanString(text, DefaultStringLimit, true)})
-	}
-	excerpts, scan := x.excerptsOf(texts, true)
-	if scan == nil {
-		return
-	}
-	if content == nil {
-		content = map[string]interface{}{"retention": ContentRetentionFull, "included": true}
-		event["content"] = content
-	}
-	delete(content, "excerpts")
-	setExcerptFields(content, excerpts, scan)
-}
-
-// ingestedToolResultOfMap is IngestedToolResult of an event in map form.
-func ingestedToolResultOfMap(event map[string]interface{}) bool {
-	str := func(v interface{}, keys ...string) string {
-		for _, key := range keys {
-			m, _ := v.(map[string]interface{})
-			v = m[key]
-		}
-		s, _ := v.(string)
-		return s
-	}
-	return IngestedToolResult(Event{
-		Event: EventInfo{Action: str(event, "event", "action")},
-		MCP:   &MCPInfo{Server: str(event, "mcp", "server"), Tool: str(event, "mcp", "tool")},
-		Tool:  &ToolInfo{Name: str(event, "tool", "name"), Path: str(event, "tool", "path")},
-		GenAI: &GenAIInfo{Tool: &GenAIToolInfo{Name: str(event, "gen_ai", "tool", "name")}},
-	})
-}
-
 // cleanExcerpts sanitizes excerpts an event already carries, as an event read back from a log or a
 // spool and written again does: only the fields excerpts extend, each text redacted and cut, at
 // most textscan.MaxExcerpts a field and textscan.MaxExcerptBytes in all. What is dropped leaves
@@ -542,34 +444,4 @@ func cleanExcerpts(content *ContentInfo, redact bool) {
 		scan.Complete = false
 		content.ExcerptScan = &scan
 	}
-}
-
-// cleanExcerptFields is cleanExcerpts for a content marker of the map form: its excerpts and scan
-// are read as the typed marker decodes them, cleaned, and written back as setExcerptFields writes
-// them. Excerpts that do not decode are dropped, leaving the scan not complete; a scan that does
-// not decode is dropped.
-func cleanExcerptFields(content map[string]interface{}) {
-	var carried ContentInfo
-	if decodeAs(content["excerpt_scan"], &carried.ExcerptScan) != nil {
-		carried.ExcerptScan = nil
-	}
-	if decodeAs(content["excerpts"], &carried.Excerpts) != nil {
-		carried.Excerpts = nil
-		if carried.ExcerptScan != nil {
-			carried.ExcerptScan.Complete = false
-		}
-	}
-	cleanExcerpts(&carried, true)
-	delete(content, "excerpts")
-	delete(content, "excerpt_scan")
-	setExcerptFields(content, carried.Excerpts, carried.ExcerptScan)
-}
-
-// decodeAs reads v, a value of the map form, into out as encoding/json decodes its encoding.
-func decodeAs(v, out interface{}) error {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(data, out)
 }

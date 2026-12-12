@@ -2,15 +2,18 @@ package asymptoteobserve
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 )
 
 // repeatFilter is how a PhaseProjector tells which reports repeat one it has already placed:
-// another capture path's report of the same prompt, or of the same phase of the same tool call --
-// the hook's, the export's and the transcript's prompt.submitted of one prompt, or the hook's and
-// the transcript's command.executed of one Bash call. A repeat joins the phase its first report
-// started; every other report starts one.
+// another capture path's report of the same prompt, of the same phase of the same tool call, or of
+// the same reply -- the hook's, the export's and the transcript's prompt.submitted of one prompt,
+// the hook's and the transcript's command.executed of one Bash call, or the export's and the
+// transcript's agent.message of one request. A repeat joins the phase its first report started;
+// every other report starts one.
 //
 // Writers append every report, so the action layer can merge what each path saw (Project). A
 // reader that shows one line per phase reads the log's phases (ProjectPhases), or places its
@@ -19,8 +22,8 @@ import (
 //
 // A line is compared by its repeat key: the action it reports (as ActionGrouper names it), its
 // event.action, its session.id, its file.path, and, for an action that names either phase of a
-// call, whether it carries the result (reportsResult) -- one key per prompt, per phase of an
-// approval, and per phase and per file a call touched. It repeats when a line from another capture
+// call, whether it carries the result (reportsResult) -- one key per prompt, per reply, per phase of
+// an approval, and per phase and per file a call touched. It repeats when a line from another capture
 // path had its key first. A second line from the same path is a report of its own (a runtime's
 // next call under a reused id is told apart by its uid or by the grouper; a prompt or call its
 // runtime names no action for has no key, and neither does an approval under a reused call id that
@@ -41,17 +44,92 @@ func newRepeatFilter(state PhaseState) *repeatFilter {
 	return &repeatFilter{grouper: newActionGrouper(state), state: state}
 }
 
-// check is the repeat key event is compared under ("" for a line the filter does not compare), the
-// action the line reports (ActionGrouper), and whether it repeats a report already given: a repeat
-// and the report it repeats share the key. Give it every line of the log, oldest first.
-func (f *repeatFilter) check(event Event) (key string, name actionName, repeat bool) {
+// check is the repeat key event is compared under ("" for a line the filter does not compare), a
+// second key the phase it starts answers to (also, PhasePlace.Also), the action the line reports
+// (ActionGrouper), and whether it repeats a report already given: a repeat and the report it repeats
+// share the key. Give it every line of the log, oldest first.
+func (f *repeatFilter) check(event Event) (key, also string, name actionName, repeat bool) {
 	if _, compared := repeatScope(event); !compared {
-		return "", actionName{}, false
+		return "", "", actionName{}, false
 	}
 	name = f.grouper.named(event)
-	if name.kind != ActionKindToolCall && name.kind != ActionKindPrompt && name.kind != ActionKindApproval {
-		return "", actionName{}, false
+	method := event.Harness.CollectionMethod
+	if name.kind == ActionKindReply || (name.kind == "" && stopReply(&event)) {
+		return f.checkReply(event, name, method)
 	}
+	if name.kind == ActionKindModelRequest {
+		key = modelRequestRepeatKey(name, event)
+		first, seen := f.state.RepeatFirst(key)
+		if !seen {
+			f.state.SetRepeatFirst(key, method)
+		}
+		return key, "", name, seen && first != method
+	}
+	if name.kind != ActionKindToolCall && name.kind != ActionKindPrompt && name.kind != ActionKindApproval {
+		return "", "", actionName{}, false
+	}
+	key = repeatKey(name, event)
+	first, seen := f.state.RepeatFirst(key)
+	if !seen {
+		f.state.SetRepeatFirst(key, method)
+	}
+	return key, "", name, seen && first != method
+}
+
+// checkReply is check for a reply: one its request names (name), or the reply a turn's Stop hook
+// reports, which names no request (stopReply).
+//
+// The Stop reply is the turn's last reply again, so a reply's phase answers to its text as well
+// (replyTextKey): a reply that starts a phase registers its text as also, and a later report that
+// no key of its own places joins the phase another path's report of the same text started -- the
+// Stop reply after the export's, or the export's and the transcript's after the Stop's. A key a
+// phase was started under is compared first, so a later request's copy joins its own phase even
+// when an earlier reply said the same words.
+func (f *repeatFilter) checkReply(event Event, name actionName, method string) (key, also string, _ actionName, repeat bool) {
+	text := replyTextKey(&event)
+	if name.kind == ActionKindReply {
+		key = repeatKey(name, event)
+		if first, seen := f.state.RepeatFirst(key); seen {
+			return key, "", name, first != method
+		}
+	}
+	if text != "" {
+		if first, seen := f.state.RepeatFirst(text); seen && first != method {
+			return text, "", name, true
+		}
+	}
+	if key == "" {
+		// A Stop reply that no other path's report of its text came before: it starts the phase
+		// the others join, under its text.
+		if text == "" {
+			return "", "", actionName{}, false
+		}
+		key, text = text, ""
+	}
+	f.state.SetRepeatFirst(key, method)
+	if text != "" {
+		if _, seen := f.state.RepeatFirst(text); !seen {
+			f.state.SetRepeatFirst(text, method)
+			also = text
+		}
+	}
+	return key, also, name, false
+}
+
+// modelRequestRepeatKey is one key for every report of one model request in a session: a plugin's
+// response-completed event and the session sync's token.usage are the same request, even though the
+// event.action spelling differs.
+func modelRequestRepeatKey(name actionName, event Event) string {
+	var session string
+	if event.Session != nil {
+		session = jsonFieldString(event.Session.ID)
+	}
+	return name.id + "\x00model_request\x00" + session
+}
+
+// repeatKey is the key a report of name is compared under: the action, its event.action, its
+// session.id, its file.path, and whether it carries a call's result (reportsResult).
+func repeatKey(name actionName, event Event) string {
 	var session, path string
 	if event.Session != nil {
 		session = jsonFieldString(event.Session.ID)
@@ -59,30 +137,60 @@ func (f *repeatFilter) check(event Event) (key string, name actionName, repeat b
 	if event.File != nil {
 		path = jsonFieldString(event.File.Path)
 	}
-	key = name.id + "\x00" + strings.ToLower(jsonFieldString(event.Event.Action)) + "\x00" + session + "\x00" + path
+	key := name.id + "\x00" + strings.ToLower(jsonFieldString(event.Event.Action)) + "\x00" + session + "\x00" + path
 	if reportsResult(toolReportOf(event)) {
 		key += "\x00result"
 	}
-	method := event.Harness.CollectionMethod
-	first, seen := f.state.RepeatFirst(key)
-	if !seen {
-		f.state.SetRepeatFirst(key, method)
+	return key
+}
+
+// stopReply reports the reply a runtime's hook reports when its turn stops, naming no request:
+// Claude Code's Stop hook gives the turn's final reply as last_assistant_message. Only a runtime
+// whose replies are named by their request (actionContract.replies) has one to join it to.
+func stopReply(event *Event) bool {
+	return contractOf(event).replies && strings.EqualFold(jsonFieldString(event.Event.Action), "agent.message") &&
+		strings.EqualFold(event.Harness.CollectionMethod, CollectionMethodHook) &&
+		(event.GenAI == nil || event.GenAI.Response == nil || jsonFieldString(event.GenAI.Response.ID) == "")
+}
+
+// replyTextKey is the key a reply's text is compared under (checkReply): the account's session and
+// the hash of the text with all white space taken out, since each path joins a reply's blocks its
+// own way. "" when the line keeps no text, as a log written without content retention does.
+func replyTextKey(event *Event) string {
+	text := strings.Join(strings.Fields(RetainedOutputText(event.GenAI, GenAIPartTypeText)), "")
+	if text == "" || event.Session == nil {
+		return ""
 	}
-	return key, name, seen && first != method
+	sum := sha256.Sum256([]byte(text))
+	return "reply-text\x00" + jsonFieldString(event.User.UID) + "\x00" + jsonFieldString(event.Session.ID) + "\x00" + hex.EncodeToString(sum[:16])
 }
 
 // repeatScope is the partition a repeatFilter compares event's line within, and false for a line it
-// never compares: one that reports neither a prompt nor a phase of a tool call or an approval,
-// names no id for it, or is an approval under a call id its runtime reuses that no uid names
-// (callNeedsOccurrence). The filter compares a line only with lines of the same prompt id or the same
-// call id -- every action a key names is named by one.
+// never compares: one that reports neither a prompt, a reply nor a phase of a tool call or an
+// approval, names no id for it, or is an approval under a call id its runtime reuses that no uid
+// names (callNeedsOccurrence). The filter compares a line only with lines of the same prompt id,
+// session's replies or call id -- every action a key names is named by one, and a turn's Stop reply
+// joins a reply of its session.
 func repeatScope(event Event) (string, bool) {
-	if strings.EqualFold(jsonFieldString(event.Event.Action), "prompt.submitted") {
+	action := jsonFieldString(event.Event.Action)
+	if strings.EqualFold(action, "prompt.submitted") {
 		if event.Prompt == nil {
 			return "", false
 		}
 		id := jsonFieldString(event.Prompt.ID)
 		return "prompt\x00" + id, id != ""
+	}
+	if replyAction(action) {
+		if event.Session == nil {
+			return "", false
+		}
+		session := jsonFieldString(event.Session.ID)
+		named := event.GenAI != nil && event.GenAI.Response != nil && jsonFieldString(event.GenAI.Response.ID) != ""
+		return "reply\x00" + session, session != "" && (named || stopReply(&event))
+	}
+	if event.GenAI != nil && event.GenAI.Response != nil && event.GenAI.Usage != nil {
+		id := jsonFieldString(event.GenAI.Response.ID)
+		return "request\x00" + id, id != ""
 	}
 	phase, ok := phaseOf(event.Event.Action)
 	if !ok {
@@ -104,11 +212,11 @@ func reportsResult(r toolReport) bool {
 }
 
 // repeatCandidate is line decoded, and true, when a repeatFilter would compare it: it reports a
-// prompt, an approval or a phase of a tool call under an id (repeatScope), and no writer marked it
-// a repeat already. A line that holds neither a prompt.submitted nor a gen_ai.tool.call block cannot
-// be one, and is not decoded.
+// prompt, a reply, a model request, an approval or a phase of a tool call under an id
+// (repeatScope), and no writer marked it a repeat already. A line that holds none of those ids is
+// not decoded.
 func repeatCandidate(line []byte) (Event, bool) {
-	if !containsFold(line, "prompt.submitted") && !bytes.Contains(line, []byte(`"call":{`)) {
+	if !containsFold(line, "prompt.submitted") && !containsFold(line, "agent.message") && !bytes.Contains(line, []byte(`"response":{`)) && !bytes.Contains(line, []byte(`"call":{`)) {
 		return Event{}, false
 	}
 	var event Event
@@ -121,11 +229,15 @@ func repeatCandidate(line []byte) (Event, bool) {
 
 // repeatsTail reports whether event repeats another capture path's report in the log's tail: what
 // a repeatFilter given each earlier line of event's partition (repeatScope), in order, says of it.
-// A line can only share the partition when it holds its prompt or call id, so lines without the
-// id's bytes are skipped undecoded, as dedupeSessionNeedle and mayDuplicate skip them.
+// A line can only share the partition when it holds its prompt, request or call id, so lines without
+// the id's bytes are skipped undecoded, as dedupeSessionNeedle and mayDuplicate skip them.
 func repeatsTail(tail []byte, event Event) bool {
 	scope, _ := repeatScope(event)
-	needle := dedupeSessionNeedle(strings.TrimPrefix(scope, "prompt\x00"))
+	id := scope
+	if _, after, kinded := strings.Cut(scope, "\x00"); kinded {
+		id = after
+	}
+	needle := dedupeSessionNeedle(id)
 	filter := newRepeatFilter(newMemoryPhaseState())
 	for _, line := range bytes.Split(tail, []byte{'\n'}) {
 		if len(line) == 0 || needle != nil && !bytes.Contains(line, needle) &&
@@ -140,7 +252,7 @@ func repeatsTail(tail []byte, event Event) bool {
 			filter.check(earlier)
 		}
 	}
-	_, _, repeat := filter.check(event)
+	_, _, _, repeat := filter.check(event)
 	return repeat
 }
 

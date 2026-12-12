@@ -403,10 +403,14 @@ func TestOpeningASchemaThreeStoreRepairsWhatASchemaTwoBeaconWrote(t *testing.T) 
 	}
 }
 
-func memoryIDs(memories []asymptoteobserve.LearningMemoryV1) []string {
-	ids := make([]string, 0, len(memories))
-	for _, memory := range memories {
-		ids = append(ids, memory.ID)
+// A store an older beacon last wrote has no version columns, and readers never migrate it: its
+// memory's history is the memory alone, and reading it changes nothing.
+func TestMemoryHistoryReadsAnUnmigratedStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	createSchemaTwoStore(t, path)
+	versions, found, err := Open(path).MemoryHistory("memory-old")
+	if err != nil || !found || len(versions) != 1 || versions[0].ID != "memory-old" {
+		t.Fatalf("history = %v, found %v, err %v", memoryIDs(versions), found, err)
 	}
-	return ids
+	assertSchemaVersionAndFTS(t, path, 2, false)
 }

@@ -22,14 +22,7 @@ func (s *grokSource) Harness() string { return HarnessGrok }
 func (s *grokSource) store() (*groksession.Store, error) { return groksession.NewStore(s.dir) }
 
 func (s *grokSource) List() ([]Session, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	if !store.Exists() {
-		return nil, nil
-	}
-	refs, err := store.List()
+	refs, err := listStore(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +34,7 @@ func (s *grokSource) List() ([]Session, error) {
 		}
 		title := oneLine(asymptoteobserve.FirstNonBlank(summary.GeneratedTitle, summary.SessionSummary))
 		if title == "" {
-			title = oneLine(readGrokFirstPrompt(filepath.Join(ref.SourcePath, "chat_history.jsonl")))
+			title = oneLine(groksession.ReadFirstPrompt(filepath.Join(ref.SourcePath, "chat_history.jsonl")))
 		}
 		sessions = append(sessions, Session{
 			Harness:    HarnessGrok,
@@ -118,17 +111,13 @@ func (s *grokSource) read(session Session) (groksession.SessionData, groksession
 		if err != nil {
 			return groksession.SessionData{}, groksession.MapOptions{}, err
 		}
-		return data, groksession.SyncedMapOptions(ref.ID, groksession.DefaultStatePath(), groksession.SystemStatePath()), nil
+		return data, groksession.SyncedMapOptions(ref.ID, groksession.CursorFile.Path(true), groksession.CursorFile.Path(false)), nil
 	}
 	return groksession.SessionData{}, groksession.MapOptions{}, errSessionGone(session)
 }
 
 func grokEvents(mapped []groksession.MappedEvent) []schema.Event {
-	events := make([]schema.Event, 0, len(mapped))
-	for _, m := range mapped {
-		events = append(events, m.Event)
-	}
-	return events
+	return mappedEvents(mapped, func(m *groksession.MappedEvent) schema.Event { return m.Event })
 }
 
 // grokWorkingDirectory is where the session ran. The store names its group directory by the
@@ -144,22 +133,4 @@ func grokWorkingDirectory(ref groksession.SessionRef) string {
 		}
 	}
 	return ref.Workspace
-}
-
-// readGrokFirstPrompt returns the first thing a person typed in a Grok chat history.
-func readGrokFirstPrompt(path string) string {
-	var prompt string
-	scanHead(path, func(line []byte) bool {
-		var msg struct {
-			Type            string          `json:"type"`
-			Content         json.RawMessage `json:"content"`
-			SyntheticReason string          `json:"synthetic_reason"`
-		}
-		if json.Unmarshal(line, &msg) != nil || msg.Type != "user" || msg.SyntheticReason != "" {
-			return false
-		}
-		prompt = piContentText(msg.Content)
-		return prompt != ""
-	})
-	return prompt
 }

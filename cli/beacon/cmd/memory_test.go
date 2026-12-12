@@ -974,6 +974,7 @@ func resetMemoryOpts(t *testing.T) {
 		limit        int
 		page         int
 		query        string
+		match        string
 		harness      string
 		traceID      string
 		since        string
@@ -1001,7 +1002,7 @@ func resetMemoryOpts(t *testing.T) {
 		tags         []string
 		history      bool
 		updates      string
-	}{userMode: true, limit: 25, page: 1, costPerTrace: learning.DefaultCostPerTrace}
+	}{userMode: true, limit: 25, page: 1, match: learning.MatchAny, costPerTrace: learning.DefaultCostPerTrace}
 	t.Cleanup(func() { memoryOpts = previous })
 }
 
@@ -1155,6 +1156,7 @@ func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
 		{"candidate state", func() { memoryOpts.state = "pending" }, runMemoryCandidatesList, `state must be one of candidate, approved, rejected, superseded, not "pending"`},
 		{"candidate kind", func() { memoryOpts.kind = "anecdote" }, runMemoryCandidatesList, `kind must be one of workflow, correction, debugging_pattern, gotcha, convention, not "anecdote"`},
 		{"memory kind", func() { memoryOpts.kind = "anecdote" }, runMemoryList, `kind must be one of workflow, correction, debugging_pattern, gotcha, convention, not "anecdote"`},
+		{"memory match", func() { memoryOpts.match = "sometimes" }, runMemoryList, `match must be one of any, all, not "sometimes"`},
 		{"evaluation status", func() { memoryOpts.status = "dry_run" }, runMemoryEvaluationsList, `status must be one of completed, failed, not "dry_run"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1164,6 +1166,33 @@ func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, tc.error)
 			}
 		})
+	}
+}
+
+func TestMemoryListTreatsZeroByteStoreAsEmpty(t *testing.T) {
+	resetMemoryOpts(t)
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := learning.PathForRuntimeLog(logPath)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	memoryOpts.logPath = logPath
+	memoryOpts.jsonOutput = true
+	memoryOpts.query = "dashboard"
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := runMemoryList(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("memory list = %q", out.String())
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != 0 {
+		t.Fatalf("list changed zero-byte store: size=%d err=%v", info.Size(), err)
 	}
 }
 

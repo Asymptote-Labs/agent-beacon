@@ -104,8 +104,8 @@ One turn produces:
 |-------|------|
 | `prompt.submitted` | The prompt is sent. It carries the prompt text, model and conversation |
 | `agent.reasoning` | The reply finishes, when the app showed summaries of the model's reasoning |
-| `tool.invoked` | The reply finishes, once per tool the model used, such as web search or a connector, with its call id and the input the app showed |
-| `agent.response.completed` | The reply finishes. It carries the answer text |
+| `tool.invoked` | The reply finishes, once per tool the model used, such as web search or a connector, with its call id and the input the app showed. A connector's MCP tool is `mcp.tool_invoked`, with its `mcp` server and tool |
+| `agent.message` | The reply finishes. It carries the answer text |
 
 Each event carries:
 

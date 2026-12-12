@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 )
@@ -296,7 +298,7 @@ func TestCopilotCostReachesTokenReportExactlyOnceAcrossResyncs(t *testing.T) {
 	})
 	statePath := filepath.Join(root, "state.json")
 	logPath := filepath.Join(root, "runtime.jsonl")
-	opts := CollectOptions{CopilotDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, CopilotDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}

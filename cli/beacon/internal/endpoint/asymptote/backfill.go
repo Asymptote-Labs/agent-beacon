@@ -289,15 +289,21 @@ func scanLines(logPath string, file vectorcheckpoint.File, from, to int64, keep 
 	return eachLine(io.NewSectionReader(f, from, to-from), keep)
 }
 
+// eachLine passes keep each non-empty line of r, as every reader of the log reads them
+// (writer.EachLine): a line too long for any reader is skipped rather than aborting the staging,
+// and an unfinished final line is left for the forwarder's live read. keep's error stops the read.
 func eachLine(r io.Reader, keep func(line []byte) error) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), writer.MaxLineBytes)
-	for scanner.Scan() {
-		if line := scanner.Bytes(); len(line) > 0 {
-			if err := keep(line); err != nil {
-				return err
-			}
+	var keepErr error
+	_, err := writer.EachLine(r, func(line []byte, _ int64, tooLong bool) bool {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if tooLong || len(line) == 0 {
+			return true
 		}
+		keepErr = keep(line)
+		return keepErr == nil
+	})
+	if err != nil {
+		return err
 	}
-	return scanner.Err()
+	return keepErr
 }

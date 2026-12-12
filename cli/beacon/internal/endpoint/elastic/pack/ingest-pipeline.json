@@ -3,7 +3,7 @@
   "processors": [
     {
       "drop": {
-        "description": "Drop a line Beacon marked as repeating another capture path's report, so one report per prompt, per approval and per call phase is indexed",
+        "description": "Drop a line Beacon marked as repeating another capture path's report, so one report per prompt, per reply, per approval and per call phase is indexed",
         "if": "ctx.event instanceof Map && ctx.event.repeat == true"
       }
     },

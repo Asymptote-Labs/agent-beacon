@@ -277,20 +277,29 @@ const (
 )
 
 // traceNoise reports Beacon's own telemetry and runtime status pings: heartbeats, inventory,
-// validation, destination health, idle/activity status, MCP tool listings and runtime detection.
-// None of it is something the agent did.
+// validation, destination health, idle/activity status, MCP tool listings and runtime detection
+// (the noise rows of actionClasses), and an event a writer filed under one of Beacon's own
+// categories. None of it is something the agent did.
 func traceNoise(action, category string) bool {
-	switch {
-	case category == "inventory" || category == "health" || category == "telemetry" || category == "validation" ||
-		strings.HasPrefix(action, "endpoint.") || strings.HasPrefix(action, "telemetry.") ||
-		strings.HasPrefix(action, "inventory.") || strings.HasPrefix(action, "destination.") ||
-		strings.HasPrefix(action, "health.") || strings.HasPrefix(action, "validation."):
-		return true
-	case action == "session.activity" || action == "session.idle" || action == "session.status" ||
-		action == "session.lock" || action == "mcp.tool_listed" || action == "agent.detected":
+	switch category {
+	case "inventory", "health", "telemetry", "validation":
 		return true
 	}
-	return false
+	return classOf(action).kind == eventKindNoise
+}
+
+// traceSkipped reports an event no reader of a session's work shows: one with no action, Beacon's
+// own (IsBeaconOnlyAction), noise (traceNoise), or a metric datapoint, whose usage a trace counts
+// apart from its events. The trace message builder skips these, and the share projection counts
+// none of them as the session's activity.
+func traceSkipped(action, category string) (skip, metric bool) {
+	switch {
+	case action == "" || IsBeaconOnlyAction(action) || traceNoise(action, category):
+		return true, false
+	case category == "metric" || classOf(action).category == "metric":
+		return true, true
+	}
+	return false, false
 }
 
 // traceLifecycle reports a session's start or end, however a runtime spells it (session.started,
@@ -309,39 +318,29 @@ func traceLifecycle(value string) bool {
 func classifyTraceMessage(event TraceEventV1) traceMessageClass {
 	action := strings.ToLower(strings.TrimSpace(event.Action))
 	category := strings.ToLower(strings.TrimSpace(event.Category))
+	if skip, _ := traceSkipped(action, category); skip {
+		return traceMessageSkip
+	}
+	class := classOf(action)
 	switch {
-	case action == "" || IsBeaconOnlyAction(action) || traceNoise(action, category):
-		return traceMessageSkip
-	case category == "metric" || strings.HasPrefix(action, "token.") || strings.HasPrefix(action, "metric."):
-		return traceMessageSkip
-	case category == "prompt" || strings.HasPrefix(action, "prompt."):
+	case category == "prompt" || class.kind == EventKindUserMessage:
 		return traceMessagePrompt
-	case strings.Contains(action, "reasoning") || strings.Contains(action, "thinking"):
+	case class.kind == EventKindAgentReasoning:
 		return traceMessageThinking
-	case action == "agent.message" || action == "assistant.message" || action == "agent.response" ||
-		action == "agent.response.completed" || action == "agent.plan":
+	case class.kind == EventKindAgentMessage:
 		return traceMessageAgentText
-	case category == "approval" || strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy."):
+	case category == "approval" || class.kind == EventKindApproval:
 		return traceMessageApproval
-	case action == "tool.completed" && tracePayloadlessTurnEnd(event):
+	case traceTurnEnd(event):
 		return traceMessageSkip
-	case strings.HasPrefix(action, "tool.") || strings.HasPrefix(action, "command.") ||
-		strings.HasPrefix(action, "file.") || action == "mcp.tool_invoked" || action == "mcp.tool_call" ||
-		category == "tool" || category == "command" || category == "file":
+	case class.category == "tool" || class.category == "command" || class.category == "file" ||
+		toolPhase(action) > 0 || category == "tool" || category == "command" || category == "file":
 		return traceMessageTool
 	case action == "session.error" || action == "agent.error" || strings.HasPrefix(action, "error.") ||
 		category == "error":
 		return traceMessageError
 	}
 	return traceMessageSystem
-}
-
-// tracePayloadlessTurnEnd reports the Stop hook's "Agent response completed": a tool.completed that
-// names no call and carries no tool, command, file or MCP payload. It marks the end of the agent's
-// turn, not a tool, and as a tool it showed as an empty "Used tool" with no output.
-func tracePayloadlessTurnEnd(event TraceEventV1) bool {
-	return strings.TrimSpace(event.ToolCallID) == "" && event.Tool == nil && event.Command == nil &&
-		event.File == nil && event.MCP == nil
 }
 
 // traceToolFamily groups tool kinds that one call can be reported as: an edit tool's call and the
@@ -374,21 +373,6 @@ func (b *traceMessageBuilder) callKey(callID string, event TraceEventV1, toolNam
 	return callID + "#" + normalizeToolName(toolName)
 }
 
-// toolInvocationActions are the event actions that name a tool call before it runs -- unless the
-// event carries what only a finished call has: the hook adapter also labels a post-tool event
-// tool.invoked for tools it has no more specific action for (WebFetch, Task, Grep, ...), and that
-// event carries the finished call's result, so it is a completion. The trace builder and the action
-// grouper (invocationReport) both read this one list.
-var toolInvocationActions = map[string]bool{
-	"tool.invoked": true, "tool.started": true, "tool.call": true, "tool.execute.before": true,
-	"tool.execution_start": true, "command.invoked": true, "command.execute.before": true, "mcp.tool_call": true,
-}
-
-// toolCompletionActions are the event actions that say a tool call finished.
-var toolCompletionActions = map[string]bool{
-	"tool.completed": true, "tool.failed": true, "tool.execute.after": true, "tool.execution_complete": true, "tool.result": true,
-}
-
 // toolReport is what a tool event says by itself of the phase of its call, read alike from an
 // endpoint event (toolReportOf) and from its trace projection (traceToolReport), so the action
 // grouper and the trace builder decide a report's phase by one rule.
@@ -403,23 +387,25 @@ func (r toolReport) evidence() bool {
 	return r.result || r.output || r.exitCode || r.duration || r.errorType
 }
 
-// invocation reports a report of the call before it runs.
+// invocation reports a report of the call before it runs: an action that names the call's
+// invocation (actionPhases) -- unless the event carries what only a finished call has, since the
+// hook adapter also labels a post-tool event tool.invoked for tools it has no more specific action
+// for (WebFetch, Task, Grep, ...).
 func (r toolReport) invocation() bool {
-	return toolInvocationActions[r.action] && !r.evidence()
+	return toolPhase(r.action) == toolPhaseInvocation && !r.evidence()
 }
 
-// dualPhase reports an action that names either phase of a call: an invocation action, which a
-// hook adapter also writes after a tool it has no more specific action for ran, and
-// mcp.tool_invoked, which a transcript writes for an MCP call's tool_use and a hook for its result.
-// Every other action of a call names one phase by itself.
+// dualPhase reports a report under an action that names either phase of a call
+// (dualPhaseAction).
 func (r toolReport) dualPhase() bool {
-	return toolInvocationActions[r.action] || r.action == "mcp.tool_invoked"
+	return dualPhaseAction(r.action)
 }
 
-// completion reports a report that says the call finished: its action says so, or it carries what
-// only a finished call has.
+// completion reports a report that says the call finished: its action names its completion or its
+// failure, or it carries what only a finished call has.
 func (r toolReport) completion() bool {
-	return toolCompletionActions[r.action] || r.diff || r.evidence()
+	phase := toolPhase(r.action)
+	return phase == toolPhaseCompletion || phase == toolPhaseFailure || r.diff || r.evidence()
 }
 
 func traceToolReport(event TraceEventV1) toolReport {
@@ -467,7 +453,7 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	switch class {
 	case traceMessagePrompt:
 		text := tracePromptText(event)
-		key := strings.TrimSpace(event.PromptID)
+		key := promptMessageKey(event)
 		if existing := b.samePrompt(event, key, text); existing != nil {
 			// The same prompt from a second capture path: fill in the text if the first copy had
 			// none, and write nothing new.
@@ -510,9 +496,20 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	}
 }
 
-// samePrompt finds the user message an earlier capture of this prompt wrote. A prompt id match is
-// exact. Without one, the newest prompt counts as the same submission only when exactly one of the
-// two copies carries a prompt id (they came from different capture paths), they are within
+// promptMessageKey names the user prompt event for dedupe across capture paths: its prompt action
+// id when the action layer named it (which distinguishes a Claude Code message queued into an
+// active turn by its prompt.message_id even though both share prompt_id), else prompt_id for
+// older bundles written before action_id existed.
+func promptMessageKey(event TraceEventV1) string {
+	if event.ActionKind == ActionKindPrompt && strings.TrimSpace(event.ActionID) != "" {
+		return "action:" + strings.TrimSpace(event.ActionID)
+	}
+	return strings.TrimSpace(event.PromptID)
+}
+
+// samePrompt finds the user message an earlier capture of this prompt wrote. A key match is exact.
+// Without one, the newest prompt counts as the same submission only when exactly one of the two
+// copies carries a key (they came from different capture paths), they are within
 // tracePromptPairWindow, and their texts agree or one of them retained none.
 func (b *traceMessageBuilder) samePrompt(event TraceEventV1, key, text string) *TraceMessageV1 {
 	if key != "" {
@@ -979,7 +976,7 @@ func traceMessageToolName(event TraceEventV1) string {
 	}
 	if event.MCP != nil && strings.TrimSpace(event.MCP.Tool) != "" {
 		if event.MCP.Server != "" {
-			return "mcp__" + event.MCP.Server + "__" + event.MCP.Tool
+			return JoinMCPToolName(event.MCP.Server, event.MCP.Tool)
 		}
 		return event.MCP.Tool
 	}
@@ -1122,8 +1119,8 @@ func TraceToolKind(toolName, action, category string, isMCP bool) string {
 	lowerCategory := strings.ToLower(strings.TrimSpace(category))
 	rawLower := strings.ToLower(strings.TrimSpace(toolName))
 	switch {
-	case isMCP || lowerCategory == "mcp" || strings.HasPrefix(lowerAction, "mcp.") ||
-		strings.HasPrefix(rawLower, "mcp__") || strings.HasPrefix(rawLower, "mcp_") || strings.HasPrefix(rawLower, "mcp."):
+	case isMCP || lowerCategory == "mcp" || strings.HasPrefix(lowerAction, "mcp.") || IsMCPToolName(toolName) ||
+		strings.HasPrefix(rawLower, "mcp_") || strings.HasPrefix(rawLower, "mcp."):
 		return TraceToolKindMCP
 	case strings.HasPrefix(lowerAction, "command.") || lowerCategory == "command":
 		return TraceToolKindTerminalCommand

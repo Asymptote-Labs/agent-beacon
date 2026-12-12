@@ -1,9 +1,18 @@
 package detect
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
@@ -57,42 +66,134 @@ type ScanReport struct {
 // to an event without one. A caller whose output cites events by another handle (a lens, whose
 // evidence refers to trace.events[].id) sets that handle on the reports read returns.
 func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event, error)) (ScanReport, error) {
-	loaded, skipped, invalid, err := LoadActiveSkipping(userMode, strings.TrimSpace(rulesDir))
+	rules, err := LoadScanRules(userMode, rulesDir)
 	if err != nil {
-		return ScanReport{}, fmt.Errorf("load rules: %w", err)
-	}
-	if len(loaded) == 0 {
-		return ScanReport{}, &NoRulesError{Skipped: skipped, Invalid: invalid}
-	}
-	rules := make([]*threatrules.CompiledRule, 0, len(loaded))
-	for _, lr := range loaded {
-		c, err := threatrules.Compile(lr.Rule)
-		if err != nil {
-			return ScanReport{}, fmt.Errorf("compile rule %q: %w", lr.Rule.ID, err)
-		}
-		rules = append(rules, c)
+		return ScanReport{}, err
 	}
 	reports, err := read()
 	if err != nil {
 		return ScanReport{}, err
 	}
+	return rules.Judge(reports), nil
+}
+
+// ScanRules are the active rules of a scan, loaded and compiled once, so that one load can judge
+// many batches of reports: the history scan (`beacon scan --history`) judges each session apart and
+// keeps what it found until the session changes.
+type ScanRules struct {
+	// Rules are the compiled active rules, in load order.
+	Rules []*threatrules.CompiledRule
+	// Skipped and Invalid are the rules set aside, as ScanReport has them.
+	Skipped []threatrules.SkippedRule
+	Invalid []threatrules.InvalidRule
+
+	loaded []LoadedRule
+	// dir is the directory the non-baseline rules were read from: the --rules directory, or the
+	// store.
+	dir    string
+	plan   func() (string, error)
+	digest func() (string, error)
+}
+
+// LoadScanRules loads and compiles the active rules (LoadActiveSkipping) for Judge. It returns a
+// *NoRulesError when no rule is active.
+func LoadScanRules(userMode bool, rulesDir string) (*ScanRules, error) {
+	rulesDir = strings.TrimSpace(rulesDir)
+	loaded, skipped, invalid, err := LoadActiveSkipping(userMode, rulesDir)
+	if err != nil {
+		return nil, fmt.Errorf("load rules: %w", err)
+	}
+	if len(loaded) == 0 {
+		return nil, &NoRulesError{Skipped: skipped, Invalid: invalid}
+	}
+	compiled := make([]*threatrules.CompiledRule, 0, len(loaded))
+	for _, lr := range loaded {
+		c, err := threatrules.Compile(lr.Rule)
+		if err != nil {
+			return nil, fmt.Errorf("compile rule %q: %w", lr.Rule.ID, err)
+		}
+		compiled = append(compiled, c)
+	}
+	dir := rulesDir
+	if dir == "" {
+		dir = StoreDir(userMode)
+	}
+	r := &ScanRules{Rules: compiled, Skipped: skipped, Invalid: invalid, loaded: loaded, dir: dir}
+	r.plan = sync.OnceValues(r.excerptPlan)
+	r.digest = sync.OnceValues(r.computeDigest)
+	return r, nil
+}
+
+// Judge runs the rules over reports, every report of a log or of the part of it judged on its own
+// (a session), in the order the lines were written (Scan).
+func (r *ScanRules) Judge(reports []asymptoteobserve.Event) ScanReport {
 	phases, events, at := JudgedEvents(reports)
-	result := threatrules.Scan(rules, events)
+	result := threatrules.Scan(r.Rules, events)
 	for k := range result.Findings {
 		describeFinding(&result.Findings[k], phases, at)
 	}
 	threatrules.SortFindings(result.Findings)
 	report := ScanReport{
-		Rules:    rules,
-		Skipped:  skipped,
-		Invalid:  invalid,
+		Rules:    r.Rules,
+		Skipped:  r.Skipped,
+		Invalid:  r.Invalid,
 		Scanned:  len(events),
 		Reports:  len(reports),
 		Findings: result.Findings,
 		Failed:   threatrules.FailuresByRule(result.Failures),
 	}
-	report.ExcerptPlan, report.OtherPlans, report.ExcerptPlanError = excerptPlanOf(loaded, events)
-	return report, nil
+	report.ExcerptPlan, report.OtherPlans, report.ExcerptPlanError = r.excerptPlanOf(events)
+	return report
+}
+
+// Digest names what the rules would find in any reports: a scan judged under the same digest
+// finds the same in the same reports, so what it found can be kept and not judged again. It covers
+// each active rule as loaded (its id, version, origin and every field), every file of the
+// directory the non-baseline rules came from (their source bytes and the definitions their
+// expressions call), and the Beacon build, which carries the engine and the baseline with its
+// definitions.
+func (r *ScanRules) Digest() (string, error) {
+	return r.digest()
+}
+
+func (r *ScanRules) computeDigest() (string, error) {
+	h := sha256.New()
+	fmt.Fprintf(h, "beacon %s %s\x00spec %s\x00", version.Version, version.GitCommit, threatrules.SupportedSpec)
+	for _, lr := range r.loaded {
+		data, err := json.Marshal(lr.Rule)
+		if err != nil {
+			return "", fmt.Errorf("digest rule %q: %w", lr.Rule.ID, err)
+		}
+		fmt.Fprintf(h, "rule %s %d %s %d\x00", lr.Rule.ID, lr.Rule.Version, lr.Source, len(data))
+		h.Write(data)
+	}
+	err := filepath.WalkDir(r.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == r.dir && errors.Is(err, fs.ErrNotExist) {
+				// An absent store is an empty one.
+				return nil
+			}
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(r.dir, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "file %s %d\x00", filepath.ToSlash(rel), len(data))
+		h.Write(data)
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("digest rules %s: %w", r.dir, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // JudgedEvents is what the rules judge of a log's reports (Scan), in the order they judge it: each
@@ -147,7 +248,7 @@ func describeFinding(f *threatrules.Finding, phases []asymptoteobserve.PhaseView
 // excerptPlanOf returns the digest of the excerpt plan of the rules and how many events were
 // searched with another one. The plan is made only for a log holding a searched event; the error
 // says why it could not be made.
-func excerptPlanOf(loaded []LoadedRule, events []asymptoteobserve.Event) (string, int, error) {
+func (r *ScanRules) excerptPlanOf(events []asymptoteobserve.Event) (string, int, error) {
 	var plans []string
 	for i := range events {
 		if c := events[i].Content; c != nil && c.ExcerptScan != nil {
@@ -157,21 +258,31 @@ func excerptPlanOf(loaded []LoadedRule, events []asymptoteobserve.Event) (string
 	if len(plans) == 0 {
 		return "", 0, nil
 	}
-	rules := make([]*threatrules.Rule, len(loaded))
-	for i, lr := range loaded {
-		rules[i] = lr.Rule
-	}
-	plan, _, err := threatrules.ExcerptPlan(rules)
+	digest, err := r.plan()
 	if err != nil {
-		return "", 0, fmt.Errorf("the excerpt plan of these rules: %w", err)
+		return "", 0, err
 	}
-	digest, other := plan.Short(), 0
+	other := 0
 	for _, p := range plans {
 		if p != digest {
 			other++
 		}
 	}
 	return digest, other, nil
+}
+
+// excerptPlan is the digest of the excerpt plan of the rules, made once for every batch Judge is
+// given.
+func (r *ScanRules) excerptPlan() (string, error) {
+	rules := make([]*threatrules.Rule, len(r.loaded))
+	for i, lr := range r.loaded {
+		rules[i] = lr.Rule
+	}
+	plan, _, err := threatrules.ExcerptPlan(rules)
+	if err != nil {
+		return "", fmt.Errorf("the excerpt plan of these rules: %w", err)
+	}
+	return plan.Short(), nil
 }
 
 // ParseSeverity reads a severity threshold (--min-severity, --fail-on, min_severity) as a rank

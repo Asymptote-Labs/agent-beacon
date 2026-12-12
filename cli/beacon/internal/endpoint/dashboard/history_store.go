@@ -45,14 +45,14 @@ import (
 const (
 	// historySchemaVersion is the table layout. A store of an older layout is migrated when it is
 	// opened; one of a newer layout is not read, and every query falls back to the JSONL scan.
-	// 3: reports.counts_tokens.
-	historySchemaVersion = 3
+	// 3: reports.counts_tokens. 4: reports.session_id and scan_cache.
+	historySchemaVersion = 4
 	// historyDerivationVersion covers everything computed from a stored line beyond the action
 	// layer's own rules (asymptoteobserve.ActionReducerVersion, which the store records beside it):
 	// trace keys, event numbers, types, summaries and search text. Bump it when that projection
 	// changes; the next catch-up recomputes it from the stored reports, so history survives the
 	// change. A store derived by a newer Beacon is not rebuilt down: it is not read.
-	historyDerivationVersion = 26 // 26: an event's runtime is EventHarness (a Devin Cloud line an older release named `devin` is devin_cloud, not Devin CLI), so trace keys, trace summary harness, and session and summary harness counts are canonical; 25: an event's kind is its category before the blocks it carries (an approval of a command is an approval); a trace id stamped from the event's own session under an older spelling of its harness is that session's trace; 24: a failed call's error.type comes from its outcome over every report; an event is titled by its label (EventLabel) and a trace by its first prompt (FirstPrompt); traces start and end at their earliest and latest timed events; an untimed event sorts after every timed one; the summary's token total is counted from the trace's reports (TraceTokenUsage); a session's start and end are noise; 23: a trace lists each phase merged from every capture path's report of it, under the trace its merged event projects to, and free text matches any report's text too; 22: every line is a report, placed into its phase by the action layer's projector, whose state the store keeps; 21: the repeat filter compares approvals too (but a reused call id's), so another capture path's report of an approval is set aside; 20: the repeat filter compares prompts too, so another capture path's report of a prompt is set aside; 19: the repeat filter compares a call's phase reports by repeat key, not event.id, the kept lines it compares are filed by call in call_lines, and a rebuild reads the stored lines through it again; 18: trace events and summaries carry the meeting block; 17: a tool.failed without an error of its own carries error.type tool_execution_failed; 16: retained browser role/text messages are readable; 15: completed assistant responses and plans retain their answer; 14: trace labels preserve UTF-8 at byte limits; 2: trace events carry the event's policy block; 3: and its error; 4: usage carries the 1h cache-write split; 5: agent.response is an agent message; 6: the summary names its project; 7-11 were the sharing-staleness steps on a parallel branch; 12: sharing goes stale on activity after what a share covered (shared_through), ignoring a share's own events and events the share projection skips, and carries a refresh command; 13: redaction recognizes more credential shapes, so trace text and search text change
+	historyDerivationVersion = 27 // 27: a trace event's type tells a call's invocation from its result by the action layer's rule (a tool.invoked that carries a result is a tool_result); an event's kind and the category of a line written without one come from the one action table; a trace event names its call (call_key), its approval's outcome (approval.outcome, a policy's block included) and whether it changed a file (file.written); 26: an event's runtime is EventHarness (a Devin Cloud line an older release named `devin` is devin_cloud, not Devin CLI), so trace keys, trace summary harness, and session and summary harness counts are canonical; 25: an event's kind is its category before the blocks it carries (an approval of a command is an approval); a trace id stamped from the event's own session under an older spelling of its harness is that session's trace; 24: a failed call's error.type comes from its outcome over every report; an event is titled by its label (EventLabel) and a trace by its first prompt (FirstPrompt); traces start and end at their earliest and latest timed events; an untimed event sorts after every timed one; the summary's token total is counted from the trace's reports (TraceTokenUsage); a session's start and end are noise; 23: a trace lists each phase merged from every capture path's report of it, under the trace its merged event projects to, and free text matches any report's text too; 22: every line is a report, placed into its phase by the action layer's projector, whose state the store keeps; 21: the repeat filter compares approvals too (but a reused call id's), so another capture path's report of an approval is set aside; 20: the repeat filter compares prompts too, so another capture path's report of a prompt is set aside; 19: the repeat filter compares a call's phase reports by repeat key, not event.id, the kept lines it compares are filed by call in call_lines, and a rebuild reads the stored lines through it again; 18: trace events and summaries carry the meeting block; 17: a tool.failed without an error of its own carries error.type tool_execution_failed; 16: retained browser role/text messages are readable; 15: completed assistant responses and plans retain their answer; 14: trace labels preserve UTF-8 at byte limits; 2: trace events carry the event's policy block; 3: and its error; 4: usage carries the 1h cache-write split; 5: agent.response is an agent message; 6: the summary names its project; 7-11 were the sharing-staleness steps on a parallel branch; 12: sharing goes stale on activity after what a share covered (shared_through), ignoring a share's own events and events the share projection skips, and carries a refresh command; 13: redaction recognizes more credential shapes, so trace text and search text change
 
 	defaultHistoryRetentionDays = 90
 	// maxHistoryRetentionDays is 100 years: a retention this long or longer means nothing expires.
@@ -83,6 +83,8 @@ const historyTokenReportsIndex = `CREATE INDEX reports_tokens_by_event ON report
 // and repeat_key, action_id, kind and call where the projector placed it. counts_tokens marks a
 // line a token total counts (countsTowardTokens), so a trace's total is recounted from those lines
 // alone. line_no is the line's number in its file, unknown for a line a schema-1 store set aside.
+// session_id is the line's session.id (reportSession), "" for a line of no session: the history
+// scan judges a session's reports apart from the rest (ScanHistory).
 //
 // phase_keys holds, per repeat key, the capture path that reported it first and the events row of
 // the phase it started; phase_calls the call counts of each action of a runtime whose call ids
@@ -105,10 +107,12 @@ var historyReportsSchema = []string{
 		-- token aggregator's raw keys were kept is 1.
 		raw_keys_version INTEGER NOT NULL DEFAULT 1,
 		counts_tokens INTEGER NOT NULL DEFAULT 0,
+		session_id TEXT NOT NULL DEFAULT '',
 		UNIQUE (source_id, file_key, offset)
 	)`,
 	`CREATE INDEX reports_by_event ON reports (event_row)`,
 	historyTokenReportsIndex,
+	historyReportsBySession,
 	`CREATE TABLE phase_keys (
 		source_id INTEGER NOT NULL,
 		key TEXT NOT NULL,
@@ -128,6 +132,28 @@ var historyReportsSchema = []string{
 		event_key TEXT NOT NULL,
 		deliveries TEXT NOT NULL,
 		PRIMARY KEY (source_id, event_key)
+	)`,
+}
+
+// historyReportsBySession serves the history scan: a log's sessions with their newest report and
+// report count, and one session's reports in log order.
+const historyReportsBySession = `CREATE INDEX reports_by_session ON reports (source_id, session_id, id)`
+
+// historyScanSchema is what the history scan keeps of each session (ScanHistory): what the rules
+// found in it (a historyScanResult's JSON, compressed as a stored line is), under the session's
+// newest report and report count and the versions it was judged under. A row that differs from the
+// session's reports or from the current versions in any of them is judged again.
+var historyScanSchema = []string{
+	`CREATE TABLE scan_cache (
+		source_id INTEGER NOT NULL,
+		session_id TEXT NOT NULL,
+		max_report INTEGER NOT NULL,
+		report_count INTEGER NOT NULL,
+		rules_digest TEXT NOT NULL,
+		reducer_version INTEGER NOT NULL,
+		derivation_version INTEGER NOT NULL,
+		result BLOB NOT NULL,
+		PRIMARY KEY (source_id, session_id)
 	)`,
 }
 
@@ -350,6 +376,8 @@ func (s *historyStore) ensureSchema() error {
 		return s.migrateSchema1()
 	case number == 2:
 		return s.migrateSchema2()
+	case number == 3:
+		return s.migrateSchema3()
 	case number > historySchemaVersion:
 		return errHistoryNewer
 	}
@@ -442,7 +470,7 @@ func (s *historyStore) createSchema() error {
 		`CREATE VIRTUAL TABLE event_fts USING fts5(hay, content='events', content_rowid='id', tokenize='trigram case_sensitive 1')`,
 		`CREATE VIRTUAL TABLE trace_fts USING fts5(hay, content='traces', content_rowid='id', tokenize='trigram case_sensitive 1')`,
 	}
-	stmts = append(append(stmts, historyEventsSchema...), historyReportsSchema...)
+	stmts = append(append(append(stmts, historyEventsSchema...), historyReportsSchema...), historyScanSchema...)
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
 			return err

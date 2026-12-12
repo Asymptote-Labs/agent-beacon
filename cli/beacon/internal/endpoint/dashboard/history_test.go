@@ -1022,6 +1022,58 @@ func TestHistoryMigratesASchema1Store(t *testing.T) {
 	}
 }
 
+// The Stop hook's reply of a turn usually reaches the log before the export's report of it, and
+// the history places them in separate catch-ups. It is still one reply, as the JSONL scan shows it.
+func TestHistoryJoinsAStopReplyAcrossCatchUps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(method, request, text, ts string) schema.Event {
+		e := schema.NewEvent(schema.NewEventOptions{Action: "agent.message", Category: "agent", Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: method}})
+		e.Timestamp = ts
+		e.Session = &schema.SessionInfo{ID: "s1"}
+		e.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
+		if request != "" {
+			e.GenAI.Response = &schema.GenAIResponseInfo{ID: request}
+		}
+		return e
+	}
+	write := func(events ...schema.Event) {
+		for _, e := range events {
+			if _, err := writer.AppendEvent(e, writer.Options{Path: path, UserMode: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	prompt := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Category: "prompt", Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: schema.CollectionMethodHook}})
+	prompt.Timestamp, prompt.Session, prompt.Prompt = "2026-06-11T11:00:00Z", &schema.SessionInfo{ID: "s1"}, &schema.PromptInfo{Text: "build it"}
+	write(prompt, reply(schema.CollectionMethodHook, "", "All done. The build passes.", "2026-06-11T11:00:05Z"))
+	withHistory(t)
+	optIn(t, path)
+	write(reply(schema.CollectionMethodOTLP, "req_1", "All done. The build passes.", "2026-06-11T11:00:04Z"),
+		reply(schema.CollectionMethodPoll, "req_1", "All done.\nThe build passes.", "2026-06-11T11:00:04Z"))
+
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	replies := 0
+	for _, event := range got.Events {
+		if event.Action == "agent.message" {
+			replies++
+		}
+	}
+	if replies != 1 {
+		t.Fatalf("the trace lists %d replies, want the turn's one: %s", replies, mustJSON(t, got.Events))
+	}
+	withoutHistory(t)
+	want, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || mustJSON(t, got) != mustJSON(t, want) {
+		t.Fatalf("history ShowTrace ok=%v err=%v\n got %s\nwant %s", ok, err, mustJSON(t, got), mustJSON(t, want))
+	}
+}
+
 // A schema-2 store did not mark the reports a token total counts. Migrated, it marks every one it
 // holds, so a trace's total recounted at the next catch-up still counts the usage stored before the
 // migration, and the store answers as the log does.
@@ -1151,6 +1203,7 @@ func historyToSchema1(t *testing.T) {
 		`CREATE INDEX events_idless ON events (source_id, file_key) WHERE idless = 1`,
 		`INSERT INTO event_fts (event_fts) VALUES ('rebuild')`,
 		`DROP TABLE reports`,
+		`DROP TABLE scan_cache`,
 		`DROP TABLE phase_keys`,
 		`DROP TABLE phase_calls`,
 		`DROP TABLE phase_deliveries`,
@@ -1181,7 +1234,7 @@ func historyDump(t *testing.T) string {
 	for _, query := range []string{
 		`SELECT r.file_key, r.offset, e.record_id, e.idless, e.trace_key, e.seq, e.event_type, e.event_id, e.ts_ns, e.ord_ts, e.ord_seq,
 			e.span_id, e.parent_span_id, e.otel_trace_id, e.span_name, e.hay FROM events e JOIN reports r ON r.id = e.id ORDER BY e.id`,
-		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, r.counts_tokens, hex(r.line)
+		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, r.counts_tokens, r.session_id, hex(r.line)
 			FROM reports r JOIN reports p ON p.id = r.event_row ORDER BY r.id`,
 		`SELECT k.key, k.method, r.offset FROM phase_keys k JOIN reports r ON r.id = k.event_row ORDER BY k.key`,
 		`SELECT action_id, counts FROM phase_calls ORDER BY action_id`,

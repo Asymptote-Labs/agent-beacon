@@ -5,6 +5,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // builtinSystemPromptOps are Devin CLI's own built-in base prompt operations (not user- or
@@ -22,15 +23,15 @@ var builtinSystemPromptOps = map[string]bool{
 // boilerplate (shared base prompt, built-in subagent prompts, environment <system_info>, model
 // identity line) is skipped.
 func (m *mapper) mapSystemContext(row Row, msg map[string]interface{}) {
-	content := strings.TrimSpace(stringValue(msg["content"]))
+	content := strings.TrimSpace(jsonmap.String(msg["content"]))
 	if content == "" {
 		return
 	}
-	meta := mapValue(msg["metadata"])
-	ext := mapValue(meta["extensions"])
-	tel := mapValue(meta["telemetry"])
-	source := strings.ToLower(strings.TrimSpace(stringValue(tel["source"])))
-	op := strings.TrimSpace(stringValue(tel["operation"]))
+	meta := jsonmap.Map(msg["metadata"])
+	ext := jsonmap.Map(meta["extensions"])
+	tel := jsonmap.Map(meta["telemetry"])
+	source := strings.ToLower(strings.TrimSpace(jsonmap.String(tel["source"])))
+	op := strings.TrimSpace(jsonmap.String(tel["operation"]))
 	ts := rowTimestampMS(row, meta)
 	messageID := messageIDOf(msg)
 
@@ -45,7 +46,7 @@ func (m *mapper) mapSystemContext(row Row, msg map[string]interface{}) {
 	switch {
 	case source == "rules" || ext["agent-ext/rules-loaded"] != nil:
 		prov := map[string]interface{}{"source": "rules"}
-		if rulesExt := mapValue(ext["agent-ext/rules-loaded"]); len(rulesExt) > 0 {
+		if rulesExt := jsonmap.Map(ext["agent-ext/rules-loaded"]); len(rulesExt) > 0 {
 			if paths := stringSlice(rulesExt["rule_paths"]); len(paths) > 0 {
 				prov["rule_paths"] = paths
 			}
@@ -57,7 +58,7 @@ func (m *mapper) mapSystemContext(row Row, msg map[string]interface{}) {
 			asymptoteobserve.SystemContextInstructions, []string{content}, "devin_context", prov)
 
 	case source == "skills" || ext["agent-ext/skills-loaded"] != nil:
-		skillsExt := mapValue(ext["agent-ext/skills-loaded"])
+		skillsExt := jsonmap.Map(ext["agent-ext/skills-loaded"])
 		prov := map[string]interface{}{"source": "skills"}
 		if op != "" {
 			prov["operation"] = op
@@ -100,14 +101,14 @@ func (m *mapper) mapSystemContext(row Row, msg map[string]interface{}) {
 // (such as a Stop hook block reason, telemetry source="system_note" operation="stop_prevention", or
 // source="hooks") is context the model acted on and is recorded as session.context.
 func (m *mapper) mapNonInputUser(row Row, msg map[string]interface{}) {
-	meta := mapValue(msg["metadata"])
-	tel := mapValue(meta["telemetry"])
-	source := strings.ToLower(strings.TrimSpace(stringValue(tel["source"])))
-	op := strings.ToLower(strings.TrimSpace(stringValue(tel["operation"])))
+	meta := jsonmap.Map(msg["metadata"])
+	tel := jsonmap.Map(meta["telemetry"])
+	source := strings.ToLower(strings.TrimSpace(jsonmap.String(tel["source"])))
+	op := strings.ToLower(strings.TrimSpace(jsonmap.String(tel["operation"])))
 	if !(source == "system_note" && op == "stop_prevention") && source != "hooks" {
 		return
 	}
-	content := strings.TrimSpace(stringValue(msg["content"]))
+	content := strings.TrimSpace(jsonmap.String(msg["content"]))
 	if content == "" {
 		return
 	}
@@ -126,8 +127,8 @@ func (m *mapper) mapNonInputUser(row Row, msg map[string]interface{}) {
 // the expansion as session.context (kind instructions) makes the expanded body matchable by threat
 // rules, matching Claude Code (#1434).
 func (m *mapper) mapCommandExpansion(row Row, msg map[string]interface{}, ts int64, expanded string) {
-	meta := mapValue(msg["metadata"])
-	ext := mapValue(meta["extensions"])
+	meta := jsonmap.Map(msg["metadata"])
+	ext := jsonmap.Map(meta["extensions"])
 	typed := strings.TrimSpace(acpContentBlockText(ext["chisel/acp-content-blocks"]))
 	if !strings.HasPrefix(typed, "/") || typed == expanded {
 		return
@@ -153,18 +154,18 @@ const devinExecOutputHeader = "Output from command in shell "
 // gen_ai.tool.call.result carrying the rewritten output) ensures rules see what the model actually
 // read, matching Claude Code (#1432).
 func (m *mapper) mapReplacedToolOutput(row Row, ts int64, messageID string, call PendingCall, callID, model, content string, terminal map[string]interface{}) {
-	terminalText := strings.TrimSpace(strings.ReplaceAll(stringValue(terminal["text"]), "\r\n", "\n"))
+	terminalText := strings.TrimSpace(strings.ReplaceAll(jsonmap.String(terminal["text"]), "\r\n", "\n"))
 	normContent := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
 	if terminalText == "" || normContent == "" ||
 		strings.HasPrefix(normContent, devinExecOutputHeader) ||
 		strings.Contains(normContent, terminalText) {
 		return
 	}
-	ev := m.base(ts, "session.context", "session", schema.SeverityInfo, "Devin CLI context exposed to the model", model)
+	ev := m.base(ts, "session.context", schema.SeverityInfo, "Devin CLI context exposed to the model", model)
 	if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextHookOutput, asymptoteobserve.SystemContextSourceTranscript, []string{content}) {
 		return
 	}
-	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Operation = &schema.GenAIOperationInfo{Name: "execute_tool"}
 		genAI.Tool = &schema.GenAIToolInfo{
 			Name: call.Name,
@@ -181,7 +182,7 @@ func (m *mapper) mapReplacedToolOutput(row Row, ts int64, messageID string, call
 }
 
 func (m *mapper) emitContextEvent(rowID, ts int64, messageID, suffix, kind string, texts []string, rawKey string, provenance map[string]interface{}) {
-	ev := m.base(ts, "session.context", "session", schema.SeverityInfo, "Devin CLI context exposed to the model", m.fallbackModel())
+	ev := m.base(ts, "session.context", schema.SeverityInfo, "Devin CLI context exposed to the model", m.fallbackModel())
 	if !asymptoteobserve.ApplyContext(&ev, kind, asymptoteobserve.SystemContextSourceTranscript, texts) {
 		return
 	}
@@ -192,7 +193,7 @@ func (m *mapper) emitContextEvent(rowID, ts int64, messageID, suffix, kind strin
 }
 
 func (m *mapper) emitSkillListing(rowID, ts int64, messageID, content string, skillsExt, provenance map[string]interface{}) {
-	ev := m.base(ts, "session.context", "session", schema.SeverityInfo, "Devin CLI context exposed to the model", m.fallbackModel())
+	ev := m.base(ts, "session.context", schema.SeverityInfo, "Devin CLI context exposed to the model", m.fallbackModel())
 	listing := devinSkillListing(content, skillsExt)
 	if len(listing.Entries) > 0 {
 		listing.Apply(&ev, asymptoteobserve.DefaultRawStringLimit)
@@ -213,7 +214,7 @@ func devinSkillListing(content string, skillsExt map[string]interface{}) asympto
 	var names []string
 	if rawSkills, ok := skillsExt["skills"].([]interface{}); ok {
 		for _, item := range rawSkills {
-			if name := strings.TrimSpace(stringValue(mapValue(item)["name"])); name != "" {
+			if name := strings.TrimSpace(jsonmap.String(jsonmap.Map(item)["name"])); name != "" {
 				names = append(names, name)
 			}
 		}
@@ -283,11 +284,11 @@ func acpContentBlockText(value interface{}) string {
 	}
 	var parts []string
 	for _, item := range blocks {
-		block := mapValue(item)
-		if stringValue(block["type"]) != "text" {
+		block := jsonmap.Map(item)
+		if jsonmap.String(block["type"]) != "text" {
 			continue
 		}
-		if t := stringValue(block["text"]); t != "" {
+		if t := jsonmap.String(block["text"]); t != "" {
 			parts = append(parts, t)
 		}
 	}
@@ -301,7 +302,7 @@ func stringSlice(value interface{}) []string {
 	}
 	out := make([]string, 0, len(list))
 	for _, item := range list {
-		if s := strings.TrimSpace(stringValue(item)); s != "" {
+		if s := strings.TrimSpace(jsonmap.String(item)); s != "" {
 			out = append(out, s)
 		}
 	}

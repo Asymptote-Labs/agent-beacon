@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverPrime reports whether Prime Agent (Prime Intellect) is present and whether Beacon is
@@ -17,7 +18,7 @@ import (
 // TypeScript extension API, so what Beacon installs is one extension file, and what this function
 // reports is the state of that file.
 func DiscoverPrime() Harness {
-	h := Harness{Name: "prime_agent", DisplayName: "Prime Agent", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessPrimeAgent, "plugin")
 	// The distributed command is `prime-agent`. `prime` is deliberately not probed for: it is an
 	// ordinary word that a coreutils-adjacent binary or a company-internal script could plausibly
 	// claim, and a false positive here reports a runtime the machine does not have.

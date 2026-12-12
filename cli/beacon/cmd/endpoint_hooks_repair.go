@@ -15,6 +15,7 @@ import (
 	"time"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/osuser"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
@@ -128,7 +129,7 @@ func repairHookTargetsForUser(info consoleUserInfo, logPath string, requestedTar
 
 func orderedRepairTargets(targetSet map[string]bool) []string {
 	targets := []string{}
-	for _, target := range repairTargetOrder() {
+	for _, target := range endpointhooks.TargetNames() {
 		if targetSet[target] {
 			targets = append(targets, target)
 		}
@@ -137,10 +138,7 @@ func orderedRepairTargets(targetSet map[string]bool) []string {
 }
 
 func installedHookTargetsForUser(homeDir, logPath string) ([]string, error) {
-	candidates, err := canonicalHookTargets(repairTargetOrder())
-	if err != nil {
-		return nil, err
-	}
+	candidates := endpointhooks.TargetNames()
 	return withUserHome(homeDir, func() ([]string, error) {
 		cfg := endpointconfig.Default(false, logPath)
 		statuses := hookStatusesWithConfig(candidates, cfg)
@@ -152,10 +150,6 @@ func installedHookTargetsForUser(homeDir, logPath string) ([]string, error) {
 		}
 		return targets, nil
 	})
-}
-
-func repairTargetOrder() []string {
-	return []string{"claude", "codex", "cursor", "vscode", "factory", "opencode", "kilo", "openhands", "kiro", "goose", "kimi", "cortex", "auggie", "vibe", "junie", "crush", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
 }
 
 // withUserHome runs fn as if it were executing inside another user's profile.

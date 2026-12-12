@@ -98,6 +98,43 @@ func ApprovalAction(decision string) string {
 	return "approval." + ApprovalOutcome(decision)
 }
 
+// ApprovalOutcomeOf is how the approval event records was decided, "" for an event that records no
+// approval: the one answer the dashboard's denied count, `beacon packages scan` and the trace
+// projection read, so a line no two of them read alike cannot exist.
+//
+//   - The decision word, where the table resolves it to an answer (allowed or denied): it is the
+//     runtime's own statement.
+//   - Otherwise the action: approval.allowed or approval.denied, which a writer derived from a
+//     decision (ApprovalAction) or a runtime named itself, and policy.blocked. A line whose word
+//     the table does not know but whose action says denied is denied.
+//   - Otherwise an enforcing policy's deny: the call did not run. A monitoring policy's deny
+//     blocked nothing.
+//   - Otherwise, for an event that is an approval at all (an approval block, an approval.* or
+//     policy.* action), a request. A policy block alone on another event is the policy's verdict
+//     on it, not an approval.
+func ApprovalOutcomeOf(event Event) string {
+	if event.Approval != nil {
+		if outcome := ApprovalOutcome(event.Approval.Decision); outcome != ApprovalOutcomeRequested {
+			return outcome
+		}
+	}
+	action := strings.ToLower(strings.TrimSpace(event.Event.Action))
+	switch action {
+	case "approval." + ApprovalOutcomeAllowed:
+		return ApprovalOutcomeAllowed
+	case "approval." + ApprovalOutcomeDenied, "policy.blocked":
+		return ApprovalOutcomeDenied
+	}
+	if event.Policy != nil && ApprovalOutcome(event.Policy.Decision) == ApprovalOutcomeDenied &&
+		strings.EqualFold(strings.TrimSpace(event.Policy.Enforcement), "enforce") {
+		return ApprovalOutcomeDenied
+	}
+	if event.Approval != nil || strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy.") {
+		return ApprovalOutcomeRequested
+	}
+	return ""
+}
+
 // ApprovalDecisionAliases returns every decision word that resolves to allowed or denied, keyed by
 // its lowercase spelling. It is a copy, for readers that cannot call ApprovalOutcome -- the Elastic
 // ingest pipeline and the approvals lens carry the table themselves -- so a test can hold their
