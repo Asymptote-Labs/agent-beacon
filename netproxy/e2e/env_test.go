@@ -57,6 +57,12 @@ func newEnv(t *testing.T, hosts ...string) *env {
 
 func newEnvWithTap(t *testing.T, tap proxy.Tap, hosts ...string) *env {
 	t.Helper()
+	return newEnvWithConfig(t, tap, nil, hosts...)
+}
+
+// newEnvWithConfig is newEnvWithTap with configure applied to the proxy's Config last.
+func newEnvWithConfig(t *testing.T, tap proxy.Tap, configure func(*proxy.Config), hosts ...string) *env {
+	t.Helper()
 	list, err := proxy.ParseHosts(hosts)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +85,7 @@ func newEnvWithTap(t *testing.T, tap proxy.Tap, hosts ...string) *env {
 	if testing.Verbose() {
 		logOut = os.Stderr
 	}
-	p, err := proxy.New(proxy.Config{
+	cfg := proxy.Config{
 		Hosts:         list,
 		CA:            proxyCA,
 		Tap:           tap,
@@ -94,7 +100,11 @@ func newEnvWithTap(t *testing.T, tap proxy.Tap, hosts ...string) *env {
 			return proxy.Peer{UID: e.uid, PID: 4242, Executable: e.app}
 		},
 		Logger: slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	})
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	p, err := proxy.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

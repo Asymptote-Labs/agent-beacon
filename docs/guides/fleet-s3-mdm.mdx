@@ -134,13 +134,15 @@ Both options end in the same place: the Beacon package, the AWS keys, three scri
   <Tab title="Admin helper (recommended)">
     The helper runs once on your workstation and makes all the Fleet changes for you. It checks your token's role before changing anything.
 
-    **Download it:**
+    **Download it** from a release tag, not `main`, so you run the helper that release shipped:
 
     ```bash
     curl -fsSL -o configure-beacon-macos-s3.sh \
-      https://raw.githubusercontent.com/asymptote-labs/agent-beacon/main/examples/fleet/configure-beacon-macos-s3.sh
+      https://raw.githubusercontent.com/asymptote-labs/agent-beacon/v1.4.1/examples/fleet/configure-beacon-macos-s3.sh
     chmod +x configure-beacon-macos-s3.sh
     ```
+
+    Read it before you run it: it changes your Fleet team with your API token.
 
     **Preview it.** This prints the plan and the scripts it would create, and makes no network calls:
 

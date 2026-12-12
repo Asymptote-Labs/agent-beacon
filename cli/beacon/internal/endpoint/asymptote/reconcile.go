@@ -293,6 +293,12 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 		result.Warning = fmt.Sprintf("kept the existing config: %v", err)
 		return result, nil
 	}
+	// Checked before the forwarder is stopped or its config rewritten, which WriteUnit would
+	// otherwise refuse only afterwards.
+	if err := service.CheckSystemProgram(opts.UserMode, vector.Path); err != nil {
+		result.Warning = fmt.Sprintf("kept the existing config: %v", err)
+		return result, nil
+	}
 	// The key stays the install's; this gives it the access the runtime log has now (install and
 	// repair may have switched the log between shared and restricted), and makes it again only if
 	// it is gone, without which the forwarder could not start at all.
