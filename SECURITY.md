@@ -77,7 +77,10 @@ turned off with a documented switch:
   Cloud in the install wizard): a Vector forwarder posts the local log over
   HTTPS with a per-device key kept in a `0600` secrets file outside Beacon
   configuration. Metadata-only mode removes prompts, responses, tool arguments
-  and results, command output, and diffs on the endpoint before upload.
+  and results, command output, and diffs on the endpoint before upload. It
+  keeps command lines and file paths (after local redaction), and a command
+  line can itself carry content: a here-document written to a file, an inline
+  script, or a prompt passed to another agent on its command line.
   Revoking the device stops ingestion. See
   [Beacon Cloud](https://docs.beacon.sh/log-forwarding/asymptote).
 - **Trace evaluation** (`beacon memory evaluations run`): described above.

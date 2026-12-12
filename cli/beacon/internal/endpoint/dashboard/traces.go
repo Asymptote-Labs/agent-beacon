@@ -58,6 +58,9 @@ type TraceQuery struct {
 	AroundEvent int
 	Before      int
 	After       int
+	// Set flags distinguish an explicitly requested zero from the default.
+	BeforeSet bool
+	AfterSet  bool
 }
 
 // traceAggregate is one projected trace as the JSONL scan answers from it: its finished summary
@@ -597,10 +600,10 @@ func traceShowRange(query TraceQuery, total int, numberAt func(int) int) (int, i
 // aroundContext is how many events --around-event shows on each side, 3 unless set.
 func aroundContext(query TraceQuery) (before, after int) {
 	before, after = query.Before, query.After
-	if before <= 0 {
+	if before < 0 || (before == 0 && !query.BeforeSet) {
 		before = 3
 	}
-	if after <= 0 {
+	if after < 0 || (after == 0 && !query.AfterSet) {
 		after = 3
 	}
 	return before, after
@@ -790,8 +793,12 @@ func ParseTraceQuery(r *http.Request, fallbackLimit int) TraceQuery {
 	query.Page, _ = strconv.Atoi(q.Get("page"))
 	query.Offset, _ = strconv.Atoi(q.Get("offset"))
 	query.AroundEvent, _ = strconv.Atoi(q.Get("around_event"))
-	query.Before, _ = strconv.Atoi(q.Get("before"))
-	query.After, _ = strconv.Atoi(q.Get("after"))
+	if before, err := strconv.Atoi(q.Get("before")); err == nil {
+		query.Before, query.BeforeSet = before, true
+	}
+	if after, err := strconv.Atoi(q.Get("after")); err == nil {
+		query.After, query.AfterSet = after, true
+	}
 	return query
 }
 
