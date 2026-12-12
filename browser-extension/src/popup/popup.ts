@@ -16,7 +16,10 @@ const enabled = $<HTMLInputElement>('enabled');
 const retention = $<HTMLSelectElement>('retention');
 const retry = $<HTMLButtonElement>('retry');
 const error = $('status-error');
-let busy = false;
+type PopupPatch = Partial<Pick<Settings, 'enabled' | 'retention'>>;
+let revision = 0;
+let pendingWrites = 0;
+let changeUnconfirmed = false;
 
 function renderStatus(status: Status): void {
   enabled.indeterminate = false;
@@ -36,35 +39,23 @@ function renderStatus(status: Status): void {
   $('managed').hidden = !unreadable && locked.size === 0;
 }
 
-async function update(patch?: Partial<Pick<Settings, 'enabled' | 'retention'>>): Promise<void> {
-  if (busy) return;
-  busy = true;
-  enabled.disabled = true;
-  retention.disabled = true;
+async function refresh(atRevision: number): Promise<void> {
   retry.disabled = true;
   error.textContent = '';
 
-  let changeUnconfirmed = false;
-  if (patch) {
-    try {
-      const reply = (await ext.runtime.sendMessage({ type: 'SET_SETTINGS', patch })) as
-        | { settings?: Settings; error?: string }
-        | undefined;
-      changeUnconfirmed = !reply?.settings || reply.error != null;
-    } catch {
-      changeUnconfirmed = true;
-    }
-  }
-
-  // Ask for the current state even if the write failed: an interrupted response
-  // is not proof that the change was never applied.
+  // Re-read even after a rejected write: a lost reply doesn't prove nothing was saved.
   try {
     const status = (await ext.runtime.sendMessage({ type: 'GET_STATUS' })) as Status | undefined;
+    if (atRevision !== revision) return;
     if (!status?.settings) throw new Error('Missing status');
     renderStatus(status);
     retry.hidden = true;
     if (changeUnconfirmed) error.textContent = 'Could not confirm the change. Showing the current settings.';
+    changeUnconfirmed = false;
   } catch {
+    if (atRevision !== revision) return;
+    enabled.disabled = true;
+    retention.disabled = true;
     enabled.indeterminate = true;
     retention.selectedIndex = -1;
     for (const id of ['endpoint', 'queue', 'active']) $(id).textContent = '…';
@@ -72,14 +63,34 @@ async function update(patch?: Partial<Pick<Settings, 'enabled' | 'retention'>>):
     retry.hidden = false;
     error.textContent = 'Could not load status. Try again.';
   } finally {
-    busy = false;
-    retry.disabled = false;
+    if (atRevision === revision) retry.disabled = false;
   }
 }
 
-enabled.addEventListener('change', () => void update({ enabled: enabled.checked }));
-retention.addEventListener('change', () => void update({ retention: retention.value as Settings['retention'] }));
-retry.addEventListener('click', () => void update());
+async function save(input: HTMLInputElement | HTMLSelectElement, patch: PopupPatch): Promise<void> {
+  if (input.disabled) return;
+  // The worker serializes writes. Keep the other setting editable, but wait for
+  // all outstanding writes before replacing the user's choices with server state.
+  input.disabled = true;
+  error.textContent = '';
+  revision++;
+  pendingWrites++;
+  try {
+    const reply = (await ext.runtime.sendMessage({ type: 'SET_SETTINGS', patch })) as
+      | { settings?: Settings; error?: string }
+      | undefined;
+    if (!reply?.settings || reply.error != null) changeUnconfirmed = true;
+  } catch {
+    changeUnconfirmed = true;
+  } finally {
+    pendingWrites--;
+    if (pendingWrites === 0) await refresh(revision);
+  }
+}
 
-void update();
+enabled.addEventListener('change', () => void save(enabled, { enabled: enabled.checked }));
+retention.addEventListener('change', () => void save(retention, { retention: retention.value as Settings['retention'] }));
+retry.addEventListener('click', () => void refresh(revision));
+
+void refresh(revision);
 mountPermissionBanner(ext, document);
