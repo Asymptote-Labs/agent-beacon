@@ -95,13 +95,14 @@ var telemetryStderrIsTerminal = func() bool { return isTerminal(os.Stderr) }
 
 // telemetryApplies keeps telemetry out of the commands that are not a person running Beacon:
 // shell completion, which runs on every Tab, and the entry points installed git hooks call on every
-// commit, which stay off the network like the runtime hooks.
+// commit and the SessionStart hook on every session, which stay off the network like the runtime
+// hooks.
 func telemetryApplies(cmd *cobra.Command) bool {
 	if strings.HasPrefix(cmd.Name(), "__") || cmd.Name() == "completion" {
 		return false
 	}
 	for c := cmd; c != nil; c = c.Parent() {
-		if c == gitHookCmd {
+		if c == gitHookCmd || c == memoryInjectRenderCmd {
 			return false
 		}
 	}
