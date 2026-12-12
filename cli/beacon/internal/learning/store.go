@@ -5,16 +5,19 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sqliteuri"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -22,7 +25,7 @@ import (
 
 const (
 	storeFile          = "memory.db"
-	storeSchemaVersion = 2
+	storeSchemaVersion = 3
 
 	// MatchAny ranks memory by terms found anywhere in its searchable fields. MatchAll preserves
 	// the legacy behavior in which every whitespace-delimited term must be a substring.
@@ -170,7 +173,7 @@ func (s *Store) openWrite() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;`); err != nil {
+	if err := useWAL(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -179,6 +182,30 @@ func (s *Store) openWrite() (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// walBusyWait is how long useWAL retries a switch to WAL that another connection holds up: the
+// busy timeout the store's connections wait for a lock.
+const walBusyWait = 5 * time.Second
+
+// useWAL puts the store in WAL mode. Switching a store an older beacon left in rollback mode
+// needs the database to itself, and SQLite answers SQLITE_BUSY at once rather than waiting on the
+// busy timeout when another connection has it open, as several first opens of that store at once
+// do. So a busy switch is retried until the busy timeout, and stops as soon as any connection has
+// made it. A store already in WAL mode answers at once.
+func useWAL(db *sql.DB) error {
+	deadline := time.Now().Add(walBusyWait)
+	for {
+		_, err := db.Exec(`PRAGMA journal_mode=WAL`)
+		if err == nil {
+			return nil
+		}
+		var sqliteErr *sqlite.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func ensureSchema(db *sql.DB) error {
@@ -242,10 +269,11 @@ func ensureSchemaTransaction(db schemaDB) error {
 			updated_at TEXT NOT NULL,
 			superseded_by TEXT,
 			retired_at TEXT,
-			memory_json TEXT NOT NULL
+			memory_json TEXT NOT NULL,
+			lineage_id TEXT,
+			version INTEGER NOT NULL DEFAULT 1
 		)`,
 		`CREATE INDEX IF NOT EXISTS memories_by_project_updated ON memories (project_id, updated_at DESC)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_candidate ON memories (candidate_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -257,6 +285,39 @@ func ensureSchemaTransaction(db schemaDB) error {
 	// migration (column added but version not recorded) can still complete safely.
 	if version < 2 {
 		if err := addColumnIfMissing(db, "memories", "retired_at", "TEXT"); err != nil {
+			return err
+		}
+	}
+	// Schema 3 added memory versions: lineage_id and version, which a store created before it
+	// lacks. An edited memory keeps its candidate, so a candidate now names one memory per version
+	// rather than one memory, and the unique index on candidate_id gives way to one on
+	// (candidate_id, version). A memory written before versions is version 1 of a lineage named
+	// by its own ID. Each step tolerates another process having done it already.
+	if version < 3 {
+		if err := addColumnIfMissing(db, "memories", "lineage_id", "TEXT"); err != nil {
+			return err
+		}
+		if err := addColumnIfMissing(db, "memories", "version", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+	}
+	// The backfill and the index drop run on every open, not only below schema 3: a schema-2 beacon
+	// that read the version before this upgrade recorded 3 can still create memories_by_candidate
+	// again, or insert a memory without a lineage, after these steps ran. Both are no-ops on a
+	// store that needs neither.
+	for _, stmt := range []string{
+		`UPDATE memories SET lineage_id = id WHERE lineage_id IS NULL OR lineage_id = ''`,
+		`DROP INDEX IF EXISTS memories_by_candidate`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_candidate_version ON memories (candidate_id, version)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS memories_by_lineage_version ON memories (lineage_id, version)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
 			return err
 		}
 	}
@@ -825,16 +886,17 @@ func putMemory(db recordDB, m asymptoteobserve.LearningMemoryV1) error {
 	if m.ID == "" {
 		m.ID = MemoryID(m)
 	}
+	lineageID, version := asymptoteobserve.LearningMemoryLineage(m)
 	data, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, retired_at, memory_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, retired_at, memory_json, lineage_id, version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET candidate_id = excluded.candidate_id, project_id = excluded.project_id,
 		kind = excluded.kind, title = excluded.title, updated_at = excluded.updated_at,
 		superseded_by = excluded.superseded_by, retired_at = excluded.retired_at, memory_json = excluded.memory_json`,
-		m.ID, m.CandidateID, m.Project.ID, m.Kind, m.Title, m.CreatedAt, m.UpdatedAt, m.SupersededBy, m.RetiredAt, string(data))
+		m.ID, m.CandidateID, m.Project.ID, m.Kind, m.Title, m.CreatedAt, m.UpdatedAt, m.SupersededBy, m.RetiredAt, string(data), lineageID, version)
 	return err
 }
 
@@ -1201,6 +1263,56 @@ func getMemory(db recordDB, id string) (asymptoteobserve.LearningMemoryV1, bool,
 	}
 	var value asymptoteobserve.LearningMemoryV1
 	return value, true, json.Unmarshal([]byte(raw), &value)
+}
+
+// MemoryHistory returns every version of the memory id belongs to, oldest first. id may name
+// any version. found is false when no memory has that ID.
+func (s *Store) MemoryHistory(id string) (versions []asymptoteobserve.LearningMemoryV1, found bool, err error) {
+	db, ok, err := s.readDB()
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	defer db.Close()
+	memory, ok, err := getMemory(db, id)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	// Readers never migrate the store: one an older beacon last wrote may lack the version
+	// columns, and then holds no edits, so the memory is its own history.
+	if versioned, err := hasColumn(db, "memories", "lineage_id"); err != nil || !versioned {
+		return []asymptoteobserve.LearningMemoryV1{memory}, true, err
+	}
+	lineageID, _ := asymptoteobserve.LearningMemoryLineage(memory)
+	// Version 1 of a lineage is named by the lineage's ID; an older beacon writing after the
+	// migration may have left its lineage_id empty until the next write backfills it.
+	rows, err := db.Query(`SELECT memory_json FROM memories WHERE lineage_id = ? OR id = ? ORDER BY version ASC, created_at ASC, id ASC`, lineageID, lineageID)
+	if err != nil {
+		return nil, true, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, true, err
+		}
+		var value asymptoteobserve.LearningMemoryV1
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			return nil, true, err
+		}
+		versions = append(versions, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, true, err
+	}
+	if len(versions) == 0 {
+		versions = []asymptoteobserve.LearningMemoryV1{memory}
+	}
+	return versions, true, nil
+}
+
+// MemoryVersionID names version n of a lineage. Version 1 keeps the ID approval gave it.
+func MemoryVersionID(lineageID string, version int) string {
+	return idFor("memory", lineageID, "version", strconv.Itoa(version))
 }
 
 func (s *Store) getJSON(query, id string, dest *string) (bool, error) {

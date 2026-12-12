@@ -72,7 +72,9 @@ type Delta struct {
 	// the user turns and tool results no earlier call of the scope carried, as a resumed or
 	// compacted conversation sends, and as a client writing earlier turns itself does, and the
 	// model turns the client sent among them. A user turn or tool result is recorded as the tail
-	// is; a model turn is recorded as input the client sent, never as the model's output.
+	// is; a model turn is recorded as input the client sent, never as the model's output. In a
+	// stateful request (llm.Request.Stateful) it is every message before the tail: the provider
+	// holds the earlier turns, so all of them are input the client sent now.
 	History []llm.Message
 	// HistoryAssistant counts the model turns in History: turns the client sent as the model's,
 	// after user turns or results the scope never recorded, or anywhere in a history that matched
@@ -246,6 +248,9 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		for _, h := range hc.heads[:hc.n] {
 			entries = append(entries, store.Entry{Key: chainKey(h.stable), Value: seenValue, TTL: in.ttl})
 		}
+	}
+	if r.Stateful() {
+		statefulHistory(in.protocol, r, start, &d, &errs)
 	}
 	if len(entries) == 0 && region < 0 {
 		return d, cl, errors.Join(errs...)
@@ -481,4 +486,37 @@ func callScope(c *gateway.Client) string {
 		d.field(c.Address)
 	}
 	return d.hex()
+}
+
+// statefulHistory adds to d the messages of a stateful request (Request.Stateful) before its
+// tail. The provider holds the conversation's earlier turns, so every item the request carries
+// is input the client sent now, wherever it put its last model turn: a user turn or tool result
+// before that turn is recorded as the tail is, and the model turn itself, which the provider
+// never wrote, as input the client sent (Delta.HistoryAssistant). Recording only the tail, as it
+// once was, let a client place an instruction before a model turn it wrote and leave no trace.
+// Nothing is marked in the store: such a request is never a retry, and nothing of it is resent.
+func statefulHistory(p llm.Protocol, r *llm.Request, start int, d *Delta, errs *[]error) {
+	for i := range start {
+		if r.Messages[i].Elided {
+			if err := codec.Expand(p, r, 0); err != nil {
+				d.undecodedErr = err
+				*errs = append(*errs, fmt.Errorf("stateful input: %w", err))
+			}
+			break
+		}
+	}
+	for i := range start {
+		switch m := &r.Messages[i]; {
+		case m.Role == llm.RoleSystem:
+		case m.Elided:
+			if !sameElided(r.Messages, 0, i) {
+				d.undecoded++
+			}
+		case m.Role == llm.RoleAssistant:
+			d.HistoryAssistant++
+			d.History = append(d.History, *m)
+		default:
+			d.History = append(d.History, *m)
+		}
+	}
 }

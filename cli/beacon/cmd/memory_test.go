@@ -1008,6 +1008,8 @@ func resetMemoryOpts(t *testing.T) {
 		applies      string
 		tags         []string
 		yes          bool
+		history      bool
+		updates      string
 	}{userMode: true, limit: 25, page: 1, match: learning.MatchAny, costPerTrace: learning.DefaultCostPerTrace}
 	t.Cleanup(func() { memoryOpts = previous })
 }
@@ -1576,4 +1578,172 @@ func testMemoryListJSONIsAnEmptyArray(t *testing.T, run func(*cobra.Command, []s
 	}
 	memoryOpts.query = "no record mentions this"
 	list("existing store, no match")
+}
+
+func TestMemoryEditThenShowHistory(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := memoryStore().PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID: "memory_old", CandidateID: "candidate_old", Project: project,
+		Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Old lesson", Body: "old",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	memoryOpts.title = "Sharper lesson"
+	memoryOpts.reason = "clearer title"
+	memoryOpts.yes = true
+	var editOut bytes.Buffer
+	editCmd := &cobra.Command{}
+	editCmd.SetOut(&editOut)
+	if err := runMemoryEdit(editCmd, []string{"memory_old"}); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	latestID := learning.MemoryVersionID("memory_old", 2)
+	if want := "Edited memory_old as version 2: " + latestID + "\n"; editOut.String() != want {
+		t.Fatalf("edit output = %q, want %q", editOut.String(), want)
+	}
+
+	// The old ID now names the latest version, and the latest shows as usual.
+	memoryOpts.title, memoryOpts.reason = "", ""
+	if err := runMemoryShow(&cobra.Command{}, []string{"memory_old"}); err == nil || !strings.Contains(err.Error(), latestID) {
+		t.Fatalf("show of the old version: %v", err)
+	}
+	var showOut bytes.Buffer
+	showCmd := &cobra.Command{}
+	showCmd.SetOut(&showOut)
+	if err := runMemoryShow(showCmd, []string{latestID}); err != nil || !strings.Contains(showOut.String(), "Sharper lesson") {
+		t.Fatalf("show latest: %v %q", err, showOut.String())
+	}
+
+	// --history works from either version.
+	memoryOpts.history = true
+	for _, id := range []string{"memory_old", latestID} {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryShow(cmd, []string{id}); err != nil {
+			t.Fatalf("show --history %s: %v", id, err)
+		}
+		text := out.String()
+		for _, want := range []string{"Lineage memory_old", "v1\tmemory_old", "superseded by " + latestID, "Old lesson", "v2\t" + latestID, "latest", "Sharper lesson", "Reason clearer title"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("show --history %s output lacks %q:\n%s", id, want, text)
+			}
+		}
+	}
+	memoryOpts.jsonOutput = true
+	var jsonOut bytes.Buffer
+	jsonCmd := &cobra.Command{}
+	jsonCmd.SetOut(&jsonOut)
+	if err := runMemoryShow(jsonCmd, []string{"memory_old"}); err != nil {
+		t.Fatal(err)
+	}
+	var history memoryHistoryResult
+	if err := json.Unmarshal(jsonOut.Bytes(), &history); err != nil {
+		t.Fatal(err)
+	}
+	if history.LineageID != "memory_old" || history.LatestID != latestID || len(history.Versions) != 2 {
+		t.Fatalf("history JSON = %#v", history)
+	}
+}
+
+func TestMemoryEditTakesTheStoreAndEditFlags(t *testing.T) {
+	for _, name := range []string{"user", "system", "log-path", "json", "project", "title", "body", "body-file", "applicability", "kind", "tag", "reason"} {
+		if memoryEditCmd.Flags().Lookup(name) == nil {
+			t.Errorf("memory edit has no --%s flag", name)
+		}
+	}
+	if memoryShowCmd.Flags().Lookup("history") == nil {
+		t.Error("memory show has no --history flag")
+	}
+}
+
+func TestMemoryCandidatesFlagLikelyUpdatesAndApproveAsUpdate(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memoryStore()
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID: "memory_old", CandidateID: "candidate_old", Project: project,
+		Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Rebuild the hooks binary before running cmd tests",
+		Body: "The cmd tests install hooks, so run make build-hooks-current first.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	candidate := asymptoteobserve.LearningCandidateV1{
+		SchemaVersion: asymptoteobserve.LearningSchemaVersion,
+		ID:            "candidate_new",
+		State:         asymptoteobserve.LearningCandidateStateCandidate,
+		Kind:          asymptoteobserve.LearningMemoryKindGotcha,
+		Title:         "Rebuild the hooks binary before running the cmd tests",
+		Body:          "Run make build-hooks-current before go test ./cmd, which installs hooks.",
+		Project:       project,
+		Evidence:      []asymptoteobserve.LearningEvidenceV1{{TraceID: "trace-new"}},
+	}
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+
+	var listOut bytes.Buffer
+	listCmd := &cobra.Command{}
+	listCmd.SetOut(&listOut)
+	if err := runMemoryCandidatesList(listCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	wantHint := "  likely update of memory_old (similar title): beacon memory candidates approve candidate_new --updates memory_old --log-path " + shellQuote(logPath)
+	if !strings.Contains(listOut.String(), wantHint+"\n") {
+		t.Fatalf("list output lacks %q:\n%s", wantHint, listOut.String())
+	}
+	memoryOpts.jsonOutput = true
+	var showOut bytes.Buffer
+	showCmd := &cobra.Command{}
+	showCmd.SetOut(&showOut)
+	if err := runMemoryCandidatesShow(showCmd, []string{"candidate_new"}); err != nil {
+		t.Fatal(err)
+	}
+	var shown learning.FlaggedCandidate
+	if err := json.Unmarshal(showOut.Bytes(), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if shown.ID != "candidate_new" || len(shown.LikelyUpdates) != 1 || shown.LikelyUpdates[0].MemoryID != "memory_old" {
+		t.Fatalf("show JSON = %#v", shown)
+	}
+
+	memoryOpts.jsonOutput = false
+	memoryOpts.updates = "memory_old"
+	memoryOpts.yes = true
+	var approveOut bytes.Buffer
+	approveCmd := &cobra.Command{}
+	approveCmd.SetOut(&approveOut)
+	if err := runMemoryCandidatesApprove(approveCmd, []string{"candidate_new"}); err != nil {
+		t.Fatalf("approve --updates: %v", err)
+	}
+	latestID := learning.MemoryVersionID("memory_old", 2)
+	if want := "Approved candidate_new as version 2 of memory_old: " + latestID + "\n"; approveOut.String() != want {
+		t.Fatalf("approve output = %q, want %q", approveOut.String(), want)
+	}
+	memories, err := store.ListMemories(learning.Query{ProjectID: project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(memories) != 1 || memories[0].ID != latestID || memories[0].CandidateID != "candidate_new" {
+		t.Fatalf("memories after approve --updates = %#v", memories)
+	}
+	if memoryCandidatesApproveCmd.Flags().Lookup("updates") == nil {
+		t.Fatal("candidates approve has no --updates flag")
+	}
 }

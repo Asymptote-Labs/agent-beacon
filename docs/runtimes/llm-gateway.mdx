@@ -267,6 +267,13 @@ history is recorded with the call's target, as any result is. Metadata-only rete
 turn's text and calls, as it does a prompt's. A model turn that follows history the caller's
 earlier calls carried is taken to be the reply those calls recorded, and is not recorded again.
 
+An OpenAI Responses request that continues provider-side state (`previous_response_id` or
+`conversation`) carries only input the client sends now, since the provider holds the earlier
+turns. Every item of it is recorded: the user turns and tool results after its last model turn as
+usual, and any user turn, tool result or model turn before that turn as above, with
+`raw["gateway.history"]` `unverified` and one `gateway.history_unverified` event, as the client,
+not the provider, wrote them.
+
 ### Calls that go through unrecorded
 
 A call the gateway lets through without analyzing its content writes one

@@ -295,8 +295,31 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 	if candidate.Project.ID != replacement.Project.ID {
 		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("replacement memory belongs to a different project")
 	}
-	if candidate.MemoryID != "" && replacement.ID == candidate.MemoryID {
-		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("a memory cannot supersede itself")
+	// An approved candidate's memory may have been edited or updated since: its MemoryID names the
+	// version it was approved as, and the lesson now in use is the latest version of that lineage.
+	// Supersede that one, so the lesson leaves list, search and MCP and the earlier versions keep
+	// their links, and refuse a replacement from the same lineage, which is the lesson itself.
+	var current asymptoteobserve.LearningMemoryV1
+	hasMemory := false
+	if candidate.MemoryID != "" {
+		memory, ok, err := getMemory(tx, candidate.MemoryID)
+		if err != nil {
+			return asymptoteobserve.LearningCandidateV1{}, err
+		}
+		if ok {
+			latest, found, err := latestInLineage(func(id string) (asymptoteobserve.LearningMemoryV1, bool, error) { return getMemory(tx, id) }, memory)
+			if err != nil {
+				return asymptoteobserve.LearningCandidateV1{}, err
+			}
+			if !found {
+				latest = memory
+			}
+			current, hasMemory = latest, true
+			lineageID, _ := asymptoteobserve.LearningMemoryLineage(memory)
+			if replacementLineage, _ := asymptoteobserve.LearningMemoryLineage(replacement); replacementLineage == lineageID {
+				return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("a memory cannot supersede itself: %s is a version of %s", replacement.ID, lineageID)
+			}
+		}
 	}
 	now := nowString()
 	candidate.State = asymptoteobserve.LearningCandidateStateSuperseded
@@ -306,17 +329,11 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 	if err := putCandidate(tx, candidate); err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, err
 	}
-	if candidate.MemoryID != "" {
-		memory, ok, err := getMemory(tx, candidate.MemoryID)
-		if err != nil {
+	if hasMemory {
+		current.SupersededBy = replacement.ID
+		current.UpdatedAt = now
+		if err := putMemory(tx, current); err != nil {
 			return asymptoteobserve.LearningCandidateV1{}, err
-		}
-		if ok {
-			memory.SupersededBy = replacement.ID
-			memory.UpdatedAt = now
-			if err := putMemory(tx, memory); err != nil {
-				return asymptoteobserve.LearningCandidateV1{}, err
-			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -347,6 +364,15 @@ func RetireMemory(store *Store, id, reason string) (asymptoteobserve.LearningMem
 	if !ok {
 		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory not found: %s", id)
 	}
+	// An earlier version of an edited memory is not the lesson in use: retiring it would leave the
+	// latest version active. Refuse it and name the latest, as an edit does.
+	latest, found, err := latestInLineage(func(id string) (asymptoteobserve.LearningMemoryV1, bool, error) { return getMemory(tx, id) }, memory)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if found && latest.ID != memory.ID {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was superseded by version %d, %s: retire the latest version instead", memory.ID, latest.Version, latest.ID)
+	}
 	now := nowString()
 	if memory.RetiredAt == "" {
 		memory.RetiredAt = now
@@ -360,6 +386,90 @@ func RetireMemory(store *Store, id, reason string) (asymptoteobserve.LearningMem
 		return asymptoteobserve.LearningMemoryV1{}, err
 	}
 	return memory, nil
+}
+
+// EditMemory writes the next version of an approved memory: a copy of the latest version with
+// edits applied (empty fields keep the current value, and tags replace the current tags when any
+// are given), the same lineage and candidate, and the version number after it. The edited version
+// is marked superseded by the new one, so list, search, MCP and skills see only the latest, and
+// every earlier version is kept for beacon memory show --history. Only the latest version of a
+// memory that is not retired can be edited, and an edit that changes nothing is refused.
+func EditMemory(store *Store, id, reason string, edits ApprovalEdits) (asymptoteobserve.LearningMemoryV1, error) {
+	kind := strings.TrimSpace(edits.Kind)
+	if kind != "" && !ValidMemoryKind(kind) {
+		return asymptoteobserve.LearningMemoryV1{}, unknownMemoryKind(kind)
+	}
+	db, err := store.db()
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	defer tx.Rollback()
+	current, ok, err := getMemory(tx, id)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if !ok {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory not found: %s", id)
+	}
+	if current.SupersededBy != "" {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was superseded by %s: edit the latest version instead", current.ID, current.SupersededBy)
+	}
+	if current.RetiredAt != "" {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory %s was retired and cannot be edited", current.ID)
+	}
+	lineageID, version := asymptoteobserve.LearningMemoryLineage(current)
+	now := nowString()
+	next := current
+	next.Kind = asymptoteobserve.FirstNonEmpty(kind, current.Kind)
+	next.Title = asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Title), current.Title)
+	next.Body = asymptoteobserve.FirstNonEmpty(edits.Body, current.Body)
+	next.Applicability = asymptoteobserve.FirstNonEmpty(edits.Applicability, current.Applicability)
+	next.Tags = approvedTags(edits.Tags, current.Tags)
+	next.Evidence = append([]asymptoteobserve.LearningEvidenceV1(nil), current.Evidence...)
+	if !memoryContentChanged(current, next) {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("the edit does not change memory %s", current.ID)
+	}
+	next.LineageID = lineageID
+	next.Version = version + 1
+	next.PreviousVersionID = current.ID
+	next.EditReason = strings.TrimSpace(reason)
+	next.ID = MemoryVersionID(lineageID, next.Version)
+	next.SupersededBy = ""
+	next.CreatedAt = now
+	next.UpdatedAt = now
+	current.LineageID, current.Version = lineageID, version
+	current.SupersededBy = next.ID
+	if err := putMemory(tx, current); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if err := putMemory(tx, next); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	return next, nil
+}
+
+// memoryContentChanged reports whether b differs from a in anything a reader of the memory sees.
+func memoryContentChanged(a, b asymptoteobserve.LearningMemoryV1) bool {
+	if a.Kind != b.Kind || a.Title != b.Title || a.Body != b.Body || a.Applicability != b.Applicability {
+		return true
+	}
+	if len(a.Tags) != len(b.Tags) {
+		return true
+	}
+	for i := range a.Tags {
+		if a.Tags[i] != b.Tags[i] {
+			return true
+		}
+	}
+	return false
 }
 
 func candidateKind(eval asymptoteobserve.LearningEvaluationV1) string {

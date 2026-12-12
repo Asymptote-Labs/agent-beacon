@@ -197,6 +197,29 @@ func TestCandidatesFromFindingsScopesToolCallIDsToSessions(t *testing.T) {
 	}
 }
 
+func TestCandidatesFromFindingsKeepsDenialsOfAReusedIDApartByUID(t *testing.T) {
+	// Oh My Pi issues one call id again for a later call and names each call and approval by a uid
+	// of its own, so two denials under one id are two attempts.
+	denial := func(eventID, uid, command string) asymptoteobserve.Event {
+		event := findingTestEvent("one", eventID)
+		event.Harness = asymptoteobserve.HarnessInfo{Name: "omp"}
+		event.Event.Action = "approval.denied"
+		event.Tool = &asymptoteobserve.ToolInfo{Name: "bash"}
+		event.Command = &asymptoteobserve.CommandInfo{Command: command}
+		event.GenAI = &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: "call-1", UID: uid}}}
+		return event
+	}
+	candidates, counts := CandidatesFromFindings(findingTestProject(), nil, findingDenialPhases(denial("one", "uid-1", "rm -rf build"), denial("two", "uid-2", "curl example.com")))
+	if counts.Denials != 2 || len(candidates) != 2 {
+		t.Fatalf("candidates = %#v counts = %#v", candidates, counts)
+	}
+	for _, candidate := range candidates {
+		if !strings.Contains(candidate.Body, "denied 1 attempt") || len(candidate.Evidence) != 1 || len(candidate.Evidence[0].EventIDs) != 1 {
+			t.Fatalf("candidate = %#v", candidate)
+		}
+	}
+}
+
 func TestCandidatesFromFindingsFallsBackToActionIDForDenialDedup(t *testing.T) {
 	one := findingTestEvent("one", "one")
 	one.Event.Action = "approval.denied"
@@ -233,9 +256,5 @@ func findingTestEvent(session, eventID string) asymptoteobserve.Event {
 }
 
 func findingDenialPhases(events ...asymptoteobserve.Event) []asymptoteobserve.PhaseView {
-	phases := make([]asymptoteobserve.PhaseView, len(events))
-	for i, event := range events {
-		phases[i] = asymptoteobserve.PhaseView{Event: event, Call: 1}
-	}
-	return phases
+	return asymptoteobserve.ProjectPhases(events)
 }

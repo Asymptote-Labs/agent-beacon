@@ -110,6 +110,9 @@ var capabilitySettings = map[string]map[string]bool{
 	),
 	// CommandOutputPlan changes which file excerpt_plan names, and renders nothing of its own.
 	"CommandOutputPlan": setOf(),
+	"PrivacyStringLimit": setOf(
+		"processors.beacon_privacy/splunk_hec.string_limit",
+	),
 }
 
 func setOf(paths ...string) map[string]bool {
