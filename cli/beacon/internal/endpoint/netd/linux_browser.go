@@ -87,15 +87,30 @@ func (p *linuxPlatform) preflight() error {
 	if err != nil {
 		return fmt.Errorf("checking %s version: %w", p.name, err)
 	}
-	version, ok := strings.CutPrefix(strings.TrimSpace(out), "Google Chrome ")
-	if !ok {
-		version, _ = strings.CutPrefix(strings.TrimSpace(out), "Chromium ")
-	}
-	major, _, _ := strings.Cut(version, ".")
-	if n, err := strconv.Atoi(major); err != nil || n < 132 {
+	if browserMajor(out) < 132 {
 		return errors.New(p.text().noTargets)
 	}
 	return p.conflicts()
+}
+
+// browserMajor reads the major version from --version output. The output is combined
+// with stderr, where Chrome may log warnings first, so the version can be on any line.
+func browserMajor(out string) int {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		version, ok := strings.CutPrefix(line, "Google Chrome ")
+		if !ok {
+			version, ok = strings.CutPrefix(line, "Chromium ")
+		}
+		if !ok {
+			continue
+		}
+		major, _, _ := strings.Cut(version, ".")
+		if n, err := strconv.Atoi(major); err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 func (p *linuxPlatform) conflicts() error {

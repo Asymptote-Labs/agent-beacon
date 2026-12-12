@@ -166,3 +166,17 @@ func TestLinuxBrowserPrerequisites(t *testing.T) {
 		t.Fatal("enabled without a browser")
 	}
 }
+
+func TestBrowserMajorSkipsLoggedWarnings(t *testing.T) {
+	for out, want := range map[string]int{
+		"Google Chrome 145.1.2.3":                        145,
+		"Chromium 132.0.6834.110 built on Debian 12.9\n": 132,
+		"[1212/185531.732572:WARNING:chrome/app/chrome_main_linux.cc:84] Read channel stable from /opt/google/chrome/CHROME_VERSION_EXTRA\nGoogle Chrome 158.0.8127.88 \n": 158,
+		"":                   0,
+		"Google Chrome beta": 0,
+	} {
+		if got := browserMajor(out); got != want {
+			t.Errorf("browserMajor(%q) = %d, want %d", out, got, want)
+		}
+	}
+}
