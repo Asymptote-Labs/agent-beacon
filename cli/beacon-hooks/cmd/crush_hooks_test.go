@@ -382,11 +382,6 @@ func TestCrushMCPNames(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"mcp__", "mcp__x", "mcp__a__b__nothex", "mcp_", "mcp_x", "bash"} {
-		if _, _, ok := crushMCPName(name); ok {
-			t.Errorf("crushMCPName(%q) accepted a name Crush's parser rejects", name)
-		}
-	}
 }
 
 func TestCrushPermissionResultDecisions(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/clinesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/crushsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/cursorsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/devinsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/dshsession"
@@ -170,6 +171,10 @@ var endpointBackfillRunners = func() []endpointBackfillRunner {
 		}},
 		{Harness: asymptoteobserve.HarnessAntigravityCLI, Name: "Antigravity CLI", Sync: "beacon endpoint antigravity sync", State: func(m bool) []string { return []string{antigravitysession.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := antigravitysession.CollectOnce(antigravitysession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: antigravitysession.CursorFile.Resolve("", r.UserMode), Since: r.Since, Budget: r.Budget}, LiveCoverage: endpointAntigravityLiveCoverage(r.LogPath)})
+			return s.EventsEmitted, err
+		}, SQLite: true},
+		{Harness: asymptoteobserve.HarnessCrush, Name: "Crush", Sync: "beacon endpoint crush sync", State: func(m bool) []string { return []string{resolveCrushStatePath("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+			s, err := crushsession.CollectOnce(crushsession.CollectOptions{Options: sessionsync.Options{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveCrushStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget}, LiveCoverage: endpointCrushLiveCoverage(r.LogPath)})
 			return s.EventsEmitted, err
 		}, SQLite: true},
 		{Harness: asymptoteobserve.HarnessHarness2, Name: "Harness²", Sync: "beacon endpoint harness2 sync", State: func(m bool) []string { return []string{harness2session.CursorFile.Resolve("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
