@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -15,7 +16,8 @@ import (
 	"time"
 	"unicode"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sqliteuri"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -171,7 +173,7 @@ func (s *Store) openWrite() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;`); err != nil {
+	if err := useWAL(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -180,6 +182,30 @@ func (s *Store) openWrite() (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// walBusyWait is how long useWAL retries a switch to WAL that another connection holds up: the
+// busy timeout the store's connections wait for a lock.
+const walBusyWait = 5 * time.Second
+
+// useWAL puts the store in WAL mode. Switching a store an older beacon left in rollback mode
+// needs the database to itself, and SQLite answers SQLITE_BUSY at once rather than waiting on the
+// busy timeout when another connection has it open, as several first opens of that store at once
+// do. So a busy switch is retried until the busy timeout, and stops as soon as any connection has
+// made it. A store already in WAL mode answers at once.
+func useWAL(db *sql.DB) error {
+	deadline := time.Now().Add(walBusyWait)
+	for {
+		_, err := db.Exec(`PRAGMA journal_mode=WAL`)
+		if err == nil {
+			return nil
+		}
+		var sqliteErr *sqlite.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func ensureSchema(db *sql.DB) error {
