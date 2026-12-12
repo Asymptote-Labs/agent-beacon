@@ -27,7 +27,7 @@ jobs:
   release-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-go
@@ -46,7 +46,7 @@ jobs:
           # collector on every push to main, and never writes to it, even when dispatched on main.
           # If that job stops building the collector, this one still works, only colder.
           cache-job: linux-package-smoke
-      - uses: goreleaser/goreleaser-action@v7
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           # Keep formulas working until we intentionally migrate the tap to casks.
           version: "v2.13.3"

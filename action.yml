@@ -65,7 +65,12 @@ inputs:
     required: false
     default: ""
   upload-artifact:
-    description: "Upload the runtime JSONL log as the universal workflow artifact."
+    description: >-
+      Upload the runtime JSONL log as the universal workflow artifact. The log
+      holds the agent's prompts, replies, commands and their output, after
+      redaction, and anyone who can read the repository's Actions can download
+      it (in a public repository, any signed-in GitHub user). Set 'false' to
+      keep it off the run and use 'upload' or 'forward' instead.
     required: false
     default: "true"
   artifact-name:
@@ -279,7 +284,7 @@ runs:
 
     - name: Upload Beacon telemetry
       if: ${{ always() && inputs.upload-artifact == 'true' && inputs.mode != 'start' }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ steps.paths.outputs.log-path }}
