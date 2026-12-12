@@ -147,3 +147,27 @@ func TestLinkToAProgramAnotherAccountOwnsIsRefused(t *testing.T) {
 	}
 	wantUnsafe(t, relLink, userDir)
 }
+
+// In a sticky directory every account can create an entry and replace its own, so what lies there
+// must already exist and be root's: a missing tail could be anyone's, and so could a link.
+func TestStickyDirectoryTrustsOnlyRootsEntries(t *testing.T) {
+	requireRoot(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	wantUnsafe(t, filepath.Join(dir, "missing", "beacon"), dir)
+
+	_, safe := writeProgram(t)
+	link := filepath.Join(dir, "beacon")
+	if err := os.Symlink(safe, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(link); err != nil {
+		t.Fatalf("root's link in a sticky directory: %v", err)
+	}
+	if err := os.Lchown(link, 4242, 4242); err != nil {
+		t.Fatal(err)
+	}
+	wantUnsafe(t, link, link)
+}

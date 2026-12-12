@@ -34,10 +34,11 @@ func (e *UnsafeError) Error() string {
 
 // Check returns an *UnsafeError when program, or any directory on the way to it, symbolic links
 // followed, is owned by an account other than root or writable by one: by its group other than
-// root's group, or by everyone (a world-writable directory with the sticky bit, such as /tmp, is
-// allowed when root owns it, since only an entry's owner can replace the entry). A path that does
-// not exist yet is checked as far as it exists: whoever could create the rest would need to write
-// the deepest directory that does. On Windows it always returns nil: system services there run
+// root's group, or by everyone. A world-writable directory with the sticky bit, such as /tmp, is
+// allowed when root owns it, since only an entry's owner can replace the entry, but then the entry
+// on the way must exist and be root's, a symbolic link included. A path that does not exist yet is
+// checked as far as it exists: whoever could create the rest would need to write the deepest
+// directory that does, so that directory must not be one every account can write. On Windows it always returns nil: system services there run
 // what the MSI installed under Program Files, which only administrators can write.
 //
 // A bare name with no directory is not checked: the service manager looks it up on its own PATH,
