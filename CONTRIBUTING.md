@@ -120,6 +120,12 @@ Install Go 1.27 or newer. The repository has separate Go modules for the CLI,
 hook adapter, and Collector exporter, so run Go commands from the module you are
 working in.
 
+Each module's `go.mod` pins the exact Go release with a `toolchain` line
+(currently `go1.27.5`). With the default `GOTOOLCHAIN=auto`, the `go` command
+downloads that release on first use, so local builds and CI use the same
+standard library. Bump the line in every module together when a Go security
+release comes out.
+
 Optional tools are only needed for specific workflows:
 
 - `golangci-lint` for `make lint` in `cli/beacon`.

@@ -2,7 +2,7 @@ module github.com/asymptote-labs/agent-beacon/cli/beacon
 
 go 1.27.0
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
