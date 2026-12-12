@@ -147,6 +147,85 @@ func TestMCPMemoryToolsSearchGetAndContext(t *testing.T) {
 	}
 }
 
+func TestGetMemoryContextRanksAFullTaskSentenceAndExcludesSuperseded(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	project := asymptoteobserve.LearningProjectV1{ID: "project-1"}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{
+			ID: "memory-relevant", CandidateID: "candidate-relevant", Project: project,
+			Kind:  asymptoteobserve.LearningMemoryKindDebuggingPattern,
+			Title: "Fix the flaky dashboard e2e test", Body: "Stabilize the dashboard fixture before rerunning the e2e test.",
+		},
+		{
+			ID: "memory-weak", CandidateID: "candidate-weak", Project: project,
+			Kind:  asymptoteobserve.LearningMemoryKindConvention,
+			Title: "Dashboard colors", Body: "Keep dashboard colors consistent.",
+		},
+		{
+			ID: "memory-superseded", CandidateID: "candidate-superseded", Project: project,
+			Kind:  asymptoteobserve.LearningMemoryKindDebuggingPattern,
+			Title: "Fix the flaky dashboard e2e test", Body: "Obsolete advice for the flaky dashboard e2e test.",
+			SupersededBy: "memory-relevant",
+		},
+	} {
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := New(Options{LogPath: logPath}).callTool(t.Context(), callToolParams{
+		Name: "get_memory_context",
+		Arguments: map[string]interface{}{
+			"project_id": "project-1",
+			"task":       "fix the flaky dashboard e2e test",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := result.Content[0].Text
+	relevant, weak := strings.Index(text, "memory-relevant"), strings.Index(text, "memory-weak")
+	if relevant < 0 || weak < 0 || relevant > weak {
+		t.Fatalf("context is not relevance ordered: %s", text)
+	}
+	if strings.Contains(text, "memory-superseded") {
+		t.Fatalf("context includes superseded memory: %s", text)
+	}
+}
+
+func TestMemoryToolsExposeMatchAndTreatZeroByteStoreAsEmpty(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := learning.PathForRuntimeLog(logPath)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := New(Options{LogPath: logPath})
+	for _, name := range []string{"search_memory", "get_memory_context"} {
+		properties := server.tools[name].InputSchema["properties"].(map[string]interface{})
+		if _, ok := properties["match"]; !ok {
+			t.Fatalf("%s schema has no match property: %#v", name, properties)
+		}
+		result, err := server.callTool(t.Context(), callToolParams{Name: name, Arguments: map[string]interface{}{
+			"project_id": "project", "q": "dashboard", "match": "all",
+		}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(result.Content[0].Text, `"returned":0`) {
+			t.Fatalf("%s result = %s", name, result.Content[0].Text)
+		}
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != 0 {
+		t.Fatalf("MCP reads changed zero-byte store: size=%d err=%v", info.Size(), err)
+	}
+}
+
 // get_memory must not return a memory from another project (#1669). Two projects in one store:
 // project A's memory is visible to A but looks like "not found" to project B.
 func TestGetMemoryIsProjectScoped(t *testing.T) {
@@ -366,5 +445,49 @@ func testEvent(ts, harness, action, category string) schema.Event {
 		Endpoint:      schema.EndpointInfo{OS: "darwin"},
 		Harness:       schema.HarnessInfo{Name: harness},
 		Message:       action,
+	}
+}
+
+// After an edit the MCP memory tools see only the latest version: search and context return it,
+// and get_memory answers the earlier version as not found, as it does a superseded memory (#1672).
+func TestMCPMemoryToolsReturnOnlyTheLatestVersion(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID:          "memory-v1",
+		CandidateID: "candidate-1",
+		Kind:        asymptoteobserve.LearningMemoryKindDebuggingPattern,
+		Title:       "Retry package smoke after a transient failure",
+		Body:        "If package smoke fails with ECONNRESET, rerun once.",
+		Project:     asymptoteobserve.LearningProjectV1{ID: "project-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := learning.EditMemory(store, "memory-v1", "", learning.ApprovalEdits{Body: "If package smoke fails with ECONNRESET, rerun once and check the proxy."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(Options{LogPath: logPath})
+	search, err := server.callTool(t.Context(), callToolParams{Name: "search_memory", Arguments: map[string]interface{}{"project_id": "project-1", "q": "ECONNRESET"}})
+	if err != nil || search.IsError {
+		t.Fatalf("search_memory: %#v, %v", search, err)
+	}
+	if text := search.Content[0].Text; !strings.Contains(text, latest.ID) || strings.Contains(text, `"memory-v1"`) {
+		t.Fatalf("search_memory returned other than the latest version: %s", text)
+	}
+	context, err := server.callTool(t.Context(), callToolParams{Name: "get_memory_context", Arguments: map[string]interface{}{"project_id": "project-1", "task": "package smoke ECONNRESET"}})
+	if err != nil || context.IsError || !strings.Contains(context.Content[0].Text, "check the proxy") {
+		t.Fatalf("get_memory_context: %#v, %v", context, err)
+	}
+	old, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-v1", "project_id": "project-1"}})
+	if err != nil || !old.IsError || !strings.Contains(old.Content[0].Text, "memory not found") {
+		t.Fatalf("get_memory of the earlier version = %#v, %v; want memory not found", old, err)
+	}
+	got, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": latest.ID, "project_id": "project-1"}})
+	if err != nil || got.IsError || !strings.Contains(got.Content[0].Text, "check the proxy") {
+		t.Fatalf("get_memory of the latest version = %#v, %v", got, err)
 	}
 }
