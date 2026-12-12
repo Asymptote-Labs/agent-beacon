@@ -220,6 +220,14 @@ Install with system paths for a root-managed package or MDM deployment:
 sudo beacon endpoint install --system --harness claude,codex
 ```
 
+A system install's collector, forwarders and scheduled jobs run as root, so on macOS and Linux it
+refuses to register a program that an account other than root could replace: one not owned by
+root, or in a directory another account owns or can write. A Homebrew `beacon` under
+`/opt/homebrew` (or a Linuxbrew one) is the usual case. Run the `beacon` the Beacon package
+installed, `sudo /opt/beacon/bin/beacon endpoint install --system`, or pass a root-owned
+`--collector`. Run as root, discovery also skips the `--version` probe of an agent CLI that
+another account could replace and reports its version as `unknown`.
+
 Install and forward to CrowdStrike Falcon LogScale HEC:
 
 ```bash title="Install and forward to CrowdStrike Falcon LogScale HEC"

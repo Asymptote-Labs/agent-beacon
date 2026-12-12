@@ -136,7 +136,12 @@ configuration and log paths and a system service, and package installs default
 to [restricted log access](https://docs.beacon.sh/security/restricted-log-access),
 where only the root collector writes the shared log and readers are limited to
 the `beacon-log` group. System, package, MDM, and CI installs are noninteractive
-and need no account.
+and need no account. On macOS and Linux a system install refuses to register a
+program for a root service or job that another account could replace (not owned
+by root, or in a directory another account owns or can write, such as a Homebrew
+prefix), runs `--version` probes as root only of programs root controls, and the
+self-updater runs `pkgutil`, `installer`, `dpkg`, `rpm` and `gpgv` from the
+system directories rather than from `PATH`.
 
 See paths, permissions, network behavior, and uninstall guarantees in
 [endpoint operations](https://docs.beacon.sh/security/endpoint-operations).

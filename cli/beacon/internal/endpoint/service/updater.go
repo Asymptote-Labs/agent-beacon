@@ -120,6 +120,9 @@ func (m UpdaterManager) WriteUnit(program string) (string, error) {
 	if !m.Supported() {
 		return "", fmt.Errorf("%s", m.UnsupportedReason())
 	}
+	if err := checkSystemProgram(false, program); err != nil {
+		return "", err
+	}
 	if m.resolvedKind() == KindSystemd {
 		return m.writeSystemdUnits(program)
 	}
