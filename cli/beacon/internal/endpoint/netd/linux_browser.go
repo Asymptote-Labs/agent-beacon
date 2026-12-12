@@ -311,4 +311,49 @@ func (p *linuxPlatform) restorePAC(_ string, _ PriorProxy) error {
 func (p *linuxPlatform) restoreLeftover(name string, prior PriorProxy) error {
 	return p.restorePAC(name, prior)
 }
-func (*linuxPlatform) clearPACURLs() error { return nil }
+
+// clearPACURLs removes Beacon's policy when the state that records it is gone, as after it was
+// deleted or an Enable was killed before saving it. Without the state the CA cannot be matched, so
+// only a file holding exactly what Enable writes is removed: the PAC and one name-constrained
+// anchor. An edited file is left for the administrator. With state, restorePAC owns the file, and
+// during Enable its own rollback does.
+func (p *linuxPlatform) clearPACURLs() error {
+	if p.prior.CA.SHA1 != "" || p.pending != nil {
+		return nil
+	}
+	var errs []error
+	for _, b := range linuxBrowsers {
+		path := filepath.Join(b.policies, "managed", policyFile)
+		other := linuxPlatform{linuxBrowser: b}
+		policy, data, err := other.readPolicy()
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if data == nil || !beaconOnlyPolicy(policy) {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// beaconOnlyPolicy reports whether policy is what trustCA writes, for some name-constrained CA.
+func beaconOnlyPolicy(policy map[string]json.RawMessage) bool {
+	if len(policy) != 2 || !pacMatches(policy["ProxySettings"]) {
+		return false
+	}
+	var anchors []chromeAnchor
+	if json.Unmarshal(policy["CACertificatesWithConstraints"], &anchors) != nil || len(anchors) != 1 {
+		return false
+	}
+	der, err := base64.StdEncoding.DecodeString(anchors[0].Certificate)
+	if err != nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(der)
+	return err == nil && cert.IsCA && cert.PermittedDNSDomainsCritical &&
+		len(cert.PermittedDNSDomains) != 0 && slices.Equal(anchors[0].Constraints.DNS, cert.PermittedDNSDomains)
+}

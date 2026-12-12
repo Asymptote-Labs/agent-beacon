@@ -572,8 +572,9 @@ func Disable() error {
 	if err != nil && !errors.Is(err, ErrNotEnabled) {
 		return err
 	}
-	// Without state there is nothing to put back, but the daemon is still stopped and its units
-	// removed: an Enable interrupted between starting it and writing the state leaves it running.
+	// Without state what each service had before is unknown, but what is plainly beacon-netd's is
+	// still removed (clearPACURLs), and the daemon stopped and its units removed: an Enable
+	// interrupted between starting it and writing the state leaves it running.
 	enabled := err == nil
 	svc := newService()
 	var errs []error

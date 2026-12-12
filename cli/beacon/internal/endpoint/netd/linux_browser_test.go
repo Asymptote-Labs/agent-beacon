@@ -123,7 +123,7 @@ func TestLinuxBrowserLifecycle(t *testing.T) {
 // An Enable killed after it started the daemon and before it wrote the state leaves the unit
 // running with no state. Disable still stops it and removes the unit, so uninstall does too.
 func TestLinuxDisableRemovesDaemonEnableLeftWithoutState(t *testing.T) {
-	f, _ := linuxFixture(t)
+	f, path := linuxFixture(t)
 	f.enable(t)
 	_, statePath, _ := paths(f.dir)
 	if err := os.Remove(statePath); err != nil {
@@ -135,6 +135,37 @@ func TestLinuxDisableRemovesDaemonEnableLeftWithoutState(t *testing.T) {
 	}
 	if strings.Join(f.svc.calls, " ") != "unload remove" || f.svc.unit != "" || f.svc.loaded {
 		t.Fatalf("daemon left behind: calls %v, unit %q, loaded %v", f.svc.calls, f.svc.unit, f.svc.loaded)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Beacon's policy left behind: %v", err)
+	}
+	// Enabling again is not blocked by a policy nothing records.
+	f.enable(t)
+}
+
+// Without state, a policy file an administrator edited is not Beacon's alone, so it is kept.
+func TestLinuxDisableWithoutStateKeepsEditedPolicy(t *testing.T) {
+	f, path := linuxFixture(t)
+	f.enable(t)
+	_, statePath, _ := paths(f.dir)
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	var policy map[string]json.RawMessage
+	data, _ := os.ReadFile(path)
+	if err := json.Unmarshal(data, &policy); err != nil {
+		t.Fatal(err)
+	}
+	policy["HomepageLocation"] = json.RawMessage(`"https://example.org"`)
+	edited, _ := json.Marshal(policy)
+	if err := os.WriteFile(path, edited, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Disable(); !errors.Is(err, ErrNotEnabled) {
+		t.Fatalf("Disable = %v, want ErrNotEnabled", err)
+	}
+	if now, _ := os.ReadFile(path); string(now) != string(edited) {
+		t.Fatalf("edited policy changed: %s", now)
 	}
 }
 
