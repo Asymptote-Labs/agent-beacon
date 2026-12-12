@@ -65,7 +65,7 @@ func TestUsageBatchMatchesTheObservedCall(t *testing.T) {
 		id, user, session string
 		usage             llm.Usage
 	}{
-		{"second", "alice", "shared", llm.Usage{InputTokens: 14, OutputTokens: 2, CacheRead: 6}},
+		{"second", "alice", "shared", llm.Usage{InputTokens: 14, OutputTokens: 2, CacheRead: 6, CacheReported: true}},
 		{"first", "bob", "other", llm.Usage{InputTokens: 5, OutputTokens: 1}},
 		{"first", "alice", "shared", llm.Usage{InputTokens: 3, OutputTokens: 4}},
 	} {
@@ -92,13 +92,44 @@ func TestUsageCacheWritesAreNotInput(t *testing.T) {
 	if w := postUsage(t, a, h, batch); w.Code != http.StatusNoContent {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
-	want := llm.Usage{InputTokens: 50, OutputTokens: 5, CacheRead: 30, CacheWrite: 50}
+	want := llm.Usage{InputTokens: 50, OutputTokens: 5, CacheRead: 30, CacheWrite: 50, CacheReported: true}
 	if len(h.calls) != 3 {
 		t.Fatalf("got %d calls, want 3", len(h.calls))
 	}
 	for _, c := range h.calls {
 		if c.Response.Usage != want {
 			t.Errorf("%s: usage = %+v, want %+v", c.ID, c.Response.Usage, want)
+		}
+	}
+}
+
+// A record whose upstream reported no cached_tokens states no cache accounting, so the call is not
+// read as one that reused nothing; a stated zero is kept.
+func TestUsageWithoutCacheAccounting(t *testing.T) {
+	a, _ := NewWithStore(Config{UsageCallback: true}, nil, store.NewMemory(10000))
+	h := &fakeHandler{}
+	for _, id := range []string{"absent", "empty", "zero"} {
+		rememberForTest(t, a, &gateway.Call{ID: id, Client: gateway.Client{Identity: gateway.Identity{User: "u"}}}, "k", true)
+	}
+	batch := `[
+	  {"status":"success","litellm_call_id":"absent","prompt_tokens":100,"completion_tokens":5,"metadata":{"user_api_key_hash":"k","usage_object":{}}},
+	  {"status":"success","litellm_call_id":"empty","prompt_tokens":100,"completion_tokens":5,"metadata":{"user_api_key_hash":"k","usage_object":{"prompt_tokens_details":{}}}},
+	  {"status":"success","litellm_call_id":"zero","prompt_tokens":100,"completion_tokens":5,"metadata":{"user_api_key_hash":"k","usage_object":{"prompt_tokens_details":{"cached_tokens":0}}}}
+	]`
+	if w := postUsage(t, a, h, batch); w.Code != http.StatusNoContent {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	want := map[string]llm.Usage{
+		"absent": {InputTokens: 100, OutputTokens: 5},
+		"empty":  {InputTokens: 100, OutputTokens: 5},
+		"zero":   {InputTokens: 100, OutputTokens: 5, CacheReported: true},
+	}
+	if len(h.calls) != 3 {
+		t.Fatalf("got %d calls, want 3", len(h.calls))
+	}
+	for _, c := range h.calls {
+		if c.Response.Usage != want[c.ID] {
+			t.Errorf("%s: usage = %+v, want %+v", c.ID, c.Response.Usage, want[c.ID])
 		}
 	}
 }

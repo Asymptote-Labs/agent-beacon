@@ -63,7 +63,7 @@ func TestChatResponse(t *testing.T) {
 			id:    "chatcmpl-1",
 			model: "gpt-4o-2024-08-06",
 			stop:  "tool_calls",
-			usage: llm.Usage{InputTokens: 50, OutputTokens: 20, CacheRead: 32},
+			usage: llm.Usage{InputTokens: 50, OutputTokens: 20, CacheRead: 32, CacheReported: true},
 			parts: []string{
 				`assistant Assistant text "Checking."`,
 				`assistant Assistant call id=call_a name=get_weather args={"city":"Oslo"}`,
@@ -90,7 +90,7 @@ func TestChatResponse(t *testing.T) {
 			id:    "chatcmpl-2",
 			model: "gpt-4o",
 			stop:  "tool_calls",
-			usage: llm.Usage{InputTokens: 9, OutputTokens: 7, CacheRead: 4},
+			usage: llm.Usage{InputTokens: 9, OutputTokens: 7, CacheRead: 4, CacheReported: true},
 			parts: []string{
 				`assistant Assistant reasoning "Thinking."`,
 				`assistant Assistant text "Hello"`,
