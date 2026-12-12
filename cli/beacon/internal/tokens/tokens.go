@@ -941,6 +941,10 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 }
 
 // usageSource is the scope shared by channel deduplication and cumulative counters.
+// A session id names one session, so the endpoint separates sources only when there
+// is none: writers read the hostname for every event, and a machine renamed during a
+// session (macOS follows the network's name) must not split its counters in two, or
+// the renamed half would difference against zero and count the running total again.
 type usageSource struct {
 	endpoint string
 	harness  string
@@ -948,11 +952,11 @@ type usageSource struct {
 }
 
 func (ue *usageEvent) sourceScope() usageSource {
-	return usageSource{
-		endpoint: strings.ToLower(strings.TrimSpace(ue.endpoint)),
-		harness:  ue.harness,
-		session:  ue.session,
+	scope := usageSource{harness: ue.harness, session: ue.session}
+	if ue.session == "" {
+		scope.endpoint = strings.ToLower(strings.TrimSpace(ue.endpoint))
 	}
+	return scope
 }
 
 // dedupeOverlappingChannels removes double-counted usage when a runtime reports
@@ -962,7 +966,8 @@ func (ue *usageEvent) sourceScope() usageSource {
 //
 // The log/span channel (events without a metric_name) is the token source of
 // truth: it carries full per-request usage under the base model name. For each
-// (endpoint, harness, session) scope, any usage field that channel reports is zeroed on
+// (harness, session) scope, by endpoint too when there is no session id
+// (usageSource), any usage field that channel reports is zeroed on
 // the scope's metric-channel events. Fields the log channel never reports
 // (Claude Code reports cost only on claude_code.cost.usage) survive on the
 // metric channel, so cost still lands exactly once. Runtimes that emit only
@@ -1050,8 +1055,8 @@ func (fs *usageFieldSet) clear(u *Usage) bool {
 }
 
 // resolveCumulativeSeries rewrites cumulative metric contributions into
-// per-interval deltas. Each cumulative series is identified by endpoint, harness,
-// session, model, metric name, and the single usage field the datapoint set.
+// per-interval deltas. Each cumulative series is identified by its source
+// (usageSource), model, metric name, and the single usage field the datapoint set.
 func resolveCumulativeSeries(events []*usageEvent) {
 	type seriesKey struct {
 		source usageSource

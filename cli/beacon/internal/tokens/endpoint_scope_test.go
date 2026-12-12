@@ -62,3 +62,24 @@ func TestAggregateDifferencesCumulativeUsageWithinEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestAggregateKeepsASessionsCounterAcrossAHostnameChange(t *testing.T) {
+	point := func(host, ts string, value int64) schema.Event {
+		return usageEventFixture(ts, "gemini_cli", "gem-1", "gemini-2.5-pro", func(e *schema.Event) {
+			e.Endpoint.Hostname = host
+			e.GenAI.Usage.InputTokens = int64Ptr(value)
+			e.Raw = map[string]interface{}{
+				"metric_name":        "gemini_cli.token.usage",
+				"metric_temporality": "Cumulative",
+			}
+		})
+	}
+	report := Aggregate([]schema.Event{
+		point("laptop", "2026-06-11T10:00:00Z", 100),
+		point("laptop", "2026-06-11T10:01:00Z", 150),
+		point("laptop-2.local", "2026-06-11T10:02:00Z", 190), // Renamed by the network mid-session.
+	}, Options{})
+	if got := report.Totals.InputTokens; got != 190 {
+		t.Fatalf("cumulative input tokens = %d, want 190 (the running total, counted once)", got)
+	}
+}
