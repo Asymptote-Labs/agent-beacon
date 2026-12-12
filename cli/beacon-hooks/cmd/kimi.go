@@ -7,9 +7,11 @@ import (
 	"sync"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // Kimi Code payload readers, tool taxonomy and approval mapping.
@@ -78,128 +80,6 @@ const kimiPlatform = "kimi"
 // kimiPolicyDenial.
 const kimiBlockExitCode = 2
 
-// kimiToolKind is what one Kimi Code tool does, as far as the endpoint schema is concerned.
-type kimiToolKind int
-
-const (
-	// kimiToolOther is a tool with no filesystem or shell meaning. It is not absent from the
-	// table: an entry saying "this is a tool call and nothing more" is what keeps the generic
-	// substring classifier from guessing something else about it, and it records that the tool was
-	// considered.
-	kimiToolOther kimiToolKind = iota
-	kimiToolRead
-	kimiToolCreate
-	kimiToolModify
-	kimiToolShell
-)
-
-// kimiToolKinds maps every tool Kimi Code registers onto what it does.
-//
-// Exhaustive rather than a subset, for the reason the Kiro and DeepSeek tables give: a name that
-// is not here falls through to the generic classifier, which reasons from substrings. Four groups
-// would be wrong in ways that matter --
-//
-//   - `Glob` and `Grep` are searches. Neither contains a word the action classifier looks for, so
-//     both would be recorded as bare `tool.invoked` even though each carries the path it searched;
-//     `Grep` would separately pick up `file.operation = "read"` from the substring rule while
-//     `Glob` picked up nothing, so two halves of one feature would disagree.
-//   - `CronCreate` contains "create" and `CronList`, `TaskList` and `TodoList` contain "list", so
-//     the substring rule in fileOperation answers "create" and "read" for tools that touch no
-//     file. That costs nothing today because none of them takes a path argument, which is exactly
-//     why it is worth pinning: the day one grows one, the wrong answer is already written.
-//   - `TaskStop` contains neither, but `WaitFor` and `TaskOutput` sit beside it in a family where
-//     a future member could, and entering the family whole is what stops that.
-//   - The `Tower*` family is Kimi Code's multi-agent coordination surface. It is registered but
-//     not in the published tool reference, so it is entered here as agent coordination rather than
-//     left for a substring rule to interpret names like `TowerMerge` and `TowerSend`.
-//
-// Matched lowercased and exactly. There is no prefix or substring rule anywhere in this file.
-var kimiToolKinds = map[string]kimiToolKind{
-	// Reads. `Glob` and `Grep` take a file *or directory* to search rather than a file that was
-	// read; recording that path under file.path with operation "read" is the shape the Kiro,
-	// OpenHands, Qwen and DeepSeek taxonomies already produce, and it is the honest one -- a
-	// search did happen, and that path is what it touched.
-	"read":          kimiToolRead,
-	"readmediafile": kimiToolRead,
-	"glob":          kimiToolRead,
-	"grep":          kimiToolRead,
-
-	// Writes. `Write` creates or fully replaces by default, which is "create"; it is reclassified
-	// per call by kimiEffectiveToolKind when `mode` says "append". `Edit` replaces literal text in
-	// a file that already exists, which is "modify".
-	"write": kimiToolCreate,
-	"edit":  kimiToolModify,
-
-	// Shell. One executor, and Kimi Code has no second spelling of it -- no persistent terminal,
-	// no separate PowerShell tool. A background `Bash` is the same tool with
-	// `run_in_background: true`; see kimiExitCode for why that distinction matters to the result
-	// rather than to the classification.
-	"bash": kimiToolShell,
-
-	// Web. Neither reads the filesystem nor runs anything locally.
-	"websearch": kimiToolOther,
-	"fetchurl":  kimiToolOther,
-
-	// Plan mode. `ExitPlanMode` reads the plan file the runtime maintains, but takes no path and
-	// names no file the agent chose, so recording it as a file read would attribute a read of an
-	// internal artifact to the agent's own work.
-	"enterplanmode": kimiToolOther,
-	"exitplanmode":  kimiToolOther,
-
-	// Session-local state. `TodoList` keeps its list inside the agent session; nothing is written
-	// to disk.
-	"todolist": kimiToolOther,
-
-	// Collaboration and sub-agents. `Agent` and `AgentSwarm` spawn sub-agents, whose own tool
-	// calls fire their own hooks -- so the work they do is already recorded as itself, and
-	// classifying the wrapper as anything more would double-count it.
-	"agent":           kimiToolOther,
-	"agentswarm":      kimiToolOther,
-	"askuserquestion": kimiToolOther,
-	"notifyuser":      kimiToolOther,
-	"skill":           kimiToolOther,
-
-	// Background tasks. A task was started by the tool that started it -- `Bash` with
-	// `run_in_background`, `Agent`, or `AskUserQuestion` -- and that call is already recorded.
-	// These four list, collect, stop and wait on it.
-	"tasklist":   kimiToolOther,
-	"taskoutput": kimiToolOther,
-	"taskstop":   kimiToolOther,
-	"waitfor":    kimiToolOther,
-
-	// Scheduled prompts. These re-inject a prompt into the session at a future time. The prompt
-	// they fire arrives as an ordinary turn and is recorded as one, so the scheduling call itself
-	// is a tool invocation and nothing more.
-	"croncreate": kimiToolOther,
-	"cronlist":   kimiToolOther,
-	"crondelete": kimiToolOther,
-
-	// Goal tracking.
-	"creategoal":    kimiToolOther,
-	"getgoal":       kimiToolOther,
-	"updategoal":    kimiToolOther,
-	"setgoalbudget": kimiToolOther,
-
-	// The Tower multi-agent family, entered whole so the generic classifier never sees a name from
-	// it. `TowerMerge` is the entry that most needs to be here: it coordinates agents, and a
-	// substring rule reading it as a source-control merge would file agent coordination as file
-	// activity.
-	"towerinit":     kimiToolOther,
-	"towermission":  kimiToolOther,
-	"towerplan":     kimiToolOther,
-	"towerspawn":    kimiToolOther,
-	"towersend":     kimiToolOther,
-	"towerinbox":    kimiToolOther,
-	"towerstatus":   kimiToolOther,
-	"towerreview":   kimiToolOther,
-	"towerfinding":  kimiToolOther,
-	"towermerge":    kimiToolOther,
-	"towerteardown": kimiToolOther,
-}
-
-// kimiAppendMode is the `mode` value that turns a `Write` from a replacement into an append.
-const kimiAppendMode = "append"
-
 // kimiExitCodeMarker is how Kimi Code's Bash tool reports a non-zero exit.
 //
 // The tool composes its failure result as the command's own output followed by a fixed sentence,
@@ -209,114 +89,6 @@ const kimiAppendMode = "append"
 // A successful command produces no such sentence, and its absence is deliberately not read as
 // "exited 0" -- see kimiExitCode.
 var kimiExitCodeMarker = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`Command failed with exit code: (\d+)`) })
-
-// kimiToolKindFor classifies a Kimi Code tool by name, and reports whether the name is known at
-// all.
-//
-// The second result matters: an unknown name is a tool this build has not seen -- an MCP tool, a
-// tool added after this table was written -- and the caller falls through to the shared classifier
-// rather than being told the tool does nothing.
-func kimiToolKindFor(toolName string) (kimiToolKind, bool) {
-	kind, ok := kimiToolKinds[strings.ToLower(strings.TrimSpace(toolName))]
-	return kind, ok
-}
-
-// kimiWriteIsAppend reports whether a `Write` call appends rather than replaces.
-//
-// Guarded on the tool name as well as the value, for the reason the Kiro and DeepSeek editor
-// guards give: `mode` is an ordinary argument name, and a future tool using it for something else
-// must not have its calls reclassified by this.
-//
-// Only the literal "append" counts. `mode` is a closed enum of overwrite and append, so anything
-// else is either the default or a value this build does not know, and both mean "do not treat this
-// as an append" -- the direction that records a full-content diff for a full-content write rather
-// than the reverse.
-func kimiWriteIsAppend(toolName string, toolInput map[string]interface{}) bool {
-	if strings.ToLower(strings.TrimSpace(toolName)) != "write" {
-		return false
-	}
-	return strings.ToLower(strings.TrimSpace(firstToolString(toolInput, "mode"))) == kimiAppendMode
-}
-
-// kimiEffectiveToolKind is the kind a call has after its own arguments are taken into account.
-//
-// One place rather than four, because the append reclassification has to happen identically in the
-// action, the file operation, the edit predicate and the diff path, and four copies of "ask the
-// table, then ask the arguments" is how those drift apart.
-func kimiEffectiveToolKind(toolName string, toolInput map[string]interface{}) (kimiToolKind, bool) {
-	kind, known := kimiToolKindFor(toolName)
-	if !known {
-		return kimiToolOther, false
-	}
-	if kimiWriteIsAppend(toolName, toolInput) {
-		// An append changes a file that already exists. Without this the call is recorded as a
-		// creation, which asserts the file's whole contents are the appended fragment.
-		kind = kimiToolModify
-	}
-	return kind, true
-}
-
-// kimiToolAction maps a Kimi Code tool call onto an endpoint event action, or returns "" to let
-// the generic classifier decide.
-//
-// MCP is not asked first here, unlike the Kiro reader, because it does not have to be: Kimi Code's
-// MCP names carry the `mcp__` prefix the shared detection already reads, and no built-in in the
-// table above can collide with it. A server tool named `read` arrives as `mcp__files__read`, which
-// is not the string `read`, so the table simply does not match it and the shared MCP path takes
-// it.
-func kimiToolAction(toolName string, toolInput map[string]interface{}) string {
-	kind, known := kimiEffectiveToolKind(toolName, toolInput)
-	if !known {
-		return ""
-	}
-	switch kind {
-	case kimiToolRead:
-		return "file.read"
-	case kimiToolCreate, kimiToolModify:
-		return "file.modified"
-	case kimiToolShell:
-		return "command.executed"
-	default:
-		// A known tool with no filesystem or shell meaning. Returned directly rather than as ""
-		// so the generic substring classifier never sees the name: `TaskOutput` and `TowerReview`
-		// contain nothing it matches on today, but `TodoList` and `CronCreate` do, and "" is the
-		// signal reserved for tools this build has not seen.
-		return "tool.invoked"
-	}
-}
-
-// kimiFileOperation is the `file.operation` value for a Kimi Code tool, or "" to fall through to
-// the generic reader.
-//
-// Separate from kimiToolAction, as the Kiro, Qwen, OpenHands and DeepSeek pairs are, because the
-// two answer different questions: an action says which event this is, an operation says what
-// happened to the file.
-func kimiFileOperation(toolName string, toolInput map[string]interface{}) string {
-	kind, known := kimiEffectiveToolKind(toolName, toolInput)
-	if !known {
-		return ""
-	}
-	switch kind {
-	case kimiToolRead:
-		return "read"
-	case kimiToolCreate:
-		return "create"
-	case kimiToolModify:
-		return "modify"
-	default:
-		return ""
-	}
-}
-
-// isKimiFileEditTool reports whether a Kimi Code tool changes a file, which is what routes a
-// post-tool payload down the diff path.
-func isKimiFileEditTool(toolName string, toolInput map[string]interface{}) bool {
-	kind, known := kimiEffectiveToolKind(toolName, toolInput)
-	if !known {
-		return false
-	}
-	return kind == kimiToolCreate || kind == kimiToolModify
-}
 
 // kimiToolFailed reports whether this post-tool payload describes a call that failed.
 //
@@ -391,37 +163,30 @@ func kimiExitCode(output string) (int, bool) {
 	return code, true
 }
 
-// applyKimiToolResult attaches what the shared toolFieldsWithResponse cannot reach: the operation
-// an append performed, and a shell command's output and exit status.
+// applyKimiToolResult attaches what the shared toolEventWithResponse cannot reach: a shell
+// command's output and exit status.
 //
 // It takes the whole payload rather than a tool response, unlike its Kiro and DeepSeek
 // counterparts, because Kimi Code has no tool-response object: the output is a sibling of
 // `tool_name` at the top level, under `tool_output` or inside `error`. Passing the map
 // resolveToolResponse returns would pass nil on every Kimi Code payload.
-func applyKimiToolResult(fields map[string]interface{}, toolName string, toolInput, input map[string]interface{}) {
-	if operation := kimiFileOperation(toolName, toolInput); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
-	}
-	kind, known := kimiEffectiveToolKind(toolName, toolInput)
-	if !known || kind != kimiToolShell {
+func applyKimiToolResult(event *asymptoteobserve.Event, toolName string, toolInput, input map[string]interface{}) {
+	if hookToolKind(toolName, toolInput, nil) != toolclass.Command {
 		return
 	}
 	output := kimiResultText(input)
 	if output == "" {
 		return
 	}
-	command := mutableChild(fields["command"])
-	command["output"] = output
+	command := commandOf(event)
+	command.Output = output
 	if code, ok := kimiExitCode(output); ok {
-		command["exit_code"] = code
+		command.ExitCode = &code
 	}
-	fields["command"] = command
 	// The retention marker describes the command output specifically, so it is not overwritten: a
 	// caller that already retained something -- a diff -- has the more specific claim.
-	if _, exists := fields["content"]; !exists {
-		fields["content"] = retainedContentFields(output)
+	if event.Content == nil {
+		event.Content = asymptoteobserve.ContentMarker(output)
 	}
 }
 
@@ -442,7 +207,8 @@ func parseKimiEdit(input map[string]interface{}, logger *logging.Logger) *evalua
 	toolName := getFirstStr(input, "tool_name")
 	toolInput := resolveToolInput(input)
 
-	if !isKimiFileEditTool(toolName, toolInput) {
+	kind := hookToolKind(toolName, toolInput, nil)
+	if !writesContent(kind) {
 		return nil
 	}
 	if kimiToolFailed(input) {
@@ -456,7 +222,7 @@ func parseKimiEdit(input map[string]interface{}, logger *logging.Logger) *evalua
 		logger.Debug("Skipping non-scannable file: " + filePath)
 		return nil
 	}
-	diffStr := kimiDiff(toolName, toolInput)
+	diffStr := kimiDiff(toolName, toolInput, kind)
 	if diffStr == "" {
 		logger.Debug("Could not construct diff, skipping", "tool_name", toolName, "file_path", filePath)
 		return nil
@@ -466,9 +232,7 @@ func parseKimiEdit(input map[string]interface{}, logger *logging.Logger) *evalua
 		toolName:  toolName,
 		filePath:  filePath,
 		diffStr:   diffStr,
-		// The taxonomy already answered this, and the shared diff path would otherwise write
-		// "modify" for a file that did not exist a moment ago -- and "create" for an append.
-		fileOperation: kimiFileOperation(toolName, toolInput),
+		kind:      kind,
 	}
 }
 
@@ -488,8 +252,8 @@ func parseKimiEdit(input map[string]interface{}, logger *logging.Logger) *evalua
 // No tool response is passed to either builder, unlike every other runtime's diff path, because
 // Kimi Code has none: its result is a flat string under `tool_output`, and the arguments carry
 // everything a diff needs.
-func kimiDiff(toolName string, toolInput map[string]interface{}) string {
-	if kimiWriteIsAppend(toolName, toolInput) {
+func kimiDiff(toolName string, toolInput map[string]interface{}, kind toolclass.Kind) string {
+	if kind == toolclass.FileModified && strings.EqualFold(strings.TrimSpace(toolName), "write") {
 		return hookdiff.FromEditFragments(
 			firstToolString(toolInput, "path", "file_path"),
 			"",
@@ -520,25 +284,31 @@ func kimiDiff(toolName string, toolInput map[string]interface{}) string {
 // -- by an interrupt or a turn that ended -- and "error" is the runtime failing to ask at all.
 // Only "approved" is an allow. Cancelled and error are recorded as denials because that is what
 // happened to the call: it did not run, and a reader counting blocked tool calls should see them.
-// Their reason distinguishes them from a person saying no.
-func kimiApprovalEvent(input map[string]interface{}) (action, decision, message string) {
+// The word is recorded verbatim, which is what distinguishes them from a person saying no; what
+// each one means is asymptoteobserve.ApprovalOutcome's to say, the same for every runtime.
+func kimiApprovalEvent(input map[string]interface{}) (decision, message string) {
 	if getFirstStr(input, "hook_event_name") != "PermissionResult" {
-		return "approval.requested", "requested", "Permission request observed"
+		return asymptoteobserve.ApprovalDecisionRequested, "Permission request observed"
 	}
-	switch strings.ToLower(strings.TrimSpace(getFirstStr(input, "decision"))) {
+	decision = strings.TrimSpace(getFirstStr(input, "decision"))
+	switch strings.ToLower(decision) {
 	case "approved":
-		return "approval.allowed", "approve", "Permission request approved"
+		return decision, "Permission request approved"
 	case "rejected":
-		return "approval.denied", "deny", "Permission request rejected"
+		return decision, "Permission request rejected"
 	case "cancelled":
-		return "approval.denied", "cancelled", "Permission request cancelled"
+		return decision, "Permission request cancelled"
 	case "error":
-		return "approval.denied", "error", "Permission request failed"
+		return decision, "Permission request failed"
 	default:
-		// A result payload with a decision this build does not know. Recorded as a resolved
-		// request rather than guessed into allow or deny: the call's outcome is genuinely unknown
-		// here, and both guesses would be a claim about whether a tool ran.
-		return "approval.requested", "unknown", "Permission result observed"
+		// A result payload with a decision this build does not know, or none. The word is kept
+		// and the event is a resolved request rather than a guess at allow or deny: the call's
+		// outcome is genuinely unknown here, and both guesses would be a claim about whether a
+		// tool ran.
+		if decision == "" {
+			decision = asymptoteobserve.ApprovalDecisionUnknown
+		}
+		return decision, "Permission result observed"
 	}
 }
 
@@ -556,25 +326,20 @@ func kimiApprovalEvent(input map[string]interface{}) (action, decision, message 
 // about one call and a standing permission for every call like it, and feedback is the operator's
 // own words.
 func emitKimiApproval(logger *logging.Logger, input map[string]interface{}, sessionID string) {
-	action, decision, message := kimiApprovalEvent(input)
+	decision, message := kimiApprovalEvent(input)
 	toolName := getFirstStr(input, "tool_name")
 	toolInput := resolveToolInput(input)
 
-	fields := sessionFields(sessionID, input)
-	for key, value := range toolFields(toolName, toolInput) {
-		fields[key] = value
-	}
+	event := toolEventWithResponse(toolName, toolInput, nil)
+	base := sessionEvent(sessionID, input)
+	event.Session, event.Repository = base.Session, base.Repository
 
-	approval := map[string]interface{}{"required": true, "decision": decision}
 	// The runtime's own account of why, when it gave one. `action` is the runtime's description of
 	// what was being approved ("Editing src/main.go"), which is the closest thing a request payload
 	// has to a reason; an operator's typed `feedback` is more specific and wins.
-	if reason := firstNonEmpty(getFirstStr(input, "feedback"), getFirstStr(input, "action")); reason != "" {
-		approval["reason"] = reason
-	}
-	fields["approval"] = approval
+	action := setEventApproval(event, decision, asymptoteobserve.FirstNonEmpty(getFirstStr(input, "feedback"), getFirstStr(input, "action")))
 
-	emitHookEvent(logger, action, "approval", "info", message, input, fields)
+	emitEndpointEvent(logger, action, "info", message, input, event)
 }
 
 // kimiPolicyDenial is how the optional policy seam refuses a call on Kimi Code, or nil when the

@@ -44,10 +44,12 @@ func ompDeviceCallPayloads() []map[string]interface{} {
 
 // An MCP call made through a device is recorded the way every other runtime records an MCP call:
 // one tool.invoked and one mcp.tool_invoked, attributed to the server that served it -- not a
-// file.created for an `xd://` path, and not a second copy of the call under the name `write`.
+// file.created for an `xd://` path, and not a second copy of the call under the name `write`. The
+// plugin forwards only the write's tool_call and tool_result, dropping the device's re-report.
 func TestOmpDeviceCallIsRecordedOnceAsTheDevice(t *testing.T) {
 	logPath := ompTestLog(t)
-	for _, payload := range ompDeviceCallPayloads() {
+	payloads := ompDeviceCallPayloads()
+	for _, payload := range []map[string]interface{}{payloads[0], payloads[3]} {
 		runHookWithInput(t, runOmpEvent, payload)
 	}
 
@@ -127,12 +129,11 @@ func TestOmpResourceTargetsAreNotFileActivity(t *testing.T) {
 				if events[0].action != action {
 					t.Fatalf("%s action = %q, want %q", typ, events[0].action, action)
 				}
-				if file, ok := events[0].fields["file"]; ok {
-					t.Fatalf("%s grew a file block: %v", typ, file)
+				if file := events[0].event.File; file != nil {
+					t.Fatalf("%s grew a file block: %+v", typ, file)
 				}
-				tool, _ := events[0].fields["tool"].(map[string]interface{})
-				if tool["name"] != tc.tool || tool["path"] != tc.target {
-					t.Fatalf("%s tool = %v, want %s on %s", typ, tool, tc.tool, tc.target)
+				if tool := events[0].event.Tool; tool == nil || tool.Name != tc.tool || tool.Path != tc.target {
+					t.Fatalf("%s tool = %+v, want %s on %s", typ, tool, tc.tool, tc.target)
 				}
 			}
 		})
@@ -152,7 +153,7 @@ func TestOmpFileURIIsRecordedAsItsPath(t *testing.T) {
 	if len(events) != 1 || events[0].action != "file.read" {
 		t.Fatalf("events = %+v, want one file.read", events)
 	}
-	if file, _ := events[0].fields["file"].(map[string]interface{}); file["path"] != want {
-		t.Fatalf("file = %v, want %s", file, want)
+	if file := events[0].event.File; file == nil || file.Path != want {
+		t.Fatalf("file = %+v, want %s", file, want)
 	}
 }

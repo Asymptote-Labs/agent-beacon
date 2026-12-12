@@ -27,9 +27,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -172,7 +172,7 @@ func ValidateBaseURL(raw string) (string, error) {
 	switch parsed.Scheme {
 	case "https":
 	case "http":
-		if !isLoopbackHost(parsed.Hostname()) {
+		if !asymptoteobserve.IsLoopbackHost(parsed.Hostname()) {
 			return "", fmt.Errorf("cursor Admin API URL must use https (plain http is allowed only to a loopback address)")
 		}
 	default:
@@ -182,14 +182,6 @@ func ValidateBaseURL(raw string) (string, error) {
 		return "", errors.New("cursor Admin API URL must not carry a query or fragment")
 	}
 	return strings.TrimRight(parsed.String(), "/"), nil
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // ListUsageEvents fetches one page. Page numbers start at 1.
@@ -473,7 +465,7 @@ func parseEvent(raw rawUsageEvent) (UsageEvent, error) {
 	ev := UsageEvent{
 		Timestamp:  ts,
 		Model:      strings.TrimSpace(raw.Model),
-		Kind:       strings.TrimSpace(firstNonEmpty(raw.Kind, raw.KindLabel)),
+		Kind:       asymptoteobserve.FirstNonEmpty(raw.Kind, raw.KindLabel),
 		MaxMode:    raw.MaxMode,
 		TokenBased: raw.TokenBased,
 		Chargeable: raw.Chargeable,
@@ -603,13 +595,4 @@ func (f *flexFloat) UnmarshalJSON(data []byte) error {
 	}
 	*f = flexFloat(parsed)
 	return nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
 }

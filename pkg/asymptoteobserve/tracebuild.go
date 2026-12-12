@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // This file is the one projection of Beacon endpoint events into the beacon.trace.v1 model in
@@ -16,24 +17,44 @@ import (
 // TraceProjectionID is the trace an event belongs to: its trace ID when it has one, otherwise its
 // session (keyed by the normalized harness), otherwise the event alone.
 func TraceProjectionID(event Event) string {
+	session := ""
+	if event.Session != nil {
+		session = strings.TrimSpace(event.Session.ID)
+	}
 	if event.Trace != nil && strings.TrimSpace(event.Trace.ID) != "" {
 		id := strings.TrimSpace(event.Trace.ID)
+		if session != "" && stampedFromSession(id, event.Harness.Name, session) {
+			return SessionTraceID(EventHarness(&event), session)
+		}
 		if strings.HasPrefix(id, "session:") || strings.HasPrefix(id, "trace:") || strings.HasPrefix(id, "event:") {
 			return id
 		}
 		return "trace:" + id
 	}
-	if event.Session != nil && strings.TrimSpace(event.Session.ID) != "" {
-		harness := NormalizeHarnessName(event.Harness.Name)
-		if harness == "" {
-			harness = strings.TrimSpace(event.Harness.Name)
-		}
-		return "session:" + harness + ":" + strings.TrimSpace(event.Session.ID)
+	if session != "" {
+		return SessionTraceID(EventHarness(&event), session)
 	}
 	if event.Event.ID != "" {
 		return "event:" + event.Event.ID
 	}
 	return "event:" + event.Timestamp + ":" + event.Event.Action + ":" + event.Message
+}
+
+// stampedFromSession reports a trace id a writer stamped from the event's own session, under any
+// spelling of its harness a writer has used: `session:<harness>:<session>`, or `session:<session>`
+// for an event with no harness. A line written before the harness's spelling became canonical
+// (an older Devin CLI's `devin`, a runtime's own capitals) names the trace the session's newer
+// lines name, so a session that spans an upgrade stays one trace.
+func stampedFromSession(id, harness, session string) bool {
+	rest, ok := strings.CutPrefix(id, "session:")
+	if !ok {
+		return false
+	}
+	if rest == session {
+		return strings.TrimSpace(harness) == ""
+	}
+	stamped, ok := strings.CutSuffix(rest, ":"+session)
+	return ok && NormalizeHarnessName(stamped) == NormalizeHarnessName(harness)
 }
 
 // NormalizeTraceEvent fills the category an event left empty from its action, and names a metric
@@ -71,28 +92,6 @@ func traceMetricName(event *Event) string {
 	return ""
 }
 
-// InferEventCategory is the category an action's prefix implies, or "" when it implies none.
-func InferEventCategory(action string) string {
-	switch {
-	case strings.HasPrefix(action, "prompt."):
-		return "prompt"
-	case strings.HasPrefix(action, "command."):
-		return "command"
-	case strings.HasPrefix(action, "file."):
-		return "file"
-	case strings.HasPrefix(action, "mcp."):
-		return "mcp"
-	case strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy."):
-		return "approval"
-	case strings.HasPrefix(action, "metric."):
-		return "metric"
-	case strings.HasPrefix(action, "tool."):
-		return "tool"
-	default:
-		return ""
-	}
-}
-
 // TraceEventFromEvent projects one endpoint event into a trace event numbered number. The event's
 // ID is its event.id; fallbackID names it when the event carries none (the dashboard passes the
 // log line's ID).
@@ -110,7 +109,7 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 		Category:      event.Event.Category,
 		Fidelity:      event.Event.Fidelity,
 		Actor:         traceActor(event),
-		Title:         traceEventTitle(event),
+		Title:         FirstNonEmpty(EventLabel(event), event.Event.Action),
 		Summary:       event.Message,
 		Model:         NormalizeModelName(event.Model),
 		SourceEventID: id,
@@ -124,6 +123,10 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 	if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil {
 		te.ToolCallID = event.GenAI.Tool.Call.ID
 	}
+	if action := event.Action; action.Valid() {
+		te.ActionID, te.ActionKind, te.ReplayOf = action.ID, action.Kind, action.ReplayOf
+	}
+	te.CollectionMethods = CanonicalMethods([]string{event.Harness.CollectionMethod})
 	if content := traceEventContent(event); content != nil {
 		te.Content = content
 	}
@@ -147,6 +150,7 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 			Language:  event.File.Language,
 			DiffHash:  event.File.DiffHash,
 			DiffBytes: event.File.DiffBytes,
+			Written:   EventWroteFile(&event),
 		}
 		if event.File.Diff != "" {
 			te.File.Diff = contentFromText(event.File.Diff, event.Content)
@@ -164,16 +168,30 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 			te.MCP.SessionID = event.MCP.Session.ID
 		}
 	}
+	// A tool reached over MCP is named so by its tool name (mcp__<server>__<tool>) even when the
+	// report carries no mcp block, or one without both halves: the projection names the server and
+	// tool from it, so a reader of the trace reads them only from mcp.
+	if te.Tool != nil && IsMCPToolName(te.Tool.Name) {
+		if te.MCP == nil {
+			te.MCP = &TraceMCPV1{}
+		}
+		if server, tool, ok := SplitMCPToolName(te.Tool.Name); ok {
+			if te.MCP.Server == "" {
+				te.MCP.Server = server
+			}
+			if te.MCP.Tool == "" {
+				te.MCP.Tool = tool
+			}
+		}
+	}
 	if event.Error != nil && event.Error.Type != "" {
 		te.Error = &TraceErrorV1{Type: event.Error.Type}
-	} else if strings.EqualFold(strings.TrimSpace(event.Event.Action), "tool.failed") {
-		// Hook adapters report a failed call as tool.failed and say nothing under error, so the
-		// action alone carries the failure. error.type is what a reader of the trace checks for
-		// one, so the projection names it rather than leaving tool.failed the one failure without it.
-		te.Error = &TraceErrorV1{Type: ToolFailedErrorType}
 	}
-	if event.Approval != nil {
-		te.Approval = &TraceApprovalV1{Required: event.Approval.Required, Decision: event.Approval.Decision, Reason: event.Approval.Reason}
+	if outcome := ApprovalOutcomeOf(event); outcome != "" {
+		te.Approval = &TraceApprovalV1{Outcome: outcome}
+		if event.Approval != nil {
+			te.Approval.Required, te.Approval.Decision, te.Approval.Reason = event.Approval.Required, event.Approval.Decision, event.Approval.Reason
+		}
 	}
 	if event.Policy != nil {
 		te.Policy = &TracePolicyV1{
@@ -187,45 +205,74 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 	if usage := traceUsage(event); usage != nil {
 		te.Usage = usage
 	}
+	te.Meeting = traceMeeting(event.Meeting)
 	return te
 }
 
-// TraceEventType is the trace event type an endpoint event projects to.
-func TraceEventType(event Event) string {
-	action := strings.ToLower(event.Event.Action)
-	category := strings.ToLower(event.Event.Category)
-	switch {
-	case category == "prompt" || strings.HasPrefix(action, "prompt."):
-		return "user_message"
-	case action == "agent.reasoning" || strings.Contains(action, "reasoning"):
-		return "agent_reasoning"
-	case action == "agent.response.completed" && category == "session" && RetainedOutputText(event.GenAI, GenAIPartTypeText) == "":
-		// OpenCode reports the answer separately from its session completion's usage.
-		return "session"
-	case action == "agent.message" || action == "assistant.message" || action == "agent.response" ||
-		action == "agent.response.completed" || action == "agent.plan":
-		return "agent_message"
-	case strings.HasPrefix(action, "tool.invoked") || action == "tool.started":
-		return "tool_call"
-	case strings.HasPrefix(action, "tool.") || category == "tool":
-		return "tool_result"
-	case category == "command" || event.Command != nil:
-		return "command"
-	case category == "file" || event.File != nil:
-		return "file"
-	case category == "mcp" || event.MCP != nil:
-		return "mcp"
-	case category == "approval" || event.Approval != nil || event.Policy != nil:
-		return "approval"
-	case category == "metric" && event.GenAI != nil && event.GenAI.Usage != nil:
-		return "token_usage"
-	case category == "session":
-		return "session"
-	case strings.Contains(action, "error") || event.Error != nil:
-		return "error"
-	default:
-		return "other"
+// traceMeeting projects an event's meeting block, or nil when it names nothing.
+func traceMeeting(m *MeetingInfo) *TraceMeetingV1 {
+	if m == nil || (m.ID == "" && m.Title == "" && m.Start == "" && len(m.Participants) == 0) {
+		return nil
 	}
+	return &TraceMeetingV1{
+		ID:           m.ID,
+		Title:        m.Title,
+		Start:        m.Start,
+		Participants: append([]string(nil), m.Participants...),
+	}
+}
+
+// TracePhase is what a trace event projected from a phase's merged event (PhaseView) is described
+// by: how its call ended (PhaseView.Outcome), every capture path's report of it, and the call it is
+// part of (PhaseView.CallKey).
+type TracePhase struct {
+	Outcome string
+	Reports []ReportRef
+	CallKey string
+}
+
+// SetPhaseOf describes te by its phase: the capture paths that reported it, when the last of them
+// did (EndedAt), the call it is part of (CallKey), and how the call ended. A failed call is named
+// by its error.type, which is what a reader of the trace checks for a failure: the error a report
+// gave, or ToolFailedErrorType when none named one (a tool.failed, a nonzero exit). A failed call
+// changed no file, whatever file block it keeps.
+func (te *TraceEventV1) SetPhaseOf(phase TracePhase) {
+	var last time.Time
+	lastAt := ""
+	for _, report := range phase.Reports {
+		if t, err := ParseTimestamp(report.Timestamp); err == nil && (lastAt == "" || t.After(last)) {
+			last, lastAt = t, report.Timestamp
+		}
+	}
+	te.CollectionMethods = RefMethods(phase.Reports)
+	te.EndedAt = ""
+	if start, err := ParseTimestamp(te.Timestamp); lastAt != "" && err == nil && last.After(start) {
+		te.EndedAt = lastAt
+	}
+	te.CallKey = phase.CallKey
+	if phase.Outcome == OutcomeFailed {
+		if te.Error == nil {
+			te.Error = &TraceErrorV1{Type: ToolFailedErrorType}
+		}
+		if te.File != nil {
+			te.File.Written = false
+		}
+	}
+}
+
+// TraceEventType is the trace event type an endpoint event projects to: its kind (EventKind), with
+// a tool's invocation (tool_call) told from its result (tool_result) by the rule the action
+// grouper reads (toolReport): an action that names the call's invocation (actionPhases), unless the
+// event carries what only a finished call has.
+func TraceEventType(event Event) string {
+	kind := EventKind(event)
+	if kind != EventKindTool {
+		return kind
+	}
+	if toolReportOf(event).invocation() {
+		return "tool_call"
+	}
+	return "tool_result"
 }
 
 func traceActor(event Event) string {
@@ -241,21 +288,6 @@ func traceActor(event Event) string {
 			return "beacon"
 		}
 		return "runtime"
-	}
-}
-
-func traceEventTitle(event Event) string {
-	switch {
-	case event.Command != nil && event.Command.Command != "":
-		return event.Command.Command
-	case event.File != nil && event.File.Path != "":
-		return event.File.Path
-	case event.MCP != nil && (event.MCP.Server != "" || event.MCP.Tool != ""):
-		return strings.Trim(strings.Join([]string{event.MCP.Server, event.MCP.Tool}, " "), " ")
-	case event.Tool != nil && event.Tool.Name != "":
-		return event.Tool.Name
-	default:
-		return event.Event.Action
 	}
 }
 
@@ -399,35 +431,29 @@ func traceUsageEmpty(u TraceUsageV1) bool {
 	return u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheReadInputTokens == 0 && u.CacheCreationInputTokens == 0 && u.ReasoningOutputTokens == 0 && u.CostUSD == 0
 }
 
-// AddTraceUsage adds delta to u, field by field.
-func AddTraceUsage(u *TraceUsageV1, delta TraceUsageV1) {
-	u.InputTokens += delta.InputTokens
-	u.OutputTokens += delta.OutputTokens
-	u.CacheReadInputTokens += delta.CacheReadInputTokens
-	u.CacheCreationInputTokens += delta.CacheCreationInputTokens
-	u.CacheCreation1hInputTokens += delta.CacheCreation1hInputTokens
-	u.ReasoningOutputTokens += delta.ReasoningOutputTokens
-	u.CostUSD += delta.CostUSD
-}
-
 // TraceBuilder folds one trace's events, in order, into its summary, and keeps the events added
 // with Add. The zero value is not usable; start one with NewTraceBuilder or RestoreTraceBuilder.
+//
+// The summary's token usage is not folded: one event's usage cannot be added to the next where a
+// runtime reports a cumulative counter or reports one request on two channels. A reader that has
+// the trace's reports counts it the way `beacon token-usage` does and sets it.
 type TraceBuilder struct {
 	summary       TraceSummaryV1
 	events        []TraceEventV1
 	models        map[string]bool
 	methods       map[string]bool
 	titlePriority int
+	firstPrompt   FirstPrompt
 }
 
 // TraceBuilderState is a builder's running state between folds, for a caller that persists it: the
-// summary before Summary finishes it, and the sets finishing reads. The JSON shape is stored by the
-// dashboard's history, so it must not change.
+// summary before Summary finishes it, and what finishing and the next fold read.
 type TraceBuilderState struct {
 	Summary       TraceSummaryV1 `json:"summary"`
 	Models        []string       `json:"models,omitempty"`
 	Methods       []string       `json:"methods,omitempty"`
 	TitlePriority int            `json:"title_priority"`
+	FirstPrompt   FirstPrompt    `json:"first_prompt"`
 }
 
 // NewTraceBuilder starts the trace id, whose first event is first.
@@ -447,6 +473,7 @@ func RestoreTraceBuilder(state TraceBuilderState) *TraceBuilder {
 		models:        map[string]bool{},
 		methods:       map[string]bool{},
 		titlePriority: state.TitlePriority,
+		firstPrompt:   state.FirstPrompt,
 	}
 	for _, model := range state.Models {
 		b.models[model] = true
@@ -464,6 +491,7 @@ func (b *TraceBuilder) State() TraceBuilderState {
 		Models:        traceSortedKeys(b.models),
 		Methods:       traceSortedKeys(b.methods),
 		TitlePriority: b.titlePriority,
+		FirstPrompt:   b.firstPrompt,
 	}
 }
 
@@ -478,22 +506,39 @@ func (b *TraceBuilder) Add(event Event, te TraceEventV1) TraceEventV1 {
 
 // Fold folds event and its projection into the summary without keeping the projection, for a
 // caller that stores events itself.
+//
+// The trace starts at its earliest timed event and ends and was updated at its latest, whatever
+// order the events are folded in, as the session list times a session; an event whose timestamp
+// does not parse times nothing. It is titled by its first prompt (FirstPrompt) and, until it has
+// one, by the most telling event so far (traceTitlePriority).
 func (b *TraceBuilder) Fold(event Event, traceEvent TraceEventV1) {
 	a := b
 	a.summary.EventCount++
 	a.summary.LocalEventCount++
-	if a.summary.StartedAt == "" {
-		a.summary.StartedAt = event.Timestamp
+	if at, err := ParseTimestamp(event.Timestamp); err == nil {
+		if start, err := ParseTimestamp(a.summary.StartedAt); err != nil || at.Before(start) {
+			a.summary.StartedAt = event.Timestamp
+		}
+		if end, err := ParseTimestamp(a.summary.EndedAt); err != nil || !at.Before(end) {
+			a.summary.EndedAt = event.Timestamp
+			a.summary.UpdatedAt = event.Timestamp
+		}
 	}
-	a.summary.EndedAt = event.Timestamp
-	a.summary.UpdatedAt = event.Timestamp
 	if event.Harness.CollectionMethod != "" {
 		a.methods[event.Harness.CollectionMethod] = true
+	}
+	// A phase merged from several paths' reports names each of them, not only its line's.
+	for _, method := range traceEvent.CollectionMethods {
+		a.methods[method] = true
 	}
 	if traceEvent.Type == "user_message" || traceEvent.Type == "agent_message" {
 		a.summary.LocalMessageCount++
 	}
-	if p := traceTitlePriority(traceEvent); p > a.titlePriority {
+	a.firstPrompt.Observe(event)
+	if text := a.firstPrompt.Text; text != "" {
+		a.summary.Title = traceTruncate(text, 80)
+		a.summary.Preview = traceTruncate(text, 160)
+	} else if p := traceTitlePriority(traceEvent); p > a.titlePriority {
 		a.summary.Title = traceTitle(event, traceEvent)
 		if preview := tracePreview(traceEvent); preview != "" {
 			a.summary.Preview = preview
@@ -540,11 +585,9 @@ func (b *TraceBuilder) Fold(event Event, traceEvent TraceEventV1) {
 			a.models[model] = true
 		}
 	}
-	if traceEvent.Usage != nil {
-		if a.summary.TokenUsage == nil {
-			a.summary.TokenUsage = &TraceUsageV1{}
-		}
-		AddTraceUsage(a.summary.TokenUsage, *traceEvent.Usage)
+	if a.summary.Meeting == nil && traceEvent.Meeting != nil {
+		meeting := *traceEvent.Meeting
+		a.summary.Meeting = &meeting
 	}
 	updateContentSummary(&a.summary.Content, event.Content)
 	a.updateRawMetadata(event.Raw)
@@ -572,12 +615,6 @@ func (b *TraceBuilder) Summary() TraceSummaryV1 {
 	if summary.Content.Retention == "" {
 		summary.Content.Retention = "metadata"
 	}
-	if summary.SharedEventCount == 0 && summary.RemoteEventCount > 0 {
-		summary.SharedEventCount = summary.RemoteEventCount
-	}
-	if summary.RemoteEventCount > 0 && summary.RemoteEventCount != summary.LocalEventCount {
-		summary.Sharing.State = "stale"
-	}
 	return summary
 }
 
@@ -601,7 +638,7 @@ func (b *TraceBuilder) Bundle(provenance TraceProvenanceV1) TraceBundleV1 {
 func newTraceSummary(id string, event Event) TraceSummaryV1 {
 	summary := TraceSummaryV1{
 		ID:      id,
-		Harness: TraceHarnessV1{Name: event.Harness.Name, Version: event.Harness.Version},
+		Harness: TraceHarnessV1{Name: EventHarness(&event), Version: event.Harness.Version},
 		Content: TraceContentSummaryV1{Retention: "metadata"},
 		Sharing: TraceSharingV1{State: "local_only", Visibility: "private"},
 	}
@@ -648,23 +685,23 @@ func (b *TraceBuilder) updateRawMetadata(raw map[string]interface{}) {
 		}
 		a.summary.Namespace.Name = namespaceName
 	}
-	if title := traceFirstNonEmpty(traceRawString(raw, "remote_title"), traceRawString(raw, "remote_ai_title")); title != "" {
+	if title := FirstNonEmpty(traceRawString(raw, "remote_title"), traceRawString(raw, "remote_ai_title")); title != "" {
 		if a.summary.Remote == nil {
 			a.summary.Remote = &TraceRemoteV1{}
 		}
 		a.summary.Remote.Title = title
 	}
-	if url := traceFirstNonEmpty(traceRawString(raw, "shared_url"), traceRawString(raw, "sharedUrl")); url != "" {
+	if url := FirstNonEmpty(traceRawString(raw, "shared_url"), traceRawString(raw, "sharedUrl")); url != "" {
 		a.summary.Sharing.URL = url
 		a.summary.Sharing.State = "shared"
 	}
-	if visibility := traceFirstNonEmpty(traceRawString(raw, "visibility"), traceRawString(raw, "shared_visibility")); visibility != "" {
+	if visibility := FirstNonEmpty(traceRawString(raw, "visibility"), traceRawString(raw, "shared_visibility")); visibility != "" {
 		a.summary.Sharing.Visibility = visibility
 	}
 	if sharedAt := traceRawString(raw, "shared_at"); sharedAt != "" {
 		a.summary.Sharing.SharedAt = sharedAt
 	}
-	if refreshedAt := traceFirstNonEmpty(traceRawString(raw, "last_refreshed_at"), traceRawString(raw, "synced_at")); refreshedAt != "" {
+	if refreshedAt := FirstNonEmpty(traceRawString(raw, "last_refreshed_at"), traceRawString(raw, "synced_at")); refreshedAt != "" {
 		a.summary.Sharing.LastRefreshedAt = refreshedAt
 		if a.summary.Remote == nil {
 			a.summary.Remote = &TraceRemoteV1{}
@@ -682,13 +719,11 @@ func (b *TraceBuilder) updateRawMetadata(raw map[string]interface{}) {
 	}
 }
 
-// traceTitlePriority ranks an event as a source for the trace title and
-// preview. A trace usually opens on lifecycle noise (session.started,
-// session.context), so a later user prompt outranks it and takes the label;
-// ties keep the earlier event, so the first prompt names the trace. The
-// builder seeds this at -1 rather than 0, so a trace that only ever carries
-// lifecycle events is still named by its first one rather than falling back to
-// its raw trace ID in Summary.
+// traceTitlePriority ranks an event as a source for the title and preview of a trace that has no
+// prompt (FirstPrompt) yet. A trace usually opens on lifecycle noise (session.started,
+// session.context), so a later event that did something outranks it; ties keep the earlier event.
+// The builder seeds this at -1 rather than 0, so a trace that only ever carries lifecycle events
+// is still named by its first one rather than falling back to its raw trace ID in Summary.
 func traceTitlePriority(event TraceEventV1) int {
 	switch event.Type {
 	case "user_message":
@@ -705,10 +740,8 @@ func traceTitle(event Event, traceEvent TraceEventV1) string {
 	if traceEvent.Content != nil {
 		content = traceEvent.Content.Text
 	}
-	for _, value := range []string{content, traceEvent.Title, traceEvent.Summary, event.Message} {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return traceTruncate(trimmed, 80)
-		}
+	if title := FirstNonEmpty(content, traceEvent.Title, traceEvent.Summary, event.Message); title != "" {
+		return traceTruncate(title, 80)
 	}
 	return traceEvent.Type
 }
@@ -717,7 +750,7 @@ func tracePreview(event TraceEventV1) string {
 	if event.Content != nil && event.Content.Text != "" {
 		return traceTruncate(event.Content.Text, 160)
 	}
-	return traceTruncate(traceFirstNonEmpty(event.Summary, event.Title), 160)
+	return traceTruncate(FirstNonEmpty(event.Summary, event.Title), 160)
 }
 
 func updateContentSummary(summary *TraceContentSummaryV1, info *ContentInfo) {
@@ -762,7 +795,7 @@ func TraceSpans(events []TraceEventV1) []TraceSpanV1 {
 			spans[event.Trace.SpanID] = span
 		}
 		if span.Name == "" {
-			span.Name = traceFirstNonEmpty(event.Summary, event.Title, event.Action)
+			span.Name = FirstNonEmpty(event.Summary, event.Title, event.Action)
 		}
 		span.EventIDs = append(span.EventIDs, event.ID)
 	}
@@ -788,15 +821,6 @@ func traceSortedKeys(values map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func traceFirstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 // traceTruncate trims value and cuts it to at most limit bytes without splitting UTF-8.

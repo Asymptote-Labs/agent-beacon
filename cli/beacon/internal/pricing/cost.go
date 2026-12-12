@@ -1,5 +1,10 @@
 package pricing
 
+import (
+	"math"
+	"math/bits"
+)
+
 // RateSet is one set of per-token prices, in microdollars per million tokens. Zero means the
 // provider publishes no such rate (see "Missing rates" in the package docs), never "free".
 type RateSet struct {
@@ -80,17 +85,8 @@ type Estimate struct {
 // Negative counts are treated as zero, and CacheCreation1h is clamped to CacheCreation.
 func Cost(r Rates, t Tokens, requestScoped bool) Estimate {
 	t = t.clamped()
-	var est Estimate
-	set := r.RateSet
-	if requestScoped {
-		prompt := saturatingAdd(saturatingAdd(t.Input, t.CacheRead), t.CacheCreation)
-		for _, b := range r.Bands {
-			if prompt > b.AboveTokens {
-				set = b.RateSet
-				est.BandAboveTokens = b.AboveTokens
-			}
-		}
-	}
+	set, band := promptRates(r, t, requestScoped)
+	est := Estimate{BandAboveTokens: band}
 
 	cacheRead := set.CacheRead
 	if cacheRead <= 0 {
@@ -122,6 +118,46 @@ func Cost(r Rates, t Tokens, requestScoped bool) Estimate {
 	sum.add(output, set.Output)
 	est.Cost, est.Saturated = sum.total()
 	return est
+}
+
+func promptRates(r Rates, t Tokens, requestScoped bool) (RateSet, int64) {
+	set, above := r.RateSet, int64(0)
+	if requestScoped {
+		prompt := saturatingAdd(saturatingAdd(t.Input, t.CacheRead), t.CacheCreation)
+		for _, b := range r.Bands {
+			if prompt > b.AboveTokens {
+				set, above = b.RateSet, b.AboveTokens
+			}
+		}
+	}
+	return set, above
+}
+
+// CacheHitSavings prices the difference if the same prompt's uncached input were
+// cache reads. The prompt size and price band do not change, and other token costs
+// cancel. Round the difference once to microdollars. Missing rates, non-comparable
+// price bands on aggregate records, or overflow leave the estimate unavailable.
+func CacheHitSavings(r Rates, t Tokens, requestScoped bool) (Microdollars, bool) {
+	if t.Input < 0 || t.CacheRead < 0 || t.CacheCreation < 0 || (!requestScoped && len(r.Bands) != 0) {
+		return 0, false
+	}
+	set, _ := promptRates(r, t, requestScoped)
+	if set.Input <= 0 || set.CacheRead <= 0 || set.CacheRead > set.Input {
+		return 0, false
+	}
+	unit := uint64(tokensPerRateUnit)
+	hi, lo := bits.Mul64(uint64(t.Input), uint64(set.Input-set.CacheRead))
+	if hi >= unit {
+		return 0, false
+	}
+	q, rem := bits.Div64(hi, lo, unit)
+	if q > math.MaxInt64 || (q == math.MaxInt64 && rem*2 >= unit) {
+		return 0, false
+	}
+	if rem*2 >= unit {
+		q++
+	}
+	return Microdollars(q), true
 }
 
 func (t Tokens) clamped() Tokens {

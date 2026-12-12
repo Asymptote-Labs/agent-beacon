@@ -89,13 +89,15 @@ func runEndpointCrushSync(cmd *cobra.Command, args []string) error {
 	userMode := endpointUserMode()
 	logPath := lifecycle.ResolveRuntimeLog(userMode, endpointCrushOpts.logPath).EffectiveLogPath
 	opts := crushsession.CollectOptions{
-		RotateBytes: endpointCrushOpts.rotateBytes,
-		DataDir:     endpointCrushOpts.dataDir,
-		Database:    endpointCrushOpts.database,
-		Print:       endpointCrushOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointCrushOpts.print,
-		UserMode:    userMode,
+		Options: sessionsync.Options{
+			RotateBytes: endpointCrushOpts.rotateBytes,
+			Print:       endpointCrushOpts.print,
+			Out:         cmd.OutOrStdout(),
+			Write:       !endpointCrushOpts.print,
+			UserMode:    userMode,
+		},
+		DataDir:  endpointCrushOpts.dataDir,
+		Database: endpointCrushOpts.database,
 		// Coverage comes from the log this sweep writes to in print mode too, so a dry run
 		// shows exactly what a real sweep would write.
 		LiveCoverage: endpointCrushLiveCoverage(logPath),

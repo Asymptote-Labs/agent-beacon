@@ -15,11 +15,14 @@ beacon git link [<commit>] [flags]
 beacon git notes [<revision>] [flags]
 beacon git notes push [<remote>] [flags]
 beacon git notes fetch [<remote>] [flags]
+beacon git pr-summary [<base>..<head>] [flags]
 ```
 
 `beacon git setup` installs hooks so every new commit in the repository is linked as it is made. `beacon git link` links one commit by hand, which is also how to link commits made before setup.
 
 A link names a session by its harness and session id, for example `beacon:claude_code/0f8e2c1a-…`. The note carries identifiers only, never prompts, output, or diffs: notes can be shared with a remote, and the session's content stays in the local runtime log. `beacon handoff export <session-id>` reads a linked session back.
+
+To read these links back the other way — the agent session and prompt behind each line of a file — use [`beacon blame`](#beacon-blame).
 
 ## How sessions are matched to a commit
 
@@ -64,7 +67,7 @@ Hooks live in the repository's shared hooks directory, so one `setup` covers eve
 | `--share-notes` | Share links with remotes (see [Sharing links with a team](#sharing-links-with-a-team)). `--share-notes=false` turns sharing off; without the flag, `setup` leaves it as it is |
 | `--share-sessions` | Also share the sessions linked to pushed commits to beacon.sh during each push (see [Sharing sessions on push](#sharing-sessions-on-push)). Implies `--share-notes`; `--share-sessions=false`, `--share-notes=false` and `remove` turn it off |
 | `--share-visibility <level>` | With `--share-sessions`, the visibility of new traces: `direct` (default), `private` or `public` |
-| `--yes` | With `--share-visibility public`, set it up without asking |
+| `--yes` | With `--share-sessions` and a `direct` or `public` visibility, set it up without asking |
 | `-C`, `--cwd <dir>` | Repository to operate on |
 | `--json` | Print what was installed as JSON |
 
@@ -125,7 +128,7 @@ The post-commit hook and `beacon git link` take the URL from the `session.shared
 ## Sharing sessions on push
 
 ```bash
-beacon git setup --share-sessions                         # new traces are direct (link only)
+beacon git setup --share-sessions                         # new traces are direct (link only); asks first
 beacon git setup --share-sessions --share-visibility private
 ```
 
@@ -134,7 +137,7 @@ With `--share-sessions`, the pre-push hook also shares the sessions linked to th
 - It runs only during a push you started, and reads at most 100 pushed commits and shares at most 10 sessions per push.
 - It uses your `beacon login` sign-in (with `traces:write`) or `BEACON_API_KEY`. Without either it shares nothing and prints nothing.
 - It shares within the hook's ten seconds, held to the clock: uploads get six seconds, after which the hook writes the URLs of the uploads that finished into the notes and pushes the notes ref with the time that is left (at least one and three seconds), leaving anything still running behind. It never fails the push; a failure prints one line.
-- `public` lists every session linked to a pushed commit in Discover, so `setup` asks first, and without a terminal needs `--yes`.
+- A `direct` trace can be read by anyone with its link, and the link goes into the notes every push sends to the remote, so anyone who can fetch the repository can open the session (on a public repository, anyone at all); `public` also lists every session linked to a pushed commit in Discover. So for `direct` (the default) and `public`, `setup` asks first, and without a terminal needs `--yes`. `private` needs neither.
 - The choice is stored in the repository's own config (`beacon.shareSessions`, `beacon.shareVisibility`), so it applies to this clone only. `BEACON_GIT_HOOKS=0 git push` skips it for one push.
 
 A `pre-push` hook installed by an older Beacon does not pass git's list of pushed refs to Beacon; run `beacon git setup` again to refresh it.
@@ -155,6 +158,7 @@ beacon git link 3f6aa6c --dry-run
 ```text title="Example output"
 commit 3f6aa6c04b78  agent change
 window 2026-09-27 15:33:23 .. 2026-09-27 17:34:23
+new links cost ≈$0.38  (61k tok)
   linked          claude_code/sess-claude-e2e  3 of 3 file(s): keep.txt, src/app.go, stale.txt
 Wrote 1 link(s) to refs/notes/beacon.
 ```
@@ -170,6 +174,14 @@ Running `link` again adds only what is new. Links already on the commit, includi
 | `-C`, `--cwd <dir>` | Repository to operate on |
 | `--json` | Print the result, with every candidate session and its matching files, as JSON |
 
+The cost line appears only when links are added. It is the sum of each newly linked session's
+effective cost inside the disjoint cost window described below; the displayed window is the wider
+file-overlap evidence window.
+Runtime-reported cost takes precedence; otherwise Beacon estimates from its pricing catalog and the
+same `pricing/overrides.json` that `beacon token-usage` reads, and marks the result with `≈`. A
+session with no usage records shows `—`; tokens whose model has no price show as unpriced, and
+their cost as `—` when none could be priced.
+
 ## `beacon git notes`
 
 Lists recent linked commits reachable from a revision (default `HEAD`).
@@ -179,11 +191,123 @@ beacon git notes --limit 50
 beacon git notes origin/main --json
 ```
 
+By default each commit includes its attributed effective cost and token count. Beacon splits each
+linked session's usage between the commits it is linked to, by author time: a commit gets the
+session's usage after its previous linked commit and up to the commit's own author time, at most
+24 hours back. Author time survives rebase and cherry-pick, and the split ignores branches, so a
+session that commits on two branches never has the same token counted for both, and a rebased
+commit keeps its spend. Commits with the same author time (a rebase's old and new copies) share a
+window, and work after a commit's author time (an amend) goes to the session's next linked commit.
+Only commits a branch or tag still reaches count as boundaries, so a commit replaced by
+`reset --soft`, a squash or a fixup takes no spend from the commit that replaced it. Boundaries
+come from this repository's local notes, so a session that also committed in another repository
+has its spend shown in both.
+It is a heuristic, like the file-overlap link itself, so estimated or mixed costs are shown with
+`≈`. A commit whose linked sessions have no usage records shows `—`, not `$0.00`.
+
+Cost and tokens are computed from the local runtime log. They are never added to the git note line,
+which remains `beacon:<harness>/<session-id> [share-url]`, so pushing Beacon notes does not publish
+spend information.
+
 | Flag | Description |
 |------|-------------|
 | `--limit <n>` | Number of commits to walk (default 20); commits without links are skipped. Links fetched from remotes are included |
+| `--log-path <path>` | Runtime JSONL log to read usage from (default the local runtime log) |
+| `--no-cost` | Hide the cost and token column in text output |
 | `-C`, `--cwd <dir>` | Repository to operate on |
-| `--json` | Print commits and their links (with `url` when a link carries a share URL) as JSON |
+| `--json` | Print commits and their links (with `url` when present), plus `cost_usd`, `cost_source`, `tokens` and `unpriced_tokens`, as JSON |
+
+## PR summaries
+
+`beacon git pr-summary` builds a pull request description from the sessions linked to the commits
+in a range. With no range, it uses the merge base of `HEAD` and the repository's default branch
+through `HEAD`:
+
+```bash
+beacon git pr-summary
+beacon git pr-summary origin/main..HEAD
+beacon git pr-summary | gh pr edit --body-file -
+```
+
+The Markdown output has a session table followed by the first prompt from each session, verification
+commands, and files the sessions changed. It is assembled from records: the command does not ask an
+LLM to summarize anything. It reads local and fetched Beacon git notes, so links fetched with
+`beacon git notes fetch` are included. A link whose session is not in this machine's runtime log
+stays in the table, using its session id as the title; Beacon does not fetch session content from a
+share URL.
+
+Prompts and commands pass through the same event sanitization and secret redaction as `beacon share`
+before they are printed. File events are filtered to paths inside the repository, but paths are not
+secret-redacted. Prompts are shortened to one line by default. Cost is the
+session's effective cost in the linked commits' disjoint attribution windows, using the same runtime
+records, pricing catalog, and local pricing overrides as `beacon git notes` and `beacon token-usage`.
+Nothing is uploaded.
+
+Verification command detection parses each sanitized command line with Beacon's threat-rules command
+parser rather than trusting quoted words in the raw text. The small
+allowlist is: `go test|build|vet`; npm, pnpm, yarn, or bun `test|check|lint|build` (directly or through
+`run`); `pytest` and `python -m pytest`; Cargo `test|build|check|clippy`; Make
+`test|check|lint|build|vet`; Maven or Gradle `test|verify|check|build|package`; and `cmake --build`.
+Quoted text such as `echo "go test ./..."` therefore does not count as a verification run.
+
+| Flag | Description |
+|------|-------------|
+| `--format markdown\|json` | Print the default Markdown template or the versioned `beacon.git.pr-summary/v1` JSON shape |
+| `--no-cost` | Do not read or print cost and token attribution |
+| `--prompts first\|all` | Include the first prompt from each session (default), or every recorded prompt |
+| `--full-prompts` | Keep prompt line breaks; without it, each included prompt is one line |
+| `--log-path <path>` | Runtime JSONL log to read (default the local runtime log) |
+| `-C`, `--cwd <dir>` | Repository to operate on |
+
+See [Comment a PR summary from GitHub Actions](/sharing/github-actions-pr-summary) for a workflow
+that fetches shared notes and updates a pull request comment.
+
+## `beacon blame`
+
+`beacon blame` answers "why is this line like this?" for agent-written code: for each line of a file it shows the git commit that wrote it, the agent session that produced it, and the prompt it was answering. It is a top-level command (`beacon blame`, not `beacon git blame`) that reads the links [`beacon git link`](#beacon-git-link) wrote.
+
+```bash title="Command syntax"
+beacon blame <file>[:<line>[-<line>]] [flags]
+```
+
+```bash
+beacon blame internal/tokens/cost.go:120-128
+```
+
+```text title="Example output"
+a1b2c3d4e5f6  2026-11-02  claude_code  "make cache writes price at the 1h rate when…"   → https://beacon.sh/s/k3x7q9m2
+a1b2c3d4e5f6  2026-11-02  claude_code  (same session)
+9f8e7d6c5b4a  2026-10-14  (no agent session linked)
+```
+
+Each row is a line: its commit, the commit's date, and the session behind it — the harness, the first line of the prompt that opened the turn, and the session's [share URL](#share-urls-in-notes) when the note carries one. A run of lines from the same session and turn shows `(same session)` after the first. A line whose commit has no Beacon note shows `(no agent session linked)`, and a line not yet committed shows `(uncommitted)`. Blaming the whole file needs no range.
+
+### How a line is attributed
+
+1. `git blame --porcelain` resolves the commit behind each line, exactly as `git blame` does (so a rebased or merged line resolves to the commit that introduced it; links survive rebase through `notes.rewriteRef`).
+2. The commit's note names every session linked to it, read from your local links and the teammates' links `beacon git notes` unions in.
+3. When a commit links several sessions, blame keeps those the runtime log shows wrote **this** file (the same evidence [`beacon git link`](#how-sessions-are-matched-to-a-commit) uses), and prefers, among them, the session whose recorded diff added the line's own text, then the most recent such write. When no linked session has local evidence for the file — a teammate's link, or evidence that has rotated out of the log — blame lists every linked session instead of guessing.
+4. The prompt is the turn that write belonged to: the submitted prompt with the write's `prompt.id`, or else the nearest preceding prompt in the session.
+
+### `--show`
+
+`--show <line>` prints the full turn behind one line instead of the table: the commit, the whole prompt, and — read from the local trace exactly as [`beacon endpoint traces show`](/cli/endpoint-traces) reads it, scoped to that turn — the agent's reply and the commands it ran.
+
+```bash
+beacon blame internal/tokens/cost.go --show 124
+```
+
+A session that is only a teammate's link, with no events in the local log, shows its harness, id and share URL alone; there is nothing local to expand.
+
+Nothing in `beacon blame` touches the network. A session's share URL is printed from the note, never fetched.
+
+| Flag | Description |
+|------|-------------|
+| `--show <line>` | Print the full prompt, reply and commands for the turn behind this line |
+| `--rev <revision>` | Blame the file as of a revision, rather than the working tree |
+| `--log-path <path>` | Runtime JSONL log to read sessions and prompts from (default the local runtime log) |
+| `-C`, `--cwd <dir>` | Repository to operate on |
+| `--json` | Print every line with its commit, session, prompt id, prompt text and share URL as JSON |
 
 ## Runtime log events
 
@@ -208,7 +332,9 @@ Each new link is also recorded in the runtime log as a `session.commit_linked` e
 - `event.fidelity` is `inferred`: the link is Beacon's conclusion from file overlap, not something the runtime reported.
 - `vcs.ref.head.name` is the branch HEAD was on at commit time. It is empty for a detached HEAD, or for an older commit linked by hand, whose branch git cannot say.
 - `vcs.repository.url.full` is the URL of the remote the branch tracks, or `origin`, with any user name, token, or query string removed.
-- The event carries identifiers and counts only: no file paths, diff, or commit message.
+- The event carries identifiers and counts only: no file paths, diff, commit message, tokens or
+  cost. The session's own `token.usage` events already hold its usage; `git notes` and `git link`
+  attribute it to commits when they show it, and the post-commit hook never reads it.
 
 A rule can match on these fields, for example a commit to `main` that one session wrote in full:
 

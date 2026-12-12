@@ -124,14 +124,14 @@ func TestAClaudeTurnBecomesBeaconEvents(t *testing.T) {
 					if ev.Prompt.Text != turn.Prompt {
 						t.Errorf("prompt text %q", ev.Prompt.Text)
 					}
-				case "agent.response.completed":
+				case "agent.message":
 					b, _ := json.Marshal(ev.GenAI.Output)
 					if !strings.Contains(string(b), turn.Answer[0]) {
 						t.Errorf("answer %s", b)
 					}
 				}
 			}
-			if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,tool.invoked,agent.response.completed" {
+			if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,tool.invoked,agent.message" {
 				t.Fatalf("events %v", actions)
 			}
 		})

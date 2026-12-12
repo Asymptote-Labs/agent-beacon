@@ -42,10 +42,12 @@ func withManager(fn func(*mgr.Mgr) error) error {
 // on a machine where services.msc happens to be open. Reconfiguring has no such window, and an
 // upgrade that changes the binary path is the common case.
 func createOrUpdateService(spec scmService) error {
+	reg := spec.registration()
 	return withManager(func(m *mgr.Mgr) error {
 		cfg := mgr.Config{
-			DisplayName: spec.DisplayName,
-			Description: spec.Description,
+			DisplayName: reg.DisplayName,
+			Description: reg.Description,
+			// No ServiceStartName: the SCM runs the service as LocalSystem (reg.Account).
 			// Automatic is the equivalent of launchd's RunAtLoad and systemd's
 			// WantedBy=multi-user.target: the endpoint must come back after a reboot without
 			// anyone logging in.
@@ -53,7 +55,7 @@ func createOrUpdateService(spec scmService) error {
 			// The collector binds loopback and writes a local log. Delayed start keeps it out of
 			// the boot-time contention that would otherwise have it restarting while the network
 			// stack settles -- the same reasoning as the systemd unit's After=network.target.
-			DelayedAutoStart: true,
+			DelayedAutoStart: reg.DelayedAutoStart,
 		}
 
 		existing, err := m.OpenService(spec.Name)
@@ -74,7 +76,7 @@ func createOrUpdateService(spec scmService) error {
 			if err := setServiceEnvironment(spec); err != nil {
 				return err
 			}
-			return setRecoveryActions(existing, spec.Name)
+			return setRecoveryActions(existing, reg)
 		}
 
 		created, err := m.CreateService(spec.Name, spec.Program, cfg, spec.Args...)
@@ -85,7 +87,7 @@ func createOrUpdateService(spec scmService) error {
 		if err := setServiceEnvironment(spec); err != nil {
 			return err
 		}
-		return setRecoveryActions(created, spec.Name)
+		return setRecoveryActions(created, reg)
 	})
 }
 
@@ -151,7 +153,8 @@ func serviceCurrent(spec scmService) (bool, error) {
 			return err
 		}
 		current = strings.EqualFold(cfg.BinaryPathName, serviceBinaryPath(spec.Program, spec.Args...)) &&
-			cfg.StartType == mgr.StartAutomatic && slices.Equal(env, spec.Env)
+			cfg.StartType == mgr.StartAutomatic && cfg.DelayedAutoStart == !spec.NoDelayedStart &&
+			slices.Equal(env, spec.Env)
 		return nil
 	})
 	return current, err
@@ -164,16 +167,15 @@ func serviceCurrent(spec scmService) (bool, error) {
 // the supervised backend. Three escalating restarts rather than infinite immediate ones: a
 // collector that cannot start at all should stop thrashing and leave a visible stopped service,
 // not loop forever writing the same error.
-func setRecoveryActions(s *mgr.Service, name string) error {
-	actions := []mgr.RecoveryAction{
-		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+func setRecoveryActions(s *mgr.Service, reg scmRegistration) error {
+	actions := make([]mgr.RecoveryAction, 0, len(reg.RecoveryDelays))
+	for _, delay := range reg.RecoveryDelays {
+		actions = append(actions, mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: delay})
 	}
 	// The reset period returns the failure count to zero after a day of health, so a service that
 	// dies once a week does not eventually exhaust its restarts.
-	if err := s.SetRecoveryActions(actions, uint32((24 * time.Hour).Seconds())); err != nil {
-		return fmt.Errorf("set restart-on-failure for %s: %w", name, err)
+	if err := s.SetRecoveryActions(actions, uint32(reg.RecoveryReset.Seconds())); err != nil {
+		return fmt.Errorf("set restart-on-failure for %s: %w", reg.Name, err)
 	}
 	return nil
 }

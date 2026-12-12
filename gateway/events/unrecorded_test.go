@@ -41,7 +41,7 @@ func TestReportUnrecorded(t *testing.T) {
 		if err := json.Unmarshal(line, &e); err != nil {
 			t.Fatal(err)
 		}
-		if e.Event.Action != obs.ActionGatewayCallUnrecorded || e.Event.Kind != "beacon_system" || e.Severity != obs.SeverityLow {
+		if e.Event.Action != obs.ActionGatewayCallUnrecorded || e.Event.Kind != obs.KindBeaconSystem || e.Severity != obs.SeverityLow {
 			t.Errorf("%s: event %+v severity %s", retention, e.Event, e.Severity)
 		}
 		if e.Error == nil || e.Error.Type != string(gateway.Unreadable) {

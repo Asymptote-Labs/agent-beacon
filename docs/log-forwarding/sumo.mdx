@@ -128,13 +128,14 @@ vector --config /etc/vector/beacon-sumo.toml
 
 `SUMO_TOKEN` is optional when `SUMO_URL` is a presigned Source URL. In managed deployments, provide `SUMO_URL`, optional `SUMO_TOKEN`, `SUMO_SOURCE_CATEGORY`, and `SUMO_FIELDS` through the Vector service environment or your MDM/secret tooling. Do not store Sumo destination secrets in Beacon endpoint configuration.
 
-The template expects a Vector version with the `file` source, `remap` transform, and `http` sink. It parses each Beacon JSONL line and re-encodes the original Beacon event as JSON with newline-delimited framing so Sumo receives one Beacon event per line, without a Vector wrapper.
+The template expects a Vector version with the `file` source, `remap`, `route` and `filter` transforms, and `http` sink. It parses each Beacon JSONL line and re-encodes the original Beacon event as JSON with newline-delimited framing so Sumo receives one Beacon event per line, without a Vector wrapper. When two of a runtime's capture paths each log a report of one prompt, one approval or one phase of a tool call, Beacon marks the line that repeats another path's report with `event.repeat: true`, and the template drops marked lines, so it sends one report per prompt, approval and call phase; see [Repeated reports](/log-forwarding#repeated-reports).
 
 If you adapt the config, use Sumo's OpenTelemetry Collector distribution, or use another forwarder, it should:
 
 - Checkpoint file offsets.
 - Follow Beacon's local file rotation at the active `runtime.jsonl` path.
 - Keep each Beacon event as one JSON object per line.
+- Drop lines whose `event.repeat` is `true`, to send one report per prompt, approval and call phase.
 - Batch newline-delimited JSON records.
 - Keep uncompressed POST payloads near Sumo's 100 KB to 1 MB guidance.
 - Gzip payloads with `Content-Encoding: gzip`.

@@ -52,3 +52,48 @@ func TestHookCoverageKeepsRepliesApartFromPrompts(t *testing.T) {
 		t.Fatal("a poll event counted as hook coverage")
 	}
 }
+
+func TestHookCoverageSeparatesCompatRelabelledEventsFromNativeCoverage(t *testing.T) {
+	logPath := t.TempDir() + "/runtime.jsonl"
+	lines := `{"timestamp":"2026-05-13T16:20:40Z","event":{"action":"session.share_requested"},"harness":{"name":"devin-cli","collection_method":"hook","compat_source":"claude"},"session":{"id":"claude-only"}}` + "\n" +
+		`{"timestamp":"2026-05-13T16:20:40Z","event":{"action":"prompt.submitted"},"harness":{"name":"devin-cli","collection_method":"hook","compat_source":"claude"},"session":{"id":"claude-only"},"content":{"hash":"h-1"}}` + "\n" +
+		`{"timestamp":"2026-05-13T16:20:41Z","event":{"action":"prompt.submitted"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"native-devin"},"content":{"hash":"h-2"}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	coverage := HookCoverage(logPath, "devin", "devin-cli", "devin")
+	if _, ok := coverage.From["claude-only"]; ok {
+		t.Fatalf("coverage.From %+v counted compat-relabelled session as full native coverage", coverage)
+	}
+	tsMS := coverage.CompatFrom["claude-only"].UnixMilli()
+	if tsMS == 0 {
+		t.Fatalf("coverage.CompatFrom %+v missed compat-relabelled session", coverage)
+	}
+	if !coverage.RecordedPrompt("claude-only", "h-1") {
+		t.Fatalf("coverage.Prompts missed compat-relabelled prompt hash h-1")
+	}
+	// Compat coverage suppresses prompts, session start, and post-tool results, while letting poll
+	// backfill tool.invoked calls that Claude's PreToolUse matcher may have skipped.
+	// Every action a tool call is recorded under counts, file.created and file.deleted included:
+	// the hooks classify a call by the same rules as the poll mapper.
+	for _, suppressed := range []string{"session.started", "prompt.submitted", "command.executed", "file.modified", "file.created", "file.deleted", "mcp.tool_invoked", "tool.failed"} {
+		if !coverage.Suppresses("claude-only", suppressed, tsMS) {
+			t.Fatalf("compat coverage failed to suppress %s", suppressed)
+		}
+	}
+	if coverage.Suppresses("claude-only", "tool.invoked", tsMS) {
+		t.Fatal("compat coverage must not suppress poll tool.invoked")
+	}
+	native := coverage.From["native-devin"].UnixMilli()
+	for _, suppressed := range []string{"tool.invoked", "file.created", "file.deleted"} {
+		if !coverage.Suppresses("native-devin", suppressed, native) {
+			t.Fatalf("native coverage must suppress poll %s", suppressed)
+		}
+	}
+	for _, kept := range []string{"agent.message", "agent.reasoning", "token.usage", "approval.allowed"} {
+		if coverage.Suppresses("native-devin", kept, native) {
+			t.Fatalf("coverage suppressed %s, which hooks never record", kept)
+		}
+	}
+}

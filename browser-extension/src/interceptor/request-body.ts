@@ -63,6 +63,47 @@ function fromBodyInit(body: BodyInit, encoding: string | null): Promise<string |
   return Promise.resolve(null);
 }
 
+/**
+ * Snapshot an XMLHttpRequest.send() body as text for the MAIN-world teeing
+ * path. XHR bodies are already plain values (not a Request with its own
+ * headers), so an uncompressed string/URLSearchParams/FormData/Blob is read
+ * here. Gemini's StreamGenerate and processSession uplinks are form strings.
+ *
+ * Never throws: anything unreadable resolves to null, losing only the prompt.
+ */
+export function captureXhrRequestBody(
+  body: Document | XMLHttpRequestBodyInit | null,
+): Promise<string | null> {
+  try {
+    if (body == null) return Promise.resolve(null);
+    if (typeof body === 'string') return Promise.resolve(capChars(body));
+    if (body instanceof URLSearchParams) return Promise.resolve(capChars(body.toString()));
+    if (body instanceof ArrayBuffer) return decodeBytes(new Uint8Array(body.slice(0)), null);
+    if (ArrayBuffer.isView(body)) {
+      const view = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+      return decodeBytes(view.slice(), null);
+    }
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+      return body
+        .arrayBuffer()
+        .then((buf) => decodeBytes(new Uint8Array(buf), null))
+        .catch(() => null);
+    }
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      // Keep the textual fields; a file part contributes only its name, which
+      // is all a form-encoded chat prompt ever uses.
+      const params = new URLSearchParams();
+      for (const [name, value] of body) {
+        params.append(name, typeof value === 'string' ? value : (value as File).name ?? '');
+      }
+      return Promise.resolve(capChars(params.toString()));
+    }
+  } catch {
+    // A body type the browser will not let us read.
+  }
+  return Promise.resolve(null);
+}
+
 /** The request's Content-Encoding, from init.headers or else the Request's own. */
 function contentEncoding(headers: HeadersInit | undefined, input: RequestInfo | URL): string | null {
   if (headers != null) return new Headers(headers).get('content-encoding');

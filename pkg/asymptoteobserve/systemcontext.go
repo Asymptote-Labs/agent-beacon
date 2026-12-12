@@ -54,7 +54,7 @@ func ApplyContext(ev *Event, kind, source string, texts []string) bool {
 	}
 	ev.GenAI.SystemInstructions = parts
 	ev.SystemContext = &SystemContextInfo{Kind: kind, Source: source}
-	ev.Content = RetainedContent(strings.Join(kept, "\n"), 0)
+	ev.Content = retainedContent(strings.Join(kept, "\n"), 0)
 	ev.Content.Truncated = truncated
 	return true
 }

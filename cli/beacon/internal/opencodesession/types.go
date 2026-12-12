@@ -22,8 +22,11 @@ type TraceRef struct {
 }
 
 type Record struct {
-	Order       int
-	NativeID    string
+	Order    int
+	NativeID string
+	// MessageID is the OpenCode message the record came from: a user message's id names its
+	// prompt, an assistant message's its model request.
+	MessageID   string
 	TimestampMS int64
 	Type        string
 
@@ -49,7 +52,7 @@ type TokenUsage struct {
 	CacheWrite int64
 	// Total is OpenCode's tokens.total, the provider's own count of every
 	// input and output token. It is kept only to tell which way Output was
-	// stored (see outputTokens); zero when the message carried none.
+	// stored (asymptoteobserve.OpenCodeOutputTokens); zero when the message carried none.
 	Total   int64
 	CostUSD float64
 }

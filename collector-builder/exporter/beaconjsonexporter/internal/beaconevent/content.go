@@ -80,13 +80,13 @@ func (c Converter) PromoteRetainedContent(event *Event, attrs map[string]interfa
 		promptText = event.Prompt.Text
 	}
 	if promptText == "" && isPromptEvent(event) {
-		promptText = FirstNonEmpty(FirstTextAttr(attrs, PromptTextKeys...), FirstMessageText(event.GenAI))
+		promptText = asymptoteobserve.FirstNonBlank(FirstTextAttr(attrs, PromptTextKeys...), FirstMessageText(event.GenAI))
 		if promptText != "" {
 			SetPromptText(event, promptText)
 		}
 	}
 
-	assistantText := FirstNonEmpty(
+	assistantText := asymptoteobserve.FirstNonBlank(
 		claudeAssistantText(event.Harness.Name, eventName, attrs),
 		FirstTextAttr(attrs, assistantTextKeys...),
 	)
@@ -119,17 +119,16 @@ func (c Converter) PromoteRetainedContent(event *Event, attrs map[string]interfa
 	if event.Content != nil {
 		return
 	}
-	// The marker describes one body of retained text and the limit that will be
-	// applied to where that text is stored, which is why the two cases carry
-	// different limits: gen_ai is sanitized at the raw-attribute limit and
-	// prompt.text at the longer string limit. Assistant text wins when an event
-	// somehow carries both, because it is the larger of the two in every payload
+	// The marker describes one body of retained text and the limit that will be applied to where
+	// that text is stored: an answer is kept to its harness's answer limit
+	// (asymptoteobserve.AnswerMarker), a prompt to the content limit (ContentMarker). Assistant text
+	// wins when an event somehow carries both, because it is the larger of the two in every payload
 	// observed.
 	switch {
 	case assistantText != "":
-		event.Content = asymptoteobserve.RetainedContent(assistantText, asymptoteobserve.DefaultRawStringLimit)
+		event.Content = asymptoteobserve.AnswerMarker(event.Harness.Name, assistantText)
 	case promptText != "":
-		event.Content = asymptoteobserve.RetainedContent(promptText, asymptoteobserve.DefaultStringLimit)
+		event.Content = asymptoteobserve.ContentMarker(promptText)
 	}
 }
 

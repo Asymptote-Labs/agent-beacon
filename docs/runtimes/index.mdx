@@ -7,11 +7,22 @@ description: "Beacon agent harness support overview and runtime-specific pages"
 
 Beacon supports multiple [runtime surfaces](/concepts/core-concepts#runtime-surface) because each [agent harness](/concepts/core-concepts#agent-harness) exposes telemetry differently. Beacon collects and normalizes supported local, CI, and cloud-agent telemetry, while Beacon Cloud adds hosted ingest, visibility, and governance on top of the same surfaces.
 
-These integrations are grouped by where the agent runs and how telemetry is collected:
+Beacon captures telemetry in these ways, using whichever each tool allows (see [How Beacon captures telemetry](/concepts/capture-methods) for a side-by-side comparison):
+
+- **Hooks**: the tool runs Beacon's hook at each step. Most coding agents.
+- **Managed plugins and extensions**: a Beacon plugin in the tool's own plugin API. OpenCode, Cline, the Pi family, Amp.
+- **OpenTelemetry**: the tool exports its own telemetry to Beacon's local collector. Claude Code, Codex CLI, Gemini CLI, GitHub Copilot CLI.
+- **Session files**: Beacon reads the history the tool keeps on disk, for backfill or for tools with no live surface.
+- **[Network proxy](/runtimes/network-proxy)**: `beacon-netd` reads conversations from an app's own traffic, for AI apps with none of the above, such as the Claude and ChatGPT desktop apps and Granola.
+- **[Browser extension](/runtimes/browser-extension)**: reads supported chat sites in the browsers it is installed in.
+- **[LLM gateway](/runtimes/llm-gateway)**: records model calls at a gateway, with nothing installed on developer machines.
+- **[Observe SDK](/sdk)**: instruments agents in your own code.
+
+The integrations below are grouped by where the agent runs:
 
 - **Local**: Agent harnesses running on an endpoint write telemetry to Beacon's local collector, hook adapter, plugin, or gateway path.
+- **AI apps**: `beacon-netd`, Beacon's network proxy, records the Claude and ChatGPT desktop apps, claude.ai, chatgpt.com, Granola, Perplexity and Gemini on macOS and Windows.
 - **Browser chat**: An optional MV3 extension for Chromium browsers and beta Firefox reads the chat streams of supported sites and posts them to the same local collector.
-- **Desktop chat**: On a Mac, `beacon-netd`, Beacon's network proxy, reads Claude desktop and claude.ai chats from the apps' own traffic, for apps that offer no hooks or telemetry.
 - **[CI](/concepts/core-concepts#ci-telemetry)**: Ephemeral CI jobs use a temporary collector and write normalized runtime JSONL as a build artifact or upload target instead of installing a persistent endpoint service.
 - **[Cloud](/concepts/core-concepts#cloud-agent-telemetry)**: Provider-managed cloud agents can write session telemetry from the cloud sandbox to customer-managed storage, while [SDK integrations](/concepts/core-concepts#observe-sdk) instrument agent applications that run in servers, serverless functions, workers, and hosted agent platforms.
 
@@ -28,10 +39,11 @@ These integrations are grouped by where the agent runs and how telemetry is coll
 | [Cline](/runtimes/cline) | Managed plugin hooks plus optional poll of Cline's local task/session stores through `beacon endpoint cline sync` | Plugin: prompts, task lifecycle, tool lifecycle, commands, file reads and edits with diffs, MCP activity, and token usage. Poll: historical prompts, assistant messages, reasoning, tool results, commands, files, MCP-shaped activity, and token counts where persisted |
 | [Codex CLI](/runtimes/codex-cli) | Local OTLP logs, selective usage trace, endpoint hooks, and poll of `~/.codex/sessions` through `beacon endpoint codex sync` | OTLP/hooks: session, prompt, approval, and tool-result activity plus per-user/session/model turn token usage. Poll: historical prompts, assistant messages, commands, files, tool calls, MCP-shaped activity, and token snapshots where persisted |
 | [Cortex Code](/runtimes/cortex-code) | Native hooks merged into the `hooks` object of Cortex Code's `hooks.json` (`$CORTEX_HOME`, `$SNOWFLAKE_HOME/cortex`, or `~/.snowflake/cortex`) or a trusted project's `.cortex/settings.json` | Session start and end, prompts, pre-tool and post-tool activity, failed tools, commands with output, file reads and edits with diffs, MCP tool calls, subagents, and context compaction. No approval decisions, command exit codes, agent replies or token usage, because Cortex Code's hooks carry none of them |
+| [Crush](/runtimes/crush) | Native hooks spliced into the `hooks` object of Crush's user `crush.json` (`$CRUSH_GLOBAL_CONFIG`, `$XDG_CONFIG_HOME/crush`, or `~/.config/crush`) | Session start and end, turn ends with the agent's reply, pre-tool and post-tool activity, failed tools, commands with output, file reads and edits with diffs, MCP tool calls, approval decisions from `PermissionResult`, and context compaction. No prompt text, command exit codes or token usage, because Crush's hooks carry none of them |
 | [Cursor](/runtimes/cursor) | Native hooks plus optional poll of Cursor's local session stores through `beacon endpoint cursor sync` | Hooks: prompt, tool, shell command, MCP-like, approval, file edit, reasoning, and context telemetry. Poll: historical Composer and agent-session records from Cursor's global storage database and `~/.cursor/projects` |
 | [DeepSeek Harness](/runtimes/deepseek-harness) | DeepSeek's own Claude Code hook bridge, mounted by a Beacon row in `$DSH_HOME/cordis.patch.yml` at a hooks file Beacon owns, plus poll of `$DSH_HOME/sessions` through `beacon endpoint dsh sync` | Hooks: session start, prompts, pre-tool and post-tool activity, commands with output and exit code, file reads and edits with diffs, MCP tool calls, subagent start and stop, and the turn-closing stop. Poll: historical prompts, assistant text/reasoning, tool calls/results, failed tools, command/file/MCP activity, and token usage where persisted. No approval decisions, because neither surface exposes them |
 | [Devin CLI](/runtimes/devin) | Native hooks plus optional poll of Devin CLI's `sessions.db` through `beacon endpoint devin sync` | Hooks: session, prompt, pre-tool, post-tool, permission request, stop, session-end, approval, and file telemetry. Poll: historical sessions plus assistant messages, reasoning, token usage, per-turn model, and rejected tool calls the hook payload does not carry |
-| [Devin Desktop](/runtimes/devin-desktop) | Cascade/Windsurf hooks | Prompt, command, MCP tool, file read, and file write telemetry where Desktop exposes Cascade hook payloads |
+| [Devin Desktop](/runtimes/devin-desktop) | Cascade/Windsurf hooks; Devin Local, the app's agent since 3.16, through the [Devin CLI](/runtimes/devin) hooks | Cascade hooks: prompt, command, MCP tool, file read, and file write telemetry where Desktop exposes Cascade hook payloads. Devin Local sessions are recorded as `devin-cli` |
 | [Factory Droid](/runtimes/factory-droid) | OTLP HTTP, optional hooks, and poll of `~/.factory/sessions` through `beacon endpoint factory sync` | OTLP/hooks: session, prompt, write/edit/create tool use, stop, session-end, and available OTLP telemetry. Poll: historical session records committed by Factory |
 | [fx (Vercel Labs)](/runtimes/vercel-fx) | Poll of fx's own session records under `~/.fx/sessions` through `beacon endpoint fx sync` | Session start, prompts, tool calls, commands with exit codes and output, file reads and edits with diffs, MCP tool calls, agent messages, history compaction, and token usage and cost. No approval or session-end telemetry, because fx persists neither |
 | [Harness²](/runtimes/harness2) | Poll of the executor event streams Harness² records under its runs directory through `beacon endpoint harness2 sync` | Each OpenCode or Codex rollout's agent messages, reasoning, commands with output and exit code, file activity, MCP and other tool calls, errors, and token usage, tagged with the benchmark, task, run and harness fingerprint it belongs to. No prompts or approvals, because neither stream carries them |
@@ -67,22 +79,30 @@ Poll collection reads records a runtime has already committed to disk, so every 
 | [Hermes Agent](/runtimes/hermes-agent) | Shell hooks plus optional poll of `~/.hermes/state.db` through `beacon endpoint hermes sync` | Hooks: prompt, observed tool, command, file, approval request and response, session lifecycle, and subagent stop telemetry. Poll: historical committed sessions and messages from Hermes Agent's local state database |
 | [OpenClaw Gateway](/runtimes/openclaw-gateway) | Managed plugin, gateway-configured OTLP/HTTP, plus poll of committed session files through `beacon endpoint integrations openclaw sessions sync` | Plugin: session lifecycle, prompts with the sender and chat channel, tool, command with exit code and output, file with diffs, MCP, compaction, subagent, and token usage. OTLP: gateway traces and metrics from OpenClaw's own diagnostics export. Poll: historical committed session files. Approvals are not exposed by OpenClaw and are not synthesized |
 
+### AI apps
+
+AI apps that offer no hooks, plugins or telemetry are recorded by [`beacon-netd`](/runtimes/network-proxy), Beacon's network proxy, on macOS and Windows (beta). It reads each conversation from the app's own traffic to its vendor, with nothing installed in the app.
+
+| AI app | Collection path | Telemetry coverage |
+|--------|-----------------|--------------------|
+| [Claude](/runtimes/ai-apps#claude): the desktop app and claude.ai | `beacon-netd` reading the app's or browser's traffic to claude.ai | Prompts, reasoning summaries, tools and connectors used, and replies, attributed to the account and app that sent them (`claude_desktop`, `claude_web`) |
+| [ChatGPT](/runtimes/ai-apps#chatgpt): the desktop app and chatgpt.com | `beacon-netd` reading the app's or browser's traffic to chatgpt.com | Prompts, reasoning summaries, web searches and replies (`chatgpt_desktop`, `chatgpt_web`). The desktop app's Codex and Work threads are recorded by the [Codex integration](/runtimes/codex-cli) |
+| [Granola](/runtimes/ai-apps#granola) (opt-in) | `beacon-netd` reading Granola's traffic to stream.api.granola.ai | Each question asked about a meeting and its answer, with the meeting's title, start time and participants. Never the transcript or notes (`granola`) |
+| [Perplexity](/runtimes/ai-apps#perplexity) (opt-in) | `beacon-netd` reading the browser's traffic to www.perplexity.ai | Questions, the web searches run for them, and answers (`perplexity_web`) |
+| [Gemini](/runtimes/ai-apps#gemini) (opt-in) | `beacon-netd` reading the browser's traffic to gemini.google.com | Prompts and replies (`gemini_web`) |
+
+`beacon-netd` is off until an administrator turns it on, and records every account on the machine. Claude and ChatGPT are recorded by default, and the others only when named with `--apps`. None of them records token usage, which the apps' traffic does not carry. See [Network proxy](/runtimes/network-proxy) for how it works.
+
 ### Browser chat surfaces
 
 | Agent harness | Collection path | Telemetry coverage |
 |----------------|-----------------|--------------------|
 | [Claude.ai](/runtimes/claude-web) (beta) | Managed browser extension over local OTLP | Prompt, assistant response, and tool call telemetry from the claude.ai chat stream. Token usage is parsed when the stream carries it, which recorded traffic so far does not |
 | [ChatGPT](/runtimes/chatgpt-web) (beta) | Managed browser extension over local OTLP | Prompt, assistant response, and web search tool telemetry from the chatgpt.com chat stream. No token usage, which the site does not report |
+| [Perplexity](/runtimes/perplexity-web) (beta) | Managed browser extension over local OTLP | Query, answer, the model asked for and the model that answered, and web search queries and sources from the perplexity.ai answer stream. No token usage, which the site does not report |
+| [Gemini](/runtimes/gemini-web) (experimental) | Managed browser extension over local OTLP | Prompt, reply and, when reported, the routed model from the gemini.google.com StreamGenerate and processSession streams. No token usage, which the site does not report |
 
-Both sites are collected by one optional extension, with one build for Chromium browsers and a separate beta Firefox build. Browser chat resolves to the `claude_web` and `chatgpt_web` harness names, so it stays distinguishable from CLI agents. The extension retains full prompt and response text by default. See [Browser Extension](/runtimes/browser-extension) to install it and to change the retention mode.
-
-### Desktop chat
-
-| Agent harness | Collection path | Telemetry coverage |
-|----------------|-----------------|--------------------|
-| [Claude desktop](/runtimes/network-proxy) (beta, macOS) | `beacon-netd`, Beacon's network proxy, reading the app's own traffic to claude.ai | Prompt, reasoning summary, tool call, and assistant response telemetry from the Claude desktop app and from claude.ai in Safari and Chromium browsers (Firefox needs a setting), attributed to the account and app that sent it. No token usage, which the traffic does not carry |
-
-`beacon-netd` is off until an administrator turns it on, and records every account on the Mac. See [Claude desktop (network proxy)](/runtimes/network-proxy) for what it records that the other paths miss.
+All four sites are collected by one optional extension, with one build for Chromium browsers and a separate beta Firefox build. Browser chat resolves to the `claude_web`, `chatgpt_web`, `perplexity_web` and `gemini_web` harness names, so it stays distinguishable from CLI agents. The extension retains full prompt and response text by default. See [Browser Extension](/runtimes/browser-extension) to install it and to change the retention mode. The [network proxy](#ai-apps) records the same sites in every browser that trusts the system's certificates, plus the desktop apps; use one of the two for each site.
 
 ### CI harnesses
 
@@ -91,6 +111,8 @@ Both sites are collected by one optional extension, with one build for Chromium 
 | [CI agent telemetry](/runtimes/claude-code-ci) | Temporary local collector through `beacon ci exec` or `beacon ci start` / `beacon ci finish` | Supported agent prompt, tool, command, file, and run context where emitted during the job |
 
 ### Cloud agent harnesses and SDKs
+
+[Cloud Agents](/runtimes/cloud-agents) compares how Beacon runs on each cloud agent platform and where its session logs can go.
 
 | Cloud surface | Collection path | Telemetry coverage |
 |---------------|-----------------|--------------------|
@@ -135,6 +157,7 @@ MDM assets, meaning Jamf Pro Extension Attributes, Fleet osquery queries, and Ri
 |---------|--------------------------|
 | Claude Code | The default `beacon endpoint install` detects Claude and configures local OTLP export plus hooks. To backfill committed transcripts, schedule `beacon endpoint claude sync` in the logged-in user's context or leave `--watch` running. |
 | Cortex Code | Install hooks with `beacon endpoint hooks install --harness cortex`. Beacon merges its entries into the user `hooks.json` (`$CORTEX_HOME/hooks.json`, `$SNOWFLAKE_HOME/cortex/hooks.json`, or `~/.snowflake/cortex/hooks.json`); `--level project` writes `.cortex/settings.json`, which Cortex Code loads only in a trusted folder. Start a new Cortex Code session after installation. |
+| Crush | Install user-level hooks with `beacon endpoint hooks install --harness crush`. Beacon splices its entries into `crush.json` without re-serializing the file, which also holds your providers' API keys, and keeps a backup beside it. Start a new Crush session after installation. |
 | Cursor | The default `beacon endpoint install` detects Cursor and installs its hooks. To backfill committed local sessions, schedule `beacon endpoint cursor sync` in the logged-in user's context or leave `--watch` running. |
 | Cline | Install the managed plugin with `beacon endpoint hooks install --harness cline`. To backfill committed local tasks and sessions, schedule `beacon endpoint cline sync` in the logged-in user's context or leave `--watch` running. |
 | Codex CLI | `beacon endpoint install` configures local OTLP export. To backfill committed sessions, schedule `beacon endpoint codex sync` in the logged-in user's context or leave `--watch` running. |
@@ -171,6 +194,12 @@ If a system collector is running while the CLI is reading the default per-user l
   </Card>
   <Card title="Agent harness integration model" icon="plug" href="/runtimes/integration-model">
     See how Beacon discovers and configures each runtime.
+  </Card>
+  <Card title="How Beacon captures telemetry" icon="diagram-project" href="/concepts/capture-methods">
+    Every capture method, side by side.
+  </Card>
+  <Card title="Network proxy" icon="network-wired" href="/runtimes/network-proxy">
+    Record AI apps that offer no hooks or telemetry.
   </Card>
   <Card title="Hooks" icon="plug" href="/cli/hooks">
     Install, inspect, and uninstall runtime hook integrations.

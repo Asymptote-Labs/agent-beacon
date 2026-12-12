@@ -48,6 +48,7 @@ Top-level Agent Beacon CLI commands.
 | [`beacon status`](/cli/endpoint-status) | Alias for `beacon endpoint status`. |
 | `beacon docs --output <dir>` | Write the CLI's own command reference as Markdown, one file per command, generated from the installed binary. |
 | [`beacon token-usage`](/cli/token-usage) | Report token usage and attribution from Beacon runtime logs. |
+| [`beacon statusline`](/cli/statusline) | Print session and daily spend for a status bar. |
 | [`beacon traces`](/cli/endpoint-traces) | Open the interactive local trace browser; redirected I/O falls back to a bounded trace list. |
 | [`beacon version`](/cli/version) | Display the installed Agent Beacon CLI version. |
 | [`beacon whoami`](/cli/account-auth#inspect-the-account) | Show the current Beacon account and session expiry. |
@@ -170,10 +171,11 @@ Manage the local endpoint agent and inspect supported agent harness telemetry.
 | [`beacon endpoint repair`](/cli/endpoint-repair) | Repair Beacon endpoint service files, telemetry configuration, and optional collector forwarding destinations. |
 | [`beacon endpoint uninstall`](/cli/endpoint-uninstall) | Remove Beacon endpoint service files, with an option to keep local logs. |
 | [`beacon endpoint update`](/cli/upgrade#self-updating-endpoint-packages) | Check for, enable, or apply signed endpoint package updates. |
+| [`beacon endpoint proxy`](/cli/endpoint-proxy) | Turn the macOS network proxy (beta) that records Claude desktop and claude.ai chats on or off, and show its state. |
 | [`beacon endpoint config`](/cli/endpoint-config) | Inspect endpoint configuration and validate destination settings. |
 | [`beacon endpoint onboarding`](/cli/endpoint-onboarding) | Show, reset, or resend the one-time onboarding record. |
 | [`beacon endpoint dashboard`](/cli/dashboard#beacon-endpoint-dashboard) | Run the local dashboard over Beacon runtime logs for endpoint inspection. |
-| [`beacon endpoint traces`](/cli/endpoint-traces) | List, search, and show local traces, and keep a local history of them. |
+| [`beacon endpoint traces`](/cli/endpoint-traces) | List, search, show, and diff local traces, and keep a local history of them. |
 | [`beacon endpoint wazuh`](/cli/wazuh) | Configure Wazuh ingestion for Beacon endpoint events. |
 | [`beacon endpoint elastic`](/cli/elastic) | Generate Elastic content and run a local Elasticsearch, Kibana, and Filebeat validation stack. |
 | [`beacon endpoint datadog`](/cli/datadog) | Generate Datadog Agent custom log collection content for Beacon endpoint events. |
@@ -192,6 +194,8 @@ Manage the local endpoint agent and inspect supported agent harness telemetry.
 | [`beacon endpoint dsh`](/cli/endpoint-dsh) | Collect endpoint telemetry from DeepSeek Harness session records on this machine. |
 | [`beacon endpoint fx`](/cli/endpoint-fx) | Collect endpoint telemetry from fx session records on this machine. |
 | [`beacon endpoint warp`](/cli/endpoint-warp) | Collect endpoint telemetry from the agent conversations Warp keeps on this machine. |
+| [`beacon endpoint zed`](/cli/endpoint-zed) | Collect endpoint telemetry from the threads Zed's built-in agent keeps on this machine. |
+| [`beacon endpoint kilo`](/cli/endpoint-kilo) | Collect endpoint telemetry from Kilo Code session records on this machine. |
 | [`beacon endpoint harness2`](/cli/endpoint-harness2) | Collect endpoint telemetry from Harness² rollouts recorded under its runs directory. |
 | [`beacon endpoint integrations openclaw`](/cli/openclaw) | Set up and validate OpenClaw Gateway OTLP export. |
 | [`beacon endpoint integrations claude-cowork`](/cli/claude-cowork) | Set up and validate Claude Cowork OTLP export. |

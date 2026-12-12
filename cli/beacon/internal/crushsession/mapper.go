@@ -97,7 +97,7 @@ func (m *mapper) reply(message Message) {
 			}
 			ev := m.base(message, "agent.reasoning", "agent", "Crush agent reasoning")
 			ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(thinking)}}
-			ev.Content = asymptoteobserve.RetainedContent(thinking, 0)
+			ev.Content = asymptoteobserve.ContentMarker(thinking)
 			m.append(ev, message)
 		case PartText:
 			if textEmitted {
@@ -110,7 +110,7 @@ func (m *mapper) reply(message Message) {
 			textEmitted = true
 			ev := m.base(message, "agent.message", "agent", "Crush agent message")
 			ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
-			ev.Content = asymptoteobserve.RetainedContent(text, 0)
+			ev.Content = asymptoteobserve.ContentMarker(text)
 			m.append(ev, message)
 		case PartToolCall:
 			if !part.Call.Finished {
@@ -132,7 +132,7 @@ func (m *mapper) prompt(message Message) {
 	ev := m.base(message, "prompt.submitted", "prompt", "Crush prompt submitted")
 	ev.Prompt = &schema.PromptInfo{Text: text}
 	ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
-	ev.Content = asymptoteobserve.RetainedContent(text, 0)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	m.append(ev, message)
 	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
 		link := m.base(message, "session.handoff", "session", "Session continued from a "+info.SourceHarness+" session")
@@ -223,7 +223,7 @@ func (m *mapper) toolResultEvent(message Message, call ToolCallPart, result Tool
 	applyTool(&ev, call.Name, arguments, action)
 	if action == "command.executed" {
 		ev.Command.Output = result.Content
-		ev.Content = asymptoteobserve.RetainedContent(result.Content, 0)
+		ev.Content = asymptoteobserve.ContentMarker(result.Content)
 	}
 	ev.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{
 		Name: call.Name,

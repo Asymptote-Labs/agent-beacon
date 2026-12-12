@@ -362,17 +362,21 @@ func (s *Store) Read(ref SessionRef) (SessionData, Stats, error) {
 	if columns["id"] {
 		order = " ORDER BY id"
 	}
-	rows, err := db.Query("SELECT task FROM agent_tasks WHERE conversation_id = ?"+order, ref.ID)
+	// SQLite can get the byte length from the record header without reading a BLOB's contents.
+	rows, err := db.Query(`SELECT CASE WHEN octet_length(task) <= ?1 THEN task END,
+		COALESCE(octet_length(task) > ?1, 0) FROM agent_tasks WHERE conversation_id = ?2`+order,
+		MaxTaskBytes, ref.ID)
 	if err != nil {
 		return data, stats, fmt.Errorf("read Warp tasks: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var blob []byte
-		if err := rows.Scan(&blob); err != nil {
+		var oversized bool
+		if err := rows.Scan(&blob, &oversized); err != nil {
 			return data, stats, fmt.Errorf("read Warp tasks: %w", err)
 		}
-		if len(blob) > MaxTaskBytes {
+		if oversized {
 			stats.Oversized++
 			continue
 		}
@@ -386,7 +390,7 @@ func (s *Store) Read(ref SessionRef) (SessionData, Stats, error) {
 	return data, stats, rows.Err()
 }
 
-// MaxTaskBytes caps a task blob Beacon decodes. A task holds every message of one agent's turns,
+// MaxTaskBytes caps a task blob Beacon reads and decodes. A task holds every message of one agent's turns,
 // file contents a read returned included; one larger than this is skipped and counted rather than
 // held in memory whole.
 const MaxTaskBytes = 64 << 20

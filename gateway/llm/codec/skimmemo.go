@@ -14,6 +14,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 )
 
@@ -295,7 +296,7 @@ func (sk *skimmer) addHashed(raw []byte, key uint64, from elemSource) (uint64, e
 			return 0, errInvalidElement
 		}
 	}
-	if from != fromDecoder && !jsontext.Value(raw).IsValid(decodeOptions) {
+	if from != fromDecoder && !jsontext.Value(raw).IsValid(jsonscan.DecodeOptions) {
 		return 0, errInvalidElement
 	}
 	mark, err := sk.skim(raw, key, true)

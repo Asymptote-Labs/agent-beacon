@@ -14,6 +14,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -76,7 +77,7 @@ func (f fixture) writeProjects(t *testing.T, body string) {
 }
 
 func (f fixture) options() CollectOptions {
-	return CollectOptions{DataDir: f.dataDir, StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true}
+	return CollectOptions{DataDir: f.dataDir, Options: sessionsync.Options{StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true}}
 }
 
 func (f fixture) collect(t *testing.T) SummaryResult {
@@ -528,7 +529,7 @@ func TestPartsKeepTheirStoredOrder(t *testing.T) {
 
 func TestDiscovery(t *testing.T) {
 	t.Run("no projects.json is nothing to read, not an error", func(t *testing.T) {
-		summary, err := CollectOnce(CollectOptions{DataDir: t.TempDir(), StatePath: filepath.Join(t.TempDir(), "s.json"), Write: true, UserMode: true, LogPath: filepath.Join(t.TempDir(), "r.jsonl")})
+		summary, err := CollectOnce(CollectOptions{DataDir: t.TempDir(), Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "s.json"), Write: true, UserMode: true, LogPath: filepath.Join(t.TempDir(), "r.jsonl")}})
 		if err != nil || summary.Sessions != 0 {
 			t.Fatalf("summary %+v, err %v", summary, err)
 		}
@@ -640,7 +641,7 @@ func TestAChangeInTheSameSecondIsNotSkipped(t *testing.T) {
 
 // carries says the event's retained content is exactly text.
 func carries(ev schema.Event, text string) bool {
-	return ev.Content != nil && ev.Content.Hash == asymptoteobserve.RetainedContent(text, 0).Hash
+	return ev.Content != nil && ev.Content.Hash == asymptoteobserve.ContentMarker(text).Hash
 }
 
 // callID is the tool call id an event names, if any.

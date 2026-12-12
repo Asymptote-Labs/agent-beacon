@@ -1,19 +1,18 @@
 package openclawsession
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
-	"io"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -143,7 +142,7 @@ func (s *Store) readSessionsIndex(root string) []TraceRef {
 			continue
 		}
 		updated := parseTimestamp(entry.UpdatedAt, 0)
-		dir := firstNonEmpty(entry.WorkspaceDir, directoryFromAny(entry.SystemPromptReport))
+		dir := asymptoteobserve.FirstNonEmpty(entry.WorkspaceDir, directoryFromAny(entry.SystemPromptReport))
 		if ref, ok := s.readTraceMetadata(sourcePath, updated, dir); ok {
 			ref.Profile = profileFromSessionRoot(root)
 			ref.SessionKey = key
@@ -211,67 +210,24 @@ func readEntries(path string) ([]RawEntry, error) {
 		return nil, err
 	}
 	defer file.Close()
-	br := bufio.NewReaderSize(file, 64*1024)
 	var out []RawEntry
-	for {
-		raw, ok, err := readLine(br)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return out, nil
-			}
-			return out, err
-		}
-		if !ok {
-			// Longer than maxLineBytes: skipped like a line that is not JSON, so the session and
-			// its other records are still read. bufio.Scanner failed the whole file here.
-			continue
-		}
-		line := strings.TrimSpace(string(raw))
-		if line == "" {
-			continue
-		}
+	// OpenClaw's transcript is read whole each time it changes, and its last record may lack its
+	// newline, so the tail is kept. A line over maxLineBytes or one that is not JSON is skipped and
+	// the session's other records are still read; bufio.Scanner failed the whole file there.
+	_, err = jsonl.Decode(file, maxLineBytes, true, func(line []byte, _ int) error {
 		var fields map[string]any
-		if err := json.Unmarshal([]byte(line), &fields); err != nil {
-			continue
+		if err := json.Unmarshal(line, &fields); err != nil {
+			return err
 		}
 		var entry RawEntry
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			continue
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return err
 		}
 		entry.Raw = fields
 		out = append(out, entry)
-	}
-}
-
-// readLine reads one line from br, the last one with or without its newline, as bufio.Scanner did.
-// A line longer than maxLineBytes is consumed without being held in memory and returned with ok
-// false. At the end of the file it returns io.EOF.
-func readLine(br *bufio.Reader) (line []byte, ok bool, err error) {
-	var buf []byte
-	oversized, read := false, false
-	for {
-		chunk, err := br.ReadSlice('\n')
-		read = read || len(chunk) > 0
-		if oversized || len(buf)+len(chunk) > maxLineBytes {
-			oversized, buf = true, nil
-		} else {
-			buf = append(buf, chunk...)
-		}
-		switch {
-		case errors.Is(err, bufio.ErrBufferFull):
-			continue
-		case errors.Is(err, io.EOF):
-			if !read {
-				return nil, false, io.EOF
-			}
-		case err != nil:
-			return nil, false, err
-		}
-		if oversized {
-			return nil, false, nil
-		}
-		return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), true, nil
-	}
+		return nil
+	})
+	return out, err
 }
 
 func collectSessionFilesFlat(root string, limit int) []string {
@@ -329,25 +285,11 @@ func profileFromSourcePath(path string) string {
 	return "unknown"
 }
 
+// parseTimestamp is an OpenClaw timestamp in Unix milliseconds, read the way every collector reads
+// one (asymptoteobserve.ParseAnyTimestamp), or fallback when it names no instant.
 func parseTimestamp(value any, fallback int64) int64 {
-	switch v := value.(type) {
-	case float64:
-		if v > 0 && v < 1000000000000 {
-			return int64(v * 1000)
-		}
-		return int64(v)
-	case int64:
-		if v > 0 && v < 1000000000000 {
-			return v * 1000
-		}
-		return v
-	case string:
-		if v == "" {
-			return fallback
-		}
-		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			return t.UnixMilli()
-		}
+	if t, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
+		return t.UnixMilli()
 	}
 	return fallback
 }
@@ -367,13 +309,4 @@ func chooseDirectory(current, candidate string) string {
 		return current
 	}
 	return strings.TrimSpace(candidate)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }

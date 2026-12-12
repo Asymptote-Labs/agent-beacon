@@ -600,13 +600,17 @@ func (p chatContentPart) append(parts []llm.Part) []llm.Part {
 type chatUsage struct {
 	PromptTokens        int64 `json:"prompt_tokens"`
 	CompletionTokens    int64 `json:"completion_tokens"`
-	PromptTokensDetails struct {
-		CachedTokens int64 `json:"cached_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens *int64 `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
 }
 
 func (u chatUsage) usage() llm.Usage {
-	return llm.Usage{InputTokens: u.PromptTokens, OutputTokens: u.CompletionTokens, CacheRead: u.PromptTokensDetails.CachedTokens}
+	out := llm.Usage{InputTokens: u.PromptTokens, OutputTokens: u.CompletionTokens}
+	if d := u.PromptTokensDetails; d != nil && d.CachedTokens != nil {
+		out.CacheRead, out.CacheReported = *d.CachedTokens, true
+	}
+	return out
 }
 
 // chatResponse is a completion or a stream chunk.
@@ -855,7 +859,7 @@ func (st *chatStream) apply(chunk *chatResponse) {
 	}
 }
 
-// lenient appends what decodeOptions, which match names in any letter case and keep every value
+// lenient appends what jsonscan.DecodeOptions, which match names in any letter case and keep every value
 // of a repeated member, read in a chunk's choices beyond what streamOptions read (exact): each
 // such choice delta's parts, after the reply, rather than spliced into the text around them.
 func (st *chatStream) lenient(data []byte, exact *chatResponse) {
@@ -969,7 +973,17 @@ func (st *chatStream) readChatUsage(s *jsonReader) bool {
 			var inner uint8
 			return s.object(func(name []byte) bool {
 				if string(name) == "cached_tokens" {
-					return inner == 0 && intOrNull(s, &u.CacheRead, &inner, 1)
+					// A null count is no count: CacheReported stays false.
+					if inner != 0 {
+						return false
+					}
+					inner = 1
+					if s.isNull() {
+						return true
+					}
+					v, ok := s.intValue()
+					u.CacheRead, u.CacheReported = int64(v), true
+					return ok
 				}
 				return s.skip()
 			}, false)

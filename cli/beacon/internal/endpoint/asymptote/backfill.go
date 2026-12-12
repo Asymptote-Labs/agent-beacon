@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // BackfillLogName is the file a new connection stages what it sends from before it starts in,
@@ -229,12 +230,10 @@ func (h *historyLines) add(line []byte, session string, maxBytes int64) {
 func (h *historyLines) kept() []keptLine { return h.lines[h.start:] }
 
 type backfillLine struct {
-	Timestamp string `json:"timestamp"`
-	Harness   struct {
-		Name             string `json:"name"`
-		CollectionMethod string `json:"collection_method"`
-	} `json:"harness"`
-	Session *struct {
+	Timestamp string             `json:"timestamp"`
+	Harness   schema.HarnessInfo `json:"harness"`
+	Run       *schema.RunInfo    `json:"run"`
+	Session   *struct {
 		ID string `json:"id"`
 	} `json:"session"`
 }
@@ -243,7 +242,7 @@ func (l backfillLine) session() string {
 	if l.Session == nil || l.Session.ID == "" {
 		return ""
 	}
-	return l.Harness.Name + "\x00" + l.Session.ID
+	return asymptoteobserve.EventHarness(&schema.Event{Harness: l.Harness, Run: l.Run}) + "\x00" + l.Session.ID
 }
 
 // lineSession is the session a runtime log line belongs to, "" when it names none.
@@ -290,15 +289,21 @@ func scanLines(logPath string, file vectorcheckpoint.File, from, to int64, keep 
 	return eachLine(io.NewSectionReader(f, from, to-from), keep)
 }
 
+// eachLine passes keep each non-empty line of r, as every reader of the log reads them
+// (writer.EachLine): a line too long for any reader is skipped rather than aborting the staging,
+// and an unfinished final line is left for the forwarder's live read. keep's error stops the read.
 func eachLine(r io.Reader, keep func(line []byte) error) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), writer.MaxLineBytes)
-	for scanner.Scan() {
-		if line := scanner.Bytes(); len(line) > 0 {
-			if err := keep(line); err != nil {
-				return err
-			}
+	var keepErr error
+	_, err := writer.EachLine(r, func(line []byte, _ int64, tooLong bool) bool {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if tooLong || len(line) == 0 {
+			return true
 		}
+		keepErr = keep(line)
+		return keepErr == nil
+	})
+	if err != nil {
+		return err
 	}
-	return scanner.Err()
+	return keepErr
 }

@@ -9,11 +9,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/jsonc"
-)
-
-const (
-	VSCodeName        = "vscode"
-	VSCodeCopilotName = "vscode_copilot"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type VSCodeConfigOptions struct {
@@ -27,7 +23,7 @@ func DiscoverVSCode() Harness {
 }
 
 func discoverVSCode(expectedEndpoint string) Harness {
-	h := Harness{Name: VSCodeName, DisplayName: "VS Code", Capability: "otel_hooks"}
+	h := known(asymptoteobserve.HarnessVSCodeCopilot, "otel_hooks")
 	detectExecutable(&h, "code")
 	settingsPath, err := VSCodeUserSettingsPath()
 	if err == nil {

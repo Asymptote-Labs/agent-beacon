@@ -114,7 +114,7 @@ Uninstall removes the file Beacon wrote and nothing else. Your own hook files in
 | Prompts | Supported. `prompt.submitted` from `UserPromptSubmit` |
 | Tool use | Supported for pre-tool and post-tool activity |
 | Commands | Supported. `command.executed` with the command and its output |
-| File activity | Supported. `file.read` and `file.modified` with paths, operations, and diffs where the argument shape resolves |
+| File activity | Supported. `file.read`, `file.created` and `file.modified` with paths, operations, and diffs where the argument shape resolves |
 | MCP activity | Supported. Recognized from Kiro's `@server/tool` naming, with the server and tool split out |
 | Agent responses | Supported. `agent.message` from the `Stop` payload's `assistant_response` |
 | Failed tools | Supported. `tool.failed` at high severity when the tool result reports `success: false` |
@@ -132,7 +132,7 @@ Kiro publishes its tool **names** and not its tool **argument schemas**, so Beac
 |------|-------------|
 | `read` / `fs_read` / `fsRead`, `read_file`, `read_files`, `list_directory` | `file.read` |
 | `file_search` / `glob`, `grep_search` / `grep`, `code`, `read_code` | `file.read`, against the path or directory searched |
-| `write` / `fs_write` / `fsWrite` | `file.modified`, operation `create` |
+| `write` / `fs_write` / `fsWrite` | `file.created`, operation `create` |
 | `fs_append`, `str_replace` | `file.modified`, operation `modify` |
 | `delete_file` | `file.modified`, operation `delete` |
 | `shell` / `execute_bash` / `execute_cmd`, `control_bash_process` | `command.executed`, with `command.output` |
@@ -158,7 +158,7 @@ Beacon reads it, so a read event carries a file. A call naming several files rec
 
 Kiro does not publish its write tool's arguments, so the diff builder reads **both** plausible spellings of each field: `file_text`, `old_str`, and `new_str` from the Amazon Q Developer CLI lineage Kiro CLI descends from, and `content`, `old_string`, and `new_string` from the ecosystem convention.
 
-That is deliberately not guessing. A shape Beacon cannot read produces **no diff**, never a wrong one — the event still records `file.modified` with the path and the operation, and only the diff is honestly unavailable.
+That is deliberately not guessing. A shape Beacon cannot read produces **no diff**, never a wrong one — the event is still recorded (`file.created` for a write) with the path and the operation, and only the diff is honestly unavailable.
 
 A failed write is never recorded as an edit. Kiro reports one with the same tool name and the same arguments as a success, and `success` on the result is the only thing that separates them; without that guard a diff would be built from a write that never landed.
 

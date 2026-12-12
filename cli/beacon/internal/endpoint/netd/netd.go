@@ -1,5 +1,5 @@
-// Package netd installs and manages beacon-netd on a macOS endpoint: the proxy that reads Claude
-// chats from the traffic of the Claude desktop app and of browsers (netproxy/).
+// Package netd installs and manages beacon-netd on a macOS or Windows endpoint: the proxy that reads
+// AI chats from the traffic of desktop apps and of browsers (netproxy/).
 //
 // Enable does four things, which Disable undoes in reverse:
 //
@@ -15,11 +15,18 @@
 // Reconcile, which install, repair and package upgrades run, keeps the settings and the launchd
 // job current and restarts the daemon in place. It never touches the keychain or proxy settings:
 // changing trust needs a person at the Mac, and Enable is where they consent to both.
+//
+// On Windows the same steps trust the CA in the LocalMachine Root store, run the daemon as the
+// BeaconNetd service (which binds its own port), and point the machine-wide WinINet proxy
+// configuration at the PAC file for every account (winproxy.go).
 package netd
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -45,31 +52,52 @@ const (
 	Label = "com.beacon.endpoint.netd"
 	// PackagedBinaryPath is where the macOS package installs beacon-netd.
 	PackagedBinaryPath = "/opt/beacon/bin/beacon-netd"
+	// windowsBinaryName is beacon-netd's file name in the MSI's bin directory, beside beacon.exe.
+	windowsBinaryName = "beacon-netd.exe"
 	// Port is the loopback port the daemon serves the proxy and its PAC file on.
 	Port = 8899
 	// socketName is the launchd socket entry the daemon takes over.
 	socketName = "Listener"
-	// systemKeychain holds the CA.
-	systemKeychain = "/Library/Keychains/System.keychain"
 	// healthTimeout bounds the wait for a started daemon to answer.
 	healthTimeout = 15 * time.Second
 )
-
-// Hosts are the hosts beacon-netd decrypts: those an adapter reads.
-var Hosts = []string{"claude.ai"}
 
 // PACURL is the address every network service's automatic proxy configuration points at.
 func PACURL() string { return fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", Port) }
 
 // ErrNotEnabled is returned when beacon-netd is not enabled.
-var ErrNotEnabled = errors.New("beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`")
+var ErrNotEnabled error = notEnabledError{}
 
-// Spec is the daemon's launchd job.
+// notEnabledError words itself for the platform when printed (goos, which tests set), so one
+// sentinel serves errors.Is on every platform.
+type notEnabledError struct{}
+
+func (notEnabledError) Error() string { return notEnabledMessage(goos) }
+
+// notEnabledMessage is ErrNotEnabled's text: the command is run with sudo on macOS and from an
+// elevated shell on Windows.
+func notEnabledMessage(goos string) string {
+	if goos == "windows" {
+		return "beacon-netd is not enabled; enable it with `beacon endpoint proxy enable --system` from an elevated shell"
+	}
+	return "beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`"
+}
+
+// WindowsService is the daemon's Service Control Manager name.
+const WindowsService = "BeaconNetd"
+
+// Spec is the daemon's launchd job and Windows service. It has no systemd unit: beacon-netd is
+// not offered on Linux. launchd binds the daemon's port for it (Sockets); the Windows service binds
+// its own.
 func Spec() service.ForwarderSpec {
 	return service.ForwarderSpec{
-		Label:       Label,
-		Description: "Beacon network proxy (beacon-netd)",
-		Sockets:     []service.LaunchdSocket{{Name: socketName, Address: "127.0.0.1", Port: Port}},
+		Label:          Label,
+		WindowsService: WindowsService,
+		Description:    "Beacon network proxy (beacon-netd)",
+		Sockets:        []service.LaunchdSocket{{Name: socketName, Address: "127.0.0.1", Port: Port}},
+		// The machine's proxy settings point at the daemon, and until it starts apps connect
+		// directly, unrecorded: no delay after boot.
+		NoDelayedStart: true,
 	}
 }
 
@@ -111,21 +139,30 @@ var (
 		return os.ReadFile("/Library/Preferences/SystemConfiguration/preferences.plist")
 	}
 	findBinary = func() (string, error) {
-		if _, err := os.Stat(PackagedBinaryPath); err == nil {
-			return PackagedBinaryPath, nil
+		packaged, name, pkg := PackagedBinaryPath, "beacon-netd", "the Beacon package for macOS"
+		if goos == "windows" {
+			packaged, name, pkg = windowsPackagedBinary(), windowsBinaryName, "the Beacon MSI"
 		}
-		// A development build keeps beacon-netd beside beacon.
+		if _, err := os.Stat(packaged); err == nil {
+			return packaged, nil
+		}
+		// A development build keeps beacon-netd beside beacon, as the MSI does.
 		if exe, err := os.Executable(); err == nil {
-			path := filepath.Join(filepath.Dir(exe), "beacon-netd")
+			path := filepath.Join(filepath.Dir(exe), name)
 			if _, err := os.Stat(path); err == nil {
 				return path, nil
 			}
 		}
-		return "", fmt.Errorf("beacon-netd is not installed at %s; install the Beacon package for macOS", PackagedBinaryPath)
+		return "", fmt.Errorf("beacon-netd is not installed at %s; install %s", packaged, pkg)
 	}
 	// healthy waits for the daemon to answer on its port.
 	// portFree reports whether the daemon's port can be bound.
 	portFree = func() error {
+		// On Windows a listener on the port may not stop a bind (another socket can still take a
+		// more specific address), so the table of listeners is asked first.
+		if pid, who, err := portListener(); err == nil && pid != 0 {
+			return fmt.Errorf("%s listens on it", who)
+		}
 		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", Port))
 		if err != nil {
 			return err
@@ -159,6 +196,8 @@ type settings struct {
 	RotateBytes   int64    `json:"rotate_bytes,omitempty"`
 	ExcerptPlan   string   `json:"excerpt_plan,omitempty"`
 	LaunchdSocket string   `json:"launchd_socket,omitempty"`
+	// Listen is the address the daemon binds itself, on Windows, where no launchd holds it.
+	Listen string `json:"listen,omitempty"`
 }
 
 // CA is what `beacon-netd init` reports about the CA it created or loaded.
@@ -173,6 +212,9 @@ type CA struct {
 type State struct {
 	EnabledAt time.Time `json:"enabled_at"`
 	CA        CA        `json:"ca"`
+	// Apps are the apps beacon-netd records (App.Name). Empty in state written before it recorded
+	// more than Claude.
+	Apps []string `json:"apps,omitempty"`
 	// Services maps each network service Enable pointed at the PAC file to what it had before.
 	Services map[string]PriorProxy `json:"services"`
 	// Skipped are the services that would not take a proxy configuration when Enable last ran.
@@ -187,21 +229,27 @@ type State struct {
 type PriorProxy struct {
 	URL     string `json:"url,omitempty"`
 	Enabled bool   `json:"enabled"`
+	// Windows is every registry value Enable changed on Windows, as it was; nil on macOS.
+	Windows *WindowsPrior `json:"windows,omitempty"`
 }
 
 func paths(dir string) (config, state, caDir string) {
 	return filepath.Join(dir, "netd.json"), filepath.Join(dir, "state.json"), filepath.Join(dir, "ca")
 }
 
-func renderSettings(dir, logPath string) ([]byte, error) {
+func renderSettings(dir, logPath string, apps []string) ([]byte, error) {
 	_, _, caDir := paths(dir)
 	s := settings{
-		Hosts:         Hosts,
+		Hosts:         HostsFor(apps),
 		CADir:         caDir,
 		LogPath:       logPath,
 		RotateBytes:   writer.DefaultRotateBytes,
 		ExcerptPlan:   textscan.PlanPath(RulesDir()),
 		LaunchdSocket: socketName,
+	}
+	if goos == "windows" {
+		// The Windows service binds its own port, exclusively.
+		s.LaunchdSocket, s.Listen = "", fmt.Sprintf("127.0.0.1:%d", Port)
 	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	return append(data, '\n'), err
@@ -240,11 +288,16 @@ func writeState(dir string, s State) error {
 type EnableOptions struct {
 	// LogPath is the runtime log the daemon appends to.
 	LogPath string
+	// Apps are the apps to record (App.Name). Nil keeps the apps an earlier enable recorded, or is
+	// DefaultApps on a first enable.
+	Apps []string
 }
 
 // EnableResult says what Enable did.
 type EnableResult struct {
 	CA CA
+	// Apps are the apps beacon-netd records.
+	Apps []string
 	// Services are the network services now pointed at the PAC file.
 	Services []string
 	// Skipped are the services that would not take a proxy configuration, with why. Traffic that
@@ -252,12 +305,21 @@ type EnableResult struct {
 	Skipped []string
 }
 
+// CARenewal is how long before its CA expires that enable replaces it, and doctor says so.
+const CARenewal = 30 * 24 * time.Hour
+
+// CAExpiring reports whether ca expires within CARenewal. A CA with no recorded expiry is not.
+func CAExpiring(ca CA) bool {
+	return !ca.NotAfter.IsZero() && ca.NotAfter.Sub(now()) < CARenewal
+}
+
 // Enable installs and starts beacon-netd and points the Mac's network services at it. A failure
 // undoes what was done, so the Mac is left as it was. Enabling again keeps what the first Enable
 // recorded about each service.
 func Enable(opts EnableOptions) (EnableResult, error) {
-	if goos != "darwin" {
-		return EnableResult{}, errors.New("beacon-netd runs on macOS only")
+	plat, ok := platformFor(goos)
+	if !ok {
+		return EnableResult{}, errUnsupported
 	}
 	if !filepath.IsAbs(opts.LogPath) {
 		return EnableResult{}, fmt.Errorf("the runtime log path %q is not absolute", opts.LogPath)
@@ -270,12 +332,12 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if !svc.Supported() {
 		return EnableResult{}, errors.New(svc.UnsupportedReason())
 	}
-	services, err := networkServices()
+	services, err := plat.proxyTargets()
 	if err != nil {
 		return EnableResult{}, err
 	}
 	if len(services) == 0 {
-		return EnableResult{}, errors.New("this Mac has no enabled network service to point at beacon-netd")
+		return EnableResult{}, errors.New(plat.text().noTargets)
 	}
 	prior, err := ReadState()
 	if err != nil && !errors.Is(err, ErrNotEnabled) {
@@ -285,6 +347,15 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	// call added is undone. After a disable that did not finish, the daemon is already gone, but
 	// what each service had before is still the record to keep.
 	wasEnabled := err == nil && !prior.Disabling
+	apps := DefaultApps()
+	if wasEnabled {
+		apps = recordedApps(prior)
+	}
+	if opts.Apps != nil {
+		if apps, err = ParseApps(opts.Apps); err != nil {
+			return EnableResult{}, err
+		}
+	}
 	recorded := prior.Services
 	if recorded == nil {
 		recorded = map[string]PriorProxy{}
@@ -293,17 +364,17 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	current := map[string]proxySettings{}
 	var conflicts []string
 	for _, name := range services {
-		p, err := readProxy(name)
+		p, err := plat.readProxy(name)
 		if err != nil {
 			return EnableResult{}, err
 		}
 		current[name] = p
 		if why := p.conflict(); why != "" {
-			conflicts = append(conflicts, fmt.Sprintf("%q %s", name, why))
+			conflicts = append(conflicts, plat.text().conflict(name, why))
 		}
 	}
 	if len(conflicts) > 0 {
-		return EnableResult{}, fmt.Errorf("beacon-netd cannot share these network services with another proxy, so nothing was changed: %s", strings.Join(conflicts, "; "))
+		return EnableResult{}, errors.New(plat.text().conflicts + strings.Join(conflicts, "; "))
 	}
 	// launchd binds the port when it loads the job. Taken by another program, the job would never
 	// start; say so before anything changes.
@@ -329,8 +400,50 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err := ensureDir(dir); err != nil {
 		return fail(err)
 	}
-	configPath, _, _ := paths(dir)
-	rendered, err := renderSettings(dir, opts.LogPath)
+	configPath, _, caDir := paths(dir)
+	reloadMarker := filepath.Join(dir, "reload-pending")
+	reload := svc.Load
+	if wasEnabled {
+		// A daemon already running restarts in place, so launchd keeps its port held and apps never
+		// see it refuse a connection; unless the package rewrote the job without loading it, when
+		// launchd still has the old one and only a load picks the new one up.
+		_, pending := os.Stat(reloadMarker)
+		if current, err := svc.UnitCurrent(bin, configPath); err == nil && current && pending != nil {
+			reload = svc.Restart
+		}
+	}
+	// The CA can sign for exactly its apps' hosts, so a CA on disk for other hosts is replaced: one
+	// an enable made for other apps, one a disable that did not finish left, or one whose state is
+	// gone, whose hosts are unknown. One that expires within CARenewal is replaced too, so enabling
+	// again renews it and keeps the recorded apps, which a disable would forget.
+	_, caErr := os.Stat(caDir)
+	rotate := caErr == nil && (prior.CA.SHA1 == "" || !slices.Equal(HostsFor(apps), HostsFor(recordedApps(prior))) || CAExpiring(prior.CA))
+	oldSHA1 := prior.CA.SHA1
+	if rotate {
+		// Keep the running daemon's CA and settings until the new ones work: a failure puts them
+		// back and restarts it on them, and the old CA's trust goes only once the new one serves.
+		aside := caDir + ".previous"
+		oldSettings, settingsErr := os.ReadFile(configPath)
+		_ = os.RemoveAll(aside)
+		if err := os.Rename(caDir, aside); err != nil {
+			return fail(err)
+		}
+		if oldSHA1 == "" {
+			oldSHA1 = certSHA1(filepath.Join(aside, "ca.pem"))
+		}
+		undo = append(undo, func() error {
+			_ = os.RemoveAll(caDir)
+			_ = os.Rename(aside, caDir)
+			if settingsErr == nil {
+				_ = atomicfile.Write(configPath, oldSettings, 0o644)
+			}
+			if wasEnabled {
+				return reload()
+			}
+			return nil
+		})
+	}
+	rendered, err := renderSettings(dir, opts.LogPath, apps)
 	if err != nil {
 		return fail(err)
 	}
@@ -341,17 +454,18 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if wasEnabled && prior.CA.SHA1 != "" && prior.CA.SHA1 != ca.SHA1 {
+	if replaced := wasEnabled && prior.CA.SHA1 != "" && prior.CA.SHA1 != ca.SHA1; replaced && !rotate {
 		// beacon-netd made a new CA because the old one's files were gone. The old certificate
 		// must not stay trusted. Only its SHA-1 still names it: the certificate path now holds the
 		// new CA, whose trust removing by that path would take away.
-		_ = untrustCA(CA{SHA1: prior.CA.SHA1})
+		_ = plat.untrustCA(CA{SHA1: prior.CA.SHA1})
 	}
-	if err := trustCA(ca.Cert); err != nil {
+	if err := plat.trustCA(ca.Cert); err != nil {
 		return fail(err)
 	}
-	if !wasEnabled {
-		undo = append(undo, func() error { return untrustCA(ca) })
+	if !wasEnabled || rotate {
+		// Undone while the new certificate is still in place, so its trust can be named by it.
+		undo = append(undo, func() error { return plat.untrustCA(ca) })
 	}
 	if _, err := svc.WriteUnit(bin, configPath); err != nil {
 		return fail(err)
@@ -359,18 +473,19 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if !wasEnabled {
 		undo = append(undo, func() error { _ = svc.Unload(); svc.RemoveUnits(); return nil })
 	}
-	if err := svc.Load(); err != nil {
+	if err := reload(); err != nil {
 		return fail(err)
 	}
 	if err := healthy(healthTimeout); err != nil {
 		return fail(err)
 	}
-	result := EnableResult{CA: ca}
+	_ = os.Remove(reloadMarker)
+	result := EnableResult{CA: ca, Apps: apps}
 	// Undone last, after every service is put back.
-	undo = append(undo, clearPACURLs)
+	undo = append(undo, plat.clearPACURLs)
 	for _, name := range services {
 		p := current[name]
-		if _, ok := recorded[name]; !ok && p.ours() {
+		if _, ok := recorded[name]; !ok && p.pointed() {
 			// Already pointed at beacon-netd with nothing recorded about it, as after the state was
 			// lost: what it had before is unknown, so Disable turns its proxy configuration off.
 			recorded[name] = PriorProxy{}
@@ -378,21 +493,25 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		if !p.ours() {
 			prev, ok := recorded[name]
 			if !ok {
-				prev = PriorProxy{URL: p.autoURL, Enabled: p.autoEnabled}
+				prev = p.prior()
+			} else {
+				// What the first Enable recorded stays; only what it did not see (on Windows, a VPN
+				// connection added since) is recorded now.
+				prev = prev.adding(p.prior())
 			}
 			// Some services (a VPN app's, for one) refuse a proxy configuration. That service's
 			// traffic goes unread, which is reported, but the others are still worth setting.
-			if err := setPAC(name); err != nil {
+			if err := plat.setPAC(name); err != nil {
 				result.Skipped = append(result.Skipped, name+": "+err.Error())
 				continue
 			}
 			recorded[name] = prev
-			undo = append(undo, func() error { return restorePAC(name, prev) })
+			undo = append(undo, func() error { return plat.restorePAC(name, prev) })
 		}
 		result.Services = append(result.Services, name)
 	}
 	if len(result.Services) == 0 {
-		return fail(fmt.Errorf("no network service took the proxy configuration: %s", strings.Join(result.Skipped, "; ")))
+		return fail(errors.New(plat.text().noneTook + strings.Join(result.Skipped, "; ")))
 	}
 	enabledAt := prior.EnabledAt
 	if enabledAt.IsZero() {
@@ -403,8 +522,16 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		name, _, _ := strings.Cut(s, ": ")
 		skipped = append(skipped, name)
 	}
-	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Services: recorded, Skipped: skipped}); err != nil {
+	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Apps: apps, Services: recorded, Skipped: skipped}); err != nil {
 		return fail(err)
+	}
+	if rotate {
+		// The old certificate, set aside, still names its trust setting.
+		aside := caDir + ".previous"
+		if oldSHA1 != "" && oldSHA1 != ca.SHA1 {
+			_ = plat.untrustCA(CA{Cert: filepath.Join(aside, "ca.pem"), SHA1: oldSHA1})
+		}
+		_ = os.RemoveAll(aside)
 	}
 	return result, nil
 }
@@ -414,9 +541,11 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 // the daemon, removes the CA's trust and the CA, and deletes the state directory. It
 // carries on past a step that fails and reports every failure. While a service or the CA's trust
 // could not be put back, it keeps the state directory, which records what is left to undo, so
-// running it again finishes the job. It does nothing off macOS, where beacon-netd never runs.
+// running it again finishes the job. It does nothing off macOS and Windows, where beacon-netd never
+// runs.
 func Disable() error {
-	if goos != "darwin" {
+	plat, ok := platformFor(goos)
+	if !ok {
 		return ErrNotEnabled
 	}
 	state, err := ReadState()
@@ -434,22 +563,30 @@ func Disable() error {
 		}
 		slices.Sort(names)
 		for _, name := range names {
-			p, err := readProxy(name)
+			p, err := plat.readProxy(name)
 			if err != nil {
-				// A service removed since Enable has nothing to put back.
-				continue
-			}
-			if p.ours() {
-				if err := restorePAC(name, state.Services[name]); err != nil {
+				// A service removed since Enable has nothing to put back. One still there that
+				// cannot be read may still hold what Enable set, so its record is kept.
+				if targets, terr := plat.proxyTargets(); terr != nil || slices.Contains(targets, name) {
 					errs = append(errs, err)
 					unfinished = true
 				}
+				continue
+			}
+			if p.pointed() {
+				err = plat.restorePAC(name, state.Services[name])
+			} else {
+				err = plat.restoreLeftover(name, state.Services[name])
+			}
+			if err != nil {
+				errs = append(errs, err)
+				unfinished = true
 			}
 		}
 	}
 	// What is left of beacon-netd on a service is its address, switched off: harmless, so a failure
 	// here is reported without keeping the state, and the next disable looks again.
-	if err := clearPACURLs(); err != nil {
+	if err := plat.clearPACURLs(); err != nil {
 		errs = append(errs, err)
 	}
 	if svc.Supported() {
@@ -459,7 +596,7 @@ func Disable() error {
 		svc.RemoveUnits()
 	}
 	if enabled {
-		if err := untrustCA(state.CA); err != nil {
+		if err := plat.untrustCA(state.CA); err != nil {
 			errs = append(errs, err)
 			unfinished = true
 		}
@@ -477,6 +614,21 @@ func Disable() error {
 		return ErrNotEnabled
 	}
 	return errors.Join(errs...)
+}
+
+// Suspend stops beacon-netd and removes its service, keeping its state, its CA's trust and the proxy
+// settings, for the uninstall that starts a Windows package upgrade: the MSI must replace
+// beacon-netd.exe, and the install that follows registers the service again (Reconcile) where
+// Disable would have left beacon-netd off with nothing to turn it back on. While it is stopped,
+// apps find no proxy at the PAC address and connect directly.
+func Suspend() error {
+	svc := newService()
+	if !svc.Supported() {
+		return nil
+	}
+	err := svc.Unload()
+	svc.RemoveUnits()
+	return err
 }
 
 // ReconcileOptions configures Reconcile.
@@ -519,6 +671,18 @@ func (r ReconcileResult) Message() string {
 	return msg
 }
 
+// registered reports whether the daemon's service is there to compare. Only a Windows service can be
+// missing while beacon-netd is enabled, after the package upgrade's Suspend; Reconcile registers it
+// again. A launchd job is removed only by Disable, so it counts as there and a missing one is an
+// error, as before.
+func registered(svc daemonService) bool {
+	r, ok := svc.(interface {
+		Installed() bool
+		RestoresRegistration() bool
+	})
+	return !ok || !r.RestoresRegistration() || r.Installed()
+}
+
 // Reconcile keeps an enabled daemon's settings and launchd job current and restarts it in place. It
 // does nothing when beacon-netd is not enabled. It never changes the keychain or proxy settings,
 // and only warns when either has lost what Enable set.
@@ -531,7 +695,8 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 		return ReconcileResult{}, err
 	}
 	svc := newService()
-	if state.Disabling || goos != "darwin" || !svc.Supported() {
+	plat, ok := platformFor(goos)
+	if state.Disabling || !ok || !svc.Supported() {
 		return ReconcileResult{Skipped: true}, nil
 	}
 	bin, err := findBinary()
@@ -540,7 +705,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	}
 	dir := Dir()
 	configPath, _, _ := paths(dir)
-	rendered, err := renderSettings(dir, opts.LogPath)
+	rendered, err := renderSettings(dir, opts.LogPath, recordedApps(state))
 	if err != nil {
 		return ReconcileResult{}, err
 	}
@@ -551,9 +716,11 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 			return ReconcileResult{}, err
 		}
 	}
-	current, err := svc.UnitCurrent(bin, configPath)
-	if err != nil {
-		return ReconcileResult{}, err
+	current := false
+	if registered(svc) {
+		if current, err = svc.UnitCurrent(bin, configPath); err != nil {
+			return ReconcileResult{}, err
+		}
 	}
 	// A job rewritten without being loaded (a reconcile that starts nothing, as the package's
 	// install step runs) leaves launchd on the old one. The marker says the next reconcile must
@@ -566,7 +733,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 			return ReconcileResult{}, err
 		}
 	}
-	result := ReconcileResult{Warning: problems(state)}
+	result := ReconcileResult{Warning: problems(plat, state)}
 	switch {
 	case opts.NoStart:
 		if !current {
@@ -592,26 +759,30 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 }
 
 // problems names what an enabled daemon has lost that only Enable can put back.
-func problems(state State) string {
+func problems(plat platform, state State) string {
 	var out []string
-	if trusted, err := caTrusted(state.CA.SHA1); err == nil && !trusted {
+	if trusted, err := plat.caTrusted(state.CA.SHA1); err == nil && !trusted {
 		out = append(out, "its CA is no longer trusted")
 	}
-	if missing := pacMissing(state); len(missing) > 0 {
-		out = append(out, "these network services no longer use it: "+strings.Join(missing, ", "))
+	if missing := pacMissing(plat, state); len(missing) > 0 {
+		lost := plat.text().lost
+		if strings.HasSuffix(lost, ": ") {
+			lost += strings.Join(missing, ", ")
+		}
+		out = append(out, lost)
 	}
 	if len(out) == 0 {
 		return ""
 	}
-	return strings.Join(out, "; ") + "; run `sudo beacon endpoint proxy enable --system` to restore"
+	return strings.Join(out, "; ") + "; " + plat.text().enableHint
 }
 
 // pacMissing lists the enabled network services that do not point at the PAC file: ones that lost
 // it, and ones added since Enable ran, which enabling again sets up. One that refused the
 // configuration is left out: Enable cannot set it.
-func pacMissing(state State) []string {
+func pacMissing(plat platform, state State) []string {
 	var missing []string
-	for _, s := range serviceStatuses(state) {
+	for _, s := range serviceStatuses(plat, state) {
 		if !s.Proxy {
 			missing = append(missing, s.Name)
 		}
@@ -621,8 +792,8 @@ func pacMissing(state State) []string {
 
 // serviceStatuses is each enabled network service but those that refused the configuration, and
 // whether it points at the PAC file.
-func serviceStatuses(state State) []ServiceStatus {
-	enabled, err := networkServices()
+func serviceStatuses(plat platform, state State) []ServiceStatus {
+	enabled, err := plat.proxyTargets()
 	if err != nil {
 		return nil
 	}
@@ -631,7 +802,7 @@ func serviceStatuses(state State) []ServiceStatus {
 		if slices.Contains(state.Skipped, name) {
 			continue
 		}
-		p, err := readProxy(name)
+		p, err := plat.readProxy(name)
 		out = append(out, ServiceStatus{Name: name, Proxy: err == nil && p.ours()})
 	}
 	return out
@@ -652,6 +823,9 @@ type Status struct {
 	// Unfinished says a disable could not undo everything: beacon-netd is off, and running
 	// disable again finishes.
 	Unfinished bool `json:"disable_unfinished,omitempty"`
+	// PortHolder names the process that listens on the daemon's port when it is not the daemon's
+	// service (Windows only, where no launchd holds the port for it).
+	PortHolder string `json:"port_holder,omitempty"`
 }
 
 // ServiceStatus is one network service.
@@ -671,8 +845,13 @@ func ReadStatus() Status {
 	}
 	st := Status{Enabled: true, State: &state, Service: newService().Status()}
 	st.Answering = healthy(time.Second) == nil
-	st.CATrusted, _ = caTrusted(state.CA.SHA1)
-	st.Services = serviceStatuses(state)
+	if plat, ok := platformFor(goos); ok {
+		st.CATrusted, _ = plat.caTrusted(state.CA.SHA1)
+		st.Services = serviceStatuses(plat, state)
+	}
+	if goos == "windows" {
+		st.PortHolder = portHolder()
+	}
 	return st
 }
 
@@ -696,4 +875,18 @@ func ensureDir(dir string) error {
 		return err
 	}
 	return os.Chmod(dir, 0o755)
+}
+
+// certSHA1 is the SHA-1 of the certificate in a PEM file, as the keychain names it, or empty.
+func certSHA1(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return ""
+	}
+	sum := sha1.Sum(block.Bytes)
+	return strings.ToUpper(hex.EncodeToString(sum[:]))
 }

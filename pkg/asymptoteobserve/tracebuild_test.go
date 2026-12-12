@@ -60,7 +60,9 @@ func TestToolFailedProjectsAnErrorType(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatal(err)
 		}
+		// A report alone names a failure by its outcome (Outcome), which SetPhaseOf reads.
 		te := TraceEventFromEvent(event, "", 1)
+		te.SetPhaseOf(TracePhase{Outcome: Outcome("", []Event{event}), Reports: []ReportRef{RefOf(event)}})
 		if te.Type != "tool_result" || te.Error == nil || te.Error.Type != ToolFailedErrorType {
 			t.Fatalf("%s: type=%q error=%+v, want tool_result with error.type %q", name, te.Type, te.Error, ToolFailedErrorType)
 		}
@@ -101,7 +103,7 @@ func TestAssistantActionsRetainTheirAnswerInTraceMessages(t *testing.T) {
 				}},
 				Usage: &GenAIUsageInfo{InputTokens: int64Ptr(10), OutputTokens: int64Ptr(4)},
 			}
-			event.Content = RetainedContent("The retained answer.", DefaultStringLimit)
+			event.Content = ContentMarker("The retained answer.")
 			builder := NewTraceBuilder("browser-answer", event)
 			projected := builder.Add(event, TraceEventFromEvent(event, "", 1))
 			if projected.Type != "agent_message" || projected.Actor != "assistant" || projected.Content == nil || projected.Content.Text != "The retained answer." {
@@ -163,9 +165,9 @@ func TestOpenCodeCompletionKeepsOneAssistantAnswer(t *testing.T) {
 	if bundle.Summary.LocalMessageCount != 2 || bundle.Summary.EventCount != 3 || bundle.Events[2].Type != "session" {
 		t.Fatalf("completion changed message count or lifecycle type: summary=%+v events=%+v", bundle.Summary, bundle.Events)
 	}
-	if bundle.Summary.Title != prompt.Prompt.Text || bundle.Summary.Preview != prompt.Prompt.Text ||
-		bundle.Summary.TokenUsage == nil || bundle.Summary.TokenUsage.InputTokens != 10 || bundle.Summary.TokenUsage.OutputTokens != 4 {
-		t.Fatalf("completion changed title, preview or usage: %+v", bundle.Summary)
+	// The summary carries no folded token total: a reader with the reports counts it.
+	if bundle.Summary.Title != prompt.Prompt.Text || bundle.Summary.Preview != prompt.Prompt.Text || bundle.Summary.TokenUsage != nil {
+		t.Fatalf("completion changed title or preview, or a token total was folded: %+v", bundle.Summary)
 	}
 	messages := TraceMessages(bundle)
 	if len(messages) != 2 || messages[0].Role != TraceRoleUser || messages[1].Role != TraceRoleAssistant || messages[1].Text != "It memoizes lookups." {
@@ -201,7 +203,7 @@ func TestTraceEventTypeKeepsUnrelatedClassifications(t *testing.T) {
 		{"session.ended", "session", "session"},
 		{"agent.unknown", "agent", "other"},
 		{"AGENT.RESPONSE", "agent", "agent_message"},
-		{" agent.response", "agent", "other"},
+		{" agent.response", "agent", "agent_message"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			if got := TraceEventType(Event{Event: EventInfo{Action: tc.action, Category: tc.category}}); got != tc.want {
@@ -247,8 +249,8 @@ func TestTraceBuilderFoldsASummary(t *testing.T) {
 	if !reflect.DeepEqual(summary.Harness.CollectionMethods, []string{"hook", "plugin"}) || summary.Model == nil || summary.Model.Primary != "claude-sonnet-5-5" {
 		t.Fatalf("harness = %+v, model = %+v", summary.Harness, summary.Model)
 	}
-	if summary.TokenUsage == nil || *summary.TokenUsage != (TraceUsageV1{InputTokens: 10, OutputTokens: 4}) {
-		t.Fatalf("usage = %+v", summary.TokenUsage)
+	if summary.TokenUsage != nil {
+		t.Fatalf("usage = %+v, want none folded", summary.TokenUsage)
 	}
 	if summary.Repository == nil || summary.Repository.Branch != "main" || summary.Namespace == nil || summary.Namespace.Slug != "acme" {
 		t.Fatalf("repository = %+v, namespace = %+v", summary.Repository, summary.Namespace)
@@ -256,9 +258,9 @@ func TestTraceBuilderFoldsASummary(t *testing.T) {
 	if summary.Content.Retention != "full" || !summary.Content.HasRedactions {
 		t.Fatalf("content = %+v", summary.Content)
 	}
-	// Nine remote events against three local ones: the share is behind.
-	if summary.RemoteEventCount != 9 || summary.SharedEventCount != 9 || summary.Sharing.State != "stale" {
-		t.Fatalf("sharing = %+v remote %d shared %d", summary.Sharing, summary.RemoteEventCount, summary.SharedEventCount)
+	// Remote counts are read; whether the share is behind is the local view's (traceStaleness).
+	if summary.RemoteEventCount != 9 || summary.Sharing.State != "local_only" {
+		t.Fatalf("sharing = %+v remote %d", summary.Sharing, summary.RemoteEventCount)
 	}
 	// Summary does not change the builder.
 	if again := b.Summary(); !reflect.DeepEqual(again, summary) {
@@ -303,5 +305,77 @@ func TestTraceBuilderStateRoundTrip(t *testing.T) {
 	}
 	if len(rest.Events()) != 0 {
 		t.Fatal("Fold kept events")
+	}
+}
+
+// A session stays one trace across a change to how its harness is spelled: a line an older writer
+// stamped under its own spelling names the trace the session's newer lines name, while a trace id
+// naming another session is kept as written.
+func TestAStampedSessionTraceSurvivesARespelledHarness(t *testing.T) {
+	for _, tc := range []struct{ harness, stamped, want string }{
+		{"devin", "session:devin:s1", "session:devin-cli:s1"},
+		{"MyAgent", "session:MyAgent:s1", "session:myagent:s1"},
+		{"", "session:s1", "session::s1"},
+		{"claude_code", "session:codex_cli:parent", "session:codex_cli:parent"},
+	} {
+		event := Event{Harness: HarnessInfo{Name: tc.harness}, Session: &SessionInfo{ID: "s1"}, Trace: &TraceInfo{ID: tc.stamped}}
+		if got := TraceProjectionID(event); got != tc.want {
+			t.Errorf("harness %q stamped %q: trace = %q, want %q", tc.harness, tc.stamped, got, tc.want)
+		}
+	}
+}
+
+// An event is the kind its writer filed it under before the blocks it carries: an approval names
+// what it approved, and an MCP call the path it read, without becoming a command or a file.
+func TestEventKindIsTheCategoryBeforeTheBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		event Event
+		want  string
+	}{
+		{Event{Event: EventInfo{Action: "approval.allowed", Category: "approval"}, Command: &CommandInfo{Command: "ls"}}, EventKindApproval},
+		{Event{Event: EventInfo{Action: "mcp.tool_invoked", Category: "mcp"}, File: &FileInfo{Path: "/a"}}, EventKindMCP},
+		{Event{Event: EventInfo{Action: "custom.thing"}, Command: &CommandInfo{Command: "ls"}}, EventKindCommand},
+	} {
+		if got := EventKind(tc.event); got != tc.want {
+			t.Errorf("%s: kind = %q, want %q", tc.event.Event.Action, got, tc.want)
+		}
+	}
+}
+
+// A Claude Code prompt queued into a running turn shares prompt.id with the turn's first prompt
+// and is distinguished by prompt.message_id (giving it its own prompt action id). TraceMessages
+// must keep both prompts rather than collapsing the queued one into the first.
+func TestTraceMessagesKeepsQueuedPromptSharingPromptID(t *testing.T) {
+	first := Event{
+		Timestamp: "2026-12-11T10:00:00Z",
+		Harness:   HarnessInfo{Name: HarnessClaudeCode, CollectionMethod: CollectionMethodPoll},
+		Session:   &SessionInfo{ID: "s1"},
+		Event:     EventInfo{ID: "e1", Action: "prompt.submitted", Category: "prompt"},
+		Prompt:    &PromptInfo{ID: "p1", MessageID: "msg-1", Text: "start the build"},
+	}
+	queued := Event{
+		Timestamp: "2026-12-11T10:00:03Z",
+		Harness:   HarnessInfo{Name: HarnessClaudeCode, CollectionMethod: CollectionMethodPoll},
+		Session:   &SessionInfo{ID: "s1"},
+		Event:     EventInfo{ID: "e2", Action: "prompt.submitted", Category: "prompt"},
+		Prompt:    &PromptInfo{ID: "p1", MessageID: "msg-2", Text: "also run the linter"},
+	}
+	first.Action = ActionOf(first)
+	queued.Action = ActionOf(queued)
+	if first.Action == nil || queued.Action == nil || first.Action.ID == queued.Action.ID {
+		t.Fatalf("expected distinct prompt action ids: first=%+v queued=%+v", first.Action, queued.Action)
+	}
+	bundle := TraceBundleV1{
+		Events: []TraceEventV1{
+			TraceEventFromEvent(first, "e1", 1),
+			TraceEventFromEvent(queued, "e2", 2),
+		},
+	}
+	msgs := TraceMessages(bundle)
+	if len(msgs) != 2 {
+		t.Fatalf("TraceMessages returned %d messages, want 2 (first + queued): %+v", len(msgs), msgs)
+	}
+	if msgs[0].Text != "start the build" || msgs[1].Text != "also run the linter" {
+		t.Fatalf("prompt texts = [%q, %q], want both preserved", msgs[0].Text, msgs[1].Text)
 	}
 }

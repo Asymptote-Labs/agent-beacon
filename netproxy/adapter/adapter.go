@@ -34,7 +34,17 @@ type Prompt struct {
 	Text string
 	// Model is the model the app asked for, when it named one.
 	Model string
-	Time  time.Time
+	// Meeting is the meeting the prompt asks about, for a meeting-notes app.
+	Meeting *Meeting
+	Time    time.Time
+}
+
+// Meeting is what identifies the meeting a turn is about: never its transcript or notes.
+type Meeting struct {
+	ID           string
+	Title        string
+	Start        string
+	Participants []string
 }
 
 // Reply is the assistant's finished answer to a Prompt.
@@ -52,7 +62,9 @@ type Reply struct {
 	// Tools are the tools the model used while answering, in order.
 	Tools []ToolCall
 	Model string
-	Time  time.Time
+	// Meeting is the meeting the turn is about, as the prompt named it.
+	Meeting *Meeting
+	Time    time.Time
 }
 
 // ToolCall is a tool the model used while answering.

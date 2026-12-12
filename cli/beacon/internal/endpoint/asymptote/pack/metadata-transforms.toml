@@ -1,6 +1,6 @@
 [transforms.beacon_runtime_metadata]
 type = "remap"
-inputs = ["beacon_runtime_shippable"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 drop_on_abort = true
 source = '''
 event = parse_json!(string!(.message))
@@ -60,6 +60,11 @@ if is_object(event.approval) && is_empty(object!(event.approval)) {
 del(event.policy.reason)
 if is_object(event.policy) && is_empty(object!(event.policy)) {
   del(event.policy)
+}
+del(event.meeting.title)
+del(event.meeting.participants)
+if is_object(event.meeting) && is_empty(object!(event.meeting)) {
+  del(event.meeting)
 }
 # system_context says what a session.context event recorded and names the skills a skill index
 # listed, the way inventory names skills on disk; its text was in gen_ai.system_instructions.

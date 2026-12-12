@@ -708,24 +708,32 @@ func collectText(parts []llm.Part, v any) []llm.Part {
 }
 
 type anthropicUsage struct {
-	InputTokens              int64 `json:"input_tokens"`
-	OutputTokens             int64 `json:"output_tokens"`
-	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	InputTokens              int64  `json:"input_tokens"`
+	OutputTokens             int64  `json:"output_tokens"`
+	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
 }
 
 // merge takes the counts u reports. Streams report input counts in message_start and output
 // counts in message_delta; a later nonzero count supersedes an earlier one because counts are
-// cumulative.
+// cumulative. Either cache count, a zero included, means the reply states its cache accounting;
+// Anthropic-compatible servers can leave both out.
 func (u anthropicUsage) merge(into *llm.Usage) {
+	var read, write int64
+	if u.CacheReadInputTokens != nil {
+		read, into.CacheReported = *u.CacheReadInputTokens, true
+	}
+	if u.CacheCreationInputTokens != nil {
+		write, into.CacheReported = *u.CacheCreationInputTokens, true
+	}
 	for _, f := range []struct {
 		dst *int64
 		v   int64
 	}{
 		{&into.InputTokens, u.InputTokens},
 		{&into.OutputTokens, u.OutputTokens},
-		{&into.CacheRead, u.CacheReadInputTokens},
-		{&into.CacheWrite, u.CacheCreationInputTokens},
+		{&into.CacheRead, read},
+		{&into.CacheWrite, write},
 	} {
 		if f.v != 0 {
 			*f.dst = f.v
@@ -846,7 +854,7 @@ type anthropicEvent = struct {
 	Error *apiError       `json:"error"`
 }
 
-// anthropicLenientEvent is a delta event as decodeOptions read it: names in any letter case,
+// anthropicLenientEvent is a delta event as jsonscan.DecodeOptions read it: names in any letter case,
 // every value of a repeated member kept (anthropicLenientDelta).
 type anthropicLenientEvent struct {
 	Type  string `json:"type"`
@@ -1036,7 +1044,7 @@ events:
 	return unread.record(resp), nil
 }
 
-// anthropicLenientDelta appends what decodeOptions, which match names in any letter case and
+// anthropicLenientDelta appends what jsonscan.DecodeOptions, which match names in any letter case and
 // keep every value of a repeated member, read in a delta event beyond what exactOptions read
 // (e): its text as text parts of their own.
 func anthropicLenientDelta(extra []llm.Part, data []byte, e *anthropicEvent) []llm.Part {

@@ -1,10 +1,12 @@
 package dashboard
 
 import (
-	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/wazuh"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -29,32 +32,44 @@ type EventRecord struct {
 	Raw        json.RawMessage `json:"-"`
 	Parsed     time.Time       `json:"parsed_timestamp,omitempty"`
 	WazuhLevel int             `json:"wazuh_level,omitempty"`
+	// ref is where the record's line is in the log (logView), for the reader that shows it.
+	ref lineRef
+	// Phase is set on a record ReadEvents lists: the action it is a phase of, how a call ended,
+	// and every capture path's report of it.
+	Phase *RecordPhase `json:"phase,omitempty"`
 }
 
 type EventQuery struct {
-	Limit           int
-	NoLimit         bool
-	Since           time.Time
-	Until           time.Time
-	Q               string
-	Harness         string
-	Model           string
-	Action          string
-	Severity        string
-	Category        string
-	Repository      string
-	Session         string
-	Trace           string
-	File            string
-	Command         string
-	MCP             string
-	Approval        string
+	Limit      int
+	NoLimit    bool
+	Since      time.Time
+	Until      time.Time
+	Q          string
+	Harness    string
+	Model      string
+	Action     string
+	Severity   string
+	Category   string
+	Repository string
+	Session    string
+	Trace      string
+	File       string
+	Command    string
+	MCP        string
+	Approval   string
+	// Outcome is how a tool call ended (asymptoteobserve.Outcome) or an approval was decided
+	// (approvalOutcome): "failed" lists the failed calls and "denied" the denied approvals the
+	// summary counts.
+	Outcome         string
 	Decision        string
 	Policy          string
 	Review          string
 	WazuhLevel      string
 	SessionState    string
 	sessionStateIDs map[string]bool
+
+	// IncludeTokenCompactions keeps compaction markers in the token reader's session context.
+	IncludeTokenCompactions bool
 }
 
 type EventResult struct {
@@ -68,28 +83,15 @@ type EventResult struct {
 	Truncated      bool              `json:"truncated"`
 }
 
-func ReadEvents(path string, query EventQuery) (EventResult, error) {
-	limit := normalizeLimit(query.Limit)
-	query, err := resolveSessionState(path, query)
-	if err != nil {
-		return EventResult{}, err
-	}
-	result := EventResult{Limit: limit, Query: strings.TrimSpace(query.Q), Filters: activeFilters(query)}
-	for _, source := range eventSources(path) {
-		if err := readEventsFromSource(source, query, &result, limit); err != nil {
-			return EventResult{}, err
-		}
-	}
-	sort.SliceStable(result.Events, func(i, j int) bool {
-		return recordBefore(result.Events[j], result.Events[i])
-	})
-	result.Returned = len(result.Events)
-	result.Truncated = result.TotalMatched > len(result.Events)
-	return result, nil
-}
-
 // resolveSessionState normalizes query's session-state filter and, when one is set, resolves the
 // sessions in that state, which every reader must do before it matches a single event.
+// ResolveSessionState classifies the query's session state over its own window and keeps the
+// result on the query. A token reader that then clears the bounds, so the aggregator can
+// difference cumulative counters, still filters by the sessions captured in that window.
+func ResolveSessionState(path string, query EventQuery) (EventQuery, error) {
+	return resolveSessionState(path, query)
+}
+
 func resolveSessionState(path string, query EventQuery) (EventQuery, error) {
 	query.SessionState = normalizeSessionState(query.SessionState)
 	if query.SessionState != "" && query.sessionStateIDs == nil {
@@ -102,25 +104,11 @@ func resolveSessionState(path string, query EventQuery) (EventQuery, error) {
 	return query, nil
 }
 
-// ReadEventsAppendOrder reads the full matching log (NoLimit) and returns the
-// events in chronological (log append) order. Token aggregation needs append
-// order because runtime timestamps are second-resolution, so a batch of
-// cumulative datapoints from one export commonly shares a timestamp; the
-// cumulative dedup then relies on append order to recover the emission sequence.
-// Restore oldest-first emission order after the newest-first ReadEvents sort
-// before aggregating cumulative counters.
-func ReadEventsAppendOrder(path string, query EventQuery) ([]schema.Event, error) {
-	query.NoLimit = true
-	result, err := ReadEvents(path, query)
-	if err != nil {
-		return nil, err
-	}
-	SortRecordsAppendOrder(result.Events)
-	events := make([]schema.Event, 0, len(result.Events))
-	for _, record := range result.Events {
-		events = append(events, record.Event)
-	}
-	return events, nil
+// sortNewestFirst orders records newest first, the order every event list is read in.
+func sortNewestFirst(records []EventRecord) {
+	sort.SliceStable(records, func(i, j int) bool {
+		return recordBefore(records[j], records[i])
+	})
 }
 
 // ReadTokenEventsAppendOrder returns query-matched events plus the session context
@@ -129,6 +117,7 @@ func ReadEventsAppendOrder(path string, query EventQuery) ([]schema.Event, error
 // time/model/session slice while session-level facts can reach back past it:
 //
 //   - every session.context event, so user attribution reaches back to SessionStart;
+//   - optional compaction markers even under a model filter, since a marker may not name a model;
 //   - for each session and live collection method, the earliest event that arrived
 //     over that method (tokens.LiveCaptureKey), so the live/poll cutover is where the
 //     live channel started capturing the session rather than where the window starts
@@ -138,6 +127,10 @@ func ReadEventsAppendOrder(path string, query EventQuery) ([]schema.Event, error
 // puts that in append order (SortRecordsAppendOrder). Buffering every event of the log
 // first, decoded and raw, held several times the log's size for a report that usually
 // asks for a slice of it.
+//
+// It reads every report, repeats included. Usage is settled across capture paths field by field
+// (tokens.preferLiveOverPoll), and the cutover is the first event over a live channel -- Claude
+// Code's exported user_prompt -- which other readers skip as a repeat of the hook's prompt.
 func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, []schema.Event, error) {
 	query, err := resolveSessionState(path, query)
 	if err != nil {
@@ -151,10 +144,10 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 		first, start EventRecord
 	}
 	var matched, sessionContexts []EventRecord
+	compactionQuery := query
+	compactionQuery.Model = ""
 	liveStarts := map[string]*liveStart{}
-	err = streamEventRecords(path, func(record EventRecord) error {
-		record.Parsed, _ = asymptoteobserve.ParseTimestamp(record.Event.Timestamp)
-		record.WazuhLevel = WazuhLevel(record.Event.Event.Action)
+	_, err = scanRecords(path, func(record EventRecord) error {
 		if record.Event.Event.Action == "session.context" {
 			sessionContexts = append(sessionContexts, record)
 		} else if key, at, ok := tokens.LiveCaptureKey(record.Event); ok {
@@ -168,6 +161,9 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 					live.at, live.start = at, record
 				}
 			}
+		}
+		if query.IncludeTokenCompactions && tokens.IsCompactionEvent(record.Event.Event.Action) && matchesQuery(record, compactionQuery) {
+			sessionContexts = append(sessionContexts, record)
 		}
 		if matchesQuery(record, query) {
 			matched = append(matched, record)
@@ -193,77 +189,156 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 		contexts = append(contexts, record.Event)
 	}
 	for _, live := range starts {
-		contexts = append(contexts, live.start.Event)
+		event := live.start.Event
+		if tokens.IsCompactionEvent(event.Event.Action) {
+			// Keep only the live-channel cutover. The query-scoped copy supplies
+			// compaction evidence; neither copy should supply user attribution.
+			event.Event.Action = ""
+			event.User = schema.UserInfo{}
+		}
+		contexts = append(contexts, event)
 	}
 	return events, contexts, nil
 }
 
-// StreamEvents reads every event from the runtime log and its rotated archives in the local view
-// (writer.LocalViewLogPaths) in chronological (append) order and invokes fn for each, with no
-// limit and no result buffering. Rule evaluation (beacon scan) needs the full, ordered stream —
-// ReadEvents caps results and sorts newest-first, which is wrong for ordered correlation.
-// Malformed lines are skipped; a missing active log is not an error. If fn returns an error,
-// streaming stops and returns it.
-func StreamEvents(path string, fn func(schema.Event) error) error {
-	return streamEventRecords(path, func(record EventRecord) error {
+// StreamReports reads every line every capture path wrote, from the runtime log and its rotated
+// archives, in append order, and invokes fn for each, with no limit and no result buffering: for
+// the action layer, which merges the reports of one action (asymptoteobserve.Project), and for the
+// rules, which judge each phase once (detect.JudgedEvents). Malformed lines are skipped; a missing
+// active log is not an error. If fn returns an error, streaming stops and returns it.
+func StreamReports(path string, fn func(schema.Event) error) error {
+	_, err := scanRecords(path, func(record EventRecord) error {
 		return fn(record.Event)
 	})
+	return err
 }
 
-// streamEventRecords retains source/line identity for readers that link raw events to projections.
-func streamEventRecords(path string, fn func(EventRecord) error) error {
-	sources := eventSources(path) // [active, archive1, archive2, ...] (archives ascending)
-	// Chronological order is oldest first: highest archive index down to 1, then the
-	// active log last. Within a file, lines are already in append order.
-	ordered := make([]eventSource, 0, len(sources))
-	for i := len(sources) - 1; i >= 1; i-- {
-		ordered = append(ordered, sources[i])
+// StreamEventsWithDiagnostics streams normalized reports, counts malformed records, and checks
+// for cancellation before opening the log and between records.
+func StreamEventsWithDiagnostics(ctx context.Context, path string, fn func(schema.Event) error) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
-	ordered = append(ordered, sources[0])
+	skipped, err := scanRecords(path, func(record EventRecord) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fn(record.Event)
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	return skipped, err
+}
 
-	for _, source := range ordered {
-		if err := streamRecordSource(source, fn); err != nil {
+// EachLogLine gives fn every line of the runtime log and its rotated archives, oldest file first,
+// as every reader of the log reads them (writer.EachLine): the line's record ID (line-12,
+// archive-1-line-4) and its bytes, nil for a line longer than any event. It is for a reader that
+// judges lines itself rather than reading the events they parse to (`beacon ci validate`). A
+// missing file is not an error; an error from fn stops the read and is returned.
+//
+// It gives a final line without a newline too, which writer.EachLine leaves for a later read as a line
+// another process is still writing. A reader judging a log no one writes any more is judging a
+// write that never finished -- a killed writer, a full disk -- and must see it.
+func EachLogLine(path string, fn func(id string, line []byte) error) error {
+	for _, source := range oldestFirst(eventSources(path)) {
+		file, err := os.Open(source.path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		lineNo := 0
+		var fnErr error
+		read, err := writer.EachLine(file, func(line []byte, _ int64, tooLong bool) bool {
+			lineNo++
+			if tooLong {
+				line = nil
+			}
+			fnErr = fn(source.lineID(lineNo), line)
+			return fnErr == nil
+		})
+		if err == nil && fnErr == nil {
+			var tail []byte
+			var unread bool
+			if tail, unread, err = unterminatedLine(file, read); err == nil && unread {
+				lineNo++
+				fnErr = fn(source.lineID(lineNo), tail)
+			}
+		}
+		file.Close()
+		if err == nil {
+			err = fnErr
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func streamRecordSource(source eventSource, fn func(EventRecord) error) error {
-	file, err := os.Open(source.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+// unterminatedLine is the line of file from offset read, where writer.EachLine stopped, to its end:
+// unread reports whether there is one, and line is nil when it is longer than any event. A file
+// that grew since writer.EachLine stopped has that line finished, so it ends at the first newline.
+func unterminatedLine(file *os.File, read int64) (line []byte, unread bool, err error) {
+	info, err := file.Stat()
+	if err != nil || info.Size() <= read {
+		return nil, false, err
 	}
-	defer file.Close()
+	n := info.Size() - read
+	if n > writer.MaxReadLineBytes+1 {
+		n = writer.MaxReadLineBytes + 1
+	}
+	line = make([]byte, n)
+	if _, err := file.ReadAt(line, read); err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+	if end := bytes.IndexByte(line, '\n'); end >= 0 {
+		return line[:end], true, nil
+	}
+	if len(line) > writer.MaxReadLineBytes {
+		return nil, true, nil
+	}
+	return line, true, nil
+}
 
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	lineNo := 0
-	for scanner.Scan() {
-		lineNo++
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var event schema.Event
-		if err := json.Unmarshal(line, &event); err != nil {
-			continue // skip malformed
-		}
-		normalizeDashboardEvent(&event)
-		if err := fn(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event}); err != nil {
-			return err
-		}
+// oldestFirst orders sources listed as [active, archive1, archive2, ...] (archives ascending) oldest
+// first: the highest archive index down to 1, then the active log. Within a file, lines are already
+// in append order.
+func oldestFirst(sources []eventSource) []eventSource {
+	ordered := make([]eventSource, 0, len(sources))
+	for i := len(sources) - 1; i >= 1; i-- {
+		ordered = append(ordered, sources[i])
 	}
-	return scanner.Err()
+	return append(ordered, sources[0])
+}
+
+// scanRecords gives fn each record of one read of the log (openLogRead), oldest first: every line
+// that parses as an event, normalized, as a record naming its line (ID, Line, Event) with its time
+// and Wazuh level. It returns how many lines did not parse. A missing file is not an error; an
+// error from fn stops the scan and is returned. Records may share their events with a cached view:
+// fn must not write through their pointers.
+func scanRecords(path string, fn func(EventRecord) error) (int, error) {
+	read, err := openLogRead(path)
+	if err != nil {
+		return 0, err
+	}
+	defer read.close()
+	return read.each(fn)
+}
+
+// withTime is record with what readers that match and order records read: its parsed timestamp
+// and Wazuh level.
+func withTime(record EventRecord) EventRecord {
+	record.Parsed, _ = asymptoteobserve.ParseTimestamp(record.Event.Timestamp)
+	record.WazuhLevel = wazuh.Level(record.Event.Event.Action, reportOutcome(record.Event) == asymptoteobserve.OutcomeFailed)
+	return record
 }
 
 type sessionStateStats struct {
 	hasVisibleActivity bool
-	prompt             string
-	promptAt           time.Time
+	prompt             asymptoteobserve.FirstPrompt
 	harness            string
 	harnessAt          time.Time
 	repository         string
@@ -313,41 +388,44 @@ func classifySessions(path string, query EventQuery, withSharing bool) (map[stri
 	}
 	stats := map[string]*sessionStateStats{}
 	sessionRecords := map[string][]EventRecord{}
+	read, err := openLogRead(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer read.close()
 	shared := map[string]bool{}
 	if withSharing {
-		var err error
-		if shared, err = sharedSessionIDs(path); err != nil {
+		if shared, err = sharedSessionIDs(read); err != nil {
 			return nil, nil, err
 		}
 	}
-	for _, source := range eventSources(path) {
-		if err := collectSessionStateStats(source, stateQuery, stats, sessionRecords, shared); err != nil {
-			return nil, nil, err
-		}
+	// Every capture path's report is read: each stat is the earliest value any report gave, so a
+	// first prompt's text only the hook kept still names the session when the export's text-less
+	// copy was written first.
+	if _, err := read.each(func(record EventRecord) error {
+		noteSessionState(record, stateQuery, stats, sessionRecords, shared)
+		return nil
+	}); err != nil {
+		return nil, nil, err
 	}
-	// Sharing state depends on the order of a session's events, so fold them in append order
-	// (across rotated archives), as ReadSessionDetail and the trace history do.
+	// Sharing state depends on what the session did and when, so a shared session's reports are
+	// read as its phases (eachPhase), in the order they happened (across rotated archives), as
+	// ReadSessionDetail and the trace history read them.
 	sharing := map[string]*SessionSharing{}
 	for id := range shared {
-		records := sessionRecords[id]
+		var records []EventRecord
+		eachPhase(sessionRecords[id], func(phase EventRecord, _ []int) {
+			records = append(records, phase)
+		})
 		SortRecordsAppendOrder(records)
-		acc := &sessionAccumulator{record: SessionRecord{ID: id}}
-		for _, record := range records {
-			if acc.record.Harness == "" {
-				acc.record.Harness = record.Event.Harness.Name
-			}
-			acc.noteSharing(record)
+		if state := sharingOf(id, records); state != nil {
+			sharing[id] = state
 		}
-		if acc.record.Sharing == nil {
-			continue
-		}
-		acc.finish()
-		sharing[id] = acc.record.Sharing
 	}
 	groupCounts := map[string]int{}
 	groupKeys := map[string]string{}
 	for id, stat := range stats {
-		if stat.prompt == "" || !stat.hasVisibleActivity {
+		if stat.prompt.Text == "" || !stat.hasVisibleActivity {
 			continue
 		}
 		key := recurrenceGroupKey(stat)
@@ -372,119 +450,57 @@ func classifySessions(path string, query EventQuery, withSharing bool) (map[stri
 // tests replace it to count.
 var sharingRecordBuffered = func() {}
 
-var sessionSharedMarker = []byte(`"session.shared"`)
-
-// sharedSessionIDs names the sessions that have a session.shared record. It parses only the lines
-// that mention session.shared, so a log with no shares costs one read and no decoding.
-func sharedSessionIDs(path string) (map[string]bool, error) {
+// sharedSessionIDs names the sessions that have a session.shared record.
+func sharedSessionIDs(read *logRead) (map[string]bool, error) {
 	ids := map[string]bool{}
-	for _, source := range eventSources(path) {
-		file, err := os.Open(source.path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return nil, err
+	_, err := read.each(func(record EventRecord) error {
+		if record.Event.Event.Action == "session.shared" && record.Event.Session != nil && record.Event.Session.ID != "" {
+			ids[record.Event.Session.ID] = true
 		}
-		scanner := bufio.NewScanner(file)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Bytes()
-			if !bytes.Contains(line, sessionSharedMarker) {
-				continue
-			}
-			var probe struct {
-				Event struct {
-					Action string `json:"action"`
-				} `json:"event"`
-				Session *struct {
-					ID string `json:"id"`
-				} `json:"session"`
-			}
-			if json.Unmarshal(line, &probe) == nil && probe.Event.Action == "session.shared" && probe.Session != nil && probe.Session.ID != "" {
-				ids[probe.Session.ID] = true
-			}
-		}
-		err = scanner.Err()
-		file.Close()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return ids, nil
+		return nil
+	})
+	return ids, err
 }
 
-func collectSessionStateStats(source eventSource, query EventQuery, stats map[string]*sessionStateStats, sessionRecords map[string][]EventRecord, shared map[string]bool) error {
-	file, err := os.Open(source.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+// noteSessionState folds one report of the log into its session's state stats and, for a shared
+// session, buffers it for the sharing state.
+func noteSessionState(record EventRecord, query EventQuery, stats map[string]*sessionStateStats, sessionRecords map[string][]EventRecord, shared map[string]bool) {
+	event := record.Event
+	if event.Session == nil || event.Session.ID == "" {
+		return
 	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	lineNo := 0
-	for scanner.Scan() {
-		lineNo++
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var event schema.Event
-		if err := json.Unmarshal(line, &event); err != nil {
-			continue
-		}
-		normalizeDashboardEvent(&event)
-		parsed, _ := asymptoteobserve.ParseTimestamp(event.Timestamp)
-		record := EventRecord{
-			ID:         source.lineID(lineNo),
-			Line:       lineNo,
-			Event:      event,
-			Raw:        append(json.RawMessage(nil), line...),
-			Parsed:     parsed,
-			WazuhLevel: WazuhLevel(event.Event.Action),
-		}
-		if event.Session == nil || event.Session.ID == "" {
-			continue
-		}
-		// A shared session's records, slimmed to what the sharing state reads, whatever the
-		// filters. Sessions never shared are not buffered.
-		if shared[event.Session.ID] {
-			sessionRecords[event.Session.ID] = append(sessionRecords[event.Session.ID], shareRelevantRecord(record))
-			sharingRecordBuffered()
-		}
-		if !matchesQuery(record, query) {
-			continue
-		}
-		stat := stats[event.Session.ID]
-		if stat == nil {
-			stat = &sessionStateStats{}
-			stats[event.Session.ID] = stat
-		}
-		if prompt := strings.TrimSpace(promptText(event)); prompt != "" && (stat.prompt == "" || eventComesBefore(parsed, stat.promptAt)) {
-			stat.prompt = prompt
-			stat.promptAt = parsed
-		}
-		if harness := strings.TrimSpace(event.Harness.Name); harness != "" && (stat.harness == "" || eventComesBefore(parsed, stat.harnessAt)) {
-			stat.harness = harness
-			stat.harnessAt = parsed
-		}
-		if repository := strings.TrimSpace(event.Repository); repository != "" && (stat.repository == "" || eventComesBefore(parsed, stat.repositoryAt)) {
-			stat.repository = repository
-			stat.repositoryAt = parsed
-		}
-		if user := normalizedSessionUser(event); user != "" && (stat.user == "" || eventComesBefore(parsed, stat.userAt)) {
-			stat.user = user
-			stat.userAt = parsed
-		}
-		if !isInternalSessionEvent(event) {
-			stat.hasVisibleActivity = true
-		}
+	parsed := record.Parsed
+	// A shared session's reports, whatever the filters. Sessions never shared are not buffered.
+	if shared[event.Session.ID] {
+		sessionRecords[event.Session.ID] = append(sessionRecords[event.Session.ID], record)
+		sharingRecordBuffered()
 	}
-	return scanner.Err()
+	if !matchesQuery(record, query) {
+		return
+	}
+	stat := stats[event.Session.ID]
+	if stat == nil {
+		stat = &sessionStateStats{}
+		stats[event.Session.ID] = stat
+	}
+	stat.prompt.Observe(event)
+	if harness := asymptoteobserve.EventHarness(&event); harness != "" && (stat.harness == "" || eventComesBefore(parsed, stat.harnessAt)) {
+		stat.harness = harness
+		stat.harnessAt = parsed
+	}
+	if repository := strings.TrimSpace(event.Repository); repository != "" && (stat.repository == "" || eventComesBefore(parsed, stat.repositoryAt)) {
+		stat.repository = repository
+		stat.repositoryAt = parsed
+	}
+	if user := normalizedSessionUser(event); user != "" && (stat.user == "" || eventComesBefore(parsed, stat.userAt)) {
+		stat.user = user
+		stat.userAt = parsed
+	}
+	// A session is more than empty when it has activity of its own: the one test of that
+	// (asymptoteobserve.SessionActivity) also decides whether a share of it has anything to publish.
+	if asymptoteobserve.SessionActivity(event) {
+		stat.hasVisibleActivity = true
+	}
 }
 
 func eventComesBefore(candidate, current time.Time) bool {
@@ -494,7 +510,7 @@ func eventComesBefore(candidate, current time.Time) bool {
 func recurrenceGroupKey(stat *sessionStateStats) string {
 	return strings.Join([]string{
 		normalizeComparisonValue(stat.user),
-		normalizeComparisonValue(stat.prompt),
+		normalizeComparisonValue(stat.prompt.Text),
 		normalizeComparisonValue(asymptoteobserve.NormalizeHarnessName(stat.harness)),
 		normalizeComparisonValue(stat.repository),
 	}, "\x00")
@@ -513,48 +529,6 @@ func normalizedSessionUser(event schema.Event) string {
 	}
 	// Empty is the consistent identity for events without an owner in this local scope.
 	return ""
-}
-
-func isPromptEvent(event schema.Event) bool {
-	action := normalizedLifecycleValue(event.Event.Action)
-	// Prompt text, not the prompt object: every event of a turn carries prompt.id, and a tool call
-	// is not a prompt because it names the prompt it belongs to.
-	return strings.EqualFold(event.Event.Category, "prompt") || strings.Contains(action, "prompt") || (event.Prompt != nil && event.Prompt.Text != "")
-}
-
-func isLifecycleSessionEvent(event schema.Event) bool {
-	switch normalizedLifecycleValue(event.Event.Action) {
-	case "session started", "agent session started", "session ended", "agent session ended":
-		return true
-	}
-	switch normalizedLifecycleValue(event.Message) {
-	case "session started", "agent session started", "session ended", "agent session ended":
-		return true
-	}
-	return false
-}
-
-func isInternalSessionEvent(event schema.Event) bool {
-	if isLifecycleSessionEvent(event) {
-		return true
-	}
-	category := strings.ToLower(strings.TrimSpace(event.Event.Category))
-	switch category {
-	case "inventory", "validation", "metric":
-		return true
-	}
-	action := strings.ToLower(strings.TrimSpace(event.Event.Action))
-	for _, prefix := range []string{"inventory.", "validation.", "metric.", "endpoint.", "telemetry."} {
-		if strings.HasPrefix(action, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizedLifecycleValue(value string) string {
-	replacer := strings.NewReplacer(".", " ", "_", " ", "-", " ")
-	return strings.Join(strings.Fields(strings.ToLower(replacer.Replace(strings.TrimSpace(value)))), " ")
 }
 
 func normalizeSessionState(value string) string {
@@ -586,17 +560,17 @@ func rawString(raw map[string]interface{}, key string) string {
 	}
 }
 
-// SortRecordsAppendOrder orders records oldest-first: by timestamp, then by the
-// emitting writer's sequence, then older archives before the live log, then by
-// numeric line.
+// SortRecordsAppendOrder orders records oldest-first, in the order the events happened
+// (asymptoteobserve.OrderKey: timestamp, then the emitting writer's sequence, then the record's
+// place in the log, older archives before the live log).
 //
 // Token aggregation needs this because a single metric export flushes a batch of
 // cumulative datapoints that all carry that export's collection instant, so they
 // tie on the timestamp however precise it is, and the cumulative dedup needs
-// their emission order back. Sequence recovers it directly; the archive-and-line
-// tiebreak below is the fallback for events written before sequence stamping,
-// and is also used in reverse by the newest-first ReadEvents sort so limiting
-// a result cannot discard newer events on lexicographic line-ID ties.
+// their emission order back. Sequence recovers it directly; the place in the log
+// is the fallback for events written before sequence stamping, and is also used in
+// reverse by the newest-first ReadEvents sort so limiting a result cannot discard
+// newer events on lexicographic line-ID ties.
 func SortRecordsAppendOrder(records []EventRecord) {
 	sort.SliceStable(records, func(i, j int) bool {
 		return recordBefore(records[i], records[j])
@@ -604,84 +578,18 @@ func SortRecordsAppendOrder(records []EventRecord) {
 }
 
 func recordBefore(a, b EventRecord) bool {
-	if !a.Parsed.Equal(b.Parsed) {
-		return a.Parsed.Before(b.Parsed)
-	}
-	si, sj := a.Event.Sequence, b.Event.Sequence
-	iHasSeq := si != 0
-	jHasSeq := sj != 0
-	if iHasSeq != jHasSeq {
-		return !iHasSeq // unsequenced before sequenced
-	}
-	if iHasSeq && si != sj {
-		return si < sj
-	}
-	ai, li, _ := parseRecordID(a.ID)
-	aj, lj, _ := parseRecordID(b.ID)
-	if ai != aj {
-		// Higher archive index is an older rotation, so it comes first.
-		return ai > aj
-	}
-	return li < lj
+	return recordOrder(a).Compare(recordOrder(b)) < 0
 }
 
-func readEventsFromSource(source eventSource, query EventQuery, result *EventResult, limit int) error {
-	return scanEventSource(source, query, &result.MalformedLines, func(record EventRecord) {
-		result.TotalMatched++
-		if query.NoLimit {
-			result.Events = append(result.Events, record)
-		} else {
-			result.Events = insertEventRecord(result.Events, record, limit)
-		}
-	})
-}
-
-// scanEventSource hands each record of source that query matches to fn, in file order, and counts
-// the lines that are not events in malformed.
-func scanEventSource(source eventSource, query EventQuery, malformed *int, fn func(EventRecord)) error {
-	file, err := os.Open(source.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+// recordOrder is record's OrderKey: its position is its place in the log, an older archive's
+// lines before a newer one's (a higher archive index is an older rotation).
+func recordOrder(record EventRecord) asymptoteobserve.OrderKey {
+	archive, line, _ := parseRecordID(record.ID)
+	return asymptoteobserve.OrderKey{
+		Time:     asymptoteobserve.OrderTime(record.Parsed),
+		Sequence: record.Event.Sequence,
+		Position: int64(-archive)<<32 + int64(line),
 	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-
-	lineNo := 0
-	for scanner.Scan() {
-		lineNo++
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var event schema.Event
-		if err := json.Unmarshal(line, &event); err != nil {
-			*malformed++
-			continue
-		}
-		normalizeDashboardEvent(&event)
-		parsed, _ := asymptoteobserve.ParseTimestamp(event.Timestamp)
-		record := EventRecord{
-			ID:         source.lineID(lineNo),
-			Line:       lineNo,
-			Event:      event,
-			Raw:        append(json.RawMessage(nil), line...),
-			Parsed:     parsed,
-			WazuhLevel: WazuhLevel(event.Event.Action),
-		}
-		if !matchesQuery(record, query) {
-			continue
-		}
-		fn(record)
-	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	return nil
 }
 
 // insertEventRecord inserts record into events (which is maintained newest-first) up to limit items.
@@ -726,76 +634,40 @@ func FindEvent(path, id string) (EventRecord, bool, error) {
 	}
 	defer file.Close()
 
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	currentLine := 0
-	for scanner.Scan() {
-		currentLine++
-		if currentLine != lineNo {
-			continue
-		}
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			return EventRecord{}, false, nil
+	var record EventRecord
+	found = false
+	current := 0
+	_, err = writer.EachLine(file, func(line []byte, _ int64, tooLong bool) bool {
+		if current++; current < lineNo {
+			return true
 		}
 		var event schema.Event
-		if err := json.Unmarshal(line, &event); err != nil {
-			return EventRecord{}, false, nil
+		if trimmed := bytes.TrimSpace(line); !tooLong && len(trimmed) > 0 && json.Unmarshal(trimmed, &event) == nil {
+			normalizeDashboardEvent(&event)
+			record = withTime(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event, Raw: append(json.RawMessage(nil), trimmed...)})
+			found = true
 		}
-		normalizeDashboardEvent(&event)
-		parsed, _ := asymptoteobserve.ParseTimestamp(event.Timestamp)
-		return EventRecord{
-			ID:         source.lineID(lineNo),
-			Line:       lineNo,
-			Event:      event,
-			Raw:        append(json.RawMessage(nil), line...),
-			Parsed:     parsed,
-			WazuhLevel: WazuhLevel(event.Event.Action),
-		}, true, nil
-	}
-	if err := scanner.Err(); err != nil {
-		return EventRecord{}, false, err
-	}
-	return EventRecord{}, false, nil
+		return false
+	})
+	return record, found, err
 }
 
 // OldestRetained is the time of the first event in the oldest file of the runtime log at path:
 // how far back the log, which rotation trims, still reaches. ok is false when it holds no event.
+// A read of the log (scanRecords) gives its records oldest file first, in append order, each with
+// its parsed time, so the first record that has a time is the one, and the read stops there.
 func OldestRetained(path string) (oldest time.Time, ok bool, err error) {
-	sources := eventSources(path)
-	for i := len(sources) - 1; i >= 0; i-- {
-		oldest, ok, err = firstEventTime(sources[i].path)
-		if err != nil || ok {
-			return oldest, ok, err
+	_, err = scanRecords(path, func(record EventRecord) error {
+		if record.Parsed.IsZero() {
+			return nil
 		}
-	}
-	return time.Time{}, false, nil
-}
-
-// firstEventTime is the timestamp of the first event in the file at path that has one.
-func firstEventTime(path string) (time.Time, bool, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return time.Time{}, false, nil
-		}
+		oldest, ok = record.Parsed, true
+		return errScanDone
+	})
+	if err != nil && !errors.Is(err, errScanDone) {
 		return time.Time{}, false, err
 	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		var event struct {
-			Timestamp string `json:"timestamp"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			continue
-		}
-		if parsed, err := asymptoteobserve.ParseTimestamp(event.Timestamp); err == nil && !parsed.IsZero() {
-			return parsed, true, nil
-		}
-	}
-	return time.Time{}, false, scanner.Err()
+	return oldest, ok, nil
 }
 
 type eventSource struct {
@@ -808,6 +680,17 @@ func (s eventSource) lineID(line int) string {
 		return fmt.Sprintf("line-%d", line)
 	}
 	return fmt.Sprintf("archive-%d-line-%d", s.archive, line)
+}
+
+// LogArchives is the rotated archives of the runtime log's local view (writer.LocalViewLogPaths)
+// that exist, lowest index first: only numbered siblings, never the log's lock or another file that
+// shares its prefix.
+func LogArchives(path string) []string {
+	var archives []string
+	for _, source := range eventSources(path)[1:] {
+		archives = append(archives, source.path)
+	}
+	return archives
 }
 
 // eventSources lists the files of the runtime log at path the dashboard reads, the live file first
@@ -873,13 +756,13 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 			return false
 		}
 	}
-	if query.Harness != "" && !strings.EqualFold(asymptoteobserve.NormalizeHarnessName(event.Harness.Name), asymptoteobserve.NormalizeHarnessName(query.Harness)) {
+	if query.Harness != "" && !strings.EqualFold(asymptoteobserve.EventHarness(&event), asymptoteobserve.NormalizeHarnessName(query.Harness)) {
 		return false
 	}
 	if query.Model != "" && !containsFold(event.Model, query.Model) {
 		return false
 	}
-	if query.Action != "" && !strings.EqualFold(event.Event.Action, query.Action) {
+	if query.Action != "" && !matchesActionFilter(event.Event.Action, query.Action) {
 		return false
 	}
 	if query.Severity != "" && !strings.EqualFold(string(event.Severity), query.Severity) {
@@ -919,6 +802,9 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 			return false
 		}
 	}
+	if query.Outcome != "" && !matchesOutcome(record, query.Outcome) {
+		return false
+	}
 	if query.Decision != "" {
 		if !matchesDecision(event, query.Decision) {
 			return false
@@ -946,6 +832,20 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 	return true
 }
 
+// matchesActionFilter reports whether action matches filter, which may be one action name or a
+// comma-separated list (such as "file.created,file.modified" for the dashboard's write presets).
+func matchesActionFilter(action, filter string) bool {
+	if !strings.Contains(filter, ",") {
+		return strings.EqualFold(action, strings.TrimSpace(filter))
+	}
+	for _, want := range strings.Split(filter, ",") {
+		if want = strings.TrimSpace(want); want != "" && strings.EqualFold(action, want) {
+			return true
+		}
+	}
+	return false
+}
+
 func containsFold(value, needle string) bool {
 	return strings.Contains(strings.ToLower(value), strings.ToLower(strings.TrimSpace(needle)))
 }
@@ -958,6 +858,14 @@ func matchesDecision(event schema.Event, decision string) bool {
 		return true
 	}
 	return false
+}
+
+// matchesOutcome reports a record whose call ended as want (recordOutcome) or whose approval was
+// decided as want (asymptoteobserve.ApprovalOutcomeOf), so a filter lists exactly what the summary
+// counts.
+func matchesOutcome(record EventRecord, want string) bool {
+	want = strings.TrimSpace(want)
+	return strings.EqualFold(recordOutcome(record), want) || strings.EqualFold(asymptoteobserve.ApprovalOutcomeOf(record.Event), want)
 }
 
 func matchesCommand(event schema.Event, command string) bool {
@@ -997,6 +905,7 @@ func searchFields(record EventRecord) []string {
 		event.User.Name,
 		event.User.UID,
 		event.Harness.Name,
+		asymptoteobserve.EventHarness(&event),
 		event.Harness.Version,
 		event.Harness.ExecutablePath,
 		event.Harness.ConfigPath,
@@ -1060,43 +969,6 @@ func searchFields(record EventRecord) []string {
 	return fields
 }
 
-func activeFilters(query EventQuery) map[string]string {
-	filters := map[string]string{}
-	add := func(key, value string) {
-		value = strings.TrimSpace(value)
-		if value != "" {
-			filters[key] = value
-		}
-	}
-	add("harness", query.Harness)
-	add("model", query.Model)
-	add("action", query.Action)
-	add("severity", query.Severity)
-	add("category", query.Category)
-	add("repository", query.Repository)
-	add("session", query.Session)
-	add("trace", query.Trace)
-	add("file", query.File)
-	add("command", query.Command)
-	add("mcp", query.MCP)
-	add("approval", query.Approval)
-	add("decision", query.Decision)
-	add("policy", query.Policy)
-	add("review", query.Review)
-	add("wazuh_level", query.WazuhLevel)
-	add("session_state", query.SessionState)
-	if !query.Since.IsZero() {
-		filters["since"] = query.Since.Format(time.RFC3339)
-	}
-	if !query.Until.IsZero() {
-		filters["until"] = query.Until.Format(time.RFC3339)
-	}
-	if len(filters) == 0 {
-		return nil
-	}
-	return filters
-}
-
 func truthy(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1", "true", "yes", "review", "needs_review":
@@ -1127,23 +999,4 @@ func parseRecordID(id string) (int, int, bool) {
 		return 0, 0, false
 	}
 	return 0, lineNo, true
-}
-
-func WazuhLevel(action string) int {
-	switch action {
-	case "endpoint.tamper_detected", "endpoint.health_failed":
-		return 12
-	case "approval.denied", "policy.blocked":
-		return 10
-	case "tool.failed":
-		return 9
-	case "command.executed", "mcp.tool_invoked":
-		return 7
-	case "telemetry.disabled", "telemetry.misconfigured", "prompt.submitted", "tool.invoked", "tool.completed", "file.read", "file.modified":
-		return 5
-	case "":
-		return 0
-	default:
-		return 3
-	}
 }

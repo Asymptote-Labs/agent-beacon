@@ -7,7 +7,7 @@ const local = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn() }));
 const managed = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('../../src/shared/browser.js', () => ({ ext: { storage: { local, managed } } }));
 
-const { getSettingsState, lockedIn, resolveManaged, saveSettings } = await import('../../src/background/settings.js');
+const { getSettingsState, lockedIn, resolveManaged, resolveSettings, saveSettings } = await import('../../src/background/settings.js');
 
 let stored: Record<string, unknown> | undefined;
 beforeEach(() => {
@@ -24,8 +24,8 @@ describe('resolveManaged', () => {
     expect(
       resolveManaged({ enabled: true, retention: 'metadata', sites: { chatgpt_web: false } }),
     ).toEqual({
-      patch: { enabled: true, retention: 'metadata', sites: { chatgpt_web: false } },
-      locked: ['enabled', 'retention', 'sites.chatgpt_web'],
+      patch: { enabled: true, retention: 'metadata', sites: { chatgpt_web: false, perplexity_web: false, gemini_web: false } },
+      locked: ['enabled', 'retention', 'sites.chatgpt_web', 'sites.perplexity_web', 'sites.gemini_web'],
     });
   });
 
@@ -36,8 +36,20 @@ describe('resolveManaged', () => {
       enabled: false,
       sites: { claude_web: 'yes', other_site: true },
     });
-    expect(patch).toEqual({ enabled: false });
-    expect(locked).toEqual(['enabled']);
+    expect(patch).toEqual({ enabled: false, sites: { perplexity_web: false, gemini_web: false } });
+    expect(locked).toEqual(['enabled', 'sites.perplexity_web', 'sites.gemini_web']);
+  });
+
+  it('keeps a site added since the policy was written off until the policy names it', () => {
+    expect(resolveManaged({ sites: { claude_web: true, chatgpt_web: false } })).toEqual({
+      patch: { sites: { claude_web: true, chatgpt_web: false, perplexity_web: false, gemini_web: false } },
+      locked: ['sites.claude_web', 'sites.chatgpt_web', 'sites.perplexity_web', 'sites.gemini_web'],
+    });
+    expect(resolveManaged({ retention: 'redacted' }).patch.sites).toEqual({ perplexity_web: false, gemini_web: false });
+    expect(resolveManaged({ sites: { perplexity_web: true } })).toEqual({
+      patch: { sites: { perplexity_web: true, gemini_web: false } },
+      locked: ['sites.perplexity_web', 'sites.gemini_web'],
+    });
   });
 
   it('reads no policy as nothing locked', () => {
@@ -62,7 +74,7 @@ describe('effective settings', () => {
     managed.get.mockResolvedValue({ enabled: true, endpoint: 'http://127.0.0.1:4400/v1/logs' });
     const { settings, locked } = await getSettingsState();
     expect(settings).toMatchObject({ enabled: true, retention: 'redacted', endpoint: 'http://127.0.0.1:4400/v1/logs' });
-    expect(locked).toEqual(['enabled', 'endpoint']);
+    expect(locked).toEqual(['enabled', 'endpoint', 'sites.perplexity_web', 'sites.gemini_web']);
   });
 
   it("reads Firefox's no-policy refusal as unmanaged", async () => {
@@ -83,5 +95,31 @@ describe('effective settings', () => {
     expect(effective).toMatchObject({ enabled: false, retention: 'metadata' });
     // Removing the policy later must bring back what the user had, not the locked value.
     expect(stored).toMatchObject({ enabled: false, retention: 'full' });
+  });
+});
+
+describe('sites added by an update', () => {
+  // What a 0.2.x install stored: every site that build knew, and nothing of the later ones.
+  const before03 = { enabled: true, retention: 'full', endpoint: DEFAULT_SETTINGS.endpoint, sites: { claude_web: true, chatgpt_web: true } };
+
+  it('keeps every site on for a fresh install', () => {
+    expect(resolveSettings(undefined)).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('leaves a site the stored settings never offered off, with no policy at all', async () => {
+    expect(resolveSettings(before03).sites).toEqual({ claude_web: true, chatgpt_web: true, perplexity_web: false, gemini_web: false });
+    // An install from 0.3.x knew Perplexity, so only Gemini is new to it.
+    expect(resolveSettings({ ...before03, sites: { ...before03.sites, perplexity_web: true } }).sites).toMatchObject({ perplexity_web: true, gemini_web: false });
+    stored = before03;
+    await saveSettings({}); // what onInstalled runs on an update
+    expect(stored).toMatchObject({ sites: { perplexity_web: false, gemini_web: false } });
+    expect((await getSettingsState()).settings.sites).toMatchObject({ perplexity_web: false, gemini_web: false });
+  });
+
+  it('captures a new site once the user turns it on', async () => {
+    stored = before03;
+    await saveSettings({});
+    await saveSettings({ sites: { gemini_web: true } as never });
+    expect((await getSettingsState()).settings.sites).toMatchObject({ perplexity_web: false, gemini_web: true });
   });
 });

@@ -187,6 +187,14 @@ Check macOS packaging scripts:
 sh packaging/macos/test-endpoint-scripts.sh
 ```
 
+Check the managed-setting contract before changing a package install setting.
+This reads all three installers without needing Windows, macOS, or a running
+endpoint. The platform tests still exercise the values that reach Beacon.
+
+```bash
+python3 packaging/test-install-settings-parity.py
+```
+
 Run the macOS endpoint smoke test:
 
 ```bash
@@ -225,10 +233,11 @@ The browser extension's `npm test` builds the bundle and runs the Playwright
 replay e2e, which needs `openssl` on PATH and a one-time
 `npx playwright install chromium`. After editing a plugin or extension source
 under `plugins/`, run `bun run sync` in its directory so the copy embedded in
-`cli/beacon` matches; a Go test fails if the two drift. The payload serializer
-the plugins share lives only in `plugins/shared/safe-clone.ts`: edit it there and
-run `bun run sync` in `plugins/shared`, which rewrites the generated copy in every
-plugin.
+`cli/beacon` matches; a Go test fails if the two drift. Code the plugins share
+(`debug-log`, `safe-clone`, `send-to-beacon`, `model-provider`, `session-identity`,
+`bounded-map`, `pending-calls`, `extension`) lives only in `plugins/shared/<block>.ts`: edit it
+there and run `bun run sync` in `plugins/shared`, which rewrites the generated
+copy in every plugin that carries the block and every embedded copy.
 
 If you cannot run a relevant check locally, mention that in the pull request and
 explain why.

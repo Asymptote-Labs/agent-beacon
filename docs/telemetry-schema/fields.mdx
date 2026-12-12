@@ -17,6 +17,7 @@ Beacon models each event as an action plus a set of typed entities. The [`event`
 | `origin` | Event origin for local endpoint, cloud, or CI telemetry | `local`, `cloud`, `ci` |
 | `run` | CI or ephemeral run context | `provider`, `run_id`, `run_attempt`, `workflow`, `job`, `event_name`, `commit`, `repository`, `branch`, `pr`, `pr_number`, `actor`, `ephemeral` |
 | `session` | Conversation or runtime session context | `id`, `working_directory` |
+| `action` | The real action this event reports, shared by every capture path's report of it (a runtime's hook, its OpenTelemetry export and a session sync). Present only when the runtime's own prompt, tool call or model request id names the action; see [Action identity](/telemetry-schema/normalization#action-identity) | `id`, `kind` (`prompt`, `tool_call`, `approval`, `model_request`, `reply`), `replay_of` (the session a forked or branched session copied the record from). A copy of a call whose ID the runtime reuses carries `kind` and `replay_of` without `id` |
 | `error` | Standard error context when an MCP/JSON-RPC/tool operation fails | `type` |
 | `jsonrpc` | JSON-RPC request and protocol context for MCP calls | `request.id`, `protocol.version` |
 | `network` | Network protocol and transport context | `protocol.name`, `protocol.version`, `transport` |
@@ -29,9 +30,10 @@ Beacon models each event as an action plus a set of typed entities. The [`event`
 | `mcp` | MCP server, tool, method, protocol, resource, and session context | `server`, `tool`, `method.name`, `protocol.version`, `resource.uri`, `session.id` |
 | `approval` | Approval or policy decision context | `required`, `decision`, `reason` |
 | `handoff` | On a `session.handoff` event, the session this one continues from a [handoff brief](/cli/handoff#linking-a-new-session-to-the-one-it-continues) | `source_harness`, `source_session_id` |
+| `meeting` | On the events of a question asked in a meeting-notes app (Granola, through the [network proxy](/runtimes/network-proxy)), the meeting it was about. Never the transcript or notes | `id`, `title`, `start`, `participants` |
 | `share` | On a `session.share_requested` event, the visibility [auto-share](/cli/share#auto-share) asks beacon.sh to publish the session with | `visibility` (`direct`, `private`, `public`) |
 | `policy` | Policy metadata when available from a runtime or integration | `id`, `name`, `decision`, `enforcement`, `reason` |
-| `prompt` | Prompt text when the source emits it and content handling allows it | `text` |
+| `prompt` | The prompt an event belongs to, and its text when the source emits it and content handling allows it | `id` (the runtime's prompt id), `text`, `message_id` (on a message queued into a prompt already running, which keeps the running prompt's `id`: the message's own id, so each queued message is a prompt of its own) |
 | `system_context` | On a `session.context` event, what the runtime gave the model outside the conversation. Metadata, so it is kept when content is not; the text is in `gen_ai.system_instructions` | `kind` (`skill_listing`, `instructions`, `hook_output`, `agent_listing`, `workspace_state`, `mcp_instructions`, `attached_file`, `system_prompt`, `tool_definitions`), `source` (`system_prompt`, `transcript`, `api_request`), `skills[].skill_name`, `skills[].skill_name_hash` |
 | `content` | Content handling state for the event, and the excerpts a writer kept of text past its cut where a detection rule matched ([Text past a writer's cut](/detections/standard#text-past-a-writers-cut)) | `retention`, `included`, `redacted`, `truncated`, `excerpts[]` (`field`, `offset`, `text`, `folded`), `excerpt_scan` (`plan`, `scanned`, `complete`, `candidates`) |
 | `gen_ai` | OpenTelemetry GenAI semantic convention context | `agent`, `conversation`, `input`, `output`, `provider`, `request`, `response`, `retrieval`, `system_instructions`, `tool`, `usage`, `workflow` |
@@ -42,7 +44,7 @@ Beacon models each event as an action plus a set of typed entities. The [`event`
 
 Top-level `sequence`, `model`, `repository`, `branch`, `message`, `raw`, and `field_truncated` fields add shared context that can apply across multiple entities. For example, a command event can include both `tool` and `command`; a file edit can include `file`, `session`, `repository`, and `branch`; a CI event can include `origin` and `run`; and a GenAI tool call can include both `tool` and nested `gen_ai.tool` metadata.
 
-`sequence` is the emitting writer's monotonic emission counter, used to order events that share a timestamp. See [event ordering](/telemetry-schema/event-schema#event-ordering) for what it does and does not compare across.
+`sequence` is the order the emitting writer gives events that share a timestamp. See [event ordering](/telemetry-schema/event-schema#event-ordering) for what it does and does not compare across.
 
 For hook-based runtimes, when the runtime payload does not supply a branch, Beacon fills `branch` from the working directory's git checkout by reading `.git/HEAD` directly. No git binary is required, and the field is omitted when the directory is not a git repository or HEAD is detached. Set `BEACON_DISABLE_GIT_METADATA=1` (accepts `1`, `true`, or `yes`) in the runtime's environment to turn off local git metadata enrichment; runtime-provided branch values still pass through.
 
@@ -79,6 +81,7 @@ Optional context fields add detail when available:
 | `jsonrpc`, `rpc`, `network`, `server`, `error` | MCP client-span context projected from OpenTelemetry semantic conventions when available |
 | `approval` | Approval requirement, decision, or reason |
 | `handoff` | The session a handed-off session continues: source harness and session id |
+| `meeting` | The meeting a question was about: the app's document id, the title, when it started as the app gives it, and the participants. Metadata-only forwarding keeps the id and start and removes the title and participants |
 | `share` | Auto-share request visibility |
 | `policy` | Policy ID, name, decision, enforcement mode, or reason |
 | `content` | Content inclusion, redaction, and truncation state |

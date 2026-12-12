@@ -60,6 +60,20 @@ var GrokEvents = map[string][]string{
 	"post-compact":   {"PostCompact"},
 }
 
+// DevinEvents names the Devin CLI hook event the installer wires each beacon-hooks subcommand to.
+// The installer writes Devin's hooks from it, and the hooks binary reads it to decide whether
+// Beacon's Devin hooks already record an event that Devin is also handing to Beacon's Claude Code
+// hook: Devin CLI, and Devin Local in Devin Desktop, run the hooks in ~/.claude/settings.json too.
+var DevinEvents = map[string]string{
+	"session-start":      "SessionStart",
+	"prompt-submit":      "UserPromptSubmit",
+	"pre-tool":           "PreToolUse",
+	"permission-request": "PermissionRequest",
+	"post-tool":          "PostToolUse",
+	"stop":               "Stop",
+	"session-end":        "SessionEnd",
+}
+
 // IsEndpointHook decides whether command is one an endpoint install wrote for platform ("" for
 // any platform).
 //

@@ -47,8 +47,8 @@ type usageLog struct {
 		KeyHash string `json:"user_api_key_hash"`
 		Usage   struct {
 			CacheCreationInput int64 `json:"cache_creation_input_tokens"`
-			Details            struct {
-				Cached int64 `json:"cached_tokens"`
+			Details            *struct {
+				Cached *int64 `json:"cached_tokens"`
 				// LiteLLM names cache writes cache_write_tokens and mirrors them to
 				// cache_creation_tokens; releases before the mirror wrote only the latter.
 				Written  int64 `json:"cache_write_tokens"`
@@ -61,7 +61,19 @@ type usageLog struct {
 // cacheWrites is the record's cache-write count, from whichever of LiteLLM's names carries it.
 func (l *usageLog) cacheWrites() int64 {
 	u := l.Metadata.Usage
+	if u.Details == nil {
+		return u.CacheCreationInput
+	}
 	return max(u.Details.Written, u.Details.Creation, u.CacheCreationInput)
+}
+
+// cacheReads is the record's cache-read count, and whether the provider stated one: LiteLLM
+// passes on the upstream's prompt_tokens_details, which OpenAI-compatible servers can leave out.
+func (l *usageLog) cacheReads() (int64, bool) {
+	if d := l.Metadata.Usage.Details; d != nil && d.Cached != nil {
+		return *d.Cached, true
+	}
+	return 0, false
 }
 
 // callSource is what the guardrail saw of a call's request that its usage report lacks. RequestBody
@@ -197,15 +209,16 @@ func (a *adapter) usage(w http.ResponseWriter, r *http.Request, h gateway.Handle
 }
 
 func (a *adapter) recordUsage(ctx context.Context, report usageLog, h gateway.Handler) error {
-	cached, written := report.Metadata.Usage.Details.Cached, report.cacheWrites()
+	written := report.cacheWrites()
+	cached, stated := report.cacheReads()
 	if report.Status != "success" || report.CallID == "" || report.Input < 0 || report.Output < 0 ||
 		cached < 0 || written < 0 || cached+written > report.Input {
 		return nil
 	}
 	// The Chat Completions protocol counts cache reads inside the input, and the events take them
 	// out; cache writes are taken out here, so input, reads and writes stay disjoint.
-	usage := llm.Usage{InputTokens: report.Input - written, OutputTokens: report.Output, CacheRead: cached, CacheWrite: written}
-	if usage == (llm.Usage{}) {
+	usage := llm.Usage{InputTokens: report.Input - written, OutputTokens: report.Output, CacheRead: cached, CacheWrite: written, CacheReported: stated || written > 0}
+	if usage.Empty() {
 		return nil
 	}
 	key := a.usageKey(report.CallID, report.Metadata.KeyHash)

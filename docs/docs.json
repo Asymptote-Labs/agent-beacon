@@ -104,6 +104,8 @@
                 "group": "Detections",
                 "root": "detections/index",
                 "pages": [
+                  "detections/prompt-injection",
+                  "detections/data-loss-prevention",
                   "detections/yaml-schema",
                   "detections/standard",
                   "detections/engine"
@@ -128,6 +130,9 @@
             "icon": "book-open",
             "pages": [
               "concepts/core-concepts",
+              "concepts/capture-methods",
+              "concepts/endpoint-binary",
+              "concepts/llm-spend-attribution",
               {
                 "group": "System Architecture",
                 "root": "architecture/system-architecture",
@@ -223,14 +228,24 @@
                 ]
               },
               {
+                "group": "AI Apps",
+                "pages": [
+                  "runtimes/network-proxy",
+                  "runtimes/network-proxy-setup",
+                  "runtimes/ai-apps"
+                ]
+              },
+              {
                 "group": "Browser Chat",
                 "pages": [
                   "runtimes/browser-extension",
                   "runtimes/browser-extension-chrome-policy",
+                  "runtimes/browser-extension-edge-policy",
                   "runtimes/browser-extension-chromium",
                   "runtimes/claude-web",
-                  "runtimes/network-proxy",
-                  "runtimes/chatgpt-web"
+                  "runtimes/chatgpt-web",
+                  "runtimes/gemini-web",
+                  "runtimes/perplexity-web"
                 ]
               },
               {
@@ -241,6 +256,7 @@
               },
               {
                 "group": "Cloud Agents",
+                "root": "runtimes/cloud-agents",
                 "pages": [
                   "runtimes/claude-code-cloud-agents",
                   "runtimes/cursor-cloud-agents",
@@ -419,7 +435,8 @@
                   "cli/mcp-serve",
                   "cli/mcp-doctor",
                   "cli/mcp-connect",
-                  "cli/mcp-managed"
+                  "cli/mcp-managed",
+                  "cli/mcp-audit"
                 ]
               },
               "cli/memory",
@@ -450,10 +467,13 @@
               "cli/packages",
               "cli/handoff",
               "cli/share",
+              "cli/tail",
               "cli/feedback",
               "cli/lenses",
               "cli/git",
+              "cli/stats",
               "cli/token-usage",
+              "cli/statusline",
               "cli/pricing",
               "cli/version",
               "cli/telemetry"

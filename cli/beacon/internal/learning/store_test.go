@@ -1,9 +1,13 @@
 package learning
 
 import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -16,6 +20,142 @@ func TestPathForRuntimeLogUsesEndpointBaseDir(t *testing.T) {
 	if got != want {
 		t.Fatalf("PathForRuntimeLog = %s, want %s", got, want)
 	}
+}
+
+// A store created before schema 2 has the memories table without the retired_at column. Opening it
+// with the current code adds the column (the first additive migration) and keeps the existing rows,
+// so a memory from such a store can still be retired.
+func TestRetiredColumnIsAddedToAnExistingStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	memory := asymptoteobserve.LearningMemoryV1{
+		SchemaVersion: asymptoteobserve.LearningSchemaVersion,
+		ID:            "memory_old",
+		CandidateID:   "candidate_old",
+		Kind:          asymptoteobserve.LearningMemoryKindGotcha,
+		Title:         "Old lesson",
+		Body:          "old",
+		Project:       asymptoteobserve.LearningProjectV1{ID: "project-1"},
+	}
+	data, err := json.Marshal(memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Build a schema-1 store by hand: the memories table without retired_at, user_version 1.
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE evaluations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, trace_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, rubric_hash TEXT NOT NULL, evaluator TEXT NOT NULL, evaluation_json TEXT NOT NULL)`,
+		`CREATE TABLE candidates (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, source_evaluation_id TEXT, memory_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, candidate_json TEXT NOT NULL)`,
+		`CREATE TABLE memories (
+			id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, project_id TEXT NOT NULL,
+			kind TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL, superseded_by TEXT, memory_json TEXT NOT NULL)`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("setup %q: %v", stmt, err)
+		}
+	}
+	if _, err := raw.Exec(
+		`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, memory_json) VALUES (?,?,?,?,?,?,?,?,?)`,
+		memory.ID, memory.CandidateID, memory.Project.ID, memory.Kind, memory.Title, "", "", "", string(data),
+	); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open with the current code: ensureSchema runs the migration.
+	store := Open(path)
+	got, ok, err := store.GetMemory("memory_old")
+	if err != nil || !ok {
+		t.Fatalf("GetMemory after migration: %v ok=%v", err, ok)
+	}
+	if got.Title != "Old lesson" {
+		t.Fatalf("migrated memory = %#v", got)
+	}
+	// Retiring it now works, which proves the column exists and is written.
+	if _, err := RetireMemory(store, "memory_old", "obsolete"); err != nil {
+		t.Fatalf("RetireMemory after migration: %v", err)
+	}
+	after, err := store.ListMemories(Query{ProjectID: "project-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 0 {
+		t.Fatalf("retired memory still listed after migration: %d", len(after))
+	}
+}
+
+// The retired_at migration must not depend only on the version: a store that already has the
+// column at user_version 1 (an older interrupted migration) opens, and so do schema-1 stores
+// opened by several processes at once.
+func TestRetiredColumnMigrationIsIdempotent(t *testing.T) {
+	schemaOne := func(t *testing.T, withColumn bool) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "memory.db")
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		columns := "superseded_by TEXT, memory_json TEXT NOT NULL"
+		if withColumn {
+			columns = "superseded_by TEXT, retired_at TEXT, memory_json TEXT NOT NULL"
+		}
+		// A real schema-1 store is already in WAL mode, which every open sets and the file keeps.
+		for _, stmt := range []string{
+			`PRAGMA journal_mode=WAL`,
+			`CREATE TABLE evaluations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, trace_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, rubric_hash TEXT NOT NULL, evaluator TEXT NOT NULL, evaluation_json TEXT NOT NULL)`,
+			`CREATE TABLE candidates (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, source_evaluation_id TEXT, memory_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, candidate_json TEXT NOT NULL)`,
+			`CREATE TABLE memories (
+				id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, project_id TEXT NOT NULL,
+				kind TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL, ` + columns + `)`,
+			`PRAGMA user_version = 1`,
+		} {
+			if _, err := raw.Exec(stmt); err != nil {
+				t.Fatalf("setup %q: %v", stmt, err)
+			}
+		}
+		return path
+	}
+
+	t.Run("column already added", func(t *testing.T) {
+		store := Open(schemaOne(t, true))
+		if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+			ID: "evaluation", Project: asymptoteobserve.LearningProjectV1{ID: "project"},
+			Trace: asymptoteobserve.LearningTraceRefV1{ID: "trace"}, RubricHash: "rubric",
+		}); err != nil {
+			t.Fatalf("opening a store that already has retired_at: %v", err)
+		}
+	})
+
+	t.Run("concurrent writers", func(t *testing.T) {
+		path := schemaOne(t, false)
+		const opens = 8
+		errs := make(chan error, opens)
+		var start sync.WaitGroup
+		start.Add(1)
+		for i := 0; i < opens; i++ {
+			go func(i int) {
+				start.Wait()
+				errs <- Open(path).PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+					ID: fmt.Sprintf("evaluation-%d", i), Project: asymptoteobserve.LearningProjectV1{ID: "project"},
+					Trace: asymptoteobserve.LearningTraceRefV1{ID: fmt.Sprintf("trace-%d", i)}, RubricHash: "rubric",
+				})
+			}(i)
+		}
+		start.Done()
+		for i := 0; i < opens; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("concurrent writer: %v", err)
+			}
+		}
+	})
 }
 
 // A linked worktree's .git is a file pointing at .git/worktrees/<name> in the main
@@ -280,7 +420,7 @@ func TestListMemoriesFiltersByTagBeforePaging(t *testing.T) {
 		{name: "one tag, second page", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Limit: 2, Page: 2}, want: []string{"ci-a"}},
 		{name: "every tag must match", query: Query{ProjectID: "project-1", Tags: []string{"ci", "macos"}}, want: []string{"ci-c", "ci-b"}},
 		{name: "case and spacing ignored", query: Query{ProjectID: "project-1", Tags: []string{" MacOS "}}, want: []string{"ci-c", "ci-b"}},
-		{name: "tag with text query", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Q: "ci-a"}, want: []string{"ci-a"}},
+		{name: "tag with text query", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Q: "ci-a", Match: MatchAll}, want: []string{"ci-a"}},
 		{name: "unknown tag", query: Query{ProjectID: "project-1", Tags: []string{"windows"}}, want: nil},
 		{name: "blank tags ignored", query: Query{ProjectID: "project-1", Tags: []string{"", " "}, Limit: 3}, want: []string{"other-d", "other-c", "other-b"}},
 	} {

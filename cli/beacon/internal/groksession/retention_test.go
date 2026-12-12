@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync/sessionsynctest"
 )
 
@@ -17,7 +19,7 @@ func TestCollectOnceKeepsWhatItWritesAcrossTheRotationWindow(t *testing.T) {
 	for i := 0; i < sessions; i++ {
 		writeFixtureSession(t, root, "/tmp/grok project", fmt.Sprintf("session-%03d", i))
 	}
-	opts := CollectOptions{SessionsDir: root, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, SessionsDir: root}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)

@@ -14,7 +14,7 @@ Beacon can write supported prompt, command, tool, file, approval, policy, and ru
 | Redaction | Common secret patterns are replaced before retained content is written (see [What is redacted](#what-is-redacted)) |
 | Sanitization | Runtime payloads are normalized into typed event fields instead of storing source payloads verbatim wherever possible |
 | Truncation | Oversized fields are shortened and marked with truncation metadata |
-| Event-size limits | Events are bounded before they are written to `runtime.jsonl` or sent to configured destinations |
+| Event-size limits | Events are bounded before they are written to `runtime.jsonl` or sent to configured destinations; Splunk HEC and the OTLP forward carry OTLP rather than Beacon events, see [Forwarding implications](#forwarding-implications) |
 
 ## What is redacted
 
@@ -24,15 +24,15 @@ Redaction runs on retained text (prompts, command output, diffs, tool arguments 
 |------|----------|
 | A value labeled as a secret | `token=…`, `GITHUB_TOKEN=…`, `AWS_SECRET_ACCESS_KEY=…`, `DB_PASS=…`, `MYSQL_PWD=…`, `{"api_key": "…"}`, `client_secret: …`, and a URL query parameter `?api_key=…`, whose value ends at the next `&` or `#` so the other parameters stay. `PWD=` and `OLDPWD=`, the working directory, stay |
 | A structured field named for a credential | the value of any field whose name ends in `password`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `authorization`, `credential(s)` or `cookie`, or has a `pass` word, or a known environment password name such as `MYSQL_PWD` |
-| Command password flags | For directly invoked commands, including simple `sudo` and `env` prefixes: `mysql`/`mariadb` and their tools' `-p…` attached to the flag (`mysql -u root -p app` prompts, so `app` stays), `sshpass -p …`, `redis-cli -a …` and `--pass …`, and `docker`/`podman`/`nerdctl login -p …` |
+| Command password flags | For directly invoked commands, including simple `sudo` and `env` prefixes: `mysql`/`mariadb` and their tools' `-p…` attached to the flag (`mysql -u root -p app` prompts, so `app` stays), `sshpass -p …`, `redis-cli -a …` and `--pass …`, `docker`/`podman`/`nerdctl login -p …`, `zip`/`unzip -P …`, `7z`/`7za`/`7zr`/`7zz`/`rar`/`unrar -p…` and rar's `-hp…` attached to the flag (`-p` alone prompts and `-p-` sets none, so they stay), `-w …` attached or not for `ldapsearch`, `ldapadd`, `ldapmodify`, `ldapdelete`, `ldapwhoami`, `ldapcompare`, `ldapmodrdn`, `ldappasswd`, `ldapexop` and `ldapvc` (`-W` prompts), and `ldappasswd`'s `-a …` and `-s …`, `mongosh`/`mongo -p …` (`-p` followed by another option prompts, so it stays), `sqlcmd -P …`, and the password after `%` in `smbclient -U user%…` or `--user user%…`, with the user quoted or not |
 | Service connection secrets | the `AccountKey`, `SharedAccessKey` or `SharedAccessSignature` of an Azure connection string, the path of a Slack webhook URL after `hooks.slack.com/services/` (or `/workflows/`, `/triggers/`), and an Orca remote-pairing code: `ORCA_PAIRING_CODE=…`, `ORCA_REMOTE_PAIRING=…`, `--pairing-code …` and the query and fragment of an `orca://pair?code=…` link, where Orca reads the code |
 | Authorization headers and flags | `Authorization: Bearer …`, `Authorization: Basic …`, an Authorization header with any other scheme, where the scheme goes with the credential (`Authorization: ApiKey …` becomes `Authorization: [REDACTED]`), and every parameter of a scheme that sends a list of them (Digest, Hawk, AWS Signature V4), along with any copy of the credential elsewhere in the same text, `--password …`, `--token=…`, and snake_case or key flags such as `--client_secret …`, `--api_key …`, `--private-key …`, `--secret-key …` |
 | URL credentials | the password in `postgres://user:…@host`, `https://x-access-token:…@github.com` |
 | Private keys | PEM and OpenSSH `PRIVATE KEY` blocks, including a block cut off before its end line |
-| Recognizable tokens (the public type prefix stays, as in `ghp_[REDACTED]`) | Anthropic and OpenAI `sk-…`, AWS `AKIA…`/`ASIA…`, GitHub `ghp_…`/`github_pat_…`, GitLab `glpat-…`, Slack `xox…-` and `xapp-…`, Stripe `sk_live_…` and webhook signing secrets `whsec_…`, Google `AIza…`, npm, Hugging Face, HashiCorp Vault `hvs.…`, Groq `gsk_…`, Perplexity `pplx-…`, Replicate `r8_…`, xAI `xai-…`, LangSmith `lsv2_…`, Pinecone `pcsk_…`, DigitalOcean `dop_v1_…`, Databricks `dapi…`, PyPI `pypi-…`, Shopify `shpat_…`, Linear `lin_api_…`, Doppler `dp.pt.…`, SendGrid `SG.…`, Postman `PMAK-…`, Docker Hub `dckr_pat_…`/`dckr_oat_…`, Supabase `sbp_…` and secret keys `sb_secret_…`, Netlify `nfp_…`, Beacon keys and tokens (`bcn_api_…`, `bcn_device_…`, `bcn_enfdev_…`, `bcn_mcp_…`, `bcn_mcprt_…`, and the `beacon login` token `bcn_cli_…` with its `bcn_code_…`, `bcn_client_…` and `bcn_exchange_…` values), and JWTs |
+| Recognizable tokens (the public type prefix stays, as in `ghp_[REDACTED]`) | Anthropic and OpenAI `sk-…`, AWS `AKIA…`/`ASIA…`, GitHub `ghp_…`/`github_pat_…`, GitLab `glpat-…` and its other token prefixes (`gldt-`, `glrt-`, `glrtr-`, `glcbt-`, `glptt-`, `glft-`, `gloas-`, `glimt-`, `glagent-`, `glsoat-`, `glffct-`), Slack `xox…-` and `xapp-…`, Stripe `sk_live_…` and webhook signing secrets `whsec_…`, Google `AIza…`, npm, Hugging Face, HashiCorp Vault `hvs.…`, Groq `gsk_…`, Perplexity `pplx-…`, Replicate `r8_…`, xAI `xai-…`, LangSmith `lsv2_…`, Pinecone `pcsk_…`, DigitalOcean `dop_v1_…`, Databricks `dapi…`, PyPI `pypi-…`, Shopify `shpat_…`, Linear `lin_api_…`, Doppler `dp.pt.…`, SendGrid `SG.…`, Postman `PMAK-…`, Docker Hub `dckr_pat_…`/`dckr_oat_…`, Supabase `sbp_…` and secret keys `sb_secret_…`, Netlify `nfp_…`, Beacon keys and tokens (`bcn_api_…`, `bcn_device_…`, `bcn_enfdev_…`, `bcn_mcp_…`, `bcn_mcprt_…`, and the `beacon login` token `bcn_cli_…` with its `bcn_code_…`, `bcn_client_…` and `bcn_exchange_…` values), and JWTs |
 | An AWS secret key beside its key id | the 40-character secret that follows an `AKIA…` or `ASIA…` key id within a few spaces, commas, colons, pipes or quotes, as in a credentials CSV (`AKIA…,wJalr…`) or a table |
 
-Redaction is pattern-based. Short password flags inside nested shell strings or execution wrappers such as `docker exec` are not reliably recognized. A credential with no label and no recognizable shape, such as a bare random password, is not detected, so treat retained content as sensitive. Metadata-only forwarding is the control for keeping content off Beacon Cloud entirely, and [`beacon share`](/cli/share#metadata-only-endpoints) follows it: a Metadata-only endpoint shares no content either.
+Redaction is pattern-based. Short password flags inside nested shell strings or execution wrappers such as `docker exec` are not reliably recognized. A credential with no label and no recognizable shape, such as a bare random password, is not detected, so treat retained content as sensitive. Metadata-only forwarding is the control for keeping prompts, responses, tool arguments and results, command output and diffs off Beacon Cloud, and [`beacon share`](/cli/share#metadata-only-endpoints) follows it: a Metadata-only endpoint shares none of them either. It keeps command lines and file paths, which are redacted the same way but can carry content of their own: a here-document a command writes to a file, an inline `python -c` or `node -e` script, a prompt passed to another agent on its command line (`claude -p "..."`).
 
 ## Prompt event example
 
@@ -91,9 +91,18 @@ log collection, Sumo Logic forwarding, Rapid7 forwarding, Microsoft Sentinel
 forwarding, AWS S3 Vector forwarding, Google Cloud Storage Vector forwarding,
 and customer-managed shippers read the resulting local JSONL. Supported cloud
 agents upload a compressed snapshot of their sandbox-local JSONL directly to
-customer-managed GCS or S3. Splunk HEC and Falcon LogScale HEC forwarding
-receive the same normalized collector output according to the configured
-endpoint pipeline. Beacon Cloud Standard mode forwards new runtime and
+customer-managed GCS or S3. Falcon LogScale HEC
+forwarding receives the same normalized events, with the same redaction,
+per-field truncation and event-size limit. Splunk HEC forwarding receives the
+OTLP logs, traces and metrics themselves, not Beacon events: secrets are
+redacted with the same rules, and with a collector from the release that adds
+the `beacon_privacy_string_limit` component, every string is also cut at 4,096
+bytes, the limit the runtime log applies to a prompt or a command's output (a
+longer string holding a JSON object or array is cut value by value and stays
+valid JSON); an older collector forwards strings uncut. Splunk HEC has no Beacon event-size
+limit beyond that. The [OTLP forward](/guides/kandji-otlp-forward-mdm) is
+redacted but deliberately not cut, because it stands in for the export the
+runtime sent that backend before Beacon. Beacon Cloud Standard mode forwards new runtime and
 inventory lines as stored locally. Metadata-only mode adds a local Vector
 transform that removes retained text, tool arguments/results, tool definitions,
 retrieval queries and documents, approval and policy reasons, command output,

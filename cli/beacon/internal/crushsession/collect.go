@@ -3,14 +3,11 @@ package crushsession
 import (
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
@@ -93,29 +90,13 @@ func (c *Cursor) Collected(ref SessionRef) bool {
 }
 
 type CollectOptions struct {
+	sessionsync.Options
 	// DataDir is Crush's global data directory; empty is DefaultDataDir.
 	DataDir string
 	// Database, when set, is one crush.db read instead of the projects.json list.
-	Database  string
-	StatePath string
-	LogPath   string
-	Write     bool
-	UserMode  bool
-	Print     bool
-	Out       io.Writer
-	// Since, when set, limits the sweep to sessions active at or after it, newest first. Older
-	// ones are not read and their cursors do not move. The install-time backfill sets it.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append; the sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
+	Database string
 	// LiveCoverage is what the live Crush hooks already recorded (see liveDuplicate).
 	LiveCoverage sessionsync.LiveCoverage
-
-	guard *writer.RetentionGuard
 }
 
 type SummaryResult struct {
@@ -158,7 +139,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 		summary.Errors++
 		errs = append(errs, listErr)
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	var stopErr error
 	for _, ref := range refs {
 		changed, collectErr := collectSession(ref, state, opts, &summary)
@@ -177,7 +158,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 			errs = append(errs, fmt.Errorf("Crush session %s: %w", ref.ID, collectErr))
 		}
 	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
+	if rotatedOut := summary.Finish(opts.Sink(), stopErr); rotatedOut != nil {
 		errs = append(errs, rotatedOut)
 	}
 	return summary, errors.Join(errs...)
@@ -206,7 +187,7 @@ func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *
 			summary.EventsSuppressedLive++
 			continue
 		}
-		if err := opts.sink().Emit(item.Event); err != nil {
+		if err := opts.Sink().Emit(item.Event); err != nil {
 			commit(cursor, mapped, written)
 			return changed, err
 		}
@@ -263,8 +244,4 @@ func commit(cursor *Cursor, mapped []MappedEvent, written int) {
 		}
 	}
 	cursor.Events += written
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
 }

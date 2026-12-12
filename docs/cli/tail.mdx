@@ -1,0 +1,74 @@
+---
+title: "beacon tail"
+description: "Follow live agent activity across every local runtime"
+---
+
+## Command overview
+
+`beacon tail` follows the local Beacon runtime log and prints one line for each new agent event. It starts at the end of the log by default, so existing history stays off screen.
+
+```bash title="Command syntax"
+beacon tail [flags]
+```
+
+The feed is read-only and local. It follows log rotation automatically and never writes events or uses the network.
+
+## Replay recent activity
+
+Use `--since` to print recent events before following new ones. Durations, dates, and RFC3339 timestamps use the same syntax as other Beacon time filters.
+
+```bash
+beacon tail --since 10m
+```
+
+## Filter the feed
+
+Filters can be combined. `--action` accepts a glob, and `--cwd` is an alias for `--project`. `--harness` takes the recorded name (`claude_code`) or the install name (`claude`). `--project` takes a project name or a directory; a relative path such as `.` is resolved from the current directory.
+
+```bash
+beacon tail --harness claude --project agent-beacon
+beacon tail --cwd .
+beacon tail --session session-123 --action 'command.*'
+beacon tail --failures
+```
+
+`--failures` includes failed tools, commands with a non-zero exit code, and denied approvals.
+
+## Content privacy
+
+Prompt and response text is hidden from the line output by default. This keeps the ordinary feed suitable for screen sharing. Pass `--content` only when you want the first 80 characters of prompt submissions and agent replies.
+
+`--json` is different: it writes each raw event, which includes the full prompt and response text, whether or not `--content` is passed. Don't show `--json` output on a shared screen.
+
+```bash
+beacon tail --content
+```
+
+## JSON output
+
+`--json` writes each matching raw event as one JSON line, prompt and response text included, and disables terminal colors.
+
+```bash
+beacon tail --json --action 'tool.*' | jq -c '{time: .timestamp, action: .event.action}'
+```
+
+## Restricted system logs
+
+An account reading a system log configured with restricted access must belong to the `beacon-log` group. If access is denied, `beacon tail` prints the same platform-specific group-membership command shown by `beacon endpoint doctor`.
+
+## Flags
+
+| Flag | Description |
+|------|-------------|
+| `--since <time>` | Replay events since a duration such as `10m`, a date, or an RFC3339 timestamp |
+| `--harness <name>` | Only show one harness, by recorded or install name |
+| `--project <name-or-path>` | Only show a project name or working directory (relative paths resolve from the current directory) |
+| `--cwd <name-or-path>` | Alias for `--project` |
+| `--session <id>` | Only show one session id |
+| `--action <glob>` | Only show actions matching a glob such as `command.*` |
+| `--failures` | Only show failed tools, non-zero commands, and denied approvals |
+| `--content` | Include prompt and response excerpts in the line output; off by default |
+| `--json` | Print each raw event as one JSON line, including prompt and response text |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths |
+| `--log-path <path>` | Read an explicit runtime JSONL path |

@@ -1,13 +1,13 @@
 ---
 title: "Browser Extension"
-description: "Install and configure the Beacon browser extension that collects Claude.ai and ChatGPT chat telemetry"
+description: "Install and configure the Beacon browser extension that collects Claude.ai, ChatGPT, Perplexity and Gemini chat telemetry"
 ---
 
 ## Overview
 
 Beacon collects browser chat telemetry through an optional MV3 browser extension, built for Chrome and, in beta, for Firefox. It reads the chat streams of the sites you enable and relays them into the same local pipeline as agent activity, so browser conversations land in the runtime log next to CLI agent events.
 
-One extension covers both supported sites:
+One extension covers all four supported sites:
 
 <Columns cols={2}>
   <Card title="Claude.ai" icon="message" href="/runtimes/claude-web">
@@ -16,14 +16,20 @@ One extension covers both supported sites:
   <Card title="ChatGPT" icon="message" href="/runtimes/chatgpt-web">
     Prompts, responses, and tool activity from the chatgpt.com chat stream.
   </Card>
+  <Card title="Perplexity" icon="message" href="/runtimes/perplexity-web">
+    Queries, answers, models, and web searches from the perplexity.ai answer stream.
+  </Card>
+  <Card title="Gemini" icon="message" href="/runtimes/gemini-web">
+    Prompts, replies and routed models from the gemini.google.com chat streams.
+  </Card>
 </Columns>
 
-This page covers install, configuration, and verification, which are the same for both sites. The site pages cover what each one captures and where each one falls short.
+This page covers install, configuration, and verification, which are the same for every site. The site pages cover what each one captures and where each one falls short.
 
-For claude.ai on a Mac with a system install, [`beacon-netd`](/runtimes/network-proxy) is the alternative: it records claude.ai in Safari, Chrome and the other Chromium browsers, and the Claude desktop app, with nothing installed in the browser. Use one of the two for claude.ai, or each turn is recorded twice. Firefox is the exception: `beacon-netd` can read it only once `security.enterprise_roots.enabled` is set, so keep the extension in Firefox until then.
+On a Mac or Windows PC with a system install, the [network proxy](/runtimes/network-proxy) is the alternative for all four sites: it records them in Safari, Edge, Chrome and the other Chromium browsers at once, and the Claude and ChatGPT desktop apps, with nothing installed in the browser. Use one of the two for each site, or each turn is recorded twice. Firefox 120 and later trust the system's certificates by default, so `beacon-netd` reads Firefox too; keep the extension only in an older Firefox, or one with that turned off.
 
 <Note>
-The extension is in beta and is not on the Chrome Web Store. Managed fleets force-install a signed build through Chrome policy; a single machine can load it unpacked. It reads two chat streams whose APIs are private and undocumented, so a change on either site can interrupt capture until the adapter is updated.
+The extension is in beta and is not on the Chrome Web Store. Managed fleets force-install a signed build through Chrome policy; a single machine can load it unpacked. It reads four chat streams whose APIs are private and undocumented, so a change on any of these sites can interrupt capture until the adapter is updated.
 </Note>
 
 ## Prerequisites
@@ -34,7 +40,7 @@ Before installing the extension, make sure:
 - You have Chrome, Edge, or another Chromium browser that can load an unpacked MV3 extension (see [Chromium browsers](/runtimes/browser-extension-chromium) for which ones are tested), or Firefox 140 or newer for the Firefox build. Safari is not supported.
 - You have Node 22 or newer, if you are building from source rather than using a release archive.
 - You have reviewed what the extension retains. It captures full prompt and response text by default.
-- The people whose browsers it runs in know it is there, since it reads their Claude.ai and ChatGPT conversations.
+- The people whose browsers it runs in know it is there, since it reads their Claude.ai, ChatGPT, Perplexity and Gemini conversations.
 
 Confirm the endpoint is up before installing the extension:
 
@@ -48,7 +54,7 @@ A content script running in the page's main world tees the streamed chat respons
 
 The extension never writes files and never contacts a remote endpoint. Delivery is queued in local extension storage and retried with backoff, so a turn survives the service worker being suspended mid-stream and the collector being down. A queued turn is kept until it is delivered, for up to 24 hours; past 2,000 queued turns or 6 MiB, the oldest are dropped first. A turn the collector rejects outright, rather than failing to reach it, is dropped.
 
-Events collected this way carry `harness.collection_method` of `otlp`, and a harness name of `claude_web` or `chatgpt_web`, so browser activity stays distinguishable from CLI agents in the runtime log and the dashboard.
+Events collected this way carry `harness.collection_method` of `otlp`, and a harness name of `claude_web`, `chatgpt_web`, `perplexity_web` or `gemini_web`, so browser activity stays distinguishable from CLI agents in the runtime log and the dashboard.
 
 Each event also names the browser it came from in `user_agent.name` and `user_agent.version`, such as `Microsoft Edge` or `Brave`. See [Which browser an event came from](/runtimes/browser-extension-chromium#which-browser-an-event-came-from) for how it is detected and where it cannot tell browsers apart.
 
@@ -56,7 +62,7 @@ Each event also names the browser it came from in `user_agent.name` and `user_ag
 
 Beacon treats the browser extension as a user-installed source. It is not configured by `beacon endpoint install`, has no hook or plugin file on disk, and does not appear in `beacon endpoint status`, which reports on the endpoint service rather than on browser extensions.
 
-Its presence is therefore observed rather than declared: the evidence that it is working is `claude_web` or `chatgpt_web` events arriving in the runtime log. See [Confirm it is working](#confirm-it-is-working).
+Its presence is therefore observed rather than declared: the evidence that it is working is `claude_web`, `chatgpt_web`, `perplexity_web` or `gemini_web` events arriving in the runtime log. See [Confirm it is working](#confirm-it-is-working).
 
 ## Install
 
@@ -65,6 +71,8 @@ To install it across a managed fleet, with no clicks on each machine, settings e
 </Tip>
 
 Loaded by hand, the extension installs unpacked through Chrome's developer mode, so Chrome will not auto-update it. To move to a new version, download or build it again and reload.
+
+A version that adds a site also asks for that site's host permission: 0.3.0 adds `www.perplexity.ai` and 0.4.0 adds `gemini.google.com`. Chromium may disable an updated extension until the person accepts a new permission, so check `chrome://extensions` after updating. A copy force-installed by policy gets the new permission without a prompt. Either way, a site a version adds starts off on a copy that was already installed: turn it on in the options page, or through policy. A new install captures every site.
 
 ### Use a release archive
 
@@ -117,7 +125,7 @@ Build it with `npm run build:firefox`, which writes `browser-extension/dist-fire
 3. Click the extension's toolbar icon. If it shows **Site access not granted**, choose **Grant site access** and accept Firefox's prompt.
 
 <Warning>
-Firefox lets the user withhold an MV3 extension's host permissions. If they are withheld, the extension captures nothing, and nothing on the chat site indicates it. The popup and options page show a **Site access not granted** banner listing the missing hosts, until access is granted. All five hosts are needed: `claude.ai`, `chatgpt.com`, and `chat.openai.com` for capture, and `127.0.0.1` and `localhost` for delivery to the collector. Access can also be changed per site in `about:addons`, under the extension's **Permissions** tab.
+Firefox lets the user withhold an MV3 extension's host permissions. If they are withheld, the extension captures nothing, and nothing on the chat site indicates it. The popup and options page show a **Site access not granted** banner listing the missing hosts, until access is granted. All seven hosts are needed: `claude.ai`, `chatgpt.com`, `chat.openai.com`, `www.perplexity.ai` and `gemini.google.com` for capture, and `127.0.0.1` and `localhost` for delivery to the collector. Access can also be changed per site in `about:addons`, under the extension's **Permissions** tab.
 </Warning>
 
 ## Configuration
@@ -127,7 +135,7 @@ The extension is configured in its own UI, not by `beacon`. There is no CLI comm
 | Surface | How to open it | Settings |
 |---------|----------------|----------|
 | Popup | Click the extension's toolbar icon | Capture on or off, content retention (`full`, `redacted`, `metadata`), plus live queue depth and active stream count |
-| Options page | Right-click the icon and choose **Options**, or use **Details** then **Extension options** in `chrome://extensions` | OTLP logs endpoint (loopback only: `http(s)` on `127.0.0.1`, `localhost` or `[::1]`), and per-site checkboxes for claude.ai and chatgpt.com |
+| Options page | Right-click the icon and choose **Options**, or use **Details** then **Extension options** in `chrome://extensions` | OTLP logs endpoint (loopback only: `http(s)` on `127.0.0.1`, `localhost` or `[::1]`), and per-site checkboxes for claude.ai, chatgpt.com, perplexity.ai and gemini.google.com |
 
 Both sites are enabled by default. Turn one off in the options page to collect from the other alone.
 
@@ -185,16 +193,16 @@ Change the mode in the extension's popup before enabling it on a machine where t
 
 ## Confirm it is working
 
-Send one message on claude.ai or chatgpt.com, then look for the event:
+Send one message on claude.ai, chatgpt.com, perplexity.ai or gemini.google.com, then look for the event:
 
 ```bash
-grep -c '"claude_web"\|"chatgpt_web"' ~/.beacon/endpoint/logs/runtime.jsonl
+grep -c '"claude_web"\|"chatgpt_web"\|"perplexity_web"\|"gemini_web"' ~/.beacon/endpoint/logs/runtime.jsonl
 ```
 
 A count of one or more means the whole path worked: the extension parsed the stream, the collector accepted the OTLP payload, and the exporter wrote a normalized event. To read one:
 
 ```bash
-grep '"claude_web"\|"chatgpt_web"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -1 | jq '{action: .event.action, harness: .harness.name, method: .harness.collection_method, model, session: .session.id}'
+grep '"claude_web"\|"chatgpt_web"\|"perplexity_web"\|"gemini_web"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -1 | jq '{action: .event.action, harness: .harness.name, method: .harness.collection_method, model, session: .session.id}'
 ```
 
 On a system-mode install the log lives at `/var/log/beacon-agent/runtime.jsonl` instead, and reading it needs `sudo`.
@@ -219,22 +227,22 @@ Chrome also disables unpacked extensions on restart in some managed configuratio
 
 ## Telemetry coverage
 
-Coverage that is the same for both sites:
+Coverage that is the same for every site:
 
 | Area | Support |
 |------|---------|
 | Prompt telemetry | Supported, with prompt text under `full` and `redacted` retention |
 | Turn identity | Supported. Each chat request's turn id is sent as `beacon.prompt.id` and lands in `prompt.id` |
 | Assistant response telemetry | Supported. `agent.response.completed` events carry the response text in `gen_ai.output.messages` and the model |
-| Reasoning telemetry | Not available. Neither site sends the model's reasoning to the page, only short summaries of it, and those summaries are not recorded |
+| Reasoning telemetry | Not available. No site sends the model's reasoning to the page, only short summaries of it or, on Perplexity, its research plan, and neither is recorded |
 | Command and file telemetry | Not applicable. Browser chat performs no local commands or file edits |
-| Approval telemetry | Not available. Neither site exposes approval decisions to a page script |
+| Approval telemetry | Not available. No site exposes approval decisions to a page script |
 | Session lifecycle | Partial. Turns are correlated by conversation id; there is no session start or stop signal |
 | Local JSONL and dashboard | Supported after events reach the collector |
-| MDM deployment | Through browser policy, not Beacon's MDM assets. Google Chrome force-installs the signed build with locked settings; see [Deploy with Chrome policy](/runtimes/browser-extension-chrome-policy). Firefox can use [`ExtensionSettings`](#firefox-enterprise-policy) once a signed `.xpi` is published |
+| MDM deployment | Through browser policy, not Beacon's MDM assets. Google Chrome and Microsoft Edge force-install the signed build with locked settings; see [Deploy with Chrome policy](/runtimes/browser-extension-chrome-policy) and [Deploy with Edge policy](/runtimes/browser-extension-edge-policy). Firefox can use [`ExtensionSettings`](#firefox-enterprise-policy) once a signed `.xpi` is published |
 | Browser attribution | Supported. `user_agent.name` and `user_agent.version` name the browser on every event |
 
-Tool telemetry and token usage differ by site. See [Claude.ai](/runtimes/claude-web) and [ChatGPT](/runtimes/chatgpt-web).
+Tool telemetry and token usage differ by site. See [Claude.ai](/runtimes/claude-web), [ChatGPT](/runtimes/chatgpt-web), [Perplexity](/runtimes/perplexity-web) and [Gemini](/runtimes/gemini-web).
 
 ## Related
 

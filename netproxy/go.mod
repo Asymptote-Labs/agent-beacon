@@ -9,4 +9,9 @@ require (
 	golang.org/x/sys v0.47.0
 )
 
+require (
+	github.com/andybalholm/brotli v1.3.0 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
+)
+
 replace github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve => ../pkg/asymptoteobserve

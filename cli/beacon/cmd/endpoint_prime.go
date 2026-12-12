@@ -1,14 +1,12 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/primesession"
 	"github.com/spf13/cobra"
 )
@@ -43,12 +41,7 @@ var endpointPrimeStatusCmd = &cobra.Command{
 var endpointPrimeOpts struct {
 	sessionsDir  string
 	artifactsDir string
-	statePath    string
-	logPath      string
-	print        bool
-	watch        bool
-	interval     time.Duration
-	rotateBytes  int64
+	sessionSyncFlags
 }
 
 func init() {
@@ -60,79 +53,29 @@ func init() {
 		f := c.Flags()
 		f.StringVar(&endpointPrimeOpts.sessionsDir, "sessions-dir", "", "Prime Agent sessions directory (default ~/.prime/agent/sessions)")
 		f.StringVar(&endpointPrimeOpts.artifactsDir, "artifacts-dir", "", "Prime Agent session artifacts directory (default ~/.prime/agent/session-artifacts)")
-		f.StringVar(&endpointPrimeOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/prime.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointPrimeSyncCmd.Flags()
-	sync.StringVar(&endpointPrimeOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointPrimeOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointPrimeOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointPrimeOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointPrimeOpts.rotateBytes)
+	endpointPrimeOpts.register(endpointPrimeSyncCmd, endpointPrimeStatusCmd, primesession.Runtime.State)
 }
 
 func runEndpointPrimeSync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointPrimeOpts.rotateBytes); err != nil {
+	base, err := endpointPrimeOpts.options(cmd, primesession.Runtime.State.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := primesession.CollectOptions{
-		RotateBytes:  endpointPrimeOpts.rotateBytes,
-		SessionsDir:  endpointPrimeOpts.sessionsDir,
-		ArtifactsDir: endpointPrimeOpts.artifactsDir,
-		Print:        endpointPrimeOpts.print,
-		Out:          cmd.OutOrStdout(),
-		Write:        !endpointPrimeOpts.print,
-		UserMode:     userMode,
-	}
-	if !endpointPrimeOpts.print {
-		opts.StatePath = resolvePrimeStatePath(endpointPrimeOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointPrimeOpts.logPath).EffectiveLogPath
-	}
-
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointPrimeOpts.watch && !endpointPrimeOpts.print {
-		return watchPrime(ctx, cmd, opts)
-	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, primesession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportPrimeSweep(cmd, summary)
-	return err
+	return sessionSync[piformat.CollectOptions, piformat.Summary]{
+		flags: &endpointPrimeOpts.sessionSyncFlags,
+		options: piformat.CollectOptions{
+			Options:      base,
+			SessionsDir:  endpointPrimeOpts.sessionsDir,
+			ArtifactsDir: endpointPrimeOpts.artifactsDir,
+		},
+		collect: primesession.Runtime.CollectOnce,
+		report:  reportPrimeSweep,
+	}.run(cmd)
 }
 
-func watchPrime(ctx context.Context, cmd *cobra.Command, opts primesession.CollectOptions) error {
-	interval := endpointPrimeOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, primesession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Prime Agent sync error: %v\n", err)
-		}
-		reportPrimeSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
-}
-
-func reportPrimeSweep(cmd *cobra.Command, summary primesession.Summary) {
-	if endpointPrimeOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+func reportPrimeSweep(cmd *cobra.Command, summary piformat.Summary) {
+	if sweepReported(cmd, &endpointPrimeOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Prime Agent sync: %d sessions, %d changed, %d events, %d errors\n",
@@ -163,12 +106,12 @@ type primeStatusReport struct {
 }
 
 func runEndpointPrimeStatus(cmd *cobra.Command, args []string) error {
-	store, err := primesession.NewStore(endpointPrimeOpts.sessionsDir, endpointPrimeOpts.artifactsDir)
+	store, err := primesession.Runtime.NewStore(endpointPrimeOpts.sessionsDir, endpointPrimeOpts.artifactsDir)
 	if err != nil {
 		return err
 	}
-	statePath := resolvePrimeStatePath(endpointPrimeOpts.statePath, endpointUserMode())
-	state, err := primesession.LoadState(statePath)
+	statePath := primesession.Runtime.State.Resolve(endpointPrimeOpts.statePath, endpointUserMode())
+	state, err := primesession.Runtime.LoadState(statePath)
 	if err != nil {
 		return err
 	}
@@ -184,12 +127,12 @@ func runEndpointPrimeStatus(cmd *cobra.Command, args []string) error {
 		Sessions:     make([]primeSessionStatus, 0, len(refs)),
 	}
 	for _, ref := range refs {
-		cursor := state.Files[primeStatusKey(ref.Path)]
+		cursor := state.Files[piformat.StateKey(ref.Path)]
 		status := primeSessionStatus{
 			SessionID:  ref.ID,
 			SourcePath: ref.Path,
 			Kind:       ref.Kind,
-			Workspace:  stringFromMap(ref.Header, "cwd"),
+			Workspace:  ref.Workspace,
 			SizeBytes:  ref.SizeBytes,
 		}
 		if ref.ModTimeMS > 0 {
@@ -197,8 +140,8 @@ func runEndpointPrimeStatus(cmd *cobra.Command, args []string) error {
 		}
 		if cursor != nil {
 			status.CollectedLine = cursor.LastLine
-			status.Collected = cursor.ModTimeMS == ref.ModTimeMS && cursor.SizeBytes == ref.SizeBytes
 		}
+		status.Collected = state.Collected(ref)
 		report.Sessions = append(report.Sessions, status)
 	}
 
@@ -220,31 +163,4 @@ func runEndpointPrimeStatus(cmd *cobra.Command, args []string) error {
 			session.SessionID, state, session.CollectedLine, strings.TrimSpace(session.Workspace))
 	}
 	return nil
-}
-
-func resolvePrimeStatePath(override string, userMode bool) string {
-	if strings.TrimSpace(override) != "" {
-		return override
-	}
-	if !userMode {
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "prime-state.json")
-		}
-	}
-	return primesession.DefaultStatePath()
-}
-
-func primeStatusKey(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		return abs
-	}
-	return path
-}
-
-func stringFromMap(values map[string]interface{}, key string) string {
-	if values == nil {
-		return ""
-	}
-	value, _ := values[key].(string)
-	return value
 }

@@ -407,10 +407,10 @@ jobs:
     runs-on: windows-2025
     # Bounded because a wedged msiexec is a plausible failure mode rather than a hypothetical one --
     # the CI job that installs this same package documents it and bounds itself for the reason. This
-    # job does less than that one (no Go toolchain, no collector build), so it needs less headroom;
-    # what matters is that a hung installer fails the release the same morning instead of holding a
-    # runner for the six-hour GitHub default.
-    timeout-minutes: 20
+    # job does less than that one (no collector build; Go only for beacon-netd), so it needs less
+    # headroom; what matters is that a hung installer fails the release the same morning instead of
+    # holding a runner for the six-hour GitHub default.
+    timeout-minutes: 30
     env:
       REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
@@ -452,6 +452,25 @@ jobs:
           $vector = pwsh -NoProfile -File packaging\windows\fetch-vector.ps1 -OutDir dist\windows\vector | Select-Object -Last 1
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $vector)) { throw "fetch-vector.ps1 staged no vector.exe" }
 
+      # Not in the archive either: beacon-netd is a separate module (netproxy/) and only the MSI
+      # carries it, as only the .pkg does on macOS. Built from the tagged source without cgo, which
+      # only its launchd socket on macOS needs. The MSI is attested as a whole (finalize), so the
+      # binary inside it needs no release asset or attestation of its own.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: netproxy/go.mod
+          cache: false
+
+      - name: Build beacon-netd
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location netproxy
+          $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags "-s -w" -o ..\dist\windows\beacon-netd.exe ./cmd/beacon-netd
+          if ($LASTEXITCODE -ne 0) { throw "building beacon-netd.exe failed" }
+          Pop-Location
+          if (-not (Test-Path -LiteralPath dist\windows\beacon-netd.exe)) { throw "go build produced no beacon-netd.exe" }
+
       - name: Build the MSI
         run: |
           $ErrorActionPreference = 'Stop'
@@ -462,6 +481,7 @@ jobs:
             -HooksExe dist\windows\extracted\beacon-hooks.exe `
             -CollectorExe dist\windows\extracted\beacon-otelcol.exe `
             -VectorExe dist\windows\vector\vector.exe `
+            -NetdExe dist\windows\beacon-netd.exe `
             -OutFile "dist\windows\BeaconEndpointAgent-$version-x64.msi"
           if ($LASTEXITCODE -ne 0) { throw "building the MSI failed" }
 
@@ -488,6 +508,13 @@ jobs:
 
           $vectorVersion = (& (Join-Path $env:ProgramFiles 'Beacon\bin\vector.exe') --version) -join ' '
           if ($LASTEXITCODE -ne 0 -or $vectorVersion -notmatch '^vector 0\.56\.0\b') { throw "the release MSI's vector.exe reported '$vectorVersion'" }
+
+          # beacon-netd ships in the MSI, as /opt/beacon/bin/beacon-netd does in the .pkg; the
+          # install must not have enabled it (only `beacon endpoint proxy enable` does).
+          if (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Beacon\bin\beacon-netd.exe'))) { throw "the release MSI does not install bin\beacon-netd.exe" }
+          $netd = (& sc.exe query BeaconNetd 2>&1 | Out-String)
+          $global:LASTEXITCODE = 0
+          if ($netd -notmatch '1060') { Write-Output $netd; throw "the release MSI registered the BeaconNetd service on its own" }
 
           # The version a user will see, checked against the tag being released.
           $beacon = Join-Path $env:ProgramFiles 'Beacon\bin\beacon.exe'

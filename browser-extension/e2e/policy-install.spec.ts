@@ -1,11 +1,12 @@
-// Installs the signed CRX the way a managed fleet does. Chrome policy force-installs it from a
+// Installs the signed CRX the way a managed fleet does. Browser policy force-installs it from a
 // self-hosted update feed while every other extension is blocked, and pushes managed settings that
 // lock retention and the collector endpoint. A replayed chat must then reach the collector without
 // content, and a newer version on the feed must replace the installed one.
 //
-// Linux only, opt-in: Chrome reads machine policy from /etc/opt/chrome/policies/managed there with
-// no device-management check (on Windows and macOS an off-store force-install needs a managed
-// machine), and writing it needs root or passwordless sudo. CI sets POLICY_E2E=1.
+// Linux only, opt-in: Chrome reads machine policy from /etc/opt/chrome/policies/managed there and
+// Edge from /etc/opt/edge/policies/managed, with no device-management check (on Windows and macOS
+// an off-store force-install needs a managed machine), and writing the policy needs root or
+// passwordless sudo. CI sets POLICY_E2E=1 and BROWSER_CHANNEL to the browser under test.
 
 import { test, expect, chromium, type BrowserContext, type Page } from '@playwright/test';
 import crypto from 'node:crypto';
@@ -23,17 +24,30 @@ import { startReplayServer, type ReplayServer } from './helpers/sse-replay-serve
 import { flatAttrs, recordByAction } from './helpers/otlp-assertions.js';
 
 const enabled = process.platform === 'linux' && process.env.POLICY_E2E === '1';
-test.skip(!enabled, 'needs Linux and POLICY_E2E=1: it writes Chrome machine policy under /etc');
+test.skip(!enabled, 'needs Linux and POLICY_E2E=1: it writes browser machine policy under /etc');
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
+// Which Chromium-family browser the policy targets, from the same resolveBrowserTarget the
+// launch below uses: BROWSER_EXECUTABLE wins over BROWSER_CHANNEL there. An arbitrary executable's
+// path does not say whether it is Edge, so this spec refuses BROWSER_EXECUTABLE (in beforeAll,
+// so a run of every spec against an executable still runs the others) rather than write policy for
+// one browser and launch another.
+const refuseExecutable = enabled && !!process.env.BROWSER_EXECUTABLE?.trim();
+// Only resolved when the spec runs: loading it must not fail the other specs over a
+// BROWSER_CHANNEL value this one would reject.
+const browserTarget = enabled ? resolveBrowserTarget(process.env) : undefined;
+const isEdge = /^msedge/.test(browserTarget?.launch.channel ?? '');
 // Chrome, Chromium and Chrome for Testing each read their own directory. Writing all three lets
-// the spec run in whichever BROWSER_CHANNEL is set; CI runs it in branded Chrome.
-const POLICY_DIRS = [
-  '/etc/opt/chrome/policies/managed',
-  '/etc/chromium/policies/managed',
-  '/etc/opt/chrome_for_testing/policies/managed',
-];
+// the spec run in whichever BROWSER_CHANNEL is set; CI runs it in branded Chrome. Edge reads
+// only /etc/opt/edge/policies/managed.
+const POLICY_DIRS = isEdge
+  ? ['/etc/opt/edge/policies/managed']
+  : ['/etc/opt/chrome/policies/managed', '/etc/chromium/policies/managed', '/etc/opt/chrome_for_testing/policies/managed'];
 const POLICY_FILE = 'beacon-e2e.json';
+// The browser's own extensions-internals page, for the failure diagnostics above.
+const EXTENSION_INTERNALS_URL = isEdge ? 'edge://extensions-internals' : 'chrome://extensions-internals';
+// Human label for the step names, so the same spec can be read for either browser.
+const browserLabel = isEdge ? 'Edge' : 'Chrome';
 const CONV = '11111111-2222-3333-4444-555555555555';
 
 const asRoot = process.getuid?.() === 0;
@@ -127,9 +141,9 @@ async function extensionPage(context: BrowserContext, id: string, version?: stri
     await page.close().catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   }
-  // Chrome's own record of the install: an off-store CRX it refused shows up here with the reason.
+  // The browser's own record of the install: an off-store CRX it refused shows up here with the reason.
   const page = await context.newPage();
-  await page.goto('chrome://extensions-internals').catch(() => undefined);
+  await page.goto(EXTENSION_INTERNALS_URL).catch(() => undefined);
   const internals = (await page.locator('body').textContent().catch(() => '')) ?? '';
   throw new Error(
     `extension ${id}${version ? ` ${version}` : ''} never ran (last attempt: ${last}); extensions-internals: ${internals.slice(0, 4000)}`,
@@ -145,6 +159,12 @@ let id: string;
 let nextVersion: string;
 
 test.beforeAll(async () => {
+  if (refuseExecutable) {
+    throw new Error(
+      'e2e/policy-install.spec.ts does not support BROWSER_EXECUTABLE: set BROWSER_CHANNEL ' +
+        '(chromium, chrome or msedge) instead, so the policy is written for the browser that launches.',
+    );
+  }
   test.setTimeout(180_000);
   work = mkdtempSync(path.join(tmpdir(), 'beacon-policy-e2e-'));
   // A throwaway signing key: the ID it gives stands in for the pinned production one.
@@ -160,25 +180,35 @@ test.beforeAll(async () => {
   replay = await startReplayServer();
 
   // What an admin pushes: block every extension, force-install ours from the feed, and lock its
-  // settings. override_update_url makes Chrome keep polling this feed rather than the manifest's
-  // update_url, which is how a fleet that mirrors the files internally stays on its mirror.
-  const policy = {
+  // settings. override_update_url makes the browser keep polling this feed rather than the
+  // manifest's update_url, which is how a fleet that mirrors the files internally stays on its
+  // mirror.
+  const policy: Record<string, unknown> = {
     // Test-only. Chrome's default keeps DevTools, and so Playwright, off extensions installed by
     // policy: their pages detach as soon as the test opens them.
     DeveloperToolsAvailability: 1,
-    ExtensionSettings: {
-      '*': { installation_mode: 'blocked' },
-      [id]: { installation_mode: 'force_installed', update_url: feed.url, override_update_url: true },
-    },
-    '3rdparty': { extensions: { [id]: { enabled: true, retention: 'metadata', endpoint: collector.url } } },
   };
+  if (isEdge) {
+    // Edge does not allow `installation_mode` in the "*" scope of ExtensionSettings (it would
+    // not know which extension to install), so on Edge the other extensions are blocked with the
+    // blocklist and this one is allowed.
+    policy.ExtensionInstallBlocklist = ['*'];
+    policy.ExtensionInstallAllowlist = [id];
+  }
+  policy.ExtensionSettings = {
+    // Chrome blocks every extension that is not force-installed; Edge cannot combine
+    // `installation_mode` with "*" in ExtensionSettings, and there the blocklist/allowlist do.
+    ...(isEdge ? {} : { '*': { installation_mode: 'blocked' } }),
+    [id]: { installation_mode: 'force_installed', update_url: feed.url, override_update_url: true },
+  };
+  policy['3rdparty'] = { extensions: { [id]: { enabled: true, retention: 'metadata', endpoint: collector.url } } };
   for (const dir of POLICY_DIRS) writeAsRoot(path.join(dir, POLICY_FILE), JSON.stringify(policy, null, 2));
 
-  const map = ['claude.ai', 'chatgpt.com', 'chat.openai.com']
+  const map = ['claude.ai', 'chatgpt.com', 'chat.openai.com', 'www.perplexity.ai', 'gemini.google.com']
     .map((host) => `MAP ${host}:443 127.0.0.1:${replay.port}`)
     .join(', ');
   context = await chromium.launchPersistentContext(path.join(work, 'profile'), {
-    ...resolveBrowserTarget(process.env).launch,
+    ...browserTarget!.launch,
     headless: process.env.HEADED !== '1',
     ignoreHTTPSErrors: true,
     // Playwright turns off extensions and the background networking the extension updater runs
@@ -190,7 +220,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await context?.close();
-  for (const dir of POLICY_DIRS) removeAsRoot(path.join(dir, POLICY_FILE));
+  if (work) for (const dir of POLICY_DIRS) removeAsRoot(path.join(dir, POLICY_FILE));
   await Promise.all([feed?.close(), collector?.close(), replay?.close()]);
   if (work) rmSync(work, { recursive: true, force: true });
 });
@@ -198,7 +228,7 @@ test.afterAll(async () => {
 test('a managed fleet force-installs the signed build, locks its settings and updates it', async () => {
   test.setTimeout(300_000);
 
-  await test.step('Chrome installs the signed CRX from the self-hosted feed', async () => {
+  await test.step(`${browserLabel} installs the signed CRX from the self-hosted feed`, async () => {
     const page = await extensionPage(context, id).catch((err) => {
       throw new Error(`${err.message}; feed requests: ${JSON.stringify(feed.requests)}`);
     });
@@ -207,8 +237,8 @@ test('a managed fleet force-installs the signed build, locks its settings and up
   });
 
   await test.step('policy values reach managed storage and lock the popup', async () => {
-    // Chrome delivers an extension's policy once it has registered the extension's schema, a
-    // moment after the install, and the extension's open pages may not survive that; each read
+    // The browser delivers an extension's policy once it has registered the extension's schema,
+    // a moment after the install, and the extension's open pages may not survive that; each read
     // opens a fresh page.
     const managed = async () => {
       const page = await extensionPage(context, id);
@@ -258,8 +288,8 @@ test('a managed fleet force-installs the signed build, locks its settings and up
   await test.step('a newer version on the feed replaces the installed one', async () => {
     feed.offer(nextVersion);
     const page = await extensionPage(context, id);
-    // Chrome holds a downloaded update until the extension is idle. Reloading as soon as it is
-    // ready applies it now instead of whenever this test's pages let the extension go idle.
+    // The browser holds a downloaded update until the extension is idle. Reloading as soon as it
+    // is ready applies it now instead of whenever this test's pages let the extension go idle.
     const status = await page.evaluate(() => {
       chrome.runtime.onUpdateAvailable.addListener(() => chrome.runtime.reload());
       return chrome.runtime.requestUpdateCheck();

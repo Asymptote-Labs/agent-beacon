@@ -8,16 +8,15 @@ import (
 	osuser "os/user"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/runenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/shareauto"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
@@ -28,7 +27,7 @@ import (
 var endpointSequence asymptoteobserve.Sequencer
 
 const (
-	defaultEndpointRotateBytes    = 10 * 1024 * 1024
+	defaultEndpointRotateBytes    = asymptoteobserve.DefaultRuntimeLogRotateBytes
 	defaultEndpointRotateArchives = asymptoteobserve.DefaultRuntimeLogRotateArchives
 	// endpointRuntimeFileMode is the shared (system-mode) log's mode. A log inside the current
 	// user's home is private instead; asymptoteobserve.RuntimeLogModes decides, identically in all
@@ -41,10 +40,22 @@ const (
 // its own.
 var endpointEventsSuppressed bool
 
+// compatHookSource records the foreign hook platform (e.g. "claude") when a runtime executes
+// another runtime's hook config and Beacon relabels it (such as Devin running ~/.claude/settings.json).
+// Stamped on harness.compat_source inside baseEndpointEvent so every event emitted in the process
+// (including requestShareOnce and >64 KiB events whose raw block is trimmed) carries it.
+var compatHookSource string
+
 // SuppressEndpointEvents turns endpoint event writes off (true) or back on (false) for the rest of
 // this process.
 func SuppressEndpointEvents(suppress bool) {
 	endpointEventsSuppressed = suppress
+}
+
+// SetCompatHookSource marks endpoint events emitted by this process with harness.compat_source
+// (or clears the mark when source is empty).
+func SetCompatHookSource(source string) {
+	compatHookSource = strings.TrimSpace(source)
 }
 
 // Logger provides structured JSON logging for hook events
@@ -124,16 +135,18 @@ func (l *Logger) write(entry map[string]interface{}) {
 // EndpointEvent writes an event whose action the runtime named for us, which is the normal case
 // on this path: a hook or plugin fires for a specific lifecycle event and the action follows from
 // which one. Callers that instead derive an action from an adjacent observation must use
-// EndpointEventWithFidelity and say so.
-func (l *Logger) EndpointEvent(action, category, severity, message string, fields map[string]interface{}) error {
-	return l.EndpointEventWithFidelity(action, category, severity, message, asymptoteobserve.FidelityObserved, fields)
+// EndpointEventWithFidelity and say so. event is what the mapper read from the payload; nil is an
+// event with nothing beyond its base (see endpointEvent). Its category is the one its action
+// implies, filled when the line is written (asymptoteobserve.PrepareEventForWrite).
+func (l *Logger) EndpointEvent(action, severity, message string, event *asymptoteobserve.Event) error {
+	return l.EndpointEventWithFidelity(action, severity, message, asymptoteobserve.FidelityObserved, event)
 }
 
 // EndpointEventWithFidelity is EndpointEvent with an explicit event.fidelity. It exists for the
 // handful of hook paths that report an action the payload did not contain -- synthesizing an
 // approval from a pre-tool notification, for instance -- so those events are distinguishable from
 // the ones a runtime actually reported.
-func (l *Logger) EndpointEventWithFidelity(action, category, severity, message, fidelity string, fields map[string]interface{}) error {
+func (l *Logger) EndpointEventWithFidelity(action, severity, message, fidelity string, fields *asymptoteobserve.Event) error {
 	if endpointEventsSuppressed {
 		return nil
 	}
@@ -144,16 +157,10 @@ func (l *Logger) EndpointEventWithFidelity(action, category, severity, message, 
 	if severity == "" {
 		severity = "info"
 	}
-	event := l.baseEndpointEvent(action, category, severity, message, fidelity)
-	for key, value := range fields {
-		if value == nil {
-			continue
-		}
-		event[key] = value
-	}
-	normalizeEventModel(event)
-	attachDerivedTrace(event)
-	if err := writeEndpointJSON(path, event); err != nil {
+	event := l.endpointEvent(action, severity, message, fidelity, fields)
+	normalizeEventModel(&event)
+	asymptoteobserve.AttachDerivedTrace(&event)
+	if err := writeEndpointJSON(path, &event); err != nil {
 		// A hook inside a sandbox that confines writes to the session workspace cannot reach the
 		// runtime log (DeepSeek Harness first, #605; container and operator sandboxes since, #1284)
 		// but can write the workspace. Staging the event there keeps capture live; a sweep, `beacon
@@ -163,16 +170,16 @@ func (l *Logger) EndpointEventWithFidelity(action, category, severity, message, 
 		// no workspace, unsafe ids, a full spool, a Beacon-only action -- the NOT-recorded
 		// explanation below fires unchanged, which is the honest report for an event nothing
 		// captured.
-		if l.stageInWorkspaceSpool(event, path) {
+		if l.stageInWorkspaceSpool(&event, path) {
 			return nil
 		}
 		fmt.Fprintf(os.Stderr, "logging: failed to write endpoint event to %s: %v\n", path, err)
 		reportEndpointWriteFailure(os.Stderr, l.platform, path, err)
 		return err
 	}
-	l.drainOwnWorkspaceSpool(path, event)
-	recordActiveSession(event)
-	l.requestShareOnce(event)
+	l.drainOwnWorkspaceSpool(path, &event)
+	recordActiveSession(&event)
+	l.requestShareOnce(&event)
 	return nil
 }
 
@@ -189,19 +196,11 @@ var ShareSettingsPath = shareauto.HookPath
 // other line, and beacon.sh publishes the session when it receives it; without forwarding it is an
 // inert record. Nothing here touches the network. It is event.fidelity=inferred because Beacon
 // originated it: no runtime reported a share request.
-func (l *Logger) requestShareOnce(event map[string]interface{}) {
-	info, _ := event["event"].(map[string]interface{})
-	if action, _ := info["action"].(string); action == asymptoteobserve.ActionShareRequested {
+func (l *Logger) requestShareOnce(event *asymptoteobserve.Event) {
+	if event.Event.Action == asymptoteobserve.ActionShareRequested {
 		return
 	}
-	session, _ := event["session"].(map[string]interface{})
-	harness, _ := event["harness"].(map[string]interface{})
-	if session == nil || harness == nil {
-		return
-	}
-	id, _ := session["id"].(string)
-	dir, _ := session["working_directory"].(string)
-	name, _ := harness["name"].(string)
+	id, dir, name := sessionOf(event)
 	if id == "" || dir == "" || name == "" {
 		return
 	}
@@ -215,19 +214,15 @@ func (l *Logger) requestShareOnce(event map[string]interface{}) {
 	if err != nil || !first {
 		return
 	}
-	fields := map[string]interface{}{
-		"session": map[string]interface{}{"id": id, "working_directory": dir},
+	request := &asymptoteobserve.Event{
+		Session:    &asymptoteobserve.SessionInfo{ID: id, WorkingDirectory: dir},
+		Repository: event.Repository,
+		Branch:     event.Branch,
 	}
 	if visibility := decision.Visibility; visibility == "public" || visibility == "direct" || visibility == "private" {
-		fields["share"] = map[string]interface{}{"visibility": visibility}
+		request.Share = &asymptoteobserve.ShareInfo{Visibility: visibility}
 	}
-	if repo, _ := event["repository"].(string); repo != "" {
-		fields["repository"] = repo
-	}
-	if branch, _ := event["branch"].(string); branch != "" {
-		fields["branch"] = branch
-	}
-	if err := l.EndpointEventWithFidelity(asymptoteobserve.ActionShareRequested, "session", "info", "Auto-share requested for this session", asymptoteobserve.FidelityInferred, fields); err != nil {
+	if err := l.EndpointEventWithFidelity(asymptoteobserve.ActionShareRequested, "info", "Auto-share requested for this session", asymptoteobserve.FidelityInferred, request); err != nil {
 		// The request was not written (a read-only log, a sandbox): take the mark back so the next
 		// hook of the session asks again, rather than leave the session marked and never requested.
 		// Like the rest of this path it stays silent and never fails the hook.
@@ -235,18 +230,20 @@ func (l *Logger) requestShareOnce(event map[string]interface{}) {
 	}
 }
 
+// sessionOf is the session id, working directory and harness name an event names, each "" when
+// it names none.
+func sessionOf(event *asymptoteobserve.Event) (id, dir, harness string) {
+	if event.Session != nil {
+		id, dir = event.Session.ID, event.Session.WorkingDirectory
+	}
+	return id, dir, event.Harness.Name
+}
+
 // recordActiveSession notes the event's session as the one its runtime is running in its working
 // directory, for `beacon share --current`. It is a local file write and never fails the hook: the
 // record is a convenience, the event above is what matters. Nothing here touches the network.
-func recordActiveSession(event map[string]interface{}) {
-	session, _ := event["session"].(map[string]interface{})
-	harness, _ := event["harness"].(map[string]interface{})
-	if session == nil || harness == nil {
-		return
-	}
-	id, _ := session["id"].(string)
-	dir, _ := session["working_directory"].(string)
-	name, _ := harness["name"].(string)
+func recordActiveSession(event *asymptoteobserve.Event) {
+	id, dir, name := sessionOf(event)
 	if id == "" || dir == "" || name == "" {
 		return
 	}
@@ -277,14 +274,12 @@ func recordActiveSession(event map[string]interface{}) {
 // waits at most its short lock timeout for a drain under way, so a hook never holds the agent up
 // behind one. A hook running as root never stages in a workspace another account owns
 // (rootInAnotherAccountsWorkspace): that account could never drain the root-owned files.
-func (l *Logger) stageInWorkspaceSpool(event map[string]interface{}, logPath string) bool {
+func (l *Logger) stageInWorkspaceSpool(event *asymptoteobserve.Event, logPath string) bool {
 	if l == nil || l.sessionID == "" {
 		return false
 	}
-	if info, _ := event["event"].(map[string]interface{}); info != nil {
-		if action, _ := info["action"].(string); asymptoteobserve.IsBeaconOnlyAction(action) {
-			return false
-		}
+	if asymptoteobserve.IsBeaconOnlyAction(event.Event.Action) {
+		return false
 	}
 	harness := asymptoteobserve.NormalizeHarnessName(l.platform)
 	workspace := spoolWorkspace(event)
@@ -294,7 +289,7 @@ func (l *Logger) stageInWorkspaceSpool(event map[string]interface{}, logPath str
 	if !ok || rootInAnotherAccountsWorkspace(workspace) || asymptoteobserve.OnSandboxRoot(dir) || !spoolPathIsReal(dir, true) {
 		return false
 	}
-	line, err := encodeEndpointLine(event, false)
+	line, err := encodeEndpointLine(event)
 	if err != nil {
 		return false
 	}
@@ -328,7 +323,7 @@ func (l *Logger) stageInWorkspaceSpool(event map[string]interface{}, logPath str
 // DeepSeek Harness is the exception: `beacon endpoint dsh sync` finds its sessions through its own
 // store, so its staging stays silent as it always was.
 func reportStagedSession(w io.Writer, harness, sessionID, logPath, dir, workspace string) {
-	if harness == dshHarnessName {
+	if harness == asymptoteobserve.HarnessDeepSeek {
 		return
 	}
 	fmt.Fprintf(w, "beacon-hooks: cannot write the Beacon runtime log %s here; this session's events are held in %s until Beacon drains them.\n", logPath, dir)
@@ -344,10 +339,10 @@ func shellQuote(s string) string {
 
 // spoolWorkspace is the workspace an event's session runs in: its session.working_directory, or
 // the process cwd when the caller did not carry one.
-func spoolWorkspace(event map[string]interface{}) string {
+func spoolWorkspace(event *asymptoteobserve.Event) string {
 	cwd := ""
-	if session, ok := event["session"].(map[string]interface{}); ok {
-		cwd, _ = session["working_directory"].(string)
+	if event.Session != nil {
+		cwd = event.Session.WorkingDirectory
 	}
 	if strings.TrimSpace(cwd) == "" {
 		cwd, _ = os.Getwd()
@@ -405,11 +400,12 @@ var drainedOwnSpools sync.Map
 // Everything here is best-effort and quiet: it never stages, never goes back through
 // EndpointEventWithFidelity, never writes stderr and never fails the hook. It drains only through
 // real directories (spoolPathIsReal), and Spool.Drain skips without waiting when another drainer
-// holds the spool. Each admitted line is decoded and written again through encodeEndpointLine, as
-// every line this hook writes is -- redacted, size-capped and stamped -- never appended byte for
-// byte. Like staging, a hook running as root never drains in a workspace another account owns:
-// the rewrite would leave that account's pending.jsonl root's.
-func (l *Logger) drainOwnWorkspaceSpool(path string, event map[string]interface{}) {
+// holds the spool. Each admitted line is decoded as a written event (DecodeWrittenEvent) and
+// written again through encodeEndpointLine, as every line this hook writes is -- redacted,
+// size-capped and stamped, keeping the event.id and action it was staged with -- never appended
+// byte for byte. Like staging, a hook running as root never drains in a workspace another account
+// owns: the rewrite would leave that account's pending.jsonl root's.
+func (l *Logger) drainOwnWorkspaceSpool(path string, event *asymptoteobserve.Event) {
 	if l == nil || l.sessionID == "" {
 		return
 	}
@@ -427,11 +423,11 @@ func (l *Logger) drainOwnWorkspaceSpool(path string, event map[string]interface{
 			if !asymptoteobserve.AdmitStagedLine(line, harness, l.sessionID) {
 				continue
 			}
-			var staged map[string]interface{}
-			if err := json.Unmarshal(line, &staged); err != nil {
+			staged, err := asymptoteobserve.DecodeWrittenEvent(line)
+			if err != nil {
 				continue
 			}
-			encoded, err := encodeEndpointLine(staged, true)
+			encoded, err := encodeEndpointLine(&staged)
 			if err != nil {
 				continue
 			}
@@ -472,7 +468,7 @@ func reportEndpointWriteFailure(w io.Writer, platform, path string, err error) {
 		return
 	}
 	fmt.Fprintf(w, "beacon-hooks: this event was NOT recorded: cannot write the Beacon runtime log %s (%v).\n", path, err)
-	if asymptoteobserve.NormalizeHarnessName(platform) == dshHarnessName {
+	if asymptoteobserve.NormalizeHarnessName(platform) == asymptoteobserve.HarnessDeepSeek {
 		// DeepSeek Harness runs hook commands sandboxed to the session's working directory in
 		// every sandbox mode except danger-full-access, and its sandbox policy has no writable-path
 		// allow-list, so a log under the user's home is unreachable from a hook by design (#605).
@@ -483,264 +479,174 @@ func reportEndpointWriteFailure(w io.Writer, platform, path string, err error) {
 	fmt.Fprintln(w, "beacon-hooks: check that this user can write that path (the hook may be running in a sandbox that confines writes), then run `beacon endpoint doctor`.")
 }
 
-// dshHarnessName is DeepSeek Harness's canonical harness.name.
-const dshHarnessName = "deepseek_harness"
-
-// normalizeEventModel canonicalizes event["model"] in place, the way the harness name is
-// canonicalized in baseEndpointEvent and for the same reason: every token report groups by this
+// normalizeEventModel canonicalizes event.Model in place, the way the harness name is
+// canonicalized in endpointEvent and for the same reason: every token report groups by this
 // field, so one model reported under two spellings is two rows in the BY MODEL rollup.
 //
-// It runs after the caller's fields are merged rather than inside each mapper because every hook
-// platform sets fields["model"] from its own payload -- Cline reads modelId, OpenCode reads a
-// nested model object, the shared path reads "model" -- and normalizing in one place is what
-// keeps a new mapper from quietly reintroducing the split.
+// It runs after the caller's event is merged rather than inside each mapper because every hook
+// platform sets the model from its own payload -- Cline reads modelId, OpenCode reads a nested
+// model object, the shared path reads "model" -- and normalizing in one place is what keeps a new
+// mapper from quietly reintroducing the split.
 //
 // The provider prefix that normalizing removes is not dropped: it is recorded as
 // gen_ai.provider.name when the runtime did not already report one, so "anthropic/claude-..."
 // loses nothing by being canonicalized. An existing provider always wins, since the runtime
 // naming its own provider is a better source than a prefix parsed out of a model string.
-func normalizeEventModel(event map[string]interface{}) {
-	raw, ok := event["model"].(string)
-	if !ok || strings.TrimSpace(raw) == "" {
+func normalizeEventModel(event *asymptoteobserve.Event) {
+	if strings.TrimSpace(event.Model) == "" {
 		return
 	}
-	name, provider := asymptoteobserve.SplitModelProvider(raw)
-	event["model"] = name
+	name, provider := asymptoteobserve.SplitModelProvider(event.Model)
+	event.Model = name
 	if provider == "" {
 		return
 	}
-	genAI, _ := event["gen_ai"].(map[string]interface{})
-	if genAI == nil {
-		genAI = map[string]interface{}{}
+	if event.GenAI == nil {
+		event.GenAI = &asymptoteobserve.GenAIInfo{}
 	}
-	providerBlock, _ := genAI["provider"].(map[string]interface{})
-	if providerBlock == nil {
-		providerBlock = map[string]interface{}{}
+	if event.GenAI.Provider == nil {
+		event.GenAI.Provider = &asymptoteobserve.GenAIProviderInfo{}
 	}
-	if existing, _ := providerBlock["name"].(string); strings.TrimSpace(existing) != "" {
-		return
+	if strings.TrimSpace(event.GenAI.Provider.Name) == "" {
+		event.GenAI.Provider.Name = provider
 	}
-	providerBlock["name"] = provider
-	genAI["provider"] = providerBlock
-	event["gen_ai"] = genAI
 }
 
-func (l *Logger) baseEndpointEvent(action, category, severity, message, fidelity string) map[string]interface{} {
-	hostname, _ := os.Hostname()
-	userName := os.Getenv("USER")
-	user := map[string]interface{}{
-		"name": userName,
+// endpointEvent is the event the logger writes: fields, what the caller's mapper read, over the
+// base every hook event carries (who wrote it, where, through which harness, and what happened).
+// A top-level part the caller set is the caller's, as a mapper that names a session's working
+// directory names its session; every part it left zero is the base's. fields is not changed.
+func (l *Logger) endpointEvent(action, severity, message, fidelity string, fields *asymptoteobserve.Event) asymptoteobserve.Event {
+	var event asymptoteobserve.Event
+	if fields != nil {
+		event = *fields
 	}
-	if uid := firstEnv("BEACON_CLOUD_USER_ID_HASH", "BEACON_CLOUD_USER_ID"); uid != "" {
-		user["uid"] = uid
-	} else if current, err := osuser.Current(); err == nil {
-		user["uid"] = current.Uid
-		if userName == "" {
-			user["name"] = current.Username
+	// Field by field, so an event built as a marker (asymptoteobserve.NewTurnEndEvent) keeps the
+	// action and category it was built with and still gets its kind and fidelity.
+	if event.Event.Kind == "" {
+		event.Event.Kind = asymptoteobserve.KindAgentRuntime
+	}
+	if event.Event.Action == "" {
+		event.Event.Action = action
+	}
+	if event.Event.Fidelity == "" {
+		event.Event.Fidelity = fidelity
+	}
+	if event.Timestamp == "" {
+		event.Timestamp = asymptoteobserve.FormatTimestamp(time.Now())
+	}
+	if event.Sequence == 0 {
+		// Emission order within this hook invocation. One invocation can emit several events (a
+		// post-tool hook records the tool result, the file edit and the command in turn), and on
+		// a coarse clock those can land on the same nanosecond -- the counter is what still
+		// separates them. It restarts at 1 in every hook process, which is why it is a tiebreaker
+		// under the timestamp rather than an ordering key of its own; see
+		// asymptoteobserve.Event.Sequence.
+		event.Sequence = endpointSequence.Next()
+	}
+	if event.Vendor == "" {
+		event.Vendor = asymptoteobserve.Vendor
+	}
+	if event.Product == "" {
+		event.Product = asymptoteobserve.Product
+	}
+	if event.SchemaVersion == "" {
+		event.SchemaVersion = asymptoteobserve.SchemaVersion
+	}
+	if event.Severity == "" {
+		event.Severity = asymptoteobserve.Severity(severity)
+	}
+	if event.Endpoint == (asymptoteobserve.EndpointInfo{}) {
+		hostname, _ := os.Hostname()
+		event.Endpoint = asymptoteobserve.EndpointInfo{Hostname: hostname, OS: runtime.GOOS}
+	}
+	if event.User == (asymptoteobserve.UserInfo{}) {
+		event.User = endpointUser()
+	}
+	if event.Harness == (asymptoteobserve.HarnessInfo{}) {
+		event.Harness = asymptoteobserve.HarnessInfo{
+			// Normalized rather than written raw. The OTLP path already reports the canonical name
+			// for the same session, so emitting the raw --platform value here recorded one session
+			// under two names -- splitting it for any query or SIEM detection that groups by
+			// harness.name. The flag itself is unchanged, so existing installs are fixed without
+			// having their settings.json rewritten.
+			Name: asymptoteobserve.NormalizeHarnessName(l.platform),
+			// Derived from --platform rather than from the normalized name above, because the flag
+			// is what records which integration shape is installed. The two differ for VS Code,
+			// whose hook and OTLP telemetry share a harness name.
+			CollectionMethod: asymptoteobserve.CollectionMethodForPlatform(l.platform),
 		}
 	}
-	// Both blocks are assembled before the event literal so the provenance keys can be omitted
-	// rather than written empty. This path builds raw maps instead of the shared Event struct, so
-	// it does not get `omitempty` for free, and an empty "collection_method" on every event would
-	// be both noise in the log and a value a consumer could mistake for a real one.
-	eventBlock := map[string]interface{}{
-		"kind":     "agent_runtime",
-		"action":   action,
-		"category": category,
+	if compatHookSource != "" && event.Harness.CompatSource == "" {
+		event.Harness.CompatSource = compatHookSource
 	}
-	if fidelity != "" {
-		eventBlock["fidelity"] = fidelity
+	if event.Message == "" {
+		event.Message = asymptoteobserve.CleanString(message, asymptoteobserve.DefaultStringLimit, true)
 	}
-	harnessBlock := map[string]interface{}{
-		// Normalized rather than written raw. The OTLP path already reports the canonical name
-		// for the same session, so emitting the raw --platform value here recorded one session
-		// under two names -- splitting it for any query or SIEM detection that groups by
-		// harness.name. The flag itself is unchanged, so existing installs are fixed without
-		// having their settings.json rewritten.
-		"name": asymptoteobserve.NormalizeHarnessName(l.platform),
+	if event.Origin == "" {
+		event.Origin = asymptoteobserve.Origin(runenv.First("BEACON_ORIGIN"))
 	}
-	// Derived from --platform rather than from the normalized name above, because the flag is what
-	// records which integration shape is installed. The two differ for VS Code, whose hook and
-	// OTLP telemetry share a harness name.
-	if method := asymptoteobserve.CollectionMethodForPlatform(l.platform); method != "" {
-		harnessBlock["collection_method"] = method
+	if event.Run == nil {
+		event.Run = runenv.Run()
 	}
-	event := map[string]interface{}{
-		"timestamp": asymptoteobserve.FormatTimestamp(time.Now()),
-		// Emission order within this hook invocation. One invocation can emit several
-		// events (a post-tool hook records the tool result, the file edit and the command
-		// in turn), and on a coarse clock those can land on the same nanosecond -- the
-		// counter is what still separates them. It restarts at 1 in every hook process,
-		// which is why it is a tiebreaker under the timestamp rather than an ordering key
-		// of its own; see asymptoteobserve.Event.Sequence.
-		"sequence":       endpointSequence.Next(),
-		"vendor":         "beacon",
-		"product":        "endpoint-agent",
-		"schema_version": "1.0",
-		"event":          eventBlock,
-		"severity":       severity,
-		"endpoint": map[string]interface{}{
-			"hostname": hostname,
-			"os":       runtime.GOOS,
-		},
-		"user":    user,
-		"harness": harnessBlock,
-		"message": asymptoteobserve.CleanString(message, asymptoteobserve.DefaultStringLimit, true),
-	}
-	if origin := firstEnv("BEACON_ORIGIN"); origin != "" {
-		event["origin"] = origin
-	}
-	if run := cloudRunFields(); len(run) > 0 {
-		event["run"] = run
-	}
-	if l.sessionID != "" {
-		event["session"] = map[string]interface{}{"id": l.sessionID}
+	if event.Session == nil && l.sessionID != "" {
+		event.Session = &asymptoteobserve.SessionInfo{ID: l.sessionID}
 	}
 	// The IDE the agent runs in, when Orca launched it. A user_agent the caller's fields carry wins.
-	if agent := asymptoteobserve.OrcaUserAgent(os.Getenv); agent != nil {
-		userAgent := map[string]interface{}{"name": agent.Name}
-		if agent.Version != "" {
-			userAgent["version"] = agent.Version
-		}
-		event["user_agent"] = userAgent
+	if event.UserAgent == nil {
+		event.UserAgent = asymptoteobserve.OrcaUserAgent(os.Getenv)
 	}
 	return event
 }
 
-func attachDerivedTrace(event map[string]interface{}) {
-	if event == nil {
-		return
-	}
-	session, _ := event["session"].(map[string]interface{})
-	sessionID, _ := session["id"].(string)
-	if strings.TrimSpace(sessionID) == "" {
-		return
-	}
-	trace, _ := event["trace"].(map[string]interface{})
-	if trace == nil {
-		trace = map[string]interface{}{}
-	}
-	if id, _ := trace["id"].(string); strings.TrimSpace(id) == "" {
-		harness, _ := event["harness"].(map[string]interface{})
-		harnessName, _ := harness["name"].(string)
-		if traceID := asymptoteobserve.DerivedTraceIDForSession(harnessName, sessionID); traceID != "" {
-			trace["id"] = traceID
+// endpointUser is the account the hook runs as: a cloud run's hashed user id where one is
+// configured, the OS account's uid otherwise.
+func endpointUser() asymptoteobserve.UserInfo {
+	user := asymptoteobserve.UserInfo{Name: os.Getenv("USER")}
+	if uid := runenv.First("BEACON_CLOUD_USER_ID_HASH", "BEACON_CLOUD_USER_ID"); uid != "" {
+		user.UID = uid
+	} else if current, err := osuser.Current(); err == nil {
+		user.UID = current.Uid
+		if user.Name == "" {
+			user.Name = current.Username
 		}
 	}
-	if spanID, _ := trace["span_id"].(string); strings.TrimSpace(spanID) == "" {
-		if callID := endpointToolCallID(event); callID != "" {
-			trace["span_id"] = callID
-		}
-	}
-	if len(trace) > 0 {
-		event["trace"] = trace
-	}
-}
-
-func endpointToolCallID(event map[string]interface{}) string {
-	genAI, _ := event["gen_ai"].(map[string]interface{})
-	tool, _ := genAI["tool"].(map[string]interface{})
-	call, _ := tool["call"].(map[string]interface{})
-	id, _ := call["id"].(string)
-	return strings.TrimSpace(id)
-}
-
-func cloudRunFields() map[string]interface{} {
-	run := map[string]interface{}{}
-	if provider := firstEnv("BEACON_RUN_PROVIDER"); provider != "" {
-		run["provider"] = provider
-	}
-	if runID := firstEnv("BEACON_RUN_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"); runID != "" {
-		run["run_id"] = runID
-	}
-	if attempt := firstEnv("BEACON_RUN_ATTEMPT"); attempt != "" {
-		run["run_attempt"] = attempt
-	}
-	if workflow := firstEnv("BEACON_RUN_WORKFLOW"); workflow != "" {
-		run["workflow"] = workflow
-	}
-	if job := firstEnv("BEACON_RUN_JOB"); job != "" {
-		run["job"] = job
-	}
-	if eventName := firstEnv("BEACON_RUN_EVENT_NAME"); eventName != "" {
-		run["event_name"] = eventName
-	}
-	if commit := firstEnv("BEACON_RUN_COMMIT"); commit != "" {
-		run["commit"] = commit
-	}
-	if repository := firstEnv("BEACON_RUN_REPOSITORY"); repository != "" {
-		run["repository"] = repository
-	}
-	if branch := firstEnv("BEACON_RUN_BRANCH"); branch != "" {
-		run["branch"] = branch
-	}
-	if pr := firstEnv("BEACON_RUN_PR"); pr != "" {
-		run["pr"] = pr
-	}
-	if prNumber := firstEnv("BEACON_RUN_PR_NUMBER"); prNumber != "" {
-		run["pr_number"] = prNumber
-	}
-	if actor := firstEnv("BEACON_RUN_ACTOR"); actor != "" {
-		run["actor"] = actor
-	}
-	if ephemeral := firstEnv("BEACON_RUN_EPHEMERAL"); ephemeral != "" {
-		if value, err := strconv.ParseBool(ephemeral); err == nil {
-			run["ephemeral"] = value
-		}
-	}
-	return run
-}
-
-func firstEnv(keys ...string) string {
-	for _, key := range keys {
-		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-			return value
-		}
-	}
-	return ""
+	return user
 }
 
 // writeEndpointJSON appends one endpoint event to the runtime log. A variable so a test can make one
 // write fail.
 var writeEndpointJSON = writeEndpointJSONFile
 
-func writeEndpointJSONFile(path string, event map[string]interface{}) error {
-	_, dirMode, _ := asymptoteobserve.RuntimeLogModes(path)
-	if asymptoteobserve.RuntimeLogDirCreatable(path) {
-		if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
-			return err
-		}
-	}
-	data, err := encodeEndpointLine(event, false)
+func writeEndpointJSONFile(path string, event *asymptoteobserve.Event) error {
+	data, err := encodeEndpointLine(event)
 	if err != nil {
 		return err
 	}
 	return deliverEndpointLine(path, data)
 }
 
-// encodeEndpointLine is the line an endpoint event is written as: its cut texts' excerpts kept,
-// sanitized, then fitted to the event size limit and stamped with its event.id the way every
-// writer does (FitEventLine). Excerpts are found once, before the first sanitize, since the stamp
-// sanitizes the map again. written says the event was decoded from a line a hook already wrote (a
-// staged one), whose texts are what that hook kept (Excerpter.ExcerptWrittenEventMap).
-func encodeEndpointLine(event map[string]interface{}, written bool) ([]byte, error) {
-	excerpts := asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget)
-	if written {
-		excerpts.ExcerptWrittenEventMap(event)
-	} else {
-		excerpts.ExcerptEventMap(event)
-	}
-	data, err := json.Marshal(sanitizeEndpointMap(event))
+// encodeEndpointLine is the line an endpoint event is written as: prepared for writing
+// (asymptoteobserve.PrepareEventForWrite: its action named, sanitized, the excerpts of its cut
+// texts kept), then fitted to the event size limit and stamped with its event.id the way every
+// writer does (FitEventLine). The id is set on event too, so an event encoded again (staged after
+// a failed write) keeps it. An event decoded from a line a hook already wrote (a staged one,
+// DecodeWrittenEvent) keeps the excerpts that hook kept.
+func encodeEndpointLine(event *asymptoteobserve.Event) ([]byte, error) {
+	line := asymptoteobserve.PrepareEventForWrite(*event, asymptoteobserve.DefaultMaxEventBytes, asymptoteobserve.EventSanitizeOptions{
+		RedactSecrets: true,
+		Excerpts:      asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget),
+	})
+	data, err := json.Marshal(line)
 	if err != nil {
 		return nil, err
 	}
 	var stamp func(id string) ([]byte, error)
-	if info, ok := event["event"].(map[string]interface{}); ok {
-		if id, _ := info["id"].(string); strings.TrimSpace(id) == "" {
-			stamp = func(id string) ([]byte, error) {
-				info["id"] = id
-				return json.Marshal(sanitizeEndpointMap(event))
-			}
+	if strings.TrimSpace(event.Event.ID) == "" {
+		stamp = func(id string) ([]byte, error) {
+			event.Event.ID = id
+			line.Event.ID = id
+			return json.Marshal(line)
 		}
 	}
 	return asymptoteobserve.FitEventLine(data, asymptoteobserve.DefaultMaxEventBytes, stamp)
@@ -792,7 +698,7 @@ func EndpointLogConfigured() bool {
 }
 
 func endpointLogPath() string {
-	if path := firstEnv("BEACON_ENDPOINT_LOG", "BEACON_CLOUD_LOG_PATH", "BEACON_LOG_PATH", "BEACON_RUNTIME_LOG"); path != "" {
+	if path := runenv.LogPath(); path != "" {
 		return path
 	}
 	if os.Getenv("BEACON_ENDPOINT_MODE") == "" {
@@ -803,13 +709,6 @@ func endpointLogPath() string {
 		return ""
 	}
 	return filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl")
-}
-
-func sanitizeEndpointMap(input map[string]interface{}) map[string]interface{} {
-	return asymptoteobserve.SanitizeMap(input, asymptoteobserve.PrivacyOptions{
-		RedactSecrets: true,
-		StringLimit:   asymptoteobserve.DefaultStringLimit,
-	})
 }
 
 // excerptPlanPath is the excerpt plan of the endpoint's rules store: rules/ beside the endpoint
@@ -825,65 +724,11 @@ func excerptPlanPath() string {
 	return textscan.PlanPath(filepath.Join(home, ".beacon", "endpoint", "rules"))
 }
 
-func sanitizeEndpointSlice(input []interface{}) []interface{} {
-	return asymptoteobserve.SanitizeSlice(input, asymptoteobserve.PrivacyOptions{
-		RedactSecrets: true,
-		StringLimit:   asymptoteobserve.DefaultStringLimit,
-	})
-}
-
-// Keep this file-mode contract mirrored with the endpoint CLI and beaconjson exporter; the rotation
-// itself is asymptoteobserve.RotateRuntimeLog for all three.
+// appendEndpointJSONL is asymptoteobserve.AppendRuntimeLogLine, the append every Beacon writer
+// shares. A hook usually runs as the person at the keyboard, so on a system-mode log its rotation is
+// usually deferred to the privileged writers (see AppendRuntimeLogLine).
 func appendEndpointJSONL(path string, line []byte, rotateBytes int64, rotateArchives int) error {
-	_, dirMode, _ := asymptoteobserve.RuntimeLogModes(path)
-	if asymptoteobserve.RuntimeLogDirCreatable(path) {
-		if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
-			return err
-		}
-	}
-	lock, err := openEndpointRuntimeFileAs(path+".lock", path, os.O_CREATE|os.O_RDWR)
-	if err != nil {
-		return err
-	}
-	held, err := filelock.Exclusive(lock)
-	if err != nil {
-		_ = lock.Close()
-		return err
-	}
-	// Unlock before closing: LIFO defer ordering means the close listed first runs last.
-	defer lock.Close()
-	defer held.Release()
-	if asymptoteobserve.IsDuplicateEndpointEvent(path, line, asymptoteobserve.EndpointDuplicateWindow) {
-		return nil
-	}
-	// A rotation that cannot happen now is deferred, never fatal, and the event is appended past the
-	// size limit for a later write to rotate. A hook usually runs as the person at the keyboard, and
-	// on a system-mode log it may not rename or delete anything in the directory: the directory is
-	// root-owned 0755 on POSIX, and on Windows its ACL gives ordinary users no right to add, rename or
-	// delete entries -- the rights that would let one redirect a SYSTEM write. Rotation is the
-	// privileged writers' job there. And on Windows a reader holding the log open without delete
-	// sharing blocks the rename for every writer until it lets go. asymptoteobserve.RotateRuntimeLog
-	// moves nothing in either case.
-	_ = asymptoteobserve.RotateRuntimeLog(path, rotateBytes, rotateArchives, int64(len(line)))
-	f, err := openEndpointRuntimeFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.Write(line)
-	return err
-}
-
-func openEndpointRuntimeFile(path string, flag int) (*os.File, error) {
-	return openEndpointRuntimeFileAs(path, path, flag)
-}
-
-// openEndpointRuntimeFileAs opens path (the log or its lock) with the mode logPath calls for, and
-// settles its mode through asymptoteobserve.OpenRuntimeLogFile: a new file gets that mode
-// whatever the umask, an existing one is only ever narrowed toward it, by its owner, and root never
-// follows a symlink or opens anything but a regular file there.
-func openEndpointRuntimeFileAs(path, logPath string, flag int) (*os.File, error) {
-	return asymptoteobserve.OpenRuntimeLogFile(path, logPath, flag)
+	return asymptoteobserve.AppendRuntimeLogLine(path, line, rotateBytes, rotateArchives, asymptoteobserve.RuntimeLogAppendHooks{})
 }
 
 // Debug logs a debug message

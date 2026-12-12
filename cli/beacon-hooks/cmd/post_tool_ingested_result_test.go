@@ -82,6 +82,10 @@ func TestPostToolRecordsIngestedContentToolResults(t *testing.T) {
 		{"claude LSP", "claude", "LSP", "tool.invoked",
 			map[string]interface{}{"operation": "hover", "filePath": "/repo/main.go", "line": 5, "character": 16},
 			map[string]interface{}{"operation": "hover", "result": ingestedInjection, "filePath": "/repo/main.go"}},
+		// A skill loader returns a repository or plugin SKILL.md body into context.
+		{"devin skill", "devin-cli", "skill", "tool.invoked",
+			map[string]interface{}{"skill": "oracle-probe"},
+			map[string]interface{}{"success": true, "output": ingestedInjection, "error": nil}},
 		{"gemini read_file", "gemini", "read_file", "file.read",
 			map[string]interface{}{"absolute_path": "/repo/NOTES.md"},
 			map[string]interface{}{"llmContent": ingestedInjection}},
@@ -108,7 +112,7 @@ func TestPostToolRecordsIngestedContentToolResults(t *testing.T) {
 			if ev.GenAI.Operation == nil || ev.GenAI.Operation.Name != "execute_tool" {
 				t.Fatalf("gen_ai.operation = %+v, want execute_tool", ev.GenAI.Operation)
 			}
-			want, _ := json.Marshal(asymptoteobserve.RetainedContent(asymptoteobserve.ToolResultPlainText(tc.response), asymptoteobserve.DefaultStringLimit))
+			want, _ := json.Marshal(asymptoteobserve.ContentMarker(asymptoteobserve.ToolResultPlainText(tc.response)))
 			if got, _ := json.Marshal(ev.Content); ev.Content == nil || string(got) != string(want) {
 				t.Fatalf("content = %s, want %s", got, want)
 			}
@@ -126,7 +130,7 @@ func TestPostToolDoesNotRecordResultsForOtherTools(t *testing.T) {
 		name, tool, action string
 		input, response    map[string]interface{}
 	}{
-		{"Write", "Write", "file.modified", map[string]interface{}{"file_path": "/repo/OUT.md", "content": ingestedInjection}, map[string]interface{}{"type": "create", "content": ingestedInjection}},
+		{"Write", "Write", "file.created", map[string]interface{}{"file_path": "/repo/OUT.md", "content": ingestedInjection}, map[string]interface{}{"type": "create", "content": ingestedInjection}},
 		{"TodoWrite", "TodoWrite", "tool.invoked", map[string]interface{}{"todos": []interface{}{}}, map[string]interface{}{"newTodos": []interface{}{ingestedInjection}}},
 		{"Task", "Task", "tool.invoked", map[string]interface{}{"prompt": "x"}, map[string]interface{}{"content": ingestedInjection}},
 	}
@@ -167,7 +171,7 @@ func TestPostToolDoesNotRecordResultsForOtherTools(t *testing.T) {
 	})
 }
 
-// MCP already recorded its result through toolFieldsWithResponse; the new path must leave it
+// MCP already recorded its result through toolEventWithResponse; the new path must leave it
 // byte-for-byte as it was.
 func TestPostToolMCPResultUnchanged(t *testing.T) {
 	input := map[string]interface{}{"id": "12"}
@@ -176,8 +180,8 @@ func TestPostToolMCPResultUnchanged(t *testing.T) {
 	if ev.Event.Action != "mcp.tool_invoked" {
 		t.Fatalf("action = %q", ev.Event.Action)
 	}
-	want := genAIToolFields("get_issue", input, response)
-	want["tool"].(map[string]interface{})["call"].(map[string]interface{})["id"] = "toolu_743"
+	want := genAIToolInfo("get_issue", input, response)
+	want.Tool.Call.ID = "toolu_743"
 	wantJSON, _ := json.Marshal(want)
 	var wantMap map[string]interface{}
 	_ = json.Unmarshal(wantJSON, &wantMap)

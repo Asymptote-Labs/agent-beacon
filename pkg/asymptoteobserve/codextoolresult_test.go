@@ -79,10 +79,29 @@ func TestCodexViewImageIsAFileRead(t *testing.T) {
 		t.Fatalf("ingested %v, result %v; want the output a rule reads", IngestedToolResult(ev), got.GenAITool.Call.Result)
 	}
 	failed := NormalizeCodexToolResult(CodexToolResult{Name: "view_image", Arguments: map[string]interface{}{"path": "/missing.png"}, Failed: true})
-	if failed.Action != "tool.failed" || failed.Severity != SeverityMedium {
-		t.Fatalf("failed view_image = %s/%s, want tool.failed of medium severity", failed.Action, failed.Severity)
+	if failed.Action != "tool.failed" || failed.Severity != SeverityHigh {
+		t.Fatalf("failed view_image = %s/%s, want tool.failed of high severity", failed.Action, failed.Severity)
 	}
 	if failed.Tool.Path != "/missing.png" || failed.File == nil || failed.File.Path != "/missing.png" {
 		t.Fatalf("failed view_image tool %+v file %+v, want the image's path kept", failed.Tool, failed.File)
+	}
+}
+
+// A call Codex reports as failed is tool.failed whatever the tool, and still says what was
+// attempted: a failed command keeps its command line, output and exit code, a failed MCP call its
+// server and tool. A nonzero exit code Codex did not report as a failure stays a command.
+func TestCodexFailureTakesPrecedenceOverTheKind(t *testing.T) {
+	output := "Exit code: 1\nOutput:\nno such file\n"
+	shell := NormalizeCodexToolResult(CodexToolResult{Name: "shell_command", Arguments: `{"command":"cat missing"}`, Output: output, Failed: true})
+	if shell.Action != "tool.failed" || shell.Severity != SeverityHigh || shell.Command == nil || shell.Command.Command != "cat missing" || shell.Command.ExitCode == nil || *shell.Command.ExitCode != 1 {
+		t.Fatalf("failed shell = %s/%s command %+v, want tool.failed keeping the command", shell.Action, shell.Severity, shell.Command)
+	}
+	mcp := NormalizeCodexToolResult(CodexToolResult{Name: "save", Namespace: "mcp__notes", Failed: true})
+	if mcp.Action != "tool.failed" || mcp.MCP == nil || mcp.MCP.Server != "notes" || mcp.MCP.Tool != "save" {
+		t.Fatalf("failed MCP = %s mcp %+v, want tool.failed keeping server and tool", mcp.Action, mcp.MCP)
+	}
+	exited := NormalizeCodexToolResult(CodexToolResult{Name: "shell_command", Arguments: `{"command":"cat missing"}`, Output: output})
+	if exited.Action != "command.executed" || exited.Severity != SeverityMedium {
+		t.Fatalf("nonzero exit = %s/%s, want command.executed of medium severity", exited.Action, exited.Severity)
 	}
 }

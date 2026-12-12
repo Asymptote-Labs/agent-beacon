@@ -46,7 +46,7 @@ flowchart LR
 The Macs do not need Beacon installed beforehand. Jamf installs it in Policy 1.
 
 <Note>
-  Claude Desktop chat is not part of this rollout. Beacon records that app only through [`beacon-netd`](/runtimes/network-proxy), which a person enables on each Mac. Claude Code is the `claude` CLI and the Claude Code extension. Codex is the Codex CLI. Cursor is the Cursor app.
+  Claude Desktop chat is not part of this rollout. Beacon records that app, and other AI apps with no hooks, through the [network proxy](/runtimes/network-proxy), which an administrator turns on at each Mac. Claude Code is the `claude` CLI and the Claude Code extension. Codex is the Codex CLI. Cursor is the Cursor app.
 </Note>
 
 ## 1. Look at Beacon on one Mac (optional)
@@ -164,16 +164,68 @@ chmod 0755 "$BASE_DIR" "$LOG_DIR" "$DATA_DIR"
 # This is vector.toml from `beacon endpoint sentinel install-pack --system`.
 # Replace this block if a newer pack changes it.
 cat >"$CONFIG_PATH" <<'EOF'
+# Beacon Endpoint Agent -> Microsoft Sentinel, through the Azure Monitor Logs Ingestion API
+#
+# For hosts that cannot run Azure Monitor Agent, which on a machine outside Azure means
+# onboarding it to Azure Arc first. Vector posts to a data collection rule with a Microsoft
+# Entra app registration instead, so no Arc and no agent extension are needed. Beacon's
+# packages ship Vector: /opt/beacon/bin/vector on macOS and Linux, and vector.exe beside
+# beacon.exe on Windows.
+#
+# Each record carries the original Beacon line as RawData. The DCR in
+# dcr-logs-ingestion-template.json runs the same transform as the Azure Monitor Agent
+# path, so both paths produce identical BeaconRuntime_CL rows.
+#
+# Set in the Vector service environment, not in Beacon config:
+#   BEACON_SENTINEL_DCE_ENDPOINT      https://<dcr>.<region>-1.ingest.monitor.azure.com (the DCR's
+#                                     logs ingestion URL, or a Data Collection Endpoint's)
+#   BEACON_SENTINEL_DCR_IMMUTABLE_ID  dcr-... (the DCR's immutableId)
+#   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+# Or let `beacon endpoint sentinel forwarder install --system` write this config with the values
+# in it and run Vector as a service.
+# The app registration needs the Monitoring Metrics Publisher role on the DCR.
+
 data_dir = "/var/lib/vector/beacon-sentinel"
 
 [sources.beacon_runtime]
 type = "file"
-include = ["/var/log/beacon-agent/runtime.jsonl"]
+# The live log and every archive its rotation keeps, so lines written while Vector was behind,
+# stopped or unable to upload are still sent after the log rotated past them. Checkpoints keep any
+# file from being read twice; read_from applies only to a file without one when Vector starts. The
+# managed install gives the archives older than runtime.jsonl.1 checkpoints at their end before
+# Vector first runs, so an install sends no more of the past than the live log and its newest
+# archive; a hand-run Vector with read_from = "beginning" sends every archive.
+include = ["/var/log/beacon-agent/runtime.jsonl", "/var/log/beacon-agent/runtime.jsonl.1", "/var/log/beacon-agent/runtime.jsonl.2", "/var/log/beacon-agent/runtime.jsonl.3", "/var/log/beacon-agent/runtime.jsonl.4", "/var/log/beacon-agent/runtime.jsonl.5", "/var/log/beacon-agent/runtime.jsonl.6", "/var/log/beacon-agent/runtime.jsonl.7", "/var/log/beacon-agent/runtime.jsonl.8", "/var/log/beacon-agent/runtime.jsonl.9", "/var/log/beacon-agent/runtime.jsonl.10", "/var/log/beacon-agent/runtime.jsonl.11", "/var/log/beacon-agent/runtime.jsonl.12", "/var/log/beacon-agent/runtime.jsonl.13", "/var/log/beacon-agent/runtime.jsonl.14", "/var/log/beacon-agent/runtime.jsonl.15", "/var/log/beacon-agent/runtime.jsonl.16", "/var/log/beacon-agent/runtime.jsonl.17", "/var/log/beacon-agent/runtime.jsonl.18", "/var/log/beacon-agent/runtime.jsonl.19", "/var/log/beacon-agent/runtime.jsonl.20", "/var/log/beacon-agent/runtime.jsonl.21", "/var/log/beacon-agent/runtime.jsonl.22", "/var/log/beacon-agent/runtime.jsonl.23", "/var/log/beacon-agent/runtime.jsonl.24", "/var/log/beacon-agent/runtime.jsonl.25", "/var/log/beacon-agent/runtime.jsonl.26", "/var/log/beacon-agent/runtime.jsonl.27", "/var/log/beacon-agent/runtime.jsonl.28", "/var/log/beacon-agent/runtime.jsonl.29", "/var/log/beacon-agent/runtime.jsonl.30", "/var/log/beacon-agent/runtime.jsonl.31", "/var/log/beacon-agent/runtime.jsonl.32", "/var/log/beacon-agent/runtime.jsonl.33", "/var/log/beacon-agent/runtime.jsonl.34", "/var/log/beacon-agent/runtime.jsonl.35", "/var/log/beacon-agent/runtime.jsonl.36", "/var/log/beacon-agent/runtime.jsonl.37", "/var/log/beacon-agent/runtime.jsonl.38", "/var/log/beacon-agent/runtime.jsonl.39", "/var/log/beacon-agent/runtime.jsonl.40", "/var/log/beacon-agent/runtime.jsonl.41", "/var/log/beacon-agent/runtime.jsonl.42", "/var/log/beacon-agent/runtime.jsonl.43", "/var/log/beacon-agent/runtime.jsonl.44", "/var/log/beacon-agent/runtime.jsonl.45", "/var/log/beacon-agent/runtime.jsonl.46", "/var/log/beacon-agent/runtime.jsonl.47", "/var/log/beacon-agent/runtime.jsonl.48", "/var/log/beacon-agent/runtime.jsonl.49", "/var/log/beacon-agent/runtime.jsonl.50"]
 read_from = "end"
+
+# One runtime can report a prompt, a reply, an approval or a phase of a tool call more than once: Claude Code's hook, its
+# OTLP export and its transcript each write the prompt.submitted of one prompt and the
+# command.executed of one Bash call, and Beacon keeps every one for its own views to merge. The
+# writer marks each line that repeats another capture path's report with "repeat":true, the last
+# key of the line's event block, and this forwarder drops the marked lines, so it sends one report
+# per prompt, per reply, per approval and per call phase. Every other line is sent: a capture path's own second report, every
+# line of a runtime with no action contract, every line an older Beacon wrote (older writers kept
+# no repeats to mark), and a line that is not JSON.
+#
+# Only a line holding the marker's text can be marked, so only those are parsed, in
+# beacon_report_once, which drops the line when its decoded event.repeat is true: the same text in
+# another block, or quoted in a string, is not the marker.
+[transforms.beacon_report_compared]
+type = "route"
+inputs = ["beacon_runtime"]
+route.compared = 'contains(string(.message) ?? "", "\"repeat\":true")'
+
+[transforms.beacon_report_once]
+type = "filter"
+inputs = ["beacon_report_compared.compared"]
+condition = '''
+line, err = parse_json(string(.message) ?? "")
+err != null || !is_object(line) || line.event.repeat != true
+'''
 
 [transforms.beacon_raw_record]
 type = "remap"
-inputs = ["beacon_runtime"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 source = '''
 raw = string!(.message)
 parsed, err = parse_json(raw)
@@ -199,15 +251,30 @@ azure_tenant_id = "${AZURE_TENANT_ID}"
 azure_client_id = "${AZURE_CLIENT_ID}"
 azure_client_secret = "${AZURE_CLIENT_SECRET}"
 
+# A line's read position is saved only once Azure has accepted it, so a restart or a stretch of
+# failures resends rather than skips.
+[sinks.beacon_sentinel.acknowledgements]
+enabled = true
+
+# The Logs Ingestion API rejects a request over 1 MB with 413, and the sink's own default is 10 MB.
+# 512 KB leaves room for the JSON escaping of RawData; one Beacon event is at most 64 KB.
 [sinks.beacon_sentinel.batch]
 max_bytes = 524288
 max_events = 1000
 timeout_secs = 30
 
+# Retried without a limit, backing off to five minutes, so an outage or a credential that is not
+# yet accepted holds the log back instead of dropping it.
 [sinks.beacon_sentinel.request]
-retry_attempts = 10
 retry_initial_backoff_secs = 1
 retry_max_duration_secs = 300
+
+# The sink's default retries only 408, 429 and 5xx, and drops a batch on any other error. A new
+# role assignment on the DCR answers 403 for up to 30 minutes, so 401 and 403 are retried too.
+# 400 and 413 are not: resending the same request cannot fix them.
+[sinks.beacon_sentinel.retry_strategy]
+type = "custom"
+status_codes = [401, 403, 408, 429, 500, 502, 503, 504]
 EOF
 chmod 0644 "$CONFIG_PATH"
 

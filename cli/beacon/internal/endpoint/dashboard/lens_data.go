@@ -3,6 +3,7 @@ package dashboard
 import (
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
@@ -33,21 +34,35 @@ type LensDataOptions struct {
 // The bundle comes from ShowTrace, so it answers from the opted-in history exactly when the trace
 // view does. Findings and token coverage are computed from the trace's events in the live JSONL,
 // because the rules engine evaluates whole endpoint events and the history keeps only projected
-// ones; a trace whose lines were rotated away keeps its bundle and loses only those two.
+// ones; a trace whose lines were rotated away keeps its bundle and loses only those two. Every
+// report is read: rules judge each phase of the trace once, merged from every path's report of it,
+// and token usage needs them all (lensDataFromShow).
 func BuildLensData(logPath, traceID string, opts LensDataOptions) (LensDataV1, bool, error) {
 	show, ok, err := ShowTrace(logPath, traceID, TraceQuery{EventQuery: EventQuery{NoLimit: true}})
 	if err != nil || !ok {
 		return LensDataV1{}, ok, err
 	}
-	var records []EventRecord
-	err = streamEventRecords(logPath, func(record EventRecord) error {
-		if traceProjectionID(record.Event) == traceID {
-			records = append(records, record)
-		}
-		return nil
-	})
+	// The trace's events are the phases whose merged event projects to it (readTraceAggregates):
+	// every capture path's report of such a phase is the trace's, whatever trace that path names
+	// (an OTLP export names its own), and a report of a phase the trace does not list stays out.
+	result, all, err := readPhases(logPath, EventQuery{NoLimit: true})
 	if err != nil {
 		return LensDataV1{}, false, err
+	}
+	inTrace := map[string]bool{}
+	for _, phase := range result.Events {
+		if asymptoteobserve.TraceProjectionID(phase.Event) != traceID {
+			continue
+		}
+		for _, report := range phase.Phase.Reports {
+			inTrace[report.ID] = true
+		}
+	}
+	records := make([]EventRecord, 0, len(inTrace))
+	for _, report := range all {
+		if inTrace[report.ID] {
+			records = append(records, report)
+		}
 	}
 	return lensDataFromShow(show, records, opts), true, nil
 }
@@ -55,12 +70,25 @@ func BuildLensData(logPath, traceID string, opts LensDataOptions) (LensDataV1, b
 // BuildSessionLensData is BuildLensData for the dashboard's session page, which shows every event
 // whose session ID is exactly session. A session is not always one trace: a runtime's hook
 // events project to its session while its OTLP spans project to their own trace IDs. So this
-// projects the same events the session page lists, with the trace projection code, into one bundle
-// identified like a session trace. It reads the live JSONL, as the session page does.
+// projects the same events the session page lists -- its phases, each merged from every capture
+// path's report -- with the trace projection code, into one bundle identified like a session
+// trace. It reads the live JSONL, as the session page does.
 func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDataV1, bool, error) {
-	result, err := ReadEvents(logPath, EventQuery{Session: session, NoLimit: true})
+	show, records, ok, err := sessionShow(logPath, session)
+	if err != nil || !ok {
+		return LensDataV1{}, ok, err
+	}
+	return lensDataFromShow(show, records, opts), true, nil
+}
+
+// sessionShow projects the events the session page lists for session, with the trace projection
+// code, into one trace identified like a session trace, and returns them with the endpoint events
+// behind it: every report, in the order they were written. ok is false when no event has that
+// session ID.
+func sessionShow(logPath, session string) (TraceShowResultV1, []EventRecord, bool, error) {
+	result, all, err := readPhases(logPath, EventQuery{Session: session, NoLimit: true})
 	if err != nil {
-		return LensDataV1{}, false, err
+		return TraceShowResultV1{}, nil, false, err
 	}
 	records := make([]EventRecord, 0, len(result.Events))
 	for _, record := range result.Events {
@@ -69,17 +97,21 @@ func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDa
 		}
 	}
 	if len(records) == 0 {
-		return LensDataV1{}, false, nil
+		return TraceShowResultV1{}, nil, false, nil
 	}
 	SortRecordsAppendOrder(records)
-
-	first := records[0].Event
-	harness := asymptoteobserve.NormalizeHarnessName(first.Harness.Name)
-	if harness == "" {
-		harness = strings.TrimSpace(first.Harness.Name)
+	reports := make([]EventRecord, 0, len(all))
+	for _, report := range all {
+		if sessionID(report.Event) == session {
+			reports = append(reports, report)
+		}
 	}
-	fold := newTraceFold("session:"+harness+":"+session, first)
+
+	var fold *traceFold
 	for _, record := range records {
+		if fold == nil {
+			fold = newTraceFold(asymptoteobserve.SessionTraceID(asymptoteobserve.EventHarness(&record.Event), session), record.Event)
+		}
 		fold.add(record.Event, traceEventFromRecord(record, 0))
 	}
 	events := fold.builder.Events()
@@ -90,10 +122,14 @@ func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDa
 		Spans:  asymptoteobserve.TraceSpans(events),
 		Range:  TraceRangeV1{TotalEvents: total, ReturnedEvents: total, Offset: 1, Limit: total},
 	}
-	return lensDataFromShow(show, records, opts), true, nil
+	return show, reports, true, nil
 }
 
-// lensDataFromShow finishes lens data from a projected trace and the endpoint events behind it.
+// lensDataFromShow finishes lens data from a projected trace and the endpoint events behind it:
+// every report, a repeat marked. Rules judge each phase once, merged from every path's report of
+// it, as every scan does (detect.Scan); token usage reads them all, since it settles one request's
+// usage across capture paths. The trace's summary carries the same token total the lens's
+// token_usage does.
 func lensDataFromShow(show TraceShowResultV1, records []EventRecord, opts LensDataOptions) LensDataV1 {
 	data := LensDataV1{
 		APIVersion: asymptoteobserve.LensAPIVersion,
@@ -106,19 +142,61 @@ func lensDataFromShow(show TraceShowResultV1, records []EventRecord, opts LensDa
 	if findings, err := lensFindings(records, opts); err == nil {
 		data.Findings = findings
 	}
-	raw := make([]schema.Event, 0, len(records))
-	for _, record := range records {
-		raw = append(raw, record.Event)
+	written := make([]schema.Event, len(records))
+	for i, record := range records {
+		written[i] = record.Event
 	}
+	raw := tokenInput(written)
 	data.TokenCoverage = lensTokenCoverage(raw, show.Trace.Harness.Name)
 	data.TokenUsage = lensTokenUsage(raw)
+	// The summary's total is the trace's (TraceTokenUsage), here counted again from the lines the
+	// lens reads so the two agree. A trace whose lines have rotated out of the log keeps the total
+	// the history counted from them.
+	if data.TokenUsage != nil {
+		data.Trace.Summary.TokenUsage = nil
+		if data.TokenUsage.Totals != (TraceUsageV1{}) {
+			totals := data.TokenUsage.Totals
+			data.Trace.Summary.TokenUsage = &totals
+		}
+	}
 	return data
 }
 
+// tokenInput is reports, in the order they were written, as every token count reads them: in the
+// order they happened (asymptoteobserve.OrderKey, the order SortRecordsAppendOrder gives), which
+// the cumulative handling relies on. reports is not reordered.
+func tokenInput(reports []schema.Event) []schema.Event {
+	keys := make([]asymptoteobserve.OrderKey, len(reports))
+	for i, report := range reports {
+		keys[i] = asymptoteobserve.NewOrderKey(report.Timestamp, report.Sequence, int64(i))
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].Compare(keys[j]) < 0 })
+	events := make([]schema.Event, len(keys))
+	for i, key := range keys {
+		events[i] = reports[key.Position]
+	}
+	return events
+}
+
+// TraceTokenUsage is the token total of a trace or session: its reports, given in the order they
+// were written, counted as `beacon token-usage` counts them (tokens.Aggregate over tokenInput), nil
+// when they report none. It is the one total a trace's summary carries -- the local trace, its
+// history, its lens and its shared copy -- since adding each event's own usage would count a
+// request reported on two channels, or a cumulative counter, more than once.
+func TraceTokenUsage(reports []schema.Event) *TraceUsageV1 {
+	if len(reports) == 0 {
+		return nil
+	}
+	totals := lensUsage(tokens.Aggregate(tokenInput(reports), tokens.Options{}).Totals)
+	if totals == (TraceUsageV1{}) {
+		return nil
+	}
+	return &totals
+}
+
 // lensTokenUsage counts the trace's usage with the same aggregation `beacon token-usage` and the
-// dashboard's token view use, so a lens's total matches theirs. Summing each event's own usage
-// would not: a runtime that reports one turn on two channels, or as a cumulative counter, would
-// be counted twice. raw is in log append order, which the cumulative handling relies on.
+// dashboard's token view use, so a lens's total matches theirs (TraceTokenUsage). raw is in the
+// order the events happened (tokenInput).
 func lensTokenUsage(raw []schema.Event) *asymptoteobserve.LensTokenUsageV1 {
 	if len(raw) == 0 {
 		return nil
@@ -173,7 +251,7 @@ func fitLensEvents(bundle *asymptoteobserve.TraceBundleV1, budget int) bool {
 	return false
 }
 
-// lensFindings runs the active rules over the trace's events. Any error, including no active rules
+// lensFindings runs the active rules over the trace's reports. Any error, including no active rules
 // (*detect.NoRulesError), leaves the caller's Findings nil: "not scanned".
 func lensFindings(records []EventRecord, opts LensDataOptions) (*asymptoteobserve.LensFindingsV1, error) {
 	if len(records) == 0 {
@@ -185,9 +263,9 @@ func lensFindings(records []EventRecord, opts LensDataOptions) (*asymptoteobserv
 		events := make([]asymptoteobserve.Event, 0, len(records))
 		for _, record := range records {
 			event := record.Event
-			// A finding's evidence cites trace.events[].id, which is the event's own ID or, for an
-			// event without one, its record's. Only these scan copies get the fallback; token
-			// aggregation and source logs keep raw IDs.
+			// A finding's evidence cites trace.events[].id: a phase's first report's own ID, which
+			// the trace lists, or, for a report without one, its record's. Only these scan copies
+			// get the fallback; token aggregation and source logs keep raw IDs.
 			if event.Event.ID == "" {
 				event.Event.ID = record.ID
 			}
@@ -212,13 +290,15 @@ func lensFindings(records []EventRecord, opts LensDataOptions) (*asymptoteobserv
 			}
 		}
 		items = append(items, asymptoteobserve.LensFindingV1{
-			RuleID:   f.RuleID,
-			Title:    f.Title,
-			Severity: f.Severity,
-			Posture:  string(f.Posture),
-			Reason:   f.Reason,
-			Taxonomy: taxonomy[f.RuleID],
-			EventIDs: ids,
+			ID:        f.ID,
+			RuleID:    f.RuleID,
+			Title:     f.Title,
+			Severity:  f.Severity,
+			Posture:   string(f.Posture),
+			Reason:    f.Reason,
+			Taxonomy:  taxonomy[f.RuleID],
+			EventIDs:  ids,
+			ActionIDs: f.ActionIDs,
 		})
 	}
 	var failed []string

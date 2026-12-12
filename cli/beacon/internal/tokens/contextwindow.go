@@ -42,6 +42,11 @@ var contextWindows = []struct {
 	// moving Haiku with it.
 	{"claude-haiku-4-5", 200000},
 	{"gpt-5", 400000},
+	// OpenAI names these as the replacements for gpt-5, gpt-5-mini and gpt-5-nano;
+	// each vendor model page lists a 1,050,000-token context window.
+	{"gpt-6.2-sol", 1050000},
+	{"gpt-6.1-terra", 1050000},
+	{"gpt-6-luna", 1050000},
 	{"gpt-4.1", 1047576},
 	{"gpt-4o", 128000},
 	{"gpt-4-turbo", 128000},
@@ -73,4 +78,21 @@ func ContextWindow(model string) (int64, bool) {
 		}
 	}
 	return best, bestLen >= 0
+}
+
+// A model may run at different tiers. Use the largest observed runtime window as the
+// conservative fallback for an event without its own window, then try the catalog.
+func resolveContextWindows(events []*usageEvent) map[string]int64 {
+	windows := map[string]int64{}
+	for _, event := range events {
+		if event.model != "" {
+			windows[event.model] = max(windows[event.model], event.contextLimit)
+		}
+	}
+	for model, window := range windows {
+		if window == 0 {
+			windows[model], _ = ContextWindow(model)
+		}
+	}
+	return windows
 }

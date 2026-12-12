@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,7 +12,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Keep the scanner's prior limit: a line of 16 MiB or more without its newline
@@ -148,8 +149,8 @@ func appendTranscriptMessage(out *[]Record, pending map[string]Record, msg map[s
 	if nested != nil {
 		msg = nested
 	}
-	role := normalizeRole(firstNonEmpty(pickString(msg, "role"), fallbackRole))
-	model := firstNonEmpty(pickString(msg, "modelId", "model"), fallbackModel)
+	role := normalizeRole(asymptoteobserve.FirstNonEmpty(pickString(msg, "role"), fallbackRole))
+	model := asymptoteobserve.FirstNonEmpty(pickString(msg, "modelId", "model"), fallbackModel)
 	used, limit := contextFromAny(msg)
 	if role == "user" {
 		if text := messageText(msg); text != "" {
@@ -203,9 +204,9 @@ func reasoningTexts(msg map[string]interface{}) []string {
 		out = append(out, text)
 	}
 	for _, block := range normalizeBlocks(msg["content"]) {
-		typ := strings.ToLower(firstNonEmpty(pickString(block, "type"), "text"))
+		typ := strings.ToLower(asymptoteobserve.FirstNonEmpty(pickString(block, "type"), "text"))
 		if typ == "thinking" || typ == "reasoning" {
-			if text := firstNonEmpty(pickString(block, "thinking", "text"), stringFrom(block["content"])); text != "" {
+			if text := asymptoteobserve.FirstNonBlank(pickString(block, "thinking", "text"), stringFrom(block["content"])); text != "" {
 				out = append(out, text)
 			}
 		}
@@ -214,16 +215,16 @@ func reasoningTexts(msg map[string]interface{}) []string {
 }
 
 func messageText(msg map[string]interface{}) string {
-	if text := firstNonEmpty(pickString(msg, "text"), stringFrom(msg["content"]), stringFrom(msg["message"])); text != "" {
+	if text := asymptoteobserve.FirstNonBlank(pickString(msg, "text"), stringFrom(msg["content"]), stringFrom(msg["message"])); text != "" {
 		return text
 	}
 	var parts []string
 	for _, block := range normalizeBlocks(msg["content"]) {
-		typ := strings.ToLower(firstNonEmpty(pickString(block, "type"), "text"))
+		typ := strings.ToLower(asymptoteobserve.FirstNonEmpty(pickString(block, "type"), "text"))
 		if typ != "text" {
 			continue
 		}
-		if text := firstNonEmpty(pickString(block, "text"), stringFrom(block["content"])); text != "" {
+		if text := asymptoteobserve.FirstNonBlank(pickString(block, "text"), stringFrom(block["content"])); text != "" {
 			parts = append(parts, text)
 		}
 	}
@@ -234,7 +235,7 @@ func userTextFromRecord(rec transcriptRecord) string {
 	typ := strings.ToLower(pickString(rec, "type"))
 	role := normalizeRole(pickString(rec, "role"))
 	if typ == "user_message" || role == "user" {
-		return firstNonEmpty(messageText(rec), stringFrom(rec["message"]))
+		return asymptoteobserve.FirstNonBlank(messageText(rec), stringFrom(rec["message"]))
 	}
 	if msg := asMap(rec["message"]); msg != nil {
 		if normalizeRole(pickString(msg, "role")) == "user" {
@@ -259,19 +260,19 @@ func toolCallsFromMessage(msg map[string]interface{}) []map[string]interface{} {
 }
 
 func transcriptToolCall(call map[string]interface{}, baseID string, ts int64, order int) Record {
-	callID := firstNonEmpty(pickString(call, "id", "toolCallId", "callId"), baseID+":call")
-	name := firstNonEmpty(pickString(call, "name", "toolName", "tool"), "unknown_tool")
+	callID := asymptoteobserve.FirstNonEmpty(pickString(call, "id", "toolCallId", "callId"), baseID+":call")
+	name := asymptoteobserve.FirstNonEmpty(pickString(call, "name", "toolName", "tool"), "unknown_tool")
 	args := objectArgs(firstNonNil(call["args"], call["arguments"], call["params"], call["input"]))
 	used, limit := contextFromAny(call)
 	return Record{Order: order, NativeID: baseID + ":tool_call", Type: "tool_call", TimestampMS: ts, ContextUsedTokens: used, ContextLimitTokens: limit, CallID: callID, ToolName: name, Args: args}
 }
 
 func transcriptToolResult(result map[string]interface{}, baseID string, ts int64, order int, pending map[string]Record) Record {
-	callID := firstNonEmpty(pickString(result, "toolCallId", "callId", "id"), baseID+":call")
-	name := firstNonEmpty(pickString(result, "toolName", "name", "tool"), pending[callID].ToolName, "unknown_tool")
+	callID := asymptoteobserve.FirstNonEmpty(pickString(result, "toolCallId", "callId", "id"), baseID+":call")
+	name := asymptoteobserve.FirstNonEmpty(pickString(result, "toolName", "name", "tool"), pending[callID].ToolName, "unknown_tool")
 	args := pending[callID].Args
-	output := firstNonEmpty(pickString(result, "output", "result", "content", "text"), stringify(firstNonNil(result["result"], result["data"])))
-	status := strings.ToLower(firstNonEmpty(pickString(result, "status"), "success"))
+	output := asymptoteobserve.FirstNonBlank(pickString(result, "output", "result", "content", "text"), stringify(firstNonNil(result["result"], result["data"])))
+	status := strings.ToLower(asymptoteobserve.FirstNonEmpty(pickString(result, "status"), "success"))
 	if status == "failure" || status == "failed" {
 		status = "error"
 	}
@@ -294,25 +295,11 @@ func parseTranscriptTimestamp(rec map[string]interface{}, fallback int64) int64 
 	return fallback
 }
 
+// millisFrom is v as Unix milliseconds by the shared timestamp rule (ParseAnyTimestamp), 0 when it
+// names no instant.
 func millisFrom(v interface{}) int64 {
-	switch typed := v.(type) {
-	case float64:
-		return int64(typed)
-	case int64:
-		return typed
-	case json.Number:
-		n, _ := typed.Int64()
-		return n
-	case string:
-		if typed == "" {
-			return 0
-		}
-		if n, err := strconv.ParseInt(typed, 10, 64); err == nil {
-			return n
-		}
-		if t, err := time.Parse(time.RFC3339Nano, typed); err == nil {
-			return t.UnixMilli()
-		}
+	if ts, ok := asymptoteobserve.ParseAnyTimestamp(v); ok {
+		return ts.UnixMilli()
 	}
 	return 0
 }
@@ -520,8 +507,10 @@ func (s *Store) enrichEditFileV2Args(db *sql.DB, args map[string]interface{}, re
 			args["path"] = path
 		}
 	}
-	args["old_string"] = truncateForArg(before)
-	args["new_string"] = truncateForArg(after)
+	// Kept whole: the writer cuts tool arguments at the content limit (limits.go), and the diff and
+	// its marker are built from the whole text so they hash and size the edit, not a cut of it.
+	args["old_string"] = before
+	args["new_string"] = after
 	return args
 }
 
@@ -538,14 +527,6 @@ func readComposerContent(db *sql.DB, id string) string {
 		return ""
 	}
 	return string(raw)
-}
-
-func truncateForArg(value string) string {
-	const limit = 100000
-	if len(value) <= limit {
-		return value
-	}
-	return value[:limit]
 }
 
 func compactionSummary(c composerData) map[string]interface{} {
@@ -866,15 +847,6 @@ func firstNonNil(values ...interface{}) interface{} {
 	return nil
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func normalizeRole(role string) string {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "human", "user":
@@ -899,13 +871,6 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:12]
-}
-
-func stringValue(v interface{}) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return ""
 }
 
 func outPtr(out *[]Record) *[]Record { return out }

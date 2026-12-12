@@ -84,33 +84,15 @@ func errSessionGone(session Session) error {
 }
 
 func (s *claudeSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.Path != session.SourcePath {
-			continue
-		}
-		records, _, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		return claudeEvents(claudesession.MapSession(ref, records, claudesession.MapOptions{})), nil
-	}
-	return nil, errSessionGone(session)
-}
-
-func claudeEvents(mapped []claudesession.MappedEvent) []schema.Event {
-	events := make([]schema.Event, 0, len(mapped))
-	for _, m := range mapped {
-		events = append(events, m.Event)
-	}
-	return events
+	return storedEvents(s.store, session,
+		func(ref claudesession.SessionRef) bool { return ref.ID == session.ID && ref.Path == session.SourcePath },
+		func(store *claudesession.Store, ref claudesession.SessionRef) ([]schema.Event, error) {
+			records, _, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(claudesession.MapSession(ref, records, claudesession.MapOptions{}), func(m *claudesession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }
 
 // Events reads every rollout file of the thread, ordering mapped activity by
@@ -140,9 +122,7 @@ func (s *codexSource) Events(session Session) ([]schema.Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, m := range codexsession.MapSession(ref, records, codexsession.MapOptions{}) {
-			events = append(events, m.Event)
-		}
+		events = append(events, mappedEvents(codexsession.MapSession(ref, records, codexsession.MapOptions{}), func(m *codexsession.MappedEvent) schema.Event { return m.Event })...)
 	}
 	// The mapper renders every timestamp in fixed-width UTC form, making its
 	// byte order chronological. Keep source order for simultaneous activity.
@@ -164,84 +144,39 @@ func (s *codexSource) Events(session Session) ([]schema.Event, error) {
 }
 
 func (s *openCodeSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, listErr := store.List()
-	for _, ref := range refs {
-		if ref.ID != session.ID {
-			continue
-		}
-		records, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := opencodesession.MapTrace(ref, records, opencodesession.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	if listErr != nil {
-		return nil, listErr
-	}
-	return nil, errSessionGone(session)
+	return storedEvents(s.store, session,
+		func(ref opencodesession.TraceRef) bool { return ref.ID == session.ID },
+		func(store *opencodesession.Store, ref opencodesession.TraceRef) ([]schema.Event, error) {
+			records, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(opencodesession.MapTrace(ref, records, opencodesession.MapOptions{}), func(m *opencodesession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }
 
 // Events reads one Kilo session back for a brief or a share, as openCodeSource.Events does, with
 // Kilo's own harness name and raw namespace.
 func (s *kiloSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, listErr := store.List()
-	for _, ref := range refs {
-		if ref.ID != session.ID {
-			continue
-		}
-		records, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := opencodesession.MapTrace(ref, records, opencodesession.MapOptions{Harness: opencodesession.HarnessKilo})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	if listErr != nil {
-		return nil, listErr
-	}
-	return nil, errSessionGone(session)
+	return storedEvents(s.store, session,
+		func(ref opencodesession.TraceRef) bool { return ref.ID == session.ID },
+		func(store *opencodesession.Store, ref opencodesession.TraceRef) ([]schema.Event, error) {
+			records, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(opencodesession.MapTrace(ref, records, opencodesession.MapOptions{Harness: opencodesession.HarnessKilo}), func(m *opencodesession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }
 
 func (s *clineSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
-	if err != nil {
-		return nil, err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID != session.ID || ref.Kind != session.Store {
-			continue
-		}
-		records, err := store.Read(ref)
-		if err != nil {
-			return nil, err
-		}
-		mapped := clinesession.MapTrace(ref, records, clinesession.MapOptions{})
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
-	}
-	return nil, errSessionGone(session)
+	return storedEvents(s.store, session,
+		func(ref clinesession.TraceRef) bool { return ref.ID == session.ID && ref.Kind == session.Store },
+		func(store *clinesession.Store, ref clinesession.TraceRef) ([]schema.Event, error) {
+			records, err := store.Read(ref)
+			if err != nil {
+				return nil, err
+			}
+			return mappedEvents(clinesession.MapTrace(ref, records, clinesession.MapOptions{}), func(m *clinesession.MappedEvent) schema.Event { return m.Event }), nil
+		})
 }

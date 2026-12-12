@@ -55,9 +55,9 @@ func TestEndpointHooksInstallStatusAndUninstallVibe(t *testing.T) {
 	if status, ok := statuses["vibe"]; !ok || !status.Installed || status.Path != configPath {
 		t.Fatalf("hook status for vibe = %#v, want installed at %s", statuses["vibe"], configPath)
 	}
-	// Repair enumerates repairTargetOrder through that same status path, so Vibe is now reachable.
-	if !containsTarget(repairTargetOrder(), "vibe") {
-		t.Fatal("repairTargetOrder dropped vibe")
+	// Repair enumerates the targets table through that same status path, so Vibe is reachable.
+	if !containsTarget(endpointhooks.TargetNames(), "vibe") {
+		t.Fatal("the hook targets table dropped vibe")
 	}
 
 	if err := uninstallEndpointHookTarget("vibe", cfg); err != nil {

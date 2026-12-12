@@ -5,8 +5,8 @@
   "description": "Source shared by the Beacon runtime plugins, written into each one by `bun run sync`",
   "type": "module",
   "scripts": {
-    "check": "bun build --no-bundle safe-clone.ts >/dev/null && bun sync-safe-clone.ts --check",
-    "sync": "bun sync-safe-clone.ts",
+    "check": "bun sync-shared.ts --check",
+    "sync": "bun sync-shared.ts",
     "test": "bun test"
   }
 }

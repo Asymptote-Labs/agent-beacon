@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Beacon | Self‑improving memory for coding agents</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body data-page="sessions">
@@ -77,8 +78,8 @@
                 </select>
               </label>
               <label>
-                <select name="harness" id="harness-filter" aria-label="Agent harness">
-                  <option value="">All agent harnesses</option>
+                <select name="harness" id="harness-filter" aria-label="Agent harnesses & AI apps">
+                  <option value="">All agent harnesses &amp; AI apps</option>
                 </select>
               </label>
               <label>
@@ -154,6 +155,7 @@
           <input type="hidden" name="limit" value="500" />
           <datalist id="action-options"></datalist>
           <input type="hidden" name="review" />
+          <input type="hidden" name="outcome" />
         </form>
         <div id="active-filters" class="chips"></div>
         <div id="notice" class="notice" hidden></div>

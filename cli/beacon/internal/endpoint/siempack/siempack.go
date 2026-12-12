@@ -1,6 +1,7 @@
 package siempack
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -21,10 +22,28 @@ const backfillLogPathToken = "{{BACKFILL_LOG_PATH}}"
 // path.<asymptoteobserve.DefaultRuntimeLogRotateArchives>), one quoted item each.
 const retainedLogPathsToken = "{{RETAINED_LOG_PATHS}}"
 
+// reportOnceToken opens the marker where a Vector pack sends each report of a prompt or a tool call
+// once, by dropping the lines the writer marked as another capture path's repeat (event.repeat):
+// {{REPORT_ONCE:<input>}}, <input> naming the component whose lines the fragment reads -- the
+// runtime log source for a SIEM pack, the validation filter over the live log and the backfill for
+// Beacon Cloud's. The fragment leaves the lines to send on beacon_report_once and
+// beacon_report_compared._unmatched, which the pack's next component takes as its inputs.
+const reportOnceToken = "{{REPORT_ONCE:"
+
+// reportOnceInput is where the fragment names its input.
+const reportOnceInput = "{{REPORT_ONCE_INPUT}}"
+
+//go:embed report-once.toml
+var reportOnce string
+
 // BackfillLogName is the file every Beacon Cloud connect stages the bounded session backfill in,
 // beside the runtime log. Its name does not start with the runtime log's, so readers of the runtime
 // log and its archives never see it.
 const BackfillLogName = "cloud-backfill.jsonl"
+
+// InventoryLogName is the file the scheduled inventory heartbeat appends to, beside the runtime
+// log, and the forwarding packs tail as a second source.
+const InventoryLogName = "inventory_state.jsonl"
 
 type File struct {
 	Name            string
@@ -32,12 +51,27 @@ type File struct {
 	TemplateLogPath bool
 }
 
+// ReadFile reads a pack asset, with the shared report-once fragment in place of its marker.
 func ReadFile(fsys fs.FS, path string) (string, error) {
 	data, err := fs.ReadFile(fsys, path)
 	if err != nil {
 		return "", err
 	}
-	return string(data), nil
+	content := string(data)
+	start := strings.Index(content, reportOnceToken)
+	if start < 0 {
+		return content, nil
+	}
+	length := strings.Index(content[start:], "}}")
+	input := ""
+	if length >= 0 {
+		input = content[start+len(reportOnceToken) : start+length]
+	}
+	if input == "" || strings.ContainsAny(input, "\n\" ") {
+		return "", fmt.Errorf("%s: a report-once marker must name its input, as {{REPORT_ONCE:<component>}}", path)
+	}
+	fragment := strings.Replace(strings.TrimSuffix(reportOnce, "\n"), reportOnceInput, input, 1)
+	return content[:start] + fragment + content[start+length+2:], nil
 }
 
 // RenderLogPath substitutes the log path tokens in content, escaped for the format of the file
@@ -128,11 +162,12 @@ func BackfillLogPath(logPath string) string {
 	return filepath.Join(filepath.Dir(logPath), BackfillLogName)
 }
 
+// InventoryLogPath is InventoryLogName beside logPath.
 func InventoryLogPath(logPath string) string {
 	if logPath == "" {
-		return "inventory_state.jsonl"
+		return InventoryLogName
 	}
-	return filepath.Join(filepath.Dir(logPath), "inventory_state.jsonl")
+	return filepath.Join(filepath.Dir(logPath), InventoryLogName)
 }
 
 // JSONEscapeForString escapes s for safe embedding inside a JSON string literal

@@ -16,37 +16,35 @@ import (
 // Harness is the client that made a call.
 type Harness struct {
 	// Name is the canonical harness name (asymptoteobserve.NormalizeHarnessName) of the user
-	// agent's product; "unknown" without a user agent.
+	// agent's product; obs.HarnessUnknown without a user agent.
 	Name    string
 	Version string
 }
 
-// products maps user-agent product tokens that do not name their harness to the name they mean.
-var products = map[string]string{
-	"claude-cli":   "claude_code",
-	"codex_cli_rs": "codex_cli",
-	"codex_exec":   "codex_cli",
-	"codex-tui":    "codex_cli",
-	"geminicli":    "gemini_cli",
-	// VS Code's Copilot Chat extension; the bare word "copilot" would normalize to the CLI.
-	"githubcopilotchat": "vscode_copilot",
-}
-
 // Identify names the harness from a user agent's leading product token
-// ("claude-cli/2.1.306 (external, cli)" → claude_code 2.1.306). The name ends in
+// ("claude-cli/2.1.306 (external, cli)" → claude_code 2.1.306). The product is everything before
+// the version's "/", spaces included, since Codex sends its originator there ("Codex
+// Desktop/0.164.0"); a user agent with no version is its first word. The name ends in
 // asymptoteobserve.NormalizeHarnessName, so a gateway's events name a harness as every other
-// collection path does.
+// collection path does, and a Codex originator names its surface as asymptoteobserve.CodexSurface
+// does on the OTLP path.
 func Identify(userAgent string) Harness {
-	token, _, _ := strings.Cut(strings.TrimSpace(userAgent), " ")
-	product, version, _ := strings.Cut(token, "/")
-	product = strings.ToLower(product)
+	userAgent = strings.TrimSpace(userAgent)
+	product, version, found := strings.Cut(userAgent, "/")
+	if found {
+		version, _, _ = strings.Cut(version, " ")
+	} else {
+		product, _, _ = strings.Cut(userAgent, " ")
+	}
+	product = strings.TrimSpace(product)
 	if product == "" {
-		return Harness{Name: "unknown"}
+		return Harness{Name: obs.HarnessUnknown}
 	}
-	if name, ok := products[product]; ok {
-		product = name
+	name := obs.NormalizeHarnessName(product)
+	if obs.HarnessFamily(name) == obs.HarnessCodexCLI {
+		name = obs.CodexSurface(product)
 	}
-	return Harness{Name: obs.NormalizeHarnessName(product), Version: version}
+	return Harness{Name: name, Version: version}
 }
 
 // Kind is the neutral action a tool call performs.
@@ -106,32 +104,23 @@ func (h Harness) Bind(name, arguments string) (call Call, others []Call) {
 	name = obs.TruncateString(name, maxToolName)
 	c := Call{Name: name}
 	switch {
-	case strings.HasPrefix(name, "mcp__"):
-		// Claude Code and Codex: mcp__<server>__<tool>.
-		c.Kind = MCP
-		c.Server, c.Tool, _ = strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
-	case (h.Name == "gemini_cli" || h.Name == "vscode_copilot") && strings.HasPrefix(name, "mcp_"):
-		// Gemini CLI and VS Code Copilot Chat: mcp_<server>_<tool>.
-		const gitHubServer = "github_mcp_se"
-		server, tool, _ := strings.Cut(strings.TrimPrefix(name, "mcp_"), "_")
-		if h.Name == "vscode_copilot" {
-			// VS Code 1.148.0 normalizes and truncates "GitHub MCP Server" to this
-			// prefix. Other single-underscore names keep the first-separator split
-			// because the model-facing name has no distinct server/tool delimiter.
-			if rest, ok := strings.CutPrefix(name, "mcp_"+gitHubServer+"_"); ok {
-				server, tool = gitHubServer, rest
-			}
-		}
-		if server != "" && tool != "" {
-			c.Kind, c.Server, c.Tool = MCP, server, tool
-		}
-	case name == "Bash" || name == "bash" || name == "shell" || name == "local_shell" || name == "exec_command",
-		name == "run_shell_command" || name == "run_in_terminal":
-		k1, k2 := "command", "cmd"
+	case mcpCall(h.Name, name, &c):
+		// mcp__<server>__<tool> (Claude Code, Codex and the runtimes that copied them), Gemini CLI's
+		// and VS Code Copilot Chat's mcp_<server>_<tool>, or a name in the MCP namespace no split
+		// reads the server out of (Oh My Pi's minted spelling): asymptoteobserve.MCPToolCall.
+	case obs.IsShellCommandTool(name):
+		args := parseArgs(arguments)
+		keys := obs.ToolCommandLineKeys
 		if name == "exec_command" {
-			k1, k2 = k2, k1
+			keys = execCommandKeys
 		}
-		return bindEach(c, parseArgs(arguments), argText, shellTarget, k1, k2)
+		call, others = bindEach(c, args, argText, shellTarget, keys...)
+		if call.Command == "" {
+			// A shell whose command line is under a name of its own (DeepSeek Harness's
+			// terminal_send).
+			call = shellTarget(c, obs.ToolCommandLine(name, args))
+		}
+		return call, others
 	case name == "Read" || name == "read" || name == "view_image":
 		k1, k2, k3 := "path", "file_path", "filePath"
 		switch name {
@@ -151,6 +140,23 @@ func (h Harness) Bind(name, arguments string) (call Call, others []Call) {
 	}
 	return c, nil
 }
+
+// mcpCall binds c to the MCP call its name states (asymptoteobserve.MCPToolCall), and reports
+// whether the name is one.
+func mcpCall(harness, name string, c *Call) bool {
+	_, mcp, ok := obs.MCPToolCall(harness, name)
+	if ok {
+		c.Kind = MCP
+		if mcp != nil {
+			c.Server, c.Tool = mcp.Server, mcp.Tool
+		}
+	}
+	return ok
+}
+
+// execCommandKeys are asymptoteobserve.ToolCommandLineKeys with cmd first: Codex's exec_command
+// runs its cmd, so a command beside it is another target rather than the call's own.
+var execCommandKeys = append([]string{"cmd"}, slices.DeleteFunc(slices.Clone(obs.ToolCommandLineKeys), func(k string) bool { return k == "cmd" })...)
 
 // parseArgs decodes a call's JSON arguments, nil when they are not an object. Only the kinds that
 // read an argument decode them: a tool definition binds with none, and an MCP or unknown call's

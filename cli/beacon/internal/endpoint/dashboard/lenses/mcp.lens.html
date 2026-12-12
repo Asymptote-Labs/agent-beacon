@@ -77,33 +77,19 @@
     return typeof value === "string" ? value.trim() : "";
   }
 
-  // The server and tool a Claude-style name carries: mcp__<server>__<tool>, or MCP:<tool>. Any other
-  // name in the mcp__ namespace is an MCP call whose halves the name cannot tell apart -- Oh My Pi's
-  // mcp__<server>_<tool> -- so it names neither, and the event that reports them, joined by
-  // tool_call_id, supplies both.
-  function fromName(name) {
-    var text = str(name);
-    var lower = text.toLowerCase();
-    if (lower.indexOf("mcp__") === 0) {
-      var parts = text.split("__");
-      if (parts.length >= 3) return { server: parts[1], tool: parts.slice(2).join("__") };
-      if (text.length > 5) return { server: "", tool: "" };
-    }
-    if (lower.indexOf("mcp:") === 0) return { server: "", tool: text.slice(4).trim() };
-    return null;
-  }
-
-  // classify returns the MCP call an event is part of, or null. toolKnown says whether the tool is
-  // the MCP tool's own name rather than the runtime's name for it, so a later event of the same call
-  // that does know it can replace it.
+  // classify returns the MCP call an event is part of, or null. Beacon gives every MCP call an mcp
+  // block: the server and tool the runtime reported, or the halves of an mcp__<server>__<tool>
+  // name. A name in the mcp__ namespace that cannot be split -- Oh My Pi's mcp__<server>_<tool> --
+  // gets an empty block, and the event that reports the halves, joined to it as one call, supplies
+  // both. toolKnown says whether the tool is the MCP tool's own name rather than the runtime's name
+  // for it, so a later event of the same call that does know it can replace it.
   function classify(event) {
     var mcp = event.mcp;
-    var named = fromName(event.tool && event.tool.name);
-    if (!mcp && !named && event.type !== "mcp") return null;
+    if (!mcp && event.type !== "mcp") return null;
     mcp = mcp || {};
-    var tool = str(mcp.tool) || (named && named.tool) || "";
+    var tool = str(mcp.tool);
     return {
-      server: str(mcp.server) || (named && named.server) || "",
+      server: str(mcp.server),
       tool: tool || str(event.tool && event.tool.name) || str(mcp.method) || "(tool not reported)",
       toolKnown: !!tool,
       method: str(mcp.method),
@@ -111,16 +97,10 @@
     };
   }
 
-  // A call failed when the runtime recorded an error on the event (session-store mappers keep the
-  // mcp action and set error), the event is an error, or the MCP result says isError or carries an
-  // error member.
+  // A call failed when the trace says so: error.type, which Beacon sets on every event of a call
+  // that ended failed, whatever the runtime called the failure.
   function failed(event) {
-    if (event.error && event.error.type) return true;
-    if (event.type === "error" || /error|fail/i.test(String(event.action || ""))) return true;
-    var result = event.tool && event.tool.result;
-    if (!result || typeof result !== "object") return false;
-    if (result.isError === true || result.is_error === true || String(result.isError) === "true") return true;
-    return result.error !== undefined && result.error !== null && result.error !== false && result.error !== "";
+    return !!(event.error && str(event.error.type));
   }
 
   function collect(data) {
@@ -133,15 +113,17 @@
       var found = classify(event);
       if (!found) return;
       var tool = event.tool || {};
-      // The pre-tool and post-tool events of one call share a tool_call_id: they are one call.
-      var call = event.tool_call_id ? byID[event.tool_call_id] : null;
+      // The pre-tool and post-tool events of one call, and the approval of it, are one call: they
+      // share its call_key.
+      var key = str(event.call_key);
+      var call = key ? byID[key] : null;
       if (!call) {
         call = {
           server: found.server, tool: found.tool, toolKnown: found.toolKnown, method: found.method, resource: found.resource,
           first: event, events: [], args: undefined, result: undefined, failed: false
         };
         calls.push(call);
-        if (event.tool_call_id) byID[event.tool_call_id] = call;
+        if (key) byID[key] = call;
       }
       if (!call.server && found.server) call.server = found.server;
       if (!call.toolKnown && found.toolKnown) {
@@ -152,7 +134,7 @@
       if (!call.resource && found.resource) call.resource = found.resource;
       if (call.args === undefined && tool.arguments !== undefined && tool.arguments !== null) call.args = tool.arguments;
       if (tool.result !== undefined && tool.result !== null) call.result = tool.result;
-      if (event.approval && event.approval.decision) call.approval = event.approval.decision;
+      if (event.approval && event.approval.outcome) call.approval = event.approval;
       if (failed(event)) call.failed = true;
       call.events.push(event.number);
     });
@@ -210,7 +192,7 @@
     head.appendChild(el("span", call.tool, "mono"));
     if (call.method) head.appendChild(el("span", call.method, "mono muted"));
     if (call.failed) head.appendChild(el("span", "failed", "bad"));
-    if (call.approval) head.appendChild(el("span", "approval: " + call.approval, call.approval === "deny" ? "bad" : "muted"));
+    if (call.approval) head.appendChild(el("span", "approval: " + (call.approval.decision || call.approval.outcome), call.approval.outcome === "denied" ? "bad" : "muted"));
     var at = when(call.first.timestamp);
     if (at) head.appendChild(el("span", at, "muted"));
     if (call.first.fidelity === "inferred") head.appendChild(el("span", "inferred", "muted"));

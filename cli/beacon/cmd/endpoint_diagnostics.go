@@ -171,7 +171,7 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	dshDetected := false
 	for _, h := range status.Harnesses {
 		checks = append(checks, harnessCheck(h, status.LogPath, status.RuntimeLog.EffectiveUserMode))
-		if h.Detected && h.Name == "codex_cli" {
+		if h.Detected && h.Name == asymptoteobserve.HarnessCodexCLI {
 			codexDetected = true
 		}
 		if h.Detected && h.Name == dshsession.Harness {
@@ -720,13 +720,7 @@ func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointco
 }
 
 func filterInventoryResult(result endpointinventory.Result, runtimes []string) endpointinventory.Result {
-	allowed := map[string]bool{}
-	for _, runtime := range runtimes {
-		runtime = strings.TrimSpace(runtime)
-		if runtime != "" {
-			allowed[runtime] = true
-		}
-	}
+	allowed := endpointinventory.RuntimeSet(runtimes)
 	if len(allowed) == 0 {
 		return result
 	}
@@ -1022,10 +1016,10 @@ func printPlannedAction(action plannedAction) {
 }
 
 func inventoryHookTargets() ([]string, error) {
-	if endpointOpts.inventoryHooks && !endpointOpts.allTargets && strings.TrimSpace(endpointOpts.hookHarnesses) == "" {
+	if endpointOpts.inventoryHooks || endpointOpts.allTargets {
 		return allHookTargetsForLevel(), nil
 	}
-	return hookTargets()
+	return canonicalHookTargets([]string{"claude", "codex", "cursor"})
 }
 
 func hookTargets() ([]string, error) {
@@ -1035,44 +1029,21 @@ func hookTargets() ([]string, error) {
 	return canonicalHookTargets(splitCSV(endpointOpts.hookHarnesses))
 }
 
-// userScopeOnlyHookTargets are the targets whose installers refuse LevelProject outright, because
-// the runtime registers hooks only from a user-level config: Hermes has no project config at all,
-// Muse's project .muse/hooks.json is ignored by the shipping build, and DeepSeek Harness composes
-// its plugin tree from the Harness home, so there is nowhere in a repository to mount a hook
-// bridge from.
-//
-// They are filtered out of the project-level --all list rather than left in to fail. Install and
-// uninstall both return on the first target error, so one refusing target does not just report
-// itself -- it aborts the sweep and silently skips every target after it in the list.
-var userScopeOnlyHookTargets = map[string]bool{
-	"hermes": true,
-	"muse":   true,
-	"dsh":    true,
-	// Kimi Code reads one user-level config.toml and has no project-level config mechanism at
-	// all: its project-local .kimi-code directory holds a workspace override and an MCP server
-	// list, neither of which can register a hook.
-	"kimi": true,
-	// Junie ignores the hooks in a project's .junie/config.json as untrusted.
-	"junie": true,
-	// Mistral Vibe reads one user-level $VIBE_HOME/hooks.toml; its installer refuses --level project.
-	"vibe": true,
-	// Crush's project crush.json lives in the repository; Beacon writes only the user file.
-	"crush": true,
-}
-
+// allHookTargetsForLevel is every hook target, less those whose installers refuse project scope
+// when the level is project. They are filtered out of the project-level --all list rather than
+// left in to fail: install and uninstall both return on the first target error, so one refusing
+// target does not just report itself -- it aborts the sweep and silently skips every target after
+// it in the list.
 func allHookTargetsForLevel() []string {
-	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "kilo", "openhands", "kiro", "goose", "kimi", "cortex", "auggie", "vibe", "junie", "crush", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
-	if endpointOpts.hookLevel != "project" {
-		return all
-	}
-	filtered := all[:0:0]
-	for _, t := range all {
-		if userScopeOnlyHookTargets[t] {
+	project := endpointOpts.hookLevel == "project"
+	all := []string{}
+	for _, target := range endpointhooks.Targets() {
+		if project && target.UserScopeOnly {
 			continue
 		}
-		filtered = append(filtered, t)
+		all = append(all, target.Name)
 	}
-	return filtered
+	return all
 }
 
 func hookStatuses(targets []string) map[string]hookTargetResult {
@@ -1087,129 +1058,14 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		return statuses
 	}
 	for _, name := range canonical {
-		switch strings.TrimSpace(name) {
-		case "antigravity":
-			status := endpointhooks.AntigravityHookStatus(endpointhooks.AntigravityOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			result := hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
-			// Installed stays true for a legacy block so repair rewrites it, but Antigravity does
-			// not run it, so it must not read as configured.
-			if status.NeedsReinstall {
-				result.Status = "needs_reinstall"
-			}
-			statuses[name] = result
-		case "cursor":
-			status := endpointhooks.CursorHookStatus(endpointhooks.CursorOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksJSONPath, Raw: status}
-		case "claude":
-			status := endpointhooks.ClaudeHookStatus(endpointhooks.ClaudeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			result := hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
-			if status.NeedsReinstall {
-				result.Status = "needs_reinstall"
-			}
-			statuses[name] = result
-		case "codex":
-			status := endpointhooks.CodexHookStatus(endpointhooks.CodexOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "vscode":
-			status := endpointhooks.VSCodeHookStatus(endpointhooks.VSCodeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "factory":
-			status := endpointhooks.FactoryHookStatus(endpointhooks.FactoryOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
-		case "opencode":
-			status := endpointhooks.OpenCodeHookStatus(endpointhooks.OpenCodeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
-		case "kilo":
-			status := endpointhooks.KiloHookStatus(endpointhooks.KiloOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
-		case "cline":
-			status := endpointhooks.ClineHookStatus(endpointhooks.ClineOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
-		case "pi":
-			status := endpointhooks.PiHookStatus(endpointhooks.PiOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
-		case "omp":
-			status := endpointhooks.OmpHookStatus(endpointhooks.OmpOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
-		case "prime":
-			status := endpointhooks.PrimeHookStatus(endpointhooks.PrimeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
-		case "omo":
-			status := endpointhooks.OmoHookStatus(endpointhooks.OmoOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
-		case "amp":
-			status := endpointhooks.AmpHookStatus(endpointhooks.AmpOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
-		case "openclaw":
-			status := endpointhooks.OpenClawHookStatus(endpointhooks.OpenClawOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
-		case "grok":
-			status := endpointhooks.GrokHookStatus(endpointhooks.GrokOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "openhands":
-			status := endpointhooks.OpenHandsHookStatus(endpointhooks.OpenHandsOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "dsh":
-			status := endpointhooks.DshHookStatus(endpointhooks.DshOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			// Path is the hooks file, which is the one a person would open. The patch file that
-			// mounts the bridge at it rides along in Raw, where the JSON output keeps it -- this
-			// struct carries one path and the install has two.
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "auggie":
-			status := endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
-		case "crush":
-			status := endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
-		case "vibe":
-			status := endpointhooks.VibeHookStatus(endpointhooks.VibeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "junie":
-			status := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
-		case "kimi":
-			status := endpointhooks.KimiHookStatus(endpointhooks.KimiOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "cortex":
-			status := endpointhooks.CortexHookStatus(endpointhooks.CortexOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "kiro":
-			status := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "goose":
-			status := endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			result := hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-			if status.Installed && status.Disabled {
-				result.Status = "disabled"
-			} else if status.Installed && status.ShadowedBy != "" && strings.Contains(status.Message, "shadowed") {
-				result.Status = "shadowed"
-			}
-			statuses[name] = result
-		case "muse":
-			status := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
-		case "qwen":
-			status := endpointhooks.QwenHookStatus(endpointhooks.QwenOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
-		case "hermes":
-			status := endpointhooks.HermesHookStatus(endpointhooks.HermesOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
-		case "devin-cli":
-			status := endpointhooks.DevinHookStatus(endpointhooks.DevinOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses["devin-cli"] = hookTargetResult{Target: "devin-cli", Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
-		case "devin-desktop":
-			status := endpointhooks.DevinDesktopHookStatus(endpointhooks.DevinDesktopOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses["devin-desktop"] = hookTargetResult{Target: "devin-desktop", Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
+		target, ok := endpointhooks.LookupTarget(name)
+		if !ok {
+			continue
 		}
+		status := target.Status(hookTargetOptions(cfg))
+		statuses[name] = hookTargetResult{Target: name, Status: status.State(), Installed: status.Installed, Message: status.Message, Path: status.Path, Raw: status.Raw}
 	}
 	return statuses
-}
-
-func targetStatus(installed bool) string {
-	if installed {
-		return "configured"
-	}
-	return "not_installed"
 }
 
 func configValidationCheck(userMode bool) diagnostics.Check {
@@ -1346,6 +1202,9 @@ func serviceCheck(status lifecycle.Status) diagnostics.Check {
 // and proxy settings, since macOS asks a person to approve a trust change.
 func netdCheck(st netd.Status) diagnostics.Check {
 	check := diagnostics.Check{Name: "network_proxy", Target: netd.Label}
+	if netdGOOS() == "windows" {
+		check.Target = netd.WindowsService
+	}
 	var missing []string
 	for _, s := range st.Services {
 		if !s.Proxy {
@@ -1356,27 +1215,37 @@ func netdCheck(st netd.Status) diagnostics.Check {
 	case st.Unfinished:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_disable_unfinished"
 		check.Message = "beacon-netd is off, but its last disable could not put back every proxy setting or remove its CA's trust"
-		check.Action = "sudo beacon endpoint proxy disable --system"
-	case !st.Service.Running || !st.Answering:
+		check.Action = netdCommand("endpoint proxy disable --system")
+	case st.PortHolder != "":
+		// Checked before answering: another program on the port answers in beacon-netd's place.
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_port_owner_mismatch"
+		check.Message = fmt.Sprintf("port %d on 127.0.0.1, where apps are sent for beacon-netd, is held by %s, not the %s service; chats are not recorded", netd.Port, st.PortHolder, netd.WindowsService)
+		check.Action = "stop " + st.PortHolder + ", then " + netdCommand("endpoint repair --system")
+	case !st.Answering || (!st.Service.Running && !st.Service.Unknown):
+		// A service manager that cannot be asked (the Windows SCM, to a shell that is not elevated)
+		// leaves the daemon answering on its port as the evidence that it runs.
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
-		check.Message = "beacon-netd is enabled but not answering; Claude desktop and claude.ai chats are not recorded"
-		check.Action = "sudo beacon endpoint repair --system"
+		check.Message = "beacon-netd is enabled but not answering; the chats it records are not recorded"
+		check.Action = netdCommand("endpoint repair --system")
 	case !st.CATrusted:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
 		check.Message = "beacon-netd's certificate authority is no longer trusted, so apps refuse it and their chats are not recorded"
-		check.Action = "sudo beacon endpoint proxy enable --system"
+		check.Action = netdCommand("endpoint proxy enable --system")
 	case len(missing) > 0:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_proxy_settings_missing"
 		check.Message = "these network services no longer use beacon-netd, so chats over them are not recorded: " + strings.Join(missing, ", ")
-		check.Action = "sudo beacon endpoint proxy enable --system"
-	case st.State != nil && time.Until(st.State.CA.NotAfter) < 30*24*time.Hour:
+		if netdGOOS() == "windows" {
+			check.Message = "the machine-wide proxy configuration no longer uses beacon-netd, so chats are not recorded"
+		}
+		check.Action = netdCommand("endpoint proxy enable --system")
+	case st.State != nil && netd.CAExpiring(st.State.CA):
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
 		check.Message = "beacon-netd's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +
-			"; disable and enable beacon-netd to make a new one"
-		check.Action = "sudo beacon endpoint proxy disable --system && sudo beacon endpoint proxy enable --system"
+			"; enable beacon-netd again to make a new one for the same apps"
+		check.Action = netdCommand("endpoint proxy enable --system")
 	default:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusOK, diagnostics.SeverityInfo, "netd_running"
-		check.Message = "beacon-netd is recording Claude desktop and claude.ai chats"
+		check.Message = "beacon-netd is recording AI chat apps"
 	}
 	return check
 }
@@ -1569,7 +1438,7 @@ func codexTokenAttributionCheck(logPath string, effectiveUserMode bool) diagnost
 	signals := endpointintegrations.ScanCodexUsageSignals(logPath)
 	check := diagnostics.Check{
 		Name:     "codex_token_attribution",
-		Target:   "codex_cli",
+		Target:   asymptoteobserve.HarnessCodexCLI,
 		Severity: diagnostics.SeverityInfo,
 	}
 	switch {
@@ -1608,7 +1477,7 @@ func harnessAction(h harness.Harness, effectiveUserMode bool) string {
 				return "remove or rename the project .agents/plugins/beacon-endpoint directory so Beacon's hooks can run"
 			}
 		}
-		return "beacon endpoint hooks install --harness " + h.Name
+		return "beacon endpoint hooks install --harness " + hookInstallTarget(h.Name)
 	case "otel_env", "otel_config":
 		return doctorRepairCommand(effectiveUserMode)
 	case "admin_otel":
@@ -1634,7 +1503,7 @@ func harnessAction(h harness.Harness, effectiveUserMode bool) string {
 			filepath.Base(h.ConfigPath) == "beacon-endpoint-hooks.json" {
 			return "see the dsh_hook_bridge check; until then run beacon endpoint dsh sync"
 		}
-		return "beacon endpoint hooks install --harness " + h.Name
+		return "beacon endpoint hooks install --harness " + hookInstallTarget(h.Name)
 	}
 	return ""
 }
@@ -2099,7 +1968,7 @@ func writeEventBundleFiles(out, logPath string, includeRaw bool, lineHash func(s
 			"category":  event.Event.Category,
 			"action":    event.Event.Action,
 			"severity":  event.Severity,
-			"harness":   event.Harness.Name,
+			"harness":   asymptoteobserve.EventHarness(&event),
 		}
 		if hash := lineHash(line); hash != "" {
 			summary["hash"] = hash

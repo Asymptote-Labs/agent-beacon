@@ -5,6 +5,7 @@
 package tokens
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
@@ -59,8 +60,25 @@ type Usage struct {
 	estimatedEvents    int
 }
 
+// TotalTokens is the trace usage total (asymptoteobserve.TraceUsageV1.TotalTokens), so the token
+// report, the trace views and the lenses count one total the same way.
 func (u Usage) TotalTokens() int64 {
-	return u.InputTokens + u.OutputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+	return asymptoteobserve.TraceUsageV1{
+		InputTokens:              u.InputTokens,
+		OutputTokens:             u.OutputTokens,
+		CacheReadInputTokens:     u.CacheReadInputTokens,
+		CacheCreationInputTokens: u.CacheCreationInputTokens,
+	}.TotalTokens()
+}
+
+// MarshalJSON writes the usage with its total_tokens, as a trace's usage carries it, so a reader of
+// the token report reads the total rather than summing the fields itself.
+func (u Usage) MarshalJSON() ([]byte, error) {
+	type fields Usage
+	return json.Marshal(struct {
+		fields
+		TotalTokens int64 `json:"total_tokens"`
+	}{fields(u), u.TotalTokens()})
 }
 
 func (u *Usage) add(delta Usage) {
@@ -137,6 +155,8 @@ type Options struct {
 	SessionID string
 	// TopLimit caps each group list (0 keeps all groups).
 	TopLimit int
+	// IncludeInsights derives findings from the same deduplicated usage as the totals.
+	IncludeInsights bool
 	// Pricer prices the list-price estimate: an overrides file over the catalog. Nil prices
 	// from the embedded catalog alone.
 	Pricer *pricing.Pricer
@@ -145,6 +165,10 @@ type Options struct {
 	// pre-window point, which a reader that drops pre-window events never hands over, so the
 	// counter's whole running total would land in the window as one interval.
 	Since time.Time
+	// Until, when set, reports only usage at or before it. Callers pass events from after it as
+	// well: the complete cumulative series is differenced before post-window contributions are
+	// dropped, just as pre-window events are retained until differencing for Since.
+	Until time.Time
 }
 
 type Report struct {
@@ -160,6 +184,8 @@ type Report struct {
 	SessionDetail   *SessionDetail     `json:"session_detail,omitempty"`
 	EventsWithUsage int                `json:"events_with_usage"`
 	TotalEvents     int                `json:"total_events"`
+	Insights        *[]Insight         `json:"insights,omitempty"`
+	InsightCoverage []InsightCoverage  `json:"insight_coverage,omitempty"`
 	// Pricing says where every estimate in the report came from: the catalog, the rates each
 	// model was priced at, and the models it could not price.
 	Pricing *PricingSummary `json:"pricing,omitempty"`
@@ -194,12 +220,14 @@ type usageEvent struct {
 	contextOnly  bool
 	contextUsed  int64
 	contextLimit int64
-	cumulative   bool
-	metricName   string
-	rawSource    string
-	sourceStart  time.Time
-	seriesField  string
-	seriesValue  float64
+	// Distinguish explicit zero counters from fields the producer did not report.
+	cacheAccounting bool
+	cumulative      bool
+	metricName      string
+	rawSource       string
+	sourceStart     time.Time
+	seriesField     string
+	seriesValue     float64
 
 	// collectionMethod is harness.collection_method, lowercased: whether this usage came from
 	// live capture or from a poll of the runtime's own session store. requestScoped (cost.go)
@@ -232,8 +260,8 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 	if opts.NearLimitRatio <= 0 {
 		opts.NearLimitRatio = defaultNearLimitRatio
 	}
-	report := Report{TotalEvents: countSince(events, opts.Since)}
-	usageEvents, suppressed := resolveUsageEvents(events, sessionUserContexts(contextEvents), liveCaptureStarts(contextEvents, events), opts.Since)
+	report := Report{TotalEvents: countWindow(events, opts.Since, opts.Until)}
+	usageEvents, suppressed := resolveUsageEvents(events, sessionUserContexts(contextEvents), liveCaptureStarts(contextEvents, events), opts.Since, opts.Until)
 	report.SuppressedPollEvents = suppressed
 	// Last, on the final per-event deltas: an estimate made before the passes above would price
 	// tokens they are about to remove as duplicates, and price a cumulative counter's running
@@ -243,6 +271,12 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 		pricer = pricing.NewPricer(priceCatalog(), nil)
 	}
 	report.Pricing = priceUsageEvents(usageEvents, pricer)
+	modelWindows := resolveContextWindows(usageEvents)
+	if opts.IncludeInsights {
+		insights, coverage := buildInsights(usageEvents, events, contextEvents, opts, pricer, modelWindows)
+		report.Insights = &insights
+		report.InsightCoverage = coverage
+	}
 
 	byModel := map[string]*Usage{}
 	bySession := map[string]*Usage{}
@@ -282,7 +316,7 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 	report.ByHarness = sortedGroups(byHarness, opts.TopLimit)
 	report.ByRepository = sortedGroups(byRepository, opts.TopLimit)
 	report.ByRun = sortedGroups(byRun, opts.TopLimit)
-	report.Utilization = buildUtilization(usageEvents, opts.NearLimitRatio)
+	report.Utilization = buildUtilization(usageEvents, opts.NearLimitRatio, modelWindows)
 	report.Series = sortedBuckets(buckets)
 	if session := strings.TrimSpace(opts.SessionID); session != "" {
 		report.SessionDetail = buildSessionDetail(usageEvents, session)
@@ -341,38 +375,41 @@ func AggregateScopedWithContexts(events, contextEvents []schema.Event, runID str
 // A non-zero since leaves out contributions before it, and poll events suppressed before it from
 // the count, but only after every pass has run, so a pre-window point still seeds its counter
 // series and still claims what it duplicates.
-func resolveUsageEvents(events []schema.Event, sessionUsers sessionUserIndex, liveStarts liveCaptureIndex, since time.Time) ([]*usageEvent, int) {
+func resolveUsageEvents(events []schema.Event, sessionUsers sessionUserIndex, liveStarts liveCaptureIndex, since, until time.Time) ([]*usageEvent, int) {
 	usageEvents := collectUsageEvents(events, sessionUsers)
 	usageEvents = preferCodexTurnSpans(usageEvents)
-	usageEvents, suppressed := preferLiveOverPoll(usageEvents, liveStarts, since)
+	usageEvents, suppressed := preferLiveOverPoll(usageEvents, liveStarts, since, until)
 	usageEvents = dedupeOverlappingChannels(usageEvents)
 	resolveCumulativeSeries(usageEvents)
-	if since.IsZero() {
+	if since.IsZero() && until.IsZero() {
 		return usageEvents, suppressed
 	}
 	inWindow := usageEvents[:0]
 	for _, ue := range usageEvents {
-		if inSince(ue.ts, since) {
+		if inWindowInclusive(ue.ts, since, until) {
 			inWindow = append(inWindow, ue)
 		}
 	}
 	return inWindow, suppressed
 }
 
-// inSince reports whether ts falls in a window starting at since. An unparsed timestamp falls in
-// no window, as the event reader treats it.
-func inSince(ts, since time.Time) bool {
-	return since.IsZero() || !ts.IsZero() && !ts.Before(since)
+// inWindowInclusive reports whether ts falls in the inclusive [since, until] window. An unparsed
+// timestamp falls in no bounded window, as the event reader treats it.
+func inWindowInclusive(ts, since, until time.Time) bool {
+	if since.IsZero() && until.IsZero() {
+		return true
+	}
+	return !ts.IsZero() && (since.IsZero() || !ts.Before(since)) && (until.IsZero() || !ts.After(until))
 }
 
-// countSince counts the events in a window starting at since.
-func countSince(events []schema.Event, since time.Time) int {
-	if since.IsZero() {
+// countWindow counts the events in the inclusive [since, until] window.
+func countWindow(events []schema.Event, since, until time.Time) int {
+	if since.IsZero() && until.IsZero() {
 		return len(events)
 	}
 	n := 0
 	for _, event := range events {
-		if ts, err := schema.ParseTimestamp(event.Timestamp); err == nil && inSince(ts, since) {
+		if ts, err := schema.ParseTimestamp(event.Timestamp); err == nil && inWindowInclusive(ts, since, until) {
 			n++
 		}
 	}
@@ -411,7 +448,8 @@ func sessionUserContexts(events []schema.Event) sessionUserIndex {
 	ambiguousEndpoints := map[endpointContextKey]bool{}
 	ambiguousNames := map[endpointUserNameKey]bool{}
 	for _, event := range events {
-		if event.Session == nil || strings.TrimSpace(event.Session.ID) == "" {
+		// Compaction is evidence for insights, not a source of user attribution.
+		if IsCompactionEvent(event.Event.Action) || event.Session == nil || strings.TrimSpace(event.Session.ID) == "" {
 			continue
 		}
 		user := userKey(event.User)
@@ -460,7 +498,7 @@ func sessionUserContexts(events []schema.Event) sessionUserIndex {
 func endpointKey(event schema.Event) endpointContextKey {
 	return endpointContextKey{
 		endpoint: strings.ToLower(strings.TrimSpace(event.Endpoint.Hostname)),
-		harness:  strings.ToLower(strings.TrimSpace(event.Harness.Name)),
+		harness:  asymptoteobserve.EventHarness(&event),
 	}
 }
 
@@ -533,6 +571,14 @@ func (index sessionModelIndex) modelAt(key sessionContextKey, order int) string 
 	return ""
 }
 
+// CarriesUsage reports whether event takes part in Aggregate as a usage event: it reports spend or
+// context occupancy (gen_ai.usage or gen_ai.context). A set of events' totals depend on these
+// events and on the earliest start of each live-capture key (LiveCaptureKey) and on nothing else,
+// so a reader keeping a running total recounts only when one of the two changes.
+func CarriesUsage(event schema.Event) bool {
+	return event.GenAI != nil && (event.GenAI.Usage != nil || event.GenAI.Context != nil)
+}
+
 func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []*usageEvent {
 	sessionModels := sessionModelDeclarations(events)
 	var out []*usageEvent
@@ -541,7 +587,7 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 		// reporting spend -- Qwen Code does exactly that -- and those events carry the whole of
 		// its context utilization. Gating on usage alone dropped them before they reached the
 		// utilization report, which is the one place they belong.
-		if event.GenAI == nil || (event.GenAI.Usage == nil && event.GenAI.Context == nil) {
+		if !CarriesUsage(event) {
 			continue
 		}
 		usage := event.GenAI.Usage
@@ -553,7 +599,7 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 			action:   event.Event.Action,
 			name:     event.Message,
 			endpoint: event.Endpoint.Hostname,
-			harness:  event.Harness.Name,
+			harness:  asymptoteobserve.EventHarness(&event),
 			user:     userKey(event.User),
 			// Canonicalized on the way in, so every consumer downstream -- the by-model rollup,
 			// utilization, the coverage join, the Codex span preference that keys on model --
@@ -602,6 +648,9 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 			ue.spanID = event.Trace.SpanID
 			ue.parentSpanID = event.Trace.ParentSpanID
 		}
+		ue.cacheAccounting = usage.InputTokens != nil &&
+			usage.CacheRead != nil && usage.CacheRead.InputTokens != nil &&
+			usage.CacheCreation != nil && usage.CacheCreation.InputTokens != nil
 		if usage.InputTokens != nil {
 			ue.usage.InputTokens = *usage.InputTokens
 		}
@@ -729,6 +778,13 @@ type liveScope struct {
 // liveScopeFor returns the scope for an event, or false when the event names no session. Two
 // session-less reports are not evidence of one turn -- they could be any two sessions on the
 // machine -- so they never take part in the live/poll preference.
+//
+// The harness is the runtime's family (asymptoteobserve.HarnessFamily): Codex's CLI and desktop
+// app are one runtime with one session store, and a conversation id belongs to one of them, so
+// folding the two names never merges two sessions. Logs written before the collector and `codex
+// sync` both went by the originator hold one session under both names -- the collector named
+// every app-server session codex_desktop, `codex sync` every rollout codex_cli -- and the fold
+// counts it once.
 func liveScopeFor(endpoint, harness, session string) (liveScope, bool) {
 	session = strings.ToLower(strings.TrimSpace(session))
 	if session == "" {
@@ -736,22 +792,9 @@ func liveScopeFor(endpoint, harness, session string) (liveScope, bool) {
 	}
 	return liveScope{
 		endpoint: strings.ToLower(strings.TrimSpace(endpoint)),
-		harness:  usageHarnessKey(harness),
+		harness:  asymptoteobserve.HarnessFamily(harness),
 		session:  session,
 	}, true
-}
-
-// usageHarnessKey is the harness a session's live/poll check groups by. Codex's CLI and desktop app
-// are one runtime with one session store, and a conversation id belongs to one of them, so folding
-// the two names never merges two sessions. Logs written before the collector and `codex sync` both
-// went by the originator hold one session under both names -- the collector named every app-server
-// session codex_desktop, `codex sync` every rollout codex_cli -- and the fold counts it once.
-func usageHarnessKey(harness string) string {
-	normalized := asymptoteobserve.NormalizeHarnessName(harness)
-	if normalized == "codex_desktop" {
-		return "codex_cli"
-	}
-	return normalized
 }
 
 // isLiveCollectionMethod reports whether a collection method observed the runtime as it worked.
@@ -783,7 +826,7 @@ func LiveCaptureKey(event schema.Event) (string, time.Time, bool) {
 	if !isLiveCollectionMethod(method) || event.Session == nil {
 		return "", time.Time{}, false
 	}
-	scope, ok := liveScopeFor(event.Endpoint.Hostname, event.Harness.Name, event.Session.ID)
+	scope, ok := liveScopeFor(event.Endpoint.Hostname, asymptoteobserve.EventHarness(&event), event.Session.ID)
 	if !ok {
 		return "", time.Time{}, false
 	}
@@ -803,7 +846,7 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 	for _, events := range sources {
 		for _, event := range events {
 			if _, ts, ok := LiveCaptureKey(event); ok {
-				scope, _ := liveScopeFor(event.Endpoint.Hostname, event.Harness.Name, event.Session.ID)
+				scope, _ := liveScopeFor(event.Endpoint.Hostname, asymptoteobserve.EventHarness(&event), event.Session.ID)
 				method := strings.ToLower(strings.TrimSpace(event.Harness.CollectionMethod))
 				if index[scope] == nil {
 					index[scope] = map[string]time.Time{}
@@ -846,7 +889,7 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 //
 // Context-only live events do not count: occupancy is not spend, so a live channel that reports
 // only how full the window was is no authority on what the session cost.
-func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since time.Time) ([]*usageEvent, int) {
+func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since, until time.Time) ([]*usageEvent, int) {
 	type liveCoverage struct {
 		fields  usageFieldSet
 		methods map[string]bool
@@ -899,8 +942,8 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 		if ue.collectionMethod == schema.CollectionMethodPoll && !ue.contextOnly && !ue.ts.IsZero() {
 			if scope, ok := liveScopeFor(ue.endpoint, ue.harness, ue.session); ok {
 				if c := coverage[scope]; c != nil && c.fields.any() && !c.cutover.IsZero() && !ue.ts.Before(c.cutover) {
-					if !c.fields.clear(&ue.usage) {
-						if inSince(ue.ts, since) {
+					if !c.fields.clearEvent(ue) {
+						if inWindowInclusive(ue.ts, since, until) {
 							suppressed++
 						}
 						continue
@@ -913,6 +956,25 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 	return out, suppressed
 }
 
+// usageSource is the scope shared by channel deduplication and cumulative counters.
+// A session id names one session, so the endpoint separates sources only when there
+// is none: writers read the hostname for every event, and a machine renamed during a
+// session (macOS follows the network's name) must not split its counters in two, or
+// the renamed half would difference against zero and count the running total again.
+type usageSource struct {
+	endpoint string
+	harness  string
+	session  string
+}
+
+func (ue *usageEvent) sourceScope() usageSource {
+	scope := usageSource{harness: ue.harness, session: ue.session}
+	if ue.session == "" {
+		scope.endpoint = strings.ToLower(strings.TrimSpace(ue.endpoint))
+	}
+	return scope
+}
+
 // dedupeOverlappingChannels removes double-counted usage when a runtime reports
 // the same tokens through two OTel channels. Claude Code emits each request's
 // usage on both a claude_code.api_request log record and the
@@ -920,7 +982,8 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 //
 // The log/span channel (events without a metric_name) is the token source of
 // truth: it carries full per-request usage under the base model name. For each
-// (harness, session) scope, any usage field that channel reports is zeroed on
+// (harness, session) scope, by endpoint too when there is no session id
+// (usageSource), any usage field that channel reports is zeroed on
 // the scope's metric-channel events. Fields the log channel never reports
 // (Claude Code reports cost only on claude_code.cost.usage) survive on the
 // metric channel, so cost still lands exactly once. Runtimes that emit only
@@ -931,16 +994,16 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 // removed the part of it a live channel covers. What survives is from before live capture began,
 // so letting it claim fields here would zero the metric's tokens for the rest of the session.
 func dedupeOverlappingChannels(events []*usageEvent) []*usageEvent {
-	scopeKey := func(ue *usageEvent) string { return ue.harness + "\x00" + ue.session }
-	logFields := map[string]*usageFieldSet{}
+	logFields := map[usageSource]*usageFieldSet{}
 	for _, ue := range events {
 		if ue.metricName != "" || ue.collectionMethod == schema.CollectionMethodPoll {
 			continue
 		}
-		fs := logFields[scopeKey(ue)]
+		scope := ue.sourceScope()
+		fs := logFields[scope]
 		if fs == nil {
 			fs = &usageFieldSet{}
-			logFields[scopeKey(ue)] = fs
+			logFields[scope] = fs
 		}
 		fs.mark(ue.usage)
 	}
@@ -950,10 +1013,10 @@ func dedupeOverlappingChannels(events []*usageEvent) []*usageEvent {
 	out := events[:0]
 	for _, ue := range events {
 		if ue.metricName != "" {
-			if fs := logFields[scopeKey(ue)]; fs != nil {
+			if fs := logFields[ue.sourceScope()]; fs != nil {
 				// Drop a metric event left with no usage so it neither inflates
 				// event counts nor seeds an empty cumulative series.
-				if !fs.clear(&ue.usage) {
+				if !fs.clearEvent(ue) {
 					continue
 				}
 			}
@@ -982,6 +1045,13 @@ func (fs *usageFieldSet) any() bool {
 	return fs.input || fs.output || fs.cacheRead || fs.cacheCreation || fs.reasoning || fs.cost
 }
 
+func (fs *usageFieldSet) clearEvent(ue *usageEvent) bool {
+	if fs.input || fs.cacheRead || fs.cacheCreation {
+		ue.cacheAccounting = false
+	}
+	return fs.clear(&ue.usage)
+}
+
 // clear zeroes the fields in the set on u and reports whether u still carries any usage.
 func (fs *usageFieldSet) clear(u *Usage) bool {
 	if fs.input {
@@ -1008,10 +1078,16 @@ func (fs *usageFieldSet) clear(u *Usage) bool {
 }
 
 // resolveCumulativeSeries rewrites cumulative metric contributions into
-// per-interval deltas. Each cumulative series is identified by harness,
-// session, model, metric name, and the single usage field the datapoint set.
+// per-interval deltas. Each cumulative series is identified by its source
+// (usageSource), model, metric name, and the single usage field the datapoint set.
 func resolveCumulativeSeries(events []*usageEvent) {
-	series := map[string][]*usageEvent{}
+	type seriesKey struct {
+		source usageSource
+		model  string
+		metric string
+		field  string
+	}
+	series := map[seriesKey][]*usageEvent{}
 	for _, ue := range events {
 		if !ue.cumulative {
 			continue
@@ -1022,7 +1098,7 @@ func resolveCumulativeSeries(events []*usageEvent) {
 		}
 		ue.seriesField = field
 		ue.seriesValue = value
-		key := strings.Join([]string{ue.harness, ue.session, ue.model, ue.metricName, field}, "\x00")
+		key := seriesKey{source: ue.sourceScope(), model: ue.model, metric: ue.metricName, field: field}
 		series[key] = append(series[key], ue)
 	}
 	for _, points := range series {
@@ -1151,22 +1227,18 @@ func sortedBuckets(buckets map[time.Time]*Usage) []TimeBucket {
 	return out
 }
 
-func buildUtilization(events []*usageEvent, nearLimitRatio float64) []ModelUtilization {
+func buildUtilization(events []*usageEvent, nearLimitRatio float64, windows map[string]int64) []ModelUtilization {
 	type sample struct{ inputTotal int64 }
 	samples := map[string]map[string]*sample{}
-	reportedWindow := map[string]int64{}
 	for _, ue := range events {
 		if ue.model == "" {
 			continue
 		}
 		// A reported context size is the measurement; summing the usage fields only approximates
-		// it. Prefer the runtime's own number when it gave one, and take its window with it -- a
-		// reported limit reflects the tier actually in force, which a static model table cannot.
+		// it. Prefer the runtime's own number when it provided one.
 		inputTotal := ue.contextUsed
 		if inputTotal <= 0 {
 			inputTotal = ue.usage.InputTokens + ue.usage.CacheReadInputTokens + ue.usage.CacheCreationInputTokens
-		} else if ue.contextLimit > 0 && ue.contextLimit > reportedWindow[ue.model] {
-			reportedWindow[ue.model] = ue.contextLimit
 		}
 		if inputTotal <= 0 {
 			continue
@@ -1183,12 +1255,8 @@ func buildUtilization(events []*usageEvent, nearLimitRatio float64) []ModelUtili
 	out := make([]ModelUtilization, 0, len(samples))
 	for model, calls := range samples {
 		utilization := ModelUtilization{Model: model, Calls: len(calls)}
-		window, known := ContextWindow(model)
-		// A window the runtime reported beats the static table, which is a best-effort snapshot
-		// and cannot know which tier a call actually ran under.
-		if reported := reportedWindow[model]; reported > 0 {
-			window, known = reported, true
-		}
+		window := windows[model]
+		known := window > 0
 		if known {
 			utilization.ContextWindow = window
 		}

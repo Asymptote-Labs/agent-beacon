@@ -157,7 +157,7 @@ func TestClaudeStopRecordsTheFinalAssistantMessage(t *testing.T) {
 		path []string
 		want string
 	}{
-		{[]string{"event", "category"}, "session"},
+		{[]string{"event", "category"}, "agent"},
 		{[]string{"event", "fidelity"}, asymptoteobserve.FidelityObserved},
 		{[]string{"harness", "name"}, "claude_code"},
 		{[]string{"harness", "collection_method"}, asymptoteobserve.CollectionMethodHook},

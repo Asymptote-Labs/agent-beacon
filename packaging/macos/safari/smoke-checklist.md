@@ -77,7 +77,7 @@ extension.
 | ID | Check | Pass when |
 |---|---|---|
 | M1 | Install the signed app. Read the extension's composed identifier with `codesign -dv "/Applications/Beacon Browser Collector.app/Contents/PlugIns/"*.appex`: the `Identifier=` value plus ` (<TeamIdentifier>)`. | The identifier matches the key in `mdm/safari-extension-settings.declaration.json` once `TEAMID1234` is replaced. |
-| M2 | Deploy the declaration. Open Safari. | The extension is on and cannot be turned off (`State: AlwaysOn`), and claude.ai, chatgpt.com and `127.0.0.1` need no user grant (`AllowedDomains`). |
+| M2 | Deploy the declaration. Open Safari. | The extension is on and cannot be turned off (`State: AlwaysOn`), and claude.ai, chatgpt.com, www.perplexity.ai, gemini.google.com and `127.0.0.1` need no user grant (`AllowedDomains`). |
 | M3 | Repeat S5 to S7 without granting anything by hand. | Capture works end to end. Also note whether the app had to be launched once before Safari listed the extension. |
 
 ## Signed build (only for release candidates)

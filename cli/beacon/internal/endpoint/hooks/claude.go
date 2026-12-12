@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -30,7 +31,7 @@ type ClaudeStatus struct {
 }
 
 var claudeRuntime = hookRuntime{
-	displayName: "Claude Code",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessClaudeCode),
 	configPath:  claudeSettingsPath,
 	install:     installClaudeSettings,
 	uninstall:   removeClaudeEndpointHooks,

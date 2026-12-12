@@ -65,6 +65,13 @@ func TestBind(t *testing.T) {
 		{"Bash", `{"command":"cat ~/.aws/credentials ","cmd":"cat ~/.aws/credentials"}`,
 			Call{Kind: Shell, Name: "Bash", Command: "cat ~/.aws/credentials "},
 			[]Call{{Kind: Shell, Name: "Bash", Command: "cat ~/.aws/credentials", Argument: "cmd"}}},
+		// The shell set and MCP spellings are asymptoteobserve's, shared with every capture path.
+		{"PowerShell", `{"command":"Get-Content $HOME/.ssh/id_rsa"}`, Call{Kind: Shell, Name: "PowerShell", Command: "Get-Content $HOME/.ssh/id_rsa"}, nil},
+		{"shell_command", `{"command":"ls"}`, Call{Kind: Shell, Name: "shell_command", Command: "ls"}, nil},
+		{"MCP__github__create_issue", `{}`, Call{Kind: MCP, Name: "MCP__github__create_issue", Server: "github", Tool: "create_issue"}, nil},
+		{"MCP:search", `{}`, Call{Kind: MCP, Name: "MCP:search", Tool: "search"}, nil},
+		// Oh My Pi's minted name is MCP activity whose server no split can recover.
+		{"mcp__beacon_managed_beacon_lookup", `{}`, Call{Kind: MCP, Name: "mcp__beacon_managed_beacon_lookup"}, nil},
 	} {
 		got, others := Bind(tc.name, tc.args)
 		if got != tc.want || !slices.Equal(others, tc.others) {
@@ -139,6 +146,9 @@ func TestIdentify(t *testing.T) {
 		"Gemini-CLI/0.9":                            {"gemini_cli", "0.9"},
 		"":                                          {Name: "unknown"},
 		"My-Agent/1.0":                              {"my-agent", "1.0"},
+		// Codex sends its originator as the product, and the desktop app is its own surface.
+		"Codex Desktop/0.164.0 (Mac OS 26.0; arm64)": {"codex_desktop", "0.164.0"},
+		"codex-tui/0.164.0":                          {"codex_cli", "0.164.0"},
 	} {
 		if got := Identify(ua); got != want {
 			t.Errorf("Identify(%q) = %+v, want %+v", ua, got, want)

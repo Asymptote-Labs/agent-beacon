@@ -2,7 +2,6 @@ const state = {
   status: null,
   summary: null,
   events: [],
-  eventResult: null,
   sessions: [],
   sessionResult: null,
   sessionDetail: null,
@@ -60,6 +59,7 @@ const formFields = [
   "session_state",
   "limit",
   "review",
+  "outcome",
 ];
 
 const presets = {
@@ -68,11 +68,11 @@ const presets = {
   review: { review: "true", limit: "500" },
   "high-risk": { severity: "high", limit: "500" },
   commands: { action: "command.executed", limit: "500" },
-  writes: { action: "file.modified", limit: "500" },
+  writes: { action: "file.created,file.modified", limit: "500" },
   mcp: { category: "mcp", limit: "500" },
-  files: { action: "file.modified", limit: "500" },
+  files: { action: "file.created,file.modified", limit: "500" },
   approvals: { category: "approval", limit: "500" },
-  failures: { action: "tool.failed", limit: "500" },
+  failures: { outcome: "failed", limit: "500" },
   high: { severity: "high", limit: "500" },
 };
 
@@ -195,24 +195,22 @@ async function load({ updateLocation = false, mode = "replace" } = {}) {
   const query = queryFromFilters();
   if (updateLocation) updateURL(query);
   const suffix = query ? `?${query}` : "";
-  const activityPath = isSessionsPage ? "/api/sessions" : "/api/events";
   const quiet = mode === "poll";
   state.loading = !quiet;
   state.error = null;
   if (!quiet) renderLoading();
   try {
-    const [status, summary, events] = await Promise.all([
+    // The overview renders the summary alone; only the sessions page lists what it fetches.
+    const [status, summary, sessions] = await Promise.all([
       getJSON("/api/status"),
       getJSON(`/api/summary${suffix}`),
-      getJSON(`${activityPath}${suffix}`),
+      isSessionsPage ? getJSON(`/api/sessions${suffix}`) : null,
     ]);
     if (generation !== activityLoadGeneration) return;
     state.status = status;
     state.summary = summary;
-    state.eventResult = isSessionsPage ? null : events;
-    state.sessionResult = isSessionsPage ? events : null;
-    state.events = isSessionsPage ? [] : (events.events || []);
-    state.sessions = isSessionsPage ? (events.sessions || []) : [];
+    state.sessionResult = sessions;
+    state.sessions = sessions?.sessions || [];
   } catch (err) {
     if (generation === activityLoadGeneration) state.error = err;
   } finally {
@@ -244,7 +242,7 @@ function renderCards() {
     { label: "Needs Review", value: state.summary?.needs_review_events || 0, tone: "danger", filters: { review: "true" } },
     { label: "High/Critical", value: (state.summary?.high_severity_events || 0) + (state.summary?.critical_severity_events || 0), tone: "danger", filters: { review: "true" } },
     { label: "Denied/Blocked", value: (state.summary?.denied_approval_events || 0) + (state.summary?.policy_blocked_events || 0), tone: "danger", filters: { category: "approval", review: "true" } },
-    { label: "Failed Tools", value: state.summary?.failed_tool_events || 0, tone: "warn", filters: { action: "tool.failed" } },
+    { label: "Failed Tools", value: state.summary?.failed_tool_events || 0, tone: "warn", filters: { outcome: "failed" } },
     { label: "Sessions", value: state.summary?.active_sessions || 0, hint: "active sessions" },
     { label: "Top Harness", value: topHarness?.name || "None", hint: topHarness ? `${topHarness.count} events` : "no harness events", filters: topHarness ? { harness: topHarness.name } : null },
     { label: "Top Model", value: topModel?.name || "None", hint: topModel ? `${topModel.count} events` : "no model events", filters: topModel ? { model: topModel.name } : null },
@@ -310,7 +308,7 @@ function renderActivityAttention() {
   const items = [
     { label: "Critical events flagged for review", value: state.summary?.critical_severity_events || 0, filters: { severity: "critical" }, tone: "danger" },
     { label: "High-severity events to triage", value: state.summary?.high_severity_events || 0, filters: { severity: "high" }, tone: "danger" },
-    { label: "Failed tool calls", value: state.summary?.failed_tool_events || 0, filters: { action: "tool.failed" }, tone: "warn" },
+    { label: "Failed tool calls", value: state.summary?.failed_tool_events || 0, filters: { outcome: "failed" }, tone: "warn" },
     { label: "Sessions awaiting review", value: state.summary?.needs_review_events || 0, filters: { review: "true" }, tone: "info" },
     { label: "Denied or blocked actions", value: (state.summary?.denied_approval_events || 0) + (state.summary?.policy_blocked_events || 0), filters: { review: "true" }, tone: "danger" },
   ];
@@ -364,11 +362,11 @@ function renderInsights() {
 
 function renderSearchState() {
   if (!$("#result-meta")) return;
-  const result = isSessionsPage ? (state.sessionResult || {}) : (state.eventResult || {});
-  const returned = result.returned ?? (isSessionsPage ? state.sessions.length : state.events.length);
-  const total = isSessionsPage ? (result.total_sessions ?? 0) : (result.total_matched ?? 0);
-  const unit = isSessionsPage ? "session" : "event";
-  const suffix = isSessionsPage && result.events_matched !== undefined ? ` (${result.events_matched} matching events)` : "";
+  const result = state.sessionResult || {};
+  const returned = result.returned ?? state.sessions.length;
+  const total = result.total_sessions ?? 0;
+  const unit = "session";
+  const suffix = result.events_matched !== undefined ? ` (${result.events_matched} matching events)` : "";
   $("#result-meta").textContent = state.loading ? "Loading..." : `${returned} shown of ${total} matched ${unit}${total === 1 ? "" : "s"}${suffix}`;
 
   const notice = $("#notice");
@@ -424,6 +422,7 @@ async function loadSessionPage() {
     state.loading = false;
     renderSessionPage();
   }
+  if (!initialLoad && lensHost.active === nativeViewTab) loadConversation().catch(console.error);
 }
 
 function renderSessionPage() {
@@ -436,6 +435,7 @@ function renderSessionPage() {
   renderSessionOverview(detail);
   renderSessionEventFilters();
   renderSessionEventTable();
+  if (detail.session) adoptNativeView(detail.session.harness);
   setSessionDetailViewState("ready");
   if ($("#notice")) {
     $("#notice").hidden = !state.error;
@@ -576,8 +576,8 @@ function filteredSessionEvents() {
   const internalTypeSelected = internalSessionCategories.includes(filters.type);
   return state.events.map((record, index) => ({ record, index })).filter(({ record }) => {
     const event = record.event || {};
-    const type = sessionDisplayEventType(event);
-    if (!filters.showInternal && !internalTypeSelected && isInternalSessionEvent(event)) return false;
+    const type = sessionDisplayEventType(record);
+    if (!filters.showInternal && !internalTypeSelected && record.internal) return false;
     if (filters.type && type !== filters.type) return false;
     if (filters.severity && String(event.severity || "info").toLowerCase() !== filters.severity) return false;
     if (filters.destructive && !isDestructiveSessionEvent(record)) return false;
@@ -592,11 +592,12 @@ function filteredSessionEvents() {
 function sessionEventRowHTML(record, index) {
   const event = record.event || {};
   const usage = event.gen_ai?.usage || {};
-  const type = sessionDisplayEventType(event);
+  const type = sessionDisplayEventType(record);
   const action = event.event?.action || "event";
   const eventID = event.event?.id || record.id || "";
   const value = sessionEventValue(event);
   const actionDetail = event.tool?.name || event.mcp?.tool || event.model || event.harness?.name || "";
+  const paths = reportedPaths(record);
   return `
     <tr>
       <td class="mono session-event-id" title="${escapeHTML(eventID)}">${escapeHTML(shortEventID(eventID))}</td>
@@ -606,6 +607,7 @@ function sessionEventRowHTML(record, index) {
       <td class="session-event-action">
         <strong>${escapeHTML(sessionActionLabel(event))}</strong>
         ${actionDetail ? `<span>${escapeHTML(actionDetail)}</span>` : ""}
+        ${paths.length > 1 ? paths.map((path) => `<span class="capture-method-badge">${escapeHTML(path)}</span>`).join("") : ""}
       </td>
       <td class="session-event-value">
         <span>${escapeHTML(truncateMiddle(value, 180) || "-")}</span>
@@ -620,24 +622,19 @@ function sessionEventRowHTML(record, index) {
   `;
 }
 
-function sessionDisplayEventType(event) {
-  const category = String(event.event?.category || "").toLowerCase();
+function sessionDisplayEventType(record) {
+  const category = String(record.event?.event?.category || "").toLowerCase();
   if (category) return category;
-  return sessionEventCategory(event);
+  return sessionEventCategory(record);
 }
 
-function isInternalSessionEvent(event) {
-  const category = sessionDisplayEventType(event);
-  const action = String(event.event?.action || "").toLowerCase();
-  return internalSessionCategories.includes(category)
-    || ["inventory.", "validation.", "metric.", "endpoint.", "telemetry."].some((prefix) => action.startsWith(prefix));
-}
-
+// isDestructiveSessionEvent reads what the server decided of the event (needs_review: high
+// severity, a denial or block, a failed call), and adds the destructive command shapes a reader
+// filters for.
 function isDestructiveSessionEvent(record) {
   const event = record.event || {};
   const text = JSON.stringify(record.raw_event || event).toLowerCase();
-  if (event.severity === "high" || event.severity === "critical") return true;
-  if (["approval.denied", "policy.blocked", "tool.failed"].includes(event.event?.action)) return true;
+  if (record.needs_review) return true;
   return /\b(rm\s+-rf|git\s+reset\s+--hard|git\s+clean\s+-f|drop\s+(table|database)|truncate\s+table|delete\s+from)\b/.test(text);
 }
 
@@ -782,67 +779,38 @@ const inventoryViewLabels = {
   hooks: "Hooks",
 };
 
+// Runtime logos by canonical harness name: every runtime the API names (events, sessions,
+// detection, inventory and hook rows) is named the registry's one way.
 const inventoryRuntimeLogos = {
-  antigravity: "/runtime-logos/antigravity.png",
   antigravity_cli: "/runtime-logos/antigravity.png",
   chatgpt_desktop: "/runtime-logos/chatgpt.svg",
   chatgpt_web: "/runtime-logos/chatgpt.svg",
-  claude: "/runtime-logos/claude-code.png",
   claude_code: "/runtime-logos/claude-code.png",
   claude_cowork: "/runtime-logos/claude-code.png",
   claude_web: "/runtime-logos/claude-code.png",
   claude_desktop: "/runtime-logos/claude-code.png",
   cline: "/runtime-logos/cline.png",
-  cline_cli: "/runtime-logos/cline.png",
-  codex: "/runtime-logos/codex.png",
   codex_cli: "/runtime-logos/codex.png",
   codex_desktop: "/runtime-logos/codex.png",
-  copilot: "/runtime-logos/github-copilot.png",
   copilot_cli: "/runtime-logos/github-copilot.png",
-  github_copilot: "/runtime-logos/github-copilot.png",
-  github_copilot_cli: "/runtime-logos/github-copilot.png",
   cursor: "/runtime-logos/cursor.png",
-  devin: "/runtime-logos/devin.png",
   "devin-cli": "/runtime-logos/devin.png",
-  devin_cli: "/runtime-logos/devin.png",
   "devin-desktop": "/runtime-logos/devin.png",
-  devin_desktop: "/runtime-logos/devin.png",
+  devin_cloud: "/runtime-logos/devin.png",
   factory: "/runtime-logos/factory.png",
-  factory_droid: "/runtime-logos/factory.png",
+  granola: "/runtime-logos/granola.png",
   grok: "/runtime-logos/grok-build.png",
-  grok_build: "/runtime-logos/grok-build.png",
-  "grok-build": "/runtime-logos/grok-build.png",
   hermes: "/runtime-logos/hermes-agent.png",
-  hermes_agent: "/runtime-logos/hermes-agent.png",
   kiro: "/runtime-logos/kiro.png",
-  kiro_cli: "/runtime-logos/kiro.png",
-  muse: "/runtime-logos/muse-code.png",
   muse_code: "/runtime-logos/muse-code.png",
-  "muse-code": "/runtime-logos/muse-code.png",
-  muse_cli: "/runtime-logos/muse-code.png",
   omp: "/runtime-logos/omp.png",
-  omp_cli: "/runtime-logos/omp.png",
-  "oh-my-pi": "/runtime-logos/omp.png",
-  oh_my_pi: "/runtime-logos/omp.png",
-  openclaw: "/runtime-logos/openclaw.png",
   openclaw_gateway: "/runtime-logos/openclaw.png",
   opencode: "/runtime-logos/opencode.png",
-  open_code: "/runtime-logos/opencode.png",
   openhands: "/runtime-logos/openhands.png",
-  open_hands: "/runtime-logos/openhands.png",
-  "open-hands": "/runtime-logos/openhands.png",
-  pi: "/runtime-logos/pi-agent.png",
   pi_cli: "/runtime-logos/pi-agent.png",
-  pi_agent: "/runtime-logos/pi-agent.png",
-  prime: "/runtime-logos/prime-agent.png",
   prime_agent: "/runtime-logos/prime-agent.png",
-  qwen: "/runtime-logos/qwen-code.png",
   qwen_code: "/runtime-logos/qwen-code.png",
-  qwen_cli: "/runtime-logos/qwen-code.png",
   vercel_fx: "/runtime-logos/vercel-fx.png",
-  fx: "/runtime-logos/vercel-fx.png",
-  fx_cli: "/runtime-logos/vercel-fx.png",
-  vscode: "/runtime-logos/visual-studio-code.png",
   vscode_copilot: "/runtime-logos/visual-studio-code.png",
 };
 
@@ -931,13 +899,13 @@ function renderInventoryFilterOptions(ctx) {
   }
   if (runtimeSelect) {
     const rows = inventoryRowsForView(state.inventoryView, ctx);
-    const runtimes = uniqueSorted(rows.map(inventoryRuntimeValue).filter(Boolean), runtimeLabel);
+    const runtimes = uniqueSorted(rows.map(inventoryRuntimeValue).filter(Boolean), harnessLabel);
     if (state.inventoryRuntime && !runtimes.includes(state.inventoryRuntime)) {
       state.inventoryRuntime = "";
       updateInventoryURL();
     }
     runtimeSelect.innerHTML = `<option value="">All runtimes</option>` + runtimes
-      .map((value) => `<option value="${escapeHTML(value)}"${state.inventoryRuntime === value ? " selected" : ""}>${escapeHTML(runtimeLabel(value))}</option>`)
+      .map((value) => `<option value="${escapeHTML(value)}"${state.inventoryRuntime === value ? " selected" : ""}>${escapeHTML(harnessLabel(value))}</option>`)
       .join("");
   }
 }
@@ -1078,7 +1046,7 @@ function inventoryTableForView(view, ctx) {
 
 function inventoryRuntimeCell(value) {
   if (!value) return `<span class="muted">-</span>`;
-  const label = runtimeLabel(value);
+  const label = harnessLabel(value);
   const initials = harnessInitials(value);
   const logo = inventoryRuntimeLogos[String(value).toLowerCase()];
   return `
@@ -1092,7 +1060,7 @@ function inventoryRuntimeCell(value) {
 }
 
 function harnessInitials(value) {
-  const label = runtimeLabel(value);
+  const label = harnessLabel(value);
   const words = label.split(/\s+/).filter(Boolean);
   if (!words.length) return "?";
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
@@ -1150,7 +1118,7 @@ function inventoryRowMatchesFilters(row) {
 function inventorySearchText(row) {
   return [
     inventoryRuntimeValue(row),
-    runtimeLabel(inventoryRuntimeValue(row)),
+    harnessLabel(inventoryRuntimeValue(row)),
     inventoryIdentity().user,
     inventoryIdentity().device,
     inventoryScopeValue(row),
@@ -1174,7 +1142,7 @@ function inventorySearchText(row) {
 }
 
 function compareInventoryRows(a, b) {
-  return runtimeLabel(inventoryRuntimeValue(a)).localeCompare(runtimeLabel(inventoryRuntimeValue(b)), undefined, { numeric: true, sensitivity: "base" })
+  return harnessLabel(inventoryRuntimeValue(a)).localeCompare(harnessLabel(inventoryRuntimeValue(b)), undefined, { numeric: true, sensitivity: "base" })
     || (inventoryScopeValue(a) || "").localeCompare(inventoryScopeValue(b) || "", undefined, { numeric: true, sensitivity: "base" })
     || inventorySearchText(a).localeCompare(inventorySearchText(b), undefined, { numeric: true, sensitivity: "base" });
 }
@@ -1252,7 +1220,7 @@ function renderInventoryConfigs(configs) {
   tbody.innerHTML = rows
     .map((config) => `
       <tr class="${config.exists ? "" : "row-absent"}">
-        <td>${escapeHTML(runtimeLabel(config.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(config.runtime))}</td>
         <td>${badge(config.scope || "unknown", "badge-muted")}</td>
         <td>${escapeHTML(configKindLabel(config.config_kind))}</td>
         <td>${parserBadge(config)}</td>
@@ -1277,7 +1245,7 @@ function renderInventoryMCP(servers, configs = []) {
   tbody.innerHTML = servers
     .map((server) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(server.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(server.runtime))}</td>
         <td>${escapeHTML(server.server_name || server.server_name_hash || "")}</td>
         <td>${badge(server.source_scope || "unknown", "badge-muted")}</td>
         <td>${badge(server.transport || "unknown", "badge-muted")}</td>
@@ -1302,7 +1270,7 @@ function renderInventorySkills(skills) {
   tbody.innerHTML = skills
     .map((skill) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(skill.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(skill.runtime))}</td>
         <td>${escapeHTML(skill.skill_name || skill.skill_name_hash || "")}</td>
         <td>${badge(skill.source_scope || "unknown", "badge-muted")}</td>
         <td>${parserBadge(skill)}</td>
@@ -1319,6 +1287,7 @@ function renderInventoryHooks(hooks, configs = []) {
   if (!tbody) return;
   const rows = hooks?.length ? hooks : configs.map((config) => ({
     target: config.runtime,
+    runtime: config.runtime,
     status: config.exists ? "configured" : "not_installed",
     installed: config.exists,
     path: config.path,
@@ -1334,7 +1303,7 @@ function renderInventoryHooks(hooks, configs = []) {
       const config = configByPath.get(hook.path) || {};
       return `
         <tr class="${hook.installed ? "" : "row-absent"}">
-          <td>${escapeHTML(runtimeLabel(hook.target))}</td>
+          <td>${escapeHTML(harnessLabel(hook.runtime))}</td>
           <td>${config.scope ? badge(config.scope, "badge-muted") : `<span class="muted">-</span>`}</td>
           <td>${hookStatusBadge(hook)}</td>
           <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1384,7 +1353,7 @@ function renderHookTargets(hooks, configs = []) {
       const config = configByPath.get(hook.path) || {};
       return `
         <tr class="${hook.installed ? "" : "row-absent"}">
-          <td>${escapeHTML(runtimeLabel(hook.target))}</td>
+          <td>${escapeHTML(harnessLabel(hook.runtime))}</td>
           <td>${hookStatusBadge(hook)}</td>
           <td>${config.scope ? badge(config.scope, "badge-muted") : `<span class="muted">-</span>`}</td>
           <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1407,7 +1376,7 @@ function renderHookManifests(hookConfigs) {
   tbody.innerHTML = hookConfigs
     .map((config) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(config.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(config.runtime))}</td>
         <td>${badge(config.scope || "unknown", "badge-muted")}</td>
         <td>${parserBadge(config)}</td>
         <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1497,33 +1466,6 @@ function configsByPath(configs) {
     }
   }
   return values;
-}
-
-function runtimeLabel(value) {
-  const labels = {
-    claude_code: "Claude Code",
-    codex_cli: "Codex CLI",
-    codex_desktop: "Codex Desktop",
-    cursor: "Cursor",
-    gemini_cli: "Gemini CLI",
-    antigravity: "Antigravity CLI",
-    antigravity_cli: "Antigravity CLI",
-    vscode: "VS Code",
-    factory: "Factory Droid",
-    copilot_cli: "GitHub Copilot CLI",
-    opencode: "opencode",
-    hermes: "Hermes Agent",
-    goose: "goose",
-    kiro: "Kiro",
-    "devin-cli": "Devin CLI",
-    "devin-desktop": "Devin Desktop",
-    grok: "Grok",
-    qwen: "Qwen Code",
-    qwen_code: "Qwen Code",
-    vercel_fx: "fx (Vercel Labs)",
-    agent_skills: "Agent Skills",
-  };
-  return labels[value] || harnessLabel(value);
 }
 
 function configKindLabel(kind) {
@@ -1661,25 +1603,18 @@ function renderLoading() {
   if ($("#events")) $("#events").innerHTML = `<tr><td colspan="${columns}">Loading ${isSessionsPage ? "sessions" : "events"}...</td></tr>`;
 }
 
-function harnessCell(event) {
-  const harness = event.harness || {};
-  if (!harness.name) return "";
-  const label = harnessLabel(harness.name);
-  const logo = inventoryRuntimeLogos[String(harness.name).toLowerCase()];
+function sessionHarnessCell(session) {
+  if (!session.harness) return "";
+  const label = harnessLabel(session.harness);
+  const logo = inventoryRuntimeLogos[String(session.harness).toLowerCase()];
   return `
     <span class="session-harness-cell">
       <span class="session-harness-logo">
-        ${logo ? `<img src="${escapeHTML(logo)}" alt="${escapeHTML(label)} logo" loading="lazy" />` : escapeHTML(harnessInitials(harness.name))}
+        ${logo ? `<img src="${escapeHTML(logo)}" alt="${escapeHTML(label)} logo" loading="lazy" />` : escapeHTML(harnessInitials(session.harness))}
       </span>
       <span class="session-harness-name">${escapeHTML(label)}</span>
-      ${harness.collection_method ? `<span class="capture-method-badge">${escapeHTML(captureMethodLabel(harness.collection_method))}</span>` : ""}
     </span>
   `;
-}
-
-function sessionHarnessCell(session) {
-  if (!session.harness) return "";
-  return harnessCell({ harness: { name: session.harness } });
 }
 
 function captureMethodLabel(value) {
@@ -1759,6 +1694,7 @@ function primaryArtifact(event) {
 function detailSummary(record) {
   const event = record.event || {};
   const info = event.event || {};
+  const reports = record.phase?.reports || [];
   const rows = [
     ["Action", signalAction(record)],
     ["Category", info.category],
@@ -1773,6 +1709,8 @@ function detailSummary(record) {
     ["Approval", event.approval ? [event.approval.decision, event.approval.reason].filter(Boolean).join(": ") : ""],
     ["Policy", event.policy ? [event.policy.decision, event.policy.name, event.policy.reason].filter(Boolean).join(": ") : ""],
     ["Content", event.content ? `${event.content.retention}${event.content.redacted ? ", redacted" : ""}${event.content.truncated ? ", truncated" : ""}` : ""],
+    ["Outcome", record.phase?.outcome],
+    ["Reported by", reports.length > 1 ? reports.map((report) => `${captureMethodLabel(report.collection_method || "unknown")} (${report.id})`).join(", ") : ""],
   ].filter(([, value]) => value);
   return rows
     .map(([label, value]) => {
@@ -1819,20 +1757,32 @@ function renderSessionOverview(detail) {
   }
   $("#session-badges").innerHTML = badges.join("");
 
-  renderSessionMetadata(session, events);
+  renderSessionMetadata(session, records, detail.token_usage);
   renderSessionActivity(session, records);
   bindSessionOverviewActions(session.id || "");
 }
 
-function renderSessionMetadata(session, events) {
+// reportedPaths are the capture paths that reported a row: every report of its phase, or the
+// row's own path for a record that names none.
+function reportedPaths(record) {
+  const reports = record.phase?.reports || [];
+  const methods = reports.length ? reports.map((report) => report.collection_method) : [record.event?.harness?.collection_method];
+  return uniqueValues(methods).map(captureMethodLabel);
+}
+
+function renderSessionMetadata(session, records, tokenUsage) {
+  const events = records.map((record) => record.event || {});
   const userName = firstNonEmpty(events.map((event) => event.user?.name)) || "Local user";
   const device = firstNonEmpty(events.map((event) => event.endpoint?.hostname))
     || firstNonEmpty(events.map((event) => event.endpoint?.os))
     || "Local endpoint";
   const harness = session.harness || firstNonEmpty(events.map((event) => event.harness?.name)) || "-";
-  const methods = uniqueValues(events.map((event) => event.harness?.collection_method)).map(captureMethodLabel);
+  const methods = uniqueValues(records.flatMap(reportedPaths));
   const models = uniqueValues(events.map((event) => event.model));
-  const usage = sessionUsage(events);
+  // The session's usage as the token report counts it, over every capture path's report: a sum of
+  // the rows' own usage would count a turn two paths reported twice.
+  const totals = tokenUsage?.totals || {};
+  const usage = { tokens: usageTotal(totals), cost: Number(totals.cost_usd || 0) };
   const rows = [
     {
       label: "User",
@@ -1874,7 +1824,7 @@ function renderSessionActivity(session, records) {
     ["other", "Other", "#cbd5e1"],
   ];
   const counts = Object.fromEntries(categoryConfig.map(([key]) => [key, 0]));
-  for (const record of records) counts[sessionEventCategory(record.event || {})]++;
+  for (const record of records) counts[sessionEventCategory(record)]++;
   const duration = durationLabel(session.first_event_at, session.last_event_at);
   setText("#session-activity-summary", `${duration} session · ${records.length} events · peak ${peakEventsPerBucket(records)} per interval`);
   $("#session-activity-legend").innerHTML = categoryConfig
@@ -1986,7 +1936,7 @@ function sessionActivityBuckets(records, bucketCount) {
   for (const record of records) {
     const timestamp = new Date(record.event?.timestamp || 0).getTime();
     const index = Number.isFinite(timestamp) ? Math.min(bucketCount - 1, Math.floor(((timestamp - start) / span) * bucketCount)) : 0;
-    const category = sessionEventCategory(record.event || {});
+    const category = sessionEventCategory(record);
     buckets[index].total++;
     buckets[index].counts[category]++;
   }
@@ -1997,31 +1947,12 @@ function peakEventsPerBucket(records) {
   return Math.max(0, ...sessionActivityBuckets(records, 24).map((bucket) => bucket.total));
 }
 
-function sessionEventCategory(event) {
-  const category = event.event?.category;
-  if (["tool", "command", "file", "prompt", "approval", "mcp"].includes(category)) return category;
-  if (event.command) return "command";
-  if (event.file) return "file";
-  if (event.mcp) return "mcp";
-  if (event.approval || event.policy) return "approval";
-  if (event.prompt?.text) return "prompt";
-  if (event.tool) return "tool";
-  return "other";
-}
+// The chart's bucket for an event, from its kind as the server decided it (EventKind, the same kind
+// the session's counts come from): the page classifies no event itself.
+const sessionKindBuckets = { user_message: "prompt", tool: "tool", command: "command", file: "file", mcp: "mcp", approval: "approval" };
 
-function sessionUsage(events) {
-  let tokens = 0;
-  let cost = 0;
-  for (const event of events) {
-    const usage = event.gen_ai?.usage || {};
-    tokens += Number(usage.input_tokens || 0)
-      + Number(usage.output_tokens || 0)
-      + Number(usage.cache_read?.input_tokens || 0)
-      + Number(usage.cache_creation?.input_tokens || 0)
-      + Number(usage.reasoning?.output_tokens || 0);
-    cost += Number(usage.cost_usd || 0);
-  }
-  return { tokens, cost };
+function sessionEventCategory(record) {
+  return sessionKindBuckets[record.kind] || "other";
 }
 
 function firstNonEmpty(values) {
@@ -2132,7 +2063,7 @@ function renderHarnessSelect(values) {
   if (!select) return;
   const current = select.value;
   const options = [
-    `<option value="">All agent harnesses</option>`,
+    `<option value="">All agent harnesses & AI apps</option>`,
     ...values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(harnessLabel(item.name))} (${escapeHTML(item.count)})</option>`),
   ];
   select.innerHTML = options.join("");
@@ -2178,26 +2109,49 @@ function renderDatalist(id, values) {
   list.innerHTML = values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(item.count)} events</option>`).join("");
 }
 
+// Labels for names the API reports beside runtimes that are no runtime: Beacon's own CLI, and the
+// shared .agents skills directory every skill-reading runtime loads.
+const nonRuntimeLabels = {
+  cli: "Beacon CLI",
+  agent_skills: "Agent Skills",
+};
+
+// harnessLabel is what a person is shown for a runtime: its display name in the registry the
+// server serves (status.harness_names), by canonical name. A name the registry does not know is
+// shown as written.
 function harnessLabel(value) {
-  const labels = {
-    chatgpt_web: "ChatGPT Web",
-    cline: "Cline",
-    cursor: "Cursor",
-    claude_code: "Claude Code",
-    claude_web: "Claude Web",
-    claude_desktop: "Claude Desktop",
-    chatgpt_desktop: "ChatGPT Desktop",
-    codex_cli: "Codex CLI",
-    codex_desktop: "Codex Desktop",
-    copilot_cli: "GitHub Copilot CLI",
-    grok: "Grok Build",
-    goose: "goose",
-    kiro: "Kiro",
-    qwen_code: "Qwen Code",
-    vercel_fx: "fx (Vercel Labs)",
-    cli: "Beacon CLI",
+  return state.status?.harness_names?.[value] || nonRuntimeLabels[value] || value;
+}
+
+// harnessViews names the session view each harness gets on the session page: "chat" for chat apps,
+// "meeting" for apps that answer questions about a meeting, and the default, "coding", for agents,
+// which keep the full session page. A new app picks its view here.
+const harnessViews = {
+  claude_desktop: "chat",
+  claude_web: "chat",
+  chatgpt_desktop: "chat",
+  chatgpt_web: "chat",
+  gemini_web: "chat",
+  perplexity_web: "chat",
+  granola: "meeting",
+};
+
+function harnessView(value) {
+  return harnessViews[String(value || "").toLowerCase()] || "coding";
+}
+
+// harnessAppName is what a conversation calls the app's side of it.
+function harnessAppName(value) {
+  const names = {
+    claude_desktop: "Claude",
+    claude_web: "Claude",
+    chatgpt_desktop: "ChatGPT",
+    chatgpt_web: "ChatGPT",
+    gemini_web: "Gemini",
+    perplexity_web: "Perplexity",
+    granola: "Granola",
   };
-  return labels[value] || value;
+  return names[String(value || "").toLowerCase()] || harnessLabel(value) || "Assistant";
 }
 
 function renderFacets() {
@@ -2223,9 +2177,9 @@ function renderFacets() {
 function attentionItems() {
   const items = [
     { name: "Needs review", count: state.summary?.needs_review_events || 0, filters: { review: "true" } },
-    { name: "Denied approvals", count: state.summary?.denied_approval_events || 0, filters: { action: "approval.denied" } },
+    { name: "Denied approvals", count: state.summary?.denied_approval_events || 0, filters: { outcome: "denied" } },
     { name: "Blocked policies", count: state.summary?.policy_blocked_events || 0, filters: { action: "policy.blocked" } },
-    { name: "Failed tools", count: state.summary?.failed_tool_events || 0, filters: { action: "tool.failed" } },
+    { name: "Failed tools", count: state.summary?.failed_tool_events || 0, filters: { outcome: "failed" } },
     { name: "High or critical severity", count: (state.summary?.high_severity_events || 0) + (state.summary?.critical_severity_events || 0), filters: { review: "true" } },
   ];
   return items.filter((item) => item.count > 0);
@@ -2493,6 +2447,7 @@ function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   setText("#log-path", state.status?.log_path || "Runtime log unavailable");
   setText("#token-meta", `${report.events_with_usage} of ${report.total_events} events carry usage`);
   renderTokenCards(report.totals || {}, report.pricing);
+  renderTokenInsights(report.insights || [], report.insight_coverage || []);
   renderTokenThroughput(report.series || [], range);
   renderTokenSplit(report.totals || {});
   renderTokenBreakdowns(report);
@@ -2506,11 +2461,38 @@ function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   renderSessionDetail(report.session_detail, session);
 }
 
+function renderTokenInsights(insights, coverage) {
+  const panel = $("#token-insights");
+  if (!panel) return;
+  const notes = coverage.filter((rule) => rule.detail).map((rule) =>
+    `<p class="muted"><strong>${escapeHTML(rule.title)}:</strong> ${escapeHTML(rule.detail)}</p>`
+  );
+  if (!insights.length && !notes.length) {
+    panel.textContent = "No findings from the available cache and context telemetry in this window.";
+    return;
+  }
+  const cards = insights.map((item) => {
+    const sessions = item.sessions || [];
+    const links = sessions.slice(0, 5).map((session) => {
+      const params = new URLSearchParams(window.location.search);
+      params.set("session", session);
+      return `<a href="?${escapeHTML(params.toString())}">${escapeHTML(formatSessionID(session))}</a>`;
+    });
+    return `<article class="card">
+      <h3>${escapeHTML(item.title)} <span class="muted">${escapeHTML(item.harness)}</span></h3>
+      <p>${escapeHTML(item.detail)}</p>
+      <p>${escapeHTML(item.recommendation)}</p>
+      ${typeof item.impact_usd === "number" ? `<p class="muted">Estimated savings: $${escapeHTML(item.impact_usd.toFixed(6))}. ${escapeHTML(item.impact_assumption)}</p>` : ""}
+      ${links.length ? `<p>Sessions: ${links.join(", ")}${sessions.length > links.length ? ` and ${sessions.length - links.length} more` : ""}</p>` : ""}
+    </article>`;
+  });
+  panel.innerHTML = [...cards, ...notes].join("");
+}
+
+// The server writes every usage object's total (total_tokens: input, output, cache reads and
+// writes, each once), so every view shows the one total the CLI prints.
 function usageTotal(usage = {}) {
-  return (usage.input_tokens || 0) +
-    (usage.output_tokens || 0) +
-    (usage.cache_read_input_tokens || 0) +
-    (usage.cache_creation_input_tokens || 0);
+  return usage.total_tokens || 0;
 }
 
 // The estimate is labeled wherever it appears: it is a list price from the embedded catalog
@@ -2943,8 +2925,12 @@ async function loadFindings() {
 }
 
 // A finding is the rule's match over its ordered supporting events, not its
-// current row number. Legacy events without IDs use their complete JSON value.
+// current row number: its id, which names that match across scans while its
+// evidence gains what a late capture path reported, or, for a finding from a
+// Beacon that named none, its evidence IDs. Legacy events without IDs use their
+// complete JSON value.
 function findingExpansionKey(finding) {
+  if (finding.id) return JSON.stringify(["finding", finding.id]);
   if (!finding.events?.length) return null;
   const evidence = finding.events.map((event) => event.event?.id
     ? ["id", event.event.id]
@@ -3231,6 +3217,41 @@ function setupNavCollapse() {
   });
 }
 
+const themeStorageKey = "beacon.dashboard.theme";
+const themeIcons = {
+  light: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`,
+  dark: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+};
+
+// The theme follows the system until the person picks one; styles.css reads
+// data-theme through color-scheme and light-dark(). theme.js applies a saved
+// choice in <head>, before first paint.
+function setupThemeToggle() {
+  const root = document.documentElement;
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  const nav = $(".nav-toggle");
+  if (!nav) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "theme-toggle";
+  nav.append(button);
+
+  const isDark = () => (root.dataset.theme || (system.matches ? "dark" : "light")) === "dark";
+  const render = () => {
+    const next = isDark() ? "light" : "dark";
+    button.innerHTML = themeIcons[next];
+    button.setAttribute("aria-label", `Switch to ${next} theme`);
+    button.title = `Switch to ${next} theme`;
+  };
+  render();
+  system.addEventListener("change", render);
+  button.addEventListener("click", () => {
+    root.dataset.theme = isDark() ? "light" : "dark";
+    localStorage.setItem(themeStorageKey, root.dataset.theme);
+    render();
+  });
+}
+
 async function loadMemory() {
   if (!isMemoryPage) return;
   state.loading = true;
@@ -3275,9 +3296,16 @@ function renderMemory() {
   renderMemoryTable("#memory-approved", data.memories || [], (item) => [
     item.id || "",
     item.kind || "",
+    memoryReviewMarker(item.review),
     item.title || "",
     item.applicability || "",
   ]);
+}
+
+function memoryReviewMarker(review) {
+  if (!review || review.status !== "needs_review") return "";
+  const missing = (review.missing_paths || []).join(", ");
+  return { text: "needs_review", className: "badge badge-warn", title: missing ? `Missing from the Git tree: ${missing}` : "" };
 }
 
 function renderMemoryTable(selector, items, rowFn) {
@@ -3298,7 +3326,15 @@ function renderMemoryTable(selector, items, rowFn) {
     const row = document.createElement("tr");
     for (const value of rowFn(item)) {
       const cell = document.createElement("td");
-      cell.textContent = value;
+      if (value && typeof value === "object") {
+        const marker = document.createElement("span");
+        marker.textContent = value.text || "";
+        marker.className = value.className || "";
+        if (value.title) marker.title = value.title;
+        cell.append(marker);
+      } else {
+        cell.textContent = value;
+      }
       row.append(cell);
     }
     tbody.append(row);
@@ -3312,6 +3348,7 @@ function formatScore(value) {
 
 decorateDashboardNav();
 setupNavCollapse();
+setupThemeToggle();
 
 $("#min-severity")?.addEventListener("change", (event) => {
   const params = new URLSearchParams(window.location.search);
@@ -3365,7 +3402,38 @@ const lensHost = {
   added: [],
   active: "",
   mount: null,
+  // native is the session view the session's app gets (harnessView: "chat" or "meeting"), shown as
+  // the first tab, or "" for a coding agent, which keeps the full session page.
+  native: "",
+  // conversationKey is the conversation on screen, so a refresh that changed nothing leaves it.
+  conversationKey: "",
 };
+
+// nativeViewTab is the tab id of the conversation or meeting view. A lens id is a file name, so it
+// cannot start with "@".
+const nativeViewTab = "@view";
+
+// lensFromLocation is the tab the URL names: a lens, the full session ("view=events" when the app
+// has a view of its own), or the app's own view.
+function lensFromLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const id = (params.get("lens") || "").trim();
+  if (lensByID(id)) return id;
+  if (lensHost.native && params.get("view") !== "events") return nativeViewTab;
+  return "";
+}
+
+// adoptNativeView gives the session its app's view once the session says which app it is.
+function adoptNativeView(harness) {
+  const view = harnessView(harness);
+  const native = view === "coding" ? "" : view;
+  if (native === lensHost.native) {
+    if (native) updateAllEventsTab();
+    return;
+  }
+  lensHost.native = native;
+  if ($("#lens-tabs")) selectLens(lensFromLocation(), { history: false });
+}
 
 function readAddedLenses() {
   try {
@@ -3417,12 +3485,25 @@ async function initLensTabs() {
     if (event.key === "Escape") toggleLensMenu(false);
   });
   window.addEventListener("popstate", () => {
-    const id = new URLSearchParams(window.location.search).get("lens") || "";
-    selectLens(lensByID(id) ? id : "", { history: false });
+    selectLens(lensFromLocation(), { history: false });
   });
 
   renderLensTabs();
-  selectLens(lensByID(wanted) ? wanted : "", { history: false });
+  selectLens(lensFromLocation(), { history: false });
+}
+
+// allEventsLabel is the full session's tab when the app has a view of its own.
+function allEventsLabel() {
+  const count = state.sessionDetail?.session?.event_count;
+  return count ? `All events (${count})` : "All events";
+}
+
+// updateAllEventsTab keeps the event count in the All events tab current without rebuilding the
+// tabs, which would take the focus from a keyboard user and close an open lens menu on every poll.
+function updateAllEventsTab() {
+  const label = $('#lens-tabs [data-lens=""] span');
+  const text = allEventsLabel();
+  if (label && label.textContent !== text) label.textContent = text;
 }
 
 function renderLensTabs() {
@@ -3445,7 +3526,12 @@ function renderLensTabs() {
     button.append(label);
     return button;
   };
-  tabs.append(tab("", "Full session"));
+  if (lensHost.native) {
+    tabs.append(tab(nativeViewTab, lensHost.native === "meeting" ? "Meeting" : "Conversation"));
+    tabs.append(tab("", allEventsLabel()));
+  } else {
+    tabs.append(tab("", "Full session"));
+  }
   for (const id of lensHost.added) {
     const lens = lensByID(id);
     const button = tab(id, lens.title);
@@ -3520,7 +3606,9 @@ function removeLens(id) {
 }
 
 function selectLens(id, { history = true } = {}) {
-  if (id && !lensHost.added.includes(id)) {
+  if (id === nativeViewTab && !lensHost.native) id = "";
+  const native = id === nativeViewTab;
+  if (id && !native && !lensHost.added.includes(id)) {
     // Reached through history after its tab was removed: show the tab again with the lens.
     lensHost.added.push(id);
     writeAddedLenses(lensHost.added);
@@ -3528,16 +3616,20 @@ function selectLens(id, { history = true } = {}) {
   lensHost.active = id;
   if (history) {
     const params = new URLSearchParams(window.location.search);
-    if (id) params.set("lens", id);
-    else params.delete("lens");
+    params.delete("lens");
+    params.delete("view");
+    if (id && !native) params.set("lens", id);
+    else if (!id && lensHost.native) params.set("view", "events");
     window.history.pushState(null, "", `${window.location.pathname}?${params}`);
   }
   if (id) $("#lens-notice").hidden = true;
-  $("#session-detail-view").dataset.view = id ? "lens" : "full";
-  $("#lens-view").hidden = !id;
+  $("#session-detail-view").dataset.view = native ? "conversation" : id ? "lens" : "full";
+  $("#lens-view").hidden = !id || native;
+  $("#conversation-view").hidden = !native;
   renderLensTabs();
-  if (id) mountLens(lensByID(id));
+  if (id && !native) mountLens(lensByID(id));
   else unmountLens();
+  if (native) loadConversation().catch(console.error);
 }
 
 function lensData(mount) {
@@ -3583,6 +3675,9 @@ function mountLens(lens) {
     selectLens("", { history: false });
     const params = new URLSearchParams(window.location.search);
     params.delete("lens");
+    // With an app view the full session is All events, which the URL names, or a reload or
+    // back/forward would open the app view instead of what is on screen.
+    if (lensHost.native) params.set("view", "events");
     window.history.replaceState(null, "", `${window.location.pathname}?${params}`);
     notice.textContent = `The ${lens.title} lens could not be shown (${reason}). Showing the full session instead.`;
     notice.hidden = false;
@@ -3645,6 +3740,593 @@ function mountLens(lens) {
     frame.contentWindow.postMessage({ type: "beacon.lens.connect", version: 1 }, "*", [channel.port2]);
   });
   $("#lens-frame-slot").append(frame);
+}
+
+// The conversation and meeting views. Both render the messages /api/session-conversation derives
+// with asymptoteobserve.TraceMessages, the derivation beacon.sh's shared trace page renders.
+
+async function loadConversation() {
+  const view = $("#conversation-view");
+  if (!view || !lensHost.session) return;
+  if (!lensHost.conversationKey) view.innerHTML = conversationLoadingHTML();
+  let data;
+  try {
+    data = await getJSON(`/api/session-conversation?session=${encodeURIComponent(lensHost.session)}`);
+  } catch (err) {
+    if (!lensHost.conversationKey) {
+      view.innerHTML = `
+        <div class="convo-error">
+          ${convoIcon("x")}
+          <div><strong>The conversation could not be loaded</strong><span>${escapeHTML(err.message)}</span></div>
+        </div>`;
+    }
+    return;
+  }
+  if (lensHost.active !== nativeViewTab) return;
+  const key = JSON.stringify(data);
+  if (key === lensHost.conversationKey) return;
+  lensHost.conversationKey = key;
+  view.innerHTML = lensHost.native === "meeting" ? meetingViewHTML(data) : chatViewHTML(data);
+}
+
+function conversationLoadingHTML() {
+  return `
+    <div class="convo-sheet convo-loading" aria-label="Loading the conversation">
+      <div class="convo-skeleton-row convo-skeleton-user"><span class="convo-skeleton convo-skeleton-bubble"></span><span class="convo-skeleton convo-skeleton-avatar"></span></div>
+      <div class="convo-skeleton-row">
+        <span class="convo-skeleton convo-skeleton-avatar"></span>
+        <div class="convo-skeleton-lines"><span class="convo-skeleton"></span><span class="convo-skeleton"></span><span class="convo-skeleton"></span></div>
+      </div>
+    </div>`;
+}
+
+// conversationTurns groups messages into turns: a prompt and everything after it until the next.
+function conversationTurns(messages) {
+  const turns = [];
+  let turn = null;
+  for (const message of messages || []) {
+    if (message.kind === "prompt") {
+      turn = { prompt: message, replies: [] };
+      turns.push(turn);
+      continue;
+    }
+    if (!turn) {
+      turn = { prompt: null, replies: [] };
+      turns.push(turn);
+    }
+    turn.replies.push(message);
+  }
+  return turns;
+}
+
+function conversationTime(timestamp) {
+  const parsed = new Date(timestamp);
+  if (!timestamp || Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function conversationClip(text, limit) {
+  const value = String(text || "");
+  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+}
+
+function conversationPart(message) {
+  return (message.parts || [])[0]?.content || {};
+}
+
+// convoIcons are Lucide's outlines (ISC license), drawn inline so the dashboard loads nothing.
+const convoIcons = {
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  weather:
+    '<path d="M12 2v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="M20 12h2"/><path d="m19.07 4.93-1.41 1.41"/><path d="M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  wrench:
+    '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  sparkles:
+    '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
+  mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  users:
+    '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  chevron: '<path d="m9 18 6-6-6-6"/>',
+};
+
+function convoIcon(name, className = "convo-icon") {
+  return `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${convoIcons[name] || convoIcons.wrench}</svg>`;
+}
+
+// conversationHumanize turns a tool's own name into words: weather_fetch and WeatherFetch both
+// read "Weather fetch".
+function conversationHumanize(name) {
+  const words = String(name || "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+  if (words.length === 0) return "";
+  const phrase = words.join(" ");
+  return phrase[0].toUpperCase() + phrase.slice(1);
+}
+
+// conversationTitle names a connector the way its product is named: google_drive reads "Google
+// Drive", and a name already cased (GitHub) keeps its case.
+function conversationTitle(name) {
+  return String(name || "")
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+function conversationToolIcon(name, fallback) {
+  const text = String(name || "").toLowerCase();
+  if (/weather|forecast/.test(text)) return "weather";
+  if (/search|query|lookup/.test(text)) return "search";
+  if (/calendar|event|meeting/.test(text)) return "calendar";
+  if (/mail|gmail|inbox/.test(text)) return "mail";
+  if (/slack|message|chat/.test(text)) return "message";
+  if (/bash|shell|command|exec|terminal/.test(text)) return "terminal";
+  if (/file|drive|doc|read|write/.test(text)) return "file";
+  if (/fetch|browse|url|web|http/.test(text)) return "globe";
+  return fallback;
+}
+
+// conversationToolStep is how a tool call reads in a conversation: what the app did (title), the
+// tool as the side panel counts it (name), the connector it went through, and what it asked for.
+function conversationToolStep(call) {
+  const args = call.args || {};
+  const firstString = Object.values(args).find((value) => typeof value === "string") || "";
+  if (call.toolKind === "web_search") {
+    const queries = Array.isArray(args.queries) ? args.queries.filter((q) => typeof q === "string") : [];
+    const query = (typeof args.query === "string" ? args.query : "") || queries.join(" · ") || call.input || firstString;
+    return { icon: "search", title: "Searched the web", name: "Web search", detail: query, mono: false };
+  }
+  if (call.toolKind === "mcp") {
+    const match = /^mcp__(.+?)__(.+)$/.exec(call.toolName || "");
+    const tool = conversationHumanize(match ? match[2] : call.toolName) || "Connector";
+    return {
+      icon: conversationToolIcon(call.toolName, "plug"),
+      title: tool,
+      name: tool,
+      source: match ? conversationTitle(match[1]) : "",
+      detail: firstString || call.input || "",
+      mono: false,
+    };
+  }
+  if (call.command) return { icon: "terminal", title: "Ran a command", name: "Command", detail: call.command, mono: true };
+  const tool = conversationHumanize(call.toolName) || "Tool";
+  if (call.filePath) return { icon: "file", title: tool, name: tool, detail: call.filePath, mono: true };
+  const detail = call.input || (Object.keys(args).length ? JSON.stringify(args) : "");
+  return { icon: conversationToolIcon(call.toolName, "wrench"), title: tool, name: tool, detail, mono: !call.input && detail !== "" };
+}
+
+// conversationMarkdown renders the little Markdown chat apps answer in (paragraphs that keep
+// their line breaks, lists, tables, headings, bold, italics, inline and fenced code, links) from
+// escaped text, so nothing in an answer becomes markup of its own.
+function conversationMarkdown(text) {
+  const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let paragraph = [];
+  let list = null;
+  // gap is a blank line inside a list: the list goes on if the next line is another of its items,
+  // so "1." and "2." separated by a blank line stay one list.
+  let gap = false;
+  const flushParagraph = () => {
+    if (paragraph.length) out.push(`<p>${paragraph.map(conversationInline).join("<br>")}</p>`);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (list) {
+      const start = list.tag === "ol" && list.start !== 1 ? ` start="${list.start}"` : "";
+      out.push(`<${list.tag}${start}>${list.items.map((item) => `<li>${conversationInline(item)}</li>`).join("")}</${list.tag}>`);
+    }
+    list = null;
+    gap = false;
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (/^\s*```/.test(line)) {
+      flushParagraph();
+      flushList();
+      const code = [];
+      for (index++; index < lines.length && !/^\s*```/.test(lines[index]); index++) code.push(lines[index]);
+      out.push(`<pre><code>${escapeHTML(code.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      if (list) gap = true;
+      continue;
+    }
+    if (conversationTableRow(line) && conversationTableRule(lines[index + 1] || "")) {
+      flushParagraph();
+      flushList();
+      const head = conversationTableCells(line);
+      const rows = [];
+      for (index += 2; index < lines.length && conversationTableRow(lines[index]); index++) rows.push(conversationTableCells(lines[index]));
+      index--;
+      out.push(`<div class="convo-table"><table><thead><tr>${head.map((cell) => `<th>${conversationInline(cell)}</th>`).join("")}</tr></thead><tbody>${rows
+        .map((row) => `<tr>${row.map((cell) => `<td>${conversationInline(cell)}</td>`).join("")}</tr>`)
+        .join("")}</tbody></table></div>`);
+      continue;
+    }
+    const heading = /^\s{0,3}#{1,6}\s+(.*)$/.exec(line);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      out.push(`<h4>${conversationInline(heading[1])}</h4>`);
+      continue;
+    }
+    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
+    const numbered = /^\s*(\d+)[.)]\s+(.*)$/.exec(line);
+    if (bullet || numbered) {
+      flushParagraph();
+      const tag = numbered ? "ol" : "ul";
+      if (!list || list.tag !== tag) {
+        flushList();
+        list = { tag, items: [], start: numbered ? Number(numbered[1]) : 1 };
+      }
+      list.items.push(numbered ? numbered[2] : bullet[1]);
+      gap = false;
+      continue;
+    }
+    if (list && /^\s{2,}\S/.test(line)) {
+      list.items[list.items.length - 1] += ` ${line.trim()}`;
+      gap = false;
+      continue;
+    }
+    flushList();
+    paragraph.push(line.trim());
+  }
+  flushParagraph();
+  flushList();
+  return `<div class="convo-answer">${out.join("")}</div>`;
+}
+
+function conversationTableRow(line) {
+  return /^\s*\|.*\|\s*$/.test(line);
+}
+
+function conversationTableRule(line) {
+  return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line);
+}
+
+function conversationTableCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+}
+
+function conversationInline(text) {
+  const codes = [];
+  const html = escapeHTML(text)
+    .replace(/`([^`]+)`/g, (_, code) => {
+      codes.push(code);
+      return `\u0000${codes.length - 1}\u0000`;
+    })
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, href) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  return html.replace(/\u0000(\d+)\u0000/g, (_, index) => `<code>${codes[Number(index)]}</code>`);
+}
+
+function conversationByline(name, timestamp) {
+  const at = conversationTime(timestamp);
+  return `<div class="convo-byline"><strong>${escapeHTML(name)}</strong>${
+    at ? `<span aria-hidden="true">·</span><time datetime="${escapeHTML(timestamp)}">${escapeHTML(at)}</time>` : ""
+  }</div>`;
+}
+
+function conversationAppLogo(harness, className = "convo-avatar convo-app-logo") {
+  const logo = inventoryRuntimeLogos[String(harness || "").toLowerCase()];
+  return `<span class="${className}">${
+    logo
+      ? `<img src="${escapeHTML(logo)}" alt="${escapeHTML(harnessLabel(harness))} logo" loading="lazy" />`
+      : escapeHTML(harnessInitials(harness))
+  }</span>`;
+}
+
+function conversationChevron() {
+  return convoIcon("chevron", "convo-icon convo-chevron");
+}
+
+function conversationThoughtHTML(message) {
+  const first = String(message.text || "").split("\n").find((line) => line.trim()) || "";
+  return `
+    <li class="convo-step">
+      <details>
+        <summary>
+          <span class="convo-step-dot">${convoIcon("sparkles")}</span>
+          <span class="convo-step-title">Thought</span>
+          <span class="convo-step-detail convo-step-preview">${escapeHTML(first)}</span>
+          ${conversationChevron()}
+        </summary>
+        <div class="convo-step-body">${escapeHTML(message.text || "")}</div>
+      </details>
+    </li>`;
+}
+
+function conversationToolStepHTML(call, result) {
+  const step = conversationToolStep(call);
+  const failed = result?.status === "error";
+  const dot = `<span class="convo-step-dot${failed ? " convo-step-failed" : ""}">${convoIcon(failed ? "x" : step.icon)}</span>`;
+  const row = `
+    ${dot}
+    <span class="convo-step-title">${escapeHTML(step.title)}</span>
+    ${step.source ? `<span class="convo-step-source">${escapeHTML(step.source)}</span>` : ""}
+    ${step.detail ? `<span class="convo-step-detail convo-step-preview${step.mono ? " mono" : ""}">${escapeHTML(step.detail)}</span>` : ""}
+    ${failed ? `<span class="convo-step-error">Failed</span>` : ""}`;
+  if (!step.detail && !result?.output) return `<li class="convo-step"><div class="convo-step-row">${row}</div></li>`;
+  return `
+    <li class="convo-step">
+      <details>
+        <summary>${row}${conversationChevron()}</summary>
+        ${step.detail ? `<div class="convo-step-body${step.mono ? " mono" : ""}">${escapeHTML(conversationClip(step.detail, 4000))}</div>` : ""}
+        ${result?.output ? `<pre class="convo-step-output">${escapeHTML(result.output)}</pre>` : ""}
+      </details>
+    </li>`;
+}
+
+const conversationStepsShown = 4;
+
+// conversationStepsHTML is what the app did before it answered: its reasoning and the tools it
+// called, in order, on one rail.
+function conversationStepsHTML(replies) {
+  const results = {};
+  const called = new Set();
+  for (const message of replies) {
+    const content = conversationPart(message);
+    if (message.kind === "tool_result" && content.callId) results[content.callId] = content;
+    if (message.kind === "tool_call" && content.callId) called.add(content.callId);
+  }
+  const steps = replies
+    .filter((message) => {
+      if (message.kind === "thinking" || message.kind === "tool_call") return true;
+      if (message.kind !== "tool_result") return false;
+      const callId = conversationPart(message).callId;
+      return !callId || !called.has(callId);
+    })
+    .map((message) => {
+      if (message.kind === "thinking") return conversationThoughtHTML(message);
+      const content = conversationPart(message);
+      if (message.kind === "tool_call") return conversationToolStepHTML(content, results[content.callId]);
+      return conversationToolStepHTML({ toolName: content.toolName, args: {} }, content);
+    });
+  if (steps.length === 0) return "";
+  if (steps.length <= conversationStepsShown + 1) return `<ol class="convo-steps">${steps.join("")}</ol>`;
+  const hidden = steps.length - conversationStepsShown;
+  return `
+    <ol class="convo-steps">${steps.slice(0, conversationStepsShown).join("")}</ol>
+    <details class="convo-more-steps">
+      <summary>Show ${hidden} more ${hidden === 1 ? "step" : "steps"}</summary>
+      <ol class="convo-steps">${steps.slice(conversationStepsShown).join("")}</ol>
+    </details>`;
+}
+
+function conversationReplyHTML(harness, replies) {
+  const answers = replies.filter((message) => message.kind === "assistant_text");
+  const others = replies.filter((message) => !["thinking", "tool_call", "tool_result", "assistant_text"].includes(message.kind));
+  return `
+    <div class="convo-msg convo-assistant">
+      ${conversationAppLogo(harness)}
+      <div class="convo-msg-body">
+        ${conversationByline(harnessAppName(harness), replies[0]?.timestamp)}
+        ${conversationStepsHTML(replies)}
+        ${answers.length ? answers.map((message) => conversationMarkdown(message.text)).join("") : `<p class="convo-pending">No reply was recorded.</p>`}
+        ${others.map((message) => `<p class="convo-note">${escapeHTML(message.text || message.kind)}</p>`).join("")}
+      </div>
+    </div>`;
+}
+
+function conversationPromptHTML(message, person) {
+  return `
+    <div class="convo-msg convo-user">
+      <div class="convo-msg-body">
+        ${conversationByline(person, message.timestamp)}
+        <div class="convo-bubble">${escapeHTML(message.text || "")}</div>
+      </div>
+      <span class="convo-avatar convo-user-avatar" aria-hidden="true">${escapeHTML(meetingInitials(person))}</span>
+    </div>`;
+}
+
+// conversationPerson is who sent the prompts: the account the events name ("alex (501)" reads
+// "alex"), or "You" when they name none.
+function conversationPerson(data) {
+  const account = String(data.account || "").replace(/\s*\([^)]*\)\s*$/, "").trim();
+  return account || "You";
+}
+
+// conversationHeaderHTML names the session above its view: its title, the app, and how many turns.
+function conversationHeaderHTML(data, title, count) {
+  const facts = [harnessLabel(data.trace?.harness?.name), formatTime(data.trace?.started_at), count].filter(Boolean);
+  return `
+    <header class="convo-header">
+      <h2>${escapeHTML(conversationClip(title || "Untitled session", 160))}</h2>
+      <p class="muted">${escapeHTML(facts.join(" · "))}</p>
+    </header>
+  `;
+}
+
+function conversationCount(count, one, many) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function chatViewHTML(data) {
+  const harness = data.trace?.harness?.name;
+  const person = conversationPerson(data);
+  const turns = conversationTurns(data.messages);
+  const thread = turns.length
+    ? `<div class="convo-thread">${turns
+        .map(
+          (turn) => `
+            <article class="convo-turn">
+              ${turn.prompt ? conversationPromptHTML(turn.prompt, person) : ""}
+              ${turn.replies.length ? conversationReplyHTML(harness, turn.replies) : `<p class="convo-pending convo-indent">No reply was recorded.</p>`}
+            </article>`,
+        )
+        .join("")}</div>`
+    : `<p class="convo-empty">No messages were recorded in this session.</p>`;
+  const header = conversationHeaderHTML(data, data.trace?.title, conversationCount(turns.length, "turn", "turns"));
+  return `${header}<div class="convo-layout"><div class="convo-main"><section class="convo-sheet">${thread}</section></div>${conversationSideHTML(data, "chat")}</div>`;
+}
+
+function conversationSideHTML(data, view) {
+  const trace = data.trace || {};
+  const harness = trace.harness || {};
+  const messages = data.messages || [];
+  const facts = [
+    ["Account", data.account],
+    ["Machine", data.machine],
+    ["Model", trace.model?.primary],
+    ["Collection", (harness.collection_methods || []).join(", ")],
+  ].filter(([, value]) => value);
+  const tools = new Map();
+  for (const message of messages) {
+    if (message.kind !== "tool_call") continue;
+    const step = conversationToolStep(conversationPart(message));
+    const key = `${step.name}\u0000${step.source || ""}`;
+    const entry = tools.get(key) || { step, count: 0 };
+    entry.count += 1;
+    tools.set(key, entry);
+  }
+  const prompts = messages.filter((message) => message.kind === "prompt").length;
+  const calls = [...tools.values()].reduce((sum, entry) => sum + entry.count, 0);
+  const stats =
+    view === "meeting"
+      ? [["Questions", prompts], ["Participants", (trace.meeting?.participants || []).length]]
+      : [["Prompts", prompts], ["Tool calls", calls]];
+  return `
+    <aside class="convo-side">
+      <div class="convo-side-app">
+        ${conversationAppLogo(harness.name, "convo-side-logo")}
+        <div>
+          <strong>${escapeHTML(harnessLabel(harness.name))}</strong>
+          <span>${escapeHTML([harness.version, view === "meeting" ? "Questions about a meeting" : "Chat"].filter(Boolean).join(" · "))}</span>
+        </div>
+      </div>
+      <dl class="convo-stats">${stats
+        .map(([label, value]) => `<div><dt>${escapeHTML(label)}</dt><dd>${Number(value).toLocaleString()}</dd></div>`)
+        .join("")}</dl>
+      ${
+        facts.length
+          ? `<dl class="convo-facts">${facts
+              .map(([label, value]) => `<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`)
+              .join("")}</dl>`
+          : ""
+      }
+      ${
+        view === "chat" && tools.size
+          ? `<section class="convo-side-section">
+              <h3>Tools</h3>
+              <ul class="convo-tools-used">${[...tools.values()]
+                .map(
+                  ({ step, count }) => `
+                    <li>
+                      <span class="convo-tool-icon">${convoIcon(step.icon)}</span>
+                      <span class="convo-tool-name">${escapeHTML(step.name)}${step.source ? `<span> · ${escapeHTML(step.source)}</span>` : ""}</span>
+                      <span class="convo-tool-count">${count}</span>
+                    </li>`,
+                )
+                .join("")}</ul>
+            </section>`
+          : ""
+      }
+    </aside>
+  `;
+}
+
+// meetingParticipant reads a participant as the app names one: "Name <email>", a name or an email.
+function meetingParticipant(entry) {
+  const text = String(entry || "").trim();
+  const open = text.lastIndexOf("<");
+  if (open >= 0 && text.endsWith(">")) {
+    const email = text.slice(open + 1, -1);
+    const name = text.slice(0, open).trim();
+    if (email && !email.includes("<")) return { name: name || email, email: name ? email : "" };
+  }
+  return { name: text, email: "" };
+}
+
+function meetingInitials(name) {
+  const words = String(name).replace(/@.*$/, "").split(/[\s._-]+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  return (words.length > 1 ? words[0][0] + words[words.length - 1][0] : words[0].slice(0, 2)).toUpperCase();
+}
+
+// meetingAvatarTone gives each participant one of a few soft colors, the same one every time.
+function meetingAvatarTone(name) {
+  let hash = 0;
+  for (const char of String(name)) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return `meeting-tone-${hash % 6}`;
+}
+
+function meetingCardHTML(meeting) {
+  const badge = `<span class="meeting-badge">${convoIcon("lock")}Transcript and notes are never recorded</span>`;
+  const top = `<div class="meeting-card-top"><span class="meeting-label">${convoIcon("calendar")}Meeting</span>${badge}</div>`;
+  if (!meeting) {
+    return `<section class="convo-sheet meeting-card">${top}<p class="muted">The app did not say which meeting these questions were about.</p></section>`;
+  }
+  const people = (meeting.participants || []).map(meetingParticipant);
+  const id = meeting.id || "";
+  return `
+    <section class="convo-sheet meeting-card">
+      ${top}
+      <h3>${escapeHTML(meeting.title || "Untitled meeting")}</h3>
+      ${
+        meeting.start || id
+          ? `<div class="meeting-facts">
+              ${meeting.start ? `<span class="meeting-start">${convoIcon("clock")}${escapeHTML(meeting.start)}</span>` : ""}
+              ${id ? `<span class="mono meeting-doc" title="${escapeHTML(id)}">doc ${escapeHTML(conversationClip(id, 9))}</span>` : ""}
+            </div>`
+          : ""
+      }
+      ${
+        people.length
+          ? `<div class="meeting-people-block">
+              <span class="meeting-label">${convoIcon("users")}${people.length} ${people.length === 1 ? "participant" : "participants"}</span>
+              <ul class="meeting-people">${people
+                .map(
+                  (person) => `<li title="${escapeHTML(person.email)}">
+                    <span class="meeting-avatar ${meetingAvatarTone(person.name)}" aria-hidden="true">${escapeHTML(meetingInitials(person.name))}</span>
+                    <span class="meeting-person">${escapeHTML(person.name)}</span>
+                  </li>`,
+                )
+                .join("")}</ul>
+            </div>`
+          : ""
+      }
+    </section>
+  `;
+}
+
+function meetingViewHTML(data) {
+  const meeting = data.trace?.meeting || null;
+  const harness = data.trace?.harness?.name;
+  const person = conversationPerson(data);
+  const turns = conversationTurns(data.messages).filter((turn) => turn.prompt);
+  const questions = turns.length
+    ? `<ol class="meeting-questions">${turns
+        .map((turn) => {
+          const asked = turn.prompt.meeting;
+          const elsewhere = asked && asked.id && meeting && asked.id !== meeting.id;
+          return `
+            <li class="meeting-question">
+              ${conversationByline(`${person} asked`, turn.prompt.timestamp)}
+              <p class="meeting-question-text">${escapeHTML(turn.prompt.text || "")}</p>
+              ${elsewhere ? `<p class="muted meeting-elsewhere">About ${escapeHTML(asked.title || asked.id)}</p>` : ""}
+              ${conversationReplyHTML(harness, turn.replies)}
+            </li>`;
+        })
+        .join("")}</ol>`
+    : `<p class="convo-empty">No questions were recorded in this session.</p>`;
+  const title = meeting?.title ? `Questions about ${meeting.title}` : data.trace?.title;
+  const header = conversationHeaderHTML(data, title, conversationCount(turns.length, "question", "questions"));
+  return `${header}<div class="convo-layout"><div class="convo-main">${meetingCardHTML(meeting)}<section class="convo-sheet meeting-questions-sheet">${questions}</section></div>${conversationSideHTML(data, "meeting")}</div>`;
 }
 
 if (isDetectionsPage) {

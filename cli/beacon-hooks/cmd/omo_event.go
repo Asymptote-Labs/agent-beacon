@@ -31,34 +31,3 @@ func init() {
 func runOmoEvent(cmd *cobra.Command, args []string) {
 	runPiFamilyEvent(omoRuntime)
 }
-
-// supportedOmoEventTypes lists every Senpi event type this mapper handles.
-//
-// Like supportedPiEventTypes and supportedPrimeEventTypes, this is the contract between the
-// managed extension's subscription list and the mapper: a typo on either side produces no
-// telemetry rather than an error, so both sides pin the list and a test asserts each entry still
-// maps to an event.
-//
-// The list is Pi's exactly, and that is a finding rather than a copy. Senpi's ExtensionEvent union
-// has more than thirty members -- provider-request and response internals, streaming message and
-// tool-execution updates, compaction, model-select, turn bookkeeping and TUI plumbing among them --
-// and of the ones that describe an agent action rather than how the runtime got its work done,
-// these seven are what Beacon's extension subscribes to.
-//
-// Two absences are Senpi's own rather than a choice made here. It has no `user_python`: that is Oh
-// My Pi's own addition, a `$` operator prefix Senpi's fork never added. And it has no approval
-// event at all -- its `tool_call` handler can block, but that is an extension deciding rather than
-// an operator being asked, and its permission-system builtin owns the real approval prompt without
-// publishing it as an extension event -- so Beacon records tool activity and leaves approval
-// telemetry empty, exactly as it does for Pi and Prime Agent.
-func supportedOmoEventTypes() []string {
-	return []string{
-		"session_start",
-		"session_shutdown",
-		"input",
-		"tool_call",
-		"tool_result",
-		"user_bash",
-		"message_end",
-	}
-}

@@ -9,11 +9,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
-	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type tokenUsageOptions struct {
@@ -31,6 +29,7 @@ type tokenUsageOptions struct {
 	bucket     string
 	top        int
 	coverage   bool
+	insights   bool
 	// pricingFile names an overrides file to price with instead of the default location.
 	pricingFile string
 }
@@ -51,10 +50,11 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 	userMode := flagsUserMode(tokenUsageOpts.userMode, tokenUsageOpts.systemMode)
 	runtimeLog := lifecycle.ResolveRuntimeLog(userMode, tokenUsageOpts.logPath)
 	query := dashboard.EventQuery{
-		Session:    tokenUsageOpts.session,
-		Model:      tokenUsageOpts.model,
-		Harness:    tokenUsageOpts.harness,
-		Repository: tokenUsageOpts.repository,
+		Session:                 tokenUsageOpts.session,
+		Model:                   tokenUsageOpts.model,
+		Harness:                 tokenUsageOpts.harness,
+		Repository:              tokenUsageOpts.repository,
+		IncludeTokenCompactions: tokenUsageOpts.insights,
 	}
 	now := tokenUsageNow()
 	var err error
@@ -67,10 +67,17 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 	if tokenUsageOpts.coverage {
 		return runTokenCoverage(cmd, runtimeLog.EffectiveLogPath, query)
 	}
-	// The aggregator applies --since itself (tokens.Options.Since): it needs the events before it
-	// to difference a cumulative counter's first in-window point.
+	// The aggregator applies both bounds itself (tokens.Options.Since/Until): it needs the complete
+	// series to difference cumulative counters before dropping out-of-window contributions.
+	// Session state is classified over the requested window before the bounds are cleared.
+	query, err = dashboard.ResolveSessionState(runtimeLog.EffectiveLogPath, query)
+	if err != nil {
+		return err
+	}
 	since := query.Since
+	until := query.Until
 	query.Since = time.Time{}
+	query.Until = time.Time{}
 	events, contexts, err := dashboard.ReadTokenEventsAppendOrder(runtimeLog.EffectiveLogPath, query)
 	if err != nil {
 		return err
@@ -80,10 +87,12 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	opts := tokens.Options{
-		SessionID: tokenUsageOpts.session,
-		TopLimit:  tokenUsageOpts.top,
-		Pricer:    pricer,
-		Since:     since,
+		SessionID:       tokenUsageOpts.session,
+		TopLimit:        tokenUsageOpts.top,
+		IncludeInsights: tokenUsageOpts.insights,
+		Pricer:          pricer,
+		Since:           since,
+		Until:           until,
 	}
 	if bucket := strings.TrimSpace(tokenUsageOpts.bucket); bucket != "" {
 		parsed, err := time.ParseDuration(bucket)
@@ -97,7 +106,15 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 	if tokenUsageOpts.jsonOutput {
 		encoder := json.NewEncoder(out)
 		encoder.SetIndent("", "  ")
+		if report.Insights != nil {
+			tokens.RenderInsightCoverage(cmd.ErrOrStderr(), report.InsightCoverage)
+			return encoder.Encode(*report.Insights)
+		}
 		return encoder.Encode(report)
+	}
+	if report.Insights != nil {
+		tokens.RenderInsights(out, *report.Insights, report.InsightCoverage)
+		return nil
 	}
 	tokens.RenderText(out, report)
 	return nil
@@ -124,15 +141,6 @@ func tokenUsagePricer(userMode bool, explicit string) (*pricing.Pricer, error) {
 // them would find every runtime covered and prove nothing. The window is what a reader is
 // actually asking about.
 func runTokenCoverage(cmd *cobra.Command, logPath string, query dashboard.EventQuery) error {
-	// The harness scope is applied here rather than handed to the event reader, so that both
-	// halves of the join -- the events and the installed list below -- are filtered on the
-	// canonical name by the same code.
-	//
-	// matchesQuery now normalizes too, so passing the scope through would also work. Keeping it
-	// explicit is deliberate: this join is only correct while both sides agree on what a harness
-	// name is, and an asymmetry between them is what reported a runtime that had spent tokens as
-	// inactive. That should not rest on the filter semantics of a function shared with the
-	// dashboard API, which can reasonably change for its own reasons.
 	events, _, err := dashboard.ReadTokenEventsAppendOrder(logPath, dashboard.EventQuery{
 		Since: query.Since,
 		Until: query.Until,
@@ -140,45 +148,7 @@ func runTokenCoverage(cmd *cobra.Command, logPath string, query dashboard.EventQ
 	if err != nil {
 		return err
 	}
-	want := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(query.Harness))
-	if want != "" {
-		scopedEvents := events[:0]
-		for _, event := range events {
-			if strings.EqualFold(asymptoteobserve.NormalizeHarnessName(event.Harness.Name), want) {
-				scopedEvents = append(scopedEvents, event)
-			}
-		}
-		events = scopedEvents
-	}
-	// Installed runtimes come from the config scanner rather than from the log, because the whole
-	// question is which configured runtime is missing from the log. tokens.InstalledRuntimes keeps
-	// only the rows Beacon itself wired up; the scanner reports files a runtime might read, which
-	// is a different and much larger set.
-	configs := make([]tokens.InstalledConfig, 0)
-	for _, config := range endpointinventory.Scan(endpointinventory.Options{}).Configs {
-		configs = append(configs, tokens.InstalledConfig{
-			Runtime:       config.Runtime,
-			Path:          config.Path,
-			Kind:          config.ConfigKind,
-			BeaconManaged: config.BeaconManaged,
-			Exists:        config.Exists,
-		})
-	}
-	installed := tokens.InstalledRuntimes(configs)
-	// A harness scope narrows the events, so it has to narrow the installed list with them.
-	// Otherwise every other installed runtime has no events in the filtered set and is reported
-	// inactive -- which reads as "installed but unused this window" when the truth is only that
-	// the reader asked about a different runtime.
-	if want != "" {
-		kept := installed[:0]
-		for _, name := range installed {
-			if strings.EqualFold(asymptoteobserve.NormalizeHarnessName(name), want) {
-				kept = append(kept, name)
-			}
-		}
-		installed = kept
-	}
-	report := tokens.Coverage(events, installed)
+	report := dashboard.TokenCoverage(events, query.Harness)
 	out := cmd.OutOrStdout()
 	if tokenUsageOpts.jsonOutput {
 		encoder := json.NewEncoder(out)
@@ -206,4 +176,6 @@ func init() {
 	tokenUsageCmd.Flags().IntVar(&tokenUsageOpts.top, "top", 0, "Limit each grouping to the top N entries (0 keeps all)")
 	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.pricingFile, "pricing-file", "", "Pricing overrides file for the cost estimate (defaults to <endpoint>/pricing/overrides.json when present)")
 	tokenUsageCmd.Flags().BoolVar(&tokenUsageOpts.coverage, "coverage", false, "Report which runtimes contributed token telemetry instead of the usage totals")
+	tokenUsageCmd.Flags().BoolVar(&tokenUsageOpts.insights, "insights", false, "Report cache reuse and context pressure findings instead of usage totals")
+	tokenUsageCmd.MarkFlagsMutuallyExclusive("coverage", "insights")
 }

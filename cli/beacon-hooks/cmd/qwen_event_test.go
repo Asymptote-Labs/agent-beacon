@@ -52,8 +52,8 @@ func TestQwenBuiltInToolsMapOntoTheRightAction(t *testing.T) {
 		"grep_search":         "file.read",
 		"search_file_content": "file.read",
 		// Filesystem writes. All four are tool.invoked under the default isFileEditTool, which
-		// only knows Claude's Write/Edit/MultiEdit.
-		"write_file":    "file.modified",
+		// only knows Claude's Write/Edit/MultiEdit. A whole-file write is a creation.
+		"write_file":    "file.created",
 		"edit":          "file.modified",
 		"replace":       "file.modified",
 		"notebook_edit": "file.modified",
@@ -66,7 +66,7 @@ func TestQwenBuiltInToolsMapOntoTheRightAction(t *testing.T) {
 		"skill":       "tool.invoked",
 	} {
 		t.Run(toolName, func(t *testing.T) {
-			if got := actionForTool("PostToolUse", toolName, nil, nil); got != want {
+			if got := hookActionFor(toolName, nil, nil); got != want {
 				t.Errorf("actionForTool(PostToolUse, %q) = %q, want %q", toolName, got, want)
 			}
 		})
@@ -84,11 +84,11 @@ func TestQwenTaxonomyDoesNotClaimMCPTools(t *testing.T) {
 	for _, toolName := range []string{
 		"mcp__notion__edit", "mcp__fs__glob", "mcp__github__read_file", "mcp__shell__run_shell_command",
 	} {
-		if got := actionForTool("PostToolUse", toolName, nil, nil); got != "mcp.tool_invoked" {
+		if got := hookActionFor(toolName, nil, nil); got != "mcp.tool_invoked" {
 			t.Errorf("actionForTool(%q) = %q, want mcp.tool_invoked", toolName, got)
 		}
-		if isFileEditTool("qwen", toolName) {
-			t.Errorf("isFileEditTool(qwen, %q) = true; an MCP tool must not be sent through Qwen's diff path", toolName)
+		if editsOn("qwen", toolName) {
+			t.Errorf("editsOn(qwen, %q) = true; an MCP tool must not be sent through Qwen's diff path", toolName)
 		}
 	}
 }
@@ -101,14 +101,14 @@ func TestQwenTaxonomyIsScopedToTheQwenPlatform(t *testing.T) {
 	t.Cleanup(func() { platformFlag = origPlatform })
 
 	platformFlag = "claude"
-	if got := actionForTool("PostToolUse", "list_directory", nil, nil); got != "tool.invoked" {
+	if got := hookActionFor("list_directory", nil, nil); got != "tool.invoked" {
 		t.Errorf("actionForTool(claude, list_directory) = %q, want the claude classification unchanged", got)
 	}
-	if isFileEditTool("claude", "replace") {
-		t.Error("isFileEditTool(claude, replace) = true; Qwen's edit set must not apply to Claude Code")
+	if editsOn("claude", "replace") {
+		t.Error("editsOn(claude, replace) = true; Qwen's edit set must not apply to Claude Code")
 	}
-	if !isFileEditTool("claude", "Write") {
-		t.Error("isFileEditTool(claude, Write) = false; Claude's own edit set regressed")
+	if !editsOn("claude", "Write") {
+		t.Error("editsOn(claude, Write) = false; Claude's own edit set regressed")
 	}
 }
 
@@ -146,8 +146,8 @@ func TestQwenWriteFileRecordsPathOperationAndDiff(t *testing.T) {
 	runHookWithInput(t, runPostTool, readHookFixture(t, "qwen", "post_tool_write_file.json"))
 
 	event := lastEndpointEvent(t, logPath)
-	if got := qwenAction(t, event); got != "file.modified" {
-		t.Fatalf("event.action = %q, want file.modified", got)
+	if got := qwenAction(t, event); got != "file.created" {
+		t.Fatalf("event.action = %q, want file.created", got)
 	}
 	file, ok := event["file"].(map[string]interface{})
 	if !ok {
@@ -156,19 +156,16 @@ func TestQwenWriteFileRecordsPathOperationAndDiff(t *testing.T) {
 	if file["path"] != "/Users/example/projects/beacon-demo/src/health.ts" {
 		t.Fatalf("file.path = %q, want the written path", file["path"])
 	}
-	// "modify" rather than "create", and that is the shared contract rather than a Qwen quirk: an
-	// event that carries a diff is built by diffFields, which has no tool name to distinguish a
-	// whole-file write from an in-place edit and reports "modify" for both on every runtime. The
-	// create/modify distinction Qwen's taxonomy does make is carried by the pre-tool event, which
-	// is asserted below.
-	if file["operation"] != "modify" {
-		t.Fatalf("file.operation = %q, want modify", file["operation"])
+	// "create": the operation follows the kind the Qwen table gives write_file, on the diff path as
+	// on the pre-tool event asserted below.
+	if file["operation"] != "create" {
+		t.Fatalf("file.operation = %q, want create", file["operation"])
 	}
 	diff, _ := file["diff"].(string)
 	if !strings.Contains(diff, "export const health") {
 		t.Fatalf("file.diff = %q, want the written content", diff)
 	}
-	// The diff path writes its event directly rather than through emitHookEvent, so raw.qwen has to
+	// The diff path writes its event directly rather than through emitEndpointEvent, so raw.qwen has to
 	// be attached there explicitly: permission_mode and tool_use_id have no schema field and would
 	// otherwise survive on failed and non-edit tools and vanish on the successful edits.
 	payload, ok := event["raw"].(map[string]interface{})["qwen"].(map[string]interface{})
@@ -306,7 +303,7 @@ func TestQwenRawPayloadPreservesFieldsWithNoSchemaHome(t *testing.T) {
 // Qwen's context utilization readable without making its spend wrong. The raw fields stay verbatim
 // under raw.qwen; context_usage is input_tokens/context_limit and is not stored a second time.
 //
-// The event is built through emitHookEvent with the arguments runStop passes it, rather than by
+// The event is built through emitEndpointEvent with the arguments runStop passes it, rather than by
 // running the command. runStop ends the session-bearing path with outputJSONAndExit, and os.Exit in
 // an in-process test aborts the run -- so the command itself is not callable from this harness,
 // while the mapping it performs is exactly what this asserts.
@@ -314,12 +311,12 @@ func TestQwenStopContextIsNormalizedIntoContextNotUsage(t *testing.T) {
 	logPath := setupQwenHook(t)
 
 	input := readHookFixture(t, "qwen", "stop.json")
-	sessionID, _ := resolveSessionIDWithTranscript(input, platformFlag)
+	sessionID := resolveSessionID(input, platformFlag)
 	if sessionID == "" {
 		t.Fatal("stop fixture has no session id; the mapping under test would not run")
 	}
 	logger := newHookLogger("stop", platformFlag, sessionID)
-	emitHookEvent(logger, "tool.completed", "tool", "info", "Agent response completed", input, stopFields(sessionID, input))
+	emitTurnEnd(logger, input, stopEvent(sessionID, input))
 
 	event := lastEndpointEvent(t, logPath)
 	if got := qwenAction(t, event); got != "tool.completed" {
@@ -449,8 +446,8 @@ func TestQwenEveryFailureSignalIsClassifiedAsAFailure(t *testing.T) {
 	logPath := setupQwenHook(t)
 	runHookWithInput(t, runPostTool, readHookFixture(t, "qwen", "post_tool_write_file.json"))
 	event := lastEndpointEvent(t, logPath)
-	if got := qwenAction(t, event); got != "file.modified" {
-		t.Fatalf("a clean write was classified %q, want file.modified", got)
+	if got := qwenAction(t, event); got != "file.created" {
+		t.Fatalf("a clean write was classified %q, want file.created", got)
 	}
 }
 

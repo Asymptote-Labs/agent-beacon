@@ -328,7 +328,7 @@ Beacon supports local agents, browser agents, cloud agents, CI workflows, and ag
 | Cursor | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ Plugin |
 | DeepSeek Harness | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ `.agents/skills` |
 | Devin CLI | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ Plugin |
-| Devin Desktop | Hooks | – | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ via Devin CLI |
+| Devin Desktop | Hooks (Devin Local through Devin CLI hooks) | – | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ via Devin CLI |
 | Factory Droid | OTLP + hooks + poll | ✅ | ✅ | ✅ | – | ✅ | ✅ | – | – | ✅ Plugin |
 | fx (Vercel Labs) | Poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ `/skills install` |
 | Gemini CLI | OTLP | – | ✅ | ✅ | – | ✅ | ✅ | ✅ | – | ✅ `gemini skills install` |
@@ -351,6 +351,7 @@ Beacon supports local agents, browser agents, cloud agents, CI workflows, and ag
 | Qwen Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ Plugin |
 | Senpi | Extension | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ | ✅ `.agents/skills` |
 | VS Code | OTLP + hooks | ✅ | ✅ | ✅ | ~ | ~ | – | ~ | – | ✅ Plugin |
+| Warp | Poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | – |
 | Zed Agent | Poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ | – |
 
 **Skills** shows how to install [Beacon Skills](https://docs.beacon.sh/concepts/beacon-skills), the Agent Skills that recall and distill project memory from these traces. Every runtime above loads Agent Skills:
@@ -369,7 +370,10 @@ The [Beacon Skills page](https://docs.beacon.sh/concepts/beacon-skills#install) 
 | --- | --- | --- | --- | --- | --- |
 | Claude.ai | Chromium + Firefox extension → local OTLP | ✅ | ✅ | ✅ | ~ |
 | ChatGPT | Chromium + Firefox extension → local OTLP | ✅ | ✅ | ✅ | – |
-| Claude desktop and Claude.ai (macOS, beta) | [`beacon-netd`](https://docs.beacon.sh/runtimes/network-proxy) network proxy → local log | ✅ | ✅ | ✅ | – |
+| Perplexity | Chromium + Firefox extension → local OTLP | ✅ | ✅ | ✅ | – |
+| Gemini | Chromium + Firefox extension → local OTLP | ✅ | ✅ | – | – |
+| Claude and ChatGPT desktop, Claude.ai and ChatGPT web (macOS and Windows, beta) | [`beacon-netd`](https://docs.beacon.sh/runtimes/network-proxy) network proxy → local log | ✅ | ✅ | ✅ | – |
+| Granola questions about a meeting (macOS and Windows, beta, opt-in) | [`beacon-netd`](https://docs.beacon.sh/runtimes/network-proxy) network proxy → local log | ✅ | ✅ | – | – |
 
 ### Cloud Agents
 
@@ -377,7 +381,7 @@ The [Beacon Skills page](https://docs.beacon.sh/concepts/beacon-skills#install) 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code Cloud Agents | Sandbox hooks → GCS or S3 | ✅ | ✅ | ✅ | ✅ | ✅ | – |
 | Cursor Cloud Agents | Sandbox hooks → GCS or S3 | – | ✅ | ✅ | ✅ | ✅ | – |
-| Devin Cloud Agents | API poll → GCS | ✅ | ✅ | – | – | – | ✅ |
+| Devin Cloud Agents | Plugin hooks or API poll → GCS / S3 / Beacon Cloud | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | CI jobs | `beacon ci exec` → temporary local collector | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ### SDK Instrumentation

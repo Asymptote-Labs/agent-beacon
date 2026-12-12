@@ -25,8 +25,35 @@ func ReadNote(ctx context.Context, g Git, commit string) (string, error) {
 	return readNote(ctx, g, NotesRef, commit)
 }
 
+// ReadFetchedNotes returns the notes on commit from every fetched remote notes ref. The refs are
+// the read-only copies written by `beacon git notes fetch` or a configured notes fetch refspec;
+// the local note remains separate so callers can apply their own union and ordering rules.
+func ReadFetchedNotes(ctx context.Context, g Git, commit string) ([]string, error) {
+	refs, err := TrackingRefs(ctx, g)
+	if err != nil {
+		return nil, err
+	}
+	return ReadFetchedNotesFromRefs(ctx, g, commit, refs)
+}
+
+// ReadFetchedNotesFromRefs returns the notes on commit from refs previously returned by
+// TrackingRefs. Callers walking several commits can list the refs once and reuse them.
+func ReadFetchedNotesFromRefs(ctx context.Context, g Git, commit string, refs []string) ([]string, error) {
+	var notes []string
+	for _, ref := range refs {
+		note, err := readNote(ctx, g, ref, commit)
+		if err != nil {
+			return nil, err
+		}
+		if note != "" {
+			notes = append(notes, note)
+		}
+	}
+	return notes, nil
+}
+
 func readNote(ctx context.Context, g Git, ref, commit string) (string, error) {
-	out, err := g.Run(ctx, nil, "notes", "--ref="+ref, "show", commit)
+	out, err := g.WithExtraEnv("LC_ALL=C", "LANGUAGE=C").Run(ctx, nil, "notes", "--ref="+ref, "show", commit)
 	if err != nil {
 		var gitErr *GitError
 		if errors.As(err, &gitErr) && strings.Contains(strings.ToLower(gitErr.Message), "no note found") {
@@ -195,8 +222,10 @@ func txToken() (string, error) {
 type LinkedCommit struct {
 	SHA        string    `json:"sha"`
 	CommitTime time.Time `json:"commit_time"`
+	AuthorTime time.Time `json:"author_time"`
 	Subject    string    `json:"subject"`
 	Links      []Link    `json:"links"`
+	AttributionUsage
 }
 
 // ListLinked walks up to limit commits reachable from rev (HEAD when empty), newest first, and
@@ -228,7 +257,7 @@ func ListLinked(ctx context.Context, g Git, rev string, limit int) ([]LinkedComm
 	// Records end in RS and fields are split by NUL, so a note or subject containing newlines
 	// cannot shift fields. --no-notes first clears any notes.displayRef the user configured. With
 	// several notes refs, %N holds each one's note in turn; ParseNote folds repeats.
-	args = append(args, "-n", strconv.Itoa(limit), "--format=%H%x00%ct%x00%s%x00%N%x1e", rev, "--")
+	args = append(args, "-n", strconv.Itoa(limit), "--format=%H%x00%ct%x00%at%x00%s%x00%N%x1e", rev, "--")
 	out, err := g.RunRaw(ctx, args...)
 	if err != nil {
 		return nil, err
@@ -239,19 +268,21 @@ func ListLinked(ctx context.Context, g Git, rev string, limit int) ([]LinkedComm
 		if record == "" {
 			continue
 		}
-		fields := strings.SplitN(record, "\x00", 4)
-		if len(fields) != 4 {
+		fields := strings.SplitN(record, "\x00", 5)
+		if len(fields) != 5 {
 			continue
 		}
-		links := ParseNote(fields[3])
+		links := ParseNote(fields[4])
 		if len(links) == 0 {
 			continue
 		}
 		seconds, _ := strconv.ParseInt(fields[1], 10, 64)
+		authorSeconds, _ := strconv.ParseInt(fields[2], 10, 64)
 		commits = append(commits, LinkedCommit{
 			SHA:        fields[0],
 			CommitTime: time.Unix(seconds, 0).UTC(),
-			Subject:    fields[2],
+			AuthorTime: time.Unix(authorSeconds, 0).UTC(),
+			Subject:    fields[3],
 			Links:      links,
 		})
 	}

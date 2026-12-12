@@ -525,6 +525,51 @@ func TestStreamedReplyUsage(t *testing.T) {
 	}
 }
 
+// An OpenAI-compatible upstream that leaves out prompt_tokens_details states no cache accounting:
+// the event carries no cache blocks, so a report cannot read the call as one that reused nothing.
+// One that states a zero keeps it.
+func TestReplyUsageWithoutCacheAccounting(t *testing.T) {
+	for _, tt := range []struct {
+		name, usage string
+		cached      int64
+		stated      bool
+	}{
+		{"absent", `{"prompt_tokens":100,"completion_tokens":5}`, 0, false},
+		{"null", `{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":null}}`, 0, false},
+		{"zero", `{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":0}}`, 0, true},
+	} {
+		for _, stream := range []bool{false, true} {
+			body := `{"id":"chatcmpl-1","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":` + tt.usage + `}`
+			if stream {
+				body = "data: {\"id\":\"chatcmpl-1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n" +
+					"data: {\"id\":\"chatcmpl-1\",\"model\":\"m\",\"choices\":[],\"usage\":" + tt.usage + "}\n\n" +
+					"data: [DONE]\n\n"
+			}
+			p, s := newPipeline(t, Config{})
+			p.Handle(context.Background(), &gateway.Call{Gateway: "test", ID: "c", Phase: gateway.PhaseResponse, Protocol: llm.OpenAIChat, Body: []byte(body),
+				Client: gateway.Client{Headers: map[string]string{"session_id": "s"}}})
+			p.Close()
+			evs := s.events()
+			if got := actions(evs); !slices.Equal(got, []string{"agent.message", "token.usage"}) {
+				t.Fatalf("%s stream=%v: actions %v", tt.name, stream, got)
+			}
+			u := evs[1].Beacon.GenAI.Usage
+			if *u.InputTokens != 100 || *u.OutputTokens != 5 {
+				t.Errorf("%s stream=%v: usage %s", tt.name, stream, mustJSON(t, u))
+			}
+			if !tt.stated {
+				if u.CacheRead != nil || u.CacheCreation != nil {
+					t.Errorf("%s stream=%v: cache blocks on a reply that stated none: %s", tt.name, stream, mustJSON(t, u))
+				}
+				continue
+			}
+			if u.CacheRead == nil || u.CacheRead.InputTokens == nil || *u.CacheRead.InputTokens != tt.cached || u.CacheCreation == nil {
+				t.Errorf("%s stream=%v: stated cache accounting lost: %s", tt.name, stream, mustJSON(t, u))
+			}
+		}
+	}
+}
+
 func TestGeminiReplyUsage(t *testing.T) {
 	body := `{"responseId":"r1","modelVersion":"gemini-2.5-pro-001","candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":5,"cachedContentTokenCount":8,"thoughtsTokenCount":2,"toolUsePromptTokenCount":3,"totalTokenCount":30}}`
 	p, s := newPipeline(t, Config{})
@@ -1191,7 +1236,7 @@ func TestCompletedAtWrite(t *testing.T) {
 			}
 			eager := e.Beacon
 			eager.Raw = map[string]interface{}{"gateway.name": "test", "gateway.call_id": "c"}
-			eager.Content = obs.RetainedContent(text, obs.DefaultRawStringLimit)
+			eager.Content = obs.ContentMarker(text)
 			genAI := *eager.GenAI
 			if phase == gateway.PhaseRequest {
 				eager.Prompt = &obs.PromptInfo{Text: text}
@@ -1201,7 +1246,7 @@ func TestCompletedAtWrite(t *testing.T) {
 			}
 			eager.GenAI = &genAI
 			eager.Truncated = false
-			eager = obs.SanitizeEventWith(eager, maxEventBytes, obs.EventSanitizeOptions{RedactSecrets: true, Excerpts: obs.ExcerptsFor("", obs.InlineExcerptBudget)})
+			eager = obs.SanitizeEventWith(eager, obs.DefaultMaxEventBytes, obs.EventSanitizeOptions{RedactSecrets: true, Excerpts: obs.ExcerptsFor("", obs.InlineExcerptBudget)})
 			if got, want := string(mustJSON(t, e.Written())), string(mustJSON(t, eager)); got != want {
 				t.Errorf("%s (%d bytes of text): written\n%.400s\nwant\n%.400s", e.Beacon.Event.Action, len(text), got, want)
 			}
@@ -1324,7 +1369,7 @@ func TestArgumentsCompletedAtWrite(t *testing.T) {
 		genAI.Tool = &tool
 		eager.GenAI = &genAI
 		eager.Truncated = false
-		eager = obs.SanitizeEvent(eager, maxEventBytes)
+		eager = obs.SanitizeEvent(eager, obs.DefaultMaxEventBytes)
 		if got, want := string(mustJSON(t, e.Written())), string(mustJSON(t, eager)); got != want {
 			t.Errorf("written\n%.300s\nwant\n%.300s", got, want)
 		}
