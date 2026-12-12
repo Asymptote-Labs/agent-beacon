@@ -1,14 +1,12 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/spf13/cobra"
 )
@@ -43,13 +41,8 @@ var endpointHermesStatusCmd = &cobra.Command{
 }
 
 var endpointHermesOpts struct {
-	dbPath      string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	dbPath string
+	sessionSyncFlags
 }
 
 func init() {
@@ -60,80 +53,32 @@ func init() {
 	for _, c := range []*cobra.Command{endpointHermesSyncCmd, endpointHermesStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointHermesOpts.dbPath, "db", "", "Hermes state database (default $HERMES_HOME/state.db when set, otherwise the native Hermes data root)")
-		f.StringVar(&endpointHermesOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/hermes.json for the native Hermes root, hermes-<profile>-<id>.json for any other home); hermes-session-homes.json beside it records which home keeps each session's original event ids")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointHermesSyncCmd.Flags()
-	sync.StringVar(&endpointHermesOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointHermesOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointHermesOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointHermesOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointHermesOpts.rotateBytes)
+	endpointHermesOpts.registerState(endpointHermesSyncCmd, endpointHermesStatusCmd, "Collector cursor file (default ~/.beacon/endpoint/state/hermes.json for the native Hermes root, hermes-<profile>-<id>.json for any other home); hermes-session-homes.json beside it records which home keeps each session's original event ids")
 }
 
 func runEndpointHermesSync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointHermesOpts.rotateBytes); err != nil {
-		return err
-	}
-	userMode := endpointUserMode()
 	dbPath := resolveHermesDBPath(endpointHermesOpts.dbPath)
-	opts := hermessession.CollectOptions{
-		RotateBytes: endpointHermesOpts.rotateBytes,
-		DBPath:      dbPath,
-		Print:       endpointHermesOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointHermesOpts.print,
-		UserMode:    userMode,
-	}
-	if !endpointHermesOpts.print {
-		opts.StatePath = resolveHermesStatePath(endpointHermesOpts.statePath, dbPath, userMode)
-		opts.LegacyStatePath = legacyHermesStatePath(endpointHermesOpts.statePath, dbPath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointHermesOpts.logPath).EffectiveLogPath
-	}
-
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointHermesOpts.watch && !endpointHermesOpts.print {
-		return watchHermes(ctx, cmd, opts)
-	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, hermessession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
+	base, err := endpointHermesOpts.options(cmd, func(override string, userMode bool) string {
+		return resolveHermesStatePath(override, dbPath, userMode)
+	})
+	if err != nil {
 		return err
 	}
-	reportHermesSweep(cmd, summary)
-	return err
-}
-
-func watchHermes(ctx context.Context, cmd *cobra.Command, opts hermessession.CollectOptions) error {
-	interval := endpointHermesOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
+	opts := hermessession.CollectOptions{Options: base, DBPath: dbPath}
+	if !endpointHermesOpts.print {
+		opts.LegacyStatePath = legacyHermesStatePath(endpointHermesOpts.statePath, dbPath, base.UserMode)
 	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, hermessession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Hermes sync error: %v\n", err)
-		}
-		reportHermesSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[hermessession.CollectOptions, hermessession.Summary]{
+		flags:   &endpointHermesOpts.sessionSyncFlags,
+		options: opts,
+		collect: hermessession.CollectOnce,
+		report:  reportHermesSweep,
+	}.run(cmd)
 }
 
 func reportHermesSweep(cmd *cobra.Command, summary hermessession.Summary) {
-	if endpointHermesOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointHermesOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Hermes sync: %d sessions, %d changed, %d events, %d errors\n",
@@ -207,9 +152,9 @@ func runEndpointHermesStatus(cmd *cobra.Command, args []string) error {
 		}
 		if cursor := state.Sessions[session.ID]; cursor != nil {
 			status.CollectedMessageID = cursor.LastMessageID
-			status.Collected = cursor.Started && cursor.LastMessageID >= lastID && (session.EndedAtMS == 0 || cursor.EndedAtMS == session.EndedAtMS)
 			status.IDsKeyedByHome = cursor.KeyedByHome
 		}
+		status.Collected = state.Collected(session, lastID)
 		report.Sessions = append(report.Sessions, status)
 	}
 	if endpointOpts.jsonOutput {
@@ -249,11 +194,8 @@ func resolveHermesDBPath(path string) string {
 	return path
 }
 
-// resolveHermesStatePath keeps the cursor beside the log the sweep writes to. A system-mode sweep
-// collects on behalf of the machine, so its cursor belongs next to the system runtime log rather
-// than in whichever home the operator happened to run from; everything else uses the per-user
-// default in hermessession.DefaultStatePath. Either default is keyed by the Hermes home dbPath is
-// in, so syncing one profile or store never moves another's cursor.
+// resolveHermesStatePath is the cursor file of a sweep over the Hermes home dbPath is in
+// (hermessession.StatePath), so syncing one profile or store never moves another's cursor.
 func resolveHermesStatePath(path, dbPath string, userMode bool) string {
 	if strings.TrimSpace(path) != "" {
 		return path
@@ -261,11 +203,7 @@ func resolveHermesStatePath(path, dbPath string, userMode bool) string {
 	if dbPath == "" {
 		dbPath = hermessession.DefaultDBPath()
 	}
-	hermesHome := filepath.Dir(dbPath)
-	if dir := hermesSystemStateDir(userMode); dir != "" {
-		return filepath.Join(dir, hermessession.StateFileName("hermes-state", hermesHome))
-	}
-	return hermessession.DefaultStatePath(hermesHome)
+	return hermessession.StatePath(filepath.Dir(dbPath), userMode)
 }
 
 // legacyHermesStatePath is the unkeyed cursor a default sweep advanced before cursors were keyed by
@@ -284,24 +222,8 @@ func legacyHermesStatePath(path, dbPath string, userMode bool) string {
 		return ""
 	}
 	keyed := resolveHermesStatePath("", dbPath, userMode)
-	name := "hermes.json"
-	if hermesSystemStateDir(userMode) != "" {
-		name = "hermes-state.json"
-	}
-	if legacy := filepath.Join(filepath.Dir(keyed), name); legacy != keyed {
+	if legacy := filepath.Join(filepath.Dir(keyed), hermessession.CursorFile.FileName(userMode)); legacy != keyed {
 		return legacy
-	}
-	return ""
-}
-
-// hermesSystemStateDir is the directory beside the system runtime log that a system-mode sweep keeps
-// its cursor in, or empty in user mode or when that log has no usable directory.
-func hermesSystemStateDir(userMode bool) string {
-	if userMode {
-		return ""
-	}
-	if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-		return dir
 	}
 	return ""
 }

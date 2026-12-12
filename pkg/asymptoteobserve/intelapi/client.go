@@ -22,13 +22,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -60,7 +61,7 @@ type Client struct {
 // New returns a client for baseURL (see NormalizeBaseURL). A nil httpClient gets one with a
 // 15-second timeout; either way, redirects are never followed.
 func New(baseURL, userAgent string, httpClient *http.Client) (*Client, error) {
-	normalized, err := NormalizeBaseURL(baseURL)
+	normalized, err := NormalizeBaseURL(baseURL, DefaultBaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -71,33 +72,27 @@ func New(baseURL, userAgent string, httpClient *http.Client) (*Client, error) {
 }
 
 // NormalizeBaseURL accepts an https origin, or an http one on a loopback host, with no path,
-// credentials, query or fragment, and returns it without a trailing slash.
-func NormalizeBaseURL(raw string) (string, error) {
+// credentials, query or fragment, and returns it without a trailing slash. example is the origin
+// an error names as the shape to use. Every API client Beacon points at a configurable host
+// (Beacon Intel, Socket) accepts the same hosts, so this is the one rule they share.
+func NormalizeBaseURL(raw, example string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
 		return "", fmt.Errorf("%q is not an absolute URL", raw)
 	}
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", fmt.Errorf("%q must be a bare origin such as %s", raw, DefaultBaseURL)
+		return "", fmt.Errorf("%q must be a bare origin such as %s", raw, example)
 	}
 	switch u.Scheme {
 	case "https":
 	case "http":
-		if !isLoopbackHost(u.Hostname()) {
+		if !asymptoteobserve.IsLoopbackHost(u.Hostname()) {
 			return "", fmt.Errorf("%q must use https (plain http is allowed only for loopback hosts)", raw)
 		}
 	default:
 		return "", fmt.Errorf("%q must use https", raw)
 	}
 	return u.Scheme + "://" + u.Host, nil
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // Summary is one artifact as lookup and check list it.

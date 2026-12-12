@@ -1,0 +1,380 @@
+{
+  "agent_message": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "agent.message",
+      "category": "agent",
+      "fidelity": "observed"
+    },
+    "severity": "info",
+    "endpoint": {
+      "os": "darwin"
+    },
+    "user": {
+      "name": "typed-user",
+      "uid": "uid-typed"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "session": {
+      "id": "sess-typed",
+      "working_directory": "/work/repo"
+    },
+    "trace": {
+      "id": "session:claude_code:sess-typed"
+    },
+    "content": {
+      "retention": "full",
+      "included": true,
+      "hash": "0b0468471fd57ae78fc13313e9681db8d376c31439c548dfe3e98c53b52fe05b",
+      "bytes": 27
+    },
+    "gen_ai": {
+      "output": {
+        "messages": [
+          {
+            "parts": [
+              {
+                "content": "The parser test passes now.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant"
+          }
+        ]
+      }
+    },
+    "repository": "/work/repo",
+    "message": "Agent response captured"
+  },
+  "approval": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "approval.allowed",
+      "category": "approval",
+      "fidelity": "observed"
+    },
+    "action": {
+      "id": "2b810f86-0a5c-5eec-9fdc-4dc447a40d35",
+      "kind": "approval"
+    },
+    "severity": "info",
+    "endpoint": {
+      "os": "darwin"
+    },
+    "user": {
+      "name": "typed-user",
+      "uid": "uid-typed"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "session": {
+      "id": "sess-typed",
+      "working_directory": "/work/repo"
+    },
+    "trace": {
+      "id": "session:claude_code:sess-typed",
+      "span_id": "toolu_typed_1"
+    },
+    "tool": {
+      "name": "Bash",
+      "command": "rm -rf build"
+    },
+    "approval": {
+      "required": true,
+      "decision": "allow"
+    },
+    "gen_ai": {
+      "tool": {
+        "call": {
+          "id": "toolu_typed_1"
+        }
+      }
+    },
+    "repository": "/work/repo",
+    "message": "Approval requested"
+  },
+  "command_result": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "command.executed",
+      "category": "command",
+      "fidelity": "observed"
+    },
+    "action": {
+      "id": "25f17583-9de5-5474-804e-77d01d5827ca",
+      "kind": "tool_call"
+    },
+    "severity": "info",
+    "endpoint": {
+      "os": "darwin"
+    },
+    "user": {
+      "name": "typed-user",
+      "uid": "uid-typed"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "session": {
+      "id": "sess-typed",
+      "working_directory": "/work/repo"
+    },
+    "trace": {
+      "id": "session:claude_code:sess-typed",
+      "span_id": "toolu_typed_1"
+    },
+    "tool": {
+      "name": "Bash",
+      "command": "go test ./..."
+    },
+    "command": {
+      "command": "go test ./...",
+      "exit_code": 0,
+      "output": "ok  \tparser\t0.01s\n"
+    },
+    "gen_ai": {
+      "tool": {
+        "call": {
+          "id": "toolu_typed_1"
+        }
+      }
+    },
+    "repository": "/work/repo",
+    "message": "Command executed"
+  },
+  "file_edit": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "file.modified",
+      "category": "file",
+      "fidelity": "observed"
+    },
+    "action": {
+      "id": "25f17583-9de5-5474-804e-77d01d5827ca",
+      "kind": "tool_call"
+    },
+    "severity": "info",
+    "endpoint": {
+      "os": "darwin"
+    },
+    "user": {
+      "name": "typed-user",
+      "uid": "uid-typed"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "session": {
+      "id": "sess-typed",
+      "working_directory": "/work/repo"
+    },
+    "trace": {
+      "id": "session:claude_code:sess-typed",
+      "span_id": "toolu_typed_1"
+    },
+    "tool": {
+      "name": "Edit",
+      "path": "/work/repo/parser.go"
+    },
+    "file": {
+      "path": "/work/repo/parser.go",
+      "operation": "modify",
+      "language": "go",
+      "diff_hash": "282a2db76b7b6a37366d552d1d46808d923519b79e25291603bb4556d8960e4e",
+      "diff_bytes": 22,
+      "diff": "@@ -1 +1 @@\n-old\n+new\n"
+    },
+    "content": {
+      "retention": "full",
+      "included": true,
+      "hash": "282a2db76b7b6a37366d552d1d46808d923519b79e25291603bb4556d8960e4e",
+      "bytes": 22
+    },
+    "gen_ai": {
+      "tool": {
+        "call": {
+          "id": "toolu_typed_1"
+        }
+      }
+    },
+    "repository": "/work/repo",
+    "message": "File edit observed"
+  },
+  "prompt": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "prompt.submitted",
+      "category": "prompt",
+      "fidelity": "observed"
+    },
+    "severity": "info",
+    "endpoint": {
+      "os": "darwin"
+    },
+    "user": {
+      "name": "typed-user",
+      "uid": "uid-typed"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "session": {
+      "id": "sess-typed",
+      "working_directory": "/work/repo"
+    },
+    "trace": {
+      "id": "session:claude_code:sess-typed"
+    },
+    "prompt": {
+      "text": "fix the failing test in parser.go"
+    },
+    "content": {
+      "retention": "full",
+      "included": true,
+      "hash": "e76721d44e8cd2d98ea59f67b38b587d3826020854c0aa9e5cc4fdcb6d48c516",
+      "bytes": 33
+    },
+    "gen_ai": {
+      "input": {
+        "messages": [
+          {
+            "parts": [
+              {
+                "content": "fix the failing test in parser.go",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ]
+      }
+    },
+    "repository": "/work/repo",
+    "message": "Prompt submitted"
+  },
+  "token_usage": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "model.usage",
+      "category": "session",
+      "fidelity": "observed"
+    },
+    "severity": "info",
+    "endpoint": {
+      "os": "darwin"
+    },
+    "user": {
+      "name": "typed-user",
+      "uid": "uid-typed"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "session": {
+      "id": "sess-typed",
+      "working_directory": "/work/repo"
+    },
+    "trace": {
+      "id": "session:claude_code:sess-typed"
+    },
+    "gen_ai": {
+      "provider": {
+        "name": "anthropic"
+      },
+      "usage": {
+        "input_tokens": 1200,
+        "output_tokens": 340
+      }
+    },
+    "model": "claude-sonnet-4-5",
+    "repository": "/work/repo",
+    "message": "Token usage reported"
+  },
+  "tool_call": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "file.read",
+      "category": "file",
+      "fidelity": "observed"
+    },
+    "action": {
+      "id": "25f17583-9de5-5474-804e-77d01d5827ca",
+      "kind": "tool_call"
+    },
+    "severity": "info",
+    "endpoint": {
+      "os": "darwin"
+    },
+    "user": {
+      "name": "typed-user",
+      "uid": "uid-typed"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "session": {
+      "id": "sess-typed",
+      "working_directory": "/work/repo"
+    },
+    "trace": {
+      "id": "session:claude_code:sess-typed",
+      "span_id": "toolu_typed_1"
+    },
+    "tool": {
+      "name": "Read",
+      "path": "/work/repo/parser.go"
+    },
+    "file": {
+      "path": "/work/repo/parser.go",
+      "operation": "read",
+      "language": "go"
+    },
+    "gen_ai": {
+      "tool": {
+        "call": {
+          "id": "toolu_typed_1"
+        }
+      }
+    },
+    "repository": "/work/repo",
+    "message": "Tool invoked"
+  }
+}

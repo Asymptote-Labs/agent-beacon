@@ -1,14 +1,11 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/fxsession"
 	"github.com/spf13/cobra"
 )
@@ -53,12 +50,7 @@ var endpointFxStatusCmd = &cobra.Command{
 
 var endpointFxOpts struct {
 	sessionsDir string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	sessionSyncFlags
 }
 
 func init() {
@@ -69,86 +61,28 @@ func init() {
 	for _, c := range []*cobra.Command{endpointFxSyncCmd, endpointFxStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointFxOpts.sessionsDir, "sessions-dir", "", "fx session directory (default ~/.fx/sessions)")
-		f.StringVar(&endpointFxOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/fx.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointFxSyncCmd.Flags()
-	sync.StringVar(&endpointFxOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointFxOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointFxOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointFxOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointFxOpts.rotateBytes)
+	endpointFxOpts.register(endpointFxSyncCmd, endpointFxStatusCmd, fxsession.CursorFile.StateLocation)
 }
 
 func runEndpointFxSync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointFxOpts.rotateBytes); err != nil {
+	base, err := endpointFxOpts.options(cmd, fxsession.CursorFile.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := fxsession.CollectOptions{
-		RotateBytes: endpointFxOpts.rotateBytes,
-		SessionsDir: endpointFxOpts.sessionsDir,
-		Print:       endpointFxOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointFxOpts.print,
-		UserMode:    userMode,
-	}
-	// --print is a dry run in both directions: it neither writes the runtime log nor advances the
-	// cursor, so running it twice shows the same events and running it does not quietly consume
-	// the work a later real sweep would do.
-	if !endpointFxOpts.print {
-		opts.StatePath = resolveFxStatePath(endpointFxOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointFxOpts.logPath).EffectiveLogPath
-	}
-
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointFxOpts.watch && !endpointFxOpts.print {
-		return watchFx(ctx, cmd, opts)
-	}
-
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, fxsession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	// The summary is reported even when the sweep hit an error, because a sweep that collected
-	// nine sessions and failed on the tenth did nine sessions' worth of work.
-	reportFxSweep(cmd, summary)
-	return err
-}
-
-func watchFx(ctx context.Context, cmd *cobra.Command, opts fxsession.CollectOptions) error {
-	interval := endpointFxOpts.interval
-	if interval < 5*time.Second {
-		// A sweep re-reads each changed session's log, so a very short interval spends real work
-		// to shorten a window that fx's own commit latency already bounds.
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, fxsession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "fx sync error: %v\n", err)
-		}
-		reportFxSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[fxsession.CollectOptions, fxsession.Summary]{
+		flags: &endpointFxOpts.sessionSyncFlags,
+		options: fxsession.CollectOptions{
+			Options:     base,
+			SessionsDir: endpointFxOpts.sessionsDir,
+		},
+		collect: fxsession.CollectOnce,
+		report:  reportFxSweep,
+	}.run(cmd)
 }
 
 func reportFxSweep(cmd *cobra.Command, summary fxsession.Summary) {
-	if endpointFxOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointFxOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "fx sync: %d sessions, %d changed, %d events, %d errors\n",
@@ -190,7 +124,7 @@ func runEndpointFxStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := resolveFxStatePath(endpointFxOpts.statePath, endpointUserMode())
+	statePath := fxsession.CursorFile.Resolve(endpointFxOpts.statePath, endpointUserMode())
 	state, err := fxsession.LoadState(statePath)
 	if err != nil {
 		return err
@@ -222,12 +156,10 @@ func runEndpointFxStatus(cmd *cobra.Command, args []string) error {
 		}
 		if cursor := state.Sessions[ref.ID]; cursor != nil {
 			status.CollectedSeq = cursor.LastSeq
-			// "Collected" means caught up with what fx says it has committed, which is the question
-			// someone running this command is actually asking. A session with no manifest cannot
-			// answer it, so it is reported as not caught up rather than assumed to be.
-			status.Collected = ref.Manifest != nil && cursor.Generation == ref.Manifest.LogGeneration &&
-				cursor.LastSeq >= ref.Manifest.LastEventSeq
 		}
+		// "Collected" means caught up with what fx says it has committed. A session with no manifest
+		// cannot answer that, so it is reported as not caught up rather than assumed to be.
+		status.Collected = state.Collected(ref)
 		report.Sessions = append(report.Sessions, status)
 	}
 
@@ -250,23 +182,4 @@ func runEndpointFxStatus(cmd *cobra.Command, args []string) error {
 			strings.TrimSpace(session.Workspace))
 	}
 	return nil
-}
-
-// resolveFxStatePath always returns a path so the cursor survives between runs. Without one, every
-// scheduled sweep would re-append every session's whole history.
-//
-// A system-mode sweep keeps its cursor beside the system runtime log; everything else uses the
-// per-user default in fxsession.DefaultStatePath.
-func resolveFxStatePath(override string, userMode bool) string {
-	if strings.TrimSpace(override) != "" {
-		return override
-	}
-	if !userMode {
-		// A system-mode sweep collects on behalf of the machine, so its cursor belongs beside the
-		// system runtime log rather than in whichever home the operator happened to run from.
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "fx-state.json")
-		}
-	}
-	return fxsession.DefaultStatePath()
 }

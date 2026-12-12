@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 )
@@ -268,7 +270,7 @@ func TestSplitResponseAcrossSweepsOnDiskTotalsOnceAndIsIdempotent(t *testing.T) 
 	sessionPath := filepath.Join(projects, "-tmp-repo", "sess-1.jsonl")
 	statePath := filepath.Join(dir, "state", "claude.json")
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	opts := CollectOptions{ProjectsDir: projects, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, ProjectsDir: projects}
 
 	all := []string{userLine("sess-1", "r1-prompt", "run the tests")}
 	all = append(all, splitResponse("sess-1", "r1", "msg_01G", "req_01G", 312)...)
@@ -303,7 +305,7 @@ func TestSplitResponseAcrossSweepsOnDiskTotalsOnceAndIsIdempotent(t *testing.T) 
 	// A from-scratch sweep over the finished file names the same response the same way and
 	// reports the same totals.
 	freshLog := filepath.Join(dir, "fresh.jsonl")
-	if _, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: filepath.Join(dir, "fresh-state.json"), LogPath: freshLog, Write: true, UserMode: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "fresh-state.json"), LogPath: freshLog, Write: true, UserMode: true}, ProjectsDir: projects}); err != nil {
 		t.Fatalf("fresh sweep: %v", err)
 	}
 	fresh := readLog(t, freshLog)
@@ -349,7 +351,7 @@ func TestSidechainAndForkedTranscriptsCountEachResponseOnce(t *testing.T) {
 	forkPath := filepath.Join(project, "sess-2.jsonl")
 	writeFile(t, forkPath, strings.Join(fork, "\n")+"\n")
 
-	if _, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true, UserMode: true}, ProjectsDir: projects}); err != nil {
 		t.Fatalf("CollectOnce: %v", err)
 	}
 	events := readLog(t, logPath)

@@ -190,6 +190,22 @@ func gooseStatusFromRuntime(status runtimeStatus, level Level) GooseStatus {
 	return out
 }
 
+// Condition names why goose will not run Beacon's installed hooks: "disabled" by a disabledPlugins
+// entry, or "shadowed" by a project plugin of the same name that is not Beacon's. Empty means
+// nothing stands in their way. Shadowed is read off the message because gooseStatusFromRuntime
+// writes that message only once it has ruled out disabled and a project copy of Beacon's own.
+func (s GooseStatus) Condition() string {
+	switch {
+	case !s.Installed:
+		return ""
+	case s.Disabled:
+		return "disabled"
+	case s.ShadowedBy != "" && strings.Contains(s.Message, "shadowed"):
+		return "shadowed"
+	}
+	return ""
+}
+
 func goosePluginRootFromHooksPath(hooksPath string) string {
 	return filepath.Dir(filepath.Dir(hooksPath))
 }

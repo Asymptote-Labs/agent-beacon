@@ -16,7 +16,9 @@ const cases = [
 
 for (const fixture of cases) {
   test(`token totals: ${fixture.name}`, async ({ page }) => {
-    const usage = { ...fixture.usage, cost_usd: 0.1256, estimated_cost_usd: 0.2345, events: 1 };
+    // The API writes every usage object's total (total_tokens, tokens.Usage.TotalTokens), which
+    // the page shows rather than summing the fields itself.
+    const usage = { ...fixture.usage, total_tokens: Number(fixture.total.replace(/,/g, '')), cost_usd: 0.1256, estimated_cost_usd: 0.2345, events: 1 };
     const groups = [{ key: 'owned-model', usage }];
     await page.route('**/api/status', (route) => route.fulfill({ json: { log_path: '/owned/runtime.jsonl' } }));
     await page.route('**/api/tokens?*', (route) => route.fulfill({ json: {

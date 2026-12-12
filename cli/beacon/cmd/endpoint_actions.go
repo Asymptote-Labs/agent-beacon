@@ -142,7 +142,7 @@ func summarizeActions(logPath string) ([]actionSummaryRow, error) {
 		if len(tally.reports) > 1 {
 			row.Merged++
 		}
-		if len(tally.methods) > 1 {
+		if len(asymptoteobserve.CanonicalMethods(tally.methods)) > 1 {
 			row.MultiPath++
 		}
 	}
@@ -220,7 +220,9 @@ func actionSummaryText(event schema.Event) string {
 	text := asymptoteobserve.FirstNonEmpty(asymptoteobserve.EventLabel(event), event.Message)
 	text = strings.Join(strings.Fields(text), " ")
 	if len(text) > 80 {
-		text = text[:77] + "..."
+		// Cut on a character boundary: a byte cut can split a path's or command's
+		// multi-byte character and print invalid UTF-8 in the table.
+		text = asymptoteobserve.TruncateUTF8(text, 77) + "..."
 	}
 	return text
 }

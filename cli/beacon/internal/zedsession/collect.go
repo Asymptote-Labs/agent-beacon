@@ -3,15 +3,11 @@ package zedsession
 import (
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const StateVersion = 1
@@ -58,19 +54,12 @@ type State struct {
 	Sessions map[string]*Cursor `json:"sessions"`
 }
 
-// DefaultStatePath is the per-user cursor file.
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "zed-sessions.json")
-}
-
-var stateFile = sessionsync.StateFile[State]{
-	Name:  "Zed Agent session",
-	New:   func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
-	Valid: func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
+// CursorFile is the collector's cursor file. A system sweep keeps it in the system state directory.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "zed-sessions.json"},
+	New:           func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
 	Stamp: func(s *State) {
 		if s.Sessions == nil {
 			s.Sessions = map[string]*Cursor{}
@@ -79,41 +68,14 @@ var stateFile = sessionsync.StateFile[State]{
 	},
 }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
-
-func (s *State) cursor(id string) *Cursor {
-	if s.Sessions == nil {
-		s.Sessions = map[string]*Cursor{}
-	}
-	c := s.Sessions[id]
-	if c == nil {
-		c = &Cursor{}
-		s.Sessions[id] = c
-	}
-	return c
-}
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
 type CollectOptions struct {
+	sessionsync.Options
 	// DataDir is an explicit Zed data directory; empty reads DefaultDataDir.
-	DataDir   string
-	StatePath string
-	LogPath   string
-	Write     bool
-	UserMode  bool
-	Print     bool
-	Out       io.Writer
-	// Since, when set, limits the sweep to threads modified at or after it, newest first. The
-	// install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	guard *writer.RetentionGuard
+	DataDir string
 }
 
 type SummaryResult struct {
@@ -147,7 +109,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	}
 	defer func() {
 		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Zed Agent session collector state: %w", saveErr)
+			err = fmt.Errorf("save %s collector state: %w", CursorFile.Name, saveErr)
 		}
 	}()
 
@@ -156,7 +118,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 		summary.Errors++
 		errs = append(errs, listErr)
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	var stopErr error
 	for _, ref := range refs {
 		changed, collectErr := collectSession(store, ref, state, opts, &summary)
@@ -170,14 +132,14 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 		}
 		if collectErr != nil {
 			summary.Errors++
-			errs = append(errs, fmt.Errorf("Zed Agent thread %s: %w", ref.ID, collectErr))
+			errs = append(errs, fmt.Errorf("%s thread %s: %w", CursorFile.Name, ref.ID, collectErr))
 			continue
 		}
 		if changed {
 			summary.SessionsChanged++
 		}
 	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
+	if rotatedOut := summary.Finish(opts.Sink(), stopErr); rotatedOut != nil {
 		errs = append(errs, rotatedOut)
 	}
 	if len(errs) > 0 {
@@ -187,7 +149,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 }
 
 func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {
-	cursor := state.cursor(ref.ID)
+	cursor := sessionsync.Cursor(&state.Sessions, ref.ID)
 	if cursor.UpdatedAtMS >= ref.ModTimeUnixMS && (cursor.Skipped || (len(cursor.Hashes) > 0 && cursor.Started)) {
 		return false, nil
 	}
@@ -216,7 +178,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	changed := false
 	written := 0
 	for _, item := range mapped {
-		if err := opts.sink().Emit(item.Event); err != nil {
+		if err := opts.Sink().Emit(item.Event); err != nil {
 			commit(cursor, mapped, written, hashes)
 			return true, err
 		}
@@ -278,7 +240,7 @@ func emitCumulativeTokenUsage(data SessionData, cursor *Cursor, opts CollectOpti
 	if delta.empty() {
 		return nil
 	}
-	if err := opts.sink().Emit(TokenUsageEvent(data, delta, cumulative, lastPromptID(data))); err != nil {
+	if err := opts.Sink().Emit(TokenUsageEvent(data, delta, cumulative, lastPromptID(data))); err != nil {
 		return err
 	}
 	summary.EventsEmitted++
@@ -310,7 +272,7 @@ func emitRequestTokenUsage(data SessionData, cursor *Cursor, opts CollectOptions
 		if delta.empty() {
 			continue
 		}
-		if err := opts.sink().Emit(RequestTokenUsageEvent(data, delta, usage, msg.User.ID)); err != nil {
+		if err := opts.Sink().Emit(RequestTokenUsageEvent(data, delta, usage, msg.User.ID)); err != nil {
 			return err
 		}
 		summary.EventsEmitted++
@@ -370,8 +332,4 @@ func commonPrefixLen(seen, current []string) int {
 		}
 	}
 	return n
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
 }

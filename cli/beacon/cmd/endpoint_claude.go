@@ -1,15 +1,11 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
-	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/spf13/cobra"
 )
 
@@ -53,12 +49,7 @@ var endpointClaudeStatusCmd = &cobra.Command{
 
 var endpointClaudeOpts struct {
 	projectsDir string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	sessionSyncFlags
 }
 
 func init() {
@@ -69,88 +60,28 @@ func init() {
 	for _, c := range []*cobra.Command{endpointClaudeSyncCmd, endpointClaudeStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointClaudeOpts.projectsDir, "projects-dir", "", "Claude projects directory (default $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)")
-		f.StringVar(&endpointClaudeOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/claude.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointClaudeSyncCmd.Flags()
-	sync.StringVar(&endpointClaudeOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointClaudeOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointClaudeOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointClaudeOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointClaudeOpts.rotateBytes)
-}
-
-// claudeSyncOptions turns the sync flags into collector options.
-func claudeSyncOptions(cmd *cobra.Command) (claudesession.CollectOptions, error) {
-	if err := checkSyncRotateBytes(endpointClaudeOpts.rotateBytes); err != nil {
-		return claudesession.CollectOptions{}, err
-	}
-	userMode := endpointUserMode()
-	opts := claudesession.CollectOptions{
-		ProjectsDir: endpointClaudeOpts.projectsDir,
-		Print:       endpointClaudeOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointClaudeOpts.print,
-		UserMode:    userMode,
-		RotateBytes: endpointClaudeOpts.rotateBytes,
-	}
-	if !endpointClaudeOpts.print {
-		opts.StatePath = resolveClaudeStatePath(endpointClaudeOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointClaudeOpts.logPath).EffectiveLogPath
-	}
-	return opts, nil
+	endpointClaudeOpts.register(endpointClaudeSyncCmd, endpointClaudeStatusCmd, claudesession.CursorFile.StateLocation)
 }
 
 func runEndpointClaudeSync(cmd *cobra.Command, args []string) error {
-	opts, err := claudeSyncOptions(cmd)
+	base, err := endpointClaudeOpts.options(cmd, claudesession.CursorFile.Resolve)
 	if err != nil {
 		return err
 	}
-
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointClaudeOpts.watch && !endpointClaudeOpts.print {
-		return watchClaude(ctx, cmd, opts)
-	}
-
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, claudesession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportClaudeSweep(cmd, summary)
-	return err
-}
-
-func watchClaude(ctx context.Context, cmd *cobra.Command, opts claudesession.CollectOptions) error {
-	interval := endpointClaudeOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, claudesession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "claude sync error: %v\n", err)
-		}
-		reportClaudeSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[claudesession.CollectOptions, claudesession.Summary]{
+		flags: &endpointClaudeOpts.sessionSyncFlags,
+		options: claudesession.CollectOptions{
+			Options:     base,
+			ProjectsDir: endpointClaudeOpts.projectsDir,
+		},
+		collect: claudesession.CollectOnce,
+		report:  reportClaudeSweep,
+	}.run(cmd)
 }
 
 func reportClaudeSweep(cmd *cobra.Command, summary claudesession.Summary) {
-	if endpointClaudeOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointClaudeOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "claude sync: %d sessions, %d changed, %d events (%d retained), %d errors\n",
@@ -195,7 +126,7 @@ func runEndpointClaudeStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := resolveClaudeStatePath(endpointClaudeOpts.statePath, endpointUserMode())
+	statePath := claudesession.CursorFile.Resolve(endpointClaudeOpts.statePath, endpointUserMode())
 	state, err := claudesession.LoadState(statePath)
 	if err != nil {
 		return err
@@ -224,8 +155,8 @@ func runEndpointClaudeStatus(cmd *cobra.Command, args []string) error {
 		}
 		if cursor := state.Files[ref.Path]; cursor != nil {
 			status.CollectedLine = cursor.LastLine
-			status.Collected = cursor.SizeBytes == ref.SizeBytes && cursor.ModTimeUnixMS == ref.ModTimeUnixMS
 		}
+		status.Collected = state.Collected(ref)
 		report.Sessions = append(report.Sessions, status)
 	}
 	if endpointOpts.jsonOutput {
@@ -251,14 +182,4 @@ func runEndpointClaudeStatus(cmd *cobra.Command, args []string) error {
 			marker, session.SessionID, sidechain, session.CollectedLine, session.SizeBytes, session.Workspace)
 	}
 	return nil
-}
-
-func resolveClaudeStatePath(override string, userMode bool) string {
-	if override != "" {
-		return override
-	}
-	if userMode {
-		return claudesession.DefaultStatePath()
-	}
-	return filepath.Join(endpointconfig.BaseDir(false), "state", "claude.json")
 }

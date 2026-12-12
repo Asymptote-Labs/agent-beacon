@@ -12,7 +12,7 @@ import (
 )
 
 // This file is how SanitizeEvent (privacy.go) sanitizes the typed parts of an event and decides
-// whether it is too large:
+// whether it is too large. Each string is cut at its field's class limit (fieldLimits, limits.go):
 //
 //   - MCP, SystemContext and GenAI are converted field by field into what a JSON round trip
 //     (marshal, decode into a map, SanitizeMap, marshal, decode back into the type) leaves of
@@ -30,7 +30,11 @@ import (
 
 // genericSanitizer converts typed fields and the values interface{} fields hold into what a JSON
 // round trip leaves of them, sanitized with opts the way SanitizeMap and SanitizeSlice sanitize
-// the decoded value:
+// the decoded value. A map anywhere inside an interface{} field (gen_ai messages, tool arguments
+// and results, definitions, documents) is sanitized by SanitizeMap and a list by SanitizeSlice
+// (sanitizeDecoded), so a value under a key named for a credential (`{"api_key": "x"}`) or after
+// a flag named for one (`["--token", "x"]`) is redacted whole on this path as on the map path.
+// What the round trip leaves:
 //
 //   - A string passes through JSON with each byte of invalid UTF-8 replaced by U+FFFD, as the
 //     encoder writes it, and is then sanitized.
@@ -56,11 +60,10 @@ type genericSanitizer struct {
 	opts PrivacyOptions
 }
 
-func newGenericSanitizer(opts PrivacyOptions) genericSanitizer {
-	if opts.StringLimit <= 0 {
-		opts.StringLimit = DefaultStringLimit
-	}
-	return genericSanitizer{opts: opts}
+// newGenericSanitizer cleans every string it converts to limit bytes, a class's limit from
+// fieldLimits or an override the caller was given.
+func newGenericSanitizer(redact bool, limit int) genericSanitizer {
+	return genericSanitizer{opts: PrivacyOptions{RedactSecrets: redact, StringLimit: limit}}
 }
 
 // maxGenericDepth bounds the nesting genericSanitizer converts itself and jsonSizeBound adds up.
@@ -519,13 +522,14 @@ func isEmptyJSONValue(v reflect.Value) bool {
 	return false
 }
 
-// SanitizeMCP returns a sanitized copy of an MCP block: every string converted as the JSON encoder
-// writes it and cleaned with opts, as SanitizeEvent cleans it.
-func SanitizeMCP(in *MCPInfo, opts PrivacyOptions) *MCPInfo {
+// SanitizeMCP returns a sanitized copy of an MCP block: every string, an identifier, converted as
+// the JSON encoder writes it and cleaned (redacted when redact is set) at the identifier limit, as
+// SanitizeEvent cleans it.
+func SanitizeMCP(in *MCPInfo, redact bool) *MCPInfo {
 	if in == nil {
 		return nil
 	}
-	g := newGenericSanitizer(opts)
+	g := newGenericSanitizer(redact, identifierField.limit())
 	out := &MCPInfo{Server: g.text(in.Server), Tool: g.text(in.Tool)}
 	if in.Method != nil {
 		out.Method = &MCPMethodInfo{Name: g.text(in.Method.Name)}
@@ -542,14 +546,14 @@ func SanitizeMCP(in *MCPInfo, opts PrivacyOptions) *MCPInfo {
 	return out
 }
 
-// SanitizeRun returns a sanitized copy of a run block, every string cleaned with opts. Its values
-// come from the CI or cloud environment, and a branch or pull-request ref is named by whoever opens
-// the pull request.
-func SanitizeRun(in *RunInfo, opts PrivacyOptions) *RunInfo {
+// SanitizeRun returns a sanitized copy of a run block, every string cleaned at the identifier
+// limit. Its values come from the CI or cloud environment, and a branch or pull-request ref is
+// named by whoever opens the pull request, so they are redacted when redact is set.
+func SanitizeRun(in *RunInfo, redact bool) *RunInfo {
 	if in == nil {
 		return nil
 	}
-	g := newGenericSanitizer(opts)
+	g := newGenericSanitizer(redact, identifierField.limit())
 	return &RunInfo{
 		Provider:   g.text(in.Provider),
 		RunID:      g.text(in.RunID),
@@ -567,13 +571,14 @@ func SanitizeRun(in *RunInfo, opts PrivacyOptions) *RunInfo {
 	}
 }
 
-// SanitizeVCS returns a sanitized copy of a vcs block, every string cleaned with opts. A branch name
-// and a remote URL are text the repository's owner, not Beacon, chose.
-func SanitizeVCS(in *VCSInfo, opts PrivacyOptions) *VCSInfo {
+// SanitizeVCS returns a sanitized copy of a vcs block, every string cleaned at the identifier
+// limit. A branch name and a remote URL are text the repository's owner, not Beacon, chose, so
+// they are redacted when redact is set.
+func SanitizeVCS(in *VCSInfo, redact bool) *VCSInfo {
 	if in == nil {
 		return nil
 	}
-	g := newGenericSanitizer(opts)
+	g := newGenericSanitizer(redact, identifierField.limit())
 	out := &VCSInfo{}
 	if in.Ref != nil {
 		out.Ref = &VCSRefInfo{}
@@ -599,8 +604,8 @@ func SanitizeVCS(in *VCSInfo, opts PrivacyOptions) *VCSInfo {
 	return out
 }
 
-func sanitizeSystemContext(in *SystemContextInfo, opts PrivacyOptions) *SystemContextInfo {
-	g := newGenericSanitizer(opts)
+func sanitizeSystemContext(in *SystemContextInfo, redact bool) *SystemContextInfo {
+	g := newGenericSanitizer(redact, identifierField.limit())
 	out := &SystemContextInfo{Kind: g.text(in.Kind), Source: g.text(in.Source)}
 	if len(in.Skills) > 0 {
 		out.Skills = make([]SkillRefInfo, len(in.Skills))
@@ -612,18 +617,23 @@ func sanitizeSystemContext(in *SystemContextInfo, opts PrivacyOptions) *SystemCo
 }
 
 // SanitizeGenAI returns a sanitized copy of a gen_ai block, as SanitizeEvent sanitizes it: every
-// field converted as genericSanitizer describes and cleaned with opts, the semconv values
-// (messages, tool arguments and results, system instructions, definitions, documents) as
-// SanitizeMap cleans a decoded object. A tool's description and its call's result are text the
-// model reads, so they get the prompt-text limit (DefaultStringLimit) rather than opts.StringLimit:
-// under 2 KB, a padded description would hide its instructions past the point the poisoning rule
-// sees, and a padded result its injection past what e.gen_ai.tool.call.result_text shows the rules
-// (threatrules.ToolResultTextLimit) and what the hooks' records keep.
-func SanitizeGenAI(in *GenAIInfo, opts PrivacyOptions) *GenAIInfo {
+// field converted as genericSanitizer describes and cleaned (redacted when redact is set) at its
+// class limit. The semconv values (messages, system instructions, retrieval documents and query,
+// tool definitions, description, arguments and result) are content, what the model read and
+// wrote, and the rest (names, ids, models, the agent, evaluation and request metadata) are
+// identifiers.
+func SanitizeGenAI(in *GenAIInfo, redact bool) *GenAIInfo {
+	return sanitizeGenAI(in, redact, contentField.limit())
+}
+
+// sanitizeGenAI is SanitizeGenAI with gen_ai.output.messages cut at outputLimit, which is the
+// content limit unless the writer overrides it (EventSanitizeOptions.GenAIOutputLimit).
+func sanitizeGenAI(in *GenAIInfo, redact bool, outputLimit int) *GenAIInfo {
 	if in == nil {
 		return nil
 	}
-	g := newGenericSanitizer(opts)
+	g := newGenericSanitizer(redact, identifierField.limit())
+	content := newGenericSanitizer(redact, contentField.limit())
 	out := &GenAIInfo{}
 	if a := in.Agent; a != nil {
 		out.Agent = &GenAIAgentInfo{Description: g.text(a.Description), ID: g.text(a.ID), Name: g.text(a.Name), Version: g.text(a.Version)}
@@ -647,13 +657,14 @@ func SanitizeGenAI(in *GenAIInfo, opts PrivacyOptions) *GenAIInfo {
 		}
 	}
 	if i := in.Input; i != nil {
-		out.Input = &GenAIInputInfo{Messages: g.field(i.Messages)}
+		out.Input = &GenAIInputInfo{Messages: content.field(i.Messages)}
 	}
 	if o := in.Operation; o != nil {
 		out.Operation = &GenAIOperationInfo{Name: g.text(o.Name)}
 	}
 	if o := in.Output; o != nil {
-		out.Output = &GenAIOutputInfo{Messages: g.field(o.Messages), Type: g.text(o.Type)}
+		answer := newGenericSanitizer(redact, outputLimit)
+		out.Output = &GenAIOutputInfo{Messages: answer.field(o.Messages), Type: g.text(o.Type)}
 	}
 	if p := in.Prompt; p != nil {
 		out.Prompt = &GenAIPromptInfo{Name: g.text(p.Name)}
@@ -686,20 +697,16 @@ func SanitizeGenAI(in *GenAIInfo, opts PrivacyOptions) *GenAIInfo {
 		}
 	}
 	if r := in.Retrieval; r != nil {
-		out.Retrieval = &GenAIRetrievalInfo{Documents: g.field(r.Documents), QueryText: g.text(r.QueryText)}
+		out.Retrieval = &GenAIRetrievalInfo{Documents: content.field(r.Documents), QueryText: content.text(r.QueryText)}
 	}
-	out.SystemInstructions = g.field(in.SystemInstructions)
+	out.SystemInstructions = content.field(in.SystemInstructions)
 	if t := in.Token; t != nil {
 		out.Token = &GenAITokenInfo{Type: g.text(t.Type)}
 	}
 	if t := in.Tool; t != nil {
-		out.Tool = &GenAIToolInfo{Definitions: g.field(t.Definitions), Name: g.text(t.Name), Type: g.text(t.Type)}
-		if t.Description != "" {
-			out.Tool.Description = CleanString(t.Description, DefaultStringLimit, opts.RedactSecrets)
-		}
+		out.Tool = &GenAIToolInfo{Definitions: content.field(t.Definitions), Description: content.text(t.Description), Name: g.text(t.Name), Type: g.text(t.Type)}
 		if c := t.Call; c != nil {
-			read := newGenericSanitizer(PrivacyOptions{RedactSecrets: opts.RedactSecrets, StringLimit: DefaultStringLimit})
-			out.Tool.Call = &GenAIToolCallInfo{Arguments: g.field(c.Arguments), ID: g.text(c.ID), UID: g.text(c.UID), Result: read.field(c.Result)}
+			out.Tool.Call = &GenAIToolCallInfo{Arguments: content.field(c.Arguments), ID: g.text(c.ID), UID: g.text(c.UID), Result: content.field(c.Result)}
 		}
 	}
 	if u := in.Usage; u != nil {

@@ -176,7 +176,7 @@ func ShareExternalID(harness, sessionID string) string {
 // shareExternalID is the external id of sessionID's trace under the prefix name, as written.
 func shareExternalID(name, sessionID string) string {
 	if !ValidShareExternalID(name) || strings.Contains(name, ":") {
-		name = "unknown"
+		name = HarnessUnknown
 	}
 	if id := name + ":" + sessionID; sessionID != "" && ValidShareExternalID(id) {
 		return id
@@ -294,12 +294,12 @@ func sharePhaseName(phase PhaseView) (name, source string) {
 // re-sending that last event and every event from the earliest tool call it holds without a
 // completion after it, since a call still open on the server is the part of a trace most likely to
 // have been rewritten (a call recorded before its result arrives). A completion answers only the
-// invocations of its own call ahead of it: the call's action (ActionID), which in a bundle names
-// each call of a tool call id the runtime reuses apart, so an earlier finished call does not hide a
-// later open one, and a later call's completion does not answer an earlier open one. An event whose
-// runtime names no action for the call falls back to its call id. Events are upserted by id, so a
-// re-send is harmless. When lastID is not among events, or neither watermark applies, every event
-// is returned.
+// invocations of its own call ahead of it: the call it is part of (CallKey), which names each call
+// of a tool call id the runtime reuses apart, so an earlier finished call does not hide a later open
+// one, and a later call's completion does not answer an earlier open one. An event that names no
+// call -- its runtime's call ids name none the key contract trusts -- holds nothing open. Events are
+// upserted by id, so a re-send is harmless. When lastID is not among events, or neither watermark
+// applies, every event is returned.
 //
 // The events are returned as copies numbered 0. beacon.sh keeps the stored position of an event it
 // holds that arrives with number 0, and places a new one after every stored event, in the order the
@@ -326,10 +326,7 @@ func ShareEventsAfter(events []TraceEventV1, lastID string, maxNumber int) []Tra
 		completedAfter := map[string]bool{}
 		for i := end; i >= 0; i-- {
 			event := events[i]
-			call := event.ToolCallID
-			if event.ActionKind == ActionKindToolCall && event.ActionID != "" {
-				call = event.ActionID
-			}
+			call := event.CallKey
 			switch {
 			case call == "":
 			case traceToolInvocation(event):
@@ -374,12 +371,10 @@ func shareClass(event Event) (activity, carried bool) {
 	NormalizeTraceEvent(&event)
 	action := strings.ToLower(strings.TrimSpace(event.Event.Action))
 	category := strings.ToLower(strings.TrimSpace(event.Event.Category))
-	switch {
-	case action == "" || IsBeaconOnlyAction(action) || traceNoise(action, category):
-		return false, false
-	case category == "metric" || strings.HasPrefix(action, "token.") || strings.HasPrefix(action, "metric."):
-		return false, event.GenAI != nil && event.GenAI.Usage != nil
-	case traceLifecycle(action) || traceLifecycle(event.Message):
+	if skip, metric := traceSkipped(action, category); skip {
+		return false, metric && event.GenAI != nil && event.GenAI.Usage != nil
+	}
+	if traceLifecycle(action) || traceLifecycle(event.Message) {
 		return false, true
 	}
 	return true, false
@@ -397,7 +392,7 @@ func ShareEventID(event Event) string {
 	}
 	// Clone before deriving: AttachDerivedTrace writes through the event's trace pointer, which the
 	// caller's event shares.
-	event = cloneEvent(event)
+	event = CloneEvent(event)
 	event.Event.ID = ""
 	AttachDerivedTrace(&event)
 	StampAction(&event)
@@ -471,7 +466,7 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 	items := make([]item, 0, len(events))
 	for _, phase := range sharePhases(events) {
 		name, source := sharePhaseName(phase)
-		event := scrub.event(SanitizeEvent(cloneEvent(phase.Event), 1<<30))
+		event := scrub.event(SanitizeEvent(CloneEvent(phase.Event), 1<<30))
 		NormalizeTraceEvent(&event)
 		if opts.Metadata != nil {
 			// After normalizing, which names a metric datapoint from its message.
@@ -485,7 +480,7 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 		for i, report := range phase.Reports {
 			refs[i] = RefOf(report)
 		}
-		te.SetPhase(phase.Outcome, refs)
+		te.SetPhaseOf(TracePhase{Outcome: phase.Outcome, Reports: refs, CallKey: phase.CallKey})
 		if te.Tool != nil && te.Tool.Arguments == nil {
 			// A hook keeps the tool's input in raw when the runtime gave it no gen_ai call.
 			if args := rawToolArgs(event.Raw); args != nil {
@@ -653,9 +648,13 @@ func rawToolArgs(raw map[string]interface{}) map[string]interface{} {
 	return nil
 }
 
-// cloneEvent deep-copies an event through its JSON form, so sanitizing and scrubbing never write
-// into the caller's events.
-func cloneEvent(event Event) Event {
+// CloneEvent is a deep copy of event, as its line encodes it, that shares no block, map or slice
+// with it: what one writer of sibling events built from one base -- a tool result and the file
+// changes it caused -- or a reader that sanitizes and scrubs its copy needs, so neither writes into
+// the other's event. The copy goes through the event's JSON form, which every field the event
+// writes survives, so a block added to Event later is copied without this changing. It is a new
+// event: an in-memory mark of a decoded line (DecodeWrittenEvent) does not carry over.
+func CloneEvent(event Event) Event {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return event

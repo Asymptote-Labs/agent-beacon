@@ -2,6 +2,7 @@ package openclawsession
 
 import (
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"path/filepath"
 	"testing"
 
@@ -18,7 +19,7 @@ func TestCollectOnceKeepsWhatItWritesAcrossTheRotationWindow(t *testing.T) {
 		id := fmt.Sprintf("s%03d", i)
 		writeFile(t, filepath.Join(openClawDir, "agents", "main", "sessions", id+".jsonl"), openClawLines(id, "/repo")...)
 	}
-	opts := CollectOptions{OpenClawDir: openClawDir, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, OpenClawDir: openClawDir}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)

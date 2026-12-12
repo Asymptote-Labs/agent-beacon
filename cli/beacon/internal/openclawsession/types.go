@@ -12,9 +12,12 @@
 // call.
 package openclawsession
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+)
 
-const Harness = "openclaw_gateway"
+const Harness = asymptoteobserve.HarnessOpenClawGateway
 
 type TraceRef struct {
 	ID              string

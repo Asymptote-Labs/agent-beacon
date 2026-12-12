@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // GeminiSettingsPath is the user-scope Gemini CLI settings file. Gemini CLI looks for its
@@ -19,7 +21,7 @@ func GeminiSettingsPath(home string) string {
 }
 
 func DiscoverGemini() Harness {
-	h := Harness{Name: "gemini_cli", DisplayName: "Gemini CLI", Capability: "otel_config"}
+	h := known(asymptoteobserve.HarnessGeminiCLI, "otel_config")
 	detectExecutable(&h, "gemini")
 	home, _ := os.UserHomeDir()
 	h.ConfigPath = GeminiSettingsPath(home)

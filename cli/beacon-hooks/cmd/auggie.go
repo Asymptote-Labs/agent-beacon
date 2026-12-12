@@ -9,9 +9,11 @@ import (
 	"sync"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // Augment Code's Auggie CLI payload readers and tool taxonomy.
@@ -66,70 +68,6 @@ const auggiePlatform = "auggie"
 // the session (as context on SessionStart, as a message to the user elsewhere), so Beacon prints
 // nothing on this runtime and refuses by exit code.
 const auggieBlockExitCode = 2
-
-type auggieToolKind int
-
-const (
-	auggieToolOther auggieToolKind = iota
-	auggieToolRead
-	auggieToolCreate
-	auggieToolModify
-	auggieToolShell
-)
-
-// auggieToolKinds maps every built-in tool name an Auggie hook can receive onto what it does.
-// Matched lowercased and exactly; an MCP tool is decided by `is_mcp_tool` before this is asked,
-// and a name not here falls through to the shared classifier.
-var auggieToolKinds = map[string]auggieToolKind{
-	// pi's file tools. `grep`, `find` and `ls` take a directory or file to search; recording that
-	// path with operation "read" is the shape the Kimi, Kiro and Qwen taxonomies already produce.
-	"read": auggieToolRead,
-	"grep": auggieToolRead,
-	"find": auggieToolRead,
-	"ls":   auggieToolRead,
-	// `write` writes a whole file and Auggie reports it as a create; `edit` replaces text spans in
-	// a file that exists.
-	"write": auggieToolCreate,
-	"edit":  auggieToolModify,
-	"bash":  auggieToolShell,
-
-	// The names a hook receives when its matcher names a tool from before Auggie 1.x (Auggie's
-	// own alias table). Beacon's hooks have no matcher and receive the current names; these are
-	// here so a payload replayed from such a hook is classified the same way.
-	"read-file":      auggieToolRead,
-	"read_file":      auggieToolRead,
-	"grep_search":    auggieToolRead,
-	"file-search":    auggieToolRead,
-	"file_search":    auggieToolRead,
-	"find-by-name":   auggieToolRead,
-	"write-file":     auggieToolCreate,
-	"write_file":     auggieToolCreate,
-	"edit-file":      auggieToolModify,
-	"edit_file":      auggieToolModify,
-	"launch_process": auggieToolShell,
-	"terminal":       auggieToolShell,
-
-	// Augment's own tools, none of which names a file the agent chose or runs a command.
-	// `codebase-retrieval` queries Augment's index, the `*-untruncated` and `*-session` tools
-	// read Auggie's own records of earlier output, and the sub-agent tools start or steer an agent
-	// whose own calls fire their own hooks.
-	"codebase-retrieval":     auggieToolOther,
-	"web-fetch":              auggieToolOther,
-	"web-search":             auggieToolOther,
-	"agent":                  auggieToolOther,
-	"get-subagent-result":    auggieToolOther,
-	"steer-subagent":         auggieToolOther,
-	"session-retrieval":      auggieToolOther,
-	"view-session":           auggieToolOther,
-	"search-untruncated":     auggieToolOther,
-	"view-range-untruncated": auggieToolOther,
-	"ask-user":               auggieToolOther,
-}
-
-func auggieToolKindFor(toolName string) (auggieToolKind, bool) {
-	kind, ok := auggieToolKinds[strings.ToLower(strings.TrimSpace(toolName))]
-	return kind, ok
-}
 
 // auggieCall is what the current payload's envelope says about its tool call, kept for the shared
 // readers that are handed only the tool's name and arguments. readStdinJSON sets it for every
@@ -188,59 +126,6 @@ var auggieServerNameUnsafe = sync.OnceValue(func() *regexp.Regexp { return regex
 
 func auggieSanitizeServer(server string) string {
 	return auggieServerNameUnsafe().ReplaceAllString(server, "_")
-}
-
-// auggieToolAction maps an Auggie tool call onto an endpoint event action, or "" to let the shared
-// classifier decide.
-func auggieToolAction(toolName string) string {
-	if currentAuggieCall.isMCP {
-		return "mcp.tool_invoked"
-	}
-	kind, known := auggieToolKindFor(toolName)
-	if !known {
-		return ""
-	}
-	switch kind {
-	case auggieToolRead:
-		return "file.read"
-	case auggieToolCreate, auggieToolModify:
-		return "file.modified"
-	case auggieToolShell:
-		return "command.executed"
-	default:
-		// Returned rather than "" so the substring classifier never sees a known name:
-		// `web-search` and `codebase-retrieval` are not file reads.
-		return "tool.invoked"
-	}
-}
-
-// auggieFileOperation is the `file.operation` value for an Auggie tool, or "" to fall through.
-func auggieFileOperation(toolName string) string {
-	if currentAuggieCall.isMCP {
-		return ""
-	}
-	kind, known := auggieToolKindFor(toolName)
-	if !known {
-		return ""
-	}
-	switch kind {
-	case auggieToolRead:
-		return "read"
-	case auggieToolCreate:
-		return "create"
-	case auggieToolModify:
-		return "modify"
-	default:
-		return ""
-	}
-}
-
-func isAuggieFileEditTool(toolName string) bool {
-	if currentAuggieCall.isMCP {
-		return false
-	}
-	kind, known := auggieToolKindFor(toolName)
-	return known && (kind == auggieToolCreate || kind == auggieToolModify)
 }
 
 // auggieRooted reports whether path starts at the root of a drive: `/` everywhere, and also `\`
@@ -307,51 +192,44 @@ func auggieExitCode(text string) (int, bool) {
 	return code, true
 }
 
-// applyAuggieToolResult attaches what the shared readers do not take from an Auggie result, and
-// reports whether the payload is a shell command that ran and exited non-zero.
+// applyAuggieToolResult attaches what the shared readers do not take from an Auggie result: a
+// failure's text, and a shell command's output with the exit code a failed one reports.
 //
-// That case is recorded as command.executed with the exit code, not as tool.failed: Auggie reports
-// it as an error because its bash tool throws on a non-zero exit, but the command ran, and every
-// other capture path records a command that ran by what it ran. A failed call with no exit
-// sentence -- the shell could not start, the call was aborted -- is a tool failure, and the caller
-// records it as one.
-//
-// The exit code of a successful call is not written. Auggie's bash tool treats a command killed by
-// a signal as a success, so success does not mean 0.
-func applyAuggieToolResult(fields map[string]interface{}, toolName string, input map[string]interface{}) bool {
-	auggieResolveFieldPaths(fields)
-	if operation := auggieFileOperation(toolName); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
-	}
+// Auggie reports a command that exited non-zero as an error because its bash tool throws on a
+// non-zero exit; the caller records it as tool.failed like every other failed call, and the
+// command it ran keeps its output and exit code here. The exit code of a successful call is not
+// written: Auggie's bash tool treats a command killed by a signal as a success, so success does not
+// mean 0.
+func applyAuggieToolResult(event *asymptoteobserve.Event, toolName string, input map[string]interface{}) {
+	auggieResolveEventPaths(event)
 	failed := auggieToolFailed(input)
 	if failed {
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"name": toolName, "error": getFirstStr(input, "tool_error", "tool_output")})
+		tool := asymptoteobserve.ToolInfo{}
+		if event.Tool != nil {
+			tool = *event.Tool
+		}
+		tool.Name = toolName
+		event.Tool = &tool
+		// The schema's tool block has no error, so the failure's text is kept under raw.tool.error.
+		if text := getFirstStr(input, "tool_error", "tool_output"); text != "" {
+			addRaw(event, map[string]interface{}{"tool": map[string]interface{}{"error": text}})
+		}
 	}
-	kind, known := auggieToolKindFor(toolName)
-	if currentAuggieCall.isMCP || !known || kind != auggieToolShell {
-		return false
+	if hookToolKind(toolName, resolveToolInput(input), nil) != toolclass.Command {
+		return
 	}
 	output := getFirstStr(input, "tool_output", "tool_error")
-	command := mutableChild(fields["command"])
 	if output != "" {
-		command["output"] = output
-		if _, exists := fields["content"]; !exists {
-			fields["content"] = retainedContentFields(output)
+		commandOf(event).Output = output
+		if event.Content == nil {
+			event.Content = asymptoteobserve.ContentMarker(output)
 		}
 	}
-	exited := false
 	if failed {
 		if code, ok := auggieExitCode(output); ok {
-			command["exit_code"] = code
-			exited = true
+			commandOf(event).ExitCode = &code
 		}
 	}
-	if len(command) > 0 {
-		fields["command"] = command
-	}
-	return exited
 }
 
 // auggieFieldPath is the path Auggie acts on for a path argument, in the form file events carry.
@@ -362,24 +240,20 @@ func auggieFieldPath(path string) string {
 	return path
 }
 
-// auggieResolveFieldPaths rewrites the file path the shared reader took from the tool's arguments
-// into the path Auggie acted on. toolFieldsWithResponse already resolves it, so this is a no-op for
-// fields it built; it stays for fields assembled another way.
-func auggieResolveFieldPaths(fields map[string]interface{}) {
-	file, ok := fields["file"].(map[string]interface{})
-	if !ok {
+// auggieResolveEventPaths rewrites the file path the shared reader took from the tool's arguments
+// into the path Auggie acted on. toolEventWithResponse already resolves it, so this is a no-op for
+// an event it built; it stays for an event assembled another way.
+func auggieResolveEventPaths(event *asymptoteobserve.Event) {
+	if event.File == nil {
 		return
 	}
-	path, _ := file["path"].(string)
-	resolved := auggieFieldPath(path)
-	if resolved == "" || resolved == path {
+	resolved := auggieFieldPath(event.File.Path)
+	if resolved == "" || resolved == event.File.Path {
 		return
 	}
-	file["path"] = resolved
-	if tool, ok := fields["tool"].(map[string]interface{}); ok {
-		if _, has := tool["path"]; has {
-			tool["path"] = resolved
-		}
+	event.File.Path = resolved
+	if event.Tool != nil && event.Tool.Path != "" {
+		event.Tool.Path = resolved
 	}
 }
 
@@ -392,7 +266,7 @@ func auggieResolveFieldPaths(fields map[string]interface{}) {
 // write landed.
 func parseAuggieEdits(input map[string]interface{}, logger *logging.Logger) []*evaluationParams {
 	toolName := getFirstStr(input, "tool_name")
-	if !isAuggieFileEditTool(toolName) || auggieToolFailed(input) {
+	if !writesContent(hookToolKind(toolName, resolveToolInput(input), nil)) || auggieToolFailed(input) {
 		return nil
 	}
 	changes, ok := input["file_changes"].([]interface{})
@@ -400,8 +274,8 @@ func parseAuggieEdits(input map[string]interface{}, logger *logging.Logger) []*e
 		return nil
 	}
 	type fileEdit struct {
-		operation string
-		diffs     []string
+		kind  toolclass.Kind
+		diffs []string
 	}
 	var order []string
 	byPath := map[string]*fileEdit{}
@@ -416,23 +290,24 @@ func parseAuggieEdits(input map[string]interface{}, logger *logging.Logger) []*e
 		}
 		content, _ := change["content"].(string)
 		oldContent, _ := change["oldContent"].(string)
-		var operation, diffStr string
+		var kind toolclass.Kind
+		var diffStr string
 		switch firstToolString(change, "changeType") {
 		case "create":
 			// The whole file as it now is.
-			operation, diffStr = "create", hookdiff.FromContentChange(path, "", content)
+			kind, diffStr = toolclass.FileCreated, hookdiff.FromContentChange(path, "", content)
 		case "edit":
 			// One replaced span: `oldContent` is the text matched and `content` what replaced it,
 			// not the file before and after.
-			operation, diffStr = "modify", hookdiff.FromEditFragments(path, oldContent, content)
+			kind, diffStr = toolclass.FileModified, hookdiff.FromEditFragments(path, oldContent, content)
 		case "delete":
-			operation = "delete"
+			kind = toolclass.FileDeleted
 		default:
 			continue
 		}
 		edit, seen := byPath[path]
 		if !seen {
-			edit = &fileEdit{operation: operation}
+			edit = &fileEdit{kind: kind}
 			byPath[path] = edit
 			order = append(order, path)
 		}
@@ -452,23 +327,22 @@ func parseAuggieEdits(input map[string]interface{}, logger *logging.Logger) []*e
 			continue
 		}
 		edits = append(edits, &evaluationParams{
-			sessionID:     resolveSessionID(input, auggiePlatform),
-			toolName:      toolName,
-			filePath:      path,
-			diffStr:       strings.Join(edit.diffs, "\n\n"),
-			fileOperation: edit.operation,
+			sessionID: resolveSessionID(input, auggiePlatform),
+			toolName:  toolName,
+			filePath:  path,
+			diffStr:   strings.Join(edit.diffs, "\n\n"),
+			kind:      edit.kind,
 		})
 	}
 	return edits
 }
 
-// auggieStopFields adds how the turn ended, which Auggie reports as `agent_stop_cause`:
-// `end_turn`, `interrupted`, `error` or `empty_completion`. Recorded verbatim as turn.status, the
-// field Cursor's stop status uses, so an interrupted or failed turn does not read like a finished
-// one.
-func auggieStopFields(fields, input map[string]interface{}) {
+// auggieStop adds how the turn ended, which Auggie reports as `agent_stop_cause`: `end_turn`,
+// `interrupted`, `error` or `empty_completion`. Recorded verbatim as turn.status, the field
+// Cursor's stop status uses, so an interrupted or failed turn does not read like a finished one.
+func auggieStop(event *asymptoteobserve.Event, input map[string]interface{}) {
 	if cause := strings.TrimSpace(getFirstStr(input, "agent_stop_cause")); cause != "" {
-		fields["turn"] = map[string]interface{}{"status": cause}
+		event.Turn = &asymptoteobserve.TurnInfo{Status: cause}
 	}
 }
 

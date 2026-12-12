@@ -1,6 +1,9 @@
 package asymptoteobserve
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Provenance: how Beacon came to know a thing, recorded alongside the thing itself.
 //
@@ -69,15 +72,30 @@ const (
 	FidelityInferred = "inferred"
 )
 
-// ValidCollectionMethod reports whether value is one of the six defined methods. The empty
-// string is not a method and is rejected here; callers that allow "unset" check for it first,
-// which is what Validate does.
+// collectionMethods are the defined capture paths, in the order a merge prefers their reports and
+// every list of paths is shown in (CanonicalMethods): the runtime's own hook, Beacon's plugin, the
+// runtime's OTLP export, then the paths that see only the wire -- a gateway, beacon-netd's proxy --
+// and last a poll of what the runtime stored after the fact. ValidCollectionMethod, the merge's
+// ranking and Validate's message all read this one list.
+var collectionMethods = []string{
+	CollectionMethodHook,
+	CollectionMethodPlugin,
+	CollectionMethodOTLP,
+	CollectionMethodGateway,
+	CollectionMethodProxy,
+	CollectionMethodPoll,
+}
+
+// ValidCollectionMethod reports whether value is one of the defined methods (collectionMethods).
+// The empty string is not a method and is rejected here; callers that allow "unset" check for it
+// first, which is what Validate does.
 func ValidCollectionMethod(value string) bool {
-	switch value {
-	case CollectionMethodHook, CollectionMethodOTLP, CollectionMethodPlugin, CollectionMethodPoll, CollectionMethodGateway, CollectionMethodProxy:
-		return true
-	}
-	return false
+	return slices.Contains(collectionMethods, value)
+}
+
+// collectionMethodsText lists the defined methods for a message: "hook, plugin, ..., or poll".
+func collectionMethodsText() string {
+	return strings.Join(collectionMethods[:len(collectionMethods)-1], ", ") + ", or " + collectionMethods[len(collectionMethods)-1]
 }
 
 // ValidFidelity reports whether value is one of the two defined fidelities, on the same terms as
@@ -91,30 +109,27 @@ func ValidFidelity(value string) bool {
 }
 
 // CollectionMethodForPlatform maps a `beacon-hooks --platform` value onto the mechanism that
-// platform actually uses.
+// platform actually uses: plugin for a runtime Beacon's own plugin or extension captures
+// (Harness.Plugin), hook for every other.
 //
 // It lives here, beside NormalizeHarnessName, for the same reason that function does: the hook
 // adapter writes this field from its `--platform` flag and no other code path can see that flag,
-// so a mapping kept anywhere else would be a second definition waiting to disagree. Keying on
-// `--platform` rather than on the normalized harness name is deliberate -- the flag records which
-// integration shape Beacon installed, which is exactly the question, while the harness name
-// records which product it was, which is not. VS Code is the case that separates them: hook and
-// OTLP telemetry for it normalize to the same `vscode_copilot` harness, but only one of the two
-// arrives through a hook.
+// so a mapping kept anywhere else would be a second definition waiting to disagree. It reads the
+// flag through the registry, which names each `--platform` spelling's runtime: a runtime that one
+// capture path reaches through a hook and another through OTLP (VS Code) is still hook here,
+// because only its hook calls beacon-hooks.
 //
-// Platforms that use a Beacon-managed plugin or extension file are enumerated rather than
-// defaulted, because the default has to be something and `hook` is the safer wrong answer: a
-// plugin platform reported as `hook` overstates vendor support, while a hook platform reported as
-// `plugin` would send someone to fix Beacon's source for a payload the vendor never sent. New
-// plugin-shaped integrations belong in the list; new hook-shaped ones need no change.
+// A plugin runtime is marked so on its registry record rather than defaulted, because the default
+// has to be something and `hook` is the safer wrong answer: a plugin platform reported as `hook`
+// overstates vendor support, while a hook platform reported as `plugin` would send someone to fix
+// Beacon's source for a payload the vendor never sent.
 func CollectionMethodForPlatform(platform string) string {
-	switch strings.ToLower(strings.TrimSpace(platform)) {
-	case "":
+	name := NormalizeHarnessName(platform)
+	if name == "" {
 		return ""
-	// Kilo's plugin runs beacon-hooks with --platform kilo; kilo_code is the harness name.
-	case "opencode", "cline", "pi", "omp", "openclaw", "prime", "omo", "amp", "kilo", "kilo_code":
-		return CollectionMethodPlugin
-	default:
-		return CollectionMethodHook
 	}
+	if h := harnessesByName[name]; h != nil && h.Plugin {
+		return CollectionMethodPlugin
+	}
+	return CollectionMethodHook
 }

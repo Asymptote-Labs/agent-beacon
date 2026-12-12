@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // ServeHTTP serves h on addr until ctx is cancelled, then shuts down gracefully, returning nil.
@@ -60,18 +62,11 @@ func ServeHTTP(ctx context.Context, addr string, h http.Handler, log *slog.Logge
 }
 
 // Loopback reports whether a listen address ("host:port") is reachable only from this host: a
-// loopback IP or "localhost". An empty host and the unspecified addresses (0.0.0.0, ::) listen on
-// every interface, and any other name is taken to be reachable.
+// loopback IP or "localhost" (asymptoteobserve.IsLoopbackHost). An empty host and the unspecified
+// addresses (0.0.0.0, ::) listen on every interface, and any other name is taken to be reachable.
 func Loopback(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return err == nil && asymptoteobserve.IsLoopbackHost(host)
 }
 
 // DiscardBody reads and drops what is left of a request body (up to limit bytes), for a handler
@@ -97,6 +92,27 @@ const firstRead = 1 << 20
 // in a few steps (at most a third of its size in all) and never holds more than four times what
 // it has sent.
 const growthFactor = 4
+
+// RefuseUnread answers a callout whose body ReadBody failed to read with err, and reports the call
+// to h as unrecorded. Who made the call is in the body, so the call names only the gateway (name),
+// and the pipeline holds it to what calls naming no caller share. A refused reservation discards
+// the rest of the body and answers with refused, the adapter's protocol's form of res.Refused(); a
+// body over limit gets 413, and any other failure 400.
+func RefuseUnread(w http.ResponseWriter, r *http.Request, h Handler, name string, limit int64, err error, refused func()) {
+	unread := &Call{Gateway: name}
+	switch {
+	case errors.Is(err, ErrRefused):
+		h.Unrecorded(unread, Overloaded, "body budget")
+		DiscardBody(r, limit)
+		refused()
+	case errors.Is(err, ErrTooLarge):
+		h.Unrecorded(unread, TooLarge, err.Error())
+		http.Error(w, "read body: "+err.Error(), http.StatusRequestEntityTooLarge)
+	default:
+		h.Unrecorded(unread, Unreadable, "read body: "+err.Error())
+		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+	}
+}
 
 // ReadBody reads a request body of up to limit bytes, reserving the memory it reads into from h's
 // body budget as the body arrives (Reservation). A body of declared length is read into a buffer

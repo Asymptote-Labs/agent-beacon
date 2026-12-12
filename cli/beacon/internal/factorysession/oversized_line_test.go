@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 func factoryMessage(id, role, ts, text string) string {
@@ -31,7 +33,7 @@ func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 
 	statePath := filepath.Join(t.TempDir(), "factory-state.json")
 	var out bytes.Buffer
-	summary, err := CollectOnce(CollectOptions{SessionsDir: root, StatePath: statePath, Print: true, Out: &out})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &out}, SessionsDir: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +56,7 @@ func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if _, err := CollectOnce(CollectOptions{SessionsDir: root, StatePath: statePath, Print: true, Out: &out}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &out}, SessionsDir: root}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "appended later") {
@@ -122,7 +124,7 @@ func TestCollectOnceReadsPastALongLineAnEarlierReleaseStoppedAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if _, err := CollectOnce(CollectOptions{SessionsDir: root, StatePath: statePath, Print: true, Out: &out}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &out}, SessionsDir: root}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "after the long line") {
@@ -133,7 +135,7 @@ func TestCollectOnceReadsPastALongLineAnEarlierReleaseStoppedAt(t *testing.T) {
 	}
 	// The cursor is now the new reader's, so an unchanged file is skipped again.
 	out.Reset()
-	if _, err := CollectOnce(CollectOptions{SessionsDir: root, StatePath: statePath, Print: true, Out: &out}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &out}, SessionsDir: root}); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {

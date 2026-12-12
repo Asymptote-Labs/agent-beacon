@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"path/filepath"
 	"testing"
 
@@ -67,7 +68,7 @@ func TestCollectOnceFinishesASessionLargerThanOneBudget(t *testing.T) {
 	dbPath := hermesLongSession(t, 80)
 	refDir := t.TempDir()
 	refLog := filepath.Join(refDir, "runtime.jsonl")
-	if _, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: filepath.Join(refDir, "state.json"), Write: true, UserMode: true, LogPath: refLog}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(refDir, "state.json"), Write: true, UserMode: true, LogPath: refLog}, DBPath: dbPath}); err != nil {
 		t.Fatal(err)
 	}
 	want := eventsByID(t, refLog)
@@ -85,7 +86,7 @@ func TestCollectOnceFinishesASessionLargerThanOneBudget(t *testing.T) {
 				if sweeps > 200 {
 					t.Fatalf("the session was not collected after %d sweeps", sweeps-1)
 				}
-				summary, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: statePath, Write: true, UserMode: true, LogPath: logPath, Budget: writer.NewBudget(budget)})
+				summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Write: true, UserMode: true, LogPath: logPath, Budget: writer.NewBudget(budget)}, DBPath: dbPath})
 				if err == nil {
 					break
 				}
@@ -111,7 +112,7 @@ func TestCollectOnceFinishesASessionLargerThanOneBudget(t *testing.T) {
 				}
 			}
 			// Nothing is left: a further sweep writes nothing.
-			summary, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: statePath, Write: true, UserMode: true, LogPath: logPath, Budget: writer.NewBudget(budget)})
+			summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Write: true, UserMode: true, LogPath: logPath, Budget: writer.NewBudget(budget)}, DBPath: dbPath})
 			if err != nil || summary.EventsEmitted != 0 {
 				t.Errorf("sweep after the session was collected: emitted %d, err %v", summary.EventsEmitted, err)
 			}
@@ -123,7 +124,7 @@ func TestCollectOnceFinishesASessionLargerThanOneBudget(t *testing.T) {
 func TestCollectOnceMovesNoCursorWhenTheBudgetFitsNoEvent(t *testing.T) {
 	dbPath := hermesLongSession(t, 3)
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	_, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: statePath, Write: true, UserMode: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Budget: writer.NewBudget(1)})
+	_, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Write: true, UserMode: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Budget: writer.NewBudget(1)}, DBPath: dbPath})
 	if !errors.Is(err, writer.ErrBudgetSpent) {
 		t.Fatalf("err = %v, want writer.ErrBudgetSpent", err)
 	}
@@ -140,7 +141,7 @@ func TestCollectOnceMovesNoCursorWhenTheBudgetFitsNoEvent(t *testing.T) {
 // sweeps still end with exactly what one sweep writes (#1360). The 60-session retention test passes
 // with sessions of a few events each.
 func TestCollectOnceKeepsOneSessionLargerThanTheRotationWindow(t *testing.T) {
-	opts := CollectOptions{DBPath: hermesLongSession(t, 80), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, DBPath: hermesLongSession(t, 80)}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)
@@ -169,7 +170,7 @@ func TestCollectOnceResumesFromEveryStoppingPoint(t *testing.T) {
 			}
 			refDir := t.TempDir()
 			refLog := filepath.Join(refDir, "runtime.jsonl")
-			if _, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: filepath.Join(refDir, "state.json"), Write: true, UserMode: true, LogPath: refLog}); err != nil {
+			if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(refDir, "state.json"), Write: true, UserMode: true, LogPath: refLog}, DBPath: dbPath}); err != nil {
 				t.Fatal(err)
 			}
 			want := eventsByID(t, refLog)
@@ -183,11 +184,11 @@ func TestCollectOnceResumesFromEveryStoppingPoint(t *testing.T) {
 				dir := t.TempDir()
 				logPath := filepath.Join(dir, "runtime.jsonl")
 				statePath := filepath.Join(dir, "state.json")
-				_, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: statePath, Write: true, UserMode: true, LogPath: logPath, Budget: writer.NewBudget(budget)})
+				_, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Write: true, UserMode: true, LogPath: logPath, Budget: writer.NewBudget(budget)}, DBPath: dbPath})
 				if !errors.Is(err, writer.ErrBudgetSpent) {
 					t.Fatalf("stop after %d events: err = %v, want writer.ErrBudgetSpent", stop, err)
 				}
-				if _, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: statePath, Write: true, UserMode: true, LogPath: logPath}); err != nil {
+				if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Write: true, UserMode: true, LogPath: logPath}, DBPath: dbPath}); err != nil {
 					t.Fatalf("stop after %d events, then a sweep without a budget: %v", stop, err)
 				}
 				got := eventsByID(t, logPath)

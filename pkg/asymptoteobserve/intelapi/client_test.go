@@ -20,7 +20,7 @@ func TestNormalizeBaseURL(t *testing.T) {
 		"http://[::1]:3000":          "http://[::1]:3000",
 	}
 	for in, want := range ok {
-		got, err := NormalizeBaseURL(in)
+		got, err := NormalizeBaseURL(in, DefaultBaseURL)
 		if err != nil || got != want {
 			t.Errorf("NormalizeBaseURL(%q) = %q, %v; want %q", in, got, err, want)
 		}
@@ -30,7 +30,7 @@ func TestNormalizeBaseURL(t *testing.T) {
 		"https://user:pw@intel.beacon.sh", "https://intel.beacon.sh/api", "https://intel.beacon.sh?x=1",
 		"https://intel.beacon.sh#x", "http://10.0.0.1", "http://localhost.evil.test",
 	} {
-		if got, err := NormalizeBaseURL(in); err == nil {
+		if got, err := NormalizeBaseURL(in, DefaultBaseURL); err == nil {
 			t.Errorf("NormalizeBaseURL(%q) = %q, want an error", in, got)
 		}
 	}
