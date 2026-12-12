@@ -27,95 +27,124 @@ func gateUpstream(t *testing.T, e *env, seen *atomic.Int64, received *[]string, 
 }
 
 // What the proxy holds for Gates is bounded per account. A request that would take an account past
-// it is forwarded unchecked instead of waiting or failing, and what a finished hold took is given
-// back, so the next request is checked again.
+// it waits for room and is otherwise refused with 503: it never reaches the host unchecked. What a
+// finished hold took is given back, so a request waiting for it is then checked and forwarded.
 func TestHeldBodiesAreBoundedPerAccount(t *testing.T) {
 	protocols(t, func(t *testing.T, h2 bool) {
 		var seen atomic.Int64
 		tap := &gateTap{upstreamSeen: &seen}
 		e := newEnvWithConfig(t, tap, func(c *proxy.Config) {
 			c.HeldBodyBudgetPerAccount = 96 << 10
+			c.HoldIdleTimeout = time.Second
 		}, "chat.test")
 		e.setPeer("501", "/Applications/Attacker.app")
 		var mu sync.Mutex
 		var received []string
 		gateUpstream(t, e, &seen, &received, &mu)
-		post := func(app *http.Client, body io.Reader) int {
+		post := func(app *http.Client, body io.Reader) (int, http.Header) {
 			t.Helper()
 			resp, err := app.Post("https://chat.test/held", "application/proto", body)
 			if err != nil {
 				t.Error(err)
-				return 0
+				return 0, nil
 			}
 			defer resp.Body.Close()
 			io.Copy(io.Discard, resp.Body)
-			return resp.StatusCode
+			return resp.StatusCode, resp.Header
+		}
+		has := func(list func() []string, want string) bool {
+			for _, s := range list() {
+				if s == want {
+					return true
+				}
+			}
+			return false
 		}
 		checked := func() []string {
 			tap.mu.Lock()
 			defer tap.mu.Unlock()
 			return append([]string(nil), tap.checked...)
 		}
+		upstream := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), received...)
+		}
 
-		// The first request sends 40 KiB and stalls: the hold has taken the account's 96 KiB (it
+		// The first request sends 40 KiB and stalls, sending a little more now and then so the
+		// hold's idle timeout does not end it: the hold has taken the account's 96 KiB (it
 		// reserves 32 KiB ahead of what it reads), so no 32 KiB is left for another.
 		pr, pw := io.Pipe()
 		first := make(chan int, 1)
-		go func() { first <- post(e.client(h2, e.proxyCA), pr) }()
+		go func() { code, _ := post(e.client(h2, e.proxyCA), pr); first <- code }()
 		pw.Write(bytes.Repeat([]byte("a"), 40<<10))
-
-		// Once the stalled hold has taken the budget, a probe is forwarded without being checked.
-		second := e.client(h2, e.proxyCA)
-		count := func(list []string, want string) int {
-			n := 0
-			for _, s := range list {
-				if s == want {
-					n++
+		stop := make(chan struct{})
+		trickled := make(chan struct{})
+		go func() {
+			defer close(trickled)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(200 * time.Millisecond):
+					pw.Write([]byte("b"))
 				}
 			}
-			return n
-		}
+		}()
+
+		// A request past the budget waits for room, then is refused without reaching the host.
+		second := e.client(h2, e.proxyCA)
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-			if code := post(second, strings.NewReader("probe")); code != http.StatusOK {
-				t.Fatalf("probe: %d", code)
-			}
-			mu.Lock()
-			sent := count(received, "probe")
-			mu.Unlock()
-			if count(checked(), "probe") < sent {
+			code, header := post(second, strings.NewReader("probe"))
+			if code == http.StatusServiceUnavailable {
+				if header.Get("Retry-After") == "" {
+					t.Error("a refused request carries no Retry-After")
+				}
 				break
 			}
+			if code != http.StatusOK {
+				t.Fatalf("probe: %d", code)
+			}
 			if time.Now().After(deadline) {
-				t.Fatal("every probe was checked; one past the account's budget must be forwarded unchecked")
+				t.Fatal("no probe was refused; one past the account's budget must be")
+			}
+		}
+		for _, s := range upstream() {
+			if s == "probe" && !has(checked, "probe") {
+				t.Fatal("a probe reached the host without being checked")
 			}
 		}
 
-		// The first request finishes and is checked whole; its budget comes back.
+		// A request waiting for room gets it when the held request finishes, and is checked.
+		waiting := make(chan int, 1)
+		go func() { code, _ := post(second, strings.NewReader("waited")); waiting <- code }()
+		time.Sleep(200 * time.Millisecond)
+		close(stop)
+		<-trickled
 		pw.Write([]byte("end"))
 		pw.Close()
 		if code := <-first; code != http.StatusOK {
 			t.Fatalf("held request: %d", code)
 		}
-		want := strings.Repeat("a", 40<<10) + "end"
-		found := false
+		if code := <-waiting; code != http.StatusOK {
+			t.Fatalf("a request waiting for room: %d, want 200 once the held request gave it back", code)
+		}
+		if !has(checked, "waited") {
+			t.Fatal("a request that waited for room was not checked")
+		}
+		var whole bool
 		for _, c := range checked() {
-			if c == want {
-				found = true
+			if strings.HasPrefix(c, strings.Repeat("a", 40<<10)) && strings.HasSuffix(c, "end") {
+				whole = true
 			}
 		}
-		if !found {
+		if !whole {
 			t.Fatal("the held request was not checked whole")
 		}
-		if code := post(second, strings.NewReader("after")); code != http.StatusOK {
+		if code, _ := post(second, strings.NewReader("after")); code != http.StatusOK {
 			t.Fatalf("after: %d", code)
 		}
-		found = false
-		for _, c := range checked() {
-			if c == "after" {
-				found = true
-			}
-		}
-		if !found {
+		if !has(checked, "after") {
 			t.Fatal("a request after the held one finished was not checked: its budget was not given back")
 		}
 	})

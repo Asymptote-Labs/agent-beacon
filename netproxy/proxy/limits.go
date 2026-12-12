@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -37,22 +38,43 @@ type heldBudget struct {
 	mu      sync.Mutex
 	used    int64
 	account map[string]int64
+	freed   chan struct{} // closed, and replaced, whenever bytes are given back
 }
 
 func newHeldBudget(total, perAccount int64) *heldBudget {
-	return &heldBudget{total: total, perAccount: perAccount, account: map[string]int64{}}
+	return &heldBudget{total: total, perAccount: perAccount, account: map[string]int64{}, freed: make(chan struct{})}
 }
 
-// take reserves n bytes for account and reports whether there were enough.
-func (b *heldBudget) take(account string, n int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.used+n > b.total || b.account[account]+n > b.perAccount {
-		return false
+// take reserves n bytes for account, waiting up to wait for them to be given back when there are
+// not enough, and reports whether it got them. It gives up early when ctx ends.
+func (b *heldBudget) take(ctx context.Context, account string, n int64, wait time.Duration) bool {
+	var timeout <-chan time.Time
+	for {
+		b.mu.Lock()
+		if b.used+n <= b.total && b.account[account]+n <= b.perAccount {
+			b.used += n
+			b.account[account] += n
+			b.mu.Unlock()
+			return true
+		}
+		freed := b.freed
+		b.mu.Unlock()
+		if timeout == nil {
+			if wait <= 0 {
+				return false
+			}
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			timeout = timer.C
+		}
+		select {
+		case <-freed:
+		case <-timeout:
+			return false
+		case <-ctx.Done():
+			return false
+		}
 	}
-	b.used += n
-	b.account[account] += n
-	return true
 }
 
 // give returns n bytes account reserved.
@@ -68,6 +90,8 @@ func (b *heldBudget) give(account string, n int64) {
 	} else {
 		delete(b.account, account)
 	}
+	close(b.freed)
+	b.freed = make(chan struct{})
 }
 
 // accountConns counts each account's open connections.

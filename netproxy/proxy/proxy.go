@@ -70,11 +70,12 @@ type Config struct {
 	Logger *slog.Logger
 	// HeldBodyBudget bounds the request bytes held for every Gate at once, and
 	// HeldBodyBudgetPerAccount those held for one account's connections. A request that would
-	// take either past its bound is forwarded unchecked, as one over MaxHeldBody is. Zero means
-	// DefaultHeldBodyBudget and DefaultHeldBodyBudgetPerAccount.
+	// take either past its bound waits up to HoldIdleTimeout for room and is otherwise answered
+	// 503, never forwarded unchecked. Zero means DefaultHeldBodyBudget and
+	// DefaultHeldBodyBudgetPerAccount.
 	HeldBodyBudget, HeldBodyBudgetPerAccount int64
-	// HoldIdleTimeout is how long the proxy waits for the next piece of a body it is holding
-	// before it gives up on the request. Zero means DefaultHoldIdleTimeout.
+	// HoldIdleTimeout is how long the proxy waits for the next piece of a body it is holding, or
+	// for room in the held-body budget to hold it, before it gives up on the request. Zero means DefaultHoldIdleTimeout.
 	HoldIdleTimeout time.Duration
 	// MaxConnsPerAccount bounds the connections one account has open through the proxy; a
 	// CONNECT past it is refused. Zero means DefaultMaxConnsPerAccount.
