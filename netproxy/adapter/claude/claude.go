@@ -1,9 +1,10 @@
 // Package claude reads Claude chats from claude.ai traffic, as the Claude desktop app and the site
 // in a browser both send it.
 //
-// Both talk to claude.ai with the Connect protocol: HTTP POSTs carrying protobuf messages whose
+// A completion POST carries a JSON prompt and streams the reply back as server-sent events
+// (completion.go). Other clients use the Connect protocol, with protobuf messages whose
 // schema is not published, so fields are named by number below, as found in recorded traffic.
-// Two calls carry a turn:
+// Two Connect calls carry a turn:
 //
 //   - PerformAction (unary) carries each action the person takes. Sending a message is one: it
 //     holds the prompt, the conversation, the ids the app gives the prompt and its reply, and
@@ -20,7 +21,6 @@ package claude
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
@@ -188,6 +188,9 @@ func (a *Adapter) Open(x *proxy.Exchange) proxy.Flow {
 	case StreamTimelinePath:
 		return &timelineFlow{a: a, x: x}
 	}
+	if conv := completionPath(x.Request.URL.Path); conv != "" {
+		return &completionFlow{a: a, x: x, src: source(x), prompt: adapter.Prompt{Conversation: conv}}
+	}
 	return nil
 }
 
@@ -239,27 +242,27 @@ func unary(h http.Header, body []byte) (wire.Message, error) {
 	if ct, _, _ := mime.ParseMediaType(h.Get("Content-Type")); ct != "application/proto" {
 		return nil, errNotRead("content type " + ct)
 	}
-	switch enc := h.Get("Content-Encoding"); enc {
-	case "", "identity":
-	case "gzip":
-		zr, err := gzip.NewReader(bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		if body, err = io.ReadAll(io.LimitReader(zr, wire.MaxMessage+1)); err != nil {
-			return nil, err
-		}
-		if len(body) > wire.MaxMessage {
-			return nil, errNotRead("request expands past the limit")
-		}
-	default:
-		return nil, errEncoding(enc)
+	body, err := requestBody(h, body)
+	if err != nil {
+		return nil, err
 	}
 	msg := wire.Message(body)
 	if !msg.Valid() {
 		return nil, wire.ErrMalformed
 	}
 	return msg, nil
+}
+
+// requestBody decodes both Connect and JSON requests, with the same expansion limit.
+func requestBody(h http.Header, body []byte) ([]byte, error) {
+	switch enc := strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding"))); enc {
+	case "", "identity":
+		return body, nil
+	case "gzip", "x-gzip":
+		return wire.Gunzip(body)
+	default:
+		return nil, errEncoding(enc)
+	}
 }
 
 type errNotRead string

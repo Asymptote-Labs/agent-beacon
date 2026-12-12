@@ -12,7 +12,7 @@ Beacon records coding agents through the hooks, plugins, OpenTelemetry and sessi
 Today it records Claude (the desktop app and claude.ai), ChatGPT (the desktop app and chatgpt.com), questions asked in Granola about a meeting, and www.perplexity.ai and gemini.google.com in a browser. See [Supported AI apps](/runtimes/ai-apps).
 
 <Note>
-`beacon-netd` is in beta, on macOS with a system install of the signed Beacon package, and on Windows with a system install from the Beacon MSI. Linux is not supported. The apps' chat APIs are private and undocumented, so a change on a vendor's side can stop capture of that app until Beacon is updated. When that happens, Beacon records a `proxy.chat_unrecorded` event saying so.
+`beacon-netd` is in beta, on macOS with a system install of the signed Beacon package, and on Windows with a system install from the Beacon MSI. Linux is not supported. The apps' chat APIs are private and undocumented, so a change on a vendor's side can stop capture of that app until Beacon is updated. Beacon writes `proxy.chat_unrecorded` when it recognizes a chat request but cannot read the request or reply. If the app moves chats to a new URL, the proxy may forward them without recognizing them or issuing a warning.
 </Note>
 
 It is off until an administrator turns it on with one command per machine:
@@ -68,7 +68,7 @@ The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read t
 - **PAC file.** A short script that names only the chosen apps' hosts. If `beacon-netd` is not answering, apps fall back to connecting directly, so they keep working.
 - **Certificate authority.** Created on the machine when you enable `beacon-netd`. It can sign certificates only for the chosen apps' domains and their subdomains (`claude.ai` and `*.claude.ai`, for example), only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows. Choosing other apps makes a new certificate authority for their hosts and removes the old one, and `disable` deletes it.
 - **Relay.** Carries HTTP/1.1, HTTP/2, server-sent events and WebSockets unchanged. It refuses to connect anywhere but the chosen hosts on port 443.
-- **App adapters.** One per app, reading only that app's chat requests and replies. A request it cannot read is passed through and recorded as `proxy.chat_unrecorded`.
+- **App adapters.** One per app, reading only that app's chat requests and replies. The proxy forwards unrecognized requests without recording them.
 - **Attribution.** For each connection, `beacon-netd` asks the operating system which account owns it and which program opened it. That decides the event's `user`, and whether a chat came from a desktop app (`claude_desktop`) or a browser (`claude_web`). The app's own claims are never used.
 
 ## What it captures
@@ -125,7 +125,7 @@ Each event carries:
 | Event | When |
 |-------|------|
 | `proxy.bypassed` | An app refused `beacon-netd`'s certificate, so its traffic to that host is passed through without being read, for that program and account, for 24 hours |
-| `proxy.chat_unrecorded` | A chat request or reply could not be read, so its turn is not recorded. `error.type` is `unreadable` or `unsupported_encoding`. At most one per app and reason an hour |
+| `proxy.chat_unrecorded` | Beacon recognized a chat but could not read the request or reply. A readable prompt may still appear. `error.type` is `unreadable` or `unsupported_encoding`. At most one per app and reason an hour |
 
 In the [local dashboard](/cli/dashboard#conversation-and-meeting-views) and [Beacon Cloud](/cloud/sessions#ai-app-sessions), a chat opens as a conversation, and a Granola session as the meeting and the questions asked about it.
 
