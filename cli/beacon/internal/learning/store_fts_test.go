@@ -329,7 +329,7 @@ func TestOldStoreSearchIsReadOnlyUntilFirstWriteMigratesFTS(t *testing.T) {
 	}
 }
 
-func TestMemoryFTSMigrationKeepsSchemaTwoAndDoesNotRepeat(t *testing.T) {
+func TestMemoryFTSMigrationDoesNotRepeat(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
 	createSchemaTwoStore(t, path)
 	store := Open(path)
@@ -339,7 +339,7 @@ func TestMemoryFTSMigrationKeepsSchemaTwoAndDoesNotRepeat(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	assertSchemaVersionAndFTS(t, path, 2, true)
+	assertSchemaVersionAndFTS(t, path, storeSchemaVersion, true)
 	assertMemoryFTSMarker(t, path)
 
 	db, err := sql.Open("sqlite", path)
@@ -359,7 +359,7 @@ func TestMemoryFTSMigrationKeepsSchemaTwoAndDoesNotRepeat(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("reopen migrated store: %v", err)
 	}
-	assertSchemaVersionAndFTS(t, path, 2, true)
+	assertSchemaVersionAndFTS(t, path, storeSchemaVersion, true)
 	assertMemoryFTSMarker(t, path)
 	db, err = sql.Open("sqlite", path)
 	if err != nil {
