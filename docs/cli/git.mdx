@@ -64,7 +64,7 @@ Hooks live in the repository's shared hooks directory, so one `setup` covers eve
 | `--share-notes` | Share links with remotes (see [Sharing links with a team](#sharing-links-with-a-team)). `--share-notes=false` turns sharing off; without the flag, `setup` leaves it as it is |
 | `--share-sessions` | Also share the sessions linked to pushed commits to beacon.sh during each push (see [Sharing sessions on push](#sharing-sessions-on-push)). Implies `--share-notes`; `--share-sessions=false`, `--share-notes=false` and `remove` turn it off |
 | `--share-visibility <level>` | With `--share-sessions`, the visibility of new traces: `direct` (default), `private` or `public` |
-| `--yes` | With `--share-visibility public`, set it up without asking |
+| `--yes` | With `--share-sessions` and a `direct` or `public` visibility, set it up without asking |
 | `-C`, `--cwd <dir>` | Repository to operate on |
 | `--json` | Print what was installed as JSON |
 
@@ -125,7 +125,7 @@ The post-commit hook and `beacon git link` take the URL from the `session.shared
 ## Sharing sessions on push
 
 ```bash
-beacon git setup --share-sessions                         # new traces are direct (link only)
+beacon git setup --share-sessions                         # new traces are direct (link only); asks first
 beacon git setup --share-sessions --share-visibility private
 ```
 
@@ -134,7 +134,7 @@ With `--share-sessions`, the pre-push hook also shares the sessions linked to th
 - It runs only during a push you started, and reads at most 100 pushed commits and shares at most 10 sessions per push.
 - It uses your `beacon login` sign-in (with `traces:write`) or `BEACON_API_KEY`. Without either it shares nothing and prints nothing.
 - It shares within the hook's ten seconds, held to the clock: uploads get six seconds, after which the hook writes the URLs of the uploads that finished into the notes and pushes the notes ref with the time that is left (at least one and three seconds), leaving anything still running behind. It never fails the push; a failure prints one line.
-- `public` lists every session linked to a pushed commit in Discover, so `setup` asks first, and without a terminal needs `--yes`.
+- A `direct` trace can be read by anyone with its link, and the link goes into the notes every push sends to the remote, so anyone who can fetch the repository can open the session (on a public repository, anyone at all); `public` also lists every session linked to a pushed commit in Discover. So for `direct` (the default) and `public`, `setup` asks first, and without a terminal needs `--yes`. `private` needs neither.
 - The choice is stored in the repository's own config (`beacon.shareSessions`, `beacon.shareVisibility`), so it applies to this clone only. `BEACON_GIT_HOOKS=0 git push` skips it for one push.
 
 A `pre-push` hook installed by an older Beacon does not pass git's list of pushed refs to Beacon; run `beacon git setup` again to refresh it.
