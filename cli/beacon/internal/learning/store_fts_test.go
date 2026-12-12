@@ -329,7 +329,7 @@ func TestOldStoreSearchIsReadOnlyUntilFirstWriteMigratesFTS(t *testing.T) {
 	}
 }
 
-func TestMemoryFTSMigrationKeepsSchemaTwoAndDoesNotRepeat(t *testing.T) {
+func TestMemoryFTSMigrationDoesNotRepeat(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
 	createSchemaTwoStore(t, path)
 	store := Open(path)
@@ -339,7 +339,7 @@ func TestMemoryFTSMigrationKeepsSchemaTwoAndDoesNotRepeat(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	assertSchemaVersionAndFTS(t, path, 2, true)
+	assertSchemaVersionAndFTS(t, path, storeSchemaVersion, true)
 	assertMemoryFTSMarker(t, path)
 
 	db, err := sql.Open("sqlite", path)
@@ -359,7 +359,7 @@ func TestMemoryFTSMigrationKeepsSchemaTwoAndDoesNotRepeat(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("reopen migrated store: %v", err)
 	}
-	assertSchemaVersionAndFTS(t, path, 2, true)
+	assertSchemaVersionAndFTS(t, path, storeSchemaVersion, true)
 	assertMemoryFTSMarker(t, path)
 	db, err = sql.Open("sqlite", path)
 	if err != nil {
@@ -413,10 +413,16 @@ func TestMemoryFTSMigrationIsAtomicAndConcurrent(t *testing.T) {
 			}(i)
 		}
 		start.Done()
+		// Every writer finishes before the test can fail: a failure returning early removed the
+		// store's directory under writers still mapping its WAL index, which crashed the run.
+		var failed error
 		for i := 0; i < writers; i++ {
-			if err := <-errs; err != nil {
-				t.Fatalf("concurrent writer: %v", err)
+			if err := <-errs; err != nil && failed == nil {
+				failed = err
 			}
+		}
+		if failed != nil {
+			t.Fatalf("concurrent writer: %v", failed)
 		}
 		assertSchemaVersionAndFTS(t, path, storeSchemaVersion, true)
 		db, err := sql.Open("sqlite", path)

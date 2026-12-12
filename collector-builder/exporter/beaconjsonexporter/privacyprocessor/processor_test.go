@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -205,5 +207,254 @@ func TestEveryMetricKindRedactsLabelsAndExemplars(t *testing.T) {
 	ms := got.ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics()
 	if ms.Len() != 5 || ms.At(0).Gauge().DataPoints().At(0).IntValue() != 42 || ms.At(1).Sum().DataPoints().At(0).IntValue() != 42 || ms.At(2).Histogram().DataPoints().At(0).Count() != 42 || ms.At(3).ExponentialHistogram().DataPoints().At(0).Count() != 42 || ms.At(4).Summary().DataPoints().At(0).Count() != 42 {
 		t.Fatal("metric type, point count or numeric values changed")
+	}
+}
+
+// With string_limit, as the CLI renders it for the splunk_hec pipelines, every string leaves
+// redacted and cut at the limit, the way the JSONL writer stores a field: a 240 KB prompt does not
+// reach Splunk whole. Strings under the limit and numbers are unchanged.
+func TestStringLimitKeepsJSONDocumentsParseable(t *testing.T) {
+	const limit = 4096
+	big := strings.Repeat("p", 2*limit)
+	params, _ := json.Marshal(map[string]interface{}{
+		"command":  "cat <<'EOF' > notes.md\n" + big + "\nEOF",
+		"api_key":  "not-a-real-key-but-named-for-one",
+		"count":    json.Number("12345678901234567890"),
+		"markup":   "<b>&</b>",
+		"messages": []interface{}{map[string]interface{}{"role": "user", "content": "token=" + credential + " " + big}},
+	})
+	shortDoc := `{"a": 1}`
+	cfg := &Config{StringLimit: limit}
+	sink := new(consumertest.LogsSink)
+	lp, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), cfg, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := plog.NewLogs()
+	record := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	record.Attributes().PutStr("tool_parameters", string(params))
+	record.Attributes().PutEmptyMap("nested").PutStr("arguments", string(params))
+	record.Attributes().PutStr("short", shortDoc)
+	record.Attributes().PutStr("authorization", string(params))
+	record.Attributes().PutStr("broken", "{"+big)
+	record.Body().SetStr(string(params))
+	if err := lp.ConsumeLogs(context.Background(), logs); err != nil {
+		t.Fatal(err)
+	}
+	got := sink.AllLogs()[0].ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	nested, _ := got.Attributes().Get("nested")
+	arguments, _ := nested.Map().Get("arguments")
+	toolParameters, _ := got.Attributes().Get("tool_parameters")
+	for name, text := range map[string]string{"tool_parameters": toolParameters.Str(), "nested.arguments": arguments.Str(), "body": got.Body().Str()} {
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.UseNumber()
+		var doc map[string]interface{}
+		if err := decoder.Decode(&doc); err != nil {
+			t.Fatalf("%s is not JSON after the cut: %v (%.60q)", name, err, text)
+		}
+		command, _ := doc["command"].(string)
+		if len(command) == 0 || len(command) > limit || !strings.HasSuffix(command, "...[truncated]") {
+			t.Errorf("%s command is %d bytes, want cut to at most %d with the mark", name, len(command), limit)
+		}
+		if doc["api_key"] != "[REDACTED]" {
+			t.Errorf("%s api_key = %v, want redacted", name, doc["api_key"])
+		}
+		if doc["count"] != json.Number("12345678901234567890") || doc["markup"] != "<b>&</b>" {
+			t.Errorf("%s changed a value it had no reason to: count=%v markup=%v", name, doc["count"], doc["markup"])
+		}
+		if strings.Contains(text, credential) {
+			t.Errorf("%s kept the credential", name)
+		}
+	}
+	if short, _ := got.Attributes().Get("short"); short.Str() != shortDoc {
+		t.Errorf("short document = %q, want it as written", short.Str())
+	}
+	if auth, _ := got.Attributes().Get("authorization"); auth.Str() != "[REDACTED]" {
+		t.Errorf("authorization = %.40q, want redacted whole", auth.Str())
+	}
+	if broken, _ := got.Attributes().Get("broken"); len(broken.Str()) > limit || !strings.HasSuffix(broken.Str(), "...[truncated]") {
+		t.Errorf("text that is not JSON is %d bytes, want cut as text", len(broken.Str()))
+	}
+}
+
+func TestStringLimitCutsEveryString(t *testing.T) {
+	const limit = 4096
+	big := strings.Repeat("p", 240<<10)
+	set := processortest.NewNopSettings(componentType)
+	cfg := &Config{StringLimit: limit}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	lsink := new(consumertest.LogsSink)
+	lp, err := NewFactory().CreateLogs(context.Background(), set, cfg, lsink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := plog.NewLogs()
+	rl := logs.ResourceLogs().AppendEmpty()
+	rl.Resource().Attributes().PutStr("service.name", "claude-code")
+	records := rl.ScopeLogs().AppendEmpty().LogRecords()
+	record := records.AppendEmpty()
+	record.Attributes().PutStr("prompt", "token="+credential+" "+big)
+	record.Attributes().PutEmptyMap("nested").PutStr("text", big)
+	record.Attributes().PutEmptySlice("list").AppendEmpty().SetStr(big)
+	record.Attributes().PutEmptyBytes("payload").FromRaw([]byte(big))
+	record.Attributes().PutInt("gen_ai.usage.input_tokens", 812)
+	record.Body().SetStr(big)
+	records.AppendEmpty().Body().SetEmptyBytes().FromRaw([]byte(big))
+	if err := lp.ConsumeLogs(context.Background(), logs); err != nil {
+		t.Fatal(err)
+	}
+	got := lsink.AllLogs()[0].ResourceLogs().At(0)
+	if v, _ := got.Resource().Attributes().Get("service.name"); v.Str() != "claude-code" {
+		t.Fatalf("service.name = %q", v.Str())
+	}
+	gotRecord := got.ScopeLogs().At(0).LogRecords().At(0)
+	raw, _ := json.Marshal(gotRecord.Attributes().AsRaw())
+	if strings.Contains(string(raw), credential) {
+		t.Fatalf("secret reached downstream consumer")
+	}
+	if n, _ := gotRecord.Attributes().Get("gen_ai.usage.input_tokens"); n.Int() != 812 {
+		t.Fatal("token usage changed")
+	}
+	strs := map[string]int{"body": len(gotRecord.Body().Str())}
+	gotRecord.Attributes().Range(func(k string, v pcommon.Value) bool {
+		switch v.Type() {
+		case pcommon.ValueTypeStr:
+			strs[k] = len(v.Str())
+		case pcommon.ValueTypeMap:
+			s, _ := v.Map().Get("text")
+			strs[k] = len(s.Str())
+		case pcommon.ValueTypeSlice:
+			strs[k] = len(v.Slice().At(0).Str())
+		case pcommon.ValueTypeBytes:
+			strs[k] = v.Bytes().Len()
+		}
+		return true
+	})
+	strs["bytes body"] = got.ScopeLogs().At(0).LogRecords().At(1).Body().Bytes().Len()
+	for name, n := range strs {
+		if n == 0 || n > limit {
+			t.Errorf("%s is %d bytes, want cut to at most %d", name, n, limit)
+		}
+	}
+	if !strings.HasSuffix(gotRecord.Body().Str(), "...[truncated]") {
+		t.Errorf("body does not carry the writer's truncation mark: %.40q", gotRecord.Body().Str()[len(gotRecord.Body().Str())-40:])
+	}
+
+	tsink := new(consumertest.TracesSink)
+	tp, err := NewFactory().CreateTraces(context.Background(), set, cfg, tsink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traces := ptrace.NewTraces()
+	span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName(big)
+	span.Attributes().PutStr("gen_ai.prompt", big)
+	if err := tp.ConsumeTraces(context.Background(), traces); err != nil {
+		t.Fatal(err)
+	}
+	gotSpan := tsink.AllTraces()[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	if v, _ := gotSpan.Attributes().Get("gen_ai.prompt"); len(gotSpan.Name()) > limit || len(v.Str()) > limit {
+		t.Errorf("span name %d bytes, attribute %d bytes, want both cut to %d", len(gotSpan.Name()), len(v.Str()), limit)
+	}
+
+	msink := new(consumertest.MetricsSink)
+	mp, err := NewFactory().CreateMetrics(context.Background(), set, cfg, msink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics := pmetric.NewMetrics()
+	metric := metrics.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+	metric.SetDescription(big)
+	metric.SetEmptySum().DataPoints().AppendEmpty().Attributes().PutStr("label", big)
+	if err := mp.ConsumeMetrics(context.Background(), metrics); err != nil {
+		t.Fatal(err)
+	}
+	gotMetric := msink.AllMetrics()[0].ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics().At(0)
+	if v, _ := gotMetric.Sum().DataPoints().At(0).Attributes().Get("label"); len(gotMetric.Description()) > limit || len(v.Str()) > limit {
+		t.Errorf("metric description %d bytes, label %d bytes, want both cut to %d", len(gotMetric.Description()), len(v.Str()), limit)
+	}
+
+	if err := (&Config{StringLimit: -1}).Validate(); err == nil {
+		t.Error("a negative string_limit was accepted")
+	}
+}
+
+// keyToken has a GitHub token's shape, which RedactString recognizes wherever it is written.
+var keyToken = "ghp_" + strings.Repeat("A1b2C3d4E5", 4)[:36]
+
+// A secret written as an object key of a JSON document cut leaf by leaf is redacted, as it was
+// when the document's text was redacted whole, at every depth.
+func TestStringLimitRedactsSecretsInJSONKeys(t *testing.T) {
+	const limit = 4096
+	big := strings.Repeat("p", 2*limit)
+	params, _ := json.Marshal(map[string]interface{}{
+		keyToken: "top",
+		"env":    map[string]interface{}{keyToken: big},
+		"list":   []interface{}{map[string]interface{}{keyToken: "x"}},
+	})
+	sink := new(consumertest.LogsSink)
+	lp, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), &Config{StringLimit: limit}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := plog.NewLogs()
+	record := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	record.Attributes().PutStr("tool_parameters", string(params))
+	record.Body().SetStr(string(params))
+	if err := lp.ConsumeLogs(context.Background(), logs); err != nil {
+		t.Fatal(err)
+	}
+	got := sink.AllLogs()[0].ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	attr, _ := got.Attributes().Get("tool_parameters")
+	for name, text := range map[string]string{"tool_parameters": attr.Str(), "body": got.Body().Str()} {
+		if strings.Contains(text, keyToken) {
+			t.Errorf("%s still holds the keyToken written as a key: %.200q", name, text)
+		}
+		var doc map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			t.Fatalf("%s is not JSON: %v", name, err)
+		}
+		if len(doc) != 3 {
+			t.Errorf("%s has %d keys, want 3: %v", name, len(doc), doc)
+		}
+	}
+}
+
+func TestRedactKeysKeepsKeysThatCollide(t *testing.T) {
+	other := "ghp_" + strings.Repeat("Z9y8X7w6V5", 4)[:36]
+	doc := redactKeys(map[string]interface{}{keyToken: 1, other: 2}).(map[string]interface{})
+	if _, ok := doc["ghp_[REDACTED] (2)"]; len(doc) != 2 || !ok {
+		t.Fatalf("redacted keys %v, want both kept", doc)
+	}
+	for key := range doc {
+		if strings.Contains(key, keyToken) || strings.Contains(key, other) {
+			t.Fatalf("key %q still holds the keyToken", key)
+		}
+	}
+}
+
+// Many keys that redact alike are numbered in turn, each redacted once: the work grows with the
+// number of keys, not its square.
+func TestRedactKeysNumbersManyCollidingKeys(t *testing.T) {
+	const n = 5000
+	doc := make(map[string]interface{}, n)
+	for i := 0; i < n; i++ {
+		doc[fmt.Sprintf("ghp_%036d", i)] = i
+	}
+	start := time.Now()
+	out := redactKeys(doc).(map[string]interface{})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("redacting %d colliding keys took %v", n, elapsed)
+	}
+	if len(out) != n {
+		t.Fatalf("redacted to %d keys, want %d", len(out), n)
+	}
+	for _, name := range []string{"ghp_[REDACTED]", "ghp_[REDACTED] (2)", fmt.Sprintf("ghp_[REDACTED] (%d)", n)} {
+		if _, ok := out[name]; !ok {
+			t.Errorf("missing key %q", name)
+		}
 	}
 }

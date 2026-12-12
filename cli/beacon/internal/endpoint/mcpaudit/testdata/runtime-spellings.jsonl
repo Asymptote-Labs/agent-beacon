@@ -1,0 +1,14 @@
+{"timestamp":"2026-06-15T00:01:00Z","harness":{"name":"claude_code"},"event":{"action":"mcp.tool_listed"},"mcp":{"server":"GitHub","tool":"List_Issues"},"gen_ai":{"tool":{"name":"mcp__GitHub__List_Issues","description":"fixture description must not appear"}}}
+{"timestamp":"2026-06-15T00:02:00Z","harness":{"name":"claude"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"mcp__GitHub__Get_Issue"},"mcp":{"tool":"mcp__GitHub__Get_Issue"}}
+{"timestamp":"2026-06-15T00:03:00Z","harness":{"name":"cursor"},"event":{"action":"tool.failed"},"session":{"id":"cursor-session"},"tool":{"name":"MCP: query"},"mcp":{"server":"Database","tool":"query"},"gen_ai":{"tool":{"call":{"id":"query-call","result":"fixture result must not appear"}}}}
+{"timestamp":"2026-06-15T00:04:00Z","harness":{"name":"codex_cli"},"event":{"action":"mcp.tool_listed"},"mcp":{"server":"notes","tool":"list"},"gen_ai":{"tool":{"name":"mcp__notes__list"}}}
+{"timestamp":"2026-06-15T00:05:00Z","harness":{"name":"codex_cli"},"event":{"action":"mcp.tool_invoked"},"session":{"id":"codex-session"},"tool":{"name":"mcp__notes__get"},"mcp":{"server":"notes","tool":"get","success":true,"duration_ms":40},"gen_ai":{"tool":{"call":{"id":"notes-call"}}}}
+{"timestamp":"2026-06-15T00:06:00Z","harness":{"name":"junie_cli"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"mcp_my_team_ping"},"mcp":{"tool":"my_team_ping"}}
+{"timestamp":"2026-06-15T00:07:00Z","harness":{"name":"junie_cli"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"mcp_notes_ping"},"mcp":{"tool":"notes_ping"}}
+{"timestamp":"2026-06-15T00:08:00Z","harness":{"name":"kiro_cli"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"@FILES/read/utf8"},"mcp":{"server":"FILES","tool":"read/utf8"}}
+{"timestamp":"2026-06-15T00:09:00Z","harness":{"name":"goose"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"search__lookup"},"mcp":{"server":"search","tool":"lookup"}}
+{"timestamp":"2026-06-15T00:10:00Z","harness":{"name":"crush"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"mcp__files__read__a1b2c3"},"mcp":{"server":"files","tool":"read"}}
+{"timestamp":"2026-06-15T00:11:00Z","harness":{"name":"auggie"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"read_files"},"mcp":{"server":"files","tool":"read"}}
+{"timestamp":"2026-06-15T00:12:00Z","harness":{"name":"auggie"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"bare_suffix"},"mcp":{"tool":"bare_suffix"}}
+{"timestamp":"2026-06-15T00:13:00Z","harness":{"name":"claude_code"},"event":{"action":"mcp.tool_invoked"},"tool":{"name":"mcp__old__ping"},"mcp":{"server":"old","tool":"ping"}}
+{"timestamp":"2026-06-15T00:14:00Z","harness":{"name":"omp"},"event":{"action":"mcp.tool_listed"},"gen_ai":{"tool":{"name":"mcp__Opaque_Route"}}}

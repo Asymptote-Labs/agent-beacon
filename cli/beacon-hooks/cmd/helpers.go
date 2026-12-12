@@ -62,7 +62,8 @@ func readStdinJSON() (map[string]interface{}, error) {
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
 		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
-		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok() && grokRecordsThisHook(hookCommand)
+		duplicateGrokRun = declaredPlatform != "grok" && (runsUnderGrok(input) || declaredPlatform == "cursor" && grokRunsCursorEntry(input)) &&
+			grokRecordsThisHook(hookCommand)
 		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
 			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
 		if platformFlag == "claude" {
@@ -138,7 +139,7 @@ func applyPayloadPlatformOverride(input map[string]interface{}) {
 	switch {
 	// Grok Build runs the hooks in ~/.claude/settings.json with the payload its own hooks get; see
 	// runsUnderGrok. Checked first: Grok also sets CLAUDECODE=1 for its hooks.
-	case runsUnderGrok():
+	case runsUnderGrok(input):
 		platformFlag = "grok"
 	case looksLikeCursorPayload(input):
 		platformFlag = "cursor"

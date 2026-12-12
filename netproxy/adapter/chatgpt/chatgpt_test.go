@@ -260,6 +260,42 @@ func TestAHandedOffTurnIsReportedOnceByItsResume(t *testing.T) {
 	}
 }
 
+// The browser reads the handoff as soon as it is relayed, while the send stream decodes on a
+// goroutine of its own, so the resume can be read before the handoff is. It still takes the turn over.
+func TestAResumeBeforeItsHandoffIsDecodedTakesTheTurnOver(t *testing.T) {
+	for name, offset := range map[string]int{"continued": 6, "replayed": 0} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(nil)
+			turn := basic
+			send, resume := chatgptfake.Handoff(turn, 6)
+			if offset == 0 {
+				resume = chatgptfake.Stream(turn)
+			}
+			x := f.exchange(http.MethodPost, sendURL, "501", safari)
+			gate := f.a.Open(x).(proxy.Gate)
+			gate.Check(chatgptfake.SendRequest(turn))
+			gate.Response(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}})
+
+			f.stream(t, resumeURL, "501", chatgptfake.ResumeRequest(turn, offset), "", []byte(resume), nil)
+			if _, replies, _ := f.sink.snapshot(); len(replies) != 0 {
+				t.Fatalf("the resume reported before taking the turn over: %+v", replies)
+			}
+			gate.ResponseBody([]byte(send))
+			gate.Close(nil)
+			prompts, replies, _ := f.sink.snapshot()
+			if len(prompts) != 1 || len(replies) != 1 || replies[0].Text != turn.Answer || replies[0].Prompt != "user-1" {
+				t.Fatalf("prompts %+v replies %+v", prompts, replies)
+			}
+			for _, hold := range f.holds {
+				hold()
+			}
+			if _, replies, _ := f.sink.snapshot(); len(replies) != 1 {
+				t.Fatalf("after the hold: %d replies", len(replies))
+			}
+		})
+	}
+}
+
 // A send stream the page cancels (a tab back from the background) is finished by the conversation
 // snapshot that follows, or by the one that came just before the cancel.
 func TestACutOffTurnIsFinishedBySnapshot(t *testing.T) {
@@ -345,6 +381,36 @@ func TestARefusedPromptIsAnsweredAndRecorded(t *testing.T) {
 	}
 	if prompts, replies, _ := f.sink.snapshot(); len(prompts) != 1 || len(replies) != 0 {
 		t.Fatalf("prompts %d replies %d", len(prompts), len(replies))
+	}
+}
+
+func TestImagePromptsGoThroughPolicyWithOnlyTheirCaption(t *testing.T) {
+	for _, caption := range []string{"", "What is in this picture?"} {
+		f := newFixture(denyAll{})
+		turn := basic
+		turn.Image, turn.Prompt = true, caption
+		answer := f.stream(t, sendURL, "501", chatgptfake.SendRequest(turn), "", nil, nil)
+		if answer == nil || answer.StatusCode != http.StatusForbidden {
+			t.Fatalf("caption %q: answer %+v", caption, answer)
+		}
+		prompts, replies, un := f.sink.snapshot()
+		if len(prompts) != 1 || prompts[0].Text != caption || len(replies) != 0 || len(un) != 0 {
+			t.Fatalf("caption %q: prompts %+v replies %+v unrecorded %v", caption, prompts, replies, un)
+		}
+	}
+}
+
+func TestNoPromptWithoutUserTextOrImage(t *testing.T) {
+	for _, req := range []string{
+		`{"messages":[{"role":"user","id":"empty","content":{"parts":[""]}}]}`,
+		`{"messages":[{"role":"user","content":{"parts":[{"content_type":"image_asset_pointer"}]}}]}`,
+		`{"messages":[{"role":"assistant","content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"file-service://fake"}]}}]}`,
+	} {
+		f := newFixture(nil)
+		f.stream(t, sendURL, "501", []byte(req), "", []byte(chatgptfake.Stream(basic)), nil)
+		if prompts, replies, _ := f.sink.snapshot(); len(prompts)+len(replies) != 0 {
+			t.Fatalf("%s: prompts %+v replies %+v", req, prompts, replies)
+		}
 	}
 }
 

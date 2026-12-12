@@ -6,6 +6,7 @@ import { geminiAdapter, resetPrompts } from '../../src/adapters/gemini.js';
 import type { TurnParser } from '../../src/adapters/adapter.js';
 import { Assembler } from '../../src/background/assembler.js';
 import type { InterceptEvent } from '../../src/shared/types.js';
+import { normalizeTurn } from '../../src/shared/normalize.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) =>
@@ -304,5 +305,75 @@ describe('gemini adapter — assembler integration', () => {
     });
     expect(turns.map((t) => t.responseText)).toEqual(['First reply.', 'Second reply.']);
     expect(assembler.handle('gemini.google.com', tab, { kind: 'done', reqId: 'req-downlink-0001' })).toEqual([]);
+  });
+
+  it('timestamps each prompt independently of the shared downlink', () => {
+    vi.useFakeTimers();
+    const base = Date.parse('2026-12-01T23:59:58Z');
+    vi.setSystemTime(base);
+    const assembler = new Assembler();
+    const tab = 1;
+    const downId = 'req-downlink-0001';
+    assembler.handle('gemini.google.com', tab, {
+      kind: 'request',
+      reqId: downId,
+      url: `${CHANNEL_HOST}?gsessionid=${SESSION}&VER=8&RID=rpc&SID=sid-1&CI=0&TYPE=xmlhttp`,
+      method: 'GET',
+      body: null,
+    });
+
+    const turns = ['First', 'Second'].flatMap((label, index) => {
+      const sentAt = base + 1_000 + index * 3_000;
+      vi.setSystemTime(sentAt);
+      const upId = `req-uplink-000${index + 1}`;
+      assembler.handle('gemini.google.com', tab, {
+        kind: 'request',
+        reqId: upId,
+        url: `${CHANNEL_HOST}?VER=8&gsessionid=${SESSION}&SID=sid-1&RID=3`,
+        method: 'POST',
+        body: new URLSearchParams({
+          count: '1',
+          ofs: '0',
+          req0___data__: JSON.stringify([null, [1, null, null, null, null, null, null, null, [`${label} question?`]]]),
+        }).toString(),
+      });
+      assembler.handle('gemini.google.com', tab, { kind: 'done', reqId: upId });
+
+      vi.setSystemTime(sentAt + 250);
+      return assembler.handle('gemini.google.com', tab, {
+        kind: 'chunk',
+        reqId: downId,
+        chunk: replyFrame(index + 1, `r_${index + 1}`, `${label} reply.`, true),
+      });
+    });
+    expect(turns.map((t) => t.responseText)).toEqual(['First reply.', 'Second reply.']);
+    expect(turns.map((t) => [t.startedAt, t.completedAt])).toEqual([
+      [base + 1_000, base + 1_250],
+      [base + 4_000, base + 4_250],
+    ]);
+    // The second prompt belongs to the next calendar day even though the
+    // shared connection opened the day before.
+    const { logRecords } = normalizeTurn(turns[1], 'full');
+    expect(logRecords[0].timeUnixNano).toBe(`${base + 4_000}000000`);
+    expect(assembler.handle('gemini.google.com', tab, { kind: 'done', reqId: downId })).toEqual([]);
+  });
+
+  it('uses the first reply frame when closing an unpaired partial reply', () => {
+    vi.useFakeTimers();
+    const base = Date.parse('2026-12-01T10:00:00Z');
+    vi.setSystemTime(base);
+    const down = downlink();
+    vi.setSystemTime(base + 1_000);
+    expect(drain(down, replyFrame(1, 'r_unpaired', 'First fragment', false))).toEqual([]);
+    vi.setSystemTime(base + 2_000);
+    expect(drain(down, replyFrame(2, 'r_unpaired', 'First fragment and more', false))).toEqual([]);
+    vi.setSystemTime(base + 3_000);
+    down.onDone();
+    expect(down.takeTurns?.()).toEqual([expect.objectContaining({
+      promptText: '',
+      responseText: 'First fragment and more',
+      startedAt: base + 1_000,
+      completedAt: undefined,
+    })]);
   });
 });

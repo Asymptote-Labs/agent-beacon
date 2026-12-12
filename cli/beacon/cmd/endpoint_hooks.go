@@ -23,6 +23,7 @@ var endpointHooksCmd = &cobra.Command{
 var endpointHooksInstallCmd = &cobra.Command{
 	Use:          "install",
 	Short:        "Install endpoint hooks for supported harnesses",
+	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE:         runEndpointHooksInstall,
 }
@@ -30,6 +31,7 @@ var endpointHooksInstallCmd = &cobra.Command{
 var endpointHooksUninstallCmd = &cobra.Command{
 	Use:          "uninstall",
 	Short:        "Uninstall endpoint hooks for supported harnesses",
+	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE:         runEndpointHooksUninstall,
 }
@@ -37,6 +39,7 @@ var endpointHooksUninstallCmd = &cobra.Command{
 var endpointHooksStatusCmd = &cobra.Command{
 	Use:          "status",
 	Short:        "Show endpoint hook integration status",
+	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE:         runEndpointHooksStatus,
 }

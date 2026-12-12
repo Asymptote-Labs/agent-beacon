@@ -25,12 +25,23 @@ export interface SettingsState {
   managedError?: string;
 }
 
+/** Sites added after the extension first shipped (Perplexity in 0.3.0, Gemini in 0.4.0). An
+ *  install that existed before a site was added captures it only once someone turns it on: the
+ *  user in the popup, or an administrator through policy. A new site goes on this list. */
+const OPT_IN_SITES: readonly SiteName[] = ['perplexity_web', 'gemini_web'];
+
 /**
  * Merge stored settings over the defaults, keeping only stored values that
  * still validate. A value saved by an older build that is no longer allowed
  * (an endpoint off loopback, say) falls back to its default.
+ *
+ * Every write stores every site this build knows (see saveSettings), so stored settings without
+ * a site were saved by a build that did not offer it: that site is off, not its fresh-install
+ * default, so an update never starts capturing a site nobody chose. A fresh install (nothing
+ * stored) keeps the defaults.
  */
 export function resolveSettings(stored: unknown): Settings {
+  const existing = stored != null && typeof stored === 'object';
   const s = (stored ?? {}) as Partial<Settings>;
   const out: Settings = { ...DEFAULT_SETTINGS, sites: { ...DEFAULT_SETTINGS.sites } };
   for (const key of ['enabled', 'retention', 'endpoint'] as const) {
@@ -38,17 +49,18 @@ export function resolveSettings(stored: unknown): Settings {
     const r = parseSettingsPatch({ [key]: s[key] });
     if (r.ok) Object.assign(out, r.patch);
   }
-  if (s.sites && typeof s.sites === 'object') {
-    for (const site of Object.keys(out.sites) as SiteName[]) {
-      if (typeof s.sites[site] === 'boolean') out.sites[site] = s.sites[site];
-    }
+  const storedSites = s.sites && typeof s.sites === 'object' ? (s.sites as Record<string, unknown>) : {};
+  for (const site of Object.keys(out.sites) as SiteName[]) {
+    const on = storedSites[site];
+    if (typeof on === 'boolean') out.sites[site] = on;
+    else if (existing && OPT_IN_SITES.includes(site)) out.sites[site] = false;
   }
   return out;
 }
 
-/** Sites added after the managed policy schema shipped. A managed install captures them only once
- *  its policy turns them on. */
-const POLICY_OPT_IN_SITES: readonly SiteName[] = ['perplexity_web', 'gemini_web'];
+/** A managed install likewise captures a site added after the policy schema shipped only once
+ *  its policy turns it on. */
+const POLICY_OPT_IN_SITES = OPT_IN_SITES;
 
 /**
  * Read policy values with the same checks a stored value gets. Chrome already
