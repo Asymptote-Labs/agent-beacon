@@ -291,10 +291,10 @@ func InterruptedFailure(errorType string) bool {
 
 // toolLevelFailure reports whether an error type says the command did not complete as a process.
 // These are deliberately broad word families: runtimes spell permission denials as rejected,
-// denied, permission_denied, cancelled, aborted, or unrunnable.
+// denied, blocked, declined, permission_denied, cancelled, aborted, or unrunnable.
 func toolLevelFailure(errorType string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(errorType))
-	for _, word := range []string{"reject", "deny", "deni", "permission", "cancel", "abort", "unrunnable", "failed_to_spawn", "failed to spawn"} {
+	for _, word := range []string{"reject", "deny", "deni", "block", "declin", "permission", "cancel", "abort", "unrunnable", "failed_to_spawn", "failed to spawn"} {
 		if strings.Contains(normalized, word) {
 			return true
 		}

@@ -86,8 +86,9 @@ const kimiBlockExitCode = 2
 // so this string is the only place an exit status reaches a hook: the hook payload carries no
 // structured result, only `tool_output` on success and a flattened `error` on failure.
 //
-// A successful command produces no such sentence, and its absence is deliberately not read as
-// "exited 0" -- see kimiExitCode.
+// Only a payload identified as a failure authenticates this sentence. A successful command's
+// output can contain the same text as data, so callers must not parse its result for a status.
+// Its absence is deliberately not read as "exited 0" -- see kimiExitCode.
 var kimiExitCodeMarker = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`Command failed with exit code: (\d+)`) })
 
 // kimiToolFailed reports whether this post-tool payload describes a call that failed.
@@ -180,8 +181,10 @@ func applyKimiToolResult(event *asymptoteobserve.Event, toolName string, toolInp
 	}
 	command := commandOf(event)
 	command.Output = output
-	if code, ok := kimiExitCode(output); ok {
-		command.ExitCode = &code
+	if kimiToolFailed(input) {
+		if code, ok := kimiExitCode(output); ok {
+			command.ExitCode = &code
+		}
 	}
 	// The retention marker describes the command output specifically, so it is not overwritten: a
 	// caller that already retained something -- a diff -- has the more specific claim.

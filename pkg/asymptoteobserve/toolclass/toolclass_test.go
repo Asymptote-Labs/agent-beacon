@@ -256,6 +256,8 @@ func TestOutcomeSeparatesExecutedCommandsFromToolFailures(t *testing.T) {
 		{"exit zero with is_error", Command, true, &zero, "tool_error", "tool.failed", false},
 		{"rejected with exit present", Command, true, &one, "rejected", "tool.failed", false},
 		{"hook deny with exit present", Command, true, &one, "deny", "tool.failed", false},
+		{"blocked with exit present", Command, true, &one, "blocked", "tool.failed", false},
+		{"declined with exit present", Command, true, &one, "declined", "tool.failed", false},
 		{"permission denied with exit present", Command, true, &two, "permission_denied", "tool.failed", false},
 		{"aborted with signal-style exit", Command, true, &oneThirty, "aborted", "tool.failed", false},
 		{"non-shell failure", Tool, true, &one, "tool_error", "tool.failed", false},
@@ -271,6 +273,9 @@ func TestOutcomeSeparatesExecutedCommandsFromToolFailures(t *testing.T) {
 			}
 			if tc.executed && (!class.Failed || class.Severity != asymptoteobserve.SeverityHigh || class.ErrorType != "tool_error") {
 				t.Fatalf("executed failure = %+v, want failed/high/tool_error", class)
+			}
+			if !tc.executed && tc.failed && class.ErrorType != tc.errorType {
+				t.Fatalf("tool-level failure type = %q, want %q", class.ErrorType, tc.errorType)
 			}
 			if !tc.failed && tc.exitCode == nil && (class.Failed || class.ErrorType != "" || class.Severity != asymptoteobserve.SeverityInfo) {
 				t.Fatalf("runtime success = %+v, want unchanged info-severity base class", class)
