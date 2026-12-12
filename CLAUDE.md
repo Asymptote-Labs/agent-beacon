@@ -400,11 +400,16 @@ Every third-party action in `.github/workflows/`, `.github/actions/` and the
 public `action.yml` is pinned to a full commit SHA with the version in a trailing
 comment: the release jobs hold the signing secrets or, for the SDK, the `id-token`
 npm's trusted publisher accepts, and the CI jobs on `main` write the Actions
-cache. Bump them by SHA, never back to a tag. A job that holds a signing secret
+cache. Bump them by SHA, never back to a tag; Dependabot opens a grouped weekly PR
+that does so (`.github/dependabot.yml`). A job that holds a signing secret
 restores no cache (`cache: false` on setup-go, `package-manager-cache: false` on
-setup-node), the AMO keys are set only on the steps of `release-extension.yml`'s
-`firefox` job that read them, and web-ext runs from its own lockfile in
-`browser-extension/release/web-ext`, installed without scripts.
+setup-node). The AMO keys never share a job with the extension's dependency tree:
+`release-extension.yml`'s `firefox-build` job, which holds no secret, runs `npm ci`
+and builds the Firefox target, and the `firefox` job signs that artifact with the
+keys set only on the step that uses them, running only web-ext from its own lockfile
+in `browser-extension/release/web-ext`, installed without scripts. Separate steps of
+one job are not isolated from each other (a step can write `$GITHUB_ENV`), so a
+secret kept only on one step still needs a job of its own.
 
 Required `release`-environment secrets: `HOMEBREW_TAP_TOKEN`,
 `DEVELOPER_ID_APP_CERT_P12`, `DEVELOPER_ID_APP_CERT_PASSWORD`,
@@ -698,9 +703,10 @@ git push origin ext-v<version>
 gh run list --workflow release-extension.yml --limit 5
 ```
 
-A second job, `firefox`, signs the Firefox build through AMO as an unlisted
-add-on and attaches `agent-beacon-browser-extension-<version>-firefox.xpi` plus
-its `.sha256`. It runs only when the `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`
+Two more jobs, `firefox-build` (no secrets) and `firefox`, build and sign the
+Firefox build through AMO as an unlisted add-on, and `attach-firefox` attaches
+`agent-beacon-browser-extension-<version>-firefox.xpi` plus its `.sha256`. They
+run only when the `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`
 repository secrets exist, and skips when the release already has that `.xpi`,
 because AMO signs each version once. Without the secrets it is a no-op and the
 release still succeeds with the Chrome zip alone.

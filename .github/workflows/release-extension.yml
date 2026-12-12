@@ -462,12 +462,10 @@ jobs:
           echo "the feed at $update_url does not offer ${offered}"
           exit 1
 
-  firefox:
+  firefox-build:
     needs: [build, release]
     runs-on: ubuntu-latest
-    # AMO's automated review of an unlisted submission is usually minutes, but
-    # web-ext waits for it; bound the wait rather than holding a runner.
-    timeout-minutes: 30
+    timeout-minutes: 15
     outputs:
       sign: ${{ steps.gate.outputs.sign }}
       name: ${{ steps.gate.outputs.name }}
@@ -476,8 +474,9 @@ jobs:
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.build.outputs.version }}
       GH_TOKEN: ${{ github.token }}
-      # The AMO keys are set only on the two steps that read them, never on the job: `npm ci` and
-      # the Firefox build run the extension's whole dependency tree, which must not see them.
+    # No secrets in this job. `npm ci` and the Firefox build run the extension's whole dependency
+    # tree, and anything a step writes to $GITHUB_ENV or $GITHUB_PATH reaches every later step of
+    # its job, so the AMO keys are only in the `firefox` job, which runs none of that code.
     steps:
       # Every later step is conditional on this one. AMO accepts each version
       # exactly once, so a re-run of a release whose .xpi is already attached
@@ -486,13 +485,13 @@ jobs:
         id: gate
         shell: bash
         env:
-          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
-          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          # Whether both keys exist, never their values.
+          HAS_AMO_KEYS: ${{ secrets.AMO_JWT_ISSUER != '' && secrets.AMO_JWT_SECRET != '' }}
         run: |
           set -euo pipefail
           name="agent-beacon-browser-extension-${VERSION}-firefox.xpi"
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
+          if [ "$HAS_AMO_KEYS" != "true" ]; then
             echo "::notice title=Firefox signing skipped::AMO_JWT_ISSUER / AMO_JWT_SECRET are not configured. The Chrome release is unaffected; no -firefox.xpi is attached."
             echo "sign=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -513,8 +512,6 @@ jobs:
         if: steps.gate.outputs.sign == 'true'
         with:
           node-version: 22
-          # No cache in a release job: CI on main writes the Actions cache, and a poisoned npm
-          # cache would land in the zip the sign job signs or beside the AMO keys.
           package-manager-cache: false
 
       - name: Install extension dependencies
@@ -531,14 +528,10 @@ jobs:
       # The bundles are esbuild output from TypeScript, which AMO treats as
       # processed code, so the reviewer gets the source tree it was built from.
       # Sourcemaps are removed for the same reason as in the Chrome zip.
-      - name: Sign the Firefox build (AMO, unlisted)
+      - name: Package the build and its source
         if: steps.gate.outputs.sign == 'true'
         working-directory: browser-extension
         shell: bash
-        env:
-          # web-ext reads these two names directly.
-          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
-          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           set -euo pipefail
           manifest_version="$(node -p "require('./dist-firefox/manifest.json').version")"
@@ -547,18 +540,71 @@ jobs:
             exit 1
           fi
           find dist-firefox -name '*.map' -delete
-          git -C .. archive --format=zip -o "$RUNNER_TEMP/browser-extension-source.zip" HEAD browser-extension
-          # web-ext is not a devDependency: it pulls in @devicefarmer/adbkit and
-          # node-forge (Android debugging only, never loaded by `sign`), and the
-          # PR lint gate calls addons-linter directly. It runs beside the AMO keys,
-          # so its whole tree comes from its own lockfile (release/web-ext), not
-          # from whatever `npx` resolves on the day, and runs no install scripts.
-          npm ci --ignore-scripts --no-audit --no-fund --prefix release/web-ext
+          mkdir -p "$RUNNER_TEMP/firefox-build"
+          cp -R dist-firefox "$RUNNER_TEMP/firefox-build/dist-firefox"
+          git -C .. archive --format=zip -o "$RUNNER_TEMP/firefox-build/browser-extension-source.zip" HEAD browser-extension
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.gate.outputs.sign == 'true'
+        with:
+          name: firefox-build
+          path: ${{ runner.temp }}/firefox-build
+          if-no-files-found: error
+          retention-days: 1
+
+  firefox:
+    needs: [build, firefox-build]
+    if: needs.firefox-build.outputs.sign == 'true'
+    runs-on: ubuntu-latest
+    # AMO's automated review of an unlisted submission is usually minutes, but
+    # web-ext waits for it; bound the wait rather than holding a runner.
+    timeout-minutes: 30
+    outputs:
+      sign: ${{ needs.firefox-build.outputs.sign }}
+      name: ${{ needs.firefox-build.outputs.name }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      NAME: ${{ needs.firefox-build.outputs.name }}
+    # This job runs only the tagged checkout's own tools and web-ext from its lockfile, installed
+    # without scripts; the extension's dependency tree ran in firefox-build, which holds no secret.
+    # The built files are data here: web-ext uploads them and nothing executes them.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          # No cache in a release job: CI on main writes the Actions cache, and a poisoned npm
+          # cache would land beside the AMO keys.
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: firefox-build
+          path: ${{ runner.temp }}/firefox-build
+
+      # web-ext is not a devDependency: it pulls in @devicefarmer/adbkit and
+      # node-forge (Android debugging only, never loaded by `sign`), and the
+      # PR lint gate calls addons-linter directly. It runs beside the AMO keys,
+      # so its whole tree comes from its own lockfile (release/web-ext), not
+      # from whatever `npx` resolves on the day, and runs no install scripts.
+      - name: Install web-ext
+        working-directory: browser-extension
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix release/web-ext
+
+      - name: Sign the Firefox build (AMO, unlisted)
+        working-directory: browser-extension
+        shell: bash
+        env:
+          # web-ext reads these two names directly.
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          set -euo pipefail
           release/web-ext/node_modules/.bin/web-ext sign \
-            --source-dir dist-firefox \
+            --source-dir "$RUNNER_TEMP/firefox-build/dist-firefox" \
             --artifacts-dir web-ext-artifacts \
             --channel unlisted \
-            --upload-source-code "$RUNNER_TEMP/browser-extension-source.zip" \
+            --upload-source-code "$RUNNER_TEMP/firefox-build/browser-extension-source.zip" \
             --approval-timeout 1200000
           shopt -s nullglob
           signed=(web-ext-artifacts/*.xpi)
@@ -566,22 +612,21 @@ jobs:
             echo "expected exactly one signed .xpi, found ${#signed[@]}"
             exit 1
           fi
-          mv "${signed[0]}" "${{ steps.gate.outputs.name }}"
-          shasum -a 256 "${{ steps.gate.outputs.name }}" > "${{ steps.gate.outputs.name }}.sha256"
-          cat "${{ steps.gate.outputs.name }}.sha256"
+          mv "${signed[0]}" "$NAME"
+          shasum -a 256 "$NAME" > "$NAME.sha256"
+          cat "$NAME.sha256"
 
       # Verify the bytes about to be published: a Gecko MV3 manifest with the
       # pinned ID and the release version, every bundle present, no sourcemaps,
       # and Mozilla's signature files (an unsigned .xpi will not install on
       # release Firefox, so attaching one would be a broken asset).
       - name: Verify the signed archive
-        if: steps.gate.outputs.sign == 'true'
         working-directory: browser-extension
         shell: bash
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
-          unzip -q "${{ steps.gate.outputs.name }}" -d "$tmp"
+          unzip -q "$NAME" -d "$tmp"
           node --input-type=module -e '
             import fs from "node:fs";
             import { GECKO_ID } from "./tools/targets.mjs";
@@ -607,12 +652,11 @@ jobs:
           ' "$tmp" "$VERSION"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.gate.outputs.sign == 'true'
         with:
           name: firefox-release
           path: |
-            browser-extension/${{ steps.gate.outputs.name }}
-            browser-extension/${{ steps.gate.outputs.name }}.sha256
+            browser-extension/${{ env.NAME }}
+            browser-extension/${{ env.NAME }}.sha256
           if-no-files-found: error
           retention-days: 1
 

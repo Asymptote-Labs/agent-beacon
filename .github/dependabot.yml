@@ -1,9 +1,13 @@
-# Dependabot security updates only.
+# Dependabot security updates, plus version updates for GitHub Actions.
 #
-# open-pull-requests-limit: 0 turns off version-update PRs. Security-update PRs
-# are not subject to that limit, so Dependabot still opens a fix PR whenever a
-# new alert lands. The security-updates groups bundle every fix that is ready
-# for one ecosystem and directory into a single PR.
+# open-pull-requests-limit: 0 turns off version-update PRs for Go and npm.
+# Security-update PRs are not subject to that limit, so Dependabot still opens a
+# fix PR whenever a new alert lands. The security-updates groups bundle every
+# fix that is ready for one ecosystem and directory into a single PR.
+#
+# GitHub Actions are pinned by commit SHA, and Dependabot raises no alert or
+# security update for a SHA pin, so actions get grouped weekly version updates
+# instead: one PR per directory moving each SHA and its `# vX.Y.Z` comment.
 #
 # Requires Dependabot alerts and Dependabot security updates to be turned on
 # under Settings -> Code security.
@@ -49,8 +53,12 @@ updates:
       - /.github/actions/*
     schedule:
       interval: weekly
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
     groups:
+      actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
       actions-security:
         applies-to: security-updates
         patterns:
