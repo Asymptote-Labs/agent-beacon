@@ -1,8 +1,11 @@
 package learning
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -396,6 +399,1020 @@ func TestListInstalledSkillsWithoutSkillsOrStore(t *testing.T) {
 	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
 		t.Fatalf("listing skills created the store: %v", err)
 	}
+}
+
+func TestListAndSyncSkillsDoNotAbortForHandWrittenLinks(t *testing.T) {
+	for _, linkFile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("link_file=%t", linkFile), func(t *testing.T) {
+			project := t.TempDir()
+			outside := t.TempDir()
+			store := Open(filepath.Join(t.TempDir(), "memory.db"))
+			candidate, memory := testApprovedSkillMemory()
+			putSyncSkill(t, store, candidate, memory)
+			installed, err := InstallSkill(project, candidate, memory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			handDir := filepath.Join(outside, "hand-written")
+			if err := os.MkdirAll(handDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(handDir, "SKILL.md"), []byte("---\nname: hand-written\ndescription: mine\n---\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			linkedDir := filepath.Join(project, ".agents", "skills", "aaa-linked")
+			if linkFile {
+				if err := os.MkdirAll(linkedDir, 0755); err != nil {
+					t.Fatal(err)
+				}
+				symlinkOrSkip(t, filepath.Join(handDir, "SKILL.md"), filepath.Join(linkedDir, "SKILL.md"))
+			} else {
+				symlinkOrSkip(t, handDir, linkedDir)
+			}
+
+			skills, err := ListInstalledSkills(store, project)
+			if err != nil || len(skills) != 1 || skills[0].Path != installed.Path {
+				t.Fatalf("ListInstalledSkills = %#v, %v", skills, err)
+			}
+			memory.Body = "changed"
+			putSyncSkill(t, store, candidate, memory)
+			result, err := SyncSkills(store, project, SkillSyncOptions{})
+			if err != nil {
+				t.Fatalf("SyncSkills = %#v, %v", result, err)
+			}
+			if action := syncActionsByPath(result)[installed.Path]; action.Action != SkillSyncActionRewrite {
+				t.Fatalf("linked hand-written skill prevented sync: %#v", result)
+			}
+		})
+	}
+}
+
+func TestSyncSkillsStaleCurrentMissingAndHandWritten(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	current, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	missingCandidate, missingMemory := syncSkillVariant("missing")
+	missing, err := InstallSkill(project, missingCandidate, missingMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handPath := filepath.Join(project, ".agents", "skills", "hand-written", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(handPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	handContent := "---\nname: hand-written\ndescription: mine\n---\n# Mine\n"
+	if err := os.WriteFile(handPath, []byte(handContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	memory.Body = "The reviewed memory changed."
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err != nil {
+		t.Fatalf("SyncSkills: %v", err)
+	}
+	actions := syncActionsByPath(result)
+	if actions[current.Path].Action != SkillSyncActionRewrite {
+		t.Fatalf("stale action = %#v", actions[current.Path])
+	}
+	if actions[missing.Path].Action != SkillSyncActionMissing {
+		t.Fatalf("missing action = %#v", actions[missing.Path])
+	}
+	if data, err := os.ReadFile(current.Path); err != nil || string(data) != RenderSkill(candidate, memory) {
+		t.Fatalf("stale skill not rewritten: %v\n%s", err, data)
+	}
+	if data, err := os.ReadFile(handPath); err != nil || string(data) != handContent {
+		t.Fatalf("hand-written skill changed: %v %q", err, data)
+	}
+}
+
+func TestSyncSkillsDryRunWritesNothing(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallSkill(project, candidate, memory, false); err != nil {
+		t.Fatal(err)
+	}
+	memory.Body = "changed"
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotTree(t, project)
+	result, err := SyncSkills(store, project, SkillSyncOptions{DryRun: true, Keep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Skills) != 1 || result.Skills[0].Action != SkillSyncActionRewrite || !result.DryRun || !result.Keep {
+		t.Fatalf("result = %#v", result)
+	}
+	if after := snapshotTree(t, project); after != before {
+		t.Fatalf("dry-run changed files:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestSyncSkillsRefusesHiddenRenderedTextPerSkill(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	putSyncSkill(t, store, candidate, memory)
+	installed, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(installed.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory.Body = "Retry once.\U000E0041"
+	putSyncSkill(t, store, candidate, memory)
+
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err == nil || !strings.Contains(err.Error(), "U+E0041") {
+		t.Fatalf("SyncSkills err = %v, want hidden text refused", err)
+	}
+	action := syncActionsByPath(result)[installed.Path]
+	if action.Action != SkillSyncActionRewrite || !strings.Contains(action.Error, "U+E0041") {
+		t.Fatalf("action = %#v, want per-skill hidden-text error", action)
+	}
+	after, readErr := os.ReadFile(installed.Path)
+	if readErr != nil || !bytes.Equal(after, before) {
+		t.Fatalf("hidden text changed skill: %v", readErr)
+	}
+}
+
+func TestSyncSkillsUsesLatestEditedMemory(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	putSyncSkill(t, store, candidate, memory)
+	installed, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := EditMemory(store, memory.ID, "clearer", ApprovalEdits{Body: "Use the newly reviewed procedure."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := syncActionsByPath(result)[installed.Path]
+	if action.Action != SkillSyncActionRewrite {
+		t.Fatalf("action = %#v", action)
+	}
+	data, err := os.ReadFile(installed.Path)
+	if err != nil || !strings.Contains(string(data), edited.Body) {
+		t.Fatalf("edited memory was not rendered: %v\n%s", err, data)
+	}
+	owner, _ := skillProvenance(data)
+	if owner != edited.ID {
+		t.Fatalf("owner = %q, want latest memory %q", owner, edited.ID)
+	}
+}
+
+func TestSyncSkillsRemovesRetiredBeaconSkill(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	putSyncSkill(t, store, candidate, memory)
+	installed, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RetireMemory(store, memory.ID, "obsolete"); err != nil {
+		t.Fatal(err)
+	}
+	dry, err := SyncSkills(store, project, SkillSyncOptions{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action := syncActionsByPath(dry)[installed.Path]; action.Action != SkillSyncActionRemoveRetired || action.Removed {
+		t.Fatalf("dry-run action = %#v", action)
+	}
+	if _, err := os.Stat(installed.Path); err != nil {
+		t.Fatalf("dry-run removed retired skill: %v", err)
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action := syncActionsByPath(result)[installed.Path]; action.Action != SkillSyncActionRemoveRetired || !action.Removed {
+		t.Fatalf("action = %#v", action)
+	}
+	if _, err := os.Stat(installed.Path); !os.IsNotExist(err) {
+		t.Fatalf("retired skill remains: %v", err)
+	}
+}
+
+func TestSyncSkillsKeepPreservesRetiredBeaconSkill(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	putSyncSkill(t, store, candidate, memory)
+	installed, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RetireMemory(store, memory.ID, "obsolete"); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotTree(t, project)
+	result, err := SyncSkills(store, project, SkillSyncOptions{Keep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action := syncActionsByPath(result)[installed.Path]; action.Action != SkillSyncActionKeep {
+		t.Fatalf("action = %#v", action)
+	}
+	if after := snapshotTree(t, project); after != before {
+		t.Fatalf("--keep changed retired skill:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestSyncSkillsSupersededReplacementAndKeep(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep=%t", keep), func(t *testing.T) {
+			project := t.TempDir()
+			store := Open(filepath.Join(t.TempDir(), "memory.db"))
+			oldCandidate, oldMemory := syncSkillVariant("old")
+			replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+			putSyncSkill(t, store, oldCandidate, oldMemory)
+			putSyncSkill(t, store, replacementCandidate, replacementMemory)
+			oldInstall, err := InstallSkill(project, oldCandidate, oldMemory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "newer lesson"); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotTree(t, project)
+			result, err := SyncSkills(store, project, SkillSyncOptions{Keep: keep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			action := syncActionsByPath(result)[oldInstall.Path]
+			if keep {
+				if action.Action != SkillSyncActionKeep || action.ReplacementMemoryID != replacementMemory.ID || action.ReplacementPath == "" || snapshotTree(t, project) != before {
+					t.Fatalf("keep result = %#v", result)
+				}
+				return
+			}
+			if action.Action != SkillSyncActionReplace || !action.Removed {
+				t.Fatalf("replace result = %#v", result)
+			}
+			if _, err := os.Stat(oldInstall.Path); !os.IsNotExist(err) {
+				t.Fatalf("old skill remains: %v", err)
+			}
+			data, err := os.ReadFile(action.ReplacementPath)
+			if err != nil || string(data) != RenderSkill(replacementCandidate, replacementMemory) {
+				t.Fatalf("replacement = %v %s", err, data)
+			}
+		})
+	}
+}
+
+func TestSyncSkillsKeepsNonEmptyOldDirectory(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	oldCandidate, oldMemory := syncSkillVariant("old")
+	replacementCandidate, replacementMemory := syncSkillVariant("new")
+	putSyncSkill(t, store, oldCandidate, oldMemory)
+	putSyncSkill(t, store, replacementCandidate, replacementMemory)
+	oldInstall, err := InstallSkill(project, oldCandidate, oldMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := filepath.Join(filepath.Dir(oldInstall.Path), "notes.txt")
+	if err := os.WriteFile(note, []byte("keep me\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "new"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := syncActionsByPath(result)[oldInstall.Path]
+	if !action.Removed || !action.DirectoryKept {
+		t.Fatalf("action = %#v", action)
+	}
+	if data, err := os.ReadFile(note); err != nil || string(data) != "keep me\n" {
+		t.Fatalf("other file changed: %v %q", err, data)
+	}
+}
+
+func TestSyncSkillsReplacementMissingDoesNothing(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := syncSkillVariant("old")
+	putSyncSkill(t, store, candidate, memory)
+	installed, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory.SupersededBy = "memory-not-here"
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotTree(t, project)
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action := syncActionsByPath(result)[installed.Path]; action.Action != SkillSyncActionReplacementMissing {
+		t.Fatalf("action = %#v", action)
+	}
+	if snapshotTree(t, project) != before {
+		t.Fatal("replacement-missing changed the project")
+	}
+}
+
+func TestSyncSkillsReplacementLoopDoesNothing(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	firstCandidate, firstMemory := syncSkillVariant("first")
+	secondCandidate, secondMemory := syncSkillVariant("second")
+	putSyncSkill(t, store, firstCandidate, firstMemory)
+	putSyncSkill(t, store, secondCandidate, secondMemory)
+	installed, err := InstallSkill(project, firstCandidate, firstMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstMemory.SupersededBy = secondMemory.ID
+	secondMemory.SupersededBy = firstMemory.ID
+	putSyncSkill(t, store, firstCandidate, firstMemory)
+	putSyncSkill(t, store, secondCandidate, secondMemory)
+	before := snapshotTree(t, project)
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action := syncActionsByPath(result)[installed.Path]; action.Action != SkillSyncActionReplacementMissing {
+		t.Fatalf("action = %#v", action)
+	}
+	if snapshotTree(t, project) != before {
+		t.Fatal("replacement loop changed the project")
+	}
+}
+
+func TestSyncSkillsWithoutAgentsDirectory(t *testing.T) {
+	project := t.TempDir()
+	result, err := SyncSkills(Open(filepath.Join(t.TempDir(), "memory.db")), project, SkillSyncOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Skills == nil || len(result.Skills) != 0 {
+		t.Fatalf("result = %#v", result)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("sync created .agents: %v", err)
+	}
+}
+
+func TestSyncSkillsDeduplicatesReplacementAndReusesCurrent(t *testing.T) {
+	for _, preinstall := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preinstall=%t", preinstall), func(t *testing.T) {
+			project := t.TempDir()
+			store := Open(filepath.Join(t.TempDir(), "memory.db"))
+			replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+			putSyncSkill(t, store, replacementCandidate, replacementMemory)
+			if preinstall {
+				if _, err := InstallSkill(project, replacementCandidate, replacementMemory, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var oldPaths []string
+			for _, name := range []string{"old-a", "old-b"} {
+				candidate, memory := syncSkillVariant(name)
+				putSyncSkill(t, store, candidate, memory)
+				installed, err := InstallSkill(project, candidate, memory, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldPaths = append(oldPaths, installed.Path)
+				if _, err := SupersedeCandidate(store, candidate.ID, replacementMemory.ID, "same replacement"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := SyncSkills(store, project, SkillSyncOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			actions := syncActionsByPath(result)
+			replaces := 0
+			for _, path := range oldPaths {
+				if actions[path].Action == SkillSyncActionReplace {
+					replaces++
+				}
+				if !actions[path].Removed {
+					t.Fatalf("old skill was not removed: %#v", actions[path])
+				}
+			}
+			if preinstall && replaces != 0 || !preinstall && replaces != 1 {
+				t.Fatalf("replacement installs = %d, result %#v", replaces, result)
+			}
+		})
+	}
+}
+
+func TestSyncSkillsMovesExpectedSlugUnlessKept(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep=%t", keep), func(t *testing.T) {
+			project := t.TempDir()
+			store := Open(filepath.Join(t.TempDir(), "memory.db"))
+			candidate, memory := testApprovedSkillMemory()
+			putSyncSkill(t, store, candidate, memory)
+			installed, err := InstallSkill(project, candidate, memory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			renamedPath := filepath.Join(project, ".agents", "skills", "renamed", "SKILL.md")
+			if err := os.Rename(filepath.Dir(installed.Path), filepath.Dir(renamedPath)); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotTree(t, project)
+			result, err := SyncSkills(store, project, SkillSyncOptions{Keep: keep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			action := syncActionsByPath(result)[renamedPath]
+			if keep {
+				if action.Action != SkillSyncActionKeep || action.ReplacementPath != installed.Path || snapshotTree(t, project) != before {
+					t.Fatalf("keep action = %#v", action)
+				}
+				return
+			}
+			if action.Action != SkillSyncActionInstallExpected || action.ReplacementPath != installed.Path || !action.Removed {
+				t.Fatalf("action = %#v", action)
+			}
+			if _, err := os.Stat(renamedPath); !os.IsNotExist(err) {
+				t.Fatalf("old skill remains: %v", err)
+			}
+			if _, err := os.Stat(installed.Path); err != nil {
+				t.Fatalf("expected skill missing: %v", err)
+			}
+			second, err := SyncSkills(store, project, SkillSyncOptions{})
+			if err != nil || len(second.Skills) != 1 || second.Skills[0].Action != SkillSyncActionCurrent {
+				t.Fatalf("second sync = %#v, %v", second, err)
+			}
+		})
+	}
+}
+
+func TestSyncSkillsExpectedSlugCanReplaceSupersededOwner(t *testing.T) {
+	for _, renamedSlug := range []string{"aaa-renamed", "zzz-renamed"} {
+		t.Run(renamedSlug, func(t *testing.T) {
+			project := t.TempDir()
+			store := Open(filepath.Join(t.TempDir(), "memory.db"))
+			oldCandidate, oldMemory := syncSkillVariant("old")
+			candidate, memory := syncSkillVariant("current")
+			oldCandidate.Title, oldMemory.Title = candidate.Title, memory.Title
+			putSyncSkill(t, store, oldCandidate, oldMemory)
+			putSyncSkill(t, store, candidate, memory)
+			currentInstall, err := InstallSkill(project, candidate, memory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			renamedPath := filepath.Join(project, ".agents", "skills", renamedSlug, "SKILL.md")
+			if err := os.Rename(filepath.Dir(currentInstall.Path), filepath.Dir(renamedPath)); err != nil {
+				t.Fatal(err)
+			}
+			oldInstall, err := InstallSkill(project, oldCandidate, oldMemory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SupersedeCandidate(store, oldCandidate.ID, memory.ID, "current lesson"); err != nil {
+				t.Fatal(err)
+			}
+			result, err := SyncSkills(store, project, SkillSyncOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			action := syncActionsByPath(result)[renamedPath]
+			if action.Action != SkillSyncActionInstallExpected || action.ReplacementPath != oldInstall.Path || !action.Removed {
+				t.Fatalf("move action = %#v", action)
+			}
+			if data, err := os.ReadFile(oldInstall.Path); err != nil || string(data) != RenderSkill(candidate, memory) {
+				t.Fatalf("expected skill = %v %s", err, data)
+			}
+			second, err := SyncSkills(store, project, SkillSyncOptions{})
+			if err != nil || len(second.Skills) != 1 || second.Skills[0].Action != SkillSyncActionCurrent {
+				t.Fatalf("second sync = %#v, %v", second, err)
+			}
+		})
+	}
+}
+
+func TestSyncSkillsReplacementCanOverwriteAnotherSupersededOwner(t *testing.T) {
+	for _, ownerFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owner_first=%t", ownerFirst), func(t *testing.T) {
+			project := t.TempDir()
+			store := Open(filepath.Join(t.TempDir(), "memory.db"))
+			ownerCandidate, ownerMemory := syncSkillVariant("owner")
+			otherCandidate, otherMemory := syncSkillVariant("other")
+			replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+			ownerTitle, otherTitle := "Lesson zzz owner", "Lesson aaa other"
+			if ownerFirst {
+				ownerTitle, otherTitle = "Lesson aaa owner", "Lesson zzz other"
+			}
+			ownerCandidate.Title, ownerMemory.Title = ownerTitle, ownerTitle
+			otherCandidate.Title, otherMemory.Title = otherTitle, otherTitle
+			replacementCandidate.Title, replacementMemory.Title = ownerTitle, ownerTitle
+			for _, pair := range []struct {
+				candidate asymptoteobserve.LearningCandidateV1
+				memory    asymptoteobserve.LearningMemoryV1
+			}{{ownerCandidate, ownerMemory}, {otherCandidate, otherMemory}, {replacementCandidate, replacementMemory}} {
+				putSyncSkill(t, store, pair.candidate, pair.memory)
+			}
+			ownerInstall, err := InstallSkill(project, ownerCandidate, ownerMemory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			otherInstall, err := InstallSkill(project, otherCandidate, otherMemory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, candidateID := range []string{ownerCandidate.ID, otherCandidate.ID} {
+				if _, err := SupersedeCandidate(store, candidateID, replacementMemory.ID, "same replacement"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := snapshotTree(t, project)
+			dry, err := SyncSkills(store, project, SkillSyncOptions{DryRun: true})
+			if err != nil || snapshotTree(t, project) != before {
+				t.Fatalf("dry run = %#v, %v", dry, err)
+			}
+			real, err := SyncSkills(store, project, SkillSyncOptions{})
+			if err != nil {
+				t.Fatalf("real sync = %#v, %v", real, err)
+			}
+			if got, want := syncActionSignatures(real), syncActionSignatures(dry); got != want {
+				t.Fatalf("real actions %q != dry-run actions %q", got, want)
+			}
+			if data, err := os.ReadFile(ownerInstall.Path); err != nil || string(data) != RenderSkill(replacementCandidate, replacementMemory) {
+				t.Fatalf("replacement = %v %s", err, data)
+			}
+			if _, err := os.Stat(otherInstall.Path); !os.IsNotExist(err) {
+				t.Fatalf("other old skill remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestSyncSkillsTracksPathsWrittenEarlierInTheRun(t *testing.T) {
+	t.Run("install expected slug", func(t *testing.T) {
+		project := t.TempDir()
+		store := Open(filepath.Join(t.TempDir(), "memory.db"))
+		candidate, memory := syncSkillVariant("latest")
+		candidate.Title, memory.Title = "Lesson zzz latest", "Lesson zzz latest"
+		putSyncSkill(t, store, candidate, memory)
+		installed, err := InstallSkill(project, candidate, memory, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(installed.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renamedPath := filepath.Join(project, ".agents", "skills", "aaa-renamed", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(renamedPath), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(renamedPath, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		edited, err := EditMemory(store, memory.ID, "clearer", ApprovalEdits{Body: "Use the latest procedure."})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		before := snapshotTree(t, project)
+		dry, err := SyncSkills(store, project, SkillSyncOptions{DryRun: true})
+		if err != nil || snapshotTree(t, project) != before {
+			t.Fatalf("dry run = %#v, %v", dry, err)
+		}
+		real, err := SyncSkills(store, project, SkillSyncOptions{})
+		if err != nil {
+			t.Fatalf("real sync = %#v, %v", real, err)
+		}
+		if got, want := syncActionSignatures(real), syncActionSignatures(dry); got != want {
+			t.Fatalf("real actions %q != dry-run actions %q", got, want)
+		}
+		if action := syncActionsByPath(real)[installed.Path]; action.Action != SkillSyncActionCurrent || action.MemoryID != edited.ID {
+			t.Fatalf("later snapshot entry = %#v, want current owner %s", action, edited.ID)
+		}
+		if data, err := os.ReadFile(installed.Path); err != nil || string(data) != RenderSkill(candidate, edited) {
+			t.Fatalf("installed skill = %v %s", err, data)
+		}
+	})
+
+	t.Run("replace", func(t *testing.T) {
+		project := t.TempDir()
+		store := Open(filepath.Join(t.TempDir(), "memory.db"))
+		replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+		replacementCandidate.Title, replacementMemory.Title = "Lesson zzz replacement", "Lesson zzz replacement"
+		putSyncSkill(t, store, replacementCandidate, replacementMemory)
+		replacementInstall, err := InstallSkill(project, replacementCandidate, replacementMemory, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited, err := EditMemory(store, replacementMemory.ID, "clearer", ApprovalEdits{Body: "Use the latest replacement."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldCandidate, oldMemory := syncSkillVariant("old")
+		oldCandidate.Title, oldMemory.Title = "Lesson aaa old", "Lesson aaa old"
+		putSyncSkill(t, store, oldCandidate, oldMemory)
+		if _, err := InstallSkill(project, oldCandidate, oldMemory, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SupersedeCandidate(store, oldCandidate.ID, edited.ID, "newer lesson"); err != nil {
+			t.Fatal(err)
+		}
+
+		before := snapshotTree(t, project)
+		dry, err := SyncSkills(store, project, SkillSyncOptions{DryRun: true})
+		if err != nil || snapshotTree(t, project) != before {
+			t.Fatalf("dry run = %#v, %v", dry, err)
+		}
+		real, err := SyncSkills(store, project, SkillSyncOptions{})
+		if err != nil {
+			t.Fatalf("real sync = %#v, %v", real, err)
+		}
+		if got, want := syncActionSignatures(real), syncActionSignatures(dry); got != want {
+			t.Fatalf("real actions %q != dry-run actions %q", got, want)
+		}
+		if action := syncActionsByPath(real)[replacementInstall.Path]; action.Action != SkillSyncActionCurrent || action.MemoryID != edited.ID {
+			t.Fatalf("later snapshot entry = %#v, want current owner %s", action, edited.ID)
+		}
+	})
+}
+
+func TestSyncSkillsReportsReplacementAlreadyWrittenIntoOwnPathAsCurrent(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+	ownerCandidate, ownerMemory := syncSkillVariant("owner")
+	otherCandidate, otherMemory := syncSkillVariant("other")
+	replacementCandidate.Title, replacementMemory.Title = "Lesson zzz owner", "Lesson zzz owner"
+	ownerCandidate.Title, ownerMemory.Title = replacementMemory.Title, replacementMemory.Title
+	otherCandidate.Title, otherMemory.Title = "Lesson aaa other", "Lesson aaa other"
+	for _, pair := range []struct {
+		candidate asymptoteobserve.LearningCandidateV1
+		memory    asymptoteobserve.LearningMemoryV1
+	}{{replacementCandidate, replacementMemory}, {ownerCandidate, ownerMemory}, {otherCandidate, otherMemory}} {
+		putSyncSkill(t, store, pair.candidate, pair.memory)
+	}
+	ownerInstall, err := InstallSkill(project, ownerCandidate, ownerMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallSkill(project, otherCandidate, otherMemory, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidateID := range []string{ownerCandidate.ID, otherCandidate.ID} {
+		if _, err := SupersedeCandidate(store, candidateID, replacementMemory.ID, "same replacement"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action := syncActionsByPath(result)[ownerInstall.Path]; action.Action != SkillSyncActionCurrent || action.MemoryID != replacementMemory.ID {
+		t.Fatalf("action = %#v, want current owner %s", action, replacementMemory.ID)
+	}
+}
+
+func TestSyncSkillsRefusesHandWrittenExpectedSlug(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	putSyncSkill(t, store, candidate, memory)
+	installed, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := filepath.Join(project, ".agents", "skills", "renamed")
+	if err := os.Rename(filepath.Dir(installed.Path), renamed); err != nil {
+		t.Fatal(err)
+	}
+	handWritten := "---\nname: mine\ndescription: mine\n---\n# Mine\n"
+	if err := os.MkdirAll(filepath.Dir(installed.Path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installed.Path, []byte(handWritten), 0644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err == nil {
+		t.Fatal("SyncSkills should reject a hand-written target")
+	}
+	action := syncActionsByPath(result)[filepath.Join(renamed, "SKILL.md")]
+	if action.Action != SkillSyncActionInstallExpected || !strings.Contains(action.Error, "provenance") {
+		t.Fatalf("action = %#v", action)
+	}
+	if data, readErr := os.ReadFile(installed.Path); readErr != nil || string(data) != handWritten {
+		t.Fatalf("hand-written target changed: %v %q", readErr, data)
+	}
+}
+
+func TestSyncSkillsReplacementWithSameSlugKeepsNewFile(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	oldCandidate, oldMemory := syncSkillVariant("old")
+	replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+	// Slugs come from kind and title, so distinct memories can intentionally share one.
+	replacementCandidate.Title = oldCandidate.Title
+	replacementMemory.Title = oldMemory.Title
+	putSyncSkill(t, store, oldCandidate, oldMemory)
+	putSyncSkill(t, store, replacementCandidate, replacementMemory)
+	installed, err := InstallSkill(project, oldCandidate, oldMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "same slug"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := syncActionsByPath(result)[installed.Path]
+	if action.Action != SkillSyncActionReplace || action.Removed {
+		t.Fatalf("action = %#v", action)
+	}
+	data, err := os.ReadFile(installed.Path)
+	if err != nil || string(data) != RenderSkill(replacementCandidate, replacementMemory) {
+		t.Fatalf("replacement was removed or wrong: %v %s", err, data)
+	}
+}
+
+func TestSyncSkillsRefusesLinkedSkillDirectoryAndLiteralGlobPath(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project[one]")
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	putSyncSkill(t, store, candidate, memory)
+	installed, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(project, "real-skill")
+	if err := os.Rename(filepath.Dir(installed.Path), realDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, filepath.Dir(installed.Path)); err != nil {
+		t.Fatal(err)
+	}
+	memory.Body = "changed through a symlink"
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("SyncSkills err = %v, result = %#v, want linked skill refused", err, result)
+	}
+	data, err := os.ReadFile(filepath.Join(realDir, "SKILL.md"))
+	if err != nil || string(data) == RenderSkill(candidate, memory) {
+		t.Fatalf("symlink target was rewritten: %v %s", err, data)
+	}
+}
+
+func TestSyncSkillsDoesNotRemoveThroughSymlinkedDirectory(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	oldCandidate, oldMemory := syncSkillVariant("old")
+	replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+	putSyncSkill(t, store, oldCandidate, oldMemory)
+	putSyncSkill(t, store, replacementCandidate, replacementMemory)
+	installed, err := InstallSkill(project, oldCandidate, oldMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(project, "outside-skills-tree")
+	if err := os.Rename(filepath.Dir(installed.Path), realDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, filepath.Dir(installed.Path)); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "new lesson"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err == nil || !strings.Contains(err.Error(), "refusing to remove") || len(result.Skills) != 1 {
+		t.Fatalf("SyncSkills err = %v, result = %#v, want linked skill refused", err, result)
+	}
+	action := result.Skills[0]
+	if action.Action != SkillSyncActionReplace || !action.SymlinkKept || !strings.Contains(action.Error, "refusing to remove") {
+		t.Fatalf("action = %#v, want typed linked-removal error", action)
+	}
+	data, err := os.ReadFile(filepath.Join(realDir, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _ := skillProvenance(data)
+	if owner != oldMemory.ID {
+		t.Fatalf("symlink target changed: owner = %q, want %q", owner, oldMemory.ID)
+	}
+}
+
+func TestSyncSkillsDoesNotFollowLinkedSkillsDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		supersede bool
+	}{
+		{name: "write stale"},
+		{name: "remove superseded", supersede: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, outside := t.TempDir(), t.TempDir()
+			store := Open(filepath.Join(t.TempDir(), "memory.db"))
+			candidate, memory := syncSkillVariant("old")
+			putSyncSkill(t, store, candidate, memory)
+			installed, err := InstallSkill(outside, candidate, memory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(installed.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(project, ".agents"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			symlinkOrSkip(t, filepath.Join(outside, ".agents", "skills"), filepath.Join(project, ".agents", "skills"))
+			if tc.supersede {
+				replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+				putSyncSkill(t, store, replacementCandidate, replacementMemory)
+				if _, err := SupersedeCandidate(store, candidate.ID, replacementMemory.ID, "newer lesson"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				memory.Body = "changed"
+				putSyncSkill(t, store, candidate, memory)
+			}
+			result, err := SyncSkills(store, project, SkillSyncOptions{})
+			if err == nil || !strings.Contains(err.Error(), "link") || len(result.Skills) != 1 || result.Skills[0].Error == "" {
+				t.Fatalf("SyncSkills err = %v, result = %#v, want linked skills directory refused", err, result)
+			}
+			after, readErr := os.ReadFile(installed.Path)
+			if readErr != nil || !bytes.Equal(after, before) {
+				t.Fatalf("outside skill changed: %v", readErr)
+			}
+		})
+	}
+}
+
+func TestSyncSkillsCollectsErrorsAndContinues(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	badCandidate, badMemory := syncSkillVariant("a-bad")
+	goodCandidate, goodMemory := syncSkillVariant("z-good")
+	putSyncSkill(t, store, badCandidate, badMemory)
+	putSyncSkill(t, store, goodCandidate, goodMemory)
+	bad, err := InstallSkill(project, badCandidate, badMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good, err := InstallSkill(project, goodCandidate, goodMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badMemory.Body, goodMemory.Body = "changed bad", "changed good"
+	putSyncSkill(t, store, badCandidate, badMemory)
+	putSyncSkill(t, store, goodCandidate, goodMemory)
+	if err := os.Chmod(bad.Path, 0444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bad.Path, 0644) })
+	result, err := SyncSkills(store, project, SkillSyncOptions{})
+	if err == nil {
+		t.Fatal("SyncSkills should return collected errors")
+	}
+	actions := syncActionsByPath(result)
+	if actions[good.Path].Action != SkillSyncActionRewrite {
+		t.Fatalf("later good skill was not processed: %#v", result)
+	}
+}
+
+func TestSyncSkillsReportsInstallWhenRemovingOldSkillFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("read-only directory permissions are not enforced")
+	}
+	for _, tc := range []struct {
+		name       string
+		supersede  bool
+		wantAction string
+	}{
+		{name: "superseded", supersede: true, wantAction: SkillSyncActionReplace},
+		{name: "moved", wantAction: SkillSyncActionInstallExpected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			store := Open(filepath.Join(t.TempDir(), "memory.db"))
+			oldCandidate, oldMemory := syncSkillVariant("old")
+			putSyncSkill(t, store, oldCandidate, oldMemory)
+			oldInstall, err := InstallSkill(project, oldCandidate, oldMemory, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var wantContent string
+			if tc.supersede {
+				replacementCandidate, replacementMemory := syncSkillVariant("replacement")
+				putSyncSkill(t, store, replacementCandidate, replacementMemory)
+				if _, err := SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "newer lesson"); err != nil {
+					t.Fatal(err)
+				}
+				wantContent = RenderSkill(replacementCandidate, replacementMemory)
+			} else {
+				oldMemory.Title = "Moved lesson"
+				oldCandidate.Title = oldMemory.Title
+				putSyncSkill(t, store, oldCandidate, oldMemory)
+				wantContent = RenderSkill(oldCandidate, oldMemory)
+			}
+
+			oldDir := filepath.Dir(oldInstall.Path)
+			if err := os.Chmod(oldDir, 0555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(oldDir, 0755) })
+
+			result, err := SyncSkills(store, project, SkillSyncOptions{})
+			if err == nil {
+				t.Fatal("SyncSkills should report the removal failure")
+			}
+			action := syncActionsByPath(result)[oldInstall.Path]
+			if action.Action != tc.wantAction || action.Error == "" || action.Removed {
+				t.Fatalf("action = %#v, want action %q with removal error", action, tc.wantAction)
+			}
+			data, readErr := os.ReadFile(action.ReplacementPath)
+			if readErr != nil || string(data) != wantContent {
+				t.Fatalf("installed skill = %v %q", readErr, data)
+			}
+			if _, statErr := os.Stat(oldInstall.Path); statErr != nil {
+				t.Fatalf("old skill should remain after failed removal: %v", statErr)
+			}
+		})
+	}
+}
+
+func syncSkillVariant(name string) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1) {
+	candidate, memory := testApprovedSkillMemory()
+	candidate.ID, candidate.MemoryID = "candidate-"+name, "memory-"+name
+	memory.ID, memory.CandidateID = "memory-"+name, "candidate-"+name
+	memory.Title, candidate.Title = "Lesson "+name, "Lesson "+name
+	return candidate, memory
+}
+
+func putSyncSkill(t *testing.T, store *Store, candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1) {
+	t.Helper()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func syncActionsByPath(result SkillSyncResult) map[string]SkillSyncAction {
+	actions := make(map[string]SkillSyncAction, len(result.Skills))
+	for _, action := range result.Skills {
+		actions[action.Path] = action
+	}
+	return actions
+}
+
+func syncActionSignatures(result SkillSyncResult) string {
+	var signatures []string
+	for _, action := range result.Skills {
+		signatures = append(signatures, action.Path+"\x00"+action.Action+"\x00"+action.ReplacementPath)
+	}
+	return strings.Join(signatures, "\n")
 }
 
 // snapshotTree lists every path under root with its size and contents, to show a read-only

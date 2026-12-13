@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -49,6 +50,7 @@ var memoryOpts struct {
 	reason       string
 	replacement  string
 	force        bool
+	keep         bool
 	title        string
 	body         string
 	bodyFile     string
@@ -202,7 +204,7 @@ var memoryCandidatesSupersedeCmd = &cobra.Command{
 
 var memorySkillsCmd = &cobra.Command{
 	Use:   "skills",
-	Short: "Preview, install, and list approved memory as Agent Skills",
+	Short: "Preview, install, list, and sync approved memory as Agent Skills",
 }
 
 var memorySkillsListCmd = &cobra.Command{
@@ -212,9 +214,9 @@ var memorySkillsListCmd = &cobra.Command{
 .agents/skills, with the memory each came from and a status:
 
   current     re-rendering the memory gives the installed file
-  stale       the memory exists but the file differs, or the memory was edited since;
-              reinstall with skills install --force
-  superseded  the memory was superseded; the replacement and how to install it are named
+  stale       the memory exists but the file differs; run skills sync to update it
+  superseded  the memory was superseded; run skills sync to replace it
+  retired     the memory was retired; run skills sync to remove it
   missing     the memory is not in this machine's memory store, such as a teammate's install
 
 Skills without Beacon provenance are skipped. The command only reads: it never writes or
@@ -245,6 +247,21 @@ destination, since a skill there is read by every project under it.`,
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE:         runMemorySkillsInstall,
+}
+
+var memorySkillsSyncCmd = &cobra.Command{
+	Use:   "sync",
+	Short: "Sync installed memory skills with the memory store",
+	Long: `Re-render stale Beacon memory skills and replace skills whose memory was
+superseded. Only SKILL.md files carrying Beacon memory provenance are changed.
+
+With --dry-run, report the changes without writing or asking. With --keep, retired and
+superseded skills and stale skills under an old slug are only reported; in-place stale
+skills are synchronized. On a terminal, a real sync shows every planned change and asks once;
+without a terminal, or in CI, it needs --yes after a person approves that plan.`,
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	RunE:         runMemorySkillsSync,
 }
 
 // evaluationRunResult reports one `evaluations run`. Project is set only when --project
@@ -283,13 +300,19 @@ func init() {
 	memorySkillsCmd.AddCommand(memorySkillsPreviewCmd)
 	memorySkillsCmd.AddCommand(memorySkillsInstallCmd)
 	memorySkillsCmd.AddCommand(memorySkillsListCmd)
+	memorySkillsCmd.AddCommand(memorySkillsSyncCmd)
 
-	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryEditCmd, memoryRetireCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
+	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryEditCmd, memoryRetireCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd, memorySkillsSyncCmd} {
 		c.Flags().BoolVar(&memoryOpts.userMode, "user", true, "Use per-user endpoint paths")
 		c.Flags().BoolVar(&memoryOpts.systemMode, "system", false, "Use system endpoint paths")
 		c.Flags().StringVar(&memoryOpts.logPath, "log-path", "", "Runtime JSONL log path")
 		c.Flags().BoolVar(&memoryOpts.jsonOutput, "json", false, "Print machine-readable JSON")
-		c.Flags().StringVar(&memoryOpts.projectPath, "project", "", "Project path for memory scoping (defaults to the trace's repository, then the current directory)")
+		projectHelp := "Project path for memory scoping (defaults to the trace's repository, then the current directory)"
+		switch c {
+		case memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd, memorySkillsSyncCmd:
+			projectHelp = "Project path for skills (defaults to the current repository, then the current directory)"
+		}
+		c.Flags().StringVar(&memoryOpts.projectPath, "project", "", projectHelp)
 	}
 	memoryCandidatesCreateCmd.Flags().StringVar(&memoryOpts.traceID, "trace", "", "Trace ID the lesson was learned from (required)")
 	_ = memoryCandidatesCreateCmd.MarkFlagRequired("trace")
@@ -334,6 +357,9 @@ func init() {
 	memoryCandidatesApproveCmd.Flags().BoolVar(&memoryOpts.yes, "yes", false, "Approve without asking: a person has read and approved this memory")
 	memoryEditCmd.Flags().BoolVar(&memoryOpts.yes, "yes", false, "Save without asking: a person has read and approved the new version")
 	memorySkillsInstallCmd.Flags().BoolVar(&memoryOpts.yes, "yes", false, "Install without asking: a person has approved writing this skill")
+	memorySkillsSyncCmd.Flags().BoolVar(&memoryOpts.dryRun, "dry-run", false, "Report changes without writing files")
+	memorySkillsSyncCmd.Flags().BoolVar(&memoryOpts.keep, "keep", false, "Keep retired and superseded skills and stale skills installed under an old slug")
+	memorySkillsSyncCmd.Flags().BoolVar(&memoryOpts.yes, "yes", false, "Sync without asking: a person has approved the planned skill changes")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.harness, "harness", "", "Filter traces by harness")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.traceID, "trace", "", "Evaluate a single trace ID")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.since, "since", "", "RFC3339 lower time bound, inclusive")
@@ -877,7 +903,7 @@ func runMemorySkillsPreview(cmd *cobra.Command, args []string) error {
 	// The preview names where install would write, so a person approving the install sees the
 	// destination as well as the content.
 	result := learning.SkillInstallResult{Slug: learning.SkillSlug(memory), Content: content}
-	projectPath, projectErr := memorySkillProjectPath(candidate, memory)
+	projectPath, projectErr := memorySkillsProjectPath()
 	if projectErr == nil {
 		result.Path = filepath.Join(projectPath, filepath.FromSlash(asymptoteobserve.LearningSkillPath(result.Slug)))
 	}
@@ -893,30 +919,12 @@ func runMemorySkillsPreview(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// memorySkillProjectPath is the project a memory's skill installs into: --project, or else the
-// memory's own project, which is where its trace's session ran. A session started in the home
-// directory would put the skill where every project under it reads it, so that destination has
-// to be named by the person.
-func memorySkillProjectPath(candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1) (string, error) {
-	if memoryOpts.projectPath != "" {
-		return memoryOpts.projectPath, nil
-	}
-	projectPath := asymptoteobserve.FirstNonEmpty(memory.Project.Path, candidate.Project.Path)
-	if strings.TrimSpace(projectPath) == "" {
-		return "", errors.New("project path is required to install a skill; pass --project")
-	}
-	if home, err := memoryHomeDir(); err == nil && learning.IsUserWideDir(projectPath, home) {
-		return "", fmt.Errorf("memory %s is scoped to %s, which is your home directory or above it, so its skill would be read by every project under it; pass --project with the repository to install it in", memory.ID, projectPath)
-	}
-	return projectPath, nil
-}
-
 func runMemorySkillsInstall(cmd *cobra.Command, args []string) error {
 	candidate, memory, err := learning.CandidateMemoryForSkill(memoryStore(), args[0])
 	if err != nil {
 		return err
 	}
-	projectPath, err := memorySkillProjectPath(candidate, memory)
+	projectPath, err := memorySkillsProjectPath()
 	if err != nil {
 		return err
 	}
@@ -961,26 +969,18 @@ func runMemorySkillsList(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(&b, "%s\t%s\t%s\n", skill.Status, skill.MemoryID, path)
 		switch skill.Status {
 		case learning.SkillStatusStale:
-			reinstall := memorySkillsReinstallCommand(skill.CandidateID, projectPath)
 			if skill.LatestMemoryID != "" {
 				fmt.Fprintf(&b, "  a newer version of the memory exists: %s\n", skill.LatestMemoryID)
 			}
 			if skill.ExpectedSlug != "" {
-				fmt.Fprintf(&b, "  skills install writes this memory to %s, not %s: remove %s, then run: %s\n",
-					filepath.Join(".agents", "skills", skill.ExpectedSlug), filepath.Dir(path), filepath.Dir(path), reinstall)
-			} else {
-				fmt.Fprintf(&b, "  reinstall: %s\n", reinstall)
+				fmt.Fprintf(&b, "  skills sync moves this memory to %s from %s\n",
+					filepath.Join(".agents", "skills", skill.ExpectedSlug), filepath.Dir(path))
 			}
+			fmt.Fprintf(&b, "  run: %s\n", memorySkillsSyncCommand(projectPath))
 		case learning.SkillStatusSuperseded:
-			switch {
-			case skill.ReplacementCandidateID == "":
-				fmt.Fprintf(&b, "  superseded by %s\n", skill.SupersededBy)
-			case skill.ReplacementSlug == skill.Slug:
-				fmt.Fprintf(&b, "  superseded by %s; replace it: %s\n", skill.SupersededBy,
-					memorySkillsReinstallCommand(skill.ReplacementCandidateID, projectPath))
-			default:
-				fmt.Fprintf(&b, "  superseded by %s; run: %s, then remove %s\n", skill.SupersededBy,
-					memorySkillsReinstallCommand(skill.ReplacementCandidateID, projectPath), filepath.Dir(path))
+			fmt.Fprintf(&b, "  superseded by %s\n", skill.SupersededBy)
+			if skill.ReplacementCandidateID != "" {
+				fmt.Fprintf(&b, "  run: %s\n", memorySkillsSyncCommand(projectPath))
 			}
 		case learning.SkillStatusRetired:
 			if skill.RetiredReason != "" {
@@ -996,10 +996,154 @@ func runMemorySkillsList(cmd *cobra.Command, args []string) error {
 	return err
 }
 
-// memorySkillsListProjectPath is the project skills list reads. An explicit --project is
-// used as given, as skills install writes to it, so a skill installed into a subdirectory
-// of a repository is listed from that subdirectory. Without --project it is the working
-// directory's repository root, as for the other memory commands.
+func runMemorySkillsSync(cmd *cobra.Command, args []string) error {
+	projectPath, err := memorySkillsProjectPath()
+	if err != nil {
+		return err
+	}
+	preview, previewErr := learning.SyncSkills(memoryStore(), projectPath, learning.SkillSyncOptions{
+		DryRun: true,
+		Keep:   memoryOpts.keep,
+	})
+	if previewErr != nil && len(preview.Skills) == 0 {
+		return previewErr
+	}
+	if memoryOpts.dryRun {
+		if err := writeMemorySkillsSyncResult(cmd.OutOrStdout(), projectPath, preview); err != nil {
+			return err
+		}
+		return previewErr
+	}
+	if !memoryOpts.yes && memorySkillsSyncHasChanges(preview) {
+		if err := confirmMemorySkillsSync(cmd.ErrOrStderr(), projectPath, preview); err != nil {
+			return err
+		}
+		replanned, replannedErr := learning.SyncSkills(memoryStore(), projectPath, learning.SkillSyncOptions{
+			DryRun: true,
+			Keep:   memoryOpts.keep,
+		})
+		if !reflect.DeepEqual(preview, replanned) || errorText(previewErr) != errorText(replannedErr) {
+			return errors.New("memory skill plan changed after confirmation; no changes were applied; review a new --dry-run plan and retry")
+		}
+		preview, previewErr = replanned, replannedErr
+	}
+	if !memorySkillsSyncHasChanges(preview) {
+		preview.DryRun = false
+		if err := writeMemorySkillsSyncResult(cmd.OutOrStdout(), projectPath, preview); err != nil {
+			return err
+		}
+		return previewErr
+	}
+	result, syncErr := learning.SyncSkills(memoryStore(), projectPath, learning.SkillSyncOptions{
+		Keep: memoryOpts.keep,
+	})
+	if err := writeMemorySkillsSyncResult(cmd.OutOrStdout(), projectPath, result); err != nil {
+		return err
+	}
+	return syncErr
+}
+
+func writeMemorySkillsSyncResult(out io.Writer, projectPath string, result learning.SkillSyncResult) error {
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(out).Encode(result)
+	}
+	var b strings.Builder
+	if len(result.Skills) == 0 {
+		fmt.Fprintf(&b, "No Beacon memory skills installed in %s\n", projectPath)
+	}
+	for _, action := range result.Skills {
+		path := action.Path
+		if rel, err := filepath.Rel(projectPath, path); err == nil {
+			path = rel
+		}
+		verb := action.Action
+		if result.DryRun {
+			switch action.Action {
+			case learning.SkillSyncActionRewrite:
+				verb = "would_rewrite"
+			case learning.SkillSyncActionInstallExpected:
+				verb = "would_install_expected_slug"
+			case learning.SkillSyncActionReplace:
+				verb = "would_replace"
+			case learning.SkillSyncActionRemoveOld:
+				verb = "would_remove_old"
+			case learning.SkillSyncActionRemoveRetired:
+				verb = "would_remove_retired"
+			}
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s", verb, action.MemoryID, path)
+		if action.ReplacementMemoryID != "" {
+			fmt.Fprintf(&b, "\t%s", action.ReplacementMemoryID)
+		}
+		if action.ReplacementPath != "" {
+			replacementPath := action.ReplacementPath
+			if rel, err := filepath.Rel(projectPath, replacementPath); err == nil {
+				replacementPath = rel
+			}
+			fmt.Fprintf(&b, "\t%s", replacementPath)
+		}
+		if action.DirectoryKept {
+			b.WriteString("\tdirectory kept (other files remain)")
+		}
+		if action.SymlinkKept {
+			b.WriteString("\tkept (skill directory is a symlink)")
+		}
+		if action.Error != "" {
+			fmt.Fprintf(&b, "\t%s", action.Error)
+		}
+		b.WriteByte('\n')
+	}
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+
+func memorySkillsSyncHasChanges(result learning.SkillSyncResult) bool {
+	for _, action := range result.Skills {
+		if action.Error != "" {
+			continue
+		}
+		switch action.Action {
+		case learning.SkillSyncActionRewrite, learning.SkillSyncActionInstallExpected,
+			learning.SkillSyncActionReplace, learning.SkillSyncActionRemoveOld,
+			learning.SkillSyncActionRemoveRetired:
+			return true
+		}
+	}
+	return false
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// memorySkillsProjectPath is the operator-selected project for preview, install, and sync.
+// An explicit --project is used as given. Otherwise the working directory is resolved like
+// other local project commands; a path recorded in trace or memory data is never a write
+// destination. Preview keeps install's main-branch home-directory warning because it names
+// install's destination; install and sync enforce the same guard before writing.
+func memorySkillsProjectPath() (string, error) {
+	if strings.TrimSpace(memoryOpts.projectPath) != "" {
+		abs, err := filepath.Abs(memoryOpts.projectPath)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Clean(abs), nil
+	}
+	project, err := learning.ResolveProject("")
+	if err != nil {
+		return "", err
+	}
+	if home, homeErr := memoryHomeDir(); homeErr == nil && learning.IsUserWideDir(project.Path, home) {
+		return "", fmt.Errorf("the current project %s is your home directory or above it, so its skill would be read by every project under it; pass --project with the repository", project.Path)
+	}
+	return project.Path, nil
+}
+
+// memorySkillsListProjectPath resolves the read-only list destination without install and
+// sync's home-directory refusal, preserving list's main-branch behavior.
 func memorySkillsListProjectPath() (string, error) {
 	if strings.TrimSpace(memoryOpts.projectPath) != "" {
 		abs, err := filepath.Abs(memoryOpts.projectPath)
@@ -1015,18 +1159,17 @@ func memorySkillsListProjectPath() (string, error) {
 	return project.Path, nil
 }
 
-// memorySkillsReinstallCommand is the skills install command that rewrites a listed skill:
-// it names the project and the memory store the list read, so it writes the file that was
-// listed from the memory it was compared with.
-func memorySkillsReinstallCommand(candidateID, projectPath string) string {
-	args := []string{"beacon", "memory", "skills", "install", candidateID, "--project", projectPath}
+// memorySkillsSyncCommand names the project and memory store the list read, so it updates
+// exactly the files whose stale or superseded status was reported.
+func memorySkillsSyncCommand(projectPath string) string {
+	args := []string{"beacon", "memory", "skills", "sync", "--project", projectPath}
 	if !memoryUserMode() {
 		args = append(args, "--system")
 	}
 	if strings.TrimSpace(memoryOpts.logPath) != "" {
 		args = append(args, "--log-path", memoryOpts.logPath)
 	}
-	return shellCommand(append(args, "--force")...)
+	return shellCommand(args...)
 }
 
 // selectedEvaluationInputs picks the traces to evaluate. Each trace is scoped to its
@@ -1239,6 +1382,23 @@ func confirmMemorySkillInstall(errOut io.Writer, memory asymptoteobserve.Learnin
 	fmt.Fprintf(errOut, "Install %q to %s? [y/N] ", memory.Title, path)
 	if !confirmNo(memoryStdin) {
 		return errors.New("not installed")
+	}
+	return nil
+}
+
+// confirmMemorySkillsSync shows every planned write and removal, then asks once. The plan
+// was produced by a dry run, so declining or failing the terminal check changes nothing.
+func confirmMemorySkillsSync(errOut io.Writer, projectPath string, plan learning.SkillSyncResult) error {
+	if !memoryIsTTY() || isCIEnvironment() {
+		return errors.New("syncing skills changes what agents in the project load; pass --yes once a person has approved the planned writes and removals, or run --dry-run first")
+	}
+	fmt.Fprintln(errOut, "Planned memory skill changes:")
+	if err := writeMemorySkillsSyncResult(errOut, projectPath, plan); err != nil {
+		return err
+	}
+	fmt.Fprint(errOut, "Apply these changes? [y/N] ")
+	if !confirmNo(memoryStdin) {
+		return errors.New("not synchronized")
 	}
 	return nil
 }
