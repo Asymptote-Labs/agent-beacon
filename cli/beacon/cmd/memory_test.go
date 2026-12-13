@@ -1015,6 +1015,9 @@ func TestMemorySkillsSyncTextReportsInstallAndRemovalError(t *testing.T) {
 }
 
 func TestMemorySkillsSyncTextDoesNotReportEmptyWhenListingFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("on Windows, reading a file as the .agents/skills directory reports a missing directory, not a listing error")
+	}
 	logPath, project := writeMemoryCommandFixture(t)
 	resetMemoryOpts(t)
 	memoryOpts.userMode = true
