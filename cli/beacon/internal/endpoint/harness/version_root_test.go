@@ -42,3 +42,35 @@ func TestCommandVersionAsRootSkipsAProgramAnotherAccountControls(t *testing.T) {
 		t.Fatalf("commandVersion as an ordinary account = %q, want 1.2.3", got)
 	}
 }
+
+func TestCommandVersionKeepsStdoutAndDropsStderr(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	dir := t.TempDir()
+	program := filepath.Join(dir, "gemini")
+	script := "#!/bin/sh\necho 'Error reading general.preferredEditor: nvim' >&2\necho 0.51.0\n"
+	if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := filepath.Join(dir, "cursor")
+	if err := os.WriteFile(lines, []byte("#!/bin/sh\necho 3.29.9\necho abcdef\necho arm64\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fail := filepath.Join(dir, "fail")
+	if err := os.WriteFile(fail, []byte("#!/bin/sh\necho 9.9.9\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	old := runningAsRoot
+	t.Cleanup(func() { runningAsRoot = old })
+	runningAsRoot = func() bool { return false }
+
+	if got := commandVersion(program); got != "0.51.0" {
+		t.Fatalf("commandVersion = %q, want 0.51.0", got)
+	}
+	if got := commandVersion(lines); got != "3.29.9\nabcdef\narm64" {
+		t.Fatalf("commandVersion = %q, want the whole stdout", got)
+	}
+	if got := commandVersion(fail); got != "unknown" {
+		t.Fatalf("commandVersion on a failed program = %q, want unknown", got)
+	}
+}
