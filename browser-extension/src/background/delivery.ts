@@ -41,7 +41,7 @@ export const MAX_QUEUE_ITEMS = 2_000;
  * the queue's own bookkeeping fields.
  */
 export const MAX_QUEUE_BYTES = 6 * 1024 * 1024;
-/** Longest wait between retries, and so the longest delay after the collector recovers. */
+/** Maximum client-generated backoff; a collector may ask us to wait longer. */
 export const MAX_RETRY_DELAY_MS = 60_000;
 /**
  * How long a copy installed by policy holds delivery after an install or update while Chrome has
@@ -148,9 +148,13 @@ export async function flush(): Promise<void> {
       const outcome = await post(item);
       // A batch the collector rejects outright would fail the same way forever
       // and hold every later batch behind it, so it is dropped, not retried.
-      if (outcome !== 'retry') continue;
+      if (typeof outcome === 'string') continue;
       item.attempts += 1;
-      item.nextAttemptAt = Date.now() + retryDelay(item.attempts);
+      const now = Date.now();
+      const backoff = now + retryDelay(item.attempts);
+      // Never schedule a retry beyond this batch's retention window.
+      const expiresAt = (item.queuedAt ?? now) + MAX_QUEUE_AGE_MS;
+      item.nextAttemptAt = Math.min(expiresAt, Math.max(backoff, outcome.retryAfter ?? 0));
       remaining.push(item);
       waiting.add(item.endpoint);
     }
@@ -232,7 +236,18 @@ function itemBytes(item: QueueItem): number {
  */
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 
-type PostOutcome = 'sent' | 'retry' | 'rejected';
+type PostOutcome = 'sent' | 'rejected' | { retryAfter?: number };
+
+/** Parse the collector's Retry-After hint (seconds or an HTTP date) as a deadline. */
+function retryAfterDeadline(header: string | null | undefined, now: number): number | undefined {
+  const value = header?.trim();
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) return now + Number(value) * 1000;
+  // Date.parse also accepts non-HTTP values like "-1"; require a date with a clock.
+  if (!/\d{2}:\d{2}:\d{2}/.test(value)) return undefined;
+  const deadline = Date.parse(value);
+  return Number.isFinite(deadline) ? deadline : undefined;
+}
 
 async function post(item: QueueItem): Promise<PostOutcome> {
   if (!isAllowedEndpoint(item.endpoint)) return 'rejected';
@@ -248,10 +263,14 @@ async function post(item: QueueItem): Promise<PostOutcome> {
       body: JSON.stringify(item.envelope),
     });
     if (res.ok) return 'sent';
-    return RETRYABLE_STATUSES.has(res.status) ? 'retry' : 'rejected';
+    if (!RETRYABLE_STATUSES.has(res.status)) return 'rejected';
+    if (res.status === 429 || res.status === 503) {
+      return { retryAfter: retryAfterDeadline(res.headers?.get('Retry-After'), Date.now()) };
+    }
+    return {};
   } catch {
     // Connection refused, timed out or redirected: the collector may come back.
-    return 'retry';
+    return {};
   }
 }
 
