@@ -27,6 +27,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/updatecheck"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
@@ -1815,6 +1816,80 @@ func TestPlanDoctorFixesDoesNotTreatMissingEventAsAppliedFix(t *testing.T) {
 	}
 	if len(plan.Skipped) != 1 || !strings.Contains(plan.Skipped[0].Message, "test-event") {
 		t.Fatalf("missing last event should suggest test-event: %#v", plan)
+	}
+}
+
+func TestLastEventCheckDoesNotCallAnUnreadableRestrictedLogEmpty(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a directory this test closes")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	if err := os.WriteFile(logPath, []byte("{\"event\":{}}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	status := lifecycle.Status{LogPath: logPath, LogAccess: asymptoteobserve.LogAccessRestricted}
+	check := lastEventCheck(status)
+	if check.Status != diagnostics.StatusUnknown || check.Evidence != "last_event_unreadable" {
+		t.Fatalf("unreadable log = %#v", check)
+	}
+	if strings.Contains(check.Message, "no events") || strings.Contains(check.Action, "test-event") {
+		t.Fatalf("unreadable log was treated as empty: %#v", check)
+	}
+
+	// A restricted log this account can read, with no event recorded, is still empty.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check = lastEventCheck(status)
+	if check.Evidence != "last_event_missing" || !strings.Contains(check.Action, "test-event") {
+		t.Fatalf("readable empty log = %#v", check)
+	}
+}
+
+func TestHarnessChecksSkipObservationWhenTheLogCannotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a directory this test closes")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	if err := os.WriteFile(logPath, []byte("{\"event\":{}}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	status := lifecycle.Status{
+		LogPath:   logPath,
+		LogAccess: asymptoteobserve.LogAccessRestricted,
+		Harnesses: []harness.Harness{
+			{Name: "cursor", DisplayName: "Cursor", Detected: true, TelemetryStatus: harness.TelemetryEnabled},
+			{Name: "claude_cowork", DisplayName: "Claude Cowork", Detected: true, TelemetryStatus: harness.TelemetryMissing, Message: "not set up"},
+		},
+	}
+	var checks []diagnostics.Check
+	checks, _, _ = appendHarnessChecks(checks, status)
+	var sawUnknown, sawNotObserved, sawMissing bool
+	for _, check := range checks {
+		if check.Evidence == "log_unreadable" {
+			sawUnknown = true
+		}
+		if check.Evidence == "configured_not_observed" {
+			sawNotObserved = true
+		}
+		if check.Target == "claude_cowork" && check.Evidence == string(harness.TelemetryMissing) {
+			sawMissing = true
+		}
+	}
+	if !sawUnknown || sawNotObserved || !sawMissing {
+		t.Fatalf("checks = %#v", checks)
 	}
 }
 
