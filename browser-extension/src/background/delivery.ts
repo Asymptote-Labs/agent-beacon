@@ -41,7 +41,7 @@ export const MAX_QUEUE_ITEMS = 2_000;
  * the queue's own bookkeeping fields.
  */
 export const MAX_QUEUE_BYTES = 6 * 1024 * 1024;
-/** Maximum client-generated backoff; a collector may ask us to wait longer. */
+/** Maximum wait from either client backoff or a collector hint. */
 export const MAX_RETRY_DELAY_MS = 60_000;
 /**
  * How long a copy installed by policy holds delivery after an install or update while Chrome has
@@ -61,6 +61,8 @@ interface QueueItem {
   attempts: number;
   /** Persisted deadline so new turns cannot consume retries before backoff. */
   nextAttemptAt?: number;
+  /** Optional longer deadline from the current endpoint, cleared on retarget. */
+  retryAfterAt?: number;
   /** When the batch was queued (epoch ms); the age limit counts from here. */
   queuedAt?: number;
   /** UTF-8 size of the serialized envelope, counted against MAX_QUEUE_BYTES. */
@@ -140,7 +142,7 @@ export async function flush(): Promise<void> {
       // queued by an older build, or a tampered queue, must not reach anything
       // but the local collector. Such an item is dropped, not retried.
       if (!isAllowedEndpoint(item.endpoint)) continue;
-      if (waiting.has(item.endpoint) || (item.nextAttemptAt ?? 0) > Date.now()) {
+      if (waiting.has(item.endpoint) || retryDeadline(item) > Date.now()) {
         remaining.push(item);
         waiting.add(item.endpoint);
         continue;
@@ -152,9 +154,12 @@ export async function flush(): Promise<void> {
       item.attempts += 1;
       const now = Date.now();
       const backoff = now + retryDelay(item.attempts);
-      // Never schedule a retry beyond this batch's retention window.
       const expiresAt = (item.queuedAt ?? now) + MAX_QUEUE_AGE_MS;
-      item.nextAttemptAt = Math.min(expiresAt, Math.max(backoff, outcome.retryAfter ?? 0));
+      item.nextAttemptAt = Math.min(backoff, expiresAt);
+      const hintedAt = Math.min(outcome.retryAfter ?? 0, now + MAX_RETRY_DELAY_MS);
+      // A hint must not turn a usable retry into a wake-up that only prunes the batch.
+      if (hintedAt > backoff && hintedAt < expiresAt) item.retryAfterAt = hintedAt;
+      else delete item.retryAfterAt;
       remaining.push(item);
       waiting.add(item.endpoint);
     }
@@ -177,7 +182,10 @@ export function underPolicy(item: QueueItem, policy: SettingsState): QueueItem |
   if (isLocked('enabled') && !settings.enabled) return undefined;
   if (item.site && isLocked(`sites.${item.site}`) && settings.sites[item.site] === false) return undefined;
   if (isLocked('retention') && STRICTNESS[item.retention ?? 'full'] < STRICTNESS[settings.retention]) return undefined;
-  if (isLocked('endpoint')) item.endpoint = settings.endpoint;
+  if (isLocked('endpoint') && item.endpoint !== settings.endpoint) {
+    item.endpoint = settings.endpoint;
+    delete item.retryAfterAt;
+  }
   return item;
 }
 
@@ -243,9 +251,27 @@ function retryAfterDeadline(header: string | null | undefined, now: number): num
   const value = header?.trim();
   if (!value) return undefined;
   if (/^\d+$/.test(value)) return now + Number(value) * 1000;
-  // Date.parse also accepts non-HTTP values like "-1"; require a date with a clock.
-  if (!/\d{2}:\d{2}:\d{2}/.test(value)) return undefined;
-  const deadline = Date.parse(value);
+  // RFC 9110 HTTP dates are always UTC, including the obsolete asctime form.
+  const imf = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+  const asctime = /^[A-Z][a-z]{2} [A-Z][a-z]{2} (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/;
+  const rfc850 = /^[A-Z][a-z]+, (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/;
+  let date = value;
+  if (asctime.test(value)) {
+    const [weekday, month, day, time, year] = value.split(/\s+/);
+    date = `${weekday}, ${day.padStart(2, '0')} ${month} ${year} ${time} GMT`;
+  } else if (!imf.test(value)) {
+    const match = rfc850.exec(value);
+    if (!match) return undefined;
+    const [, day, month, year, time] = match;
+    // A two-digit year more than 50 years in the future means the prior century.
+    const limit = new Date(now);
+    const limitYear = limit.getUTCFullYear() + 50;
+    limit.setUTCFullYear(limitYear);
+    let fullYear = Math.floor(limitYear / 100) * 100 + Number(year);
+    if (Date.parse(`${day} ${month} ${fullYear} ${time} GMT`) > limit.getTime()) fullYear -= 100;
+    date = `${day} ${month} ${fullYear} ${time} GMT`;
+  }
+  const deadline = Date.parse(date);
   return Number.isFinite(deadline) ? deadline : undefined;
 }
 
@@ -279,13 +305,18 @@ function retryDelay(attempts: number): number {
   return Math.min(250 * 2 ** attempts, MAX_RETRY_DELAY_MS);
 }
 
+function retryDeadline(item: QueueItem): number {
+  return Math.max(item.nextAttemptAt ?? 0, item.retryAfterAt ?? 0);
+}
+
 function scheduleRetry(queue: QueueItem[]): void {
   // Wake at the earliest stored deadline. A batch waiting behind another has
   // none of its own, so an unrelated new turn neither accelerates nor postpones
   // the retry. Chrome clamps the alarm to about 30 seconds.
   let when = Infinity;
   for (const item of queue) {
-    if (item.nextAttemptAt != null && item.nextAttemptAt < when) when = item.nextAttemptAt;
+    const deadline = retryDeadline(item);
+    if (deadline > 0 && deadline < when) when = deadline;
   }
   if (when !== Infinity) ext.alarms.create(ALARM, { when });
 }
