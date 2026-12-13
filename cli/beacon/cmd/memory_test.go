@@ -833,6 +833,9 @@ func TestMemorySkillsProjectHelpNamesCurrentRepositoryResolution(t *testing.T) {
 }
 
 func TestMemorySkillsSyncJSONReportsFilesystemErrors(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("read-only file permissions are not enforced")
+	}
 	logPath, project := writeMemoryCommandFixture(t)
 	resetMemoryOpts(t)
 	memoryOpts.userMode = true
@@ -1011,6 +1014,66 @@ func TestMemorySkillsSyncTextReportsInstallAndRemovalError(t *testing.T) {
 	}
 	if _, err := os.Stat(installed.Path); err != nil {
 		t.Fatalf("old skill should remain after failed removal: %v", err)
+	}
+}
+
+func TestMemorySkillsSyncSinglePartialReplaceStillAppliesWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink setup is not portable to Windows CI")
+	}
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.yes = true
+	oldCandidate, oldMemory := testApprovedCommandMemory()
+	replacementCandidate, replacementMemory := testApprovedCommandMemory()
+	replacementCandidate.ID = "candidate-replacement"
+	replacementCandidate.MemoryID = "memory-replacement"
+	replacementCandidate.Title = "Debugging pattern: Inspect package smoke"
+	replacementMemory.ID = replacementCandidate.MemoryID
+	replacementMemory.CandidateID = replacementCandidate.ID
+	replacementMemory.Title = replacementCandidate.Title
+	store := memoryStore()
+	for _, candidate := range []asymptoteobserve.LearningCandidateV1{oldCandidate, replacementCandidate} {
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{oldMemory, replacementMemory} {
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installed, err := learning.InstallSkill(project, oldCandidate, oldMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realOldDir := filepath.Join(project, "real-old-skill")
+	if err := os.Rename(filepath.Dir(installed.Path), realOldDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realOldDir, filepath.Dir(installed.Path)); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := learning.SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "newer lesson"); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	syncErr := runMemorySkillsSync(cmd, nil)
+	if syncErr == nil {
+		t.Fatal("runMemorySkillsSync should report the linked old directory")
+	}
+	replacementPath := filepath.Join(project, ".agents", "skills", learning.SkillSlug(replacementMemory), "SKILL.md")
+	if _, err := os.Stat(replacementPath); err != nil {
+		t.Fatalf("validated replacement write was not applied: %v\n%s", err, out.String())
+	}
+	if !strings.HasPrefix(out.String(), "replace\t"+oldMemory.ID+"\t") {
+		t.Fatalf("output = %q, want applied replace action", out.String())
 	}
 }
 

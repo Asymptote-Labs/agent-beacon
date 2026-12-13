@@ -1099,7 +1099,7 @@ func writeMemorySkillsSyncResult(out io.Writer, projectPath string, result learn
 
 func memorySkillsSyncHasChanges(result learning.SkillSyncResult) bool {
 	for _, action := range result.Skills {
-		if action.Error != "" {
+		if action.Error != "" && !action.WriteValidated {
 			continue
 		}
 		switch action.Action {

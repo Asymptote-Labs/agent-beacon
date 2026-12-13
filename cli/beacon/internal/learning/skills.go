@@ -47,6 +47,10 @@ type SkillSyncAction struct {
 	DirectoryKept       bool   `json:"directory_kept,omitempty"`
 	SymlinkKept         bool   `json:"symlink_kept,omitempty"`
 	Error               string `json:"error,omitempty"`
+	// WriteValidated records that a rewrite/install half passed every safety check. In a
+	// real sync the write also completed; in a dry run it is used only to decide whether
+	// the plan contains work. It is internal command state, not part of the JSON contract.
+	WriteValidated bool `json:"-"`
 }
 
 const (
@@ -329,21 +333,22 @@ func SyncSkills(store *Store, projectPath string, opts SkillSyncOptions) (SkillS
 			}
 			if skill.ExpectedSlug == "" {
 				action.Action = SkillSyncActionRewrite
+				action.ReplacementMemoryID = memory.ID
 				content := RenderSkill(candidate, memory)
 				if contentErr := CheckSkillContent(content); contentErr != nil {
 					setSkillSyncError(&action, contentErr, &errs)
 					break
 				}
-				if !opts.DryRun {
-					if writeErr := writeOwnedSkill(projectPath, skill.Path, skill.MemoryID, content); writeErr != nil {
-						setSkillSyncError(&action, writeErr, &errs)
-						break
-					}
+				if writeErr := writeOwnedSkill(projectPath, skill.Path, skill.MemoryID, content, opts.DryRun); writeErr != nil {
+					setSkillSyncError(&action, writeErr, &errs)
+					break
 				}
+				action.WriteValidated = true
 				writtenPaths[filepath.Clean(skill.Path)] = memory.ID
 				break
 			}
 			action.Action = SkillSyncActionInstallExpected
+			action.ReplacementMemoryID = memory.ID
 			action.ReplacementPath = filepath.Join(projectPath, filepath.FromSlash(asymptoteobserve.LearningSkillPath(skill.ExpectedSlug)))
 			if opts.Keep {
 				action.Action = SkillSyncActionKeep
@@ -353,7 +358,19 @@ func SyncSkills(store *Store, projectPath string, opts SkillSyncOptions) (SkillS
 				setSkillSyncError(&action, writeErr, &errs)
 				break
 			}
+			action.WriteValidated = true
 			writtenPaths[filepath.Clean(action.ReplacementPath)] = memory.ID
+			sameFile, sameFileErr := sameSkillFile(projectPath, action.ReplacementPath, skill.Path)
+			if sameFileErr != nil {
+				setSkillSyncError(&action, sameFileErr, &errs)
+				break
+			}
+			// A case-only (or normalization-only) spelling change can name the same file on
+			// case-insensitive filesystems. Keep the existing directory spelling: removing
+			// the old spelling would remove the skill just written.
+			if sameFile {
+				break
+			}
 			removed, kept, symlinkKept, removeErr := removeOwnedSkill(projectPath, skill.Path, skill.MemoryID, opts.DryRun)
 			action.Removed, action.DirectoryKept, action.SymlinkKept = removed, kept, symlinkKept
 			if removeErr != nil {
@@ -385,12 +402,18 @@ func SyncSkills(store *Store, projectPath string, opts SkillSyncOptions) (SkillS
 					setSkillSyncError(&action, writeErr, &errs)
 					break
 				}
+				action.WriteValidated = true
 				installedReplacement[memory.ID] = action.ReplacementPath
 				writtenPaths[filepath.Clean(action.ReplacementPath)] = memory.ID
 			}
 			// When the replacement has the same slug, installing it replaced the old file;
 			// removing the old path would remove the replacement too.
-			if filepath.Clean(action.ReplacementPath) == filepath.Clean(skill.Path) {
+			sameFile, sameFileErr := sameSkillFile(projectPath, action.ReplacementPath, skill.Path)
+			if sameFileErr != nil {
+				setSkillSyncError(&action, sameFileErr, &errs)
+				break
+			}
+			if filepath.Clean(action.ReplacementPath) == filepath.Clean(skill.Path) || sameFile {
 				break
 			}
 			removed, kept, symlinkKept, removeErr := removeOwnedSkill(projectPath, skill.Path, skill.MemoryID, opts.DryRun)
@@ -437,7 +460,7 @@ func setSkillSyncError(action *SkillSyncAction, err error, errs *[]error) {
 	*errs = append(*errs, fmt.Errorf("sync %s: %w", action.Path, err))
 }
 
-func writeOwnedSkill(projectPath, path, memoryID, content string) error {
+func writeOwnedSkill(projectPath, path, memoryID, content string, dryRun bool) error {
 	if err := CheckSkillContent(content); err != nil {
 		return err
 	}
@@ -457,7 +480,85 @@ func writeOwnedSkill(projectPath, path, memoryID, content string) error {
 	if owner == "" || owner != memoryID {
 		return fmt.Errorf("refusing to overwrite skill without matching Beacon provenance: %s", path)
 	}
+	if dryRun {
+		return nil
+	}
 	return root.WriteFile(rel, []byte(content), 0644)
+}
+
+func sameSkillFile(projectPath, firstPath, secondPath string) (bool, error) {
+	firstRoot, firstRel, err := openSkillRoot(projectPath, firstPath)
+	if err != nil {
+		return false, err
+	}
+	defer firstRoot.Close()
+	secondRoot, secondRel, err := openSkillRoot(projectPath, secondPath)
+	if err != nil {
+		return false, err
+	}
+	defer secondRoot.Close()
+	for _, check := range []struct {
+		root   *os.Root
+		rel    string
+		action string
+	}{
+		{root: firstRoot, rel: firstRel, action: "install"},
+		{root: secondRoot, rel: secondRel, action: "remove"},
+	} {
+		exists, checkErr := checkSkillPathHasNoLinksFor(check.root, projectPath, check.rel, check.action)
+		if errors.Is(checkErr, errSkillPathLink) {
+			// Identity is irrelevant when the later write/removal must refuse a link.
+			return false, nil
+		}
+		if checkErr != nil || !exists {
+			return false, checkErr
+		}
+	}
+	firstInfo, err := firstRoot.Lstat(firstRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	secondInfo, err := secondRoot.Lstat(secondRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(firstInfo, secondInfo), nil
+}
+
+// sameSkillFileFollowingLinks compares paths as the read-only skill listing sees them. Listing
+// intentionally follows links, unlike the write and removal paths guarded by sameSkillFile.
+func sameSkillFileFollowingLinks(projectPath, firstPath, secondPath string) (bool, error) {
+	firstRoot, firstRel, err := openSkillRoot(projectPath, firstPath)
+	if err != nil {
+		return false, err
+	}
+	defer firstRoot.Close()
+	secondRoot, secondRel, err := openSkillRoot(projectPath, secondPath)
+	if err != nil {
+		return false, err
+	}
+	defer secondRoot.Close()
+	firstInfo, err := firstRoot.Stat(firstRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	secondInfo, err := secondRoot.Stat(secondRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(firstInfo, secondInfo), nil
 }
 
 func installOwnedSkill(store *Store, projectPath, path, memoryID, replacingMemoryID, content string, dryRun bool) error {
@@ -704,6 +805,13 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 			}
 			if slug := SkillSlug(memory); slug != entry.Name() {
 				skill.ExpectedSlug = slug
+				expectedPath := filepath.Join(skillsDir, slug, "SKILL.md")
+				sameFile, err := sameSkillFileFollowingLinks(projectPath, expectedPath, skillPath)
+				// Alias detection is best-effort: listing follows links and must still report
+				// the skill when os.Root cannot stat an escaping link or another path error.
+				if err == nil && sameFile {
+					skill.ExpectedSlug = ""
+				}
 			}
 			// A checkout can turn the LF file the renderer writes into CRLF (Git for
 			// Windows' core.autocrlf), which is not a change to the skill.
