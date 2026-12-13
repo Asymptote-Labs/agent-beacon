@@ -845,6 +845,9 @@ func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
 			exitCode = &code
 		}
 	}
+	if failed && exitCode == nil {
+		errorType = toolclass.FailureType(class.Kind, errorType, FirstString(attrs, "error"))
+	}
 	class = toolclass.Claude.Outcome(class.Kind, failed, exitCode, errorType)
 	switch {
 	case class.Kind == toolclass.Command:

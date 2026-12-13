@@ -1311,6 +1311,41 @@ func TestClaudeFailedToolResultWithoutExitCodeIsToolFailed(t *testing.T) {
 	}
 }
 
+func TestClaudeFailedCommandFailureTypeFromErrorText(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		errorText  string
+		exitCode   float64
+		hasExit    bool
+		wantType   string
+		wantAction string
+	}{
+		{name: "launch failure", errorText: "Failed to spawn /bin/zsh", wantType: "unrunnable", wantAction: "tool.failed"},
+		{name: "user denial", errorText: "Permission denied by user", wantType: "permission_denied", wantAction: "tool.failed"},
+		{name: "executed non-zero", errorText: "ordinary command failure", exitCode: 1, hasExit: true, wantType: "tool_error", wantAction: "command.executed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := map[string]interface{}{
+				"tool_name":  "Bash",
+				"success":    "false",
+				"error":      tc.errorText,
+				"tool_input": `{"command":"example"}`,
+			}
+			if tc.hasExit {
+				attrs["command.exit_code"] = tc.exitCode
+			}
+			event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
+			NormalizeClaudeToolResult(&event, attrs)
+			if event.Event.Action != tc.wantAction || event.Error == nil || event.Error.Type != tc.wantType {
+				t.Fatalf("event = %#v error %#v, want %s with error.type %s", event.Event, event.Error, tc.wantAction, tc.wantType)
+			}
+			if tc.hasExit && (event.Command == nil || event.Command.ExitCode == nil || *event.Command.ExitCode != int(tc.exitCode)) {
+				t.Fatalf("command = %#v, want retained exit code %d", event.Command, int(tc.exitCode))
+			}
+		})
+	}
+}
+
 func TestClaudeInterruptedToolResultKeepsOnlyExplicitExitCode(t *testing.T) {
 	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
 	NormalizeClaudeToolResult(&event, map[string]interface{}{

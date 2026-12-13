@@ -139,6 +139,14 @@ func TestExecutedCommandFailureRuleReadsErrorType(t *testing.T) {
 	t.Fatal("rule 100561 missing")
 }
 
+func TestPackDocumentsCustomCommandFailureRuleParents(t *testing.T) {
+	readme := mustRead("pack/README.md")
+	ifSID := "<if_sid>100520, 100561</if_sid>"
+	if !strings.Contains(readme, ifSID) {
+		t.Fatalf("pack README does not tell custom command rules to use %s", ifSID)
+	}
+}
+
 // The dashboard ranks events with the levels Wazuh's own rules raise for them, read from the pack
 // it ships. A pack edited into a shape the reader misses would leave every event at the base level
 // with nothing failing, so each rule group is checked by one of its actions.

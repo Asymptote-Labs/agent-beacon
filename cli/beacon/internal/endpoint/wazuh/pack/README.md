@@ -11,6 +11,13 @@ OpenTelemetry export, a transcript sync) and marks the line that repeats another
 path's report with `event.repeat: true`. Rule `100501` stops marked lines at
 level 0, so one report per prompt, approval and call phase raises an alert.
 
+If you add a custom child rule for commands, use
+`<if_sid>100520, 100561</if_sid>` instead of listing only `100520`. Rule `100561`
+is Beacon's level-9 child for an executed command with `error.type`, and the
+pack normally loads before local rules. Listing both parents lets the custom
+rule inspect ordinary command events and failed command events already matched
+by `100561`.
+
 Validate locally with:
 
 ```bash
