@@ -77,14 +77,21 @@ it.each([false, true])("ends the span at await-using scope exit through a custom
 
 it.each([false, true])("records errors from a custom disposer and still ends the span (started=%s)", async started => {
   const failure = new Error("cleanup failed");
+  let throws = 0;
   const source = {
     [Symbol.asyncIterator]() { return this; },
     async next(): Promise<IteratorResult<string>> { return { done: false, value: "item" }; },
+    async throw(): Promise<IteratorResult<string>> {
+      throws++;
+      return { done: false, value: "recovered" };
+    },
     async [Symbol.asyncDispose]() { throw failure; },
   };
   const stream = observe({ name: "failing custom disposal" }, () => source)();
   if (started) await stream.next();
   await expect(stream[Symbol.asyncDispose]()).rejects.toBe(failure);
+  expect(throws).toBe(0);
+  await expect(stream.next()).resolves.toEqual({ done: true, value: undefined });
   await flush();
   expect(exporter.getFinishedSpans()).toHaveLength(1);
   expect(exporter.getFinishedSpans()[0]?.status).toEqual({ code: SpanStatusCode.ERROR, message: failure.message });
