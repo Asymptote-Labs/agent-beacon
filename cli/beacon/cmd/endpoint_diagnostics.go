@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -167,17 +168,8 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if !status.RuntimeLog.EffectiveUserMode {
 		checks = append(checks, consoleUserConfigCheck())
 	}
-	codexDetected := false
-	dshDetected := false
-	for _, h := range status.Harnesses {
-		checks = append(checks, harnessCheck(h, status.LogPath, status.RuntimeLog.EffectiveUserMode))
-		if h.Detected && h.Name == asymptoteobserve.HarnessCodexCLI {
-			codexDetected = true
-		}
-		if h.Detected && h.Name == dshsession.Harness {
-			dshDetected = true
-		}
-	}
+	var codexDetected, dshDetected bool
+	checks, codexDetected, dshDetected = appendHarnessChecks(checks, status)
 	if codexDetected {
 		checks = append(checks, codexTokenAttributionCheck(status.LogPath, status.RuntimeLog.EffectiveUserMode))
 	}
@@ -1253,11 +1245,63 @@ func netdCheck(st netd.Status) diagnostics.Check {
 	return check
 }
 
+// appendHarnessChecks records each harness and whether Codex or DeepSeek was seen, so the
+// checks that follow them still run. An unreadable restricted log is one unknown line: each
+// enabled harness would otherwise be reported as having no events.
+func appendHarnessChecks(checks []diagnostics.Check, status lifecycle.Status) ([]diagnostics.Check, bool, bool) {
+	codexDetected := false
+	dshDetected := false
+	logUnreadable := restrictedLogUnreadable(status)
+	if logUnreadable {
+		checks = append(checks, diagnostics.Check{
+			Name: "harness_observed", Target: status.LogPath, Status: diagnostics.StatusUnknown, Severity: diagnostics.SeverityLow,
+			Message: "harness events were not checked because this account cannot read the restricted log", Evidence: "log_unreadable",
+			Action: diagnostics.ElevatedCommand("beacon endpoint doctor --system"),
+		})
+	}
+	for _, h := range status.Harnesses {
+		if h.Detected && h.Name == asymptoteobserve.HarnessCodexCLI {
+			codexDetected = true
+		}
+		if h.Detected && h.Name == dshsession.Harness {
+			dshDetected = true
+		}
+		if logUnreadable && h.TelemetryStatus == harness.TelemetryEnabled {
+			continue
+		}
+		checks = append(checks, harnessCheck(h, status.LogPath, status.RuntimeLog.EffectiveUserMode))
+	}
+	return checks, codexDetected, dshDetected
+}
+
 func lastEventCheck(status lifecycle.Status) diagnostics.Check {
 	if status.LastEvent != "" {
 		return diagnostics.Check{Name: "last_event", Target: status.LogPath, Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: "runtime log has events", Evidence: "last_event_present"}
 	}
+	// A restricted log this account cannot open is not an empty log. Status already says so.
+	if restrictedLogUnreadable(status) {
+		return diagnostics.Check{
+			Name: "last_event", Target: status.LogPath, Status: diagnostics.StatusUnknown, Severity: diagnostics.SeverityLow,
+			Message: "this account cannot read the restricted log, so whether it has events is unknown", Evidence: "last_event_unreadable",
+			Action: diagnostics.ElevatedCommand("beacon endpoint doctor --system"),
+		}
+	}
 	return diagnostics.Check{Name: "last_event", Target: status.LogPath, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityLow, Message: "runtime log has no events yet", Evidence: "last_event_missing", Action: "beacon endpoint test-event"}
+}
+
+// restrictedLogUnreadable reports that the runtime log is in restricted mode and opening it was
+// refused. A missing log has no events yet, restricted or not, so a file that is not there is
+// not this case.
+func restrictedLogUnreadable(status lifecycle.Status) bool {
+	if status.LogAccess != asymptoteobserve.LogAccessRestricted {
+		return false
+	}
+	f, err := os.Open(status.LogPath)
+	if err == nil {
+		_ = f.Close()
+		return false
+	}
+	return errors.Is(err, fs.ErrPermission)
 }
 
 // consoleUserConfigCheck asks the one question a system-mode doctor never asked: is there a human
