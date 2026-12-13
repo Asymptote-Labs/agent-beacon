@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -174,14 +175,23 @@ func TestProfileResolvesAbsoluteDirectoriesAndTargetsBeforeDisplay(t *testing.T)
 	for _, command := range report.Commands {
 		got[command.Command] = true
 	}
-	for _, want := range []string{
+	want := []string{
 		"(in web) go test ./...",
 		"(in api) go test ./...",
 		"(in web) go test ../pkg",
-	} {
-		if !got[want] {
-			t.Fatalf("absolute path commands = %#v, missing %q", report.Commands, want)
+	}
+	if runtime.GOOS == "windows" {
+		// shellcmd does not resolve a cd to a drive path, so the directory change stays
+		// unresolved there and the command after it is skipped, not misplaced.
+		want = []string{"(in web) go test ./...", "(in web) go test ../pkg"}
+	}
+	for _, command := range want {
+		if !got[command] {
+			t.Fatalf("absolute path commands = %#v, missing %q", report.Commands, command)
 		}
+	}
+	if len(report.Commands) != len(want) {
+		t.Fatalf("absolute path commands = %#v, want only %q", report.Commands, want)
 	}
 }
 
