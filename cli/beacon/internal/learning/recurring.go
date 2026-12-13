@@ -463,14 +463,14 @@ func recurringShellScript(command shellcmd.Command) string {
 	args := recurringCommandArgs(command)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		switch arg {
-		case "--":
+		if arg == "--" {
 			return ""
-		case "-o", "-O", "+o", "+O", "--rcfile", "--init-file":
+		}
+		if recurringShellOptionTakesValue(arg) {
 			i++
 			continue
 		}
-		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
+		if recurringShellInlineScriptFlag(arg) {
 			if i+1 < len(args) {
 				return strings.Join(args[i+1:], " ")
 			}
@@ -490,14 +490,28 @@ func recurringShellOperand(command shellcmd.Command, event asymptoteobserve.Even
 		arg := args[i]
 		switch {
 		case arg == "":
-		case recurringValueFlag(arg):
+		case recurringShellOptionTakesValue(arg):
 			i++
-		case strings.HasPrefix(arg, "-"):
+		case recurringShellInlineScriptFlag(arg):
+			return "", ""
+		case strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+"):
 		default:
 			return recurringOperandIdentity(arg, event, projectPath, commandDir)
 		}
 	}
 	return "", ""
+}
+
+func recurringShellInlineScriptFlag(arg string) bool {
+	return strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c")
+}
+
+func recurringShellOptionTakesValue(arg string) bool {
+	switch arg {
+	case "-o", "-O", "+o", "+O", "--rcfile", "--init-file":
+		return true
+	}
+	return false
 }
 
 func recurringCommandProgram(command shellcmd.Command) string {
@@ -544,6 +558,7 @@ func recurringSubcommand(command shellcmd.Command, event asymptoteobserve.Event,
 	type recurringArgument struct {
 		value      string
 		unknownKey string
+		keyText    string
 	}
 	args := make([]recurringArgument, 0, len(command.Argv)-program-1)
 	for _, word := range command.Argv[program+1:] {
@@ -551,20 +566,27 @@ func recurringSubcommand(command shellcmd.Command, event asymptoteobserve.Event,
 		if recurringRawWindowsPath(word.Raw) {
 			value = word.Raw
 		}
-		arg := recurringArgument{value: strings.ReplaceAll(value, "\n", " ")}
+		arg := recurringArgument{value: strings.ReplaceAll(value, "\n", " "), keyText: value}
 		if !word.Known {
+			arg.keyText = word.Unquoted
 			arg.unknownKey = recurringOperandKey(word.Unquoted, event, projectPath, commandDir)
 		}
 		args = append(args, arg)
 	}
 	var runnerVerb string
+	programName := strings.ToLower(strings.TrimSpace(command.Name()))
 	for i := 0; i < len(args); i++ {
 		arg := args[i].value
 		switch {
 		case arg == "" && runnerVerb != "" && args[i].unknownKey != "":
 			return runnerVerb, args[i].unknownKey
 		case arg == "":
-		case recurringValueFlag(arg):
+		case recurringInlineProgramFlag(programName, arg):
+			if i+1 < len(args) {
+				return runnerVerb, recurringLiteralOperandKey(args[i+1].keyText)
+			}
+			return runnerVerb, ""
+		case recurringValueFlag(programName, arg):
 			i++
 		case recurringAttachedValueFlag(arg):
 		case strings.HasPrefix(arg, "+"):
@@ -605,15 +627,27 @@ func recurringPathLike(value string) bool {
 }
 
 func recurringOperandKey(arg string, event asymptoteobserve.Event, projectPath string, commandDir recurringCommandDir) string {
+	normalized := recurringSanitizedOperand(arg)
+	if recurringPathLike(normalized) {
+		normalized = recurringNormalizedOperandPath(normalized, event, projectPath, commandDir)
+	}
+	return recurringHashedOperandKey(normalized)
+}
+
+func recurringLiteralOperandKey(arg string) string {
+	return recurringHashedOperandKey(recurringSanitizedOperand(arg))
+}
+
+func recurringSanitizedOperand(arg string) string {
 	normalized := asymptoteobserve.RedactString(arg)
 	normalized = strings.ToValidUTF8(normalized, "�")
 	normalized = stripRecurringANSI(normalized)
 	normalized = stripHiddenText(normalized)
 	normalized = asymptoteobserve.RedactString(normalized)
-	normalized = strings.TrimSpace(normalized)
-	if recurringPathLike(normalized) {
-		normalized = recurringNormalizedOperandPath(normalized, event, projectPath, commandDir)
-	}
+	return strings.TrimSpace(normalized)
+}
+
+func recurringHashedOperandKey(normalized string) string {
 	sum := sha256.Sum256([]byte(normalized))
 	return fmt.Sprintf("%x", sum[:6])
 }
@@ -624,7 +658,7 @@ func recurringNormalizedOperandPath(operand string, event asymptoteobserve.Event
 	if event.Session != nil {
 		workingDirectory = strings.ReplaceAll(strings.TrimSpace(event.Session.WorkingDirectory), `\`, "/")
 	}
-	roots := []string{event.Repository, projectPath}
+	roots := []string{projectPath, event.Repository}
 	if !asymptoteobserve.IsRootedPath(cleaned) {
 		if commandDir.unknown {
 			return "?unknown-dir\x00" + cleaned
@@ -685,10 +719,30 @@ func recurringNormalizePathCase(value string) string {
 	return value
 }
 
-func recurringValueFlag(arg string) bool {
+func recurringValueFlag(program, arg string) bool {
 	switch arg {
-	case "--prefix", "-C", "--filter", "-p", "--manifest-path", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
+	case "-c", "-p":
+		return !recurringInlineProgramFlag(program, arg)
+	case "--prefix", "-C", "--filter", "--manifest-path", "--git-dir", "--work-tree", "--namespace", "--config-env":
 		return true
+	}
+	return false
+}
+
+func recurringInlineProgramFlag(program, arg string) bool {
+	// Keep these interpreter/inline-program pairs aligned with the canonical language table in
+	// pkg/asymptoteobserve/shellcmd/scripts.go. Perl uses the same -e form as Ruby.
+	switch {
+	case strings.HasPrefix(program, "python"), strings.HasPrefix(program, "pypy"):
+		return arg == "-c"
+	case program == "node", program == "bun":
+		return arg == "-e" || arg == "-p"
+	case program == "ruby", program == "perl":
+		return arg == "-e"
+	case program == "php":
+		return arg == "-r"
+	case program == "deno":
+		return arg == "eval"
 	}
 	return false
 }
@@ -896,7 +950,7 @@ func recurringEditPath(event asymptoteobserve.Event, projectPath string) string 
 	if cleaned == "." || cleaned == "" {
 		return ""
 	}
-	bases := []string{event.Repository, projectPath}
+	bases := []string{projectPath, event.Repository}
 	workingDirectory := ""
 	if event.Session != nil {
 		workingDirectory = event.Session.WorkingDirectory
@@ -904,6 +958,15 @@ func recurringEditPath(event asymptoteobserve.Event, projectPath string) string 
 	if !asymptoteobserve.IsRootedPath(cleaned) {
 		if asymptoteobserve.IsRootedPath(workingDirectory) {
 			absolute := path.Join(strings.ReplaceAll(workingDirectory, `\`, "/"), cleaned)
+			for _, base := range bases {
+				if rel, ok := recurringRelativePath(absolute, base); ok {
+					return safeRecurringComposedText(rel)
+				}
+			}
+			return safeRecurringComposedText(cleaned)
+		}
+		if asymptoteobserve.IsRootedPath(event.Repository) {
+			absolute := path.Join(strings.ReplaceAll(event.Repository, `\`, "/"), cleaned)
 			for _, base := range bases {
 				if rel, ok := recurringRelativePath(absolute, base); ok {
 					return safeRecurringComposedText(rel)
@@ -952,6 +1015,10 @@ func recurringFinishedPhase(phase asymptoteobserve.PhaseView) bool {
 }
 
 func recurringReadOnlyStep(event asymptoteobserve.Event, name string) bool {
+	action := strings.ToLower(strings.TrimSpace(event.Event.Action))
+	if action == "file.read" {
+		return true
+	}
 	if asymptoteobserve.EventWroteFile(&event) {
 		return false
 	}

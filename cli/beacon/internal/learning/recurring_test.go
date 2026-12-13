@@ -658,6 +658,86 @@ func TestCandidatesFromRecurringFailuresNormalizesShellScriptOperandIdentity(t *
 	}
 }
 
+func TestCandidatesFromRecurringFailuresMatchesOnlySameInlineProgram(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		program string
+		flag    string
+	}{
+		{name: "python command", program: "python", flag: "-c"},
+		{name: "pypy command", program: "pypy", flag: "-c"},
+		{name: "node eval", program: "node", flag: "-e"},
+		{name: "node print", program: "node", flag: "-p"},
+		{name: "bun eval", program: "bun", flag: "-e"},
+		{name: "bun print", program: "bun", flag: "-p"},
+		{name: "ruby eval", program: "ruby", flag: "-e"},
+		{name: "perl eval", program: "perl", flag: "-e"},
+		{name: "php run", program: "php", flag: "-r"},
+		{name: "deno eval", program: "deno", flag: "eval"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := func(script string) string {
+				return test.program + " " + test.flag + " " + strconv.Quote(script)
+			}
+			a := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: command("import a")}})
+			b := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: command("import b")}})
+			if a.operandKey == "" || a.operandKey == b.operandKey || a.subcommand != "" || b.subcommand != "" {
+				t.Fatalf("inline program identities collapsed or exposed their scripts: a=%#v b=%#v", a, b)
+			}
+
+			events := []asymptoteobserve.Event{
+				recurringCommandEvent("one", "2026-12-10T10:00:00Z", "fail", command("import a"), 1, "Error: inline program failed"),
+				recurringCommandEvent("one", "2026-12-10T10:01:00Z", "other", command("import b"), 0, "ok"),
+			}
+			if candidates, _ := recurringCandidates(t, events, RecurringFailureOptions{MinSessions: 1, MinDays: 1}); len(candidates) != 0 {
+				t.Fatalf("different inline program resolved failure: %#v", candidates)
+			}
+			events = append(events, recurringCommandEvent("one", "2026-12-10T10:02:00Z", "same", command("import a"), 0, "ok"))
+			if candidates, _ := recurringCandidates(t, events, RecurringFailureOptions{MinSessions: 1, MinDays: 1}); len(candidates) != 1 {
+				t.Fatalf("same inline program did not resolve failure: %#v", candidates)
+			}
+		})
+	}
+}
+
+func TestCandidatesFromRecurringFailuresNormalizesInlineProgramAcrossDirectories(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		command string
+		program string
+	}{
+		{name: "python command", command: `python -c "import pkg.mod"`, program: "import pkg.mod"},
+		{name: "bun print", command: `bun -p "pkg.mod.value"`, program: "pkg.mod.value"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "repo")
+			events := []asymptoteobserve.Event{
+				recurringCommandEvent("one", "2026-12-10T10:00:00Z", "fail", test.command, 1, "Error: inline program failed"),
+				recurringCommandEvent("one", "2026-12-10T10:01:00Z", "pass", test.command, 0, "ok"),
+			}
+			events[0].Repository = repo
+			events[0].Session.WorkingDirectory = repo
+			events[1].Repository = repo
+			events[1].Session.WorkingDirectory = filepath.Join(repo, "svc")
+
+			first := recurringCommandIdentityForProject(events[0], repo)
+			second := recurringCommandIdentityForProject(events[1], repo)
+			if first != second || first.subcommand != "" || first.operandKey == "" {
+				t.Fatalf("inline program identity changed with cwd or was displayed: first=%#v second=%#v", first, second)
+			}
+			candidates, _ := CandidatesFromRecurringFailures(asymptoteobserve.LearningProjectV1{ID: "sha256:project", Path: repo}, RecurringFailurePhases(events), RecurringFailureOptions{MinSessions: 1, MinDays: 1})
+			if len(candidates) != 1 {
+				t.Fatalf("same inline program did not match across directories: %#v", candidates)
+			}
+			for _, text := range []string{candidates[0].Title, candidates[0].Body} {
+				if strings.Contains(text, "<path>") || strings.Contains(text, test.program) {
+					t.Fatalf("candidate exposed or path-normalized inline program: %q", text)
+				}
+			}
+		})
+	}
+}
+
 func TestCandidatesFromRecurringFailuresMatchesNormalizedOperandAcrossSessions(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	project := asymptoteobserve.LearningProjectV1{ID: "sha256:project", Path: repo}
@@ -743,6 +823,71 @@ func TestCandidatesFromRecurringFailuresUsesProjectPathForOperandIdentity(t *tes
 	candidates, _ := CandidatesFromRecurringFailures(project, RecurringFailurePhases(events), RecurringFailureOptions{MinSessions: 1, MinDays: 1})
 	if len(candidates) != 1 {
 		t.Fatalf("project-relative operand did not match absolute operand without repository or working directory: %#v", candidates)
+	}
+}
+
+func TestCandidatesFromRecurringFailuresPrefersProjectRootAcrossSessionDirectories(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	nested := filepath.Join(repo, "cli", "beacon")
+	edited := filepath.Join(nested, "internal", "learning", "recurring.go")
+	project := asymptoteobserve.LearningProjectV1{ID: "sha256:project", Path: repo}
+	var events []asymptoteobserve.Event
+	for i, sessionRepo := range []string{repo, nested} {
+		session := []string{"root", "nested"}[i]
+		day := []string{"10", "11"}[i]
+		sessionEvents := []asymptoteobserve.Event{
+			recurringCommandEvent(session, "2026-12-"+day+"T10:00:00Z", "fail-"+session, "go test", 1, "FAIL package"),
+			recurringEditEvent(session, "2026-12-"+day+"T10:01:00Z", "edit-"+session, edited),
+			recurringCommandEvent(session, "2026-12-"+day+"T10:02:00Z", "pass-"+session, "go test", 0, "ok"),
+		}
+		for j := range sessionEvents {
+			sessionEvents[j].Repository = sessionRepo
+			sessionEvents[j].Session.WorkingDirectory = sessionRepo
+		}
+		events = append(events, sessionEvents...)
+	}
+	candidates, counts := CandidatesFromRecurringFailures(project, RecurringFailurePhases(events), RecurringFailureOptions{MinSessions: 2, MinDays: 2})
+	if len(candidates) != 1 || counts.Inconsistent != 0 || !strings.Contains(candidates[0].Body, "edit cli/beacon/internal/learning/recurring.go, then run go test successfully") {
+		t.Fatalf("project-root edit path was not consistent: candidates=%#v counts=%#v", candidates, counts)
+	}
+
+	event := asymptoteobserve.Event{
+		Repository: nested,
+		Session:    &asymptoteobserve.SessionInfo{WorkingDirectory: nested},
+	}
+	if got := recurringNormalizedOperandPath("scripts/migrate.py", event, repo, recurringCommandDir{}); got != "cli/beacon/scripts/migrate.py" {
+		t.Fatalf("project-root operand path = %q, want %q", got, "cli/beacon/scripts/migrate.py")
+	}
+}
+
+func TestCandidatesFromRecurringFailuresAnchorsRelativeEditsToRepository(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	nested := filepath.Join(repo, "cli", "beacon")
+	project := asymptoteobserve.LearningProjectV1{ID: "sha256:project", Path: repo}
+	var events []asymptoteobserve.Event
+	for i, test := range []struct {
+		session    string
+		repository string
+		edit       string
+	}{
+		{session: "root", repository: repo, edit: filepath.Join("cli", "beacon", "internal", "store", "store.go")},
+		{session: "nested", repository: nested, edit: filepath.Join("internal", "store", "store.go")},
+	} {
+		day := []string{"10", "11"}[i]
+		sessionEvents := []asymptoteobserve.Event{
+			recurringCommandEvent(test.session, "2026-12-"+day+"T10:00:00Z", "fail-"+test.session, "go test", 1, "FAIL package"),
+			recurringEditEvent(test.session, "2026-12-"+day+"T10:01:00Z", "edit-"+test.session, test.edit),
+			recurringCommandEvent(test.session, "2026-12-"+day+"T10:02:00Z", "pass-"+test.session, "go test", 0, "ok"),
+		}
+		for j := range sessionEvents {
+			sessionEvents[j].Repository = test.repository
+			sessionEvents[j].Session.WorkingDirectory = "relative-cwd"
+		}
+		events = append(events, sessionEvents...)
+	}
+	candidates, counts := CandidatesFromRecurringFailures(project, RecurringFailurePhases(events), RecurringFailureOptions{MinSessions: 2, MinDays: 2})
+	if len(candidates) != 1 || counts.Inconsistent != 0 || !strings.Contains(candidates[0].Body, "edit cli/beacon/internal/store/store.go, then run go test successfully") {
+		t.Fatalf("repository-relative edit path was not consistent: candidates=%#v counts=%#v", candidates, counts)
 	}
 }
 
@@ -902,6 +1047,24 @@ func TestRecurringSubcommandIncludesRunnerTargetAndSkipsFlagValues(t *testing.T)
 	}
 }
 
+func TestRecurringSubcommandConsumesGenericShortFlagValues(t *testing.T) {
+	for _, test := range []struct {
+		command string
+		want    string
+	}{
+		{command: "docker compose -p proj up", want: "compose up"},
+		{command: "docker run -p 8080:80 img", want: "run img"},
+		{command: "npx -p typescript tsc", want: "tsc"},
+	} {
+		t.Run(test.command, func(t *testing.T) {
+			identity := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: test.command}})
+			if identity.subcommand != test.want {
+				t.Fatalf("identity = %#v, want subcommand %q", identity, test.want)
+			}
+		})
+	}
+}
+
 func TestCandidatesFromRecurringFailuresMatchesOnlySameUnknownRunnerTarget(t *testing.T) {
 	target := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: `npm run "$TARGET"`}})
 	other := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: `npm run "$OTHER"`}})
@@ -954,6 +1117,18 @@ func TestRecurringShellScriptStopsAtScriptOperand(t *testing.T) {
 		if got.name != test.name || got.subcommand != test.sub {
 			t.Errorf("identity(%q) = %#v, want %s %s", test.command, got, test.name, test.sub)
 		}
+	}
+}
+
+func TestRecurringShellOperandConsumesValueOptions(t *testing.T) {
+	for _, prefix := range []string{"-o pipefail", "+o posix"} {
+		t.Run(prefix, func(t *testing.T) {
+			testScript := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: "bash " + prefix + " ./scripts/test.sh"}})
+			lintScript := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: "bash " + prefix + " ./scripts/lint.sh"}})
+			if testScript.name != "bash" || testScript.subcommand != "<path>" || testScript.operandKey == "" || lintScript.subcommand != "<path>" || testScript.operandKey == lintScript.operandKey {
+				t.Fatalf("shell option value became the operand: test=%#v lint=%#v", testScript, lintScript)
+			}
+		})
 	}
 }
 
@@ -1282,6 +1457,43 @@ func TestCandidatesFromRecurringFailuresIgnoresReadOnlyResolutionSteps(t *testin
 	candidates, counts := recurringCandidates(t, events, RecurringFailureOptions{})
 	if len(candidates) != 1 || counts.Inconsistent != 0 || !strings.Contains(candidates[0].Body, "edit store.go, then run go test successfully") {
 		t.Fatalf("read-only steps changed resolution: %#v, counts=%#v", candidates, counts)
+	}
+}
+
+func TestCandidatesFromRecurringFailuresIgnoresNormalizedFileReadActions(t *testing.T) {
+	reads := [][]string{
+		{"read_file"},
+		{"read_file", "grep_search"},
+		{"grep_search", "read_file", "grep_search"},
+	}
+	var events []asymptoteobserve.Event
+	for i, session := range []string{"one", "two", "three"} {
+		day := "10"
+		if i == 2 {
+			day = "11"
+		}
+		events = append(events, recurringCommandEvent(session, "2026-12-"+day+"T10:00:00Z", "fail-"+session, "go test", 1, "FAIL package"))
+		for j, name := range reads[i] {
+			read := recurringToolEvent(session, "2026-12-"+day+"T10:0"+strconv.Itoa(j+1)+":00Z", "read-"+session+strconv.Itoa(j), name, "file.read")
+			read.Harness.Name = "gemini_cli"
+			read.GenAI.Tool.Call.Result = "ok"
+			events = append(events, read)
+		}
+		events = append(events,
+			recurringEditEvent(session, "2026-12-"+day+"T10:05:00Z", "edit-"+session, "/repo/store.go"),
+			recurringCommandEvent(session, "2026-12-"+day+"T10:06:00Z", "pass-"+session, "go test", 0, "ok"),
+		)
+	}
+	for i := range events {
+		events[i].Harness.Name = "gemini_cli"
+	}
+	candidates, counts := recurringCandidates(t, events, RecurringFailureOptions{})
+	if len(candidates) != 1 || counts.Inconsistent != 0 {
+		t.Fatalf("normalized file reads changed resolution consistency: candidates=%#v counts=%#v", candidates, counts)
+	}
+	body := candidates[0].Body
+	if strings.Contains(body, "run read_file") || strings.Contains(body, "run grep_search") || !strings.Contains(body, "edit store.go, then run go test successfully") {
+		t.Fatalf("normalized file reads appeared in resolution: %q", body)
 	}
 }
 
