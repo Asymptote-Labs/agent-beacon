@@ -43,6 +43,141 @@ func parseProfileCommandsForTest(t *testing.T, line string) []parsedProfileComma
 	return parseProfileCommands(line, nil, "", matcher)
 }
 
+func pinProfileOS(t *testing.T, goos string) {
+	t.Helper()
+	original := profileRuntimeGOOS
+	profileRuntimeGOOS = goos
+	t.Cleanup(func() { profileRuntimeGOOS = original })
+}
+
+func pinProfileIsAbs(t *testing.T, isAbs func(string) bool) {
+	t.Helper()
+	original := profilePathIsAbs
+	profilePathIsAbs = isAbs
+	t.Cleanup(func() { profilePathIsAbs = original })
+}
+
+func TestProfileMergesRepeatMarkedReportsBeforeCounting(t *testing.T) {
+	root := t.TempDir()
+	exit0 := 0
+
+	successStart := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "tool.invoked", "go test ./repeat-success/...", "repeat-success", schema.CollectionMethodHook, nil)
+	successResult := profileCommandEvent("2026-12-12T10:00:01Z", "s", root, root, "command.executed", "go test ./repeat-success/...", "repeat-success", schema.CollectionMethodPoll, &exit0)
+	successResult.Event.Repeat = true
+
+	failureStart := profileCommandEvent("2026-12-12T10:01:00Z", "s", root, root, "command.executed", "go test ./repeat-failure/...", "repeat-failure", schema.CollectionMethodHook, nil)
+	failureResult := profileCommandEvent("2026-12-12T10:01:01Z", "s", root, root, "tool.failed", "go test ./repeat-failure/...", "repeat-failure", schema.CollectionMethodPoll, nil)
+	failureResult.Event.Repeat = true
+
+	writeStart := profileFileEvent("2026-12-12T10:02:00Z", "s", root, root, "", "repeat-write", schema.CollectionMethodHook)
+	writeStart.File = nil
+	writeResult := profileFileEvent("2026-12-12T10:02:01Z", "s", root, root, filepath.Join(root, "pkg", "repeat.go"), "repeat-write", schema.CollectionMethodPoll)
+	writeResult.Event.Repeat = true
+
+	report := Profile([]schema.Event{successStart, successResult, failureStart, failureResult, writeStart, writeResult}, ProfileOptions{Repository: root})
+	if got, want := report.Commands, []ProfileCommand{{Category: "test", Command: "go test ./repeat-success/...", Successes: 1, SuccessRate: 1, Observations: 1}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("success reported only on marked repeat = %#v, want %#v", got, want)
+	}
+	if got, want := report.UsuallyFailing, []ProfileFailure{{Category: "test", Command: "go test ./repeat-failure/...", Failures: 1, FailureRate: 1, Observations: 1, Variant: "go test ./repeat-success/..."}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("failure reported only on marked repeat = %#v, want %#v", got, want)
+	}
+	if got, want := report.Files, []ChangedPath{{Path: "pkg/repeat.go", Changes: 1}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("write reported only on marked repeat = %#v, want %#v", got, want)
+	}
+}
+
+func TestProfileRejectsWindowsRootedPathsWhenFilepathDoesNot(t *testing.T) {
+	root := t.TempDir()
+	nativeIsAbs := filepath.IsAbs
+	pinProfileIsAbs(t, func(value string) bool {
+		switch value {
+		case `C:\repo\a.go`:
+			return true
+		case "/c/other", "/c/repo", "/p:Configuration=Release", "/tmp/x", `\x`:
+			return false
+		default:
+			return nativeIsAbs(value)
+		}
+	})
+	matcher := newRepositoryMatcher(root, "windows", filepath.EvalSymlinks)
+
+	t.Run("cd directory", func(t *testing.T) {
+		if got, ok := profileRelativeDirectory("/c/other", matcher); ok {
+			t.Fatalf("POSIX-rooted cd directory = %q, true; want rejected", got)
+		}
+	})
+	t.Run("session cwd", func(t *testing.T) {
+		if got, ok := profileWorkingDirectory(&schema.SessionInfo{WorkingDirectory: `\x`}, matcher); ok {
+			t.Fatalf("rooted session cwd = %q, true; want rejected", got)
+		}
+	})
+	t.Run("file path", func(t *testing.T) {
+		if got, ok := profileRelativePath("/tmp/x", &schema.SessionInfo{WorkingDirectory: root}, matcher); ok {
+			t.Fatalf("POSIX-rooted file path = %q, true; want rejected", got)
+		}
+	})
+	t.Run("file session cwd", func(t *testing.T) {
+		if got, ok := profileRelativePath("relative.go", &schema.SessionInfo{WorkingDirectory: `\x`}, matcher); ok {
+			t.Fatalf("file under rooted session cwd = %q, true; want rejected", got)
+		}
+	})
+	t.Run("absolute file ignores rooted session cwd", func(t *testing.T) {
+		windowsMatcher := newRepositoryMatcher(`C:\repo`, "windows", filepath.EvalSymlinks)
+		if got, ok := profileRelativePath(`C:\repo\a.go`, &schema.SessionInfo{WorkingDirectory: "/c/repo"}, windowsMatcher); !ok || got != "a.go" {
+			t.Fatalf("absolute file under rooted session cwd = %q, %t; want %q, true", got, ok, "a.go")
+		}
+	})
+	t.Run("single-segment slash flag", func(t *testing.T) {
+		words := []string{"dotnet", "build", "/p:Configuration=Release"}
+		if got := profileResolveAbsoluteWords(words, "", matcher); !reflect.DeepEqual(got, words) {
+			t.Fatalf("slash flag words = %#v, want kept as %#v", got, words)
+		}
+		exit0 := 0
+		report := Profile([]schema.Event{profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed", "dotnet build /p:Configuration=Release", "dotnet-build", schema.CollectionMethodHook, &exit0)}, ProfileOptions{Repository: root})
+		if got, want := report.Commands, []ProfileCommand{{Category: "build", Command: "dotnet build", Successes: 1, SuccessRate: 1, Observations: 1}}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("dotnet slash flag command = %#v, want %#v", got, want)
+		}
+	})
+	t.Run("multi-segment rooted argument words", func(t *testing.T) {
+		for _, word := range []string{"/tmp/x", "/c/other", `\x`, `\\x\\y`} {
+			if got := profileResolveAbsoluteWords([]string{"go", word}, "", matcher); got != nil {
+				t.Fatalf("rooted argument word %q = %#v, want rejected", word, got)
+			}
+		}
+	})
+}
+
+func TestProfileFoldsChangedPathTotalsAcrossActions(t *testing.T) {
+	pinProfileOS(t, "darwin")
+	root := t.TempDir()
+	events := []schema.Event{
+		profileFileEvent("2026-12-12T10:00:00Z", "s", root, root, "Pkg/A.go", "first", schema.CollectionMethodHook),
+		profileFileEvent("2026-12-12T10:01:00Z", "s", root, root, "pkg/a.go", "second", schema.CollectionMethodHook),
+	}
+	report := Profile(events, ProfileOptions{Repository: root})
+	if got, want := report.Files, []ChangedPath{{Path: "Pkg/A.go", Changes: 2}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("case-folded file totals = %#v, want first spelling %#v", got, want)
+	}
+	if got, want := report.Directories, []ChangedPath{{Path: "Pkg", Changes: 2}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("case-folded directory totals = %#v, want first spelling %#v", got, want)
+	}
+}
+
+func TestProfileNormalizesFileURIsBeforeRepositoryCheck(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.go")
+	inside := filepath.Join(root, "pkg", "inside.go")
+	events := []schema.Event{
+		profileFileEvent("2026-12-12T10:00:00Z", "s", root, root, inside, "plain", schema.CollectionMethodHook),
+		profileFileEvent("2026-12-12T10:01:00Z", "s", root, root, "file://"+filepath.ToSlash(inside), "inside-uri", schema.CollectionMethodHook),
+		profileFileEvent("2026-12-12T10:02:00Z", "s", root, root, "file://"+filepath.ToSlash(outside), "outside-uri", schema.CollectionMethodHook),
+	}
+	report := Profile(events, ProfileOptions{Repository: root})
+	if got, want := report.Files, []ChangedPath{{Path: "pkg/inside.go", Changes: 2}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("URI-normalized files = %#v, want %#v", got, want)
+	}
+}
+
 func TestProfileListsSuccessfulCommandsFailuresVariantsAndChangedPaths(t *testing.T) {
 	root := t.TempDir()
 	other := t.TempDir()
@@ -81,12 +216,24 @@ func TestProfileListsSuccessfulCommandsFailuresVariantsAndChangedPaths(t *testin
 	if report.SchemaVersion != ProfileSchemaVersion || report.Since != nil {
 		t.Fatalf("profile header = %#v", report)
 	}
-	if len(report.Commands) != 1 {
-		t.Fatalf("successful commands = %#v, want only go test ./...", report.Commands)
+	if len(report.Commands) != 2 {
+		t.Fatalf("successful commands = %#v, want go test ./... and one orphan", report.Commands)
 	}
 	command := report.Commands[0]
 	if command.Category != "test" || command.Command != "go test ./..." || command.Successes != 2 || command.Failures != 0 || command.Unknown != 1 || command.SuccessRate != 1 || command.Observations != 3 {
 		t.Fatalf("successful command = %#v", command)
+	}
+	orphanCount := 0
+	for _, command := range report.Commands {
+		if command.Command == "go test ./orphan/..." {
+			orphanCount++
+			if command.Successes != 1 || command.Observations != 1 {
+				t.Fatalf("orphan repeat command = %#v, want exactly one observation", command)
+			}
+		}
+	}
+	if orphanCount != 1 {
+		t.Fatalf("orphan repeat rows = %d, want exactly 1 in %#v", orphanCount, report.Commands)
 	}
 	if len(report.UsuallyFailing) != 2 {
 		t.Fatalf("usually failing = %#v", report.UsuallyFailing)
@@ -96,7 +243,7 @@ func TestProfileListsSuccessfulCommandsFailuresVariantsAndChangedPaths(t *testin
 		t.Fatalf("failed test = %#v", failed)
 	}
 	for _, row := range append(append([]ProfileCommand{}, report.Commands...), ProfileCommand{Command: report.UsuallyFailing[0].Command}) {
-		if strings.Contains(row.Command, "unknown") || strings.Contains(row.Command, "foreign") || strings.Contains(row.Command, "orphan") {
+		if strings.Contains(row.Command, "unknown") || strings.Contains(row.Command, "foreign") {
 			t.Fatalf("unknown or foreign command was claimed: %#v", row)
 		}
 	}

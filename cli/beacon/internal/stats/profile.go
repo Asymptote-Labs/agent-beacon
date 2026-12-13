@@ -36,6 +36,8 @@ var profileGoHarmlessValueFlags = map[string]bool{
 }
 
 var profileReadCommandLine = shellcmd.Read
+var profilePathIsAbs = filepath.IsAbs
+var profileRuntimeGOOS = runtime.GOOS
 
 type ProfileOptions struct {
 	Repository string
@@ -125,10 +127,12 @@ func Profile(events []schema.Event, opts ProfileOptions) ProfileReport {
 	}
 
 	projectEvents := profileProjectEvents(events, repository)
-	matcher := newRepositoryMatcher(repository, runtime.GOOS, filepath.EvalSymlinks)
+	matcher := newRepositoryMatcher(repository, profileRuntimeGOOS, filepath.EvalSymlinks)
 	counts := map[profileCommandKey]*profileCommandCount{}
 	files := map[string]int{}
+	fileSpellings := map[string]string{}
 	directories := map[string]int{}
+	directorySpellings := map[string]string{}
 	for _, action := range asymptoteobserve.Project(projectEvents) {
 		if !profileActionSince(action, opts.Since) {
 			continue
@@ -142,10 +146,18 @@ func Profile(events []schema.Event, opts ProfileOptions) ProfileReport {
 					continue
 				}
 				if file, ok := profileRelativePath(report.File.Path, report.Session, matcher); ok && !written[profilePathKey(file, matcher.foldCase)] {
-					written[profilePathKey(file, matcher.foldCase)] = true
-					files[file]++
+					fileKey := profilePathKey(file, matcher.foldCase)
+					written[fileKey] = true
+					if _, seen := fileSpellings[fileKey]; !seen {
+						fileSpellings[fileKey] = file
+					}
+					files[fileKey]++
 					if directory := path.Dir(file); directory != "." {
-						directories[directory]++
+						directoryKey := profilePathKey(directory, matcher.foldCase)
+						if _, seen := directorySpellings[directoryKey]; !seen {
+							directorySpellings[directoryKey] = directory
+						}
+						directories[directoryKey]++
 					}
 				}
 			}
@@ -212,13 +224,13 @@ func Profile(events []schema.Event, opts ProfileOptions) ProfileReport {
 	sortProfileFailures(report.UsuallyFailing)
 	report.Commands = limitProfileByCategory(report.Commands, limit, func(command ProfileCommand) string { return command.Category })
 	report.UsuallyFailing = limitProfileByCategory(report.UsuallyFailing, limit, func(failure ProfileFailure) string { return failure.Category })
-	report.Files = topChangedPaths(files, limit)
-	report.Directories = topChangedPaths(directories, limit)
+	report.Files = topChangedPaths(files, fileSpellings, limit)
+	report.Directories = topChangedPaths(directories, directorySpellings, limit)
 	return report
 }
 
 func profileProjectEvents(events []schema.Event, repository string) []schema.Event {
-	matcher := newRepositoryMatcher(repository, runtime.GOOS, filepath.EvalSymlinks)
+	matcher := newRepositoryMatcher(repository, profileRuntimeGOOS, filepath.EvalSymlinks)
 	matchedSessions := map[sessionKey]struct{}{}
 	for _, event := range events {
 		if key, ok := compareSessionKey(event); ok && eventMatchesRepository(event, matcher) {
@@ -227,11 +239,6 @@ func profileProjectEvents(events []schema.Event, repository string) []schema.Eve
 	}
 	project := make([]schema.Event, 0, len(events))
 	for _, event := range events {
-		// A writer can mark a repeat whose first report has already rotated out of the local log.
-		// ProjectPhases cannot merge that orphan, and the mark already says not to count it.
-		if event.Event.Repeat {
-			continue
-		}
 		if key, ok := compareSessionKey(event); ok {
 			if _, matched := matchedSessions[key]; matched {
 				project = append(project, event)
@@ -399,7 +406,10 @@ func profileResolveAbsoluteWords(words []string, directory string, matcher *repo
 	}
 	for i := 1; i < len(resolved); i++ {
 		native := filepath.FromSlash(resolved[i])
-		if !filepath.IsAbs(native) {
+		if !profilePathIsAbs(native) {
+			if profileRootedPath(native) && !profileSingleSegmentSlashFlag(resolved[i]) {
+				return nil
+			}
 			continue
 		}
 		repositoryPath, ok := profileRepositoryRelative(native, "", matcher)
@@ -641,6 +651,9 @@ func profileTargetKind(target string) string {
 func profilePathTarget(args []string, directory string, foldCase bool) string {
 	target := ""
 	for _, candidate := range args {
+		if profileSingleSegmentSlashFlag(candidate) {
+			continue
+		}
 		if strings.HasPrefix(candidate, "-") {
 			return unsafeProfileTarget
 		}
@@ -765,9 +778,22 @@ func profileRelativePath(value string, session *schema.SessionInfo, matcher *rep
 	if value == "" {
 		return "", false
 	}
+	if strings.HasPrefix(value, "file:") {
+		value = asymptoteobserve.FilePathFromURI(value)
+		if value == "" {
+			return "", false
+		}
+		value = filepath.FromSlash(value)
+	}
 	base := ""
-	if session != nil && filepath.IsAbs(session.WorkingDirectory) {
-		base = session.WorkingDirectory
+	if !profilePathIsAbs(value) && session != nil {
+		workingDirectory := strings.TrimSpace(session.WorkingDirectory)
+		if profileRootedPath(workingDirectory) && !profilePathIsAbs(workingDirectory) {
+			return "", false
+		}
+		if profilePathIsAbs(workingDirectory) {
+			base = workingDirectory
+		}
 	}
 	relative, ok := profileRepositoryRelative(value, base, matcher)
 	if !ok || relative == "." {
@@ -778,14 +804,17 @@ func profileRelativePath(value string, session *schema.SessionInfo, matcher *rep
 }
 
 func profileRepositoryRelative(value, base string, matcher *repositoryMatcher) (string, bool) {
-	if !filepath.IsAbs(value) {
+	if !profilePathIsAbs(value) {
+		if profileRootedPath(value) {
+			return "", false
+		}
 		if base == "" {
 			if len(matcher.repository) == 0 {
 				return "", false
 			}
 			base = filepath.FromSlash(matcher.repository[0])
 		}
-		if !filepath.IsAbs(base) {
+		if !profilePathIsAbs(base) {
 			return "", false
 		}
 		value = filepath.Join(base, value)
@@ -804,6 +833,14 @@ func profileRepositoryRelative(value, base string, matcher *repositoryMatcher) (
 		}
 	}
 	return "", false
+}
+
+func profileRootedPath(value string) bool {
+	return strings.HasPrefix(value, "/") || strings.HasPrefix(value, `\`)
+}
+
+func profileSingleSegmentSlashFlag(value string) bool {
+	return len(value) > 1 && strings.HasPrefix(value, "/") && !strings.ContainsAny(value[1:], `/\`)
 }
 
 func profileComparableRelative(candidate, repository string, foldCase bool) (string, bool) {
@@ -912,10 +949,10 @@ func sortProfileFailures(failures []ProfileFailure) {
 	})
 }
 
-func topChangedPaths(counts map[string]int, limit int) []ChangedPath {
+func topChangedPaths(counts map[string]int, spellings map[string]string, limit int) []ChangedPath {
 	paths := make([]ChangedPath, 0, len(counts))
-	for value, count := range counts {
-		paths = append(paths, ChangedPath{Path: value, Changes: count})
+	for key, count := range counts {
+		paths = append(paths, ChangedPath{Path: spellings[key], Changes: count})
 	}
 	sort.Slice(paths, func(i, j int) bool {
 		if paths[i].Changes != paths[j].Changes {
