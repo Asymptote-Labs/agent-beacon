@@ -136,15 +136,15 @@ func TestProfileRejectsWindowsRootedPathsWhenFilepathDoesNot(t *testing.T) {
 			t.Fatalf("absolute file under rooted session cwd = %q, %t; want %q, true", got, ok, "a.go")
 		}
 	})
-	t.Run("single-segment slash flag", func(t *testing.T) {
+	t.Run("slash switch", func(t *testing.T) {
 		words := []string{"dotnet", "build", "/p:Configuration=Release"}
-		if got := profileResolveAbsoluteWords(words, "", matcher); !reflect.DeepEqual(got, words) {
-			t.Fatalf("slash flag words = %#v, want kept as %#v", got, words)
+		if got := profileResolveAbsoluteWords(words, "", matcher); got != nil {
+			t.Fatalf("slash switch words = %#v, want rejected", got)
 		}
 		exit0 := 0
 		report := Profile([]schema.Event{profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed", "dotnet build /p:Configuration=Release", "dotnet-build", schema.CollectionMethodHook, &exit0)}, ProfileOptions{Repository: root})
-		if got, want := report.Commands, []ProfileCommand{{Category: "build", Command: "dotnet build", Successes: 1, SuccessRate: 1, Observations: 1}}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("dotnet slash flag command = %#v, want %#v", got, want)
+		if len(report.Commands) != 0 || len(report.UsuallyFailing) != 0 {
+			t.Fatalf("dotnet slash switch entered profile: %#v", report)
 		}
 	})
 	t.Run("multi-segment rooted argument words", func(t *testing.T) {
@@ -154,6 +154,199 @@ func TestProfileRejectsWindowsRootedPathsWhenFilepathDoesNot(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestProfileDoesNotFoldEnvironmentOrWrapperRunsIntoBareCommands(t *testing.T) {
+	tests := []struct {
+		name    string
+		wrapped string
+		bare    string
+	}{
+		{name: "assignment", wrapped: "CGO_ENABLED=0 go build ./...", bare: "go build ./..."},
+		{name: "env", wrapped: "env GOOS=windows go build ./...", bare: "go build ./..."},
+		{name: "uv run", wrapped: "uv run pytest", bare: "pytest"},
+		{name: "timeout", wrapped: "timeout 60 go test ./...", bare: "go test ./..."},
+		{name: "sudo", wrapped: "sudo -u ci make test", bare: "make test"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			exit0, exit1 := 0, 1
+			var events []schema.Event
+			for i := 0; i < 5; i++ {
+				events = append(events, profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed", tc.wrapped, "wrapped-"+strconv.Itoa(i), schema.CollectionMethodHook, &exit0))
+			}
+			for i := 0; i < 3; i++ {
+				events = append(events, profileCommandEvent("2026-12-12T10:01:00Z", "s", root, root, "command.executed", tc.bare, "bare-"+strconv.Itoa(i), schema.CollectionMethodHook, &exit1))
+			}
+
+			report := Profile(events, ProfileOptions{Repository: root})
+			if len(report.Commands) != 0 {
+				t.Fatalf("wrapped successes entered successful commands: %#v", report.Commands)
+			}
+			if len(report.UsuallyFailing) != 1 || report.UsuallyFailing[0].Command != tc.bare || report.UsuallyFailing[0].Failures != 3 || report.UsuallyFailing[0].Observations != 3 {
+				t.Fatalf("bare failure tally = %#v, want only 3 bare failures", report.UsuallyFailing)
+			}
+		})
+	}
+}
+
+func TestProfileSkipsShellScriptsWithOuterEnvironmentOrWrappers(t *testing.T) {
+	for _, line := range []string{
+		"FOO=1 bash -lc 'go test ./...'",
+		"sudo bash -c 'make test'",
+		"timeout 60 bash -c 'go test ./...'",
+	} {
+		t.Run(line, func(t *testing.T) {
+			if got := parseProfileCommandsForTest(t, line); len(got) != 0 {
+				t.Fatalf("parseProfileCommands(%q) = %#v, want none", line, got)
+			}
+		})
+	}
+}
+
+func TestProfileSkipsCommandsAfterTopLevelEnvironmentChanges(t *testing.T) {
+	for _, line := range []string{
+		"export CGO_ENABLED=0 && go build ./...",
+		"FOO=1; go test ./...",
+		"source .venv/bin/activate && pytest",
+		". ./env.sh && make test",
+		"unset X && go test ./...",
+		"set -a && go test ./...",
+	} {
+		t.Run(line, func(t *testing.T) {
+			if got := parseProfileCommandsForTest(t, line); len(got) != 0 {
+				t.Fatalf("parseProfileCommands(%q) = %#v, want none", line, got)
+			}
+		})
+	}
+
+	commands := parseProfileCommandsForTest(t, "go test ./before/... && export CGO_ENABLED=0 && go build ./...")
+	if len(commands) != 1 || commands[0].command != "go test ./before/..." {
+		t.Fatalf("command before environment change = %#v, want only earlier go test", commands)
+	}
+}
+
+func TestProfileSkipsEveryUnrepresentedCommandPrefix(t *testing.T) {
+	for _, line := range []string{
+		"FOO= go test ./...",
+		"env -i go test ./...",
+		"env -- go test ./...",
+		"command go test ./...",
+		"builtin go test ./...",
+		"exec go test ./...",
+		"nice go test ./...",
+		"sudo go test ./...",
+		"uv run pytest",
+		"timeout 60 go test ./...",
+		"$x = go test ./...",
+		"sudo bundle exec rspec",
+		"FOO=1 bundle exec rspec",
+		"npx pytest",
+	} {
+		t.Run(line, func(t *testing.T) {
+			if got := parseProfileCommandsForTest(t, line); len(got) != 0 {
+				t.Fatalf("parseProfileCommands(%q) = %#v, want none", line, got)
+			}
+		})
+	}
+	commands := parseProfileCommandsForTest(t, "bundle exec rspec")
+	if len(commands) != 1 || commands[0].category != "test" || commands[0].command != "bundle exec rspec" {
+		t.Fatalf("bundle exec rspec = %#v, want explicit test identity", commands)
+	}
+}
+
+func TestProfileRejectsSingleSegmentRootedCommandArgumentsOnWindows(t *testing.T) {
+	root := t.TempDir()
+	nativeIsAbs := filepath.IsAbs
+	pinProfileIsAbs(t, func(value string) bool {
+		switch value {
+		case "/tmp", "/c", "/app", "/p:Configuration=Release":
+			return false
+		default:
+			return nativeIsAbs(value)
+		}
+	})
+	exit0 := 0
+	for _, line := range []string{"pytest /tmp", "go test /tmp", "node /app", "pytest /c"} {
+		t.Run(line, func(t *testing.T) {
+			report := Profile([]schema.Event{profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed", line, "rooted", schema.CollectionMethodHook, &exit0)}, ProfileOptions{Repository: root})
+			if len(report.Commands) != 0 || len(report.UsuallyFailing) != 0 {
+				t.Fatalf("rooted command argument entered profile: %#v", report)
+			}
+		})
+	}
+
+	for _, line := range []string{"dotnet build /p:Configuration=Release", "dotnet build /m", "dotnet build /nologo"} {
+		t.Run(line, func(t *testing.T) {
+			report := Profile([]schema.Event{profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed", line, "switch", schema.CollectionMethodHook, &exit0)}, ProfileOptions{Repository: root})
+			if len(report.Commands) != 0 || len(report.UsuallyFailing) != 0 {
+				t.Fatalf("slash switch command entered profile: %#v", report)
+			}
+		})
+	}
+}
+
+func TestProfileRejectsSlashArgumentsOnPOSIX(t *testing.T) {
+	for _, line := range []string{
+		"dotnet build /p:Configuration=Release",
+		"dotnet build /m",
+		"dotnet build /nologo",
+		"go test /tmp",
+		"go test /c",
+	} {
+		t.Run(line, func(t *testing.T) {
+			if got := parseProfileCommandsForTest(t, line); len(got) != 0 {
+				t.Fatalf("parseProfileCommands(%q) = %#v, want none", line, got)
+			}
+		})
+	}
+}
+
+func TestProfileRepositoryRootGuards(t *testing.T) {
+	nativeIsAbs := filepath.IsAbs
+	pinProfileIsAbs(t, func(value string) bool {
+		return value == "native-absolute" || nativeIsAbs(value)
+	})
+	for _, value := range []string{"/tmp", `\tmp`, "C:/tmp", `C:\tmp`, "C:foo", "C:../other", "//server/share", `\\server\share`, "/c/Users", "native-absolute"} {
+		if got := profileRepositoryCommandTarget(value, "", false); got != unsafeProfileTarget {
+			t.Errorf("profileRepositoryCommandTarget(%q) = %q, want unsafe", value, got)
+		}
+		if got, ok := profileUsableRepositoryRelative(value, false); ok {
+			t.Errorf("profileUsableRepositoryRelative(%q) = %q, true; want rejected", value, got)
+		}
+	}
+}
+
+func TestProfileRejectsDriveRelativeWindowsCommandTargets(t *testing.T) {
+	for _, line := range []string{"go test C:../other", "go test C:foo"} {
+		t.Run(line, func(t *testing.T) {
+			if got := parseProfileCommandsForTest(t, line); len(got) != 0 {
+				t.Fatalf("parseProfileCommands(%q) = %#v, want none", line, got)
+			}
+		})
+	}
+}
+
+func TestProfileKeepsColonBearingRunnerTargetsOnWindowsAndPOSIX(t *testing.T) {
+	for _, goos := range []string{"windows", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			pinProfileOS(t, goos)
+			root := t.TempDir()
+			exit0 := 0
+			events := []schema.Event{
+				profileCommandEvent("2026-12-12T10:00:00Z", "npm", root, root, "command.executed", "npm run c:test", "npm", schema.CollectionMethodHook, &exit0),
+				profileCommandEvent("2026-12-12T10:01:00Z", "pnpm", root, root, "command.executed", "pnpm run a:b", "pnpm", schema.CollectionMethodHook, &exit0),
+			}
+			report := Profile(events, ProfileOptions{Repository: root})
+			if got, want := report.Commands, []ProfileCommand{
+				{Category: "run", Command: "npm run c:test", Successes: 1, SuccessRate: 1, Observations: 1},
+				{Category: "run", Command: "pnpm run a:b", Successes: 1, SuccessRate: 1, Observations: 1},
+			}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("colon-bearing runner targets on %s = %#v, want %#v", goos, got, want)
+			}
+		})
+	}
 }
 
 func TestProfileFoldsChangedPathTotalsAcrossActions(t *testing.T) {
@@ -490,7 +683,7 @@ func TestProfileClassifiesOnlySafeParsedCommandIdentities(t *testing.T) {
 		category string
 		command  string
 	}{
-		{name: "build", line: "TOKEN=hidden npm run build", category: "build", command: "npm run build"},
+		{name: "environment assignment", line: "TOKEN=hidden npm run build"},
 		{name: "harmless go test flags", line: "go test -v --count 1 -timeout=2m ./...", category: "test", command: "go test ./..."},
 		{name: "runner test target", line: "npm run test:unit", category: "test", command: "npm run test:unit"},
 		{name: "lint", line: "npm run lint", category: "lint", command: "npm run lint"},

@@ -292,13 +292,24 @@ func parseProfileCommands(line string, exitCode *int, workingDirectory string, m
 		}
 	}()
 	judged, attributableOffset, allAttributable := gitlink.CommandOutcomeAttribution(line, exitCode)
+	if judged != line && !profileRepresentedShellOuter(line) {
+		return nil
+	}
 	parsed := profileReadCommandLine(judged)
 	if parsed.Incomplete {
 		return nil
 	}
 	seen := map[profileCommandKey]bool{}
+	environmentChanged := false
 	for i, command := range parsed.Commands {
 		if command.Nested || command.InScript {
+			continue
+		}
+		if environmentChanged {
+			continue
+		}
+		if profileChangesEnvironment(command) {
+			environmentChanged = true
 			continue
 		}
 		directory, ok := profileCommandDirectory(parsed, i, workingDirectory, matcher)
@@ -338,6 +349,28 @@ func parseProfileCommands(line string, exitCode *int, workingDirectory string, m
 	return out
 }
 
+func profileRepresentedShellOuter(line string) bool {
+	parsed := profileReadCommandLine(line)
+	if parsed.Incomplete {
+		return false
+	}
+	for _, command := range parsed.Commands {
+		if command.Nested || command.InScript {
+			continue
+		}
+		return len(command.Env) == 0 && command.ProgramIndex() == 0
+	}
+	return false
+}
+
+func profileChangesEnvironment(command shellcmd.Command) bool {
+	start := command.ProgramIndex()
+	if start < 0 {
+		return len(command.Env) > 0
+	}
+	return start == 0 && oneOfProfile(command.Name(), "export", "source", ".", "unset", "set")
+}
+
 func profileCommandDirectory(line shellcmd.Line, index int, workingDirectory string, matcher *repositoryMatcher) (string, bool) {
 	command := line.Commands[index]
 	if relative, ok := line.RelativeDir(index); ok {
@@ -370,8 +403,15 @@ func profileWords(command shellcmd.Command) []string {
 	if start < 0 || start >= len(command.Argv) || name == "" {
 		return nil
 	}
-	if start >= 2 && strings.EqualFold(name, "rspec") && command.Argv[start-2].Known && command.Argv[start-1].Known &&
-		strings.EqualFold(filepath.Base(command.Argv[start-2].Text), "bundle") && strings.EqualFold(command.Argv[start-1].Text, "exec") {
+	// Environment assignments and wrappers can change command behavior but are not represented
+	// in a profile identity. Skip them instead of folding their result into the bare command.
+	if len(command.Env) > 0 {
+		return nil
+	}
+	// Keep the one wrapper spelling that the profile represents explicitly. Requiring exactly
+	// two prefix words excludes an outer wrapper such as sudo bundle exec rspec.
+	if start == 2 && strings.EqualFold(name, "rspec") && command.Argv[0].Known && command.Argv[1].Known &&
+		strings.EqualFold(filepath.Base(command.Argv[0].Text), "bundle") && strings.EqualFold(command.Argv[1].Text, "exec") {
 		words := []string{"bundle", "exec", "rspec"}
 		for _, word := range command.Argv[start+1:] {
 			if !word.Known {
@@ -380,6 +420,9 @@ func profileWords(command shellcmd.Command) []string {
 			words = append(words, word.Text)
 		}
 		return words
+	}
+	if start > 0 {
+		return nil
 	}
 	// Name is the parser's normalized base program after wrappers. It avoids exposing an
 	// executable's absolute path and makes /usr/bin/go and go one command family.
@@ -406,25 +449,25 @@ func profileResolveAbsoluteWords(words []string, directory string, matcher *repo
 	}
 	for i := 1; i < len(resolved); i++ {
 		native := filepath.FromSlash(resolved[i])
-		if !profilePathIsAbs(native) {
-			if profileRootedPath(native) && !profileSingleSegmentSlashFlag(resolved[i]) {
+		if profilePathIsAbs(native) {
+			repositoryPath, ok := profileRepositoryRelative(native, "", matcher)
+			if !ok {
 				return nil
 			}
+			relative, err := filepath.Rel(filepath.FromSlash(base), filepath.FromSlash(repositoryPath))
+			if err != nil {
+				return nil
+			}
+			relative = filepath.ToSlash(relative)
+			if relative != "." && !strings.HasPrefix(relative, ".") {
+				relative = "./" + relative
+			}
+			resolved[i] = relative
 			continue
 		}
-		repositoryPath, ok := profileRepositoryRelative(native, "", matcher)
-		if !ok {
+		if strings.HasPrefix(native, "/") || strings.HasPrefix(native, `\`) {
 			return nil
 		}
-		relative, err := filepath.Rel(filepath.FromSlash(base), filepath.FromSlash(repositoryPath))
-		if err != nil {
-			return nil
-		}
-		relative = filepath.ToSlash(relative)
-		if relative != "." && !strings.HasPrefix(relative, ".") {
-			relative = "./" + relative
-		}
-		resolved[i] = relative
 	}
 	return resolved
 }
@@ -651,9 +694,6 @@ func profileTargetKind(target string) string {
 func profilePathTarget(args []string, directory string, foldCase bool) string {
 	target := ""
 	for _, candidate := range args {
-		if profileSingleSegmentSlashFlag(candidate) {
-			continue
-		}
 		if strings.HasPrefix(candidate, "-") {
 			return unsafeProfileTarget
 		}
@@ -673,7 +713,7 @@ func profilePathTarget(args []string, directory string, foldCase bool) string {
 
 func profileRepositoryCommandTarget(candidate, directory string, foldCase bool) string {
 	candidate = safeProfileTarget(candidate)
-	if candidate == "" {
+	if candidate == "" || profileRepositoryPathRooted(candidate) {
 		return unsafeProfileTarget
 	}
 	repositoryPath := path.Clean(path.Join(directory, candidate))
@@ -836,11 +876,12 @@ func profileRepositoryRelative(value, base string, matcher *repositoryMatcher) (
 }
 
 func profileRootedPath(value string) bool {
-	return strings.HasPrefix(value, "/") || strings.HasPrefix(value, `\`)
+	return strings.HasPrefix(value, "/") || strings.HasPrefix(value, `\`) ||
+		len(value) >= 2 && ((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z')) && value[1] == ':'
 }
 
-func profileSingleSegmentSlashFlag(value string) bool {
-	return len(value) > 1 && strings.HasPrefix(value, "/") && !strings.ContainsAny(value[1:], `/\`)
+func profileRepositoryPathRooted(value string) bool {
+	return profileRootedPath(value) || profilePathIsAbs(filepath.FromSlash(value))
 }
 
 func profileComparableRelative(candidate, repository string, foldCase bool) (string, bool) {
@@ -862,6 +903,9 @@ func profileComparableRelative(candidate, repository string, foldCase bool) (str
 
 func profileUsableRepositoryRelative(relative string, foldCase bool) (string, bool) {
 	relative = path.Clean(filepath.ToSlash(relative))
+	if profileRepositoryPathRooted(relative) {
+		return "", false
+	}
 	first, _, _ := strings.Cut(relative, "/")
 	if first == ".git" || foldCase && strings.EqualFold(first, ".git") {
 		return "", false
