@@ -245,7 +245,10 @@ is grouped under `npm test`; a call made entirely of those statements is ignored
 shell's `-c`/`-lc` script is inspected as the command; an uninspectable `-c`/`-lc`
 script falls back to the shell executable only, while a script file operand such as
 `bash ./deploy.sh` has the identity `bash <path>`. Path-like operands are written as
-`<path>` rather than copied. A
+`<path>` rather than copied. Candidate signatures carry a short hash of the normalized
+operand so groups with the same display stay distinct. Absolute paths under the project
+root normalize to the same operand as their project-relative form. Per-run temporary
+paths such as `/tmp/tmpXXXX/run.py` remain distinct and will not group. A
 pipeline uses its head unless that head only feeds input (`cat input.sql | psql db`
 is `psql`). File edits and intervening successful, state-changing calls become the
 draft resolution only after their phase finishes successfully; failed calls, pre-tool

@@ -1,6 +1,7 @@
 package learning
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"path"
 	"regexp"
@@ -19,6 +20,7 @@ const (
 	DefaultRecurringMinSessions = 3
 	DefaultRecurringMinDays     = 2
 	recurringTextLimit          = 240
+	recurringResolutionLimit    = 960
 )
 
 var (
@@ -40,10 +42,16 @@ var (
 type recurringCommand struct {
 	name       string
 	subcommand string
+	operandKey string
+}
+
+type recurringCommandDir struct {
+	path    string
+	unknown bool
 }
 
 func (c recurringCommand) key() string {
-	return strings.ToLower(c.name) + "\x00" + strings.ToLower(c.subcommand)
+	return strings.ToLower(c.name) + "\x00" + strings.ToLower(c.subcommand) + "\x00" + c.operandKey
 }
 
 // RecurringFailureOptions controls which resolved failure groups become candidates.
@@ -75,6 +83,7 @@ type recurringRecord struct {
 
 type recurringGroup struct {
 	signature string
+	matchKey  string
 	command   string
 	errorLine string
 	records   []recurringRecord
@@ -134,7 +143,7 @@ func CandidatesFromRecurringFailures(project asymptoteobserve.LearningProjectV1,
 			if recurringBookkeeping(phase.Event.Event.Action) || !recurringFailurePhase(phase) {
 				continue
 			}
-			identity := recurringCommandIdentity(phase.Event)
+			identity := recurringCommandIdentityForProject(phase.Event, project.Path)
 			command := recurringCommandDisplay(identity)
 			if command == "" {
 				continue
@@ -151,10 +160,11 @@ func CandidatesFromRecurringFailures(project asymptoteobserve.LearningProjectV1,
 			if !ok {
 				continue
 			}
-			signature := safeRecurringText(command + ": " + errorLine)
+			signature := recurringSignature(command, errorLine, identity.operandKey)
 			if signature == "" {
 				continue
 			}
+			matchKey := identity.key() + "\x00" + errorLine
 			counts.Failures++
 			record, retries, ok := recurringResolution(sessionPhases, i, identity, errorLine, project.Path)
 			for _, retry := range retries {
@@ -171,10 +181,10 @@ func CandidatesFromRecurringFailures(project asymptoteobserve.LearningProjectV1,
 			record.session = session
 			record.day = at.UTC().Format("2006-01-02")
 			record.addEvidence(phase)
-			group := groups[signature]
+			group := groups[matchKey]
 			if group == nil {
-				group = &recurringGroup{signature: signature, command: command, errorLine: errorLine}
-				groups[signature] = group
+				group = &recurringGroup{signature: signature, matchKey: matchKey, command: command, errorLine: errorLine}
+				groups[matchKey] = group
 			}
 			group.records = append(group.records, record)
 		}
@@ -304,26 +314,59 @@ func recurringCommandDisplay(command recurringCommand) string {
 	return safeRecurringText(command.name + " " + command.subcommand)
 }
 
+func recurringSignature(command, errorLine, operandKey string) string {
+	signature := safeRecurringText(command + ": " + errorLine)
+	if operandKey == "" {
+		return signature
+	}
+	suffix := " #" + operandKey
+	runes := []rune(signature)
+	if len(runes)+len([]rune(suffix)) > recurringTextLimit {
+		runes = runes[:recurringTextLimit-len([]rune(suffix))-1]
+		signature = string(runes) + "…"
+	}
+	return signature + suffix
+}
+
 func recurringCommandIdentity(event asymptoteobserve.Event) recurringCommand {
+	return recurringCommandIdentityForProject(event, "")
+}
+
+func recurringCommandIdentityForProject(event asymptoteobserve.Event, projectPath string) recurringCommand {
+	return recurringCommandIdentityWithBase(event, projectPath, recurringCommandDir{})
+}
+
+func recurringCommandIdentityWithBase(event asymptoteobserve.Event, projectPath string, baseDir recurringCommandDir) recurringCommand {
 	command := recurringCommandText(event)
 	line := shellcmd.Read(command)
 	selected := recurringSelectedCommand(line.Commands, false)
 	if selected != nil && recurringShellCommand(selected.Name()) {
-		shell := recurringCommand{name: safeRecurringText(selected.Name()), subcommand: recurringShellOperand(*selected)}
+		commandDir := recurringSelectedCommandDir(line, selected, baseDir)
+		display, operandKey := recurringShellOperand(*selected, event, projectPath, commandDir)
+		shell := recurringCommand{name: safeRecurringText(selected.Name()), subcommand: display, operandKey: operandKey}
 		if script := recurringShellScript(*selected); script != "" {
-			if identity := recurringCommandIdentity(asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: script}}); identity.name != "" {
+			nested := event
+			nested.Command = &asymptoteobserve.CommandInfo{Command: script}
+			if identity := recurringCommandIdentityWithBase(nested, projectPath, commandDir); identity.name != "" {
 				return identity
 			}
 		}
 		if inner := recurringSelectedCommand(line.Commands, true); inner != nil {
 			selected = inner
+			baseDir = commandDir
 		} else {
 			return shell
 		}
 	}
 	if selected != nil {
+		commandDir := recurringSelectedCommandDir(line, selected, baseDir)
+		if program := recurringCommandProgram(*selected); recurringPathLike(program) {
+			name, operandKey := recurringOperandIdentity(program, event, projectPath, commandDir)
+			return recurringCommand{name: name, operandKey: operandKey}
+		}
 		name := safeRecurringText(selected.Name())
-		return recurringCommand{name: name, subcommand: recurringSubcommand(*selected)}
+		subcommand, operandKey := recurringSubcommand(*selected, event, projectPath, commandDir)
+		return recurringCommand{name: name, subcommand: subcommand, operandKey: operandKey}
 	}
 	if strings.TrimSpace(command) != "" {
 		return recurringCommand{}
@@ -339,6 +382,38 @@ func recurringCommandIdentity(event asymptoteobserve.Event) recurringCommand {
 		}
 	}
 	return recurringCommand{}
+}
+
+func recurringSelectedCommandDir(line shellcmd.Line, selected *shellcmd.Command, base recurringCommandDir) recurringCommandDir {
+	if selected.Dir != "" {
+		return recurringJoinCommandDir(base, selected.Dir)
+	}
+	for i := range line.Commands {
+		if &line.Commands[i] == selected {
+			if relative, ok := line.RelativeDir(i); ok {
+				return recurringJoinCommandDir(base, relative)
+			}
+			if selected.DirChanged() {
+				return recurringCommandDir{unknown: true}
+			}
+			break
+		}
+	}
+	return base
+}
+
+func recurringJoinCommandDir(base recurringCommandDir, directory string) recurringCommandDir {
+	directory = path.Clean(strings.ReplaceAll(strings.TrimSpace(directory), `\`, "/"))
+	if asymptoteobserve.IsRootedPath(directory) {
+		return recurringCommandDir{path: directory}
+	}
+	if base.unknown {
+		return recurringCommandDir{unknown: true}
+	}
+	if base.path != "" && base.path != "." {
+		directory = path.Join(base.path, directory)
+	}
+	return recurringCommandDir{path: directory}
 }
 
 func recurringCommandText(event asymptoteobserve.Event) string {
@@ -386,18 +461,30 @@ func recurringShellCommand(name string) bool {
 
 func recurringShellScript(command shellcmd.Command) string {
 	args := recurringCommandArgs(command)
-	for i, arg := range args {
-		if arg == "-c" || arg == "-lc" || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--":
+			return ""
+		case "-o", "-O", "+o", "+O", "--rcfile", "--init-file":
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
 			if i+1 < len(args) {
 				return strings.Join(args[i+1:], " ")
 			}
 			return ""
 		}
+		if strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+") {
+			continue
+		}
+		return ""
 	}
 	return ""
 }
 
-func recurringShellOperand(command shellcmd.Command) string {
+func recurringShellOperand(command shellcmd.Command, event asymptoteobserve.Event, projectPath string, commandDir recurringCommandDir) (string, string) {
 	args := recurringCommandArgs(command)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -407,10 +494,18 @@ func recurringShellOperand(command shellcmd.Command) string {
 			i++
 		case strings.HasPrefix(arg, "-"):
 		default:
-			return recurringOperandIdentity(arg)
+			return recurringOperandIdentity(arg, event, projectPath, commandDir)
 		}
 	}
-	return ""
+	return "", ""
+}
+
+func recurringCommandProgram(command shellcmd.Command) string {
+	program := command.ProgramIndex()
+	if program < 0 || program >= len(command.Argv) {
+		return ""
+	}
+	return recurringCommandWord(command.Argv[program])
 }
 
 func recurringCommandArgs(command shellcmd.Command) []string {
@@ -420,21 +515,54 @@ func recurringCommandArgs(command shellcmd.Command) []string {
 	}
 	args := make([]string, 0, len(command.Argv)-program-1)
 	for _, word := range command.Argv[program+1:] {
-		value := word.Text
-		if !word.Known {
-			value = word.Unquoted
-		}
-		args = append(args, value)
+		args = append(args, recurringCommandWord(word))
 	}
 	return args
 }
 
-func recurringSubcommand(command shellcmd.Command) string {
-	args := strings.Split(command.ArgsText(), "\n")
+func recurringCommandWord(word shellcmd.Word) string {
+	// Bash removes the backslashes from an unquoted native Windows path. Keep the parser's
+	// source spelling only for unmistakably rooted drive and UNC paths.
+	if recurringRawWindowsPath(word.Raw) {
+		return word.Raw
+	}
+	if word.Known {
+		return word.Text
+	}
+	return word.Unquoted
+}
+
+func recurringRawWindowsPath(raw string) bool {
+	return len(raw) >= 3 && (raw[1] == ':' && raw[2] == '\\' && (raw[0] >= 'A' && raw[0] <= 'Z' || raw[0] >= 'a' && raw[0] <= 'z') || strings.HasPrefix(raw, `\\`))
+}
+
+func recurringSubcommand(command shellcmd.Command, event asymptoteobserve.Event, projectPath string, commandDir recurringCommandDir) (string, string) {
+	program := command.ProgramIndex()
+	if program < 0 || program+1 >= len(command.Argv) {
+		return "", ""
+	}
+	type recurringArgument struct {
+		value      string
+		unknownKey string
+	}
+	args := make([]recurringArgument, 0, len(command.Argv)-program-1)
+	for _, word := range command.Argv[program+1:] {
+		value := word.Text
+		if recurringRawWindowsPath(word.Raw) {
+			value = word.Raw
+		}
+		arg := recurringArgument{value: strings.ReplaceAll(value, "\n", " ")}
+		if !word.Known {
+			arg.unknownKey = recurringOperandKey(word.Unquoted, event, projectPath, commandDir)
+		}
+		args = append(args, arg)
+	}
 	var runnerVerb string
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
+		arg := args[i].value
 		switch {
+		case arg == "" && runnerVerb != "" && args[i].unknownKey != "":
+			return runnerVerb, args[i].unknownKey
 		case arg == "":
 		case recurringValueFlag(arg):
 			i++
@@ -442,34 +570,119 @@ func recurringSubcommand(command shellcmd.Command) string {
 		case strings.HasPrefix(arg, "+"):
 		case strings.HasPrefix(arg, "-"):
 		default:
-			identity := recurringOperandIdentity(arg)
+			identity, operandKey := recurringOperandIdentity(arg, event, projectPath, commandDir)
 			if runnerVerb != "" {
 				if identity == "" {
-					return runnerVerb
+					return runnerVerb, operandKey
 				}
-				return runnerVerb + " " + identity
+				return runnerVerb + " " + identity, operandKey
 			}
 			if identity == "" || !recurringRunnerVerb(identity) {
-				return identity
+				return identity, operandKey
 			}
 			runnerVerb = identity
 		}
 	}
-	return runnerVerb
+	return runnerVerb, ""
 }
 
-func recurringOperandIdentity(arg string) string {
-	arg = safeRecurringText(arg)
-	if arg == "" {
-		return ""
+func recurringOperandIdentity(arg string, event asymptoteobserve.Event, projectPath string, commandDir recurringCommandDir) (string, string) {
+	display := safeRecurringText(arg)
+	if display == "" {
+		return "", ""
 	}
-	if strings.ContainsAny(arg, `/\\.`) || strings.HasPrefix(arg, "~") {
-		return "<path>"
+	if recurringPathLike(display) {
+		return "<path>", recurringOperandKey(arg, event, projectPath, commandDir)
 	}
-	if recurringSimpleIdentifier.MatchString(arg) {
-		return arg
+	if recurringSimpleIdentifier.MatchString(display) {
+		return display, ""
 	}
-	return ""
+	return "", recurringOperandKey(arg, event, projectPath, commandDir)
+}
+
+func recurringPathLike(value string) bool {
+	return strings.ContainsAny(value, `/\\.`) || strings.HasPrefix(value, "~")
+}
+
+func recurringOperandKey(arg string, event asymptoteobserve.Event, projectPath string, commandDir recurringCommandDir) string {
+	normalized := asymptoteobserve.RedactString(arg)
+	normalized = strings.ToValidUTF8(normalized, "�")
+	normalized = stripRecurringANSI(normalized)
+	normalized = stripHiddenText(normalized)
+	normalized = asymptoteobserve.RedactString(normalized)
+	normalized = strings.TrimSpace(normalized)
+	if recurringPathLike(normalized) {
+		normalized = recurringNormalizedOperandPath(normalized, event, projectPath, commandDir)
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	return fmt.Sprintf("%x", sum[:6])
+}
+
+func recurringNormalizedOperandPath(operand string, event asymptoteobserve.Event, projectPath string, commandDir recurringCommandDir) string {
+	cleaned := path.Clean(strings.ReplaceAll(operand, `\`, "/"))
+	workingDirectory := ""
+	if event.Session != nil {
+		workingDirectory = strings.ReplaceAll(strings.TrimSpace(event.Session.WorkingDirectory), `\`, "/")
+	}
+	roots := []string{event.Repository, projectPath}
+	if !asymptoteobserve.IsRootedPath(cleaned) {
+		if commandDir.unknown {
+			return "?unknown-dir\x00" + cleaned
+		}
+		directory := path.Clean(strings.ReplaceAll(strings.TrimSpace(commandDir.path), `\`, "/"))
+		switch {
+		case asymptoteobserve.IsRootedPath(directory):
+			cleaned = path.Join(directory, cleaned)
+		case directory != "" && directory != "." && asymptoteobserve.IsRootedPath(workingDirectory):
+			cleaned = path.Join(workingDirectory, directory, cleaned)
+		case directory != "" && directory != "." && asymptoteobserve.IsRootedPath(event.Repository):
+			cleaned = path.Join(strings.ReplaceAll(event.Repository, `\`, "/"), directory, cleaned)
+		case directory != "" && directory != "." && asymptoteobserve.IsRootedPath(projectPath):
+			cleaned = path.Join(strings.ReplaceAll(projectPath, `\`, "/"), directory, cleaned)
+		case directory != "" && directory != ".":
+			cleaned = path.Join(directory, cleaned)
+		case asymptoteobserve.IsRootedPath(workingDirectory):
+			cleaned = path.Join(workingDirectory, cleaned)
+		case asymptoteobserve.IsRootedPath(event.Repository):
+			cleaned = path.Join(strings.ReplaceAll(event.Repository, `\`, "/"), cleaned)
+		case asymptoteobserve.IsRootedPath(projectPath):
+			cleaned = path.Join(strings.ReplaceAll(projectPath, `\`, "/"), cleaned)
+		}
+	}
+	if asymptoteobserve.IsRootedPath(cleaned) {
+		for _, base := range roots {
+			base = path.Clean(strings.ReplaceAll(strings.TrimSpace(base), `\`, "/"))
+			if recurringPathsEqual(cleaned, base) {
+				return "."
+			}
+			if relative, ok := recurringRelativePath(cleaned, base); ok {
+				return recurringNormalizeRelativePathCase(relative, base)
+			}
+		}
+	}
+	return recurringNormalizePathCase(cleaned)
+}
+
+func recurringPathsEqual(left, right string) bool {
+	if len(right) >= 2 && right[1] == ':' {
+		return strings.EqualFold(left, right)
+	}
+	return left == right
+}
+
+func recurringNormalizeRelativePathCase(value, base string) string {
+	base = strings.TrimSpace(strings.ReplaceAll(base, `\`, "/"))
+	if len(base) >= 2 && base[1] == ':' {
+		return strings.ToLower(value)
+	}
+	return value
+}
+
+func recurringNormalizePathCase(value string) string {
+	if len(value) >= 2 && value[1] == ':' {
+		return strings.ToLower(value)
+	}
+	return value
 }
 
 func recurringValueFlag(arg string) bool {
@@ -593,6 +806,7 @@ func normalizeRecurringError(line string) string {
 func recurringResolution(phases []asymptoteobserve.PhaseView, failedAt int, command recurringCommand, errorLine, projectPath string) (recurringRecord, []int, bool) {
 	var record recurringRecord
 	var retries []int
+	var resolutionIdentities []string
 	pendingEdits := map[string]bool{}
 	flushEdits := func() {
 		if len(pendingEdits) == 0 {
@@ -603,7 +817,7 @@ func recurringResolution(phases []asymptoteobserve.PhaseView, failedAt int, comm
 			paths = append(paths, path)
 		}
 		sort.Strings(paths)
-		record.resolution = appendResolutionStep(record.resolution, "edit "+strings.Join(paths, ", "))
+		record.resolution, resolutionIdentities = appendResolutionStep(record.resolution, resolutionIdentities, "edit "+strings.Join(paths, ", "), "")
 		clear(pendingEdits)
 	}
 	for i := failedAt + 1; i < len(phases); i++ {
@@ -611,7 +825,7 @@ func recurringResolution(phases []asymptoteobserve.PhaseView, failedAt int, comm
 		if recurringBookkeeping(phase.Event.Event.Action) {
 			continue
 		}
-		identity := recurringCommandIdentity(phase.Event)
+		identity := recurringCommandIdentityForProject(phase.Event, projectPath)
 		if identity.key() == command.key() && recurringFailurePhase(phase) {
 			if recurringFailureLine(phase.Event) == errorLine {
 				retries = append(retries, i)
@@ -624,9 +838,9 @@ func recurringResolution(phases []asymptoteobserve.PhaseView, failedAt int, comm
 		}
 		if identity.key() == command.key() && phase.Outcome == asymptoteobserve.OutcomeSucceeded {
 			flushEdits()
-			record.resolution = appendResolutionStep(record.resolution, "run "+recurringCommandDisplay(command)+" successfully")
+			record.resolution, resolutionIdentities = appendResolutionStep(record.resolution, resolutionIdentities, "run "+recurringCommandDisplay(command)+" successfully", command.key())
 			record.addEvidence(phase)
-			record.resolutionKey = strings.Join(record.resolution, "\x00")
+			record.resolutionKey = recurringResolutionKey(record.resolution, resolutionIdentities)
 			return record, retries, record.resolutionKey != ""
 		}
 		if !recurringFinishedPhase(phase) {
@@ -641,7 +855,7 @@ func recurringResolution(phases []asymptoteobserve.PhaseView, failedAt int, comm
 		}
 		if identity.name != "" && !recurringReadOnlyStep(phase.Event, identity.name) {
 			flushEdits()
-			record.resolution = appendResolutionStep(record.resolution, "run "+recurringCommandDisplay(identity))
+			record.resolution, resolutionIdentities = appendResolutionStep(record.resolution, resolutionIdentities, "run "+recurringCommandDisplay(identity), identity.key())
 			record.addEvidence(phase)
 		}
 	}
@@ -692,25 +906,25 @@ func recurringEditPath(event asymptoteobserve.Event, projectPath string) string 
 			absolute := path.Join(strings.ReplaceAll(workingDirectory, `\`, "/"), cleaned)
 			for _, base := range bases {
 				if rel, ok := recurringRelativePath(absolute, base); ok {
-					return safeRecurringText(rel)
+					return safeRecurringComposedText(rel)
 				}
 			}
-			return safeRecurringText(cleaned)
+			return safeRecurringComposedText(cleaned)
 		}
 		for _, base := range bases {
 			if asymptoteobserve.IsRootedPath(strings.TrimSpace(base)) {
-				return safeRecurringText(cleaned)
+				return safeRecurringComposedText(cleaned)
 			}
 		}
-		return safeRecurringText(path.Base(cleaned))
+		return safeRecurringComposedText(path.Base(cleaned))
 	}
 	bases = append(bases, workingDirectory)
 	for _, base := range bases {
 		if rel, ok := recurringRelativePath(cleaned, base); ok {
-			return safeRecurringText(rel)
+			return safeRecurringComposedText(rel)
 		}
 	}
-	return safeRecurringText(path.Base(cleaned))
+	return safeRecurringComposedText(path.Base(cleaned))
 }
 
 func recurringRelativePath(file, base string) (string, bool) {
@@ -762,11 +976,29 @@ func recurringReadOnlyStep(event asymptoteobserve.Event, name string) bool {
 	return false
 }
 
-func appendResolutionStep(steps []string, step string) []string {
-	if len(steps) == 0 || steps[len(steps)-1] != step {
-		return append(steps, step)
+func appendResolutionStep(steps, identities []string, step, identity string) ([]string, []string) {
+	step = safeRecurringComposedText(step)
+	if step == "" {
+		return steps, identities
 	}
-	return steps
+	if len(steps) == 0 || steps[len(steps)-1] != step || identities[len(identities)-1] != identity {
+		return append(steps, step), append(identities, identity)
+	}
+	return steps, identities
+}
+
+func recurringResolutionKey(steps, identities []string) string {
+	var material strings.Builder
+	for i, step := range steps {
+		material.WriteString(step)
+		material.WriteByte(0)
+		if i < len(identities) {
+			material.WriteString(identities[i])
+		}
+		material.WriteByte(0)
+	}
+	sum := sha256.Sum256([]byte(material.String()))
+	return fmt.Sprintf("%x", sum[:])
 }
 
 func recurringSession(event asymptoteobserve.Event) (string, asymptoteobserve.LearningSessionRefV1, bool) {
@@ -842,9 +1074,9 @@ func (g *recurringGroup) candidate(project asymptoteobserve.LearningProjectV1, s
 			Redacted: true,
 		})
 	}
-	resolution := strings.Join(g.records[0].resolution, ", then ")
+	resolution := recurringDisplayResolution(g.records[0].resolution)
 	title := safeRecurringText(fmt.Sprintf("Recurring %s failure: %s", g.command, g.errorLine))
-	body := safeRecurringText(fmt.Sprintf("The %s command was resolved %s across %s on %s after the recurring error %q. Each session used the same observed resolution: %s. Review the linked evidence before approving this lesson.", g.command, countNoun(len(g.records), "time", "times"), countNoun(sessionCount, "session", "sessions"), countNoun(days, "day", "days"), g.errorLine, resolution))
+	body := safeRecurringComposedText(fmt.Sprintf("The %s command was resolved %s across %s on %s after the recurring error %q. Each session used the same observed resolution: %s. Review the linked evidence before approving this lesson.", g.command, countNoun(len(g.records), "time", "times"), countNoun(sessionCount, "session", "sessions"), countNoun(days, "day", "days"), g.errorLine, resolution))
 	applicability := safeRecurringText(fmt.Sprintf("When the %s command fails with %s in this project", g.command, g.errorLine))
 	candidate := asymptoteobserve.LearningCandidateV1{
 		SchemaVersion:   asymptoteobserve.LearningSchemaVersion,
@@ -863,8 +1095,23 @@ func (g *recurringGroup) candidate(project asymptoteobserve.LearningProjectV1, s
 		DistinctDays:    days,
 		Evidence:        evidence,
 	}
-	candidate.ID = idFor("candidate", project.ID, "from-failures", g.signature)
+	candidate.ID = idFor("candidate", project.ID, "from-failures", g.matchKey)
 	return candidate
+}
+
+func recurringDisplayResolution(steps []string) string {
+	displaySteps := make([]string, 0, len(steps))
+	for _, step := range steps {
+		if step = safeRecurringText(step); step != "" {
+			displaySteps = append(displaySteps, step)
+		}
+	}
+	resolution := safeRecurringComposedText(strings.Join(displaySteps, ", then "))
+	if utf8.RuneCountInString(resolution) <= recurringResolutionLimit {
+		return resolution
+	}
+	runes := []rune(resolution)
+	return string(runes[:recurringResolutionLimit-1]) + "…"
 }
 
 func recurringEvidenceKey(record recurringRecord) string {
@@ -897,6 +1144,15 @@ func appendUniqueStrings(values []string, additions ...string) []string {
 }
 
 func safeRecurringText(value string) string {
+	value = safeRecurringComposedText(value)
+	if utf8.RuneCountInString(value) <= recurringTextLimit {
+		return value
+	}
+	runes := []rune(value)
+	return string(runes[:recurringTextLimit-1]) + "…"
+}
+
+func safeRecurringComposedText(value string) string {
 	value = asymptoteobserve.RedactString(value)
 	value = strings.ToValidUTF8(value, "�")
 	value = stripRecurringANSI(value)
@@ -904,11 +1160,7 @@ func safeRecurringText(value string) string {
 	value = asymptoteobserve.RedactString(value)
 	value = strings.TrimSpace(value)
 	value = strings.Join(strings.Fields(value), " ")
-	if utf8.RuneCountInString(value) <= recurringTextLimit {
-		return value
-	}
-	runes := []rune(value)
-	return string(runes[:recurringTextLimit-1]) + "…"
+	return value
 }
 
 func stripRecurringANSI(value string) string {
