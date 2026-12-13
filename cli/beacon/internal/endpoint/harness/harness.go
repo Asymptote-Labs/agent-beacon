@@ -848,14 +848,19 @@ func commandVersion(path string) string {
 	cmd := exec.CommandContext(ctx, path, "--version")
 	// Stdout is the version. Stderr is not: gemini --version exits 0 and writes a config
 	// warning there, and that warning was being shown as the harness version. A multi-line
-	// stdout (Cursor's version, commit, and arch) stays whole.
+	// stdout (Cursor's version, commit, and arch) stays whole. Empty stdout is unknown.
+	// A version that exists only on stderr is not taken from there.
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
 		return "unknown"
 	}
-	return strings.TrimSpace(stdout.String())
+	version := strings.TrimSpace(stdout.String())
+	if version == "" {
+		return "unknown"
+	}
+	return version
 }
 
 // runningAsRoot is a variable so tests can stand in for it.

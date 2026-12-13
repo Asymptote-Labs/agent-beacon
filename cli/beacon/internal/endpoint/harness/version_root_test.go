@@ -59,6 +59,10 @@ func TestCommandVersionKeepsStdoutAndDropsStderr(t *testing.T) {
 	if err := os.WriteFile(fail, []byte("#!/bin/sh\necho 9.9.9\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	stderrOnly := filepath.Join(dir, "stderr-only")
+	if err := os.WriteFile(stderrOnly, []byte("#!/bin/sh\necho 1.2.3 >&2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	old := runningAsRoot
 	t.Cleanup(func() { runningAsRoot = old })
@@ -72,5 +76,8 @@ func TestCommandVersionKeepsStdoutAndDropsStderr(t *testing.T) {
 	}
 	if got := commandVersion(fail); got != "unknown" {
 		t.Fatalf("commandVersion on a failed program = %q, want unknown", got)
+	}
+	if got := commandVersion(stderrOnly); got != "unknown" {
+		t.Fatalf("commandVersion with only stderr = %q, want unknown", got)
 	}
 }
