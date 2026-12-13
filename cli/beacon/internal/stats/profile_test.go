@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -34,6 +35,14 @@ func profileFileEvent(at, session, repository, cwd, path, callID, method string)
 	event.File = &schema.FileInfo{Path: path, Operation: "modify", Diff: "private diff"}
 	setToolCallID(&event, callID)
 	return event
+}
+
+func profileFileURI(path string) string {
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return (&url.URL{Scheme: "file", Path: slashed}).String()
 }
 
 func parseProfileCommandsForTest(t *testing.T, line string) []parsedProfileCommand {
@@ -169,8 +178,8 @@ func TestProfileNormalizesFileURIsBeforeRepositoryCheck(t *testing.T) {
 	inside := filepath.Join(root, "pkg", "inside.go")
 	events := []schema.Event{
 		profileFileEvent("2026-12-12T10:00:00Z", "s", root, root, inside, "plain", schema.CollectionMethodHook),
-		profileFileEvent("2026-12-12T10:01:00Z", "s", root, root, "file://"+filepath.ToSlash(inside), "inside-uri", schema.CollectionMethodHook),
-		profileFileEvent("2026-12-12T10:02:00Z", "s", root, root, "file://"+filepath.ToSlash(outside), "outside-uri", schema.CollectionMethodHook),
+		profileFileEvent("2026-12-12T10:01:00Z", "s", root, root, profileFileURI(inside), "inside-uri", schema.CollectionMethodHook),
+		profileFileEvent("2026-12-12T10:02:00Z", "s", root, root, profileFileURI(outside), "outside-uri", schema.CollectionMethodHook),
 	}
 	report := Profile(events, ProfileOptions{Repository: root})
 	if got, want := report.Files, []ChangedPath{{Path: "pkg/inside.go", Changes: 2}}; !reflect.DeepEqual(got, want) {
