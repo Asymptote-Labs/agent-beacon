@@ -147,3 +147,20 @@ it("keeps the existing asynchronous scalar context", async () => {
   const parent = spans.find(span => span.name === "scalar.parent")!;
   expect(spans.find(span => span.name === "scalar.child")?.parentSpanContext?.spanId).toBe(parent.spanContext().spanId);
 });
+
+it.each(["direct", "promised"])("preserves a generator's sent value and completion value (%s)", async delivery => {
+  async function* source(): AsyncGenerator<string, number, string> {
+    const input = yield "ready";
+    yield `received: ${input}`;
+    return 42;
+  }
+  const stream = await observe({ name: "interactive-stream" }, () =>
+    delivery === "promised" ? Promise.resolve(source()) : source())();
+
+  expect(await stream.next()).toEqual({ value: "ready", done: false });
+  expect(await stream.next("continue")).toEqual({ value: "received: continue", done: false });
+  expect(exporter.getFinishedSpans()).toHaveLength(0);
+  expect(await stream.next()).toEqual({ value: 42, done: true });
+  expect(exporter.getFinishedSpans()).toHaveLength(1);
+  expect(exporter.getFinishedSpans()[0].status.code).toBe(SpanStatusCode.OK);
+});

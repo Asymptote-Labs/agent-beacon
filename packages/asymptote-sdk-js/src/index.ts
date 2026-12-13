@@ -692,13 +692,48 @@ function finishResult<T>(result: T, span: Span, options?: ObserveOptions): unkno
   return result;
 }
 
-async function* finishAsyncIterable(iterable: AsyncIterable<unknown>, span: Span): AsyncGenerator<unknown> {
+async function* finishAsyncIterable(iterable: AsyncIterable<unknown>, span: Span): AsyncGenerator<unknown, unknown, unknown> {
   let endedWithError = false;
   try {
-    for await (const item of iterable) {
-      yield item;
+    const source = iterable[Symbol.asyncIterator]();
+    const next = source.next;
+    let item = await next.call(source);
+    for (;;) {
+      if (item === null || (typeof item !== "object" && typeof item !== "function")) {
+        throw new TypeError("Async iterator returned a non-object result");
+      }
+      if (item.done) {
+        const value = await item.value;
+        span.setStatus({ code: SpanStatusCode.OK });
+        return value;
+      }
+      let input: unknown;
+      let resumed = false;
+      let failed = false;
+      try {
+        input = yield item.value;
+        resumed = true;
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        // Close on cancellation as for-await did, without losing the consumer's error.
+        if (!resumed) {
+          try {
+            const close = source.return;
+            if (close != null) {
+              const result = await close.call(source);
+              if (result === null || (typeof result !== "object" && typeof result !== "function")) {
+                throw new TypeError("Async iterator returned a non-object result");
+              }
+            }
+          } catch (error) {
+            if (!failed) throw error;
+          }
+        }
+      }
+      item = await next.call(source, input);
     }
-    span.setStatus({ code: SpanStatusCode.OK });
   } catch (error) {
     endedWithError = true;
     endSpanWithError(span, error);
