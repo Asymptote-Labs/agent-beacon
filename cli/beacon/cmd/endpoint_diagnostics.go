@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1288,10 +1289,19 @@ func lastEventCheck(status lifecycle.Status) diagnostics.Check {
 	return diagnostics.Check{Name: "last_event", Target: status.LogPath, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityLow, Message: "runtime log has no events yet", Evidence: "last_event_missing", Action: "beacon endpoint test-event"}
 }
 
-// restrictedLogUnreadable reports that the runtime log is in restricted mode and this account
-// cannot open it. A missing shared log is not this case: that one really has no events yet.
+// restrictedLogUnreadable reports that the runtime log is in restricted mode and opening it was
+// refused. A missing log has no events yet, restricted or not, so a file that is not there is
+// not this case.
 func restrictedLogUnreadable(status lifecycle.Status) bool {
-	return status.LogAccess == asymptoteobserve.LogAccessRestricted && !readable(status.LogPath)
+	if status.LogAccess != asymptoteobserve.LogAccessRestricted {
+		return false
+	}
+	f, err := os.Open(status.LogPath)
+	if err == nil {
+		_ = f.Close()
+		return false
+	}
+	return errors.Is(err, fs.ErrPermission)
 }
 
 // consoleUserConfigCheck asks the one question a system-mode doctor never asked: is there a human

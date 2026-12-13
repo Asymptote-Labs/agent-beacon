@@ -1820,6 +1820,7 @@ func TestPlanDoctorFixesDoesNotTreatMissingEventAsAppliedFix(t *testing.T) {
 }
 
 func TestLastEventCheckDoesNotCallAnUnreadableRestrictedLogEmpty(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root can read a directory this test closes")
 	}
@@ -1852,7 +1853,23 @@ func TestLastEventCheckDoesNotCallAnUnreadableRestrictedLogEmpty(t *testing.T) {
 	}
 }
 
+func TestLastEventCheckTreatsAMissingRestrictedLogAsEmpty(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	status := lifecycle.Status{LogPath: logPath, LogAccess: asymptoteobserve.LogAccessRestricted}
+	check := lastEventCheck(status)
+	if check.Evidence != "last_event_missing" || !strings.Contains(check.Action, "test-event") {
+		t.Fatalf("missing restricted log = %#v", check)
+	}
+	checks, _, _ := appendHarnessChecks(nil, status)
+	for _, got := range checks {
+		if got.Evidence == "log_unreadable" {
+			t.Fatalf("a missing log was treated as unreadable: %#v", checks)
+		}
+	}
+}
+
 func TestHarnessChecksSkipObservationWhenTheLogCannotBeRead(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root can read a directory this test closes")
 	}
