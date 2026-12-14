@@ -160,6 +160,10 @@ run_install BEACON_SESSION_SYNC=True
 has_flag --session-sync || fail "BEACON_SESSION_SYNC=True did not pass --session-sync"
 run_install BEACON_SESSION_SYNC=False
 has_flag --no-session-sync || fail "BEACON_SESSION_SYNC=False did not pass --no-session-sync"
+run_install BEACON_CODEX_HOOKS=user
+has_flag --codex-hooks || fail "BEACON_CODEX_HOOKS=user did not pass --codex-hooks"
+run_install
+! has_flag --codex-hooks || fail "an unset BEACON_CODEX_HOOKS passed --codex-hooks"
 run_install BEACON_NO_START=0
 has_flag --no-start && fail "BEACON_NO_START=0 passed --no-start"
 for value in 0 false FALSE no NO; do

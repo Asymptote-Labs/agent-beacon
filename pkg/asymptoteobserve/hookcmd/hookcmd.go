@@ -74,6 +74,15 @@ var DevinEvents = map[string]string{
 	"session-end":        "SessionEnd",
 }
 
+// CodexEvents names the Codex hook event the installer wires each beacon-hooks subcommand to. The
+// installer writes Codex's hooks from it, and the hooks binary reads it to decide whether the
+// managed copy in Codex's system hooks file (CodexManagedHooksPath) already runs a hook that a
+// person's own ~/.codex/hooks.json also runs: Codex runs both, and dedupes neither.
+var CodexEvents = map[string]string{
+	"codex-session-context":    "SessionStart",
+	"codex-assistant-response": "Stop",
+}
+
 // IsEndpointHook decides whether command is one an endpoint install wrote for platform ("" for
 // any platform).
 //

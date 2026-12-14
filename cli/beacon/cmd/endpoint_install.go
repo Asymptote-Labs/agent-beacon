@@ -146,6 +146,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 	otlpForward, _ := otlpForwardOptions()
 	sessionSync, _ := sessionSyncOption()
 	dashboardSwitch, _ := dashboardSwitchOption()
+	codexHooks, _ := codexHooksOption()
 	return lifecycle.InstallOptions{
 		UserMode:                  endpointUserMode(),
 		LogPath:                   endpointOpts.logPath,
@@ -166,6 +167,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		LogAccess:                 strings.ToLower(strings.TrimSpace(endpointOpts.logAccess)),
 		LogReaders:                endpointOpts.logReaders,
 		Dashboard:                 dashboardSwitch,
+		CodexHooks:                codexHooks,
 	}
 }
 
@@ -236,6 +238,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if _, err := dashboardSwitchOption(); err != nil {
+		return err
+	}
+	if _, err := codexHooksOption(); err != nil {
 		return err
 	}
 	if err := validateInstallEmailFlag(); err != nil {
@@ -700,6 +705,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if _, err := dashboardSwitchOption(); err != nil {
+		return err
+	}
+	if _, err := codexHooksOption(); err != nil {
 		return err
 	}
 	if err := validateInstallEmailFlag(); err != nil {

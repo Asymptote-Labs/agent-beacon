@@ -65,6 +65,7 @@ var endpointOpts struct {
 	vscodeCaptureContent      bool
 	elasticPackDir            string
 	hookLevel                 string
+	codexHooks                string
 	logAccess                 string
 	logReaders                []string
 	dashboardSwitch           string
@@ -470,6 +471,7 @@ func init() {
 	endpointInstallCmd.Flags().StringVar(&endpointOpts.logAccess, "log-access", "", logAccessUsage)
 	endpointInstallCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointInstallCmd)
+	registerCodexHooksFlag(endpointInstallCmd)
 	registerSplunkFlags(endpointInstallCmd)
 	registerFalconFlags(endpointInstallCmd)
 	registerOTLPForwardFlags(endpointInstallCmd)
@@ -491,6 +493,7 @@ func init() {
 	endpointRepairCmd.Flags().StringVar(&endpointOpts.logAccess, "log-access", "", logAccessUsage)
 	endpointRepairCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointRepairCmd)
+	registerCodexHooksFlag(endpointRepairCmd)
 	registerSplunkFlags(endpointRepairCmd)
 	registerFalconFlags(endpointRepairCmd)
 	registerOTLPForwardFlags(endpointRepairCmd)

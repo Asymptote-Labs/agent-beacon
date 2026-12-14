@@ -1,0 +1,94 @@
+package cmd
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// writeManagedCodexHooks writes a managed Codex hooks file whose Beacon entries run binary, and
+// points the hooks binary at it.
+func writeManagedCodexHooks(t *testing.T, binary string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	command := func(sub string) string {
+		return fmt.Sprintf("'%s' --platform codex --log '/var/log/beacon-agent/runtime.jsonl' --config '/etc/beacon/config.json' %s", binary, sub)
+	}
+	text := fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%q}]}],"Stop":[{"hooks":[{"type":"command","command":%q}]}]}}`,
+		command("codex-session-context"), command("codex-assistant-response"))
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := codexManagedHooksPath
+	codexManagedHooksPath = func() string { return path }
+	t.Cleanup(func() { codexManagedHooksPath = prev })
+}
+
+// fakeHooksBinary writes an executable file standing in for a hooks binary.
+func fakeHooksBinary(t *testing.T, name string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name, "beacon-hooks")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// runningAs makes this run take itself for the hooks binary at path.
+func runningAs(t *testing.T, path string) {
+	t.Helper()
+	prev := ownHookBinary
+	ownHookBinary = func() string { return resolvedBinaryPath(path) }
+	t.Cleanup(func() { ownHookBinary = prev })
+}
+
+// A person's own copy of a Beacon Codex hook writes nothing when the managed copy runs it too, so
+// the session and the reply are recorded once.
+func TestCodexUserHookStandsDownForTheManagedCopy(t *testing.T) {
+	writeManagedCodexHooks(t, fakeHooksBinary(t, "system"))
+	runningAs(t, fakeHooksBinary(t, "home"))
+	for _, sub := range []string{"codex-session-context", "codex-assistant-response"} {
+		if !duplicateOfManagedCodexHook(sub) {
+			t.Fatalf("%s: a person's own run was not taken for a duplicate", sub)
+		}
+	}
+
+	// The hook itself records nothing; without the managed copy it records the reply.
+	for _, managed := range []bool{true, false} {
+		if !managed {
+			codexManagedHooksPath = func() string { return "" }
+		}
+		logPath := setupCursorCompatRun(t, "codex", "codex-assistant-response")
+		t.Setenv("BEACON_ENDPOINT_MODE", "1")
+		t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
+		runHookWithInput(t, runCodexAssistantResponse, codexStopPayload("done"))
+		want := 1
+		if managed {
+			want = 0
+		}
+		if n := countEndpointEvents(t, logPath); n != want {
+			t.Fatalf("managed=%v: wrote %d events, want %d", managed, n, want)
+		}
+	}
+}
+
+// The managed run itself records, and so does a person's own hook beside a managed entry whose
+// binary is gone (an uninstall that could not edit the file): that entry records nothing.
+func TestCodexHooksTheManagedCopyDoesNotCover(t *testing.T) {
+	system := fakeHooksBinary(t, "system")
+	writeManagedCodexHooks(t, system)
+	runningAs(t, system)
+	if duplicateOfManagedCodexHook("codex-assistant-response") {
+		t.Fatal("the managed run took itself for a duplicate")
+	}
+
+	writeManagedCodexHooks(t, filepath.Join(t.TempDir(), "gone", "beacon-hooks"))
+	runningAs(t, fakeHooksBinary(t, "home"))
+	if duplicateOfManagedCodexHook("codex-assistant-response") {
+		t.Fatal("a managed entry whose binary is gone silenced the person's own hook")
+	}
+}

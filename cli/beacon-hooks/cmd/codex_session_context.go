@@ -19,7 +19,7 @@ func init() {
 
 func runCodexSessionContext(cmd *cobra.Command, args []string) {
 	input, err := readStdinJSON()
-	if err != nil || platformFlag != "codex" {
+	if err != nil || platformFlag != "codex" || duplicateOfManagedCodexHook("codex-session-context") {
 		outputJSON(emptyResponse)
 		return
 	}

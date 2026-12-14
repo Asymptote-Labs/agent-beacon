@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -431,6 +432,9 @@ type InstallOptions struct {
 	// Empty keeps what the existing config records (enabled for a new install). It applies to a
 	// system install only.
 	Dashboard string
+	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
+	// keeps the recorded setting.
+	CodexHooks string
 }
 
 type UninstallOptions struct {
@@ -1053,6 +1057,13 @@ func packageUpgradeUninstall(cfg endpointconfig.Config, opts UninstallOptions) b
 // that removes what it can is more useful than one that abandons the job halfway, and the caller
 // needs to hear about every leftover, not just the first. The failures are collected and returned
 // together.
+// removeManagedCodexHooks takes Beacon's hooks out of Codex's system hooks file. Tests replace it,
+// since that file belongs to the machine running them.
+var removeManagedCodexHooks = func() error {
+	_, err := endpointhooks.UninstallCodexManaged()
+	return err
+}
+
 func Uninstall(opts UninstallOptions) error {
 	cfg := loadOrDefault(opts.UserMode, opts.LogPath)
 	// Refuse a system uninstall we cannot carry out, instead of half-doing it and reporting
@@ -1113,6 +1124,12 @@ func Uninstall(opts UninstallOptions) error {
 			KeepCredentials:    opts.KeepConfig,
 			KeepForwarderState: packageUpgradeUninstall(cfg, opts),
 		}))
+	}
+	// Beacon's managed Codex hooks run, for every account, a hooks binary in the system directory
+	// this removes, so they go with the endpoint. Repair and an upgrade's --keep-config keep them:
+	// the install that follows writes them again.
+	if !cfg.UserMode && !opts.KeepConfig && !opts.KeepManagedIngest {
+		fail("remove the managed Codex hooks", removeManagedCodexHooks())
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
 	if !opts.KeepConfig {
@@ -1519,6 +1536,12 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		cfg.LogAccess = existing.LogAccess
 		// The dashboard switch is an administrator's choice too; an upgrade must not turn it back on.
 		cfg.Dashboard = carriedDashboard(existing.Dashboard)
+		// So is where the Codex hooks go: an upgrade must not move them back into a managed file an
+		// administrator opted out of. A value --codex-hooks would refuse is dropped, which reads as
+		// the default.
+		if mode, err := endpointconfig.ParseCodexHooksMode(existing.CodexHooks); err == nil {
+			cfg.CodexHooks = mode
+		}
 	} else if !opts.UserMode {
 		if logIsRestricted(cfg.LogPath) {
 			// No config to carry the mode over from -- an uninstall with --keep-logs removed it, or it
@@ -1540,6 +1563,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.Dashboard != "" {
 		cfg.Dashboard = opts.Dashboard
+	}
+	if opts.CodexHooks != "" {
+		cfg.CodexHooks = opts.CodexHooks
 	}
 	if opts.Harnesses != nil {
 		cfg.Harnesses = opts.Harnesses
