@@ -145,6 +145,8 @@ On a system endpoint (`beacon endpoint install --system`, the macOS package, the
 - `beacon endpoint hooks status --harness codex` reports the managed file when it is in use.
 - Every system uninstall removes Beacon's entries, including the one a Linux package removal runs, and deletes the file if nothing else is in it. A repair keeps them.
 
+For rolling this out with Jamf, Salt, Intune, Configuration Manager or Workspace ONE, and checking that it worked, see [Codex hooks on system installs](/guides/codex-system-installs).
+
 To keep per-person hooks instead, install with `--codex-hooks user`, or set `BEACON_CODEX_HOOKS=user` for a package install (on Windows, also as a value under `HKLM\SOFTWARE\Policies\Beacon\Endpoint`). Repair and package upgrades keep the setting.
 
 ## Telemetry coverage
