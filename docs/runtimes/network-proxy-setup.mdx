@@ -1,9 +1,9 @@
 ---
 title: "Set Up the Network Proxy"
-description: "Turn on beacon-netd on a Mac or a Windows PC, check that it records, change the apps, turn it off, and troubleshoot"
+description: "Turn on beacon-netd on a Mac, a Windows PC or a systemd Linux machine, check that it records, change the apps, turn it off, and troubleshoot"
 ---
 
-These steps are for a Mac. On a Windows PC, see [On Windows](#on-windows) for what differs. For what `beacon-netd` is and how it works, see [Network proxy](/runtimes/network-proxy).
+These steps are for a Mac. On a Windows PC, see [On Windows](#on-windows), and on Linux, [On Linux](#on-linux), for what differs. For what `beacon-netd` is and how it works, see [Network proxy](/runtimes/network-proxy).
 
 ## Before you start
 
@@ -96,6 +96,30 @@ Other differences from a Mac:
 - **Status.** `enable` reports `Proxy settings: machine-wide, for every account on this PC`, and `beacon endpoint proxy status --system` shows the machine-wide configuration as `Service:  machine uses beacon-netd`, instead of a list of network services.
 - **Upgrades and removal.** An MSI upgrade stops and removes the `BeaconNetd` service so it can replace `beacon-netd.exe`, then registers and starts it again; trust, proxy settings and the chosen apps stay. Removing the MSI disables `beacon-netd`: it puts the proxy settings back as `enable` found them and removes the service, the certificate authority and the trust in it.
 - **Troubleshooting.** Where this page shows `sudo beacon ...`, run `beacon ...` from an elevated shell. To restart the service after fixing a `proxy.bypassed` cause, run `Restart-Service BeaconNetd`. To see connections to the proxy, run `Get-NetTCPConnection -LocalPort 8899 -State Established`.
+
+## On Linux
+
+On Linux, `beacon-netd` records the chat sites in a browser: claude.ai, chatgpt.com, and, when named with `--apps`, www.perplexity.ai and gemini.google.com, in Google Chrome or Debian Chromium. It does not record desktop apps, and Granola is refused. It runs on systemd hosts with a system install from the Beacon [`.deb` or `.rpm`](/platforms/linux), which installs `/opt/beacon/bin/beacon-netd` and its systemd units. Installing or upgrading the package leaves it off; turn it on with the same command:
+
+```bash
+sudo beacon endpoint proxy enable --system
+```
+
+What `enable` changes on Linux:
+
+- **One browser, by policy.** It uses Google Chrome (`/opt/google/chrome/chrome`), or Debian Chromium (`/usr/lib/chromium/chromium`) when Chrome is not installed, and needs version 132 or newer. It writes one mandatory policy file, `/etc/opt/chrome/policies/managed/beacon-netd.json` (Chromium: `/etc/chromium/policies/managed/beacon-netd.json`), that applies to every profile of every account. Enabling again keeps the browser it chose first, so installing the other one later does not change what is recorded.
+- **Trust in the browser only.** The policy trusts `beacon-netd`'s certificate authority through Chrome's `CACertificatesWithConstraints`, limited to the chosen apps' hosts. The system trust store and the browser profiles are not changed.
+- **The browser's proxy.** The same policy points the browser at the PAC file (`ProxyMode` `pac_script`). Only the chosen apps' hosts go through `beacon-netd`; every other site connects directly. The policy overrides the desktop's and each person's proxy settings for that browser, so do not enable `beacon-netd` on a network that needs another proxy.
+- **The service.** `beacon-netd.socket` holds `127.0.0.1:8899` and `beacon-netd.service` runs the proxy, so the port stays held across restarts, as launchd holds it on a Mac.
+
+`enable` refuses, and changes nothing, when another file in the browser's `managed` or `recommended` policy directory already sets a proxy policy (`ProxySettings`, `ProxyMode`, `ProxyServer`, `ProxyPacUrl` and the like) or `CACertificatesWithConstraints`, or when `beacon-netd.json` was edited since Beacon wrote it. Restart the browser after enabling or disabling.
+
+Other differences:
+
+- **Which app.** Every turn is recorded as the web app (`claude_web`, `chatgpt_web`, `perplexity_web`, `gemini_web`), with the account that owns the browser's connection as `user`. Linux cannot reliably tell which program opened a connection.
+- **A program that refuses the certificate.** Its connection fails, and nothing is tunneled for it afterwards, because without the program's identity a bypass would cover every program the account runs.
+- **Other browsers.** Firefox and any browser other than the one chosen keep their own proxy settings, connect directly and are not recorded.
+- **Turn it off.** `sudo beacon endpoint proxy disable --system` removes Beacon's policy file and the service. Uninstalling the package does the same.
 
 ## Change the apps
 
