@@ -85,7 +85,7 @@ func TestRenderE2BSetupInstallsHooksForEveryAccount(t *testing.T) {
 		`tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /opt/beacon/bin beacon-hooks`,
 		"chmod 1777 /tmp/beacon",
 		"chmod 0755 /opt/beacon/bin /opt/beacon/bin/beacon-hooks",
-		"echo 'd /tmp/beacon 1777 root root -' > /etc/tmpfiles.d/beacon.conf\n",
+		"mkdir -p \"$(dirname /etc/tmpfiles.d/beacon.conf)\"\necho 'd /tmp/beacon 1777 root root -' > /etc/tmpfiles.d/beacon.conf\n",
 		"umask 022",
 		"cat > " + e2bHooksDropIn + " <<'" + cloudHooksDelimiter + "'",
 	} {

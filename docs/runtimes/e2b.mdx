@@ -490,7 +490,7 @@ If the log exists but no `shuttle-state.json`, nothing was uploaded:
   prints them with the keys cut short:
 
   ```bash
-  e2b sandbox exec <sandbox-id> -- sh -c 'env | grep -E "^(BEACON_|AWS_|E2B_SANDBOX_ID)" | sed -E "s/^([A-Z0-9_]*(KEY|CREDENTIALS_B64)=.{5}).*/\1.../"'
+  e2b sandbox exec <sandbox-id> -- sh -c 'env | grep -E "^(BEACON_|AWS_|E2B_SANDBOX_ID)" | sed -E "s/^([A-Z0-9_]*(KEY|TOKEN|CREDENTIALS_B64)=.{5}).*/\1.../"'
   ```
 
   With neither `BEACON_RUN_ID` nor `E2B_SANDBOX_ID` set, Beacon uploads nothing.

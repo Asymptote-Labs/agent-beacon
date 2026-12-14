@@ -92,6 +92,7 @@ func renderE2BSetup(version string) (string, error) {
 # each uploaded.`,
 		`install curl and ca-certificates in the template before this step`,
 		e2bBinDir, `# E2B empties /tmp when it boots the built template; systemd-tmpfiles makes /tmp/beacon again.
+mkdir -p "$(dirname `+e2bTmpfiles+`)"
 echo 'd /tmp/beacon 1777 root root -' > `+e2bTmpfiles+`
 `, e2bHooksDropIn, renderE2BHooks(e2bBinDir+"/beacon-hooks", "/tmp/beacon/runtime.jsonl"))
 }
