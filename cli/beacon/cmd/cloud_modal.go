@@ -85,5 +85,5 @@ func renderModalSetup(version string) (string, error) {
 # share one log and run id, so a session that starts while another runs loses the earlier one's
 # events. Sessions one after another are each uploaded.`,
 		`add .apt_install("curl", "ca-certificates") before this step`,
-		modalHooksDropIn, renderModalHooks("/tmp/beacon/bin/beacon-hooks", "/tmp/beacon/runtime.jsonl"))
+		cloudSandboxDir+"/bin", "", modalHooksDropIn, renderModalHooks("/tmp/beacon/bin/beacon-hooks", "/tmp/beacon/runtime.jsonl"))
 }
