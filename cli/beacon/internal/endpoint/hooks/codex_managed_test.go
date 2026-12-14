@@ -98,8 +98,12 @@ func TestInstallCodexManagedWritesTheSystemHooksFile(t *testing.T) {
 	if !strings.Contains(string(data), `"note": "admin"`) {
 		t.Fatalf("administrator's setting was dropped:\n%s", data)
 	}
-	if info, err := os.Stat(binaryPath); err != nil || info.Mode().Perm()&0o555 != 0o555 {
-		t.Fatalf("hooks binary = %v, %v; want it executable by every account", info, err)
+	info, err := os.Stat(binaryPath)
+	if err != nil {
+		t.Fatalf("hooks binary: %v", err)
+	}
+	if testenv.HasPOSIXFileModes() && info.Mode().Perm()&0o555 != 0o555 {
+		t.Fatalf("hooks binary mode = %v; want it executable by every account", info.Mode().Perm())
 	}
 
 	if status := CodexManagedHookStatus(); !status.Installed {
