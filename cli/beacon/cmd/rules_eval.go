@@ -29,8 +29,10 @@ line as the runtime log holds them, and prints for each expression in order:
 
 An event is named by its event.id, or line:<n> (1-based) when it has none. "event_kind"
 (prompt, tool_call or any) keeps the events a policy rule of that kind applies to; leave it
-out to evaluate every event. --live-visible keeps only the events today's enforcement hooks
-send to the edge. Evaluated counts the events an expression applied to: each of them
+out to evaluate every event. --live-visible evaluates what a live policy decides on: each
+prompt and tool call today's enforcement hooks act on, once however many records of it the
+file holds, as the decision saw it before the call ran (no result, output or exit code).
+Evaluated counts the events an expression applied to: each of them
 matched, failed with an error, or did not match. An error is never a match; errors lists
 the first 100 and error_count counts them all. An expression that does not compile, or has
 an unknown event_kind, is evaluated on no event and has one error with an empty event_id.
@@ -59,7 +61,7 @@ func runRulesEval(in io.Reader, out, errOut io.Writer) error {
 	if err := decodeRequest(in, &req, func() bool { return req.Expressions != nil }); err != nil {
 		return err
 	}
-	lib, err := policyexpr.Library(rulesExprOpts.rulesDir)
+	lib, err := exprLibrary(errOut)
 	if err != nil {
 		return err
 	}
@@ -118,5 +120,5 @@ func (l *eventLines) all() iter.Seq[policyexpr.Event] {
 
 func init() {
 	rulesEvalCmd.Flags().StringVar(&rulesExprOpts.events, "events", "", "JSONL file of Beacon events, one per line")
-	rulesEvalCmd.Flags().BoolVar(&rulesExprOpts.liveVisible, "live-visible", false, "Keep only events today's enforcement hooks send to the edge")
+	rulesEvalCmd.Flags().BoolVar(&rulesExprOpts.liveVisible, "live-visible", false, "Evaluate each prompt and tool call a live policy decides on, once, as the decision saw it")
 }

@@ -150,12 +150,11 @@ func toolCall(e *obs.Event, r EnforceRequest, platform string) string {
 	server, tool, isMCP := mcpParts(r)
 	if isMCP {
 		class = table.Of(toolclass.MCP, false)
-		// Cursor's beforeMCPExecution payload names the bare tool beside mcp_server_name, which the
-		// enforce hook composes into mcp__<server>__<tool> for the edge (beacon-enterprise
-		// docs/vendor-behavior.md, internal/enforce/harness.go NewToolCall); tool.name is the bare
-		// tool the telemetry hook records.
+		// Cursor names an MCP tool MCP:<tool> in the payloads its telemetry hooks record, and
+		// tool.name is that name, so a rule on it reads the same live and in history. Only the
+		// enforcement request also names the server.
 		if e.Harness.Name == obs.HarnessCursor && tool != "" {
-			name = tool
+			name = cursorMCPToolPrefix + tool
 		}
 	} else {
 		class = table.Classify(toolclass.Call{Name: name, Command: command != "", Path: path != "", Args: input})
@@ -210,25 +209,104 @@ func toolCall(e *obs.Event, r EnforceRequest, platform string) string {
 	return action
 }
 
-// mcpParts is enforce.py mcp_parts: the server and tool the client sent, else what an
-// mcp__<server>__<tool> name says; an mcp__ name makes the call MCP whatever tool_kind says.
+// cursorMCPToolPrefix is how Cursor names a tool reached over MCP: MCP:<tool>, with no server
+// (asymptoteobserve.SplitMCPToolName).
+const cursorMCPToolPrefix = "MCP:"
+
+// mcpParts is the server and tool of an MCP call: those the request names, else what the tool's
+// name says. A name in an MCP spelling (asymptoteobserve.IsMCPToolName) makes the call MCP
+// whatever tool_kind says.
 func mcpParts(r EnforceRequest) (server, tool string, ok bool) {
 	server, tool = strings.TrimSpace(r.MCPServer), strings.TrimSpace(r.MCPTool)
-	kind := strings.ToLower(strings.TrimSpace(r.ToolKind))
-	if rest, found := strings.CutPrefix(strings.TrimSpace(r.ToolName), "mcp__"); found {
-		namedServer, namedTool, _ := strings.Cut(rest, "__")
-		if server == "" {
-			server = namedServer
+	isMCP := strings.EqualFold(strings.TrimSpace(r.ToolKind), "mcp")
+	if name := strings.TrimSpace(r.ToolName); obs.IsMCPToolName(name) {
+		isMCP = true
+		if namedServer, namedTool, split := obs.SplitMCPToolName(name); split {
+			if server == "" {
+				server = namedServer
+			}
+			if tool == "" {
+				tool = namedTool
+			}
 		}
-		if tool == "" {
-			tool = namedTool
-		}
-		kind = "mcp"
 	}
-	if kind != "mcp" {
+	if !isMCP {
 		return "", "", false
 	}
 	return server, tool, true
+}
+
+// DecisionView is e as a live enforcement decision saw it: the Event FromEnforceRequest builds
+// from the request the enforcement hook sends for the hook input e was recorded from. A decision
+// is made before a call runs, on its name and arguments, so the view has nothing only a finished
+// call has (its result, output, exit code, duration), and a call's record before it ran and its
+// record after read alike. ok is false for an event that is neither a prompt nor a tool call.
+func DecisionView(e obs.Event) (obs.Event, bool) {
+	r, ok := requestOf(e)
+	if !ok {
+		return obs.Event{}, false
+	}
+	view, err := FromEnforceRequest(r)
+	if err != nil {
+		return obs.Event{}, false
+	}
+	view.Event.ID = e.Event.ID
+	return view, true
+}
+
+// requestOf is the request the enforcement hook would have sent for the hook input e was recorded
+// from. The call's arguments are its own where the record kept them (the hooks keep an MCP call's);
+// otherwise its command line and file path, which the hooks read from the arguments, stand in.
+func requestOf(e obs.Event) (EnforceRequest, bool) {
+	r := EnforceRequest{
+		Harness:    e.Harness.Name,
+		Repository: e.Repository,
+		Branch:     e.Branch,
+		Origin:     string(e.Origin),
+	}
+	if e.Endpoint.Hostname != "" || e.User.Name != "" {
+		r.Subject = &Subject{Hostname: e.Endpoint.Hostname, UserName: e.User.Name}
+	}
+	if e.Session != nil {
+		r.SessionID, r.Cwd = e.Session.ID, e.Session.WorkingDirectory
+	}
+	switch KindOf(e) {
+	case KindPrompt:
+		r.Phase = PhasePrompt
+		if e.Prompt != nil {
+			r.Prompt = e.Prompt.Text
+		}
+	case KindToolCall:
+		r.Phase = PhaseTool
+		var call *obs.GenAIToolCallInfo
+		if e.GenAI != nil && e.GenAI.Tool != nil {
+			r.ToolName, call = e.GenAI.Tool.Name, e.GenAI.Tool.Call
+		}
+		if e.Tool != nil && e.Tool.Name != "" {
+			r.ToolName = e.Tool.Name
+		}
+		if call != nil {
+			r.ToolInput, r.ToolUseID = call.Arguments, call.ID
+		}
+		if toolInput(r.ToolInput) == nil {
+			input := map[string]interface{}{}
+			if e.Command != nil && e.Command.Command != "" {
+				input["command"] = e.Command.Command
+			}
+			if e.File != nil && e.File.Path != "" {
+				input["file_path"] = e.File.Path
+			}
+			if len(input) > 0 {
+				r.ToolInput = input
+			}
+		}
+		if e.MCP != nil && (e.MCP.Server != "" || e.MCP.Tool != "") {
+			r.ToolKind, r.MCPServer, r.MCPTool = "mcp", e.MCP.Server, e.MCP.Tool
+		}
+	default:
+		return EnforceRequest{}, false
+	}
+	return r, true
 }
 
 // toolInput is the call's arguments as an object: Cursor's hooks send them as a JSON string.

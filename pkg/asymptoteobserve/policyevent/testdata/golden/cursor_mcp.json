@@ -48,7 +48,7 @@
       "working_directory": "/work/repo"
     },
     "tool": {
-      "name": "echo"
+      "name": "MCP:echo"
     },
     "mcp": {
       "server": "probe",

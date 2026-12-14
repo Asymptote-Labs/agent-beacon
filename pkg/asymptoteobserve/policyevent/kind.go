@@ -72,11 +72,15 @@ func KindOfAction(action string) Kind {
 	return ""
 }
 
-// gatewayResult reports a gateway's record of a tool result carried back to the model: file.read
-// or mcp.tool_invoked with gen_ai.tool.call.result and without the call's target (SPEC.md
-// "Requested and executed actions").
+// gatewayResult reports a record, read off the traffic between a runtime and its model (a gateway
+// or proxy), of a tool result carried back to the model: file.read or mcp.tool_invoked without the
+// call's target (SPEC.md "Requested and executed actions"). The missing target is what tells it
+// from the call. Its result text is not: metadata-only forwarding drops that (StripToMetadata),
+// and the record is still a result.
 func gatewayResult(e obs.Event, action string) bool {
-	if e.GenAI == nil || e.GenAI.Tool == nil || e.GenAI.Tool.Call == nil || e.GenAI.Tool.Call.Result == nil {
+	switch strings.TrimSpace(e.Harness.CollectionMethod) {
+	case obs.CollectionMethodGateway, obs.CollectionMethodProxy:
+	default:
 		return false
 	}
 	switch action {

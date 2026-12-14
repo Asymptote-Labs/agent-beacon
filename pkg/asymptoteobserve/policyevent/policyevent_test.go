@@ -74,6 +74,15 @@ func TestGoldenPairs(t *testing.T) {
 			if v := LiveVisible(want); v != g.LiveVisible {
 				t.Errorf("LiveVisible = %v, want %v", v, g.LiveVisible)
 			}
+			// The decision's view of the event a decision built is that event: requestOf reads
+			// back what FromEnforceRequest wrote.
+			view, ok := DecisionView(want)
+			if !ok {
+				t.Fatal("DecisionView: not a prompt or tool call")
+			}
+			if viewJSON, _ := json.Marshal(view); !bytes.Equal(viewJSON, wantJSON) {
+				t.Errorf("DecisionView:\n got %s\nwant %s", viewJSON, wantJSON)
+			}
 		})
 	}
 }
@@ -127,6 +136,53 @@ func TestKindOfTellsCallsFromResults(t *testing.T) {
 	read.GenAI = result.GenAI
 	if got := KindOf(read); got != "" {
 		t.Errorf("gateway read result: KindOf = %q", got)
+	}
+
+	// Metadata-only forwarding drops the result text; the record is still a result, not a call.
+	stripped := event("claude_code", obs.CollectionMethodGateway, "mcp.tool_invoked")
+	stripped.GenAI = &obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Name: "query", Call: &obs.GenAIToolCallInfo{Result: "rows"}}}
+	obs.StripToMetadata(&stripped, nil)
+	if got := KindOf(stripped); got != "" {
+		t.Errorf("metadata-only gateway MCP result: KindOf = %q", got)
+	}
+	strippedRead := event("claude_code", obs.CollectionMethodGateway, "file.read")
+	if got := KindOf(strippedRead); got != "" {
+		t.Errorf("metadata-only gateway read result: KindOf = %q", got)
+	}
+	// A hook's call keeps its kind without a target.
+	if got := KindOf(event("claude_code", obs.CollectionMethodHook, "file.read")); got != KindToolCall {
+		t.Errorf("hook read without a path: KindOf = %q", got)
+	}
+}
+
+// Cursor's telemetry hooks record an MCP call as MCP:<tool> with only mcp.tool, as its postToolUse
+// payload names no server (cli/beacon-hooks TestRunPostToolEmitsCursorMCPGenAIFields), and Cursor's
+// beforeMCPExecution enforcement hook acts on every such call.
+func TestLiveVisibleCursorMCPWithoutServer(t *testing.T) {
+	var e obs.Event
+	if err := json.Unmarshal([]byte(`{
+		"event": {"action": "mcp.tool_invoked"},
+		"harness": {"name": "cursor", "collection_method": "hook"},
+		"session": {"id": "conv-mcp", "working_directory": "/repo"},
+		"tool": {"name": "MCP:get_organizations"},
+		"mcp": {"tool": "get_organizations", "method": {"name": "tools/call"}},
+		"gen_ai": {"operation": {"name": "execute_tool"}, "tool": {"name": "get_organizations",
+			"call": {"arguments": {"jsonrpc_request_id": "req-1"}, "result": {"organizations": ["meulo"]}}}}
+	}`), &e); err != nil {
+		t.Fatal(err)
+	}
+	if !LiveVisible(e) {
+		t.Fatal("Cursor MCP call without a server: LiveVisible = false")
+	}
+	view, ok := DecisionView(e)
+	if !ok {
+		t.Fatal("DecisionView: not a tool call")
+	}
+	if view.Tool == nil || view.Tool.Name != "MCP:get_organizations" || view.MCP == nil || view.MCP.Tool != "get_organizations" {
+		t.Errorf("view names the call %+v %+v, want Cursor's MCP:get_organizations", view.Tool, view.MCP)
+	}
+	if view.GenAI == nil || view.GenAI.Tool == nil || view.GenAI.Tool.Call == nil || view.GenAI.Tool.Call.Result != nil {
+		t.Errorf("view keeps the result, which a decision before the call never sees: %+v", view.GenAI)
 	}
 }
 

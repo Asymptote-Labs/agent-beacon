@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policyexpr"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
@@ -45,11 +46,11 @@ Exits non-zero only when the input or the pack's definitions cannot be read.`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runRulesCheck(cmd.InOrStdin(), cmd.OutOrStdout())
+		return runRulesCheck(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 	},
 }
 
-func runRulesCheck(in io.Reader, out io.Writer) error {
+func runRulesCheck(in io.Reader, out, errOut io.Writer) error {
 	if err := requireJSON(); err != nil {
 		return err
 	}
@@ -59,7 +60,7 @@ func runRulesCheck(in io.Reader, out io.Writer) error {
 	if err := decodeRequest(in, &req, func() bool { return req.Expressions != nil }); err != nil {
 		return err
 	}
-	lib, err := policyexpr.Library(rulesExprOpts.rulesDir)
+	lib, err := exprLibrary(errOut)
 	if err != nil {
 		return err
 	}
@@ -81,7 +82,7 @@ those built in with the baseline, or with --rules DIR those of the pack under DI
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runRulesReference(cmd.OutOrStdout())
+		return runRulesReference(cmd.OutOrStdout(), cmd.ErrOrStderr())
 	},
 }
 
@@ -97,11 +98,11 @@ type referencePredicate struct {
 	Catalog     string `json:"catalog"`
 }
 
-func runRulesReference(out io.Writer) error {
+func runRulesReference(out, errOut io.Writer) error {
 	if err := requireJSON(); err != nil {
 		return err
 	}
-	lib, err := policyexpr.Library(rulesExprOpts.rulesDir)
+	lib, err := exprLibrary(errOut)
 	if err != nil {
 		return err
 	}
@@ -117,6 +118,17 @@ func runRulesReference(out io.Writer) error {
 		ref.Predicates = append(ref.Predicates, referencePredicate{Name: p.Name, Signature: p.Signature, Description: p.Description, Catalog: p.Catalog})
 	}
 	return writeJSON(out, ref)
+}
+
+// exprLibrary is the definitions of --rules, or the baseline's, warning on errOut of each
+// definitions file set aside for a newer spec, as a scan of the pack does.
+func exprLibrary(errOut io.Writer) (*threatrules.Library, error) {
+	lib, skipped, err := policyexpr.Library(rulesExprOpts.rulesDir)
+	if err != nil {
+		return nil, err
+	}
+	detect.WarnSkipped(errOut, skipped, nil)
+	return lib, nil
 }
 
 // requireJSON refuses to run without --json, the only output these commands have.

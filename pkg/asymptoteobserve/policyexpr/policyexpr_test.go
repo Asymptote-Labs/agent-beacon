@@ -13,7 +13,7 @@ import (
 
 func baseline(t *testing.T) *threatrules.Library {
 	t.Helper()
-	lib, err := Library("")
+	lib, _, err := Library("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,13 +120,40 @@ func TestLibraryFromRulesDirReplacesBaseline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "broken.rule.yaml"), []byte("id: [\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := Library(dir)
-	if err != nil {
-		t.Fatal(err)
+	lib, skipped, err := Library(dir)
+	if err != nil || len(skipped) != 0 {
+		t.Fatal(err, skipped)
 	}
 	results := Check(lib, []Expr{{ID: "own", Expr: "secret_path(e)"}, {ID: "baseline", Expr: "credential_file_read(e)"}})
 	if !results[0].OK || results[1].OK {
 		t.Fatalf("want the pack's predicate and not the baseline's: %+v", results)
+	}
+}
+
+// A definitions file for a newer spec is set aside, as a scan sets it aside: the rest of the pack
+// loads, and only an expression that calls its predicates fails, naming the spec it needs.
+func TestLibraryFromRulesDirSetsAsideNewerDefinitions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "policytest.predicates.yaml"), []byte(packPredicates), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newer := strings.Replace(strings.Replace(packPredicates, "library: policytest", "spec: threat-rules/v99.0\nlibrary: future", 1), "secret_path", "future_path", -1)
+	if err := os.WriteFile(filepath.Join(dir, "future.predicates.yaml"), []byte(newer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lib, skipped, err := Library(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skipped) != 1 || !strings.HasPrefix(skipped[0].Path, dir) {
+		t.Fatalf("skipped = %+v, want the newer file under %s", skipped, dir)
+	}
+	results := Check(lib, []Expr{{ID: "own", Expr: "secret_path(e)"}, {ID: "future", Expr: "future_path(e)"}})
+	if !results[0].OK {
+		t.Errorf("the rest of the pack: %+v", results[0].Error)
+	}
+	if results[1].OK || !strings.Contains(results[1].Error.Message, "threat-rules/v99.0") {
+		t.Errorf("calling a set-aside predicate: %+v", results[1].Error)
 	}
 }
 
@@ -204,6 +231,48 @@ func TestEvalLiveVisible(t *testing.T) {
 	}
 	if r := Eval(nil, exprs, stream, EvalOptions{})[0]; r.Evaluated != 3 {
 		t.Errorf("all: %+v", r)
+	}
+}
+
+// A hook writes an MCP call before it runs and again, with its result, when it finishes; one live
+// decision covered both, before the call ran.
+func TestEvalLiveVisibleDecidesEachCallOnce(t *testing.T) {
+	call := func(e *asymptoteobserve.Event) {
+		e.Harness = asymptoteobserve.HarnessInfo{Name: asymptoteobserve.HarnessClaudeCode, CollectionMethod: asymptoteobserve.CollectionMethodHook}
+		e.Session = &asymptoteobserve.SessionInfo{ID: "s1"}
+		e.Tool = &asymptoteobserve.ToolInfo{Name: "mcp__db__query"}
+		e.MCP = &asymptoteobserve.MCPInfo{Server: "db", Tool: "query"}
+		e.GenAI = &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Name: "query", Call: &asymptoteobserve.GenAIToolCallInfo{
+			ID: "toolu_1", Arguments: map[string]interface{}{"sql": "select 1"},
+		}}}
+	}
+	before := ev("before", "tool.invoked", call)
+	after := ev("after", "mcp.tool_invoked", func(e *asymptoteobserve.Event) {
+		call(e)
+		e.GenAI.Tool.Call.Result = map[string]interface{}{"rows": 1}
+		e.GenAI.Tool.Call.ResultText = `{"rows":1}`
+	})
+	if a, b := asymptoteobserve.LineAction(before.Event), asymptoteobserve.LineAction(after.Event); !a.Valid() || !b.Valid() || a.ID != b.ID {
+		t.Fatalf("the two records name one action: %+v %+v", a, b)
+	}
+	exprs := []EvalExpr{
+		{ID: "server", Expr: `e.mcp.server == "db"`, EventKind: "tool_call"},
+		{ID: "action", Expr: `e.event.action == "mcp.tool_invoked"`, EventKind: "tool_call"},
+		{ID: "result", Expr: `e.gen_ai.tool.call.result_text != ""`, EventKind: "tool_call"},
+	}
+	results := Eval(nil, exprs, events(before, after), EvalOptions{LiveVisible: true})
+	if r := results[0]; r.Evaluated != 1 || !slices.Equal(r.Matched, []string{"before"}) {
+		t.Errorf("server: %+v", r)
+	}
+	if r := results[1]; !slices.Equal(r.Matched, []string{"before"}) {
+		t.Errorf("action (the decision's, whichever record): %+v", r)
+	}
+	if r := results[2]; len(r.Matched) != 0 || r.ErrorCount != 0 {
+		t.Errorf("result (never seen before the call ran): %+v", r)
+	}
+	// Without --live-visible every record is evaluated as written.
+	if r := Eval(nil, exprs[:1], events(before, after), EvalOptions{})[0]; r.Evaluated != 2 {
+		t.Errorf("all records: %+v", r)
 	}
 }
 

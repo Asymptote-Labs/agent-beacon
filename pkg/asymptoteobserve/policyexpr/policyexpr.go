@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"iter"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -20,17 +21,22 @@ import (
 // Library returns the definitions expressions compile against: those of the pack under
 // rulesDir, or, when it is "", those embedded with the baseline. Only a pack's definitions are
 // read from rulesDir; its rules are not loaded.
-func Library(rulesDir string) (*threatrules.Library, error) {
+//
+// A definitions file that declares a spec newer than this engine's is set aside and returned in
+// skipped, as a scan of the pack sets it aside: the rest of the pack still loads, and only an
+// expression that calls one of its predicates fails, saying which spec it needs.
+func Library(rulesDir string) (lib *threatrules.Library, skipped []threatrules.SkippedRule, err error) {
 	if rulesDir == "" {
-		return rulestore.BaselineDefinitions()
+		lib, err := rulestore.BaselineDefinitions()
+		return lib, nil, err
 	}
 	return definitionsOf(os.DirFS(rulesDir), rulesDir)
 }
 
-func definitionsOf(fsys fs.FS, root string) (*threatrules.Library, error) {
+func definitionsOf(fsys fs.FS, root string) (*threatrules.Library, []threatrules.SkippedRule, error) {
 	files, err := threatrules.ReadPackFS(fsys)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", root, err)
+		return nil, nil, fmt.Errorf("read %s: %w", root, err)
 	}
 	var definitions []threatrules.DefinitionFile
 	for _, f := range files {
@@ -40,12 +46,12 @@ func definitionsOf(fsys fs.FS, root string) (*threatrules.Library, error) {
 	}
 	lib, skipped, err := threatrules.NewLibrary(definitions)
 	if err != nil {
-		return nil, fmt.Errorf("%s: definitions: %w", root, err)
+		return nil, nil, fmt.Errorf("%s: definitions: %w", root, err)
 	}
-	if len(skipped) > 0 {
-		return nil, fmt.Errorf("%s: %s", root, skipped[0])
+	for i := range skipped {
+		skipped[i].Path = filepath.Join(root, skipped[i].Path)
 	}
-	return lib, nil
+	return lib, skipped, nil
 }
 
 // Expr is one expression to check.
@@ -147,8 +153,9 @@ type Event struct {
 
 // EvalOptions are what Eval keeps of the stream besides each expression's event_kind.
 type EvalOptions struct {
-	// LiveVisible keeps only the events today's enforcement hooks send to the edge
-	// (policyevent.LiveVisible).
+	// LiveVisible evaluates what a live policy decides on: each prompt and tool call today's
+	// enforcement hooks act on (policyevent.LiveVisible), once, however many records of it the
+	// stream holds, and as the decision saw it (policyevent.DecisionView), before the call ran.
 	LiveVisible bool
 }
 
@@ -204,9 +211,26 @@ func Eval(lib *threatrules.Library, exprs []EvalExpr, events iter.Seq[Event], op
 	set := threatrules.NewMatchSet(compiled)
 	applies := make([]bool, len(compiled))
 	ask := func(j int) bool { return applies[j] }
+	// decided are the actions (asymptoteobserve.LineAction) a live decision was already counted
+	// for: a hook writes a call before it runs and again when it finishes, and one decision
+	// covered both.
+	decided := map[string]bool{}
 	for ev := range events {
-		if opts.LiveVisible && !policyevent.LiveVisible(ev.Event) {
-			continue
+		if opts.LiveVisible {
+			if !policyevent.LiveVisible(ev.Event) {
+				continue
+			}
+			if a := asymptoteobserve.LineAction(ev.Event); a.Valid() {
+				if decided[a.ID] {
+					continue
+				}
+				decided[a.ID] = true
+			}
+			view, ok := policyevent.DecisionView(ev.Event)
+			if !ok {
+				continue
+			}
+			ev.Event = view
 		}
 		wanted := false
 		for j, i := range at {

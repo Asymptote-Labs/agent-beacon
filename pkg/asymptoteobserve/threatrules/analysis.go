@@ -52,8 +52,13 @@ func (e *MatchError) Error() string { return e.Err.Error() }
 func (e *MatchError) Unwrap() error { return e.Err }
 
 // AnalyzeMatch compiles expr as CompileMatch does, against the library's definitions, and tells
-// what the engine knows of it. Its error is a *MatchError.
+// what the engine knows of it. Its error is a *MatchError. An expression that calls a predicate
+// the library set aside for a newer spec fails with an *UnsupportedSpecError naming the spec, as
+// a rule that calls one is set aside.
 func (l *Library) AnalyzeMatch(expr string) (*MatchAnalysis, error) {
+	if _, err := l.uses("", expr); err != nil {
+		return nil, &MatchError{Err: err}
+	}
 	m, err := compileMatcher(l, expr)
 	if err != nil {
 		return nil, l.matchError(expr, err)

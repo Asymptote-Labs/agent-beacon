@@ -24,7 +24,7 @@ func TestRulesCheckJSON(t *testing.T) {
 	setRulesExprOpts(t, "", false)
 	var out bytes.Buffer
 	in := `{"expressions":[{"id":"r1","expr":"credential_file_read(e)"},{"id":"r2","expr":"e.fil.path == \"x\""}]}`
-	if err := runRulesCheck(strings.NewReader(in), &out); err != nil {
+	if err := runRulesCheck(strings.NewReader(in), &out, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	var results []policyexpr.CheckResult
@@ -41,16 +41,16 @@ func TestRulesCheckRejectsMalformedInput(t *testing.T) {
 	setRulesExprOpts(t, "", false)
 	for _, in := range []string{``, `not json`, `{"expressions":[`, `{}`, `{"expressions":[]} {}`, `{"expressions":"e"}`} {
 		var out bytes.Buffer
-		if err := runRulesCheck(strings.NewReader(in), &out); err == nil {
+		if err := runRulesCheck(strings.NewReader(in), &out, &bytes.Buffer{}); err == nil {
 			t.Errorf("%q: want an error, got %s", in, out.String())
 		}
 	}
 	var out bytes.Buffer
-	if err := runRulesCheck(strings.NewReader(`{"expressions":[]}`), &out); err != nil || strings.TrimSpace(out.String()) != "[]" {
+	if err := runRulesCheck(strings.NewReader(`{"expressions":[]}`), &out, &bytes.Buffer{}); err != nil || strings.TrimSpace(out.String()) != "[]" {
 		t.Errorf("no expressions: %v %q", err, out.String())
 	}
 	rulesExprOpts.json = false
-	if err := runRulesCheck(strings.NewReader(`{"expressions":[]}`), &out); err == nil {
+	if err := runRulesCheck(strings.NewReader(`{"expressions":[]}`), &out, &bytes.Buffer{}); err == nil {
 		t.Error("want --json required")
 	}
 }
@@ -149,7 +149,7 @@ func TestRulesExprCommandsUseThePackUnderRules(t *testing.T) {
 	in := `{"expressions":[{"id":"own","expr":"secret_path(e)"},{"id":"baseline","expr":"credential_file_read(e)"}]}`
 
 	var out bytes.Buffer
-	if err := runRulesCheck(strings.NewReader(in), &out); err != nil {
+	if err := runRulesCheck(strings.NewReader(in), &out, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	var checked []policyexpr.CheckResult
@@ -165,7 +165,7 @@ func TestRulesExprCommandsUseThePackUnderRules(t *testing.T) {
 		t.Fatalf("eval: %v %s", err, out.String())
 	}
 	out.Reset()
-	if err := runRulesReference(&out); err != nil {
+	if err := runRulesReference(&out, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	var ref struct {
@@ -179,7 +179,7 @@ func TestRulesExprCommandsUseThePackUnderRules(t *testing.T) {
 func TestRulesReferenceJSON(t *testing.T) {
 	setRulesExprOpts(t, "", false)
 	var out bytes.Buffer
-	if err := runRulesReference(&out); err != nil {
+	if err := runRulesReference(&out, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	var ref struct {

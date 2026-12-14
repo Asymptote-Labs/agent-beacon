@@ -1,8 +1,6 @@
 package policyevent
 
 import (
-	"strings"
-
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -34,16 +32,18 @@ type liveHook struct {
 	tools func(obs.Event) bool
 }
 
-// mcpTool is the `^mcp__` matcher: a call to an MCP tool, named mcp__<server>__<tool> by the
-// runtime, which the hook adapters record as mcp.server and mcp.tool.
+// mcpTool is the tool hook's matcher: a call to a tool reached over MCP. The telemetry hooks
+// record one with an mcp block naming the tool, and the server where the runtime's name says it
+// (Cursor's MCP:<tool> names none), under the runtime's own name, which IsMCPToolName reads in
+// every spelling.
 func mcpTool(e obs.Event) bool {
-	if e.MCP != nil && e.MCP.Server != "" && e.MCP.Tool != "" {
+	if e.MCP != nil && (e.MCP.Server != "" || e.MCP.Tool != "") {
 		return true
 	}
-	if e.Tool != nil && strings.HasPrefix(e.Tool.Name, "mcp__") {
+	if e.Tool != nil && obs.IsMCPToolName(e.Tool.Name) {
 		return true
 	}
-	return e.GenAI != nil && e.GenAI.Tool != nil && strings.HasPrefix(e.GenAI.Tool.Name, "mcp__")
+	return e.GenAI != nil && e.GenAI.Tool != nil && obs.IsMCPToolName(e.GenAI.Tool.Name)
 }
 
 // LiveVisible reports whether today's enforcement hooks would have sent e to the edge's
