@@ -1,0 +1,163 @@
+---
+title: "Codex hooks on system installs"
+description: "Install Beacon fleet-wide on macOS, Linux and Windows so Codex runs Beacon's hooks for every account without asking anyone to review them."
+---
+
+Codex asks each person to review every hook in their own `~/.codex/hooks.json` and skips it until they do. On a fleet that prompt usually goes unanswered, so Beacon's Codex hooks never run. Codex's own OpenTelemetry export still reports prompts, tool calls and token usage, but two things are missing:
+
+- **The OS account** behind each session, which Codex's `SessionStart` hook supplies and its spans do not carry.
+- **The assistant's replies** (`agent.message`), which only Codex's `Stop` hook carries.
+
+A system install of Beacon 1.4.3 or later writes those two hooks into Codex's own system hooks file instead. Codex treats hooks there as **managed**: it runs them for every account on the machine with no review prompt, and a person cannot turn them off. This guide covers rolling that out on macOS, Linux and Windows, checking that it worked, and what to do when it did not.
+
+## What a system install writes
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| Codex's managed hooks file | `/etc/codex/hooks.json` | `/etc/codex/hooks.json` | `%ProgramData%\OpenAI\Codex\hooks.json` |
+| Hooks binary the entries run | `/Library/Application Support/Beacon/Endpoint/hooks/beacon-hooks` | `/etc/beacon/endpoint/hooks/beacon-hooks` | `%ProgramData%\Beacon\Endpoint\hooks\beacon-hooks.exe` |
+| Who may change them | root | root | SYSTEM and Administrators |
+
+Every package does this by default: the macOS `.pkg`, the Linux `.deb` and `.rpm`, and the Windows MSI, as does `beacon endpoint install --system` and `repair --system`. Beacon edits only its own two entries in the file. Hooks an administrator already put there are kept.
+
+Codex runs a hook from the managed file and from a person's own `~/.codex/hooks.json`, and dedupes neither. So the install also takes Beacon's entries out of people's own files, as described in [Per-person copies](#per-person-copies) below.
+
+See [Codex CLI: managed hooks](/runtimes/codex-cli#managed-hooks) for the full behavior.
+
+## Recommended fleet settings
+
+Set these wherever your management tool sets Beacon's install settings. Each one is read on every install and upgrade.
+
+| Setting | Value | Why |
+|---|---|---|
+| `BEACON_CODEX_HOOKS` | leave unset, or `managed` | Managed hooks are the default. Set `user` only to keep per-person hooks, which bring the review prompt back. |
+| `BEACON_LOG_ACCESS` | `restricted` | Only the collector writes the system log, and only administrators and the `beacon-log` group can read it. A first package install is already restricted, but an upgrade keeps whatever mode the machine had, so set it explicitly to bring older endpoints along. See [Restricted log access](/security/restricted-log-access). |
+| `BEACON_ENDPOINT_HARNESSES` | `claude,codex` (the default) | Codex must be in the list for its hooks to be installed. |
+
+## macOS (Jamf)
+
+Install the signed `.pkg` with a Jamf policy. Push the settings as a configuration profile for the preference domain `com.beacon.endpoint`, with keys named like the variables:
+
+```xml title="Configuration profile payload (com.beacon.endpoint)"
+<dict>
+  <key>PayloadType</key>
+  <string>com.beacon.endpoint</string>
+  <key>BEACON_LOG_ACCESS</key>
+  <string>restricted</string>
+  <key>BEACON_ENDPOINT_HARNESSES</key>
+  <string>claude,codex</string>
+</dict>
+```
+
+The package's install step writes `/etc/codex/hooks.json` as root, on a first install and on every upgrade, so a Mac upgraded from an earlier release picks the managed hooks up with the 1.4.3 package. To set them up on a Mac without reinstalling, run `sudo /opt/beacon/bin/beacon endpoint repair --system --harness claude,codex` from a policy. See [Jamf](/mdm/jamf) and [Beacon with Jamf and Microsoft Sentinel](/guides/jamf-sentinel-mdm) for the full rollout.
+
+## Linux (Salt and other configuration managers)
+
+Install the `.deb` or `.rpm`, from the [apt repository](/platforms/linux) or the release. The package reads its install settings from `/etc/default/beacon` (Debian and Ubuntu) or `/etc/sysconfig/beacon` (RHEL and Fedora). That file must be root-owned and writable by no one else, and it has to be in place before the package installs. A Salt state that writes the settings and then installs the package:
+
+```yaml title="beacon.sls"
+beacon-install-settings:
+  file.managed:
+    - name: /etc/default/beacon
+    - user: root
+    - group: root
+    - mode: '0644'
+    - contents: |
+        BEACON_LOG_ACCESS=restricted
+        BEACON_ENDPOINT_HARNESSES=claude,codex
+
+beacon:
+  pkg.installed:
+    - require:
+      - file: beacon-install-settings
+```
+
+This installs from the [apt repository](/platforms/linux), which must already be configured (a `pkgrepo.managed` state). On RHEL use `/etc/sysconfig/beacon`, and install from the release `.rpm` with `pkg.installed`'s `sources` option.
+
+The package runs `beacon endpoint install --system`, which writes `/etc/codex/hooks.json`. A configuration manager that runs the CLI itself instead of installing the package gets the same result from `beacon endpoint install --system`. Add `--log-access restricted`, because the CLI's own default is shared.
+
+## Windows (Intune, Configuration Manager, Workspace ONE)
+
+Install the MSI in the system context (`msiexec /i BeaconEndpointAgent-<version>-x64.msi /qn`). The MSI cannot take environment variables from a management tool. Set its install settings as string values under `HKLM\SOFTWARE\Policies\Beacon\Endpoint` before it runs, through a registry policy or a script:
+
+```powershell title="Install settings as policy values (elevated)"
+$key = 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
+New-Item -Path $key -Force | Out-Null
+Set-ItemProperty -Path $key -Name BEACON_LOG_ACCESS -Value restricted
+Set-ItemProperty -Path $key -Name BEACON_ENDPOINT_HARNESSES -Value 'claude,codex'
+```
+
+Before writing the hooks file, the install gives `%ProgramData%\OpenAI\Codex` the protected access list of Beacon's own system folder: SYSTEM and Administrators have full control, and Users may only read and run. Every account may create files under `%ProgramData%` by default, so without this any user could change a hook that Codex runs for everyone.
+
+The install refuses to write the file when `%ProgramData%\OpenAI` is owned by a non-administrator, or its access list lets one delete, rename or re-permission what is in it. That usually means a user created the folder before Beacon was installed. The error names both fixes. Run them elevated, then install or repair again:
+
+```powershell title="Give %ProgramData%\OpenAI back to Administrators (elevated)"
+takeown /a /f "$env:ProgramData\OpenAI"
+icacls "$env:ProgramData\OpenAI" /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
+```
+
+Codex runs a Windows hook through PowerShell, so the hook commands start with PowerShell's call operator (`& 'C:\...\beacon-hooks.exe' ...`). Releases before 1.4.3 wrote a form PowerShell never started, so Codex sessions on Windows had no account and no replies until this release. See [Beacon with Microsoft Configuration Manager](/guides/configmgr-windows-mdm) and [Beacon with Workspace ONE and Microsoft Sentinel](/guides/workspace-one-sentinel-mdm) for the full rollouts. Their per-user "agent tools" step still applies: it points each person's Codex at the collector and removes their own copy of the hooks.
+
+## Per-person copies
+
+A machine that ran an earlier release has Beacon's hooks in each configured person's `~/.codex/hooks.json`. Codex would run that copy beside the managed one, so the install removes it:
+
+- **macOS and Linux:** the install removes the copy from every local account whose `~/.codex/hooks.json` writes to the system log, running as that account, whether or not it is logged in. A copy under a `CODEX_HOME` other than `~/.codex` is not found that way; remove it with `sudo beacon endpoint user-config repair-installed --system --account <name>`.
+- **Windows:** the MSI removes the copy of the account signed in at the console. Another account's copy goes the next time `beacon endpoint user-config repair-installed --system` runs while it is signed in, which the per-user step of the Configuration Manager and Workspace ONE guides does at every sign-in. Until then, Codex may ask that account to review the old copy once. That copy was in the form PowerShell does not run, so it never recorded anything.
+
+Wherever an old copy remains, Beacon's hook sees the managed one and records nothing from it, so no session is recorded twice.
+
+A person who runs their own user-mode endpoint (`beacon endpoint install --user`) on the same machine keeps their own Codex hooks, which write to their own log.
+
+## Check that it worked
+
+On one machine, after the install:
+
+<Tabs>
+  <Tab title="macOS and Linux">
+    ```bash
+    cat /etc/codex/hooks.json
+    beacon endpoint hooks status --system --harness codex
+    sudo grep -c '"action":"agent.message"' /var/log/beacon-agent/runtime.jsonl
+    ```
+  </Tab>
+  <Tab title="Windows (elevated)">
+    ```powershell
+    Get-Content "$env:ProgramData\OpenAI\Codex\hooks.json"
+    & "$env:ProgramFiles\Beacon\bin\beacon.exe" endpoint hooks status --system --harness codex
+    Select-String -Path "$env:ProgramData\Beacon\Endpoint\logs\runtime.jsonl" -Pattern '"action":"agent.message"' | Measure-Object
+    ```
+  </Tab>
+</Tabs>
+
+1. The hooks file has a `SessionStart` entry running `codex-session-context` and a `Stop` entry running `codex-assistant-response`, both with `--platform codex`.
+2. `hooks status --system` names the managed file.
+3. Open Codex as an ordinary user and start a new session. There is no "hook needs review" screen.
+4. Ask Codex something. One `agent.message` with `harness.name` `codex_cli` arrives per reply, in the local log and in your SIEM.
+
+A session that was already open when Beacon was installed keeps the hooks it started with, so quit Codex completely and start a new session before checking.
+
+## Opting out
+
+To keep per-person hooks, set `BEACON_CODEX_HOOKS=user` (or install with `--codex-hooks user`). The next install or repair takes Beacon's entries out of the managed file, and each person's own copy is written again. Codex then asks each person to review those hooks before it runs them. Repair and upgrades keep the setting.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Codex still shows a hook review screen">
+    The hook it names is in the person's own `~/.codex/hooks.json` (the screen says `Source: User config`). Run `beacon endpoint user-config repair-installed --system` (elevated) while that person is logged in, or with `--account <name>` on macOS and Linux. Check that the endpoint was not installed with `BEACON_CODEX_HOOKS=user`.
+  </Accordion>
+  <Accordion title="Prompts arrive but no agent.message">
+    Check that the managed file exists and `hooks status --system` reports it, and that the session was started after the install. Check that the hooks binary named in the file exists. On Windows, check that the endpoint runs 1.4.3 or later: earlier releases wrote hooks PowerShell does not run.
+  </Accordion>
+  <Accordion title="Windows install: %ProgramData%\OpenAI is not safe to hold the hooks">
+    A non-administrator owns the folder or may replace what is in it. Run the `takeown` and `icacls` commands from [Windows](#windows-intune-configuration-manager-workspace-one) elevated, then repair: `beacon endpoint repair --system`.
+  </Accordion>
+  <Accordion title="Each session or reply is recorded twice">
+    Two copies are running for the same log. On releases before 1.4.3, a person's own copy beside the managed one could do this. Upgrade, then run `beacon endpoint user-config repair-installed --system` for the affected account.
+  </Accordion>
+</AccordionGroup>
+
+## Uninstalling
+
+Every system uninstall removes Beacon's entries from the managed file, including the one a Linux package removal runs, and deletes the file if nothing else is in it. A repair keeps them, and so does an upgrade.

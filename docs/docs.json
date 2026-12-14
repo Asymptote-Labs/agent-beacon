@@ -606,6 +606,7 @@
             "icon": "building-shield",
             "root": "mdm/index",
             "pages": [
+              "guides/codex-system-installs",
               {
                 "group": "Jamf",
                 "expanded": true,
