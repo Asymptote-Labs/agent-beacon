@@ -315,7 +315,9 @@ with Daytona() as daytona:
 - `user="agent"` runs commands as the account that has Claude Code. Without it
   a sandbox runs as the image's `USER`, which is root for this image, and Claude
   Code refuses `--dangerously-skip-permissions` as root.
-- `env` carries the upload settings from step 1. For Beacon Cloud, pass
+- `env` carries the upload settings from step 1. For S3, read
+  `beacon-daytona-s3.env` instead of `beacon-daytona-gcs.env`. For Beacon
+  Cloud, pass
   `{"BEACON_CLOUD_UPLOAD": "asymptote", "BEACON_CLOUD_INGEST_URL": "<ingest-url>"}`
   and add `"BEACON_CLOUD_DEVICE_KEY"` to `secrets`.
 - A sandbox is deleted 300 seconds after it starts unless your project sets
