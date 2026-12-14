@@ -1,0 +1,75 @@
+{
+  "description": "Cursor beforeSubmitPrompt.",
+  "request": {
+    "phase": "prompt",
+    "session_id": "sess-1",
+    "harness": "cursor",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "prompt": "refactor the auth module",
+    "dry_run": true
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "prompt.submitted",
+      "category": "prompt"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "cursor",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "prompt": {
+      "text": "refactor the auth module"
+    },
+    "content": {
+      "retention": "full",
+      "included": true,
+      "hash": "b20488524ce1969af61fc9f0b0d66e50bce370a32e8f84987dd311476575d882",
+      "bytes": 24
+    },
+    "gen_ai": {
+      "input": {
+        "messages": [
+          {
+            "parts": [
+              {
+                "content": "refactor the auth module",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ]
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "prompt",
+  "live_visible": true
+}
