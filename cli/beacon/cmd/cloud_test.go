@@ -10,6 +10,24 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type renderedClaudeHooks struct {
+	Hooks map[string][]struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
+			Command string `json:"command"`
+		} `json:"hooks"`
+	} `json:"hooks"`
+}
+
+func decodeClaudeHooks(t *testing.T, text string) renderedClaudeHooks {
+	t.Helper()
+	var hooks renderedClaudeHooks
+	if err := json.Unmarshal([]byte(text), &hooks); err != nil {
+		t.Fatalf("decode rendered hooks: %v\n%s", err, text)
+	}
+	return hooks
+}
+
 func TestRenderCursorCloudHooks(t *testing.T) {
 	got, err := endpointhooks.RenderCursorCloudHooks(endpointhooks.CursorCloudOptions{
 		BinaryPath: "/tmp/beacon/bin/beacon-hooks",
@@ -537,7 +555,7 @@ func TestS3UploadPolicyScopesToPrefix(t *testing.T) {
 func TestCloudPrintHooksRejectsLogPathOutsideSandbox(t *testing.T) {
 	prev := cloudOpts
 	t.Cleanup(func() { cloudOpts = prev })
-	for _, cmd := range []*cobra.Command{cloudClaudeWebPrintHooksCmd, cloudCursorPrintHooksCmd, cloudModalPrintHooksCmd} {
+	for _, cmd := range []*cobra.Command{cloudClaudeWebPrintHooksCmd, cloudCursorPrintHooksCmd, cloudModalPrintHooksCmd, cloudDaytonaPrintHooksCmd} {
 		cloudOpts.binaryPath = "/tmp/beacon/bin/beacon-hooks"
 		for _, logPath := range []string{"/workspace/.beacon/runtime.jsonl", "/tmp/beacon/../etc/runtime.jsonl", "/tmp/beacon"} {
 			cloudOpts.logPath = logPath
@@ -564,6 +582,9 @@ func TestCloudSetupRefusesVersionsThatAreNotReleaseTags(t *testing.T) {
 		}
 		if _, err := renderModalSetup(version); err == nil {
 			t.Errorf("renderModalSetup(%q) rendered a script", version)
+		}
+		if _, err := renderDaytonaSetup(version); err == nil {
+			t.Errorf("renderDaytonaSetup(%q) rendered a script", version)
 		}
 	}
 }
