@@ -24,23 +24,28 @@ import (
 // and dedupes neither.
 
 // ErrCodexManagedUnsupported is returned where Codex has no managed hooks file Beacon writes.
-var ErrCodexManagedUnsupported = errors.New("managed Codex hooks are installed on macOS and Linux only")
+var ErrCodexManagedUnsupported = errors.New("managed Codex hooks are not supported on this platform")
 
 // codexManagedHooksPath is Codex's system hooks file, and managedHookBinaryPath the root-owned hooks
 // binary its entries run. Tests point both into a temp directory (ReplaceCodexManagedForTests).
 var (
 	codexManagedHooksPath = hookcmd.CodexManagedHooksPath
 	managedHookBinaryPath = func() (string, error) { return endpointHookBinaryPath(false) }
+	secureManagedCodex    = secureManagedCodexPaths
 )
 
 // ReplaceCodexManagedForTests points the managed Codex hooks file and binary at hooksPath and
 // binaryPath until the returned function runs. An empty hooksPath turns managed hooks off, which is
 // what a test that does not exercise them wants, so the machine's own /etc/codex cannot change it.
 func ReplaceCodexManagedForTests(hooksPath, binaryPath string) (restore func()) {
-	prevHooks, prevBinary := codexManagedHooksPath, managedHookBinaryPath
+	prevHooks, prevBinary, prevSecure := codexManagedHooksPath, managedHookBinaryPath, secureManagedCodex
 	codexManagedHooksPath = func() string { return hooksPath }
 	managedHookBinaryPath = func() (string, error) { return binaryPath, nil }
-	return func() { codexManagedHooksPath, managedHookBinaryPath = prevHooks, prevBinary }
+	// The real one secures %ProgramData% folders, which belong to the machine, not the test.
+	secureManagedCodex = func(string, string) error { return nil }
+	return func() {
+		codexManagedHooksPath, managedHookBinaryPath, secureManagedCodex = prevHooks, prevBinary, prevSecure
+	}
 }
 
 // CodexManagedSupported reports whether Beacon writes managed Codex hooks on this platform.
@@ -63,6 +68,9 @@ func InstallCodexManaged(logPath string) (CodexStatus, error) {
 	}
 	if logPath == "" {
 		logPath = defaultLogPath(false)
+	}
+	if err := secureManagedCodex(filepath.Dir(path), logPath); err != nil {
+		return CodexStatus{}, err
 	}
 	text, _, err := systemfile.Read(path)
 	if err != nil {
@@ -206,7 +214,11 @@ func writeManagedHookBinary() (string, error) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		return "", err
 	}
-	_ = os.Remove(path)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Windows will not delete an executable a Codex hook is running, but will rename it.
+		_ = os.Remove(path + ".old")
+		_ = os.Rename(path, path+".old")
+	}
 	if err := os.WriteFile(path, embedded.HooksBinary(), 0o755); err != nil {
 		return "", err
 	}

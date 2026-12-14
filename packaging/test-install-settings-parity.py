@@ -8,12 +8,7 @@ PACKAGING = Path(__file__).resolve().parent
 
 # The macOS package always installs a launchd service. Linux and Windows expose
 # the service backend because their installers also support a supervised process.
-# Managed Codex hooks are written on macOS and Linux only; Windows installs
-# per-person Codex hooks.
-PLATFORM_ONLY = {
-    "BEACON_SERVICE": {"linux", "windows"},
-    "BEACON_CODEX_HOOKS": {"linux", "macos"},
-}
+PLATFORM_ONLY = {"BEACON_SERVICE": {"linux", "windows"}}
 
 SETTING_FLAGS = {
     "BEACON_ENDPOINT_HARNESSES": "--harness",

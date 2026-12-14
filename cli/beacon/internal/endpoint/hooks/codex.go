@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
@@ -181,7 +182,7 @@ func installCodexHooks(path, binaryPath, logPath, configPath string) error {
 // the session, prompts, tools and turn. Inventory used to ride SessionStart and
 // UserPromptSubmit here; it is written by the scheduled inventory job now.
 func codexHookGroups(binaryPath, logPath, configPath string) map[string][]settingsHookGroup {
-	prefix := endpointCommandPrefix("codex", binaryPath, logPath, configPath)
+	prefix := codexCommandPrefix(binaryPath, logPath, configPath)
 	groups := make(map[string][]settingsHookGroup, len(hookcmd.CodexEvents))
 	for subcommand, event := range hookcmd.CodexEvents {
 		groups[event] = []settingsHookGroup{{Hooks: []settingsHookRef{
@@ -194,6 +195,24 @@ func codexHookGroups(binaryPath, logPath, configPath string) map[string][]settin
 		}
 	}
 	return groups
+}
+
+// codexHooksRunInPowerShell is whether Codex runs a hook command through PowerShell, as it does on
+// Windows. A test of the POSIX form turns it off.
+var codexHooksRunInPowerShell = runtime.GOOS == "windows"
+
+// codexCommandPrefix builds the command Codex will run, quoted for the shell it runs it with. Codex
+// hands a hook command to the session's shell: `$SHELL -c` on macOS and Linux, and on Windows
+// `powershell.exe -NoProfile -Command`, its default and only detected shell there. PowerShell reads
+// a quoted path in command position as a string to print, not a program to run, so the single-quoted
+// POSIX form never started the hook on Windows; the Windows form starts with the call operator,
+// `& 'C:\...\beacon-hooks.exe' ...`. Codex's own PowerShell wrapper passes the program's exit
+// code on, so nothing follows the subcommand.
+func codexCommandPrefix(binaryPath, logPath, configPath string) string {
+	if codexHooksRunInPowerShell {
+		return powershellCommandPrefix("codex", binaryPath, logPath, configPath)
+	}
+	return endpointCommandPrefix("codex", binaryPath, logPath, configPath)
 }
 
 func removeCodexEndpointHooks(path string) (bool, error) {

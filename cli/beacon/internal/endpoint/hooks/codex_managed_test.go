@@ -319,3 +319,28 @@ func TestCodexUserHooksFeedSystemLog(t *testing.T) {
 		t.Fatal("a symlink was read")
 	}
 }
+
+// Codex runs a Windows hook through `powershell -Command`, where a quoted path is a string, not a
+// program: the command must start with the call operator, and Beacon's readers must still see it
+// as Beacon's hook, its binary and its log.
+func TestCodexHooksOnWindowsRunThroughPowerShell(t *testing.T) {
+	prev := codexHooksRunInPowerShell
+	codexHooksRunInPowerShell = true
+	t.Cleanup(func() { codexHooksRunInPowerShell = prev })
+
+	binary := `C:\ProgramData\Beacon\Endpoint\hooks\beacon-hooks.exe`
+	log := `C:\ProgramData\Beacon\Endpoint\logs\it's runtime.jsonl`
+	groups := codexHookGroups(binary, log, `C:\ProgramData\Beacon\Endpoint\config.json`)
+	for subcommand, event := range hookcmd.CodexEvents {
+		command := groups[event][0].Hooks[0].Command
+		if !strings.HasPrefix(command, "& '"+binary+"' --platform codex ") {
+			t.Fatalf("%s command = %s", event, command)
+		}
+		if !hookcmd.Runs(command, "codex", subcommand) || hookcmd.Executable(command) != binary {
+			t.Fatalf("%s command is not recognized as Beacon's: %s", event, command)
+		}
+		if got := hookcmd.FlagValue(command, "--log"); got != log {
+			t.Fatalf("--log = %q, want %q (a single quote doubled inside the PowerShell string)", got, log)
+		}
+	}
+}

@@ -120,6 +120,10 @@ $wxs = Get-Content -Raw -LiteralPath (Join-Path $scriptDir 'beacon.wxs')
 if ($wxs -notmatch [regex]::Escape('-UiLevel &quot;[UILevel]&quot;')) {
     Fail "beacon.wxs no longer passes [UILevel] to install-endpoint.ps1"
 }
+# BEACON_CODEX_HOOKS says where the Codex hooks go, the same contract on all three platforms.
+if ($install -notmatch "BEACON_CODEX_HOOKS" -or $install -notmatch [regex]::Escape("'--codex-hooks'")) {
+    Fail "install-endpoint.ps1 no longer passes BEACON_CODEX_HOOKS on as --codex-hooks"
+}
 # BEACON_DASHBOARD is the administrator's dashboard switch, the same contract on all three platforms.
 if ($install -notmatch "BEACON_DASHBOARD" -or $install -notmatch [regex]::Escape("'--dashboard'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_DASHBOARD on as --dashboard"

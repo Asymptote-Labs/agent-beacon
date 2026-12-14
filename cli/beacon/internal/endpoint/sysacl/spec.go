@@ -208,6 +208,10 @@ func sddlFlags(flags uint8) string {
 
 // trustedPrincipal reports whether a SID may hold write, delete or ownership rights anywhere in
 // Beacon's machine-wide directories.
+// OwnedByAdministrators reports whether SYSTEM, Administrators or TrustedInstaller owns the object.
+// An owner can always rewrite an object's DACL, so anything another account owns is that account's.
+func (o Object) OwnedByAdministrators() bool { return trustedPrincipal(o.Owner) }
+
 func trustedPrincipal(sid string) bool {
 	switch sid {
 	case sidSystem, sidAdministrators, sidTrustedInstaller:
