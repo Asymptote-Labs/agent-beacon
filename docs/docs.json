@@ -451,7 +451,10 @@
                   "cli/rules-lint",
                   "cli/rules-diff",
                   "cli/rules-candidates",
-                  "cli/rules-fields"
+                  "cli/rules-fields",
+                  "cli/rules-check",
+                  "cli/rules-eval",
+                  "cli/rules-reference"
                 ]
               },
               {

@@ -205,6 +205,17 @@ func Baseline() ([]*threatrules.Rule, error) {
 	return slices.Clone(pack.Rules), nil
 }
 
+// BaselineDefinitions returns the definitions embedded with the baseline (the catalogs and
+// predicates its rules call): what an expression written outside any pack, such as a policy rule,
+// compiles against. It is shared by every caller.
+func BaselineDefinitions() (*threatrules.Library, error) {
+	pack, err := baseline()
+	if err != nil {
+		return nil, err
+	}
+	return pack.Library, nil
+}
+
 // LoadActive resolves the active rule set:
 //
 //   - if rulesDir is non-empty, load only from that directory (explicit override);
