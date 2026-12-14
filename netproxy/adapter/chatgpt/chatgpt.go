@@ -94,6 +94,7 @@ type Adapter struct {
 	owners   map[string]map[*turn]bool // streams delivering a conversation's current turn
 	handoffs map[string]parked
 	cutoffs  map[string]parked
+	waiting  map[string]*turn        // resumes that came before their send stream parked
 	recorded map[string]recordedTurn // by turn key
 }
 
@@ -114,6 +115,7 @@ func New(cfg Config) *Adapter {
 		owners:   map[string]map[*turn]bool{},
 		handoffs: map[string]parked{},
 		cutoffs:  map[string]parked{},
+		waiting:  map[string]*turn{},
 		recorded: map[string]recordedTurn{},
 	}
 	if a.policy == nil {
@@ -176,6 +178,7 @@ type turn struct {
 
 	promptID   string
 	promptText string
+	hasPrompt  bool // an image can be sent without any text
 	model      string
 	promptSent bool
 	started    time.Time
@@ -184,8 +187,15 @@ type turn struct {
 	snapshot  []map[string]any // a snapshot's answer messages, when one finished the turn
 	completed bool
 
-	resume    bool
-	adopted   bool
+	resume  bool
+	adopted bool
+	// awaits are the send streams that were still being read when this resume arrived, before
+	// any had parked: the browser reads the handoff as soon as it is relayed, while the stream
+	// decodes on a goroutine of its own. One of them may yet park, and this resume take it over.
+	awaits    map[*turn]bool
+	offset    float64
+	early     []stream.Event // the events read while awaiting, applied once it adopts
+	ended     bool
 	handedOff bool
 	owning    bool
 	held      bool
@@ -288,6 +298,8 @@ func (f *streamFlow) read(body []byte) bool {
 			}
 			if t.adopted {
 				a.own(t)
+			} else if t.conv != "" {
+				a.await(t, offset)
 			}
 			return nil
 		})
@@ -296,14 +308,14 @@ func (f *streamFlow) read(body []byte) bool {
 	a.locked(func() pending {
 		t.conv = conv
 		t.model = str(req["model"])
-		t.promptText, t.promptID = promptOf(req)
+		t.promptText, t.promptID, t.hasPrompt = promptOf(req)
+		a.own(t) // a new conversation's stream owns no conversation yet, but a resume may await it
 		if t.conv != "" {
-			a.own(t)
 			return a.sendPrompt(t)
 		}
 		return nil
 	}).run()
-	return t.promptText != ""
+	return t.hasPrompt
 }
 
 // adopt takes over a held send stream's prompt, and its messages when resuming mid-turn. The held
@@ -312,7 +324,7 @@ func (t *turn) adopt(from *turn, continueMessages bool) {
 	from.claimed = true
 	t.adopted = true
 	t.promptText, t.promptID, t.model = from.promptText, from.promptID, from.model
-	t.promptSent = from.promptSent
+	t.hasPrompt, t.promptSent = from.hasPrompt, from.promptSent
 	t.started = from.started
 	if t.doc.userMessage == "" {
 		t.doc.userMessage = from.doc.userMessage
@@ -407,6 +419,10 @@ func (a *Adapter) handle(t *turn, e stream.Event) pending {
 	if len(data) == 0 || t.reported || t.claimed {
 		return nil
 	}
+	if t.awaits != nil {
+		t.early = append(t.early, stream.Event{Name: e.Name, Data: append([]byte(nil), e.Data...)})
+		return nil
+	}
 	if string(data) == "[DONE]" {
 		if !t.handedOff {
 			t.completed = true
@@ -434,17 +450,19 @@ func (a *Adapter) handle(t *turn, e stream.Event) pending {
 func (a *Adapter) typed(t *turn, typ string, obj map[string]any) pending {
 	switch typ {
 	case "stream_handoff":
+		a.disown(t)
 		if t.conv == "" {
 			t.conv = strings.ToLower(str(obj["conversation_id"]))
 		}
 		if t.conv != "" {
 			t.handedOff = true
-			a.disown(t)
 			a.park(a.handoffs, t)
+			return a.wake(a.handoffs, t)
 		}
 	case "resume_conversation_token", "input_message", "conversation_detail_metadata":
 		if t.conv == "" {
 			if c := strings.ToLower(str(obj["conversation_id"])); c != "" {
+				a.disown(t)
 				t.conv = c
 				a.own(t)
 				return a.sendPrompt(t)
@@ -460,7 +478,7 @@ func (a *Adapter) typed(t *turn, typ string, obj map[string]any) pending {
 
 // sendPrompt reports a turn's prompt once its conversation is known. Called with a.mu held.
 func (a *Adapter) sendPrompt(t *turn) pending {
-	if t.promptSent || t.promptText == "" || t.resume && !t.adopted {
+	if t.promptSent || !t.hasPrompt || t.resume && !t.adopted {
 		return nil
 	}
 	t.promptSent = true
@@ -478,6 +496,10 @@ func (a *Adapter) finish(t *turn) pending {
 	if t.claimed || t.reported {
 		return nil
 	}
+	if t.awaits != nil {
+		t.ended = true // finished once it adopts, or not at all
+		return nil
+	}
 	out := a.sendPrompt(t)
 	switch {
 	case t.completed:
@@ -488,10 +510,68 @@ func (a *Adapter) finish(t *turn) pending {
 		// Cut off (most often a background tab returning): a resume or a snapshot may finish it.
 		t.held = true
 		a.park(a.cutoffs, t)
+		out = append(out, a.wake(a.cutoffs, t)...)
 	default:
 		return out
 	}
 	a.after(holdFor, func() { a.release(t) })
+	return out
+}
+
+// await keeps a resume that found nothing parked, when a send stream of its conversation, or one of
+// a new conversation whose id it has not read yet, is still being read and may yet park, for
+// holdFor. Called with a.mu held.
+func (a *Adapter) await(t *turn, offset float64) {
+	var sends map[*turn]bool
+	for _, key := range []string{t.key(), t.account + "\x00"} {
+		for o := range a.owners[key] {
+			if !o.resume {
+				if sends == nil {
+					sends = map[*turn]bool{}
+				}
+				sends[o] = true
+			}
+		}
+	}
+	if sends == nil {
+		return
+	}
+	if w := a.waiting[t.key()]; w != nil {
+		w.awaits, w.early = nil, nil
+	}
+	t.awaits, t.offset = sends, offset
+	a.waiting[t.key()] = t
+	a.after(holdFor, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.waiting[t.key()] == t {
+			delete(a.waiting, t.key())
+		}
+		t.awaits, t.early = nil, nil
+	})
+}
+
+// wake lets a resume awaiting the send stream just parked in m take it over, applying the events it
+// read meanwhile and finishing it when it has ended. Called with a.mu held.
+func (a *Adapter) wake(m map[string]parked, from *turn) pending {
+	w := a.waiting[from.key()]
+	if w == nil || !w.awaits[from] || a.take(m, from.key(), nil) != from {
+		return nil
+	}
+	delete(a.waiting, w.key())
+	early := w.early
+	w.awaits, w.early = nil, nil
+	w.adopt(from, w.offset > 0)
+	var out pending
+	if !w.ended {
+		a.own(w)
+	}
+	for _, e := range early {
+		out = append(out, a.handle(w, e)...)
+	}
+	if w.ended {
+		out = append(out, a.finish(w)...)
+	}
 	return out
 }
 
@@ -512,7 +592,7 @@ func (a *Adapter) release(t *turn) {
 
 // report reports a finished turn's reply, once. Called with a.mu held.
 func (a *Adapter) report(t *turn) pending {
-	if t.reported || t.promptText == "" {
+	if t.reported || !t.hasPrompt {
 		return nil
 	}
 	msgs := t.doc.list()
@@ -561,9 +641,11 @@ func (a *Adapter) report(t *turn) pending {
 	return pending{func() { a.sink.Reply(src, r) }}
 }
 
-// own marks t as a stream delivering its conversation's current turn. Called with a.mu held.
+// own marks t as a stream delivering its conversation's current turn. A send stream of a new
+// conversation is kept under its account's empty conversation until its id is read. Called with
+// a.mu held.
 func (a *Adapter) own(t *turn) {
-	if t.owning || t.conv == "" || (t.resume && !t.adopted) {
+	if t.owning || (t.resume && !t.adopted) {
 		return
 	}
 	t.owning = true

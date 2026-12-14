@@ -182,7 +182,10 @@ var endpointTracesShowCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logPath := endpointTraceLogPath()
 		offerTraceHistory(logPath, true)
-		result, ok, err := dashboard.ShowTrace(logPath, args[0], endpointTraceQuery())
+		query := endpointTraceQuery()
+		query.BeforeSet = cmd.Flags().Changed("before")
+		query.AfterSet = cmd.Flags().Changed("after")
+		result, ok, err := dashboard.ShowTrace(logPath, args[0], query)
 		if err != nil {
 			return err
 		}

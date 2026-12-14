@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -127,6 +128,11 @@ type Config struct {
 	// the default) or "disabled". Only the system config's value counts, and it applies to every
 	// account on the machine; read it through SystemDashboardDisabled.
 	Dashboard string `json:"dashboard,omitempty"`
+	// CodexHooks is where a system endpoint installs Beacon's Codex hooks: "managed" (empty, the
+	// default), in Codex's system hooks file, where Codex runs them without asking each person to
+	// review them; or "user", in each person's own ~/.codex/hooks.json. Read it through
+	// CodexHooksMode.
+	CodexHooks string `json:"codex_hooks,omitempty"`
 	// WorkspaceSpoolRoots are absolute paths, or globs of them, naming workspace directories whose
 	// staged hook spools (<workspace>/.beacon/spool) a sweep drains even for sessions Beacon has
 	// not recorded: the operator configuring a root vouches for what is staged under it. Load drops
@@ -160,6 +166,32 @@ func (c Config) DashboardMode() string {
 	default:
 		return DashboardDisabled
 	}
+}
+
+const (
+	CodexHooksManaged = "managed"
+	CodexHooksUser    = "user"
+)
+
+// ParseCodexHooksMode normalizes a --codex-hooks value. Empty stays empty, which install and repair
+// read as "keep the recorded setting".
+func ParseCodexHooksMode(value string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(value)); mode {
+	case "", CodexHooksManaged, CodexHooksUser:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("--codex-hooks must be managed or user, not %q", value)
+	}
+}
+
+// CodexHooksMode is where this config's endpoint installs Beacon's Codex hooks. A user-mode endpoint
+// can only write its own person's hooks; a system endpoint writes the managed copy unless the
+// administrator chose "user". A value --codex-hooks would refuse reads as the default.
+func (c Config) CodexHooksMode() string {
+	if c.UserMode || strings.EqualFold(strings.TrimSpace(c.CodexHooks), CodexHooksUser) {
+		return CodexHooksUser
+	}
+	return CodexHooksManaged
 }
 
 // dashboardDisabledMarker is the file, beside the system config, that records a disabled dashboard
@@ -342,8 +374,10 @@ type OTLPForward struct {
 }
 
 // DefaultOTLPForwardHarnesses are the runtimes a forward carries when none are named: the two
-// whose OTLP export Beacon takes over.
-var DefaultOTLPForwardHarnesses = []string{"claude_code", "codex_cli", "codex_desktop"}
+// whose OTLP export Beacon takes over, each with every surface of it (HarnessFamilyMembers), as
+// naming them with --otlp-forward-harness gives.
+var DefaultOTLPForwardHarnesses = append(asymptoteobserve.HarnessFamilyMembers(asymptoteobserve.HarnessClaudeCode),
+	asymptoteobserve.HarnessFamilyMembers(asymptoteobserve.HarnessCodexCLI)...)
 
 // OTLPForwardSecretsPath holds the forward's header values, beside config.json and 0600.
 func OTLPForwardSecretsPath(userMode bool) string {

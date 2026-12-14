@@ -132,11 +132,15 @@ script environment; the helper persists set values such as `AWS_ACCESS_KEY_ID`,
 destination secrets in Beacon endpoint configuration or `s3-vector.toml`.
 
 The Vector template is intentionally simple and expects a Vector version with
-the `file` source, `remap` transform, and `aws_s3` sink. It parses each Beacon
-JSONL line and re-encodes the original Beacon event as NDJSON so S3 receives one
-Beacon event per line, without a Vector wrapper. Runtime activity is written
-under `${BEACON_S3_PREFIX}/runtime/date=.../`; inventory telemetry is written
-under `${BEACON_S3_PREFIX}/inventory/date=.../`.
+the `file` source, `remap`, `route` and `filter` transforms, and `aws_s3` sink.
+It parses each Beacon JSONL line and re-encodes the original Beacon event as
+NDJSON so S3 receives one Beacon event per line, without a Vector wrapper. When
+two of a runtime's capture paths each log a report of one prompt, one approval or one phase of
+a tool call, Beacon marks the line that repeats another path's report with
+`event.repeat: true`, and the template drops marked lines, so it sends one
+report per prompt, approval and call phase. Every other line is sent. Runtime activity is
+written under `${BEACON_S3_PREFIX}/runtime/date=.../`; inventory telemetry is
+written under `${BEACON_S3_PREFIX}/inventory/date=.../`.
 
 When an event contains canonical token or cost attribution under
 `gen_ai.usage`, the Vector template preserves the original nested payload and
@@ -159,6 +163,8 @@ If you adapt the config or use another forwarder, it should:
 
 - checkpoint file offsets,
 - batch newline-delimited JSON records,
+- drop lines whose `event.repeat` is `true`, to send one report per prompt and
+  call phase,
 - use non-overwriting object keys,
 - retry transient failures without duplicating the whole file,
 - keep AWS credentials, IAM roles, bucket policy, lifecycle, and encryption

@@ -140,7 +140,10 @@ test('the host sizes the frame to the lens content', async ({ page }) => {
 
 test('tabs are added from the menu, deep-linked, and removed', async ({ page }) => {
   await page.goto('/session.html?id=s1');
-  await page.evaluate(() => localStorage.clear());
+  await page.evaluate(() => {
+    localStorage.clear();
+    document.cookie = 'beacon_ui=; Path=/; Max-Age=0';
+  });
   await page.reload();
   await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(1);
   await page.click('#lens-add-button');
@@ -155,6 +158,11 @@ test('tabs are added from the menu, deep-linked, and removed', async ({ page }) 
 
   await page.reload();
   await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(2); // remembered
+  // The next launch is another port, so another origin's localStorage: the host-wide cookie is
+  // what carries the tabs across.
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(2);
   await page.locator('.lens-tab', { hasText: 'Activity' }).locator('.lens-tab-remove').click();
   await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(1);
   await expect(page).not.toHaveURL(/lens=/);
@@ -162,7 +170,10 @@ test('tabs are added from the menu, deep-linked, and removed', async ({ page }) 
 
 test('going back to a lens whose tab was removed brings the tab back', async ({ page }) => {
   await page.goto('/session.html?id=s1');
-  await page.evaluate(() => localStorage.clear());
+  await page.evaluate(() => {
+    localStorage.clear();
+    document.cookie = 'beacon_ui=; Path=/; Max-Age=0';
+  });
   await page.goto('/session.html?id=s1&lens=activity');
   await expect(lensFrame(page).locator('#root')).toBeVisible();
   await page.locator('.lens-tab', { hasText: 'Activity' }).locator('.lens-tab-remove').click();

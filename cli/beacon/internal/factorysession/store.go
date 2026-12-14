@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 )
 
 const (
@@ -189,83 +191,21 @@ func (s *Store) Read(ref SessionRef) ([]Record, ReadStats, error) {
 		return nil, ReadStats{}, err
 	}
 	defer file.Close()
-	br := bufio.NewReaderSize(file, 64*1024)
 	var records []Record
-	stats := ReadStats{}
-	for {
-		raw, status, readErr := readLine(br)
-		switch status {
-		case lineEOF:
-			return records, stats, nil
-		case linePartial:
-			// An unterminated tail is a record Factory is still writing; withhold it, oversized or
-			// not, so the next sweep reads it complete.
-			stats.Partial = true
-			return records, stats, nil
-		case lineError:
-			stats.Partial = true
-			return records, stats, readErr
-		case lineOversized:
-			// Skipped, but still a line, so every line after it keeps its number and is read.
-			stats.Lines++
-			stats.Malformed++
-			continue
-		}
-		stats.Lines++
-		text := strings.TrimSpace(string(raw))
-		if text == "" {
-			continue
-		}
+	read, err := jsonl.Decode(file, MaxLineBytes, false, func(line []byte, n int) error {
+		text := bytes.TrimSpace(line)
 		var record Record
-		if err := json.Unmarshal([]byte(text), &record); err != nil {
-			stats.Malformed++
-			continue
+		if err := json.Unmarshal(text, &record); err != nil {
+			return err
 		}
-		record.Line = stats.Lines
+		record.Line = n
 		record.Raw = json.RawMessage(text)
 		records = append(records, record)
-	}
-}
-
-type lineStatus int
-
-const (
-	lineOK        lineStatus = iota
-	lineOversized            // terminated, longer than MaxLineBytes, consumed and discarded
-	linePartial              // an unterminated tail, of any length
-	lineEOF                  // clean end of the file
-	lineError                // I/O error
-)
-
-// readLine reads one line from br. A line longer than MaxLineBytes (a pasted image or a large tool
-// result) is consumed without being held in memory and reported as oversized, so the lines after it
-// are still read; bufio.Scanner stopped at it for good. An unterminated tail is reported as partial.
-func readLine(br *bufio.Reader) ([]byte, lineStatus, error) {
-	var buf []byte
-	oversized := false
-	for {
-		chunk, err := br.ReadSlice('\n')
-		if oversized || len(buf)+len(chunk) > MaxLineBytes {
-			oversized, buf = true, nil
-		} else {
-			buf = append(buf, chunk...)
-		}
-		switch {
-		case errors.Is(err, bufio.ErrBufferFull):
-			continue
-		case errors.Is(err, io.EOF):
-			if oversized || len(buf) > 0 {
-				return nil, linePartial, nil
-			}
-			return nil, lineEOF, nil
-		case err != nil:
-			return nil, lineError, err
-		}
-		if oversized {
-			return nil, lineOversized, nil
-		}
-		return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), lineOK, nil
-	}
+		return nil
+	})
+	// An unterminated tail is a record Factory is still writing, withheld so the next sweep reads
+	// it complete; a read that failed partway is read again the same way.
+	return records, ReadStats{Lines: read.Lines, Malformed: read.Malformed, Partial: read.PartialTail || err != nil}, err
 }
 
 func validateSessionID(id string) error {

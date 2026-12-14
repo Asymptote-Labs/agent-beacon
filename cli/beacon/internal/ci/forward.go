@@ -2,6 +2,7 @@ package ci
 
 import (
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"os"
 	"strings"
 
@@ -56,7 +57,7 @@ func resolveForwardDestinations(provider, endpointFlag string) (*endpointconfig.
 	}
 	switch provider {
 	case ForwardSplunk:
-		endpoint := firstNonEmpty(endpointFlag, os.Getenv(EnvSplunkEndpoint))
+		endpoint := asymptoteobserve.FirstNonEmpty(endpointFlag, os.Getenv(EnvSplunkEndpoint))
 		token := strings.TrimSpace(os.Getenv(EnvSplunkToken))
 		if err := requireForwardCreds(ForwardSplunk, endpoint, token, EnvSplunkEndpoint, EnvSplunkToken); err != nil {
 			return nil, err
@@ -65,7 +66,7 @@ func resolveForwardDestinations(provider, endpointFlag string) (*endpointconfig.
 			SplunkHEC: &endpointconfig.SplunkHEC{Enabled: true, Endpoint: endpoint, Token: token},
 		}, nil
 	case ForwardFalcon:
-		endpoint := firstNonEmpty(endpointFlag, os.Getenv(EnvFalconEndpoint))
+		endpoint := asymptoteobserve.FirstNonEmpty(endpointFlag, os.Getenv(EnvFalconEndpoint))
 		token := strings.TrimSpace(os.Getenv(EnvFalconToken))
 		if err := requireForwardCreds(ForwardFalcon, endpoint, token, EnvFalconEndpoint, EnvFalconToken); err != nil {
 			return nil, err
@@ -135,13 +136,4 @@ func replaceTokensWithEnvRefs(cfg *endpointconfig.Config) {
 	if falcon := cfg.Destinations.FalconHEC; falcon != nil && falcon.Token != "" {
 		falcon.Token = "${env:" + EnvFalconToken + "}"
 	}
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }

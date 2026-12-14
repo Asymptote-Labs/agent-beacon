@@ -1,9 +1,13 @@
 package primesession
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
+)
 
 func TestMapSessionPrimeTranscript(t *testing.T) {
-	ref := SessionRef{
+	ref := piformat.SessionRef{
 		ID:   "session-1",
 		Path: "/tmp/session-1.jsonl",
 		Kind: "session",
@@ -17,7 +21,7 @@ func TestMapSessionPrimeTranscript(t *testing.T) {
 			},
 		},
 	}
-	entries := []Entry{
+	entries := []piformat.Entry{
 		{Line: 1, Data: ref.Header},
 		{Line: 2, Data: map[string]interface{}{"type": "message", "timestamp": "2026-09-19T01:00:00Z", "message": map[string]interface{}{
 			"role": "user", "content": []interface{}{map[string]interface{}{"text": "inspect the repo"}},
@@ -38,7 +42,7 @@ func TestMapSessionPrimeTranscript(t *testing.T) {
 		{Line: 6, Data: map[string]interface{}{"type": "custom", "customType": "prime-agent.refinement", "timestamp": "2026-09-19T01:00:04Z", "data": map[string]interface{}{"summary": "state updated"}}},
 	}
 
-	mapped := MapSession(ref, entries, MapOptions{})
+	mapped := Runtime.MapSession(ref, entries, piformat.MapOptions{})
 	actions := actionsOf(mapped)
 	want := []string{
 		"session.started",
@@ -77,8 +81,8 @@ func TestMapSessionPrimeTranscript(t *testing.T) {
 }
 
 func TestMapSessionUsesPriorToolCallStateForNewResult(t *testing.T) {
-	ref := SessionRef{ID: "session-1", Path: "/tmp/session-1.jsonl", Header: map[string]interface{}{"type": "session", "id": "session-1"}}
-	entries := []Entry{
+	ref := piformat.SessionRef{ID: "session-1", Path: "/tmp/session-1.jsonl", Header: map[string]interface{}{"type": "session", "id": "session-1"}}
+	entries := []piformat.Entry{
 		{Line: 1, Data: ref.Header},
 		{Line: 2, Data: map[string]interface{}{"type": "message", "message": map[string]interface{}{
 			"role":    "assistant",
@@ -88,7 +92,7 @@ func TestMapSessionUsesPriorToolCallStateForNewResult(t *testing.T) {
 			"role": "tool_result", "toolCallId": "call-1", "content": []interface{}{map[string]interface{}{"text": "hi"}},
 		}}},
 	}
-	mapped := MapSession(ref, entries, MapOptions{MinLine: 2, SkipStarted: true})
+	mapped := Runtime.MapSession(ref, entries, piformat.MapOptions{MinLine: 2, SkipStarted: true})
 	if len(mapped) != 1 {
 		t.Fatalf("mapped %d events, want 1: %#v", len(mapped), actionsOf(mapped))
 	}
@@ -100,7 +104,7 @@ func TestMapSessionUsesPriorToolCallStateForNewResult(t *testing.T) {
 	}
 }
 
-func actionsOf(items []MappedEvent) []string {
+func actionsOf(items []piformat.MappedEvent) []string {
 	out := make([]string, 0, len(items))
 	for _, item := range items {
 		out = append(out, item.Event.Event.Action)

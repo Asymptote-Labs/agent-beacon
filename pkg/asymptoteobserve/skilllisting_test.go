@@ -56,10 +56,17 @@ func TestParseSkillListingWithoutNames(t *testing.T) {
 	}
 }
 
+func TestParseSkillListingBlankNamesFallsBackToUnnamed(t *testing.T) {
+	listing := ParseSkillListing(SystemContextSourceSystemPrompt, "- deploy: Deploy applications.\n- review: Review a diff.", []string{"", ""})
+	if got, want := entryNames(listing), []string{"deploy", "review"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("entry names = %q, want %q", got, want)
+	}
+}
+
 func TestSkillListingKeepsEachSkillAsItsOwnPart(t *testing.T) {
-	listing := ParseSkillListing(SystemContextSourceTranscript, "- a: one\n- b: "+strings.Repeat("x", 3000), []string{"a", "b"})
+	listing := ParseSkillListing(SystemContextSourceTranscript, "- a: one\n- b: "+strings.Repeat("x", 5000), []string{"a", "b"})
 	event := Event{GenAI: &GenAIInfo{Agent: &GenAIAgentInfo{ID: "sub-1"}}}
-	listing.Apply(&event, DefaultRawStringLimit)
+	listing.Apply(&event, DefaultStringLimit)
 
 	if event.GenAI.Agent == nil || event.GenAI.Agent.ID != "sub-1" {
 		t.Fatal("Apply replaced the event's existing gen_ai block")
@@ -71,13 +78,13 @@ func TestSkillListingKeepsEachSkillAsItsOwnPart(t *testing.T) {
 	if event.Content == nil || !event.Content.Truncated || event.Content.Bytes != len(listing.Text()) {
 		t.Fatalf("content = %+v, want the whole listing's size and truncated because one entry exceeds the limit", event.Content)
 	}
-	if got := ParseSkillListing("", "- a: one", nil).Content(DefaultRawStringLimit); got.Truncated {
+	if got := ParseSkillListing("", "- a: one", nil).Content(DefaultStringLimit); got.Truncated {
 		t.Fatal("a listing whose entries all fit is marked truncated")
 	}
 
 	sanitized := SanitizeEvent(event, 64*1024)
 	stored := GenAIText(sanitized.GenAI.SystemInstructions, "", GenAIPartTypeText)
-	if len(stored) != 2 || stored[0] != "- a: one" || len(stored[1]) > DefaultRawStringLimit {
+	if len(stored) != 2 || stored[0] != "- a: one" || len(stored[1]) > DefaultStringLimit {
 		t.Fatalf("stored parts = %d, want the short skill intact and the long one capped on its own", len(stored))
 	}
 }

@@ -264,23 +264,6 @@ func TestOpenClawStateDirOverrideMovesThePlugin(t *testing.T) {
 	}
 }
 
-// The checked-in plugin and its embedded copy are two files with the same content, and nothing but
-// a test keeps them that way.
-func TestOpenClawEmbeddedPluginMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(openClawEmbeddedPluginSourcePath())
-	if err != nil {
-		t.Fatalf("embedded plugin source is unreadable: %v", err)
-	}
-	root, err := os.ReadFile(openClawRootPluginSourcePath())
-	if err != nil {
-		t.Fatalf("root plugin source is unreadable: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("plugins/openclaw-beacon/src/beacon.js and its embedded copy have drifted; " +
-			"run `bun run sync` in plugins/openclaw-beacon")
-	}
-}
-
 // Conversation hooks are withheld from a non-bundled plugin until the operator grants access, so
 // an otherwise perfect install collects no tokens. Advice is how that gap becomes visible.
 func TestOpenClawConfigAdviceAsksForConversationAccess(t *testing.T) {

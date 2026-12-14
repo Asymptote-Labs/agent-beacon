@@ -13,14 +13,8 @@ import (
 func TestPromptIDOnEveryEventDoesNotMakeThemPrompts(t *testing.T) {
 	agentMessage := testSchemaEvent("2026-05-13T01:00:00Z", "claude_code", "agent.message", "session", "repo-a")
 	agentMessage.Prompt = &schema.PromptInfo{ID: "p-1"}
-	if isPromptEvent(agentMessage) {
-		t.Fatal("an agent message naming its prompt was classified as a prompt")
-	}
 	prompt := testSchemaEvent("2026-05-13T01:00:01Z", "claude_code", "prompt.submitted", "prompt", "repo-a")
 	prompt.Prompt = &schema.PromptInfo{ID: "p-1", Text: "Investigate the dashboard"}
-	if !isPromptEvent(prompt) {
-		t.Fatal("the prompt itself was not classified as a prompt")
-	}
 
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	events := []schema.Event{

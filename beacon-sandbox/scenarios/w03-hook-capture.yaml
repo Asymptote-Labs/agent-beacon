@@ -51,12 +51,13 @@ expect:
       It also pins the exporter fix that taught it to read Claude Code's PowerShell tool rather than
       only bash -- before that, this field was empty on Windows while every other field looked right.
 
-  - action: file.modified
+  - action: file.created
     contains: ["w03-written"]
     fields: ["file.path"]
     why: >-
-      A second, differently-shaped signal. A capture path can be broken in ways that still deliver
-      prompts -- one hook event configured correctly and the rest not -- so asserting only the prompt
+      A second, differently-shaped signal; creating a new file is file.created on every capture
+      path. A capture path can be broken in ways that still deliver prompts -- one hook event
+      configured correctly and the rest not -- so asserting only the prompt
       would pass a half-installed endpoint. Scoped to this scenario's filename rather than asserting
       the field alone: every system-mode scenario installs to the same log path, so an expectation
       that only requires a field to be present can be satisfied by the previous scenario's events.

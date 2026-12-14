@@ -181,19 +181,30 @@ title, kind, applicability, body, tags, and the event numbers it rests on. Read 
 before writing your first draft.
 
 Recommend **reject** when the trace has no transferable lesson (it was routine, too
-specific to one moment, or the fix was later reverted), and **supersede** when an
-existing memory already says the same thing.
+specific to one moment, or the fix was later reverted), **supersede** when an
+existing memory already says the same thing, and **update** when an existing memory
+says nearly the same thing and this trace sharpens or corrects it (local memory only:
+memory held in Beacon Cloud is sharpened by approving the new lesson and superseding the
+old one). `beacon memory
+candidates show <candidate-id>` lists the memories a candidate looks like an update of
+under "likely update of"; read each one before choosing between supersede and update.
 
 ## Step 6: review with the user
 
-Show every draft at once, each with its recommendation (approve, reject, or supersede),
-the candidate ID, and the trace events that support it. Ask the user to confirm or edit
-each one. Do not approve, reject, or supersede anything they have not confirmed. Silence
-is not approval.
+Show every draft at once, each with its recommendation (approve, update, reject, or
+supersede), the candidate ID, the memory it would update or be superseded by, and the
+trace events that support it. Ask the user to confirm or edit each one. Do not approve,
+update, reject, or supersede anything they have not confirmed. Silence is not approval.
 
 ## Step 7: record the decisions
 
-Approve with the reviewed text. Pass the body on stdin so quoting stays safe:
+Approve with the reviewed text, and only the text the user said yes to. Pass the body on
+stdin so quoting stays safe. `approve` asks for confirmation on a terminal and refuses
+without one unless `--yes` is given; `--yes` states that a person approved this memory, so
+pass it only after the user confirmed this exact title, kind, applicability, tags and body.
+If they change anything, show the changed draft and ask again. Approval refuses text a
+terminal would not show (escape sequences, bidirectional overrides, zero-width or tag
+characters); rewrite such text in plain words rather than copying it from the trace:
 
 ```bash
 beacon memory candidates approve <candidate-id> \
@@ -202,7 +213,19 @@ beacon memory candidates approve <candidate-id> \
   --applicability "<when this applies>" \
   --tag <tag> --tag <tag> \
   --reason "Reviewed with the user; lesson drafted from trace events <n>-<m>" \
-  --body-file - --json <<'LESSON'
+  --body-file - --yes --json <<'LESSON'
+<body>
+LESSON
+```
+
+To update an existing memory instead, add `--updates <memory-id>` to the same approve
+command. The lesson becomes that memory's next version rather than a separate memory. The
+same rule holds: pass `--yes` only after the user confirmed this exact text as the update:
+
+```bash
+beacon memory candidates approve <candidate-id> --updates <memory-id> \
+  --reason "Reviewed with the user; sharpens the lesson with trace events <n>-<m>" \
+  --body-file - --yes --json <<'LESSON'
 <body>
 LESSON
 ```
@@ -213,7 +236,7 @@ beacon memory candidates supersede <candidate-id> --replacement <memory-id> --re
 ```
 
 Confirm what was stored with `beacon memory show <memory-id>`, then summarize: approved,
-rejected, superseded, and the new memory IDs. Mention that any agent in any harness can
+updated, rejected, superseded, and the new memory IDs. Mention that any agent in any harness can
 now recall these with the `beacon-memory-recall` skill or the Beacon MCP tools, and that a
 memory worth loading automatically can be installed as a skill with
 `beacon-memory-promote`.
@@ -239,7 +262,10 @@ reconnect with write access (`beacon mcp connect`, then allow write on the appro
    terms, and `beacon_memory_candidates_list` for candidates still awaiting review.
 4. **Draft and review with the user**, exactly as in Steps 5 and 6: the shape in
    [references/lesson-quality.md](references/lesson-quality.md), a recommendation for
-   each, and nothing filed until the user confirms it.
+   each, and nothing filed until the user confirms it. Recommend approve, reject or
+   supersede only: **update** (`--updates`, `beacon memory edit`) versions local memory
+   and is not available through Beacon Cloud, so where a lesson sharpens an existing
+   memory, approve it and supersede the old memory with it.
 5. **File each confirmed draft** with `beacon_memory_candidate_create`: `session_id`,
    `event_ids`, `kind`, `title`, `body`, `applicability`, and `tags`. Set `repository`
    only when the session recorded none or the wrong one. Filing the same lesson twice

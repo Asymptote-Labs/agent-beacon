@@ -200,13 +200,13 @@ func TestEndpointHarness2OnAMachineWithoutHarness2IsAQuietNoOp(t *testing.T) {
 }
 
 func TestHarness2StatePathAlwaysResolvesSomewhereDurable(t *testing.T) {
-	if got := resolveHarness2StatePath("/x/state.json", true); got != "/x/state.json" {
+	if got := harness2session.CursorFile.Resolve("/x/state.json", true); got != "/x/state.json" {
 		t.Fatalf("override = %q", got)
 	}
-	if got := resolveHarness2StatePath("", true); got != harness2session.DefaultStatePath() {
+	if got := harness2session.CursorFile.Resolve("", true); got != harness2session.CursorFile.Path(true) {
 		t.Fatalf("user default = %q", got)
 	}
-	if got := resolveHarness2StatePath("", false); filepath.Base(got) != "harness2-state.json" {
+	if got := harness2session.CursorFile.Resolve("", false); filepath.Base(got) != "harness2-state.json" {
 		t.Fatalf("system default = %q", got)
 	}
 }

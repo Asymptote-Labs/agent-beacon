@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/systemfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -345,19 +346,19 @@ func TestReplacingAFileKeepsItsOwnerAndGroup(t *testing.T) {
 	}
 	type call struct{ uid, gid int }
 	var calls []call
-	prev := chownFile
-	t.Cleanup(func() { chownFile = prev })
-	chownFile = func(name string, uid, gid int) error {
+	prev := systemfile.Chown
+	t.Cleanup(func() { systemfile.Chown = prev })
+	systemfile.Chown = func(name string, uid, gid int) error {
 		calls = append(calls, call{uid, gid})
 		return nil
 	}
 	// The replacement must ask for exactly the owner and group the file has.
-	have := fileOwner(mustStat(t, p.CodexConfig))
+	have := systemfile.Owner(mustStat(t, p.CodexConfig))
 	if res := Apply(Options{Paths: p, Runtimes: []string{RuntimeCodex}}, mustParse(t, twoServers))[0]; res.Action != ActionWrite {
 		t.Fatalf("apply = %+v", res)
 	}
-	if len(calls) != 1 || calls[0] != (call{have.uid, have.gid}) {
-		t.Fatalf("chown calls = %v, want one with %d:%d", calls, have.uid, have.gid)
+	if len(calls) != 1 || calls[0] != (call{have.UID, have.GID}) {
+		t.Fatalf("chown calls = %v, want one with %d:%d", calls, have.UID, have.GID)
 	}
 	if mode := mustStat(t, p.CodexConfig).Mode().Perm(); mode != 0o640 {
 		t.Fatalf("mode = %v, want 0640", mode)

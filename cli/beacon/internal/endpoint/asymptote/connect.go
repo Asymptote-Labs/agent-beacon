@@ -160,6 +160,11 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	if err != nil {
 		return nil, err
 	}
+	// A system forwarder runs Vector as root: one another account could replace is refused before
+	// the key is rotated or the running forwarder is touched.
+	if err := service.CheckSystemProgram(opts.UserMode, vector.Path); err != nil {
+		return nil, err
+	}
 	fmt.Fprintf(progress, "Using Vector %s at %s\n", vector.Version, vector.Path)
 
 	previous, err := LoadEnrollment(opts.UserMode)

@@ -61,10 +61,13 @@
   function n(u, key) { return (u && Number(u[key])) || 0; }
   function add(into, u) {
     FIELDS.forEach(function (f) { into[f.key] = n(into, f.key) + n(u, f.key); });
+    into.total_tokens = n(into, "total_tokens") + n(u, "total_tokens");
     into.cost_usd = n(into, "cost_usd") + n(u, "cost_usd");
     return into;
   }
-  function tokensOf(u) { return n(u, "input_tokens") + n(u, "output_tokens") + n(u, "cache_read_input_tokens") + n(u, "cache_creation_input_tokens"); }
+  // Every usage object carries its total (total_tokens: input, output, cache reads and writes, each
+  // once), so the lens shows the total every other view shows.
+  function tokensOf(u) { return n(u, "total_tokens"); }
 
   // Columns are the usage fields any row in this table reports, plus cost when any row has one.
   function columnsFor(rows) {

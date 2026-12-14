@@ -20,6 +20,7 @@ SETTING_FLAGS = {
     "BEACON_LOG_ACCESS": "--log-access",
     "BEACON_LOG_READERS": "--log-readers",
     "BEACON_DASHBOARD": "--dashboard",
+    "BEACON_CODEX_HOOKS": "--codex-hooks",
     "BEACON_SESSION_SYNC": "--session-sync",
 }
 

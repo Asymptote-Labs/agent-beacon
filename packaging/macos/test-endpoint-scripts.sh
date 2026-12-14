@@ -539,6 +539,25 @@ for value in enabled disabled; do
   esac
 done
 
+# BEACON_CODEX_HOOKS passes straight through as --codex-hooks, on macOS and Linux alike; unset
+# passes nothing and keeps the endpoint's own setting.
+for script in "$INSTALL_SCRIPT" "$ROOT_DIR/packaging/linux/install-endpoint.sh"; do
+  BEACON_BIN="$STUB_BIN" \
+  BEACON_COLLECTOR="/tmp/beacon-otelcol" \
+  BEACON_CODEX_HOOKS=" user " \
+  STUB_LOG="$STUB_LOG" \
+  sh "$script"
+
+  INSTALL_ARGS="$(cat "$STUB_LOG")"
+  case "$INSTALL_ARGS" in
+    "endpoint install --system --harness claude,codex --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --codex-hooks user"*) ;;
+    *)
+      echo "unexpected Codex hooks install args from $script: $INSTALL_ARGS" >&2
+      exit 1
+      ;;
+  esac
+done
+
 # The Linux package script follows the same contract.
 LINUX_INSTALL_SCRIPT="$ROOT_DIR/packaging/linux/install-endpoint.sh"
 BEACON_BIN="$STUB_BIN" \
@@ -736,6 +755,11 @@ if ! grep -q 'sinks.falcon_hec' "$FORWARDER_BASE/falcon-vector.toml"; then
   echo "Falcon Vector config missing sink" >&2
   exit 1
 fi
+if ! grep -Fq 'inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]' "$FORWARDER_BASE/falcon-vector.toml" \
+  || ! grep -Fq 'route.marked = '\''contains(string!(.message), "\"repeat\"")'\''' "$FORWARDER_BASE/falcon-vector.toml"; then
+  echo "Falcon Vector config missing report-once repeat filter" >&2
+  exit 1
+fi
 if ! grep -q 'RunAtLoad' "$LAUNCHDAEMONS_DIR/com.beacon.endpoint.falcon-forwarder.plist"; then
   echo "Falcon Vector plist missing RunAtLoad" >&2
   exit 1
@@ -827,6 +851,11 @@ if ! grep -q "<string>$BEACON_FORWARDER_LOG_DIR/com.beacon.endpoint.s3-forwarder
 fi
 if ! grep -q 'sinks.beacon_runtime_s3' "$S3_FORWARDER_BASE/s3-vector.toml"; then
   echo "S3 Vector config missing sink" >&2
+  exit 1
+fi
+if ! grep -Fq 'inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]' "$S3_FORWARDER_BASE/s3-vector.toml" \
+  || ! grep -Fq 'route.marked = '\''contains(string!(.message), "\"repeat\"")'\''' "$S3_FORWARDER_BASE/s3-vector.toml"; then
+  echo "S3 Vector config missing report-once repeat filter" >&2
   exit 1
 fi
 if ! grep -q 'sinks.beacon_inventory_s3' "$S3_FORWARDER_BASE/s3-vector.toml"; then
@@ -1001,6 +1030,8 @@ for expected in \
   'read_from = "beginning"' \
   'filename_extension = "jsonl"' \
   'filename_append_uuid = true' \
+  'inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]' \
+  'route.marked = '\''contains(string!(.message), "\"repeat\"")'\''' \
   '[sinks.beacon_runtime_gcs.healthcheck]' \
   '[sinks.beacon_inventory_gcs.healthcheck]' \
   'enabled = false'

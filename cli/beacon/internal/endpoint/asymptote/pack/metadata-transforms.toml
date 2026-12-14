@@ -1,6 +1,6 @@
 [transforms.beacon_runtime_metadata]
 type = "remap"
-inputs = ["beacon_runtime_shippable"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 drop_on_abort = true
 source = '''
 event = parse_json!(string!(.message))

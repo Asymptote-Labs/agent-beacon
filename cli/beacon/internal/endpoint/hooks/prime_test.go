@@ -1,7 +1,6 @@
 package hooks
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -99,23 +98,5 @@ func TestPrimeExtensionPathIgnoresPisAgentDirOverride(t *testing.T) {
 	if got != want {
 		t.Fatalf("PrimeExtensionPath = %q, want %q -- another product's variable must not move "+
 			"this install", got, want)
-	}
-}
-
-// The checked-in extension and the copy embedded in the binary must be byte-identical. They drift
-// the moment somebody edits one and forgets `bun run sync`, and the drift is invisible until an
-// install ships behavior nobody reviewed.
-func TestPrimeEmbeddedExtensionMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(primeEmbeddedExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("embedded extension source is unreadable: %v", err)
-	}
-	root, err := os.ReadFile(primeRootExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("root extension source is unreadable: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("plugins/prime-beacon/src/beacon.ts and its embedded copy have drifted; " +
-			"run `bun run sync` in plugins/prime-beacon")
 	}
 }

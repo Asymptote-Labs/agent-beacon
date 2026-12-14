@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import BeaconDefinition, { BeaconEndpointPlugin } from "./beacon"
@@ -154,12 +154,10 @@ describe("BeaconEndpointPlugin", () => {
     })
   })
 
-  // Kilo may load this same plugin file under Node, where Bun is undefined and the
-  // node:child_process fallback runs; under Bun the real spawn runs instead. Either
-  // way the plugin must never throw or hang when Beacon cannot be reached, so a
-  // failed send stays invisible to the runtime. The command here is the unreplaced
-  // placeholder, so the shell exits non-zero immediately; the Node fallback itself
-  // is untested under real Node.
+  // Kilo may load this same plugin file under Node rather than Bun. The plugin spawns the hook
+  // binary through node:child_process in both, and must never throw or hang when Beacon cannot be
+  // reached, so a failed send stays invisible to the runtime. The argv here is the unreplaced
+  // placeholder, so the spawn fails at once.
   test("fails open when the sender is missing, without throwing or hanging", async () => {
     delete (globalThis as any)[senderKey]
     const hooks = await plugin()
@@ -176,6 +174,25 @@ describe("BeaconEndpointPlugin", () => {
       })(),
     ).resolves.toBeUndefined()
     expect(payloads).toEqual([])
+  })
+
+  // chat.message forwards OpenCode's own input and output objects, which are live: a cycle or a
+  // function in either must cost that field, not the prompt.
+  test("forwards a chat.message whose live input carries a cycle and a function", async () => {
+    const hooks = await plugin()
+    const input: Record<string, unknown> = { sessionID: "ses_1", abort: () => {}, model: { providerID: "p", modelID: "m" } }
+    input.self = input
+
+    await hooks["chat.message"]!(input, { parts: [{ type: "text", text: "summarize" }] } as any)
+
+    expect(payloads).toEqual([
+      expect.objectContaining({
+        type: "chat.message",
+        session_id: "ses_1",
+        input: { sessionID: "ses_1", model: { providerID: "p", modelID: "m" } },
+        output: { parts: [{ type: "text", text: "summarize" }] },
+      }),
+    ])
   })
 
   test("forwards terminal text, errors, usage, and permission replies once", async () => {
@@ -616,6 +633,30 @@ describe("BeaconEndpointPlugin", () => {
     await nextTurn()
 
     expect(payloads.map((item) => item.type)).toEqual(["tool.execute.before", "session.diff"])
+  })
+
+  // toolclass.OpenCode decides which tools change a file and writes this fixture from its table
+  // (TestOpenCodeMutatingToolsFixture). A tool the plugin and the table disagree on has its
+  // session.diff entry dropped though nothing recorded the change, or the change recorded twice.
+  test("drops the diff entries of exactly the tools the toolclass table files as file changes", async () => {
+    const fixture = JSON.parse(
+      readFileSync(join(import.meta.dir, "../../shared/testdata/opencode-mutating-tools.json"), "utf8"),
+    ) as { exact: string[]; tokens: string[]; cases: Array<{ tool: string; mutating: boolean }> }
+    const named = [...fixture.exact, ...fixture.tokens].map((tool) => ({ tool, mutating: true }))
+    const other = { file: "/repo/other.txt", before: "old", after: "new" }
+    for (const { tool, mutating } of [...fixture.cases, ...named]) {
+      payloads.length = 0
+      const hooks = await plugin()
+      const path = `/repo/${tool}.txt`
+      await hooks["tool.execute.before"]!({ tool, sessionID: "ses_1", callID: `call_${tool}` }, { args: { filePath: path } })
+      await hooks.event!({
+        event: { type: "session.diff", properties: { sessionID: "ses_1", diff: [{ file: path, before: "old", after: "new" }, other] } },
+      } as any)
+      await nextTurn()
+      const diff = payloads.find((item) => item.type === "session.diff")
+      const dropped = !diff?.properties.diff.some((entry: { file: string }) => entry.file === path)
+      expect({ tool, mutating: dropped }).toEqual({ tool, mutating })
+    }
   })
 })
 

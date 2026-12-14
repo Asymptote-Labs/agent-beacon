@@ -63,14 +63,14 @@ func TestDiscoverWarpReportsCollection(t *testing.T) {
 	state := &warpsession.State{Version: warpsession.StateVersion, Sessions: map[string]*warpsession.Cursor{
 		"own-1": {UpdatedAtMS: 1 << 62, Emitted: map[string]warpsession.EmittedFrom{"x": {}}},
 	}}
-	if err := state.Save(warpsession.DefaultStatePath()); err != nil {
+	if err := state.Save(warpsession.CursorFile.Path(true)); err != nil {
 		t.Fatal(err)
 	}
 	if h = DiscoverWarp(); h.TelemetryStatus != TelemetryEnabled || !strings.Contains(h.Message, "1 of 2") {
 		t.Fatalf("half collected: %+v", h)
 	}
 	state.Sessions["own-2"] = &warpsession.Cursor{UpdatedAtMS: 1 << 62, Emitted: map[string]warpsession.EmittedFrom{"y": {}}}
-	if err := state.Save(warpsession.DefaultStatePath()); err != nil {
+	if err := state.Save(warpsession.CursorFile.Path(true)); err != nil {
 		t.Fatal(err)
 	}
 	if h = DiscoverWarp(); h.TelemetryStatus != TelemetryEnabled || !strings.Contains(h.Message, "all 2") {

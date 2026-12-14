@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync/sessionsynctest"
 )
 
@@ -19,7 +21,7 @@ func TestCollectOnceKeepsWhatItWritesAcrossTheRotationWindow(t *testing.T) {
 	for i := 0; i < sessions; i++ {
 		writeDatedSession(t, codexDir, fmt.Sprintf("s%03d", i), now.Add(-time.Duration(i+1)*time.Minute))
 	}
-	opts := CollectOptions{CodexDir: codexDir, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, CodexDir: codexDir}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)

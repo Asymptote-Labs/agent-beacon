@@ -120,6 +120,12 @@ Install Go 1.27 or newer. The repository has separate Go modules for the CLI,
 hook adapter, and Collector exporter, so run Go commands from the module you are
 working in.
 
+Each module's `go.mod` pins the exact Go release with a `toolchain` line
+(currently `go1.27.5`). With the default `GOTOOLCHAIN=auto`, the `go` command
+downloads that release on first use, so local builds and CI use the same
+standard library. Bump the line in every module together when a Go security
+release comes out.
+
 Optional tools are only needed for specific workflows:
 
 - `golangci-lint` for `make lint` in `cli/beacon`.
@@ -233,10 +239,11 @@ The browser extension's `npm test` builds the bundle and runs the Playwright
 replay e2e, which needs `openssl` on PATH and a one-time
 `npx playwright install chromium`. After editing a plugin or extension source
 under `plugins/`, run `bun run sync` in its directory so the copy embedded in
-`cli/beacon` matches; a Go test fails if the two drift. The payload serializer
-the plugins share lives only in `plugins/shared/safe-clone.ts`: edit it there and
-run `bun run sync` in `plugins/shared`, which rewrites the generated copy in every
-plugin.
+`cli/beacon` matches; a Go test fails if the two drift. Code the plugins share
+(`debug-log`, `safe-clone`, `send-to-beacon`, `model-provider`, `session-identity`,
+`bounded-map`, `pending-calls`, `extension`) lives only in `plugins/shared/<block>.ts`: edit it
+there and run `bun run sync` in `plugins/shared`, which rewrites the generated
+copy in every plugin that carries the block and every embedded copy.
 
 If you cannot run a relevant check locally, mention that in the pull request and
 explain why.

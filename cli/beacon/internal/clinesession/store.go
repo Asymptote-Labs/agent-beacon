@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"io/fs"
 	"net/url"
 	"os"
@@ -13,6 +12,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -305,8 +307,8 @@ func (s *Store) collectKanbanRefs(out map[string]TraceRef) {
 				Kind:            SourceKanban,
 				SourcePath:      sessionsPath,
 				Title:           title,
-				Preview:         firstNonEmpty(extractKanbanSummary(session), extractKanbanError(session), prompt, title),
-				Directory:       firstNonEmpty(normalizeDirectory(stringValue(session["workspacePath"])), normalizeDirectory(stringValue(session["cwd"]))),
+				Preview:         asymptoteobserve.FirstNonEmpty(extractKanbanSummary(session), extractKanbanError(session), prompt, title),
+				Directory:       asymptoteobserve.FirstNonEmpty(normalizeDirectory(stringValue(session["workspacePath"])), normalizeDirectory(stringValue(session["cwd"]))),
 				UpdatedAtUnixMS: updated,
 			}
 			if info, err := sessionfs.Stat(sessionsPath); err == nil {
@@ -334,7 +336,7 @@ func (s *Store) readKanban(ref TraceRef) ([]Record, error) {
 	card := findKanbanCard(readJSONRecord(filepath.Join(workspaceDir, "board.json")), taskID)
 	created := parseTimestampMS(firstNonNil(session["startedAt"], card["createdAt"]), ref.UpdatedAtUnixMS)
 	updated := parseTimestampMS(firstNonNil(session["updatedAt"], session["lastOutputAt"], card["updatedAt"], card["createdAt"]), ref.UpdatedAtUnixMS)
-	model := firstNonEmpty(stringValue(session["modelId"]), stringValue(session["model"]))
+	model := asymptoteobserve.FirstNonEmpty(stringValue(session["modelId"]), stringValue(session["model"]))
 	order := 1
 	var records []Record
 	if prompt := stringValue(card["prompt"]); strings.TrimSpace(prompt) != "" {
@@ -380,7 +382,7 @@ func findKanbanCard(board map[string]interface{}, taskID string) map[string]inte
 
 func extractKanbanSummary(session map[string]interface{}) string {
 	activity, _ := session["latestHookActivity"].(map[string]interface{})
-	if text := firstNonEmpty(stringValue(activity["finalMessage"]), stringValue(activity["activityText"])); text != "" {
+	if text := asymptoteobserve.FirstNonEmpty(stringValue(activity["finalMessage"]), stringValue(activity["activityText"])); text != "" {
 		return text
 	}
 	state := strings.ReplaceAll(stringValue(session["state"]), "_", " ")
@@ -471,7 +473,7 @@ func extractTitle(entries []Entry, fallback string) string {
 		if strings.ToLower(strings.TrimSpace(entry.Role)) != "user" {
 			continue
 		}
-		text := extractVisibleText("user", firstNonEmpty(extractText(entry.Content), entry.Text, entry.Message))
+		text := extractVisibleText("user", asymptoteobserve.FirstNonEmpty(extractText(entry.Content), entry.Text, entry.Message))
 		if text == "" {
 			continue
 		}
@@ -536,7 +538,7 @@ func resolveTaskDirectory(traceDir string, entries []Entry) string {
 		if dir := extractDirectoryFromRecord(entry.Raw); dir != "" {
 			return dir
 		}
-		if dir := extractWorkingDirectoryFromText(firstNonEmpty(extractText(entry.Content), entry.Text, entry.Message)); dir != "" {
+		if dir := extractWorkingDirectoryFromText(asymptoteobserve.FirstNonEmpty(extractText(entry.Content), entry.Text, entry.Message)); dir != "" {
 			return dir
 		}
 	}
@@ -559,7 +561,7 @@ func extractDirectoryFromRecord(record map[string]interface{}) string {
 				return dir
 			}
 		}
-		if dir := extractWorkingDirectoryFromText(firstNonEmpty(extractText(candidate["content"]), stringValue(candidate["text"]), stringValue(candidate["message"]))); dir != "" {
+		if dir := extractWorkingDirectoryFromText(asymptoteobserve.FirstNonEmpty(extractText(candidate["content"]), stringValue(candidate["text"]), stringValue(candidate["message"]))); dir != "" {
 			return dir
 		}
 	}

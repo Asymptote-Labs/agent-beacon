@@ -103,8 +103,8 @@ A reinstall replaces Beacon's entries instead of adding a second copy. Uninstall
 | Prompts | Supported: `prompt.submitted` from `PromptSubmit` |
 | Agent replies | Not collected. See [Known gaps](#known-gaps) |
 | Tool use | Supported for pre-tool and post-tool activity |
-| Commands | Supported: `command.executed` with the command and its output, and `command.exit_code` when the command exited non-zero |
-| File activity | Supported: `file.read` and `file.modified` with paths resolved against the session directory, operations, and diffs |
+| Commands | Supported: `command.executed` with the command and its output. A command that exited non-zero is `tool.failed` at high severity, still carrying the command, its output and `command.exit_code` |
+| File activity | Supported: `file.read`, `file.created` and `file.modified` with paths resolved against the session directory, operations, and diffs |
 | MCP activity | Supported: `mcp.tool_invoked`, with server and tool names from Auggie's MCP metadata |
 | Failed tools | Supported: `tool.failed` with the tool's error text |
 | Approval decisions | Not collected and not synthesized. See [Approvals and enforcement](#approvals-and-enforcement) |
@@ -116,7 +116,7 @@ A reinstall replaces Beacon's entries instead of adding a second copy. Uninstall
 | Tool | Recorded as |
 |------|-------------|
 | `read`, `grep`, `find`, `ls` | `file.read` |
-| `write` | `file.modified`, operation `create` |
+| `write` | `file.created`, operation `create` |
 | `edit` | `file.modified`, operation `modify` |
 | `bash` | `command.executed`, with `command.output` |
 | MCP tools (`is_mcp_tool: true`) | `mcp.tool_invoked` |
@@ -126,13 +126,13 @@ Tool names from before Auggie 1.x (`launch_process`, `read-file`, `edit_file`, `
 
 ### File edits
 
-For a successful `write` or `edit`, Beacon records one `file.modified` event per file from the payload's `file_changes`. A `write` is recorded with the whole file as added. An `edit` is recorded with each replaced span as its own hunk, because Auggie reports the spans and not the whole file.
+For a successful `write` or `edit`, Beacon records one event per file from the payload's `file_changes`: `file.created` for a `write`, `file.modified` for an `edit`. A `write` is recorded with the whole file as added. An `edit` is recorded with each replaced span as its own hunk, because Auggie reports the spans and not the whole file.
 
 Auggie sends `file_changes` for a failed write too, since it works them out from the call's arguments. Beacon records a failed write as `tool.failed` with no diff, because nothing changed on disk.
 
 ### Commands and exit codes
 
-Auggie reports a shell command's output in `tool_output` and reports a non-zero exit as a failed call whose text ends `Command exited with code N`. Beacon records that as `command.executed` with `command.exit_code` set to `N` and severity `high`. A command that succeeded carries no exit code, because Auggie reports none, and Beacon does not write one. A failed `bash` call without that sentence, such as one that was aborted, is recorded as `tool.failed`.
+Auggie reports a shell command's output in `tool_output` and reports a non-zero exit as a failed call whose text ends `Command exited with code N`. Beacon records that as `tool.failed` at severity `high`, like every failed call, with the command, its output and `command.exit_code` set to `N`. A command that succeeded is `command.executed` and carries no exit code, because Auggie reports none, and Beacon does not write one. A failed `bash` call without that sentence, such as one that was aborted, is also `tool.failed`, with no exit code.
 
 ### MCP calls
 

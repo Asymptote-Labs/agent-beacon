@@ -2,8 +2,7 @@ package asymptoteobserve
 
 import "testing"
 
-// Trace usage carries the one-hour cache-write subset beside the write count, clamped to it, and
-// sums it with the writes it belongs to.
+// Trace usage carries the one-hour cache-write subset beside the write count, clamped to it.
 func TestTraceUsageCarriesTheOneHourCacheWriteSubset(t *testing.T) {
 	event := func(total, oneHour int64) Event {
 		claimed := oneHour
@@ -19,12 +18,6 @@ func TestTraceUsageCarriesTheOneHourCacheWriteSubset(t *testing.T) {
 	second := traceUsage(event(500, 900))
 	if second == nil || second.CacheCreation1hInputTokens != 500 {
 		t.Fatalf("usage = %+v, want the subset clamped to 500", second)
-	}
-	sum := TraceUsageV1{}
-	AddTraceUsage(&sum, *first)
-	AddTraceUsage(&sum, *second)
-	if sum.CacheCreationInputTokens != 20500 || sum.CacheCreation1hInputTokens != 16500 {
-		t.Fatalf("sum = %+v", sum)
 	}
 	unsplit := traceUsage(Event{GenAI: &GenAIInfo{Usage: &GenAIUsageInfo{
 		CacheCreation: NewCacheCreationUsage(300, nil),

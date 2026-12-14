@@ -1,6 +1,7 @@
 package hermessession
 
 import (
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"path/filepath"
 	"testing"
 )
@@ -76,7 +77,7 @@ func TestMapSessionKeysEventIDsByHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unkeyed, _ := mapSession(sessions[0], messages, &Cursor{}, "")
+	unkeyed, _ := mapSession(sessions[0], messages, &Cursor{}, "", "")
 	assertFixtureEventIDs(t, mappedEventIDs(unkeyed))
 
 	seen := map[string]string{}
@@ -84,7 +85,7 @@ func TestMapSessionKeysEventIDsByHome(t *testing.T) {
 		seen[item.Event.Event.ID] = "unkeyed"
 	}
 	for _, home := range []string{"/home/a/.hermes", "/home/a/.hermes/profiles/work"} {
-		keyed, _ := mapSession(sessions[0], messages, &Cursor{}, home)
+		keyed, _ := mapSession(sessions[0], messages, &Cursor{}, home, "")
 		if len(keyed) != len(unkeyed) {
 			t.Fatalf("keyed by %s mapped %d events, want %d", home, len(keyed), len(unkeyed))
 		}
@@ -97,7 +98,7 @@ func TestMapSessionKeysEventIDsByHome(t *testing.T) {
 			}
 			seen[item.Event.Event.ID] = home
 		}
-		again, _ := mapSession(sessions[0], messages, &Cursor{}, home)
+		again, _ := mapSession(sessions[0], messages, &Cursor{}, home, "")
 		for i := range again {
 			if again[i].Event.Event.ID != keyed[i].Event.Event.ID {
 				t.Fatalf("keyed ids for %s are not deterministic", home)
@@ -114,7 +115,7 @@ func TestCollectOnceKeepsEventIDsOfASessionOnlyOneHomeHolds(t *testing.T) {
 	createHermesFixtureDB(t, dbPath)
 	statePath := filepath.Join(dir, "state", "hermes.json")
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	if _, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, DBPath: dbPath}); err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]string{}

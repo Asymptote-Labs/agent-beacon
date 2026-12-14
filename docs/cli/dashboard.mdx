@@ -112,7 +112,7 @@ individual session's timeline; Beacon does not merge the group.
 | `--user` | Use per-user endpoint paths. Enabled by default |
 | `--system` | Use system endpoint paths and launch daemon |
 | `--log-path <path>` | Runtime JSONL log path |
-| `--addr <host:port>` | Local dashboard listen address |
+| `--addr <host:port>` | Local dashboard listen address. Defaults to `127.0.0.1:0`: a free loopback port the system chooses for each run |
 | `--open` | Open the dashboard in a browser |
 
 ## beacon endpoint dashboard
@@ -128,11 +128,13 @@ The dashboard binds to loopback by default and reads the configured runtime log 
 The command prints the address to open, including a secret for this run:
 
 ```text title="Sample output"
-Beacon endpoint dashboard: http://127.0.0.1:8765/?token=3Wq…
+Beacon endpoint dashboard: http://127.0.0.1:52817/?token=3Wq…
 Runtime log: /Users/you/.beacon/endpoint/logs/runtime.jsonl
 ```
 
-Open that exact URL (over SSH, forward the port and open it on your machine). See
+Each run listens on a free port the system chooses, so the port changes from run to run. Open
+that exact URL (over SSH, forward the printed port and open it on your machine, or pass a fixed
+`--addr`). See
 [Access control](#access-control) for why the bare address is refused.
 
 ### Examples
@@ -149,7 +151,7 @@ Open the dashboard in your browser:
 beacon endpoint dashboard --open
 ```
 
-Use a custom local address:
+Use a fixed local address (see [Access control](#access-control) for what a fixed port gives up):
 
 ```bash title="Use a custom local address"
 beacon endpoint dashboard --addr 127.0.0.1:8765
@@ -173,7 +175,11 @@ makes a fresh 256-bit secret, keeps it only in memory, and puts it in the URL it
 opens with `--open`). It is never written to a file, a log or JSON output.
 
 - The first request with the secret sets an `HttpOnly`, `SameSite=Strict` cookie for that port
-  and redirects to the same page without `?token=`, so the secret leaves the address bar.
+  and redirects to the same page without `?token=`, so the secret leaves the address bar. The
+  cookie expires 12 hours after the last request that carried it, so the cookies of past runs
+  do not pile up in the browser. A tab that sent nothing for that long (a laptop asleep
+  overnight, a tab the browser froze) shows a notice saying it stopped updating, instead of
+  stale data; open the printed URL again to carry on.
 - Every other request needs that cookie. Without it the dashboard answers `401` (`403` for a
   wrong token) and says to open the URL the command printed. Stopping and restarting the
   dashboard makes a new secret, so an old link or tab stops working.
@@ -181,6 +187,17 @@ opens with `--open`). It is never written to a file, a log or JSON output.
   a loopback name, which keeps DNS-rebinding pages out.
 - Lens frames and the data the session page hands them load with the same cookie; nothing
   about the [lens sandbox](/concepts/lenses) changes.
+- Without `--addr`, each run listens on a free port the system chooses. With a fixed port,
+  another local account that held it while no dashboard ran could serve a page there and, if
+  your browser opened it, leave a service worker for that origin, which would then see the next
+  launch URL, secret included. A port the system picks makes that much harder: such a worker
+  would have to be waiting on whichever port the next run happens to get, so an attacker would
+  need to hold and plant workers on a large part of the system's port range beforehand. It does
+  not rule the attack out, so pass a fixed `--addr` only when you need one, and do not open pages
+  other accounts serve on loopback in the browser you use for the dashboard.
+- Your dashboard choices (a collapsed sidebar, the lens tabs you added) are kept in a
+  `beacon_ui` cookie for `127.0.0.1`, which every port shares, so they carry over from one run
+  to the next. It holds only those choices, never the secret.
 
 The secret protects against other accounts that do not have it. It does not protect against
 software that already runs as you, and while a browser is starting, the URL it was handed can

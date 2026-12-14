@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -171,7 +173,7 @@ func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *
 	}
 	fields := AttrsToMap(attrs)
 	kept, _ := takeClaudeAPIBody(fields, name, capture, excerpts)
-	session := FirstString(fields, "session.id")
+	session := FirstString(fields, asymptoteobserve.SessionIDKeys...)
 	var tools []claudeMCPToolDescription
 	for _, tool := range kept.mcpTools {
 		digest := ""
@@ -187,9 +189,11 @@ func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *
 	if input.text == "" && len(tools) == 0 && context.empty() {
 		return true
 	}
-	for _, key := range claudeAPIBodyAttrs {
-		attrs.Remove(key)
-	}
+	// RemoveIf, not Remove: a sender can repeat a key on the wire, and Remove takes out only the
+	// first entry of a name.
+	attrs.RemoveIf(func(key string, _ pcommon.Value) bool {
+		return slices.Contains(claudeAPIBodyAttrs, key)
+	})
 	if input.text != "" {
 		attrs.PutStr(ClaudeWebFetchInputAttr, input.text)
 		putContent(attrs, webFetchInputContentAttrs, input.content)

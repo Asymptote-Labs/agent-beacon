@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/collector/processor/processorhelper"
 
 	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/beaconevent"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 var componentType = component.MustNewType("beacon_forward_filter")
@@ -41,7 +42,7 @@ type filter map[string]bool
 func newFilter(cfg component.Config) filter {
 	allowed := filter{}
 	for _, name := range cfg.(*Config).Harnesses {
-		if normalized := beaconevent.NormalizeHarnessName(name); normalized != "" {
+		if normalized := asymptoteobserve.NormalizeHarnessName(name); normalized != "" {
 			allowed[normalized] = true
 		}
 	}
@@ -50,13 +51,11 @@ func newFilter(cfg component.Config) filter {
 
 // drops reports whether a resource's telemetry stays out of the forward. The harness is resolved
 // from the resource attributes the way the beaconjson exporter resolves it, so an explicit
-// beacon.harness.name (the browser extension's claude_web/chatgpt_web) wins over service.name.
+// beacon.harness.name (the browser extension's claude_web/chatgpt_web) wins over service.name; a
+// resource nothing names is dropped rather than taken for the exporter's "otel" fallback.
 func (f filter) drops(resource pcommon.Resource) bool {
-	attrs := resource.Attributes().AsRaw()
-	if beaconevent.FirstString(attrs, "beacon.harness.name", "harness.name", "service.name", "telemetry.sdk.name") == "" {
-		return true
-	}
-	return !f[beaconevent.HarnessName(attrs)]
+	name, ok := beaconevent.NamedHarness(resource.Attributes().AsRaw())
+	return !ok || !f[name]
 }
 
 var mutates = processorhelper.WithCapabilities(consumer.Capabilities{MutatesData: true})

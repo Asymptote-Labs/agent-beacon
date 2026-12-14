@@ -4,6 +4,8 @@ import (
 	json "encoding/json/v2"
 	"reflect"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
 )
 
 // decodeEnvelope must decode every valid payload as decoding it whole does: names in any case,
@@ -22,7 +24,7 @@ func TestDecodeEnvelopeMatchesFullDecode(t *testing.T) {
 		if err := decodeEnvelope([]byte(body), &got); err != nil {
 			t.Fatalf("%s: %v", body, err)
 		}
-		if err := json.Unmarshal([]byte(body), &want, decodeOptions); err != nil {
+		if err := json.Unmarshal([]byte(body), &want, jsonscan.DecodeOptions); err != nil {
 			t.Fatalf("%s: full decode: %v", body, err)
 		}
 		got.requestMessages = nil // the walk's split of the messages, which no decode makes

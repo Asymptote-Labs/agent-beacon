@@ -85,6 +85,9 @@ func TestToolResultTextMatchesRetainedReadTypeResults(t *testing.T) {
 		// Claude Code's LSP hover returns the doc comment of code the agent did not write.
 		"LSP tool.invoked":   toolResultEvent("tool.invoked", "LSP", map[string]interface{}{"operation": "hover", "result": injectedNotes}),
 		"LSP tool.completed": toolResultEvent("tool.completed", "LSP", injectedNotes),
+		// A skill loader returns a SKILL.md body from the repository or a plugin.
+		"skill tool.invoked":        toolResultEvent("tool.invoked", "skill", map[string]interface{}{"success": true, "output": injectedNotes}),
+		"read_skill tool.completed": toolResultEvent("tool.completed", "read_skill", injectedNotes),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -114,7 +117,7 @@ func TestToolResultTextEmptyWhenContentNotRetained(t *testing.T) {
 	}
 	t.Run("marker says retained", func(t *testing.T) {
 		event := toolResultEvent("file.read", "Read", injectedNotes)
-		event.Content = asymptoteobserve.RetainedContent(injectedNotes, asymptoteobserve.DefaultStringLimit)
+		event.Content = asymptoteobserve.ContentMarker(injectedNotes)
 		if ToolResultText(event) == "" {
 			t.Fatal("ToolResultText empty for a retained marker")
 		}

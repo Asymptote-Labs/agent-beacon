@@ -48,6 +48,7 @@ func ParseSkillListing(source, text string, names []string) SkillListing {
 			remaining[name] = true
 		}
 	}
+	named := len(remaining) > 0
 	var name string
 	var lines []string
 	flush := func() {
@@ -58,7 +59,7 @@ func ParseSkillListing(source, text string, names []string) SkillListing {
 	}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, "\r")
-		if next, ok := skillEntryName(line, len(names) > 0, remaining); ok {
+		if next, ok := skillEntryName(line, named, remaining); ok {
 			flush()
 			name = next
 			delete(remaining, next)
@@ -136,7 +137,7 @@ func (l SkillListing) SystemContext() *SystemContextInfo {
 // the limit the writer applies to each string it stores, and Truncated says whether any one entry
 // is longer than that, because each entry is stored as its own string.
 func (l SkillListing) Content(storeLimit int) *ContentInfo {
-	info := RetainedContent(l.Text(), 0)
+	info := retainedContent(l.Text(), 0)
 	if info == nil {
 		return nil
 	}

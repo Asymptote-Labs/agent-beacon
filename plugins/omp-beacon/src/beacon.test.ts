@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
-import { createBeaconExtension, hookRecorded } from "./beacon"
+import { createBeaconExtension, writtenDevice } from "./beacon"
 
 const senderKey = Symbol.for("beacon.omp.testSender")
 
@@ -197,15 +199,6 @@ describe("beacon oh my pi extension", () => {
     await omp.fire({ type: "context", messages: [] }, ctx)
     expect(sent).toHaveLength(4)
     expect(sent[3].skillListing).toBe(listing)
-  })
-
-  // The hook exits 0 whether or not it wrote anything, so only its reply says the event landed.
-  test("reads only a reply reporting a recorded event as delivered", () => {
-    expect(hookRecorded('{"recorded":1}\n')).toBe(true)
-    expect(hookRecorded('{"recorded":2}')).toBe(true)
-    for (const reply of ['{"recorded":0}', "{}", "", "not json", '{"recorded":"1"}', "null", "1"]) {
-      expect(hookRecorded(reply)).toBe(false)
-    }
   })
 
   test("sends a listing once for a session without an id", async () => {
@@ -462,6 +455,32 @@ describe("beacon oh my pi extension", () => {
     expect(sent.map((event) => event.sessionId)).toEqual(["sess-first", "sess-second"])
   })
 
+  // Oh My Pi moves to a new session id when another process writes its transcript, mid-turn and
+  // with no session_start; the new header names the session it continues, which is the only link
+  // between the two halves of the conversation. A header field that is not a string is not one.
+  test("forwards the session a moved-off session continues", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+
+    let header: Record<string, unknown> | null = null
+    let current = "sess-first"
+    const ctx = context({ sessionManager: { getSessionId: () => current, getCwd: () => "/repo", getHeader: () => header } })
+
+    await omp.fire({ type: "tool_call", toolName: "bash", toolCallId: "call-1" }, ctx)
+    current = "sess-second"
+    header = { id: "sess-second", parentSession: "sess-first", continuationOf: "sess-first" }
+    await omp.fire({ type: "tool_call", toolName: "bash", toolCallId: "call-2" }, ctx)
+    header = { id: "sess-second", parentSession: 7 }
+    await omp.fire({ type: "tool_call", toolName: "bash", toolCallId: "call-3" }, ctx)
+
+    expect(sent.map((event) => [event.sessionId, event.parentSession, event.continuationOf])).toEqual([
+      ["sess-first", undefined, undefined],
+      ["sess-second", "sess-first", "sess-first"],
+      ["sess-second", undefined, undefined],
+    ])
+  })
+
   test("joins provider and model id into one model string", async () => {
     const sent = captureSends()
     const omp = fakeOmp()
@@ -617,6 +636,125 @@ describe("beacon oh my pi extension", () => {
     expect(sent[2].input).toBeUndefined()
   })
 
+  // Oh My Pi gives a later call the id of an earlier one. Each call's tool_call and tool_result carry
+  // the uid minted for it, so the log tells the calls apart; a result whose call the extension never
+  // saw proposed carries none.
+  test("names each call under a reused id with a uid of its own", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+
+    for (const event of [
+      { type: "tool_call", toolName: "read", toolCallId: "read_12", input: { path: "a.go" } },
+      { type: "tool_result", toolName: "read", toolCallId: "read_12", isError: false },
+      { type: "tool_call", toolName: "read", toolCallId: "read_12", input: { path: "b.go" } },
+      { type: "tool_result", toolName: "read", toolCallId: "read_12", isError: false },
+      { type: "tool_result", toolName: "read", toolCallId: "read_12", isError: false },
+    ]) {
+      await omp.fire(event, context())
+    }
+
+    const uids = sent.map((s) => s.beaconCallUid)
+    expect(typeof uids[0]).toBe("string")
+    expect(uids[1]).toBe(uids[0])
+    expect(typeof uids[2]).toBe("string")
+    expect(uids[2]).not.toBe(uids[0])
+    expect(uids[3]).toBe(uids[2])
+    expect(uids[4]).toBeUndefined()
+  })
+
+  // A device call is a `write` to `xd://<device>`. Most devices report the same call again from
+  // inside the dispatch, under the write's call id; the write already carries all of it, so only the
+  // write's call and result are forwarded. A device handled in-process sends no second report, and a
+  // later call reusing the id is an ordinary call.
+  test("forwards a device call once, as its write", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+    const write = { path: "xd://mcp__notes_read", content: "{}" }
+    const inProcess = { path: "xd://report_issue", content: "broken" }
+
+    for (const event of [
+      { type: "tool_call", toolName: "write", toolCallId: "t1", input: write },
+      { type: "tool_call", toolName: "mcp__notes_read", toolCallId: "t1", input: {} },
+      { type: "tool_result", toolName: "mcp__notes_read", toolCallId: "t1", input: {} },
+      { type: "tool_result", toolName: "write", toolCallId: "t1", input: write },
+      { type: "tool_call", toolName: "write", toolCallId: "t2", input: inProcess },
+      { type: "tool_result", toolName: "write", toolCallId: "t2", input: inProcess },
+      { type: "tool_call", toolName: "bash", toolCallId: "t1", input: { command: "ls" } },
+    ]) {
+      await omp.fire(event, context())
+    }
+
+    expect(sent.map((s) => `${s.type}:${s.toolName}:${s.toolCallId}`)).toEqual([
+      "tool_call:write:t1",
+      "tool_result:write:t1",
+      "tool_call:write:t2",
+      "tool_result:write:t2",
+      "tool_call:bash:t1",
+    ])
+  })
+
+  // Within a session, another loop can reuse the id of a device write still pending. Only the device
+  // that write names repeats it; any other tool under the id is a call of its own.
+  test("forwards another loop's call under a pending device write's id", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+    const write = { path: "xd://mcp__notes_read", content: "{}" }
+
+    for (const event of [
+      { type: "tool_call", toolName: "write", toolCallId: "t1", input: write },
+      { type: "tool_call", toolName: "mcp__notes_read", toolCallId: "t1", input: {} },
+      { type: "tool_call", toolName: "bash", toolCallId: "t1", input: { command: "ls" } },
+      { type: "tool_result", toolName: "bash", toolCallId: "t1", input: { command: "ls" } },
+      { type: "tool_result", toolName: "write", toolCallId: "t1", input: write },
+    ]) {
+      await omp.fire(event, context())
+    }
+
+    expect(sent.map((s) => `${s.type}:${s.toolName}:${s.toolCallId}`)).toEqual([
+      "tool_call:write:t1",
+      "tool_call:bash:t1",
+      "tool_result:bash:t1",
+      "tool_result:write:t1",
+    ])
+  })
+
+  // A subagent's loop runs in the same process and issues call ids of its own. One session's pending
+  // calls -- a device write, its arguments, the session's end -- never reach another session's call
+  // under the same id.
+  test("keeps each session's pending calls apart", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+    const session = (id: string) => context({ sessionManager: { getSessionId: () => id, getCwd: () => "/repo" } })
+    const write = { path: "xd://mcp__notes_read", content: "{}" }
+
+    await omp.fire({ type: "tool_call", toolName: "write", toolCallId: "t1", input: write }, session("parent"))
+    await omp.fire({ type: "tool_call", toolName: "mcp__notes_read", toolCallId: "t1", input: {} }, session("sub"))
+    await omp.fire({ type: "session_start" }, session("sub"))
+    await omp.fire({ type: "tool_call", toolName: "mcp__notes_read", toolCallId: "t1", input: {} }, session("parent"))
+    await omp.fire(
+      { type: "tool_approval_requested", sessionId: "parent", toolName: "write", toolCallId: "t1" },
+      session("parent"),
+    )
+    await omp.fire(
+      { type: "tool_approval_requested", sessionId: "sub", toolName: "mcp__notes_read", toolCallId: "t1" },
+      session("sub"),
+    )
+
+    expect(sent.map((s) => `${s.type}:${s.sessionId}:${s.toolName}`)).toEqual([
+      "tool_call:parent:write",
+      "tool_call:sub:mcp__notes_read",
+      "session_start:sub:undefined",
+      "tool_approval_requested:parent:write",
+      "tool_approval_requested:sub:mcp__notes_read",
+    ])
+    expect(sent[3].input).toEqual(write)
+    expect(sent[4].input).toBeUndefined()
+  })
+
   // `/new`, a resume, a fork and a shutdown all end the run a pending call belonged to.
   test("forgets pending calls when the session ends or restarts", async () => {
     for (const boundary of ["session_start", "session_shutdown"]) {
@@ -655,6 +793,29 @@ describe("beacon oh my pi extension", () => {
     expect(sent[200].input).toBeUndefined()
     expect(sent[201].input).toEqual({ command: "echo 199" })
   })
+
+  // asymptoteobserve.OMPDeviceCall decides which writes the mapper records as a device, and reads this same file
+  // in TestOmpDeviceCallMatchesPluginFixture. A write the two disagree on is either recorded twice
+  // or under the wrong name.
+  test("names the same device for a write as the mapper does", () => {
+    const fixture = join(import.meta.dir, "../../shared/testdata/omp-device-calls.json")
+    const cases = JSON.parse(readFileSync(fixture, "utf8")) as Array<{
+      case: string
+      payload: Record<string, unknown>
+      device: string
+    }>
+    for (const { case: name, payload, device } of cases) {
+      expect({ name, device: writtenDevice({ type: "tool_call", ...payload }) ?? "" }).toEqual({ name, device })
+    }
+  })
+
+  // The payload is model-written, and the help check runs on every device write inside Oh My Pi's
+  // own process, so a long run of whitespace before a call's payload must not stall it.
+  test("names a device behind a long run of whitespace without stalling", () => {
+    const content = "\t".repeat(200_000) + "{}"
+    const payload = { toolName: "write", input: { path: "xd://mcp__notes_read", content } }
+    expect(writtenDevice({ type: "tool_call", ...payload })).toBe("mcp__notes_read")
+  }, 1_000)
 
   // Event fields win over the lifted identity fields on a key collision, so a value Oh My Pi
   // reported is never overwritten by one Beacon derived. user_bash and user_python carry their own

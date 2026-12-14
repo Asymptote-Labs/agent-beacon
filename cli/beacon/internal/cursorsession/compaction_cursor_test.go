@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
 // The compaction record is built after every bubble, so it takes the next order. When a later
@@ -26,7 +28,7 @@ func TestCollectGlobalStorageKeepsBubbleAddedAfterCompaction(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	collect := func() string {
 		var out bytes.Buffer
-		if _, err := CollectOnce(CollectOptions{GlobalDBPath: dbPath, ProjectsDir: filepath.Join(t.TempDir(), "none"), StatePath: statePath, Print: true, Out: &out}); err != nil {
+		if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, Print: true, Out: &out}, GlobalDBPath: dbPath, ProjectsDir: filepath.Join(t.TempDir(), "none")}); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()

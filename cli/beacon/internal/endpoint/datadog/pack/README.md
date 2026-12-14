@@ -40,6 +40,13 @@ The generated `conf.yaml` points at the Beacon log path selected by the CLI:
 For MDM or managed endpoint deployment, prefer Beacon system mode so Datadog can
 tail `/var/log/beacon-agent/runtime.jsonl` without per-user home directory ACLs.
 
+Beacon keeps every capture path's report of a prompt or a tool call (a hook, an
+OpenTelemetry export, a transcript sync) and marks the line that repeats another
+path's report with `event.repeat: true`. The generated `conf.yaml` drops marked
+lines with an `exclude_at_match` log processing rule that matches only the
+line's own `event` block, so the Agent sends one report per prompt and call
+phase. If you write your own Agent config, keep that rule.
+
 ## User-Mode macOS Permissions
 
 The Datadog Agent usually runs as `_dd-agent`. A user-mode Beacon log is private

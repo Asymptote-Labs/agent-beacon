@@ -112,7 +112,7 @@ Re-running the install replaces Beacon's own hooks rather than adding a second c
 | Prompts | Supported. `prompt.submitted` from `user_prompt_submit`, read from the payload's `message` field |
 | Tool use | Supported for pre-tool and post-tool activity |
 | Commands | Supported. `command.executed` with the command, its exit code, and its output |
-| File activity | Supported. `file.read` and `file.modified` with paths, operations, and exact diffs |
+| File activity | Supported. `file.read`, `file.created` and `file.modified` with paths, operations, and exact diffs |
 | MCP activity | Supported on post-tool, recognized from the tool result. See [Known gaps](#known-gaps) for pre-tool |
 | Failed tools | Supported. `tool.failed` at high severity when the tool result reports an error |
 | Approval decisions | Not collected. See [Known gaps](#known-gaps) |
@@ -128,10 +128,11 @@ OpenHands sends the Claude Code payload *shape* but its own tool names, and one 
 | Tool | Recorded as |
 |------|-------------|
 | `terminal` | `command.executed`, with `command.exit_code` and `command.output` |
-| `file_editor`, `planning_file_editor` | `file.read` for `command=view`; `file.modified` for `create`, `str_replace`, `insert`, and `undo_edit` |
+| `file_editor`, `planning_file_editor` | `file.read` for `command=view`; `file.created` for `create`; `file.modified` for `str_replace`, `insert`, and `undo_edit` |
 | `apply_patch` | One `file.modified` per file the patch committed |
 | `read_file`, `list_directory`, `glob`, `grep` | `file.read` |
-| `write_file`, `edit` | `file.modified` |
+| `write_file` | `file.created`, or `file.modified` when the observation says the file already existed (`is_new_file: false`) |
+| `edit` | `file.modified` |
 | MCP tools | `mcp.tool_invoked`, recognized from the tool result |
 | `think`, `finish`, `task_tracker`, the browser set, and everything else | `tool.invoked` |
 

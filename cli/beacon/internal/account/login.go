@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
 	"net"
 	"net/http"
@@ -255,7 +256,7 @@ func Login(ctx context.Context, opts LoginOptions) (*Session, error) {
 		SchemaVersion:      SchemaVersion,
 		BaseURL:            baseURL,
 		AccessToken:        exchanged.AccessToken,
-		TokenType:          firstNonEmpty(exchanged.TokenType, "Bearer"),
+		TokenType:          asymptoteobserve.FirstNonEmpty(exchanged.TokenType, "Bearer"),
 		ExpiresAt:          exchanged.ExpiresAt,
 		CreatedAt:          now().UTC(),
 		User:               exchanged.User,
@@ -279,7 +280,7 @@ func Revoke(ctx context.Context, session Session, client *http.Client) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", firstNonEmpty(session.TokenType, "Bearer")+" "+session.AccessToken)
+	req.Header.Set("Authorization", asymptoteobserve.FirstNonEmpty(session.TokenType, "Bearer")+" "+session.AccessToken)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", CLIClientName)
@@ -296,7 +297,7 @@ func Revoke(ctx context.Context, session Session, client *http.Client) error {
 		Error  string `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload)
-	detail := firstNonEmpty(payload.Detail, payload.Error)
+	detail := asymptoteobserve.FirstNonEmpty(payload.Detail, payload.Error)
 	if detail != "" {
 		return errors.New(detail)
 	}
@@ -414,13 +415,4 @@ func validateExchange(result *exchangeResult, now time.Time) error {
 		return errors.New("exchange response returned an expired token")
 	}
 	return nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

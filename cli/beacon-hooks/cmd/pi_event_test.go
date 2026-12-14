@@ -204,8 +204,9 @@ func TestPiEventMessageEndRecordsUsageAndReasoning(t *testing.T) {
 	runHookWithInput(t, runPiEvent, map[string]interface{}{
 		"type": "message_end", "sessionId": "sess-1",
 		"message": map[string]interface{}{
-			"role":  "assistant",
-			"model": "claude-opus-5",
+			"role":       "assistant",
+			"model":      "claude-opus-5",
+			"responseId": "msg_1",
 			"content": []interface{}{
 				map[string]interface{}{"type": "thinking", "thinking": "weighing two approaches"},
 				map[string]interface{}{"type": "text", "text": "here is the answer"},
@@ -238,6 +239,13 @@ func TestPiEventMessageEndRecordsUsageAndReasoning(t *testing.T) {
 	usage := nested(t, usageEvent, "gen_ai", "usage")
 	if usage["input_tokens"] != float64(120) || usage["output_tokens"] != float64(40) {
 		t.Fatalf("usage = %v, want the semconv token names", usage)
+	}
+	// The provider's response id names the request, as session sync names it from the same message.
+	if got := nested(t, usageEvent, "gen_ai", "response"); got["id"] != "msg_1" {
+		t.Fatalf("gen_ai.response = %v, want id msg_1", got)
+	}
+	if action := nested(t, usageEvent, "action"); action["kind"] != "model_request" {
+		t.Fatalf("action = %v, want a model request", action)
 	}
 	// Cache and reasoning are nested objects in the canonical shape, not scalars.
 	if got := nested(t, usageEvent, "gen_ai", "usage", "cache_read"); got["input_tokens"] != float64(90) {

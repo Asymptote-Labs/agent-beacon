@@ -42,9 +42,9 @@ func ownFindings(c *CompiledRule, events []asymptoteobserve.Event) ([]Finding, e
 		return ok
 	}
 	if c.steps == nil {
-		for _, e := range events {
+		for i, e := range events {
 			if held(c.match, e) {
-				findings = append(findings, c.newFinding([]asymptoteobserve.Event{e}))
+				findings = append(findings, c.newFinding(events, []int{i}))
 			}
 		}
 		return findings, first
@@ -52,9 +52,9 @@ func ownFindings(c *CompiledRule, events []asymptoteobserve.Event) ([]Finding, e
 	sessions, _ := groupSessions(events)
 	for k := range sessions {
 		session := &sessions[k]
-		seq := c.matchSession(session, func(step, event int) bool { return held(c.steps[step], *session.event(event)) })
-		if seq != nil {
-			findings = append(findings, c.newFinding(seq))
+		at := c.matchSession(session, func(step, event int) bool { return held(c.steps[step], *session.event(event)) })
+		if at != nil {
+			findings = append(findings, c.newFinding(events, session.positions(at)))
 		}
 	}
 	return findings, first

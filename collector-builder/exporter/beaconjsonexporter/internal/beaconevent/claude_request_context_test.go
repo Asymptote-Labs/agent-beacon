@@ -284,7 +284,7 @@ func TestProcessorCapsEachForwardedTextAndMarksItsWhole(t *testing.T) {
 		return record
 	}
 	record := send(long)
-	wantHash := asymptoteobserve.RetainedContent(long, 0).Hash
+	wantHash := asymptoteobserve.ContentMarker(long).Hash
 	for _, key := range []string{ClaudeSystemPromptAttr, ClaudeToolDefinitionsAttr} {
 		value, _ := record.Attributes().Get(key)
 		entries := value.Slice().AsRaw()

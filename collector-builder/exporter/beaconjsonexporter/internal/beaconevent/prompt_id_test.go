@@ -10,7 +10,6 @@ import (
 // own text stays beside it, and an event Claude Code did not stamp gets no prompt object -- an
 // empty one would read as a prompt to anything that checks for its presence.
 func TestCapturedClaudeCoworkPromptIDOnEveryEventOfTheTurn(t *testing.T) {
-	t.Setenv("UID", "501")
 	fixture, events := capturedLogEvents(t, "claude-cowork-2.1.251.json")
 	stamped := 0
 	for i, record := range fixture.Records {

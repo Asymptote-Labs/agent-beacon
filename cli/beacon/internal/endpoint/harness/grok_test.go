@@ -53,7 +53,7 @@ func writeGrokSession(t *testing.T, home, id string) {
 func writeGrokCursor(t *testing.T, id string, cursor groksession.Cursor) {
 	t.Helper()
 	state := &groksession.State{Version: groksession.StateVersion, Sessions: map[string]*groksession.Cursor{id: &cursor}}
-	if err := state.Save(groksession.DefaultStatePath()); err != nil {
+	if err := state.Save(groksession.CursorFile.Path(true)); err != nil {
 		t.Fatal(err)
 	}
 }

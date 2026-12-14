@@ -17,6 +17,14 @@ plus read-only approved-memory tools to MCP clients. Use stdio for clients that
 launch Beacon as a subprocess. Use HTTP only for local loopback testing or local
 tools that connect to a running server.
 
+Over HTTP, every request to `/mcp` must carry `Authorization: Bearer <token>`.
+Loopback keeps other machines out, but not other accounts on this machine, and
+the tools answer from your runtime log and approved memory. By default each run
+makes a fresh 256-bit token and prints it once to stderr when it starts; it is
+never written to a file or log. A client that needs a value that survives a
+restart can name an environment variable with `--token-env` instead (at least
+32 characters, for example from `openssl rand -hex 32`).
+
 Registered tools:
 
 - `search_activity`
@@ -41,6 +49,7 @@ Registered prompts:
 | `--log-path PATH` | Runtime JSONL log path |
 | `--transport stdio\|http` | MCP transport. Defaults to `stdio` |
 | `--addr ADDR` | Loopback HTTP JSON-RPC listen address for `--transport http`. Defaults to `127.0.0.1:8766` |
+| `--token-env NAME` | For `--transport http`: read the bearer token clients must send from the environment variable `NAME` instead of generating one for this run |
 
 ## Examples
 
@@ -67,6 +76,38 @@ Run over loopback HTTP JSON-RPC:
 
 ```bash title="Run over loopback HTTP JSON-RPC"
 beacon mcp serve --transport http --addr 127.0.0.1:8766
+# Beacon MCP server: http://127.0.0.1:8766/mcp
+# Authorization: Bearer 3Wq…
+```
+
+Send the printed token with every request:
+
+```bash title="Call the HTTP endpoint"
+curl -s http://127.0.0.1:8766/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Keep the token stable across restarts with an environment variable:
+
+```bash title="Use a token from the environment"
+export BEACON_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
+beacon mcp serve --transport http --token-env BEACON_MCP_HTTP_TOKEN
+```
+
+An HTTP client configuration then names the same header, for example:
+
+```json
+{
+  "mcpServers": {
+    "beacon": {
+      "type": "http",
+      "url": "http://127.0.0.1:8766/mcp",
+      "headers": { "Authorization": "Bearer ${BEACON_MCP_HTTP_TOKEN}" }
+    }
+  }
+}
 ```
 
 Use a specific runtime log:
@@ -79,8 +120,8 @@ beacon mcp serve --log-path /path/to/runtime.jsonl
 
 | Path | Description |
 |------|-------------|
-| `/mcp` | MCP JSON-RPC endpoint |
-| `/health` | Local health check endpoint |
+| `/mcp` | MCP JSON-RPC endpoint. Requires `Authorization: Bearer <token>`; answers `401` without it |
+| `/health` | Local health check endpoint. Needs no token and says only that the server is up |
 
 <Warning>
   Do not bind HTTP transport to a non-loopback interface. Beacon MCP is designed for local activity inspection, not remote administration.

@@ -6,7 +6,10 @@
 // in a tool message, and both are results.
 package llm
 
-import "strings"
+import (
+	"strings"
+	"unsafe"
+)
 
 // Protocol names a model API wire format.
 type Protocol string
@@ -83,6 +86,16 @@ type Usage struct {
 	OutputTokens int64
 	CacheRead    int64
 	CacheWrite   int64
+	// CacheReported says the provider stated its cache accounting, a zero included. OpenAI-
+	// compatible servers often leave out prompt_tokens_details, and a count they never gave is
+	// not a measured zero: the events then carry no cache blocks, so a report cannot read the
+	// call as one that reused nothing.
+	CacheReported bool
+}
+
+// Empty reports that u counts no tokens of any kind, whatever it says of its cache accounting.
+func (u Usage) Empty() bool {
+	return u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheRead == 0 && u.CacheWrite == 0
 }
 
 // Message is one turn.
@@ -104,6 +117,13 @@ type Message struct {
 	// (codec.WithoutCacheMarkers): RawHash when it has none. Clients move their markers on every
 	// call, so it is what the history chain hashes. Set with Raw.
 	ChainHash uint64
+}
+
+// SameElement reports that two messages' raw bytes (Message.Raw) are the same element of the
+// request's message array, which an element standing for two messages gives both: the same bytes
+// in memory, not merely equal ones, since a client can send one element twice.
+func SameElement(a, b []byte) bool {
+	return unsafe.SliceData(a) == unsafe.SliceData(b) && len(a) == len(b)
 }
 
 // PartKind is what a part holds.

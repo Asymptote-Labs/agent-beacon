@@ -1,0 +1,55 @@
+---
+title: "beacon rules eval"
+description: "Evaluate CEL policy expressions over a file of Beacon events"
+---
+
+## Command overview
+
+`beacon rules eval` evaluates CEL expressions on every event of a JSONL file, as the threat-rules engine evaluates a rule's `match`, and reports which events each one matched. Use it to see what a policy rule would have caught in a history of events. It reads and prints JSON only.
+
+```bash title="Command syntax"
+beacon rules eval --json --events FILE.jsonl [--rules DIR] [--live-visible] < request.json
+```
+
+`FILE.jsonl` holds one Beacon event per line, as the runtime log does. The request on stdin lists the expressions, each optionally limited to the events a policy rule of an `event_kind` applies to:
+
+```json title="Request"
+{"expressions": [{"id": "r1", "expr": "e.file.path.endsWith(\".env\")", "event_kind": "tool_call"}]}
+```
+
+```json title="Output"
+[{"id": "r1", "evaluated": 120, "matched": ["7f3a...", "line:42"], "errors": [], "error_count": 0}]
+```
+
+| Field | Meaning |
+|-------|---------|
+| `evaluated` | The events the expression applied to. Each of them matched, failed with an error, or did not match |
+| `matched` | The events it matched, by `event.id`, or `line:<n>` (1-based) for an event without one |
+| `errors` | The first 100 evaluation errors, each with its `event_id` and `message`. An error is never a match |
+| `error_count` | Every evaluation error |
+
+`event_kind` is `prompt`, `tool_call` or `any` (prompts and tool calls); without it every event is evaluated. `--live-visible` evaluates what a live policy decides on instead: each prompt and tool call today's enforcement hooks act on, once, however many records of it the file holds (a hook records a call before it runs and again when it finishes), and as the decision saw it, before the call ran, so nothing only a finished call has, such as its result, output or exit code, can match.
+
+An expression that does not compile, or names an unknown `event_kind`, is evaluated on no event and has one error with an empty `event_id`. Lines that are blank or are not an event are skipped, and their count is printed on stderr.
+
+Expressions may call the predicates built in with the baseline; `--rules DIR` uses the definitions of the pack under `DIR` instead, such as an extracted `threat-rules.tar.gz` release asset (see [Predicates and `--rules`](/cli/rules-check#predicates-and-rules)). The command exits with an error only when the request, the events file or the pack's definitions cannot be read.
+
+## Flags
+
+| Flag | Description |
+|------|-------------|
+| `--json` | Print JSON (required) |
+| `--events FILE` | JSONL file of Beacon events, one per line (required) |
+| `--live-visible` | Evaluate each prompt and tool call a live policy decides on, once, as the decision saw it |
+| `--rules DIR` | Use the definitions of the pack under this directory instead of the built-in ones |
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon rules check" icon="check" href="/cli/rules-check">
+    Check expressions before evaluating them.
+  </Card>
+  <Card title="beacon scan" icon="magnifying-glass" href="/cli/scan">
+    Run the active threat rules over local telemetry.
+  </Card>
+</Columns>

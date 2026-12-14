@@ -125,10 +125,35 @@ func evaluate(v *Verdict, log Log, exp scenario.Expect, idx int, canary string) 
 	}
 	name := fmt.Sprintf("expect[%d].%s", idx, exp.Action)
 
-	// Candidates: events with the right action.
+	// Methods first, over every line, repeats included: it asks what the writer kept, which the
+	// counting below cannot see once a path's report is a repeat of another's.
+	if len(exp.Methods) > 0 {
+		seen := map[string]bool{}
+		for _, e := range log.Events {
+			if e.ParseErr == nil && e.Action() == exp.Action && len(missingSubstrings(e, exp.Contains, canary)) == 0 {
+				seen[e.Typed.Harness.CollectionMethod] = true
+			}
+		}
+		var missing []string
+		for _, m := range exp.Methods {
+			if !seen[m] {
+				missing = append(missing, m)
+			}
+		}
+		if len(missing) > 0 {
+			v.Add(Finding{
+				Check: name + ".methods", Severity: sev,
+				Summary: fmt.Sprintf("no matching %q line from capture path(s) %s (seen: %s)",
+					exp.Action, strings.Join(missing, ", "), strings.Join(sortedKeys(countKeys(seen)), ", ")),
+				Why: exp.Why,
+			})
+		}
+	}
+
+	// Candidates: reports with the right action, each once (a repeat is the same report).
 	var candidates []Event
 	for _, e := range log.Events {
-		if e.ParseErr == nil && e.Action() == exp.Action {
+		if e.ParseErr == nil && !e.Repeat && e.Action() == exp.Action {
 			candidates = append(candidates, e)
 		}
 	}
@@ -150,22 +175,9 @@ func evaluate(v *Verdict, log Log, exp scenario.Expect, idx int, canary string) 
 	missingSubs := map[string]int{}
 	for _, e := range candidates {
 		ok := true
-		for _, sub := range exp.Contains {
-			needle := strings.ReplaceAll(sub, "{{canary}}", canary)
-			// strings.Contains(x, "") is true for every x, so an empty needle would make the
-			// expectation pass vacuously -- and an offline verify reads the canary from
-			// meta.json, where it can be missing or cleared. This is the exact inverse of the
-			// empty-secret case the leak check already refuses to call clean, so it gets the
-			// same treatment: an unrunnable match is a failure to verify, never a pass.
-			if needle == "" {
-				missingSubs["<empty marker: cannot be matched>"]++
-				ok = false
-				continue
-			}
-			if !strings.Contains(e.Raw, needle) {
-				missingSubs[needle]++
-				ok = false
-			}
+		for _, needle := range missingSubstrings(e, exp.Contains, canary) {
+			missingSubs[needle]++
+			ok = false
 		}
 		for _, f := range exp.Fields {
 			if _, present := e.Field(f); !present {
@@ -179,6 +191,18 @@ func evaluate(v *Verdict, log Log, exp scenario.Expect, idx int, canary string) 
 	}
 
 	effective := collapseDuplicates(matched)
+	if exp.MaxCount > 0 && len(effective) > exp.MaxCount {
+		var ev []string
+		for _, e := range effective {
+			ev = append(ev, fmt.Sprintf("%s:%d", log.Path, e.Line))
+		}
+		v.Add(Finding{
+			Check: name + ".max_count", Severity: sev,
+			Summary: fmt.Sprintf("action %q counted %d time(s), want at most %d: a reader would list "+
+				"one report more than once", exp.Action, len(effective), exp.MaxCount),
+			Why: exp.Why, Evidence: cap5(ev),
+		})
+	}
 	if len(effective) >= want {
 		return
 	}
@@ -217,11 +241,39 @@ func evaluate(v *Verdict, log Log, exp scenario.Expect, idx int, canary string) 
 	})
 }
 
+// missingSubstrings is the expectation's substrings e does not hold, with {{canary}} expanded.
+//
+// strings.Contains(x, "") is true for every x, so an empty needle would make the expectation pass
+// vacuously -- and an offline verify reads the canary from meta.json, where it can be missing or
+// cleared. This is the exact inverse of the empty-secret case the leak check already refuses to
+// call clean, so it gets the same treatment: an unrunnable match is a failure to verify, never a
+// pass.
+func missingSubstrings(e Event, contains []string, canary string) []string {
+	var missing []string
+	for _, sub := range contains {
+		needle := strings.ReplaceAll(sub, "{{canary}}", canary)
+		if needle == "" {
+			missing = append(missing, "<empty marker: cannot be matched>")
+		} else if !strings.Contains(e.Raw, needle) {
+			missing = append(missing, needle)
+		}
+	}
+	return missing
+}
+
+func countKeys(set map[string]bool) map[string]int {
+	out := make(map[string]int, len(set))
+	for k := range set {
+		out[k] = 1
+	}
+	return out
+}
+
 // collapseDuplicates removes matches the writer would have suppressed, so counting reflects
 // what Beacon can actually be expected to have recorded.
 //
-// It asks the writer rather than modelling it. This used to be a hand-written mirror of
-// asymptoteobserve.IsDuplicateEndpointEvent, and it drifted twice: once by collapsing any
+// It asks the writer rather than modelling it. This used to be a hand-written mirror of the
+// writer's duplicate check (now asymptoteobserve.ScreenEndpointLine), and it drifted twice: once by collapsing any
 // same-identity pair regardless of harness or call ID, which over-collapsed and could fail a
 // min_count the writer would never have suppressed (reported by Cursor Bugbot); and once by
 // keying on event.message, which the writer's key does not include -- so the hook and collector

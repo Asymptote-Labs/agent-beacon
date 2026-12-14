@@ -217,13 +217,14 @@ func inlineScript(l *language, c *Command, args []Word) (script string, stdin bo
 }
 
 // HereInput returns the here-document or here-string that is the command's standard input: the
-// body of the document as written, or the string without its quotes.
+// body of the document with the backslashes an unquoted delimiter's document removes taken out
+// and its expansions as written, or the string without its quotes.
 func (c Command) HereInput() (text string, ok bool) {
 	r, _ := c.stdinRedirect()
 	switch {
 	case r == nil:
 	case r.kind() == redirHereDoc:
-		return r.Body, true
+		return r.input, true
 	case r.kind() == redirHereString:
 		return r.Target.Unquoted, true
 	}

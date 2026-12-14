@@ -13,8 +13,8 @@ import (
 // Devin reads `{"decision":"approve"}` from a PermissionRequest hook as the operator's yes, so a
 // telemetry hook that printed it would grant every permission Devin was about to ask a person
 // for -- including for the command below -- on a runtime where Beacon was installed only to watch.
-// The empty object carries no decision and leaves Devin's own prompt in charge. isDevinLikePlatform
-// routes both installer spellings (devin, devin-cli) together, so one stands for both.
+// The empty object carries no decision and leaves Devin's own prompt in charge. Both installer
+// spellings (devin, devin-cli) share one row of the platform table, so one stands for both.
 func TestDevinPermissionRequestDoesNotApproveOnBehalfOfTheUser(t *testing.T) {
 	for _, platform := range []string{"devin-cli"} {
 		t.Run(platform, func(t *testing.T) {

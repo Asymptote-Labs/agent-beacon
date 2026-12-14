@@ -41,6 +41,7 @@ That is where Vector fits. For open-source deployments, Vector is an optional cu
 - Reading the active Beacon log path.
 - Persisting checkpoints in `data_dir`.
 - Following local log rotation.
+- Dropping the lines Beacon marked as another capture path's repeat.
 - Parsing JSONL into structured events.
 - Batching events for the destination.
 - Retrying transient failures.
@@ -75,9 +76,22 @@ type = "file"
 include = ["/var/log/beacon-agent/runtime.jsonl"]
 read_from = "end"
 
+[transforms.beacon_report_compared]
+type = "route"
+inputs = ["beacon_runtime"]
+route.compared = 'contains(string(.message) ?? "", "\"repeat\":true")'
+
+[transforms.beacon_report_once]
+type = "filter"
+inputs = ["beacon_report_compared.compared"]
+condition = '''
+line, err = parse_json(string(.message) ?? "")
+err != null || !is_object(line) || line.event.repeat != true
+'''
+
 [transforms.beacon_runtime_json]
 type = "remap"
-inputs = ["beacon_runtime"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 source = '''
 . = parse_json!(.message)
 '''
@@ -96,7 +110,7 @@ content_encoding = "gzip"
 content_type = "application/x-ndjson"
 ```
 
-The source reads Beacon's local file. The transform replaces Vector's wrapper event with the parsed Beacon JSON object. The sink writes destination-ready records without changing Beacon's event schema.
+The source reads Beacon's local file. The `route` and `filter` transforms drop the lines Beacon marked as another capture path's repeat. The `remap` transform replaces Vector's wrapper event with the parsed Beacon JSON object. The sink writes destination-ready records without changing Beacon's event schema.
 
 ## S3 in depth
 
@@ -139,14 +153,35 @@ read_from = "end"
 
 Vector stores file checkpoints below its global [`data_dir`](https://vector.dev/docs/reference/configuration/global-options/). Those checkpoints let Vector continue from the last observed file offset after restarts. The Vector process must be able to read `runtime.jsonl`, execute its parent directories, and write its `data_dir`.
 
+### Repeat filter
+
+Beacon keeps every capture path's report of a prompt or a tool call: Claude Code's hook, its OpenTelemetry export and its transcript each write the `command.executed` of one Bash call. The line that repeats another path's report carries `event.repeat: true`, the last key of its `event` block. Before parsing, the template drops marked lines, so the bucket holds one report per prompt, approval and call phase:
+
+```toml
+[transforms.beacon_report_compared]
+type = "route"
+inputs = ["beacon_runtime"]
+route.compared = 'contains(string(.message) ?? "", "\"repeat\":true")'
+
+[transforms.beacon_report_once]
+type = "filter"
+inputs = ["beacon_report_compared.compared"]
+condition = '''
+line, err = parse_json(string(.message) ?? "")
+err != null || !is_object(line) || line.event.repeat != true
+'''
+```
+
+The [`route` transform](https://vector.dev/docs/reference/configuration/transforms/route/) passes a line without the marker's text straight on through its `_unmatched` output, so only a line that could be marked is parsed. The [`filter` transform](https://vector.dev/docs/reference/configuration/transforms/filter/) drops a line whose decoded `event.repeat` is `true`; the same text in another block or inside a string is not the mark. Every other line is sent, including a capture path's own second report and every line an older Beacon wrote.
+
 ### Remap transform
 
-The source emits a Vector log event whose `.message` field contains the raw JSONL line. The [`remap` transform](https://vector.dev/docs/reference/configuration/transforms/remap/) uses Vector Remap Language to parse that message:
+The source emits a Vector log event whose `.message` field contains the raw JSONL line. The [`remap` transform](https://vector.dev/docs/reference/configuration/transforms/remap/) uses Vector Remap Language to parse that message, reading both outputs of the repeat filter:
 
 ```toml
 [transforms.beacon_runtime_json]
 type = "remap"
-inputs = ["beacon_runtime"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 source = '''
 . = parse_json!(.message)
 '''
@@ -270,7 +305,7 @@ The same Vector pattern powers several Beacon content packs:
 - [AWS CloudWatch Logs](/log-forwarding/cloudwatch) uses Vector's `aws_cloudwatch_logs` sink to write parsed Beacon events into a log group.
 - [Sumo Logic](/log-forwarding/sumo), [Rapid7 InsightIDR](/log-forwarding/rapid7), and [Falcon LogScale](/log-forwarding/falcon) use HTTP-based Vector sinks with destination-specific headers, endpoints, and batching.
 
-Other customer-managed pipelines can use the same contract even when they do not use Vector: read the active Beacon JSONL log, checkpoint offsets, follow rotation, preserve each line as one event, retry transient failures, and keep destination secrets outside Beacon endpoint configuration.
+Other customer-managed pipelines can use the same contract even when they do not use Vector: read the active Beacon JSONL log, checkpoint offsets, follow rotation, drop lines whose `event.repeat` is `true` to send one report per prompt, approval and call phase, preserve each line as one event, retry transient failures, and keep destination secrets outside Beacon endpoint configuration.
 
 ## Content handling
 
@@ -284,6 +319,8 @@ Use the official Vector docs when adapting generated templates:
 - [Global options and `data_dir`](https://vector.dev/docs/reference/configuration/global-options/)
 - [`file` source](https://vector.dev/docs/reference/configuration/sources/file/)
 - [`remap` transform](https://vector.dev/docs/reference/configuration/transforms/remap/)
+- [`route` transform](https://vector.dev/docs/reference/configuration/transforms/route/)
+- [`filter` transform](https://vector.dev/docs/reference/configuration/transforms/filter/)
 - [VRL function reference](https://vector.dev/docs/reference/vrl/functions/)
 - [`aws_s3` sink](https://vector.dev/docs/reference/configuration/sinks/aws_s3/)
 - [`gcp_cloud_storage` sink](https://vector.dev/docs/reference/configuration/sinks/gcp_cloud_storage/)

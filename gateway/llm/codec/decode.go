@@ -2,7 +2,6 @@ package codec
 
 import (
 	"bytes"
-	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 )
 
@@ -21,18 +21,10 @@ import (
 //
 // Every decode in this package goes through unmarshal, whose decoder parses the input slice in
 // place, so a jsontext.Value read from it stays valid until unmarshal returns, not only until
-// the next read; anthropicBlock relies on that to defer content it cannot classify yet.
+// the next read; anthropicBlock relies on that to defer content it cannot classify yet. It decodes
+// under jsonscan.DecodeOptions, as every gateway decode of a client's JSON does.
 
-// decodeOptions are encoding/json's (v1) semantics: member names match struct fields
-// case-insensitively, duplicate names are allowed (the last wins) and invalid UTF-8 is replaced
-// rather than rejected. Bodies come from clients, and a lenient decoder sees what a lenient
-// provider would. The one v1 behavior left out is legacy error reporting, which validates a
-// value in full again before every nested decode (each byte is scanned once per nesting level)
-// and keeps decoding past a type error; any error fails the whole decode here, so dropping it
-// changes nothing but cost.
-var decodeOptions = json.JoinOptions(jsonv1.DefaultOptionsV1(), jsonv1.ReportErrorsWithLegacySemantics(false))
-
-func unmarshal(b []byte, v any) error { return json.Unmarshal(b, v, decodeOptions) }
+func unmarshal(b []byte, v any) error { return json.Unmarshal(b, v, jsonscan.DecodeOptions) }
 
 // decodeFunc adapts a hand-written decoder to json.UnmarshalerFrom, so unmarshal runs it on a
 // pooled decoder, in place, and checks that nothing follows the value.
@@ -126,7 +118,7 @@ func eofUnexpected(err error) error {
 }
 
 // foldName lowers ASCII capitals, so hand-decoded objects match member names case-insensitively
-// as struct decoding under decodeOptions does.
+// as struct decoding under jsonscan.DecodeOptions does.
 func foldName(name []byte) []byte {
 	for _, c := range name {
 		if 'A' <= c && c <= 'Z' {
@@ -265,7 +257,7 @@ func (t *jsonText) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 }
 
 // A body may carry a member twice, or under names that differ only in letter case, which
-// decodeOptions match to the same field. Readers do not agree on which value counts: of the
+// jsonscan.DecodeOptions match to the same field. Readers do not agree on which value counts: of the
 // providers scripts/differential measured, Anthropic keeps the last and OpenAI's Responses refuses
 // the body, encoding/json keeps the last whatever its case, other parsers the first. The content a
 // reader reads must be on record whichever reader it is, so a member that carries content keeps
@@ -353,15 +345,15 @@ func joinInventory(inv, more llm.Inventory) llm.Inventory {
 // exactOptions decode a stream event as the SDKs that reassemble streams read one (Python's and
 // TypeScript's JSON, Rust's serde): member names match exactly and a repeated member's last
 // value wins, so that a delta's text joins the text around it as it does in the client. What
-// decodeOptions read differently in the same event (a name in another letter case, an earlier
+// jsonscan.DecodeOptions read differently in the same event (a name in another letter case, an earlier
 // value) is recorded beside the reply, not spliced into it (see the stream decoders). They
 // carry no unmarshalers: with any set, json/v2 looks each decoded field's type up in a
 // sync.Map, which cost short streams several percent; event types whose fields are plain
 // strings take them.
-var exactOptions = json.JoinOptions(decodeOptions, json.MatchCaseInsensitiveNames(false))
+var exactOptions = json.JoinOptions(jsonscan.DecodeOptions, json.MatchCaseInsensitiveNames(false))
 
 // streamOptions are exactOptions for event types whose fields keep every value of a repeated
-// member under decodeOptions (allText, chatContent, chatToolCalls, jsonText): each value
+// member under jsonscan.DecodeOptions (allText, chatContent, chatToolCalls, jsonText): each value
 // replaces the last instead. Only events a fast path leaves to the decoder pay for them.
 var streamOptions = json.JoinOptions(exactOptions,
 	json.WithUnmarshalers(json.JoinUnmarshalers(

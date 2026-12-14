@@ -109,7 +109,7 @@ A brief has these sections:
 
 A brief is a summary, not the full transcript. Every event goes through the same secret redaction and truncation as the runtime log before any of it is used. Agent reasoning and file reads are left out. A brief is at most 48 KiB; older steps are dropped first to stay under that. Content is placed in code fences longer than any run of backticks inside it, so quoted text can't close its block and pass itself off as part of the brief.
 
-When a session is no longer in its runtime's store (for example, a deleted transcript), `export` reads it from Beacon's runtime log instead. This works for any runtime Beacon captured, but the log keeps less of each step, and the brief says so.
+When a session is no longer in its runtime's store (for example, a deleted transcript), `export` reads it from Beacon's runtime log instead. This works for any runtime Beacon captured, but the log keeps less of each step, and the brief says so. Each prompt and each step comes once, with what every capture path recorded of it: a prompt's text from the hook when the runtime's export was written first without it, a command's exit code beside its duration.
 
 Briefs are written to `~/.beacon/endpoint/handoffs`. The directory is `0700` and each file is `0600`, because a brief carries prompt text and command output. An existing brief is never overwritten.
 

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverJunie reports whether JetBrains Junie CLI is present and whether Beacon's hooks are in
@@ -14,7 +15,7 @@ import (
 // Its capability is "hooks": Junie exports no OpenTelemetry Beacon can point at the local
 // collector, so its hook system is the whole integration surface.
 func DiscoverJunie() Harness {
-	h := Harness{Name: "junie_cli", DisplayName: "Junie CLI", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessJunieCLI, "hooks")
 	detectExecutable(&h, "junie")
 
 	configPath, err := hooks.JunieConfigPath(hooks.LevelUser)

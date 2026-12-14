@@ -30,7 +30,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -178,7 +177,7 @@ func New(cfg Config, userAgent string, httpClient *http.Client) (*Client, error)
 	if cfg.Disabled {
 		return nil, ErrDisabled
 	}
-	base, err := NormalizeBaseURL(cfg.BaseURL)
+	base, err := intelapi.NormalizeBaseURL(cfg.BaseURL, DefaultBaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -198,36 +197,6 @@ var orgSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 
 // HasToken reports whether the client can use the organization route (Check).
 func (c *Client) HasToken() bool { return c.token != "" && c.org != "" }
-
-// NormalizeBaseURL accepts an https origin, or an http one on a loopback host, with no path,
-// credentials, query or fragment, and returns it without a trailing slash.
-func NormalizeBaseURL(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("%q is not an absolute URL", raw)
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", fmt.Errorf("%q must be a bare origin such as %s", raw, DefaultBaseURL)
-	}
-	switch u.Scheme {
-	case "https":
-	case "http":
-		if !isLoopbackHost(u.Hostname()) {
-			return "", fmt.Errorf("%q must use https (plain http is allowed only for loopback hosts)", raw)
-		}
-	default:
-		return "", fmt.Errorf("%q must use https", raw)
-	}
-	return u.Scheme + "://" + u.Host, nil
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
 
 // APIError is an answer other than 200 that is neither a rate limit nor an authorization refusal.
 type APIError struct {

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Feedback: `beacon feedback send` posts one bug report or piece of feedback the person reviewed and
@@ -64,6 +66,7 @@ const (
 	AnonymousExpired   = "the Beacon sign-in has expired"
 	AnonymousNoScope   = "this Beacon sign-in cannot sign reports"
 	AnonymousOtherHost = "the Beacon sign-in is for another service"
+	AnonymousAPIURL    = "BEACON_API_URL names a host outside the sign-in's service"
 	AnonymousUnread    = "the Beacon sign-in could not be read"
 )
 
@@ -136,6 +139,10 @@ func ResolveFeedbackSender(opts ResolveFeedbackSenderOptions) (FeedbackSender, e
 		sender.Anonymous = AnonymousExpired
 	case !hasScope(session.Scopes, ScopeFeedbackWrite):
 		sender.Anonymous = AnonymousNoScope
+	case !APIBelongsToService(sender.APIBase, session.BaseURL):
+		// BEACON_API_URL points at a host of another service: the report still goes there, but
+		// the sign-in does not.
+		sender.Anonymous = AnonymousAPIURL
 	default:
 		sender.Token, sender.User = session.AccessToken, session.User
 	}
@@ -215,7 +222,7 @@ func feedbackStatusError(sender FeedbackSender, resp *http.Response, payload []b
 		Error  string `json:"error"`
 	}
 	_ = json.Unmarshal(payload, &failure)
-	detail := firstNonEmpty(failure.Detail, failure.Error, fmt.Sprintf("HTTP %d", resp.StatusCode))
+	detail := asymptoteobserve.FirstNonEmpty(failure.Detail, failure.Error, fmt.Sprintf("HTTP %d", resp.StatusCode))
 	if sender.Token != "" {
 		detail = strings.ReplaceAll(detail, sender.Token, "[REDACTED]")
 	}

@@ -47,8 +47,8 @@ func TestMapSessionProducesLifecycleAndMessages(t *testing.T) {
 		if ev.Origin != "cloud" {
 			t.Fatalf("origin = %q, want cloud", ev.Origin)
 		}
-		if ev.Harness.Name != "devin" {
-			t.Fatalf("harness = %q, want devin", ev.Harness.Name)
+		if ev.Harness.Name != "devin_cloud" {
+			t.Fatalf("harness = %q, want devin_cloud", ev.Harness.Name)
 		}
 		// Devin Cloud is polled after the run, neither a hook nor an OTLP stream: recording that
 		// on every event stops these from being read as endpoint-grade observation.

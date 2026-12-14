@@ -118,6 +118,10 @@ const codexGoldenExisting = `{
 
 func TestCodexHooksGolden(t *testing.T) {
 	withoutHookExtensions(t)
+	// The golden file is the POSIX form; TestCodexHooksOnWindowsRunThroughPowerShell covers the other.
+	prevPowerShell := codexHooksRunInPowerShell
+	codexHooksRunInPowerShell = false
+	t.Cleanup(func() { codexHooksRunInPowerShell = prevPowerShell })
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	if err := os.WriteFile(path, []byte(codexGoldenExisting), 0600); err != nil {
 		t.Fatal(err)

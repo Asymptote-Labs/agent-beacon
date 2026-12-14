@@ -87,6 +87,8 @@ type LensFindingsV1 struct {
 // LensFindingV1 is one rule match. Evidence is referenced by trace event ID rather than copied, so
 // the bundle carries each event once. An ID may not resolve when the bundle is truncated.
 type LensFindingV1 struct {
+	// ID names the finding across scans: the same rule matching the same evidence is the same ID.
+	ID       string            `json:"id,omitempty"`
 	RuleID   string            `json:"rule_id"`
 	Title    string            `json:"title"`
 	Severity Severity          `json:"severity"`
@@ -94,6 +96,9 @@ type LensFindingV1 struct {
 	Reason   string            `json:"reason,omitempty"`
 	Taxonomy map[string]string `json:"taxonomy,omitempty"`
 	EventIDs []string          `json:"event_ids"`
+	// ActionIDs are the action each evidence event is part of, beside EventIDs and in its order
+	// ("" for an event that names none): every capture path's reports of that action carry it.
+	ActionIDs []string `json:"action_ids,omitempty"`
 }
 
 // LensTokenCoverageV1 is this trace's runtime's line from the token-usage coverage report. Status

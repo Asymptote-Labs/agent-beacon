@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/cursorsession"
@@ -238,8 +240,8 @@ func TestMapAgentHostSessionMapsTheTranscriptUnderGrok(t *testing.T) {
 		t.Fatalf("token.usage prompt/model = %+v / %q", u.Prompt, u.Model)
 	}
 	got := u.GenAI.Usage
-	if *got.InputTokens != 58481-36736 || *got.CacheRead.InputTokens != 36736 || *got.CacheCreation.InputTokens != 0 || *got.OutputTokens != 226 || *got.Reasoning.OutputTokens != 68 {
-		t.Fatalf("usage = in %d, cache read %d, cache write %d, out %d, reasoning %d", *got.InputTokens, *got.CacheRead.InputTokens, *got.CacheCreation.InputTokens, *got.OutputTokens, *got.Reasoning.OutputTokens)
+	if *got.InputTokens != 58481-36736 || *got.CacheRead.InputTokens != 36736 || got.CacheCreation != nil || *got.OutputTokens != 226 || *got.Reasoning.OutputTokens != 68 {
+		t.Fatalf("usage = %+v, want in %d, cache read 36736, no cache write, out 226, reasoning 68", got, 58481-36736)
 	}
 
 	// The ids are stable across reads and are not the ones Cursor's own sync gives the same file.
@@ -268,7 +270,7 @@ func TestCollectOnceAgentHostIsIncremental(t *testing.T) {
 		agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68))
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root}
 
 	first, err := CollectOnce(opts)
 	if err != nil {
@@ -346,14 +348,14 @@ func TestCollectOnceAgentHostBudgetResumesWithoutDuplicates(t *testing.T) {
 	writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, agentHostTurn1Lines,
 		agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68))
 	probe := writer.NewBudget(1 << 30)
-	probeOpts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "probe.jsonl"), Write: true, UserMode: true, Budget: probe}
+	probeOpts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "probe.jsonl"), Write: true, UserMode: true, Budget: probe}, SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root}
 	if _, err := CollectOnce(probeOpts); err != nil {
 		t.Fatal(err)
 	}
 
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, Budget: writer.NewBudget(probe.Used() / 2)}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, Budget: writer.NewBudget(probe.Used() / 2)}, SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root}
 	if _, err := CollectOnce(opts); !errors.Is(err, writer.ErrBudgetSpent) {
 		t.Fatalf("err = %v, want ErrBudgetSpent", err)
 	}
@@ -390,7 +392,7 @@ func TestCollectOnceAgentHostRespectsSince(t *testing.T) {
 		}
 	}
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true, Since: time.UnixMilli(1796751000000)}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true, Since: time.UnixMilli(1796751000000)}, SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root}
 	summary, err := CollectOnce(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -415,7 +417,7 @@ func TestCollectOnceReadsBothLayouts(t *testing.T) {
 	writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, agentHostTurn1Lines,
 		agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68))
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	opts := CollectOptions{SessionsDir: legacy, AgentHostDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}, SessionsDir: legacy, AgentHostDir: root}
 	if collected, total, err := Progress(legacy, root, statePath); err != nil || collected != 0 || total != 2 {
 		t.Fatalf("Progress before the sweep = %d/%d, %v", collected, total, err)
 	}
@@ -450,7 +452,7 @@ func TestCollectOnceAgentHostHoldsARunningTurn(t *testing.T) {
 	sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, append(append([]string{}, agentHostTurn1Lines...), agentHostTurn2Lines...), turn1)
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root}
 
 	first, err := CollectOnce(opts)
 	if err != nil || first.EventsEmitted != 7 {
@@ -680,7 +682,7 @@ func TestCollectOnceAgentHostRetriesAnUnreadableUsage(t *testing.T) {
 	writeFile(t, filepath.Join(sessionDir, "usage.json"), `{"sessionId": "`+agentHostSessionID+`", "turns": [{"turnNumber": "one"}]}`)
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root}
 
 	first, err := CollectOnce(opts)
 	if err != nil || first.Errors != 0 || first.EventsEmitted != 1 {
@@ -747,7 +749,7 @@ func TestCollectOnceAgentHostReadsSubagents(t *testing.T) {
 	writeFile(t, filepath.Join(subagentsDir, subagentID+".jsonl"), strings.Join(subagentLines, "\n")+"\n")
 
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: logPath, Write: true, UserMode: true}, SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,9 @@ func TestDCRTransformMentionsExpectedColumns(t *testing.T) {
 	got := DCRTransform()
 	for _, want := range []string{
 		"RawEvent = todynamic(RawData)",
+		// Both ingestion paths run this transform, so it is where a row Beacon marked as another
+		// capture path's repeat is dropped.
+		`| where tostring(RawEvent.event.repeat) != "true"`,
 		"TimeGenerated = coalesce(todatetime(RawEvent.timestamp), TimeGenerated)",
 		"EventAction = tostring(RawEvent.event.action)",
 		"CommandLine = coalesce(tostring(RawEvent.command.command), tostring(RawEvent.tool.command))",
@@ -101,13 +104,9 @@ func TestRenderedDCRTemplateContainsTransformFromKQL(t *testing.T) {
 		if strings.Contains(rendered, "{{DCR_TRANSFORM}}") {
 			t.Fatalf("%s still contains the {{DCR_TRANSFORM}} placeholder", path)
 		}
-		var doc map[string]interface{}
-		if err := json.Unmarshal([]byte(rendered), &doc); err != nil {
-			t.Fatalf("rendered %s is not valid JSON: %v", path, err)
-		}
-		transform := minifyKQL(DCRTransform())
-		if !strings.Contains(rendered, transform) {
-			t.Fatalf("rendered %s does not contain the minified dcr-transform.kql content", path)
+		rule := parseDCR(t, path)
+		if got, want := rule.Resources[0].Properties.DataFlows[0].TransformKQL, minifyKQL(DCRTransform()); got != want {
+			t.Fatalf("rendered %s runs transform %q, want the minified dcr-transform.kql %q", path, got, want)
 		}
 	}
 }
@@ -126,6 +125,7 @@ type dcrRule struct {
 			DataFlows []struct {
 				Streams      []string `json:"streams"`
 				OutputStream string   `json:"outputStream"`
+				TransformKQL string   `json:"transformKql"`
 			} `json:"dataFlows"`
 		} `json:"properties"`
 	} `json:"resources"`

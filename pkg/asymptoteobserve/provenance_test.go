@@ -42,7 +42,7 @@ func TestValidateCollectionMethodValues(t *testing.T) {
 	}
 
 	event := NewEvent(NewEventOptions{Action: "tool.invoked", Harness: HarnessInfo{Name: "cursor", CollectionMethod: "webhook"}})
-	if err := event.Validate(); err == nil || !strings.Contains(err.Error(), "harness.collection_method must be hook, otlp, plugin, poll, gateway, or proxy") {
+	if err := event.Validate(); err == nil || !strings.Contains(err.Error(), "harness.collection_method must be hook, plugin, otlp, gateway, proxy, or poll") {
 		t.Fatalf("Validate error = %v, want collection_method error", err)
 	}
 }

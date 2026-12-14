@@ -1,0 +1,76 @@
+---
+title: "Supported AI Apps"
+description: "The AI apps the network proxy records, what each one records, and the hosts it decrypts"
+---
+
+The [network proxy](/runtimes/network-proxy) records the apps an administrator chooses, and decrypts only their hosts:
+
+| App | `--apps` name | Harness | What is recorded | Host decrypted |
+|---|---|---|---|---|
+| [Claude](#claude): the desktop app and claude.ai in a browser | `claude` | `claude_desktop`, `claude_web` | Prompts, reasoning summaries, tools and connectors used, replies | `claude.ai` |
+| [ChatGPT](#chatgpt): the desktop app and chatgpt.com in a browser | `chatgpt` | `chatgpt_desktop`, `chatgpt_web` | Prompts, reasoning summaries, web searches, replies | `chatgpt.com` |
+| [Granola](#granola) (opt-in): questions asked about a meeting in the meeting-notes app | `granola` | `granola` | Each question and answer, with the meeting's title, start time and participants. Never the transcript, summary or notes | `stream.api.granola.ai` |
+| [Perplexity](#perplexity) (opt-in): www.perplexity.ai in a browser | `perplexity` | `perplexity_web` | Questions, the web searches Perplexity ran for them, answers | `www.perplexity.ai` |
+| [Gemini](#gemini) (opt-in): gemini.google.com in a browser | `gemini` | `gemini_web` | Prompts and replies | `gemini.google.com`, `geminiweb-pa.clients6.google.com` |
+
+Claude and ChatGPT are recorded by default. Granola, Perplexity, Gemini, and any app added in a later release, are recorded only when `--apps` names them: there is no "all apps" choice, so an update never starts recording a new app on its own. To record all five:
+
+```bash
+sudo beacon endpoint proxy enable --system --apps claude,chatgpt,granola,perplexity,gemini
+```
+
+To see the apps your version supports and which this machine records:
+
+```bash
+beacon endpoint proxy apps
+```
+
+No app records token usage, which their traffic does not carry. See [Set up the network proxy](/runtimes/network-proxy-setup) to turn apps on or change them.
+
+## Claude
+
+The Claude desktop app and claude.ai in Safari, Edge, Chrome and the other Chromium browsers. A program inside `Claude.app` (on Windows, inside the Claude app's installed package) is the desktop app, `claude_desktop`. Anything else, a browser included, is `claude_web`.
+
+- **What is kept.** The prompt, reasoning summaries, each tool the model used (web search, web fetch, a connector call) with the input the app showed, and the reply.
+- **The browser extension.** It can also record claude.ai. Use either it or `beacon-netd` for claude.ai, not both. See [Claude.ai](/runtimes/claude-web).
+
+## ChatGPT
+
+The ChatGPT desktop app and chatgpt.com in Safari, Edge, Chrome, ChatGPT Atlas and the other Chromium browsers. A program inside `ChatGPT.app` (on Windows, inside the ChatGPT app's installed package) is the desktop app, `chatgpt_desktop`. Anything else is `chatgpt_web`.
+
+- **What is kept.** The prompt, reasoning summaries, web searches with their queries, and the reply.
+- **Images.** If you send an image without a caption, Beacon records the prompt with empty text and keeps the reply. If you add a caption, it becomes the prompt text. Beacon omits the image and its file reference.
+- **Codex and Work threads.** In the desktop app, `beacon-netd` reads the chats (Instant, Thinking and the rest). Codex and Work threads run on the Codex agent bundled in the app: the [Codex integration](/runtimes/codex-cli) records Work Local threads as `codex_desktop`, and Work Cloud threads, which run on OpenAI's servers, are not recorded.
+- **Rich answers.** ChatGPT sometimes answers with cards and charts, which it writes as tags in the reply's text. The reply is recorded as ChatGPT sent it, tags included.
+- **The browser extension.** It can also record chatgpt.com. Use one of the two. See [ChatGPT](/runtimes/chatgpt-web).
+
+## Granola
+
+Questions asked in Granola about a meeting. Turn it on by naming it with the other apps you want: `--apps claude,chatgpt,granola`.
+
+- **What is kept.** Each question Granola is asked about a meeting carries the meeting's whole transcript, its summary, your notes and people's profiles. `beacon-netd` copies only the question, the answer, and what identifies the meeting: the title, the start time and the participants, in the event's `meeting` field. The rest is never written anywhere.
+- **The meeting view.** In the [local dashboard](/cli/dashboard#conversation-and-meeting-views), a Granola session opens on the meeting and the questions asked about it.
+- **Restart it from the menu bar.** Granola keeps running in the menu bar when its window is closed, and reads the trusted certificates only when it starts. After enabling, choose **Quit Granola** from its menu bar icon and open it again.
+- **Granola can tell.** Granola reports to its own telemetry which certificate authority signed the certificates it sees, so Granola can tell that its traffic is read on this machine.
+
+## Perplexity
+
+www.perplexity.ai in a browser. Turn it on with `--apps claude,chatgpt,perplexity`, adding the apps you want.
+
+- **What is kept.** The question, the model asked for and the one that answered, the queries Perplexity searched the web with, and the answer. The thread's access token, the account and visitor ids, the location, browsing history and attachment links the same requests carry are never read.
+- **Signed out.** Perplexity sometimes answers a question asked without an account by asking the person to sign in. That answer is recorded like any other.
+- **Comet.** Perplexity's Comet browser is a browser like the others: www.perplexity.ai in it is `perplexity_web`.
+- **The browser extension.** It can also record www.perplexity.ai. Use one of the two. See [Perplexity](/runtimes/perplexity-web).
+
+## Gemini
+
+gemini.google.com in a browser. Turn it on with `--apps claude,chatgpt,gemini`, adding the apps you want.
+
+- **Two hosts.** gemini.google.com serves the app, and the answers stream over a channel to `geminiweb-pa.clients6.google.com`, a host only Gemini uses. Both are decrypted for `gemini`, and nothing else of Google's.
+- **What is kept.** The prompt, the reply, and the model as Gemini names it in its answers. The request's anti-abuse token, the model identifier the app sends, and the location Gemini attaches to each answer are never read.
+- **Signed in or not.** Gemini works the same either way.
+- **The browser extension.** It can also record gemini.google.com. Use one of the two. See [Gemini](/runtimes/gemini-web).
+
+## Apps without an adapter
+
+Every other app connects directly, as before, and is not recorded. Each new app needs an adapter in `beacon-netd`, and arrives in a Beacon release as an app you can name with `--apps`.

@@ -1,6 +1,7 @@
 package openclawsession
 
 import (
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ func TestCollectOnceReadsASessionWithAnOversizedLine(t *testing.T) {
 	)
 	writeFile(t, filepath.Join(sessions, "s1.jsonl"), lines...)
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	summary, err := CollectOnce(CollectOptions{OpenClawDir: filepath.Join(dir, ".openclaw"), StatePath: filepath.Join(dir, "state.json"), Write: true, LogPath: logPath, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), Write: true, LogPath: logPath, UserMode: true}, OpenClawDir: filepath.Join(dir, ".openclaw")})
 	if err != nil {
 		t.Fatal(err)
 	}

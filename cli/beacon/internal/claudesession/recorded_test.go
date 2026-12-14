@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
 )
@@ -56,7 +58,7 @@ func TestSyncReadsATranscriptTheHooksRecordedOutsideTheProjectsDirectory(t *test
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	sync := func() Summary {
 		t.Helper()
-		summary, err := CollectOnce(CollectOptions{StatePath: state, LogPath: logPath, Write: true, UserMode: true})
+		summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: state, LogPath: logPath, Write: true, UserMode: true}})
 		if err != nil {
 			t.Fatalf("CollectOnce: %v", err)
 		}

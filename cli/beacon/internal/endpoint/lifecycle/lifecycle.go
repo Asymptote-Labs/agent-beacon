@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -30,6 +32,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -323,15 +326,40 @@ func inventoryEnabledFromConfigFile(path string) bool {
 }
 
 // DefaultInventoryJobProgram is the binary the scheduled job should run: this one. Under the
-// package postinstall that is /opt/beacon/bin/beacon; under Homebrew it is the keg's binary.
+// package postinstall that is /opt/beacon/bin/beacon; under Homebrew it is the keg's binary, by
+// its linked path. A system job instead runs the package's beacon when root may not run this one
+// (service.CheckSystemProgram) and the package's is installed.
 func DefaultInventoryJobProgram(userMode bool) string {
 	if exe, err := os.Executable(); err == nil {
-		return stableProgramPath(exe)
+		program := stableProgramPath(exe)
+		// A system job runs as root, so a beacon another account could replace (a Homebrew one
+		// first on sudo's PATH) gives way to the package's when that one is installed and safe.
+		if !userMode && checkSystemProgram(userMode, program) != nil {
+			if system := systemBeaconPath(); systemProgramUsable(system) {
+				return system
+			}
+		}
+		return program
 	}
 	if !userMode {
 		return selfupdate.SystemBeaconPath()
 	}
 	return "beacon"
+}
+
+// checkSystemProgram and systemBeaconPath are variables so tests can stand in for root and the
+// package's install.
+var (
+	checkSystemProgram = service.CheckSystemProgram
+	systemBeaconPath   = selfupdate.SystemBeaconPath
+)
+
+// systemProgramUsable says program exists and root may run it.
+func systemProgramUsable(program string) bool {
+	if _, err := os.Stat(program); err != nil {
+		return false
+	}
+	return checkSystemProgram(false, program) == nil
 }
 
 // stableProgramPath keeps the scheduled unit pointing at a path that survives upgrades: a Homebrew
@@ -404,6 +432,9 @@ type InstallOptions struct {
 	// Empty keeps what the existing config records (enabled for a new install). It applies to a
 	// system install only.
 	Dashboard string
+	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
+	// keeps the recorded setting.
+	CodexHooks string
 }
 
 type UninstallOptions struct {
@@ -482,6 +513,14 @@ type Status struct {
 	LastEvent     string                        `json:"last_event,omitempty"`
 	Destinations  DestinationStatus             `json:"destinations"`
 	ManagedIngest asymptote.ManagedIngestStatus `json:"managed_ingest"`
+	// LastEventAt is the timestamp of the newest event a runtime sent (RFC 3339, UTC), and
+	// LastEventHarness that event's canonical harness name (integrations.LastEvent): the newest
+	// event rather than the last line, which a session sync can fill with older events, and only
+	// events a capture path wrote, not Beacon's own records (an install, a detected harness, a
+	// commit linked to a session), which carry a harness and the time Beacon wrote them. Each is
+	// omitted when no such event carries a usable timestamp.
+	LastEventAt      string `json:"last_event_at,omitempty"`
+	LastEventHarness string `json:"last_event_harness,omitempty"`
 	// InventoryHeartbeat follows the requested mode, like ManagedIngest: each mode has its own job.
 	InventoryHeartbeat InventoryHeartbeatStatus `json:"inventory_heartbeat"`
 	// SessionSync follows the requested mode too.
@@ -695,6 +734,11 @@ func scheduledWithoutLoad(job service.ScheduledJob, unitPath string, loaded bool
 func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
 	collectorBinary, err := endpointcollector.ResolveBinary(cfg.Collector.BinaryPath)
 	if err != nil {
+		return "", err
+	}
+	// A system collector runs as root, so one another account could replace (the collector beside
+	// a Homebrew beacon) is refused here, before install or repair changes anything.
+	if err := service.CheckSystemProgram(cfg.UserMode, collectorBinary); err != nil {
 		return "", err
 	}
 	if err := endpointcollector.CheckComponents(collectorBinary, cfg); err != nil {
@@ -1013,6 +1057,13 @@ func packageUpgradeUninstall(cfg endpointconfig.Config, opts UninstallOptions) b
 // that removes what it can is more useful than one that abandons the job halfway, and the caller
 // needs to hear about every leftover, not just the first. The failures are collected and returned
 // together.
+// removeManagedCodexHooks takes Beacon's hooks out of Codex's system hooks file. Tests replace it,
+// since that file belongs to the machine running them.
+var removeManagedCodexHooks = func() error {
+	_, err := endpointhooks.UninstallCodexManaged()
+	return err
+}
+
 func Uninstall(opts UninstallOptions) error {
 	cfg := loadOrDefault(opts.UserMode, opts.LogPath)
 	// Refuse a system uninstall we cannot carry out, instead of half-doing it and reporting
@@ -1073,6 +1124,14 @@ func Uninstall(opts UninstallOptions) error {
 			KeepCredentials:    opts.KeepConfig,
 			KeepForwarderState: packageUpgradeUninstall(cfg, opts),
 		}))
+	}
+	// Beacon's managed Codex hooks run, for every account, a hooks binary in the system directory,
+	// and no person can turn them off, so they go with every system uninstall, --keep-config
+	// included: a Linux package removal runs that, and no install follows it. Only repair keeps them.
+	// (Package upgrades do not uninstall on macOS or Linux; the MSI's does, and the install that
+	// follows it writes them again.)
+	if !cfg.UserMode && !opts.KeepManagedIngest {
+		fail("remove the managed Codex hooks", removeManagedCodexHooks())
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
 	if !opts.KeepConfig {
@@ -1191,6 +1250,11 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 	if _, err := usableCollectorBinary(buildConfig(opts)); err != nil {
 		return InstallResult{}, err
 	}
+	// The teardown also removes the scheduled jobs, and the install writes them again only for a
+	// program root may run, so a repair that could not put them back is refused here too.
+	if err := checkSystemProgram(opts.UserMode, DefaultInventoryJobProgram(opts.UserMode)); err != nil {
+		return InstallResult{}, err
+	}
 	_ = Uninstall(repairUninstallOptions(opts))
 	result, err := Install(opts)
 	if err != nil {
@@ -1303,6 +1367,10 @@ func GetStatus(userMode bool, logPath string) Status {
 // without root anyway.
 func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, runtimeLog RuntimeLogSource, managedOpts asymptote.StatusOptions) Status {
 	last, _ := writer.LastLine(effectiveCfg.LogPath)
+	var lastAt, lastHarness string
+	if at, name, ok := integrations.LastEvent(effectiveCfg.LogPath); ok {
+		lastAt, lastHarness = at.UTC().Format(time.RFC3339Nano), name
+	}
 	checks := diagnostics.Run(effectiveCfg)
 	if runtimeLog.Warning != "" {
 		checks = append(checks, diagnostics.Check{
@@ -1324,6 +1392,8 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		Harnesses:          harness.DiscoverAll(),
 		Diagnostics:        checks,
 		LastEvent:          last,
+		LastEventAt:        lastAt,
+		LastEventHarness:   lastHarness,
 		Destinations:       destinationStatus(effectiveCfg),
 		ManagedIngest:      asymptote.Status(requestedUserMode, managedOpts),
 		InventoryHeartbeat: inventoryHeartbeatStatus(requestedUserMode, runtimeLog.RequestedLogPath),
@@ -1468,6 +1538,12 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		cfg.LogAccess = existing.LogAccess
 		// The dashboard switch is an administrator's choice too; an upgrade must not turn it back on.
 		cfg.Dashboard = carriedDashboard(existing.Dashboard)
+		// So is where the Codex hooks go: an upgrade must not move them back into a managed file an
+		// administrator opted out of. A value --codex-hooks would refuse is dropped, which reads as
+		// the default.
+		if mode, err := endpointconfig.ParseCodexHooksMode(existing.CodexHooks); err == nil {
+			cfg.CodexHooks = mode
+		}
 	} else if !opts.UserMode {
 		if logIsRestricted(cfg.LogPath) {
 			// No config to carry the mode over from -- an uninstall with --keep-logs removed it, or it
@@ -1489,6 +1565,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.Dashboard != "" {
 		cfg.Dashboard = opts.Dashboard
+	}
+	if opts.CodexHooks != "" {
+		cfg.CodexHooks = opts.CodexHooks
 	}
 	if opts.Harnesses != nil {
 		cfg.Harnesses = opts.Harnesses
@@ -1815,15 +1894,20 @@ func discoverBackups(paths []string) []string {
 	return backups
 }
 
+// restoreBackups puts each backup back over the file it was taken from. Through userfile: a system
+// uninstall or rollback runs as root or SYSTEM, the paths come from the manifest, and the user
+// owns the directory both live in, so either may since have become a link. Root restores only
+// under its own home directory as it resolves now; a backup in another account's home is
+// confined to it, and one outside it is left alone.
 func restoreBackups(backups []string) {
 	for _, backup := range backups {
 		target := restoreTarget(backup)
 		if target == "" {
 			continue
 		}
-		data, err := os.ReadFile(backup)
+		data, err := userfile.ReadFile(backup)
 		if err == nil {
-			_ = os.WriteFile(target, data, 0600)
+			_ = userfile.WriteFile(target, data, 0600)
 		}
 	}
 }

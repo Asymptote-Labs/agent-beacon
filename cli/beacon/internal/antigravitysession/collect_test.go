@@ -73,7 +73,7 @@ func newFixture(t *testing.T) fixture {
 }
 
 func (f fixture) options() CollectOptions {
-	return CollectOptions{BrainDir: f.brainDir, StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true}
+	return CollectOptions{Options: sessionsync.Options{StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true}, BrainDir: f.brainDir}
 }
 
 func (f fixture) transcript(id, name string) string {
@@ -127,7 +127,7 @@ func TestCollectOnceFindsConversationsUnderTheAlternateDefaultBrainDir(t *testin
 	f := fixture{brainDir: brainDir, statePath: filepath.Join(home, "state.json"), logPath: filepath.Join(home, "runtime.jsonl")}
 	f.writeConversation(t, "alternate-only", fullTranscriptName, onePrompt("alternate"))
 
-	summary, err := CollectOnce(CollectOptions{StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: f.statePath, LogPath: f.logPath, Write: true, UserMode: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestDefaultStoresMergeConversationsAndReadADuplicateFromTheFirstDir(t *test
 		}
 	}
 
-	summary, err := CollectOnce(CollectOptions{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}})
 	if err != nil || summary.Sessions != 3 {
 		t.Fatalf("CollectOnce() = %+v, %v; want 3 conversations", summary, err)
 	}
@@ -682,7 +682,7 @@ func TestLiveCoverageBackfillsThePromptsTheHooksDidNotRecord(t *testing.T) {
 	opts := f.options()
 	opts.LiveCoverage = sessionsync.LiveCoverage{
 		From:    map[string]time.Time{fixtureConversation: time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)},
-		Prompts: map[string]map[string]bool{fixtureConversation: {asymptoteobserve.RetainedContent("Run: cat notes.txt", 0).Hash: true}},
+		Prompts: map[string]map[string]bool{fixtureConversation: {asymptoteobserve.ContentMarker("Run: cat notes.txt").Hash: true}},
 	}
 
 	summary, err := CollectOnce(opts)
@@ -725,7 +725,7 @@ func TestPrintShowsEveryEventAndLeavesTheConversationForSync(t *testing.T) {
 	f := newFixture(t)
 	f.writeConversation(t, fixtureConversation, fullTranscriptName, fixtureSteps)
 	var printed strings.Builder
-	summary, err := CollectOnce(CollectOptions{BrainDir: f.brainDir, Print: true, Out: &printed})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{Print: true, Out: &printed}, BrainDir: f.brainDir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +809,7 @@ func TestGenericStepsPairWithCallsInOrder(t *testing.T) {
 	if read.Event.Action != "file.read" || read.File.Path != "/w/a.go" || read.File.Operation != "read" || read.GenAI.Tool.Call.Result != "package a" {
 		t.Fatalf("read = %+v %+v", read.Event, read.File)
 	}
-	if write.Event.Action != "file.modified" || write.File.Path != "/w/b.go" || write.File.Operation != "write" {
+	if write.Event.Action != "file.created" || write.File.Path != "/w/b.go" || write.File.Operation != "create" {
 		t.Fatalf("write = %+v %+v", write.Event, write.File)
 	}
 	if mcp.Event.Action != "mcp.tool_invoked" || mcp.MCP == nil || mcp.MCP.Tool != "mcp_github_search" {
@@ -822,7 +822,7 @@ func TestCollectOnceKeepsWhatItWritesAcrossTheRotationWindow(t *testing.T) {
 	for i := range 60 {
 		f.writeConversation(t, fmt.Sprintf("conversation-%03d", i), fullTranscriptName, fixtureSteps)
 	}
-	opts := CollectOptions{BrainDir: f.brainDir, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{Write: true, UserMode: true}, BrainDir: f.brainDir}
 	sessionsynctest.CheckSweepKeepsItsOutput(t, func(statePath, logPath string, rotateBytes int64) (sessionsynctest.Result, error) {
 		opts.StatePath, opts.LogPath, opts.RotateBytes = statePath, logPath, rotateBytes
 		s, err := CollectOnce(opts)

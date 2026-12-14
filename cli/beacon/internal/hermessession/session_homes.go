@@ -63,7 +63,7 @@ func assignEventIDHomes(path, home string, sessions []Session, state *State) err
 	return sessionHomesFile.Update(path, func(homes *sessionHomes) bool {
 		changed := false
 		for _, session := range sessions {
-			cursor := state.cursor(session.ID)
+			cursor := sessionsync.Cursor(&state.Sessions, session.ID)
 			owner, claimed := homes.Sessions[session.ID]
 			switch {
 			case cursor.Started || cursor.LastMessageID > 0:

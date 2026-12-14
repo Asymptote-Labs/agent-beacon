@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,11 +41,8 @@ func writeCodexRollout(t *testing.T, sessionID, answer string) string {
 		t.Fatal(err)
 	}
 	summary, err := codexsession.CollectOnce(codexsession.CollectOptions{
-		CodexDir:  codexDir,
-		StatePath: filepath.Join(dir, "state", "codex.json"),
-		LogPath:   logPath,
-		Write:     true,
-		UserMode:  true,
+		Options:  sessionsync.Options{StatePath: filepath.Join(dir, "state", "codex.json"), LogPath: logPath, Write: true, UserMode: true},
+		CodexDir: codexDir,
 	})
 	if err != nil {
 		t.Fatalf("codex CollectOnce: %v", err)
@@ -128,7 +126,7 @@ func TestCodexAssistantAnswerReachesTraceAndLearningProjection(t *testing.T) {
 // longer than the stored limit arrives bounded and marked truncated.
 func TestCodexAssistantAnswerKeepsRedactionAndSizeLimits(t *testing.T) {
 	secret := "api_key=abcdef0123456789secretvalue"
-	long := "LONG_ANSWER_START " + secret + " " + strings.Repeat("x", asymptoteobserve.DefaultRawStringLimit*2)
+	long := "LONG_ANSWER_START " + secret + " " + strings.Repeat("x", asymptoteobserve.DefaultStringLimit*2)
 	logPath := writeCodexRollout(t, "answer-limits", long)
 
 	show := showCodexTrace(t, logPath, "answer-limits")
@@ -142,8 +140,8 @@ func TestCodexAssistantAnswerKeepsRedactionAndSizeLimits(t *testing.T) {
 	if !strings.Contains(event.Content.Text, "[REDACTED]") {
 		t.Fatalf("trace content lost the redaction marker: %q", event.Content.Text)
 	}
-	if len(event.Content.Text) > asymptoteobserve.DefaultRawStringLimit {
-		t.Fatalf("trace content is %d bytes, over the stored limit %d", len(event.Content.Text), asymptoteobserve.DefaultRawStringLimit)
+	if len(event.Content.Text) > asymptoteobserve.DefaultStringLimit {
+		t.Fatalf("trace content is %d bytes, over the stored limit %d", len(event.Content.Text), asymptoteobserve.DefaultStringLimit)
 	}
 	if !event.Content.Truncated || !event.Content.Redacted || event.Content.Bytes != len(long) {
 		t.Fatalf("content marker = %#v, want truncated, redacted and the original byte count %d", event.Content, len(long))

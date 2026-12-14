@@ -226,8 +226,18 @@ func TestLaunchURLSetsTheCookieAndRedirectsWithoutTheToken(t *testing.T) {
 			cookie = c
 		}
 	}
-	if cookie == nil || cookie.Value != token || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" {
+	if cookie == nil || cookie.Value != token || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" || cookie.MaxAge != cookieMaxAge {
 		t.Fatalf("cookie = %+v", cookie)
+	}
+	// Each launch names its own cookie, so it expires instead of piling up on 127.0.0.1, and every
+	// request that carries it keeps it alive.
+	resp, _ = get(t, client, srv.URL+"/api/events")
+	refreshed := false
+	for _, c := range resp.Cookies() {
+		refreshed = refreshed || (c.Name == CookieName(accessTestAddr) && c.Value == token && c.MaxAge == cookieMaxAge)
+	}
+	if !refreshed {
+		t.Fatalf("a request with the cookie set %v", resp.Cookies())
 	}
 
 	// With the cookie: the session page, its lens data and the lens frame all load.

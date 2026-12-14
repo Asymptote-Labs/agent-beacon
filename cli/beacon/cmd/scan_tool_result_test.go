@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,8 +48,8 @@ func TestScanFlagsIndirectInjectionInAReadFile(t *testing.T) {
 	}
 	logPath := filepath.Join(dir, "logs", "runtime.jsonl")
 	if _, err := claudesession.CollectOnce(claudesession.CollectOptions{
-		ProjectsDir: projects, StatePath: filepath.Join(dir, "state", "claude.json"),
-		LogPath: logPath, Write: true, UserMode: true,
+		Options:     sessionsync.Options{StatePath: filepath.Join(dir, "state", "claude.json"), LogPath: logPath, Write: true, UserMode: true},
+		ProjectsDir: projects,
 	}); err != nil {
 		t.Fatalf("claude sync: %v", err)
 	}

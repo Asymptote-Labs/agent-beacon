@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
@@ -61,7 +63,7 @@ const smallWindow = (24 << 10) / (writer.LocalViewArchives + 1)
 func TestCollectOnceStopsAtTheRotationWindowAndLeavesTheRestForTheNextSweep(t *testing.T) {
 	sessions := 3 * (writer.DefaultRotateArchives + 1)
 	projects, statePath, logPath := backfillFixture(t, sessions)
-	opts := CollectOptions{ProjectsDir: projects, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: smallWindow}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: smallWindow}, ProjectsDir: projects}
 
 	seen := map[string]int{}
 	limited := 0
@@ -115,7 +117,7 @@ func TestCollectOnceStopsAtTheRotationWindowAndLeavesTheRestForTheNextSweep(t *t
 // none, so a stop in one growing session must not report the whole history as pending.
 func TestCollectOncePendingCountsOnlySessionsWithRecordsLeft(t *testing.T) {
 	projects, statePath, logPath := backfillFixture(t, 10)
-	full := CollectOptions{ProjectsDir: projects, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: 1 << 20}
+	full := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: 1 << 20}, ProjectsDir: projects}
 	if _, err := CollectOnce(full); err != nil {
 		t.Fatalf("initial sweep: %v", err)
 	}
@@ -133,7 +135,7 @@ func TestCollectOncePendingCountsOnlySessionsWithRecordsLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summary, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: smallWindow})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true, RotateBytes: smallWindow}, ProjectsDir: projects})
 	if !errors.Is(err, writer.ErrRetentionWindowFull) {
 		t.Fatalf("err = %v, want ErrRetentionWindowFull", err)
 	}

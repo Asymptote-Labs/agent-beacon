@@ -280,8 +280,8 @@ test('prompts: a no-ID timestamp twin joins an identified command failure', asyn
     const data = await response.json();
     data.trace.events = [
       { id: 'u', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', content: { included: true, text: 'run it' } },
-      { id: 'hook', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', tool_call_id: 'shell-1', command: { command: 'go test ./...', exit_code: 1 } },
-      { id: 'otlp', number: 3, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', command: { command: 'go test ./...', exit_code: 1 } },
+      { id: 'hook', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', tool_call_id: 'shell-1', command: { command: 'go test ./...', exit_code: 1 }, error: { type: 'tool_execution_failed' } },
+      { id: 'otlp', number: 3, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', command: { command: 'go test ./...', exit_code: 1 }, error: { type: 'tool_execution_failed' } },
     ];
     data.trace.summary.event_count = data.trace.events.length;
     await route.fulfill({ response, json: data });
@@ -325,7 +325,7 @@ test('prompts: ID-less results consume queued calls before timestamp twins', asy
       { id: 'call-1', number: 2, timestamp: '2026-06-16T08:00:00Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command } },
       { id: 'result-1', number: 3, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command, exit_code: 0 } },
       { id: 'call-2', number: 4, timestamp: '2026-06-16T08:00:01Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command } },
-      { id: 'result-2', number: 5, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command, exit_code: 2 } },
+      { id: 'result-2', number: 5, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command, exit_code: 2 }, error: { type: 'tool_execution_failed' } },
       { id: 'call-3', number: 6, timestamp: '2026-06-16T08:00:05Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command } },
       { id: 'result-3', number: 7, timestamp: '2026-06-16T08:00:06Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command, exit_code: 0 } },
     ];
@@ -408,7 +408,7 @@ test('prompts: pre-call and failed edits are not reported as file changes', asyn
       { id: 'u', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', prompt_id: 'p', content: { included: true, text: 'edit' } },
       { id: 'pre', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', file: { path: 'never.go', operation: 'edit' }, tool: { name: 'Edit' } },
       { id: 'fail', number: 3, timestamp: '2026-06-16T08:00:02Z', type: 'file', action: 'tool.failed', prompt_id: 'p', file: { path: 'failed.go', operation: 'edit' }, error: { type: 'tool_execution_failed' } },
-      { id: 'ok', number: 4, timestamp: '2026-06-16T08:00:03Z', type: 'file', action: 'file.modified', prompt_id: 'p', file: { path: 'changed.go', operation: 'edit' } },
+      { id: 'ok', number: 4, timestamp: '2026-06-16T08:00:03Z', type: 'file', action: 'file.modified', prompt_id: 'p', file: { path: 'changed.go', operation: 'edit', written: true } },
     ];
     data.trace.summary.event_count = data.trace.events.length;
     await route.fulfill({ response, json: data });

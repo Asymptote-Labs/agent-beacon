@@ -48,6 +48,7 @@ Top-level Agent Beacon CLI commands.
 | [`beacon status`](/cli/endpoint-status) | Alias for `beacon endpoint status`. |
 | `beacon docs --output <dir>` | Write the CLI's own command reference as Markdown, one file per command, generated from the installed binary. |
 | [`beacon token-usage`](/cli/token-usage) | Report token usage and attribution from Beacon runtime logs. |
+| [`beacon statusline`](/cli/statusline) | Print session and daily spend for a status bar. |
 | [`beacon traces`](/cli/endpoint-traces) | Open the interactive local trace browser; redirected I/O falls back to a bounded trace list. |
 | [`beacon version`](/cli/version) | Display the installed Agent Beacon CLI version. |
 | [`beacon whoami`](/cli/account-auth#inspect-the-account) | Show the current Beacon account and session expiry. |
@@ -96,6 +97,9 @@ Manage local threat-detection rules and author rule packs.
 | [`beacon rules diff`](/cli/rules-diff) | Show which rule verdicts a change to a rule pack, or to Beacon, changes. |
 | [`beacon rules candidates`](/cli/rules-candidates) | List files agents read that look like credentials and are in no catalog. |
 | [`beacon rules fields`](/cli/rules-fields) | Print event fields available to rule CEL expressions. |
+| [`beacon rules check`](/cli/rules-check) | Check CEL policy expressions against the event schema, as JSON. |
+| [`beacon rules eval`](/cli/rules-eval) | Evaluate CEL policy expressions over a file of events, as JSON. |
+| [`beacon rules reference`](/cli/rules-reference) | List the event fields and predicates expressions can use, as JSON. |
 
 ## beacon ci
 

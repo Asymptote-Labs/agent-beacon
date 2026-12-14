@@ -16,9 +16,11 @@ type = "file"
 include = ["{{INVENTORY_LOG_PATH}}"]
 read_from = "beginning"
 
+{{REPORT_ONCE:beacon_runtime}}
+
 [transforms.beacon_runtime_json]
 type = "remap"
-inputs = ["beacon_runtime"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 source = '''
 . = parse_json!(.message)
 if exists(.gen_ai.usage.input_tokens) {

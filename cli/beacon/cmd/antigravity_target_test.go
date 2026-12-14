@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
@@ -44,8 +45,8 @@ func TestLegacyAntigravityHooksAreReportedAsNeedingReinstall(t *testing.T) {
 		t.Fatalf("inventory row = %#v, want installed, needs_reinstall and %q", row, want)
 	}
 
-	check := harnessCheck(harness.DiscoverAntigravity(), cfg.LogPath, true)
-	if check.Status != diagnostics.StatusWarn || check.Message != want || check.Action != "beacon endpoint hooks install --harness antigravity_cli" {
+	check := harnessCheck(harness.DiscoverAntigravity(), cfg.LogPath, true, time.Now())
+	if check.Status != diagnostics.StatusWarn || check.Message != want || check.Action != "beacon endpoint hooks install --harness antigravity" {
 		t.Fatalf("doctor check = %#v, want a warning carrying %q", check, want)
 	}
 }

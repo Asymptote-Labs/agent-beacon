@@ -32,7 +32,7 @@ func runAgentResponse(cmd *cobra.Command, args []string) {
 	if platformFlag == "cursor" {
 		sessionID := resolveSessionID(input, platformFlag)
 		logger := newHookLogger("agent-response", platformFlag, sessionID)
-		emitAssistantMessage(logger, input, sessionFields(sessionID, input), getFirstStr(input, "text"))
+		emitAssistantMessage(logger, input, sessionEvent(sessionID, input), getFirstStr(input, "text"))
 	}
 	outputJSON(hookNoopResponse())
 }

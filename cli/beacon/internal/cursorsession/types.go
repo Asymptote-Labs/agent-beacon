@@ -13,9 +13,11 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-const Harness = "cursor"
+const Harness = asymptoteobserve.HarnessCursor
 
 type SourceKind string
 
@@ -181,20 +183,16 @@ func (t *jsonTimeOrNumber) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		return nil
 	}
-	var n float64
-	if err := json.Unmarshal(data, &n); err == nil {
-		t.Millis = int64(n)
-		return nil
-	}
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
+	var value interface{}
+	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
-	if s == "" {
+	if parsed, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
+		t.Millis = parsed.UnixMilli()
 		return nil
 	}
-	if parsed, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		t.Millis = parsed.UnixMilli()
+	s, _ := value.(string)
+	if s == "" {
 		return nil
 	}
 	if parsed, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", s); err == nil {

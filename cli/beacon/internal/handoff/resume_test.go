@@ -302,7 +302,7 @@ func withRuntime(t *testing.T, r Runtime) {
 }
 
 func TestPlanResumeCarriesTheRuntimesEnvironment(t *testing.T) {
-	withRuntime(t, Runtime{Harness: "test_agent", Label: "Test Agent", Command: &runtimeCommand{
+	withRuntime(t, Runtime{Harness: "test_agent", Command: &runtimeCommand{
 		Executable: "test-agent",
 		Resume:     func(s Session) ([]string, bool) { return []string{"--resume", s.ID}, true },
 		NewSession: func(prompt string) []string { return []string{prompt} },
@@ -369,8 +369,8 @@ func TestPlanResumeContinuesARuntimeLogSessionInItsOwnRuntime(t *testing.T) {
 func TestRegistryIsConsistent(t *testing.T) {
 	seen := map[string]string{}
 	for _, r := range runtimes {
-		if r.Label == "" {
-			t.Errorf("%s has no label", r.Harness)
+		if asymptoteobserve.HarnessDisplayName(r.Harness) == "" {
+			t.Errorf("%s has no display name", r.Harness)
 		}
 		// Events name a runtime by its normalized harness; one the schema spells differently
 		// would never match its own sessions.

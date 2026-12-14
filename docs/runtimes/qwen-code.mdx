@@ -122,7 +122,7 @@ A project-level install reports that Qwen Code runs project hooks only in a trus
 | Prompts | Supported. `prompt.submitted` from `UserPromptSubmit` |
 | Tool use | Supported for pre-tool and post-tool activity, with `tool.failed` for `PostToolUseFailure` |
 | Commands | Supported. `command.executed` for `run_shell_command` |
-| File activity | Supported. `file.read`, `file.modified`, and file paths with an operation, including diffs on an edit |
+| File activity | Supported. `file.read`, `file.created`, `file.modified`, and file paths with an operation, including diffs on an edit |
 | Subagents | Supported through `SubagentStart` and `SubagentStop` |
 | Approval decisions | Supported. Observed from `PermissionRequest`, not synthesized from pre-tool |
 | Tool call identity | Supported. Qwen's `tool_use_id` / `tool_call_id` is promoted to `gen_ai.tool.call.id` and joins pre-tool and post-tool events |
@@ -142,7 +142,7 @@ Qwen sends the Claude Code payload shape but not Claude's tool names. Its built-
 |---------------|--------|------------------|
 | `run_shell_command` | `command.executed` | n/a |
 | `read_file`, `read_many_files`, `list_directory`, `glob`, `grep_search`, `search_file_content` | `file.read` | `read` |
-| `write_file` | `file.modified` | `create` |
+| `write_file` | `file.created` | `create` |
 | `edit`, `replace`, `notebook_edit` | `file.modified` | `modify` |
 
 Without this mapping the generic classifier is wrong in both directions. `write_file`, `edit`, `replace`, and `notebook_edit` fall through to `tool.invoked` because the default only recognizes Claude's `Write`, `Edit`, and `MultiEdit`, and `list_directory`, `glob`, and `grep_search` are not recorded as reads. Both are misclassifications rather than gaps: the event is present, the action is wrong, and nothing looks broken.
@@ -151,7 +151,7 @@ Without this mapping the generic classifier is wrong in both directions. `write_
 
 The set is closed rather than substring-matched so an MCP tool whose name contains `edit` or `glob` is not classified as a Qwen built-in. Qwen's non-filesystem built-ins (`web_fetch`, `web_search`, `todo_write`, `save_memory`, `task`, `skill`) stay on the shared path, where the MCP rule and the `tool.invoked` fallback already give the right answer.
 
-A failed tool is classified as a failure before its name is consulted, so a `write_file` that hit `EACCES` is recorded as `tool.failed` rather than a successful `file.modified`, and it does not go down the diff path. Beacon reads three independent failure signals, since any of them can arrive alone: the `PostToolUseFailure` event name, a non-empty `error`, and Qwen's `is_interrupt` flag.
+A failed tool is classified as a failure before its name is consulted, so a `write_file` that hit `EACCES` is recorded as `tool.failed` rather than a successful `file.created`, and it does not go down the diff path. Beacon reads three independent failure signals, since any of them can arrive alone: the `PostToolUseFailure` event name, a non-empty `error`, and Qwen's `is_interrupt` flag.
 
 ## Approvals and enforcement
 

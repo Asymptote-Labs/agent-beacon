@@ -33,7 +33,7 @@ func TestRunAgentThoughtEmitsReasoningEvent(t *testing.T) {
 
 	event := lastEndpointEvent(t, logPath)
 	eventInfo := event["event"].(map[string]interface{})
-	if eventInfo["action"] != "agent.reasoning" || eventInfo["category"] != "session" {
+	if eventInfo["action"] != "agent.reasoning" || eventInfo["category"] != "agent" {
 		t.Fatalf("event = %#v, want agent.reasoning session", eventInfo)
 	}
 	if session := event["session"].(map[string]interface{}); session["id"] != "conv-thought" {

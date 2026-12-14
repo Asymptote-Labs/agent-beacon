@@ -16,6 +16,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
@@ -199,8 +200,26 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	endpointconfig.NormalizeDestinations(&cfg)
 	exporterNames := []string{"beaconjson"}
 	splunkExporter := splunkHECYAML(cfg)
+	// splunk_hec sends OTLP as it arrives, so the only processing between a runtime and Splunk is
+	// what its pipeline runs. In Beacon's own pipelines beacon_privacy keeps strings whole, because
+	// beaconjson parses them (a message list) and cuts each field itself after conversion; there a
+	// 240 KB prompt attribute reached Splunk whole. A collector whose beacon_privacy takes
+	// string_limit gives splunk_hec pipelines of its own that cut every string at the writer's
+	// per-field limit after redacting it. An older one keeps it in Beacon's pipelines, redacted only.
+	splunkPipelines, splunkPrivacyYAML := "", ""
 	if splunkExporter != "" {
-		exporterNames = append(exporterNames, "splunk_hec")
+		if caps.PrivacyStringLimit {
+			splunkPrivacyYAML = fmt.Sprintf("  %s:\n    string_limit: %d\n", SplunkPrivacyProcessor, asymptoteobserve.DefaultStringLimit)
+			for _, signal := range []string{"logs", "traces", "metrics"} {
+				apiBody := ""
+				if signal == "logs" {
+					apiBody = "claude_api_body, "
+				}
+				splunkPipelines += fmt.Sprintf("    %s/splunk_hec:\n      receivers: [otlp]\n      processors: [memory_limiter, {peer}%s%s, batch]\n      exporters: [splunk_hec]\n", signal, apiBody, SplunkPrivacyProcessor)
+			}
+		} else {
+			exporterNames = append(exporterNames, "splunk_hec")
+		}
 	}
 	falconExporter := falconHECYAML(cfg, caps.PeerAttribution)
 	if falconExporter != "" {
@@ -243,6 +262,7 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	if forwardName != "" {
 		privacyYAML = "  beacon_privacy: {}\n" + forwardFilterYAML
 	}
+	privacyYAML += splunkPrivacyYAML
 	runtimeMetricsYAML := ""
 	if cfg.Collector.IncludeRuntimeMetrics {
 		runtimeMetricsYAML = "    include_runtime_metrics: true\n"
@@ -282,6 +302,9 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 		otlpHTTPYAML = fmt.Sprintf("      http:\n        endpoint: 127.0.0.1:%d\n%s", cfg.Collector.HTTPPort, loopbackHostAuthYAML("        "))
 	}
 	forwardPipelines = strings.ReplaceAll(forwardPipelines, "receivers: [otlp]", "receivers: "+receivers)
+	// splunk_hec saw what beacon_peer resolved while it shared Beacon's pipelines, and still does.
+	splunkPipelines = strings.ReplaceAll(splunkPipelines, "receivers: [otlp]", "receivers: "+receivers)
+	splunkPipelines = strings.ReplaceAll(splunkPipelines, "{peer}", peerStep)
 	ingestYAML, extensions := "", "[health_check, loopback_host]"
 	if cfg.RestrictedLogAccess() {
 		ingestYAML = fmt.Sprintf("  %s:\n    log_path: %q\n    rotate_bytes: %d\n", IngestExtension, cfg.LogPath, writer.DefaultRotateBytes)
@@ -344,8 +367,12 @@ service:
 		receivers, peerStep, privacyStep, exporters,
 		receivers, peerStep, privacyStep, exporters,
 		receivers, peerStep, privacyStep, exporters,
-		forwardPipelines)
+		splunkPipelines+forwardPipelines)
 }
+
+// SplunkPrivacyProcessor is the beacon_privacy instance of the splunk_hec pipelines, which cuts
+// every string as well as redacting it (string_limit; see capabilities.PrivacyStringLimit).
+const SplunkPrivacyProcessor = "beacon_privacy/splunk_hec"
 
 // excerptPlanYAML points claude_api_body and beaconjson, the two that cut text rules read, at the
 // excerpt plan of the endpoint's rules store, which `beacon rules` and every install rewrite; each

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverAmp reports whether Amp (Sourcegraph's ampcode) is present and whether Beacon is
@@ -15,7 +16,7 @@ import (
 // documented observation surface is the TypeScript plugin API, so what Beacon installs is one
 // plugin file and what this reports is the state of that file.
 func DiscoverAmp() Harness {
-	h := Harness{Name: "amp", DisplayName: "Amp", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessAmp, "plugin")
 	detectExecutable(&h, "amp")
 
 	pluginPath, err := hooks.AmpPluginPath(hooks.LevelUser)

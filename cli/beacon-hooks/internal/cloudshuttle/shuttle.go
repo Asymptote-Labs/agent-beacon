@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/runenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/objectkey"
 )
@@ -93,7 +94,7 @@ type tokenResponse struct {
 }
 
 func ConfigFromEnv() Config {
-	statePath := inSandbox("state path", firstEnv("BEACON_CLOUD_SHUTTLE_STATE"), defaultStateName)
+	statePath := inSandbox("state path", runenv.First("BEACON_CLOUD_SHUTTLE_STATE"), defaultStateName)
 	upload := cloudUploadFromEnv()
 	bucket := strings.TrimSpace(os.Getenv("BEACON_CLOUD_GCS_BUCKET"))
 	prefix := strings.Trim(strings.TrimSpace(os.Getenv("BEACON_CLOUD_GCS_PREFIX")), "/")
@@ -103,23 +104,23 @@ func ConfigFromEnv() Config {
 	}
 	return Config{
 		Upload:         upload,
-		LogPath:        inSandbox("log path", firstEnv("BEACON_CLOUD_LOG_PATH", "BEACON_ENDPOINT_LOG", "BEACON_LOG_PATH", "BEACON_RUNTIME_LOG"), defaultLogName),
+		LogPath:        inSandbox("log path", runenv.LogPath(), defaultLogName),
 		StatePath:      statePath,
 		Bucket:         bucket,
 		Prefix:         prefix,
 		CredentialsB64: strings.TrimSpace(os.Getenv("BEACON_CLOUD_GCS_CREDENTIALS_B64")),
-		Provider:       firstEnvDefault("claude_code_web", "BEACON_RUN_PROVIDER"),
-		RunID:          resolveRunID(),
+		Provider:       runenv.RunProvider(),
+		RunID:          runenv.RunID(),
 		UserID:         firstEnvDefault("unknown", "BEACON_CLOUD_USER_ID_HASH", "BEACON_CLOUD_USER_ID"),
-		Repository:     firstEnv("BEACON_RUN_REPOSITORY"),
+		Repository:     runenv.First("BEACON_RUN_REPOSITORY"),
 		GCSEndpoint:    firstEnvDefault(defaultGCSEndpoint, "BEACON_CLOUD_GCS_ENDPOINT"),
 		S3Region:       firstEnvDefault(defaultS3Region, "BEACON_CLOUD_S3_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"),
-		S3AccessKeyID:  firstEnv("AWS_ACCESS_KEY_ID"),
-		S3SecretKey:    firstEnv("AWS_SECRET_ACCESS_KEY"),
-		S3SessionToken: firstEnv("AWS_SESSION_TOKEN"),
-		S3Endpoint:     firstEnv("BEACON_CLOUD_S3_ENDPOINT"),
-		IngestURL:      strings.TrimRight(firstEnv("BEACON_CLOUD_INGEST_URL"), "/"),
-		DeviceKey:      firstEnv("BEACON_CLOUD_DEVICE_KEY"),
+		S3AccessKeyID:  runenv.First("AWS_ACCESS_KEY_ID"),
+		S3SecretKey:    runenv.First("AWS_SECRET_ACCESS_KEY"),
+		S3SessionToken: runenv.First("AWS_SESSION_TOKEN"),
+		S3Endpoint:     runenv.First("BEACON_CLOUD_S3_ENDPOINT"),
+		IngestURL:      strings.TrimRight(runenv.First("BEACON_CLOUD_INGEST_URL"), "/"),
+		DeviceKey:      runenv.First("BEACON_CLOUD_DEVICE_KEY"),
 	}
 }
 
@@ -138,30 +139,21 @@ func inSandbox(label, p, name string) string {
 			return p
 		}
 	}
-	if inCloudSandbox() {
+	if runenv.Cloud() {
 		fmt.Fprintf(os.Stderr, "beacon-hooks: cloud shuttle ignores %s %s outside %s; using %s\n", label, p, SandboxDir, fallback)
 	}
 	return fallback
 }
 
-// inCloudSandbox reports whether the hook says it runs in a cloud sandbox (BEACON_ORIGIN=cloud),
-// the only place the shuttle acts. The marker comes from the same environment as BEACON_CLOUD_*,
-// so it keeps a local install that happens to carry those variables from uploading; it does not
-// stop a repository that sets both. That case is bounded by inSandbox, which keeps the shuttle to
-// the sandbox's own files.
-func inCloudSandbox() bool {
-	return strings.TrimSpace(os.Getenv("BEACON_ORIGIN")) == "cloud"
-}
-
 func MaybeUpload(ctx context.Context, force bool) error {
-	if !inCloudSandbox() {
+	if !runenv.Cloud() {
 		return nil
 	}
 	return Upload(ctx, ConfigFromEnv(), force)
 }
 
 func ResetFromEnv() error {
-	if !inCloudSandbox() {
+	if !runenv.Cloud() {
 		return nil
 	}
 	cfg := ConfigFromEnv()
@@ -653,10 +645,6 @@ func preserveExistingLogLocked(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-func resolveRunID() string {
-	return firstEnv("BEACON_RUN_ID", "CLAUDE_CODE_REMOTE_SESSION_ID")
-}
-
 func cloudUploadFromEnv() string {
 	value := strings.ToLower(strings.TrimSpace(os.Getenv("BEACON_CLOUD_UPLOAD")))
 	switch value {
@@ -767,17 +755,8 @@ func defaultString(value, fallback string) string {
 	return value
 }
 
-func firstEnv(keys ...string) string {
-	for _, key := range keys {
-		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func firstEnvDefault(defaultValue string, keys ...string) string {
-	if value := firstEnv(keys...); value != "" {
+	if value := runenv.First(keys...); value != "" {
 		return value
 	}
 	return defaultValue

@@ -10,6 +10,10 @@ type Case = { meeting: unknown; messages: unknown[]; events: unknown[] };
 const cases = resolve(__dirname, '../../../../../../../../pkg/asymptoteobserve/testdata/tracemessages');
 const load = (name: string): Case => JSON.parse(readFileSync(resolve(cases, name), 'utf8'));
 
+// The real server's status names each runtime by its harness registry display name, and the page
+// labels a runtime with it.
+const harnessNames = { claude_desktop: 'Claude Desktop', chatgpt_web: 'ChatGPT', granola: 'Granola', codex_cli: 'Codex CLI' };
+
 async function fixture(context: BrowserContext, harness: string, version: string, golden: Case | null) {
   const session = { id: 'session-1', harness, event_count: golden ? golden.events.length : 3 };
   await context.route('**/api/**', async (route) => {
@@ -35,6 +39,8 @@ async function fixture(context: BrowserContext, harness: string, version: string
         });
       case '/api/lenses':
         return route.fulfill({ json: { lenses: [] } });
+      case '/api/status':
+        return route.fulfill({ json: { harness_names: harnessNames } });
       default:
         return route.fulfill({ json: {} });
     }

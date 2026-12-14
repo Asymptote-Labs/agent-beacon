@@ -45,7 +45,7 @@ The plugin subscribes to five of Amp's plugin events and nothing else:
 | `session.start` | `session.started` |
 | `agent.start` | `prompt.submitted`, tagged with the turn's message id as `prompt.id` |
 | `tool.call` | `tool.invoked`, before the tool runs |
-| `tool.result` | `command.executed`, `file.read`, `file.modified` (with `file.operation` create, modify or delete), `mcp.tool_invoked`, `tool.completed` or `tool.failed` |
+| `tool.result` | `command.executed`, `file.read`, `file.created`, `file.modified` (with `file.operation` create, modify or delete), `mcp.tool_invoked`, `tool.completed` or `tool.failed` |
 | `agent.end` | `agent.reasoning`, `token.usage` per assistant message, `agent.message` for the final reply, and a turn-end `tool.completed` carrying the turn's status |
 
 Every event carries the Amp thread id (`T-...`) as `session.id`, so one thread is one Beacon session.
@@ -92,7 +92,7 @@ beacon endpoint hooks uninstall --harness amp
 | Prompts | Supported. `prompt.submitted` from `agent.start` |
 | Tool use | Supported. `tool.invoked` before execution, then the result as below |
 | Commands | Supported for `Bash`, `shell_command` and `async_shell_command`, with output. The exit code is recorded only when Amp reports one; a missing exit code is never recorded as 0 |
-| File activity | Supported. `Read`, `Grep` and `glob` are reads; `create_file`, `edit_file` and `delete_file` are `file.modified` with `file.operation` create, modify or delete and a diff where the call carries one; `apply_patch` is one `file.modified` per file the patch touches |
+| File activity | Supported. `Read`, `Grep` and `glob` are reads; `create_file` is `file.created` with `file.operation` create; `edit_file` and `delete_file` are `file.modified` with `file.operation` modify or delete; each carries a diff where the call carries one. `apply_patch` is one event per file the patch touches: `file.created` for an added file, `file.modified` for an updated or deleted one |
 | MCP tools | Supported for MCP servers the local Amp runs (`mcp__<server>__<tool>`), as `mcp.tool_invoked`. See [Known gaps](#known-gaps) |
 | Failed and cancelled tools | Supported. `tool.failed`, with the error, or marked as cancelled |
 | Agent responses | Supported. `agent.message` from the turn's final assistant text |

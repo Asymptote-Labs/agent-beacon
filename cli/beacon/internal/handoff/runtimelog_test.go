@@ -3,6 +3,7 @@ package handoff
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
@@ -39,6 +40,32 @@ func TestLogSessionsListsByDirectoryNewestFirst(t *testing.T) {
 	}
 	if only, _ := LogSessions(logPath, Filter{Harness: "kiro", Limit: 1}); len(only) != 1 || only[0].ID != "k2" {
 		t.Fatalf("kiro sessions = %+v", only)
+	}
+}
+
+// Claude Code's export of a prompt can be written before the hook's copy, which alone holds the
+// text. The brief from the log has the prompt once, with its text.
+func TestLogSessionHasEachPromptOnceWithItsText(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	write := func(method, ts, text string) {
+		t.Helper()
+		event := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Category: "prompt", Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: method}})
+		event.Timestamp = ts
+		event.Session = &schema.SessionInfo{ID: "c1", WorkingDirectory: "/work"}
+		event.Prompt = &schema.PromptInfo{ID: "9b2c1d7e-0000-4000-8000-000000000002", Text: text}
+		if _, err := writer.AppendEvent(event, writer.Options{Path: logPath, UserMode: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("otlp", "2026-10-01T10:00:00.000000000Z", "")
+	write("hook", "2026-10-01T10:00:01.000000000Z", "ship the release")
+	session, events, found, err := LogSession(logPath, "c1", "")
+	if err != nil || !found {
+		t.Fatalf("found %v err %v", found, err)
+	}
+	brief := BuildBrief(session, events, FromRuntimeLog, time.Now())
+	if brief.Prompts != 1 || brief.FirstRequest != "ship the release" {
+		t.Fatalf("brief prompts %d first %q, want the prompt once with its text", brief.Prompts, brief.FirstRequest)
 	}
 }
 

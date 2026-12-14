@@ -471,6 +471,19 @@ func Run(ctx context.Context, p sandbox.Provider, sc scenario.Scenario, opts Opt
 	art.Meta["quiescence_seconds"] = fmt.Sprintf("%.0f", waited.Seconds())
 	art.Meta["quiescent"] = fmt.Sprintf("%v", stable)
 
+	// After quiescence, so the export's reports are in the log before the transcript's: the order
+	// a scheduled sweep meets them in on a real endpoint.
+	if sc.Install != nil && sc.Install.SyncSessions {
+		syncOpts := sessionOpts
+		syncOpts.Timeout = 2 * time.Minute
+		r, err := g.Exec(ctx, "beacon endpoint claude sync --user 2>&1", syncOpts)
+		art.Meta["session_sync"] = oneLine(r.Stdout + r.Stderr)
+		if err != nil || r.ExitCode != 0 {
+			return art, fmt.Errorf("session sync failed (rc=%d): %v %s", r.ExitCode, err, art.Meta["session_sync"])
+		}
+		logf("session sync: %s", art.Meta["session_sync"])
+	}
+
 	// Measured after quiescence, so the collector is resident and idle rather than mid-batch.
 	// Only for install scenarios: a `ci exec` collector is torn down with the command and has no
 	// steady state to describe. Recorded rather than asserted -- these are the numbers a customer

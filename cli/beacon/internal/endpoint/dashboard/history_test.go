@@ -2,13 +2,16 @@ package dashboard
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Every test in this package runs with the local history pointed at a path that does not exist,
@@ -36,7 +40,7 @@ func TestMain(m *testing.M) {
 }
 
 // withHistory points the local history at a fresh path for the rest of the test. The store
-// itself is created by the first ReindexTraceStore.
+// itself is created by the first EnableHistoryStore.
 func withHistory(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "history.db")
@@ -215,6 +219,11 @@ func parityFixture() [][]byte {
 		`{"timestamp":"2026-06-11T16:00:00Z","event":{"id":"k1","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s8"},"prompt":{"text":"shared and current"}}`,
 		`{"timestamp":"2026-06-11T16:01:00Z","event":{"id":"k2","action":"session.shared","category":"session","fidelity":"inferred"},"harness":{"name":"claude_code"},"session":{"id":"s8"},"raw":{"shared_url":"https://beacon.sh/s/s8trace","visibility":"private","shared_at":"2026-06-11T16:01:00Z","last_refreshed_at":"2026-06-11T16:01:00Z","shared_through":"2026-06-11T16:00:59Z"}}`,
 		`{"timestamp":"2026-06-11T16:02:00Z","event":{"id":"k3","action":"session.commit_linked","category":"session","fidelity":"inferred"},"harness":{"name":"claude_code"},"session":{"id":"s8"},"message":"commit linked"}`,
+		// The hook reports one prompt twice -- two phases of one path -- and then the export does:
+		// the export's report joins the first phase, which alone shows its model.
+		`{"timestamp":"2026-06-11T17:00:00Z","event":{"id":"r1","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s9"},"prompt":{"id":"6b1d1a0e-3c2f-4b7e-9a8d-1f2e3d4c5b6a","text":"first ask"}}`,
+		`{"timestamp":"2026-06-11T17:00:05Z","event":{"id":"r2","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s9"},"prompt":{"id":"6b1d1a0e-3c2f-4b7e-9a8d-1f2e3d4c5b6a","text":"second ask"}}`,
+		`{"timestamp":"2026-06-11T17:00:09Z","event":{"id":"r3","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s9"},"prompt":{"id":"6b1d1a0e-3c2f-4b7e-9a8d-1f2e3d4c5b6a"},"model":"claude-opus-5"}`,
 	}
 	out := make([][]byte, len(lines))
 	for i, line := range lines {
@@ -225,7 +234,7 @@ func parityFixture() [][]byte {
 
 var parityShowIDs = []string{
 	"session:cursor:s1", "trace:t-abc", "session:codex_cli:s3", "session:opencode:s4", "session:opencode:s5",
-	"session:codex_cli:s6", "session:claude_code:s7", "session:claude_code:s8", "event:m1", "missing",
+	"session:codex_cli:s6", "session:claude_code:s7", "session:claude_code:s8", "session:claude_code:s9", "event:m1", "missing",
 }
 
 // The core promise: for the same log, the history answers every list, search and show exactly
@@ -371,6 +380,51 @@ func TestHistoryKeepsEventsThatShareAnID(t *testing.T) {
 	show, ok, err := ShowTrace(path, "session:cursor:s1", TraceQuery{Limit: 10})
 	if err != nil || !ok || len(show.Events) != 2 {
 		t.Fatalf("ShowTrace ok=%v err=%v events=%d", ok, err, len(show.Events))
+	}
+}
+
+// Claude Code's hook and OTLP export both report a Bash call's result, under one call-keyed
+// event.id. When the export's report lands after the catch-up that read the hook's, the store still
+// sets it aside as the JSONL scan skips it: a catch-up's filter knows what earlier ones read.
+func TestHistorySetsAsideARepeatOfALineReadInAnEarlierCatchUp(t *testing.T) {
+	report := func(ts, method, session, callID string) schema.Event {
+		event := testSchemaEvent(ts, "claude_code", "command.executed", "command", "repo-a")
+		event.Event.ID = "executed-" + callID
+		event.Harness.CollectionMethod = method
+		event.Session = &schema.SessionInfo{ID: session}
+		event.Command = &schema.CommandInfo{Command: "go test ./..."}
+		event.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: "Bash", Call: &schema.GenAIToolCallInfo{ID: callID}}}
+		return event
+	}
+	hook := report("2026-06-11T10:00:00Z", schema.CollectionMethodHook, "s1", "toolu_1")
+	path := traceStoreIndexedLog(t, marshalEvents(t, hook))
+	before, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The export's report of the hook's call, then another session's call, which shows the second
+	// catch-up read past the repeat.
+	writeTestLog(t, path, marshalEvents(t, hook,
+		report("2026-06-11T10:00:05Z", schema.CollectionMethodOTLP, "s1", "toolu_1"),
+		report("2026-06-11T10:01:00Z", schema.CollectionMethodHook, "s2", "toolu_2"))...)
+	after, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Traces != before.Traces+1 || after.Events != before.Events+1 {
+		t.Fatalf("status before %#v after %#v, want one more trace and event: s2's call alone", before, after)
+	}
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || len(got.Events) != 1 {
+		t.Fatalf("ShowTrace ok=%v err=%v events=%d, want the hook's report alone", ok, err, len(got.Events))
+	}
+	withoutHistory(t)
+	want, _, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mustJSON(t, got) != mustJSON(t, want) {
+		t.Fatalf("history\n got %s\nJSONL scan\nwant %s", mustJSON(t, got), mustJSON(t, want))
 	}
 }
 
@@ -714,6 +768,43 @@ func TestHistoryPrunesByRetentionAndSize(t *testing.T) {
 	}
 }
 
+// A pruned trace takes with it the counts of the reports that name no action, a line written
+// without an event.id included: they would otherwise outlive retention and the size cap.
+func TestHistoryPruneDropsTheCountsOfItsUnnamedReports(t *testing.T) {
+	withHistory(t)
+	old := testSchemaEvent("2020-01-01T00:00:00Z", "cursor", "session.activity", "session", "repo-a")
+	old.Event.ID = ""
+	old.Session = &schema.SessionInfo{ID: "old-session"}
+	recent := testSchemaEvent(time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), "cursor", "session.activity", "session", "repo-a")
+	recent.Event.ID = "recent"
+	recent.Session = &schema.SessionInfo{ID: "recent-session"}
+	path := newTestLog(t, marshalEvents(t, old, recent))
+	if _, err := EnableHistoryStore(path, HistoryOptions{RetentionDays: 30}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	var keys []string
+	rows, err := store.db.Query(`SELECT event_key FROM phase_deliveries ORDER BY event_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	rows.Close()
+	if len(keys) != 1 || keys[0] != "recent" {
+		t.Fatalf("delivery counts = %v, want only the recent trace's", keys)
+	}
+}
+
 // A new Beacon version that projects events differently rebuilds what it derives from the stored
 // lines rather than serving what the old one derived.
 func TestHistoryRebuildsDerivedDataForANewProjection(t *testing.T) {
@@ -751,6 +842,438 @@ func TestHistoryRebuildsDerivedDataForANewProjection(t *testing.T) {
 	if err != nil || result.TotalMatched != 1 {
 		t.Fatalf("search after rebuild = %#v err=%v", result, err)
 	}
+}
+
+// historyRepeatLog is a log holding repeats: the hook's and the OTLP export's report of one Bash
+// call, and the hook's and a transcript poll's report of one Read under different event IDs. A
+// store keeps four of its lines as events: the prompt and one report of each call.
+func historyRepeatLog(t *testing.T) [][]byte {
+	t.Helper()
+	report := func(ts, method, session, id, action, category, callID string) schema.Event {
+		event := testSchemaEvent(ts, "claude_code", action, category, "repo-a")
+		event.Event.ID = id
+		event.Harness.CollectionMethod = method
+		event.Session = &schema.SessionInfo{ID: session}
+		if callID != "" {
+			event.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Call: &schema.GenAIToolCallInfo{ID: callID}}}
+		}
+		return event
+	}
+	command := func(event schema.Event) schema.Event {
+		event.Command = &schema.CommandInfo{Command: "go test ./..."}
+		return event
+	}
+	read := func(event schema.Event) schema.Event {
+		event.File = &schema.FileInfo{Path: "/repo/a.go"}
+		return event
+	}
+	return marshalEvents(t,
+		report("2026-06-11T10:00:00Z", schema.CollectionMethodHook, "s1", "prompt-1", "prompt.submitted", "prompt", ""),
+		command(report("2026-06-11T10:00:01Z", schema.CollectionMethodHook, "s1", "executed-toolu_1", "command.executed", "command", "toolu_1")),
+		command(report("2026-06-11T10:00:05Z", schema.CollectionMethodOTLP, "s1", "executed-toolu_1", "command.executed", "command", "toolu_1")),
+		read(report("2026-06-11T10:00:06Z", schema.CollectionMethodHook, "s1", "read-hook", "file.read", "file", "toolu_2")),
+		read(report("2026-06-11T10:00:09Z", schema.CollectionMethodPoll, "s1", "read-poll", "file.read", "file", "toolu_2")),
+		command(report("2026-06-11T10:01:00Z", schema.CollectionMethodHook, "s2", "executed-toolu_3", "command.executed", "command", "toolu_3")),
+	)
+}
+
+// A store derived under older rules may have made a phase of a line the current ones join to
+// another phase. The rebuild a new derivation runs places the stored reports again, so the upgraded
+// store is the one a fresh catch-up of the log builds, each call's repeats joined to its phase.
+func TestHistoryRebuildJoinsRepeatsAnOlderStoreKept(t *testing.T) {
+	path := traceStoreIndexedLog(t, historyRepeatLog(t))
+	want := historyDump(t)
+	wantStatus, err := TraceStoreStatus(path)
+	if err != nil || wantStatus.Events != 4 {
+		t.Fatalf("fresh store status %#v err=%v, want 4 events: the prompt and one report of each call", wantStatus, err)
+	}
+
+	// What older rules left: every line a phase of its own, with derived columns of their own
+	// projection, no placing state and no summaries of the current one.
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO event_fts (event_fts) VALUES ('delete-all')`,
+		`INSERT INTO trace_fts (trace_fts) VALUES ('delete-all')`,
+		`INSERT INTO events (id, source_id, record_id, idless, trace_key, seq, event_type, event_id, ts_ns, ord_ts, ord_seq, hay)
+			SELECT id, source_id, '', 0, 'stale', 0, 'other', '', 0, 0, 0, 'stale' FROM reports WHERE event_row != id`,
+		`UPDATE events SET trace_key = 'stale', seq = 0, event_type = 'other', event_id = '', ts_ns = 0, ord_ts = 0, ord_seq = 0, hay = 'stale'`,
+		`UPDATE reports SET event_row = id, repeat_key = '', action_id = '', kind = '', call = 0`,
+		`DELETE FROM phase_keys`,
+		`DELETE FROM phase_calls`,
+		`DELETE FROM phase_deliveries`,
+		`DELETE FROM traces`,
+		`DELETE FROM trace_checkpoints`,
+		`UPDATE meta SET value = '17' WHERE key = 'derivation_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.close()
+
+	gotStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := historyDump(t); got != want {
+		t.Fatalf("upgraded store\n%s\nfresh store\n%s", got, want)
+	}
+	if gotStatus.Events != wantStatus.Events || gotStatus.Traces != wantStatus.Traces {
+		t.Fatalf("upgraded status %#v, fresh %#v", gotStatus, wantStatus)
+	}
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	withoutHistory(t)
+	scanned, _, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mustJSON(t, got) != mustJSON(t, scanned) {
+		t.Fatalf("history\n got %s\nJSONL scan\nwant %s", mustJSON(t, got), mustJSON(t, scanned))
+	}
+}
+
+// A store whose older rules joined a line to another phase, where the current rules start a phase
+// with it, makes it a phase from the report it holds: the rebuild needs no log.
+func TestHistoryRebuildStartsAPhaseFromAStoredReport(t *testing.T) {
+	path := traceStoreIndexedLog(t, historyRepeatLog(t))
+	want := historyDump(t)
+	wantStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// s2's call, the one report of it, joined to the prompt's phase, its events row gone.
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`UPDATE reports SET event_row = (SELECT min(id) FROM events) WHERE id = (SELECT id FROM events WHERE event_id = 'executed-toolu_3')`,
+		`INSERT INTO event_fts (event_fts, rowid, hay) SELECT 'delete', id, hay FROM events WHERE event_id = 'executed-toolu_3'`,
+		`DELETE FROM events WHERE event_id = 'executed-toolu_3'`,
+		`UPDATE meta SET value = '17' WHERE key = 'derivation_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	gotStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := historyDump(t); got != want {
+		t.Fatalf("rebuilt store\n%s\nfresh store\n%s", got, want)
+	}
+	if gotStatus.Events != wantStatus.Events || gotStatus.Traces != wantStatus.Traces {
+		t.Fatalf("rebuilt status %#v, fresh %#v", gotStatus, wantStatus)
+	}
+}
+
+// A schema-1 store, which kept each line the repeat filter kept as an events row and set the rest
+// aside in call_lines, is migrated in place with its log gone: every line becomes a report, and the
+// store answers as one a fresh catch-up of the log builds.
+func TestHistoryMigratesASchema1Store(t *testing.T) {
+	path := traceStoreIndexedLog(t, historyRepeatLog(t))
+	want := historyDump(t)
+	wantStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTrace, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	historyToSchema1(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	gotStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := historyDump(t); got != want {
+		t.Fatalf("migrated store\n%s\nfresh store\n%s", got, want)
+	}
+	if gotStatus.Events != wantStatus.Events || gotStatus.Traces != wantStatus.Traces {
+		t.Fatalf("migrated status %#v, fresh %#v", gotStatus, wantStatus)
+	}
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || mustJSON(t, got) != mustJSON(t, wantTrace) {
+		t.Fatalf("migrated ShowTrace ok=%v err=%v\n got %s\nwant %s", ok, err, mustJSON(t, got), mustJSON(t, wantTrace))
+	}
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	if version, err := store.meta("schema_version"); err != nil || version != strconv.Itoa(historySchemaVersion) {
+		t.Fatalf("schema_version=%q err=%v", version, err)
+	}
+}
+
+// The Stop hook's reply of a turn usually reaches the log before the export's report of it, and
+// the history places them in separate catch-ups. It is still one reply, as the JSONL scan shows it.
+func TestHistoryJoinsAStopReplyAcrossCatchUps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(method, request, text, ts string) schema.Event {
+		e := schema.NewEvent(schema.NewEventOptions{Action: "agent.message", Category: "agent", Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: method}})
+		e.Timestamp = ts
+		e.Session = &schema.SessionInfo{ID: "s1"}
+		e.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
+		if request != "" {
+			e.GenAI.Response = &schema.GenAIResponseInfo{ID: request}
+		}
+		return e
+	}
+	write := func(events ...schema.Event) {
+		for _, e := range events {
+			if _, err := writer.AppendEvent(e, writer.Options{Path: path, UserMode: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	prompt := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Category: "prompt", Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: schema.CollectionMethodHook}})
+	prompt.Timestamp, prompt.Session, prompt.Prompt = "2026-06-11T11:00:00Z", &schema.SessionInfo{ID: "s1"}, &schema.PromptInfo{Text: "build it"}
+	write(prompt, reply(schema.CollectionMethodHook, "", "All done. The build passes.", "2026-06-11T11:00:05Z"))
+	withHistory(t)
+	optIn(t, path)
+	write(reply(schema.CollectionMethodOTLP, "req_1", "All done. The build passes.", "2026-06-11T11:00:04Z"),
+		reply(schema.CollectionMethodPoll, "req_1", "All done.\nThe build passes.", "2026-06-11T11:00:04Z"))
+
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	replies := 0
+	for _, event := range got.Events {
+		if event.Action == "agent.message" {
+			replies++
+		}
+	}
+	if replies != 1 {
+		t.Fatalf("the trace lists %d replies, want the turn's one: %s", replies, mustJSON(t, got.Events))
+	}
+	withoutHistory(t)
+	want, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || mustJSON(t, got) != mustJSON(t, want) {
+		t.Fatalf("history ShowTrace ok=%v err=%v\n got %s\nwant %s", ok, err, mustJSON(t, got), mustJSON(t, want))
+	}
+}
+
+// A schema-2 store did not mark the reports a token total counts. Migrated, it marks every one it
+// holds, so a trace's total recounted at the next catch-up still counts the usage stored before the
+// migration, and the store answers as the log does.
+func TestHistoryMigratesASchema2StoreAndKeepsItsTokenTotals(t *testing.T) {
+	usage := func(id, ts string, input, output int) []byte {
+		return []byte(fmt.Sprintf(`{"timestamp":"%s","event":{"id":"%s","action":"token.usage","category":"metric"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"gen_ai":{"usage":{"input_tokens":%d,"output_tokens":%d}},"model":"claude-opus-5"}`, ts, id, input, output))
+	}
+	lines := [][]byte{
+		[]byte(`{"timestamp":"2026-06-11T11:00:00Z","event":{"id":"u0","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"text":"count my tokens"}}`),
+		usage("u1", "2026-06-11T11:00:01Z", 120, 30),
+	}
+	path := traceStoreIndexedLog(t, lines)
+	historyToSchema2(t)
+	writeTestLog(t, path, append(lines, usage("u2", "2026-06-11T11:00:02Z", 200, 50))...)
+
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	if usage := got.Trace.TokenUsage; usage == nil || usage.InputTokens != 320 || usage.OutputTokens != 80 {
+		t.Fatalf("migrated store's token total = %+v, want both usage reports counted", usage)
+	}
+	withoutHistory(t)
+	want, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || mustJSON(t, got) != mustJSON(t, want) {
+		t.Fatalf("migrated ShowTrace ok=%v err=%v\n got %s\nwant %s", ok, err, mustJSON(t, got), mustJSON(t, want))
+	}
+}
+
+// A store laid out by a newer Beacon is not read, and not changed: every query reads the log.
+func TestHistoryLeavesANewerStoreAlone(t *testing.T) {
+	path := traceStoreIndexedLog(t, historyRepeatLog(t))
+	newer := map[string]string{"schema_version": strconv.Itoa(historySchemaVersion + 1)}
+	for key, version := range historyDerivationVersions {
+		newer[key] = strconv.FormatInt(version+1, 10)
+	}
+	for key, newer := range newer {
+		t.Run(key, func(t *testing.T) {
+			store, err := openHistoryStore(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := store.meta(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.setMeta(key, newer); err != nil {
+				t.Fatal(err)
+			}
+			store.close()
+			if _, err := TraceStoreStatus(path); !errors.Is(err, errHistoryNewer) {
+				t.Fatalf("status of a newer store: err=%v, want errHistoryNewer", err)
+			}
+			got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+			if err != nil || !ok || len(got.Events) != 3 {
+				t.Fatalf("ShowTrace beside a newer store ok=%v err=%v events=%d", ok, err, len(got.Events))
+			}
+			raw, err := sql.Open("sqlite", endpointconfig.HistoryStorePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var value string
+			err = raw.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+			if err == nil {
+				_, err = raw.Exec(`UPDATE meta SET value = ? WHERE key = ?`, old, key)
+			}
+			_ = raw.Close()
+			if err != nil || value != newer {
+				t.Fatalf("newer store changed: %s=%q err=%v", key, value, err)
+			}
+		})
+	}
+}
+
+// historyToSchema2 lays the store out as a schema-2 store holds the same log: no report marked as
+// one a token total counts.
+func historyToSchema2(t *testing.T) {
+	t.Helper()
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for _, stmt := range []string{
+		`DROP INDEX reports_tokens_by_event`,
+		`ALTER TABLE reports DROP COLUMN counts_tokens`,
+		`UPDATE meta SET value = '2' WHERE key = 'schema_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+}
+
+// historyToSchema1 lays the store out as a schema-1 store holds the same log: the head report of
+// each phase an events row with its line, every other report a set-aside line in call_lines.
+func historyToSchema1(t *testing.T) {
+	t.Helper()
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for _, stmt := range []string{
+		`CREATE TABLE events_schema1 (
+			id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, file_key TEXT NOT NULL, offset INTEGER NOT NULL,
+			record_id TEXT NOT NULL, line_no INTEGER NOT NULL, idless INTEGER NOT NULL, trace_key TEXT NOT NULL,
+			seq INTEGER NOT NULL, event_type TEXT NOT NULL, event_id TEXT NOT NULL, ts_ns INTEGER NOT NULL,
+			ord_ts INTEGER NOT NULL, ord_seq INTEGER NOT NULL, span_id TEXT NOT NULL DEFAULT '',
+			parent_span_id TEXT NOT NULL DEFAULT '', otel_trace_id TEXT NOT NULL DEFAULT '',
+			span_name TEXT NOT NULL DEFAULT '', hay TEXT NOT NULL, line BLOB NOT NULL,
+			UNIQUE (source_id, file_key, offset))`,
+		// Schema-1 row IDs counted kept lines only.
+		`INSERT INTO events_schema1 SELECT row_number() OVER (ORDER BY e.id), e.source_id, r.file_key, r.offset, e.record_id, r.line_no,
+			e.idless, e.trace_key, e.seq, e.event_type, e.event_id, e.ts_ns, e.ord_ts, e.ord_seq, e.span_id, e.parent_span_id,
+			e.otel_trace_id, e.span_name, e.hay, r.line FROM events e JOIN reports r ON r.id = e.id`,
+		`CREATE TABLE call_lines (id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, call INTEGER NOT NULL,
+			event_row INTEGER NOT NULL, file_key TEXT, offset INTEGER, line BLOB)`,
+		`INSERT INTO call_lines (source_id, call, event_row, file_key, offset, line)
+			SELECT r.source_id, 1, s.id, r.file_key, r.offset, r.line FROM reports r
+			JOIN reports h ON h.id = r.event_row JOIN events_schema1 s ON s.file_key = h.file_key AND s.offset = h.offset
+			WHERE r.event_row != r.id ORDER BY r.id`,
+		`INSERT INTO event_fts (event_fts) VALUES ('delete-all')`,
+		`DROP TABLE events`,
+		`ALTER TABLE events_schema1 RENAME TO events`,
+		`CREATE INDEX events_by_trace ON events (source_id, trace_key, seq)`,
+		`CREATE INDEX events_idless ON events (source_id, file_key) WHERE idless = 1`,
+		`INSERT INTO event_fts (event_fts) VALUES ('rebuild')`,
+		`DROP TABLE reports`,
+		`DROP TABLE scan_cache`,
+		`DROP TABLE phase_keys`,
+		`DROP TABLE phase_calls`,
+		`DROP TABLE phase_deliveries`,
+		`UPDATE meta SET value = '1' WHERE key = 'schema_version'`,
+		`UPDATE meta SET value = '21' WHERE key = 'derivation_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	var asides int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM call_lines`).Scan(&asides); err != nil || asides != 2 {
+		t.Fatalf("set-aside lines=%d err=%v, want the OTLP report of toolu_1 and the poll's of toolu_2", asides, err)
+	}
+}
+
+// historyDump is the store's content apart from row IDs: the phases, every report and the phase it
+// is in (both by place in the log), what placing remembers, the summaries and the search index. A
+// report's line number is left out: a line a schema-1 store set aside has none.
+func historyDump(t *testing.T) string {
+	t.Helper()
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	var out strings.Builder
+	for _, query := range []string{
+		`SELECT r.file_key, r.offset, e.record_id, e.idless, e.trace_key, e.seq, e.event_type, e.event_id, e.ts_ns, e.ord_ts, e.ord_seq,
+			e.span_id, e.parent_span_id, e.otel_trace_id, e.span_name, e.hay FROM events e JOIN reports r ON r.id = e.id ORDER BY e.id`,
+		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, r.counts_tokens, r.session_id, hex(r.line)
+			FROM reports r JOIN reports p ON p.id = r.event_row ORDER BY r.id`,
+		`SELECT k.key, k.method, r.offset FROM phase_keys k JOIN reports r ON r.id = k.event_row ORDER BY k.key`,
+		`SELECT action_id, counts FROM phase_calls ORDER BY action_id`,
+		`SELECT event_key, deliveries FROM phase_deliveries ORDER BY event_key`,
+		`SELECT trace_key, started_ns, updated_ns, retain_ns, state, visibility, event_count, aggregate, hay FROM traces ORDER BY trace_key`,
+		`SELECT r.offset, f.hay FROM event_fts f JOIN reports r ON r.id = f.rowid ORDER BY r.id`,
+		`SELECT t.trace_key, f.hay FROM trace_fts f JOIN traces t ON t.id = f.rowid ORDER BY t.trace_key`,
+	} {
+		rows, err := store.db.Query(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := make([]any, len(columns))
+		targets := make([]any, len(columns))
+		for i := range values {
+			targets[i] = &values[i]
+		}
+		for rows.Next() {
+			if err := rows.Scan(targets...); err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range values {
+				if raw, ok := value.([]byte); ok {
+					value = string(raw)
+				}
+				fmt.Fprintf(&out, "%v\t", value)
+			}
+			out.WriteString("\n")
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString("--\n")
+	}
+	return out.String()
 }
 
 func TestHistoryResetRemovesTheStore(t *testing.T) {
@@ -927,6 +1450,86 @@ func TestHistoryRefoldsWhenAnEventArrivesLate(t *testing.T) {
 	}
 }
 
+// A late report joins a phase the store folded in an earlier catch-up: the phase is merged again
+// and moves to the trace its merged event projects to -- here the session's, once the hook's
+// report of a command arrives that the OTLP export put in a trace of its own -- and a trace left
+// with no events goes. A reused call id's next call arrives later too. Each step answers as the
+// JSONL scan does, and a term only one capture path's report carries finds the phase.
+func TestHistoryMergesALateReportIntoAFoldedPhase(t *testing.T) {
+	// A checkpoint after every event, so refolding from where a phase left starts from one.
+	previousEvery := historyCheckpointEvery
+	historyCheckpointEvery = 1
+	t.Cleanup(func() { historyCheckpointEvery = previousEvery })
+	withHistory(t)
+	path := newTestLog(t, nil)
+	var lines [][]byte
+	appendLines := func(more ...string) {
+		for _, line := range more {
+			lines = append(lines, []byte(line))
+		}
+		writeTestLog(t, path, lines...)
+	}
+	ids := []string{"session:claude_code:s9", "trace:t-move", "session:omp:s10"}
+	queries := []string{"", "elusive-marker", "go test", "b.go", "otlp-only-model", "otlp-only-model elusive-marker"}
+	check := func(label string) {
+		t.Helper()
+		history := traceAnswers(t, path, ids, queries)
+		previous := os.Getenv(endpointconfig.HistoryStoreEnv)
+		withoutHistory(t)
+		want := traceAnswers(t, path, ids, queries)
+		t.Setenv(endpointconfig.HistoryStoreEnv, previous)
+		for key, w := range want {
+			if history[key] != w {
+				t.Errorf("%s: %s differs from the JSONL scan\n want %s\n  got %s", label, key, w, history[key])
+			}
+		}
+	}
+	ompCall := func(ts, action, path string) string {
+		file := ""
+		if path != "" {
+			file = `,"file":{"path":"` + path + `"}`
+		}
+		return `{"timestamp":"` + ts + `","event":{"id":"` + action + `-` + ts + `","action":"` + action + `","category":"tool"},"harness":{"name":"omp","collection_method":"hook"},"session":{"id":"s10"},"tool":{"name":"read"},"gen_ai":{"tool":{"name":"read","call":{"id":"read_12"}}}` + file + `}`
+	}
+	appendLines(
+		`{"timestamp":"2026-06-11T10:00:00Z","event":{"id":"p9","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s9"},"prompt":{"text":"run the tests"}}`,
+		`{"timestamp":"2026-06-11T10:00:05Z","event":{"id":"executed-toolu_9","action":"command.executed","category":"command"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s9"},"trace":{"id":"t-move","span_id":"sp-9"},"model":"otlp-only-model","command":{"command":"go test ./...","duration_ms":900},"gen_ai":{"tool":{"name":"Bash","call":{"id":"toolu_9"}}}}`,
+		ompCall("2026-06-11T10:01:00Z", "tool.invoked", ""),
+		ompCall("2026-06-11T10:01:01Z", "file.read", "a.go"),
+	)
+	optIn(t, path)
+	check("before the hook's report")
+	if _, ok, err := ShowTrace(path, "trace:t-move", TraceQuery{Limit: 10}); err != nil || !ok {
+		t.Fatalf("before the hook's report the export's command is in its own trace: ok=%v err=%v", ok, err)
+	}
+
+	appendLines(
+		`{"timestamp":"2026-06-11T10:00:03Z","event":{"id":"executed-toolu_9","action":"command.executed","category":"command"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s9"},"command":{"command":"go test ./...","exit_code":1,"output":"FAIL elusive-marker"},"gen_ai":{"tool":{"name":"Bash","call":{"id":"toolu_9"}}}}`,
+		ompCall("2026-06-11T10:01:02Z", "tool.invoked", ""),
+		ompCall("2026-06-11T10:01:03Z", "file.read", "b.go"),
+	)
+	check("after the hook's report")
+	if _, ok, err := ShowTrace(path, "trace:t-move", TraceQuery{Limit: 10}); err != nil || ok {
+		t.Fatalf("trace:t-move is still listed after its only phase moved to the session: ok=%v err=%v", ok, err)
+	}
+	show, ok, err := ShowTrace(path, "session:claude_code:s9", TraceQuery{Limit: 10})
+	if err != nil || !ok || len(show.Events) != 2 {
+		t.Fatalf("session trace ok=%v err=%v events=%d", ok, err, len(show.Events))
+	}
+	command := show.Events[1]
+	if command.Timestamp != "2026-06-11T10:00:03Z" || strings.Join(command.CollectionMethods, ",") != "hook,otlp" || command.Command == nil || command.Command.Output == nil {
+		t.Fatalf("the command is not merged from both reports: %s", mustJSON(t, command))
+	}
+	search, err := SearchTraces(path, TraceQuery{EventQuery: EventQuery{Q: "otlp-only-model elusive-marker"}, ResultLevel: "event", Limit: 10})
+	if err != nil || search.TotalMatched != 1 {
+		t.Fatalf("a phase is found by terms its two reports carry: %s err=%v", mustJSON(t, search), err)
+	}
+	status, err := TraceStoreStatus(path)
+	if err != nil || status.Traces != 2 {
+		t.Fatalf("status %#v err=%v, want the session's and omp's traces", status, err)
+	}
+}
+
 // A retention longer than time.Duration can hold must keep everything, not wrap around and prune
 // everything.
 func TestHistoryVeryLongRetentionKeepsEverything(t *testing.T) {
@@ -981,7 +1584,9 @@ func TestHistoryRenamesIDlessEventsWhenTheirFileRotates(t *testing.T) {
 
 // An event's error and policy blocks are part of the trace projection, served and searchable on the
 // JSONL scan and the history alike. A session-store MCP failure keeps its mcp action and records only
-// error.type, so without it no lens could tell the call failed.
+// error.type, so without it no lens could tell the call failed; a command that exited nonzero
+// failed (asymptoteobserve.Outcome), and is named so too. Cursor names no call, so its hook and
+// export reports of e3 are two phases, and only the one that exited 1 failed.
 func TestTraceEventsCarryTheErrorTypeAndPolicyBlock(t *testing.T) {
 	path := newTestLog(t, parityFixture())
 	for name, setup := range map[string]func(){
@@ -998,6 +1603,10 @@ func TestTraceEventsCarryTheErrorTypeAndPolicyBlock(t *testing.T) {
 			switch {
 			case event.ID == "e6" && (event.Error == nil || event.Error.Type != "mcp_timeout"):
 				t.Fatalf("%s: e6 error = %#v, want mcp_timeout", name, event.Error)
+			case event.ID == "e3" && event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode != 0:
+				if event.Error == nil || event.Error.Type != asymptoteobserve.ToolFailedErrorType {
+					t.Fatalf("%s: failed e3 error = %#v, want %s", name, event.Error, asymptoteobserve.ToolFailedErrorType)
+				}
 			case event.ID != "e6" && event.Error != nil:
 				t.Fatalf("%s: %s error = %#v, want none", name, event.ID, event.Error)
 			}

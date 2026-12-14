@@ -37,7 +37,7 @@ func TestUserModeEndpointLogIsPrivate(t *testing.T) {
 	}
 
 	logger := NewLoggerForPlatform("agent-thought", "cursor")
-	if err := logger.EndpointEvent("agent.reasoning", "session", "info", "Agent reasoning captured", nil); err != nil {
+	if err := logger.EndpointEvent("agent.reasoning", "info", "Agent reasoning captured", nil); err != nil {
 		t.Fatal(err)
 	}
 	assertEndpointPerm(t, logPath, 0o600)
@@ -88,7 +88,7 @@ func TestSharedEndpointLogKeepsTheSharedMode(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("agent-thought", "cursor")
-	if err := logger.EndpointEvent("agent.reasoning", "session", "info", "Agent reasoning captured", nil); err != nil {
+	if err := logger.EndpointEvent("agent.reasoning", "info", "Agent reasoning captured", nil); err != nil {
 		t.Fatal(err)
 	}
 	assertEndpointPerm(t, logPath, 0o666)

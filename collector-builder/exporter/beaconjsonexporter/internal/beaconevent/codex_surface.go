@@ -24,8 +24,6 @@ import (
 // the exporter before the prompt log that names its conversation. Sort holds such a record until
 // its conversation is named or codexHoldWindow runs out.
 
-const codexCLIHarness = "codex_cli"
-
 // maxCodexConversations bounds the conversations remembered, least recently used first out. A
 // Codex conversation's records arrive within its own lifetime, so a few thousand recent
 // conversations cover any real machine.
@@ -120,7 +118,7 @@ func (s *CodexSurfaces) settle(event *Event, attrs map[string]interface{}) {
 		conversation = event.Session.ID
 	}
 	if conversation == "" {
-		conversation = FirstString(attrs, "conversation.id", "thread.id", "conversation_id", "thread_id")
+		conversation = FirstString(attrs, asymptoteobserve.SessionIDKeys...)
 	}
 	surface, orca := "", false
 	if originator := strings.TrimSpace(FirstString(attrs, "originator")); originator != "" {
@@ -131,7 +129,7 @@ func (s *CodexSurfaces) settle(event *Event, attrs map[string]interface{}) {
 	}
 	markOrca(event, orca)
 	if surface == "" {
-		surface = codexCLIHarness
+		surface = asymptoteobserve.HarnessCodexCLI
 		if s != nil {
 			event.codexConversation = conversation
 		}

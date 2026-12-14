@@ -1,0 +1,118 @@
+---
+title: "Endpoint Binary"
+description: "What the Beacon endpoint installs on a laptop or workstation, how it captures every AI agent on the machine, and where its telemetry goes"
+---
+
+## Overview
+
+The Beacon endpoint is what you install on each developer's machine. One install covers every
+supported AI agent on it: it finds the agents, points each one at a local collector, and writes what
+they do as normalized [endpoint events](/telemetry-schema/event-schema) to a JSONL log on the
+machine. From there the log feeds the local dashboard, threat detection, your SIEM or storage, or
+[Beacon Cloud](/deployment/managed).
+
+It runs on macOS (Apple Silicon), Windows (x64) and Linux, as a background service managed by the
+operating system.
+
+## What gets installed
+
+| Binary | What it does |
+| --- | --- |
+| `beacon` | The CLI. Installs, inspects, repairs and removes the endpoint, and runs the dashboard, `beacon scan` and `beacon token-usage` |
+| `beacon-otelcol` | The local OpenTelemetry collector, listening on `127.0.0.1`. Agents export to it, and it writes the runtime log |
+| `beacon-hooks` | What an agent runs at each hook: session start, prompt, before and after each tool, stop |
+| `vector` | The forwarder that sends the log to Beacon Cloud or to object storage, when you connect one |
+| `beacon-netd` | The [network proxy](/runtimes/network-proxy) for AI apps with no hooks. Shipped in the macOS and Windows packages, and off until an administrator turns it on |
+
+## How it captures agents
+
+`beacon endpoint install` discovers the agents installed for the user and configures each one the
+way that agent allows, often more than one way:
+
+- **Hooks**, so the agent runs `beacon-hooks` at every step. Hooks are also the only method that
+  can stop an action.
+- **Managed plugins and extensions**, in agents with a plugin API.
+- **OpenTelemetry**, pointing the agent's own export at the local collector.
+- **Session files**, read from the agent's own history. At install, Beacon reads the last 30 days
+  of sessions so the dashboard has them immediately, and an optional scheduled sync keeps reading
+  after that.
+
+Every method writes the same event schema, marked with how it was collected. See
+[How Beacon captures telemetry](/concepts/capture-methods) for what each method sees, and the
+[runtimes](/runtimes) for each agent.
+
+## User mode and system mode
+
+| | User mode | System mode |
+| --- | --- | --- |
+| For | One developer on their own machine | A managed fleet |
+| Installed by | `beacon endpoint install` | The signed package (`.pkg`, `.msi`, `.deb` or `.rpm`), or `--system` |
+| Service | A LaunchAgent or user systemd unit, no root needed | A LaunchDaemon, systemd unit or Windows service |
+| Runtime log | `~/.beacon/endpoint/logs/runtime.jsonl` | `/var/log/beacon-agent/runtime.jsonl`, or `%ProgramData%\Beacon\Endpoint\logs\runtime.jsonl` on Windows |
+
+A system-mode install also configures the logged-in user's agents, since a collector running as
+root records nothing if no agent exports to it. A first system install sets up
+[restricted log access](/security/restricted-log-access): only the collector writes the log, and
+only administrators and the `beacon-log` group can read it.
+
+## Install it
+
+<CodeGroup>
+```bash title="macOS (one machine)"
+brew update
+brew trust asymptote-labs/tap
+brew tap asymptote-labs/tap
+brew install beacon
+beacon endpoint install
+```
+
+```bash title="Linux"
+curl -fsSL https://github.com/asymptote-labs/agent-beacon/releases/latest/download/install.sh | bash
+```
+
+```powershell title="Windows"
+msiexec /i BeaconEndpointAgent-<version>-x64.msi
+```
+</CodeGroup>
+
+For a fleet, deploy the package through your MDM. See [macOS](/platforms/macos),
+[Windows](/platforms/windows), [Linux](/platforms/linux) and [MDM deployment](/mdm).
+
+## Where the telemetry goes
+
+The runtime log stays on the machine, in a file you own, after
+[redaction](/security/retention-redaction). Everything else reads from it:
+
+- **Locally**: the [dashboard](/cli/dashboard), [`beacon scan`](/detections) for threat rules,
+  and [`beacon token-usage`](/cli/token-usage).
+- **Beacon Cloud**: [`beacon endpoint connect`](/cli/endpoint-connect) enrolls the device and
+  starts the Vector forwarder.
+- **Your own tools**: [log forwarding](/log-forwarding) to a SIEM, log platform or object storage.
+
+## Run it
+
+| Command | Use it to |
+| --- | --- |
+| [`beacon endpoint status`](/cli/endpoint-status) | See the collector, service, configured agents and runtime log |
+| [`beacon endpoint doctor`](/cli/endpoint-doctor) | Run health checks, with a failing exit code when something is wrong |
+| [`beacon endpoint repair`](/cli/endpoint-repair) | Reapply the service files and agent configuration |
+| [`beacon endpoint uninstall`](/cli/endpoint-uninstall) | Stop the service and remove what Beacon installed |
+
+On a fresh install `doctor` warns `harness_observed` until an agent runs for the first time.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon endpoint" icon="terminal" href="/cli/endpoint">
+    Every endpoint command.
+  </Card>
+  <Card title="How Beacon captures telemetry" icon="satellite-dish" href="/concepts/capture-methods">
+    Hooks, plugins, OpenTelemetry, session files and the rest.
+  </Card>
+  <Card title="MDM deployment" icon="laptop" href="/mdm">
+    Roll the endpoint out to a fleet.
+  </Card>
+  <Card title="Beacon Cloud" icon="cloud" href="/deployment/managed">
+    Search, analytics and findings across your devices.
+  </Card>
+</Columns>

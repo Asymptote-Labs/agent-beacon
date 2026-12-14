@@ -61,7 +61,9 @@ func historyTraceRawEvents(logPath, id string) ([]schema.Event, bool, bool, erro
 }
 
 func (s *historyStore) rawEvents(sourceID int64, id string) ([]schema.Event, bool, bool, error) {
-	rows, err := s.db.Query(`SELECT line, raw_keys_version FROM events WHERE source_id = ? AND trace_key = ? ORDER BY seq`, sourceID, id)
+	// Every capture path's report of the trace's phases, as the token aggregator reads the log.
+	rows, err := s.db.Query(`SELECT r.line, r.raw_keys_version FROM events e JOIN reports r ON r.event_row = e.id
+		WHERE e.source_id = ? AND e.trace_key = ? ORDER BY e.seq, r.id`, sourceID, id)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -110,26 +112,7 @@ func openCaughtUpHistory(logPath string) (*historyStore, int64, error) {
 // traceStoreSupportsQuery reports whether the store can answer a query. The store indexes free
 // text, sharing state and visibility; any other event filter is answered by the JSONL scan.
 func traceStoreSupportsQuery(query TraceQuery) bool {
-	eq := query.EventQuery
-	return eq.Since.IsZero() &&
-		eq.Until.IsZero() &&
-		eq.Harness == "" &&
-		eq.Model == "" &&
-		eq.Action == "" &&
-		eq.Severity == "" &&
-		eq.Category == "" &&
-		eq.Repository == "" &&
-		eq.Session == "" &&
-		eq.Trace == "" &&
-		eq.File == "" &&
-		eq.Command == "" &&
-		eq.MCP == "" &&
-		eq.Approval == "" &&
-		eq.Decision == "" &&
-		eq.Policy == "" &&
-		eq.Review == "" &&
-		eq.WazuhLevel == "" &&
-		eq.SessionState == ""
+	return !hasEventFilter(query.EventQuery)
 }
 
 // textMatch turns a free-text query into SQL that selects exactly what matchesAllTerms selects.
@@ -373,27 +356,16 @@ func (s *historyStore) searchEvents(sourceID int64, query TraceQuery, match text
 	return resp, nil
 }
 
-// loadTraceEvent projects one stored event, numbered as it was when stored.
+// loadTraceEvent projects one stored phase, numbered as it was when stored.
 func (s *historyStore) loadTraceEvent(id int64, seq int) (TraceEventV1, error) {
-	var recordID string
-	var line []byte
-	if err := s.db.QueryRow(`SELECT record_id, line FROM events WHERE id = ?`, id).Scan(&recordID, &line); err != nil {
-		return TraceEventV1{}, err
-	}
-	return projectStoredEvent(recordID, line, seq)
-}
-
-func projectStoredEvent(recordID string, compressed []byte, seq int) (TraceEventV1, error) {
-	raw, err := decompressLine(compressed)
+	loaded, err := loadHistoryPhases(s.db, `e.id = ?`, id)
 	if err != nil {
 		return TraceEventV1{}, err
 	}
-	var event schema.Event
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return TraceEventV1{}, err
+	if len(loaded) == 0 {
+		return TraceEventV1{}, sql.ErrNoRows
 	}
-	normalizeDashboardEvent(&event)
-	return traceEventFromRecord(EventRecord{ID: recordID, Event: event, Raw: raw}, seq), nil
+	return traceEventFromRecord(loaded[0].record, seq), nil
 }
 
 type historyShowRow struct {

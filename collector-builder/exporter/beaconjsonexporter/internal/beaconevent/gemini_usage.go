@@ -6,6 +6,8 @@ import (
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Gemini CLI token usage.
@@ -32,7 +34,6 @@ const (
 	geminiOperationDetailsEvent   = "gen_ai.client.inference.operation.details"
 	geminiTokenUsageMetric        = "gemini_cli.token.usage"
 	geminiTokenTypeAttribute      = "type"
-	geminiHarness                 = "gemini_cli"
 	geminiTokenTypeInput          = "input"
 	geminiTokenTypeOutput         = "output"
 	geminiTokenTypeThought        = "thought"
@@ -45,7 +46,7 @@ const (
 // (logApiResponse), and the operation-details one restates only input and output -- with input
 // still including the cache -- so reading usage from both would count every response twice.
 func NormalizeGeminiLogEvent(event *Event, attrs map[string]interface{}) {
-	if event == nil || event.Harness.Name != geminiHarness {
+	if event == nil || event.Harness.Name != asymptoteobserve.HarnessGeminiCLI {
 		return
 	}
 	switch FirstString(attrs, "event.name") {
@@ -83,7 +84,8 @@ func geminiAPIResponseUsage(attrs map[string]interface{}) *GenAIUsageInfo {
 	prompt, candidates, cached, thoughts, tool = nonNegative(prompt), nonNegative(candidates), nonNegative(cached), nonNegative(thoughts), nonNegative(tool)
 	usage := &GenAIUsageInfo{}
 	if hasPrompt || hasTool {
-		input := nonNegative(prompt-cached) + tool
+		// promptTokenCount includes the cached content (asymptoteobserve.DisjointInput).
+		input := asymptoteobserve.DisjointInput(prompt, cached, 0) + tool
 		usage.InputTokens = &input
 	}
 	if hasCached {
@@ -154,11 +156,8 @@ func (series geminiTokenSeries) adjust(attrs pcommon.Map, ts pcommon.Timestamp, 
 	siblings := series[scope]
 	switch tokenType {
 	case geminiTokenTypeInput:
-		uncached := value - siblings[geminiTokenTypeCache]
-		if uncached < 0 {
-			uncached = 0
-		}
-		return uncached + siblings[geminiTokenTypeToolUsePrompts], "input"
+		uncached := asymptoteobserve.DisjointInput(int64(math.Round(value)), int64(math.Round(siblings[geminiTokenTypeCache])), 0)
+		return float64(uncached) + siblings[geminiTokenTypeToolUsePrompts], "input"
 	case geminiTokenTypeOutput:
 		return value + siblings[geminiTokenTypeThought], "output"
 	case geminiTokenTypeThought:

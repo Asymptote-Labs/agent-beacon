@@ -34,6 +34,7 @@ func TestReadTranscriptOversizedLineBoundary(t *testing.T) {
 		prefix, suffix := `{"type":"USER_INPUT","content":"`, `"}`
 		return prefix + strings.Repeat("x", n-len(prefix)-len(suffix)) + suffix
 	}
+	// maxLineBytes bounds the line without its newline: a line of exactly the limit is read.
 	data := pad(maxLineBytes) + "\n" + pad(maxLineBytes+1) + "\n"
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)

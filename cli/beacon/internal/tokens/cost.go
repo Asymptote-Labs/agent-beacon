@@ -163,11 +163,16 @@ func pricedTokens(u Usage) int64 {
 	return n
 }
 
-// Harness names whose usage events requestScoped knows the granularity of.
-var (
-	piFamilyHarnesses = map[string]bool{"pi_cli": true, "omp": true, "prime_agent": true, "omo_senpi": true}
-	claudeOTelHarness = map[string]bool{"claude_code": true, "claude_cowork": true}
-)
+// piFamilyHarnesses are the runtimes that ship Pi's extension API (Pi, Oh My Pi, Prime Agent,
+// Senpi): separate products, so separate registry records, whose usage requestScoped reads alike.
+// The fact is the token reader's own, about how one extension reports usage, so it stays here
+// rather than on the shared registry every writer imports.
+var piFamilyHarnesses = map[string]bool{
+	asymptoteobserve.HarnessPiCLI:      true,
+	asymptoteobserve.HarnessOMP:        true,
+	asymptoteobserve.HarnessPrimeAgent: true,
+	asymptoteobserve.HarnessOMOSenpi:   true,
+}
 
 // requestScoped reports whether an event's usage is exactly one model request, which is the
 // only case a long-context band can be applied to (see pricing.Cost). It is decided per capture
@@ -197,30 +202,29 @@ func requestScoped(ue *usageEvent) bool {
 	if ue.metricName != "" || ue.cumulative {
 		return false
 	}
-	harness := asymptoteobserve.NormalizeHarnessName(ue.harness)
+	harness := asymptoteobserve.HarnessFamily(ue.harness)
 	poll := strings.EqualFold(ue.collectionMethod, schema.CollectionMethodPoll)
 	switch {
-	case claudeOTelHarness[harness]:
-		if harness == "claude_code" && poll {
-			return true
-		}
+	case harness == asymptoteobserve.HarnessClaudeCode && poll:
+		return true
+	case harness == asymptoteobserve.HarnessClaudeCode || harness == asymptoteobserve.HarnessClaudeCowork:
 		name := strings.ToLower(strings.TrimSpace(ue.name))
 		return name == "claude_code.api_request" || name == "api_request"
-	case harness == "codex_cli" || harness == "codex_desktop":
+	case harness == asymptoteobserve.HarnessCodexCLI:
 		return ue.codexSessionSource == "codex_session_token_count"
 	case piFamilyHarnesses[harness]:
 		// The hook path also attaches usage to a tool result when a build sends one there; that
 		// one is not known to be a single request.
 		return ue.action == "token.usage" || poll
-	case harness == "opencode" || harness == "kilo_code":
+	case harness == asymptoteobserve.HarnessOpenCode || harness == asymptoteobserve.HarnessKiloCode:
 		// Kilo Code runs OpenCode's core, and its plugin and session store report usage per
 		// assistant message through the same mapper.
 		return true
-	case harness == "openclaw_gateway":
+	case harness == asymptoteobserve.HarnessOpenClawGateway:
 		return poll
-	case harness == "deepseek_harness":
+	case harness == asymptoteobserve.HarnessDeepSeek:
 		return ue.tokenSource == "assistant_message"
-	case harness == "amp":
+	case harness == asymptoteobserve.HarnessAmp:
 		// One token.usage per assistant message of the turn agent.end reports, each carrying
 		// that message's own usage.
 		return ue.action == "token.usage"

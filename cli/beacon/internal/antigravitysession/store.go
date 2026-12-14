@@ -1,13 +1,10 @@
 package antigravitysession
 
 import (
-	"bufio"
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,9 +14,11 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 )
 
-const maxLineBytes = 16*1024*1024 - 1
+// maxLineBytes bounds one transcript line with its newline.
+const maxLineBytes = 16 * 1024 * 1024
 
 const (
 	fullTranscriptName = "transcript_full.jsonl"
@@ -349,39 +348,25 @@ func readTranscript(path string, full bool) ([]Step, int, int, error) {
 	}
 	defer f.Close()
 	var out []Step
-	malformed, lineNo := 0, 0
-	br := bufio.NewReaderSize(f, 64*1024)
-	for {
-		raw, status, readErr := readLine(br, maxLineBytes)
-		if status == lineEOF {
-			break
-		}
-		if status == lineError {
-			return out, lineNo, malformed, fmt.Errorf("read %s: %w", path, readErr)
-		}
-		// Physical line numbers, so a half-written line at the tail of a live conversation does
-		// not renumber the lines after it once it lands.
-		lineNo++
-		if status == lineOversized {
-			malformed++
-			continue
-		}
-		line := strings.TrimSpace(string(raw))
-		if line == "" {
-			continue
-		}
+	// Physical line numbers, so a half-written line at the tail of a live conversation does not
+	// renumber the lines after it once it lands. The tail is read like any other line, as
+	// bufio.Scanner read it, since the line count is what a rewrite is noticed by.
+	read, err := jsonl.Decode(f, maxLineBytes, true, func(line []byte, n int) error {
 		var step Step
-		if err := json.Unmarshal([]byte(line), &step); err != nil {
-			malformed++
-			continue
+		if err := json.Unmarshal(line, &step); err != nil {
+			return err
 		}
-		step.Line = lineNo
+		step.Line = n
 		for i := range step.ToolCalls {
 			step.ToolCalls[i].Arguments = decodeArgs(step.ToolCalls[i].Args, !full)
 		}
 		out = append(out, step)
+		return nil
+	})
+	if err != nil {
+		return out, read.Lines, read.Malformed, fmt.Errorf("read %s: %w", path, err)
 	}
-	return out, lineNo, malformed, nil
+	return out, read.Lines, read.Malformed, nil
 }
 
 // decodeArgs decodes a call's arguments. transcript.jsonl writes each value JSON-encoded as a
@@ -409,47 +394,4 @@ func decodeArgs(raw json.RawMessage, encoded bool) map[string]interface{} {
 		}
 	}
 	return args
-}
-
-type lineStatus int
-
-const (
-	lineOK        lineStatus = iota
-	lineOversized            // longer than the limit, consumed and discarded
-	lineEOF
-	lineError
-)
-
-// readLine reads one line from br, as bufio.Scanner did, except that a line longer than limit is
-// consumed without being held in memory and reported as oversized, so the lines after it are still
-// read. An unterminated last line is returned like any other.
-func readLine(br *bufio.Reader, limit int) ([]byte, lineStatus, error) {
-	var buf []byte
-	oversized := false
-	for {
-		chunk, err := br.ReadSlice('\n')
-		if oversized || len(buf)+len(bytes.TrimSuffix(chunk, []byte("\n"))) > limit {
-			oversized, buf = true, nil
-		} else {
-			buf = append(buf, chunk...)
-		}
-		switch {
-		case errors.Is(err, bufio.ErrBufferFull):
-			continue
-		case errors.Is(err, io.EOF):
-			if oversized {
-				return nil, lineOversized, nil
-			}
-			if len(buf) > 0 {
-				return bytes.TrimSuffix(buf, []byte("\r")), lineOK, nil
-			}
-			return nil, lineEOF, nil
-		case err != nil:
-			return nil, lineError, err
-		}
-		if oversized {
-			return nil, lineOversized, nil
-		}
-		return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), lineOK, nil
-	}
 }

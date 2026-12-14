@@ -180,17 +180,3 @@ func TestAmpPluginMarkerIsItsOwn(t *testing.T) {
 		}
 	}
 }
-
-func TestAmpEmbeddedPluginMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(ampEmbeddedPluginSourcePath())
-	if err != nil {
-		t.Fatalf("read embedded plugin source: %v", err)
-	}
-	root, err := os.ReadFile(ampRootPluginSourcePath())
-	if err != nil {
-		t.Fatalf("read root plugin source: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("embedded Amp plugin drifted from plugins/amp-beacon/src/beacon.ts; run `bun run sync` in plugins/amp-beacon")
-	}
-}

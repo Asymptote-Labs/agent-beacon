@@ -79,3 +79,20 @@ func ContextWindow(model string) (int64, bool) {
 	}
 	return best, bestLen >= 0
 }
+
+// A model may run at different tiers. Use the largest observed runtime window as the
+// conservative fallback for an event without its own window, then try the catalog.
+func resolveContextWindows(events []*usageEvent) map[string]int64 {
+	windows := map[string]int64{}
+	for _, event := range events {
+		if event.model != "" {
+			windows[event.model] = max(windows[event.model], event.contextLimit)
+		}
+	}
+	for model, window := range windows {
+		if window == 0 {
+			windows[model], _ = ContextWindow(model)
+		}
+	}
+	return windows
+}

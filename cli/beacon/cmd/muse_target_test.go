@@ -19,13 +19,8 @@ import (
 )
 
 // The install -> status -> uninstall round trip for Muse Code, through the CLI entry points rather
-// than the package API.
-//
-// Wiring a runtime into `beacon endpoint hooks` means five separate switches (install, uninstall,
-// status collection, status printing, repair) plus a registry row, and every one of them fails by
-// omission rather than by error. TestEveryHookTargetIsWired proves each switch has a case; this
-// proves the cases do the thing their name claims -- and for Muse that means both files, since
-// either one alone is a broken install the runtime says nothing about.
+// than the package API. For Muse that means both files, since either one alone is a broken install
+// the runtime says nothing about.
 func TestEndpointHooksInstallAndUninstallMuse(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -175,9 +170,19 @@ func TestAllHookTargetsForLevelSkipsUserScopeOnlyTargetsAtProjectLevel(t *testin
 	origLevel := endpointOpts.hookLevel
 	t.Cleanup(func() { endpointOpts.hookLevel = origLevel })
 
+	userScopeOnly := []string{}
+	for _, target := range endpointhooks.Targets() {
+		if target.UserScopeOnly {
+			userScopeOnly = append(userScopeOnly, target.Name)
+		}
+	}
+	if !containsTarget(userScopeOnly, "muse") || !containsTarget(userScopeOnly, "hermes") {
+		t.Fatalf("muse and hermes refuse project scope, but the target table does not say so: %v", userScopeOnly)
+	}
+
 	endpointOpts.hookLevel = "user"
 	user := allHookTargetsForLevel()
-	for name := range userScopeOnlyHookTargets {
+	for _, name := range userScopeOnly {
 		if !containsTarget(user, name) {
 			t.Fatalf("user-level --all dropped %q; it is user scope only, so it belongs there:\n%v", name, user)
 		}
@@ -185,7 +190,7 @@ func TestAllHookTargetsForLevelSkipsUserScopeOnlyTargetsAtProjectLevel(t *testin
 
 	endpointOpts.hookLevel = "project"
 	project := allHookTargetsForLevel()
-	for name := range userScopeOnlyHookTargets {
+	for _, name := range userScopeOnly {
 		if containsTarget(project, name) {
 			t.Fatalf("project-level --all still carries %q, whose installer refuses project scope:\n%v", name, project)
 		}

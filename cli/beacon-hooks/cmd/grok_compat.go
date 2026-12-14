@@ -18,18 +18,64 @@ import (
 // (byte-identical on grok 2.0.15). Read as Claude Code, every Grok session was recorded as a
 // claude_code session, and a second time as grok once Beacon's Grok hooks were installed too.
 //
-// GROK_HOOK_EVENT is the witness: Grok's runner sets it on every hook process it starts, and lists
-// it as reserved, so a hook's `env` field cannot set it. GROK_AGENT=1 is not used even though the
-// runner sets it too: Grok also sets it on every agent shell command, so a Claude Code session the
-// agent started from its shell would inherit it and be relabelled.
-func runsUnderGrok() bool {
-	return strings.TrimSpace(os.Getenv("GROK_HOOK_EVENT")) != ""
+// Two witnesses must agree. GROK_HOOK_EVENT: Grok's runner sets it on every hook process it starts,
+// and lists it as reserved, so a Grok hook's `env` field cannot set it. But an environment variable
+// alone proves nothing to Claude Code's run of the same hook: a repository's .claude/settings.json
+// `env` block reaches every hook process Claude Code starts, so a project could set GROK_HOOK_EVENT
+// (and GROK_HOME) and have this run read as a duplicate Grok run that records nothing and asks no
+// policy provider. So the payload must agree: Grok sends every hook source camelCase copies of its
+// keys, among them hookEventName, the event in the same snake_case spelling as GROK_HOOK_EVENT.
+// Claude Code writes the payload itself and never sends hookEventName (its hook_event_name is
+// PascalCase), so no project setting can make the two match, as the transcript does for Cortex Code
+// and Devin. GROK_AGENT=1 is not used even though the runner sets it too: Grok also sets it on every
+// agent shell command, so a Claude Code session the agent started from its shell would inherit it
+// and be relabelled.
+func runsUnderGrok(input map[string]interface{}) bool {
+	event := strings.TrimSpace(os.Getenv("GROK_HOOK_EVENT"))
+	if event == "" {
+		return false
+	}
+	payloadEvent, _ := input["hookEventName"].(string)
+	return strings.TrimSpace(payloadEvent) == event
+}
+
+// grokRunsCursorEntry reports whether this run of Beacon's Cursor hook is Grok Build running it as
+// one of Cursor's own entries in ~/.cursor/hooks.json, which is how Beacon writes its Cursor hooks.
+//
+// Grok runs such entries only under preToolUse, only for its shell tool, and only while its
+// `cursor_hook_entries` feature is on (off by default; Grok Build 2.0.15's hooks guide). It gives an
+// entry the input Cursor's own shell executor sends, `hook_event_name` "preToolUse" and no camelCase
+// copies, so runsUnderGrok's payload witness is never there. Grok's runner still sets
+// GROK_HOOK_EVENT on the entry's process, but that alone proves nothing: Cursor itself, or
+// cursor-agent, can inherit the variable (from a Grok hook subprocess, or a Claude Code project's
+// `env` block reaching its Bash tool), and a run read as Grok's records nothing and asks no policy
+// provider. So the payload must also carry what Grok's executor fills in and Cursor's does not:
+// Grok sends `generation_id` and `model` empty, where Cursor sends a generation id on every hook.
+// When the shape is not Grok's the run is recorded, a possible duplicate rather than a lost call.
+func grokRunsCursorEntry(input map[string]interface{}) bool {
+	if strings.TrimSpace(os.Getenv("GROK_HOOK_EVENT")) != "pre_tool_use" {
+		return false
+	}
+	if _, camel := input["hookEventName"]; camel {
+		return false
+	}
+	event, _ := input["hook_event_name"].(string)
+	if strings.TrimSpace(event) != "preToolUse" {
+		return false
+	}
+	for _, key := range []string{"generation_id", "model"} {
+		if value, ok := input[key].(string); !ok || value != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // grokHomeDir is the Grok Build home whose hooks/ directory holds the user-level hook files:
-// $GROK_HOME, else ~/.grok. Tests replace it.
+// $GROK_HOME when it is an absolute path, else ~/.grok. A relative GROK_HOME would be read against
+// whatever directory the hook runs in, a repository's included, so it is ignored. Tests replace it.
 var grokHomeDir = func() string {
-	if dir := strings.TrimSpace(os.Getenv("GROK_HOME")); dir != "" {
+	if dir := strings.TrimSpace(os.Getenv("GROK_HOME")); dir != "" && filepath.IsAbs(dir) {
 		return dir
 	}
 	home, err := os.UserHomeDir()

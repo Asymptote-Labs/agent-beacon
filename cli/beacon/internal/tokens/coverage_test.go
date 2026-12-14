@@ -181,7 +181,7 @@ func TestEveryScannedRuntimeHasAnExpectation(t *testing.T) {
 		"antigravity_cli", "claude_code", "cline", "codex_cli", "copilot_cli", "cortex_code", "cursor",
 		"deepseek_harness", "devin-cli", "devin-desktop", "factory", "gemini_cli", "grok", "hermes",
 		"amp", "junie_cli", "kilo_code", "kimi_code", "kiro", "muse_code", "omo_senpi", "omp", "openclaw_gateway", "opencode",
-		"openhands", "pi_cli", "prime_agent", "qwen_code", "vscode",
+		"openhands", "pi_cli", "prime_agent", "qwen_code", "vscode_copilot",
 	}
 	for _, runtime := range scanned {
 		harness := normalizedHarnessForTest(runtime)
@@ -193,11 +193,11 @@ func TestEveryScannedRuntimeHasAnExpectation(t *testing.T) {
 }
 
 // The Devin regression in report form: a Devin spelling whose only collection path cannot carry
-// token counts must not be alerted on. Plain "devin" and "devin-desktop" are hook-only and stay
+// token counts must not be alerted on. Devin Cloud and "devin-desktop" carry none and stay
 // not_instrumented; "devin-cli" is expected to report once `beacon endpoint devin sync` has run,
 // so a covered session with no sync yet is silent and the reason names the fix.
 func TestCoverageFlagsDevinSpellingsByWhatBeaconCanRead(t *testing.T) {
-	for _, harness := range []string{"devin", "devin-desktop"} {
+	for _, harness := range []string{"devin_cloud", "devin-desktop"} {
 		report := Coverage([]schema.Event{plainEvent(harness)}, []string{harness})
 		if got := lineFor(t, report, harness).Status; got != CoverageNotInstrumented {
 			t.Errorf("%s status = %q, want not_instrumented -- these hooks report no token counts", harness, got)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -122,7 +123,9 @@ func sameAPIBase(a, b string) bool {
 	return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(b, "/"))
 }
 
-// upload shares the session and returns the trace's external id and URL.
+// upload shares the session and returns the trace's external id and URL: the id the trace was
+// updated under, which for a session shared before its runtime's name had one spelling is the id
+// that earlier share used (sharedTrace), so the report links the trace that holds the session.
 func (s *feedbackShare) upload(ctx context.Context, errOut io.Writer) (string, string, error) {
 	result, _, err := shareUpload(ctx, s.client, s.subject, shareUploadOptions{
 		Visibility: asymptoteobserve.ShareVisibilityDirect,
@@ -138,7 +141,7 @@ func (s *feedbackShare) upload(ctx context.Context, errOut io.Writer) (string, s
 	if err != nil {
 		return "", "", fmt.Errorf("share the session (nothing was sent to the feedback API; run the same command again to retry): %w", err)
 	}
-	if result.ExternalID != s.payload.ExternalID {
+	if !slices.Contains(s.payload.traceIDs(), result.ExternalID) {
 		return "", "", fmt.Errorf("beacon.sh shared %s, not %s", result.ExternalID, s.payload.ExternalID)
 	}
 	return result.ExternalID, result.SharedURL, nil

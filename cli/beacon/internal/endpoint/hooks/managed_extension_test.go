@@ -11,7 +11,7 @@ import (
 // assert a property of that shape rather than of one runtime walk this list, so a runtime added
 // later inherits the same guarantees instead of quietly opting out of them.
 func managedExtensions() []managedExtension {
-	return []managedExtension{piExtension, ompExtension, omoExtension, primeExtension}
+	return []managedExtension{piExtension, ompExtension, omoExtension, primeExtension, clineExtension}
 }
 
 // testExtension builds a managedExtension over a caller-supplied template, so the render contract
@@ -20,6 +20,7 @@ func testExtension(template string) managedExtension {
 	return managedExtension{
 		platform:    "pi",
 		displayName: "Pi",
+		kind:        "extension",
 		marker:      "beacon-managed-test-extension:v1",
 		template:    template,
 		configPath:  PiExtensionPath,

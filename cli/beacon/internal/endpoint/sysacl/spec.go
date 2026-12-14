@@ -208,6 +208,41 @@ func sddlFlags(flags uint8) string {
 
 // trustedPrincipal reports whether a SID may hold write, delete or ownership rights anywhere in
 // Beacon's machine-wide directories.
+// replaceRights are the rights on a directory that let their holder remove or rename it or what is
+// in it, or give themselves any right on it: DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER,
+// and the generic and maximum rights that can include them.
+const replaceRights = accessDelete | fileDeleteChild | writeDAC | writeOwner | genericAll | genericWrite | maximumAllowed
+
+// ReplaceableBy lists the accounts other than SYSTEM, Administrators and TrustedInstaller that the
+// object's own DACL lets remove or rename it or its contents, or change its DACL or owner: anyone
+// who could swap a secured folder inside it for one of their own. Entries that apply only to
+// children (inherit-only), deny entries and the creator stand-ins do not count; a null DACL lets
+// everyone. The owner is a separate question (OwnedByAdministrators).
+func ReplaceableBy(obj Object) []string {
+	if obj.NullDACL {
+		return []string{sidEveryone}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, ace := range obj.DACL {
+		if ace.Type == aceTypeDenied || ace.Flags&aceInheritOnly != 0 || trustedPrincipal(ace.SID) {
+			continue
+		}
+		if ace.SID == sidCreatorOwner || ace.SID == sidCreatorGroup {
+			continue
+		}
+		if ace.Mask&replaceRights != 0 && !seen[ace.SID] {
+			seen[ace.SID] = true
+			out = append(out, ace.SID)
+		}
+	}
+	return out
+}
+
+// OwnedByAdministrators reports whether SYSTEM, Administrators or TrustedInstaller owns the object.
+// An owner can always rewrite an object's DACL, so anything another account owns is that account's.
+func (o Object) OwnedByAdministrators() bool { return trustedPrincipal(o.Owner) }
+
 func trustedPrincipal(sid string) bool {
 	switch sid {
 	case sidSystem, sidAdministrators, sidTrustedInstaller:

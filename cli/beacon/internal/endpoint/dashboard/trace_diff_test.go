@@ -500,7 +500,7 @@ func TestDiffTracesMarksPreUpgradeHistoryRowsAsApproximate(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	histPath := withHistory(t)
 
-	// Ingest trace A first, then remove the raw_keys_version column to simulate a history.db
+	// Ingest trace A first, then mark its stored reports raw_keys_version 1 to simulate a history.db
 	// created before this PR whose stored lines lacked token-deduplication raw keys.
 	evA := testSchemaEvent("2026-06-11T10:00:00Z", "claude_code", "token.usage", "metric", "repo-a")
 	evA.Event.ID = "pre-a1"
@@ -515,9 +515,9 @@ func TestDiffTracesMarksPreUpgradeHistoryRowsAsApproximate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rawDB.Exec(`ALTER TABLE events DROP COLUMN raw_keys_version`); err != nil {
+	if _, err := rawDB.Exec(`UPDATE reports SET raw_keys_version = 1`); err != nil {
 		_ = rawDB.Close()
-		t.Fatalf("drop raw_keys_version: %v", err)
+		t.Fatalf("mark raw_keys_version 1: %v", err)
 	}
 	_ = rawDB.Close()
 

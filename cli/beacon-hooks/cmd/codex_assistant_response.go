@@ -26,13 +26,12 @@ func init() {
 // answers `{}`, which continues the turn's normal end.
 func runCodexAssistantResponse(cmd *cobra.Command, args []string) {
 	input, err := readStdinJSON()
-	if err != nil || platformFlag != "codex" {
+	if err != nil || platformFlag != "codex" || duplicateOfManagedCodexHook("codex-assistant-response") {
 		outputJSON(emptyResponse)
 		return
 	}
 	sessionID := resolveSessionID(input, "codex")
 	logger := newHookLogger("codex-assistant-response", "codex", sessionID)
-	fields := sessionFieldsForPlatform(sessionID, input, "codex")
-	emitAssistantMessage(logger, input, fields, getFirstStr(input, "last_assistant_message"))
+	emitAssistantMessage(logger, input, sessionEventForPlatform(sessionID, input, "codex"), getFirstStr(input, "last_assistant_message"))
 	outputJSON(emptyResponse)
 }

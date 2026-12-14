@@ -366,7 +366,7 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			retries := named && !c.Request.Stateful()
 			in := deltaInput{
 				store: p.cfg.Store, seen: p.seen, chains: p.chains, scope: callScope(&c.Client), session: t.SessionID,
-				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol,
+				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol, callEnd: callEndKey(c),
 			}
 			var err error
 			if t.New, t.claims, err = requestDelta(ctx, &in, c.Request); err != nil {
@@ -388,6 +388,10 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			p.countHistory(&t.New)
 		case gateway.PhaseResponse:
 			t.New = Delta{Output: c.Response}
+			var err error
+			if t.claims, err = p.markReply(ctx, c); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		for _, a := range p.cfg.Analyzers {
 			rep, err := a.Analyze(ctx, t)
@@ -438,6 +442,96 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	}
 	p.out.emit(append(recs, report...)...)
 	return v
+}
+
+// markReply marks, in the caller's scope, what the call's reply said (appendTurnKeys), so a later
+// request resending the reply as a model turn is taken as the model's, and one resending what no
+// reply said is recorded as a turn the client wrote; and marks the end of the request it answers
+// as replied (repliedEntry), so the model turn that starts there is checked at all. The reply's
+// marks are claimed with its records: a reply whose records are dropped is recorded, as
+// client-sent, when a request resends it. A reply whose request body the call does not carry
+// marks no request as replied, and the turn resending it is not checked.
+func (p *Pipeline) markReply(ctx context.Context, c *gateway.Call) (*claims, error) {
+	r := c.Response
+	if r == nil {
+		return nil, nil
+	}
+	scope := callScope(&c.Client)
+	var entries []store.Entry
+	for _, k := range appendTurnKeys(nil, scope, r.Parts) {
+		entries = append(entries, store.Entry{Key: k, Value: seenValue, TTL: p.cfg.SeenTTL})
+	}
+	marks := len(entries)
+	// The replied mark goes last: a store that applies the batch in order never says a reply
+	// was recorded before its marks are there. It says the whole reply was, so it is written only
+	// for a call that carries one: not a reply cut at the adapter's limit or with stream events
+	// that did not decode, whose marks would miss the turn the client resends whole, and not a
+	// call with no reply parts at all (a usage report), which records no reply.
+	if !c.Truncated && r.Unread == 0 && len(r.Parts) > 0 {
+		head, ok, err := p.replyHead(ctx, c, scope)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			entries = append(entries, repliedEntry(head, p.cfg.SeenTTL))
+		}
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	added, err := p.cfg.Store.Add(ctx, entries...)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	cl := &claims{store: p.cfg.Store, seen: p.seen, chains: p.chains}
+	for i, ok := range added[:marks] {
+		if ok {
+			cl.keys = append(cl.keys, entries[i].Key)
+		}
+	}
+	return cl, nil
+}
+
+// replyHead is the head the request phase stored where the reply's request ends (requestEnd),
+// read from the request body the reply call carries, or, for a call that carries none (LiteLLM
+// names a session by its trace id and then hands a reply over without its request), from what
+// the request phase kept under the call's id (callEndKey).
+func (p *Pipeline) replyHead(ctx context.Context, c *gateway.Call, scope string) (stableChain, bool, error) {
+	if len(c.RequestBody) == 0 {
+		key := callEndKey(c)
+		if key == "" {
+			return stableChain{}, false, nil
+		}
+		vals, err := p.cfg.Store.Get(ctx, key)
+		if err != nil {
+			return stableChain{}, false, fmt.Errorf("store: %w", err)
+		}
+		var head stableChain
+		if len(vals) != 1 || len(vals[0]) != len(head) {
+			return stableChain{}, false, nil
+		}
+		copy(head[:], vals[0])
+		return head, true, nil
+	}
+	r, err := codec.SkimSplitRequest(c.Protocol, c.RequestBody, nil)
+	if err != nil {
+		return stableChain{}, false, nil
+	}
+	head, ok := requestEnd(p.chains, scope, r, time.Now())
+	return head, ok, nil
+}
+
+// callEndKey is the store key under which a request keeps its end head for its reply: the
+// gateway's id of the call, in the caller's scope, so a reply finds its own request's end and no
+// other caller's. "" for a call with no id.
+func callEndKey(c *gateway.Call) string {
+	if c.ID == "" {
+		return ""
+	}
+	d := digest{h: sha256.New()}
+	d.field(c.Gateway)
+	d.field(c.ID)
+	return storeKey("callend/", callScope(&c.Client), "", d.h.Sum(d.buf[:0]))
 }
 
 // decode fills the call's Request or Response from its Body when the adapter left decoding to

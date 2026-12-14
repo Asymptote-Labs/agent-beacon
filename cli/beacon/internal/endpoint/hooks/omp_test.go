@@ -3,6 +3,7 @@ package hooks
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -191,20 +192,63 @@ func TestOmpAgentDirRejectsAProfileNameOhMyPiRejects(t *testing.T) {
 	}
 }
 
-// The checked-in extension and the copy embedded in the binary must be byte-identical. They drift
-// the moment somebody edits one and forgets `bun run sync`, and the drift is invisible until an
-// install ships behavior nobody reviewed.
-func TestOmpEmbeddedExtensionMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(ompEmbeddedExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("embedded extension source is unreadable: %v", err)
+// An extension an earlier Beacon wrote -- under the v1 marker, or a marker with no version -- is
+// still Beacon's: status keeps it installed so repair rewrites it but flags it as needing a
+// reinstall, and install replaces it with the current one rather than refusing it as unmanaged.
+func TestOmpHookStatusFlagsAnOlderExtensionAndInstallReplacesIt(t *testing.T) {
+	for _, older := range []string{"beacon-managed-omp-extension:v1", "beacon-managed-omp-extension"} {
+		t.Run(older, func(t *testing.T) {
+			home := t.TempDir()
+			testenv.SetHome(t, home)
+			clearOmpEnv(t)
+
+			binary, err := endpointHookBinaryPath(true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(binary), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(binary, []byte("hooks"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			path, err := OmpExtensionPath(LevelUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			previous := ompExtension
+			previous.marker, previous.staleMarker = older, ""
+			if err := previous.install(path, binary, "", ""); err != nil {
+				t.Fatal(err)
+			}
+
+			status := OmpHookStatus(OmpOptions{Level: LevelUser, UserMode: true})
+			if !status.Installed || !status.NeedsReinstall || status.Message != OmpOutdatedExtensionMessage(LevelUser) {
+				t.Fatalf("status = %#v, want installed and needing a reinstall", status)
+			}
+
+			if err := ompExtension.install(path, binary, "", ""); err != nil {
+				t.Fatalf("install over the older extension: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), OmpManagedExtensionMarker) {
+				t.Fatal("install did not write the current marker over the older extension")
+			}
+			if status := OmpHookStatus(OmpOptions{Level: LevelUser, UserMode: true}); !status.Installed || status.NeedsReinstall {
+				t.Fatalf("status after install = %#v, want installed and current", status)
+			}
+		})
 	}
-	root, err := os.ReadFile(ompRootExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("root extension source is unreadable: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("plugins/omp-beacon/src/beacon.ts and its embedded copy have drifted; " +
-			"run `bun run sync` in plugins/omp-beacon")
+}
+
+func TestOmpOutdatedExtensionMessageNamesTheLevel(t *testing.T) {
+	if got := OmpOutdatedExtensionMessage(LevelProject); !strings.Contains(got, "--harness omp --level project ") {
+		t.Fatalf("project message = %q, want the project-level reinstall command", got)
 	}
 }

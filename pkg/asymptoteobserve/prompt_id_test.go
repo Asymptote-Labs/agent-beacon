@@ -34,8 +34,8 @@ func TestPromptIDFromNormalizesEveryRuntimeSpelling(t *testing.T) {
 		"copilot turn id is not a prompt id": {map[string]interface{}{"turnId": "t", "github.copilot.turn_id": "t"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := PromptIDFrom(tc.payload); got != tc.want {
-				t.Fatalf("PromptIDFrom = %q, want %q", got, tc.want)
+			if got := PromptIDFromEnvelope("", tc.payload); got != tc.want {
+				t.Fatalf("PromptIDFromEnvelope = %q, want %q", got, tc.want)
 			}
 		})
 	}

@@ -6,17 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
-	"strconv"
 	"strings"
-	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
 const (
-	Harness      = "deepseek_harness"
+	Harness      = asymptoteobserve.HarnessDeepSeek
 	StateVersion = 1
 
 	// SessionFileZstd and SessionFileJSON are the unversioned spellings, kept for
@@ -169,31 +168,11 @@ func firstTimeMS(values ...interface{}) int64 {
 	return 0
 }
 
+// timeMS is value as Unix milliseconds by the shared timestamp rule (ParseAnyTimestamp), 0 when it
+// names no instant.
 func timeMS(value interface{}) int64 {
-	switch v := value.(type) {
-	case nil:
-		return 0
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
-			return 0
-		}
-		if v < 1e12 {
-			return int64(v * 1000)
-		}
-		return int64(v)
-	case string:
-		text := strings.TrimSpace(v)
-		if text == "" {
-			return 0
-		}
-		if n, err := strconv.ParseFloat(text, 64); err == nil {
-			return timeMS(n)
-		}
-		if t, err := time.Parse(time.RFC3339Nano, text); err == nil {
-			return t.UnixMilli()
-		}
-		return 0
-	default:
-		return 0
+	if ts, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
+		return ts.UnixMilli()
 	}
+	return 0
 }

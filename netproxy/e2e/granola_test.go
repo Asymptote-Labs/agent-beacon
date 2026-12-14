@@ -58,7 +58,7 @@ func TestAGranolaQuestionBecomesBeaconEvents(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		out.mu.Lock()
-		done := strings.Contains(out.b.String(), "agent.response.completed")
+		done := strings.Contains(out.b.String(), "agent.message")
 		out.mu.Unlock()
 		if done || time.Now().After(deadline) {
 			break
@@ -96,14 +96,14 @@ func TestAGranolaQuestionBecomesBeaconEvents(t *testing.T) {
 			if ev.Prompt.Text != turn.Question {
 				t.Errorf("prompt %q", ev.Prompt.Text)
 			}
-		case "agent.response.completed":
+		case "agent.message":
 			b, _ := json.Marshal(ev.GenAI.Output)
 			if !strings.Contains(string(b), turn.Answer) {
 				t.Errorf("answer %s", b)
 			}
 		}
 	}
-	if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,agent.response.completed" {
+	if strings.Join(actions, ",") != "prompt.submitted,agent.reasoning,agent.message" {
 		t.Fatalf("events %v", actions)
 	}
 }

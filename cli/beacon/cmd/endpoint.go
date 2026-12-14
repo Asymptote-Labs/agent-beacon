@@ -24,6 +24,8 @@ var endpointOpts struct {
 	logPath                   string
 	harnesses                 string
 	hookHarnesses             string
+	userConfigHarnesses       string
+	repairHookHarnesses       string
 	configAccounts            []string
 	outputDir                 string
 	jsonOutput                bool
@@ -63,6 +65,7 @@ var endpointOpts struct {
 	vscodeCaptureContent      bool
 	elasticPackDir            string
 	hookLevel                 string
+	codexHooks                string
 	logAccess                 string
 	logReaders                []string
 	dashboardSwitch           string
@@ -468,6 +471,7 @@ func init() {
 	endpointInstallCmd.Flags().StringVar(&endpointOpts.logAccess, "log-access", "", logAccessUsage)
 	endpointInstallCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointInstallCmd)
+	registerCodexHooksFlag(endpointInstallCmd)
 	registerSplunkFlags(endpointInstallCmd)
 	registerFalconFlags(endpointInstallCmd)
 	registerOTLPForwardFlags(endpointInstallCmd)
@@ -489,6 +493,7 @@ func init() {
 	endpointRepairCmd.Flags().StringVar(&endpointOpts.logAccess, "log-access", "", logAccessUsage)
 	endpointRepairCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointRepairCmd)
+	registerCodexHooksFlag(endpointRepairCmd)
 	registerSplunkFlags(endpointRepairCmd)
 	registerFalconFlags(endpointRepairCmd)
 	registerOTLPForwardFlags(endpointRepairCmd)
@@ -617,10 +622,10 @@ func init() {
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.logPath, "log-path", "", "Runtime JSONL log path")
-	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
+	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.repairHookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
-	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")
+	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointUserConfigRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
 	endpointUserConfigRepairInstalledCmd.Flags().StringArrayVar(&endpointOpts.configAccounts, "account", nil, "Configure this account instead of the logged-in users (repeatable; Linux and macOS only), for an account with no login session")
@@ -891,26 +896,22 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 }
 
 // otlpForwardHarnesses turns --otlp-forward-harness into canonical harness names; empty keeps the
-// default (Claude Code and Codex). Codex CLI and the desktop app export under one name, so
+// default (Claude Code and Codex). Naming a runtime forwards every surface of it
+// (asymptoteobserve.HarnessFamilyMembers): Codex CLI and the desktop app are one runtime, so
 // naming either forwards both.
 func otlpForwardHarnesses(value string) ([]string, error) {
 	var names []string
 	seen := map[string]bool{}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-	}
 	for _, raw := range splitHarnessCSV(value) {
-		name := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(raw))
-		if name == "" {
+		members := asymptoteobserve.HarnessFamilyMembers(raw)
+		if len(members) == 0 {
 			return nil, fmt.Errorf("--otlp-forward-harness: unknown runtime %q", raw)
 		}
-		add(name)
-		if name == "codex_cli" || name == "codex_desktop" {
-			add("codex_cli")
-			add("codex_desktop")
+		for _, name := range members {
+			if !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
 		}
 	}
 	return names, nil
