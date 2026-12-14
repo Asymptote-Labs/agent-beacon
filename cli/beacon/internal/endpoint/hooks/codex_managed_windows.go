@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
@@ -18,15 +19,23 @@ import (
 //
 // %ProgramData%\OpenAI\Codex is Codex's own system folder, so its contents are kept unless they are
 // unsafe, which sysacl.SecureSystemTree resets (and links in it are removed). Its parent,
-// %ProgramData%\OpenAI, is left as it is, but must be owned by an administrator: whoever owns it
-// could replace the Codex folder with one of their own after Beacon secured it.
+// %ProgramData%\OpenAI, is left as it is, but no account other than an administrator may own it or
+// hold a right on it that would let them remove or rename what is in it, or change its DACL or
+// owner (sysacl.ReplaceableBy): any of those could swap the secured Codex folder for one of their
+// own. A standard user who created it before the install keeps Full Control through its CREATOR
+// OWNER entry even after `takeown`, so the error names both fixes.
 func secureManagedCodexPaths(hooksDir, logPath string) error {
 	parent := filepath.Dir(hooksDir)
 	obj, err := sysacl.ReadObject(parent)
 	switch {
-	case err == nil && !obj.OwnedByAdministrators():
-		return fmt.Errorf("%s is owned by %s, not an administrator, who could replace %s and the hooks Codex runs for every account; give it to Administrators (takeown /a /f %q) and install again", parent, obj.Owner, hooksDir, parent)
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
+	case err == nil:
+		if problems := codexParentProblems(obj); len(problems) > 0 {
+			return fmt.Errorf("%s is not safe to hold the hooks Codex runs for every account: %s, so another account could replace %s. "+
+				"Give it to Administrators and reset its access list, then install again: "+
+				"takeown /a /f %q && icacls %q /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX",
+				parent, strings.Join(problems, "; "), hooksDir, parent, parent)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("read the security of %s: %w", parent, err)
 	}
 	if err := sysacl.SecureSystemTree(hooksDir); err != nil {
@@ -36,4 +45,17 @@ func secureManagedCodexPaths(hooksDir, logPath string) error {
 	// secures it again. The log directory has its own ACL (sysacl.SecureLogDir) and is skipped.
 	root := sysacl.SystemRoot(endpointconfig.SystemBaseDir())
 	return sysacl.SecureSystemTree(root, filepath.Dir(logPath))
+}
+
+// codexParentProblems says why another account could replace the Codex folder inside the folder
+// obj describes; empty when none could.
+func codexParentProblems(obj sysacl.Object) []string {
+	var problems []string
+	if !obj.OwnedByAdministrators() {
+		problems = append(problems, "it is owned by "+obj.Owner)
+	}
+	if sids := sysacl.ReplaceableBy(obj); len(sids) > 0 {
+		problems = append(problems, "its access list lets "+strings.Join(sids, ", ")+" remove, rename or re-permission what is in it")
+	}
+	return problems
 }

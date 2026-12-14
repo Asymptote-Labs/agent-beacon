@@ -2,11 +2,13 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
@@ -254,8 +256,27 @@ func writeEndpointHookBinary(userMode bool) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
-	_ = os.Remove(path)
-	return path, os.WriteFile(path, embedded.HooksBinary(), 0755)
+	return path, replaceHookBinary(path)
+}
+
+// replaceHookBinary writes the embedded hooks binary to path, replacing what is there. Windows will
+// not delete or overwrite an executable a hook is running at that moment, which a system install's
+// binary is likely to be (Codex runs the managed hooks for every account), but it will rename one:
+// so a binary that cannot be removed is moved aside under a name of its own, and copies an earlier
+// replace moved aside are removed once nothing runs them.
+func replaceHookBinary(path string) error {
+	if old, _ := filepath.Glob(path + ".old-*"); len(old) > 0 {
+		for _, stale := range old {
+			_ = os.Remove(stale)
+		}
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		aside := fmt.Sprintf("%s.old-%d", path, time.Now().UnixNano())
+		if renameErr := os.Rename(path, aside); renameErr != nil {
+			return fmt.Errorf("replace %s: %w", path, renameErr)
+		}
+	}
+	return os.WriteFile(path, embedded.HooksBinary(), 0755)
 }
 
 func endpointHookBinaryPath(userMode bool) (string, error) {

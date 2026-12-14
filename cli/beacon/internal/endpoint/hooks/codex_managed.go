@@ -101,6 +101,7 @@ func InstallCodexManaged(logPath string) (CodexStatus, error) {
 		Managed:    true,
 		BinaryPath: binaryPath,
 		HooksPath:  path,
+		LogPath:    logPath,
 		Message:    "Codex CLI managed hooks installed for every account",
 	}, nil
 }
@@ -171,7 +172,7 @@ func activeCodexManagedHooks() (CodexStatus, bool) {
 	if err != nil {
 		return CodexStatus{}, false
 	}
-	binary := ""
+	binary, logPath := "", ""
 	for subcommand, event := range hookcmd.CodexEvents {
 		found := false
 		for _, group := range settings.hooks[event] {
@@ -181,7 +182,7 @@ func activeCodexManagedHooks() (CodexStatus, bool) {
 				}
 				program := hookcmd.Executable(hook.Command)
 				if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() {
-					found, binary = true, program
+					found, binary, logPath = true, program, hookcmd.FlagValue(hook.Command, "--log")
 				}
 			}
 		}
@@ -194,6 +195,7 @@ func activeCodexManagedHooks() (CodexStatus, bool) {
 		Managed:    true,
 		BinaryPath: binary,
 		HooksPath:  path,
+		LogPath:    logPath,
 		Message:    "Codex CLI managed hooks are installed for every account",
 	}, true
 }
@@ -214,12 +216,7 @@ func writeManagedHookBinary() (string, error) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		// Windows will not delete an executable a Codex hook is running, but will rename it.
-		_ = os.Remove(path + ".old")
-		_ = os.Rename(path, path+".old")
-	}
-	if err := os.WriteFile(path, embedded.HooksBinary(), 0o755); err != nil {
+	if err := replaceHookBinary(path); err != nil {
 		return "", err
 	}
 	return path, os.Chmod(path, 0o755)

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
@@ -26,6 +27,8 @@ type CodexStatus struct {
 	// Managed is true when HooksPath is Codex's system hooks file (see InstallCodexManaged), which
 	// Codex runs for every account without the review a person's own hooks.json gets.
 	Managed bool `json:"managed,omitempty"`
+	// LogPath is the log the managed hooks write to.
+	LogPath string `json:"log_path,omitempty"`
 }
 
 var codexRuntime = hookRuntime{
@@ -94,9 +97,10 @@ func IsCodexInstalled(opts CodexOptions) bool {
 }
 
 // managedCodexHooksCover reports whether the machine's managed Codex hooks stand in for a
-// user-level install with these options: they are active, and the install's hooks would feed the
-// system endpoint, which is the only log the managed copy writes to. A person's user-mode endpoint
-// beside a system one keeps its own hooks, writing to its own log.
+// user-level install with these options: they are active and write to the log this install's hooks
+// would write to. A person's user-mode endpoint beside a system one keeps its own hooks, writing to
+// its own log, and a system install with a log of its own choosing (--log-path) is covered just the
+// same as one under Beacon's system directory.
 func managedCodexHooksCover(opts CodexOptions) (CodexStatus, bool) {
 	if opts.Level == LevelProject {
 		return CodexStatus{}, false
@@ -105,17 +109,18 @@ func managedCodexHooksCover(opts CodexOptions) (CodexStatus, bool) {
 	if logPath == "" {
 		logPath = defaultLogPath(opts.UserMode)
 	}
-	if !underSystemLocation(logPath) {
+	managed, ok := activeCodexManagedHooks()
+	if !ok || !sameHookPath(managed.LogPath, logPath) {
 		return CodexStatus{}, false
 	}
-	return activeCodexManagedHooks()
+	return managed, true
 }
 
-// CodexUserHooksFeedSystemLog reports whether the hooks file at path has Beacon Codex hooks that
-// write to the system endpoint's log: a person's own copy that the managed one replaces. It only
-// reads the file, through userfile, so root may ask it of any account's home: a link out of the
-// home, a FIFO or a file another account owns reads as no hooks.
-func CodexUserHooksFeedSystemLog(path string) bool {
+// CodexUserHooksWriteTo reports whether the hooks file at path has Beacon Codex hooks that write to
+// logPath: a person's own copy that the managed one, writing there too, replaces. It only reads the
+// file, through userfile, so root may ask it of any account's home: a link out of the home, a FIFO
+// or a file another account owns reads as no hooks.
+func CodexUserHooksWriteTo(path, logPath string) bool {
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		return false
 	}
@@ -130,13 +135,26 @@ func CodexUserHooksFeedSystemLog(path string) bool {
 	for subcommand, event := range hookcmd.CodexEvents {
 		for _, group := range settings.hooks[event] {
 			for _, hook := range group.Hooks {
-				if hookcmd.Runs(hook.Command, "codex", subcommand) && underSystemLocation(hookcmd.FlagValue(hook.Command, "--log")) {
+				if hookcmd.Runs(hook.Command, "codex", subcommand) && sameHookPath(hookcmd.FlagValue(hook.Command, "--log"), logPath) {
 					return true
 				}
 			}
 		}
 	}
 	return false
+}
+
+// sameHookPath reports whether two log paths name the same file: both given and equal once
+// cleaned, ignoring case on Windows.
+func sameHookPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func codexStatusFromRuntime(status runtimeStatus) CodexStatus {

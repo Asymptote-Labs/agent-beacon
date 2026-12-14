@@ -290,7 +290,7 @@ func TestUserModeCodexInstallKeepsItsHooksBesideManagedOnes(t *testing.T) {
 	if status.Managed || status.HooksPath != userPath || !isCodexInstalledAt(userPath) {
 		t.Fatalf("status = %+v; want the user-mode endpoint's own hooks", status)
 	}
-	if CodexUserHooksFeedSystemLog(userPath) {
+	if CodexUserHooksWriteTo(userPath, defaultLogPath(false)) {
 		t.Fatal("a user-mode endpoint's hooks were taken for a copy of the managed ones")
 	}
 	if s := CodexHookStatus(CodexOptions{Level: LevelUser, LogPath: userLog, UserMode: true}); s.Managed {
@@ -302,20 +302,24 @@ func TestUserModeCodexInstallKeepsItsHooksBesideManagedOnes(t *testing.T) {
 	}
 }
 
-func TestCodexUserHooksFeedSystemLog(t *testing.T) {
+func TestCodexUserHooksWriteTo(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hooks.json")
-	if CodexUserHooksFeedSystemLog(path) {
+	systemLog := defaultLogPath(false)
+	if CodexUserHooksWriteTo(path, systemLog) {
 		t.Fatal("a missing file has hooks")
 	}
-	if err := installCodexHooks(path, "/home/a/.beacon/endpoint/hooks/beacon-hooks", defaultLogPath(false), ""); err != nil {
+	if err := installCodexHooks(path, "/home/a/.beacon/endpoint/hooks/beacon-hooks", systemLog, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !CodexUserHooksFeedSystemLog(path) {
-		t.Fatal("hooks writing to the system log were not found")
+	if !CodexUserHooksWriteTo(path, systemLog) {
+		t.Fatal("hooks writing to the managed log were not found")
+	}
+	if CodexUserHooksWriteTo(path, "/home/a/.beacon/endpoint/logs/runtime.jsonl") {
+		t.Fatal("hooks writing to another log were taken for a copy of the managed ones")
 	}
 	link := filepath.Join(dir, "link.json")
-	if err := os.Symlink(path, link); err == nil && CodexUserHooksFeedSystemLog(link) {
+	if err := os.Symlink(path, link); err == nil && CodexUserHooksWriteTo(link, systemLog) {
 		t.Fatal("a symlink was read")
 	}
 }
@@ -342,5 +346,56 @@ func TestCodexHooksOnWindowsRunThroughPowerShell(t *testing.T) {
 		if got := hookcmd.FlagValue(command, "--log"); got != log {
 			t.Fatalf("--log = %q, want %q (a single quote doubled inside the PowerShell string)", got, log)
 		}
+	}
+}
+
+// A system install with a log of its own choosing (--log-path) writes managed hooks to that log, and
+// a person's copy writing there too is replaced like one under Beacon's system directory.
+func TestManagedCodexHooksCoverASystemLogOutsideTheSystemDirectory(t *testing.T) {
+	managedCodexFixture(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CODEX_HOME", "")
+	customLog := filepath.Join(t.TempDir(), "data", "beacon", "runtime.jsonl")
+	status, err := InstallCodexManaged(customLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.LogPath != customLog {
+		t.Fatalf("managed log = %q, want %q", status.LogPath, customLog)
+	}
+	got, err := InstallCodex(CodexOptions{Level: LevelUser, LogPath: customLog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Managed {
+		t.Fatalf("status = %+v; a person's hooks writing to the managed log must step aside", got)
+	}
+	if isCodexInstalledAt(filepath.Join(home, ".codex", "hooks.json")) {
+		t.Fatal("the person's copy was written beside the managed one")
+	}
+}
+
+// A binary a running hook holds is moved aside rather than failing the install, and what an earlier
+// replace moved aside is cleared away.
+func TestReplaceHookBinaryClearsCopiesMovedAside(t *testing.T) {
+	if !embedded.HasEmbeddedBinary() {
+		t.Skip("no hooks binary embedded; run make build-hooks-current")
+	}
+	path := filepath.Join(t.TempDir(), "beacon-hooks")
+	stale := path + ".old-1"
+	for _, p := range []string{path, stale} {
+		if err := os.WriteFile(p, []byte("old"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := replaceHookBinary(path); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != int64(len(embedded.HooksBinary())) {
+		t.Fatalf("binary = %v, %v; want the embedded one", info, err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("%s was not cleared: %v", stale, err)
 	}
 }

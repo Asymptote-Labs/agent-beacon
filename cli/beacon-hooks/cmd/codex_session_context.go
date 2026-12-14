@@ -33,5 +33,11 @@ func runCodexSessionContext(cmd *cobra.Command, args []string) {
 	event := sessionEventForPlatform(sessionID, input, "codex")
 	event.Raw = map[string]interface{}{"source": "codex_session_start_hook"}
 	emitEndpointEvent(logger, "session.context", "info", "Codex session context observed", input, event)
+	// A person's user-mode endpoint keeps its own hook beside the machine's managed one, and Codex
+	// runs both. Each would add the same approved memory to the session, so only the managed one does.
+	if len(managedCodexHooksElsewhere("codex-session-context")) > 0 {
+		outputJSON(emptyResponse)
+		return
+	}
 	outputJSON(sessionStartResponse(logger, input))
 }
