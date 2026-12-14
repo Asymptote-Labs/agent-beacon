@@ -1,0 +1,79 @@
+{
+  "description": "Cursor beforeMCPExecution: tool_input arrives as a JSON string, the hook composes mcp__<server>__<tool>; tool.name is Cursor's bare tool.",
+  "request": {
+    "phase": "tool",
+    "session_id": "sess-1",
+    "harness": "cursor",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "tool_name": "mcp__probe__echo",
+    "tool_input": "{\"text\":\"hi\"}",
+    "tool_use_id": "tu-cursor-1",
+    "tool_kind": "mcp",
+    "mcp_server": "probe",
+    "mcp_tool": "echo"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "mcp.tool_invoked",
+      "category": "mcp"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "cursor",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "tool": {
+      "name": "MCP:echo"
+    },
+    "mcp": {
+      "server": "probe",
+      "tool": "echo",
+      "method": {
+        "name": "tools/call"
+      }
+    },
+    "gen_ai": {
+      "operation": {
+        "name": "execute_tool"
+      },
+      "tool": {
+        "call": {
+          "arguments": {
+            "text": "hi"
+          },
+          "id": "tu-cursor-1"
+        },
+        "name": "echo"
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "tool_call",
+  "live_visible": true
+}

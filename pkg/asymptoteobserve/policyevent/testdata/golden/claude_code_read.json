@@ -1,0 +1,71 @@
+{
+  "description": "Claude Code Read call: file.read with file.path (background only today).",
+  "request": {
+    "phase": "tool",
+    "session_id": "sess-1",
+    "harness": "claude",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "tool_name": "Read",
+    "tool_input": {
+      "file_path": "/work/repo/.env"
+    },
+    "tool_use_id": "toolu_04",
+    "tool_kind": "builtin"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "file.read",
+      "category": "file"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "tool": {
+      "name": "Read",
+      "path": "/work/repo/.env"
+    },
+    "file": {
+      "path": "/work/repo/.env",
+      "operation": "read",
+      "language": "env"
+    },
+    "gen_ai": {
+      "tool": {
+        "call": {
+          "id": "toolu_04"
+        }
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "tool_call",
+  "live_visible": false
+}

@@ -262,7 +262,8 @@
                   "runtimes/cursor-cloud-agents",
                   "runtimes/devin-cloud-agents",
                   "runtimes/grok-cloud-agents",
-                  "runtimes/modal"
+                  "runtimes/modal",
+                  "runtimes/daytona"
                 ]
               },
               {
@@ -363,6 +364,8 @@
                   "cli/cloud-cursor-print-hooks",
                   "cli/cloud-modal-print-setup",
                   "cli/cloud-modal-print-hooks",
+                  "cli/cloud-daytona-print-setup",
+                  "cli/cloud-daytona-print-hooks",
                   "cli/cloud-gcs-setup",
                   "cli/cloud-s3-setup"
                 ]
@@ -451,7 +454,10 @@
                   "cli/rules-lint",
                   "cli/rules-diff",
                   "cli/rules-candidates",
-                  "cli/rules-fields"
+                  "cli/rules-fields",
+                  "cli/rules-check",
+                  "cli/rules-eval",
+                  "cli/rules-reference"
                 ]
               },
               {
@@ -606,6 +612,7 @@
             "icon": "building-shield",
             "root": "mdm/index",
             "pages": [
+              "guides/codex-system-installs",
               {
                 "group": "Jamf",
                 "expanded": true,

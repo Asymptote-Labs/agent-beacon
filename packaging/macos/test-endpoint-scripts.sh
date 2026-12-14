@@ -539,6 +539,25 @@ for value in enabled disabled; do
   esac
 done
 
+# BEACON_CODEX_HOOKS passes straight through as --codex-hooks, on macOS and Linux alike; unset
+# passes nothing and keeps the endpoint's own setting.
+for script in "$INSTALL_SCRIPT" "$ROOT_DIR/packaging/linux/install-endpoint.sh"; do
+  BEACON_BIN="$STUB_BIN" \
+  BEACON_COLLECTOR="/tmp/beacon-otelcol" \
+  BEACON_CODEX_HOOKS=" user " \
+  STUB_LOG="$STUB_LOG" \
+  sh "$script"
+
+  INSTALL_ARGS="$(cat "$STUB_LOG")"
+  case "$INSTALL_ARGS" in
+    "endpoint install --system --harness claude,codex --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --codex-hooks user"*) ;;
+    *)
+      echo "unexpected Codex hooks install args from $script: $INSTALL_ARGS" >&2
+      exit 1
+      ;;
+  esac
+done
+
 # The Linux package script follows the same contract.
 LINUX_INSTALL_SCRIPT="$ROOT_DIR/packaging/linux/install-endpoint.sh"
 BEACON_BIN="$STUB_BIN" \

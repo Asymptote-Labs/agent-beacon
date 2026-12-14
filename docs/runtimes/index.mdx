@@ -21,7 +21,7 @@ Beacon captures telemetry in these ways, using whichever each tool allows (see [
 The integrations below are grouped by where the agent runs:
 
 - **Local**: Agent harnesses running on an endpoint write telemetry to Beacon's local collector, hook adapter, plugin, or gateway path.
-- **AI apps**: `beacon-netd`, Beacon's network proxy, records the Claude and ChatGPT desktop apps, claude.ai, chatgpt.com, Granola, Perplexity and Gemini on macOS and Windows.
+- **AI apps**: `beacon-netd`, Beacon's network proxy, records the Claude and ChatGPT desktop apps, claude.ai, chatgpt.com, Granola, Perplexity and Gemini on macOS and Windows, and the chat sites in Chrome or Chromium on Linux.
 - **Browser chat**: An optional MV3 extension for Chromium browsers and beta Firefox reads the chat streams of supported sites and posts them to the same local collector.
 - **[CI](/concepts/core-concepts#ci-telemetry)**: Ephemeral CI jobs use a temporary collector and write normalized runtime JSONL as a build artifact or upload target instead of installing a persistent endpoint service.
 - **[Cloud](/concepts/core-concepts#cloud-agent-telemetry)**: Provider-managed cloud agents can write session telemetry from the cloud sandbox to customer-managed storage, while [SDK integrations](/concepts/core-concepts#observe-sdk) instrument agent applications that run in servers, serverless functions, workers, and hosted agent platforms.
@@ -81,7 +81,7 @@ Poll collection reads records a runtime has already committed to disk, so every 
 
 ### AI apps
 
-AI apps that offer no hooks, plugins or telemetry are recorded by [`beacon-netd`](/runtimes/network-proxy), Beacon's network proxy, on macOS and Windows (beta). It reads each conversation from the app's own traffic to its vendor, with nothing installed in the app.
+AI apps that offer no hooks, plugins or telemetry are recorded by [`beacon-netd`](/runtimes/network-proxy), Beacon's network proxy, on macOS and Windows, and for the chat sites in Google Chrome or Debian Chromium on systemd Linux (beta). It reads each conversation from the app's own traffic to its vendor, with nothing installed in the app.
 
 | AI app | Collection path | Telemetry coverage |
 |--------|-----------------|--------------------|
@@ -120,6 +120,7 @@ All four sites are collected by one optional extension, with one build for Chrom
 | [Claude Code Cloud Agents](/runtimes/claude-code-cloud-agents) | Cloud sandbox hooks with direct GCS or S3 upload | Session, prompt, tool, command, file, and lifecycle telemetry where Claude Code cloud hook payloads expose it |
 | [Cursor Cloud Agents](/runtimes/cursor-cloud-agents) | Cloud sandbox hooks with direct GCS or S3 upload | Follow-up prompts, tool, shell command, file, subagent, and compaction telemetry after project hooks become active |
 | [Modal](/runtimes/modal) | Claude Code hooks installed at image build, with direct GCS or S3 upload | Session, prompt, tool, command, file, subagent, and reply telemetry from Claude Code in Sandboxes and Functions |
+| [Daytona](/runtimes/daytona) | Claude Code hooks installed at image build, with direct GCS or S3 upload | Session, prompt, tool, command, file, subagent, and reply telemetry from Claude Code in Daytona v2 sandboxes |
 | [Anthropic](/sdk/integrations-anthropic) | OpenLLMetry instrumentation through `@asymptote/sdk` | Supported Anthropic model call spans, errors, and OpenTelemetry attributes |
 | [Claude Agent SDK](/sdk/integrations-claude-agent-sdk) | Query wrapper through `Observe.wrapClaudeAgentQuery()` | Query root spans with Beacon-compatible prompt attributes |
 | [OpenAI](/sdk/integrations-openai) | OpenLLMetry instrumentation through `@asymptote/sdk` | Supported OpenAI model call spans, errors, and OpenTelemetry attributes |

@@ -110,7 +110,24 @@ func TestAsymptoteTargetRefusesInsecureURLsAndForeignKeys(t *testing.T) {
 	foreign := base
 	foreign.DeviceKey = "ask_live_notadevicekey"
 	if uploadConfigured(foreign) {
-		t.Fatal("only bcn_device_ keys may be sent to managed ingest")
+		t.Fatal("only bcn_device_ keys and Daytona Secret placeholders may be sent to managed ingest")
+	}
+	// A Daytona sandbox holds a placeholder for an attached Secret; Daytona's egress proxy sends the
+	// real key. Beacon cannot check what a placeholder stands for, so only the Daytona hooks may send one.
+	daytona := base
+	daytona.Provider, daytona.DeviceKey = "daytona", "dtns_exampleplaceholder"
+	if !uploadConfigured(daytona) {
+		t.Fatal("a Daytona Secret placeholder must be sent so Daytona's proxy can substitute the device key")
+	}
+	elsewhere := daytona
+	elsewhere.Provider = "modal"
+	if uploadConfigured(elsewhere) {
+		t.Fatal("a Daytona placeholder must not be sent from another provider's sandbox")
+	}
+	empty := daytona
+	empty.DeviceKey = "dtns_"
+	if uploadConfigured(empty) {
+		t.Fatal("a bare placeholder prefix is not a credential")
 	}
 }
 

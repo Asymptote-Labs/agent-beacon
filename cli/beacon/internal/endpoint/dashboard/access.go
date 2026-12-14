@@ -14,6 +14,13 @@ import (
 // TokenParam is the query parameter that carries a launch's secret in the URL the command prints.
 const TokenParam = "token"
 
+// cookieMaxAge is how long a browser keeps a launch's cookie after the request that last set it.
+// Every launch picks its own port and so names its own cookie (CookieName); a session cookie of
+// each dead launch would otherwise stay on 127.0.0.1, sent to every port, until the browser drops
+// session cookies, and crowd out other loopback apps' cookies. Each request that carries a valid
+// secret sets it again, so a dashboard in use never loses it.
+const cookieMaxAge = 12 * 60 * 60
+
 // tokenBytes is the size of a launch secret: 256 bits from crypto/rand.
 const tokenBytes = 32
 
@@ -55,7 +62,8 @@ func CookieName(addr string) string {
 // RequireToken lets a request through only when it carries the launch secret, as the token query
 // parameter or the cookie a valid token sets.
 //
-// A GET or HEAD with a valid token gets the cookie (HttpOnly, SameSite=Strict, Path=/) and a
+// A GET or HEAD with a valid token gets the cookie (HttpOnly, SameSite=Strict, Path=/, kept for
+// cookieMaxAge after the last request that carries it) and a
 // redirect to the same page without the token, so the secret leaves the address bar and is never
 // sent on as a Referer. Every later request, including the session page's API fetches and the
 // lens frames it loads (same-site navigations), carries the cookie. Comparisons are constant time.
@@ -66,6 +74,16 @@ func RequireToken(token, cookieName string, next http.Handler) http.Handler {
 	valid := func(got string) bool {
 		return len(want) > 0 && subtle.ConstantTimeCompare([]byte(got), want) == 1
 	}
+	setCookie := func(w http.ResponseWriter) {
+		http.SetCookie(w, &http.Cookie{
+			Name:     cookieName,
+			Value:    token,
+			Path:     "/",
+			MaxAge:   cookieMaxAge,
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		if query.Has(TokenParam) {
@@ -73,13 +91,7 @@ func RequireToken(token, cookieName string, next http.Handler) http.Handler {
 				refuseAccess(w, http.StatusForbidden, "This dashboard link is not valid for the running dashboard (it may be from an earlier run). Open the URL that `beacon endpoint dashboard` printed when it started.")
 				return
 			}
-			http.SetCookie(w, &http.Cookie{
-				Name:     cookieName,
-				Value:    token,
-				Path:     "/",
-				HttpOnly: true,
-				SameSite: http.SameSiteStrictMode,
-			})
+			setCookie(w)
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
 				query.Del(TokenParam)
 				w.Header().Set("Cache-Control", "no-store")
@@ -91,6 +103,7 @@ func RequireToken(token, cookieName string, next http.Handler) http.Handler {
 			return
 		}
 		if cookie, err := r.Cookie(cookieName); err == nil && valid(cookie.Value) {
+			setCookie(w)
 			next.ServeHTTP(w, r)
 			return
 		}

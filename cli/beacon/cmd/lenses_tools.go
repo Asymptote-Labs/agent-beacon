@@ -20,8 +20,9 @@ import (
 // The lens authoring loop: read the spec, look at real data, write the file, lint it, and preview
 // it against a real session in the dashboard before installing it with `beacon lenses add`.
 
-// lensPreviewAddr is one port above the dashboard's default, so a preview can run next to it.
-const lensPreviewAddr = "127.0.0.1:8766"
+// lensPreviewAddr lets the system choose a free port for every preview, as the dashboard does
+// (dashboard.DefaultAddr says why), so a preview also runs next to a dashboard.
+const lensPreviewAddr = dashboard.DefaultAddr
 
 var lensToolsOpts struct {
 	example bool

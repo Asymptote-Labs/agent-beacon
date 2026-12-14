@@ -1,6 +1,9 @@
 package asymptoteobserve
 
-import "net/url"
+import (
+	"net/url"
+	"strings"
+)
 
 // FilePathFromURI returns the path a file: URI names, and "" for anything that is not one. A
 // host other than localhost is a UNC share (//host/path). The slash before a Windows drive letter
@@ -10,7 +13,7 @@ func FilePathFromURI(value string) string {
 	if err != nil || parsed.Scheme != "file" {
 		return ""
 	}
-	if parsed.Host != "" && parsed.Host != "localhost" {
+	if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
 		return "//" + parsed.Host + parsed.Path
 	}
 	if p := parsed.Path; len(p) >= 3 && p[0] == '/' && p[2] == ':' && (p[1]|0x20 >= 'a' && p[1]|0x20 <= 'z') {

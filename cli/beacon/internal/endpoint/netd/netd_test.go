@@ -555,27 +555,27 @@ func TestStatus(t *testing.T) {
 	}
 }
 
-func TestEnableIsMacOSOnly(t *testing.T) {
+func TestEnableOnUnsupportedPlatform(t *testing.T) {
 	f := newFixture(t)
-	goos = "linux"
+	goos = "freebsd"
 	if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil {
-		t.Fatal("Enable ran on Linux")
+		t.Fatal("Enable ran on FreeBSD")
 	}
 	if res, err := Reconcile(ReconcileOptions{}); err != nil || !res.Skipped {
-		t.Fatalf("Reconcile on Linux = %+v, %v", res, err)
+		t.Fatalf("Reconcile on FreeBSD = %+v, %v", res, err)
 	}
 }
 
-// Off macOS beacon-netd never runs, so disabling it (which every system uninstall does) touches
+// On an unsupported platform beacon-netd never runs, so disabling it (which every system uninstall does) touches
 // nothing: no launchd, systemd or keychain call.
-func TestDisableDoesNothingOffMacOS(t *testing.T) {
+func TestDisableOnUnsupportedPlatform(t *testing.T) {
 	f := newFixture(t)
-	goos = "linux"
+	goos = "freebsd"
 	if err := Disable(); !errors.Is(err, ErrNotEnabled) {
-		t.Fatalf("Disable on Linux = %v, want ErrNotEnabled", err)
+		t.Fatalf("Disable on FreeBSD = %v, want ErrNotEnabled", err)
 	}
 	if len(f.svc.calls) != 0 || len(f.mac.calls) != 0 {
-		t.Fatalf("Disable on Linux ran %v %v", f.svc.calls, f.mac.calls)
+		t.Fatalf("Disable on FreeBSD ran %v %v", f.svc.calls, f.mac.calls)
 	}
 }
 

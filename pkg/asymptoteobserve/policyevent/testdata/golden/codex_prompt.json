@@ -1,0 +1,74 @@
+{
+  "description": "Codex UserPromptSubmit: harness codex is recorded as codex_cli.",
+  "request": {
+    "phase": "prompt",
+    "session_id": "sess-1",
+    "harness": "codex",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "prompt": "list the open incidents"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "prompt.submitted",
+      "category": "prompt"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "codex_cli",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "prompt": {
+      "text": "list the open incidents"
+    },
+    "content": {
+      "retention": "full",
+      "included": true,
+      "hash": "5564f0696d90e4348da7e08297612ae3b5a2a8e61b07e28db0de792fc9f7b339",
+      "bytes": 23
+    },
+    "gen_ai": {
+      "input": {
+        "messages": [
+          {
+            "parts": [
+              {
+                "content": "list the open incidents",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ]
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "prompt",
+  "live_visible": true
+}

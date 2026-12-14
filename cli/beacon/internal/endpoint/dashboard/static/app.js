@@ -29,6 +29,53 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 const navCollapsedStorageKey = "beacon.dashboard.navCollapsed";
+
+// Preferences (the collapsed nav, the lens tabs a person added) live in one cookie rather than
+// localStorage: the dashboard listens on a new port each launch, localStorage belongs to one
+// origin, port included, and cookies belong to the host. Any page on 127.0.0.1 can read or set it,
+// so it holds only choices, never anything secret, and every reader checks what it reads.
+const prefsCookieName = "beacon_ui";
+const prefsMaxAgeSeconds = 400 * 24 * 60 * 60;
+const prefsMaxBytes = 2048;
+
+function readPrefs() {
+  try {
+    for (const part of document.cookie.split(";")) {
+      const [name, ...rest] = part.trim().split("=");
+      if (name !== prefsCookieName) continue;
+      const value = JSON.parse(decodeURIComponent(rest.join("=")));
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    }
+  } catch (_) {
+    // A cookie this page cannot read is treated as no preferences.
+  }
+  return {};
+}
+
+// readPref returns a preference, falling back to what an earlier dashboard kept in localStorage
+// on its fixed port.
+function readPref(key, legacyKey) {
+  const prefs = readPrefs();
+  if (Object.prototype.hasOwnProperty.call(prefs, key)) return prefs[key];
+  try {
+    const legacy = localStorage.getItem(legacyKey);
+    return legacy === null ? undefined : JSON.parse(legacy);
+  } catch (_) {
+    return undefined;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    const prefs = readPrefs();
+    prefs[key] = value;
+    const encoded = encodeURIComponent(JSON.stringify(prefs));
+    if (encoded.length > prefsMaxBytes) return;
+    document.cookie = `${prefsCookieName}=${encoded}; Path=/; Max-Age=${prefsMaxAgeSeconds}; SameSite=Strict`;
+  } catch (_) {
+    // Remembering a choice is a convenience; a browser without cookies still works.
+  }
+}
 const isSessionsPage = document.body.dataset.page === "sessions";
 const isSessionDetailPage = document.body.dataset.page === "session-detail";
 const isOverviewPage = document.body.dataset.page === "overview";
@@ -76,8 +123,32 @@ const presets = {
   high: { severity: "high", limit: "500" },
 };
 
+// The access cookie lasts 12 hours after the last request (access.go, cookieMaxAge), and a tab
+// that sleeps or is frozen sends none, so a poll can find it gone. The pollers only log their
+// errors, so without this the page would go on showing stale data with no word of why.
+const accessNoticeText =
+  "This dashboard stopped updating: its access expired or the dashboard was restarted. Open the URL that `beacon endpoint dashboard` printed when it started (it ends in ?token=...).";
+
+function showAccessNotice(shown) {
+  let notice = document.getElementById("access-notice");
+  if (!shown) {
+    if (notice) notice.hidden = true;
+    return;
+  }
+  if (!notice) {
+    notice = document.createElement("div");
+    notice.id = "access-notice";
+    notice.className = "notice access-notice";
+    notice.setAttribute("role", "alert");
+    notice.textContent = accessNoticeText;
+    document.body.append(notice);
+  }
+  notice.hidden = false;
+}
+
 async function getJSON(path) {
   const response = await fetch(path);
+  showAccessNotice(response.status === 401);
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
     try {
@@ -3212,11 +3283,11 @@ function setupNavCollapse() {
     button.setAttribute("title", collapsed ? "Expand navigation" : "Collapse navigation");
   };
 
-  const initial = localStorage.getItem(navCollapsedStorageKey) === "1";
+  const initial = readPref("nav_collapsed", navCollapsedStorageKey) === 1;
   apply(initial);
   button.addEventListener("click", () => {
     const collapsed = !document.body.classList.contains("nav-collapsed");
-    localStorage.setItem(navCollapsedStorageKey, collapsed ? "1" : "0");
+    writePref("nav_collapsed", collapsed ? 1 : 0);
     apply(collapsed);
   });
 }
@@ -3440,20 +3511,12 @@ function adoptNativeView(harness) {
 }
 
 function readAddedLenses() {
-  try {
-    const value = JSON.parse(localStorage.getItem(lensAddedStorageKey) || "[]");
-    return Array.isArray(value) ? value.filter((id) => typeof id === "string") : [];
-  } catch (_) {
-    return [];
-  }
+  const value = readPref("lenses", lensAddedStorageKey);
+  return Array.isArray(value) ? value.filter((id) => typeof id === "string") : [];
 }
 
 function writeAddedLenses(ids) {
-  try {
-    localStorage.setItem(lensAddedStorageKey, JSON.stringify(ids));
-  } catch (_) {
-    // Remembering tabs is a convenience; a browser without storage still works.
-  }
+  writePref("lenses", ids);
 }
 
 function lensByID(id) {

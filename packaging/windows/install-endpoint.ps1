@@ -230,6 +230,10 @@ if ([string]::IsNullOrWhiteSpace($dashboard) -and $firstInstall -and $uiLevelVal
 # the endpoint already has, so an upgrade never changes it. The same variable the Linux and macOS
 # install scripts read.
 $sessionSync = (Get-BeaconSetting 'BEACON_SESSION_SYNC' '').Trim()
+# managed (the default) or user: where the install writes Beacon's Codex hooks, in Codex's system
+# hooks file (%ProgramData%\OpenAI\Codex\hooks.json) or in each person's ~/.codex/hooks.json. Empty
+# keeps what the endpoint already has. The same variable the Linux and macOS install scripts read.
+$codexHooks = (Get-BeaconSetting 'BEACON_CODEX_HOOKS' '').Trim()
 
 # Auto-detected rather than required, so a manual invocation without BEACON_COLLECTOR still works.
 # DiscoverBinary would find this on its own -- it is passed explicitly so that a failure says which
@@ -253,6 +257,7 @@ if ($noStart -in @('1', 'true', 'yes')) { $installArgs += '--no-start' }
 if (-not [string]::IsNullOrWhiteSpace($logAccess)) { $installArgs += @('--log-access', $logAccess) }
 if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-readers', $logReaders.Trim()) }
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
+if (-not [string]::IsNullOrWhiteSpace($codexHooks)) { $installArgs += @('--codex-hooks', $codexHooks) }
 if (-not $policyTokenRejected['Splunk']) {
     if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }
     if (-not [string]::IsNullOrWhiteSpace($splunkHecToken)) { $installArgs += @('--splunk-hec-token', $splunkHecToken) }

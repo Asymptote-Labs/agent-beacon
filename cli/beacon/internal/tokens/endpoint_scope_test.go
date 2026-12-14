@@ -7,6 +7,33 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
+func TestAggregateUtilizationSeparatesSessionlessEndpoints(t *testing.T) {
+	event := func(host string, input int64) schema.Event {
+		return usageEventFixture("2026-06-11T10:00:00Z", "claude_code", "", "claude-sonnet-4-5", func(e *schema.Event) {
+			e.Endpoint.Hostname = host
+			e.GenAI.Usage.InputTokens = int64Ptr(input)
+		})
+	}
+	report := Aggregate([]schema.Event{
+		event("desktop", 90000),
+		usageEventFixture("2026-06-11T10:00:00Z", "claude_code", "", "claude-sonnet-4-5", func(e *schema.Event) {
+			e.Endpoint.Hostname = "DESKTOP"
+			e.GenAI.Usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: int64Ptr(10000)}
+		}),
+		event("runner", 90000),
+	}, Options{})
+	if len(report.Utilization) != 1 {
+		t.Fatalf("utilization = %#v", report.Utilization)
+	}
+	got := report.Utilization[0]
+	if got.Calls != 2 || got.MaxInputTokens != 100000 || got.NearLimitCalls != 0 {
+		t.Fatalf("utilization = %#v, want separate 100k and 90k samples", got)
+	}
+	if total := report.Totals.TotalTokens(); total != 190000 {
+		t.Fatalf("total tokens = %d, want 190000", total)
+	}
+}
+
 func TestAggregateDedupesChannelUsageWithinEndpoint(t *testing.T) {
 	event := func(host, channel string, value int64) schema.Event {
 		return usageEventFixture("2026-06-11T10:00:00Z", "claude_code", "", "claude-sonnet-4-5", func(e *schema.Event) {

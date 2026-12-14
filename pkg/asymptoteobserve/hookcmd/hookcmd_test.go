@@ -252,3 +252,17 @@ func TestFieldsReadsAPowerShellCommand(t *testing.T) {
 		t.Fatalf("POSIX Fields = %q", got)
 	}
 }
+
+func TestFlagValue(t *testing.T) {
+	command := `'/opt/beacon hooks/beacon-hooks' --platform codex --log '/var/log/beacon-agent/runtime.jsonl' --config=/etc/beacon/config.json codex-session-context`
+	for flag, want := range map[string]string{
+		"--log":      "/var/log/beacon-agent/runtime.jsonl",
+		"--config":   "/etc/beacon/config.json",
+		"--platform": "codex",
+		"--cli":      "",
+	} {
+		if got := FlagValue(command, flag); got != want {
+			t.Fatalf("FlagValue(%s) = %q, want %q", flag, got, want)
+		}
+	}
+}

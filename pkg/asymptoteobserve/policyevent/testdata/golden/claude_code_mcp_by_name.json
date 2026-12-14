@@ -1,0 +1,83 @@
+{
+  "description": "Claude Code PreToolUse of an MCP tool named mcp__<server>__<tool>: server and tool split from the name.",
+  "request": {
+    "phase": "tool",
+    "session_id": "sess-1",
+    "harness": "claude",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "tool_name": "mcp__github__create_pull_request",
+    "tool_input": {
+      "owner": "acme",
+      "repo": "api",
+      "title": "Fix"
+    },
+    "tool_use_id": "toolu_01",
+    "permission_mode": "default"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "mcp.tool_invoked",
+      "category": "mcp"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "tool": {
+      "name": "mcp__github__create_pull_request"
+    },
+    "mcp": {
+      "server": "github",
+      "tool": "create_pull_request",
+      "method": {
+        "name": "tools/call"
+      }
+    },
+    "gen_ai": {
+      "operation": {
+        "name": "execute_tool"
+      },
+      "tool": {
+        "call": {
+          "arguments": {
+            "owner": "acme",
+            "repo": "api",
+            "title": "Fix"
+          },
+          "id": "toolu_01"
+        },
+        "name": "create_pull_request"
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "tool_call",
+  "live_visible": true
+}

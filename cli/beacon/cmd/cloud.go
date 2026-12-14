@@ -376,6 +376,56 @@ func checkHereDocBody(body, delimiter string) error {
 	return nil
 }
 
+// renderClaudeDropInSetup is the script an image build runs as root to record Claude Code in every
+// container or VM started from the image: it installs beacon-hooks under /tmp/beacon and writes
+// hooks, rendered for /tmp/beacon/bin/beacon-hooks, to the managed-settings drop-in dropIn.
+// preamble is the provider's block of # comment lines, without a final newline, and curlHint says
+// how to get curl onto that provider's image. Both, and dropIn, are constants of the caller: only
+// version comes from the user.
+func renderClaudeDropInSetup(version, preamble, curlHint, dropIn, hooks string) (string, error) {
+	if err := checkCloudReleaseTag(version); err != nil {
+		return "", err
+	}
+	if err := checkHereDocBody(hooks, cloudHooksDelimiter); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`#!/usr/bin/env bash
+%[5]s
+set -euo pipefail
+# The agent may run as another account, which must read the binary and the hooks drop-in whatever
+# umask the base image builds under.
+umask 022
+command -v curl >/dev/null || { echo %[6]s >&2; exit 1; }
+
+BEACON_VERSION=%[1]q
+OS="linux"
+case "$(uname -m)" in
+  x86_64|amd64) ARCH="amd64" ;;
+  aarch64|arm64) ARCH="arm64" ;;
+  *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
+esac
+
+ARCHIVE="beacon_${BEACON_VERSION#v}_${OS}_${ARCH}.tar.gz"
+BASE="https://github.com/asymptote-labs/agent-beacon/releases/download/${BEACON_VERSION}"
+mkdir -p /tmp/beacon/bin
+curl -fsSL "${BASE}/${ARCHIVE}" -o "/tmp/beacon/${ARCHIVE}"
+# Extracted as root, tar would keep the archive's owner (a CI uid), and an account with that uid
+# could replace the binary every hook runs.
+tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks
+rm -f "/tmp/beacon/${ARCHIVE}"
+chmod 0755 /tmp/beacon/bin /tmp/beacon/bin/beacon-hooks
+# The agent may run as any account. The hooks write the log and the upload state here, so anyone may
+# create files, and the sticky bit keeps them, and the root-owned bin directory, from being replaced.
+chmod 1777 /tmp/beacon
+echo "Beacon installed /tmp/beacon/bin/beacon-hooks"
+
+mkdir -p "$(dirname %[2]s)"
+cat > %[2]s <<'%[4]s'
+%[3]s%[4]s
+echo "Beacon wrote %[2]s"
+`, version, dropIn, hooks, cloudHooksDelimiter, preamble, shellQuote("Beacon needs curl: "+curlHint)), nil
+}
+
 // cloudReleaseTag is the shape of a Beacon release tag. The setup scripts put the tag inside double
 // quotes, where the shell would still run a $(...) or a backtick, so nothing else is accepted.
 var cloudReleaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)

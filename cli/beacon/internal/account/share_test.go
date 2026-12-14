@@ -62,6 +62,8 @@ func TestResolveShareCredentialPrecedence(t *testing.T) {
 		{"expired login", ResolveShareCredentialOptions{Load: load(expired, nil)}, "", nil, "expired"},
 		{"nothing", ResolveShareCredentialOptions{Load: load(nil, ErrNotSignedIn)}, "", ErrNoShareCredential, ""},
 		{"bad key", ResolveShareCredentialOptions{Key: "sk-something", Load: load(good, nil)}, "", nil, "not a Beacon API key"},
+		{"env when the API URL is another service's", ResolveShareCredentialOptions{Load: load(good, nil), Getenv: envOf(map[string]string{APIKeyEnv: "bcn_api_env", APIURLEnv: "https://api.example.com"})}, CredentialSourceEnv, nil, ""},
+		{"API URL of another service without a key", ResolveShareCredentialOptions{Load: load(good, nil), Getenv: envOf(map[string]string{APIURLEnv: "https://api.example.com"})}, "", nil, "not a host of https://beacon.sh"},
 		{"login for the named service", ResolveShareCredentialOptions{BaseURL: "https://beacon.sh/", Load: load(good, nil)}, CredentialSourceLogin, nil, ""},
 		{"login for another service is not used", ResolveShareCredentialOptions{BaseURL: "https://staging.beacon.sh", Load: load(good, nil)}, "", nil, "signed in to https://beacon.sh, not https://staging.beacon.sh"},
 		{"env key for another service", ResolveShareCredentialOptions{BaseURL: "https://staging.beacon.sh", Load: load(good, nil), Getenv: env("bcn_api_env")}, CredentialSourceEnv, nil, ""},
@@ -375,7 +377,8 @@ func TestShareClientSendsABeaconShSignInToTheAPIHost(t *testing.T) {
 func TestShareClientTakesTheAPIFromTheEnvironment(t *testing.T) {
 	s := newShareServer(t)
 	t.Setenv(APIURLEnv, s.server.URL+"/")
-	client, err := NewShareClient(shareCred("https://beacon.sh"), s.server.Client())
+	apiKey := ShareCredential{BaseURL: "https://beacon.sh", Token: shareTestToken, Source: CredentialSourceEnv}
+	client, err := NewShareClient(apiKey, s.server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +392,39 @@ func TestShareClientTakesTheAPIFromTheEnvironment(t *testing.T) {
 	t.Setenv(APIURLEnv, "http://api.example.com")
 	if _, err := NewShareClient(shareCred("https://beacon.sh"), nil); err == nil || !strings.Contains(err.Error(), "insecure") {
 		t.Fatalf("an http %s was accepted: %v", APIURLEnv, err)
+	}
+}
+
+// BEACON_API_URL can name any host, but the account token is a sign-in to one service: it goes only
+// to that service's hosts, while an API key, handed over with the URL, follows the override.
+func TestShareClientSendsTheSignInOnlyToItsOwnService(t *testing.T) {
+	cases := []struct {
+		base, api string
+		ok        bool
+	}{
+		{"https://beacon.sh", "https://api.beacon.sh", true},
+		{"https://beacon.sh", "https://staging.api.beacon.sh/", true},
+		{"https://beacon.sh", "https://evil.example.com", false},
+		{"https://beacon.sh", "https://beacon.sh.evil.example.com", false},
+		{"https://beacon.sh", "https://notbeacon.sh", false},
+		{"https://beacon.example.com", "https://api.example.com", true},
+		{"https://beacon.example.com", "https://api.beacon.example.com", true},
+		{"https://beacon.example.com", "https://example.org", false},
+		{"http://localhost:3000", "http://127.0.0.1:8080", true},
+		{"https://beacon.sh", "http://127.0.0.1:8080", false},
+	}
+	for _, tc := range cases {
+		t.Setenv(APIURLEnv, tc.api)
+		_, err := NewShareClient(shareCred(tc.base), nil)
+		if tc.ok && err != nil {
+			t.Errorf("sign-in at %s, %s=%s: %v", tc.base, APIURLEnv, tc.api, err)
+		}
+		if !tc.ok && (err == nil || !strings.Contains(err.Error(), "not sent there")) {
+			t.Errorf("sign-in at %s, %s=%s: sent the sign-in (err %v)", tc.base, APIURLEnv, tc.api, err)
+		}
+		if _, err := NewShareClient(ShareCredential{BaseURL: tc.base, Token: shareTestToken, Source: CredentialSourceFlag}, nil); err != nil && secureURL(tc.api) {
+			t.Errorf("API key, %s=%s: %v", APIURLEnv, tc.api, err)
+		}
 	}
 }
 
@@ -427,5 +463,26 @@ func TestShareClientRefusesAnotherSchema(t *testing.T) {
 	}
 	if _, err := client.PutTrace(context.Background(), "claude_code:abc", asymptoteobserve.ShareTraceV1{}); err == nil {
 		t.Fatal("expected a trace without a harness to be refused")
+	}
+}
+
+// The sibling rule never reaches across a public suffix: under co.uk or vercel.app, the name next
+// door belongs to someone else.
+func TestAPIBelongsToServiceStopsAtPublicSuffixes(t *testing.T) {
+	cases := []struct {
+		api, signIn string
+		want        bool
+	}{
+		{"https://api.example.com", "https://app.example.com", true},
+		{"https://api.myco.co.uk", "https://app.myco.co.uk", true},
+		{"https://evil.co.uk", "https://myco.co.uk", false},
+		{"https://api.evil.co.uk", "https://myco.co.uk", false},
+		{"https://evil.vercel.app", "https://beacon-x.vercel.app", false},
+		{"https://api.beacon-x.vercel.app", "https://beacon-x.vercel.app", true},
+	}
+	for _, c := range cases {
+		if got := APIBelongsToService(c.api, c.signIn); got != c.want {
+			t.Errorf("APIBelongsToService(%q, %q) = %v, want %v", c.api, c.signIn, got, c.want)
+		}
 	}
 }

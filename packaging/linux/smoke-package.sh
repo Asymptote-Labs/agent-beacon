@@ -376,6 +376,24 @@ done
 }
 echo "ok: OTLP events are recorded under the account that sent them ($attributed)"
 
+# Chrome and all browser policies stay inside the disposable container. The runner
+# supplies Chrome stable so the smoke images need only its shared libraries.
+netd_phase() {
+  docker exec "$CONTAINER" sh /var/tmp/smoke-netd.sh "$1" "$SMOKE_USER" || {
+    docker exec "$CONTAINER" journalctl -u beacon-netd.service --no-pager -n 40 >&2 || true
+    docker exec "$CONTAINER" cat /var/tmp/smoke-sites.log >&2 || true
+    exit 1
+  }
+}
+docker exec "$CONTAINER" test -x /opt/beacon/bin/beacon-netd
+if [ -n "${BEACON_SMOKE_SITES:-}" ]; then
+  docker exec "$CONTAINER" mkdir -p /opt/google
+  docker cp /opt/google/chrome "$CONTAINER":/opt/google/
+  docker cp "$BEACON_SMOKE_SITES" "$CONTAINER":/var/tmp/smoke-sites
+  docker cp "$ROOT_DIR/packaging/linux/smoke-netd.sh" "$CONTAINER":/var/tmp/
+  netd_phase enable
+fi
+
 # Reinstalling the same package is an upgrade as far as both package managers are concerned, and it
 # is the exact sequence `beacon endpoint update --apply` performs. It is worth its own assertion
 # because the old package's pre-removal script runs during an upgrade -- and on rpm it runs *after*
@@ -398,6 +416,27 @@ mode="$(docker exec "$CONTAINER" cat /etc/beacon/endpoint/config.json | python3 
 [ "$mode" = restricted ] || { echo "an upgrade changed log_access to '$mode'" >&2; exit 1; }
 echo "ok: upgrade left the service running and the config in place"
 
+if [ -n "${BEACON_SMOKE_SITES:-}" ]; then
+  netd_phase upgraded
+  uid="$(docker exec "$CONTAINER" id -u "$SMOKE_USER")"
+  docker exec "$CONTAINER" cat "$LOG" | python3 -c '
+import json, sys
+wanted = {"linux-claude": "claude_web", "linux-chatgpt": "chatgpt_web"}
+events = {sid: [] for sid in wanted}
+for line in sys.stdin:
+    e = json.loads(line)
+    sid = (e.get("session") or {}).get("id")
+    if sid not in wanted:
+        continue
+    assert str(e["user"]["uid"]) == sys.argv[1], e
+    assert e["harness"]["name"] == wanted[sid] and e["harness"]["collection_method"] == "proxy", e
+    events[sid].append(e["event"]["action"])
+for sid, actions in events.items():
+    assert actions == ["prompt.submitted", "agent.message"], (sid,actions)
+' "$uid"
+  netd_phase disable
+fi
+
 # Removal must stop the service while the binaries it points at still exist, and must not destroy
 # collected telemetry.
 case "$FORMAT" in
@@ -407,6 +446,9 @@ esac
 after="$(docker exec "$CONTAINER" systemctl is-active beacon-collector.service 2>/dev/null || true)"
 [ "$after" != active ] || { echo "collector still active after package removal" >&2; exit 1; }
 echo "ok: removal stopped the service"
+if [ -n "${BEACON_SMOKE_SITES:-}" ]; then
+  netd_phase removed
+fi
 
 if ! docker exec "$CONTAINER" test -f /etc/beacon/endpoint/config.json; then
   echo "removal deleted the config; only a purge should do that" >&2

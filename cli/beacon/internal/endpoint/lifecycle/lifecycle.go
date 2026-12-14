@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -430,6 +432,9 @@ type InstallOptions struct {
 	// Empty keeps what the existing config records (enabled for a new install). It applies to a
 	// system install only.
 	Dashboard string
+	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
+	// keeps the recorded setting.
+	CodexHooks string
 }
 
 type UninstallOptions struct {
@@ -508,6 +513,14 @@ type Status struct {
 	LastEvent     string                        `json:"last_event,omitempty"`
 	Destinations  DestinationStatus             `json:"destinations"`
 	ManagedIngest asymptote.ManagedIngestStatus `json:"managed_ingest"`
+	// LastEventAt is the timestamp of the newest event a runtime sent (RFC 3339, UTC), and
+	// LastEventHarness that event's canonical harness name (integrations.LastEvent): the newest
+	// event rather than the last line, which a session sync can fill with older events, and only
+	// events a capture path wrote, not Beacon's own records (an install, a detected harness, a
+	// commit linked to a session), which carry a harness and the time Beacon wrote them. Each is
+	// omitted when no such event carries a usable timestamp.
+	LastEventAt      string `json:"last_event_at,omitempty"`
+	LastEventHarness string `json:"last_event_harness,omitempty"`
 	// InventoryHeartbeat follows the requested mode, like ManagedIngest: each mode has its own job.
 	InventoryHeartbeat InventoryHeartbeatStatus `json:"inventory_heartbeat"`
 	// SessionSync follows the requested mode too.
@@ -1044,6 +1057,13 @@ func packageUpgradeUninstall(cfg endpointconfig.Config, opts UninstallOptions) b
 // that removes what it can is more useful than one that abandons the job halfway, and the caller
 // needs to hear about every leftover, not just the first. The failures are collected and returned
 // together.
+// removeManagedCodexHooks takes Beacon's hooks out of Codex's system hooks file. Tests replace it,
+// since that file belongs to the machine running them.
+var removeManagedCodexHooks = func() error {
+	_, err := endpointhooks.UninstallCodexManaged()
+	return err
+}
+
 func Uninstall(opts UninstallOptions) error {
 	cfg := loadOrDefault(opts.UserMode, opts.LogPath)
 	// Refuse a system uninstall we cannot carry out, instead of half-doing it and reporting
@@ -1104,6 +1124,14 @@ func Uninstall(opts UninstallOptions) error {
 			KeepCredentials:    opts.KeepConfig,
 			KeepForwarderState: packageUpgradeUninstall(cfg, opts),
 		}))
+	}
+	// Beacon's managed Codex hooks run, for every account, a hooks binary in the system directory,
+	// and no person can turn them off, so they go with every system uninstall, --keep-config
+	// included: a Linux package removal runs that, and no install follows it. Only repair keeps them.
+	// (Package upgrades do not uninstall on macOS or Linux; the MSI's does, and the install that
+	// follows it writes them again.)
+	if !cfg.UserMode && !opts.KeepManagedIngest {
+		fail("remove the managed Codex hooks", removeManagedCodexHooks())
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
 	if !opts.KeepConfig {
@@ -1339,6 +1367,10 @@ func GetStatus(userMode bool, logPath string) Status {
 // without root anyway.
 func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, runtimeLog RuntimeLogSource, managedOpts asymptote.StatusOptions) Status {
 	last, _ := writer.LastLine(effectiveCfg.LogPath)
+	var lastAt, lastHarness string
+	if at, name, ok := integrations.LastEvent(effectiveCfg.LogPath); ok {
+		lastAt, lastHarness = at.UTC().Format(time.RFC3339Nano), name
+	}
 	checks := diagnostics.Run(effectiveCfg)
 	if runtimeLog.Warning != "" {
 		checks = append(checks, diagnostics.Check{
@@ -1360,6 +1392,8 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		Harnesses:          harness.DiscoverAll(),
 		Diagnostics:        checks,
 		LastEvent:          last,
+		LastEventAt:        lastAt,
+		LastEventHarness:   lastHarness,
 		Destinations:       destinationStatus(effectiveCfg),
 		ManagedIngest:      asymptote.Status(requestedUserMode, managedOpts),
 		InventoryHeartbeat: inventoryHeartbeatStatus(requestedUserMode, runtimeLog.RequestedLogPath),
@@ -1504,6 +1538,12 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		cfg.LogAccess = existing.LogAccess
 		// The dashboard switch is an administrator's choice too; an upgrade must not turn it back on.
 		cfg.Dashboard = carriedDashboard(existing.Dashboard)
+		// So is where the Codex hooks go: an upgrade must not move them back into a managed file an
+		// administrator opted out of. A value --codex-hooks would refuse is dropped, which reads as
+		// the default.
+		if mode, err := endpointconfig.ParseCodexHooksMode(existing.CodexHooks); err == nil {
+			cfg.CodexHooks = mode
+		}
 	} else if !opts.UserMode {
 		if logIsRestricted(cfg.LogPath) {
 			// No config to carry the mode over from -- an uninstall with --keep-logs removed it, or it
@@ -1525,6 +1565,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.Dashboard != "" {
 		cfg.Dashboard = opts.Dashboard
+	}
+	if opts.CodexHooks != "" {
+		cfg.CodexHooks = opts.CodexHooks
 	}
 	if opts.Harnesses != nil {
 		cfg.Harnesses = opts.Harnesses

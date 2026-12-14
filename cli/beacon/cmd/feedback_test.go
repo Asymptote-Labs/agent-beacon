@@ -210,7 +210,11 @@ func TestFeedbackYesSendsAnonymouslyWithoutASignIn(t *testing.T) {
 
 func TestFeedbackSignsWithAScopedSignIn(t *testing.T) {
 	e := newFeedbackEnv(t)
-	feedbackAccountLoad = signedInWith(account.ScopeTracesWrite, account.ScopeFeedbackWrite)
+	// The sign-in is for the service the test server stands in for: the account token goes only to
+	// a host of the service that issued it (account.APIBelongsToService).
+	feedbackAccountLoad = func() (*account.Session, error) {
+		return &account.Session{BaseURL: e.server.URL, AccessToken: feedbackCmdToken, User: account.User{Email: "ada@example.com"}, Scopes: []string{account.ScopeTracesWrite, account.ScopeFeedbackWrite}, ExpiresAt: time.Now().Add(time.Hour)}, nil
+	}
 	e.env[account.APIURLEnv] = e.server.URL
 	e.response = `{"id":"11111111-2222-3333-4444-555555555555","attributed":true,"duplicate":false}`
 	out, _, err := e.run(feedbackOptions{file: e.bugDraft(), yes: true})

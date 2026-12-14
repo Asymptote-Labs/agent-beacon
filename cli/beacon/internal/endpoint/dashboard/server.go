@@ -24,7 +24,15 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-const DefaultAddr = "127.0.0.1:8765"
+// DefaultAddr lets the system choose a free loopback port for every launch. A fixed port let another
+// local account that once held it (while no dashboard ran) serve a page there and register a
+// service worker for http://127.0.0.1:<port> in the person's browser; that worker would then see
+// the next launch URL, secret included, before the real dashboard did. A worker belongs to one
+// origin, port included, so it would now have to be on whichever port the system hands this run:
+// that raises the cost to holding much of the ephemeral range beforehand, it does not rule it out.
+// --addr still takes a fixed port for those who need one. Preferences the pages keep go in a
+// host-wide cookie (static/app.js, prefsCookieName), since localStorage would not outlive the port.
+const DefaultAddr = "127.0.0.1:0"
 
 //go:embed static/*
 var staticFiles embed.FS
@@ -487,7 +495,7 @@ func ListenAndServe(opts Options) error {
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
 		if isAddrInUse(err) {
-			return fmt.Errorf("cannot listen on %s: another dashboard is probably running; stop it or pass --addr 127.0.0.1:0: %w", opts.Addr, err)
+			return fmt.Errorf("cannot listen on %s: another program holds it; stop it, or leave out --addr to use a free port: %w", opts.Addr, err)
 		}
 		return err
 	}

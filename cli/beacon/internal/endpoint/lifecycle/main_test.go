@@ -37,6 +37,7 @@ func TestMain(m *testing.M) {
 		return sentinel.ReconcileResult{Skipped: "not installed"}, nil
 	}
 	removeSentinelForwarder = func(bool) error { return nil }
+	removeManagedCodexHooks = func() error { return nil }
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }
 	reconcileNetd = func(string, bool) (netd.ReconcileResult, error) { return netd.ReconcileResult{Skipped: true}, nil }
 	removeNetd = func() error { return nil }

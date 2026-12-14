@@ -35,6 +35,9 @@ func netdMachine() string {
 	if netdGOOS() == "windows" {
 		return "this PC"
 	}
+	if netdGOOS() == "linux" {
+		return "this Linux machine"
+	}
 	return "this Mac"
 }
 
@@ -70,7 +73,22 @@ func netdConsent(apps []string) string {
 	b.WriteString("prompt and reply in Beacon's log:\n\n")
 	for _, name := range apps {
 		a, _ := netd.Lookup(name)
+		if netdGOOS() == "linux" {
+			a.Title, _, _ = strings.Cut(a.Title, ":")
+		}
 		fmt.Fprintf(&b, "  - %s (decrypts %s)\n", a.Title, strings.Join(a.Hosts, ", "))
+	}
+	if netdGOOS() == "linux" {
+		b.WriteString(`
+Beacon installs mandatory browser policies for all profiles of Google Chrome, or
+Debian Chromium if Chrome is absent. Re-enabling keeps the original browser.
+The policy trusts a local CA restricted to the hosts above and directs those
+hosts to the beacon-netd systemd service on 127.0.0.1:8899. Other sites go direct.
+This overrides the browser's use of desktop and user proxy settings. Do not
+enable on a network requiring another proxy. Restart the browser after changes.
+Run 'sudo beacon endpoint proxy disable --system' to remove Beacon's policy and service.
+`)
+		return b.String()
 	}
 	if netdGOOS() == "windows" {
 		b.WriteString(`
@@ -110,6 +128,9 @@ apps connect directly too. Another app is recorded only when --apps names it (se
 func netdAppsHelp() string {
 	var names []string
 	for _, a := range netd.Apps {
+		if netdGOOS() == "linux" && a.Name == "granola" {
+			continue
+		}
 		names = append(names, a.Name)
 	}
 	return fmt.Sprintf("Apps to record, comma-separated, from: %s. Without it: the apps already recorded, or %s on a first enable. Any other app is recorded only when named here",
@@ -120,12 +141,12 @@ func netdAppsHelp() string {
 func newEndpointProxyCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "proxy",
-		Short: "Record AI chat apps such as Claude and ChatGPT through beacon-netd (macOS and Windows, system installs)",
+		Short: "Record AI chat apps such as Claude and ChatGPT through beacon-netd (macOS, Windows and systemd Linux, system installs)",
 		Long: `Run beacon-netd, Beacon's network proxy, which records the conversations people have in AI
 chat apps that offer Beacon no hooks or session store: Claude in the desktop app and on claude.ai,
 and ChatGPT on chatgpt.com. It reads the chats from the apps' own traffic, decrypting only the
 hosts of the apps it records with a certificate authority created on the machine. Run
-'beacon endpoint proxy apps' for the apps it supports. macOS and Windows system installs only.`,
+'beacon endpoint proxy apps' for the apps it supports. System installs only. Linux supports Google Chrome or Debian Chromium 132+ on systemd.`,
 	}
 
 	enable := &cobra.Command{
@@ -133,7 +154,8 @@ hosts of the apps it records with a certificate authority created on the machine
 		Short: "Start recording AI chat apps on this machine",
 		Long: `Start beacon-netd: create its certificate authority and trust it for TLS, run it as a system
 service, and point every enabled network service's automatic proxy configuration at it (on
-Windows, the machine-wide proxy configuration, for every account). It refuses when another proxy
+Windows, the machine-wide configuration, and on Linux, managed browser policy for all accounts).
+On Linux this overrides user and desktop proxies. It refuses when a competing managed proxy
 is already configured, and changes nothing then. A failure partway undoes what was done. Asks for
 confirmation on a terminal; without one it needs --yes.
 
@@ -197,8 +219,8 @@ their own; the macOS package runs it after an upgrade.`,
 
 // requireSystemNetd refuses user mode, other platforms and an unprivileged run.
 func requireSystemNetd(action string) error {
-	if goos := netdGOOS(); goos != "darwin" && goos != "windows" {
-		return errors.New("beacon-netd runs on macOS and Windows only")
+	if goos := netdGOOS(); goos != "darwin" && goos != "windows" && goos != "linux" {
+		return errors.New("beacon-netd runs on macOS, Windows and systemd Linux only")
 	}
 	if endpointUserMode() {
 		return errors.New("beacon-netd runs only with a system install; pass --system")
@@ -245,6 +267,8 @@ func runNetdEnable(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(out, "beacon-netd is running and recording %s.\n", joinAnd(netd.Titles(result.Apps)))
 	if netdGOOS() == "windows" {
 		fmt.Fprintln(out, "  Proxy settings: machine-wide, for every account on this PC")
+	} else if netdGOOS() == "linux" {
+		fmt.Fprintf(out, "  Managed browser: %s (all accounts)\n", strings.Join(result.Services, ", "))
 	} else {
 		fmt.Fprintf(out, "  Network services: %s\n", strings.Join(result.Services, ", "))
 	}
@@ -288,6 +312,12 @@ func runNetdApps(cmd *cobra.Command, args []string) error {
 	}
 	views := make([]netdAppView, 0, len(netd.Apps))
 	for _, a := range netd.Apps {
+		if netdGOOS() == "linux" {
+			if a.Name == "granola" {
+				continue
+			}
+			a.Title, _, _ = strings.Cut(a.Title, ":")
+		}
 		views = append(views, netdAppView{App: a, On: on[a.Name]})
 	}
 	if endpointOpts.jsonOutput {

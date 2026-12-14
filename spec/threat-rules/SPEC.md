@@ -310,7 +310,14 @@ the steps in both orders still fires once. A single event never satisfies two st
   so leaves it without a `name` (`sudo -i`, `sudo -D dir`, `sudo -R root`, `env -C dir`,
   `uv run --directory dir`). The words of `xargs`, `find`, the exec commands and such a
   wrapper are read as written;
-  the others as the shell passes them on, because a shell reads them again. Those commands
+  the others as the shell passes them on, because a shell reads them again. A here-document
+  script is read as the shell puts it on standard input: when no part of its delimiter is
+  quoted (by a backslash, `'..'`, `".."`, `$'..'` or `$".."`), `\$`, `` \` `` and `\\`
+  outside a substitution are read as `$`, `` ` `` and `\`, a backslash before a newline
+  joins the two lines, and any other backslash stays; a substitution, and the backslashes
+  right before it, are read as written, so the script expands it (`bash <<EOF` with
+  `X=\$(cat f)` is read as `X=$(cat f)`, with `echo \\$(date)` as written). Under a quoted
+  delimiter the body is read as written. Those commands
   run where the carrier puts them (another host, a container, once per file); their words
   are still what runs. The same holds for the script a pipe sends a shell that is given
   neither `-c` nor a script file and no input redirection, when every command of the stage
@@ -571,7 +578,9 @@ the steps in both orders still fires once. A single event never satisfies two st
   here-document that is not a script is not read as commands, and what a script of another
   language does with a file through a variable is not followed. A shell that reads its
   script from a here-document takes in what the body expands, and its script's commands do
-  not read that as their standard input. The reference derivation is `shellcmd.Read`
+  not read that as their standard input; what the body escapes from that shell
+  (`\$(cat .env)` under an unquoted delimiter) the script expands, as under a quoted one,
+  and its reads are the script's commands'. The reference derivation is `shellcmd.Read`
   (`Line.Reads`).
 - `socket_redirects` (since v2.0; a rule that selects it MUST declare
   `spec: threat-rules/v2.0` or later) on an entry of `e.command.parsed_commands` lists the
@@ -987,6 +996,13 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
   ([CEL contract](#cel-contract)). A rule that selects it declares v2.3; every v2.2 rule keeps
   its meaning. `name` and every other fact of an entry find the command behind
   `beacon packages run [options] --`, which runs an install only after checking it.
+  The script of a here-document whose delimiter is not quoted is read after the shell's
+  backslash removal (`\$`, `` \` ``, `\\` and a backslash-newline), with the backslashes
+  right before a substitution kept, and a delimiter quoted with `$'..'` or `$".."`, in all or
+  part of it, is quoted ([CEL contract](#cel-contract)): `bash <<EOF` with `X=\$(cat f)` is
+  read as commands, as under `<<'EOF'`. `beacon rules diff` of the reference rule pack
+  against a snapshot from before the change: 0 rules or steps changed over 2923 events and
+  2880 fixtures.
 - **v2.2**: the derived field `e.gen_ai.tool.call.arguments_text`, an MCP tool call's arguments
   as canonical text, on the events that name the tool ([CEL contract](#cel-contract)). A rule
   that selects it declares v2.2; every v2.1 rule keeps its meaning.

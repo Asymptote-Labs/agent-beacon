@@ -23,8 +23,20 @@ type Field struct {
 // CEL env — so fields cel-go does not expose (e.g. interface{} or map[string]interface{}
 // payloads) are excluded by construction, and each field's Type is its real CEL type.
 func EventFields() []Field {
+	return eventFields(false)
+}
+
+// EventFieldsWithElements is EventFields with, for each field that is a list of objects, the
+// fields of its entries, named <list>[].<field> (command.parsed_commands[].name): what an
+// expression reads of an entry it ranges over (e.command.parsed_commands.exists(c, c.name ==
+// "rm")) or indexes. Each has the CEL type the entry's field has.
+func EventFieldsWithElements() []Field {
+	return eventFields(true)
+}
+
+func eventFields(elements bool) []Field {
 	var candidates []Field
-	walkFields(reflect.TypeOf(asymptoteobserve.Event{}), "", map[reflect.Type]bool{}, &candidates)
+	walkFields(reflect.TypeOf(asymptoteobserve.Event{}), "", elements, map[reflect.Type]bool{}, &candidates)
 
 	env, err := Env()
 	if err != nil {
@@ -35,7 +47,8 @@ func EventFields() []Field {
 
 	fields := make([]Field, 0, len(candidates))
 	for _, c := range candidates {
-		ast, iss := env.Compile("e." + c.Path)
+		// An entry's field is typed as the first entry's.
+		ast, iss := env.Compile("e." + strings.ReplaceAll(c.Path, "[]", "[0]"))
 		if iss != nil && iss.Err() != nil {
 			continue // not addressable in CEL (e.g. dyn/interface payload)
 		}
@@ -45,7 +58,7 @@ func EventFields() []Field {
 	return fields
 }
 
-func walkFields(t reflect.Type, prefix string, seen map[reflect.Type]bool, out *[]Field) {
+func walkFields(t reflect.Type, prefix string, elements bool, seen map[reflect.Type]bool, out *[]Field) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -76,10 +89,19 @@ func walkFields(t reflect.Type, prefix string, seen map[reflect.Type]bool, out *
 			ft = ft.Elem()
 		}
 		if ft.Kind() == reflect.Struct && !isLeafStruct(ft) {
-			walkFields(ft, path, seen, out)
+			walkFields(ft, path, elements, seen, out)
 			continue
 		}
 		*out = append(*out, Field{Path: path, Type: celTypeName(ft)})
+		if elements && ft.Kind() == reflect.Slice {
+			et := ft.Elem()
+			for et.Kind() == reflect.Pointer {
+				et = et.Elem()
+			}
+			if et.Kind() == reflect.Struct && !isLeafStruct(et) {
+				walkFields(et, path+"[]", elements, seen, out)
+			}
+		}
 	}
 }
 
