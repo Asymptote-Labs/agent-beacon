@@ -176,6 +176,16 @@ An unattended package install, such as one from a configuration manager or MDM, 
 
 See the [event schema](/telemetry-schema/event-schema) for the full field reference.
 
+### Browser chats (beta)
+
+The `.deb` and `.rpm` also carry `beacon-netd`, Beacon's network proxy, off until an administrator turns it on. On a systemd host it records claude.ai and chatgpt.com, and when named, www.perplexity.ai and gemini.google.com, in Google Chrome or Debian Chromium 132 or newer, for every account, through a managed browser policy:
+
+```bash
+sudo beacon endpoint proxy enable --system
+```
+
+See [Set up the network proxy: On Linux](/runtimes/network-proxy-setup#on-linux).
+
 ## Forwarding
 
 A new install is local-only. Nothing leaves the machine until you set up a destination, and each one reads the same local log.
