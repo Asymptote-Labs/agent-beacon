@@ -55,6 +55,8 @@ func TestMain(m *testing.M) {
 	// A system install under test must not write the machine's /etc/codex/hooks.json, nor find one
 	// there; the tests about managed Codex hooks point it at a temp file themselves.
 	endpointhooks.ReplaceCodexManagedForTests("", "")
+	// Nor reach the machine's own accounts when it removes their copies of the Codex hooks.
+	localAccountNames = func() ([]string, error) { return nil, nil }
 	// No command under test sends telemetry or writes its state, whatever version a test sets; a
 	// test of an event swaps the capture seam instead.
 	_ = os.Setenv(telemetry.EnvTelemetry, "0")

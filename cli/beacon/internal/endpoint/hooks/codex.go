@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -35,14 +36,12 @@ var codexRuntime = hookRuntime{
 }
 
 // InstallCodex writes Beacon's Codex hooks into a person's own or a project's hooks.json. When the
-// machine's managed copy already runs them (see InstallCodexManaged), a user-level install takes
-// Beacon's entries out of the person's hooks.json instead: Codex runs both files and dedupes
-// neither, and a copy there would ask the person to review it for nothing.
+// machine's managed copy already runs them for the same endpoint (see InstallCodexManaged), a
+// user-level install takes Beacon's entries out of the person's hooks.json instead: Codex runs both
+// files and dedupes neither, and a copy there would ask the person to review it for nothing.
 func InstallCodex(opts CodexOptions) (CodexStatus, error) {
-	if opts.Level != LevelProject {
-		if managed, ok := activeCodexManagedHooks(); ok {
-			return removeUserCodexHooksUnderManaged(opts, managed)
-		}
+	if managed, ok := managedCodexHooksCover(opts); ok {
+		return removeUserCodexHooksUnderManaged(opts, managed)
 	}
 	status, err := installRuntimeHooks(codexRuntime, RuntimeOptions(opts))
 	if err != nil {
@@ -76,16 +75,67 @@ func UninstallCodex(opts CodexOptions) (CodexStatus, error) {
 }
 
 func CodexHookStatus(opts CodexOptions) CodexStatus {
-	if opts.Level != LevelProject {
-		if managed, ok := activeCodexManagedHooks(); ok {
-			return managed
-		}
+	if managed, ok := managedCodexHooksCover(opts); ok {
+		return managed
 	}
 	return codexStatusFromRuntime(runtimeHookStatus(codexRuntime, RuntimeOptions(opts)))
 }
 
+// IsCodexInstalled reports whether Beacon's Codex hooks run for this scope: from its hooks.json, or,
+// at user level, from the machine's managed copy, which runs for every account.
 func IsCodexInstalled(opts CodexOptions) bool {
+	if opts.Level != LevelProject {
+		if _, ok := activeCodexManagedHooks(); ok {
+			return true
+		}
+	}
 	return isRuntimeInstalled(codexRuntime, RuntimeOptions(opts))
+}
+
+// managedCodexHooksCover reports whether the machine's managed Codex hooks stand in for a
+// user-level install with these options: they are active, and the install's hooks would feed the
+// system endpoint, which is the only log the managed copy writes to. A person's user-mode endpoint
+// beside a system one keeps its own hooks, writing to its own log.
+func managedCodexHooksCover(opts CodexOptions) (CodexStatus, bool) {
+	if opts.Level == LevelProject {
+		return CodexStatus{}, false
+	}
+	logPath := opts.LogPath
+	if logPath == "" {
+		logPath = defaultLogPath(opts.UserMode)
+	}
+	if !underSystemLocation(logPath) {
+		return CodexStatus{}, false
+	}
+	return activeCodexManagedHooks()
+}
+
+// CodexUserHooksFeedSystemLog reports whether the hooks file at path has Beacon Codex hooks that
+// write to the system endpoint's log: a person's own copy that the managed one replaces. It only
+// reads the file, through userfile, so root may ask it of any account's home: a link out of the
+// home, a FIFO or a file another account owns reads as no hooks.
+func CodexUserHooksFeedSystemLog(path string) bool {
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := userfile.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	settings, err := parseSettingsHooks(data)
+	if err != nil {
+		return false
+	}
+	for subcommand, event := range hookcmd.CodexEvents {
+		for _, group := range settings.hooks[event] {
+			for _, hook := range group.Hooks {
+				if hookcmd.Runs(hook.Command, "codex", subcommand) && underSystemLocation(hookcmd.FlagValue(hook.Command, "--log")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func codexStatusFromRuntime(status runtimeStatus) CodexStatus {

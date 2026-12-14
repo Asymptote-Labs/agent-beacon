@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,6 +31,9 @@ func systemCodexFixture(t *testing.T) (managedPath, userPath string) {
 	prevPrivileged := codexHooksPrivileged
 	codexHooksPrivileged = func() bool { return true }
 	t.Cleanup(func() { codexHooksPrivileged = prevPrivileged })
+	prevAccounts := localAccountNames
+	localAccountNames = func() ([]string, error) { return nil, nil }
+	t.Cleanup(func() { localAccountNames = prevAccounts })
 	prevLevel := endpointOpts.hookLevel
 	endpointOpts.hookLevel = string(endpointhooks.LevelUser)
 	t.Cleanup(func() { endpointOpts.hookLevel = prevLevel })
@@ -121,5 +125,69 @@ func TestCodexHooksOption(t *testing.T) {
 	endpointOpts.codexHooks, endpointOpts.userMode, endpointOpts.systemMode = "managed", true, false
 	if _, err := codexHooksOption(); err == nil || !strings.Contains(err.Error(), "--system") {
 		t.Fatalf("--codex-hooks in user mode = %v", err)
+	}
+}
+
+// A system install takes Beacon's own Codex hooks out of every account whose copy feeds the system
+// log, as that account, and leaves a user-mode endpoint's hooks alone.
+func TestManagedCodexInstallRemovesReplacedCopiesFromEveryAccount(t *testing.T) {
+	systemCodexFixture(t)
+	homes := map[string]string{"alice": t.TempDir(), "bob": t.TempDir(), "carol": t.TempDir()}
+	write := func(name, log string) {
+		path := filepath.Join(homes[name], ".codex", "hooks.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		command := func(sub string) string {
+			return "'" + filepath.Join(homes[name], ".beacon", "endpoint", "hooks", "beacon-hooks") + "' --platform codex --log '" + log + "' " + sub
+		}
+		text := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":` + strconv.Quote(command("codex-session-context")) + `}]}]}}`
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("alice", endpointconfig.SystemLogPath())                                            // a copy the managed hooks replace
+	write("bob", filepath.Join(homes["bob"], ".beacon", "endpoint", "logs", "runtime.jsonl")) // bob's own user-mode endpoint
+	// carol has no Codex hooks at all.
+
+	prevNames, prevLookup, prevRun := localAccountNames, lookupConsoleUser, runHookRepairAsUser
+	t.Cleanup(func() { localAccountNames, lookupConsoleUser, runHookRepairAsUser = prevNames, prevLookup, prevRun })
+	localAccountNames = func() ([]string, error) { return []string{"alice", "bob", "carol", "ghost"}, nil }
+	lookupConsoleUser = func(name string) (consoleUserInfo, bool, error) {
+		home, ok := homes[name]
+		return consoleUserInfo{Username: name, HomeDir: home}, ok, nil
+	}
+	var ran []string
+	runHookRepairAsUser = func(info consoleUserInfo, args ...string) error {
+		ran = append(ran, info.Username+": "+strings.Join(args, " "))
+		return nil
+	}
+
+	out, err := captureStdout(t, func() error {
+		return installEndpointHookTarget("codex", endpointconfig.Config{LogPath: endpointconfig.SystemLogPath()})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "alice: endpoint hooks uninstall --harness codex --level user"
+	if len(ran) != 1 || ran[0] != want {
+		t.Fatalf("ran %q, want only %q", ran, want)
+	}
+	if !strings.Contains(out, "Removed Beacon's Codex hooks from "+filepath.Join(homes["alice"], ".codex", "hooks.json")) {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestAccountsAtOrAbove(t *testing.T) {
+	dscl := "_spotlight 89\nalice 501\nbob 502\nroot 0\nguest 201\n"
+	got := accountsAtOrAbove(dscl, 500, func(line string) (string, string, bool) {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return "", "", false
+		}
+		return fields[0], fields[1], true
+	})
+	if strings.Join(got, ",") != "alice,bob" {
+		t.Fatalf("accounts = %q", got)
 	}
 }

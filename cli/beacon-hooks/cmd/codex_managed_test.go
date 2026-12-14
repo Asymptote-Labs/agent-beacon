@@ -7,13 +7,21 @@ import (
 	"testing"
 )
 
+const managedTestLog = "/var/log/beacon-agent/runtime.jsonl"
+
 // writeManagedCodexHooks writes a managed Codex hooks file whose Beacon entries run binary, and
 // points the hooks binary at it.
 func writeManagedCodexHooks(t *testing.T, binary string) {
 	t.Helper()
+	writeManagedCodexHooksTo(t, binary, managedTestLog)
+}
+
+// writeManagedCodexHooksTo is writeManagedCodexHooks with entries that write to log.
+func writeManagedCodexHooksTo(t *testing.T, binary, log string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	command := func(sub string) string {
-		return fmt.Sprintf("'%s' --platform codex --log '/var/log/beacon-agent/runtime.jsonl' --config '/etc/beacon/config.json' %s", binary, sub)
+		return fmt.Sprintf("'%s' --platform codex --log '%s' --config '/etc/beacon/config.json' %s", binary, log, sub)
 	}
 	text := fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%q}]}],"Stop":[{"hooks":[{"type":"command","command":%q}]}]}}`,
 		command("codex-session-context"), command("codex-assistant-response"))
@@ -38,9 +46,12 @@ func fakeHooksBinary(t *testing.T, name string) string {
 	return path
 }
 
-// runningAs makes this run take itself for the hooks binary at path.
+// runningAs makes this run take itself for the hooks binary at path, writing to the log and config
+// the managed entries name.
 func runningAs(t *testing.T, path string) {
 	t.Helper()
+	t.Setenv("BEACON_ENDPOINT_LOG", managedTestLog)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", "/etc/beacon/config.json")
 	prev := ownHookBinary
 	ownHookBinary = func() string { return resolvedBinaryPath(path) }
 	t.Cleanup(func() { ownHookBinary = prev })
@@ -49,7 +60,8 @@ func runningAs(t *testing.T, path string) {
 // A person's own copy of a Beacon Codex hook writes nothing when the managed copy runs it too, so
 // the session and the reply are recorded once.
 func TestCodexUserHookStandsDownForTheManagedCopy(t *testing.T) {
-	writeManagedCodexHooks(t, fakeHooksBinary(t, "system"))
+	system := fakeHooksBinary(t, "system")
+	writeManagedCodexHooks(t, system)
 	runningAs(t, fakeHooksBinary(t, "home"))
 	for _, sub := range []string{"codex-session-context", "codex-assistant-response"} {
 		if !duplicateOfManagedCodexHook(sub) {
@@ -63,6 +75,9 @@ func TestCodexUserHookStandsDownForTheManagedCopy(t *testing.T) {
 			codexManagedHooksPath = func() string { return "" }
 		}
 		logPath := setupCursorCompatRun(t, "codex", "codex-assistant-response")
+		if managed {
+			writeManagedCodexHooksTo(t, system, logPath)
+		}
 		t.Setenv("BEACON_ENDPOINT_MODE", "1")
 		t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
 		runHookWithInput(t, runCodexAssistantResponse, codexStopPayload("done"))
@@ -90,5 +105,25 @@ func TestCodexHooksTheManagedCopyDoesNotCover(t *testing.T) {
 	runningAs(t, fakeHooksBinary(t, "home"))
 	if duplicateOfManagedCodexHook("codex-assistant-response") {
 		t.Fatal("a managed entry whose binary is gone silenced the person's own hook")
+	}
+}
+
+// A person's user-mode endpoint beside the system one keeps its own Codex hooks: the managed copy
+// writes only to the system log.
+func TestCodexUserModeHookIsNotTheManagedCopysTwin(t *testing.T) {
+	writeManagedCodexHooks(t, fakeHooksBinary(t, "system"))
+	runningAs(t, fakeHooksBinary(t, "home"))
+	t.Setenv("BEACON_ENDPOINT_LOG", "/home/alice/.beacon/endpoint/logs/runtime.jsonl")
+	if duplicateOfManagedCodexHook("codex-assistant-response") {
+		t.Fatal("a user-mode endpoint's hook stood down for the system endpoint's managed copy")
+	}
+	t.Setenv("BEACON_ENDPOINT_LOG", "/var/log/beacon-agent/runtime.jsonl")
+	t.Setenv("BEACON_ENDPOINT_CONFIG", "/home/alice/.beacon/endpoint/config.json")
+	if duplicateOfManagedCodexHook("codex-assistant-response") {
+		t.Fatal("a hook with another endpoint's config stood down")
+	}
+	t.Setenv("BEACON_ENDPOINT_LOG", "")
+	if duplicateOfManagedCodexHook("codex-assistant-response") {
+		t.Fatal("a hook naming no log stood down")
 	}
 }

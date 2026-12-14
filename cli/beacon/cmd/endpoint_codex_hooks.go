@@ -3,6 +3,12 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
@@ -61,5 +67,89 @@ func installCodexHooksForSystem(report io.Writer, cfg endpointconfig.Config) (bo
 		return true, err
 	}
 	fmt.Fprintf(report, "Codex CLI managed hooks installed: %s (Codex runs them for every account, with no review)\n", status.HooksPath)
+	removeReplacedCodexHooks(report)
 	return true, nil
+}
+
+// removeReplacedCodexHooks takes Beacon's own Codex hooks out of every local account that still has
+// a copy feeding the system log, now that the managed copy replaces it. Codex would run both, and
+// an account the per-person configuration does not reach (one not logged in during an upgrade)
+// keeps a hooks binary from before the duplicate guard, so only removing the copy keeps its sessions
+// from being recorded twice. Each account's file is read through userfile and changed by a child
+// running as that account, never by root. Failures are reported, never fatal: the managed hooks
+// are already in place.
+func removeReplacedCodexHooks(report io.Writer) {
+	names, err := localAccountNames()
+	if err != nil {
+		fmt.Fprintf(report, "Warning: could not list this machine's accounts to remove their own copies of Beacon's Codex hooks: %v\n", err)
+		return
+	}
+	for _, name := range names {
+		info, ok, err := lookupConsoleUser(name)
+		if err != nil || !ok {
+			continue
+		}
+		path := filepath.Join(info.HomeDir, ".codex", "hooks.json")
+		if !endpointhooks.CodexUserHooksFeedSystemLog(path) {
+			continue
+		}
+		if err := runHookRepairAsUser(info, "endpoint", "hooks", "uninstall", "--harness", "codex", "--level", string(endpointhooks.LevelUser)); err != nil {
+			fmt.Fprintf(report, "Warning: could not remove Beacon's Codex hooks from %s, which the managed hooks replace: %v\n", path, err)
+			continue
+		}
+		fmt.Fprintf(report, "Removed Beacon's Codex hooks from %s; the managed hooks replace them\n", path)
+	}
+}
+
+// localAccountNames lists the machine's login accounts: on macOS those with a UniqueID of 500 or
+// more that are not a service account (named with a leading underscore), and on Linux those from
+// getent with a UID of 1000 or more, other than nobody. A seam for tests.
+var localAccountNames = defaultLocalAccountNames
+
+func defaultLocalAccountNames() ([]string, error) {
+	switch runtime.GOOS {
+	case "darwin":
+		out, err := exec.Command("dscl", ".", "-list", "/Users", "UniqueID").Output()
+		if err != nil {
+			return nil, err
+		}
+		return accountsAtOrAbove(string(out), 500, func(line string) (string, string, bool) {
+			fields := strings.Fields(line)
+			if len(fields) != 2 || strings.HasPrefix(fields[0], "_") {
+				return "", "", false
+			}
+			return fields[0], fields[1], true
+		}), nil
+	case "linux":
+		out, err := exec.Command("getent", "passwd").Output()
+		if err != nil {
+			if out, err = os.ReadFile("/etc/passwd"); err != nil {
+				return nil, err
+			}
+		}
+		return accountsAtOrAbove(string(out), 1000, func(line string) (string, string, bool) {
+			fields := strings.Split(line, ":")
+			if len(fields) < 3 || fields[2] == "65534" {
+				return "", "", false
+			}
+			return fields[0], fields[2], true
+		}), nil
+	default:
+		return nil, nil
+	}
+}
+
+// accountsAtOrAbove returns the names of the lines' accounts whose numeric id is at least min.
+func accountsAtOrAbove(text string, min int, parse func(line string) (name, id string, ok bool)) []string {
+	var names []string
+	for _, line := range strings.Split(text, "\n") {
+		name, id, ok := parse(strings.TrimSpace(line))
+		if !ok {
+			continue
+		}
+		if n, err := strconv.Atoi(id); err == nil && n >= min {
+			names = append(names, name)
+		}
+	}
+	return names
 }

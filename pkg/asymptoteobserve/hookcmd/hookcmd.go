@@ -166,6 +166,21 @@ func binaries(fields []string) (beacon, legacy bool) {
 	return strings.HasSuffix(name, BinaryStem), strings.HasSuffix(name, LegacyBinaryStem)
 }
 
+// FlagValue returns the value a hook command gives flag (such as "--log"), written either as
+// `--log value` or `--log=value`, unquoted; "" when the command does not give it.
+func FlagValue(command, flag string) string {
+	fields := Fields(command)
+	for i, field := range fields {
+		if field == flag && i+1 < len(fields) {
+			return fields[i+1]
+		}
+		if value, ok := strings.CutPrefix(field, flag+"="); ok {
+			return value
+		}
+	}
+	return ""
+}
+
 // Executable returns the program a hook command runs, unquoted, with the same prefixes skipped
 // as executable: the path a runtime will start. It is "" when the command names no program.
 func Executable(command string) string {

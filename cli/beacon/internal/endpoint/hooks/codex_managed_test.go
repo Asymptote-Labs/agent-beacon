@@ -270,3 +270,52 @@ func TestManagedAndUserCodexHooksAreTheSameHooks(t *testing.T) {
 		}
 	}
 }
+
+// A person's user-mode endpoint beside a system one keeps its own Codex hooks, which write to its
+// own log; the managed copy writes only to the system log.
+func TestUserModeCodexInstallKeepsItsHooksBesideManagedOnes(t *testing.T) {
+	managedCodexFixture(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CODEX_HOME", "")
+	if _, err := InstallCodexManaged(""); err != nil {
+		t.Fatal(err)
+	}
+	userLog := filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl")
+	status, err := InstallCodex(CodexOptions{Level: LevelUser, LogPath: userLog, UserMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPath := filepath.Join(home, ".codex", "hooks.json")
+	if status.Managed || status.HooksPath != userPath || !isCodexInstalledAt(userPath) {
+		t.Fatalf("status = %+v; want the user-mode endpoint's own hooks", status)
+	}
+	if CodexUserHooksFeedSystemLog(userPath) {
+		t.Fatal("a user-mode endpoint's hooks were taken for a copy of the managed ones")
+	}
+	if s := CodexHookStatus(CodexOptions{Level: LevelUser, LogPath: userLog, UserMode: true}); s.Managed {
+		t.Fatalf("user-mode status = %+v; want its own hooks", s)
+	}
+	// Memory injection's question, whether Codex runs Beacon's SessionStart hook at all: it does.
+	if !IsCodexInstalled(CodexOptions{Level: LevelUser}) {
+		t.Fatal("IsCodexInstalled ignores the managed copy")
+	}
+}
+
+func TestCodexUserHooksFeedSystemLog(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hooks.json")
+	if CodexUserHooksFeedSystemLog(path) {
+		t.Fatal("a missing file has hooks")
+	}
+	if err := installCodexHooks(path, "/home/a/.beacon/endpoint/hooks/beacon-hooks", defaultLogPath(false), ""); err != nil {
+		t.Fatal(err)
+	}
+	if !CodexUserHooksFeedSystemLog(path) {
+		t.Fatal("hooks writing to the system log were not found")
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(path, link); err == nil && CodexUserHooksFeedSystemLog(link) {
+		t.Fatal("a symlink was read")
+	}
+}

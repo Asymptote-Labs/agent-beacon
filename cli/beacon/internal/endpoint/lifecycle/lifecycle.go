@@ -1125,10 +1125,11 @@ func Uninstall(opts UninstallOptions) error {
 			KeepForwarderState: packageUpgradeUninstall(cfg, opts),
 		}))
 	}
-	// Beacon's managed Codex hooks run, for every account, a hooks binary in the system directory
-	// this removes, so they go with the endpoint. Repair and an upgrade's --keep-config keep them:
-	// the install that follows writes them again.
-	if !cfg.UserMode && !opts.KeepConfig && !opts.KeepManagedIngest {
+	// Beacon's managed Codex hooks run, for every account, a hooks binary in the system directory,
+	// and no person can turn them off, so they go with every system uninstall, --keep-config
+	// included: a Linux package removal runs that, and no install follows it. Only repair keeps them.
+	// (Package upgrades do not uninstall on macOS or Linux, and Windows has no managed copy.)
+	if !cfg.UserMode && !opts.KeepManagedIngest {
 		fail("remove the managed Codex hooks", removeManagedCodexHooks())
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
