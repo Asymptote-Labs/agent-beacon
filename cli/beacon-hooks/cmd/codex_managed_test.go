@@ -28,9 +28,11 @@ func writeManagedCodexHooksTo(t *testing.T, binary, log string) {
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	prev := codexManagedHooksPath
+	prev, prevOwned := codexManagedHooksPath, ownedByAdministrators
 	codexManagedHooksPath = func() string { return path }
-	t.Cleanup(func() { codexManagedHooksPath = prev })
+	// The test's file is its own; take it for one an administrator owns.
+	ownedByAdministrators = func(string) bool { return true }
+	t.Cleanup(func() { codexManagedHooksPath, ownedByAdministrators = prev, prevOwned })
 }
 
 // fakeHooksBinary writes an executable file standing in for a hooks binary.
@@ -125,5 +127,35 @@ func TestCodexUserModeHookIsNotTheManagedCopysTwin(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", "")
 	if duplicateOfManagedCodexHook("codex-assistant-response") {
 		t.Fatal("a hook naming no log stood down")
+	}
+}
+
+// A "managed" file no administrator owns is not the managed file: a person could otherwise forge
+// one (on Windows, through the folder the environment names) to silence the real managed run.
+func TestCodexManagedFileAnotherAccountOwnsSilencesNothing(t *testing.T) {
+	writeManagedCodexHooks(t, fakeHooksBinary(t, "system"))
+	runningAs(t, fakeHooksBinary(t, "home"))
+	ownedByAdministrators = func(string) bool { return false }
+	if duplicateOfManagedCodexHook("codex-assistant-response") || len(managedCodexHooksElsewhere("codex-session-context")) > 0 {
+		t.Fatal("a managed file no administrator owns made a hook stand down")
+	}
+}
+
+// Beside a user-mode endpoint, the person's own SessionStart hook still records its session but
+// leaves adding approved memory to the managed copy, so the session gets it once.
+func TestCodexUserModeSessionContextLeavesMemoryToTheManagedCopy(t *testing.T) {
+	runningAs(t, fakeHooksBinary(t, "home"))
+	for _, managed := range []bool{false, true} {
+		if managed {
+			writeManagedCodexHooks(t, fakeHooksBinary(t, "system"))
+		}
+		enableMemoryInject(t, "block")
+		reply, logPath := startSession(t, "codex", runCodexSessionContext, "startup", t.TempDir())
+		if got := reply["hookSpecificOutput"] != nil; got == managed {
+			t.Fatalf("managed=%v: reply = %#v; the memory block must come from exactly one of the two hooks", managed, reply)
+		}
+		if n := len(endpointEvents(t, logPath)); n != 1 {
+			t.Fatalf("managed=%v: recorded %d events, want the session context", managed, n)
+		}
 	}
 }

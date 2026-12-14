@@ -1128,7 +1128,8 @@ func Uninstall(opts UninstallOptions) error {
 	// Beacon's managed Codex hooks run, for every account, a hooks binary in the system directory,
 	// and no person can turn them off, so they go with every system uninstall, --keep-config
 	// included: a Linux package removal runs that, and no install follows it. Only repair keeps them.
-	// (Package upgrades do not uninstall on macOS or Linux, and Windows has no managed copy.)
+	// (Package upgrades do not uninstall on macOS or Linux; the MSI's does, and the install that
+	// follows it writes them again.)
 	if !cfg.UserMode && !opts.KeepManagedIngest {
 		fail("remove the managed Codex hooks", removeManagedCodexHooks())
 	}

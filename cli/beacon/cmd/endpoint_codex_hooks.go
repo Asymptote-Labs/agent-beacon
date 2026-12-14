@@ -67,18 +67,18 @@ func installCodexHooksForSystem(report io.Writer, cfg endpointconfig.Config) (bo
 		return true, err
 	}
 	fmt.Fprintf(report, "Codex CLI managed hooks installed: %s (Codex runs them for every account, with no review)\n", status.HooksPath)
-	removeReplacedCodexHooks(report)
+	removeReplacedCodexHooks(report, status.LogPath)
 	return true, nil
 }
 
 // removeReplacedCodexHooks takes Beacon's own Codex hooks out of every local account that still has
-// a copy feeding the system log, now that the managed copy replaces it. Codex would run both, and
+// a copy writing to logPath, the log the managed copy that replaces it writes to. Codex would run both, and
 // an account the per-person configuration does not reach (one not logged in during an upgrade)
 // keeps a hooks binary from before the duplicate guard, so only removing the copy keeps its sessions
 // from being recorded twice. Each account's file is read through userfile and changed by a child
 // running as that account, never by root. Failures are reported, never fatal: the managed hooks
 // are already in place.
-func removeReplacedCodexHooks(report io.Writer) {
+func removeReplacedCodexHooks(report io.Writer, logPath string) {
 	names, err := localAccountNames()
 	if err != nil {
 		fmt.Fprintf(report, "Warning: could not list this machine's accounts to remove their own copies of Beacon's Codex hooks: %v\n", err)
@@ -90,7 +90,7 @@ func removeReplacedCodexHooks(report io.Writer) {
 			continue
 		}
 		path := filepath.Join(info.HomeDir, ".codex", "hooks.json")
-		if !endpointhooks.CodexUserHooksFeedSystemLog(path) {
+		if !endpointhooks.CodexUserHooksWriteTo(path, logPath) {
 			continue
 		}
 		if err := runHookRepairAsUser(info, "endpoint", "hooks", "uninstall", "--harness", "codex", "--level", string(endpointhooks.LevelUser)); err != nil {

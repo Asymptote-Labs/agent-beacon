@@ -1080,6 +1080,11 @@ jobs:
           Write-Output "installed, running, backend=windows-service"
           exit 0
 
+      # Codex runs the managed hooks for every account with no review, so only administrators may be
+      # able to change them.
+      - name: Codex's managed hooks must be installed, and only administrators may change them
+        run: pwsh -NoProfile -File packaging/windows/smoke-codex-hooks.ps1 -Phase installed
+
       # The managed Sentinel forwarder the way a fleet sets it up: as SYSTEM, with a certificate,
       # against a mock of Entra ID and the Logs Ingestion API that refuses the first batches with 403.
       - name: The Sentinel forwarder must deliver, keeping its credential private
@@ -1259,6 +1264,9 @@ jobs:
           Write-Output "marker survived: the operator's own configuration came back"
           Write-Output "config retained: $(Test-Path -LiteralPath $configPath), logs retained: $(Test-Path -LiteralPath $logDir)"
           exit 0
+
+      - name: Uninstall must take Beacon's managed Codex hooks out
+        run: pwsh -NoProfile -File packaging/windows/smoke-codex-hooks.ps1 -Phase removed
 
       # The install and uninstall scripts bound every beacon.exe call and stop one that outlives its
       # bound (packaging/windows/package-common.ps1), so a hang no longer wedges the MSI -- which also
