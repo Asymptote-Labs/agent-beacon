@@ -487,6 +487,7 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	reviewed := learning.ReviewMemory(memory, project)
+	reviewed.Retrieval = memoryRetrieval(cmd, memory)
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(reviewed)
 	}
@@ -502,6 +503,16 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	if reviewed.Applicability != "" {
 		fmt.Fprintln(cmd.OutOrStdout(), "Applies "+reviewed.Applicability)
 	}
+	if retrieval := reviewed.Retrieval; retrieval != nil {
+		switch retrieval.Sessions {
+		case 0:
+			fmt.Fprintln(cmd.OutOrStdout(), "Retrieved in no sessions")
+		case 1:
+			fmt.Fprintf(cmd.OutOrStdout(), "Retrieved in 1 session, last %s\n", retrieval.LastRetrievedAt)
+		default:
+			fmt.Fprintf(cmd.OutOrStdout(), "Retrieved in %d sessions, last %s\n", retrieval.Sessions, retrieval.LastRetrievedAt)
+		}
+	}
 	fmt.Fprintln(cmd.OutOrStdout())
 	fmt.Fprintln(cmd.OutOrStdout(), reviewed.Body)
 	for _, evidence := range reviewed.Evidence {
@@ -514,6 +525,33 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout())
 	}
 	return nil
+}
+
+// memoryRetrieval counts the sessions in which agents read memory, or an earlier version of it,
+// through the memory MCP tools (learning.CountMemoryRetrievals). A log that cannot be read leaves
+// the count out with a warning and never fails the show: the lesson is what the reader came for,
+// and an agent following a link to it must still get it.
+func memoryRetrieval(cmd *cobra.Command, memory asymptoteobserve.LearningMemoryV1) *learning.MemoryRetrieval {
+	ids := []string{memory.ID}
+	if versions, ok, err := memoryStore().MemoryHistory(memory.ID); err == nil && ok {
+		ids = ids[:0]
+		for _, version := range versions {
+			ids = append(ids, version.ID)
+		}
+	}
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	retrieval, err := learning.CountMemoryRetrievals(ids, func(fn func(asymptoteobserve.Event) error) error {
+		_, err := dashboard.StreamEventsWithDiagnostics(ctx, memoryLogPath(), fn)
+		return err
+	})
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: retrievals of %s were not counted: %v\n", memory.ID, err)
+		return nil
+	}
+	return &retrieval
 }
 
 func runMemoryRetire(cmd *cobra.Command, args []string) error {

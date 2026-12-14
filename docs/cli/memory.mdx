@@ -411,6 +411,17 @@ The local MCP memory tools (`search_memory`, `get_memory`, and `get_memory_conte
 this derived `review` field yet. Adding it consistently to those tool responses is a possible
 follow-up; this change does not modify the MCP server.
 
+`memory show` also reports how many sessions retrieved the memory through the MCP memory tools and
+when the last one did, as a `Retrieved in 2 sessions, last <timestamp>` line, or `Retrieved in no
+sessions`, and in JSON as a derived `retrieval` object with `sessions` and `last_retrieved_at`.
+Beacon counts it from the runtime log and its archives when `memory show` reads the memory; nothing
+is stored and nothing is written from hooks. A call counts when its recorded result names the
+memory or an earlier version of it, whatever the MCP server is called: a `search_memory` or
+`get_memory_context` result that listed it, or a `get_memory` that returned it. A session that
+read it several times counts once. A failed call, a runtime that records no tool result, and a
+gateway's copy of a result count for nothing, and reading the memory with `beacon memory show`
+itself is not counted. `memory list` and the dashboard do not include it.
+
 ### Edit approved memory
 
 Fix a typo or sharpen a lesson without going back through a candidate:
