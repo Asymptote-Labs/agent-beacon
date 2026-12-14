@@ -416,13 +416,16 @@ when the last one did, as a `Retrieved through MCP in 2 sessions, last <timestam
 `Retrieved through MCP in no sessions`, and in JSON as a derived `retrieval` object with `sessions`
 and `last_retrieved_at`. Beacon counts it from the runtime log and its archives when `memory show`
 reads the memory, decoding only the lines that contain one of the memory's IDs; nothing is stored
-and nothing is written from hooks. A call counts when its recorded result names the
-memory or an earlier version of it, whatever the MCP server is called: a `search_memory` or
-`get_memory_context` result that listed it, or a `get_memory` that returned it. Those two results
-start with an `ids` list of every memory they return, ahead of the summaries, because the runtime
-log keeps only the first 4,096 bytes of a tool result and a later summary's own ID can fall past
-that. A session that
-read it several times counts once. A failed call (flagged as failed, or whose result is the
+and nothing is written from hooks. A call counts when its recorded result returned the
+memory or an earlier version of it: a `search_memory` or `get_memory_context` result that listed
+it, or a `get_memory` that returned it. The tool is recognized whatever the MCP server is called
+and however the runtime prefixes its name (`mcp__beacon__get_memory`, `mcp_beacon_get_memory`,
+`beacon_get_memory`, `MCP:get_memory`). Only the IDs a result says it returned count, so a memory
+whose body mentions another memory's ID does not count as a read of that one. Search and context
+results start with an `ids` list of every memory they return, ahead of the summaries, because the
+runtime log keeps only the first 4,096 bytes of a tool result and a later summary's own ID can fall
+past that; a result cut short that way is searched for the ID as text. A session that read it
+several times counts once. A failed call (flagged as failed, or whose result is the
 `memory not found` error for that ID, as text or as JSON text), a runtime that records no tool
 result, and a gateway's copy of a result count for nothing. Only MCP reads count: an agent reading
 the memory with `beacon memory show` is not counted. `memory list` and the dashboard do not include it.

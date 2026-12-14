@@ -82,7 +82,7 @@ func CountMemoryRetrievals(ids []string, stream func(func(asymptoteobserve.Event
 
 // memoryToolResult reports whether event records the result of a call to a memory tool. Hook and
 // plugin paths record an MCP result as mcp.tool_invoked with the server and tool named; a session
-// store read can record it as tool.completed under the `mcp__<server>__<tool>` name alone.
+// store read can record it as tool.completed under the runtime's tool name alone.
 func memoryToolResult(event asymptoteobserve.Event) bool {
 	switch event.Event.Action {
 	case asymptoteobserve.ActionMCPToolInvoked, "tool.completed":
@@ -92,26 +92,56 @@ func memoryToolResult(event asymptoteobserve.Event) bool {
 	if event.Harness.CollectionMethod == asymptoteobserve.CollectionMethodGateway {
 		return false
 	}
-	tool := ""
+	names := []string{}
 	if event.MCP != nil {
-		tool = event.MCP.Tool
+		names = append(names, event.MCP.Tool)
 	}
-	if strings.TrimSpace(tool) == "" {
-		name := ""
-		if event.Tool != nil {
-			name = event.Tool.Name
-		}
-		if strings.TrimSpace(name) == "" && event.GenAI != nil && event.GenAI.Tool != nil {
-			name = event.GenAI.Tool.Name
-		}
-		_, tool, _ = asymptoteobserve.SplitMCPToolName(name)
+	if event.Tool != nil {
+		names = append(names, event.Tool.Name)
 	}
-	return memoryRetrievalTools[strings.ToLower(strings.TrimSpace(tool))]
+	if event.GenAI != nil && event.GenAI.Tool != nil {
+		names = append(names, event.GenAI.Tool.Name)
+	}
+	for _, name := range names {
+		if isMemoryToolName(name) {
+			return true
+		}
+	}
+	return false
 }
 
-// resultNamesMemory reports whether the call's recorded result contains one of want as a whole
-// ID. The result may be the tool's JSON object, a list of MCP content blocks whose text is that
-// JSON, or a plain string, so the IDs are found in its text rather than at one path.
+// isMemoryToolName reports whether name is a memory tool's, bare or behind the server prefix a
+// runtime gives it: `mcp__<server>__get_memory` (Claude Code and the runtimes that copied it),
+// `mcp_<server>_get_memory` (Gemini CLI, VS Code), `<server>_get_memory` (Junie keeps it in
+// mcp.tool), `<server>__get_memory` (OpenClaw), `MCP:get_memory` (Cursor), `<server>.get_memory`
+// (Vibe). The prefix cannot be split reliably (a server's name may hold the separator), so the
+// tool is matched at the end after a separator. A different server's tool of the same name is
+// harmless: a call counts only when its result returns one of the memory's IDs.
+func isMemoryToolName(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for tool := range memoryRetrievalTools {
+		if name == tool {
+			return true
+		}
+		if prefix, found := strings.CutSuffix(name, tool); found && prefix != "" {
+			switch prefix[len(prefix)-1] {
+			case '_', ':', '.':
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resultNamesMemory reports whether the call's recorded result returned one of want. The result may
+// be the tool's JSON object, a CallToolResult, a list of MCP content blocks whose text is that
+// JSON, any of those kept as JSON text, or a plain string.
+//
+// Where the result is the tools' JSON, only what it says it returned counts: the leading ids list,
+// else each summary's id (search_memory, get_memory_context), else the top-level id (get_memory).
+// A memory's body can name another memory ("replaces memory_..."), and that is not a retrieval of
+// the other one. A result with none of that structure, such as one cut short in the log before its
+// JSON closes, falls back to finding the ID in its text.
 func resultNamesMemory(event asymptoteobserve.Event, want map[string]bool) bool {
 	if event.GenAI == nil || event.GenAI.Tool == nil || event.GenAI.Tool.Call == nil || event.GenAI.Tool.Call.Result == nil {
 		return false
@@ -120,23 +150,20 @@ func resultNamesMemory(event asymptoteobserve.Event, want map[string]bool) bool 
 	if event.MCP != nil && event.MCP.Success != nil && !*event.MCP.Success {
 		return false
 	}
-	result := event.GenAI.Tool.Call.Result
-	// Some runtimes keep the result as the JSON text they received (a Codex rollout stores a
-	// string), so a result that is JSON is read as what it encodes: a CallToolResult object or a
-	// list of content blocks.
-	if text, ok := result.(string); ok {
-		if trimmed := strings.TrimSpace(text); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-			var decoded interface{}
-			if json.Unmarshal([]byte(trimmed), &decoded) == nil {
-				result = decoded
-			}
-		}
-	}
+	result := decodeJSONText(event.GenAI.Tool.Call.Result)
 	if object, ok := result.(map[string]interface{}); ok {
 		// MCP's structured error flag: the call failed, whatever its text names.
 		if isError, _ := object["isError"].(bool); isError {
 			return false
 		}
+	}
+	if ids, structured := returnedMemoryIDs(result); structured {
+		for _, id := range ids {
+			if want[id] {
+				return true
+			}
+		}
+		return false
 	}
 	text := asymptoteobserve.ToolResultPlainText(result)
 	for id := range want {
@@ -145,6 +172,86 @@ func resultNamesMemory(event asymptoteobserve.Event, want map[string]bool) bool 
 		}
 	}
 	return false
+}
+
+// decodeJSONText reads a string that is JSON as what it encodes. Some runtimes keep a result as the
+// JSON text they received (a Codex rollout stores a string), and a content block's text is the
+// tool's JSON as text.
+func decodeJSONText(value interface{}) interface{} {
+	text, ok := value.(string)
+	if !ok {
+		return value
+	}
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
+		return value
+	}
+	var decoded interface{}
+	if json.Unmarshal([]byte(trimmed), &decoded) != nil {
+		return value
+	}
+	return decoded
+}
+
+// returnedMemoryIDs finds the memory tools' own result object in result, through a CallToolResult's
+// content and content blocks' text, and returns the IDs it says it returned. structured is false
+// when there is no such object.
+func returnedMemoryIDs(result interface{}) (ids []string, structured bool) {
+	switch value := result.(type) {
+	case []interface{}:
+		for _, item := range value {
+			found, ok := returnedMemoryIDs(item)
+			ids = append(ids, found...)
+			structured = structured || ok
+		}
+		return ids, structured
+	case map[string]interface{}:
+		if content, ok := value["content"].([]interface{}); ok {
+			return returnedMemoryIDs(content)
+		}
+		if value["type"] == "text" {
+			if text, ok := value["text"].(string); ok {
+				if decoded := decodeJSONText(text); !isString(decoded) {
+					return returnedMemoryIDs(decoded)
+				}
+			}
+			return nil, false
+		}
+		if list, ok := value["ids"].([]interface{}); ok {
+			return stringsOf(list), true
+		}
+		for _, key := range []string{"memories", "context"} {
+			if list, ok := value[key].([]interface{}); ok {
+				for _, item := range list {
+					if summary, ok := item.(map[string]interface{}); ok {
+						if id, ok := summary["id"].(string); ok {
+							ids = append(ids, id)
+						}
+					}
+				}
+				return ids, true
+			}
+		}
+		if id, ok := value["id"].(string); ok {
+			return []string{id}, true
+		}
+	}
+	return nil, false
+}
+
+func isString(value interface{}) bool {
+	_, ok := value.(string)
+	return ok
+}
+
+func stringsOf(list []interface{}) []string {
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if text, ok := item.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return out
 }
 
 // memoryNotFound is how the memory tools' error names an ID they could not return (an earlier

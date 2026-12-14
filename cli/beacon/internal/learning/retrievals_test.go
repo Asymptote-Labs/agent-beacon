@@ -60,6 +60,13 @@ func TestCountMemoryRetrievals(t *testing.T) {
 		retrievalEvent("e4", "2026-11-20T09:00:00Z", "s3", invoked, hook, "beacon", "get_memory", "", previous),
 		// A successful result kept as JSON text counts like the object.
 		retrievalEvent("e6", "2026-11-22T09:00:00Z", "s17", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory_context", "", `{"ids":["`+current+`"],"context":[]}`),
+		// Runtimes that keep a server prefix on the tool: Junie's recorded mcp.tool, Gemini CLI's
+		// name with no MCP block, Cursor, OpenClaw and Vibe.
+		retrievalEvent("e7", "2026-11-23T09:00:00Z", "s18", invoked, hook, "", "beacon_search_memory", "mcp_beacon_search_memory", `{"ids":["`+current+`"],"memories":[]}`),
+		retrievalEvent("e8", "2026-11-23T09:00:00Z", "s19", "tool.completed", asymptoteobserve.CollectionMethodPoll, "", "", "mcp_beacon_get_memory", got(map[string]interface{}{"id": current})),
+		retrievalEvent("e9", "2026-11-23T09:00:00Z", "s20", invoked, hook, "", "", "MCP:get_memory", got(map[string]interface{}{"id": current})),
+		retrievalEvent("e10", "2026-11-23T09:00:00Z", "s21", invoked, hook, "", "", "beacon__get_memory_context", got(map[string]interface{}{"ids": []interface{}{current}})),
+		retrievalEvent("e11", "2026-11-23T09:00:00Z", "s22", invoked, hook, "", "", "beacon.get_memory", got(map[string]interface{}{"id": current})),
 		// A record without a session counts as its own.
 		retrievalEvent("e5", "2026-11-21T09:00:00Z", "", invoked, hook, "beacon", "get_memory", "", current),
 
@@ -75,6 +82,14 @@ func TestCountMemoryRetrievals(t *testing.T) {
 		retrievalEvent("n11", "2026-12-10T00:00:00Z", "s14", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", `{"content":[{"type":"text","text":"memory not found: `+current+`"}]}`),
 		retrievalEvent("n12", "2026-12-10T00:00:00Z", "s15", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", `{"isError":true,"content":[{"type":"text","text":"`+current+`"}]}`),
 		retrievalEvent("n13", "2026-12-10T00:00:00Z", "s16", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", "tool call failed: memory not found: "+current),
+		// Another memory whose body names this one, fetched alone and in a search.
+		retrievalEvent("n14", "2026-12-10T00:00:00Z", "s23", invoked, hook, "beacon", "get_memory", "",
+			got(map[string]interface{}{"id": "memory_ffffff", "body": "Replaces " + current + "."})),
+		retrievalEvent("n15", "2026-12-10T00:00:00Z", "s24", invoked, hook, "beacon", "search_memory", "",
+			[]interface{}{map[string]interface{}{"type": "text", "text": `{"ids":["memory_ffffff"],"memories":[{"id":"memory_ffffff","body":"Replaces ` + current + `."}]}`}}),
+		// Names that only end like a memory tool, with no separator before it.
+		retrievalEvent("n16", "2026-12-10T00:00:00Z", "s25", invoked, hook, "", "forget_memory", "", current),
+		retrievalEvent("n17", "2026-12-10T00:00:00Z", "s26", invoked, hook, "", "beaconget_memory", "", current),
 		// A call the producer reported as failed.
 		failedCall,
 		// A gateway's copy of a result the endpoint also records.
@@ -93,7 +108,7 @@ func TestCountMemoryRetrievals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := MemoryRetrieval{Sessions: 5, LastRetrievedAt: "2026-12-03T08:00:00Z"}
+	want := MemoryRetrieval{Sessions: 10, LastRetrievedAt: "2026-12-03T08:00:00Z"}
 	if retrieval != want {
 		t.Fatalf("retrieval = %#v, want %#v", retrieval, want)
 	}
@@ -103,7 +118,7 @@ func TestCountMemoryRetrievals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (MemoryRetrieval{Sessions: 4, LastRetrievedAt: "2026-12-03T08:00:00Z"}); retrieval != want {
+	if want := (MemoryRetrieval{Sessions: 9, LastRetrievedAt: "2026-12-03T08:00:00Z"}); retrieval != want {
 		t.Fatalf("current only: retrieval = %#v, want %#v", retrieval, want)
 	}
 }
