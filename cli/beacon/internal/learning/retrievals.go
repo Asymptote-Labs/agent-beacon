@@ -115,6 +115,10 @@ func resultNamesMemory(event asymptoteobserve.Event, want map[string]bool) bool 
 	if event.GenAI == nil || event.GenAI.Tool == nil || event.GenAI.Tool.Call == nil || event.GenAI.Tool.Call.Result == nil {
 		return false
 	}
+	// The producer's explicit outcome, as beacon mcp audit reads it.
+	if event.MCP != nil && event.MCP.Success != nil && !*event.MCP.Success {
+		return false
+	}
 	result := event.GenAI.Tool.Call.Result
 	if object, ok := result.(map[string]interface{}); ok {
 		// MCP's structured error flag: the call failed, whatever its text names.
@@ -123,6 +127,11 @@ func resultNamesMemory(event asymptoteobserve.Event, want map[string]bool) bool 
 		}
 	}
 	text := asymptoteobserve.ToolResultPlainText(result)
+	// A runtime that records a failed call's result as plain text (a Codex rollout) keeps the
+	// server's error, which names the ID it could not find.
+	if strings.HasPrefix(text, "memory not found:") {
+		return false
+	}
 	for id := range want {
 		if containsWholeID(text, id) {
 			return true

@@ -43,6 +43,9 @@ func TestCountMemoryRetrievals(t *testing.T) {
 		invoked  = asymptoteobserve.ActionMCPToolInvoked
 	)
 	got := func(object map[string]interface{}) interface{} { return object }
+	failed := false
+	failedCall := retrievalEvent("n9", "2026-12-10T00:00:00Z", "s12", invoked, hook, "beacon", "get_memory", "", current)
+	failedCall.MCP.Success = &failed
 	events := []asymptoteobserve.Event{
 		// get_memory through a hook: the tool's JSON object.
 		retrievalEvent("e1", "2026-12-01T10:00:00Z", "s1", invoked, hook, "beacon", "get_memory", "mcp__beacon__get_memory",
@@ -62,6 +65,10 @@ func TestCountMemoryRetrievals(t *testing.T) {
 		// A failed call, flagged by MCP.
 		retrievalEvent("n1", "2026-12-10T00:00:00Z", "s4", invoked, hook, "beacon", "get_memory", "",
 			got(map[string]interface{}{"isError": true, "content": []interface{}{map[string]interface{}{"type": "text", "text": "memory not found: " + current}}})),
+		// A failed call recorded with the server's error as a plain string (a Codex rollout).
+		retrievalEvent("n8", "2026-12-10T00:00:00Z", "s11", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", "memory not found: "+current),
+		// A call the producer reported as failed.
+		failedCall,
 		// A gateway's copy of a result the endpoint also records.
 		retrievalEvent("n2", "2026-12-10T00:00:00Z", "s5", invoked, asymptoteobserve.CollectionMethodGateway, "beacon", "get_memory", "", current),
 		// Another memory whose ID starts with this one's.
