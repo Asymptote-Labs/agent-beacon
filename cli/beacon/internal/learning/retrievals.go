@@ -1,6 +1,7 @@
 package learning
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -120,6 +121,17 @@ func resultNamesMemory(event asymptoteobserve.Event, want map[string]bool) bool 
 		return false
 	}
 	result := event.GenAI.Tool.Call.Result
+	// Some runtimes keep the result as the JSON text they received (a Codex rollout stores a
+	// string), so a result that is JSON is read as what it encodes: a CallToolResult object or a
+	// list of content blocks.
+	if text, ok := result.(string); ok {
+		if trimmed := strings.TrimSpace(text); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			var decoded interface{}
+			if json.Unmarshal([]byte(trimmed), &decoded) == nil {
+				result = decoded
+			}
+		}
+	}
 	if object, ok := result.(map[string]interface{}); ok {
 		// MCP's structured error flag: the call failed, whatever its text names.
 		if isError, _ := object["isError"].(bool); isError {
@@ -127,22 +139,23 @@ func resultNamesMemory(event asymptoteobserve.Event, want map[string]bool) bool 
 		}
 	}
 	text := asymptoteobserve.ToolResultPlainText(result)
-	// A runtime that records a failed call's result as plain text (a Codex rollout) keeps the
-	// server's error, which names the ID it could not find.
-	if strings.HasPrefix(text, "memory not found:") {
-		return false
-	}
 	for id := range want {
-		if containsWholeID(text, id) {
+		if containsRetrievedID(text, id) {
 			return true
 		}
 	}
 	return false
 }
 
-// containsWholeID reports whether id occurs in text with no ID character on either side, so
-// memory_ab is not found inside memory_abc.
-func containsWholeID(text, id string) bool {
+// memoryNotFound is how the memory tools' error names an ID they could not return (an earlier
+// version, a retired memory, another project's); a runtime may keep it as plain text, wrapped in
+// its own message, rather than flag the call as failed.
+const memoryNotFound = "memory not found: "
+
+// containsRetrievedID reports whether id occurs in text as a whole ID, with no ID character on
+// either side (memory_ab is not found inside memory_abc), and not as the subject of the memory
+// tools' not-found error.
+func containsRetrievedID(text, id string) bool {
 	for start := 0; ; {
 		i := strings.Index(text[start:], id)
 		if i < 0 {
@@ -150,7 +163,7 @@ func containsWholeID(text, id string) bool {
 		}
 		i += start
 		end := i + len(id)
-		if (i == 0 || !idByte(text[i-1])) && (end == len(text) || !idByte(text[end])) {
+		if (i == 0 || !idByte(text[i-1])) && (end == len(text) || !idByte(text[end])) && !strings.HasSuffix(text[:i], memoryNotFound) {
 			return true
 		}
 		start = i + 1

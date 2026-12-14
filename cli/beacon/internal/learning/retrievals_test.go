@@ -58,6 +58,8 @@ func TestCountMemoryRetrievals(t *testing.T) {
 			[]interface{}{map[string]interface{}{"type": "text", "text": `{"context":[{"id":"` + current + `"}],"returned":1}`}}),
 		// An earlier version of the memory, read before it was edited.
 		retrievalEvent("e4", "2026-11-20T09:00:00Z", "s3", invoked, hook, "beacon", "get_memory", "", previous),
+		// A successful result kept as JSON text counts like the object.
+		retrievalEvent("e6", "2026-11-22T09:00:00Z", "s17", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory_context", "", `{"ids":["`+current+`"],"context":[]}`),
 		// A record without a session counts as its own.
 		retrievalEvent("e5", "2026-11-21T09:00:00Z", "", invoked, hook, "beacon", "get_memory", "", current),
 
@@ -67,6 +69,12 @@ func TestCountMemoryRetrievals(t *testing.T) {
 			got(map[string]interface{}{"isError": true, "content": []interface{}{map[string]interface{}{"type": "text", "text": "memory not found: " + current}}})),
 		// A failed call recorded with the server's error as a plain string (a Codex rollout).
 		retrievalEvent("n8", "2026-12-10T00:00:00Z", "s11", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", "memory not found: "+current),
+		// The same error kept as JSON text: string-encoded content blocks, a string-encoded
+		// CallToolResult without and with its error flag, and wrapped in the runtime's own words.
+		retrievalEvent("n10", "2026-12-10T00:00:00Z", "s13", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", `[{"type":"text","text":"memory not found: `+current+`"}]`),
+		retrievalEvent("n11", "2026-12-10T00:00:00Z", "s14", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", `{"content":[{"type":"text","text":"memory not found: `+current+`"}]}`),
+		retrievalEvent("n12", "2026-12-10T00:00:00Z", "s15", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", `{"isError":true,"content":[{"type":"text","text":"`+current+`"}]}`),
+		retrievalEvent("n13", "2026-12-10T00:00:00Z", "s16", invoked, asymptoteobserve.CollectionMethodPoll, "beacon", "get_memory", "", "tool call failed: memory not found: "+current),
 		// A call the producer reported as failed.
 		failedCall,
 		// A gateway's copy of a result the endpoint also records.
@@ -85,7 +93,7 @@ func TestCountMemoryRetrievals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := MemoryRetrieval{Sessions: 4, LastRetrievedAt: "2026-12-03T08:00:00Z"}
+	want := MemoryRetrieval{Sessions: 5, LastRetrievedAt: "2026-12-03T08:00:00Z"}
 	if retrieval != want {
 		t.Fatalf("retrieval = %#v, want %#v", retrieval, want)
 	}
@@ -95,7 +103,7 @@ func TestCountMemoryRetrievals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (MemoryRetrieval{Sessions: 3, LastRetrievedAt: "2026-12-03T08:00:00Z"}); retrieval != want {
+	if want := (MemoryRetrieval{Sessions: 4, LastRetrievedAt: "2026-12-03T08:00:00Z"}); retrieval != want {
 		t.Fatalf("current only: retrieval = %#v, want %#v", retrieval, want)
 	}
 }
@@ -119,7 +127,7 @@ func TestCountMemoryRetrievalsNoneAndErrors(t *testing.T) {
 	}
 }
 
-func TestContainsWholeID(t *testing.T) {
+func TestContainsRetrievedID(t *testing.T) {
 	for _, tc := range []struct {
 		text string
 		want bool
@@ -131,9 +139,12 @@ func TestContainsWholeID(t *testing.T) {
 		{"memory_abc memory_ab", true},
 		{"memory_ab-2", false},
 		{"", false},
+		{"memory not found: memory_ab", false},
+		{"Error: memory not found: memory_ab", false},
+		{"memory not found: memory_xy; returned memory_ab", true},
 	} {
-		if got := containsWholeID(tc.text, "memory_ab"); got != tc.want {
-			t.Errorf("containsWholeID(%q) = %v, want %v", tc.text, got, tc.want)
+		if got := containsRetrievedID(tc.text, "memory_ab"); got != tc.want {
+			t.Errorf("containsRetrievedID(%q) = %v, want %v", tc.text, got, tc.want)
 		}
 	}
 }
