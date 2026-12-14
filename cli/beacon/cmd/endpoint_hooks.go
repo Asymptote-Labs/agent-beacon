@@ -123,6 +123,11 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 	if !ok {
 		return err
 	}
+	if target.Name == "codex" && writesManagedCodexHooks(cfg) {
+		if managed, err := installCodexHooksForSystem(report, cfg); managed || err != nil {
+			return err
+		}
+	}
 	status, err := target.Install(hookTargetOptions(cfg))
 	if err != nil {
 		return err
@@ -336,6 +341,13 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 	target, ok, err := lookupHookTarget(name)
 	if !ok {
 		return err
+	}
+	if target.Name == "codex" && writesManagedCodexHooks(cfg) {
+		status, err := endpointhooks.UninstallCodexManaged()
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	}
 	status, err := target.Uninstall(hookTargetOptions(cfg))
 	if err != nil {

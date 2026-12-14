@@ -142,6 +142,10 @@ fi
 # 1 turns the scheduled session sync on and 0 turns it off; empty keeps what the endpoint already
 # has, so a package upgrade never changes it.
 BEACON_SESSION_SYNC="${BEACON_SESSION_SYNC:-}"
+# managed (the default) or user: where the install writes Beacon's Codex hooks, in Codex's system
+# hooks file or in each person's ~/.codex/hooks.json. Empty keeps what the endpoint already has.
+BEACON_CODEX_HOOKS="${BEACON_CODEX_HOOKS:-}"
+BEACON_CODEX_HOOKS="$(printf '%s' "$BEACON_CODEX_HOOKS" | tr -d '[:space:]')"
 
 # Install-setting booleans are case-insensitive, like BEACON_LOG_ACCESS above and the Windows
 # package's PowerShell comparisons.
@@ -179,6 +183,7 @@ fi
 [ -n "$BEACON_LOG_ACCESS" ] && set -- "$@" --log-access "$BEACON_LOG_ACCESS"
 [ -n "$BEACON_LOG_READERS" ] && set -- "$@" --log-readers "$BEACON_LOG_READERS"
 [ -n "$BEACON_DASHBOARD" ] && set -- "$@" --dashboard "$BEACON_DASHBOARD"
+[ -n "$BEACON_CODEX_HOOKS" ] && set -- "$@" --codex-hooks "$BEACON_CODEX_HOOKS"
 if beacon_setting_is_true "$BEACON_SESSION_SYNC"; then
   set -- "$@" --session-sync
 elif beacon_setting_is_false "$BEACON_SESSION_SYNC"; then
