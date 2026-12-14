@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -506,11 +507,11 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	if retrieval := reviewed.Retrieval; retrieval != nil {
 		switch retrieval.Sessions {
 		case 0:
-			fmt.Fprintln(cmd.OutOrStdout(), "Retrieved in no sessions")
+			fmt.Fprintln(cmd.OutOrStdout(), "Retrieved through MCP in no sessions")
 		case 1:
-			fmt.Fprintf(cmd.OutOrStdout(), "Retrieved in 1 session, last %s\n", retrieval.LastRetrievedAt)
+			fmt.Fprintf(cmd.OutOrStdout(), "Retrieved through MCP in 1 session, last %s\n", retrieval.LastRetrievedAt)
 		default:
-			fmt.Fprintf(cmd.OutOrStdout(), "Retrieved in %d sessions, last %s\n", retrieval.Sessions, retrieval.LastRetrievedAt)
+			fmt.Fprintf(cmd.OutOrStdout(), "Retrieved through MCP in %d sessions, last %s\n", retrieval.Sessions, retrieval.LastRetrievedAt)
 		}
 	}
 	fmt.Fprintln(cmd.OutOrStdout())
@@ -539,19 +540,47 @@ func memoryRetrieval(cmd *cobra.Command, memory asymptoteobserve.LearningMemoryV
 			ids = append(ids, version.ID)
 		}
 	}
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	retrieval, err := learning.CountMemoryRetrievals(ids, func(fn func(asymptoteobserve.Event) error) error {
-		_, err := dashboard.StreamEventsWithDiagnostics(ctx, memoryLogPath(), fn)
-		return err
-	})
+	retrieval, err := learning.CountMemoryRetrievals(ids, memoryLinesNaming(memoryLogPath(), ids))
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: retrievals of %s were not counted: %v\n", memory.ID, err)
 		return nil
 	}
 	return &retrieval
+}
+
+// memoryLinesNaming streams the events of the runtime log and its archives whose line contains
+// one of ids, decoded and normalized as the dashboard reads every line (dashboard.StreamReports).
+// Agents run memory show to recall a lesson, so it must not decode a log of hundreds of megabytes:
+// a counted retrieval's result names the ID verbatim, and memory IDs are letters, digits and
+// underscores, which JSON never escapes, so a line without the ID's bytes holds no retrieval of it.
+// A line that does not parse is skipped, as every reader of the log skips it.
+func memoryLinesNaming(logPath string, ids []string) func(func(asymptoteobserve.Event) error) error {
+	needles := make([][]byte, 0, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			needles = append(needles, []byte(id))
+		}
+	}
+	return func(fn func(asymptoteobserve.Event) error) error {
+		return dashboard.EachLogLine(logPath, func(_ string, line []byte) error {
+			named := false
+			for _, needle := range needles {
+				if bytes.Contains(line, needle) {
+					named = true
+					break
+				}
+			}
+			if !named {
+				return nil
+			}
+			var event asymptoteobserve.Event
+			if json.Unmarshal(bytes.TrimSpace(line), &event) != nil {
+				return nil
+			}
+			asymptoteobserve.NormalizeTraceEvent(&event)
+			return fn(event)
+		})
+	}
 }
 
 func runMemoryRetire(cmd *cobra.Command, args []string) error {

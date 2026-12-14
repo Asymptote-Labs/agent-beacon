@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -67,8 +68,30 @@ func TestMemoryShowReportsRetrievals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A line that does not parse, though it names the memory, is skipped as every reader skips it.
+	if _, err := file.WriteString(`{"event":{"action":"mcp.tool_invoked"},"gen_ai":{"tool":{"call":{"result":"memory_aa01"` + "\n"); err != nil {
+		t.Fatal(err)
+	}
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
+	}
+
+	// Reading only the lines that name an ID counts what decoding every line counts.
+	for _, ids := range [][]string{{"memory_aa01"}, {"memory_bb02"}, {"memory_aa01", "memory_bb02"}} {
+		filtered, err := learning.CountMemoryRetrievals(ids, memoryLinesNaming(logPath, ids))
+		if err != nil {
+			t.Fatal(err)
+		}
+		full, err := learning.CountMemoryRetrievals(ids, func(fn func(asymptoteobserve.Event) error) error {
+			_, err := dashboard.StreamEventsWithDiagnostics(t.Context(), logPath, fn)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filtered != full {
+			t.Fatalf("%v: filtered read = %#v, full read = %#v", ids, filtered, full)
+		}
 	}
 
 	show := func(id string, jsonOutput bool) string {
@@ -94,7 +117,7 @@ func TestMemoryShowReportsRetrievals(t *testing.T) {
 	if want := (learning.MemoryRetrieval{Sessions: 2, LastRetrievedAt: "2026-12-04T16:30:00Z"}); shown.Retrieval == nil || *shown.Retrieval != want {
 		t.Fatalf("retrieval = %#v, want %#v", shown.Retrieval, want)
 	}
-	if text := show("memory_aa01", false); !strings.Contains(text, "Retrieved in 2 sessions, last 2026-12-04T16:30:00Z\n") {
+	if text := show("memory_aa01", false); !strings.Contains(text, "Retrieved through MCP in 2 sessions, last 2026-12-04T16:30:00Z\n") {
 		t.Fatalf("text = %q", text)
 	}
 
@@ -103,7 +126,7 @@ func TestMemoryShowReportsRetrievals(t *testing.T) {
 	if out := show("memory_bb02", true); !strings.Contains(out, `"retrieval":{"sessions":0}`) {
 		t.Fatalf("json = %q", out)
 	}
-	if text := show("memory_bb02", false); !strings.Contains(text, "Retrieved in no sessions\n") {
+	if text := show("memory_bb02", false); !strings.Contains(text, "Retrieved through MCP in no sessions\n") {
 		t.Fatalf("text = %q", text)
 	}
 }
