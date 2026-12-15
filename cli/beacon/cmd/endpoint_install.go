@@ -129,6 +129,9 @@ func runEndpointDashboard(cmd *cobra.Command, args []string) error {
 var (
 	endpointLifecycleInstall = lifecycle.Install
 	endpointLifecycleRepair  = lifecycle.Repair
+	// endpointLifecycleUninstall and uninstallPrivileged are seams for the uninstall command's tests.
+	endpointLifecycleUninstall = lifecycle.Uninstall
+	uninstallPrivileged        = lifecycle.HasSystemPrivileges
 )
 
 // endpointInstallOptions builds the lifecycle options shared by `endpoint install` and
@@ -674,7 +677,21 @@ func runEndpointUninstall(cmd *cobra.Command, args []string) error {
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedUninstallActions())
 	}
-	if err := lifecycle.Uninstall(lifecycle.UninstallOptions{UserMode: endpointUserMode(), LogPath: endpointOpts.logPath, KeepLogs: endpointOpts.keepLogs, KeepConfig: endpointOpts.keepConfig}); err != nil {
+	// The system log the per-person hooks write to, read before the uninstall removes config.json.
+	systemLog := ""
+	if !endpointUserMode() && uninstallPrivileged() {
+		systemLog = loadConfigForMode(false, endpointOpts.logPath).LogPath
+	}
+	err := endpointLifecycleUninstall(lifecycle.UninstallOptions{UserMode: endpointUserMode(), LogPath: endpointOpts.logPath, KeepLogs: endpointOpts.keepLogs, KeepConfig: endpointOpts.keepConfig})
+	// Here rather than in lifecycle.Uninstall, which repair runs too: a repair must keep them. Every
+	// system uninstall, --keep-config included, because the Linux package removal runs that and no
+	// install follows; like the managed Codex hooks it removes.
+	if systemLog != "" {
+		if problems := removeSystemHooksFromAccounts(os.Stderr, systemLog); len(problems) > 0 && err == nil {
+			err = fmt.Errorf("endpoint uninstall left %d item(s) behind:\n  %s", len(problems), strings.Join(problems, "\n  "))
+		}
+	}
+	if err != nil {
 		return err
 	}
 	// Here rather than in lifecycle.Uninstall, which repair runs too: repairing must keep enforcement.

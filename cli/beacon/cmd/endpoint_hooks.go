@@ -309,6 +309,9 @@ func printHookInstallNotes(report, notes io.Writer, name string, raw any) {
 }
 
 func runEndpointHooksUninstall(cmd *cobra.Command, args []string) error {
+	if endpointOpts.hooksOnlyLog != "" {
+		return uninstallHooksWritingTo(os.Stdout, endpointOpts.hooksOnlyLog, endpointhooks.Level(endpointOpts.hookLevel))
+	}
 	targets, err := hookTargets()
 	if err != nil {
 		return err

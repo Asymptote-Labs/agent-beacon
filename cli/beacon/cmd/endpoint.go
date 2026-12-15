@@ -65,6 +65,7 @@ var endpointOpts struct {
 	vscodeCaptureContent      bool
 	elasticPackDir            string
 	hookLevel                 string
+	hooksOnlyLog              string
 	codexHooks                string
 	logAccess                 string
 	logReaders                []string
@@ -636,6 +637,8 @@ func init() {
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned hook actions without changing files")
 	endpointHooksUninstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")
 	endpointHooksUninstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned hook actions without changing files")
+	endpointHooksUninstallCmd.Flags().StringVar(&endpointOpts.hooksOnlyLog, onlyLogFlag, "", "Remove, from every hook target, only Beacon hooks that write to this log")
+	_ = endpointHooksUninstallCmd.Flags().MarkHidden(onlyLogFlag)
 	endpointHooksStatusCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print status as JSON")
 	endpointHooksStatusCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Show all supported hook harnesses")
 	endpointUninstallCmd.Flags().BoolVar(&endpointOpts.keepLogs, "keep-logs", false, "Keep runtime logs during uninstall")
