@@ -244,6 +244,41 @@ expect --harness claude,codex,cursor "empty BEACON_ENDPOINT_HARNESSES shadowed m
 expect --splunk-index fleet "empty BEACON_SPLUNK_INDEX shadowed managed preferences"
 rm -f "$MANAGED.plist"
 
+# The OTLP forward from managed preferences, as Jamf would push it: the headers come from a file the
+# CLI refuses unless root owns it and no one else can open it, never from the command line.
+run_install
+for flag in --otlp-forward-endpoint --otlp-forward-protocol --otlp-forward-harness --otlp-forward-header \
+  --otlp-forward-headers-file --otlp-forward-insecure --otlp-forward-insecure-skip-verify \
+  --otlp-forward-ca-file --no-otlp-forward; do
+  has_flag "$flag" && fail "no forward settings passed $flag; the endpoint must keep its forward"
+done
+cat >"$MANAGED.plist" <<'PREFS'
+BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com
+BEACON_OTLP_FORWARD_PROTOCOL=http/protobuf
+BEACON_OTLP_FORWARD_HARNESSES=claude,codex
+BEACON_OTLP_FORWARD_HEADERS_FILE=/Library/Application Support/Beacon/otlp-forward-headers
+BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY=YES
+BEACON_OTLP_FORWARD_CA_FILE=/Library/Application Support/Beacon/backend-ca.pem
+PREFS
+chmod 644 "$MANAGED.plist"
+run_install
+expect --otlp-forward-endpoint https://otel.example.com "managed forward endpoint"
+expect --otlp-forward-protocol http/protobuf "managed forward protocol"
+expect --otlp-forward-harness claude,codex "managed forward harnesses"
+expect --otlp-forward-headers-file "/Library/Application Support/Beacon/otlp-forward-headers" "managed forward headers file"
+expect --otlp-forward-ca-file "/Library/Application Support/Beacon/backend-ca.pem" "managed forward CA file"
+has_flag --otlp-forward-insecure-skip-verify || fail "managed BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY=YES did not pass the flag"
+has_flag --otlp-forward-insecure && fail "managed forward passed --otlp-forward-insecure"
+run_install BEACON_OTLP_FORWARD=0
+has_flag --no-otlp-forward || fail "BEACON_OTLP_FORWARD=0 did not pass --no-otlp-forward"
+has_flag --otlp-forward-endpoint && fail "BEACON_OTLP_FORWARD=0 still passed --otlp-forward-endpoint"
+grep -q "BEACON_OTLP_FORWARD is off" "$TMP_DIR/out" || fail "BEACON_OTLP_FORWARD=0 over an endpoint: no warning"
+printf 'BEACON_OTLP_FORWARD_HEADERS_FILE=/Library/Application Support/Beacon/otlp-forward-headers\n' >"$MANAGED.plist"
+run_install || fail "forward settings without an endpoint failed the install"
+has_flag --otlp-forward-headers-file && fail "a headers file without an endpoint passed --otlp-forward-headers-file"
+grep -q "BEACON_OTLP_FORWARD_ENDPOINT is not set" "$TMP_DIR/out" || fail "forward settings without an endpoint: no warning"
+rm -f "$MANAGED.plist"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2
   exit 1

@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -562,6 +563,68 @@ func TestOTLPForwardOptions(t *testing.T) {
 	got, err = otlpForwardOptions()
 	if err != nil || got == nil || got.Enabled || got.Endpoint != "" {
 		t.Fatalf("--no-otlp-forward = %#v, %v; want an empty forward that removes it", got, err)
+	}
+}
+
+// A package install takes the forward's headers from a file, so a value may hold commas (the
+// VictoriaLogs stream fields header does) and none reaches a command line; the file is refused
+// unless only its owner can open it, and an error never quotes a value.
+func TestOTLPForwardHeadersFile(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+
+	path := filepath.Join(t.TempDir(), "otlp-forward-headers")
+	content := "\ufeff# Managed by Salt\r\n" +
+		"x-tenant=devtools\r\n" +
+		"\r\n" +
+		"  VL-Stream-Fields = service.name,host.name  \r\n" +
+		"authorization=Bearer a=b\n" +
+		"x-overridden=from-file"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardHeadersFile = path
+	if _, err := otlpForwardOptions(); err == nil || !strings.Contains(err.Error(), "--otlp-forward-endpoint is required") {
+		t.Fatalf("a headers file without an endpoint = %v, want the endpoint required", err)
+	}
+
+	endpointOpts.otlpForwardEndpoint = "https://otel.backend.example"
+	endpointOpts.otlpForwardHeaders = []string{"x-overridden=from-flag"}
+	got, err := otlpForwardOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"x-tenant":         "devtools",
+		"VL-Stream-Fields": "service.name,host.name",
+		"authorization":    "Bearer a=b",
+		"x-overridden":     "from-flag",
+	}
+	if !reflect.DeepEqual(got.Headers, want) {
+		t.Fatalf("headers = %#v, want %#v", got.Headers, want)
+	}
+
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := otlpForwardOptions(); err == nil || !strings.Contains(err.Error(), "open to other accounts") {
+		t.Fatalf("a world-readable headers file = %v, want it refused", err)
+	}
+
+	if err := os.WriteFile(path, []byte("x-tenant=devtools\nsecret-value-without-a-name\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = otlpForwardOptions()
+	if err == nil || !strings.Contains(err.Error(), "line 2 must be name=value") {
+		t.Fatalf("a line without = = %v, want it refused by line number", err)
+	}
+	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "devtools") {
+		t.Fatalf("the error quotes the file: %v", err)
 	}
 }
 

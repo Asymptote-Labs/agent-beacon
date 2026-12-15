@@ -14,6 +14,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/cowork"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/openclaw"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/vscode"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -87,6 +88,7 @@ var endpointOpts struct {
 	otlpForwardEndpoint       string
 	otlpForwardProtocol       string
 	otlpForwardHeaders        []string
+	otlpForwardHeadersFile    string
 	otlpForwardHarnesses      string
 	otlpForwardInsecure       bool
 	otlpForwardSkipVerify     bool
@@ -841,6 +843,7 @@ func registerOTLPForwardFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardProtocol, "otlp-forward-protocol", endpointconfig.OTLPForwardProtocolGRPC, "OTLP forward protocol: grpc or http/protobuf")
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardHarnesses, "otlp-forward-harness", "", "Runtimes whose OTLP the forward carries, comma-separated (default claude,codex); other sources, such as the browser extension, stay local")
 	cmd.Flags().StringArrayVar(&endpointOpts.otlpForwardHeaders, "otlp-forward-header", nil, "Header sent with every OTLP forward export, as name=value (repeatable)")
+	cmd.Flags().StringVar(&endpointOpts.otlpForwardHeadersFile, "otlp-forward-headers-file", "", "File of headers sent with every OTLP forward export, one name=value per line; it must be owned by the account running the command and open to no other account (--otlp-forward-header wins for a name in both)")
 	cmd.Flags().BoolVar(&endpointOpts.otlpForwardInsecure, "otlp-forward-insecure", false, "Send the OTLP forward without TLS (gRPC plaintext)")
 	cmd.Flags().BoolVar(&endpointOpts.otlpForwardSkipVerify, "otlp-forward-insecure-skip-verify", false, "Skip TLS certificate verification for the OTLP forward")
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardCAFile, "otlp-forward-ca-file", "", "Optional CA certificate path for OTLP forward TLS verification")
@@ -858,6 +861,7 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 	}
 	if endpointOpts.otlpForwardEndpoint == "" &&
 		len(endpointOpts.otlpForwardHeaders) == 0 &&
+		endpointOpts.otlpForwardHeadersFile == "" &&
 		endpointOpts.otlpForwardHarnesses == "" &&
 		(endpointOpts.otlpForwardProtocol == "" || endpointOpts.otlpForwardProtocol == endpointconfig.OTLPForwardProtocolGRPC) &&
 		!endpointOpts.otlpForwardInsecure &&
@@ -869,6 +873,15 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 		return nil, fmt.Errorf("--otlp-forward-endpoint is required with the other --otlp-forward flags")
 	}
 	headers := map[string]string{}
+	if endpointOpts.otlpForwardHeadersFile != "" {
+		fromFile, err := readOTLPForwardHeadersFile(endpointOpts.otlpForwardHeadersFile)
+		if err != nil {
+			return nil, err
+		}
+		for name, value := range fromFile {
+			headers[name] = value
+		}
+	}
 	for _, header := range endpointOpts.otlpForwardHeaders {
 		name, value, ok := strings.Cut(header, "=")
 		name = strings.TrimSpace(name)
@@ -893,6 +906,37 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 		InsecureSkipVerify: endpointOpts.otlpForwardSkipVerify,
 		CAFile:             endpointOpts.otlpForwardCAFile,
 	}, nil
+}
+
+// maxOTLPForwardHeadersFile bounds --otlp-forward-headers-file: a few headers, never a large file.
+const maxOTLPForwardHeadersFile = 64 << 10
+
+// readOTLPForwardHeadersFile reads --otlp-forward-headers-file: one name=value per line, split at
+// the first =, so a value may hold commas, = and spaces; blank lines and lines starting with # are
+// skipped, and the name and value are trimmed of surrounding blanks (a Windows line ending and a
+// leading byte order mark included). It is how a package install takes the forward's headers from a
+// file a configuration manager writes without putting the values on a command line other accounts
+// can read, so the file is refused unless only its owner, the account running the install, can open
+// it (sysacl.ReadPrivateFile). Errors name the file and line, never a value.
+func readOTLPForwardHeadersFile(path string) (map[string]string, error) {
+	data, err := sysacl.ReadPrivateFile(path, maxOTLPForwardHeadersFile)
+	if err != nil {
+		return nil, fmt.Errorf("--otlp-forward-headers-file: %w", err)
+	}
+	headers := map[string]string{}
+	for i, line := range strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, value, ok := strings.Cut(line, "=")
+		name = strings.TrimSpace(name)
+		if !ok || name == "" || strings.ContainsAny(name, " \t") {
+			return nil, fmt.Errorf("--otlp-forward-headers-file: %s line %d must be name=value", path, i+1)
+		}
+		headers[name] = strings.TrimSpace(value)
+	}
+	return headers, nil
 }
 
 // otlpForwardHarnesses turns --otlp-forward-harness into canonical harness names; empty keeps the

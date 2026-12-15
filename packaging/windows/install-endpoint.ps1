@@ -43,7 +43,7 @@ function Get-EnvOrDefault {
 # tests point elsewhere.
 $policyKey = Get-EnvOrDefault 'BEACON_POLICY_KEY' 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
 $realPolicyKey = 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
-$policyTokenRejected = @{ Splunk = $false; Falcon = $false }
+$policyTokenRejected = @{ Splunk = $false; Falcon = $false; OtlpForward = $false }
 
 # Test-BeaconPolicy reports whether the policy key sets a value, even an empty one.
 function Test-BeaconPolicy {
@@ -135,6 +135,39 @@ function Get-BeaconSetting {
     return $Default
 }
 
+# Get-BeaconMultiSetting reads a setting that is a list of lines, the OTLP forward's headers: one
+# name=value per line, so a value may hold commas. The environment wins, as a newline-separated
+# string; then the policy key, as a REG_MULTI_SZ value (one header per string) or a REG_SZ value of
+# lines. Blank lines and lines starting with # are left out. Header values can be credentials, so a
+# policy value is taken only when the key passes the same ACL check as the HEC tokens; otherwise the
+# whole forward is skipped (the endpoint keeps the one it has) and the log names only the key.
+function Get-BeaconMultiSetting {
+    param([string]$Name)
+    $lines = @()
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if (-not [string]::IsNullOrWhiteSpace($value)) {
+        $lines = @($value -split '\r?\n')
+    } elseif (Test-BeaconPolicy $Name) {
+        $policy = (Get-ItemProperty -LiteralPath $policyKey -Name $Name).$Name
+        $policyLines = @($policy | ForEach-Object { [string]$_ -split '\r?\n' })
+        if (@($policyLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+            if (-not (Test-BeaconPolicyTokenAcl)) {
+                $policyTokenRejected['OtlpForward'] = $true
+                if ([string]::IsNullOrWhiteSpace($script:BeaconPolicyAclError)) {
+                    Write-BeaconPackageLog ("skipped the OTLP forward settings because $Name from policy key $policyKey was rejected; " +
+                        'the key owner or an applicable ACL entry is not trusted')
+                } else {
+                    Write-BeaconPackageLog ("skipped the OTLP forward settings because $Name from policy key $policyKey was rejected; " +
+                        "the ACL could not be checked: $script:BeaconPolicyAclError")
+                }
+                return @()
+            }
+            $lines = $policyLines
+        }
+    }
+    return @($lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+}
+
 # The installed layout, which mirrors /opt/beacon: bin next to scripts, so the collector sits beside
 # the CLI where DiscoverBinary looks for it first.
 $installRoot = Get-EnvOrDefault 'BEACON_INSTALL_ROOT' (Join-Path $env:ProgramFiles 'Beacon')
@@ -165,6 +198,22 @@ $falconSource = Get-BeaconSetting 'BEACON_FALCON_SOURCE' ''
 $falconSourcetype = Get-BeaconSetting 'BEACON_FALCON_SOURCETYPE' ''
 $falconInsecureSkipVerify = Get-BeaconSetting 'BEACON_FALCON_INSECURE_SKIP_VERIFY' '0'
 $falconCaFile = Get-BeaconSetting 'BEACON_FALCON_CA_FILE' ''
+# The OTLP forward, the same settings the Linux and macOS install scripts read.
+# BEACON_OTLP_FORWARD_ENDPOINT sets it, and every install then sets it again from these settings
+# alone, since --otlp-forward-endpoint replaces the whole forward. BEACON_OTLP_FORWARD=0 removes it.
+# With neither, nothing is passed and the endpoint keeps the forward it already has, headers
+# included, so an upgrade never changes it. Headers come from BEACON_OTLP_FORWARD_HEADERS (Windows
+# only, see Get-BeaconMultiSetting) or BEACON_OTLP_FORWARD_HEADERS_FILE, a file of name=value lines
+# the CLI refuses unless only SYSTEM, Administrators and its owner can open it.
+$otlpForward = (Get-BeaconSetting 'BEACON_OTLP_FORWARD' '').Trim()
+$otlpForwardEndpoint = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_ENDPOINT' '').Trim()
+$otlpForwardProtocol = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_PROTOCOL' '').Trim()
+$otlpForwardHarnesses = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_HARNESSES' '') -replace '\s', ''
+$otlpForwardHeaders = @(Get-BeaconMultiSetting 'BEACON_OTLP_FORWARD_HEADERS')
+$otlpForwardHeadersFile = Get-BeaconSetting 'BEACON_OTLP_FORWARD_HEADERS_FILE' ''
+$otlpForwardInsecure = Get-BeaconSetting 'BEACON_OTLP_FORWARD_INSECURE' '0'
+$otlpForwardInsecureSkipVerify = Get-BeaconSetting 'BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY' '0'
+$otlpForwardCaFile = Get-BeaconSetting 'BEACON_OTLP_FORWARD_CA_FILE' ''
 # shared or restricted; empty keeps whatever the endpoint already has, so an upgrade never changes
 # the mode. Restricted makes the SYSTEM collector the only writer of the runtime log: hooks send their
 # events to it over a local named pipe, and only SYSTEM, Administrators and the beacon-log group can
@@ -275,6 +324,28 @@ if (-not $policyTokenRejected['Falcon']) {
     if (-not [string]::IsNullOrWhiteSpace($falconSourcetype)) { $installArgs += @('--falcon-sourcetype', $falconSourcetype) }
     if ($falconInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--falcon-insecure-skip-verify' }
     if (-not [string]::IsNullOrWhiteSpace($falconCaFile)) { $installArgs += @('--falcon-ca-file', $falconCaFile) }
+}
+if ($policyTokenRejected['OtlpForward']) {
+    # Logged by Get-BeaconMultiSetting; the endpoint keeps the forward it has.
+} elseif ($otlpForward -in @('0', 'false', 'no')) {
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint)) {
+        Write-BeaconPackageLog 'beacon: BEACON_OTLP_FORWARD is off, so the OTLP forward is removed and BEACON_OTLP_FORWARD_ENDPOINT is ignored'
+    }
+    $installArgs += '--no-otlp-forward'
+} elseif (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint)) {
+    $installArgs += @('--otlp-forward-endpoint', $otlpForwardEndpoint)
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardProtocol)) { $installArgs += @('--otlp-forward-protocol', $otlpForwardProtocol) }
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardHarnesses)) { $installArgs += @('--otlp-forward-harness', $otlpForwardHarnesses) }
+    foreach ($header in $otlpForwardHeaders) { $installArgs += @('--otlp-forward-header', $header) }
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardHeadersFile)) { $installArgs += @('--otlp-forward-headers-file', $otlpForwardHeadersFile) }
+    if ($otlpForwardInsecure -in @('1', 'true', 'yes')) { $installArgs += '--otlp-forward-insecure' }
+    if ($otlpForwardInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--otlp-forward-insecure-skip-verify' }
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardCaFile)) { $installArgs += @('--otlp-forward-ca-file', $otlpForwardCaFile) }
+} elseif ($otlpForwardHeaders.Count -gt 0 -or
+    -not [string]::IsNullOrWhiteSpace("$otlpForwardProtocol$otlpForwardHarnesses$otlpForwardHeadersFile$otlpForwardCaFile") -or
+    $otlpForwardInsecure -in @('1', 'true', 'yes') -or $otlpForwardInsecureSkipVerify -in @('1', 'true', 'yes')) {
+    # A partial forward would fail the whole install; keeping the forward the endpoint has does not.
+    Write-BeaconPackageLog 'beacon: ignoring the BEACON_OTLP_FORWARD_* settings: BEACON_OTLP_FORWARD_ENDPOINT is not set, so the endpoint keeps the OTLP forward it has'
 }
 if ($sessionSync -in @('1', 'true', 'yes')) { $installArgs += '--session-sync' }
 elseif ($sessionSync -in @('0', 'false', 'no')) { $installArgs += '--no-session-sync' }

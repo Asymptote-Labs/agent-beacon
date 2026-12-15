@@ -194,6 +194,51 @@ if [ -n "$BEACON_FALCON_CA_FILE" ]; then
   set -- "$@" --falcon-ca-file "$BEACON_FALCON_CA_FILE"
 fi
 
+# The OTLP forward: a second OTLP backend the collector sends Claude Code and Codex OTLP on to.
+# BEACON_OTLP_FORWARD_ENDPOINT sets it, and every install then sets it again from these settings
+# alone, since --otlp-forward-endpoint replaces the whole forward. BEACON_OTLP_FORWARD=0 removes it.
+# With neither, nothing is passed and the endpoint keeps the forward it already has, headers
+# included, so an upgrade never changes it. The headers come from BEACON_OTLP_FORWARD_HEADERS_FILE, a
+# file of name=value lines (values may hold commas) that the CLI refuses unless root owns it and no
+# one else can open it, so no header value is ever on this command line. The same settings as the
+# Linux package.
+beacon_forward_endpoint="$(printf '%s' "${BEACON_OTLP_FORWARD_ENDPOINT:-}" | tr -d '[:space:]')"
+beacon_forward_protocol="$(printf '%s' "${BEACON_OTLP_FORWARD_PROTOCOL:-}" | tr -d '[:space:]')"
+beacon_forward_harnesses="$(printf '%s' "${BEACON_OTLP_FORWARD_HARNESSES:-}" | tr -d '[:space:]')"
+beacon_forward_headers_file="${BEACON_OTLP_FORWARD_HEADERS_FILE:-}"
+beacon_forward_ca_file="${BEACON_OTLP_FORWARD_CA_FILE:-}"
+if beacon_setting_is_false "${BEACON_OTLP_FORWARD:-}"; then
+  if [ -n "$beacon_forward_endpoint" ]; then
+    echo "beacon: BEACON_OTLP_FORWARD is off, so the OTLP forward is removed and BEACON_OTLP_FORWARD_ENDPOINT is ignored" >&2
+  fi
+  set -- "$@" --no-otlp-forward
+elif [ -n "$beacon_forward_endpoint" ]; then
+  set -- "$@" --otlp-forward-endpoint "$beacon_forward_endpoint"
+  if [ -n "$beacon_forward_protocol" ]; then
+    set -- "$@" --otlp-forward-protocol "$beacon_forward_protocol"
+  fi
+  if [ -n "$beacon_forward_harnesses" ]; then
+    set -- "$@" --otlp-forward-harness "$beacon_forward_harnesses"
+  fi
+  if [ -n "$beacon_forward_headers_file" ]; then
+    set -- "$@" --otlp-forward-headers-file "$beacon_forward_headers_file"
+  fi
+  if beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE:-}"; then
+    set -- "$@" --otlp-forward-insecure
+  fi
+  if beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY:-}"; then
+    set -- "$@" --otlp-forward-insecure-skip-verify
+  fi
+  if [ -n "$beacon_forward_ca_file" ]; then
+    set -- "$@" --otlp-forward-ca-file "$beacon_forward_ca_file"
+  fi
+elif [ -n "$beacon_forward_protocol$beacon_forward_harnesses$beacon_forward_headers_file$beacon_forward_ca_file" ] ||
+  beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE:-}" ||
+  beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY:-}"; then
+  # A partial forward would fail the whole install; keeping the forward the endpoint has does not.
+  echo "beacon: ignoring the BEACON_OTLP_FORWARD_* settings: BEACON_OTLP_FORWARD_ENDPOINT is not set, so the endpoint keeps the OTLP forward it has" >&2
+fi
+
 if beacon_setting_is_true "$BEACON_NO_START"; then
   set -- "$@" --no-start
 fi
