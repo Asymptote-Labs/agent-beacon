@@ -13,6 +13,56 @@ func TestLoopsReportsEvidenceForThreeFailedAttempts(t *testing.T) {
 {"timestamp":"2026-12-15T10:02:00Z","event":{"id":"attempt-b","action":"command.executed"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
 {"timestamp":"2026-12-15T10:04:00Z","event":{"id":"attempt-c","action":"command.executed"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
 `
+	findings := readLoopFindings(t, log)
+	if len(findings) != 1 {
+		t.Fatalf("want one retry loop, got %+v", findings)
+	}
+	want := []string{"attempt-a", "attempt-b", "attempt-c"}
+	got := findings[0].EventIDs
+	slices.Sort(got)
+	if findings[0].Count != 3 || !slices.Equal(got, want) {
+		t.Fatalf("want three attempts with evidence %v, got count %d and evidence %v", want, findings[0].Count, got)
+	}
+}
+
+func TestLoopsRejectsNearMisses(t *testing.T) {
+	const (
+		first          = `{"timestamp":"2026-12-15T10:00:00Z","event":{"id":"hook-a","action":"command.executed"},"gen_ai":{"tool":{"call":{"id":"toolu_a"}}},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}` + "\n"
+		copyOfFirst    = `{"timestamp":"2026-12-15T10:00:01Z","event":{"id":"poll-a","action":"command.executed"},"gen_ai":{"tool":{"call":{"id":"toolu_a"}}},"harness":{"name":"claude_code","collection_method":"poll"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}` + "\n"
+		second         = `{"timestamp":"2026-12-15T10:02:00Z","event":{"id":"hook-b","action":"command.executed"},"gen_ai":{"tool":{"call":{"id":"toolu_b"}}},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}` + "\n"
+		third          = `{"timestamp":"2026-12-15T10:04:00Z","event":{"id":"hook-c","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}` + "\n"
+		passed         = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"passed","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":0}}` + "\n"
+		otherDirectory = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"elsewhere","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/other"},"command":{"command":"go test ./...","exit_code":1}}` + "\n"
+		unknownExit    = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"unknown","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./..."}}` + "\n"
+	)
+	for _, tc := range []struct{ name, log string }{
+		{"two attempts reported by three rows", first + copyOfFirst + second},
+		{"passing attempt written late", first + second + third + passed},
+		{"third attempt in another directory", first + second + otherDirectory},
+		{"third attempt with unknown exit", first + second + unknownExit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readLoopFindings(t, tc.log); len(got) != 0 {
+				t.Fatalf("want no loop, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestLoopsRejectsMissingExplicitLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.jsonl")
+	if out, err := runBeaconCLI(t, "loops", "--json", "--log-path", path); err == nil {
+		t.Fatalf("a missing explicitly requested log must not look like a successful scan: %s", out)
+	}
+}
+
+type loopFindingJSON struct {
+	Count    int      `json:"count"`
+	EventIDs []string `json:"event_ids"`
+}
+
+func readLoopFindings(t *testing.T, log string) []loopFindingJSON {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
 		t.Fatal(err)
@@ -21,20 +71,9 @@ func TestLoopsReportsEvidenceForThreeFailedAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("beacon loops: %v\n%s", err, out)
 	}
-	var findings []struct {
-		Count    int      `json:"count"`
-		EventIDs []string `json:"event_ids"`
-	}
+	var findings []loopFindingJSON
 	if err := json.Unmarshal([]byte(out), &findings); err != nil {
 		t.Fatalf("decode findings: %v\n%s", err, out)
 	}
-	if len(findings) != 1 {
-		t.Fatalf("want one retry loop, got %d\n%s", len(findings), out)
-	}
-	want := []string{"attempt-a", "attempt-b", "attempt-c"}
-	got := findings[0].EventIDs
-	slices.Sort(got)
-	if findings[0].Count != 3 || !slices.Equal(got, want) {
-		t.Fatalf("want three attempts with evidence %v, got count %d and evidence %v", want, findings[0].Count, got)
-	}
+	return findings
 }
