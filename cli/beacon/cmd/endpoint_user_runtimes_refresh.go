@@ -30,7 +30,9 @@ type userRuntimesRefresh struct {
 	RanAt     time.Time `json:"ran_at"`
 	Selection string    `json:"selection"`
 	// SkippedReason says why nobody was refreshed: "off" (user_hooks), "no_active_console_user",
-	// or "not_recorded" for a user-mode endpoint installed before the setting existed.
+	// "not_recorded" for a user-mode endpoint installed before the setting existed,
+	// "config_unreadable" when the endpoint's config could not be loaded, or "user_hooks_invalid"
+	// for a recorded value that does not parse.
 	SkippedReason string                    `json:"skipped_reason,omitempty"`
 	Users         []userRuntimesRefreshUser `json:"users,omitempty"`
 }
@@ -59,6 +61,17 @@ var scheduledUserRuntimesRefresh = func(cfg endpointconfig.Config, notes io.Writ
 	refreshUserRuntimes(cfg, notes, now)
 }
 
+// userRuntimesConfigLoaded reports whether the job's config is the endpoint's own rather than the
+// default that loading falls back to: the job's --config file (which it refuses to run without) or
+// a config.json that loads. A seam for tests.
+var userRuntimesConfigLoaded = func(userMode bool) bool {
+	if endpointOpts.inventoryHeartbeatConfig != "" {
+		return true
+	}
+	_, err := endpointconfig.Load(userMode)
+	return err == nil
+}
+
 // userRuntimesRefreshPath is the refresh's record, beside the other scheduled state. A seam for
 // tests, which must not create the system base directory.
 var userRuntimesRefreshPath = func(userMode bool) string {
@@ -84,7 +97,16 @@ func refreshUserRuntimes(cfg endpointconfig.Config, notes io.Writer, now time.Ti
 	defer release()
 
 	record := userRuntimesRefresh{RanAt: now.UTC(), Selection: cfg.UserHooksSelection()}
+	_, invalid := endpointconfig.ParseUserHooks(cfg.UserHooks)
 	switch {
+	case !userRuntimesConfigLoaded(cfg.UserMode):
+		// Without the endpoint's config there is no user_hooks to honor, and its default (auto)
+		// must never stand in for an administrator's off or list.
+		record.Selection = ""
+		record.SkippedReason = "config_unreadable"
+	case invalid != nil:
+		record.Selection = cfg.UserHooks
+		record.SkippedReason = "user_hooks_invalid"
 	case cfg.UserMode && strings.TrimSpace(cfg.UserHooks) == "":
 		// A user-mode endpoint installed before user_hooks existed never said which runtimes it
 		// wants; its next install or repair records its --harness choice.
@@ -235,6 +257,10 @@ func userRuntimesRefreshStatusLine(record userRuntimesRefresh, ok bool) string {
 		return fmt.Sprintf("People's runtimes refreshed: skipped %s (run `beacon endpoint repair` to record which runtimes to keep set up)", when)
 	case "no_active_console_user":
 		return fmt.Sprintf("People's runtimes refreshed: %s, nobody signed in", when)
+	case "config_unreadable":
+		return fmt.Sprintf("People's runtimes refreshed: skipped %s (the endpoint config could not be read; run `beacon endpoint doctor`)", when)
+	case "user_hooks_invalid":
+		return fmt.Sprintf("People's runtimes refreshed: skipped %s (user_hooks %q is not valid; set it with `beacon endpoint repair --user-hooks`)", when, record.Selection)
 	}
 	parts := make([]string, 0, len(record.Users))
 	for _, user := range record.Users {

@@ -28,7 +28,9 @@ func withRefreshRecord(t *testing.T) {
 		}
 		return filepath.Join(dir, "system", "user-runtimes-refresh.json")
 	}
-	t.Cleanup(func() { userRuntimesRefreshPath = old })
+	oldLoaded := userRuntimesConfigLoaded
+	userRuntimesConfigLoaded = func(bool) bool { return true }
+	t.Cleanup(func() { userRuntimesRefreshPath, userRuntimesConfigLoaded = old, oldLoaded })
 }
 
 func skipOnWindows(t *testing.T) {
@@ -184,5 +186,50 @@ func TestRefreshUserRuntimesInUserMode(t *testing.T) {
 	third, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now())
 	if !slices.Contains(third.Users[0].SetUp, "cursor") {
 		t.Fatalf("third refresh = %+v, want the removed Cursor hooks set up again", third)
+	}
+}
+
+// Without the endpoint's own config, or with a user_hooks value that does not parse, the refresh
+// sets up nobody: the default it would otherwise read (auto) must never override an
+// administrator's off or list.
+func TestRefreshUserRuntimesSkipsWithoutTheEndpointsSetting(t *testing.T) {
+	skipOnWindows(t)
+	withRefreshRecord(t)
+	oldUsers, oldRun := activeConsoleUsers, runAutoUserConfig
+	t.Cleanup(func() { activeConsoleUsers, runAutoUserConfig = oldUsers, oldRun })
+	activeConsoleUsers = func() ([]consoleUserInfo, error) {
+		return []consoleUserInfo{{Username: "alice", HomeDir: t.TempDir()}}, nil
+	}
+	ran := 0
+	runAutoUserConfig = func(consoleUserInfo, string, nativeConfigOptions, userConfigRun) (autoUserConfigResult, error) {
+		ran++
+		return autoUserConfigResult{}, nil
+	}
+	cfg := endpointconfig.Default(false, filepath.Join(t.TempDir(), "runtime.jsonl"))
+
+	userRuntimesConfigLoaded = func(bool) bool { return false }
+	if record, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now()); record.SkippedReason != "config_unreadable" || ran != 0 {
+		t.Fatalf("record = %+v, %d runs; want it skipped without the endpoint's config", record, ran)
+	}
+	userRuntimesConfigLoaded = func(bool) bool { return true }
+	cfg.UserHooks = "off,claude"
+	if record, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now()); record.SkippedReason != "user_hooks_invalid" || ran != 0 {
+		t.Fatalf("record = %+v, %d runs; want it skipped for a user_hooks that does not parse", record, ran)
+	}
+}
+
+// The refresh judges a native config by the file Beacon writes: once written, it is not written
+// again, whatever discovery reads (a Claude Code managed settings file, when one exists).
+func TestNativeConfigCurrentReadsTheWrittenFile(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	if nativeConfigCurrent("claude") {
+		t.Fatal("Claude Code counted as set up with no settings file")
+	}
+	if _, err := applyNativeRuntimeConfig([]string{"claude"}, nativeConfigOptions{GRPCPort: 4317}); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("claude") {
+		t.Fatal("Claude Code not counted as set up after Beacon wrote its settings")
 	}
 }

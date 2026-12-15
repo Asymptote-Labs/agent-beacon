@@ -386,3 +386,29 @@ func TestEnterpriseBeaconStdoutGoesWhereTheCallerSays(t *testing.T) {
 		t.Fatalf("notes = %q, want the enterprise binary's report", notes.String())
 	}
 }
+
+// A user-mode repair without --harness keeps the list its install recorded; the default (auto) is
+// recorded only when nothing is yet.
+func TestUserHooksOptionKeepsAUserModeRecordOnRepair(t *testing.T) {
+	oldOpts, oldChanged, oldRecorded := endpointOpts, harnessFlagChanged, userHooksRecorded
+	t.Cleanup(func() { endpointOpts, harnessFlagChanged, userHooksRecorded = oldOpts, oldChanged, oldRecorded })
+	endpointOpts.userMode, endpointOpts.systemMode = true, false
+	endpointOpts.userHooks = ""
+	endpointOpts.harnesses = endpointHarnessAuto
+
+	harnessFlagChanged = func() bool { return false }
+	userHooksRecorded = func() bool { return true }
+	if got, err := userHooksOption(); err != nil || got != "" {
+		t.Fatalf("flagless repair = %q, %v; want the recorded list kept", got, err)
+	}
+	userHooksRecorded = func() bool { return false }
+	if got, err := userHooksOption(); err != nil || got != endpointconfig.UserHooksAuto {
+		t.Fatalf("first install = %q, %v; want auto recorded", got, err)
+	}
+	harnessFlagChanged = func() bool { return true }
+	userHooksRecorded = func() bool { return true }
+	endpointOpts.harnesses = "cursor"
+	if got, err := userHooksOption(); err != nil || got != "cursor" {
+		t.Fatalf("repair --harness cursor = %q, %v; want cursor recorded", got, err)
+	}
+}

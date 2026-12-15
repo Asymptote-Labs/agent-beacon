@@ -42,6 +42,11 @@ func userHooksOption() (string, error) {
 		return "", err
 	}
 	if selection == "" && endpointUserMode() {
+		// A repair run without --harness has auto as its default, which must not replace the list
+		// an install recorded; the default is recorded only when nothing is yet.
+		if !harnessFlagChanged() && userHooksRecorded() {
+			return "", nil
+		}
 		derived, err := endpointconfig.ParseUserHooks(endpointOpts.harnesses)
 		if err != nil || derived == "" {
 			return "", nil
@@ -58,6 +63,23 @@ func userHooksOption() (string, error) {
 		return "", fmt.Errorf("--user-hooks: %w", err)
 	}
 	return selection, nil
+}
+
+// harnessFlagChanged reports whether this install or repair was given --harness. A seam for tests;
+// set in init, since the commands themselves reach userHooksOption.
+var harnessFlagChanged func() bool
+
+func init() {
+	harnessFlagChanged = func() bool {
+		return endpointInstallCmd.Flags().Changed("harness") || endpointRepairCmd.Flags().Changed("harness")
+	}
+}
+
+// userHooksRecorded reports whether this user-mode endpoint's config already records user_hooks.
+// A seam for tests.
+var userHooksRecorded = func() bool {
+	cfg, err := endpointconfig.Load(true)
+	return err == nil && strings.TrimSpace(cfg.UserHooks) != ""
 }
 
 // autoUserConfigResult is what the apply-auto child reports back to the root-side repair: what it
@@ -146,9 +168,7 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 	result := autoUserConfigResult{Detected: []string{}, NativeConfigTargets: []string{}, NativeConfigPaths: []string{}, HookTargets: []string{}}
 	discovered := discoverUserHarnesses()
 	countCodexHome(discovered)
-	byName := map[string]harness.Harness{}
 	for _, found := range discovered {
-		byName[found.Name] = found
 		if found.Detected {
 			result.Detected = append(result.Detected, found.Name)
 		}
@@ -160,7 +180,7 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 	}
 
 	for _, target := range native {
-		if run.OnlyMissing && nativeConfigCurrent(byName, target) {
+		if run.OnlyMissing && nativeConfigCurrent(target) {
 			result.Unchanged = append(result.Unchanged, target)
 			continue
 		}
@@ -226,24 +246,6 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 	return result
 }
 
-// countCodexHome counts Codex as detected when this person has a Codex home (CODEX_HOME, else
-// ~/.codex), which Codex creates on first run. Discovery finds Codex only on PATH, and the per-user
-// step misses the many places a person's Codex lives that PATH does not reach here: a version
-// manager's directory, or on Windows the per-user npm directory, which the child running as SYSTEM
-// must not run anyway. Only this step counts the home: the endpoint's own discovery deliberately
-// does not.
-func countCodexHome(discovered []harness.Harness) {
-	for i := range discovered {
-		found := &discovered[i]
-		if found.Name != asymptoteobserve.HarnessCodexCLI || found.Detected || found.ConfigPath == "" {
-			continue
-		}
-		if info, err := os.Stat(filepath.Dir(found.ConfigPath)); err == nil && info.IsDir() {
-			found.Detected = true
-		}
-	}
-}
-
 // userConfigSelection turns a user_hooks setting into the native configs and hook targets one
 // person's run sets up: auto selects from what was discovered in their home, anything else is
 // resolved as `user-config repair-installed --harness` resolves it.
@@ -274,18 +276,13 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 	return targets.native, targets.hooks, nil
 }
 
-// nativeHarnessNames names the discovered harness behind each native OTLP target.
-var nativeHarnessNames = map[string]string{
-	"claude": asymptoteobserve.HarnessClaudeCode,
-	"codex":  asymptoteobserve.HarnessCodexCLI,
-	"gemini": asymptoteobserve.HarnessGeminiCLI,
-}
-
-// nativeConfigCurrent reports whether discovery already found target's telemetry sent to the
-// local collector, so the refresh does not rewrite (and, for Codex, back up) its config again.
-func nativeConfigCurrent(discovered map[string]harness.Harness, target string) bool {
-	found, ok := discovered[nativeHarnessNames[target]]
-	return ok && found.TelemetryStatus == harness.TelemetryEnabled
+// nativeConfigCurrent reports whether the file Beacon writes for target already sends its
+// telemetry to the local collector, so the refresh does not rewrite (and back up) it again. It
+// reads that file rather than discovery's status, which for Claude Code comes from a managed
+// settings file when one exists and so would never change after a write.
+func nativeConfigCurrent(target string) bool {
+	status, ok := harness.WrittenTelemetryStatus(target)
+	return ok && status == harness.TelemetryEnabled
 }
 
 // hookTargetNeedsWrite reports whether a target's hooks are missing or written in a form the
@@ -293,6 +290,24 @@ func nativeConfigCurrent(discovered map[string]harness.Harness, target string) b
 // settings) is left alone: rewriting its hooks would not change it.
 func hookTargetNeedsWrite(status hookTargetResult) bool {
 	return !status.Installed || status.Status == "needs_reinstall"
+}
+
+// countCodexHome counts Codex as detected when this person has a Codex home (CODEX_HOME, else
+// ~/.codex), which Codex creates on first run. Discovery finds Codex only on PATH, and the per-user
+// step misses the many places a person's Codex lives that PATH does not reach here: a version
+// manager's directory, or on Windows the per-user npm directory, which the child running as SYSTEM
+// must not run anyway. Only this step counts the home: the endpoint's own discovery deliberately
+// does not.
+func countCodexHome(discovered []harness.Harness) {
+	for i := range discovered {
+		found := &discovered[i]
+		if found.Name != asymptoteobserve.HarnessCodexCLI || found.Detected || found.ConfigPath == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Dir(found.ConfigPath)); err == nil && info.IsDir() {
+			found.Detected = true
+		}
+	}
 }
 
 // loadUserHookConfig is the config `beacon endpoint hooks install --log-path <log>` uses when a
