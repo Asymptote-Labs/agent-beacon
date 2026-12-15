@@ -173,7 +173,7 @@ function Get-BeaconMultiSetting {
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $line = ([string]$lines[$i]).Trim()
         if (-not $line -or $line.StartsWith('#')) { continue }
-        if ($line -notmatch '^[^=\s]+\s*=') {
+        if ($line -notmatch '^[^=:\s]+\s*=') {
             $policyTokenRejected['OtlpForward'] = $true
             Write-BeaconPackageLog ("skipped the OTLP forward settings because line $($i + 1) of $Name is not name=value; " +
                 'the endpoint keeps the OTLP forward it has')
@@ -189,8 +189,8 @@ function Get-BeaconMultiSetting {
 # with a warning instead of failing the install (and rolling back the MSI). beacon.exe checks again
 # (sysacl.ReadPrivateFile); this is the same rule: a regular file, not a link, owned by SYSTEM or
 # Administrators (the install runs as one of them), whose access list lets no other account read,
-# write or re-permission it, every line blank, a # comment, or name=value. It names lines by number,
-# never by what they hold.
+# write or re-permission it, every line blank, a # comment, or name=value with no blank or colon in
+# the name. It names lines by number, never by what they hold.
 function Get-BeaconHeadersFileProblem {
     param([string]$Path)
     try {
@@ -225,16 +225,25 @@ function Get-BeaconHeadersFileProblem {
                 return 'open to other accounts (give only SYSTEM and Administrators access to it)'
             }
         }
-        $lines = @([System.IO.File]::ReadAllLines($Path))
+        # Decoded as beacon.exe decodes it (otlpForwardHeadersText): UTF-16 by its byte order mark,
+        # which Windows PowerShell 5.1's Out-File and > write, else UTF-8. ReadAllLines would also
+        # take a UTF-32 file beacon.exe cannot read.
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+            $text = [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+        } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+            $text = [System.Text.Encoding]::BigEndianUnicode.GetString($bytes, 2, $bytes.Length - 2)
+        } else {
+            $text = (New-Object System.Text.UTF8Encoding($false)).GetString($bytes).TrimStart([char]0xFEFF)
+        }
+        $lines = @($text -split "`n")
     } catch {
         return 'unreadable'
     }
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        $line = $lines[$i]
-        if ($i -eq 0) { $line = $line.TrimStart([char]0xFEFF) }
-        $line = $line.Trim()
+        $line = $lines[$i].Trim()
         if (-not $line -or $line.StartsWith('#')) { continue }
-        if ($line -notmatch '^[^=\s]+\s*=') { return "not name=value at line $($i + 1)" }
+        if ($line -notmatch '^[^=:\s]+\s*=') { return "not name=value at line $($i + 1)" }
     }
     return ''
 }

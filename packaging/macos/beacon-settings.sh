@@ -75,10 +75,20 @@ beacon_headers_file_problem() {
       return 0
       ;;
   esac
+  # The CLI decodes a UTF-16 file by its byte order mark, which awk cannot, so one is not passed: a
+  # skip with a warning is safe where a file awk misreads as fine would fail the install.
+  case "$(head -c 2 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
+    fffe|feff)
+      printf 'UTF-16 text (save it as UTF-8)'
+      return 0
+      ;;
+  esac
+  # A name has no blanks and no colon: a colon-style header whose token holds = ("x-api-key:abc==")
+  # is refused by the CLI, as it would be by the config.
   _beacon_bad="$(awk 'NR == 1 { sub(/^\357\273\277/, "") }
     { sub(/\r$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
     $0 == "" || /^#/ { next }
-    !/^[^= \t]+[ \t]*=/ { print NR; exit }' "$1" 2>/dev/null)" || {
+    !/^[^=: \t]+[ \t]*=/ { print NR; exit }' "$1" 2>/dev/null)" || {
     printf 'unreadable'
     return 0
   }

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
@@ -2417,5 +2419,61 @@ func TestRepairInstalledEndpointUserConfigReportsNobodyToConfigure(t *testing.T)
 	if !strings.Contains(out.String(), "No logged-in user to configure") ||
 		!strings.Contains(out.String(), diagnostics.ElevatedCommand("beacon endpoint user-config repair-installed --system")) {
 		t.Fatalf("report = %q, want the skip explained with the command to run", out.String())
+	}
+}
+
+// A header name with a colon passes "name=value" but the config refuses it, quoting the name, so a
+// colon-style header whose token holds = ("x-api-key:abc123==") is refused here, by position.
+func TestOTLPForwardHeaderNameWithAColonIsRefused(t *testing.T) {
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
+	endpointOpts.otlpForwardHeaders = []string{"x-api-key:abc123=="}
+	_, err := otlpForwardOptions()
+	if err == nil || !strings.Contains(err.Error(), "number 1 must be name=value") || strings.Contains(err.Error(), "abc123") {
+		t.Fatalf("err = %v, want the header refused by its position without its token", err)
+	}
+
+	testenv.RequirePOSIXFileModes(t)
+	endpointOpts.otlpForwardHeaders = nil
+	endpointOpts.otlpForwardHeadersFile = filepath.Join(t.TempDir(), "headers")
+	if err := os.WriteFile(endpointOpts.otlpForwardHeadersFile, []byte("x-org=1\nx-api-key:abc123==\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = otlpForwardOptions()
+	if err == nil || !strings.Contains(err.Error(), "line 2 must be name=value") || strings.Contains(err.Error(), "abc123") {
+		t.Fatalf("err = %v, want line 2 refused without its token", err)
+	}
+}
+
+// Windows PowerShell 5.1 writes UTF-16 with a byte order mark by default (Out-File, >), and the
+// Windows install script's check decodes it, so the CLI takes it too.
+func TestOTLPForwardHeadersFileInUTF16(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	encode := func(text string, order binary.AppendByteOrder, bom []byte) []byte {
+		out := append([]byte{}, bom...)
+		for _, unit := range utf16.Encode([]rune(text)) {
+			out = order.AppendUint16(out, unit)
+		}
+		return out
+	}
+	text := "x-org=1\r\nAuthorization=Bearer é=\r\n"
+	for name, data := range map[string][]byte{
+		"little endian": encode(text, binary.LittleEndian, []byte{0xff, 0xfe}),
+		"big endian":    encode(text, binary.BigEndian, []byte{0xfe, 0xff}),
+	} {
+		path := filepath.Join(t.TempDir(), "headers")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readOTLPForwardHeadersFile(path)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := map[string]string{"x-org": "1", "Authorization": "Bearer é="}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: headers = %#v, want %#v", name, got, want)
+		}
 	}
 }

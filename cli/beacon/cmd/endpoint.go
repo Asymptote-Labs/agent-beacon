@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/spf13/cobra"
 
@@ -883,7 +886,7 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 	for i, header := range endpointOpts.otlpForwardHeaders {
 		name, value, ok := strings.Cut(header, "=")
 		name = strings.TrimSpace(name)
-		if !ok || name == "" {
+		if !ok || !validOTLPForwardHeaderName(name) {
 			// The header is not quoted: one written as "Authorization: Bearer <token>" has no =,
 			// and this error reaches package logs.
 			return nil, fmt.Errorf("--otlp-forward-header number %d must be name=value", i+1)
@@ -913,8 +916,8 @@ const maxOTLPForwardHeadersFile = 64 << 10
 
 // readOTLPForwardHeadersFile reads --otlp-forward-headers-file: one name=value per line, split at
 // the first =, so a value may hold commas, = and spaces; blank lines and lines starting with # are
-// skipped, and the name and value are trimmed of surrounding blanks (a Windows line ending and a
-// leading byte order mark included). It is how a package install takes the forward's headers from a
+// skipped, and the name and value are trimmed of surrounding blanks (a Windows line ending
+// included). The file is UTF-8, or UTF-16 with a byte order mark (otlpForwardHeadersText). It is how a package install takes the forward's headers from a
 // file a configuration manager writes without putting the values on a command line other accounts
 // can read, so the file is refused unless only its owner, the account running the install, can open
 // it (sysacl.ReadPrivateFile). Errors name the file and line, never a value.
@@ -924,19 +927,49 @@ func readOTLPForwardHeadersFile(path string) (map[string]string, error) {
 		return nil, fmt.Errorf("--otlp-forward-headers-file: %w", err)
 	}
 	headers := map[string]string{}
-	for i, line := range strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n") {
+	for i, line := range strings.Split(otlpForwardHeadersText(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		name, value, ok := strings.Cut(line, "=")
 		name = strings.TrimSpace(name)
-		if !ok || name == "" || strings.ContainsAny(name, " \t") {
+		if !ok || !validOTLPForwardHeaderName(name) {
 			return nil, fmt.Errorf("--otlp-forward-headers-file: %s line %d must be name=value", path, i+1)
 		}
 		setOTLPForwardHeader(headers, name, strings.TrimSpace(value))
 	}
 	return headers, nil
+}
+
+// otlpForwardHeadersText decodes a headers file by its byte order mark: UTF-16 (little or big
+// endian), which Windows PowerShell 5.1's Out-File and > write by default, or UTF-8 with or without
+// one. The Windows install script's check (Get-BeaconHeadersFileProblem) decodes it the same way.
+func otlpForwardHeadersText(data []byte) string {
+	var order binary.ByteOrder
+	switch {
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+		order = binary.LittleEndian
+	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		order = binary.BigEndian
+	default:
+		return strings.TrimPrefix(string(data), "\ufeff")
+	}
+	data = data[2:]
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = order.Uint16(data[2*i:])
+	}
+	return string(utf16.Decode(units))
+}
+
+// validOTLPForwardHeaderName is the rule for a header's name, from a flag or the headers file: not
+// empty, no blanks (a line such as "Authorization: Bearer a=b" is not split at its =), and no colon,
+// which the config refuses later (endpointconfig.ValidateDestinations) with an error that quotes the
+// name, and with it a colon-style header's token ("x-api-key:abc123==" splits into the name
+// "x-api-key:abc123"). The package scripts' checks apply the same rule.
+func validOTLPForwardHeaderName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, " \t:\r\n")
 }
 
 // setOTLPForwardHeader sets a header, replacing one already there whatever the case of its name:

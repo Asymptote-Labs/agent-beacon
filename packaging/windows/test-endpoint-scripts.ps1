@@ -597,8 +597,16 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
         # one Users can read, which beacon.exe would refuse and so skips the forward.
         $privateHeaders = Join-Path $work 'private-headers'
         $openHeaders = Join-Path $work 'open-headers'
-        foreach ($file in @($privateHeaders, $openHeaders)) {
-            Set-Content -LiteralPath $file -Value @('x-tenant=devtools', "VL-Stream-Fields=$headersSecret") -Encoding Ascii
+        # Private too: UTF-16, as Windows PowerShell 5.1's Out-File writes it, which beacon.exe decodes
+        # and so is taken; and a colon in a name, which the config refuses.
+        $utf16Headers = Join-Path $work 'utf16-headers'
+        $colonHeaders = Join-Path $work 'colon-headers'
+        foreach ($file in @($privateHeaders, $openHeaders, $utf16Headers, $colonHeaders)) {
+            $headerLines = @('x-tenant=devtools', "VL-Stream-Fields=$headersSecret")
+            if ($file -eq $colonHeaders) { $headerLines = @('x-tenant=devtools', 'x-api-key:s3cret==') }
+            $encoding = 'Ascii'
+            if ($file -eq $utf16Headers) { $encoding = 'Unicode' }
+            Set-Content -LiteralPath $file -Value $headerLines -Encoding $encoding
             $fileAcl = Get-Acl -LiteralPath $file
             $fileAcl.SetAccessRuleProtection($true, $false)
             foreach ($rule in @($fileAcl.Access)) { [void]$fileAcl.RemoveAccessRuleSpecific($rule) }
@@ -630,6 +638,15 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
             @{ Name = 'private headers file'; Policy = $false; Trusted = $false
                Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = $privateHeaders }
                Want = @('--otlp-forward-endpoint', 'https://env.example.com', '--otlp-forward-protocol', 'http/protobuf', '--otlp-forward-headers-file', $privateHeaders); Warn = $false },
+            @{ Name = 'header with a colon in its name'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS = "x-tenant=devtools`nx-api-key:s3cret==" }
+               Want = @(); Warn = $false; LogHas = 'line 2 of BEACON_OTLP_FORWARD_HEADERS is not name=value' },
+            @{ Name = 'UTF-16 headers file'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = $utf16Headers }
+               Want = @('--otlp-forward-endpoint', 'https://env.example.com', '--otlp-forward-protocol', 'http/protobuf', '--otlp-forward-headers-file', $utf16Headers); Warn = $false },
+            @{ Name = 'headers file with a colon in a name'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = $colonHeaders }
+               Want = @(); Warn = $false; LogHas = 'BEACON_OTLP_FORWARD_HEADERS_FILE names is not name=value at line 2' },
             @{ Name = 'headers file Users can read'; Policy = $false; Trusted = $false
                Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = $openHeaders }
                Want = @(); Warn = $false; LogHas = 'BEACON_OTLP_FORWARD_HEADERS_FILE names is open to other accounts' },
