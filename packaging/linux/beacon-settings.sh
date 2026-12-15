@@ -27,7 +27,10 @@ BEACON_DASHBOARD BEACON_CODEX_HOOKS BEACON_SESSION_SYNC
 BEACON_SPLUNK_HEC_ENDPOINT BEACON_SPLUNK_HEC_TOKEN BEACON_SPLUNK_INDEX BEACON_SPLUNK_SOURCE
 BEACON_SPLUNK_SOURCETYPE BEACON_SPLUNK_INSECURE_SKIP_VERIFY BEACON_SPLUNK_CA_FILE
 BEACON_FALCON_HEC_ENDPOINT BEACON_FALCON_HEC_TOKEN BEACON_FALCON_INDEX BEACON_FALCON_SOURCE
-BEACON_FALCON_SOURCETYPE BEACON_FALCON_INSECURE_SKIP_VERIFY BEACON_FALCON_CA_FILE'
+BEACON_FALCON_SOURCETYPE BEACON_FALCON_INSECURE_SKIP_VERIFY BEACON_FALCON_CA_FILE
+BEACON_OTLP_FORWARD BEACON_OTLP_FORWARD_ENDPOINT BEACON_OTLP_FORWARD_PROTOCOL
+BEACON_OTLP_FORWARD_HARNESSES BEACON_OTLP_FORWARD_HEADERS_FILE BEACON_OTLP_FORWARD_INSECURE
+BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY BEACON_OTLP_FORWARD_CA_FILE'
 
 # beacon_defaults_trusted FILE succeeds when FILE is owned by root and not group- or world-writable.
 beacon_defaults_trusted() {
@@ -40,6 +43,59 @@ beacon_defaults_trusted() {
   case "${_beacon_meta##* }" in
     *[2367]?|*[2367]) return 1 ;;
   esac
+  return 0
+}
+
+# beacon_headers_file_problem FILE prints why `beacon endpoint install` would refuse FILE as its
+# --otlp-forward-headers-file, or nothing when it would take it. The install scripts skip the whole
+# forward with a warning instead of passing a file the CLI refuses, which would fail the package
+# install. The CLI checks again (sysacl.ReadPrivateFile, readOTLPForwardHeadersFile); this is the
+# same rule: a regular file root owns, open to no other account, every line blank, a # comment, or
+# name=value. It prints line numbers, never what a line holds.
+beacon_headers_file_problem() {
+  if [ ! -e "$1" ]; then
+    printf 'missing'
+    return 0
+  fi
+  if [ ! -f "$1" ]; then
+    printf 'not a regular file'
+    return 0
+  fi
+  _beacon_meta="$(stat -L -c '%u %a' "$1" 2>/dev/null)" || {
+    printf 'unreadable'
+    return 0
+  }
+  if [ "${_beacon_meta%% *}" != "${BEACON_DEFAULTS_OWNER:-0}" ]; then
+    printf 'not owned by root'
+    return 0
+  fi
+  case "${_beacon_meta##* }" in
+    0|*00) ;;
+    *)
+      printf 'open to other accounts (make it mode 0600)'
+      return 0
+      ;;
+  esac
+  # The CLI decodes a UTF-16 file by its byte order mark, which awk cannot, so one is not passed: a
+  # skip with a warning is safe where a file awk misreads as fine would fail the install.
+  case "$(head -c 2 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
+    fffe|feff)
+      printf 'UTF-16 text (save it as UTF-8)'
+      return 0
+      ;;
+  esac
+  # A name has no blanks and no colon: a colon-style header whose token holds = ("x-api-key:abc==")
+  # is refused by the CLI, as it would be by the config.
+  _beacon_bad="$(awk 'NR == 1 { sub(/^\357\273\277/, "") }
+    { sub(/\r$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
+    $0 == "" || /^#/ { next }
+    !/^[^=: \t]+[ \t]*=/ { print NR; exit }' "$1" 2>/dev/null)" || {
+    printf 'unreadable'
+    return 0
+  }
+  if [ -n "$_beacon_bad" ]; then
+    printf 'not name=value at line %s' "$_beacon_bad"
+  fi
   return 0
 }
 

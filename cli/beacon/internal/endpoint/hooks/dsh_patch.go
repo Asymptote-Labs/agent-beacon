@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 )
 
 // Editing `$DSH_HOME/cordis.patch.yml`, which is the user's file and not Beacon's.
@@ -60,7 +62,7 @@ type dshPatchDocument struct {
 // operator with the broken file and no telemetry. Appending Beacon's element fixes it as a side
 // effect, which is the better outcome and the same call the hooks-file reader makes.
 func readDshPatch(path string) (dshPatchDocument, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return dshPatchDocument{}, nil
@@ -264,12 +266,12 @@ func writeDshPatch(path string, doc dshPatchDocument) error {
 		if !doc.existed {
 			return nil
 		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		if err := userfile.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	var buffer strings.Builder
@@ -284,5 +286,5 @@ func writeDshPatch(path string, doc dshPatchDocument) error {
 	if err := encoder.Close(); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(buffer.String()), 0644)
+	return userfile.WriteFile(path, []byte(buffer.String()), 0644)
 }

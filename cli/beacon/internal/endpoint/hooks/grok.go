@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -123,11 +124,11 @@ func installGrokHooks(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return userfile.WriteFile(path, data, 0644)
 }
 
 func removeGrokHooks(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -137,11 +138,11 @@ func removeGrokHooks(path string) (bool, error) {
 	if !isGrokManagedHookFile(data) {
 		return false, nil
 	}
-	return true, os.Remove(path)
+	return true, userfile.Remove(path)
 }
 
 func isGrokInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}

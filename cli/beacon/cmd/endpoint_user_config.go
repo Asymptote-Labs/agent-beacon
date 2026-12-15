@@ -56,6 +56,11 @@ type endpointUserConfigRepairResult struct {
 type userConfigTargets struct {
 	native []string
 	hooks  []string
+	// auto leaves the choice to each person's own run (apply-auto), which detects the runtimes in
+	// their home and on their PATH.
+	auto bool
+	// off is a selection that sets up nobody.
+	off bool
 }
 
 var (
@@ -78,6 +83,10 @@ func runEndpointUserConfigRepairInstalled(cmd *cobra.Command, args []string) err
 // describe root's own settings, so without this the install read as a success that had configured
 // nobody who uses the machine -- or did configure them and never said so.
 func reportUserConfigRepair(w io.Writer, result endpointUserConfigRepairResult) {
+	if result.SkippedReason == "user_hooks_off" {
+		fmt.Fprintln(w, "Not configuring anyone's agent runtimes: this endpoint's user_hooks setting is off.")
+		return
+	}
 	if result.SkippedReason == "no_active_console_user" {
 		fmt.Fprintln(w, "No logged-in user to configure: nobody is logged in, or only root is, so no one's agent runtime points at the collector yet.")
 		fmt.Fprintln(w, "Each person who runs agents on this machine configures themselves once, logged in: "+
@@ -150,15 +159,21 @@ func repairInstalledEndpointUserConfig() (endpointUserConfigRepairResult, error)
 	if cfg.LogPath == "" {
 		cfg.LogPath = writer.DefaultPath(false)
 	}
-	targets, err := resolveUserConfigTargets(splitCSV(endpointOpts.userConfigHarnesses))
+	// --harness wins; without it, what the endpoint records (`--user-hooks`, from a package's
+	// BEACON_ENDPOINT_HARNESSES), and auto when it records nothing.
+	selection := strings.TrimSpace(endpointOpts.userConfigHarnesses)
+	if selection == "" {
+		selection = cfg.UserHooksSelection()
+	}
+	targets, err := resolveUserConfigTargets(splitCSV(selection))
 	if err != nil {
 		return endpointUserConfigRepairResult{}, err
 	}
-	if len(targets.native) == 0 && len(targets.hooks) == 0 {
-		targets = userConfigTargets{
-			native: []string{"claude", "codex"},
-			hooks:  []string{"claude", "codex", "cursor"},
-		}
+	if targets.off {
+		return endpointUserConfigRepairResult{SkippedReason: "user_hooks_off"}, nil
+	}
+	if !targets.auto && len(targets.native) == 0 && len(targets.hooks) == 0 {
+		targets = userConfigTargets{auto: true}
 	}
 
 	// One person's broken home (a config file they made unparseable, a launcher that refuses them)
@@ -185,6 +200,11 @@ func repairInstalledEndpointUserConfig() (endpointUserConfigRepairResult, error)
 // repairEndpointUserConfigFor points one person's runtimes at the collector.
 func repairEndpointUserConfigFor(info consoleUserInfo, cfg endpointconfig.Config, targets userConfigTargets) (endpointUserConfigRepairResult, error) {
 	result := endpointUserConfigRepairResult{User: info.Username, HomeDir: info.HomeDir, RuntimeLogPath: cfg.LogPath}
+	if targets.auto {
+		auto, err := runAutoUserConfig(info, cfg.LogPath, nativeConfigOptions{GRPCPort: cfg.Collector.GRPCPort, CaptureModelContext: cfg.ClaudeCaptureModelContext}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
+		result.NativeConfigTargets, result.NativeConfigPaths, result.HookTargets = auto.NativeConfigTargets, auto.NativeConfigPaths, auto.HookTargets
+		return result, err
+	}
 	nativeTargets, nativePaths, err := repairNativeRuntimeConfigForUser(info, cfg, targets.native)
 	result.NativeConfigTargets, result.NativeConfigPaths = nativeTargets, nativePaths
 	if err != nil {
@@ -201,6 +221,17 @@ func repairEndpointUserConfigFor(info consoleUserInfo, cfg endpointconfig.Config
 }
 
 func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
+	if len(values) == 1 {
+		switch normalizeHarnessKey(values[0]) {
+		case endpointconfig.UserHooksAuto:
+			return userConfigTargets{auto: true}, nil
+		case endpointconfig.UserHooksOff:
+			return userConfigTargets{off: true}, nil
+		case endpointconfig.UserHooksAll:
+			all := allInstallableEndpointTargets()
+			return resolveUserConfigTargets(append(append([]string{}, all.OTLP...), all.Hooks...))
+		}
+	}
 	seenNative := map[string]bool{}
 	seenHooks := map[string]bool{}
 	targets := userConfigTargets{native: []string{}, hooks: []string{}}

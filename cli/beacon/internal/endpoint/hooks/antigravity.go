@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -142,12 +143,12 @@ func installAntigravityHooks(path, binaryPath, logPath, configPath string) error
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, out, 0600)
+	return userfile.WriteFile(path, out, 0600)
 }
 
 func readAntigravityConfig(path string) (antigravityConfig, error) {
 	config := antigravityConfig{values: map[string]json.RawMessage{}}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(data, &config.values); err != nil {
 			return antigravityConfig{}, err
@@ -181,13 +182,13 @@ func removeAntigravityEndpointHooks(path string) (bool, error) {
 	}
 	delete(config.values, antigravityBeaconHookName)
 	if len(config.values) == 0 {
-		return true, os.Remove(path)
+		return true, userfile.Remove(path)
 	}
 	out, err := config.marshal()
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0600)
+	return true, userfile.WriteFile(path, out, 0600)
 }
 
 func isAntigravityInstalledAt(path string) bool {

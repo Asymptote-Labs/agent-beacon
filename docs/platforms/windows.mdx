@@ -64,6 +64,16 @@ or set the token in the install process's environment instead.
 
 The package logs redact both HEC token values from the recorded command line.
 
+The [OTLP forward](/guides/kandji-otlp-forward-mdm) takes the same settings as on Linux and macOS (see [OTLP forward](/platforms/linux#otlp-forward)): `BEACON_OTLP_FORWARD_ENDPOINT`, `BEACON_OTLP_FORWARD_PROTOCOL`, `BEACON_OTLP_FORWARD_HARNESSES`, `BEACON_OTLP_FORWARD_INSECURE`, `BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY`, `BEACON_OTLP_FORWARD_CA_FILE`, and `BEACON_OTLP_FORWARD=0` to remove it. Set the headers as a multi-string value, `BEACON_OTLP_FORWARD_HEADERS`, one `name=value` per string, so a value may hold commas. Header values can be credentials, so the installer takes that value only from a key that passes the same ownership and ACL check as the HEC tokens, and otherwise skips the whole forward (the endpoint keeps the one it has) and logs a warning; the package log records header names, never values. `BEACON_OTLP_FORWARD_HEADERS_FILE`, a file of `name=value` lines in UTF-8 or UTF-16 (what `Out-File` writes), works too, and `beacon endpoint install` refuses it unless only SYSTEM, Administrators and its owner can open it. With `BEACON_OTLP_FORWARD_ENDPOINT` set, every install and upgrade sets the whole forward again; with none of these set, the endpoint keeps the forward it already has.
+
+```powershell title="OTLP forward as policy values (elevated)"
+$key = 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
+Set-ItemProperty -Path $key -Name BEACON_OTLP_FORWARD_ENDPOINT -Value 'https://otel.example.com'
+Set-ItemProperty -Path $key -Name BEACON_OTLP_FORWARD_PROTOCOL -Value 'http/protobuf'
+New-ItemProperty -Path $key -Name BEACON_OTLP_FORWARD_HEADERS -PropertyType MultiString -Force `
+  -Value @('x-tenant=devtools', 'VL-Stream-Fields=service.name,host.name') | Out-Null
+```
+
 The `/l*v` log records what Windows Installer did, but not what Beacon's own install and uninstall steps printed. Those go to a separate log for each run, in the temporary directory of the account that ran the package (`C:\Windows\Temp` when a management agent installs as SYSTEM):
 
 ```powershell title="Find the logs of Beacon's install and uninstall steps"
@@ -229,7 +239,7 @@ beacon endpoint doctor --system --fix
 beacon endpoint user-config repair-installed --system
 ```
 
-Other users on the same machine run the same command for themselves. They all export to the same collector and the same log.
+Other users on the same machine run the same command for themselves. They all export to the same collector and the same log. You do not have to: the scheduled inventory job sets up whoever is signed in every 6 hours and at boot, with the runtimes `BEACON_ENDPOINT_HARNESSES` chooses (each person's detected runtimes by default). See [Keeping runtimes set up for each person](/cli/endpoint-install#keeping-runtimes-set-up-for-each-person).
 
 ## Managing the service
 

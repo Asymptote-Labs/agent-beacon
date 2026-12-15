@@ -73,22 +73,23 @@ func runEndpointHooksInstall(cmd *cobra.Command, args []string) error {
 	return withSystemPrivilegeHint(installEndpointHookTargets(os.Stderr, targets, cfg, endpointOpts.allTargets), cfg.UserMode)
 }
 
-// installEndpointHookTargets installs each target in turn and stops at the first error, except
-// that a target refused for a property of the machine rather than a failed write (a DeepSeek
-// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse, a Muse Code
-// managed hooks slot another tool holds) is skipped with a warning when it was swept up by --all
-// rather than named. Named explicitly it is an error, and in a sweep it must not abort every
-// target after it.
+// installEndpointHookTargets installs every target and returns the errors together, so one
+// runtime's unreadable config never leaves the runtimes after it unconfigured. A target refused for
+// a property of the machine rather than a failed write (a DeepSeek Harness that cannot load the
+// hook bridge, a runtime config Beacon cannot parse, a Muse Code managed hooks slot another tool
+// holds) is skipped with a warning when it was swept up by --all rather than named. Named
+// explicitly it is an error.
 func installEndpointHookTargets(warnings io.Writer, targets []string, cfg endpointconfig.Config, sweep bool) error {
+	var errs []error
 	for _, name := range targets {
 		if err := installEndpointHookTarget(name, cfg); err != nil {
 			if sweep && skipInHookSweep(warnings, err) {
 				continue
 			}
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // skipInHookSweep reports whether a --all sweep should go on past err, and warns when it does.
@@ -309,6 +310,9 @@ func printHookInstallNotes(report, notes io.Writer, name string, raw any) {
 }
 
 func runEndpointHooksUninstall(cmd *cobra.Command, args []string) error {
+	if endpointOpts.hooksOnlyLog != "" {
+		return uninstallHooksWritingTo(os.Stdout, endpointOpts.hooksOnlyLog, endpointhooks.Level(endpointOpts.hookLevel))
+	}
 	targets, err := hookTargets()
 	if err != nil {
 		return err

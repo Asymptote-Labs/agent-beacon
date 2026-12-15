@@ -31,6 +31,7 @@ Doctor verifies:
 - Whether Beacon's git hooks ran out of time recently (`git_hook_budget`)
 - Whether a real user's agent runtime points at the collector (system mode only)
 - The system log's access mode, and in the restricted mode whether the collector is serving the ingest socket (`runtime_log_access`)
+- Whether the last scheduled refresh of each person's runtimes could set up every runtime it detected (`user_runtimes_refresh`)
 
 The runtime log itself can be missing before the first event is written. In that case, doctor reports a warning instead of a hard failure.
 
@@ -152,6 +153,14 @@ workspace_spool: warn target=workspace_spool (2 session(s) have hook events stag
 | `workspace_spool_pending_drain` | warn (low) | Sessions Beacon has recorded, or sessions under `workspace_spool_roots`, have staged events waiting for a drain |
 
 DeepSeek Harness sessions are left out: [`dsh_spool_pending_drain`](#dsh_hook_capture) already reports them.
+
+### `user_runtimes_refresh`
+
+Appears only when the scheduled inventory job's last run of [the per-user step](/cli/endpoint-install#keeping-runtimes-set-up-for-each-person) could not set up a runtime it detected for someone, for example a config file Beacon cannot read. The message names each person and runtime.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `user_runtimes_refresh_failed` | warn (medium) | A detected runtime was not set up. On a system endpoint the action is `sudo beacon endpoint user-config repair-installed --system` (from an elevated shell on Windows); on a user-mode endpoint, `beacon endpoint repair` |
 
 ### `rules_store`
 

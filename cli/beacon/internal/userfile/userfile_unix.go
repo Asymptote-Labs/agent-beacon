@@ -129,3 +129,5 @@ func checkOwner(info, anchor os.FileInfo) error {
 	}
 	return nil
 }
+
+func privileged() bool { return os.Geteuid() == 0 }
