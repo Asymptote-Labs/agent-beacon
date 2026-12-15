@@ -21,27 +21,28 @@ const maxHookConfigBytes = 8 << 20
 // they all write to.
 //
 // Codex is asked of the person's own hooks.json, never of the managed copy CodexHookStatus may
-// report in its place. Every other target is asked of the file its status names (each file of it,
+// report in its place. Every other target is asked of the file its Path names (each file of it,
 // when that is a plugin directory), whether or not its status calls it installed: for the plugins
 // and extensions "installed" also means reachable (the home's hooks binary exists and the file
 // names it), and a copy whose binary is gone or moved still names the log and is still Beacon's to
 // remove. What is read is whether a --log in it names logPath, in any of the ways Beacon writes
 // one (a quoted shell word, an argv element, a JSON or TOML string); which entries are Beacon's is
 // left to the target's own uninstall, which checks its marker as it removes them.
+//
+// Nothing here calls a target's Status: root runs this in every account's home before deciding
+// whether to start a child as that account, and Status reads with plain os calls (a FIFO or a link
+// to /dev/zero planted at a config path would hang it or exhaust its memory) and for some runtimes
+// does more than read. The one read is hookFilesWriteTo's, through userfile.
 func TargetWritesTo(target Target, opts RuntimeOptions, logPath string) (string, bool) {
-	if logPath == "" {
+	if logPath == "" || target.Path == nil {
+		return "", false
+	}
+	path, err := target.Path(opts.Level)
+	if err != nil || path == "" {
 		return "", false
 	}
 	if target.Name == "codex" {
-		path, err := codexRuntime.configPath(opts.Level)
-		if err != nil {
-			return "", false
-		}
 		return path, CodexUserHooksWriteTo(path, logPath)
-	}
-	path := target.Status(opts).Path
-	if path == "" {
-		return "", false
 	}
 	return path, hookFilesWriteTo(path, logPath)
 }
@@ -83,7 +84,7 @@ func hookFileWritesTo(path string, size int64, logPath string) bool {
 	if size > maxHookConfigBytes {
 		return false
 	}
-	data, err := userfile.ReadFile(path)
+	data, err := userfile.ReadFileLimit(path, maxHookConfigBytes)
 	if err != nil {
 		return false
 	}

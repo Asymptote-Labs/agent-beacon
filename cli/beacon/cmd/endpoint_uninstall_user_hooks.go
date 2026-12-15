@@ -73,9 +73,12 @@ func removeSystemHooksFromAccounts(report io.Writer, logs []string) (problems []
 }
 
 // accountHooksWritingTo lists the files in an account's home whose Beacon hooks write to logPath:
-// the same question the child asks (endpointhooks.TargetWritesTo), resolved in that home. Their
-// contents are read through userfile, so root reading another account's home is never led out of
-// it by a link. A seam for tests.
+// the same question the child asks (endpointhooks.TargetWritesTo), resolved in that home. Root runs
+// it, so it asks no target's Status (which reads with plain os calls and may do more than read):
+// each file is found from its path alone and read through userfile, which refuses a link out of the
+// home and anything but a regular file, opens without blocking, and reads at most a bound, so a
+// FIFO, a device or a huge file planted at a config path cannot hang the uninstall. A seam for
+// tests.
 var accountHooksWritingTo = func(info consoleUserInfo, logPath string) []string {
 	paths, _ := withUserHome(info.HomeDir, func() ([]string, error) {
 		opts := endpointhooks.RuntimeOptions{Level: endpointhooks.LevelUser, LogPath: logPath, UserMode: true}

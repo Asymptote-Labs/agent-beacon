@@ -124,7 +124,7 @@ func CodexUserHooksWriteTo(path, logPath string) bool {
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	data, err := userfile.ReadFile(path)
+	data, err := userfile.ReadFileLimit(path, maxHookConfigBytes)
 	if err != nil {
 		return false
 	}

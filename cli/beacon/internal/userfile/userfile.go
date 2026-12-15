@@ -38,23 +38,47 @@ var Anchor = anchorFor
 
 // ReadFile reads path.
 func ReadFile(path string) ([]byte, error) {
+	return ReadFileLimit(path, -1)
+}
+
+// ErrTooLarge is ReadFileLimit's answer for a file longer than its limit.
+var ErrTooLarge = errors.New("file is larger than the limit")
+
+// ReadFileLimit reads path, refusing with ErrTooLarge a file longer than limit bytes (no limit when
+// limit is negative). The bound is on what is read, not on a size taken beforehand, so a file
+// replaced or grown after a caller's own check is still not read past it.
+func ReadFileLimit(path string, limit int64) ([]byte, error) {
 	c, err := confine(path, true)
 	if err != nil {
 		return nil, err
 	}
+	var f *os.File
 	if c == nil {
-		return os.ReadFile(path)
+		f, err = os.Open(path)
+	} else {
+		defer c.close()
+		f, err = c.root.OpenFile(c.rel, os.O_RDONLY|extraOpenFlags, 0)
 	}
-	defer c.close()
-	f, err := c.root.OpenFile(c.rel, os.O_RDONLY|extraOpenFlags, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if err := c.check(f); err != nil {
+	if c != nil {
+		if err := c.check(f); err != nil {
+			return nil, err
+		}
+	}
+	if limit < 0 {
+		return io.ReadAll(f)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(f)
+	if int64(len(data)) > limit {
+		return nil, &fs.PathError{Op: "read", Path: path, Err: ErrTooLarge}
+	}
+	return data, nil
 }
 
 // WriteFile replaces the contents of path, creating it with perm if it does not exist.
