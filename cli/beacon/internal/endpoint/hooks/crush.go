@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -163,7 +164,7 @@ func CrushHookStatus(opts CrushOptions) CrushStatus {
 	if logPath == "" {
 		logPath = defaultLogPath(opts.UserMode)
 	}
-	data, readErr := os.ReadFile(path)
+	data, readErr := userfile.ReadFile(path)
 	state := classifyCrushConfig(data, readErr, crushWantedHooks(binaryPath, logPath, endpointConfigPathForHook(logPath, opts.UserMode)))
 	status.State = string(state)
 	status.Installed = state.hasBeaconHooks()
@@ -270,7 +271,7 @@ func installCrushHooks(path, binaryPath, logPath, configPath string) error {
 func removeCrushHooks(path string) (bool, error) {
 	// Nothing to remove from a file that is not there: return before editCrushConfig creates the
 	// directory or the lock, so an uninstall on a machine without Crush leaves no trace.
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+	if _, err := userfile.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
 		return false, fmt.Errorf("crush: stat %s: %w", path, err)
@@ -290,7 +291,7 @@ func removeCrushHooks(path string) (bool, error) {
 }
 
 func isCrushInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -307,10 +308,10 @@ func isCrushInstalledAt(path string) bool {
 // only that name excludes a concurrent Crush write. The bytes still go to the resolved target, so a
 // symlinked crush.json (dotfiles) stays a link.
 func editCrushConfig(path string, edit func([]byte) ([]byte, error)) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("crush: create config directory %s: %w", filepath.Dir(path), err)
 	}
-	lockFile, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lockFile, err := userfile.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("crush: open lock file %s.lock: %w", path, err)
 	}
@@ -330,10 +331,10 @@ func editCrushConfig(path string, edit func([]byte) ([]byte, error)) error {
 		return fmt.Errorf("crush: resolve symlink %s: %w", path, err)
 	}
 	mode := os.FileMode(0o600)
-	original, err := os.ReadFile(real)
+	original, err := userfile.ReadFile(real)
 	switch {
 	case err == nil:
-		if info, statErr := os.Stat(real); statErr == nil {
+		if info, statErr := userfile.Stat(real); statErr == nil {
 			mode = info.Mode().Perm()
 		}
 	case errors.Is(err, os.ErrNotExist):
@@ -370,12 +371,12 @@ func backupCrushConfig(path string, data []byte) error {
 	base := fmt.Sprintf("%s.beacon.%s", path, time.Now().UTC().Format("20060102T150405Z"))
 	target := base + ".bak"
 	for i := 1; ; i++ {
-		if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+		if _, err := userfile.Lstat(target); errors.Is(err, os.ErrNotExist) {
 			break
 		}
 		target = fmt.Sprintf("%s.%d.bak", base, i)
 	}
-	if err := os.WriteFile(target, data, 0o600); err != nil {
+	if err := userfile.WriteFile(target, data, 0o600); err != nil {
 		return fmt.Errorf("crush: write backup %s: %w", target, err)
 	}
 	pruneCrushBackups(path)
@@ -392,7 +393,7 @@ var crushBackupName = regexp.MustCompile(`^\.beacon\.(\d{8}T\d{6}Z)(?:\.(\d+))?\
 // the newest crushBackupsKept, ordered by their time and then their same-second counter.
 // Failures are ignored: a backup left behind is not worth failing an install for.
 func pruneCrushBackups(path string) {
-	entries, err := os.ReadDir(filepath.Dir(path))
+	entries, err := userfile.ReadDir(filepath.Dir(path))
 	if err != nil {
 		return
 	}
@@ -429,19 +430,19 @@ func pruneCrushBackups(path string) {
 		return backups[i].seq < backups[j].seq
 	})
 	for _, old := range backups[:len(backups)-crushBackupsKept] {
-		_ = os.Remove(filepath.Join(filepath.Dir(path), old.name))
+		_ = userfile.Remove(filepath.Join(filepath.Dir(path), old.name))
 	}
 }
 
 // writeFileAtomic writes a temporary file in the same directory with mode and renames it over
 // path, so a reader sees the old file or the new one and never half of either.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".beacon-*")
+	tmp, err := userfile.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".beacon-*")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	defer userfile.Remove(tmpName)
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -453,7 +454,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, mode); err != nil {
+	if err := userfile.Chmod(tmpName, mode); err != nil {
 		return err
 	}
 	return crushRename(tmpName, path)

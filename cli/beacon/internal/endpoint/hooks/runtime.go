@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"gopkg.in/yaml.v3"
 )
@@ -51,7 +52,7 @@ func installRuntimeHooks(runtime hookRuntime, opts RuntimeOptions) (runtimeStatu
 	if err != nil {
 		return runtimeStatus{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
 		return runtimeStatus{}, err
 	}
 	binaryPath, err := writeEndpointHookBinary(opts.UserMode)
@@ -253,7 +254,7 @@ func writeEndpointHookBinary(userMode bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
 	return path, replaceHookBinary(path)
@@ -267,16 +268,16 @@ func writeEndpointHookBinary(userMode bool) (string, error) {
 func replaceHookBinary(path string) error {
 	if old, _ := filepath.Glob(path + ".old-*"); len(old) > 0 {
 		for _, stale := range old {
-			_ = os.Remove(stale)
+			_ = userfile.Remove(stale)
 		}
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := userfile.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		aside := fmt.Sprintf("%s.old-%d", path, time.Now().UnixNano())
-		if renameErr := os.Rename(path, aside); renameErr != nil {
+		if renameErr := userfile.Rename(path, aside); renameErr != nil {
 			return fmt.Errorf("replace %s: %w", path, renameErr)
 		}
 	}
-	return os.WriteFile(path, embedded.HooksBinary(), 0755)
+	return userfile.WriteFile(path, embedded.HooksBinary(), 0755)
 }
 
 func endpointHookBinaryPath(userMode bool) (string, error) {

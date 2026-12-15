@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 )
 
 // A managed extension is a single source file Beacon writes into a runtime's extension or plugin
@@ -92,7 +94,7 @@ func (m managedExtension) render(binaryPath, logPath, configPath string) (string
 }
 
 func (m managedExtension) install(path, binaryPath, logPath, configPath string) error {
-	if existing, err := os.ReadFile(path); err == nil {
+	if existing, err := userfile.ReadFile(path); err == nil {
 		if !m.owns(string(existing)) {
 			return fmt.Errorf("refusing to overwrite unmanaged %s %s at %s", m.displayName, m.kind, path)
 		}
@@ -103,11 +105,11 @@ func (m managedExtension) install(path, binaryPath, logPath, configPath string) 
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(extension), 0644)
+	return userfile.WriteFile(path, []byte(extension), 0644)
 }
 
 func (m managedExtension) remove(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -117,11 +119,11 @@ func (m managedExtension) remove(path string) (bool, error) {
 	if !m.owns(string(data)) {
 		return false, nil
 	}
-	return true, os.Remove(path)
+	return true, userfile.Remove(path)
 }
 
 func (m managedExtension) installedAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -141,7 +143,7 @@ func (m managedExtension) stale(source string) bool {
 
 // staleAt reports whether the file at path is an extension an earlier Beacon wrote.
 func (m managedExtension) staleAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	return err == nil && m.stale(string(data))
 }
 
@@ -155,13 +157,13 @@ func (m managedExtension) reachableStatus(status runtimeStatus) runtimeStatus {
 	if !status.Installed || status.BinaryPath == "" {
 		return status
 	}
-	if _, err := os.Stat(status.BinaryPath); err != nil {
+	if _, err := userfile.Stat(status.BinaryPath); err != nil {
 		status.Installed = false
 		status.Message = fmt.Sprintf("%s %s is installed, but Beacon hook binary is missing at %s",
 			m.displayName, m.kind, status.BinaryPath)
 		return status
 	}
-	data, err := os.ReadFile(status.ConfigPath)
+	data, err := userfile.ReadFile(status.ConfigPath)
 	if err != nil || !extensionReferencesBinary(string(data), status.BinaryPath) ||
 		strings.Contains(string(data), "__BEACON_") {
 		status.Installed = false

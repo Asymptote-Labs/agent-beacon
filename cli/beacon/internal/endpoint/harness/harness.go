@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudeotel"
@@ -872,7 +873,7 @@ func detectExecutable(h *Harness, names ...string) {
 // keeps often names directories an ordinary account writes, and an agent CLI found there would
 // otherwise run as root. Such a program's version is reported as unknown.
 func commandVersion(path string) string {
-	if runningAsRoot() && rootexec.Check(path) != nil {
+	if versionProbesOff.Load() || (runningAsRoot() && rootexec.Check(path) != nil) {
 		return "unknown"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -883,6 +884,18 @@ func commandVersion(path string) string {
 		return "unknown"
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// versionProbesOff stops commandVersion running anything (WithoutVersionProbes).
+var versionProbesOff atomic.Bool
+
+// WithoutVersionProbes makes detection report every version as unknown rather than run the program
+// it found, until the returned function is called. A privileged Windows process detecting in
+// another account's profile, with that person's PATH, uses it: rootexec has no Windows rule, and
+// SYSTEM would otherwise run a program the person can replace.
+func WithoutVersionProbes() (restore func()) {
+	previous := versionProbesOff.Swap(true)
+	return func() { versionProbesOff.Store(previous) }
 }
 
 // runningAsRoot is a variable so tests can stand in for it.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -13,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 )
 
 // Whether DeepSeek Harness can actually load the Claude Code hook bridge.
@@ -290,11 +291,11 @@ func dshPackageFromLauncher(path string, depth int) string {
 	if filepath.Base(path) == "bin.js" && filepath.Base(filepath.Dir(path)) == "lib" {
 		return filepath.Dir(filepath.Dir(path))
 	}
-	info, err := os.Stat(path)
+	info, err := userfile.Stat(path)
 	if err != nil || info.IsDir() || info.Size() > 256<<10 {
 		return ""
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return ""
 	}
@@ -334,7 +335,7 @@ func InspectDshBridge(home, hooksPath string) DshBridgeReport {
 	}
 
 	profilesDir := filepath.Join(home, dshProfilesDirName)
-	entries, _ := os.ReadDir(profilesDir)
+	entries, _ := userfile.ReadDir(profilesDir)
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -493,7 +494,7 @@ func readPackageManifest(dir string) packageManifest {
 	if dir == "" {
 		return packageManifest{}
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	data, err := userfile.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
 		return packageManifest{}
 	}
@@ -518,7 +519,7 @@ func dshPatchLayers(home string) []string {
 // from `insert` lists. A configPath written as an expression cannot be evaluated here and does not
 // match.
 func dshPathMountNames(layer, hooksPath string) []string {
-	data, err := os.ReadFile(layer)
+	data, err := userfile.ReadFile(layer)
 	if err != nil {
 		return nil
 	}

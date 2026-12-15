@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -33,18 +32,10 @@ func withRefreshRecord(t *testing.T) {
 	t.Cleanup(func() { userRuntimesRefreshPath, userRuntimesConfigLoaded = old, oldLoaded })
 }
 
-func skipOnWindows(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the scheduled refresh does not run on Windows")
-	}
-}
-
 // A system refresh runs the per-user step for every signed-in person, leaving out the accounts that
 // hold the console without being a person, asks it to write only what is missing, and records what
 // each run set up and what failed, without failing itself.
 func TestRefreshUserRuntimesRunsEachSignedInPerson(t *testing.T) {
-	skipOnWindows(t)
 	withRefreshRecord(t)
 	oldUsers, oldRun := activeConsoleUsers, runAutoUserConfig
 	t.Cleanup(func() { activeConsoleUsers, runAutoUserConfig = oldUsers, oldRun })
@@ -95,7 +86,6 @@ func TestRefreshUserRuntimesRunsEachSignedInPerson(t *testing.T) {
 
 // user_hooks off stops the refresh, and nobody signed in is recorded as such.
 func TestRefreshUserRuntimesSkips(t *testing.T) {
-	skipOnWindows(t)
 	withRefreshRecord(t)
 	oldUsers, oldRun := activeConsoleUsers, runAutoUserConfig
 	t.Cleanup(func() { activeConsoleUsers, runAutoUserConfig = oldUsers, oldRun })
@@ -124,7 +114,6 @@ func TestRefreshUserRuntimesSkips(t *testing.T) {
 
 // A refresh that finds another one running skips rather than set up the same homes twice at once.
 func TestRefreshUserRuntimesSkipsWhileAnotherRuns(t *testing.T) {
-	skipOnWindows(t)
 	withRefreshRecord(t)
 	release, ok := lockUserRuntimesRefresh(false)
 	if !ok {
@@ -141,7 +130,6 @@ func TestRefreshUserRuntimesSkipsWhileAnotherRuns(t *testing.T) {
 // recorded which runtimes it wants (an endpoint installed before the setting may have chosen a
 // list), and then sets up what is missing in this home and leaves what is set up alone.
 func TestRefreshUserRuntimesInUserMode(t *testing.T) {
-	skipOnWindows(t)
 	withRefreshRecord(t)
 	home := t.TempDir()
 	testenv.SetHome(t, home)
@@ -193,7 +181,6 @@ func TestRefreshUserRuntimesInUserMode(t *testing.T) {
 // sets up nobody: the default it would otherwise read (auto) must never override an
 // administrator's off or list.
 func TestRefreshUserRuntimesSkipsWithoutTheEndpointsSetting(t *testing.T) {
-	skipOnWindows(t)
 	withRefreshRecord(t)
 	oldUsers, oldRun := activeConsoleUsers, runAutoUserConfig
 	t.Cleanup(func() { activeConsoleUsers, runAutoUserConfig = oldUsers, oldRun })

@@ -11,6 +11,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -597,7 +598,7 @@ func vibeLineEnding(text string) string {
 }
 
 func readVibeConfigText(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
@@ -626,13 +627,13 @@ func parseVibeConfig(path, text string) (map[string]interface{}, error) {
 // stricter default and matches the Kimi Code writer; an existing file keeps its own mode.
 func writeVibeConfig(path, text string) error {
 	mode := os.FileMode(0600)
-	if info, err := os.Stat(path); err == nil {
+	if info, err := userfile.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(text), mode)
+	return userfile.WriteFile(path, []byte(text), mode)
 }
 
 // VibeConfigPath is where Beacon registers Vibe's hooks. Exported because `harness` reports on the

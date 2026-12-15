@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -83,13 +82,12 @@ var userRuntimesRefreshPath = func(userMode bool) string {
 // install runs (so root never reads or writes their files itself, and a stuck home is bounded by the
 // child's timeout), and the person themselves on a user-mode endpoint. Failures are recorded and
 // reported; they never fail the job.
+//
+// On Windows that child runs as SYSTEM with the person's profile swapped in, as the package's
+// per-user step does there. Every read and write it makes in the profile goes through userfile,
+// which confines SYSTEM to that profile, and it detects with the person's own PATH without running
+// what it finds (harness.WithoutVersionProbes).
 func refreshUserRuntimes(cfg endpointconfig.Config, notes io.Writer, now time.Time) (userRuntimesRefresh, bool) {
-	// Windows is not refreshed on a schedule: its per-user step runs as SYSTEM in each person's
-	// profile, and most hook writers there do not yet confine what a privileged process opens in a
-	// home another account controls.
-	if runtime.GOOS == "windows" {
-		return userRuntimesRefresh{}, false
-	}
 	release, ok := lockUserRuntimesRefresh(cfg.UserMode)
 	if !ok {
 		return userRuntimesRefresh{}, false

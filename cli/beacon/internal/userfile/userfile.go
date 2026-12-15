@@ -300,3 +300,7 @@ func (c *confined) check(f *os.File) error {
 	}
 	return nil
 }
+
+// Privileged reports whether this process's accesses to a home another account controls are
+// confined: root on POSIX, LocalSystem or an elevated token on Windows.
+func Privileged() bool { return privileged() }

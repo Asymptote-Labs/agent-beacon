@@ -121,7 +121,7 @@ func managedCodexHooksCover(opts CodexOptions) (CodexStatus, bool) {
 // file, through userfile, so root may ask it of any account's home: a link out of the home, a FIFO
 // or a file another account owns reads as no hooks.
 func CodexUserHooksWriteTo(path, logPath string) bool {
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+	if info, err := userfile.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	data, err := userfile.ReadFileLimit(path, maxHookConfigBytes)

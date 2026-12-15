@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -151,7 +152,7 @@ type hermesDocument struct {
 }
 
 func readHermesDocument(path string) (*hermesDocument, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -396,12 +397,12 @@ func (doc *hermesDocument) write(path string, hooks *yaml.Node) error {
 		return fmt.Errorf("%s: %w; left unchanged", path, err)
 	}
 	if hooks == nil && strings.TrimSpace(after) == "" {
-		return os.Remove(path)
+		return userfile.Remove(path)
 	}
 	if after == before {
 		return nil
 	}
-	return os.WriteFile(path, []byte(after), 0600)
+	return userfile.WriteFile(path, []byte(after), 0600)
 }
 
 // isHermesEndpointEntry reports whether one entry of an event's list is a Beacon hook.
@@ -448,7 +449,7 @@ func installHermesConfig(path, binaryPath, logPath, configPath string) error {
 }
 
 func removeHermesEndpointHooks(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	} else if err != nil {
@@ -520,7 +521,7 @@ func (doc *hermesDocument) mergeSuppliesHooks() bool {
 }
 
 func isHermesInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}

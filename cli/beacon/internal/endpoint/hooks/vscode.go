@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -91,12 +92,12 @@ func installVSCodeHooks(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return userfile.WriteFile(path, data, 0600)
 }
 
 func readVSCodeHooks(path string) (vscodeHooksFile, error) {
 	hooksFile := vscodeHooksFile{Hooks: map[string][]vscodeHookRef{}}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(data, &hooksFile); err != nil {
 			return vscodeHooksFile{}, err
@@ -148,13 +149,13 @@ func removeVSCodeEndpointHooks(path string) (bool, error) {
 		return false, nil
 	}
 	if len(hooksFile.Hooks) == 0 {
-		return true, os.Remove(path)
+		return true, userfile.Remove(path)
 	}
 	data, err := json.MarshalIndent(hooksFile, "", "  ")
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, data, 0600)
+	return true, userfile.WriteFile(path, data, 0600)
 }
 
 func isVSCodeInstalledAt(path string) bool {
