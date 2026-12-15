@@ -332,7 +332,8 @@ func userBinDirs(home string) []string {
 	if runtime.GOOS == "windows" {
 		// On Windows the child runs as SYSTEM with the person's profile swapped in and SYSTEM's
 		// PATH, so the person's own PATH is read from their registry environment.
-		return windowsUserBinDirs(os.Getenv, userEnvironmentPath(home))
+		env := userEnvironment(home)
+		return windowsUserBinDirs(personGetenv(env.Vars, os.Getenv), env.Path)
 	}
 	dirs := []string{
 		filepath.Join(home, ".local", "bin"),
@@ -439,9 +440,32 @@ func expandPercentVariables(value string, getenv func(string) string) string {
 	return out.String()
 }
 
-// userEnvironmentPath reads the Path of the person whose profile is home from their registry
-// environment; empty off Windows and when it cannot be read. A seam for tests.
-var userEnvironmentPath = readUserEnvironmentPath
+// userEnvironmentVars is a person's own environment from the registry: their Path, and their
+// other variables by upper-cased name, all unexpanded.
+type userEnvironmentVars struct {
+	Path string
+	Vars map[string]string
+}
+
+// userEnvironment reads the environment of the person whose profile is home from the registry;
+// empty off Windows and when it cannot be read. A seam for tests.
+var userEnvironment = readUserEnvironment
+
+// personGetenv looks a variable up as the person's own session would: the profile folders the child
+// was given (which name this person's profile), then the person's own variables, expanded from
+// those, then the child's environment.
+func personGetenv(vars map[string]string, base func(string) string) func(string) string {
+	return func(name string) string {
+		switch strings.ToUpper(name) {
+		case "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOME":
+			return base(name)
+		}
+		if value, ok := vars[strings.ToUpper(name)]; ok {
+			return expandPercentVariables(value, base)
+		}
+		return base(name)
+	}
+}
 
 // extendPathWithUserBins adds the person's usual bin directories to PATH, after what PATH already
 // holds, and returns a function that puts PATH back.

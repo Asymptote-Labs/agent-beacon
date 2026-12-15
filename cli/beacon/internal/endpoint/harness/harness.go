@@ -895,7 +895,11 @@ var versionProbesOff atomic.Bool
 // SYSTEM would otherwise run a program the person can replace.
 func WithoutVersionProbes() (restore func()) {
 	previous := versionProbesOff.Swap(true)
-	return func() { versionProbesOff.Store(previous) }
+	restoreHooks := hooks.WithoutProgramRuns()
+	return func() {
+		restoreHooks()
+		versionProbesOff.Store(previous)
+	}
 }
 
 // runningAsRoot is a variable so tests can stand in for it.

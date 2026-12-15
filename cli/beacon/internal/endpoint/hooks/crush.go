@@ -69,7 +69,7 @@ var crushLockWait = 5 * time.Second
 
 // crushRename is the final step of a write; a test replaces it to prove a failed rename leaves the
 // file as it was.
-var crushRename = os.Rename
+var crushRename = userfile.Rename
 
 type crushEvent struct {
 	name    string
@@ -330,6 +330,9 @@ func editCrushConfig(path string, edit func([]byte) ([]byte, error)) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("crush: resolve symlink %s: %w", path, err)
 	}
+	if err := sameHome(path, real); err != nil {
+		return fmt.Errorf("crush: %w", err)
+	}
 	mode := os.FileMode(0o600)
 	original, err := userfile.ReadFile(real)
 	switch {
@@ -363,6 +366,30 @@ func editCrushConfig(path string, edit func([]byte) ([]byte, error)) error {
 		return fmt.Errorf("crush: replace %s: %w", real, err)
 	}
 	return nil
+}
+
+// sameHome refuses, for a privileged process, a crush.json in a person's home whose link leads out
+// of it: every later step acts on the link's target, which userfile would not confine, so root or
+// SYSTEM would rewrite a file the person could not.
+func sameHome(path, real string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	anchor, ok, err := userfile.Anchor(abs)
+	if err != nil || !ok {
+		return err
+	}
+	anchors := []string{filepath.Clean(anchor)}
+	if resolved, err := filepath.EvalSymlinks(anchor); err == nil {
+		anchors = append(anchors, resolved)
+	}
+	for _, base := range anchors {
+		if rel, err := filepath.Rel(base, real); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return nil
+		}
+	}
+	return fmt.Errorf("refusing to follow %s to %s with elevated rights: %w %s", path, real, userfile.ErrOutsideHome, anchor)
 }
 
 // backupCrushConfig copies the config beside itself as <file>.beacon.<UTC time>.bak (0600), the

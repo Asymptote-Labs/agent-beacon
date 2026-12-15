@@ -57,3 +57,15 @@ func TestExpandPercentVariables(t *testing.T) {
 		}
 	}
 }
+
+// A person's own variables (pnpm's %PNPM_HOME%) expand to their values, themselves expanded from
+// the profile, while the profile folders stay the ones the child was given.
+func TestPersonGetenvExpandsThePersonsVariables(t *testing.T) {
+	base := map[string]string{"LOCALAPPDATA": `C:\Users\alice\AppData\Local`, "USERNAME": "SYSTEM"}
+	vars := map[string]string{"PNPM_HOME": `%LOCALAPPDATA%\pnpm`, "LOCALAPPDATA": `D:\elsewhere`}
+	getenv := personGetenv(vars, func(name string) string { return base[name] })
+	got := windowsUserBinDirs(getenv, `%PNPM_HOME%`)
+	if len(got) == 0 || got[0] != `C:\Users\alice\AppData\Local\pnpm` {
+		t.Fatalf("dirs = %q, want %%PNPM_HOME%% expanded from the person's environment", got)
+	}
+}

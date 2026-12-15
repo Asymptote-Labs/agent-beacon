@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -238,6 +239,18 @@ type dshInstallation struct {
 	err     error
 }
 
+// programRunsOff stops the installers starting a program found on PATH (WithoutProgramRuns).
+var programRunsOff atomic.Bool
+
+// WithoutProgramRuns stops the hook installers starting any program they find on PATH (today
+// `dsh --version`) until the returned function is called. A privileged process working in another
+// account's home with that person's PATH uses it, through harness.WithoutVersionProbes: SYSTEM or
+// root would otherwise run a program the person can replace.
+func WithoutProgramRuns() (restore func()) {
+	previous := programRunsOff.Swap(true)
+	return func() { programRunsOff.Store(previous) }
+}
+
 // probeDshInstallation finds the dsh installation, a seam for tests.
 var probeDshInstallation = defaultProbeDshInstallation
 
@@ -263,7 +276,11 @@ func defaultProbeDshInstallation() dshInstallation {
 		}
 	}
 	// The installation could not be found from the launcher. Ask dsh itself; --version prints
-	// the version and boots nothing.
+	// the version and boots nothing. Not in a privileged run in another account's home, where the
+	// launcher found on that person's PATH is a program they can replace (WithoutProgramRuns).
+	if programRunsOff.Load() {
+		return dshInstallation{err: fmt.Errorf("dsh's installation could not be read from its launcher %s, and this run does not start programs it finds on the person's PATH", launcher)}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), dshVersionTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, launcher, "--version").Output()
