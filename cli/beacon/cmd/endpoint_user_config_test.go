@@ -183,6 +183,7 @@ func TestRepairInstalledEndpointUserConfigConfiguresNamedAccounts(t *testing.T) 
 			endpointOpts = oldOpts
 			endpointOpts.userMode, endpointOpts.systemMode = true, true
 			endpointOpts.logPath, endpointOpts.hookHarnesses, endpointOpts.hookLevel = logPath, "", "user"
+			endpointOpts.userConfigHarnesses = "claude,codex,cursor"
 			endpointOpts.configAccounts = append([]string(nil), tt.accounts...)
 			lookupOSAccount = oldLookupOSAccount
 			if tt.lookupAccount != nil {

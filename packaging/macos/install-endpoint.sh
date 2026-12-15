@@ -30,7 +30,10 @@ if [ -z "${BEACON_BIN:-}" ]; then
   fi
 fi
 
-BEACON_ENDPOINT_HARNESSES="${BEACON_ENDPOINT_HARNESSES:-${4:-claude,codex}}"
+# What each signed-in person gets is recorded only when it is set: unset, an upgrade keeps the
+# endpoint's user_hooks setting (auto when it records none) rather than resetting it.
+beacon_user_hooks="${BEACON_ENDPOINT_HARNESSES:-}"
+BEACON_ENDPOINT_HARNESSES="${BEACON_ENDPOINT_HARNESSES:-${4:-auto}}"
 BEACON_OTLP_GRPC_PORT="${BEACON_OTLP_GRPC_PORT:-${5:-4317}}"
 BEACON_OTLP_HTTP_PORT="${BEACON_OTLP_HTTP_PORT:-${6:-4318}}"
 BEACON_COLLECTOR="${BEACON_COLLECTOR:-${7:-}}"
@@ -120,9 +123,21 @@ if [ -z "$BEACON_COLLECTOR" ] && [ -x "/opt/beacon/bin/beacon-otelcol" ]; then
   BEACON_COLLECTOR="/opt/beacon/bin/beacon-otelcol"
 fi
 
+# BEACON_ENDPOINT_HARNESSES is also what each signed-in person gets (--user-hooks, recorded for the
+# per-user step): auto, the runtimes found in their own home; off, nobody; or a list. off says
+# nothing about root's own install, which then detects as usual.
+beacon_root_harnesses="$BEACON_ENDPOINT_HARNESSES"
+case "$(printf '%s' "$BEACON_ENDPOINT_HARNESSES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+  off) beacon_root_harnesses=auto ;;
+esac
+
 set -- endpoint install \
   --system \
-  --harness "$BEACON_ENDPOINT_HARNESSES" \
+  --harness "$beacon_root_harnesses"
+if [ -n "$beacon_user_hooks" ]; then
+  set -- "$@" --user-hooks "$beacon_user_hooks"
+fi
+set -- "$@" \
   --otlp-grpc-port "$BEACON_OTLP_GRPC_PORT" \
   --otlp-http-port "$BEACON_OTLP_HTTP_PORT"
 

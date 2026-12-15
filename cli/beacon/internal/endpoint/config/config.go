@@ -133,6 +133,11 @@ type Config struct {
 	// review them; or "user", in each person's own ~/.codex/hooks.json. Read it through
 	// CodexHooksMode.
 	CodexHooks string `json:"codex_hooks,omitempty"`
+	// UserHooks is which agent runtimes a system endpoint sets up in each person's own config, in
+	// the per-user step a package install runs as every signed-in person: "auto" (empty, the
+	// default), the runtimes found in that person's home and on their PATH; "off", none; "all",
+	// every runtime Beacon supports; or a comma-separated list. Read it through UserHooksSelection.
+	UserHooks string `json:"user_hooks,omitempty"`
 	// WorkspaceSpoolRoots are absolute paths, or globs of them, naming workspace directories whose
 	// staged hook spools (<workspace>/.beacon/spool) a sweep drains even for sessions Beacon has
 	// not recorded: the operator configuring a root vouches for what is staged under it. Load drops
@@ -192,6 +197,42 @@ func (c Config) CodexHooksMode() string {
 		return CodexHooksUser
 	}
 	return CodexHooksManaged
+}
+
+const (
+	UserHooksAuto = "auto"
+	UserHooksAll  = "all"
+	UserHooksOff  = "off"
+)
+
+// ParseUserHooks normalizes a --user-hooks value: "auto", "all", "off" or a comma-separated list of
+// runtimes, lowercased with blanks removed. Empty stays empty, which install and repair read as
+// "keep the recorded setting". The runtime names of a list are checked by the command, which knows
+// them.
+func ParseUserHooks(value string) (string, error) {
+	var parts []string
+	for _, part := range strings.Split(strings.ToLower(value), ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) > 1 {
+		for _, part := range parts {
+			switch part {
+			case UserHooksAuto, UserHooksAll, UserHooksOff:
+				return "", fmt.Errorf("--user-hooks %s must be used alone, not in a list (%q)", part, value)
+			}
+		}
+	}
+	return strings.Join(parts, ","), nil
+}
+
+// UserHooksSelection is the setting this config records, "auto" when none is.
+func (c Config) UserHooksSelection() string {
+	if selection, err := ParseUserHooks(c.UserHooks); err == nil && selection != "" {
+		return selection
+	}
+	return UserHooksAuto
 }
 
 // dashboardDisabledMarker is the file, beside the system config, that records a disabled dashboard

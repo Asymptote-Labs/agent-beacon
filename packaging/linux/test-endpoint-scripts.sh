@@ -297,7 +297,9 @@ chmod 600 "$DEFAULTS"
 run_install BEACON_DEFAULTS_FILE="$DEFAULTS"
 expect_log_access shared "trailing comment"
 [ "$(flag_value --otlp-http-port)" = "4320" ] || fail "quoted value with a comment: --otlp-http-port is '$(flag_value --otlp-http-port)'"
-[ "$(flag_value --harness)" = "claude,codex" ] || fail "junk after a closing quote was taken: --harness is '$(flag_value --harness)'"
+[ "$(flag_value --harness)" = "auto" ] || fail "junk after a closing quote was taken: --harness is '$(flag_value --harness)'"
+# Unset, each person's selection is not passed, so an upgrade keeps the recorded user_hooks setting.
+has_flag --user-hooks && fail "an unset BEACON_ENDPOINT_HARNESSES passed --user-hooks $(flag_value --user-hooks); the recorded setting must be kept"
 [ "$(flag_value --otlp-grpc-port)" = "4317" ] || fail "two words were taken as one value: --otlp-grpc-port is '$(flag_value --otlp-grpc-port)'"
 has_flag --service && fail "an unterminated quote was taken: --service $(flag_value --service)"
 [ "$(flag_value --splunk-index)" = "main#notacomment" ] || fail "a # inside a word is not a comment: --splunk-index is '$(flag_value --splunk-index)'"
@@ -305,6 +307,13 @@ for key in BEACON_ENDPOINT_HARNESSES BEACON_OTLP_GRPC_PORT BEACON_SERVICE; do
   grep -q "ignoring $key in $DEFAULTS" "$TMP_DIR/out" || fail "no warning for the malformed $key"
 done
 grep -q "4318" "$TMP_DIR/out" && fail "a warning printed a value; it must name the key only"
+
+# off sets up nobody's runtimes and leaves the install's own to detection.
+printf 'BEACON_ENDPOINT_HARNESSES=off\n' >"$TMP_DIR/defaults-off"
+chmod 600 "$TMP_DIR/defaults-off"
+run_install BEACON_DEFAULTS_FILE="$TMP_DIR/defaults-off"
+[ "$(flag_value --harness)" = "auto" ] && [ "$(flag_value --user-hooks)" = "off" ] || \
+  fail "BEACON_ENDPOINT_HARNESSES=off: --harness is '$(flag_value --harness)', --user-hooks is '$(flag_value --user-hooks)'"
 
 # The package postinstall loads the same settings itself, for the step that configures each
 # logged-in user, which runs as a separate command.
@@ -346,6 +355,19 @@ if [ -f "$PI_ROOT/env/user-config.args" ]; then
     fail "postinstall: a Splunk or Falcon HEC token reached a command's environment or arguments"
 else
   fail "postinstall: the user-config step did not run"
+fi
+# With no harness list set, the user-config step gets no --harness, so the endpoint's recorded
+# user_hooks setting decides and an upgrade never resets it.
+rm -f "$PI_ROOT/env/user-config.args"
+: >"$DEFAULTS"
+env -i PATH="$PATH" BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_DEFAULTS_OWNER="$(id -u)" \
+  BEACON_TEST_PI_ENV="$PI_ROOT/env" sh "$PI_ROOT/postinstall.sh" >"$TMP_DIR/out" 2>&1 || {
+  cat "$TMP_DIR/out" >&2; fail "the postinstall failed with no harness list"; }
+if [ -f "$PI_ROOT/env/user-config.args" ]; then
+  grep -qx -e '--harness' "$PI_ROOT/env/user-config.args" && \
+    fail "postinstall: an unset harness list passed --harness to the user-config step: $(tr '\n' ' ' <"$PI_ROOT/env/user-config.args")"
+else
+  fail "postinstall: the user-config step did not run with no harness list"
 fi
 grep -q 'beacon-settings.sh' "$ROOT_DIR/cli/beacon/.goreleaser.yaml" || fail "the packages do not ship beacon-settings.sh"
 

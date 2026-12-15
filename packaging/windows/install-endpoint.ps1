@@ -258,7 +258,7 @@ if (-not (Test-Path -LiteralPath $beaconBin)) {
     throw "beacon.exe was not found at $beaconBin"
 }
 
-$harnesses = Get-BeaconSetting 'BEACON_ENDPOINT_HARNESSES' 'claude,codex'
+$harnesses = Get-BeaconSetting 'BEACON_ENDPOINT_HARNESSES' ''
 $grpcPort = Get-BeaconSetting 'BEACON_OTLP_GRPC_PORT' '4317'
 $httpPort = Get-BeaconSetting 'BEACON_OTLP_HTTP_PORT' '4318'
 $collector = Get-BeaconSetting 'BEACON_COLLECTOR' ''
@@ -372,9 +372,18 @@ if ([string]::IsNullOrWhiteSpace($collector)) {
     if (Test-Path -LiteralPath $packaged) { $collector = $packaged }
 }
 
+# BEACON_ENDPOINT_HARNESSES is also what the signed-in person gets (--user-hooks, recorded for the
+# per-user step): auto, the runtimes found in their own profile; off, nobody; or a list. off says
+# nothing about this install's own runtimes, which it then detects as usual. Unset, it is not
+# passed, so an upgrade keeps the endpoint's recorded user_hooks setting (auto when it records none).
+$rootHarnesses = $harnesses
+if ([string]::IsNullOrWhiteSpace($harnesses) -or ($harnesses -replace '\s', '') -ieq 'off') { $rootHarnesses = 'auto' }
 $installArgs = @(
     'endpoint', 'install', '--system',
-    '--harness', $harnesses,
+    '--harness', $rootHarnesses
+)
+if (-not [string]::IsNullOrWhiteSpace($harnesses)) { $installArgs += @('--user-hooks', $harnesses) }
+$installArgs += @(
     '--otlp-grpc-port', $grpcPort,
     '--otlp-http-port', $httpPort
 )
@@ -468,7 +477,9 @@ if ($code -ne 0) {
 # Non-fatal, and it says why when it cannot. An unattended install may have no interactive user at
 # all, which is a legitimate outcome rather than a failure.
 Write-BeaconPackageLog "beacon: configuring the interactive user's agent runtime"
-$code = Invoke-BeaconBounded -Beacon $beaconBin -Arguments @('endpoint', 'user-config', 'repair-installed', '--system', '--harness', $harnesses) -TimeoutSeconds $userConfigTimeoutSeconds
+$userConfigArgs = @('endpoint', 'user-config', 'repair-installed', '--system')
+if (-not [string]::IsNullOrWhiteSpace($harnesses)) { $userConfigArgs += @('--harness', $harnesses) }
+$code = Invoke-BeaconBounded -Beacon $beaconBin -Arguments $userConfigArgs -TimeoutSeconds $userConfigTimeoutSeconds
 if ($code -ne 0) {
     Write-BeaconPackageLog ("beacon: could not configure the interactive user's agent runtime (exit $code); " +
         "run 'beacon endpoint user-config repair-installed --system' once logged in")
