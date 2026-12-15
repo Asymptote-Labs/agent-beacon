@@ -26,8 +26,21 @@ type Finding struct {
 	End       time.Time `json:"end"`
 }
 
+type sessionKey struct {
+	session, harness, host, user string
+}
+
 type commandKey struct {
-	session, harness, host, user, directory, command string
+	sessionKey
+	directory, command string
+}
+
+// Keep the two most recently edited distinct paths' positions. One file can
+// be incidental; two different recorded edits between attempts reset a streak.
+// Positions let every command in a session share this progress signal.
+type edits struct {
+	latestPath     string
+	latest, second int
 }
 
 type attempt struct {
@@ -38,6 +51,7 @@ type attempt struct {
 type streak struct {
 	recent []attempt
 	active bool
+	last   int
 }
 
 // Detect reads reports in append order for action identity, then considers the
@@ -53,25 +67,43 @@ func Detect(reports []asymptoteobserve.Event, since time.Time) []Finding {
 			}
 		}
 	}
+	for _, report := range reports {
+		if fileEdit(report) && report.Session != nil && report.Session.ID != "" {
+			results = append(results, report)
+		}
+	}
 	threatrules.SortEvents(results)
 	streaks := make(map[commandKey]*streak)
+	progress := make(map[sessionKey]edits)
 	findings := []Finding{}
-	for _, result := range results {
+	for i, result := range results {
+		pos := i + 1
 		at, err := asymptoteobserve.ParseTimestamp(result.Timestamp)
 		if err != nil || at.Before(since) {
 			continue
 		}
-		session := result.Session
-		key := commandKey{session: session.ID, harness: result.Harness.Name, host: result.Endpoint.Hostname, user: result.User.Name, directory: session.WorkingDirectory, command: result.Command.Command}
+		scope := sessionKey{session: result.Session.ID, harness: asymptoteobserve.NormalizeHarnessName(result.Harness.Name), host: result.Endpoint.Hostname, user: result.User.Name}
+		if fileEdit(result) {
+			p := progress[scope]
+			if result.File.Path != p.latestPath {
+				p.second = p.latest
+				p.latestPath = result.File.Path
+			}
+			p.latest = pos
+			progress[scope] = p
+			continue
+		}
+		key := commandKey{sessionKey: scope, directory: result.Session.WorkingDirectory, command: result.Command.Command}
 		if *result.Command.ExitCode == 0 {
 			delete(streaks, key)
 			continue
 		}
 		s := streaks[key]
-		if s == nil {
+		if s == nil || progress[scope].second > s.last {
 			s = &streak{}
 			streaks[key] = s
 		}
+		s.last = pos
 		for len(s.recent) > 0 && at.Sub(s.recent[0].at) > failureWindow {
 			s.recent = s.recent[1:]
 		}
@@ -91,6 +123,18 @@ func Detect(reports []asymptoteobserve.Event, since time.Time) []Finding {
 		s.recent = s.recent[1:]
 	}
 	return findings
+}
+
+func fileEdit(e asymptoteobserve.Event) bool {
+	if e.File == nil || e.File.Path == "" {
+		return false
+	}
+	switch e.Event.Action {
+	case "file.modified", "file.created", "file.deleted":
+		return true
+	default:
+		return false
+	}
 }
 
 func commandResult(e asymptoteobserve.Event) bool {
