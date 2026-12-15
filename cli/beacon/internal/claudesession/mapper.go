@@ -163,7 +163,7 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 				m.results[id] = block["content"]
 			}
 			if emit {
-				m.emitToolResult(record, i, block)
+				m.emitToolResult(record, i, block, len(blocks) == 1)
 			}
 		case "image", "document":
 			if emit {
@@ -425,7 +425,7 @@ func (m *mapper) emitToolInvoked(record Record, block int, call toolCall) {
 	m.append(record, "tool.invoked."+strconv.Itoa(block), ev)
 }
 
-func (m *mapper) emitToolResult(record Record, block int, result map[string]interface{}) {
+func (m *mapper) emitToolResult(record Record, block int, result map[string]interface{}, singleResult bool) {
 	callID := jsonmap.String(result["tool_use_id"])
 	call := m.tools[callID]
 	if call.ID == "" {
@@ -449,6 +449,10 @@ func (m *mapper) emitToolResult(record Record, block int, result map[string]inte
 	case class.Kind == toolclass.Command:
 		command := asymptoteobserve.ToolCommandLine(call.Name, call.Input)
 		ev.Command = &schema.CommandInfo{Command: command, Output: content}
+		// toolUseResult belongs to the entry, not to a specific block in a batch.
+		if singleResult {
+			ev.Command.ExitCode = recordedShellExitStatus(result, record.Entry.ToolUseResult)
+		}
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Command: command}
 	case class.Kind.IsFile():
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Path: path}
