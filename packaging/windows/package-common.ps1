@@ -115,9 +115,14 @@ function Format-BeaconArgumentsForLog {
             continue
         }
         # An OTLP forward header is name=value: the name stays, so the log still says which headers
-        # were set, and the value, which can be a credential, goes.
+        # were set, and the value, which can be a credential, goes. One with no = at all (written as
+        # "Authorization: Bearer <token>") has no name to keep, so it goes whole.
         if ($redactHeaderNext) {
-            $displayArguments += (($argument -split '=', 2)[0] + '=[REDACTED]')
+            if ($argument.Contains('=')) {
+                $displayArguments += (($argument -split '=', 2)[0] + '=[REDACTED]')
+            } else {
+                $displayArguments += '[REDACTED]'
+            }
             $redactHeaderNext = $false
             continue
         }
@@ -127,6 +132,10 @@ function Format-BeaconArgumentsForLog {
         }
         if ($argument -match '^--otlp-forward-header=([^=]*)=') {
             $displayArguments += "--otlp-forward-header=$($Matches[1])=[REDACTED]"
+            continue
+        }
+        if ($argument.StartsWith('--otlp-forward-header=')) {
+            $displayArguments += '--otlp-forward-header=[REDACTED]'
             continue
         }
         $displayArguments += $argument
@@ -159,8 +168,13 @@ function Invoke-BeaconBounded {
         } elseif ($Arguments[$i] -match '^--(?:splunk|falcon)-hec-token=(.*)$') {
             $sensitiveValues += $Matches[1]
         } elseif ($Arguments[$i] -eq '--otlp-forward-header') {
-            if ($i -lt $Arguments.Count - 1 -and $Arguments[$i + 1] -match '^[^=]*=(.+)$') { $sensitiveValues += $Matches[1] }
+            if ($i -lt $Arguments.Count - 1) {
+                # The value, or the whole header when it has no = to split at.
+                if ($Arguments[$i + 1] -match '^[^=]*=(.+)$') { $sensitiveValues += $Matches[1] } else { $sensitiveValues += $Arguments[$i + 1] }
+            }
         } elseif ($Arguments[$i] -match '^--otlp-forward-header=[^=]*=(.+)$') {
+            $sensitiveValues += $Matches[1]
+        } elseif ($Arguments[$i] -match '^--otlp-forward-header=(.+)$') {
             $sensitiveValues += $Matches[1]
         }
     }

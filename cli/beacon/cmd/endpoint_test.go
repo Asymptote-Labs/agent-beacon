@@ -628,6 +628,68 @@ func TestOTLPForwardHeadersFile(t *testing.T) {
 	}
 }
 
+// HTTP headers and gRPC metadata ignore case, so two spellings of one name would both be sent and
+// the backend would see either: the later one replaces the earlier, file or flag.
+func TestOTLPForwardHeadersMergeWithoutRegardToCase(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+
+	path := filepath.Join(t.TempDir(), "otlp-forward-headers")
+	if err := os.WriteFile(path, []byte("Authorization=Bearer old\nX-Tenant=a\nx-tenant=b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
+	endpointOpts.otlpForwardHeadersFile = path
+	endpointOpts.otlpForwardHeaders = []string{"authorization=Bearer new", "X-Org=1", "x-org=2"}
+	got, err := otlpForwardOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"authorization": "Bearer new", "x-tenant": "b", "x-org": "2"}
+	if !reflect.DeepEqual(got.Headers, want) {
+		t.Fatalf("headers = %#v, want %#v", got.Headers, want)
+	}
+}
+
+// A header written as "Authorization: Bearer <token>" has no =; the error reaches package logs, so
+// it must not quote the header.
+func TestOTLPForwardHeaderErrorDoesNotQuoteTheHeader(t *testing.T) {
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
+	endpointOpts.otlpForwardHeaders = []string{"x-org=1", "Authorization: Bearer s3cret-token"}
+	_, err := otlpForwardOptions()
+	if err == nil || !strings.Contains(err.Error(), "number 2 must be name=value") {
+		t.Fatalf("err = %v, want the header refused by its position", err)
+	}
+	if strings.Contains(err.Error(), "s3cret-token") {
+		t.Fatalf("the error quotes the header: %v", err)
+	}
+}
+
+// Install and repair build the forward once and hand that value on: the headers file is not read
+// again, so a file changed or removed mid-run cannot turn into nil, which keeps the old forward.
+func TestEndpointInstallOptionsUseTheForwardBuiltOnce(t *testing.T) {
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
+	endpointOpts.otlpForwardHeadersFile = filepath.Join(t.TempDir(), "gone")
+	built := &endpointconfig.OTLPForward{Endpoint: "otel.example.com:4317", Headers: map[string]string{"x-org": "1"}}
+	opts := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto, built)
+	if opts.OTLPForward != built {
+		t.Fatalf("OTLPForward = %#v, want the forward built up front", opts.OTLPForward)
+	}
+	var out bytes.Buffer
+	warnMissingOTLPForwardHeaders(&out, built)
+	if out.Len() != 0 {
+		t.Fatalf("a forward given on this run warned about missing headers: %s", out.String())
+	}
+}
+
 func TestOTLPForwardHarnesses(t *testing.T) {
 	got, err := otlpForwardHarnesses("claude, codex")
 	if err != nil || strings.Join(got, ",") != "claude_code,codex_cli,codex_desktop" {

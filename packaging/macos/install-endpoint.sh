@@ -207,11 +207,20 @@ beacon_forward_protocol="$(printf '%s' "${BEACON_OTLP_FORWARD_PROTOCOL:-}" | tr 
 beacon_forward_harnesses="$(printf '%s' "${BEACON_OTLP_FORWARD_HARNESSES:-}" | tr -d '[:space:]')"
 beacon_forward_headers_file="${BEACON_OTLP_FORWARD_HEADERS_FILE:-}"
 beacon_forward_ca_file="${BEACON_OTLP_FORWARD_CA_FILE:-}"
+# A headers file the CLI would refuse (missing, open to other accounts, a line that is not
+# name=value) would fail the whole install, so the forward is skipped instead, as for settings
+# without an endpoint, and the endpoint keeps the one it has.
+beacon_forward_headers_problem=''
+if [ -n "$beacon_forward_endpoint" ] && [ -n "$beacon_forward_headers_file" ]; then
+  beacon_forward_headers_problem="$(beacon_headers_file_problem "$beacon_forward_headers_file")"
+fi
 if beacon_setting_is_false "${BEACON_OTLP_FORWARD:-}"; then
   if [ -n "$beacon_forward_endpoint" ]; then
     echo "beacon: BEACON_OTLP_FORWARD is off, so the OTLP forward is removed and BEACON_OTLP_FORWARD_ENDPOINT is ignored" >&2
   fi
   set -- "$@" --no-otlp-forward
+elif [ -n "$beacon_forward_headers_problem" ]; then
+  echo "beacon: ignoring the BEACON_OTLP_FORWARD_* settings: the file BEACON_OTLP_FORWARD_HEADERS_FILE names is $beacon_forward_headers_problem, so the endpoint keeps the OTLP forward it has" >&2
 elif [ -n "$beacon_forward_endpoint" ]; then
   set -- "$@" --otlp-forward-endpoint "$beacon_forward_endpoint"
   if [ -n "$beacon_forward_protocol" ]; then

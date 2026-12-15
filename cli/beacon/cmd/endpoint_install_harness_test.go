@@ -138,7 +138,7 @@ func TestEndpointInstallOptionsAutoWithoutOTLPRuntimeConfiguresNone(t *testing.T
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		assertNoOTLPHarnesses(t, "auto, "+name, endpointInstallOptions(selection, service.KindAuto).Harnesses)
+		assertNoOTLPHarnesses(t, "auto, "+name, endpointInstallOptions(selection, service.KindAuto, nil).Harnesses)
 	}
 }
 
@@ -165,7 +165,7 @@ func TestEndpointInstallOptionsKeepSelectedOTLPRuntimes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("--harness %q: %v", tc.flag, err)
 		}
-		got := endpointInstallOptions(selection, service.KindAuto).Harnesses
+		got := endpointInstallOptions(selection, service.KindAuto, nil).Harnesses
 		if strings.Join(got, ",") != tc.want {
 			t.Fatalf("--harness %q: Harnesses = %#v, want %s", tc.flag, got, tc.want)
 		}
@@ -175,7 +175,7 @@ func TestEndpointInstallOptionsKeepSelectedOTLPRuntimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Join(endpointInstallOptions(all, service.KindAuto).Harnesses, ",")
+	got := strings.Join(endpointInstallOptions(all, service.KindAuto, nil).Harnesses, ",")
 	if !strings.Contains(got, "claude") || !strings.Contains(got, "codex") {
 		t.Fatalf("--harness all: Harnesses = %q, want claude and codex among them", got)
 	}

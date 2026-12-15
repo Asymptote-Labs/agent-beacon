@@ -46,6 +46,49 @@ beacon_defaults_trusted() {
   return 0
 }
 
+# beacon_headers_file_problem FILE prints why `beacon endpoint install` would refuse FILE as its
+# --otlp-forward-headers-file, or nothing when it would take it. The install scripts skip the whole
+# forward with a warning instead of passing a file the CLI refuses, which would fail the package
+# install. The CLI checks again (sysacl.ReadPrivateFile, readOTLPForwardHeadersFile); this is the
+# same rule: a regular file root owns, open to no other account, every line blank, a # comment, or
+# name=value. It prints line numbers, never what a line holds.
+beacon_headers_file_problem() {
+  if [ ! -e "$1" ]; then
+    printf 'missing'
+    return 0
+  fi
+  if [ ! -f "$1" ]; then
+    printf 'not a regular file'
+    return 0
+  fi
+  _beacon_meta="$(stat -L -c '%u %a' "$1" 2>/dev/null)" || {
+    printf 'unreadable'
+    return 0
+  }
+  if [ "${_beacon_meta%% *}" != "${BEACON_DEFAULTS_OWNER:-0}" ]; then
+    printf 'not owned by root'
+    return 0
+  fi
+  case "${_beacon_meta##* }" in
+    0|*00) ;;
+    *)
+      printf 'open to other accounts (make it mode 0600)'
+      return 0
+      ;;
+  esac
+  _beacon_bad="$(awk 'NR == 1 { sub(/^\357\273\277/, "") }
+    { sub(/\r$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
+    $0 == "" || /^#/ { next }
+    !/^[^= \t]+[ \t]*=/ { print NR; exit }' "$1" 2>/dev/null)" || {
+    printf 'unreadable'
+    return 0
+  }
+  if [ -n "$_beacon_bad" ]; then
+    printf 'not name=value at line %s' "$_beacon_bad"
+  fi
+  return 0
+}
+
 # beacon_settings_value RAW prints the value of an assignment's right-hand side, or fails when the
 # text is not one plain value.
 beacon_settings_value() {

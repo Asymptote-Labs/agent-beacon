@@ -252,11 +252,14 @@ for flag in --otlp-forward-endpoint --otlp-forward-protocol --otlp-forward-harne
   --otlp-forward-ca-file --no-otlp-forward; do
   has_flag "$flag" && fail "no forward settings passed $flag; the endpoint must keep its forward"
 done
-cat >"$MANAGED.plist" <<'PREFS'
+HEADERS="$TMP_DIR/otlp forward headers"
+printf 'x-tenant=devtools\nVL-Stream-Fields=service.name,host.name\n' >"$HEADERS"
+chmod 600 "$HEADERS"
+cat >"$MANAGED.plist" <<PREFS
 BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com
 BEACON_OTLP_FORWARD_PROTOCOL=http/protobuf
 BEACON_OTLP_FORWARD_HARNESSES=claude,codex
-BEACON_OTLP_FORWARD_HEADERS_FILE=/Library/Application Support/Beacon/otlp-forward-headers
+BEACON_OTLP_FORWARD_HEADERS_FILE=$HEADERS
 BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY=YES
 BEACON_OTLP_FORWARD_CA_FILE=/Library/Application Support/Beacon/backend-ca.pem
 PREFS
@@ -265,10 +268,32 @@ run_install
 expect --otlp-forward-endpoint https://otel.example.com "managed forward endpoint"
 expect --otlp-forward-protocol http/protobuf "managed forward protocol"
 expect --otlp-forward-harness claude,codex "managed forward harnesses"
-expect --otlp-forward-headers-file "/Library/Application Support/Beacon/otlp-forward-headers" "managed forward headers file"
+expect --otlp-forward-headers-file "$HEADERS" "managed forward headers file"
 expect --otlp-forward-ca-file "/Library/Application Support/Beacon/backend-ca.pem" "managed forward CA file"
 has_flag --otlp-forward-insecure-skip-verify || fail "managed BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY=YES did not pass the flag"
 has_flag --otlp-forward-insecure && fail "managed forward passed --otlp-forward-insecure"
+# A headers file the CLI would refuse would fail the install and, on macOS, leave the collector the
+# preinstall stopped, so the forward is skipped with a warning that never quotes the file.
+expect_headers_skipped() {
+  run_install || fail "$1: the install failed"
+  has_flag --otlp-forward-endpoint && fail "$1: passed --otlp-forward-endpoint"
+  has_flag --otlp-forward-headers-file && fail "$1: passed --otlp-forward-headers-file"
+  grep -q "BEACON_OTLP_FORWARD_HEADERS_FILE names is $2" "$TMP_DIR/out" || fail "$1: no warning naming '$2': $(cat "$TMP_DIR/out")"
+  grep -q -e devtools -e s3cret "$TMP_DIR/out" && fail "$1: the warning printed the file's content"
+  return 0
+}
+chmod 644 "$HEADERS"
+expect_headers_skipped "world-readable headers file" "open to other accounts"
+chmod 600 "$HEADERS"
+printf 'x-tenant=devtools\nAuthorization: Bearer s3cret\n' >"$HEADERS"
+expect_headers_skipped "headers file with a line that is not name=value" "not name=value at line 2"
+rm -f "$HEADERS"
+expect_headers_skipped "missing headers file" "missing"
+printf 'x-tenant=devtools\n' >"$HEADERS"
+chmod 600 "$HEADERS"
+run_install BEACON_SETTINGS_OWNER=12345 BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com BEACON_OTLP_FORWARD_HEADERS_FILE="$HEADERS"
+has_flag --otlp-forward-endpoint && fail "a headers file not owned by root passed --otlp-forward-endpoint"
+grep -q "names is not owned by root" "$TMP_DIR/out" || fail "a headers file not owned by root: no warning"
 run_install BEACON_OTLP_FORWARD=0
 has_flag --no-otlp-forward || fail "BEACON_OTLP_FORWARD=0 did not pass --no-otlp-forward"
 has_flag --otlp-forward-endpoint && fail "BEACON_OTLP_FORWARD=0 still passed --otlp-forward-endpoint"

@@ -165,7 +165,78 @@ function Get-BeaconMultiSetting {
             $lines = $policyLines
         }
     }
-    return @($lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+    # A line that is not name=value (an "Authorization: Bearer <token>" header, say) would fail
+    # beacon.exe, whose error and the command line both reach the package log, so the whole forward
+    # is skipped, as for a rejected key, and the log names the line by its number only. Dropping just
+    # that line would leave a forward that sends without its credential.
+    $headers = @()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = ([string]$lines[$i]).Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -notmatch '^[^=\s]+\s*=') {
+            $policyTokenRejected['OtlpForward'] = $true
+            Write-BeaconPackageLog ("skipped the OTLP forward settings because line $($i + 1) of $Name is not name=value; " +
+                'the endpoint keeps the OTLP forward it has')
+            return @()
+        }
+        $headers += $line
+    }
+    return $headers
+}
+
+# Get-BeaconHeadersFileProblem says why beacon.exe would refuse Path as its
+# --otlp-forward-headers-file, or returns '' when it would take it, so a bad file skips the forward
+# with a warning instead of failing the install (and rolling back the MSI). beacon.exe checks again
+# (sysacl.ReadPrivateFile); this is the same rule: a regular file, not a link, owned by SYSTEM or
+# Administrators (the install runs as one of them), whose access list lets no other account read,
+# write or re-permission it, every line blank, a # comment, or name=value. It names lines by number,
+# never by what they hold.
+function Get-BeaconHeadersFileProblem {
+    param([string]$Path)
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    } catch {
+        return 'missing'
+    }
+    if ($item.PSIsContainer) { return 'not a regular file' }
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return 'a link' }
+    try {
+        $trustedSids = @('S-1-5-18', 'S-1-5-32-544', [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $testTrustedSids = [Environment]::GetEnvironmentVariable('BEACON_POLICY_TEST_TRUSTED_SIDS')
+        # The packaging tests' hook, honored only when the policy key is not the real one, as above.
+        if (-not [string]::Equals($policyKey, $realPolicyKey, [StringComparison]::OrdinalIgnoreCase) -and
+            -not [string]::IsNullOrWhiteSpace($testTrustedSids)) {
+            $trustedSids += @($testTrustedSids -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedSids -notcontains $owner) { return 'not owned by Administrators' }
+        # Read data, write data, append, delete, change permissions, take ownership, and the generic
+        # and maximum-allowed bits that can include them.
+        # Decimal, as in Test-BeaconPolicyTokenAcl: PowerShell reads 0x80000000 as a negative Int32,
+        # which [uint32] refuses. 851975 is 0x000D0007; then MAXIMUM_ALLOWED, GENERIC_ALL,
+        # GENERIC_WRITE and GENERIC_READ.
+        $exposeMask = [uint32]851975 -bor [uint32]33554432 -bor [uint32]268435456 -bor [uint32]1073741824 -bor [uint32]2147483648
+        foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+            if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+            $rights = [uint32]([int64][int]$rule.FileSystemRights -band 4294967295)
+            if (($rights -band $exposeMask) -ne 0 -and $trustedSids -notcontains $rule.IdentityReference.Value) {
+                return 'open to other accounts (give only SYSTEM and Administrators access to it)'
+            }
+        }
+        $lines = @([System.IO.File]::ReadAllLines($Path))
+    } catch {
+        return 'unreadable'
+    }
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i]
+        if ($i -eq 0) { $line = $line.TrimStart([char]0xFEFF) }
+        $line = $line.Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -notmatch '^[^=\s]+\s*=') { return "not name=value at line $($i + 1)" }
+    }
+    return ''
 }
 
 # The installed layout, which mirrors /opt/beacon: bin next to scripts, so the collector sits beside
@@ -325,13 +396,21 @@ if (-not $policyTokenRejected['Falcon']) {
     if ($falconInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--falcon-insecure-skip-verify' }
     if (-not [string]::IsNullOrWhiteSpace($falconCaFile)) { $installArgs += @('--falcon-ca-file', $falconCaFile) }
 }
-if ($policyTokenRejected['OtlpForward']) {
-    # Logged by Get-BeaconMultiSetting; the endpoint keeps the forward it has.
-} elseif ($otlpForward -in @('0', 'false', 'no')) {
+$otlpForwardHeadersProblem = ''
+if (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint) -and -not [string]::IsNullOrWhiteSpace($otlpForwardHeadersFile)) {
+    $otlpForwardHeadersProblem = Get-BeaconHeadersFileProblem $otlpForwardHeadersFile
+}
+if ($otlpForward -in @('0', 'false', 'no')) {
     if (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint)) {
         Write-BeaconPackageLog 'beacon: BEACON_OTLP_FORWARD is off, so the OTLP forward is removed and BEACON_OTLP_FORWARD_ENDPOINT is ignored'
     }
     $installArgs += '--no-otlp-forward'
+} elseif ($policyTokenRejected['OtlpForward']) {
+    # Logged by Get-BeaconMultiSetting; the endpoint keeps the forward it has.
+} elseif ($otlpForwardHeadersProblem) {
+    # A file beacon.exe refuses would fail the install and roll the MSI back.
+    Write-BeaconPackageLog ("beacon: ignoring the BEACON_OTLP_FORWARD_* settings: the file BEACON_OTLP_FORWARD_HEADERS_FILE names is " +
+        "$otlpForwardHeadersProblem, so the endpoint keeps the OTLP forward it has")
 } elseif (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint)) {
     $installArgs += @('--otlp-forward-endpoint', $otlpForwardEndpoint)
     if (-not [string]::IsNullOrWhiteSpace($otlpForwardProtocol)) { $installArgs += @('--otlp-forward-protocol', $otlpForwardProtocol) }

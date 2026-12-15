@@ -843,7 +843,7 @@ func registerOTLPForwardFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardProtocol, "otlp-forward-protocol", endpointconfig.OTLPForwardProtocolGRPC, "OTLP forward protocol: grpc or http/protobuf")
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardHarnesses, "otlp-forward-harness", "", "Runtimes whose OTLP the forward carries, comma-separated (default claude,codex); other sources, such as the browser extension, stay local")
 	cmd.Flags().StringArrayVar(&endpointOpts.otlpForwardHeaders, "otlp-forward-header", nil, "Header sent with every OTLP forward export, as name=value (repeatable)")
-	cmd.Flags().StringVar(&endpointOpts.otlpForwardHeadersFile, "otlp-forward-headers-file", "", "File of headers sent with every OTLP forward export, one name=value per line; it must be owned by the account running the command and open to no other account (--otlp-forward-header wins for a name in both)")
+	cmd.Flags().StringVar(&endpointOpts.otlpForwardHeadersFile, "otlp-forward-headers-file", "", "File of headers sent with every OTLP forward export, one name=value per line; it must be owned by the account running the command and open to no other account (an --otlp-forward-header for the same name, in any case, wins)")
 	cmd.Flags().BoolVar(&endpointOpts.otlpForwardInsecure, "otlp-forward-insecure", false, "Send the OTLP forward without TLS (gRPC plaintext)")
 	cmd.Flags().BoolVar(&endpointOpts.otlpForwardSkipVerify, "otlp-forward-insecure-skip-verify", false, "Skip TLS certificate verification for the OTLP forward")
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardCAFile, "otlp-forward-ca-file", "", "Optional CA certificate path for OTLP forward TLS verification")
@@ -878,17 +878,17 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 		if err != nil {
 			return nil, err
 		}
-		for name, value := range fromFile {
-			headers[name] = value
-		}
+		headers = fromFile
 	}
-	for _, header := range endpointOpts.otlpForwardHeaders {
+	for i, header := range endpointOpts.otlpForwardHeaders {
 		name, value, ok := strings.Cut(header, "=")
 		name = strings.TrimSpace(name)
 		if !ok || name == "" {
-			return nil, fmt.Errorf("--otlp-forward-header %q must be name=value", header)
+			// The header is not quoted: one written as "Authorization: Bearer <token>" has no =,
+			// and this error reaches package logs.
+			return nil, fmt.Errorf("--otlp-forward-header number %d must be name=value", i+1)
 		}
-		headers[name] = value
+		setOTLPForwardHeader(headers, name, value)
 	}
 	if len(headers) == 0 {
 		headers = nil
@@ -934,9 +934,22 @@ func readOTLPForwardHeadersFile(path string) (map[string]string, error) {
 		if !ok || name == "" || strings.ContainsAny(name, " \t") {
 			return nil, fmt.Errorf("--otlp-forward-headers-file: %s line %d must be name=value", path, i+1)
 		}
-		headers[name] = strings.TrimSpace(value)
+		setOTLPForwardHeader(headers, name, strings.TrimSpace(value))
 	}
 	return headers, nil
+}
+
+// setOTLPForwardHeader sets a header, replacing one already there whatever the case of its name:
+// HTTP headers and gRPC metadata ignore case, so two spellings of one name would both be sent and
+// the backend would see either value. The later one wins, so a --otlp-forward-header replaces the
+// headers file's entry and a later line or flag an earlier one.
+func setOTLPForwardHeader(headers map[string]string, name, value string) {
+	for existing := range headers {
+		if strings.EqualFold(existing, name) {
+			delete(headers, existing)
+		}
+	}
+	headers[name] = value
 }
 
 // otlpForwardHarnesses turns --otlp-forward-harness into canonical harness names; empty keeps the
