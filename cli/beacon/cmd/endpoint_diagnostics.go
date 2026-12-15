@@ -167,6 +167,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if !status.RuntimeLog.EffectiveUserMode {
 		checks = append(checks, consoleUserConfigCheck())
 	}
+	if check, ok := userRuntimesRefreshCheck(status.RuntimeLog.EffectiveUserMode); ok {
+		checks = append(checks, check)
+	}
 	codexDetected := false
 	dshDetected := false
 	for _, h := range status.Harnesses {
@@ -535,6 +538,9 @@ func runEndpointInventoryHeartbeat(cmd *cobra.Command, args []string) error {
 		// endpoint's live sessions are counted.
 		recordLiveTraces(cfg.LogPath, cfg.UserMode)
 		switchLegacyForwarder(cfg.UserMode)
+		// And where each person's runtimes are kept set up: someone who signed in after the install,
+		// or installed a runtime since, is set up within one interval.
+		scheduledUserRuntimesRefresh(cfg, os.Stderr, time.Now())
 	}
 	if endpointOpts.jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(result)

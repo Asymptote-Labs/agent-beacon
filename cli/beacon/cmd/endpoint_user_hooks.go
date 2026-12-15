@@ -22,8 +22,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const userHooksUsage = "Which agent runtimes a system install (--system) sets up in each signed-in person's own config: " +
+const userHooksUsage = "Which agent runtimes Beacon sets up, and keeps set up, in each person's own config: " +
 	"auto (the default), the runtimes found in that person's home and on their PATH; off; all; or a comma-separated list. " +
+	"A system install sets up each signed-in person; a user-mode install records its --harness choice unless this is given. " +
 	"Empty keeps the recorded setting"
 
 func registerUserHooksFlag(c *cobra.Command) {
@@ -32,17 +33,26 @@ func registerUserHooksFlag(c *cobra.Command) {
 
 // userHooksOption turns --user-hooks into the install option: "" when not given, so repair and
 // package upgrades keep the recorded setting. A list is checked here, at install, rather than when
-// the per-user step meets a name it does not know.
+// the per-user step meets a name it does not know. A user-mode install given no --user-hooks
+// records its own --harness choice, which is what the scheduled refresh then keeps set up for the
+// person: a refresh must not add runtimes to an endpoint that chose a list.
 func userHooksOption() (string, error) {
 	selection, err := endpointconfig.ParseUserHooks(endpointOpts.userHooks)
 	if err != nil {
 		return "", err
 	}
+	if selection == "" && endpointUserMode() {
+		derived, err := endpointconfig.ParseUserHooks(endpointOpts.harnesses)
+		if err != nil || derived == "" {
+			return "", nil
+		}
+		if _, err := resolveUserConfigTargets(splitCSV(derived)); err != nil {
+			return "", nil
+		}
+		return derived, nil
+	}
 	if selection == "" {
 		return "", nil
-	}
-	if endpointUserMode() {
-		return "", fmt.Errorf("--user-hooks %s applies to a system install; add --system (a user-mode endpoint is set up by `beacon endpoint install --harness`)", selection)
 	}
 	if _, err := resolveUserConfigTargets(splitCSV(selection)); err != nil {
 		return "", fmt.Errorf("--user-hooks: %w", err)
@@ -58,7 +68,19 @@ type autoUserConfigResult struct {
 	NativeConfigTargets []string `json:"native_config_targets"`
 	NativeConfigPaths   []string `json:"native_config_paths"`
 	HookTargets         []string `json:"hook_targets"`
-	Failures            []string `json:"failures,omitempty"`
+	// Unchanged are the targets a run that writes only what is missing (OnlyMissing) found set up
+	// already and left alone.
+	Unchanged []string `json:"unchanged,omitempty"`
+	Failures  []string `json:"failures,omitempty"`
+}
+
+// userConfigRun says what one person's run sets up. Selection is the endpoint's user_hooks
+// setting: "auto", the runtimes detected in that person's home, or "all" or a list, set up whether
+// or not they are detected. OnlyMissing, which the scheduled refresh asks for, leaves alone what is
+// already set up, so a run every few hours writes nothing until something is missing.
+type userConfigRun struct {
+	Selection   string
+	OnlyMissing bool
 }
 
 var endpointUserConfigApplyAutoCmd = &cobra.Command{
@@ -74,6 +96,8 @@ var applyAutoOpts struct {
 	logPath             string
 	grpcPort            int
 	captureModelContext bool
+	selection           string
+	onlyMissing         bool
 }
 
 var (
@@ -98,7 +122,7 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	result := applyAutoUserConfig(cmd.ErrOrStderr(), applyAutoOpts.logPath, nativeConfigOptions{
 		GRPCPort:            applyAutoOpts.grpcPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
-	})
+	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
 		return err
 	}
@@ -109,36 +133,35 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// applyAutoUserConfig sets up the runtimes detected in this process's home: the native OTLP
-// configs for those of Claude Code, Codex and Gemini CLI that are present, and the hooks auto
-// selects, plus any Beacon hooks already installed there, refreshed. Every target is attempted;
-// what failed is listed in the result. Messages for the person go to notes, so stdout carries only
-// the result.
-func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptions) autoUserConfigResult {
+// applyAutoUserConfig sets up the runtimes run.Selection names in this process's home: with auto,
+// the native OTLP configs for those of Claude Code, Codex and Gemini CLI that are present and the
+// hooks auto selects; with all or a list, what it names. Any Beacon hooks already installed there
+// are refreshed too. Every target is attempted; what failed is listed in the result. With
+// run.OnlyMissing a target already set up is left alone and listed as unchanged. Messages for the
+// person go to notes, so stdout carries only the result.
+func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptions, run userConfigRun) autoUserConfigResult {
 	restorePath := extendPathWithUserBins()
 	defer restorePath()
 
 	result := autoUserConfigResult{Detected: []string{}, NativeConfigTargets: []string{}, NativeConfigPaths: []string{}, HookTargets: []string{}}
 	discovered := discoverUserHarnesses()
 	countCodexHome(discovered)
+	byName := map[string]harness.Harness{}
 	for _, found := range discovered {
+		byName[found.Name] = found
 		if found.Detected {
 			result.Detected = append(result.Detected, found.Name)
 		}
 	}
-	selection, err := resolveEndpointTargets(endpointHarnessAuto, discovered)
+	native, hooks, err := userConfigSelection(notes, run.Selection, discovered)
 	if err != nil {
 		result.Failures = append(result.Failures, err.Error())
 		return result
 	}
-	for _, skipped := range selection.Skipped {
-		fmt.Fprintf(notes, "Skipped %s: %s\n", skipped.Name, skipped.Reason)
-	}
 
-	for _, target := range selection.OTLP {
-		switch target {
-		case "claude", "codex", "gemini":
-		default:
+	for _, target := range native {
+		if run.OnlyMissing && nativeConfigCurrent(byName, target) {
+			result.Unchanged = append(result.Unchanged, target)
 			continue
 		}
 		applied, err := applyNativeRuntimeConfig([]string{target}, opts)
@@ -152,7 +175,7 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 
 	cfg := endpointconfig.Default(false, logPath)
 	targetSet := map[string]bool{}
-	for _, target := range selection.Hooks {
+	for _, target := range hooks {
 		targetSet[target] = true
 	}
 	statuses := hookStatusesWithConfig(endpointhooks.TargetNames(), cfg)
@@ -162,6 +185,17 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 		}
 	}
 	targets := orderedRepairTargets(targetSet)
+	if run.OnlyMissing {
+		missing := []string{}
+		for _, target := range targets {
+			if status, ok := statuses[target]; ok && !hookTargetNeedsWrite(status) {
+				result.Unchanged = append(result.Unchanged, target)
+				continue
+			}
+			missing = append(missing, target)
+		}
+		targets = missing
+	}
 	if len(targets) == 0 {
 		return result
 	}
@@ -208,6 +242,57 @@ func countCodexHome(discovered []harness.Harness) {
 			found.Detected = true
 		}
 	}
+}
+
+// userConfigSelection turns a user_hooks setting into the native configs and hook targets one
+// person's run sets up: auto selects from what was discovered in their home, anything else is
+// resolved as `user-config repair-installed --harness` resolves it.
+func userConfigSelection(notes io.Writer, selection string, discovered []harness.Harness) (native, hooks []string, err error) {
+	if selection == "" || normalizeHarnessKey(selection) == endpointconfig.UserHooksAuto {
+		chosen, err := resolveEndpointTargets(endpointHarnessAuto, discovered)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, skipped := range chosen.Skipped {
+			fmt.Fprintf(notes, "Skipped %s: %s\n", skipped.Name, skipped.Reason)
+		}
+		for _, target := range chosen.OTLP {
+			switch target {
+			case "claude", "codex", "gemini":
+				native = append(native, target)
+			}
+		}
+		return native, chosen.Hooks, nil
+	}
+	targets, err := resolveUserConfigTargets(splitCSV(selection))
+	if err != nil {
+		return nil, nil, err
+	}
+	if targets.off {
+		return nil, nil, nil
+	}
+	return targets.native, targets.hooks, nil
+}
+
+// nativeHarnessNames names the discovered harness behind each native OTLP target.
+var nativeHarnessNames = map[string]string{
+	"claude": asymptoteobserve.HarnessClaudeCode,
+	"codex":  asymptoteobserve.HarnessCodexCLI,
+	"gemini": asymptoteobserve.HarnessGeminiCLI,
+}
+
+// nativeConfigCurrent reports whether discovery already found target's telemetry sent to the
+// local collector, so the refresh does not rewrite (and, for Codex, back up) its config again.
+func nativeConfigCurrent(discovered map[string]harness.Harness, target string) bool {
+	found, ok := discovered[nativeHarnessNames[target]]
+	return ok && found.TelemetryStatus == harness.TelemetryEnabled
+}
+
+// hookTargetNeedsWrite reports whether a target's hooks are missing or written in a form the
+// runtime will not run. An installed target with a condition of its own (goose "disabled" in its
+// settings) is left alone: rewriting its hooks would not change it.
+func hookTargetNeedsWrite(status hookTargetResult) bool {
+	return !status.Installed || status.Status == "needs_reinstall"
 }
 
 // loadUserHookConfig is the config `beacon endpoint hooks install --log-path <log>` uses when a
@@ -307,7 +392,7 @@ func extendPathWithUserBins() func() {
 // defaultRunAutoUserConfig runs apply-auto as one person: as that person through sudo or runuser
 // on POSIX, so root never reads or writes their files itself, and as SYSTEM with their profile
 // swapped in on Windows, as the hook repair does there (runHookRepairInProfile).
-func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeConfigOptions) (autoUserConfigResult, error) {
+func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeConfigOptions, run userConfigRun) (autoUserConfigResult, error) {
 	bin, err := os.Executable()
 	if err != nil {
 		return autoUserConfigResult{}, err
@@ -317,6 +402,12 @@ func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeC
 		"--grpc-port", strconv.Itoa(opts.GRPCPort)}
 	if opts.CaptureModelContext {
 		args = append(args, "--claude-capture-model-context")
+	}
+	if run.Selection != "" {
+		args = append(args, "--harness", run.Selection)
+	}
+	if run.OnlyMissing {
+		args = append(args, "--only-missing")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
