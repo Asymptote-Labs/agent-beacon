@@ -32,7 +32,8 @@ type sessionKey struct {
 
 type commandKey struct {
 	sessionKey
-	directory, command string
+	directory string
+	command   commandIdentity
 }
 
 // Keep the two most recently edited distinct paths' positions. One file can
@@ -93,7 +94,7 @@ func Detect(reports []asymptoteobserve.Event, since time.Time) []Finding {
 			progress[scope] = p
 			continue
 		}
-		key := commandKey{sessionKey: scope, directory: result.Session.WorkingDirectory, command: result.Command.Command}
+		key := commandKey{sessionKey: scope, directory: result.Session.WorkingDirectory, command: identifyCommand(result.Command.Command)}
 		if *result.Command.ExitCode == 0 {
 			delete(streaks, key)
 			continue
@@ -113,7 +114,7 @@ func Detect(reports []asymptoteobserve.Event, since time.Time) []Finding {
 			continue
 		}
 		if !s.active {
-			finding := Finding{SessionID: key.session, Command: key.command, Directory: key.directory, Count: len(s.recent), Start: s.recent[0].at, End: at}
+			finding := Finding{SessionID: key.session, Command: result.Command.Command, Directory: key.directory, Count: len(s.recent), Start: s.recent[0].at, End: at}
 			for _, previous := range s.recent {
 				finding.EventIDs = append(finding.EventIDs, previous.id)
 			}
