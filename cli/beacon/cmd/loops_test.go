@@ -60,6 +60,16 @@ func TestLoopsRejectsMissingExplicitLog(t *testing.T) {
 	}
 }
 
+func TestLoopsRejectsIncompleteLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	if err := os.WriteFile(path, []byte("{invalid json}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runBeaconCLI(t, "loops", "--json", "--log-path", path); err == nil {
+		t.Fatalf("unreadable rows must not look like a successful scan: %s", out)
+	}
+}
+
 func TestLoopsNormalizesOnlyEquivalentCommandArguments(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -69,6 +79,8 @@ func TestLoopsNormalizesOnlyEquivalentCommandArguments(t *testing.T) {
 		{"literal quoting and whitespace", [3]string{"go test ./...", `go   test "./..."`, `go test './...'`}, 1},
 		{"spaces inside a literal argument", [3]string{`printf 'a  b'`, `printf 'a b'`, `printf 'a b'`}, 0},
 		{"literal and expanded arguments", [3]string{`printf '$HOME'`, `printf "$HOME"`, `printf "$HOME"`}, 0},
+		{"missing versus empty argument", [3]string{`printf x`, `printf x ''`, `printf x ""`}, 0},
+		{"different shell redirects", [3]string{`go test ./... > out`, `go test ./... >> out`, `go test ./... >> out`}, 0},
 		{"literal shell keyword versus ordinary word", [3]string{`time -p go test`, `time '-p' go test`, `time '-p' go test`}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,6 +100,28 @@ func TestLoopsNormalizesOnlyEquivalentCommandArguments(t *testing.T) {
 				t.Fatalf("want %d findings, got %+v", tc.count, got)
 			}
 		})
+	}
+}
+
+func TestLoopsReportsAgainOnlyAfterTheStreakBreaks(t *testing.T) {
+	const log = `{"timestamp":"2026-12-15T10:00:00Z","event":{"id":"a","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
+{"timestamp":"2026-12-15T10:01:00Z","event":{"id":"b","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
+{"timestamp":"2026-12-15T10:02:00Z","event":{"id":"c","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
+{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"d","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
+{"timestamp":"2026-12-15T10:14:00Z","event":{"id":"e","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
+{"timestamp":"2026-12-15T10:15:00Z","event":{"id":"f","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
+{"timestamp":"2026-12-15T10:16:00Z","event":{"id":"g","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
+`
+	findings := readLoopFindings(t, log)
+	if len(findings) != 2 {
+		t.Fatalf("want two independent findings, got %+v", findings)
+	}
+	for i, want := range [][]string{{"a", "b", "c"}, {"e", "f", "g"}} {
+		got := findings[i].EventIDs
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("finding %d: want evidence %v, got %v", i+1, want, got)
+		}
 	}
 }
 

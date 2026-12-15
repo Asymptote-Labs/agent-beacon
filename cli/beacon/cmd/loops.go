@@ -32,7 +32,7 @@ func newLoopsCommand() *cobra.Command {
 				}
 			}
 			log := lifecycle.ResolveRuntimeLog(flagsUserMode(userMode, systemMode), logPath)
-			reports, err := dashboard.ReadScanEventsWithFallbackIDs(log.EffectiveLogPath, "")
+			reports, err := dashboard.ReadCompleteScanEvents(log.EffectiveLogPath)
 			if err != nil {
 				return err
 			}
