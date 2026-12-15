@@ -987,6 +987,9 @@ func plannedUninstallActions() []plannedAction {
 	if !endpointOpts.keepConfig {
 		actions = append(actions, plannedAction{Action: "restore_backup", Message: "restore backed up harness configs when available"})
 	}
+	if !cfg.UserMode && systemHooksRemovalSupported() {
+		actions = append(actions, plannedAction{Action: "remove_hook", Target: cfg.LogPath, Message: "remove, as each local account, the Beacon hooks in its runtimes that write to this log"})
+	}
 	actions = append(actions, plannedAction{Action: "remove_file", Target: endpointconfig.ConfigPath(cfg.UserMode), Message: "endpoint config"})
 	if !endpointOpts.keepLogs {
 		actions = append(actions, plannedAction{Action: "remove_file", Target: cfg.LogPath, Message: "runtime log"})
