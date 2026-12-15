@@ -2,6 +2,7 @@ package learning
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -224,5 +225,67 @@ func TestApproveCandidateWithEditsUsesReviewerText(t *testing.T) {
 	}
 	if stored.Title != candidate.Title || stored.Body != candidate.Body || stored.MemoryID != approved.MemoryID {
 		t.Fatalf("candidate should keep the evaluator's text: %#v", stored)
+	}
+}
+
+func TestRetireMemoryKeepsReasonWhenRetiredAgainWithoutOne(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, _ := CandidateFromEvaluation(testLearningEvaluation())
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	_, memory, err := ApproveCandidate(store, candidate.ID, "reviewed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := RetireMemory(store, memory.ID, "obsolete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := RetireMemory(store, memory.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.RetiredReason != "obsolete" || again.RetiredAt != first.RetiredAt {
+		t.Fatalf("repeat retire without a reason changed the record: %#v", again)
+	}
+	updated, err := RetireMemory(store, memory.ID, "wrong API")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.RetiredReason != "wrong API" || updated.RetiredAt != first.RetiredAt {
+		t.Fatalf("a new reason should replace the old one and keep the time: %#v", updated)
+	}
+}
+
+func TestSupersedeRefusesARetiredMemory(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, _ := CandidateFromEvaluation(testLearningEvaluation())
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	_, memory, err := ApproveCandidate(store, candidate.ID, "reviewed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := testLearningEvaluation()
+	other.Trace.ID = "session:cursor:other"
+	otherCandidate, _ := CandidateFromEvaluation(other)
+	if err := store.PutCandidate(otherCandidate); err != nil {
+		t.Fatal(err)
+	}
+	_, replacement, err := ApproveCandidate(store, otherCandidate.ID, "reviewed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RetireMemory(store, memory.ID, "obsolete"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SupersedeCandidate(store, candidate.ID, replacement.ID, "newer"); err == nil || !strings.Contains(err.Error(), "was retired: obsolete") {
+		t.Fatalf("SupersedeCandidate on a retired memory = %v, want a retired error", err)
+	}
+	got, _, _ := store.GetMemory(memory.ID)
+	if got.SupersededBy != "" || got.RetiredReason != "obsolete" {
+		t.Fatalf("memory changed by the refused supersede: %#v", got)
 	}
 }
