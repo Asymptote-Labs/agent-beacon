@@ -30,6 +30,9 @@ if [ -z "${BEACON_BIN:-}" ]; then
   fi
 fi
 
+# What each signed-in person gets is recorded only when it is set: unset, an upgrade keeps the
+# endpoint's user_hooks setting (auto when it records none) rather than resetting it.
+beacon_user_hooks="${BEACON_ENDPOINT_HARNESSES:-}"
 BEACON_ENDPOINT_HARNESSES="${BEACON_ENDPOINT_HARNESSES:-${4:-auto}}"
 BEACON_OTLP_GRPC_PORT="${BEACON_OTLP_GRPC_PORT:-${5:-4317}}"
 BEACON_OTLP_HTTP_PORT="${BEACON_OTLP_HTTP_PORT:-${6:-4318}}"
@@ -130,8 +133,11 @@ esac
 
 set -- endpoint install \
   --system \
-  --harness "$beacon_root_harnesses" \
-  --user-hooks "$BEACON_ENDPOINT_HARNESSES" \
+  --harness "$beacon_root_harnesses"
+if [ -n "$beacon_user_hooks" ]; then
+  set -- "$@" --user-hooks "$beacon_user_hooks"
+fi
+set -- "$@" \
   --otlp-grpc-port "$BEACON_OTLP_GRPC_PORT" \
   --otlp-http-port "$BEACON_OTLP_HTTP_PORT"
 

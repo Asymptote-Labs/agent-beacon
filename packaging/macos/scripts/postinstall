@@ -17,9 +17,13 @@ BEACON_COLLECTOR="${BEACON_COLLECTOR:-/opt/beacon/bin/beacon-otelcol}" \
 BEACON_NO_START=1 \
   /opt/beacon/scripts/install-endpoint.sh
 
-"${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint user-config repair-installed \
-  --system \
-  --harness "${BEACON_ENDPOINT_HARNESSES:-auto}" || {
+# Without BEACON_ENDPOINT_HARNESSES the endpoint's recorded user_hooks setting decides (auto when it
+# records none), so an upgrade never undoes what an administrator recorded.
+set -- endpoint user-config repair-installed --system
+if [ -n "${BEACON_ENDPOINT_HARNESSES:-}" ]; then
+  set -- "$@" --harness "$BEACON_ENDPOINT_HARNESSES"
+fi
+"${BEACON_BIN:-/opt/beacon/bin/beacon}" "$@" || {
   echo "Warning: could not refresh installed user endpoint configuration after package install" >&2
 }
 

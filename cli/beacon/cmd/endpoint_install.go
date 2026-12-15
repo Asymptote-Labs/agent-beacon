@@ -9,6 +9,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +22,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
@@ -324,7 +329,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
-	installHookTargetsFromEndpointInstall(details, cmd.ErrOrStderr(), endpointInstallHookTargets(selection))
+	installEndpointHooks(details, cmd.ErrOrStderr(), selection)
 	refreshAgentSkills(cmd.ErrOrStderr())
 	installAgentSkillsFromOnboarding(cmd, onboarded)
 	// Read recent history from the agents' own session stores so the dashboard has sessions
@@ -768,7 +773,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
-	installHookTargetsFromEndpointInstall(os.Stdout, cmd.ErrOrStderr(), endpointInstallHookTargets(selection))
+	installEndpointHooks(os.Stdout, cmd.ErrOrStderr(), selection)
 	refreshAgentSkills(cmd.ErrOrStderr())
 	return nil
 }
@@ -842,21 +847,93 @@ func printLingerGap(out io.Writer, result lifecycle.InstallResult) {
 }
 
 // endpointInstallHookTargets is which of a selection's hook targets an install or repair writes in
-// its own process. A privileged system run that detected its runtimes (auto) writes only Codex's
-// managed hooks: what it detected is root's, and the hooks it would write land in root's own home,
-// where nobody runs agents. Each person's runtimes are set up by the per-user step a package install
-// runs next (`user-config repair-installed`), which detects them in that person's own home. The
-// managed Codex hooks are written whether or not root found Codex: Codex is found only on PATH, which
-// root's rarely shares with the people who use the machine, and the managed file is what serves them.
-// A named list, a user-mode install and an unprivileged run are unchanged.
+// its own process. A privileged system run that detected its runtimes (auto) writes Codex's managed
+// hooks, and the hooks it detected only when its home is a person's own (an elevated Windows shell,
+// sudo keeping HOME): in root's or SYSTEM's home, where nobody runs agents, what it detected is
+// root's, and each person's runtimes are set up by the per-user step a package install runs next
+// (`user-config repair-installed`), which detects them in that person's own home. The managed Codex
+// hooks are written whether or not root found Codex: Codex is found only on PATH, which root's
+// rarely shares with the people who use the machine, and the managed file is what serves them. An
+// endpoint whose user_hooks setting is off sets up nobody's runtimes, so it writes none of these
+// (installEndpointHooks also takes out the managed Codex hooks). A named list, a user-mode install
+// and an unprivileged run are unchanged.
 func endpointInstallHookTargets(selection endpointTargetSelection) []string {
 	if !selection.Automatic || endpointUserMode() || !codexHooksPrivileged() {
 		return selection.Hooks
 	}
-	if writesManagedCodexHooks(loadOrDefaultConfig()) {
-		return []string{"codex"}
+	cfg := installedEndpointConfig()
+	if cfg.UserHooksSelection() == endpointconfig.UserHooksOff {
+		return nil
 	}
-	return nil
+	var targets []string
+	if privilegedRunInPersonsHome() {
+		targets = append(targets, selection.Hooks...)
+	}
+	if writesManagedCodexHooks(cfg) && !slices.Contains(targets, "codex") {
+		targets = append(targets, "codex")
+	}
+	return targets
+}
+
+// installEndpointHooks writes an install's or repair's own hook targets (endpointInstallHookTargets)
+// and, on a privileged automatic run of an endpoint whose user_hooks setting is off, takes out the
+// managed Codex hooks an earlier install wrote: they record every account's Codex sessions, which
+// off says nobody's runtimes are set up for.
+func installEndpointHooks(report, out io.Writer, selection endpointTargetSelection) {
+	installHookTargetsFromEndpointInstall(report, out, endpointInstallHookTargets(selection))
+	if !selection.Automatic || endpointUserMode() {
+		return
+	}
+	cfg := installedEndpointConfig()
+	if cfg.UserHooksSelection() != endpointconfig.UserHooksOff || !writesManagedCodexHooks(cfg) {
+		return
+	}
+	status, err := uninstallCodexManagedHooks()
+	if err != nil {
+		fmt.Fprintf(out, "Warning: could not remove Beacon's managed Codex hooks (user_hooks is off): %v\n", err)
+		return
+	}
+	if strings.HasSuffix(status.Message, "removed") {
+		fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+	}
+}
+
+// installedEndpointConfig is the config the install or repair just saved. A seam for tests.
+var installedEndpointConfig = loadOrDefaultConfig
+
+// uninstallCodexManagedHooks is endpointhooks.UninstallCodexManaged. A seam for tests.
+var uninstallCodexManagedHooks = endpointhooks.UninstallCodexManaged
+
+// privilegedRunInPersonsHome reports whether a privileged run's home is a person's own rather than
+// root's or a Windows service account's. A seam for tests.
+var privilegedRunInPersonsHome = defaultPrivilegedRunInPersonsHome
+
+func defaultPrivilegedRunInPersonsHome() bool {
+	if runtime.GOOS == "windows" {
+		current, err := user.Current()
+		if err != nil {
+			return false
+		}
+		switch current.Uid {
+		case "S-1-5-18", "S-1-5-19", "S-1-5-20": // LocalSystem, LocalService, NetworkService
+			return false
+		}
+		return true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || filepath.Clean(home) == "/" {
+		return false
+	}
+	rootHomes := []string{"/root", "/var/root"}
+	if root, err := user.LookupId("0"); err == nil && root.HomeDir != "" {
+		rootHomes = append(rootHomes, root.HomeDir)
+	}
+	for _, rootHome := range rootHomes {
+		if filepath.Clean(home) == filepath.Clean(rootHome) {
+			return false
+		}
+	}
+	return true
 }
 
 // installHookTargetsFromEndpointInstall installs the hook targets that ride an endpoint

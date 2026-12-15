@@ -18,6 +18,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/spf13/cobra"
 )
 
@@ -119,6 +120,7 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 
 	result := autoUserConfigResult{Detected: []string{}, NativeConfigTargets: []string{}, NativeConfigPaths: []string{}, HookTargets: []string{}}
 	discovered := discoverUserHarnesses()
+	countCodexHome(discovered)
 	for _, found := range discovered {
 		if found.Detected {
 			result.Detected = append(result.Detected, found.Name)
@@ -167,7 +169,10 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 	// this person, including the enterprise build's own installer where one enforces.
 	hookCfg := loadUserHookConfig(logPath)
 	if bin, ok := enforcedHookBeacon(context.Background(), notes, hookCfg); ok {
-		if err := installHooksWithEnterpriseBeacon(context.Background(), bin, hookCfg, "--harness", strings.Join(targets, ",")); err != nil {
+		// The enterprise binary reports what it installed on its stdout, which here must hold only
+		// the result.
+		ctx := withEnterpriseStdout(context.Background(), notes)
+		if err := installHooksWithEnterpriseBeacon(ctx, bin, hookCfg, "--harness", strings.Join(targets, ",")); err != nil {
 			result.Failures = append(result.Failures, fmt.Sprintf("hooks: %v", err))
 			return result
 		}
@@ -185,6 +190,24 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 		result.HookTargets = append(result.HookTargets, target)
 	}
 	return result
+}
+
+// countCodexHome counts Codex as detected when this person has a Codex home (CODEX_HOME, else
+// ~/.codex), which Codex creates on first run. Discovery finds Codex only on PATH, and the per-user
+// step misses the many places a person's Codex lives that PATH does not reach here: a version
+// manager's directory, or on Windows the per-user npm directory, which the child running as SYSTEM
+// must not run anyway. Only this step counts the home: the endpoint's own discovery deliberately
+// does not.
+func countCodexHome(discovered []harness.Harness) {
+	for i := range discovered {
+		found := &discovered[i]
+		if found.Name != asymptoteobserve.HarnessCodexCLI || found.Detected || found.ConfigPath == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Dir(found.ConfigPath)); err == nil && info.IsDir() {
+			found.Detected = true
+		}
+	}
 }
 
 // loadUserHookConfig is the config `beacon endpoint hooks install --log-path <log>` uses when a
@@ -214,11 +237,42 @@ func userBinDirs(home string) []string {
 		filepath.Join(home, ".bun", "bin"),
 		filepath.Join(home, ".volta", "bin"),
 		filepath.Join(home, ".cargo", "bin"),
+		// Version managers' shims and default versions, where npm -g installs under them.
+		filepath.Join(home, ".asdf", "shims"),
+		filepath.Join(home, ".local", "share", "mise", "shims"),
+		filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+		filepath.Join(home, ".local", "share", "pnpm"),
 	}
-	if runtime.GOOS == "darwin" {
-		dirs = append(dirs, "/opt/homebrew/bin")
+	dirs = append(dirs, nvmBinDirs(home)...)
+	switch runtime.GOOS {
+	case "darwin":
+		dirs = append(dirs,
+			filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+			filepath.Join(home, "Library", "pnpm"),
+			"/opt/homebrew/bin")
+	case "linux":
+		dirs = append(dirs, filepath.Join(home, ".linuxbrew", "bin"), "/home/linuxbrew/.linuxbrew/bin")
 	}
 	return append(dirs, "/usr/local/bin")
+}
+
+// nvmBinDirs is nvm's default version's bin directory when its alias names an installed version,
+// else every installed version's, newest name last.
+func nvmBinDirs(home string) []string {
+	versions := filepath.Join(home, ".nvm", "versions", "node")
+	if alias, err := os.ReadFile(filepath.Join(home, ".nvm", "alias", "default")); err == nil {
+		name := strings.TrimSpace(string(alias))
+		if !strings.HasPrefix(name, "v") {
+			name = "v" + name
+		}
+		if dir := filepath.Join(versions, name, "bin"); filepath.Dir(filepath.Dir(dir)) == versions {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				return []string{dir}
+			}
+		}
+	}
+	matches, _ := filepath.Glob(filepath.Join(versions, "v*", "bin"))
+	return matches
 }
 
 // extendPathWithUserBins adds the person's usual bin directories to PATH, after what PATH already

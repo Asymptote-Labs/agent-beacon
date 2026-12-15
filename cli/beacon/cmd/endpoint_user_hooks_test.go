@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -217,15 +219,21 @@ func TestUserHooksOption(t *testing.T) {
 }
 
 // A privileged system install that detected its runtimes writes no per-user hooks into root's own
-// home: those are each person's, set up by the per-user step. A named list and a user-mode install
-// are unchanged.
+// home: those are each person's, set up by the per-user step. Run from a person's own home (an
+// elevated Windows shell), it writes that person's. A named list and a user-mode install are
+// unchanged.
 func TestEndpointInstallHookTargetsLeavesRootsHomeAloneUnderAuto(t *testing.T) {
-	oldOpts, oldPrivileged := endpointOpts, codexHooksPrivileged
-	t.Cleanup(func() { endpointOpts, codexHooksPrivileged = oldOpts, oldPrivileged })
+	oldOpts, oldPrivileged, oldPersons, oldConfig := endpointOpts, codexHooksPrivileged, privilegedRunInPersonsHome, installedEndpointConfig
+	t.Cleanup(func() {
+		endpointOpts, codexHooksPrivileged, privilegedRunInPersonsHome, installedEndpointConfig = oldOpts, oldPrivileged, oldPersons, oldConfig
+	})
 	testenv.SetHome(t, t.TempDir())
 	endpointOpts.logPath = filepath.Join(t.TempDir(), "runtime.jsonl")
 	endpointOpts.hookLevel = "user"
 	codexHooksPrivileged = func() bool { return true }
+	privilegedRunInPersonsHome = func() bool { return false }
+	cfg := endpointconfig.Default(false, endpointOpts.logPath)
+	installedEndpointConfig = func() endpointconfig.Config { return cfg }
 	auto := endpointTargetSelection{Automatic: true, Hooks: []string{"claude", "codex", "cursor"}}
 
 	endpointOpts.userMode, endpointOpts.systemMode = true, true
@@ -234,6 +242,14 @@ func TestEndpointInstallHookTargetsLeavesRootsHomeAloneUnderAuto(t *testing.T) {
 			t.Fatalf("system auto install writes %v in root's home, want at most the managed Codex hooks", endpointInstallHookTargets(auto))
 		}
 	}
+	privilegedRunInPersonsHome = func() bool { return true }
+	if got := endpointInstallHookTargets(auto); !slices.Equal(got, auto.Hooks) {
+		t.Fatalf("system auto install from a person's own home = %v, want %v", got, auto.Hooks)
+	}
+	cfg.UserHooks = endpointconfig.UserHooksOff
+	if got := endpointInstallHookTargets(auto); len(got) != 0 {
+		t.Fatalf("system auto install with user_hooks off = %v, want nothing, the managed Codex hooks included", got)
+	}
 	named := endpointTargetSelection{Hooks: []string{"claude", "cursor"}}
 	if got := endpointInstallHookTargets(named); !slices.Equal(got, named.Hooks) {
 		t.Fatalf("named list = %v, want it unchanged", got)
@@ -241,5 +257,121 @@ func TestEndpointInstallHookTargetsLeavesRootsHomeAloneUnderAuto(t *testing.T) {
 	endpointOpts.systemMode = false
 	if got := endpointInstallHookTargets(auto); !slices.Equal(got, auto.Hooks) {
 		t.Fatalf("user-mode auto = %v, want it unchanged", got)
+	}
+}
+
+// user_hooks off takes out the managed Codex hooks an earlier install wrote, which would otherwise
+// go on recording every account's Codex sessions.
+func TestInstallEndpointHooksRemovesManagedCodexHooksWhenOff(t *testing.T) {
+	oldOpts, oldPrivileged, oldConfig, oldUninstall := endpointOpts, codexHooksPrivileged, installedEndpointConfig, uninstallCodexManagedHooks
+	t.Cleanup(func() {
+		endpointOpts, codexHooksPrivileged, installedEndpointConfig, uninstallCodexManagedHooks = oldOpts, oldPrivileged, oldConfig, oldUninstall
+	})
+	if !endpointhooks.CodexManagedSupported() {
+		t.Skip("no managed Codex hooks on this platform")
+	}
+	testenv.SetHome(t, t.TempDir())
+	endpointOpts.logPath = filepath.Join(t.TempDir(), "runtime.jsonl")
+	endpointOpts.hookLevel = "user"
+	endpointOpts.userMode, endpointOpts.systemMode = true, true
+	codexHooksPrivileged = func() bool { return true }
+	cfg := endpointconfig.Default(false, endpointOpts.logPath)
+	cfg.UserHooks = endpointconfig.UserHooksOff
+	installedEndpointConfig = func() endpointconfig.Config { return cfg }
+	removed := 0
+	uninstallCodexManagedHooks = func() (endpointhooks.CodexStatus, error) {
+		removed++
+		return endpointhooks.CodexStatus{Managed: true, HooksPath: "/etc/codex/hooks.json", Message: "Codex CLI managed hooks removed"}, nil
+	}
+
+	var report, out bytes.Buffer
+	installEndpointHooks(&report, &out, endpointTargetSelection{Automatic: true, Hooks: []string{"claude", "codex"}})
+	if removed != 1 || !strings.Contains(report.String(), "user_hooks is off") {
+		t.Fatalf("removed %d times, report %q; want the managed Codex hooks removed once", removed, report.String())
+	}
+
+	cfg.UserHooks = ""
+	removed = 0
+	installEndpointHooks(&bytes.Buffer{}, &bytes.Buffer{}, endpointTargetSelection{Automatic: true})
+	if removed != 0 {
+		t.Fatal("the managed Codex hooks were removed under auto")
+	}
+	cfg.UserHooks = endpointconfig.UserHooksOff
+	installEndpointHooks(&bytes.Buffer{}, &bytes.Buffer{}, endpointTargetSelection{Hooks: []string{"claude"}})
+	if removed != 0 {
+		t.Fatal("the managed Codex hooks were removed for a named list")
+	}
+}
+
+// A person whose Codex is not on the PATH this step can see, but who has a Codex home, has Codex
+// set up.
+func TestApplyAutoUserConfigCountsTheCodexHome(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	discovered := []harness.Harness{
+		{Name: asymptoteobserve.HarnessCodexCLI, ConfigPath: filepath.Join(home, ".codex", "config.toml")},
+		{Name: asymptoteobserve.HarnessGeminiCLI, ConfigPath: filepath.Join(home, ".gemini", "settings.json")},
+	}
+	countCodexHome(discovered)
+	if discovered[0].Detected {
+		t.Fatal("Codex was detected with no Codex home")
+	}
+	for _, dir := range []string{".codex", ".gemini"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	countCodexHome(discovered)
+	if !discovered[0].Detected {
+		t.Fatal("Codex was not detected from its home")
+	}
+	if discovered[1].Detected {
+		t.Fatal("only Codex's home counts here")
+	}
+}
+
+func TestUserBinDirsIncludesVersionManagers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps SYSTEM's PATH")
+	}
+	home := t.TempDir()
+	nvmDefault := filepath.Join(home, ".nvm", "versions", "node", "v22.1.0", "bin")
+	if err := os.MkdirAll(nvmDefault, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".nvm", "versions", "node", "v20.0.0", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".nvm", "alias"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".nvm", "alias", "default"), []byte("22.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirs := userBinDirs(home)
+	for _, want := range []string{nvmDefault, filepath.Join(home, ".asdf", "shims"), filepath.Join(home, ".local", "share", "mise", "shims")} {
+		if !slices.Contains(dirs, want) {
+			t.Errorf("userBinDirs = %v, want %s", dirs, want)
+		}
+	}
+	if slices.Contains(dirs, filepath.Join(home, ".nvm", "versions", "node", "v20.0.0", "bin")) {
+		t.Errorf("userBinDirs = %v, want only nvm's default version", dirs)
+	}
+}
+
+// The enterprise binary's report goes where the caller says, so apply-auto's stdout holds only its
+// result.
+func TestEnterpriseBeaconStdoutGoesWhereTheCallerSays(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	bin := filepath.Join(t.TempDir(), "beacon")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'Cursor hooks installed: x'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var notes bytes.Buffer
+	if err := defaultRunUserEnterpriseBeacon(withEnterpriseStdout(context.Background(), &notes), bin); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notes.String(), "installed") {
+		t.Fatalf("notes = %q, want the enterprise binary's report", notes.String())
 	}
 }

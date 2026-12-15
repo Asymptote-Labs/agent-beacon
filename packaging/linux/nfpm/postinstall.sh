@@ -38,8 +38,13 @@ fi
 # which is a legitimate outcome rather than a failure.
 if [ -x /opt/beacon/bin/beacon ]; then
   echo "beacon: the hook lines above are root's own; configuring the agent runtimes of logged-in users"
-  /opt/beacon/bin/beacon endpoint user-config repair-installed \
-    --system --harness "${BEACON_ENDPOINT_HARNESSES:-auto}" || \
+  # Without BEACON_ENDPOINT_HARNESSES the endpoint's recorded user_hooks setting decides (auto when
+  # it records none), so an upgrade never undoes what an administrator recorded.
+  set -- endpoint user-config repair-installed --system
+  if [ -n "${BEACON_ENDPOINT_HARNESSES:-}" ]; then
+    set -- "$@" --harness "$BEACON_ENDPOINT_HARNESSES"
+  fi
+  /opt/beacon/bin/beacon "$@" || \
     echo "beacon: could not configure the installing user's agent runtime; run" \
          "'beacon endpoint user-config repair-installed --system' once logged in" >&2
 fi

@@ -479,7 +479,7 @@ for value in 1 True TRUE 0 False FALSE; do
   esac
   INSTALL_ARGS="$(cat "$STUB_LOG")"
   case "$INSTALL_ARGS" in
-    "endpoint install --system --harness auto --user-hooks auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol $want_flag") ;;
+    "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol $want_flag") ;;
     *)
       echo "unexpected session sync install args for BEACON_SESSION_SYNC=$value: $INSTALL_ARGS" >&2
       exit 1
@@ -515,7 +515,7 @@ STUB_LOG="$STUB_LOG" \
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness auto --user-hooks auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --log-access restricted --dashboard disabled") ;;
+  "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --log-access restricted --dashboard disabled") ;;
   *)
     echo "unexpected log access/dashboard install args: $INSTALL_ARGS" >&2
     exit 1
@@ -547,7 +547,7 @@ for value in enabled disabled; do
 
   INSTALL_ARGS="$(cat "$STUB_LOG")"
   case "$INSTALL_ARGS" in
-    "endpoint install --system --harness auto --user-hooks auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --dashboard $value") ;;
+    "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --dashboard $value") ;;
     *)
       echo "unexpected dashboard install args for BEACON_DASHBOARD=$value: $INSTALL_ARGS" >&2
       exit 1
@@ -566,7 +566,7 @@ for script in "$INSTALL_SCRIPT" "$ROOT_DIR/packaging/linux/install-endpoint.sh";
 
   INSTALL_ARGS="$(cat "$STUB_LOG")"
   case "$INSTALL_ARGS" in
-    "endpoint install --system --harness auto --user-hooks auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --codex-hooks user"*) ;;
+    "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --codex-hooks user"*) ;;
     *)
       echo "unexpected Codex hooks install args from $script: $INSTALL_ARGS" >&2
       exit 1
@@ -585,7 +585,7 @@ sh "$LINUX_INSTALL_SCRIPT"
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness auto --user-hooks auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --log-access restricted --dashboard disabled") ;;
+  "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --log-access restricted --dashboard disabled") ;;
   *)
     echo "unexpected Linux log access/dashboard install args: $INSTALL_ARGS" >&2
     exit 1
@@ -598,7 +598,7 @@ sh "$LINUX_INSTALL_SCRIPT"
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness auto --user-hooks auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol") ;;
+  "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol") ;;
   *)
     echo "unexpected Linux default install args: $INSTALL_ARGS" >&2
     exit 1
@@ -1607,7 +1607,7 @@ if grep -q falcon-forwarder "$POSTINSTALL_LAUNCHCTL_LOG"; then
 fi
 for expected in \
   'install-endpoint no_start=1' \
-  'endpoint user-config repair-installed --system --harness auto' \
+  'endpoint user-config repair-installed --system' \
   'endpoint update install-daemon' \
   'endpoint inventory install-daemon --system' \
   'endpoint sessions install-daemon --system' \
