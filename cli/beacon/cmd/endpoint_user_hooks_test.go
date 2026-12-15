@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -144,7 +145,9 @@ func TestApplyAutoUserConfigSetsUpWhatItDetects(t *testing.T) {
 		t.Errorf("native targets = %v, want Codex", result.NativeConfigTargets)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".cursor", "hooks.json"))
-	if err != nil || !strings.Contains(string(data), logPath) {
+	// The file is JSON, which writes each backslash of a Windows path twice.
+	quoted, _ := json.Marshal(logPath)
+	if err != nil || !strings.Contains(string(data), strings.Trim(string(quoted), `"`)) {
 		t.Fatalf("Cursor hooks = %s, %v; want hooks writing to %s", data, err, logPath)
 	}
 	if !strings.Contains(notes.String(), "Skipped Warp") {
