@@ -57,6 +57,8 @@ func TestMain(m *testing.M) {
 	endpointhooks.ReplaceCodexManagedForTests("", "")
 	// Nor reach the machine's own accounts when it removes their copies of the Codex hooks.
 	localAccountNames = func() ([]string, error) { return nil, nil }
+	// Nor keep a system uninstall's pending hook removal in the machine's system directory.
+	pendingHookRemovalPath = func() string { return filepath.Join(dir, "pending-hook-removal.json") }
 	// No command under test sends telemetry or writes its state, whatever version a test sets; a
 	// test of an event swaps the capture seam instead.
 	_ = os.Setenv(telemetry.EnvTelemetry, "0")

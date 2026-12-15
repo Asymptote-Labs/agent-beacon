@@ -1,11 +1,16 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 )
 
@@ -31,36 +36,117 @@ func systemHooksRemovalSupported() bool {
 //
 // Every local account is visited, not only those signed in now (localAccountNames, as
 // removeReplacedCodexHooks does), because a package install configured whoever was signed in then.
-// Each account's files are read and changed by a child running as that account
-// (`endpoint hooks uninstall --only-log`), never by root. One account's failure is returned with
-// the others' and never stops the rest. The hooks binary in each home stays: a user-mode endpoint
-// of that person may run it.
-func removeSystemHooksFromAccounts(report io.Writer, logPath string) []string {
-	if logPath == "" || !systemHooksRemovalSupported() {
-		return nil
+// As there, an account is first read (accountHooksWritingTo, through userfile), and a child running
+// as it (`endpoint hooks uninstall --only-log`) is started only when its runtimes hold hooks that
+// write to one of logs; the child, never root, changes its files. An account that cannot be looked
+// up, or that has nothing to remove, is no leftover. A child's failure is returned with the others'
+// and never stops the rest; incomplete reports that the accounts could not be listed at all, which
+// is a warning, not a leftover. The hooks binary in each home stays: a user-mode endpoint of that
+// person may run it.
+func removeSystemHooksFromAccounts(report io.Writer, logs []string) (problems []string, incomplete bool) {
+	if len(logs) == 0 || !systemHooksRemovalSupported() {
+		return nil, false
 	}
 	names, err := localAccountNames()
 	if err != nil {
-		return []string{fmt.Sprintf("list this machine's accounts to remove the Beacon hooks that write to %s: %v", logPath, err)}
+		fmt.Fprintf(report, "Warning: could not list this machine's accounts to remove the Beacon hooks that write to %s: %v\n", strings.Join(logs, ", "), err)
+		return nil, true
 	}
-	var problems []string
 	for _, name := range names {
 		info, ok, err := lookupConsoleUser(name)
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("look up account %s to remove its Beacon hooks: %v", name, err))
+		if err != nil || !ok {
 			continue
 		}
-		if !ok {
-			continue
-		}
-		if err := runHookRepairAsUser(info, "endpoint", "hooks", "uninstall", "--"+onlyLogFlag, logPath, "--level", string(endpointhooks.LevelUser)); err != nil {
-			problems = append(problems, fmt.Sprintf("remove the Beacon hooks that write to %s from %s's runtimes: %v", logPath, info.Username, err))
+		for _, logPath := range logs {
+			if len(accountHooksWritingTo(info, logPath)) == 0 {
+				continue
+			}
+			if err := runHookRepairAsUser(info, "endpoint", "hooks", "uninstall", "--"+onlyLogFlag, logPath, "--level", string(endpointhooks.LevelUser)); err != nil {
+				problems = append(problems, fmt.Sprintf("remove the Beacon hooks that write to %s from %s's runtimes: %v", logPath, info.Username, err))
+			}
 		}
 	}
 	for _, problem := range problems {
 		fmt.Fprintf(report, "Warning: could not %s\n", problem)
 	}
-	return problems
+	return problems, false
+}
+
+// accountHooksWritingTo lists the files in an account's home whose Beacon hooks write to logPath:
+// the same question the child asks (endpointhooks.TargetWritesTo), resolved in that home. Their
+// contents are read through userfile, so root reading another account's home is never led out of
+// it by a link. A seam for tests.
+var accountHooksWritingTo = func(info consoleUserInfo, logPath string) []string {
+	paths, _ := withUserHome(info.HomeDir, func() ([]string, error) {
+		opts := endpointhooks.RuntimeOptions{Level: endpointhooks.LevelUser, LogPath: logPath, UserMode: true}
+		var found []string
+		for _, target := range endpointhooks.Targets() {
+			if path, ok := endpointhooks.TargetWritesTo(target, opts, logPath); ok {
+				found = append(found, path)
+			}
+		}
+		return found, nil
+	})
+	return paths
+}
+
+// pendingHookRemovalPath is where a system uninstall that could not clean every account keeps the
+// logs it was removing hooks for. The uninstall removes config.json before it reaches the
+// accounts, so without it a rerun would know only the default log and miss the hooks of an
+// endpoint installed with --log-path. A seam for tests.
+var pendingHookRemovalPath = func() string {
+	return filepath.Join(endpointconfig.SystemBaseDir(), "pending-hook-removal.json")
+}
+
+type pendingHookRemoval struct {
+	Logs []string `json:"logs"`
+}
+
+// systemHookLogs is the logs a system uninstall removes accounts' hooks for: the endpoint's own,
+// and those an earlier uninstall left accounts holding hooks for.
+func systemHookLogs(current string) []string {
+	logs := []string{}
+	add := func(path string) {
+		if path == "" {
+			return
+		}
+		for _, have := range logs {
+			if filepath.Clean(have) == filepath.Clean(path) {
+				return
+			}
+		}
+		logs = append(logs, path)
+	}
+	add(current)
+	if data, err := os.ReadFile(pendingHookRemovalPath()); err == nil {
+		var pending pendingHookRemoval
+		if json.Unmarshal(data, &pending) == nil {
+			for _, path := range pending.Logs {
+				add(path)
+			}
+		}
+	}
+	return logs
+}
+
+// recordPendingHookRemoval keeps logs for the next uninstall while any account still holds hooks
+// for them, or could not be checked, and removes the record once every account is clean.
+func recordPendingHookRemoval(logs []string, pending bool) error {
+	path := pendingHookRemovalPath()
+	if !pending {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	data, err := json.Marshal(pendingHookRemoval{Logs: logs})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
 }
 
 // uninstallHooksWritingTo removes, from every hook target at level, Beacon's hooks that write to
@@ -80,6 +166,12 @@ func uninstallHooksWritingTo(report io.Writer, logPath string, level endpointhoo
 		}
 		if _, err := target.Uninstall(opts); err != nil {
 			errs = append(errs, fmt.Errorf("%s (%s): %w", target.Label, path, err))
+			continue
+		}
+		// The uninstall removes only what it recognizes as Beacon's; anything still naming the log
+		// is a leftover to report, not a success.
+		if _, still := endpointhooks.TargetWritesTo(target, opts, logPath); still {
+			errs = append(errs, fmt.Errorf("%s (%s): still writes to %s after removal", target.Label, path, logPath))
 			continue
 		}
 		fmt.Fprintf(report, "Removed Beacon's %s that wrote to %s from %s\n", target.Label, logPath, path)

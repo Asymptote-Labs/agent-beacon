@@ -131,14 +131,20 @@ func TestRemoveSystemHooksFromAccountsVisitsEveryAccount(t *testing.T) {
 	install("bob", systemLog, "cursor")
 	install("carol", filepath.Join(homes["carol"], ".beacon", "endpoint", "logs", "runtime.jsonl"), "claude")
 	install("dave", systemLog, "claude")
+	homes["broken"] = t.TempDir()
+	install("broken", systemLog, "claude")
+	homes["erin"] = t.TempDir() // an account with nothing of Beacon's: no child, no leftover
 
 	prevNames, prevLookup, prevRun := localAccountNames, lookupConsoleUser, runHookRepairAsUser
 	t.Cleanup(func() { localAccountNames, lookupConsoleUser, runHookRepairAsUser = prevNames, prevLookup, prevRun })
-	// "broken" fails first, so the accounts after it show it stops nothing.
-	localAccountNames = func() ([]string, error) { return []string{"broken", "alice", "bob", "carol", "dave", "ghost"}, nil }
+	// "broken" fails first, so the accounts after it show it stops nothing; "unreadable" cannot be
+	// looked up, which is no leftover either.
+	localAccountNames = func() ([]string, error) {
+		return []string{"broken", "unreadable", "alice", "bob", "carol", "dave", "erin", "ghost"}, nil
+	}
 	lookupConsoleUser = func(name string) (consoleUserInfo, bool, error) {
-		if name == "broken" {
-			return consoleUserInfo{Username: name, HomeDir: t.TempDir()}, true, nil
+		if name == "unreadable" {
+			return consoleUserInfo{}, false, errors.New("directory service timed out")
 		}
 		home, ok := homes[name]
 		return consoleUserInfo{Username: name, HomeDir: home}, ok, nil
@@ -161,11 +167,12 @@ func TestRemoveSystemHooksFromAccountsVisitsEveryAccount(t *testing.T) {
 	}
 
 	var report strings.Builder
-	problems := removeSystemHooksFromAccounts(&report, systemLog)
-	if strings.Join(ran, ",") != "broken,alice,bob,carol,dave" {
+	problems, incomplete := removeSystemHooksFromAccounts(&report, []string{systemLog})
+	// carol's hooks are her own endpoint's and erin has none, so neither gets a child.
+	if strings.Join(ran, ",") != "broken,alice,bob,dave" {
 		t.Fatalf("ran as %q", ran)
 	}
-	if len(problems) != 1 || !strings.Contains(problems[0], "broken") || !strings.Contains(report.String(), "sudo: unknown user") {
+	if incomplete || len(problems) != 1 || !strings.Contains(problems[0], "broken") || !strings.Contains(report.String(), "sudo: unknown user") {
 		t.Fatalf("problems = %q, report = %q", problems, report.String())
 	}
 	check := func(name, target string, want bool) {
@@ -191,10 +198,16 @@ func TestEndpointUninstallRemovesAccountHooksOnlyForAPrivilegedSystemUninstall(t
 	testenv.SetHome(t, t.TempDir())
 	prevOpts, prevUninstall, prevPrivileged := endpointOpts, endpointLifecycleUninstall, uninstallPrivileged
 	prevNames, prevLookup, prevRun := localAccountNames, lookupConsoleUser, runHookRepairAsUser
+	prevHooks, prevPending := accountHooksWritingTo, pendingHookRemovalPath
 	t.Cleanup(func() {
 		endpointOpts, endpointLifecycleUninstall, uninstallPrivileged = prevOpts, prevUninstall, prevPrivileged
 		localAccountNames, lookupConsoleUser, runHookRepairAsUser = prevNames, prevLookup, prevRun
+		accountHooksWritingTo, pendingHookRemovalPath = prevHooks, prevPending
 	})
+	pending := filepath.Join(t.TempDir(), "pending-hook-removal.json")
+	pendingHookRemovalPath = func() string { return pending }
+	// alice's runtimes hold hooks for whatever log is asked about.
+	accountHooksWritingTo = func(consoleUserInfo, string) []string { return []string{"settings.json"} }
 	var uninstalls []lifecycle.UninstallOptions
 	endpointLifecycleUninstall = func(opts lifecycle.UninstallOptions) error {
 		uninstalls = append(uninstalls, opts)
@@ -209,12 +222,13 @@ func TestEndpointUninstallRemovesAccountHooksOnlyForAPrivilegedSystemUninstall(t
 		ran = append(ran, info.Username+": "+strings.Join(args, " "))
 		return nil
 	}
+	logPath := ""
 	run := func(system, privileged, keepConfig bool) error {
 		ran = nil
 		endpointOpts.dryRun = false
 		endpointOpts.systemMode, endpointOpts.userMode = system, !system
 		endpointOpts.keepConfig, endpointOpts.keepLogs = keepConfig, true
-		endpointOpts.logPath = ""
+		endpointOpts.logPath = logPath
 		uninstallPrivileged = func() bool { return privileged }
 		cmd := &cobra.Command{Use: "uninstall"}
 		_, err := captureStdout(t, func() error { return runEndpointUninstall(cmd, nil) })
@@ -235,10 +249,84 @@ func TestEndpointUninstallRemovesAccountHooksOnlyForAPrivilegedSystemUninstall(t
 		t.Fatalf("unprivileged system uninstall ran %q (%v)", ran, err)
 	}
 
-	// One account that could not be cleaned is a leftover the uninstall reports.
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Fatalf("a clean uninstall left %s: %v", pending, err)
+	}
+
+	// An endpoint installed with --log-path, one account failing: a leftover is reported, and the
+	// custom log is kept for the next run, which no longer has config.json to read it from.
+	custom := filepath.Join(t.TempDir(), "custom", "runtime.jsonl")
+	logPath = custom
 	runHookRepairAsUser = func(consoleUserInfo, ...string) error { return errors.New("timed out") }
-	if err := run(true, true, false); err == nil || !strings.Contains(err.Error(), "left 1 item(s) behind") {
+	if err := run(true, true, true); err == nil || !strings.Contains(err.Error(), "left 1 item(s) behind") {
 		t.Fatalf("a failed account = %v", err)
+	}
+	if data, err := os.ReadFile(pending); err != nil || !strings.Contains(string(data), custom) {
+		t.Fatalf("pending record = %q, %v; want it to name %s", data, err, custom)
+	}
+
+	// The rerun, with no --log-path and no config, still removes the hooks for the custom log, and
+	// once clean forgets it.
+	logPath = ""
+	runHookRepairAsUser = func(info consoleUserInfo, args ...string) error {
+		ran = append(ran, info.Username+": "+strings.Join(args, " "))
+		return nil
+	}
+	if err := run(true, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(ran, "\n"), "--only-log "+custom+" ") {
+		t.Fatalf("rerun ran %q, want the custom log %s", ran, custom)
+	}
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Fatalf("a clean rerun left %s: %v", pending, err)
+	}
+
+	// An account with nothing to remove gets no child.
+	accountHooksWritingTo = func(consoleUserInfo, string) []string { return nil }
+	if err := run(true, true, false); err != nil || len(ran) != 0 {
+		t.Fatalf("an account with nothing to remove ran %q (%v)", ran, err)
+	}
+}
+
+// A plugin whose home hooks binary is gone is unreachable, and its status says not installed, but
+// it still names the system log and is still Beacon's: the uninstall removes it.
+func TestUninstallHooksWritingToRemovesUnreachablePlugins(t *testing.T) {
+	requireEmbeddedHooks(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	systemLog := endpointconfig.SystemLogPath()
+	plugins := []string{"opencode", "kilo", "openclaw", "amp", "cline", "pi", "omp", "prime", "omo"}
+	installUserHooks(t, systemLog, plugins...)
+	binary := filepath.Join(home, ".beacon", "endpoint", "hooks", embedded.GetBinaryName())
+	if err := os.Remove(binary); err != nil {
+		t.Fatal(err)
+	}
+	opts := endpointhooks.RuntimeOptions{Level: endpointhooks.LevelUser, LogPath: systemLog, UserMode: true}
+	paths := map[string]string{}
+	for _, name := range plugins {
+		if hookInstalled(t, name) {
+			t.Fatalf("%s reports installed with its hooks binary gone; the test no longer covers an unreachable plugin", name)
+		}
+		target, _ := endpointhooks.LookupTarget(name)
+		path, ok := endpointhooks.TargetWritesTo(target, opts, systemLog)
+		if !ok {
+			t.Fatalf("%s's plugin with a missing hooks binary was not found", name)
+		}
+		paths[name] = path
+	}
+	var out strings.Builder
+	if err := uninstallHooksWritingTo(&out, systemLog, endpointhooks.LevelUser); err != nil {
+		t.Fatalf("uninstallHooksWritingTo: %v\n%s", err, out.String())
+	}
+	for _, name := range plugins {
+		target, _ := endpointhooks.LookupTarget(name)
+		if _, ok := endpointhooks.TargetWritesTo(target, opts, systemLog); ok {
+			t.Errorf("%s's plugin at %s was left in place", name, paths[name])
+		}
+		if !strings.Contains(out.String(), paths[name]) {
+			t.Errorf("output does not name %s:\n%s", paths[name], out.String())
+		}
 	}
 }
 

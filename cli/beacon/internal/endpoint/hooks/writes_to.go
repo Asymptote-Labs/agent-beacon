@@ -22,9 +22,12 @@ const maxHookConfigBytes = 8 << 20
 //
 // Codex is asked of the person's own hooks.json, never of the managed copy CodexHookStatus may
 // report in its place. Every other target is asked of the file its status names (each file of it,
-// when that is a plugin directory), and only once the target reports Beacon's hooks installed
-// there: what is read then is whether a --log in it names logPath, in any of the ways Beacon
-// writes one (a quoted shell word, an argv element, a JSON or TOML string).
+// when that is a plugin directory), whether or not its status calls it installed: for the plugins
+// and extensions "installed" also means reachable (the home's hooks binary exists and the file
+// names it), and a copy whose binary is gone or moved still names the log and is still Beacon's to
+// remove. What is read is whether a --log in it names logPath, in any of the ways Beacon writes
+// one (a quoted shell word, an argv element, a JSON or TOML string); which entries are Beacon's is
+// left to the target's own uninstall, which checks its marker as it removes them.
 func TargetWritesTo(target Target, opts RuntimeOptions, logPath string) (string, bool) {
 	if logPath == "" {
 		return "", false
@@ -36,11 +39,11 @@ func TargetWritesTo(target Target, opts RuntimeOptions, logPath string) (string,
 		}
 		return path, CodexUserHooksWriteTo(path, logPath)
 	}
-	status := target.Status(opts)
-	if !status.Installed || status.Path == "" {
-		return status.Path, false
+	path := target.Status(opts).Path
+	if path == "" {
+		return "", false
 	}
-	return status.Path, hookFilesWriteTo(status.Path, logPath)
+	return path, hookFilesWriteTo(path, logPath)
 }
 
 // hookFilesWriteTo reports whether the regular file at path, or a regular file directly inside

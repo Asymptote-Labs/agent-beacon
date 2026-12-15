@@ -677,18 +677,23 @@ func runEndpointUninstall(cmd *cobra.Command, args []string) error {
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedUninstallActions())
 	}
-	// The system log the per-person hooks write to, read before the uninstall removes config.json.
-	systemLog := ""
-	if !endpointUserMode() && uninstallPrivileged() {
-		systemLog = loadConfigForMode(false, endpointOpts.logPath).LogPath
+	// The logs the per-person hooks write to, read before the uninstall removes config.json: the
+	// endpoint's own, and any an earlier uninstall could not finish removing hooks for.
+	var hookLogs []string
+	if !endpointUserMode() && uninstallPrivileged() && systemHooksRemovalSupported() {
+		hookLogs = systemHookLogs(loadConfigForMode(false, endpointOpts.logPath).LogPath)
 	}
 	err := endpointLifecycleUninstall(lifecycle.UninstallOptions{UserMode: endpointUserMode(), LogPath: endpointOpts.logPath, KeepLogs: endpointOpts.keepLogs, KeepConfig: endpointOpts.keepConfig})
 	// Here rather than in lifecycle.Uninstall, which repair runs too: a repair must keep them. Every
 	// system uninstall, --keep-config included, because the Linux package removal runs that and no
 	// install follows; like the managed Codex hooks it removes.
-	if systemLog != "" {
-		if problems := removeSystemHooksFromAccounts(os.Stderr, systemLog); len(problems) > 0 && err == nil {
-			err = fmt.Errorf("endpoint uninstall left %d item(s) behind:\n  %s", len(problems), strings.Join(problems, "\n  "))
+	if len(hookLogs) > 0 {
+		problems, incomplete := removeSystemHooksFromAccounts(os.Stderr, hookLogs)
+		if recordErr := recordPendingHookRemoval(hookLogs, len(problems) > 0 || incomplete); recordErr != nil {
+			problems = append(problems, fmt.Sprintf("record the logs whose hooks are left for the next uninstall: %v", recordErr))
+		}
+		if len(problems) > 0 && err == nil {
+			err = fmt.Errorf("endpoint uninstall left %d item(s) behind; run it again to retry:\n  %s", len(problems), strings.Join(problems, "\n  "))
 		}
 	}
 	if err != nil {
