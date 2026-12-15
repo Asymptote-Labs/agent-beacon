@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +57,37 @@ func TestLoopsRejectsMissingExplicitLog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.jsonl")
 	if out, err := runBeaconCLI(t, "loops", "--json", "--log-path", path); err == nil {
 		t.Fatalf("a missing explicitly requested log must not look like a successful scan: %s", out)
+	}
+}
+
+func TestLoopsNormalizesOnlyEquivalentCommandArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		commands [3]string
+		count    int
+	}{
+		{"literal quoting and whitespace", [3]string{"go test ./...", `go   test "./..."`, `go test './...'`}, 1},
+		{"spaces inside a literal argument", [3]string{`printf 'a  b'`, `printf 'a b'`, `printf 'a b'`}, 0},
+		{"literal and expanded arguments", [3]string{`printf '$HOME'`, `printf "$HOME"`, `printf "$HOME"`}, 0},
+		{"literal shell keyword versus ordinary word", [3]string{`time -p go test`, `time '-p' go test`, `time '-p' go test`}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log strings.Builder
+			for i, line := range []string{
+				`{"timestamp":"2026-12-15T10:00:00Z","event":{"id":"a","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":ARG,"exit_code":1}}`,
+				`{"timestamp":"2026-12-15T10:02:00Z","event":{"id":"b","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":ARG,"exit_code":1}}`,
+				`{"timestamp":"2026-12-15T10:04:00Z","event":{"id":"c","action":"command.executed"},"session":{"id":"one","working_directory":"/repo"},"command":{"command":ARG,"exit_code":1}}`,
+			} {
+				encoded, err := json.Marshal(tc.commands[i])
+				if err != nil {
+					t.Fatal(err)
+				}
+				log.WriteString(strings.Replace(line, "ARG", string(encoded), 1) + "\n")
+			}
+			if got := readLoopFindings(t, log.String()); len(got) != tc.count {
+				t.Fatalf("want %d findings, got %+v", tc.count, got)
+			}
+		})
 	}
 }
 
