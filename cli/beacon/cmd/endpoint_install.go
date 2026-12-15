@@ -462,10 +462,15 @@ func suggestMCPConnect(out io.Writer, chosenInWizard bool) {
 func runEndpointStatus(cmd *cobra.Command, args []string) error {
 	status := lifecycle.GetStatus(endpointUserMode(), endpointOpts.logPath)
 	if endpointOpts.jsonOutput {
+		var refresh *userRuntimesRefresh
+		if record, ok := loadUserRuntimesRefresh(endpointUserMode()); ok {
+			refresh = &record
+		}
 		return json.NewEncoder(os.Stdout).Encode(struct {
 			lifecycle.Status
-			Enforcement bool `json:"enforcement"`
-		}{status, enforcementOn()})
+			Enforcement         bool                 `json:"enforcement"`
+			UserRuntimesRefresh *userRuntimesRefresh `json:"user_runtimes_refresh,omitempty"`
+		}{status, enforcementOn(), refresh})
 	}
 	return writeEndpointStatus(os.Stdout, status)
 }
@@ -535,6 +540,13 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	}
 	fmt.Fprintln(w, inventoryHeartbeatStatusLine(status.InventoryHeartbeat))
 	fmt.Fprintln(w, sessionSyncStatusLine(status.SessionSync))
+	if runtime.GOOS != "windows" {
+		if userRuntimesRefreshUnreadable(endpointUserMode()) {
+			fmt.Fprintf(w, "People's runtimes refreshed: unknown (this account cannot read the record; run %s)\n", elevatedRunHint())
+		} else {
+			fmt.Fprintln(w, userRuntimesRefreshStatusLine(loadUserRuntimesRefresh(endpointUserMode())))
+		}
+	}
 	if hint := statusNextStepHint(status); hint != "" {
 		fmt.Fprintln(w, hint)
 	}

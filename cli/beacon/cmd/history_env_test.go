@@ -2,13 +2,15 @@ package cmd
 
 import (
 	"fmt"
-	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -43,6 +45,16 @@ func TestMain(m *testing.M) {
 			return filepath.Join(dir, "sweep-lock", "user", "session-sweep.lock")
 		}
 		return filepath.Join(dir, "sweep-lock", "system", "session-sweep.lock")
+	}
+	// A scheduled inventory job under test must not set up the machine's real people, and the
+	// refresh's record and lock stay out of the system base directory; refresh tests call
+	// refreshUserRuntimes themselves.
+	scheduledUserRuntimesRefresh = func(endpointconfig.Config, io.Writer, time.Time) {}
+	userRuntimesRefreshPath = func(userMode bool) string {
+		if userMode {
+			return filepath.Join(dir, "user-runtimes", "user", "user-runtimes-refresh.json")
+		}
+		return filepath.Join(dir, "user-runtimes", "system", "user-runtimes-refresh.json")
 	}
 	// A wizard install under test that reaches the end of a Beacon Cloud connect must not open
 	// the developer's browser; tests that check the opening stub this themselves.

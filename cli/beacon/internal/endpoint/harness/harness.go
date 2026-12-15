@@ -522,6 +522,40 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	return path, userfile.WriteFile(path, []byte(updated), 0600)
 }
 
+// WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex or
+// ConfigureGemini writes for target ("claude", "codex" or "gemini"), which is not always the file
+// discovery reports: a Claude Code managed-settings.json, when one exists, is what discovery reads,
+// and writing the user's settings never changes it. A caller deciding whether a write is still
+// needed asks this, so a write that has been made counts as made. False for any other target.
+func WrittenTelemetryStatus(target string) (TelemetryStatus, bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return TelemetryMissing, true
+	}
+	var path string
+	var status func(string) (TelemetryStatus, string)
+	switch target {
+	case "claude":
+		dir, _ := claudesession.InstallConfigDir(home)
+		path, status = filepath.Join(dir, "settings.json"), claudeStatus
+	case "codex":
+		dir, _, err := codexsession.InstallHomeDir(home)
+		if err != nil {
+			return TelemetryMissing, true
+		}
+		path, status = filepath.Join(dir, "config.toml"), codexStatus
+	case "gemini":
+		path, status = GeminiSettingsPath(home), geminiStatus
+	default:
+		return "", false
+	}
+	if !fileExists(path) {
+		return TelemetryMissing, true
+	}
+	got, _ := status(path)
+	return got, true
+}
+
 func ValidateConfigured(endpoint string) []ValidationResult {
 	claude := DiscoverClaude()
 	codex := DiscoverCodex()

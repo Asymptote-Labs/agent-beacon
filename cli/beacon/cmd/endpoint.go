@@ -639,6 +639,8 @@ func init() {
 	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.logPath, "log-path", "", "Runtime JSONL log the hooks write to")
 	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
+	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.selection, "harness", endpointconfig.UserHooksAuto, "Runtimes to set up: auto (detected here), all, or a comma-separated list")
+	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.onlyMissing, "only-missing", false, "Leave alone what is already set up")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointUserConfigRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
 	endpointUserConfigRepairInstalledCmd.Flags().StringArrayVar(&endpointOpts.configAccounts, "account", nil, "Configure this account instead of the logged-in users (repeatable; Linux and macOS only), for an account with no login session")

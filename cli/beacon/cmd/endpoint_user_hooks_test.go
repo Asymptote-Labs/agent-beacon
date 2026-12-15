@@ -67,7 +67,7 @@ func TestRepairInstalledEndpointUserConfigAutoRunsAsEachPerson(t *testing.T) {
 		return nil
 	}
 	var ran []string
-	runAutoUserConfig = func(info consoleUserInfo, gotLog string, opts nativeConfigOptions) (autoUserConfigResult, error) {
+	runAutoUserConfig = func(info consoleUserInfo, gotLog string, opts nativeConfigOptions, _ userConfigRun) (autoUserConfigResult, error) {
 		if gotLog != logPath {
 			t.Errorf("apply-auto log = %q, want %q", gotLog, logPath)
 		}
@@ -131,7 +131,7 @@ func TestApplyAutoUserConfigSetsUpWhatItDetects(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 
 	var notes bytes.Buffer
-	result := applyAutoUserConfig(&notes, logPath, nativeConfigOptions{GRPCPort: 4317})
+	result := applyAutoUserConfig(&notes, logPath, nativeConfigOptions{GRPCPort: 4317}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
 
 	for _, want := range []string{"codex", "cursor"} {
 		if !slices.Contains(result.HookTargets, want) {
@@ -214,10 +214,18 @@ func TestUserHooksOption(t *testing.T) {
 			t.Errorf("--user-hooks %q = %q, %v; want %q, error %v", tc.in, got, err, tc.want, tc.err)
 		}
 	}
+	// A user-mode install records what it was asked for: --user-hooks when given, else its own
+	// --harness, which is what the scheduled refresh keeps set up for the person.
 	endpointOpts.systemMode = false
-	endpointOpts.userHooks = "off"
-	if _, err := userHooksOption(); err == nil {
-		t.Fatal("--user-hooks was accepted for a user-mode install")
+	endpointOpts.harnesses = "claude,cursor"
+	for _, tc := range []struct{ userHooks, want string }{
+		{userHooks: "off", want: "off"},
+		{userHooks: "", want: "claude,cursor"},
+	} {
+		endpointOpts.userHooks = tc.userHooks
+		if got, err := userHooksOption(); err != nil || got != tc.want {
+			t.Errorf("user mode --user-hooks %q --harness %q = %q, %v; want %q", tc.userHooks, endpointOpts.harnesses, got, err, tc.want)
+		}
 	}
 }
 
@@ -376,5 +384,31 @@ func TestEnterpriseBeaconStdoutGoesWhereTheCallerSays(t *testing.T) {
 	}
 	if !strings.Contains(notes.String(), "installed") {
 		t.Fatalf("notes = %q, want the enterprise binary's report", notes.String())
+	}
+}
+
+// A user-mode repair without --harness keeps the list its install recorded; the default (auto) is
+// recorded only when nothing is yet.
+func TestUserHooksOptionKeepsAUserModeRecordOnRepair(t *testing.T) {
+	oldOpts, oldChanged, oldRecorded := endpointOpts, harnessFlagChanged, userHooksRecorded
+	t.Cleanup(func() { endpointOpts, harnessFlagChanged, userHooksRecorded = oldOpts, oldChanged, oldRecorded })
+	endpointOpts.userMode, endpointOpts.systemMode = true, false
+	endpointOpts.userHooks = ""
+	endpointOpts.harnesses = endpointHarnessAuto
+
+	harnessFlagChanged = func() bool { return false }
+	userHooksRecorded = func() bool { return true }
+	if got, err := userHooksOption(); err != nil || got != "" {
+		t.Fatalf("flagless repair = %q, %v; want the recorded list kept", got, err)
+	}
+	userHooksRecorded = func() bool { return false }
+	if got, err := userHooksOption(); err != nil || got != endpointconfig.UserHooksAuto {
+		t.Fatalf("first install = %q, %v; want auto recorded", got, err)
+	}
+	harnessFlagChanged = func() bool { return true }
+	userHooksRecorded = func() bool { return true }
+	endpointOpts.harnesses = "cursor"
+	if got, err := userHooksOption(); err != nil || got != "cursor" {
+		t.Fatalf("repair --harness cursor = %q, %v; want cursor recorded", got, err)
 	}
 }
