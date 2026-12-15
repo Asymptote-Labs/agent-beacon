@@ -143,10 +143,12 @@ var (
 // "unspecified" and substitutes the config default of Claude Code and Codex, which is how
 // `--harness omp` came to rewrite ~/.claude/settings.json and ~/.codex/config.toml on every
 // install and repair (#640). So the list is always handed over non-nil.
-func endpointInstallOptions(selection endpointTargetSelection, serviceKind service.Kind) lifecycle.InstallOptions {
+//
+// otlpForward is the forward install and repair built once, up front, with otlpForwardOptions: it
+// can read --otlp-forward-headers-file, so building it again here could give another answer, and a
+// failed read would turn into nil, which keeps the existing forward behind the command's back.
+func endpointInstallOptions(selection endpointTargetSelection, serviceKind service.Kind, otlpForward *endpointconfig.OTLPForward) lifecycle.InstallOptions {
 	harnesses := append([]string{}, selection.OTLP...)
-	// Install and repair validate the forward flags before anything is written.
-	otlpForward, _ := otlpForwardOptions()
 	sessionSync, _ := sessionSyncOption()
 	dashboardSwitch, _ := dashboardSwitchOption()
 	codexHooks, _ := codexHooksOption()
@@ -178,8 +180,8 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 // are gone -- a package removal or cleanup took otlp-forward-headers.json -- and this run does not
 // set them again. The forward keeps running, so without this the backend would just start
 // refusing it.
-func warnMissingOTLPForwardHeaders(out io.Writer) {
-	if forward, _ := otlpForwardOptions(); forward != nil {
+func warnMissingOTLPForwardHeaders(out io.Writer, given *endpointconfig.OTLPForward) {
+	if given != nil {
 		return
 	}
 	cfg, err := endpointconfig.Load(endpointUserMode())
@@ -234,7 +236,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := otlpForwardOptions(); err != nil {
+	// Built once: it may read --otlp-forward-headers-file, and every later use takes this value.
+	otlpForward, err := otlpForwardOptions()
+	if err != nil {
 		return err
 	}
 	if _, err := sessionSyncOption(); err != nil {
@@ -252,7 +256,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if _, err := asymptoteobserve.NormalizeMetadataHash(connectOpts.metadataHash); err != nil {
 		return fmt.Errorf("--metadata-hash: %w", err)
 	}
-	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr())
+	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr(), otlpForward)
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedInstallActions(false, serviceKind, selection.OTLP, selection.Hooks))
 	}
@@ -285,7 +289,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 		details = io.Discard
 		fmt.Fprintln(cmd.OutOrStdout(), "Installing Beacon and connecting to Beacon Cloud...")
 	}
-	result, err := endpointLifecycleInstall(endpointInstallOptions(selection, serviceKind))
+	result, err := endpointLifecycleInstall(endpointInstallOptions(selection, serviceKind, otlpForward))
 	if err != nil {
 		return err
 	}
@@ -720,7 +724,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := otlpForwardOptions(); err != nil {
+	// Built once: it may read --otlp-forward-headers-file, and every later use takes this value.
+	otlpForward, err := otlpForwardOptions()
+	if err != nil {
 		return err
 	}
 	if _, err := sessionSyncOption(); err != nil {
@@ -735,14 +741,14 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	if err := validateInstallEmailFlag(); err != nil {
 		return err
 	}
-	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr())
+	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr(), otlpForward)
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedInstallActions(true, serviceKind, selection.OTLP, selection.Hooks))
 	}
 	// Resend only. Repair is a maintenance command and never asks a question, but a
 	// signup that failed on a flaky network deserves the retry the docs promise.
 	retryPendingOnboarding()
-	result, err := endpointLifecycleRepair(endpointInstallOptions(selection, serviceKind))
+	result, err := endpointLifecycleRepair(endpointInstallOptions(selection, serviceKind, otlpForward))
 	if err != nil {
 		return err
 	}

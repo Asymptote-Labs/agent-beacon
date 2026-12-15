@@ -124,6 +124,30 @@ if ($wxs -notmatch [regex]::Escape('-UiLevel &quot;[UILevel]&quot;')) {
 if ($install -notmatch "BEACON_CODEX_HOOKS" -or $install -notmatch [regex]::Escape("'--codex-hooks'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_CODEX_HOOKS on as --codex-hooks"
 }
+# The OTLP forward settings have the same names and flags as on Linux and macOS, read through
+# Get-BeaconSetting so the environment wins over the policy key; the headers are a list read through
+# Get-BeaconMultiSetting, which holds policy values to the same ACL check as the HEC tokens.
+foreach ($contract in @(
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD'; Flag = '--no-otlp-forward'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_ENDPOINT'; Flag = '--otlp-forward-endpoint'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_PROTOCOL'; Flag = '--otlp-forward-protocol'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_HARNESSES'; Flag = '--otlp-forward-harness'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_HEADERS_FILE'; Flag = '--otlp-forward-headers-file'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_INSECURE'; Flag = '--otlp-forward-insecure'; Default = '0' }
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY'; Flag = '--otlp-forward-insecure-skip-verify'; Default = '0' }
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_CA_FILE'; Flag = '--otlp-forward-ca-file'; Default = '' }
+)) {
+    if ($install -notmatch [regex]::Escape("Get-BeaconSetting '$($contract.Setting)' '$($contract.Default)'")) {
+        Fail "install-endpoint.ps1 no longer reads $($contract.Setting) through Get-BeaconSetting"
+    }
+    if ($install -notmatch [regex]::Escape("'$($contract.Flag)'")) {
+        Fail "install-endpoint.ps1 no longer passes $($contract.Setting) on as $($contract.Flag)"
+    }
+}
+if ($install -notmatch [regex]::Escape("Get-BeaconMultiSetting 'BEACON_OTLP_FORWARD_HEADERS'") -or
+    $install -notmatch [regex]::Escape("'--otlp-forward-header'")) {
+    Fail "install-endpoint.ps1 no longer passes BEACON_OTLP_FORWARD_HEADERS on as --otlp-forward-header"
+}
 # BEACON_DASHBOARD is the administrator's dashboard switch, the same contract on all three platforms.
 if ($install -notmatch "BEACON_DASHBOARD" -or $install -notmatch [regex]::Escape("'--dashboard'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_DASHBOARD on as --dashboard"
@@ -238,6 +262,35 @@ if (([regex]::Matches($redacted, [regex]::Escape('[REDACTED]'))).Count -ne 4) {
 }
 if ($redacted -notmatch [regex]::Escape('--falcon-source beacon')) {
     Fail "Format-BeaconArgumentsForLog removed a non-secret forwarding argument: $redacted"
+}
+# An OTLP forward header keeps its name in the log, so the log says which headers were set, and loses
+# its value, in both the split and the equals form.
+$headerSecret = 'service.name,host.name'
+$redactedHeaders = Format-BeaconArgumentsForLog @(
+    '--otlp-forward-endpoint', 'https://otel.example.com',
+    '--otlp-forward-header', "VL-Stream-Fields=$headerSecret",
+    "--otlp-forward-header=authorization=Bearer $redactionSecret"
+)
+if ($redactedHeaders -match [regex]::Escape($headerSecret) -or $redactedHeaders -match [regex]::Escape($redactionSecret)) {
+    Fail "Format-BeaconArgumentsForLog included an OTLP forward header value: $redactedHeaders"
+}
+if ($redactedHeaders -notmatch [regex]::Escape('--otlp-forward-header VL-Stream-Fields=[REDACTED]') -or
+    $redactedHeaders -notmatch [regex]::Escape('--otlp-forward-header=authorization=[REDACTED]') -or
+    $redactedHeaders -notmatch [regex]::Escape('--otlp-forward-endpoint https://otel.example.com')) {
+    Fail "Format-BeaconArgumentsForLog did not keep the header names and the endpoint: $redactedHeaders"
+}
+# A header with no = (written as "Authorization: Bearer <token>") has no name to keep, so it goes
+# whole, in both forms.
+$colonSecret = 'colon-header-secret'
+$redactedColon = Format-BeaconArgumentsForLog @(
+    '--otlp-forward-header', "Authorization: Bearer $colonSecret",
+    "--otlp-forward-header=Authorization: Bearer $colonSecret"
+)
+if ($redactedColon -match [regex]::Escape($colonSecret) -or $redactedColon -match 'Authorization') {
+    Fail "Format-BeaconArgumentsForLog included a header that has no =: $redactedColon"
+}
+if ($redactedColon -ne '--otlp-forward-header [REDACTED] --otlp-forward-header=[REDACTED]') {
+    Fail "Format-BeaconArgumentsForLog did not redact a header with no = whole: $redactedColon"
 }
 $protected = Protect-BeaconLogText "before $redactionSecret after" @($redactionSecret)
 if ($protected -match [regex]::Escape($redactionSecret) -or $protected -ne 'before [REDACTED] after') {
@@ -501,6 +554,165 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
             }
         }
         Write-Output 'ok: policy HEC tokens require trusted ownership and ACLs, rejection skips each provider, environment tokens win, and warnings contain no token values'
+    } finally {
+        foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# The OTLP forward from the environment or the policy key reaches `endpoint install`: headers as a
+# REG_MULTI_SZ policy value (one name=value per string, so a value may hold commas) taken only from a
+# key that passes the token ACL check, a rejected key skipping the whole forward so the endpoint keeps
+# its own; unset passes no forward flag; BEACON_OTLP_FORWARD=0 removes it. No header value reaches
+# the package log.
+if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('beacon-otlp-forward-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $stub = Join-Path $work 'beacon.cmd'
+    $argsFile = Join-Path $work 'args.txt'
+    Set-Content -LiteralPath $stub -Value '@echo %*>>"%BEACON_TEST_ARGS%"' -Encoding Ascii
+    $testPolicy = 'HKCU:\Software\BeaconPackagingForwardTest-' + [Guid]::NewGuid().ToString('N')
+    $shell = (Get-Process -Id $PID).Path
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $vars = @(
+        'BEACON_BIN', 'BEACON_POLICY_KEY', 'BEACON_POLICY_TEST_TRUSTED_SIDS',
+        'BEACON_SYSTEM_CONFIG', 'BEACON_SYSTEM_LOG', 'BEACON_TEST_ARGS', 'BEACON_SERVICE',
+        'BEACON_OTLP_FORWARD', 'BEACON_OTLP_FORWARD_ENDPOINT', 'BEACON_OTLP_FORWARD_HEADERS',
+        'BEACON_OTLP_FORWARD_HEADERS_FILE', 'TEMP', 'TMP'
+    )
+    $saved = @{}
+    foreach ($name in $vars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:BEACON_BIN = $stub
+        $env:BEACON_POLICY_KEY = $testPolicy
+        $env:BEACON_SYSTEM_CONFIG = Join-Path $work 'config.json'
+        $env:BEACON_SYSTEM_LOG = Join-Path $work 'runtime.jsonl'
+        $env:BEACON_TEST_ARGS = $argsFile
+        $env:BEACON_SERVICE = 'none'
+        $env:TEMP = $work
+        $env:TMP = $work
+        $headersSecret = 'service.name,host.name'
+        # Headers files: one only SYSTEM, Administrators and this account can open, which is taken, and
+        # one Users can read, which beacon.exe would refuse and so skips the forward.
+        $privateHeaders = Join-Path $work 'private-headers'
+        $openHeaders = Join-Path $work 'open-headers'
+        # Private too: UTF-16, as Windows PowerShell 5.1's Out-File writes it, which beacon.exe decodes
+        # and so is taken; and a colon in a name, which the config refuses.
+        $utf16Headers = Join-Path $work 'utf16-headers'
+        $colonHeaders = Join-Path $work 'colon-headers'
+        foreach ($file in @($privateHeaders, $openHeaders, $utf16Headers, $colonHeaders)) {
+            $headerLines = @('x-tenant=devtools', "VL-Stream-Fields=$headersSecret")
+            if ($file -eq $colonHeaders) { $headerLines = @('x-tenant=devtools', 'x-api-key:s3cret==') }
+            $encoding = 'Ascii'
+            if ($file -eq $utf16Headers) { $encoding = 'Unicode' }
+            Set-Content -LiteralPath $file -Value $headerLines -Encoding $encoding
+            $fileAcl = Get-Acl -LiteralPath $file
+            $fileAcl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($fileAcl.Access)) { [void]$fileAcl.RemoveAccessRuleSpecific($rule) }
+            $grantees = @('S-1-5-18', 'S-1-5-32-544', $currentSid)
+            if ($file -eq $openHeaders) { $grantees += 'S-1-5-32-545' }
+            foreach ($sid in $grantees) {
+                $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                    (New-Object System.Security.Principal.SecurityIdentifier($sid)),
+                    [System.Security.AccessControl.FileSystemRights]::FullControl,
+                    [System.Security.AccessControl.AccessControlType]::Allow)
+                [void]$fileAcl.AddAccessRule($rule)
+            }
+            Set-Acl -LiteralPath $file -AclObject $fileAcl
+        }
+        $cases = @(
+            @{ Name = 'unset'; Policy = $false; Trusted = $false; Env = @{}; Want = @(); Warn = $false },
+            @{ Name = 'environment'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS = "x-tenant=devtools`nVL-Stream-Fields=$headersSecret" }
+               Want = @('--otlp-forward-endpoint', 'https://env.example.com', '--otlp-forward-protocol', 'http/protobuf', '--otlp-forward-header', 'x-tenant=devtools', '--otlp-forward-header', "VL-Stream-Fields=$headersSecret"); Warn = $false },
+            @{ Name = 'trusted policy'; Policy = $true; Trusted = $true; Env = @{}
+               Want = @('--otlp-forward-endpoint', 'https://policy.example.com', '--otlp-forward-protocol', 'http/protobuf', '--otlp-forward-header', 'x-tenant=devtools', '--otlp-forward-header', "VL-Stream-Fields=$headersSecret"); Warn = $false },
+            @{ Name = 'untrusted policy'; Policy = $true; Trusted = $false; Env = @{}; Want = @(); Warn = $true },
+            @{ Name = 'off'; Policy = $true; Trusted = $true; Env = @{ BEACON_OTLP_FORWARD = '0' }; Want = @('--no-otlp-forward'); Warn = $false },
+            # A header written as "Authorization: Bearer <token>" has no =; beacon.exe would refuse it
+            # and quote it into the log, so the forward is skipped and the line named by its number.
+            @{ Name = 'header without ='; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS = "x-tenant=devtools`nAuthorization: Bearer s3cret-colon" }
+               Want = @(); Warn = $false; LogHas = 'line 2 of BEACON_OTLP_FORWARD_HEADERS is not name=value' },
+            @{ Name = 'private headers file'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = $privateHeaders }
+               Want = @('--otlp-forward-endpoint', 'https://env.example.com', '--otlp-forward-protocol', 'http/protobuf', '--otlp-forward-headers-file', $privateHeaders); Warn = $false },
+            @{ Name = 'header with a colon in its name'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS = "x-tenant=devtools`nx-api-key:s3cret==" }
+               Want = @(); Warn = $false; LogHas = 'line 2 of BEACON_OTLP_FORWARD_HEADERS is not name=value' },
+            @{ Name = 'UTF-16 headers file'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = $utf16Headers }
+               Want = @('--otlp-forward-endpoint', 'https://env.example.com', '--otlp-forward-protocol', 'http/protobuf', '--otlp-forward-headers-file', $utf16Headers); Warn = $false },
+            @{ Name = 'headers file with a colon in a name'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = $colonHeaders }
+               Want = @(); Warn = $false; LogHas = 'BEACON_OTLP_FORWARD_HEADERS_FILE names is not name=value at line 2' },
+            @{ Name = 'headers file Users can read'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = $openHeaders }
+               Want = @(); Warn = $false; LogHas = 'BEACON_OTLP_FORWARD_HEADERS_FILE names is open to other accounts' },
+            @{ Name = 'missing headers file'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_HEADERS_FILE = (Join-Path $work 'missing-headers') }
+               Want = @(); Warn = $false; LogHas = 'BEACON_OTLP_FORWARD_HEADERS_FILE names is missing' }
+        )
+        foreach ($case in $cases) {
+            Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
+            Get-ChildItem -LiteralPath $work -Filter 'beacon-package-install-*.log' -ErrorAction SilentlyContinue | Remove-Item -Force
+            if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+            New-Item -Path $testPolicy -Force | Out-Null
+            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_OTLP_FORWARD_PROTOCOL' -Value 'http/protobuf' | Out-Null
+            if ($case.Policy) {
+                New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_OTLP_FORWARD_ENDPOINT' -Value 'https://policy.example.com' | Out-Null
+                New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_OTLP_FORWARD_HEADERS' -PropertyType MultiString `
+                    -Value @('# managed by SCCM', 'x-tenant=devtools', "VL-Stream-Fields=$headersSecret") | Out-Null
+            }
+            $acl = Get-Acl -Path $testPolicy
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }
+            $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier($currentSid)))
+            foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $currentSid)) {
+                $rule = New-Object System.Security.AccessControl.RegistryAccessRule(
+                    (New-Object System.Security.Principal.SecurityIdentifier($sid)),
+                    [System.Security.AccessControl.RegistryRights]::FullControl,
+                    [System.Security.AccessControl.AccessControlType]::Allow)
+                [void]$acl.AddAccessRule($rule)
+            }
+            Set-Acl -Path $testPolicy -AclObject $acl
+            if ($case.Trusted) { $env:BEACON_POLICY_TEST_TRUSTED_SIDS = $currentSid } else { Remove-Item Env:BEACON_POLICY_TEST_TRUSTED_SIDS -ErrorAction SilentlyContinue }
+            foreach ($name in @('BEACON_OTLP_FORWARD', 'BEACON_OTLP_FORWARD_ENDPOINT', 'BEACON_OTLP_FORWARD_HEADERS', 'BEACON_OTLP_FORWARD_HEADERS_FILE')) {
+                [Environment]::SetEnvironmentVariable($name, $case.Env[$name])
+            }
+
+            & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'install-endpoint.ps1') *> $null
+            $installCall = @(Get-Content -LiteralPath $argsFile -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^endpoint install ' } | Select-Object -First 1
+            if (-not $installCall) {
+                Fail "OTLP forward $($case.Name): install-endpoint.ps1 did not run endpoint install"
+                continue
+            }
+            $words = @(-split $installCall)
+            $got = @()
+            for ($i = 0; $i -lt $words.Count; $i++) {
+                if ($words[$i] -like '--*otlp-forward*') {
+                    $got += $words[$i]
+                    if ($words[$i] -ne '--no-otlp-forward' -and $i + 1 -lt $words.Count) { $got += $words[$i + 1]; $i++ }
+                }
+            }
+            if (($got -join ' ') -ne ($case.Want -join ' ')) {
+                Fail "OTLP forward $($case.Name): endpoint install got '$($got -join ' ')', want '$($case.Want -join ' ')'"
+            }
+            $log = Get-ChildItem -LiteralPath $work -Filter 'beacon-package-install-*.log' | Select-Object -First 1
+            $logText = if ($log) { Get-Content -Raw -LiteralPath $log.FullName } else { '' }
+            if ($logText -match [regex]::Escape($headersSecret) -or $logText -match [regex]::Escape('devtools') -or $logText -match 's3cret') {
+                Fail "OTLP forward $($case.Name): the package log contained a header value"
+            }
+            $warned = $logText -match [regex]::Escape('skipped the OTLP forward settings because BEACON_OTLP_FORWARD_HEADERS')
+            if ($warned -ne $case.Warn) {
+                Fail "OTLP forward $($case.Name): ACL warning logged is $warned, want $($case.Warn)"
+            }
+            if ($case.LogHas -and $logText -notmatch [regex]::Escape($case.LogHas)) {
+                Fail "OTLP forward $($case.Name): the package log does not say '$($case.LogHas)'"
+            }
+        }
+        Write-Output 'ok: OTLP forward settings from the environment or a trusted policy key reach endpoint install, header values stay out of the log, and unset passes nothing'
     } finally {
         foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
         if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }

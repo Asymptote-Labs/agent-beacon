@@ -472,6 +472,123 @@ run_install SUDO_USER=alice BEACON_LOG_READERS=svc_splunk
 expect_readers svc_splunk "upgrade with explicit BEACON_LOG_READERS"
 rm -f "$TMP_DIR/etc/config.json"
 
+# The OTLP forward. Nothing set passes no forward flag, so install and repair keep the forward the
+# endpoint has (buildConfig carries it, headers included) and a package upgrade never changes it.
+OTLP_FORWARD_FLAGS='--otlp-forward-endpoint --otlp-forward-protocol --otlp-forward-harness
+--otlp-forward-header --otlp-forward-headers-file --otlp-forward-insecure
+--otlp-forward-insecure-skip-verify --otlp-forward-ca-file --no-otlp-forward'
+no_forward_flags() {
+  for flag in $OTLP_FORWARD_FLAGS; do
+    has_flag "$flag" && fail "$1: passed $flag"
+  done
+  return 0
+}
+run_install
+no_forward_flags "no forward settings"
+# A Salt-managed defaults file: the customer's forward, headers in a root-only file of their own,
+# since a header value may hold commas and must not be on a command line.
+HEADERS="$TMP_DIR/otlp-forward-headers"
+printf '\357\273\277# Managed by Salt\r\nx-tenant=devtools\r\n\n  VL-Stream-Fields = service.name,host.name\n' >"$HEADERS"
+chmod 600 "$HEADERS"
+cat >"$DEFAULTS" <<CONF
+# Managed by Salt
+BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com
+BEACON_OTLP_FORWARD_PROTOCOL=http/protobuf
+BEACON_OTLP_FORWARD_HARNESSES="claude, codex"
+BEACON_OTLP_FORWARD_HEADERS_FILE=$HEADERS
+BEACON_OTLP_FORWARD_CA_FILE="/etc/beacon/Backend CA.pem"
+BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY=no
+CONF
+chmod 600 "$DEFAULTS"
+run_install BEACON_DEFAULTS_FILE="$DEFAULTS"
+for check in \
+  '--otlp-forward-endpoint|https://otel.example.com' \
+  '--otlp-forward-protocol|http/protobuf' \
+  '--otlp-forward-harness|claude,codex' \
+  "--otlp-forward-headers-file|$HEADERS" \
+  '--otlp-forward-ca-file|/etc/beacon/Backend CA.pem'
+do
+  flag="${check%%|*}"
+  want="${check#*|}"
+  got="$(flag_value "$flag")"
+  [ "$got" = "$want" ] || fail "defaults file forward: $flag is '$got', want '$want'"
+done
+for flag in --otlp-forward-header --otlp-forward-insecure --otlp-forward-insecure-skip-verify --no-otlp-forward; do
+  has_flag "$flag" && fail "defaults file forward: passed $flag"
+done
+# The environment wins over the file, booleans take any case, and an endpoint alone is a forward.
+run_install BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_OTLP_FORWARD_ENDPOINT=otel.example.com:4317 \
+  BEACON_OTLP_FORWARD_PROTOCOL=grpc BEACON_OTLP_FORWARD_INSECURE=True
+[ "$(flag_value --otlp-forward-endpoint)" = "otel.example.com:4317" ] || fail "environment over the file: --otlp-forward-endpoint is '$(flag_value --otlp-forward-endpoint)'"
+[ "$(flag_value --otlp-forward-protocol)" = "grpc" ] || fail "environment over the file: --otlp-forward-protocol is '$(flag_value --otlp-forward-protocol)'"
+has_flag --otlp-forward-insecure || fail "BEACON_OTLP_FORWARD_INSECURE=True did not pass --otlp-forward-insecure"
+run_install BEACON_OTLP_FORWARD_ENDPOINT=otel.example.com:4317
+[ "$(flag_value --otlp-forward-endpoint)" = "otel.example.com:4317" ] || fail "an endpoint alone: --otlp-forward-endpoint is '$(flag_value --otlp-forward-endpoint)'"
+for flag in --otlp-forward-protocol --otlp-forward-harness --otlp-forward-headers-file --otlp-forward-ca-file; do
+  has_flag "$flag" && fail "an endpoint alone: passed $flag"
+done
+# A headers file the CLI would refuse fails the whole install, so the scripts skip the forward with a
+# warning instead, naming the reason and never a line's content, and the endpoint keeps its forward.
+expect_headers_skipped() {
+  run_install BEACON_DEFAULTS_FILE="$DEFAULTS" || fail "$1: the install failed"
+  no_forward_flags "$1"
+  grep -q "BEACON_OTLP_FORWARD_HEADERS_FILE names is $2" "$TMP_DIR/out" || fail "$1: no warning naming '$2': $(cat "$TMP_DIR/out")"
+  grep -q -e devtools -e 's3cret' "$TMP_DIR/out" && fail "$1: the warning printed the file's content"
+  return 0
+}
+chmod 644 "$HEADERS"
+expect_headers_skipped "world-readable headers file" "open to other accounts"
+chmod 640 "$HEADERS"
+expect_headers_skipped "group-readable headers file" "open to other accounts"
+chmod 600 "$HEADERS"
+# (The defaults file is ignored too then, so the forward comes from the environment.)
+run_install BEACON_DEFAULTS_OWNER=12345 BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com BEACON_OTLP_FORWARD_HEADERS_FILE="$HEADERS"
+no_forward_flags "headers file owned by someone else"
+grep -q "names is not owned by root" "$TMP_DIR/out" || fail "headers file owned by someone else: no warning"
+printf 'x-tenant=devtools\nAuthorization: Bearer s3cret\n' >"$HEADERS"
+expect_headers_skipped "headers file with a line that is not name=value" "not name=value at line 2"
+printf 'x tenant=devtools\n' >"$HEADERS"
+expect_headers_skipped "headers file with a space in a name" "not name=value at line 1"
+printf 'x-tenant=devtools\nx-api-key:s3cret==\n' >"$HEADERS"
+expect_headers_skipped "headers file with a colon in a name" "not name=value at line 2"
+printf '\377\376x\000=\000s\0003\000c\000r\000e\000t\000' >"$HEADERS"
+expect_headers_skipped "UTF-16 headers file" "UTF-16 text"
+rm -f "$HEADERS"
+expect_headers_skipped "missing headers file" "missing"
+mkdir "$HEADERS"
+expect_headers_skipped "headers file that is a directory" "not a regular file"
+rmdir "$HEADERS"
+printf 'x-tenant=devtools\n' >"$HEADERS"
+chmod 600 "$HEADERS"
+ln -s "$HEADERS" "$TMP_DIR/headers-link"
+run_install BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_OTLP_FORWARD_HEADERS_FILE="$TMP_DIR/headers-link"
+[ "$(flag_value --otlp-forward-headers-file)" = "$TMP_DIR/headers-link" ] || fail "a link to a private headers file was refused"
+
+# BEACON_OTLP_FORWARD=0 removes the forward, and wins over an endpoint, which it names.
+for value in 0 false No; do
+  run_install BEACON_OTLP_FORWARD="$value"
+  has_flag --no-otlp-forward || fail "BEACON_OTLP_FORWARD=$value did not pass --no-otlp-forward"
+  has_flag --otlp-forward-endpoint && fail "BEACON_OTLP_FORWARD=$value passed --otlp-forward-endpoint"
+done
+run_install BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_OTLP_FORWARD=0
+has_flag --no-otlp-forward || fail "BEACON_OTLP_FORWARD=0 over a file forward did not pass --no-otlp-forward"
+has_flag --otlp-forward-endpoint && fail "BEACON_OTLP_FORWARD=0 over a file forward passed --otlp-forward-endpoint"
+grep -q "BEACON_OTLP_FORWARD is off" "$TMP_DIR/out" || fail "BEACON_OTLP_FORWARD=0 with an endpoint: no warning"
+run_install BEACON_OTLP_FORWARD=1
+no_forward_flags "BEACON_OTLP_FORWARD=1 without an endpoint"
+# Forward settings without an endpoint would fail the whole install, so they are skipped with a
+# warning and the endpoint keeps the forward it has.
+printf 'BEACON_OTLP_FORWARD_PROTOCOL=http/protobuf\nBEACON_OTLP_FORWARD_HEADERS_FILE=/etc/beacon/h\n' >"$DEFAULTS"
+run_install BEACON_DEFAULTS_FILE="$DEFAULTS" || fail "forward settings without an endpoint failed the install"
+no_forward_flags "forward settings without an endpoint"
+grep -q "BEACON_OTLP_FORWARD_ENDPOINT is not set" "$TMP_DIR/out" || fail "forward settings without an endpoint: no warning"
+# On an upgrade the settings file still decides: its forward is set again.
+echo '{}' >"$TMP_DIR/etc/config.json"
+printf 'BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com\n' >"$DEFAULTS"
+run_install BEACON_DEFAULTS_FILE="$DEFAULTS"
+[ "$(flag_value --otlp-forward-endpoint)" = "https://otel.example.com" ] || fail "upgrade with a file forward: --otlp-forward-endpoint is '$(flag_value --otlp-forward-endpoint)'"
+rm -f "$TMP_DIR/etc/config.json" "$DEFAULTS"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2
   exit 1
