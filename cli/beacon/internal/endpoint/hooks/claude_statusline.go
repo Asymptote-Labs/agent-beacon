@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 )
 
 // ClaudeUserSettingsPath is Claude Code's user settings file, where statusLine lives.
@@ -89,7 +90,7 @@ To show Beacon's numbers from that command, pipe it the status JSON you already 
 }
 
 func writeClaudeSettings(path string, settings settingsHooksFile) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	data, err := settings.marshal()
@@ -97,7 +98,7 @@ func writeClaudeSettings(path string, settings settingsHooksFile) error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(path, data, 0o600)
+	return userfile.WriteFile(path, data, 0o600)
 }
 
 func statusLineCommand(raw json.RawMessage) (string, bool) {

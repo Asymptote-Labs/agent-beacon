@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -161,7 +162,7 @@ func installCursorHooksJSON(path, binaryPath, logPath, configPath string) error 
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := userfile.WriteFile(path, data, 0644); err != nil {
 		return err
 	}
 	if cursorHooksChanged != nil {
@@ -243,7 +244,7 @@ func readCursorHooksFile(path string) (cursorHooksFile, error) {
 		values: map[string]json.RawMessage{},
 		hooks:  map[string][]json.RawMessage{},
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(data, &file.values); err != nil {
 			return cursorHooksFile{}, err
@@ -336,7 +337,7 @@ func removeCursorEndpointHooks(path string) (bool, error) {
 }
 
 func removeEndpointHooks(path string) (bool, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	if _, err := userfile.Stat(path); os.IsNotExist(err) {
 		return false, nil
 	}
 	file, err := readCursorHooksFile(path)
@@ -366,13 +367,13 @@ func removeEndpointHooks(path string) (bool, error) {
 		return false, nil
 	}
 	if file.onlyHooks() {
-		return true, os.Remove(path)
+		return true, userfile.Remove(path)
 	}
 	out, err := file.marshal()
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0644)
+	return true, userfile.WriteFile(path, out, 0644)
 }
 
 func isEndpointHook(command string) bool {

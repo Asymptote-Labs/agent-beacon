@@ -18,6 +18,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/spf13/cobra"
 )
@@ -164,6 +165,10 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptions, run userConfigRun) autoUserConfigResult {
 	restorePath := extendPathWithUserBins()
 	defer restorePath()
+	if runtime.GOOS == "windows" && userfile.Privileged() {
+		// SYSTEM detecting with the person's PATH must not run what it finds there.
+		defer harness.WithoutVersionProbes()()
+	}
 
 	result := autoUserConfigResult{Detected: []string{}, NativeConfigTargets: []string{}, NativeConfigPaths: []string{}, HookTargets: []string{}}
 	discovered := discoverUserHarnesses()
@@ -325,10 +330,10 @@ func loadUserHookConfig(logPath string) endpointconfig.Config {
 // runuser hand the child a fixed PATH, which would hide every runtime found only on PATH.
 func userBinDirs(home string) []string {
 	if runtime.GOOS == "windows" {
-		// On Windows the child runs as SYSTEM with the person's profile swapped in, and keeps
-		// SYSTEM's PATH; the runtimes found only on PATH are missed there unless installed machine
-		// wide. Their config directories in the profile still count.
-		return nil
+		// On Windows the child runs as SYSTEM with the person's profile swapped in and SYSTEM's
+		// PATH, so the person's own PATH is read from their registry environment.
+		env := userEnvironment(home)
+		return windowsUserBinDirs(personGetenv(env.Vars, os.Getenv), env.Path)
 	}
 	dirs := []string{
 		filepath.Join(home, ".local", "bin"),
@@ -373,6 +378,93 @@ func nvmBinDirs(home string) []string {
 	}
 	matches, _ := filepath.Glob(filepath.Join(versions, "v*", "bin"))
 	return matches
+}
+
+// windowsUserBinDirs is a Windows person's PATH for detection: the Path of their own registry
+// environment (HKU\<SID>\Environment), its %VARIABLES% expanded from the profile getenv names,
+// then where npm, scoop, winget, uv, bun and cargo put a person's commands. A function of its
+// inputs so it is tested off Windows.
+func windowsUserBinDirs(getenv func(string) string, registryPath string) []string {
+	var dirs []string
+	for _, dir := range strings.Split(registryPath, ";") {
+		if dir = strings.TrimSpace(expandPercentVariables(dir, getenv)); dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	join := func(base string, parts ...string) string {
+		if base == "" {
+			return ""
+		}
+		return strings.Join(append([]string{strings.TrimRight(base, `\`)}, parts...), `\`)
+	}
+	profile, appData, localAppData := getenv("USERPROFILE"), getenv("APPDATA"), getenv("LOCALAPPDATA")
+	for _, dir := range []string{
+		join(appData, "npm"),
+		join(profile, ".local", "bin"),
+		join(profile, "scoop", "shims"),
+		join(localAppData, "Microsoft", "WinGet", "Links"),
+		join(localAppData, "Programs"),
+		join(profile, ".bun", "bin"),
+		join(profile, ".cargo", "bin"),
+	} {
+		if dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
+// expandPercentVariables expands %NAME% as a REG_EXPAND_SZ value is expanded, leaving a name
+// getenv does not know as written.
+func expandPercentVariables(value string, getenv func(string) string) string {
+	var out strings.Builder
+	for {
+		start := strings.IndexByte(value, '%')
+		if start < 0 {
+			break
+		}
+		end := strings.IndexByte(value[start+1:], '%')
+		if end < 0 {
+			break
+		}
+		name := value[start+1 : start+1+end]
+		out.WriteString(value[:start])
+		if expanded := getenv(name); name != "" && expanded != "" {
+			out.WriteString(expanded)
+		} else {
+			out.WriteString(value[start : start+end+2])
+		}
+		value = value[start+end+2:]
+	}
+	out.WriteString(value)
+	return out.String()
+}
+
+// userEnvironmentVars is a person's own environment from the registry: their Path, and their
+// other variables by upper-cased name, all unexpanded.
+type userEnvironmentVars struct {
+	Path string
+	Vars map[string]string
+}
+
+// userEnvironment reads the environment of the person whose profile is home from the registry;
+// empty off Windows and when it cannot be read. A seam for tests.
+var userEnvironment = readUserEnvironment
+
+// personGetenv looks a variable up as the person's own session would: the profile folders the child
+// was given (which name this person's profile), then the person's own variables, expanded from
+// those, then the child's environment.
+func personGetenv(vars map[string]string, base func(string) string) func(string) string {
+	return func(name string) string {
+		switch strings.ToUpper(name) {
+		case "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOME":
+			return base(name)
+		}
+		if value, ok := vars[strings.ToUpper(name)]; ok {
+			return expandPercentVariables(value, base)
+		}
+		return base(name)
+	}
 }
 
 // extendPathWithUserBins adds the person's usual bin directories to PATH, after what PATH already

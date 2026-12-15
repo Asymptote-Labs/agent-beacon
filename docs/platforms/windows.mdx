@@ -239,7 +239,7 @@ beacon endpoint doctor --system --fix
 beacon endpoint user-config repair-installed --system
 ```
 
-Other users on the same machine run the same command for themselves. They all export to the same collector and the same log.
+Other users on the same machine run the same command for themselves. They all export to the same collector and the same log. You do not have to: the scheduled inventory job sets up whoever is signed in every 6 hours and at boot, with the runtimes `BEACON_ENDPOINT_HARNESSES` chooses (each person's detected runtimes by default). See [Keeping each person's runtimes set up](/cli/endpoint-install#keeping-each-persons-runtimes-set-up).
 
 ## Managing the service
 

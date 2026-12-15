@@ -143,7 +143,7 @@ The setting is `session_sync.enabled` in `config.json`. Repair and package upgra
 
 ## Keeping each person's runtimes set up
 
-A system install sets up the agent runtimes of the people signed in when it runs, as chosen by `--user-hooks` (`BEACON_ENDPOINT_HARNESSES` for a package). To cover everyone else, the scheduled inventory job runs the same per-user step again every 6 hours and when the job loads (at install, at boot and after a package upgrade), on macOS and Linux:
+A system install sets up the agent runtimes of the people signed in when it runs, as chosen by `--user-hooks` (`BEACON_ENDPOINT_HARNESSES` for a package). To cover everyone else, the scheduled inventory job runs the same per-user step again every 6 hours and when the job loads (at install, at boot and after a package upgrade), on macOS, Linux and Windows:
 
 - **Who:** every signed-in person on a system endpoint, each in a child process running as that person, so root never reads or writes their files itself and a home that hangs is stopped after a minute. On a user-mode endpoint, the person who installed it.
 - **What:** with `auto`, the runtimes found in that person's home and on their `PATH` at that moment, so someone who signs in after the install, or installs Cursor next week, is set up within 6 hours without anyone running a command. With a list, the runtimes it names.
@@ -151,7 +151,7 @@ A system install sets up the agent runtimes of the people signed in when it runs
 - **Turning it off:** `--user-hooks off` (`BEACON_ENDPOINT_HARNESSES=off`) stops it, and the install's own per-user step too. A user-mode endpoint keeps the `--harness` choice it was installed with; one installed before this setting existed is refreshed only after its next `beacon endpoint install` or `repair` records that choice.
 - **Status:** `beacon endpoint status` prints `People's runtimes refreshed:` with the time of the last run and, for each person, what it set up or that they were up to date (`user_runtimes_refresh` in `--json`). `beacon endpoint doctor` reports a runtime the last run could not set up, with the command that sets it up now. Reading a system endpoint's record needs `sudo`.
 
-Windows is not refreshed on a schedule yet: there the per-user step runs at install and upgrade.
+On Windows the step runs as SYSTEM in the signed-in person's profile, as the package's own per-user step does there. Every file it reads or writes in the profile is confined to that profile, so a link the person planted cannot lead it to a file outside it. It looks for runtimes on that person's own `PATH` (from their registry environment, plus the folders npm, scoop, winget, uv, bun and cargo install commands into) but never runs a program it finds there, so their versions are reported as unknown.
 
 ## Interactive onboarding wizard
 

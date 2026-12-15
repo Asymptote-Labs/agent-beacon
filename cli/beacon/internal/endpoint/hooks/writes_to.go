@@ -2,7 +2,6 @@ package hooks
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -51,7 +50,7 @@ func TargetWritesTo(target Target, opts RuntimeOptions, logPath string) (string,
 // the directory at path, names logPath as a hook's --log. Files are read through userfile, so a
 // privileged caller cannot be led out of the account's home by a link.
 func hookFilesWriteTo(path, logPath string) bool {
-	info, err := os.Lstat(path)
+	info, err := userfile.Lstat(path)
 	if err != nil {
 		return false
 	}
@@ -61,7 +60,7 @@ func hookFilesWriteTo(path, logPath string) bool {
 	if !info.IsDir() {
 		return false
 	}
-	entries, err := os.ReadDir(path)
+	entries, err := userfile.ReadDir(path)
 	if err != nil {
 		return false
 	}
