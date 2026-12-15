@@ -33,6 +33,8 @@ func TestLoopsRejectsNearMisses(t *testing.T) {
 		third          = `{"timestamp":"2026-12-15T10:04:00Z","event":{"id":"hook-c","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}` + "\n"
 		passed         = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"passed","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":0}}` + "\n"
 		otherDirectory = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"elsewhere","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/other"},"command":{"command":"go test ./...","exit_code":1}}` + "\n"
+		editParser     = `{"timestamp":"2026-12-15T10:02:30Z","event":{"id":"edit-parser","action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"session-one","working_directory":"/repo"},"file":{"path":"/repo/parser.go"}}` + "\n"
+		editTest       = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"edit-test","action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"session-one","working_directory":"/repo"},"file":{"path":"/repo/parser_test.go"}}` + "\n"
 		unknownExit    = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"unknown","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./..."}}` + "\n"
 	)
 	for _, tc := range []struct{ name, log string }{
@@ -40,6 +42,7 @@ func TestLoopsRejectsNearMisses(t *testing.T) {
 		{"passing attempt written late", first + second + third + passed},
 		{"third attempt in another directory", first + second + otherDirectory},
 		{"third attempt with unknown exit", first + second + unknownExit},
+		{"two distinct files edited before third attempt", first + second + editParser + editTest + third},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := readLoopFindings(t, tc.log); len(got) != 0 {
