@@ -263,7 +263,8 @@
                   "runtimes/devin-cloud-agents",
                   "runtimes/grok-cloud-agents",
                   "runtimes/modal",
-                  "runtimes/daytona"
+                  "runtimes/daytona",
+                  "runtimes/e2b"
                 ]
               },
               {
@@ -366,6 +367,8 @@
                   "cli/cloud-modal-print-hooks",
                   "cli/cloud-daytona-print-setup",
                   "cli/cloud-daytona-print-hooks",
+                  "cli/cloud-e2b-print-setup",
+                  "cli/cloud-e2b-print-hooks",
                   "cli/cloud-gcs-setup",
                   "cli/cloud-s3-setup"
                 ]

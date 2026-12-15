@@ -110,7 +110,7 @@ func TestAsymptoteTargetRefusesInsecureURLsAndForeignKeys(t *testing.T) {
 	foreign := base
 	foreign.DeviceKey = "ask_live_notadevicekey"
 	if uploadConfigured(foreign) {
-		t.Fatal("only bcn_device_ keys and Daytona Secret placeholders may be sent to managed ingest")
+		t.Fatal("only bcn_device_ keys and cloud Secret stand-ins may be sent to managed ingest")
 	}
 	// A Daytona sandbox holds a placeholder for an attached Secret; Daytona's egress proxy sends the
 	// real key. Beacon cannot check what a placeholder stands for, so only the Daytona hooks may send one.
@@ -128,6 +128,23 @@ func TestAsymptoteTargetRefusesInsecureURLsAndForeignKeys(t *testing.T) {
 	empty.DeviceKey = "dtns_"
 	if uploadConfigured(empty) {
 		t.Fatal("a bare placeholder prefix is not a credential")
+	}
+	// In an E2B sandbox a network rule puts the device key into requests to the ingest host, so the
+	// sandbox holds a fixed marker in its place. Only the E2B hooks may send it.
+	e2b := base
+	e2b.Provider, e2b.DeviceKey = "e2b", "e2b-secret"
+	if !uploadConfigured(e2b) {
+		t.Fatal("the E2B secret marker must be sent so E2B's proxy can replace the Authorization header")
+	}
+	notE2B := e2b
+	notE2B.Provider = "daytona"
+	if uploadConfigured(notE2B) {
+		t.Fatal("the E2B secret marker must not be sent from another provider's sandbox")
+	}
+	otherValue := e2b
+	otherValue.DeviceKey = "sk-ant-notadevicekey"
+	if uploadConfigured(otherValue) {
+		t.Fatal("an E2B sandbox must not send an arbitrary value as the device key")
 	}
 }
 
@@ -203,6 +220,19 @@ func TestUploadKeepsTheOffsetWhenTheKeyIsRejected(t *testing.T) {
 	}
 	if len(*calls) != 1 {
 		t.Fatalf("calls = %d", len(*calls))
+	}
+}
+
+// When E2B cannot put the device key in, it drops the Authorization header and ingest answers 401;
+// the error must point at the network rule and the secret, not only at a revoked key.
+func TestUploadNamesTheE2BRuleWhenTheMarkerIsRejected(t *testing.T) {
+	server, _ := startFakeIngest(t, 401)
+	cfg := asymptoteConfig(t, server)
+	cfg.Provider, cfg.DeviceKey = "e2b", "e2b-secret"
+	appendLines(t, cfg.LogPath, `{"event":1}`)
+	err := Upload(context.Background(), cfg, true)
+	if err == nil || !strings.Contains(err.Error(), "network rule") {
+		t.Fatalf("expected an error naming the E2B network rule, got %v", err)
 	}
 }
 

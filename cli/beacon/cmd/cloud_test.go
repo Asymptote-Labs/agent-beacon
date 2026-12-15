@@ -555,7 +555,7 @@ func TestS3UploadPolicyScopesToPrefix(t *testing.T) {
 func TestCloudPrintHooksRejectsLogPathOutsideSandbox(t *testing.T) {
 	prev := cloudOpts
 	t.Cleanup(func() { cloudOpts = prev })
-	for _, cmd := range []*cobra.Command{cloudClaudeWebPrintHooksCmd, cloudCursorPrintHooksCmd, cloudModalPrintHooksCmd, cloudDaytonaPrintHooksCmd} {
+	for _, cmd := range []*cobra.Command{cloudClaudeWebPrintHooksCmd, cloudCursorPrintHooksCmd, cloudModalPrintHooksCmd, cloudDaytonaPrintHooksCmd, cloudE2BPrintHooksCmd} {
 		cloudOpts.binaryPath = "/tmp/beacon/bin/beacon-hooks"
 		for _, logPath := range []string{"/workspace/.beacon/runtime.jsonl", "/tmp/beacon/../etc/runtime.jsonl", "/tmp/beacon"} {
 			cloudOpts.logPath = logPath
@@ -585,6 +585,9 @@ func TestCloudSetupRefusesVersionsThatAreNotReleaseTags(t *testing.T) {
 		}
 		if _, err := renderDaytonaSetup(version); err == nil {
 			t.Errorf("renderDaytonaSetup(%q) rendered a script", version)
+		}
+		if _, err := renderE2BSetup(version); err == nil {
+			t.Errorf("renderE2BSetup(%q) rendered a script", version)
 		}
 	}
 }
