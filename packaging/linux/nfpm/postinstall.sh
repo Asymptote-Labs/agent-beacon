@@ -39,7 +39,7 @@ fi
 if [ -x /opt/beacon/bin/beacon ]; then
   echo "beacon: the hook lines above are root's own; configuring the agent runtimes of logged-in users"
   /opt/beacon/bin/beacon endpoint user-config repair-installed \
-    --system --harness "${BEACON_ENDPOINT_HARNESSES:-claude,codex}" || \
+    --system --harness "${BEACON_ENDPOINT_HARNESSES:-auto}" || \
     echo "beacon: could not configure the installing user's agent runtime; run" \
          "'beacon endpoint user-config repair-installed --system' once logged in" >&2
 fi

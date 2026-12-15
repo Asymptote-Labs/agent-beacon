@@ -19,7 +19,7 @@ BEACON_NO_START=1 \
 
 "${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint user-config repair-installed \
   --system \
-  --harness "${BEACON_ENDPOINT_HARNESSES:-claude,codex}" || {
+  --harness "${BEACON_ENDPOINT_HARNESSES:-auto}" || {
   echo "Warning: could not refresh installed user endpoint configuration after package install" >&2
 }
 

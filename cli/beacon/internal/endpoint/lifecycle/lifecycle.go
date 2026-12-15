@@ -435,6 +435,9 @@ type InstallOptions struct {
 	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
 	// keeps the recorded setting.
 	CodexHooks string
+	// UserHooks is which runtimes a system install sets up in each person's own config ("auto",
+	// "all", "off" or a list; see endpointconfig.Config.UserHooks); empty keeps the recorded setting.
+	UserHooks string
 }
 
 type UninstallOptions struct {
@@ -1544,6 +1547,11 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		if mode, err := endpointconfig.ParseCodexHooksMode(existing.CodexHooks); err == nil {
 			cfg.CodexHooks = mode
 		}
+		// And which runtimes each person gets: an upgrade must not turn back on what an
+		// administrator switched off, or widen a list they narrowed.
+		if selection, err := endpointconfig.ParseUserHooks(existing.UserHooks); err == nil {
+			cfg.UserHooks = selection
+		}
 	} else if !opts.UserMode {
 		if logIsRestricted(cfg.LogPath) {
 			// No config to carry the mode over from -- an uninstall with --keep-logs removed it, or it
@@ -1568,6 +1576,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.CodexHooks != "" {
 		cfg.CodexHooks = opts.CodexHooks
+	}
+	if opts.UserHooks != "" {
+		cfg.UserHooks = opts.UserHooks
 	}
 	if opts.Harnesses != nil {
 		cfg.Harnesses = opts.Harnesses

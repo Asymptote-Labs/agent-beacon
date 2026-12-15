@@ -28,7 +28,7 @@ Fleet tooling cannot set the environment of a package's install script, so each 
 | `BEACON_LOG_ACCESS` | `restricted` | Explicit restricted log access. A first install is restricted without it; setting it keeps the intent in your configuration |
 | `BEACON_LOG_READERS` | empty, or a list | Exactly the accounts added to `beacon-log`, comma-separated (`DOMAIN\name` on Windows). Empty means nobody is ever added implicitly |
 | `BEACON_DASHBOARD` | `disabled` | Refuse to start the local dashboard and lens preview on the machine. An unattended first install is disabled without it; setting it also covers a machine someone installed by hand and machines upgraded from an earlier release |
-| `BEACON_ENDPOINT_HARNESSES` | for example `claude,codex,cursor` | The agent runtimes to configure |
+| `BEACON_ENDPOINT_HARNESSES` | leave unset (`auto`), or a list such as `claude,codex,cursor` | The agent runtimes set up for each signed-in person. `auto`, the default, sets up the runtimes found in that person's own home and on their `PATH`; `off` sets up nobody; a list sets up exactly those |
 
 | Platform | Where the settings live |
 |---|---|

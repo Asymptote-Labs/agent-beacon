@@ -32,7 +32,7 @@ Set these wherever your management tool sets Beacon's install settings. Each one
 |---|---|---|
 | `BEACON_CODEX_HOOKS` | leave unset, or `managed` | Managed hooks are the default. Set `user` only to keep per-person hooks, which bring the review prompt back. |
 | `BEACON_LOG_ACCESS` | `restricted` | Only the collector writes the system log, and only administrators and the `beacon-log` group can read it. A first package install is already restricted, but an upgrade keeps whatever mode the machine had, so set it explicitly to bring older endpoints along. See [Restricted log access](/security/restricted-log-access). |
-| `BEACON_ENDPOINT_HARNESSES` | `claude,codex` (the default) | Codex must be in the list for its hooks to be installed. |
+| `BEACON_ENDPOINT_HARNESSES` | leave unset (`auto`, the default), or a list that includes `codex` | With `auto`, the managed Codex hooks are always written, and each person's other runtimes are set up as detected. A list must include `codex` for its hooks to be installed. |
 
 ## macOS (Jamf)
 

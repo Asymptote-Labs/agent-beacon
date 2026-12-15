@@ -258,7 +258,7 @@ if (-not (Test-Path -LiteralPath $beaconBin)) {
     throw "beacon.exe was not found at $beaconBin"
 }
 
-$harnesses = Get-BeaconSetting 'BEACON_ENDPOINT_HARNESSES' 'claude,codex'
+$harnesses = Get-BeaconSetting 'BEACON_ENDPOINT_HARNESSES' 'auto'
 $grpcPort = Get-BeaconSetting 'BEACON_OTLP_GRPC_PORT' '4317'
 $httpPort = Get-BeaconSetting 'BEACON_OTLP_HTTP_PORT' '4318'
 $collector = Get-BeaconSetting 'BEACON_COLLECTOR' ''
@@ -372,9 +372,15 @@ if ([string]::IsNullOrWhiteSpace($collector)) {
     if (Test-Path -LiteralPath $packaged) { $collector = $packaged }
 }
 
+# BEACON_ENDPOINT_HARNESSES is also what the signed-in person gets (--user-hooks, recorded for the
+# per-user step): auto, the runtimes found in their own profile; off, nobody; or a list. off says
+# nothing about this install's own runtimes, which it then detects as usual.
+$rootHarnesses = $harnesses
+if (($harnesses -replace '\s', '') -ieq 'off') { $rootHarnesses = 'auto' }
 $installArgs = @(
     'endpoint', 'install', '--system',
-    '--harness', $harnesses,
+    '--harness', $rootHarnesses,
+    '--user-hooks', $harnesses,
     '--otlp-grpc-port', $grpcPort,
     '--otlp-http-port', $httpPort
 )

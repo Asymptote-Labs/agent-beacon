@@ -152,6 +152,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 	sessionSync, _ := sessionSyncOption()
 	dashboardSwitch, _ := dashboardSwitchOption()
 	codexHooks, _ := codexHooksOption()
+	userHooks, _ := userHooksOption()
 	return lifecycle.InstallOptions{
 		UserMode:                  endpointUserMode(),
 		LogPath:                   endpointOpts.logPath,
@@ -173,6 +174,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		LogReaders:                endpointOpts.logReaders,
 		Dashboard:                 dashboardSwitch,
 		CodexHooks:                codexHooks,
+		UserHooks:                 userHooks,
 	}
 }
 
@@ -250,6 +252,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if _, err := codexHooksOption(); err != nil {
 		return err
 	}
+	if _, err := userHooksOption(); err != nil {
+		return err
+	}
 	if err := validateInstallEmailFlag(); err != nil {
 		return err
 	}
@@ -319,7 +324,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
-	installHookTargetsFromEndpointInstall(details, cmd.ErrOrStderr(), selection.Hooks)
+	installHookTargetsFromEndpointInstall(details, cmd.ErrOrStderr(), endpointInstallHookTargets(selection))
 	refreshAgentSkills(cmd.ErrOrStderr())
 	installAgentSkillsFromOnboarding(cmd, onboarded)
 	// Read recent history from the agents' own session stores so the dashboard has sessions
@@ -738,6 +743,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	if _, err := codexHooksOption(); err != nil {
 		return err
 	}
+	if _, err := userHooksOption(); err != nil {
+		return err
+	}
 	if err := validateInstallEmailFlag(); err != nil {
 		return err
 	}
@@ -760,7 +768,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
-	installHookTargetsFromEndpointInstall(os.Stdout, cmd.ErrOrStderr(), selection.Hooks)
+	installHookTargetsFromEndpointInstall(os.Stdout, cmd.ErrOrStderr(), endpointInstallHookTargets(selection))
 	refreshAgentSkills(cmd.ErrOrStderr())
 	return nil
 }
@@ -831,6 +839,24 @@ func printLingerGap(out io.Writer, result lifecycle.InstallResult) {
 	if result.LingerRemediation != "" {
 		fmt.Fprintf(out, "To keep collecting after logout, run: %s\n", result.LingerRemediation)
 	}
+}
+
+// endpointInstallHookTargets is which of a selection's hook targets an install or repair writes in
+// its own process. A privileged system run that detected its runtimes (auto) writes only Codex's
+// managed hooks: what it detected is root's, and the hooks it would write land in root's own home,
+// where nobody runs agents. Each person's runtimes are set up by the per-user step a package install
+// runs next (`user-config repair-installed`), which detects them in that person's own home. The
+// managed Codex hooks are written whether or not root found Codex: Codex is found only on PATH, which
+// root's rarely shares with the people who use the machine, and the managed file is what serves them.
+// A named list, a user-mode install and an unprivileged run are unchanged.
+func endpointInstallHookTargets(selection endpointTargetSelection) []string {
+	if !selection.Automatic || endpointUserMode() || !codexHooksPrivileged() {
+		return selection.Hooks
+	}
+	if writesManagedCodexHooks(loadOrDefaultConfig()) {
+		return []string{"codex"}
+	}
+	return nil
 }
 
 // installHookTargetsFromEndpointInstall installs the hook targets that ride an endpoint

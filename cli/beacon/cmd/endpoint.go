@@ -71,6 +71,7 @@ var endpointOpts struct {
 	hookLevel                 string
 	hooksOnlyLog              string
 	codexHooks                string
+	userHooks                 string
 	logAccess                 string
 	logReaders                []string
 	dashboardSwitch           string
@@ -422,6 +423,7 @@ func init() {
 	endpointHooksCmd.AddCommand(endpointHooksRepairInstalledCmd)
 	endpointUserConfigCmd.AddCommand(endpointUserConfigRepairInstalledCmd)
 	endpointUserConfigCmd.AddCommand(endpointUserConfigApplyNativeCmd)
+	endpointUserConfigCmd.AddCommand(endpointUserConfigApplyAutoCmd)
 	endpointTracesCmd.AddCommand(endpointTracesStatusCmd)
 	endpointTracesCmd.AddCommand(endpointTracesReindexCmd)
 	endpointTracesCmd.AddCommand(endpointTracesListCmd)
@@ -478,6 +480,7 @@ func init() {
 	endpointInstallCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointInstallCmd)
 	registerCodexHooksFlag(endpointInstallCmd)
+	registerUserHooksFlag(endpointInstallCmd)
 	registerSplunkFlags(endpointInstallCmd)
 	registerFalconFlags(endpointInstallCmd)
 	registerOTLPForwardFlags(endpointInstallCmd)
@@ -500,6 +503,7 @@ func init() {
 	endpointRepairCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointRepairCmd)
 	registerCodexHooksFlag(endpointRepairCmd)
+	registerUserHooksFlag(endpointRepairCmd)
 	registerSplunkFlags(endpointRepairCmd)
 	registerFalconFlags(endpointRepairCmd)
 	registerOTLPForwardFlags(endpointRepairCmd)
@@ -631,7 +635,10 @@ func init() {
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.repairHookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
-	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")
+	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "", "User runtimes to set up: auto (each person's detected runtimes), all, off, or a comma-separated list; empty uses the endpoint's user_hooks setting (auto by default)")
+	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.logPath, "log-path", "", "Runtime JSONL log the hooks write to")
+	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
+	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointUserConfigRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
 	endpointUserConfigRepairInstalledCmd.Flags().StringArrayVar(&endpointOpts.configAccounts, "account", nil, "Configure this account instead of the logged-in users (repeatable; Linux and macOS only), for an account with no login session")

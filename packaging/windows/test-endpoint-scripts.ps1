@@ -157,6 +157,13 @@ if ($install -notmatch "BEACON_DASHBOARD" -or $install -notmatch [regex]::Escape
 if ($install -notmatch [regex]::Escape("[string]::IsNullOrWhiteSpace(`$dashboard) -and `$firstInstall -and `$uiLevelValue -lt 4) { `$dashboard = 'disabled' }")) {
     Fail "install-endpoint.ps1 must default an unattended first install's dashboard to disabled"
 }
+# BEACON_ENDPOINT_HARNESSES defaults to auto, each person's own detected runtimes, and is recorded
+# as --user-hooks for the per-user step; off sets up nobody and leaves the install's own to detection.
+if ($install -notmatch [regex]::Escape("Get-BeaconSetting 'BEACON_ENDPOINT_HARNESSES' 'auto'") -or
+    $install -notmatch [regex]::Escape("'--user-hooks', `$harnesses") -or
+    $install -notmatch [regex]::Escape("-ieq 'off') { `$rootHarnesses = 'auto' }")) {
+    Fail "install-endpoint.ps1 must default BEACON_ENDPOINT_HARNESSES to auto and pass it on as --user-hooks"
+}
 # The step whose absence made the Linux package produce a healthy collector that captured nothing.
 if ($install -notmatch 'repair-installed') {
     Fail "install-endpoint.ps1 must configure the interactive user's runtime, or the endpoint captures nothing"

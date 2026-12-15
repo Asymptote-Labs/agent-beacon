@@ -2328,7 +2328,9 @@ func TestRepairInstalledEndpointUserConfigConfiguresEveryLoggedInUser(t *testing
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
 	endpointOpts.logPath = logPath
-	endpointOpts.userConfigHarnesses = ""
+	// A named list, which root sets up itself; auto, which each person's own run detects, is
+	// TestRepairInstalledEndpointUserConfigAutoRunsAsEachPerson.
+	endpointOpts.userConfigHarnesses = "claude,codex,cursor"
 	endpointOpts.hookLevel = "user"
 	loadConfigForUserRepair = func(userMode bool, logPath string) endpointconfig.Config {
 		return endpointconfig.Default(userMode, logPath)
