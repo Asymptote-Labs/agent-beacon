@@ -637,14 +637,9 @@ func runNetdApplyKit(cmd *cobra.Command, args []string) error {
 	if err := requireSystemNetd("updating"); err != nil {
 		return err
 	}
-	applied, err := applyStagedKit(loadOrDefaultConfig().LogPath)
-	if err != nil {
-		return err
-	}
-	if applied {
-		fmt.Fprintln(cmd.OutOrStdout(), "beacon-netd is running from the new MDM kit.")
-	}
-	return nil
+	// It reports to the job's log itself: once the kit is applied, removing the job ends this run.
+	_, err := applyStagedKit(loadOrDefaultConfig().LogPath, cmd.OutOrStdout())
+	return err
 }
 
 // reportNetd prints the install or repair reconcile outcome when beacon-netd is enabled.

@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -85,6 +86,9 @@ type Kit struct {
 type kitSettings struct {
 	Apps   []string `json:"apps"`
 	SHA256 string   `json:"sha256"`
+	// NotAfter is when the kit's CA expires, in Unix seconds, for the script of another kit to
+	// compare with its own: an older kit's script leaves a newer kit alone.
+	NotAfter int64 `json:"not_after"`
 }
 
 // NewKit creates a CA for apps, constrained as `beacon-netd init` constrains the CA it creates
@@ -313,6 +317,20 @@ fi
 mkdir -p "$kit"
 chown root:wheel "$kit"
 chmod 700 "$kit"
+
+# A newer kit stays: this script can run after a newer kit's (a Mac enrolled while both are
+# deployed, an MDM that runs scripts again), and its CA would replace one the Mac moved on to.
+not_after={{.NotAfterUnix}}
+staged=$(/usr/bin/plutil -extract not_after raw -o - "$kit/{{.SettingsName}}" 2>/dev/null || true)
+case $staged in
+''|*[!0-9]*) ;;
+*)
+	if [ "$staged" -gt "$not_after" ]; then
+		echo "A newer beacon-netd MDM kit is already on this Mac, so this one changes nothing; remove this kit's script and profile from your MDM."
+		exit 0
+	fi
+	;;
+esac
 stage=$(mktemp -d "$kit/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 
@@ -339,12 +357,13 @@ fi
 // Script is the script the MDM runs as root on each Mac. It carries the CA's key as one base64
 // line (CA_KEY_B64), which an MDM's secret variables can replace.
 func (k Kit) Script() []byte {
-	settings, _ := json.Marshal(kitSettings{Apps: k.Apps, SHA256: k.SHA256})
+	settings, _ := json.Marshal(kitSettings{Apps: k.Apps, SHA256: k.SHA256, NotAfter: k.NotAfter.Unix()})
 	var out bytes.Buffer
 	err := scriptTemplate.Execute(&out, map[string]string{
 		"Titles":       strings.Join(Titles(k.Apps), ", "),
 		"SHA256":       k.SHA256,
 		"NotAfter":     k.NotAfter.Format("2006-01-02"),
+		"NotAfterUnix": strconv.FormatInt(k.NotAfter.Unix(), 10),
 		"Profile":      KitProfileFile,
 		"Hosts":        strings.Join(k.Hosts, ", "),
 		"KeyBase64":    base64.StdEncoding.EncodeToString(k.KeyPEM),

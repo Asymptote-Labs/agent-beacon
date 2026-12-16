@@ -839,7 +839,7 @@ func reconcileKit(opts ReconcileOptions, state State, enabled bool) (ReconcileRe
 	}
 	if enabled {
 		kit, err := readStagedKit()
-		if err != nil || strings.EqualFold(kit.sha256, state.CA.SHA256) {
+		if err != nil || strings.EqualFold(kit.sha256, state.CA.SHA256) || kitOlder(kit, state) {
 			return ReconcileResult{Skipped: true}, nil
 		}
 	}

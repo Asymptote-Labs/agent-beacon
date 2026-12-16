@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -55,6 +56,20 @@ func (f *fakeMac) installProfile(k Kit) {
 
 // pacInEffect is what scutil --proxy reports: an installed profile sets the PAC file.
 func (f *fakeMac) pacInEffect() bool { return f.profile || len(f.profiles) > 0 }
+
+// validDays is how long the certificate in the file is valid for.
+func validDays(certFile string) int {
+	data, _ := os.ReadFile(certFile)
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return 0
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return 0
+	}
+	return int(c.NotAfter.Sub(c.NotBefore).Hours() / 24)
+}
 
 // trusts says whether an installed profile trusts the certificate in the file.
 func (f *fakeMac) trusts(certFile string) bool {
@@ -232,7 +247,11 @@ func (f *fakeMac) security(args []string) (string, error) {
 		delete(f.keychain, args[2])
 		return "", nil
 	case "verify-cert":
-		if i := slices.Index(args, "-c"); i >= 0 && i+1 < len(args) && f.trusts(args[i+1]) {
+		// As macOS does, the TLS server policy refuses a root valid for longer than 825 days, which
+		// it evaluates as the leaf here; the kit's CA is valid for three years.
+		i, p := slices.Index(args, "-c"), slices.Index(args, "-p")
+		if i >= 0 && i+1 < len(args) && p >= 0 && p+1 < len(args) && f.trusts(args[i+1]) &&
+			(args[p+1] == "basic" || args[p+1] == "ssl" && validDays(args[i+1]) <= 825) {
 			return "", nil
 		}
 		return "Cert Verify Result: CSSMERR_TP_NOT_TRUSTED", errors.New("exit status 1")

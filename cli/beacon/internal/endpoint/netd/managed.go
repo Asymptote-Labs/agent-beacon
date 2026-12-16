@@ -1,12 +1,15 @@
 package netd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
@@ -42,8 +45,19 @@ var (
 // enableManaged turns beacon-netd on with the MDM kit staged on this Mac (`enable --managed`). The
 // admin's deployment of the kit is the consent. It differs from Enable in what it leaves to the
 // MDM's configuration profile: it trusts no CA and changes no network service's proxy settings.
-// beacon-netd itself is unchanged: the kit's CA is put where `beacon-netd init` loads its CA.
+// beacon-netd itself is unchanged: the kit's CA is put where `beacon-netd init` loads its CA. Once
+// the kit is applied, nothing is left for the kit job to wait for, so it goes.
 func enableManaged(opts EnableOptions) (EnableResult, error) {
+	result, err := applyKit(opts)
+	if err == nil {
+		stopKitWatch()
+	}
+	return result, err
+}
+
+// applyKit is enableManaged without removing the kit job, for the job itself, which must report
+// what it did before removing itself ends its run.
+func applyKit(opts EnableOptions) (EnableResult, error) {
 	if goos != "darwin" {
 		return EnableResult{}, errors.New("--managed is for macOS, where only an MDM profile can trust beacon-netd's CA without a person at the Mac; on Windows your MDM runs `beacon endpoint proxy enable --system --yes` as an administrator")
 	}
@@ -75,6 +89,8 @@ func enableManaged(opts EnableOptions) (EnableResult, error) {
 		return EnableResult{}, errors.New("beacon-netd's last disable did not finish; run `sudo beacon endpoint proxy disable --system` again, then run the kit's script again")
 	case enabled && !prior.Managed:
 		return EnableResult{}, errors.New("beacon-netd was turned on with `enable` on this Mac, with a CA of its own; run `sudo beacon endpoint proxy disable --system`, then run the kit's script again")
+	case enabled && kitOlder(kit, prior):
+		return EnableResult{}, fmt.Errorf("the staged MDM kit's CA is valid until %s, before the CA beacon-netd runs with (until %s), so beacon-netd keeps the newer kit; deploy the newest kit's %s and %s", kit.cert.NotAfter.UTC().Format(time.DateOnly), prior.CA.NotAfter.UTC().Format(time.DateOnly), KitScriptFile, KitProfileFile)
 	}
 	// Never serve leaves from a CA macOS does not trust while the Mac's proxy sends the apps here:
 	// an earlier kit's profile can do that whether or not beacon-netd runs (a new enrollment, a
@@ -190,9 +206,16 @@ func enableManaged(opts EnableOptions) (EnableResult, error) {
 		return fail(err)
 	}
 	_ = os.RemoveAll(aside)
-	// Last: when the kit job is what ran this, stopping it ends this process.
-	stopKitWatch()
+	_ = os.Remove(filepath.Join(KitDir(), kitAttemptsFile))
 	return EnableResult{CA: ca, Apps: kit.apps, Managed: true}, nil
+}
+
+// kitOlder reports whether a staged kit's CA expires before the one a managed beacon-netd runs
+// with: an older kit's script can run after a newer one's (a Mac enrolled while both are deployed,
+// an MDM that runs scripts again), and switching back to it would leave beacon-netd on a CA whose
+// profile the admin is about to remove.
+func kitOlder(kit stagedKit, state State) bool {
+	return state.Managed && !state.CA.NotAfter.IsZero() && kit.cert.NotAfter.Before(state.CA.NotAfter)
 }
 
 // proxyPointsHere reports whether the Mac's proxy configuration in effect sends the apps to
@@ -257,9 +280,12 @@ func writeKitCA(caDir string, kit stagedKit) error {
 	return atomicfile.Write(filepath.Join(caDir, "ca.key"), kit.keyPEM, 0o600)
 }
 
-// caTrustedBySystem asks macOS whether it trusts the certificate as a root for TLS servers,
-// wherever the trust comes from: an MDM profile's root is trusted with no admin trust setting.
-// It works without root.
+// caTrustedBySystem asks macOS whether it trusts the certificate as a root, wherever the trust
+// comes from. It works without root. A root is evaluated as the leaf here, so each policy alone
+// misses one kind of trust: the TLS server policy holds the certificate to the rules for a server's
+// own certificate and refuses a root valid for longer than 825 days (an MDM kit's CA is valid for
+// three years), and the basic policy refuses a root trusted for TLS only (an admin trust setting
+// like the one `enable` writes). Trusted under either is trusted.
 func caTrustedBySystem(cert string) (bool, error) {
 	if cert == "" {
 		return false, nil
@@ -267,8 +293,12 @@ func caTrustedBySystem(cert string) (bool, error) {
 	if _, err := os.Stat(cert); err != nil {
 		return false, err
 	}
-	_, err := run("security", "verify-cert", "-c", cert, "-l", "-L", "-p", "ssl", "-q")
-	return err == nil, nil
+	for _, policy := range []string{"basic", "ssl"} {
+		if _, err := run("security", "verify-cert", "-c", cert, "-l", "-L", "-p", policy, "-q"); err == nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // proxyInEffect reports whether the Mac's proxy configuration in effect, which an MDM profile sets,
@@ -308,56 +338,120 @@ func pacInEffect(out string) bool {
 	return enabled && ours
 }
 
-// ApplyStagedKit is what the kit job runs every minute while a staged kit waits for its profile:
-// it applies the kit once that is safe (enableManaged decides), and removes the job when nothing is
-// left to wait for, or when applying fails for another reason, which retrying each minute would
-// only repeat, restarting beacon-netd each time; running the kit's script again sets it up again.
-func ApplyStagedKit(logPath string) (bool, error) {
+// kitAttemptsFile records, beside the staged kit, the kit job's failed attempts to apply it.
+const kitAttemptsFile = "attempts.json"
+
+type kitAttempts struct {
+	SHA256   string    `json:"sha256"`
+	Failures int       `json:"failures"`
+	Last     time.Time `json:"last"`
+	Error    string    `json:"error"`
+}
+
+// kitRetryAfter is how long the kit job waits after a failed attempt before the next: a failed
+// switch restarts beacon-netd twice, so the waits double, up to an hour.
+func kitRetryAfter(failures int) time.Duration {
+	if failures >= 6 {
+		return time.Hour
+	}
+	return time.Minute << failures
+}
+
+func readKitAttempts(sha256 string) kitAttempts {
+	var a kitAttempts
+	data, err := os.ReadFile(filepath.Join(KitDir(), kitAttemptsFile))
+	if err != nil || json.Unmarshal(data, &a) != nil || !strings.EqualFold(a.SHA256, sha256) {
+		return kitAttempts{SHA256: sha256}
+	}
+	return a
+}
+
+// ApplyStagedKit is what the kit job runs every minute while a staged kit waits: it applies the kit
+// once that is safe (applyKit decides) and removes the job once nothing is left to wait for. A
+// failure keeps the job: it is reported to the job's log and recorded for status, and the job tries
+// again after a wait that doubles each time. It writes what it did to w before removing the job,
+// since removing it ends this process.
+func ApplyStagedKit(logPath string, w io.Writer) (bool, error) {
 	if goos != "darwin" {
 		return false, nil
 	}
-	if !kitPending() {
+	sha256, pending := kitPending()
+	if !pending {
 		stopKitWatch()
 		return false, nil
 	}
-	if _, err := enableManaged(EnableOptions{LogPath: logPath}); err != nil {
+	attempts := readKitAttempts(sha256)
+	if attempts.Failures > 0 && now().Before(attempts.Last.Add(kitRetryAfter(attempts.Failures))) {
+		return false, nil
+	}
+	if _, err := applyKit(EnableOptions{LogPath: logPath}); err != nil {
 		if errors.Is(err, ErrKitAwaitsProfile) {
 			return false, nil
 		}
-		stopKitWatch()
-		return false, err
+		attempts.Failures++
+		attempts.Last, attempts.Error = now().UTC(), err.Error()
+		if data, merr := json.Marshal(attempts); merr == nil {
+			_ = atomicfile.Write(filepath.Join(KitDir(), kitAttemptsFile), data, 0o600)
+		}
+		return false, fmt.Errorf("applying the staged MDM kit failed (attempt %d; the next in %s): %w", attempts.Failures, kitRetryAfter(attempts.Failures), err)
 	}
+	fmt.Fprintln(w, "beacon-netd is running from the new MDM kit.")
+	stopKitWatch()
 	return true, nil
 }
 
-// kitPending reports whether a staged kit is not yet what beacon-netd runs: beacon-netd is off, or
-// managed and running another kit.
-func kitPending() bool {
+// kitPending reports whether a staged kit is not yet what beacon-netd runs, and names it by its
+// CA's SHA-256: beacon-netd is off, or managed and running an older kit. A staged kit that cannot
+// be read is pending, so the job reports why.
+func kitPending() (string, bool) {
 	if !KitStaged() {
-		return false
+		return "", false
 	}
 	state, err := ReadState()
-	if errors.Is(err, ErrNotEnabled) {
-		return true
+	enabled := err == nil
+	if err != nil && !errors.Is(err, ErrNotEnabled) {
+		return "", false
 	}
-	if err != nil || !state.Managed || state.Disabling {
-		return false
+	if enabled && (!state.Managed || state.Disabling) {
+		return "", false
 	}
 	kit, err := readStagedKit()
-	return err == nil && !strings.EqualFold(kit.sha256, state.CA.SHA256)
+	if err != nil {
+		return "", true
+	}
+	if enabled && (strings.EqualFold(kit.sha256, state.CA.SHA256) || kitOlder(kit, state)) {
+		return "", false
+	}
+	return kit.sha256, true
+}
+
+// kitProblem names the kit job's failures to apply the staged kit, when this account can read them.
+func kitProblem() string {
+	sha256, pending := kitPending()
+	if !pending {
+		return ""
+	}
+	if a := readKitAttempts(sha256); a.Failures > 0 {
+		return fmt.Sprintf("switching to the MDM kit staged on this Mac failed %d times, last at %s: %s", a.Failures, a.Last.Local().Format(time.DateTime), a.Error)
+	}
+	return ""
 }
 
 // managedProblems names what a managed beacon-netd lacks that only the MDM's profile can give it.
+// It also names the kit job's failures to switch to a newer kit.
 func managedProblems(state State) string {
-	var out []string
+	var missing, out []string
 	if trusted, err := caTrustedBySystem(state.CA.Cert); err == nil && !trusted {
-		out = append(out, "its CA is not trusted")
+		missing = append(missing, "its CA is not trusted")
 	}
 	if on, err := proxyInEffect(); err == nil && !on {
-		out = append(out, "this Mac's proxy configuration does not use it")
+		missing = append(missing, "this Mac's proxy configuration does not use it")
 	}
-	if len(out) == 0 {
-		return ""
+	if len(missing) > 0 {
+		out = append(out, strings.Join(missing, "; ")+"; install "+KitProfileFile+" on this Mac through your MDM")
 	}
-	return strings.Join(out, "; ") + "; install " + KitProfileFile + " on this Mac through your MDM"
+	if p := kitProblem(); p != "" {
+		out = append(out, p)
+	}
+	return strings.Join(out, "; ")
 }

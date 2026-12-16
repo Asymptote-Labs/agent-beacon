@@ -3,6 +3,8 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -205,16 +207,20 @@ func TestProxyApplyKit(t *testing.T) {
 	old := applyStagedKit
 	t.Cleanup(func() { applyStagedKit = old })
 	var gotLog string
-	applyStagedKit = func(logPath string) (bool, error) { gotLog = logPath; return true, nil }
+	applyStagedKit = func(logPath string, w io.Writer) (bool, error) {
+		gotLog = logPath
+		fmt.Fprintln(w, "beacon-netd is running from the new MDM kit.")
+		return true, nil
+	}
 	out, err := runProxyCmd(t, "", "apply-kit", "--system")
 	if err != nil || !strings.Contains(out, "running from the new MDM kit") || gotLog == "" {
 		t.Fatalf("applied: %v %q (log %q)", err, out, gotLog)
 	}
-	applyStagedKit = func(string) (bool, error) { return false, nil }
+	applyStagedKit = func(string, io.Writer) (bool, error) { return false, nil }
 	if out, err := runProxyCmd(t, "", "apply-kit", "--system"); err != nil || out != "" {
 		t.Fatalf("waiting: %v %q", err, out)
 	}
-	applyStagedKit = func(string) (bool, error) { return false, errors.New("health check failed") }
+	applyStagedKit = func(string, io.Writer) (bool, error) { return false, errors.New("health check failed") }
 	if _, err := runProxyCmd(t, "", "apply-kit", "--system"); err == nil {
 		t.Fatal("a failed apply exited 0")
 	}

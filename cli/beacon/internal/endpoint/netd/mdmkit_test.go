@@ -260,7 +260,7 @@ func TestWriteKitNeverReplacesAFile(t *testing.T) {
 
 // runKitScript runs the kit's script as a test can: staging into base instead of the system base
 // directory, without the root and macOS checks or chown, and with no Beacon to run.
-func runKitScript(t *testing.T, k Kit, base string) {
+func runKitScript(t *testing.T, k Kit, base string) string {
 	t.Helper()
 	testenv.RequirePOSIXExecutableFixtures(t)
 	script := string(k.Script())
@@ -287,9 +287,7 @@ func runKitScript(t *testing.T, k Kit, base string) {
 	if err != nil {
 		t.Fatalf("the kit's script: %v: %s", err, out)
 	}
-	if !strings.Contains(string(out), "Beacon is not installed yet") {
-		t.Fatalf("the script said %q", out)
-	}
+	return string(out)
 }
 
 // TestKitScriptStagesWhatEnableReads: what the script stages is the kit, and passes the checks
@@ -300,7 +298,9 @@ func TestKitScriptStagesWhatEnableReads(t *testing.T) {
 	Dir = func() string { return filepath.Join(root, "netd") }
 	t.Cleanup(func() { Dir = oldDir })
 	k := newTestKit(t, "claude", "chatgpt", "perplexity")
-	runKitScript(t, k, root)
+	if out := runKitScript(t, k, root); !strings.Contains(out, "Beacon is not installed yet") {
+		t.Fatalf("the script said %q", out)
+	}
 
 	if !KitStaged() {
 		t.Fatal("no kit staged")
@@ -337,6 +337,20 @@ func TestKitScriptStagesWhatEnableReads(t *testing.T) {
 	if staged, err = readStagedKit(); err != nil || staged.sha256 != k2.SHA256 {
 		t.Fatalf("after a second kit: %v %v", staged.sha256, err)
 	}
+	// An older kit's script, run after it, leaves it (plutil, which reads kit.json, is macOS's).
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	older, err := NewKit([]string{"chatgpt"}, kitTime.Add(-30*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := runKitScript(t, older, root); !strings.Contains(out, "A newer beacon-netd MDM kit is already on this Mac") {
+		t.Fatalf("the older kit's script said %q", out)
+	}
+	if staged, err = readStagedKit(); err != nil || staged.sha256 != k2.SHA256 {
+		t.Fatalf("after an older kit: %v %v", staged.sha256, err)
+	}
 }
 
 // stageKit puts a kit where the script would, as Go writes it, for the tests of enable --managed.
@@ -346,7 +360,7 @@ func stageKit(t *testing.T, k Kit, apps []string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	settings, _ := json.Marshal(kitSettings{Apps: apps, SHA256: k.SHA256})
+	settings, _ := json.Marshal(kitSettings{Apps: apps, SHA256: k.SHA256, NotAfter: k.NotAfter.Unix()})
 	for name, data := range map[string][]byte{stagedCert: k.CertPEM(), stagedKey: k.KeyPEM, stagedSettings: settings} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
 			t.Fatal(err)

@@ -3,6 +3,7 @@ package netd
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -351,7 +352,7 @@ func TestNewKitWaitsForItsProfile(t *testing.T) {
 	if r, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil || r.FromKit {
 		t.Fatalf("reconcile before the profile: %+v %v", r, err)
 	}
-	if applied, err := ApplyStagedKit(f.log); err != nil || applied {
+	if applied, err := ApplyStagedKit(f.log, io.Discard); err != nil || applied {
 		t.Fatalf("the job before the profile: %v %v", applied, err)
 	}
 	if got := runningKit(t, f, kits); got != "first" || !KitStaged() || !f.kitJob.installed() || f.kitJob.loads != 1 {
@@ -359,7 +360,7 @@ func TestNewKitWaitsForItsProfile(t *testing.T) {
 	}
 
 	f.mac.installProfile(second)
-	if applied, err := ApplyStagedKit(f.log); err != nil || !applied {
+	if applied, err := ApplyStagedKit(f.log, io.Discard); err != nil || !applied {
 		t.Fatalf("the job with the profile: %v %v", applied, err)
 	}
 	if got := runningKit(t, f, kits); got != "second" {
@@ -371,7 +372,7 @@ func TestNewKitWaitsForItsProfile(t *testing.T) {
 	if f.kitJob.installed() || f.kitJob.unloads != 1 {
 		t.Fatalf("the job stayed after the switch: %+v", f.kitJob)
 	}
-	if applied, err := ApplyStagedKit(f.log); err != nil || applied {
+	if applied, err := ApplyStagedKit(f.log, io.Discard); err != nil || applied {
 		t.Fatalf("a second run: %v %v", applied, err)
 	}
 	if got := changedTrustOrProxy(f); len(got) != 0 {
@@ -399,7 +400,7 @@ func TestFirstEnableWaitsWhileAnEarlierProfileSendsTheAppsHere(t *testing.T) {
 		t.Fatalf("reconcile: %+v %v", r, err)
 	}
 	f.mac.installProfile(k)
-	if applied, err := ApplyStagedKit(f.log); err != nil || !applied {
+	if applied, err := ApplyStagedKit(f.log, io.Discard); err != nil || !applied {
 		t.Fatalf("the job with the profile: %v %v", applied, err)
 	}
 	if got := runningKit(t, f, map[string]Kit{"k": k}); got != "k" || f.kitJob.installed() {
@@ -434,7 +435,7 @@ func TestKitJobGoesWhenNothingIsLeftToWaitFor(t *testing.T) {
 	if _, err := f.kitJob.WriteUnit("/opt/beacon/bin/beacon"); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := ApplyStagedKit(f.log); err != nil || applied || f.kitJob.installed() {
+	if applied, err := ApplyStagedKit(f.log, io.Discard); err != nil || applied || f.kitJob.installed() {
 		t.Fatalf("no kit: %v %v, job %v", applied, err, f.kitJob.installed())
 	}
 	// So does one beside an enable of its own, which the kit never replaces.
@@ -444,7 +445,7 @@ func TestKitJobGoesWhenNothingIsLeftToWaitFor(t *testing.T) {
 	if _, err := g.kitJob.WriteUnit("/opt/beacon/bin/beacon"); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := ApplyStagedKit(g.log); err != nil || applied || g.kitJob.installed() {
+	if applied, err := ApplyStagedKit(g.log, io.Discard); err != nil || applied || g.kitJob.installed() {
 		t.Fatalf("unmanaged: %v %v, job %v", applied, err, g.kitJob.installed())
 	}
 	// A job that cannot be set up fails the script rather than leave a kit no one will apply.
@@ -454,6 +455,137 @@ func TestKitJobGoesWhenNothingIsLeftToWaitFor(t *testing.T) {
 	h.kitJob.loadErr = errors.New("bootstrap failed")
 	if _, err := Enable(EnableOptions{LogPath: h.log, Managed: true}); err == nil || errors.Is(err, ErrKitAwaitsProfile) || h.kitJob.installed() {
 		t.Fatalf("enable with no job: %v, job %v", err, h.kitJob.installed())
+	}
+}
+
+// A switch that fails keeps the kit job: the error goes to the job's log and to status, and the job
+// tries again after a wait that doubles.
+func TestKitJobRetriesAFailedSwitch(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	f := newManagedFixture(t)
+	clock := kitTime
+	now = func() time.Time { return clock }
+	first, second := newTestKit(t, "claude"), newTestKit(t, "claude", "chatgpt")
+	kits := map[string]Kit{"first": first, "second": second}
+	stageKit(t, first, first.Apps)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.mac.installProfile(first)
+	stageKit(t, second, second.Apps)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); !errors.Is(err, ErrKitAwaitsProfile) {
+		t.Fatalf("enable before the profile: %v", err)
+	}
+	f.mac.installProfile(second)
+
+	f.healthy = errors.New("no answer")
+	_, err := ApplyStagedKit(f.log, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "attempt 1") || !strings.Contains(err.Error(), "no answer") {
+		t.Fatalf("a failed switch: %v", err)
+	}
+	if got := runningKit(t, f, kits); got != "first" || !f.kitJob.installed() || f.kitJob.unloads != 0 {
+		t.Fatalf("running %s, job %v (%d unloads)", got, f.kitJob.installed(), f.kitJob.unloads)
+	}
+	state, _ := ReadState()
+	if p := managedProblems(state); !strings.Contains(p, "failed 1 times") || !strings.Contains(p, "no answer") {
+		t.Fatalf("status says %q", p)
+	}
+
+	// Within the wait the job tries nothing; after it, it tries again.
+	clock = clock.Add(time.Minute)
+	before := len(f.mac.calls)
+	if applied, err := ApplyStagedKit(f.log, io.Discard); err != nil || applied || len(f.mac.calls) != before {
+		t.Fatalf("within the wait: %v %v, %v", applied, err, f.mac.calls[before:])
+	}
+	clock = clock.Add(2 * time.Minute)
+	if _, err := ApplyStagedKit(f.log, io.Discard); err == nil || !strings.Contains(err.Error(), "attempt 2") || !strings.Contains(err.Error(), "4m0s") {
+		t.Fatalf("the second attempt: %v", err)
+	}
+	f.healthy = nil
+	clock = clock.Add(4 * time.Minute)
+	var out strings.Builder
+	if applied, err := ApplyStagedKit(f.log, &out); err != nil || !applied || !strings.Contains(out.String(), "running from the new MDM kit") {
+		t.Fatalf("after the wait: %v %v %q", applied, err, out.String())
+	}
+	if got := runningKit(t, f, kits); got != "second" || f.kitJob.installed() {
+		t.Fatalf("running %s, job %v", got, f.kitJob.installed())
+	}
+	state, _ = ReadState()
+	if p := managedProblems(state); p != "" {
+		t.Fatalf("status still says %q", p)
+	}
+	if _, err := os.Stat(filepath.Join(KitDir(), kitAttemptsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the attempts stayed: %v", err)
+	}
+}
+
+func TestKitRetryWaitsDoubleUpToAnHour(t *testing.T) {
+	want := []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour, time.Hour}
+	for i, w := range want {
+		if got := kitRetryAfter(i + 1); got != w {
+			t.Errorf("after %d failures: %s, want %s", i+1, got, w)
+		}
+	}
+}
+
+// An older kit's script that runs after a newer kit's (a Mac enrolled while both are deployed, an
+// MDM running scripts again) never moves beacon-netd back to the older CA, whose profile the admin is
+// about to remove.
+func TestAnOlderKitNeverReplacesANewerOne(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	f := newManagedFixture(t)
+	older, err := NewKit([]string{"claude"}, kitTime.Add(-30*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := newTestKit(t, "claude")
+	kits := map[string]Kit{"older": older, "newer": newer}
+	f.mac.installProfile(older)
+	f.mac.installProfile(newer)
+	stageKit(t, newer, newer.Apps)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); err != nil {
+		t.Fatal(err)
+	}
+	stageKit(t, older, older.Apps)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); err == nil || !strings.Contains(err.Error(), "keeps the newer kit") {
+		t.Fatalf("enable with the older kit: %v", err)
+	}
+	if r, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil || r.FromKit {
+		t.Fatalf("reconcile: %+v %v", r, err)
+	}
+	if _, err := f.kitJob.WriteUnit("/opt/beacon/bin/beacon"); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := ApplyStagedKit(f.log, io.Discard); err != nil || applied || f.kitJob.installed() {
+		t.Fatalf("the job: %v %v, job %v", applied, err, f.kitJob.installed())
+	}
+	if got := runningKit(t, f, kits); got != "newer" {
+		t.Fatalf("running %s", got)
+	}
+}
+
+// The kit's CA is trusted under the basic policy only: macOS refuses a root valid for three years
+// under the TLS server policy, which beacon-netd's own two-year CA, trusted for TLS only, passes.
+func TestKitCATrustIsAskedUnderEitherPolicy(t *testing.T) {
+	f := newManagedFixture(t)
+	k := newTestKit(t, "claude")
+	stageKit(t, k, k.Apps)
+	cert := filepath.Join(KitDir(), stagedCert)
+	if trusted, _ := caTrustedBySystem(cert); trusted {
+		t.Fatal("trusted with no profile")
+	}
+	f.mac.installProfile(k)
+	if trusted, _ := caTrustedBySystem(cert); !trusted {
+		t.Fatal("a three-year CA its profile trusts reads as untrusted")
+	}
+	var policies []string
+	for _, c := range f.mac.calls {
+		if strings.Contains(c, "verify-cert") {
+			policies = append(policies, strings.Fields(c[strings.Index(c, " -p ")+4:])[0])
+		}
+	}
+	if !slices.Equal(policies, []string{"basic", "ssl", "basic"}) {
+		t.Fatalf("policies asked: %v", policies)
 	}
 }
 
