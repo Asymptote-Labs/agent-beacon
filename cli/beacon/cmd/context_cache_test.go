@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,12 +26,28 @@ func TestContextPreviewMatchesTheOptedInCachedBrief(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := filepath.Join(home, "runtime.jsonl")
-	project, err := learning.ResolveProject(repo)
+	// macOS temp paths can resolve from /var to /private/var. Exercise the same
+	// distinction on Linux: memory was approved through an alias to this checkout.
+	memoryPath := repo
+	if runtime.GOOS != "windows" {
+		memoryPath = filepath.Join(home, "checkout-alias")
+		if err := os.Symlink(repo, memoryPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project, err := learning.ResolveProject(memoryPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := learning.Open(learning.PathForRuntimeLog(log))
 	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{ID: "approved", CandidateID: "candidate", Kind: "gotcha", Title: "Build hooks first", Project: project}); err != nil {
+		t.Fatal(err)
+	}
+	unrelated, err := learning.ResolveProject(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{ID: "unrelated", CandidateID: "unrelated", Kind: "gotcha", Title: "Another checkout's memory", Project: unrelated}); err != nil {
 		t.Fatal(err)
 	}
 	path, err := json.Marshal(repo)
@@ -60,8 +77,8 @@ func TestContextPreviewMatchesTheOptedInCachedBrief(t *testing.T) {
 	if err := os.Remove(log); err != nil {
 		t.Fatal(err)
 	}
-	if got := run("preview"); !strings.Contains(got, `Asked: "Repair the tests"`) || !strings.Contains(got, `Approved project memory: "Build hooks first"`) {
-		t.Fatalf("want cached work and approved memory, got %q", got)
+	if got := run("preview"); !strings.Contains(got, `Asked: "Repair the tests"`) || !strings.Contains(got, `Approved project memory: "Build hooks first"`) || strings.Contains(got, "Another checkout's memory") {
+		t.Fatalf("want cached work and only this checkout's approved memory, got %q", got)
 	}
 	run("disable")
 	if got := run("preview"); got != "" {

@@ -85,18 +85,43 @@ func Preview(logPath, directory string, since time.Time) (string, error) {
 	if err != nil || current == nil {
 		return "", err
 	}
-	project, err := learning.ResolveProject(repo)
+	memories, err := checkoutMemories(learning.Open(learning.PathForRuntimeLog(logPath)), repo)
 	if err != nil {
-		return "", err
-	}
-	var memories []asymptoteobserve.LearningMemoryV1
-	if project.ID != "" {
-		memories, err = learning.Open(learning.PathForRuntimeLog(logPath)).ListMemories(learning.Query{ProjectID: project.ID, Limit: 3})
-		if err != nil {
-			return "", fmt.Errorf("read approved project memory: %w", err)
-		}
+		return "", fmt.Errorf("read approved project memory: %w", err)
 	}
 	return current.render(harness, memories), nil
+}
+
+func checkoutMemories(store *learning.Store, repo string) ([]asymptoteobserve.LearningMemoryV1, error) {
+	project, err := learning.ResolveProject(repo)
+	if err != nil || project.ID == "" {
+		return nil, err
+	}
+	memories, err := store.ListMemories(learning.Query{ProjectID: project.ID, Limit: 3})
+	if err != nil || len(memories) != 0 || project.RemoteURL != "" {
+		return memories, err
+	}
+	// Existing path-scoped memories may use a different spelling of this checkout (for
+	// example, /var rather than /private/var). Keep stored IDs intact and only accept an
+	// alias whose path resolves to this exact root and whose ID was derived from that path.
+	projects, err := store.KnownProjects()
+	if err != nil {
+		return nil, err
+	}
+	for _, alias := range projects {
+		if alias.ID == project.ID || alias.ID != learning.ProjectID(alias) || !filepath.IsAbs(alias.Path) {
+			continue
+		}
+		root, err := filepath.EvalSymlinks(alias.Path)
+		if err != nil || root != repo {
+			continue
+		}
+		memories, err = store.ListMemories(learning.Query{ProjectID: alias.ID, Limit: 3})
+		if err != nil || len(memories) != 0 {
+			return memories, err
+		}
+	}
+	return nil, nil
 }
 
 func (s *session) observe(event asymptoteobserve.Event, at time.Time, order asymptoteobserve.OrderKey) {
