@@ -4,12 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
@@ -162,7 +162,7 @@ func readBoundedFile(filePath string, limit int64) ([]byte, bool) {
 	if !filepath.IsAbs(cleaned) {
 		return nil, false
 	}
-	f, err := os.Open(cleaned)
+	f, err := sessionfs.OpenOwned(cleaned)
 	if err != nil {
 		return nil, false
 	}
