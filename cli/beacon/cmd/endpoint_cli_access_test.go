@@ -75,6 +75,9 @@ func TestCLIAccessCheck(t *testing.T) {
 	}
 	unusable := status(endpointconfig.CLIAccessRestricted, false, true, &[]bool{true}[0])
 	unusable.HelperUsable, unusable.HelperMode = false, "0710"
+	// Run by an account that cannot enter the helper's directory: not known to be missing.
+	unseen := status(endpointconfig.CLIAccessRestricted, false, false, nil)
+	unseen.Unreadable = []string{"/etc/beacon/endpoint/helper/beacon-user: permission denied"}
 	shared, restricted := endpointconfig.CLIAccessShared, endpointconfig.CLIAccessRestricted
 	for _, tc := range []struct {
 		name     string
@@ -91,6 +94,7 @@ func TestCLIAccessCheck(t *testing.T) {
 		{name: "helper missing", status: status(restricted, false, false, nil), reported: true, want: diagnostics.StatusWarn, evidence: "cli_access_helper_missing"},
 		{name: "helper stale", status: status(restricted, false, true, &no), reported: true, want: diagnostics.StatusWarn, evidence: "cli_access_helper_stale"},
 		{name: "helper closed to other accounts", status: unusable, reported: true, want: diagnostics.StatusWarn, evidence: "cli_access_helper_unusable"},
+		{name: "helper this account cannot see", status: unseen, reported: true, want: diagnostics.StatusUnknown, evidence: "permission_denied"},
 	} {
 		check, ok := cliAccessCheck(tc.status)
 		if ok != tc.reported {

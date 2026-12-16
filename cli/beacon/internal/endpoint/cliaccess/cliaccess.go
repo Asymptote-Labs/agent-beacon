@@ -357,21 +357,35 @@ type Status struct {
 	// running the restricted CLI, which fails for each person.
 	HelperUsable  bool  `json:"helper_usable"`
 	HelperCurrent *bool `json:"helper_current,omitempty"`
+	// Unreadable names what this account could not look at, with why; what it could not look at is
+	// not known to be missing.
+	Unreadable []string `json:"unreadable,omitempty"`
 }
 
 // Inspect reads p's files; compare also checks the helper holds what the CLI does, which reads both
 // whole, so only doctor asks it.
 func Inspect(p Paths, compare bool) Status {
 	st := Status{Program: p.Program, Helper: p.Helper}
-	if info, err := os.Stat(p.Program); err == nil {
+	unreadable := func(path string, err error) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			st.Unreadable = append(st.Unreadable, fmt.Sprintf("%s: %v", path, err))
+		}
+	}
+	info, err := os.Stat(p.Program)
+	unreadable(p.Program, err)
+	if err == nil {
 		st.ProgramPresent = true
 		st.ProgramMode = fmt.Sprintf("%04o", info.Mode().Perm())
 		st.ProgramOpen = runnableByOthers(info)
 	}
-	if info, err := os.Lstat(p.Helper); err == nil {
+	info, err = os.Lstat(p.Helper)
+	unreadable(p.Helper, err)
+	if err == nil {
 		st.HelperPresent = true
 		st.HelperMode = fmt.Sprintf("%04o", info.Mode().Perm())
 		st.HelperUsable = helperUsable(p.Helper)
+		// Comparing reads the helper, which only root can (mode 0711), so another account leaves
+		// HelperCurrent unset rather than calling the helper unreadable: that is its design.
 		if compare && st.ProgramPresent {
 			if same, err := sameContent(p.Program, p.Helper); err == nil {
 				st.HelperCurrent = &same

@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -81,10 +82,20 @@ func cliAccessStatusLine(st *lifecycle.CLIAccessStatus) string {
 // administrators' alone and the helper is there and current; for "shared", whether something else
 // made the CLI unrunnable by the accounts the install sets up.
 func cliAccessCheck(st *lifecycle.CLIAccessStatus) (diagnostics.Check, bool) {
-	if st == nil || !st.ProgramPresent {
+	if st == nil {
 		return diagnostics.Check{}, false
 	}
 	check := diagnostics.Check{Name: "cli_access", Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium}
+	if len(st.Unreadable) > 0 {
+		// What this account could not look at is not known to be missing or closed.
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusUnknown, diagnostics.SeverityLow, "permission_denied"
+		check.Message = "could not look at " + strings.Join(st.Unreadable, "; ")
+		check.Action = "run doctor with sudo"
+		return check, true
+	}
+	if !st.ProgramPresent {
+		return diagnostics.Check{}, false
+	}
 	repair := doctorRepairCommand(false)
 	if st.Mode != endpointconfig.CLIAccessRestricted {
 		if st.ProgramOpen || st.HelperPresent {

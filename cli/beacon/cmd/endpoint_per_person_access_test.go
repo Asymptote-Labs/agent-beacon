@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,7 +12,6 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
-	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 )
 
 // perPersonTree makes a system directory with the per-person program and the managed Codex hooks in
@@ -52,15 +53,10 @@ func perPersonTree(t *testing.T) (sys, program, hooksBin, hooksJSON string) {
 			t.Fatal(err)
 		}
 	}
-	prevProgram, prevCodex, prevPrivileged := perPersonProgram, codexManagedHookStatus, perPersonAccessPrivileged
-	t.Cleanup(func() {
-		perPersonProgram, codexManagedHookStatus, perPersonAccessPrivileged = prevProgram, prevCodex, prevPrivileged
-	})
-	perPersonAccessPrivileged = func() bool { return true }
+	prevProgram, prevCodex := perPersonProgram, codexManagedHookBinaries
+	t.Cleanup(func() { perPersonProgram, codexManagedHookBinaries = prevProgram, prevCodex })
 	perPersonProgram = func() (string, error) { return program, nil }
-	codexManagedHookStatus = func() endpointhooks.CodexStatus {
-		return endpointhooks.CodexStatus{Installed: true, Managed: true, BinaryPath: hooksBin, HooksPath: hooksJSON}
-	}
+	codexManagedHookBinaries = func() (string, []string, error) { return hooksJSON, []string{hooksBin}, nil }
 	return sys, program, hooksBin, hooksJSON
 }
 
@@ -77,7 +73,8 @@ func TestPerPersonAccessCheckPassesWhenEveryAccountCanReachIt(t *testing.T) {
 }
 
 // A directory an administrator made root's alone stops everything under it for every other account:
-// doctor names it once, with the chmod that opens it, quoted for the space in its name.
+// doctor names it once, as the path is written, with the chmod that opens it, quoted for the space in
+// its name. The test runs as an ordinary account: the directory blocks whoever runs doctor.
 func TestPerPersonAccessCheckNamesAClosedDirectory(t *testing.T) {
 	sys, _, _, _ := perPersonTree(t)
 	if err := os.Chmod(sys, 0o700); err != nil {
@@ -87,9 +84,8 @@ func TestPerPersonAccessCheckNamesAClosedDirectory(t *testing.T) {
 	if !ok || check.Status != diagnostics.StatusWarn || check.Evidence != "per_person_access_blocked" {
 		t.Fatalf("check = %+v, %v", check, ok)
 	}
-	real, _ := filepath.EvalSymlinks(sys)
-	if !strings.Contains(check.Message, real+" is mode 0700") || strings.Count(check.Action, "chmod") != 1 ||
-		!strings.Contains(check.Action, "chmod o+x '"+real+"'") {
+	if !strings.Contains(check.Message, sys+" is mode 0700") || strings.Count(check.Action, "chmod") != 1 ||
+		!strings.Contains(check.Action, "chmod o+x '"+sys+"'") {
 		t.Fatalf("check = %+v; want the directory named once with a quoted chmod", check)
 	}
 }
@@ -104,9 +100,7 @@ func TestPerPersonAccessCheckNamesFilesOthersCannotUse(t *testing.T) {
 		}
 	}
 	check, _ := perPersonAccessCheck(false)
-	realBin, _ := filepath.EvalSymlinks(hooksBin)
-	realJSON, _ := filepath.EvalSymlinks(hooksJSON)
-	if !strings.Contains(check.Action, "chmod o+x "+shellQuote(realBin)) || !strings.Contains(check.Action, "chmod o+r "+shellQuote(realJSON)) {
+	if !strings.Contains(check.Action, "chmod o+x "+shellQuote(hooksBin)) || !strings.Contains(check.Action, "chmod o+r "+shellQuote(hooksJSON)) {
 		t.Fatalf("action = %q", check.Action)
 	}
 	if strings.Contains(check.Message, "beacon-user") {
@@ -114,17 +108,40 @@ func TestPerPersonAccessCheckNamesFilesOthersCannotUse(t *testing.T) {
 	}
 }
 
-// Only root can see what a closed directory keeps from other accounts: run as anyone else, the check
-// says so instead of passing what it could not see.
-func TestPerPersonAccessCheckIsUnknownWithoutRoot(t *testing.T) {
+// A directory every account can search but this one cannot leaves the answer unknown to this account,
+// which says so rather than passing what it could not see. A directory closed to every account is
+// reported as blocking whoever runs doctor (TestPerPersonAccessCheckNamesAClosedDirectory).
+func TestPerPersonAccessCheckIsUnknownWhenThisAccountCannotSee(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root sees through every directory")
+	}
 	sys, _, _, _ := perPersonTree(t)
-	if err := os.Chmod(sys, 0o700); err != nil {
+	// Others may search it; its owner, this account, may not.
+	if err := os.Chmod(sys, 0o071); err != nil {
 		t.Fatal(err)
 	}
-	perPersonAccessPrivileged = func() bool { return false }
+	t.Cleanup(func() { _ = os.Chmod(sys, 0o755) })
 	check, ok := perPersonAccessCheck(false)
 	if !ok || check.Status != diagnostics.StatusUnknown || check.Evidence != "permission_denied" || !strings.Contains(check.Action, "sudo") {
 		t.Fatalf("check = %+v, %v; want unknown, asking for sudo", check, ok)
+	}
+}
+
+// A managed hooks file this account cannot read names no binary, which is not a hooks file that names
+// none: it is reported, never passed as nothing to check.
+func TestPerPersonAccessCheckReportsAnUnreadableHooksFile(t *testing.T) {
+	perPersonTree(t)
+	codexManagedHookBinaries = func() (string, []string, error) {
+		return "/etc/codex/hooks.json", nil, &fs.PathError{Op: "open", Path: "/etc/codex/hooks.json", Err: fs.ErrPermission}
+	}
+	if check, _ := perPersonAccessCheck(false); check.Status != diagnostics.StatusUnknown || check.Evidence != "permission_denied" {
+		t.Fatalf("permission: %+v", check)
+	}
+	codexManagedHookBinaries = func() (string, []string, error) {
+		return "/etc/codex/hooks.json", nil, errors.New("invalid character")
+	}
+	if check, _ := perPersonAccessCheck(false); check.Status != diagnostics.StatusUnknown || check.Evidence != "per_person_access_unreadable" {
+		t.Fatalf("unparsable: %+v", check)
 	}
 }
 

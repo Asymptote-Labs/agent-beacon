@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -227,6 +228,27 @@ func TestIsHelperFollowsTheFileNotThePath(t *testing.T) {
 	executable = func() (string, error) { return link, nil }
 	if IsHelper() {
 		t.Fatal("a 0711 file root does not own was taken for the helper")
+	}
+}
+
+// A helper this account cannot look at is reported as such, not as missing: run by an ordinary
+// account behind a directory it cannot enter, Inspect says it could not see.
+func TestInspectDoesNotCallWhatItCannotSeeMissing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root sees through every directory")
+	}
+	p := testPaths(t)
+	if _, err := Restrict(p); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(filepath.Dir(p.Helper))
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	st := Inspect(p, true)
+	if st.HelperPresent || len(st.Unreadable) != 1 || !strings.Contains(st.Unreadable[0], p.Helper) {
+		t.Fatalf("status = %+v; want the helper named as unreadable", st)
 	}
 }
 
