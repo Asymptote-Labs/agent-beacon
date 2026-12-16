@@ -1293,6 +1293,7 @@ func TestCopilotCLIDropsInternalTimingSpansByDefault(t *testing.T) {
 			"session.timing.model_resolution",
 			"session.timing.pre_request_compaction",
 			"session.timing.hook_pre_tool_use_command",
+			"session.provisioning",
 			"session.first_turn",
 			"session.mcp_startup_wait",
 		} {
@@ -1326,6 +1327,7 @@ func TestCopilotCLIDropsInternalTimingSpansByDefault(t *testing.T) {
 		"session.timing.model_resolution",
 		"session.timing.pre_request_compaction",
 		"session.timing.hook_pre_tool_use_command",
+		"session.provisioning",
 		"session.first_turn",
 		"session.mcp_startup_wait",
 	} {

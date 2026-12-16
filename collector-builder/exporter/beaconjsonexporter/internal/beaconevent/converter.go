@@ -342,6 +342,7 @@ func shouldDropCopilotCLISpan(attrs map[string]interface{}, spanName string, inc
 	}
 	name := strings.ToLower(strings.TrimSpace(spanName))
 	return strings.HasPrefix(name, "session.timing.") ||
+		name == "session.provisioning" ||
 		name == "session.first_turn" ||
 		name == "session.mcp_startup_wait"
 }
