@@ -1404,6 +1404,78 @@ func TestVSCodeAgentHostKeepsUnrecognizedSpansWhenRuntimeMetricsEnabled(t *testi
 	}
 }
 
+func TestCopilotCLIDropsInternalTimingSpansByDefault(t *testing.T) {
+	makeTraces := func() ptrace.Traces {
+		traces := ptrace.NewTraces()
+		rs := traces.ResourceSpans().AppendEmpty()
+		rs.Resource().Attributes().PutStr("service.name", "github-copilot")
+		spans := rs.ScopeSpans().AppendEmpty().Spans()
+
+		for _, name := range []string{
+			"session.timing.model_resolution",
+			"session.timing.pre_request_compaction",
+			"session.timing.hook_pre_tool_use_command",
+			"session.provisioning",
+			"session.first_turn",
+			"session.mcp_startup_wait",
+		} {
+			s := spans.AppendEmpty()
+			s.SetName(name)
+		}
+
+		chat := spans.AppendEmpty()
+		chat.SetName("chat gpt-4.1")
+		chat.Attributes().PutStr("gen_ai.operation.name", "chat")
+		chat.Attributes().PutStr("github.copilot.initiator", "user")
+		chat.Attributes().PutStr("github.copilot.turn_id", "0")
+
+		tool := spans.AppendEmpty()
+		tool.SetName("execute_tool bash bash")
+		tool.Attributes().PutStr("gen_ai.operation.name", "execute_tool")
+		tool.Attributes().PutStr("gen_ai.tool.name", "bash")
+
+		agent := spans.AppendEmpty()
+		agent.SetName("invoke_agent")
+		agent.Attributes().PutStr("gen_ai.operation.name", "invoke_agent")
+		return traces
+	}
+
+	exp, path := newTestExporter(t)
+	if err := exp.consumeTraces(context.Background(), makeTraces()); err != nil {
+		t.Fatalf("consumeTraces returned error: %v", err)
+	}
+	text := readLog(t, path)
+	for _, dropped := range []string{
+		"session.timing.model_resolution",
+		"session.timing.pre_request_compaction",
+		"session.timing.hook_pre_tool_use_command",
+		"session.provisioning",
+		"session.first_turn",
+		"session.mcp_startup_wait",
+	} {
+		if strings.Contains(text, dropped) {
+			t.Fatalf("internal timing span %q should be dropped by default: %s", dropped, text)
+		}
+	}
+	for _, kept := range []string{"chat gpt-4.1", "execute_tool bash bash", "invoke_agent"} {
+		if !strings.Contains(text, kept) {
+			t.Fatalf("real Copilot CLI span %q missing: %s", kept, text)
+		}
+	}
+
+	// --include-runtime-metrics keeps the internal timing spans for troubleshooting.
+	expAll, pathAll := newTestExporter(t, func(cfg *Config) {
+		cfg.IncludeRuntimeMetrics = true
+	})
+	if err := expAll.consumeTraces(context.Background(), makeTraces()); err != nil {
+		t.Fatalf("consumeTraces (include runtime metrics) returned error: %v", err)
+	}
+	textAll := readLog(t, pathAll)
+	if !strings.Contains(textAll, "session.timing.model_resolution") || !strings.Contains(textAll, "session.first_turn") {
+		t.Fatalf("internal timing spans should be kept when IncludeRuntimeMetrics=true: %s", textAll)
+	}
+}
+
 func TestVSCodeCopilotKeepsActivityLogs(t *testing.T) {
 	exp, path := newTestExporter(t)
 	logs := plog.NewLogs()

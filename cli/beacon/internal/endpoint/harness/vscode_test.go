@@ -1,12 +1,14 @@
 package harness
 
 import (
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/jsonc"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
 func TestVSCodeUserSettingsPathByOS(t *testing.T) {
@@ -138,6 +140,145 @@ func TestConfigureVSCodeKeepsACommentedSettingsFile(t *testing.T) {
 	}
 	if status, msg := VSCodeOTelStatus(path, "http://127.0.0.1:54318"); status != TelemetryEnabled {
 		t.Fatalf("status after setup = %s msg=%s, want enabled", status, msg)
+	}
+}
+
+func TestConfigureVSCodePreserveCaptureContent(t *testing.T) {
+	home := t.TempDir()
+	isolateUserConfig(t, home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	path := vscodeSettingsPathForTest(home)
+
+	// When absent, PreserveCaptureContent defaults captureContent to false.
+	if _, err := ConfigureVSCode(VSCodeConfigOptions{Endpoint: "http://127.0.0.1:54318", PreserveCaptureContent: true}); err != nil {
+		t.Fatalf("ConfigureVSCode (absent): %v", err)
+	}
+	settings, err := readVSCodeSettingsMap(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := settings["github.copilot.chat.otel.captureContent"].(bool); !ok || got {
+		t.Fatalf("captureContent when absent = %#v, want false", settings["github.copilot.chat.otel.captureContent"])
+	}
+
+	// Explicit setup with CaptureContent: true enables it.
+	if _, err := ConfigureVSCode(VSCodeConfigOptions{Endpoint: "http://127.0.0.1:54318", CaptureContent: true}); err != nil {
+		t.Fatalf("ConfigureVSCode (enable): %v", err)
+	}
+	settings, err = readVSCodeSettingsMap(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := settings["github.copilot.chat.otel.captureContent"].(bool); !ok || !got {
+		t.Fatalf("captureContent after explicit enable = %#v, want true", settings["github.copilot.chat.otel.captureContent"])
+	}
+
+	// PreserveCaptureContent keeps an existing true value when updating the endpoint.
+	if _, err := ConfigureVSCode(VSCodeConfigOptions{Endpoint: "http://127.0.0.1:54319", PreserveCaptureContent: true}); err != nil {
+		t.Fatalf("ConfigureVSCode (preserve): %v", err)
+	}
+	settings, err = readVSCodeSettingsMap(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := settings["github.copilot.chat.otel.captureContent"].(bool); !ok || !got {
+		t.Fatalf("captureContent after preserve = %#v, want true", settings["github.copilot.chat.otel.captureContent"])
+	}
+	if got := settings["github.copilot.chat.otel.otlpEndpoint"]; got != "http://127.0.0.1:54319" {
+		t.Fatalf("otlpEndpoint = %#v, want updated endpoint", got)
+	}
+
+	// Explicit setup without PreserveCaptureContent still resets captureContent to false.
+	if _, err := ConfigureVSCode(VSCodeConfigOptions{Endpoint: "http://127.0.0.1:54318", CaptureContent: false}); err != nil {
+		t.Fatalf("ConfigureVSCode (explicit disable): %v", err)
+	}
+	settings, err = readVSCodeSettingsMap(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := settings["github.copilot.chat.otel.captureContent"].(bool); !ok || got {
+		t.Fatalf("captureContent after explicit disable = %#v, want false", settings["github.copilot.chat.otel.captureContent"])
+	}
+}
+
+func TestConfigureVSCodeRemovesOutfile(t *testing.T) {
+	home := t.TempDir()
+	isolateUserConfig(t, home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	path := vscodeSettingsPathForTest(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	existing := `{
+    // Keep user preference
+    "editor.formatOnSave": true,
+    "github.copilot.chat.otel.exporterType": "file",
+    "github.copilot.chat.otel.outfile": "/tmp/copilot-otel.jsonl",
+}
+`
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := VSCodeOTelStatus(path, "http://127.0.0.1:54318"); status != TelemetryMisconfigured {
+		t.Fatalf("status before setup = %s, want misconfigured", status)
+	}
+
+	if _, err := ConfigureVSCode(VSCodeConfigOptions{Endpoint: "http://127.0.0.1:54318"}); err != nil {
+		t.Fatalf("ConfigureVSCode: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "github.copilot.chat.otel.outfile") {
+		t.Fatalf("settings.json still contains outfile:\n%s", data)
+	}
+	settings, err := jsonc.Decode(string(data))
+	if err != nil {
+		t.Fatalf("settings.json is not valid JSONC: %v\n%s", err, data)
+	}
+	if _, exists := settings["github.copilot.chat.otel.outfile"]; exists {
+		t.Fatalf("outfile key still present in decoded settings: %#v", settings)
+	}
+	if got, ok := settings["editor.formatOnSave"].(bool); !ok || !got {
+		t.Fatalf("editor.formatOnSave = %#v, want true", settings["editor.formatOnSave"])
+	}
+	if !strings.Contains(string(data), "// Keep user preference") {
+		t.Fatalf("comment was lost:\n%s", data)
+	}
+	if status, msg := VSCodeOTelStatus(path, "http://127.0.0.1:54318"); status != TelemetryEnabled {
+		t.Fatalf("status after setup = %s msg=%s, want enabled", status, msg)
+	}
+}
+
+func readVSCodeSettingsMap(t *testing.T, path string) (map[string]any, error) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return jsonc.Decode(string(data))
+}
+
+func TestWrittenTelemetryStatusVSCode(t *testing.T) {
+	home := t.TempDir()
+	isolateUserConfig(t, home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	status, ok := WrittenTelemetryStatus("vscode", "http://127.0.0.1:54318")
+	if !ok || status != TelemetryMissing {
+		t.Fatalf("before write: WrittenTelemetryStatus(vscode) = %q, %v; want missing, true", status, ok)
+	}
+	if _, err := ConfigureVSCode(VSCodeConfigOptions{Endpoint: "http://127.0.0.1:54318"}); err != nil {
+		t.Fatalf("ConfigureVSCode: %v", err)
+	}
+	status, ok = WrittenTelemetryStatus("vscode", "http://127.0.0.1:54318")
+	if !ok || status != TelemetryEnabled {
+		t.Fatalf("matching port: WrittenTelemetryStatus(vscode) = %q, %v; want enabled, true", status, ok)
+	}
+	status, ok = WrittenTelemetryStatus("vscode", "http://127.0.0.1:4318")
+	if !ok || status != TelemetryMisconfigured {
+		t.Fatalf("mismatched port: WrittenTelemetryStatus(vscode) = %q, %v; want misconfigured, true", status, ok)
 	}
 }
 
