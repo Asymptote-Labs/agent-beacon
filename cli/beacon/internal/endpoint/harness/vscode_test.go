@@ -68,6 +68,10 @@ func TestConfigureVSCodePreservesSettingsAndDisablesContentCaptureByDefault(t *t
 		`"github.copilot.chat.otel.exporterType": "otlp-http"`,
 		`"github.copilot.chat.otel.otlpEndpoint": "http://127.0.0.1:54318"`,
 		`"github.copilot.chat.otel.captureContent": false`,
+		`"chat.agentHost.otel.enabled": true`,
+		`"chat.agentHost.otel.exporterType": "otlp-http"`,
+		`"chat.agentHost.otel.otlpEndpoint": "http://127.0.0.1:54318"`,
+		`"chat.agentHost.otel.captureContent": false`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("settings missing %q:\n%s", want, text)
@@ -123,6 +127,10 @@ func TestConfigureVSCodeKeepsACommentedSettingsFile(t *testing.T) {
     "github.copilot.chat.otel.otlpEndpoint": "http://127.0.0.1:54318",
     "github.copilot.chat.otel.captureContent": false,
     "github.copilot.chat.otel.maxAttributeSizeChars": 8192,
+    "chat.agentHost.otel.enabled": true,
+    "chat.agentHost.otel.exporterType": "otlp-http",
+    "chat.agentHost.otel.otlpEndpoint": "http://127.0.0.1:54318",
+    "chat.agentHost.otel.captureContent": false,
 }
 `
 	if string(data) != want {
@@ -149,6 +157,24 @@ func TestVSCodeOTelStatus(t *testing.T) {
 	status, _ = VSCodeOTelStatus(path, "http://127.0.0.1:4318")
 	if status != TelemetryMisconfigured {
 		t.Fatalf("remote endpoint status = %s, want misconfigured", status)
+	}
+
+	// VS Code 1.151+ chat.agentHost.otel.* settings alone count as enabled, and misconfigurations
+	// on chat.agentHost.otel.* are surfaced even if legacy keys are valid.
+	if err := os.WriteFile(path, []byte(`{"chat.agentHost.otel.enabled":true,"chat.agentHost.otel.exporterType":"otlp-http","chat.agentHost.otel.otlpEndpoint":"http://127.0.0.1:4318"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	status, msg = VSCodeOTelStatus(path, "http://127.0.0.1:4318")
+	if status != TelemetryEnabled {
+		t.Fatalf("agentHost-only status = %s msg=%s, want enabled", status, msg)
+	}
+
+	if err := os.WriteFile(path, []byte(`{"github.copilot.chat.otel.enabled":true,"github.copilot.chat.otel.otlpEndpoint":"http://127.0.0.1:4318","chat.agentHost.otel.exporterType":"file"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	status, _ = VSCodeOTelStatus(path, "http://127.0.0.1:4318")
+	if status != TelemetryMisconfigured {
+		t.Fatalf("agentHost file exporter status = %s, want misconfigured", status)
 	}
 }
 

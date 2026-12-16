@@ -24,7 +24,7 @@ Use OpenTelemetry as the primary VS Code collection path:
 beacon endpoint install --harness vscode
 ```
 
-This configures VS Code Copilot Chat to export OTLP/HTTP to Beacon's local collector at `http://127.0.0.1:4318`. Reload VS Code after setup so the Copilot extension reinitializes its telemetry configuration.
+This configures both VS Code Copilot Chat (`github.copilot.chat.otel.*`) and VS Code's built-in Agent Host (`chat.agentHost.otel.*`, used by VS Code 1.151+) to export OTLP/HTTP to Beacon's local collector at `http://127.0.0.1:4318`. Restart or reload VS Code after setup so both the Copilot extension and Agent Host reinitialize their telemetry configuration.
 
 Validate recent activity:
 

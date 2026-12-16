@@ -1282,6 +1282,91 @@ func TestVSCodeCopilotDropsNoisySpansByDefault(t *testing.T) {
 	}
 }
 
+func TestVSCodeAgentHostAttributesToVSCodeAndFiltersTimingSpans(t *testing.T) {
+	exp, path := newTestExporter(t)
+
+	traces := ptrace.NewTraces()
+	rs := traces.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "github-copilot")
+	rs.Resource().Attributes().PutStr("service.namespace", "vscode.agent-host")
+	spans := rs.ScopeSpans().AppendEmpty().Spans()
+
+	for _, noisy := range []string{
+		"session.timing.model_resolution",
+		"session.timing.additional_directory_permissions",
+		"session.provisioning",
+		"session.first_turn",
+		"session.mcp_startup_wait",
+		"vscode.agent_host.provider_timing",
+		"vscode.agent_host.turn_timing",
+		"vscode.agent_host.session",
+		"vscode.chat.user_perceived_time_to_first_progress",
+	} {
+		s := spans.AppendEmpty()
+		s.SetName(noisy)
+	}
+
+	chat := spans.AppendEmpty()
+	chat.SetName("chat mai-code-2-flash")
+	chat.Attributes().PutStr("gen_ai.operation.name", "chat")
+	chat.Attributes().PutStr("github.copilot.initiator", "user")
+	chat.Attributes().PutStr("github.copilot.turn_id", "0")
+	chat.Attributes().PutStr("gen_ai.conversation.id", "vscode-ah-sess-1")
+
+	tool := spans.AppendEmpty()
+	tool.SetName("execute_tool view")
+	tool.Attributes().PutStr("gen_ai.operation.name", "execute_tool")
+	tool.Attributes().PutStr("gen_ai.tool.name", "view")
+
+	perm := spans.AppendEmpty()
+	perm.SetName("permission")
+
+	agent := spans.AppendEmpty()
+	agent.SetName("invoke_agent")
+	agent.Attributes().PutStr("gen_ai.operation.name", "invoke_agent")
+
+	// Non-Copilot agents hosted inside VS Code's agent host must keep their own harness name.
+	claudeRS := traces.ResourceSpans().AppendEmpty()
+	claudeRS.Resource().Attributes().PutStr("service.name", "claude-code")
+	claudeRS.Resource().Attributes().PutStr("service.namespace", "vscode.agent-host")
+	claudeSpan := claudeRS.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	claudeSpan.SetName("claude.turn")
+
+	if err := exp.consumeTraces(context.Background(), traces); err != nil {
+		t.Fatalf("consumeTraces returned error: %v", err)
+	}
+	text := readLog(t, path)
+	for _, dropped := range []string{
+		"session.timing.model_resolution",
+		"session.timing.additional_directory_permissions",
+		"session.provisioning",
+		"session.first_turn",
+		"session.mcp_startup_wait",
+		"vscode.agent_host.provider_timing",
+		"vscode.agent_host.turn_timing",
+		"vscode.agent_host.session",
+		"vscode.chat.user_perceived_time_to_first_progress",
+	} {
+		if strings.Contains(text, dropped) {
+			t.Fatalf("vscode agent-host timing span %q should be dropped: %s", dropped, text)
+		}
+	}
+	for _, kept := range []string{"chat mai-code-2-flash", "execute_tool view", "permission", "invoke_agent"} {
+		if !strings.Contains(text, kept) {
+			t.Fatalf("vscode agent-host span %q missing: %s", kept, text)
+		}
+	}
+	if strings.Contains(text, `"copilot_cli"`) {
+		t.Fatalf("vscode.agent-host Copilot spans must be attributed to vscode_copilot, not copilot_cli: %s", text)
+	}
+	if !strings.Contains(text, `"vscode_copilot"`) || !strings.Contains(text, `"prompt.submitted"`) {
+		t.Fatalf("expected vscode_copilot prompt.submitted event: %s", text)
+	}
+	if !strings.Contains(text, `"claude_code"`) {
+		t.Fatalf("non-Copilot agent inside vscode.agent-host lost its harness name: %s", text)
+	}
+}
+
 func TestVSCodeCopilotKeepsActivityLogs(t *testing.T) {
 	exp, path := newTestExporter(t)
 	logs := plog.NewLogs()
