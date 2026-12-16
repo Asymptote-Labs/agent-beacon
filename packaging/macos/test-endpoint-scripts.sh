@@ -451,6 +451,35 @@ case "$HOOK_ARGS" in
     ;;
 esac
 
+# With the CLI restricted to administrators (--cli-access restricted, mode 0700) the console user
+# cannot run it, so the per-person step goes through the install's helper; while the CLI is
+# runnable by everyone, as the package installs it, the CLI itself runs it.
+RESTRICTED_CLI="$TMP_DIR/restricted-cli/beacon"
+RESTRICTED_HELPER="$TMP_DIR/restricted-cli/helper/beacon-user"
+RESTRICTED_LOG="$TMP_DIR/restricted-cli-log"
+mkdir -p "$(dirname "$RESTRICTED_HELPER")"
+printf '#!/bin/sh\nprintf "cli %%s\\n" "$*" >>"%s"\n' "$RESTRICTED_LOG" >"$RESTRICTED_CLI"
+printf '#!/bin/sh\nprintf "helper %%s\\n" "$*" >>"%s"\n' "$RESTRICTED_LOG" >"$RESTRICTED_HELPER"
+chmod 711 "$RESTRICTED_HELPER"
+for mode in 700 755; do
+  chmod "$mode" "$RESTRICTED_CLI"
+  : >"$RESTRICTED_LOG"
+  BEACON_BIN="$RESTRICTED_CLI" \
+  BEACON_HELPER="$RESTRICTED_HELPER" \
+  PATH="$FAKE_BIN:$PATH" \
+  FAKE_HOME="$FAKE_HOME" \
+  "$ROOT_DIR/packaging/macos/jamf/scripts/install-cursor-hooks.sh"
+  want=helper
+  [ "$mode" = 755 ] && want=cli
+  case "$(cat "$RESTRICTED_LOG")" in
+    "$want endpoint hooks install "*) ;;
+    *)
+      echo "install-cursor-hooks.sh with the CLI at mode $mode should run the $want: $(cat "$RESTRICTED_LOG")" >&2
+      exit 1
+      ;;
+  esac
+done
+
 BEACON_BIN="$STUB_BIN" \
 STUB_LOG="$STUB_LOG" \
 "$INSTALL_SCRIPT" _ _ _ "claude" "6317" "6318" "/tmp/jamf-otelcol" "1" "https://jamf-splunk.example:8088/services/collector" "jamf-token" "jamf-index" "jamf-source" "jamf:sourcetype" "true" "/tmp/jamf-ca.pem"
@@ -1613,6 +1642,7 @@ for expected in \
   'endpoint sessions install-daemon --system' \
   'endpoint asymptote reconcile --system' \
   'endpoint sentinel forwarder reconcile --system' \
+  'endpoint vector reconcile --system' \
   'endpoint proxy reconcile --system'
 do
   if ! grep -qxF "$expected" "$POSTINSTALL_BEACON_LOG"; then

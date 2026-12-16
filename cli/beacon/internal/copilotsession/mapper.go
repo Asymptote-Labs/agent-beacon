@@ -50,6 +50,8 @@ type toolCall struct {
 	ID        string
 	Name      string
 	Arguments map[string]interface{}
+	MCPServer string
+	MCPTool   string
 }
 
 type toolResult struct {
@@ -135,6 +137,7 @@ func (m *mapper) consumeContext(record Record) {
 	case "system.message":
 		m.consumeSystemMessage(record, false)
 	case "hook.start":
+		m.applyPostToolHookArgs(record)
 		m.consumePostToolContext(record, false)
 	case "session.shutdown":
 		m.rememberShutdownTotals(record)
@@ -161,6 +164,7 @@ func (m *mapper) consume(record Record) {
 	case "skill.invoked":
 		m.emitSkillInvoked(record)
 	case "hook.start":
+		m.applyPostToolHookArgs(record)
 		m.consumePostToolContext(record, true)
 	case "assistant.message":
 		m.emitAssistant(record)
@@ -326,6 +330,9 @@ func (m *mapper) emitToolCall(record Record) {
 	}
 	ev := m.base(record, "tool.invoked", schema.SeverityInfo, "GitHub Copilot CLI tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
+	if call.MCPServer != "" || call.MCPTool != "" {
+		ev.MCP = &schema.MCPInfo{Server: call.MCPServer, Tool: asymptoteobserve.FirstNonEmpty(call.MCPTool, call.Name)}
+	}
 	applyCall(&ev, call)
 	ev.Raw = m.raw(record, nil)
 	m.append(record, "tool.call", ev)
@@ -343,7 +350,12 @@ func (m *mapper) emitToolResult(record Record) {
 	if call.Name == "" {
 		return
 	}
-	class := toolclass.Copilot.Classify(toolclass.Call{Name: call.Name, Failed: !result.Success})
+	var class toolclass.Class
+	if call.MCPServer != "" || call.MCPTool != "" {
+		class = toolclass.Copilot.Of(toolclass.MCP, !result.Success)
+	} else {
+		class = toolclass.Copilot.Classify(toolclass.Call{Name: call.Name, Failed: !result.Success})
+	}
 	ev := m.base(record, class.Action, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	applyCall(&ev, call)
@@ -361,12 +373,16 @@ func (m *mapper) emitToolResult(record Record) {
 	case class.Kind.IsFile():
 		applyFile(&ev, call, result, class)
 	case class.Kind == toolclass.MCP:
-		ev.MCP = class.MCP(call.Name)
+		if call.MCPServer != "" || call.MCPTool != "" {
+			ev.MCP = &schema.MCPInfo{Server: call.MCPServer, Tool: asymptoteobserve.FirstNonEmpty(call.MCPTool, call.Name)}
+		} else {
+			ev.MCP = class.MCP(call.Name)
+		}
 	}
 	if !result.Success {
 		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
 	}
-	if mediaText != "" && asymptoteobserve.IngestedToolResult(ev) {
+	if result.Text != "" && asymptoteobserve.IngestedToolResult(ev) {
 		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			if genAI.Tool == nil {
 				genAI.Tool = &schema.GenAIToolInfo{Name: call.Name}
@@ -376,13 +392,61 @@ func (m *mapper) emitToolResult(record Record) {
 			}
 			genAI.Tool.Call.Result = result.Text
 		})
+		if ev.Content == nil {
+			ev.Content = asymptoteobserve.ContentMarker(result.Text)
+		}
 	}
-	extra := map[string]interface{}{"tool_result": result.Raw}
+	rawResult := result.Raw
+	if class.Kind.WritesFile() {
+		rawResult = stripEditDetailedContent(result.Raw)
+	}
+	extra := map[string]interface{}{"tool_result": rawResult}
 	if len(mediaSummaries) > 0 {
 		extra["media"] = mediaSummaries
 	}
 	ev.Raw = m.raw(record, extra)
 	m.append(record, "tool.result", ev)
+}
+
+func (m *mapper) applyPostToolHookArgs(record Record) {
+	if !strings.EqualFold(jsonmap.FirstText(record.Data, "hookType"), "postToolUse") {
+		return
+	}
+	input := jsonmap.FirstMap(record.Data, "input")
+	callID := jsonmap.FirstText(input, "toolCallId", "tool_call_id")
+	if callID == "" {
+		return
+	}
+	args := argumentsFrom(input["toolArgs"])
+	if len(args) == 0 {
+		return
+	}
+	if call, ok := m.calls[callID]; ok {
+		call.Arguments = args
+		m.calls[callID] = call
+	}
+}
+
+func stripEditDetailedContent(raw map[string]interface{}) map[string]interface{} {
+	res, ok := raw["result"].(map[string]interface{})
+	if !ok {
+		return raw
+	}
+	if _, has := res["detailedContent"]; !has {
+		return raw
+	}
+	cleanRes := make(map[string]interface{}, len(res)-1)
+	for k, v := range res {
+		if k != "detailedContent" {
+			cleanRes[k] = v
+		}
+	}
+	out := make(map[string]interface{}, len(raw))
+	for k, v := range raw {
+		out[k] = v
+	}
+	out["result"] = cleanRes
+	return out
 }
 
 func (m *mapper) emitAbort(record Record) {
@@ -398,10 +462,17 @@ func (m *mapper) emitAssistantUsage(record Record) {
 		return
 	}
 	ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI assistant output token usage")
+	// Keep poll usage on the parent session ID that live Copilot OTLP reports under so
+	// preferLiveOverPoll suppresses subagent poll usage instead of double-counting it.
+	ev.Session.ID = m.parentSessionID()
 	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Usage = asymptoteobserve.NewUsage(0, output, 0, 0, 0, 0)
 	})
-	ev.Raw = m.raw(record, map[string]interface{}{"token_source": "assistant_message_output_tokens"})
+	extra := map[string]interface{}{"token_source": "assistant_message_output_tokens"}
+	if agentID := strings.TrimSpace(record.AgentID); agentID != "" {
+		extra["agent_id"] = agentID
+	}
+	ev.Raw = m.raw(record, extra)
 	m.append(record, "assistant.usage", ev)
 }
 
@@ -462,14 +533,19 @@ func (m *mapper) emitShutdownUsage(record Record) {
 			continue
 		}
 		ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI shutdown token usage")
+		ev.Session.ID = m.parentSessionID()
 		ev.Model = model
 		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
-		ev.Raw = m.raw(record, costRaw(map[string]interface{}{
+		rawExtra := costRaw(map[string]interface{}{
 			"token_source":                      "session_shutdown_model_metrics_delta",
 			"output_tokens_already_reported":    outputAlreadyReported,
 			"cumulative_total_premium_requests": numberValue(record.Data["totalPremiumRequests"]),
 			"cumulative_total_nano_aiu":         numberValue(record.Data["totalNanoAiu"]),
-		}))
+		})
+		if agentID := strings.TrimSpace(record.AgentID); agentID != "" {
+			rawExtra["agent_id"] = agentID
+		}
+		ev.Raw = m.raw(record, rawExtra)
 		m.append(record, "shutdown.usage."+model, ev)
 	}
 	if costNano <= 0 || costOnModel {
@@ -477,19 +553,24 @@ func (m *mapper) emitShutdownUsage(record Record) {
 	}
 	cost := nanoAiuToUSD(costNano)
 	ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI session cost")
+	ev.Session.ID = m.parentSessionID()
 	ev.Model = ""
 	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Usage = asymptoteobserve.NewUsage(0, 0, 0, 0, 0, cost)
 	})
-	ev.Raw = m.raw(record, costRaw(map[string]interface{}{
+	costExtra := costRaw(map[string]interface{}{
 		"cumulative_total_premium_requests": numberValue(record.Data["totalPremiumRequests"]),
 		"cumulative_total_nano_aiu":         numberValue(record.Data["totalNanoAiu"]),
-	}))
+	})
+	if agentID := strings.TrimSpace(record.AgentID); agentID != "" {
+		costExtra["agent_id"] = agentID
+	}
+	ev.Raw = m.raw(record, costExtra)
 	m.append(record, "shutdown.cost", ev)
 }
 
 func (m *mapper) append(record Record, suffix string, ev schema.Event) {
-	dedupID := fmt.Sprintf("%s:%s:%d:%s", recordSourcePath(m.ref), m.recordSessionID(record), record.Line, suffix)
+	dedupID := fmt.Sprintf("%s:%s:%d:%s", recordSourcePath(m.ref), m.parentSessionID(), record.Line, suffix)
 	ev.Event.ID = copilotEventID(dedupID)
 	m.out = append(m.out, MappedEvent{SourceLine: record.Line, DedupID: dedupID, Event: ev})
 }
@@ -499,6 +580,8 @@ func parseToolCall(record Record) toolCall {
 		ID:        jsonmap.FirstText(record.Data, "toolCallId", "tool_call_id", "id"),
 		Name:      jsonmap.FirstText(record.Data, "toolName", "tool_name", "name"),
 		Arguments: argumentsFrom(record.Data["arguments"]),
+		MCPServer: jsonmap.FirstText(record.Data, "mcpServerName", "mcpConfigServerName"),
+		MCPTool:   jsonmap.FirstText(record.Data, "mcpToolName"),
 	}
 }
 

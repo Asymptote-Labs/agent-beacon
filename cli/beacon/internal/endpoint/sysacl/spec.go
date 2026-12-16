@@ -418,6 +418,18 @@ const exposeRights = fileReadData | fileWriteData | fileAppendData | accessDelet
 // as "unrecognized", and a null DACL exposes the object to everyone. The owner is a separate
 // question (OwnedByAdministrators).
 func ExposedTo(obj Object, also ...string) []string {
+	return accountsWithRights(obj, exposeRights, also...)
+}
+
+// WritableBy lists the accounts other than SYSTEM, Administrators, TrustedInstaller and those in
+// also that the object's own DACL lets change, delete or re-permission it (fileForbidden). Used
+// for administrator-supplied config files such as a custom Vector config that may be world-readable
+// (0644) but must never be modifiable by another account.
+func WritableBy(obj Object, also ...string) []string {
+	return accountsWithRights(obj, fileForbidden, also...)
+}
+
+func accountsWithRights(obj Object, mask uint32, also ...string) []string {
 	if obj.NullDACL {
 		return []string{sidEveryone}
 	}
@@ -433,7 +445,7 @@ func ExposedTo(obj Object, also ...string) []string {
 		sid := ace.SID
 		if ace.Type != aceTypeAllowed || sid == "" {
 			sid = "unrecognized"
-		} else if ace.Mask&exposeRights == 0 {
+		} else if ace.Mask&mask == 0 {
 			continue
 		}
 		if !seen[sid] {

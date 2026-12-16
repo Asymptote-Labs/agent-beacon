@@ -7,12 +7,25 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
+
+// mediaScanLimit is the byte limit below which media files are read into memory for text
+// extraction. Tests override it to exercise oversized files without allocating 32 MiB on disk.
+var mediaScanLimit int64 = asymptoteobserve.MaxMediaScanBytes
+
+// maxMediaHashBytes caps streaming SHA-256 of oversized media files so a multi-gigabyte
+// attachment does not stall session sync; larger files report their real size without a digest.
+const maxMediaHashBytes int64 = 256 << 20
+
+func (m *mapper) parentSessionID() string {
+	return asymptoteobserve.FirstNonEmpty(m.session.ID, m.ref.ID)
+}
 
 func (m *mapper) recordSessionID(record Record) string {
 	return asymptoteobserve.FirstNonEmpty(strings.TrimSpace(record.AgentID), m.session.ID, m.ref.ID)
@@ -40,8 +53,8 @@ func (m *mapper) consumeSystemMessage(record Record, emit bool) {
 	if !m.rememberContext(record, content) || !emit {
 		return
 	}
-	ev := m.base(record, "session.context", schema.SeverityInfo, "GitHub Copilot CLI system instructions exposed to the model")
-	if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextInstructions, asymptoteobserve.SystemContextSourceTranscript, []string{content}) {
+	ev := m.base(record, "session.context", schema.SeverityInfo, "GitHub Copilot CLI system prompt exposed to the model")
+	if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextSystemPrompt, asymptoteobserve.SystemContextSourceTranscript, []string{content}) {
 		return
 	}
 	ev.Raw = m.raw(record, map[string]interface{}{"role": asymptoteobserve.FirstNonEmpty(jsonmap.FirstText(record.Data, "role"), "system")})
@@ -102,14 +115,10 @@ func (m *mapper) emitPromptAttachments(record Record) {
 		if filePath == "" {
 			continue
 		}
-		data, ok := readBoundedFile(filePath, asymptoteobserve.MaxMediaScanBytes)
-		if !ok {
-			continue
-		}
-		media := asymptoteobserve.DecodeMedia(data, mimeType)
+		res := readMediaFile(filePath, mimeType, record, mediaScanLimit)
 		ev := m.base(record, "session.context", schema.SeverityInfo, "GitHub Copilot CLI prompt attachment exposed to the model")
-		asymptoteobserve.ApplyAttachedMedia(&ev, asymptoteobserve.SystemContextSourceTranscript, media)
-		extra := media.Summary()
+		asymptoteobserve.ApplyAttachedMedia(&ev, asymptoteobserve.SystemContextSourceTranscript, res.media)
+		extra := res.summary
 		extra["attachment_path"] = filePath
 		if name := jsonmap.FirstText(att, "displayName"); name != "" {
 			extra["display_name"] = name
@@ -144,32 +153,129 @@ func viewedMediaText(call toolCall, record Record) (string, []interface{}) {
 		if filePath == "" {
 			continue
 		}
-		data, ok := readBoundedFile(filePath, asymptoteobserve.MaxMediaScanBytes)
-		if !ok {
-			continue
+		fileRes := readMediaFile(filePath, mimeType, record, mediaScanLimit)
+		if len(fileRes.summary) > 0 {
+			summaries = append(summaries, fileRes.summary)
 		}
-		media := asymptoteobserve.DecodeMedia(data, mimeType)
-		summaries = append(summaries, media.Summary())
-		if media.Text != "" {
-			texts = append(texts, media.Text)
+		if fileRes.media.Text != "" {
+			texts = append(texts, fileRes.media.Text)
 		}
 	}
 	return strings.Join(texts, "\n"), summaries
 }
 
-func readBoundedFile(filePath string, limit int64) ([]byte, bool) {
+type mediaReadResult struct {
+	media   asymptoteobserve.Media
+	summary map[string]interface{}
+}
+
+func recordTimestamp(record Record) (time.Time, bool) {
+	at := record.Time
+	if strings.TrimSpace(record.OccurredAt) != "" {
+		at = record.OccurredAt
+	}
+	return asymptoteobserve.ParseAnyTimestamp(at)
+}
+
+func metadataOnlyMedia(mimeType, reason string) mediaReadResult {
+	summary := map[string]interface{}{}
+	if mimeType != "" {
+		summary["media_type"] = mimeType
+	}
+	if reason != "" {
+		summary["content_omitted"] = reason
+	}
+	return mediaReadResult{
+		media:   asymptoteobserve.Media{MediaType: mimeType},
+		summary: summary,
+	}
+}
+
+// readMediaFile reads a referenced media file only when its mtime proves it has not been modified
+// since the journal record was written. Files larger than scanLimit are never truncated into
+// DecodeMedia: instead their full size and streamed SHA-256 (up to maxMediaHashBytes) are
+// reported with no extracted text.
+func readMediaFile(filePath, mimeType string, record Record, scanLimit int64) mediaReadResult {
+	mimeType = strings.TrimSpace(mimeType)
+	recordTS, hasRecordTS := recordTimestamp(record)
+	if !hasRecordTS {
+		return metadataOnlyMedia(mimeType, "unverified_mtime")
+	}
 	cleaned := filepath.Clean(filePath)
 	if !filepath.IsAbs(cleaned) {
-		return nil, false
+		return metadataOnlyMedia(mimeType, "non_absolute_path")
 	}
 	f, err := sessionfs.OpenOwned(cleaned)
 	if err != nil {
-		return nil, false
+		return metadataOnlyMedia(mimeType, "file_unreadable")
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit))
-	if err != nil || len(data) == 0 {
-		return nil, false
+
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return metadataOnlyMedia(mimeType, "file_unreadable")
 	}
-	return data, true
+	if info.ModTime().After(recordTS) {
+		return metadataOnlyMedia(mimeType, "file_modified_after_record")
+	}
+
+	if info.Size() <= scanLimit {
+		data, err := io.ReadAll(io.LimitReader(f, scanLimit+1))
+		if err != nil || len(data) == 0 {
+			return metadataOnlyMedia(mimeType, "file_unreadable")
+		}
+		if int64(len(data)) <= scanLimit {
+			media := asymptoteobserve.DecodeMedia(data, mimeType)
+			return mediaReadResult{media: media, summary: media.Summary()}
+		}
+		// File grew past scanLimit during read; finish streaming its real size and digest.
+		h := sha256.New()
+		_, _ = h.Write(data)
+		extra, err := io.Copy(h, io.LimitReader(f, maxMediaHashBytes-int64(len(data))+1))
+		if err != nil {
+			return metadataOnlyMedia(mimeType, "file_unreadable")
+		}
+		total := int64(len(data)) + extra
+		if total > maxMediaHashBytes {
+			summary := map[string]interface{}{"bytes": info.Size(), "truncated": true}
+			if mimeType != "" {
+				summary["media_type"] = mimeType
+			}
+			return mediaReadResult{media: asymptoteobserve.Media{MediaType: mimeType}, summary: summary}
+		}
+		media := asymptoteobserve.Media{
+			MediaType: mimeType,
+			Bytes:     int(total),
+			SHA256:    hex.EncodeToString(h.Sum(nil)),
+		}
+		return mediaReadResult{media: media, summary: media.Summary()}
+	}
+
+	// File exceeds scanLimit: never hash or report only a prefix. Stream the whole file for its
+	// real size and digest when within maxMediaHashBytes; otherwise report real size + truncated.
+	if info.Size() > maxMediaHashBytes {
+		summary := map[string]interface{}{"bytes": info.Size(), "truncated": true}
+		if mimeType != "" {
+			summary["media_type"] = mimeType
+		}
+		return mediaReadResult{media: asymptoteobserve.Media{MediaType: mimeType}, summary: summary}
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxMediaHashBytes+1))
+	if err != nil || n == 0 {
+		return metadataOnlyMedia(mimeType, "file_unreadable")
+	}
+	if n > maxMediaHashBytes {
+		summary := map[string]interface{}{"bytes": info.Size(), "truncated": true}
+		if mimeType != "" {
+			summary["media_type"] = mimeType
+		}
+		return mediaReadResult{media: asymptoteobserve.Media{MediaType: mimeType}, summary: summary}
+	}
+	media := asymptoteobserve.Media{
+		MediaType: mimeType,
+		Bytes:     int(n),
+		SHA256:    hex.EncodeToString(h.Sum(nil)),
+	}
+	return mediaReadResult{media: media, summary: media.Summary()}
 }

@@ -482,8 +482,8 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	contentLimit, limited := env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"]
 	switch {
 	case opts.CaptureModelContext && !limited && claudeotel.InlineRawBodies(fmt.Sprint(env["OTEL_LOG_RAW_API_BODIES"])):
-		env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] = claudeModelContextContentLimit
-	case !opts.CaptureModelContext && fmt.Sprint(contentLimit) == claudeModelContextContentLimit:
+		env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] = claudeotel.ModelContextContentLimit
+	case !opts.CaptureModelContext && fmt.Sprint(contentLimit) == claudeotel.ModelContextContentLimit:
 		delete(env, "CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH")
 	}
 	settings["env"] = env
@@ -523,12 +523,13 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	return path, userfile.WriteFile(path, []byte(updated), 0600)
 }
 
-// WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex or
-// ConfigureGemini writes for target ("claude", "codex" or "gemini"), which is not always the file
-// discovery reports: a Claude Code managed-settings.json, when one exists, is what discovery reads,
-// and writing the user's settings never changes it. A caller deciding whether a write is still
-// needed asks this, so a write that has been made counts as made. False for any other target.
-func WrittenTelemetryStatus(target string) (TelemetryStatus, bool) {
+// WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex,
+// ConfigureGemini or ConfigureVSCode writes for target ("claude", "codex", "gemini" or "vscode"),
+// which is not always the file discovery reports: a Claude Code managed-settings.json, when one
+// exists, is what discovery reads, and writing the user's settings never changes it. A caller
+// deciding whether a write is still needed asks this, so a write that has been made counts as made.
+// False for any other target.
+func WrittenTelemetryStatus(target string, expectedEndpoint ...string) (TelemetryStatus, bool) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return TelemetryMissing, true
@@ -547,6 +548,15 @@ func WrittenTelemetryStatus(target string) (TelemetryStatus, bool) {
 		path, status = filepath.Join(dir, "config.toml"), codexStatus
 	case "gemini":
 		path, status = GeminiSettingsPath(home), geminiStatus
+	case "vscode":
+		p, err := VSCodeUserSettingsPath()
+		if err != nil {
+			return TelemetryMissing, true
+		}
+		expected := asymptoteobserve.FirstNonEmpty(expectedEndpoint...)
+		path, status = p, func(filePath string) (TelemetryStatus, string) {
+			return VSCodeOTelStatus(filePath, expected)
+		}
 	default:
 		return "", false
 	}
@@ -904,14 +914,6 @@ func WithoutVersionProbes() (restore func()) {
 
 // runningAsRoot is a variable so tests can stand in for it.
 var runningAsRoot = func() bool { return os.Geteuid() == 0 }
-
-// claudeModelContextContentLimit is the inline content limit Beacon sets for Claude Code with
-// --claude-capture-model-context. A request body lists the conversation and system prompt before
-// the tools array, and Claude Code puts MCP tools after its built-in ones, so at its default limit
-// the MCP tools are the first thing cut. In a one-prompt session they already start about 72 KB in;
-// the first request of a session is the one that matters, since the collector lists each tool once
-// per session.
-const claudeModelContextContentLimit = "262144"
 
 // decodeSettings parses a harness's JSON settings file. The error names the file so the user
 // knows which one to fix.

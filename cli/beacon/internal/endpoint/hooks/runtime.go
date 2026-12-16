@@ -212,8 +212,9 @@ func hookCommandQuote(value string) string {
 }
 
 // ConfigHasEndpointHook reports whether a runtime's JSON or YAML hooks config holds a command
-// hookcmd.IsEndpointHook accepts for platform. Every string under a "command" key is checked,
-// wherever the runtime nests it. The error is the document's parse error.
+// hookcmd.IsEndpointHook accepts for platform. Every string under a hook command key ("command",
+// "bash", "powershell", or "windows") is checked, wherever the runtime nests it. The error is the
+// document's parse error.
 func ConfigHasEndpointHook(data []byte, platform string) (bool, error) {
 	var doc any
 	var err error
@@ -228,11 +229,20 @@ func ConfigHasEndpointHook(data []byte, platform string) (bool, error) {
 	return hasEndpointCommand(doc, platform), nil
 }
 
+func isHookCommandKey(key string) bool {
+	switch key {
+	case "command", "bash", "powershell", "windows":
+		return true
+	default:
+		return false
+	}
+}
+
 func hasEndpointCommand(node any, platform string) bool {
 	switch typed := node.(type) {
 	case map[string]any:
 		for key, value := range typed {
-			if command, ok := value.(string); ok && key == "command" && hookcmd.IsEndpointHook(command, platform) {
+			if command, ok := value.(string); ok && isHookCommandKey(key) && hookcmd.IsEndpointHook(command, platform) {
 				return true
 			}
 			if hasEndpointCommand(value, platform) {

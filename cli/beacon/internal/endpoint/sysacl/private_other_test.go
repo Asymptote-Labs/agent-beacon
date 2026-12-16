@@ -56,3 +56,36 @@ func TestReadPrivateFileRefusesWhatOthersCanRead(t *testing.T) {
 		t.Fatalf("a missing file = %v, want not exist", err)
 	}
 }
+
+func TestReadTrustedFileAllowsReadOnlyAndRefusesWritableByOthers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vector.toml")
+	body := "[sources.in]\ntype = \"demo_logs\"\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []os.FileMode{0o600, 0o640, 0o644, 0o444} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadTrustedFile(path, 1024)
+		if err != nil || string(got) != body {
+			t.Fatalf("ReadTrustedFile(%04o) = %q, %v", mode, got, err)
+		}
+	}
+	for _, mode := range []os.FileMode{0o660, 0o664, 0o602, 0o666} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ReadTrustedFile(path, 1024)
+		if err == nil || !strings.Contains(err.Error(), "writable by other accounts") {
+			t.Fatalf("ReadTrustedFile(%04o) = %v, want it refused", mode, err)
+		}
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTrustedFile(path, 5); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("an oversized file = %v, want it refused", err)
+	}
+}

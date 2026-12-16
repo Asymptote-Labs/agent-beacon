@@ -7,6 +7,7 @@ import (
 
 func TestConfigHasEndpointHookFindsCommandsAtAnyDepth(t *testing.T) {
 	flags := `'/home/u/.beacon/endpoint/hooks/beacon-hooks' --platform cursor --log '/home/u/runtime.jsonl' pre-tool`
+	powershell := `& 'C:\ProgramData\Beacon\Endpoint\hooks\beacon-hooks.exe' --platform copilot --log 'C:\ProgramData\Beacon\Endpoint\logs\runtime.jsonl' pre-tool`
 	legacy := `BEACON_ENDPOINT_MODE=1 /home/u/.beacon/endpoint/hooks/beacon-hooks --platform cursor pre-tool`
 	other := `/usr/local/bin/some-linter --platform cursor`
 	for name, tc := range map[string]struct {
@@ -15,6 +16,10 @@ func TestConfigHasEndpointHookFindsCommandsAtAnyDepth(t *testing.T) {
 		want     bool
 	}{
 		"flags form, nested JSON": {`{"version":1,"hooks":{"beforeShellExecution":[{"command":` + jsonQuote(flags) + `}]}}`, "cursor", true},
+		"powershell command key":  {`{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":` + jsonQuote(powershell) + `}]}}`, "copilot", true},
+		"powershell field":        {`{"version":1,"hooks":{"PreToolUse":[{"type":"command","powershell":` + jsonQuote(powershell) + `}]}}`, "copilot", true},
+		"windows field":           {`{"version":1,"hooks":{"PreToolUse":[{"type":"command","windows":` + jsonQuote(powershell) + `}]}}`, "copilot", true},
+		"bash field":              {`{"version":1,"hooks":{"PreToolUse":[{"type":"command","bash":` + jsonQuote(flags) + `}]}}`, "cursor", true},
 		"legacy prefix":           {`{"hooks":{"stop":[{"command":` + jsonQuote(legacy) + `}]}}`, "cursor", true},
 		"another platform":        {`{"hooks":{"stop":[{"command":` + jsonQuote(flags) + `}]}}`, "antigravity", false},
 		"any platform":            {`{"hooks":{"stop":[{"command":` + jsonQuote(flags) + `}]}}`, "", true},

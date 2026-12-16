@@ -611,6 +611,49 @@ run_install BEACON_DEFAULTS_FILE="$DEFAULTS"
 [ "$(flag_value --otlp-forward-endpoint)" = "https://otel.example.com" ] || fail "upgrade with a file forward: --otlp-forward-endpoint is '$(flag_value --otlp-forward-endpoint)'"
 rm -f "$TMP_DIR/etc/config.json" "$DEFAULTS"
 
+# Custom Vector forwarder settings: BEACON_VECTOR_CONFIG and BEACON_VECTOR_FORWARDER=0.
+VECTOR_CFG="$TMP_DIR/custom-vector.toml"
+printf '[sources.in]\ntype = "demo_logs"\n' >"$VECTOR_CFG"
+chmod 644 "$VECTOR_CFG"
+printf 'BEACON_VECTOR_CONFIG=%s\n' "$VECTOR_CFG" >"$DEFAULTS"
+run_install BEACON_DEFAULTS_FILE="$DEFAULTS"
+[ "$(flag_value --vector-config)" = "$VECTOR_CFG" ] || fail "BEACON_VECTOR_CONFIG from file: --vector-config is '$(flag_value --vector-config)'"
+has_flag --no-vector-forwarder && fail "BEACON_VECTOR_CONFIG also passed --no-vector-forwarder"
+# Unset passes neither flag, keeping any existing custom Vector forwarder.
+run_install
+has_flag --vector-config && fail "unset passed --vector-config"
+has_flag --no-vector-forwarder && fail "unset passed --no-vector-forwarder"
+# A writable, missing, bad-extension, or untrusted-owner config file is skipped with a warning.
+expect_vector_cfg_skipped() {
+  run_install BEACON_DEFAULTS_FILE="$DEFAULTS" || fail "$1: the install failed"
+  has_flag --vector-config && fail "$1: passed --vector-config"
+  grep -q "BEACON_VECTOR_CONFIG names is $2" "$TMP_DIR/out" || fail "$1: no warning naming '$2': $(cat "$TMP_DIR/out")"
+  return 0
+}
+chmod 664 "$VECTOR_CFG"
+expect_vector_cfg_skipped "group-writable vector config" "writable by other accounts"
+chmod 644 "$VECTOR_CFG"
+run_install BEACON_DEFAULTS_OWNER=12345 BEACON_VECTOR_CONFIG="$VECTOR_CFG"
+has_flag --vector-config && fail "vector config not owned by root passed --vector-config"
+grep -q "names is not owned by root" "$TMP_DIR/out" || fail "vector config not owned by root: no warning"
+BAD_EXT="$TMP_DIR/custom-vector.txt"
+printf 'hello\n' >"$BAD_EXT"
+chmod 600 "$BAD_EXT"
+printf 'BEACON_VECTOR_CONFIG=%s\n' "$BAD_EXT" >"$DEFAULTS"
+expect_vector_cfg_skipped "bad-extension vector config" "not a .toml, .yaml, .yml, or .json file"
+rm -f "$VECTOR_CFG"
+printf 'BEACON_VECTOR_CONFIG=%s\n' "$VECTOR_CFG" >"$DEFAULTS"
+expect_vector_cfg_skipped "missing vector config" "missing"
+# BEACON_VECTOR_FORWARDER=0 removes it and wins over BEACON_VECTOR_CONFIG with a warning.
+printf '[sources.in]\ntype = "demo_logs"\n' >"$VECTOR_CFG"
+chmod 600 "$VECTOR_CFG"
+printf 'BEACON_VECTOR_CONFIG=%s\n' "$VECTOR_CFG" >"$DEFAULTS"
+run_install BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_VECTOR_FORWARDER=0
+has_flag --no-vector-forwarder || fail "BEACON_VECTOR_FORWARDER=0 did not pass --no-vector-forwarder"
+has_flag --vector-config && fail "BEACON_VECTOR_FORWARDER=0 still passed --vector-config"
+grep -q "BEACON_VECTOR_FORWARDER is off" "$TMP_DIR/out" || fail "BEACON_VECTOR_FORWARDER=0 with config: no warning"
+rm -f "$DEFAULTS" "$VECTOR_CFG" "$BAD_EXT"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2
   exit 1

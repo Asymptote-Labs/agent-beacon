@@ -127,6 +127,7 @@ func refreshOwnRuntimes(cfg endpointconfig.Config, notes io.Writer) userRuntimes
 	name, _ := currentAccountName()
 	result := applyAutoUserConfig(notes, cfg.LogPath, nativeConfigOptions{
 		GRPCPort:            cfg.Collector.GRPCPort,
+		HTTPPort:            cfg.Collector.HTTPPort,
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
 	}, userConfigRun{Selection: cfg.UserHooksSelection(), OnlyMissing: true})
 	return refreshedUser(name, result)
@@ -146,6 +147,7 @@ func refreshConsoleUsersRuntimes(cfg endpointconfig.Config, notes io.Writer) ([]
 		}
 		result, err := runAutoUserConfig(info, cfg.LogPath, nativeConfigOptions{
 			GRPCPort:            cfg.Collector.GRPCPort,
+			HTTPPort:            cfg.Collector.HTTPPort,
 			CaptureModelContext: cfg.ClaudeCaptureModelContext,
 		}, userConfigRun{Selection: cfg.UserHooksSelection(), OnlyMissing: true})
 		user := refreshedUser(info.Username, result)
@@ -287,6 +289,7 @@ func userRuntimesRefreshCheck(userMode bool) (diagnostics.Check, bool) {
 		return diagnostics.Check{}, false
 	}
 	var failed []string
+	notRunnable := false
 	for _, user := range record.Users {
 		for _, failure := range user.Failures {
 			who := user.User
@@ -294,13 +297,16 @@ func userRuntimesRefreshCheck(userMode bool) (diagnostics.Check, bool) {
 				who = "this account"
 			}
 			failed = append(failed, who+": "+failure)
+			// The shell's status for a program the account may not run: the CLI or a directory on
+			// the way to it is closed to them, which running the setup again does not change.
+			notRunnable = notRunnable || strings.Contains(failure, "exit status 126")
 		}
 	}
 	action := diagnostics.ElevatedCommand("beacon endpoint user-config repair-installed --system")
 	if userMode {
 		action = "beacon endpoint repair"
 	}
-	return diagnostics.Check{
+	check := diagnostics.Check{
 		Name:     name,
 		Status:   diagnostics.StatusWarn,
 		Severity: diagnostics.SeverityMedium,
@@ -308,5 +314,11 @@ func userRuntimesRefreshCheck(userMode bool) (diagnostics.Check, bool) {
 			record.RanAt.Local().Format(time.RFC3339), strings.Join(failed, "; ")),
 		Evidence: "user_runtimes_refresh_failed",
 		Action:   action,
-	}, true
+	}
+	if notRunnable && !userMode {
+		check.Evidence = "user_runtimes_refresh_not_runnable"
+		check.Message += "; exit status 126 means the person cannot run the program the setup runs as them, and the cli_access and per_person_access checks name what is in the way"
+		check.Action = "make that program runnable by every account (as cli_access and per_person_access say), then " + action
+	}
+	return check, true
 }

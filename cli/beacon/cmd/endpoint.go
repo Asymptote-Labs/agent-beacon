@@ -71,6 +71,8 @@ var endpointOpts struct {
 	hookLevel                 string
 	hooksOnlyLog              string
 	codexHooks                string
+	runtimeTelemetry          string
+	cliAccess                 string
 	userHooks                 string
 	logAccess                 string
 	logReaders                []string
@@ -99,6 +101,9 @@ var endpointOpts struct {
 	otlpForwardSkipVerify     bool
 	otlpForwardCAFile         string
 	noOTLPForward             bool
+	vectorConfig              string
+	vectorBin                 string
+	noVectorForwarder         bool
 	dashboardAddr             string
 	dashboardOpen             bool
 	includeEventSummaries     bool
@@ -402,6 +407,7 @@ func init() {
 	endpointCmd.AddCommand(endpointOnboardingCmd)
 	endpointCmd.AddCommand(endpointTracesCmd)
 	endpointCmd.AddCommand(newEndpointProxyCommand())
+	endpointCmd.AddCommand(newEndpointVectorCommand())
 	for _, c := range buildDestinationCommands() {
 		endpointCmd.AddCommand(c)
 	}
@@ -480,10 +486,13 @@ func init() {
 	endpointInstallCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointInstallCmd)
 	registerCodexHooksFlag(endpointInstallCmd)
+	registerRuntimeTelemetryFlag(endpointInstallCmd)
+	registerCLIAccessFlag(endpointInstallCmd)
 	registerUserHooksFlag(endpointInstallCmd)
 	registerSplunkFlags(endpointInstallCmd)
 	registerFalconFlags(endpointInstallCmd)
 	registerOTLPForwardFlags(endpointInstallCmd)
+	registerVectorForwarderFlags(endpointInstallCmd)
 	registerSessionSyncFlags(endpointInstallCmd)
 	endpointRepairCmd.Flags().StringVar(&endpointOpts.harnesses, "harness", endpointHarnessAuto, "Harnesses to configure: auto (detected runtimes), all, or a comma-separated list")
 	endpointRepairCmd.Flags().IntVar(&endpointOpts.grpcPort, "otlp-grpc-port", endpointconfig.DefaultGRPCPort, "Local OTLP gRPC port")
@@ -503,10 +512,13 @@ func init() {
 	endpointRepairCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointRepairCmd)
 	registerCodexHooksFlag(endpointRepairCmd)
+	registerRuntimeTelemetryFlag(endpointRepairCmd)
+	registerCLIAccessFlag(endpointRepairCmd)
 	registerUserHooksFlag(endpointRepairCmd)
 	registerSplunkFlags(endpointRepairCmd)
 	registerFalconFlags(endpointRepairCmd)
 	registerOTLPForwardFlags(endpointRepairCmd)
+	registerVectorForwarderFlags(endpointRepairCmd)
 	registerSessionSyncFlags(endpointRepairCmd)
 	endpointDashboardCmd.Flags().BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
 	endpointDashboardCmd.Flags().BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")
@@ -638,14 +650,16 @@ func init() {
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "", "User runtimes to set up: auto (each person's detected runtimes), all, off, or a comma-separated list; empty uses the endpoint's user_hooks setting (auto by default)")
 	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.logPath, "log-path", "", "Runtime JSONL log the hooks write to")
 	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
+	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.httpPort, "http-port", 4318, "Local collector OTLP HTTP port")
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
 	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.selection, "harness", endpointconfig.UserHooksAuto, "Runtimes to set up: auto (detected here), all, or a comma-separated list")
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.onlyMissing, "only-missing", false, "Leave alone what is already set up")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointUserConfigRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
 	endpointUserConfigRepairInstalledCmd.Flags().StringArrayVar(&endpointOpts.configAccounts, "account", nil, "Configure this account instead of the logged-in users (repeatable; Linux and macOS only), for an account with no login session")
-	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.harnesses, "harness", "claude,codex", "Comma-separated native runtime configs to write: claude, codex, gemini")
+	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.harnesses, "harness", "claude,codex", "Comma-separated native runtime configs to write: claude, codex, gemini, vscode")
 	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
+	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.httpPort, "http-port", 4318, "Local collector OTLP HTTP port")
 	endpointUserConfigApplyNativeCmd.Flags().BoolVar(&applyNativeOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned hook actions without changing files")

@@ -43,6 +43,12 @@ var duplicateGrokRun bool
 // devinRecordsThisHook.
 var duplicateDevinRun bool
 
+// duplicateCopilotRun is the Copilot CLI / VS Code counterpart: both runtimes load every *.json
+// file under ~/.copilot/hooks/, so installing hooks for both would record each event twice unless
+// the other runtime's hook file suppresses itself when the active runtime's own hook file handles
+// the event.
+var duplicateCopilotRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
@@ -51,6 +57,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 	cursorDraftRun = false
 	duplicateGrokRun = false
 	duplicateDevinRun = false
+	duplicateCopilotRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -64,12 +71,13 @@ func readStdinJSON() (map[string]interface{}, error) {
 			grokRecordsThisHook(hookCommand)
 		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
 			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
+		duplicateCopilotRun = isDuplicateCopilotRun(declaredPlatform, hookCommand, input)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun || duplicateCopilotRun)
 	compatSource := ""
 	if declaredPlatform == "claude" && platformFlag == devinCLIPlatform {
 		compatSource = declaredPlatform
@@ -129,6 +137,16 @@ func applyPayloadPlatformOverride(input map[string]interface{}) {
 	// relabel the kept reply onto devin-cli so the whole turn stays in one session.
 	if platformFlag == "devin-desktop" && relabelCascadeResponseToDevin() {
 		platformFlag = devinCLIPlatform
+		return
+	}
+	// GitHub Copilot CLI and VS Code Copilot both read ~/.copilot/hooks/*.json. Relabel when the
+	// runtime that invoked the hook is the other one so events stay attributed to the real runtime.
+	if platformFlag == "vscode" && runsUnderCopilotCLI() {
+		platformFlag = "copilot"
+		return
+	}
+	if platformFlag == "copilot" && runsUnderVSCodeHook() {
+		platformFlag = "vscode"
 		return
 	}
 	if platformFlag != "claude" {

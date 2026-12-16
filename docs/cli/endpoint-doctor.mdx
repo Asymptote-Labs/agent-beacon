@@ -32,6 +32,9 @@ Doctor verifies:
 - Whether a real user's agent runtime points at the collector (system mode only)
 - The system log's access mode, and in the restricted mode whether the collector is serving the ingest socket (`runtime_log_access`)
 - Whether the last scheduled refresh of each person's runtimes could set up every runtime it detected (`user_runtimes_refresh`)
+- Whether every account can reach what a system endpoint has them run: the program its per-person setup runs and the hooks Codex runs for every account (`per_person_access`)
+- Who may run the `beacon` CLI, and whether that is as the endpoint expects (`cli_access`)
+- Whether Claude Code's and Codex's telemetry is pinned as the endpoint asks (`managed_runtime_telemetry`)
 - Whether `BEACON_POLICY_PROVIDER` is still set, though the hooks no longer call a policy provider (`policy_provider_ignored`)
 
 The runtime log itself can be missing before the first event is written. In that case, doctor reports a warning instead of a hard failure.
@@ -174,6 +177,46 @@ Appears only when the scheduled inventory job's last run of [the per-user step](
 | Evidence | Status | Meaning |
 |----------|--------|---------|
 | `user_runtimes_refresh_failed` | warn (medium) | A detected runtime was not set up. On a system endpoint the action is `sudo beacon endpoint user-config repair-installed --system` (from an elevated shell on Windows); on a user-mode endpoint, `beacon endpoint repair` |
+| `user_runtimes_refresh_not_runnable` | warn (medium) | A person's setup failed with exit status 126: they cannot run the program the setup runs as them, which running it again does not change. Make it runnable by every account first, as [`cli_access`](#cli_access) and [`per_person_access`](#per_person_access) say, then run the setup again |
+
+### `per_person_access`
+
+System mode on macOS and Linux. A system endpoint has every account run a few things: the program its per-person setup runs as each person (the `beacon` CLI, or the [per-person helper](/cli/endpoint-install#restricted-cli-access) when the CLI is restricted), and, with [managed Codex hooks](/runtimes/codex-cli#managed-hooks), the hooks binary Codex runs and the hooks file it reads. A directory on the way that other accounts cannot search, often configuration management making `/etc/beacon` or `/opt/beacon` root's alone, stops all of them for every account but root.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `per_person_access_ok` | ok | Every account can reach all of them |
+| `per_person_access_blocked` | warn (high) | The message names each file and the directory or file in the way with its mode, and the action is the `chmod` that opens it. The program's own mode is reported by `cli_access` |
+| `per_person_access_unreadable` | unknown (low) | A file could not be checked; the message names it and why |
+| `permission_denied` | unknown (low) | The account running doctor could not see far enough to tell, for example into a directory open to every account but its own. Run it with `sudo` |
+
+Any account can run the check. A directory closed to other accounts is in their way whoever runs doctor, so it is reported as blocking. The program checked is the one the scheduled setup runs, the package's `beacon` CLI or its helper, whichever binary doctor itself was started from. Only the permission for every account counts: a group or ACL grant reaches only some accounts.
+
+### `cli_access`
+
+System mode on macOS and Linux. Who may run the `beacon` CLI: every account, as the packages install it, or administrators only with [restricted CLI access](/cli/endpoint-install#restricted-cli-access). Not reported for the default when every account can run the CLI.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `cli_access_restricted` | ok | The CLI runs only for administrators, and the per-person helper is in place and a copy of it |
+| `cli_access_open` | warn (medium) | `cli_access` is `restricted`, but every account can run the CLI. A package upgrade leaves it so until its postinstall finishes; repair restricts it again |
+| `cli_access_helper_missing` | warn (medium) | The per-person helper is missing, so each person's setup fails. Repair writes it |
+| `cli_access_helper_unusable` | warn (medium) | The helper is there, but not every account can run it, or an account other than root could replace it, so each person's setup falls back to the restricted CLI and fails. Repair opens it and its directory again |
+| `cli_access_helper_stale` | warn (medium) | The helper is not a copy of the CLI, so each person's setup runs another version of Beacon. Repair rewrites it. Only root can read the helper, so only doctor run with `sudo` compares it |
+| `permission_denied` | unknown (low) | The account running doctor could not look at the CLI or the helper, so it cannot say whether they are there. Run it with `sudo` |
+| `cli_not_runnable_by_people` | warn (medium) | `cli_access` is `shared`, but something else made the CLI unrunnable by other accounts, so each person's setup fails. Make it runnable again (`chmod 755`), or use `--cli-access restricted` |
+
+### `managed_runtime_telemetry`
+
+On a system endpoint with [pinned runtime telemetry](/cli/endpoint-install#pinned-runtime-telemetry), whether the administrator settings are as the endpoint writes them; on a user-mode endpoint, whether a system endpoint has pinned the runtimes to its own collector.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `managed_telemetry_current` | ok | The pinned runtimes send to this collector |
+| `managed_telemetry_missing` | warn (medium) | A file is missing or written for another port, so a person can send that telemetry elsewhere. Repair rewrites it |
+| `managed_telemetry_conflict` | warn (medium) | An administrator's own settings decide where that runtime's telemetry goes, and Beacon leaves them alone |
+| `managed_telemetry_unreadable` | unknown (low) | The administrator settings could not be read |
+| `managed_telemetry_pinned_by_system` | warn (medium) | User mode: Claude Code's or Codex's telemetry goes to the system endpoint's collector, so this endpoint receives none of it |
 
 ### `rules_store`
 

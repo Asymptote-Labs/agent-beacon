@@ -23,13 +23,14 @@
 # The documented install settings, the only keys read.
 BEACON_SETTINGS_KEYS='BEACON_ENDPOINT_HARNESSES BEACON_OTLP_GRPC_PORT BEACON_OTLP_HTTP_PORT
 BEACON_COLLECTOR BEACON_NO_START BEACON_LOG_ACCESS BEACON_LOG_READERS BEACON_DASHBOARD
-BEACON_CODEX_HOOKS BEACON_SESSION_SYNC BEACON_SPLUNK_HEC_ENDPOINT BEACON_SPLUNK_HEC_TOKEN BEACON_SPLUNK_INDEX
+BEACON_CODEX_HOOKS BEACON_RUNTIME_TELEMETRY BEACON_CLI_ACCESS BEACON_SESSION_SYNC BEACON_SPLUNK_HEC_ENDPOINT BEACON_SPLUNK_HEC_TOKEN BEACON_SPLUNK_INDEX
 BEACON_SPLUNK_SOURCE BEACON_SPLUNK_SOURCETYPE BEACON_SPLUNK_INSECURE_SKIP_VERIFY BEACON_SPLUNK_CA_FILE
 BEACON_FALCON_HEC_ENDPOINT BEACON_FALCON_HEC_TOKEN BEACON_FALCON_INDEX BEACON_FALCON_SOURCE
 BEACON_FALCON_SOURCETYPE BEACON_FALCON_INSECURE_SKIP_VERIFY BEACON_FALCON_CA_FILE
 BEACON_OTLP_FORWARD BEACON_OTLP_FORWARD_ENDPOINT BEACON_OTLP_FORWARD_PROTOCOL
 BEACON_OTLP_FORWARD_HARNESSES BEACON_OTLP_FORWARD_HEADERS_FILE BEACON_OTLP_FORWARD_INSECURE
-BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY BEACON_OTLP_FORWARD_CA_FILE'
+BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY BEACON_OTLP_FORWARD_CA_FILE
+BEACON_VECTOR_CONFIG BEACON_VECTOR_FORWARDER'
 
 # beacon_prefs_trusted FILE succeeds when FILE is owned by root and not group- or world-writable.
 beacon_prefs_trusted() {
@@ -95,6 +96,45 @@ beacon_headers_file_problem() {
   if [ -n "$_beacon_bad" ]; then
     printf 'not name=value at line %s' "$_beacon_bad"
   fi
+  return 0
+}
+
+# beacon_vector_config_problem FILE prints why `beacon endpoint install` would refuse FILE as its
+# --vector-config, or nothing when it would take it. The install script skips the custom Vector
+# forwarder with a warning instead of passing a file the CLI refuses, which would fail the package
+# install. The CLI checks again (sysacl.ReadTrustedFile, vectorforwarder.ReadSource); this is the
+# same rule: a regular file root owns, writable by no other account, ending in .toml, .yaml, .yml,
+# or .json.
+beacon_vector_config_problem() {
+  if [ ! -e "$1" ]; then
+    printf 'missing'
+    return 0
+  fi
+  if [ ! -f "$1" ]; then
+    printf 'not a regular file'
+    return 0
+  fi
+  _beacon_meta="$(stat -L -c '%u %a' "$1" 2>/dev/null || stat -L -f '%u %Lp' "$1" 2>/dev/null)" || {
+    printf 'unreadable'
+    return 0
+  }
+  if [ "${_beacon_meta%% *}" != "${BEACON_SETTINGS_OWNER:-0}" ]; then
+    printf 'not owned by root'
+    return 0
+  fi
+  case "${_beacon_meta##* }" in
+    *[2367]?|*[2367])
+      printf 'writable by other accounts (make it mode 0600 or 0644)'
+      return 0
+      ;;
+  esac
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    *.toml|*.yaml|*.yml|*.json) ;;
+    *)
+      printf 'not a .toml, .yaml, .yml, or .json file'
+      return 0
+      ;;
+  esac
   return 0
 }
 

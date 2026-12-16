@@ -160,13 +160,17 @@ var hookPlatformList = []hookPlatform{
 	{
 		name:             "copilot",
 		envelopeToolCall: true,
+		cwd:              workspaceCwd("COPILOT_PROJECT_DIR"),
 		tools:            toolclass.Copilot,
-		// The transcript filename's UUID is preferred over the VS Code sessionId.
+		preTool:          emitPreToolObserved,
+		// The transcript filename's UUID is preferred over the VS Code sessionId, except for
+		// Copilot CLI's own session-state/<uuid>/events.jsonl journal where the filename is
+		// literally "events.jsonl" and session_id carries the real session UUID.
 		sessionID: func(input map[string]interface{}) string {
-			if id := sessionIDFromTranscriptPath(resolveTranscriptPath(input, "copilot")); id != "" {
+			if id := sessionIDFromTranscriptPath(resolveTranscriptPath(input, "copilot")); id != "" && id != "events" {
 				return id
 			}
-			return getFirstID(input, "sessionId", "session_id")
+			return getFirstID(input, "session_id", "sessionId")
 		},
 		transcriptName:     "copilot",
 		transcriptMessages: extractMessagesFromCopilotTranscript,
