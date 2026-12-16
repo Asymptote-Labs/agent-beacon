@@ -171,6 +171,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if check, ok := userRuntimesRefreshCheck(status.RuntimeLog.EffectiveUserMode); ok {
 		checks = append(checks, check)
 	}
+	if check, ok := perPersonAccessCheck(status.RuntimeLog.EffectiveUserMode); ok {
+		checks = append(checks, check)
+	}
 	codexDetected := false
 	dshDetected := false
 	for _, h := range status.Harnesses {
