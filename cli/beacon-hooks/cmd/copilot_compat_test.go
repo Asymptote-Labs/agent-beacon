@@ -489,4 +489,61 @@ func TestCopilotCompatWindowsPowerShellDedup(t *testing.T) {
 			t.Fatalf("recorded harnesses = %v, want single [copilot_cli] (bash-only entry must not suppress on Windows)", got)
 		}
 	})
+
+	t.Run("windows mixed user vscode + project copilot does not suppress working project copilot hook", func(t *testing.T) {
+		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
+		copilotCompatRunsOnWindows = true
+		project := t.TempDir()
+		// User beacon.json uses endpointCommandPrefix (not executable in PowerShell).
+		writeRawHooks(t, vscodeUserFile, map[string]interface{}{
+			"type":    "command",
+			"command": "'" + binPath + "' --platform vscode --log '" + logPath + "' pre-tool",
+		})
+		// Project beacon-copilot.json uses PowerShell syntax and is the only run that executes.
+		projectHooksDir := filepath.Join(project, ".github", "hooks")
+		if err := os.MkdirAll(projectHooksDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeRawHooks(t, filepath.Join(projectHooksDir, "beacon-copilot.json"), map[string]interface{}{
+			"type":    "command",
+			"command": "& '" + binPath + "' --platform copilot --log '" + logPath + "' pre-tool",
+		})
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", projectHooksDir)
+		payload := makePreToolPayload(t, "win-mixed-cli", project)
+		runPreToolWithInput(t, "copilot", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+
+	t.Run("windows mixed user copilot + project vscode does not suppress working project vscode hook", func(t *testing.T) {
+		logPath, binPath, copilotUserFile, _ := setupCopilotCompatTest(t)
+		copilotCompatRunsOnWindows = true
+		project := t.TempDir()
+		writeRawHooks(t, copilotUserFile, map[string]interface{}{
+			"type":    "command",
+			"command": "& '" + binPath + "' --platform copilot --log '" + logPath + "' pre-tool",
+		})
+		projectHooksDir := filepath.Join(project, ".github", "hooks")
+		if err := os.MkdirAll(projectHooksDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeRawHooks(t, filepath.Join(projectHooksDir, "beacon.json"), map[string]interface{}{
+			"type":    "command",
+			"command": "'" + binPath + "' --platform vscode --log '" + logPath + "' pre-tool",
+		})
+
+		t.Setenv("VSCODE_PID", "9999")
+		payload := makePreToolPayload(t, "win-mixed-vs", project)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "vscode_copilot" {
+			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
+		}
+	})
 }

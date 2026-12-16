@@ -118,8 +118,10 @@ func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]in
 		}
 		// declaredPlatform == "copilot": suppress a project-level beacon-copilot.json run when
 		// user-level beacon.json is provably loaded in Copilot CLI's user hooks directory (and
-		// relabelled to copilot_cli) while user-level beacon-copilot.json is absent.
-		if !userCopilotRuns && userCopilotPath != "" {
+		// relabelled to copilot_cli) while user-level beacon-copilot.json is absent. Skip on
+		// Windows because hooks/vscode.go writes POSIX single-quoted commands that PowerShell does
+		// not execute, so user beacon.json cannot be assumed to record the event.
+		if !copilotCompatRunsOnWindows && !userCopilotRuns && userCopilotPath != "" {
 			if hookDir := strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")); hookDir != "" &&
 				filepath.Clean(hookDir) != filepath.Clean(filepath.Dir(userCopilotPath)) {
 				userVSCodeSibling := filepath.Join(filepath.Dir(userCopilotPath), "beacon.json")
@@ -158,8 +160,9 @@ func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]in
 	}
 	// declaredPlatform == "vscode": suppress a project-level beacon.json run when user-level
 	// beacon-copilot.json is provably loaded by VS Code (and relabelled to vscode_copilot via
-	// runsUnderVSCodeHook) while user-level beacon.json is absent.
-	return runsUnderVSCodeHook() && !userVSCodeRuns && userCopilotRuns
+	// runsUnderVSCodeHook) while user-level beacon.json is absent. Skip on Windows because the
+	// two installers target different Windows shells.
+	return !copilotCompatRunsOnWindows && runsUnderVSCodeHook() && !userVSCodeRuns && userCopilotRuns
 }
 
 // copilotInputWorkspaceDirs returns the deduplicated exact workspace/cwd directories explicitly
