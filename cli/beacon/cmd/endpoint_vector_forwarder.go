@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -26,10 +27,13 @@ func registerVectorForwarderFlags(cmd *cobra.Command) {
 }
 
 // vectorForwarderOptions builds the lifecycle options for --vector-config / --no-vector-forwarder
-// and validates conflicting or malformed inputs before install/repair touches disk.
+// and validates conflicting or malformed inputs before install/repair touches disk. Package
+// installs (BEACON_INSTALL_SOURCE=package) mark the option NonFatal so a rejected fleet config
+// warns and keeps any existing forwarder instead of failing the package upgrade.
 func vectorForwarderOptions() (*lifecycle.VectorForwarderOptions, error) {
 	cfgPath := strings.TrimSpace(endpointOpts.vectorConfig)
 	vecBin := strings.TrimSpace(endpointOpts.vectorBin)
+	nonFatal := strings.EqualFold(strings.TrimSpace(os.Getenv("BEACON_INSTALL_SOURCE")), "package")
 	if endpointOpts.noVectorForwarder {
 		if cfgPath != "" {
 			return nil, fmt.Errorf("--no-vector-forwarder cannot be combined with --vector-config")
@@ -37,7 +41,7 @@ func vectorForwarderOptions() (*lifecycle.VectorForwarderOptions, error) {
 		if vecBin != "" {
 			return nil, fmt.Errorf("--no-vector-forwarder cannot be combined with --vector-bin")
 		}
-		return &lifecycle.VectorForwarderOptions{Remove: true}, nil
+		return &lifecycle.VectorForwarderOptions{Remove: true, NonFatal: nonFatal}, nil
 	}
 	if cfgPath == "" {
 		if vecBin != "" {
@@ -45,12 +49,15 @@ func vectorForwarderOptions() (*lifecycle.VectorForwarderOptions, error) {
 		}
 		return nil, nil
 	}
-	if _, _, err := vectorforwarder.ReadSource(cfgPath); err != nil {
-		return nil, err
+	if !nonFatal {
+		if _, _, err := vectorforwarder.ReadSource(cfgPath); err != nil {
+			return nil, err
+		}
 	}
 	return &lifecycle.VectorForwarderOptions{
 		ConfigPath: cfgPath,
 		VectorBin:  vecBin,
+		NonFatal:   nonFatal,
 	}, nil
 }
 

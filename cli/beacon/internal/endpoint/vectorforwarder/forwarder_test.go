@@ -15,23 +15,33 @@ import (
 )
 
 type fakeService struct {
-	supported   bool
-	unitCurrent bool
-	running     bool
-	unitPath    string
-	writtenBin  string
-	writtenCfg  string
-	writeCalls  int
-	loadCalls   int
-	unloadCalls int
-	removeCalls int
-	loadErr     error
+	supported            bool
+	installed            bool
+	restoresRegistration bool
+	startsWhenStopped    bool
+	unitCurrent          bool
+	running              bool
+	unitPath             string
+	writtenBin           string
+	writtenCfg           string
+	writeCalls           int
+	loadCalls            int
+	restartCalls         int
+	unloadCalls          int
+	removeCalls          int
+	loadErr              error
+	restartErr           error
+	failNextLoad         bool
 }
 
-func (f *fakeService) Supported() bool           { return f.supported }
-func (f *fakeService) UnsupportedReason() string { return "no service manager" }
+func (f *fakeService) Supported() bool            { return f.supported }
+func (f *fakeService) UnsupportedReason() string  { return "no service manager" }
+func (f *fakeService) Installed() bool            { return f.installed || f.writeCalls > 0 }
+func (f *fakeService) RestoresRegistration() bool { return f.restoresRegistration }
+func (f *fakeService) StartsWhenStopped() bool    { return f.startsWhenStopped }
 func (f *fakeService) WriteUnit(bin, cfg string) (string, error) {
 	f.writeCalls++
+	f.installed = true
 	f.writtenBin = bin
 	f.writtenCfg = cfg
 	if f.unitPath == "" {
@@ -44,8 +54,20 @@ func (f *fakeService) UnitCurrent(bin, cfg string) (bool, error) {
 }
 func (f *fakeService) Load() error {
 	f.loadCalls++
+	if f.failNextLoad {
+		f.failNextLoad = false
+		return errors.New("service failed to start")
+	}
 	if f.loadErr != nil {
 		return f.loadErr
+	}
+	f.running = true
+	return nil
+}
+func (f *fakeService) Restart() error {
+	f.restartCalls++
+	if f.restartErr != nil {
+		return f.restartErr
 	}
 	f.running = true
 	return nil
@@ -55,11 +77,15 @@ func (f *fakeService) Unload() error {
 	f.running = false
 	return nil
 }
-func (f *fakeService) RemoveUnits() { f.removeCalls++ }
+func (f *fakeService) RemoveUnits() {
+	f.removeCalls++
+	f.installed = false
+	f.writeCalls = 0
+}
 func (f *fakeService) Status() service.Status {
 	return service.Status{
 		Label:   ForwarderSpec().SystemdUnit,
-		Loaded:  f.writeCalls > 0,
+		Loaded:  f.Installed(),
 		Running: f.running,
 	}
 }
@@ -318,5 +344,110 @@ func TestRemoveWithAndWithoutKeepStateAndStatus(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("forwarder dir survived full Remove: %v", err)
+	}
+}
+
+func TestInstallRestoresPreviousConfigAndServiceOnLoadFailure(t *testing.T) {
+	svc := &fakeService{supported: true}
+	dir := stubSeams(t, svc, nil)
+	tmp := t.TempDir()
+
+	bodyA := "sources:\n  in:\n    type: demo_logs\n"
+	srcA := writeSampleConfig(t, tmp, "config-a.yaml", bodyA)
+	if _, err := Install(InstallOptions{ConfigPath: srcA}); err != nil {
+		t.Fatalf("install A: %v", err)
+	}
+
+	// Config B has a different extension and passes validation, but Load fails.
+	// Config A, forwarder.json, unit, and running state must all be restored.
+	bodyB := "[sources.in]\ntype = \"demo_logs\"\n"
+	srcB := writeSampleConfig(t, tmp, "config-b.toml", bodyB)
+	svc.failNextLoad = true
+	_, err := Install(InstallOptions{ConfigPath: srcB})
+	if err == nil || !strings.Contains(err.Error(), "restored the previous") {
+		t.Fatalf("install B = %v, want rollback error", err)
+	}
+	gotA, err := os.ReadFile(filepath.Join(dir, "vector.yaml"))
+	if err != nil || string(gotA) != bodyA {
+		t.Fatalf("previous vector.yaml not restored: %q, err=%v", gotA, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "vector.toml")); !os.IsNotExist(err) {
+		t.Fatalf("failed vector.toml was left behind: %v", err)
+	}
+	settings, err := ReadSettings(false)
+	if err != nil || settings.ConfigFile != "vector.yaml" || settings.SourcePath != srcA {
+		t.Fatalf("previous settings not restored: %+v, err=%v", settings, err)
+	}
+	if svc.writtenCfg != filepath.Join(dir, "vector.yaml") || !svc.running {
+		t.Fatalf("previous unit/running state not restored: cfg=%q running=%t", svc.writtenCfg, svc.running)
+	}
+}
+
+func TestReconcileDoesNotStartOperatorStoppedForwarder(t *testing.T) {
+	svc := &fakeService{supported: true}
+	stubSeams(t, svc, nil)
+	src := writeSampleConfig(t, t.TempDir(), "custom.toml", "[sources.in]\ntype = \"demo_logs\"\n")
+	if _, err := Install(InstallOptions{ConfigPath: src}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	// Operator stops the service.
+	svc.running = false
+	svc.unitCurrent = true
+	prevLoads, prevRestarts := svc.loadCalls, svc.restartCalls
+
+	res, err := Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Unchanged || !res.Stopped || res.Restarted {
+		t.Fatalf("reconcile of stopped forwarder = %+v, err=%v", res, err)
+	}
+	if svc.loadCalls != prevLoads || svc.restartCalls != prevRestarts || svc.running {
+		t.Fatalf("reconcile started an operator-stopped forwarder: loads=%d/%d restarts=%d/%d running=%t",
+			svc.loadCalls, prevLoads, svc.restartCalls, prevRestarts, svc.running)
+	}
+
+	// A running forwarder with an unchanged unit uses Restart() rather than Load().
+	svc.running = true
+	res, err = Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Restarted || svc.restartCalls != prevRestarts+1 || svc.loadCalls != prevLoads {
+		t.Fatalf("reconcile of running forwarder = %+v, err=%v restarts=%d loads=%d", res, err, svc.restartCalls, svc.loadCalls)
+	}
+}
+
+func TestReconcileStartsStagedNoStartWindowsRestoredAndSupervisedForwarders(t *testing.T) {
+	// 1. Staged with --no-start (e.g. macOS .pkg postinstall): follow-up Reconcile starts it once.
+	svc := &fakeService{supported: true}
+	stubSeams(t, svc, nil)
+	src := writeSampleConfig(t, t.TempDir(), "custom.toml", "[sources.in]\ntype = \"demo_logs\"\n")
+	if _, err := Install(InstallOptions{ConfigPath: src, NoStart: true}); err != nil {
+		t.Fatalf("Install(--no-start): %v", err)
+	}
+	svc.unitCurrent = true
+	res, err := Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Restarted || !svc.running {
+		t.Fatalf("reconcile after --no-start = %+v, err=%v running=%t", res, err, svc.running)
+	}
+	// Now if the operator stops it, the start-pending marker is gone so Reconcile leaves it stopped.
+	svc.running = false
+	res, err = Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Stopped || svc.running {
+		t.Fatalf("reconcile after stop = %+v, err=%v running=%t", res, err, svc.running)
+	}
+
+	// 2. Windows MSI upgrade removed the service (installed=false, RestoresRegistration=true).
+	svc.RemoveUnits()
+	svc.restoresRegistration = true
+	res, err = Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Restarted || !svc.running || !svc.Installed() {
+		t.Fatalf("MSI restore reconcile = %+v, err=%v running=%t installed=%t", res, err, svc.running, svc.Installed())
+	}
+
+	// 3. Windows user-mode supervised forwarder (StartsWhenStopped=true).
+	svc.restoresRegistration = false
+	svc.startsWhenStopped = true
+	svc.running = false
+	svc.unitCurrent = true
+	res, err = Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Restarted || !svc.running {
+		t.Fatalf("supervised reconcile = %+v, err=%v running=%t", res, err, svc.running)
 	}
 }

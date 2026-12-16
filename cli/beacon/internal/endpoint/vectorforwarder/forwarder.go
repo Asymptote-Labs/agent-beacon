@@ -22,8 +22,9 @@ import (
 // a template.
 
 const (
-	settingsFileName = "forwarder.json"
-	settingsVersion  = 1
+	settingsFileName   = "forwarder.json"
+	startPendingMarker = "start-pending"
+	settingsVersion    = 1
 
 	// maxConfigBytes bounds a custom Vector config file read into memory during install.
 	maxConfigBytes = 1 << 20
@@ -100,6 +101,7 @@ type ReconcileOptions struct {
 type ReconcileResult struct {
 	Skipped    string `json:"skipped,omitempty"`
 	Unchanged  bool   `json:"unchanged,omitempty"`
+	Stopped    bool   `json:"stopped,omitempty"`
 	Restarted  bool   `json:"restarted,omitempty"`
 	NotStarted bool   `json:"not_started,omitempty"`
 	Warning    string `json:"warning,omitempty"`
@@ -114,6 +116,8 @@ func (r ReconcileResult) Message() string {
 		return "Custom Vector forwarder: " + r.Warning
 	case r.NotStarted:
 		return "Custom Vector forwarder: registered, not started"
+	case r.Unchanged && r.Stopped:
+		return "Custom Vector forwarder: stopped, unchanged"
 	case r.Unchanged:
 		return "Custom Vector forwarder: running, unchanged"
 	default:
@@ -133,9 +137,13 @@ type Status struct {
 type forwarderService interface {
 	Supported() bool
 	UnsupportedReason() string
+	Installed() bool
+	RestoresRegistration() bool
+	StartsWhenStopped() bool
 	WriteUnit(vectorBin, configPath string) (string, error)
 	UnitCurrent(vectorBin, configPath string) (bool, error)
 	Load() error
+	Restart() error
 	Unload() error
 	RemoveUnits()
 	Status() service.Status
@@ -224,8 +232,9 @@ func Preflight(o InstallOptions) error {
 }
 
 // Install validates and installs a custom Vector config and registers (and optionally starts) its
-// service. Nothing live changes until Vector has validated the config, so a rejected install leaves
-// an existing working forwarder untouched.
+// service. Nothing live changes until Vector has validated the config, and if writing the unit or
+// starting the new service fails, any previously working custom forwarder config, settings, unit
+// and running state are restored.
 func Install(o InstallOptions) (InstallResult, error) {
 	ext, data, err := ReadSource(o.ConfigPath)
 	if err != nil {
@@ -259,17 +268,60 @@ func Install(o InstallOptions) (InstallResult, error) {
 		return InstallResult{}, err
 	}
 
+	// Snapshot any existing working installation so a WriteUnit or Load failure can restore it
+	// instead of leaving a stopped forwarder with its previous config lost.
+	settingsPath := filepath.Join(dir, settingsFileName)
+	startMarkerPath := filepath.Join(dir, startPendingMarker)
+	prevSettings, prevSettingsErr := ReadSettings(o.UserMode)
+	var prevSettingsBytes []byte
+	var prevConfigPath string
+	var prevConfigBytes []byte
+	var prevVectorBin string
+	prevExists := false
+	prevRunning := false
+	if prevSettingsErr == nil {
+		prevConfigPath = filepath.Join(dir, prevSettings.ConfigFile)
+		if sb, err := os.ReadFile(settingsPath); err == nil {
+			if cb, err := os.ReadFile(prevConfigPath); err == nil {
+				prevSettingsBytes = sb
+				prevConfigBytes = cb
+				prevExists = true
+				prevRunning = manager.Status().Running
+				if prevVec, err := findVector(prevSettings.VectorBin); err == nil {
+					prevVectorBin = prevVec.Path
+				} else {
+					prevVectorBin = vector.Path
+				}
+			}
+		}
+	}
+
 	configFile := "vector" + ext
 	configPath := filepath.Join(dir, configFile)
+	rollback := func() {
+		if prevExists {
+			_ = writePrivateFile(o.UserMode, prevConfigPath, prevConfigBytes)
+			_ = writePrivateFile(o.UserMode, settingsPath, prevSettingsBytes)
+			if configPath != prevConfigPath {
+				_ = os.Remove(configPath)
+			}
+			if prevVectorBin != "" {
+				_, _ = manager.WriteUnit(prevVectorBin, prevConfigPath)
+			}
+			if prevRunning {
+				_ = manager.Load()
+			}
+			return
+		}
+		_ = manager.Unload()
+		manager.RemoveUnits()
+		_ = os.Remove(configPath)
+		_ = os.Remove(settingsPath)
+		_ = os.Remove(startMarkerPath)
+	}
+
 	if err := writePrivateFile(o.UserMode, configPath, data); err != nil {
 		return InstallResult{}, fmt.Errorf("write %s: %w", configPath, err)
-	}
-	// If a previous install used a different extension (e.g. .yaml -> .toml), clean up the old copy.
-	for _, otherExt := range validConfigExtensions {
-		if otherExt == ext {
-			continue
-		}
-		_ = os.Remove(filepath.Join(dir, "vector"+otherExt))
 	}
 
 	sourcePath := absPath(strings.TrimSpace(o.ConfigPath))
@@ -282,18 +334,24 @@ func Install(o InstallOptions) (InstallResult, error) {
 	}
 	settingsJSON, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
+		rollback()
 		return InstallResult{}, err
 	}
-	settingsPath := filepath.Join(dir, settingsFileName)
 	if err := writePrivateFile(o.UserMode, settingsPath, append(settingsJSON, '\n')); err != nil {
+		rollback()
 		return InstallResult{}, fmt.Errorf("write %s: %w", settingsPath, err)
 	}
 
 	unit, err := manager.WriteUnit(vector.Path, configPath)
 	if err != nil {
+		rollback()
 		return InstallResult{}, err
 	}
 	if o.NoStart {
+		// Record that this newly staged install is waiting to be started by a follow-up reconcile
+		// (such as macOS .pkg postinstall), distinct from an operator-stopped service.
+		_ = writePrivateFile(o.UserMode, startMarkerPath, []byte("1\n"))
+		removeOtherConfigFiles(dir, ext)
 		return InstallResult{
 			Dir:        dir,
 			Config:     configPath,
@@ -304,9 +362,14 @@ func Install(o InstallOptions) (InstallResult, error) {
 		}, nil
 	}
 	if err := manager.Load(); err != nil {
-		_ = manager.Unload()
+		rollback()
+		if prevExists {
+			return InstallResult{}, fmt.Errorf("%w; restored the previous custom Vector forwarder configuration", err)
+		}
 		return InstallResult{}, fmt.Errorf("%w; the custom Vector forwarder service was removed", err)
 	}
+	_ = os.Remove(startMarkerPath)
+	removeOtherConfigFiles(dir, ext)
 	return InstallResult{
 		Dir:     dir,
 		Config:  configPath,
@@ -316,9 +379,22 @@ func Install(o InstallOptions) (InstallResult, error) {
 	}, nil
 }
 
+func removeOtherConfigFiles(dir, keepExt string) {
+	for _, otherExt := range validConfigExtensions {
+		if otherExt == keepExt {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, "vector"+otherExt))
+	}
+}
+
 // Reconcile keeps an installed custom Vector forwarder's service unit and running process up to
-// date across repairs and package upgrades. It never overwrites the custom config file. If Vector
-// rejects the stored config, it warns and leaves the existing service intact.
+// date across repairs and package upgrades. It never overwrites the custom config file, and it
+// never starts a forwarder that an operator stopped: with Restart it restarts only a running
+// forwarder, starting a stopped one only when it was staged with --no-start (start-pending),
+// when StartsWhenStopped applies (Windows user-mode supervised), or when RestoresRegistration
+// applies (Windows MSI upgrade recreating the removed service). If Vector rejects the stored
+// config, it warns and leaves the existing service intact.
 func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	settings, err := ReadSettings(opts.UserMode)
 	if errors.Is(err, ErrNotInstalled) {
@@ -330,6 +406,10 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	manager := newForwarderService(opts.UserMode)
 	if !manager.Supported() {
 		return ReconcileResult{Skipped: manager.UnsupportedReason()}, nil
+	}
+	installed := manager.Installed()
+	if !installed && !manager.RestoresRegistration() {
+		return ReconcileResult{Skipped: "forwarder service is not installed"}, nil
 	}
 	vector, err := findVector(settings.VectorBin)
 	if err != nil {
@@ -343,11 +423,36 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	if _, err := os.Stat(configPath); err != nil {
 		return ReconcileResult{Warning: fmt.Sprintf("stored config %s is missing: %v", configPath, err)}, err
 	}
+	startMarkerPath := filepath.Join(dir, startPendingMarker)
+	_, markerErr := os.Stat(startMarkerPath)
+	startPending := markerErr == nil
+
 	var rejected string
 	if err := validateVector(vector.Path, configPath); err != nil {
 		rejected = "Vector rejected the stored custom config: " + err.Error()
 	}
-	unitCurrent, _ := manager.UnitCurrent(vector.Path, configPath)
+	unitCurrent := false
+	if installed {
+		unitCurrent, _ = manager.UnitCurrent(vector.Path, configPath)
+	}
+	if !installed {
+		// Windows MSI upgrade removed the service so vector.exe could be replaced; register it
+		// again only if the new Vector accepts the stored config.
+		if rejected != "" {
+			return ReconcileResult{Warning: rejected}, nil
+		}
+		if _, err := manager.WriteUnit(vector.Path, configPath); err != nil {
+			return ReconcileResult{Warning: err.Error()}, err
+		}
+		if opts.NoStart {
+			return ReconcileResult{NotStarted: true}, nil
+		}
+		if err := manager.Load(); err != nil {
+			return ReconcileResult{Warning: err.Error()}, err
+		}
+		_ = os.Remove(startMarkerPath)
+		return ReconcileResult{Restarted: true}, nil
+	}
 	if !unitCurrent {
 		if _, err := manager.WriteUnit(vector.Path, configPath); err != nil {
 			return ReconcileResult{Warning: err.Error()}, err
@@ -359,11 +464,32 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	if rejected != "" {
 		return ReconcileResult{Warning: rejected}, nil
 	}
-	if !opts.Restart && unitCurrent && manager.Status().Running {
+	running := manager.Status().Running
+	if !running {
+		// Never start a forwarder an operator stopped. Only start if it was freshly staged with
+		// --no-start (e.g. macOS .pkg postinstall) or on a platform where stopped means ended by
+		// sign-out/crash (Windows user-mode supervised).
+		if !startPending && !(opts.Restart && manager.StartsWhenStopped()) {
+			return ReconcileResult{Unchanged: true, Stopped: true}, nil
+		}
+		if err := manager.Load(); err != nil {
+			return ReconcileResult{Warning: err.Error()}, err
+		}
+		_ = os.Remove(startMarkerPath)
+		return ReconcileResult{Restarted: true}, nil
+	}
+	if !opts.Restart && unitCurrent && !startPending {
 		return ReconcileResult{Unchanged: true}, nil
 	}
-	if err := manager.Load(); err != nil {
-		return ReconcileResult{Warning: err.Error()}, err
+	if unitCurrent && !startPending {
+		if err := manager.Restart(); err != nil {
+			return ReconcileResult{Warning: err.Error()}, err
+		}
+	} else {
+		if err := manager.Load(); err != nil {
+			return ReconcileResult{Warning: err.Error()}, err
+		}
+		_ = os.Remove(startMarkerPath)
 	}
 	return ReconcileResult{Restarted: true}, nil
 }

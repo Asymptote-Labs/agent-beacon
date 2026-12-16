@@ -135,3 +135,71 @@ func TestInstallPreflightsInstallsReconcilesAndRemovesCustomVectorForwarder(t *t
 		t.Fatalf("Uninstall(--keep-config) did not preserve vector forwarder state: called=%t keep=%t", removeCalled, removedKeepState)
 	}
 }
+
+func TestInstallNonFatalPackageVectorConfigAndPostCommitLoadFailure(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	collector := fakeCollectorForVectorTest(t)
+
+	oldPre, oldInst, oldRec := preflightVectorForwarder, installVectorForwarder, reconcileVectorForwarder
+	t.Cleanup(func() {
+		preflightVectorForwarder = oldPre
+		installVectorForwarder = oldInst
+		reconcileVectorForwarder = oldRec
+	})
+
+	// 1. Package install/upgrade (NonFatal=true) whose BEACON_VECTOR_CONFIG fails preflight:
+	//    must NOT fail Install; instead warns and reconciles any existing stored forwarder.
+	preflightVectorForwarder = func(vectorforwarder.InstallOptions) error {
+		return errors.New("vector validate failed")
+	}
+	installCalled := false
+	installVectorForwarder = func(vectorforwarder.InstallOptions) (vectorforwarder.InstallResult, error) {
+		installCalled = true
+		return vectorforwarder.InstallResult{}, nil
+	}
+	reconcileCalled := false
+	reconcileVectorForwarder = func(bool, bool) (vectorforwarder.ReconcileResult, error) {
+		reconcileCalled = true
+		return vectorforwarder.ReconcileResult{Unchanged: true}, nil
+	}
+	res, err := Install(InstallOptions{
+		UserMode:      true,
+		Harnesses:     []string{},
+		CollectorPath: collector,
+		StartService:  false,
+		ServiceKind:   service.KindSupervised,
+		VectorForwarder: &VectorForwarderOptions{
+			ConfigPath: "/etc/beacon/bad.toml",
+			NonFatal:   true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NonFatal package install should not fail on rejected Vector config: %v", err)
+	}
+	if installCalled || !reconcileCalled || res.VectorForwarder == nil || res.VectorForwarder.Warning == "" {
+		t.Fatalf("NonFatal fallback state: install=%t reconcile=%t vf=%+v", installCalled, reconcileCalled, res.VectorForwarder)
+	}
+
+	// 2. Post-commit installVectorForwarder failure (e.g. manager.Load() fails after preflight):
+	//    must NOT abort Install with an empty result; returns completed InstallResult with Warning.
+	preflightVectorForwarder = func(vectorforwarder.InstallOptions) error { return nil }
+	installVectorForwarder = func(vectorforwarder.InstallOptions) (vectorforwarder.InstallResult, error) {
+		return vectorforwarder.InstallResult{}, errors.New("systemctl restart failed")
+	}
+	res, err = Install(InstallOptions{
+		UserMode:      true,
+		Harnesses:     []string{},
+		CollectorPath: collector,
+		StartService:  false,
+		ServiceKind:   service.KindSupervised,
+		VectorForwarder: &VectorForwarderOptions{
+			ConfigPath: "/etc/beacon/custom.toml",
+		},
+	})
+	if err != nil {
+		t.Fatalf("post-commit installVectorForwarder failure should record warning, not fail Install: %v", err)
+	}
+	if res.ManifestPath == "" || res.VectorForwarder == nil || res.VectorForwarder.Warning == "" {
+		t.Fatalf("expected completed InstallResult with warning, got manifest=%q vf=%+v", res.ManifestPath, res.VectorForwarder)
+	}
+}

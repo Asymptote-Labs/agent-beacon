@@ -76,6 +76,16 @@ func TestVectorForwarderOptionsValidation(t *testing.T) {
 	if installOpts.VectorForwarder != got {
 		t.Fatalf("endpointInstallOptions did not carry VectorForwarder")
 	}
+
+	// Package installs (BEACON_INSTALL_SOURCE=package) mark NonFatal=true and defer unreadable/missing
+	// source errors to lifecycle.Install so an upgrade warns rather than failing dpkg/rpm/MSI.
+	t.Setenv("BEACON_INSTALL_SOURCE", "package")
+	endpointOpts.vectorConfig = filepath.Join(t.TempDir(), "missing.toml")
+	endpointOpts.vectorBin = ""
+	pkgOpts, err := vectorForwarderOptions()
+	if err != nil || pkgOpts == nil || !pkgOpts.NonFatal {
+		t.Fatalf("package install vectorForwarderOptions = %+v, %v; want NonFatal=true, nil", pkgOpts, err)
+	}
 }
 
 func TestVectorForwarderReconcileCommand(t *testing.T) {

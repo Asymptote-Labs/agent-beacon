@@ -461,6 +461,11 @@ type VectorForwarderOptions struct {
 	ConfigPath string
 	VectorBin  string
 	Remove     bool
+	// NonFatal is set for package installs/upgrades (BEACON_INSTALL_SOURCE=package) so a
+	// fleet-configured BEACON_VECTOR_CONFIG that Vector rejects warns and keeps any already-stored
+	// forwarder running instead of failing dpkg/rpm postinstall or rolling back the Windows MSI.
+	// Explicit operator CLI invocations keep NonFatal=false so bad configs fail fast in preflight.
+	NonFatal bool
 }
 
 type UninstallOptions struct {
@@ -796,6 +801,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	if err != nil {
 		return InstallResult{}, err
 	}
+	var vectorPreflightErr error
 	if opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" {
 		if err := preflightVectorForwarder(vectorforwarder.InstallOptions{
 			UserMode:   cfg.UserMode,
@@ -803,7 +809,10 @@ func Install(opts InstallOptions) (InstallResult, error) {
 			VectorBin:  opts.VectorForwarder.VectorBin,
 			NoStart:    !opts.StartService,
 		}); err != nil {
-			return InstallResult{}, err
+			if !opts.VectorForwarder.NonFatal {
+				return InstallResult{}, err
+			}
+			vectorPreflightErr = err
 		}
 	}
 
@@ -1042,15 +1051,36 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		}
 		sentinelForwarder = &reconciled
 	}
+	// Custom Vector forwarder runs after the endpoint install has committed, like the Beacon Cloud
+	// and Sentinel forwarders above, so a late service-manager error never aborts an already
+	// completed install, skips beacon-netd/rules-store reconcile, or makes Repair restore a stale
+	// config snapshot.
 	var vectorForwarderInstall *vectorforwarder.InstallResult
 	var vectorForwarderRemoved bool
 	var vectorForwarder *vectorforwarder.ReconcileResult
 	switch {
 	case opts.VectorForwarder != nil && opts.VectorForwarder.Remove:
 		if err := removeVectorForwarder(cfg.UserMode, false); err != nil {
-			return InstallResult{}, fmt.Errorf("remove custom Vector forwarder: %w", err)
+			vectorForwarder = &vectorforwarder.ReconcileResult{
+				Warning: fmt.Sprintf("could not remove custom Vector forwarder: %v", err),
+			}
+		} else {
+			vectorForwarderRemoved = true
 		}
-		vectorForwarderRemoved = true
+	case opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" && vectorPreflightErr != nil:
+		// Package install/upgrade whose BEACON_VECTOR_CONFIG failed validation: keep and reconcile
+		// any already-stored custom forwarder rather than breaking the package install or upgrade.
+		reconciled, recErr := reconcileVectorForwarder(cfg.UserMode, opts.StartService)
+		warn := fmt.Sprintf("kept existing custom Vector forwarder because %s was rejected: %v", opts.VectorForwarder.ConfigPath, vectorPreflightErr)
+		if recErr != nil && reconciled.Warning == "" {
+			reconciled.Warning = recErr.Error()
+		}
+		if reconciled.Warning != "" {
+			warn += "; " + reconciled.Warning
+		}
+		reconciled.Skipped = ""
+		reconciled.Warning = warn
+		vectorForwarder = &reconciled
 	case opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "":
 		installed, err := installVectorForwarder(vectorforwarder.InstallOptions{
 			UserMode:   cfg.UserMode,
@@ -1059,9 +1089,10 @@ func Install(opts InstallOptions) (InstallResult, error) {
 			NoStart:    !opts.StartService,
 		})
 		if err != nil {
-			return InstallResult{}, err
+			vectorForwarder = &vectorforwarder.ReconcileResult{Warning: err.Error()}
+		} else {
+			vectorForwarderInstall = &installed
 		}
-		vectorForwarderInstall = &installed
 	default:
 		reconciled, err := reconcileVectorForwarder(cfg.UserMode, opts.StartService)
 		if err != nil && reconciled.Warning == "" {
@@ -1344,7 +1375,7 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 	if err := checkSystemProgram(opts.UserMode, DefaultInventoryJobProgram(opts.UserMode)); err != nil {
 		return InstallResult{}, err
 	}
-	if opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" {
+	if opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" && !opts.VectorForwarder.NonFatal {
 		if err := preflightVectorForwarder(vectorforwarder.InstallOptions{
 			UserMode:   opts.UserMode,
 			ConfigPath: opts.VectorForwarder.ConfigPath,
