@@ -71,6 +71,7 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | `--dashboard <mode>` | `enabled` (the default) or `disabled`: whether any account on this machine may run the [local dashboard](/cli/dashboard). See [Local dashboard](#local-dashboard). Omitted, an install keeps the recorded setting. System installs only |
 | `--user-hooks <selection>` | Which agent runtimes a system install sets up in each signed-in person's own config, in the step a package install runs as each of them: `auto` (the default) sets up the runtimes found in that person's home and on their `PATH`; `off` sets up nobody, and takes out Codex's managed hooks, which record every account's Codex sessions; `all` every runtime Beacon supports; or a comma-separated list. Detection runs as the person, never as root; a person with a Codex home counts as having Codex even when it is not on their `PATH`. A privileged install with `--harness auto` run from root's or SYSTEM's own home writes no per-user hooks there (Codex's managed hooks are still written unless the setting is `off`); run from a person's own profile, such as an elevated Windows shell, it sets up that person's detected runtimes. Omitted, an install keeps the recorded setting (`user_hooks` in `config.json`). Package installs set it from `BEACON_ENDPOINT_HARNESSES`, and leave the recorded setting alone when that is unset. The scheduled inventory job keeps the same runtimes set up afterwards; see [Keeping runtimes set up for each person](#keeping-runtimes-set-up-for-each-person). In user mode it names what that job keeps set up for you, and defaults to the install's `--harness` |
 | `--codex-hooks <mode>` | `managed` (the default) or `user`: where a system install writes Beacon's Codex CLI hooks, in Codex's system hooks file, which Codex runs for every account without asking each person to review them, or in each person's `~/.codex/hooks.json`. See [Codex CLI: managed hooks](/runtimes/codex-cli#managed-hooks). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_CODEX_HOOKS`. System installs only |
+| `--cli-access <mode>` | `shared` (the default) or `restricted`: whether every account may run a system install's `beacon` CLI, or administrators only, with the setup the install runs as each person done by a helper that runs nothing else. See [Restricted CLI access](#restricted-cli-access). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_CLI_ACCESS`. System installs only |
 | `--runtime-telemetry <mode>` | `user` (the default) or `managed`: whether a system install also pins Claude Code's and Codex's telemetry to its collector in each runtime's administrator settings, which a person's own settings do not override. See [Pinned runtime telemetry](#pinned-runtime-telemetry). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_RUNTIME_TELEMETRY`. System installs only |
 | `--no-backfill` | Skip the [session backfill](#session-backfill). `BEACON_BACKFILL=0` does the same |
 | `--connect` | After a successful install, attempt to connect this endpoint to Beacon Cloud ingest. User mode uses the signed-in CLI account; system mode opens browser approval. A connection failure does not roll back or fail the completed local install; verify with `beacon endpoint status --json` and retry with [`beacon endpoint connect`](/cli/endpoint-connect) |
@@ -417,6 +418,46 @@ settings: Claude Code current, Codex current` (`managed_telemetry` in `--json`),
 [`beacon endpoint doctor`](/cli/endpoint-doctor) warns (`managed_runtime_telemetry`) when a file is
 missing, written for another port, or replaced by an administrator's own settings. On Windows the
 setting is recorded and has no effect yet.
+
+## Restricted CLI access
+
+The packages install `/opt/beacon/bin/beacon` so every account can run it. An administrator who
+wants the CLI kept for administrators can opt in with `--cli-access restricted`
+(`BEACON_CLI_ACCESS=restricted` for the packages) on a macOS or Linux system install:
+
+- `/opt/beacon/bin/beacon` becomes root's alone (mode `0700`); administrators run it with `sudo`.
+- A system install still sets up each person's runtimes as that person, so the files in their home
+  stay theirs. Those steps run a copy of the CLI, `helper/beacon-user` in the system directory
+  (`/etc/beacon/endpoint` on Linux, `/Library/Application Support/Beacon/Endpoint` on macOS). It is
+  root's, every account can run it and none can read it, and it runs only those steps
+  (`endpoint user-config apply-auto` and `apply-native`, `endpoint hooks install` and `uninstall`,
+  `endpoint inventory resolve-packages`), refusing every other command, under any name a link gives
+  it. Every install, repair and package upgrade rewrites it from the CLI, so it takes as much disk as
+  the CLI does.
+- A package upgrade unpacks the new CLI runnable by every account, and its postinstall restricts it
+  again; until then the steps run as each person use the CLI itself.
+- People can no longer run `beacon` themselves: `beacon endpoint status`, `beacon share`,
+  `beacon handoff`, the [local dashboard](#local-dashboard), the `beacon git` hooks, the Claude Code
+  statusline, the local MCP server, and the Beacon Agent Skills that run `beacon` stop working for
+  them. Agent hooks keep recording, since they run `beacon-hooks`, not the CLI.
+
+<Warning>
+This is a policy control, not a security boundary. The CLI is a public release, so a person who
+gets another copy of it can run that. What keeps people from sending their agents' telemetry
+elsewhere is [pinned runtime telemetry](#pinned-runtime-telemetry).
+</Warning>
+
+`--cli-access shared`, the default, makes the CLI runnable by every account again and removes the
+helper; so does every system uninstall, while a repair keeps the setting. Beacon changes the CLI's
+mode only when it restricted it: a `chmod 700` from configuration management is left alone, but the
+setup run as each person cannot run `beacon` then, so install warns and doctor reports
+`cli_not_runnable_by_people`. Use `--cli-access restricted` instead of a `chmod`.
+
+On a system endpoint with the CLI restricted, `beacon endpoint status` prints
+`CLI access: restricted (...)` (`cli_access` in `--json`), and
+[`beacon endpoint doctor`](/cli/endpoint-doctor) warns (`cli_access`) when the CLI is runnable by
+every account again or the helper is missing or not a copy of the CLI. On Windows the setting is
+recorded and has no effect yet.
 
 ## Local dashboard
 

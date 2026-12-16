@@ -211,6 +211,15 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if check, ok := managedTelemetryCheck(status.ManagedTelemetry); ok {
 		checks = append(checks, check)
 	}
+	if st := status.CLIAccess; st != nil {
+		// Doctor also checks the helper is a copy of the CLI, which status does not read for.
+		if cfg, err := endpointconfig.Load(false); err == nil {
+			st = lifecycle.CLIAccessStatusFor(cfg)
+		}
+		if check, ok := cliAccessCheck(st); ok {
+			checks = append(checks, check)
+		}
+	}
 	if check, ok := policyProviderCheck(os.Getenv); ok {
 		checks = append(checks, check)
 	}

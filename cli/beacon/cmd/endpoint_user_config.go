@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
@@ -417,7 +418,7 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 }
 
 func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
-	bin, err := os.Executable()
+	bin, err := cliaccess.PerPersonProgram()
 	if err != nil {
 		return nativeConfigResult{}, err
 	}

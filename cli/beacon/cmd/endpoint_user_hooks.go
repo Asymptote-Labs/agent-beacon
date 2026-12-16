@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
@@ -507,7 +508,7 @@ func extendPathWithUserBins() func() {
 // on POSIX, so root never reads or writes their files itself, and as SYSTEM with their profile
 // swapped in on Windows, as the hook repair does there (runHookRepairInProfile).
 func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeConfigOptions, run userConfigRun) (autoUserConfigResult, error) {
-	bin, err := os.Executable()
+	bin, err := cliaccess.PerPersonProgram()
 	if err != nil {
 		return autoUserConfigResult{}, err
 	}

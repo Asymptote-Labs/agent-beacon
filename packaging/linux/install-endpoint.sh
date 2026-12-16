@@ -155,6 +155,11 @@ BEACON_CODEX_HOOKS="$(printf '%s' "$BEACON_CODEX_HOOKS" | tr -d '[:space:]')"
 # override. Empty keeps what the endpoint already has.
 BEACON_RUNTIME_TELEMETRY="${BEACON_RUNTIME_TELEMETRY:-}"
 BEACON_RUNTIME_TELEMETRY="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY" | tr -d '[:space:]')"
+# shared (the default) or restricted: whether every account may run the beacon CLI, or only root,
+# with the setup the install runs as each person done by a helper that runs nothing else. Empty
+# keeps what the endpoint already has.
+BEACON_CLI_ACCESS="${BEACON_CLI_ACCESS:-}"
+BEACON_CLI_ACCESS="$(printf '%s' "$BEACON_CLI_ACCESS" | tr -d '[:space:]')"
 
 # Install-setting booleans are case-insensitive, like BEACON_LOG_ACCESS above and the Windows
 # package's PowerShell comparisons.
@@ -206,6 +211,7 @@ fi
 [ -n "$BEACON_DASHBOARD" ] && set -- "$@" --dashboard "$BEACON_DASHBOARD"
 [ -n "$BEACON_CODEX_HOOKS" ] && set -- "$@" --codex-hooks "$BEACON_CODEX_HOOKS"
 [ -n "$BEACON_RUNTIME_TELEMETRY" ] && set -- "$@" --runtime-telemetry "$BEACON_RUNTIME_TELEMETRY"
+[ -n "$BEACON_CLI_ACCESS" ] && set -- "$@" --cli-access "$BEACON_CLI_ACCESS"
 if beacon_setting_is_true "$BEACON_SESSION_SYNC"; then
   set -- "$@" --session-sync
 elif beacon_setting_is_false "$BEACON_SESSION_SYNC"; then
