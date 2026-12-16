@@ -445,6 +445,7 @@
                 ]
               },
               "cli/memory",
+              "cli/context",
               "cli/skills",
               {
                 "group": "beacon rules",

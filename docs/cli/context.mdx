@@ -1,0 +1,18 @@
+---
+title: "beacon context"
+description: "Preview a brief of recent local agent work in a Git checkout."
+---
+
+`beacon context preview` prints a short brief from the local runtime log. It doesn't write to the log, send the brief to an agent, or enable a hook.
+
+```sh
+beacon context preview                          # checkout containing the current directory
+beacon context preview --project ~/src/app --since 2d
+beacon context preview --log-path /path/to/runtime.jsonl
+```
+
+The preview looks back seven days by default. It shows the most recent recorded local session in that checkout, the first prompt found in the window, the last command if its recorded exit status was nonzero, and whether the session included a denied approval. A later successful command or a command whose exit status is unknown won't be reported as a failure. A denied approval is reported as history, not as a request to run the denied action.
+
+A separate clone or nested Git checkout isn't part of the same scope. The preview doesn't fetch git notes or read remote sessions. Beacon redacts the prompt and command excerpts before shortening them, omits command output and approval reasons, and limits the brief to 1,200 bytes. If no matching local session was recorded, the preview prints nothing.
+
+Approved memory has its own opt-in [SessionStart setting](/cli/memory#add-memory-to-new-sessions). This preview doesn't read or change that setting.
