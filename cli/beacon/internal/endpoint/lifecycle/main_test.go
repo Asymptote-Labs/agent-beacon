@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
@@ -42,6 +43,8 @@ func TestMain(m *testing.M) {
 	// Claude Code's and Codex's administrator settings belong to the machine too: an install or
 	// status reads none and writes none unless a test points them at a directory of its own.
 	managedtelemetry.ReplaceDefaultPathsForTests(managedtelemetry.Paths{}, false)
+	// So is who may run the machine's own beacon CLI.
+	cliaccess.ReplaceDefaultPathsForTests(cliaccess.Paths{}, false)
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }
 	reconcileNetd = func(string, bool) (netd.ReconcileResult, error) { return netd.ReconcileResult{Skipped: true}, nil }
 	removeNetd = func() error { return nil }

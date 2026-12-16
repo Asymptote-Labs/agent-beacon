@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
@@ -70,6 +71,8 @@ func TestMain(m *testing.M) {
 	endpointhooks.ReplaceCodexManagedForTests("", "")
 	// Nor Claude Code's and Codex's administrator settings (managedtelemetry), which status reads.
 	managedtelemetry.ReplaceDefaultPathsForTests(managedtelemetry.Paths{}, false)
+	// Nor change who may run the machine's own beacon CLI, nor take its per-person helper.
+	cliaccess.ReplaceDefaultPathsForTests(cliaccess.Paths{}, false)
 	// Nor reach the machine's own accounts when it removes their copies of the Codex hooks.
 	localAccountNames = func() ([]string, error) { return nil, nil }
 	// Nor keep a system uninstall's pending hook removal in the machine's system directory.

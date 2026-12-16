@@ -368,6 +368,10 @@ $codexHooks = (Get-BeaconSetting 'BEACON_CODEX_HOOKS' '').Trim()
 # those on macOS and Linux; on Windows the setting is recorded and has no effect yet. The same
 # variable the Linux and macOS install scripts read.
 $runtimeTelemetry = (Get-BeaconSetting 'BEACON_RUNTIME_TELEMETRY' '').Trim()
+# shared (the default) or restricted: whether every account may run the beacon CLI, or only
+# administrators. Beacon applies it on macOS and Linux; on Windows the setting is recorded and has no
+# effect yet. The same variable the Linux and macOS install scripts read.
+$cliAccess = (Get-BeaconSetting 'BEACON_CLI_ACCESS' '').Trim()
 
 # Auto-detected rather than required, so a manual invocation without BEACON_COLLECTOR still works.
 # DiscoverBinary would find this on its own -- it is passed explicitly so that a failure says which
@@ -402,6 +406,7 @@ if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-r
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
 if (-not [string]::IsNullOrWhiteSpace($codexHooks)) { $installArgs += @('--codex-hooks', $codexHooks) }
 if (-not [string]::IsNullOrWhiteSpace($runtimeTelemetry)) { $installArgs += @('--runtime-telemetry', $runtimeTelemetry) }
+if (-not [string]::IsNullOrWhiteSpace($cliAccess)) { $installArgs += @('--cli-access', $cliAccess) }
 if (-not $policyTokenRejected['Splunk']) {
     if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }
     if (-not [string]::IsNullOrWhiteSpace($splunkHecToken)) { $installArgs += @('--splunk-hec-token', $splunkHecToken) }

@@ -158,6 +158,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 	dashboardSwitch, _ := dashboardSwitchOption()
 	codexHooks, _ := codexHooksOption()
 	runtimeTelemetry, _ := runtimeTelemetryOption()
+	cliAccess, _ := cliAccessOption()
 	userHooks, _ := userHooksOption()
 	return lifecycle.InstallOptions{
 		UserMode:                  endpointUserMode(),
@@ -181,6 +182,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		Dashboard:                 dashboardSwitch,
 		CodexHooks:                codexHooks,
 		RuntimeTelemetry:          runtimeTelemetry,
+		CLIAccess:                 cliAccess,
 		UserHooks:                 userHooks,
 	}
 }
@@ -262,6 +264,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if _, err := runtimeTelemetryOption(); err != nil {
 		return err
 	}
+	if _, err := cliAccessOption(); err != nil {
+		return err
+	}
 	if _, err := userHooksOption(); err != nil {
 		return err
 	}
@@ -332,6 +337,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
 	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
+	reportCLIAccess(details, cmd.ErrOrStderr(), result.CLIAccess)
 	reconcileManagedTelemetry(details, cmd.ErrOrStderr())
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
@@ -519,6 +525,9 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	}
 	fmt.Fprintln(w, dashboardStatusLine(status))
 	if line := managedTelemetryStatusLine(status.ManagedTelemetry); line != "" {
+		fmt.Fprintln(w, line)
+	}
+	if line := cliAccessStatusLine(status.CLIAccess); line != "" {
 		fmt.Fprintln(w, line)
 	}
 	switch {
@@ -772,6 +781,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	if _, err := runtimeTelemetryOption(); err != nil {
 		return err
 	}
+	if _, err := cliAccessOption(); err != nil {
+		return err
+	}
 	if _, err := userHooksOption(); err != nil {
 		return err
 	}
@@ -795,6 +807,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
 	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
+	reportCLIAccess(os.Stdout, cmd.ErrOrStderr(), result.CLIAccess)
 	reconcileManagedTelemetry(os.Stdout, cmd.ErrOrStderr())
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)

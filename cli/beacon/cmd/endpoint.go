@@ -72,6 +72,7 @@ var endpointOpts struct {
 	hooksOnlyLog              string
 	codexHooks                string
 	runtimeTelemetry          string
+	cliAccess                 string
 	userHooks                 string
 	logAccess                 string
 	logReaders                []string
@@ -482,6 +483,7 @@ func init() {
 	registerDashboardSwitchFlag(endpointInstallCmd)
 	registerCodexHooksFlag(endpointInstallCmd)
 	registerRuntimeTelemetryFlag(endpointInstallCmd)
+	registerCLIAccessFlag(endpointInstallCmd)
 	registerUserHooksFlag(endpointInstallCmd)
 	registerSplunkFlags(endpointInstallCmd)
 	registerFalconFlags(endpointInstallCmd)
@@ -506,6 +508,7 @@ func init() {
 	registerDashboardSwitchFlag(endpointRepairCmd)
 	registerCodexHooksFlag(endpointRepairCmd)
 	registerRuntimeTelemetryFlag(endpointRepairCmd)
+	registerCLIAccessFlag(endpointRepairCmd)
 	registerUserHooksFlag(endpointRepairCmd)
 	registerSplunkFlags(endpointRepairCmd)
 	registerFalconFlags(endpointRepairCmd)

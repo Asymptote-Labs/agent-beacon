@@ -139,6 +139,11 @@ type Config struct {
 	// managed-settings.d, Codex's requirements.toml; see managedtelemetry), which a person's own
 	// settings do not override. Read it through RuntimeTelemetryMode.
 	RuntimeTelemetry string `json:"runtime_telemetry,omitempty"`
+	// CLIAccess is who may run a system endpoint's beacon CLI: "shared" (empty, the default), every
+	// account, as the package installs it; or "restricted", the administrator's opt-in, root only,
+	// with the per-person steps run through a helper that runs nothing else (see cliaccess). Read
+	// it through CLIAccessMode.
+	CLIAccess string `json:"cli_access,omitempty"`
 	// UserHooks is which agent runtimes a system endpoint sets up in each person's own config, in
 	// the per-user step a package install runs as every signed-in person: "auto" (empty, the
 	// default), the runtimes found in that person's home and on their PATH; "off", none; "all",
@@ -230,6 +235,32 @@ func (c Config) RuntimeTelemetryMode() string {
 		return RuntimeTelemetryManaged
 	}
 	return RuntimeTelemetryUser
+}
+
+const (
+	CLIAccessShared     = "shared"
+	CLIAccessRestricted = "restricted"
+)
+
+// ParseCLIAccess normalizes a --cli-access value. Empty stays empty, which install and repair read
+// as "keep the recorded setting".
+func ParseCLIAccess(value string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(value)); mode {
+	case "", CLIAccessShared, CLIAccessRestricted:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("--cli-access must be shared or restricted, not %q", value)
+	}
+}
+
+// CLIAccessMode is who may run this config's endpoint's CLI. Only a system endpoint whose
+// administrator chose "restricted" restricts it; any other value reads as the default, so nothing
+// is taken away that was not asked for.
+func (c Config) CLIAccessMode() string {
+	if !c.UserMode && strings.EqualFold(strings.TrimSpace(c.CLIAccess), CLIAccessRestricted) {
+		return CLIAccessRestricted
+	}
+	return CLIAccessShared
 }
 
 const (
