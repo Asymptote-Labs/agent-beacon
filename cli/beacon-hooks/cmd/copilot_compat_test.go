@@ -260,8 +260,8 @@ func TestCopilotCompatDeduplicatesProjectScopeHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("project hooks resolved via enclosing git root when cwd is subdirectory", func(t *testing.T) {
-		logPath, binPath, _, _ := setupCopilotCompatTest(t)
+	t.Run("vscode subfolder workspace does not suppress on parent git root project hook", func(t *testing.T) {
+		logPath, binPath, copilotUserFile, _ := setupCopilotCompatTest(t)
 		repo := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
 			t.Fatal(err)
@@ -270,47 +270,46 @@ func TestCopilotCompatDeduplicatesProjectScopeHooks(t *testing.T) {
 		if err := os.MkdirAll(subdir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeProjectCopilotHooksFile(t, repo, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, copilotUserFile, binPath, logPath, "copilot")
 		writeProjectCopilotHooksFile(t, repo, "beacon.json", binPath, logPath, "vscode")
 
 		t.Setenv("VSCODE_PID", "4242")
+		// VS Code opened packages/web, so it does not load <repo>/.github/hooks/beacon.json.
+		// Only user-level beacon-copilot.json runs, so it must NOT be suppressed.
 		payload := makePreToolPayload(t, "proj-sub", subdir)
 		runPreToolWithInput(t, "copilot", payload)
-		runPreToolWithInput(t, "vscode", payload)
 
 		got := readEventHarnesses(t, logPath)
 		if len(got) != 1 || got[0] != "vscode_copilot" {
-			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
+			t.Fatalf("recorded harnesses = %v, want [vscode_copilot]", got)
 		}
 	})
 
-	t.Run("project hooks resolved via COPILOT_PROJECT_DIR when payload omits cwd", func(t *testing.T) {
-		logPath, binPath, _, _ := setupCopilotCompatTest(t)
+	t.Run("vscode does not suppress user copilot hook on unproven project vscode hook", func(t *testing.T) {
+		logPath, binPath, copilotUserFile, _ := setupCopilotCompatTest(t)
 		project := t.TempDir()
-		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, copilotUserFile, binPath, logPath, "copilot")
 		writeProjectCopilotHooksFile(t, project, "beacon.json", binPath, logPath, "vscode")
 
-		t.Setenv("COPILOT_CLI", "1")
-		t.Setenv("COPILOT_HOOK_DIR", filepath.Join(t.TempDir(), "hooks"))
-		t.Setenv("COPILOT_PROJECT_DIR", project)
-
-		payload := makePreToolPayload(t, "proj-env", "")
-		runPreToolWithInput(t, "vscode", payload)
+		t.Setenv("VSCODE_PID", "1111")
+		// In an untrusted folder VS Code runs only the user beacon-copilot.json and skips
+		// <project>/.github/hooks/beacon.json, so the user hook must NOT be suppressed.
+		payload := makePreToolPayload(t, "untrusted-vs", project)
 		runPreToolWithInput(t, "copilot", payload)
 
 		got := readEventHarnesses(t, logPath)
-		if len(got) != 1 || got[0] != "copilot_cli" {
-			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		if len(got) != 1 || got[0] != "vscode_copilot" {
+			t.Fatalf("recorded harnesses = %v, want [vscode_copilot]", got)
 		}
 	})
 }
 
 func TestCopilotCompatDeduplicatesMixedUserAndProjectHooks(t *testing.T) {
-	t.Run("user copilot + project vscode under vscode", func(t *testing.T) {
-		logPath, binPath, copilotUserFile, _ := setupCopilotCompatTest(t)
+	t.Run("project copilot + user vscode under vscode", func(t *testing.T) {
+		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
 		project := t.TempDir()
-		writeCopilotStyleHooksFile(t, copilotUserFile, binPath, logPath, "copilot")
-		writeProjectCopilotHooksFile(t, project, "beacon.json", binPath, logPath, "vscode")
+		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, vscodeUserFile, binPath, logPath, "vscode")
 
 		t.Setenv("VSCODE_PID", "1111")
 		payload := makePreToolPayload(t, "mix-1", project)
@@ -323,14 +322,14 @@ func TestCopilotCompatDeduplicatesMixedUserAndProjectHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("project copilot + user vscode under copilot cli", func(t *testing.T) {
-		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
+	t.Run("user copilot + project vscode under copilot cli", func(t *testing.T) {
+		logPath, binPath, copilotUserFile, _ := setupCopilotCompatTest(t)
 		project := t.TempDir()
-		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
-		writeCopilotStyleHooksFile(t, vscodeUserFile, binPath, logPath, "vscode")
+		writeCopilotStyleHooksFile(t, copilotUserFile, binPath, logPath, "copilot")
+		writeProjectCopilotHooksFile(t, project, "beacon.json", binPath, logPath, "vscode")
 
 		t.Setenv("COPILOT_CLI", "1")
-		t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(vscodeUserFile))
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Join(project, ".github", "hooks"))
 		payload := makePreToolPayload(t, "mix-2", project)
 		runPreToolWithInput(t, "vscode", payload)
 		runPreToolWithInput(t, "copilot", payload)
@@ -338,6 +337,25 @@ func TestCopilotCompatDeduplicatesMixedUserAndProjectHooks(t *testing.T) {
 		got := readEventHarnesses(t, logPath)
 		if len(got) != 1 || got[0] != "copilot_cli" {
 			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+
+	t.Run("unproven project copilot hook does not suppress user vscode hook under copilot cli", func(t *testing.T) {
+		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
+		project := t.TempDir()
+		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, vscodeUserFile, binPath, logPath, "vscode")
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(vscodeUserFile))
+		// COPILOT_HOOK_DIR is the user hooks dir, not <project>/.github/hooks, so Copilot CLI
+		// may not have loaded the project hook (e.g. untrusted folder). Do not suppress.
+		payload := makePreToolPayload(t, "untrusted-cli", project)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want [copilot_cli]", got)
 		}
 	})
 

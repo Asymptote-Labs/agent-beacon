@@ -79,77 +79,75 @@ var vscodeUserHooksPath = func() string {
 // Tests replace it.
 var copilotCompatRunsOnWindows = runtime.GOOS == "windows"
 
-// copilotRecordsThisHook reports whether Beacon's own Copilot CLI hooks file (user or project)
-// runs command for the event in input, so a run of Beacon's VS Code hook file started by Copilot
-// CLI is a duplicate.
+// copilotRecordsThisHook reports whether Beacon's own Copilot CLI hooks file provably runs
+// command for the event in input, so a run of Beacon's VS Code hook file started by Copilot CLI is
+// a duplicate.
+//
+// Only files Copilot CLI provably loads for this invocation count (a duplicate beats a lost event):
+//   - The user hook file ($COPILOT_HOME/hooks/beacon-copilot.json or ~/.copilot/hooks/beacon-copilot.json),
+//     which Copilot CLI loads in every session.
+//   - The sibling beacon-copilot.json inside COPILOT_HOOK_DIR, which is the exact directory Copilot
+//     CLI just loaded this beacon.json from (covering project-scope .github/hooks/ installs without
+//     guessing whether an untrusted folder's project hooks would run).
 func copilotRecordsThisHook(command string, input map[string]interface{}) bool {
 	event := copilotHookEventFor(command, input)
 	if event == "" {
 		return false
 	}
-	for _, path := range copilotHooksPathsFor(input, copilotUserHooksPath(), "beacon-copilot.json", true, "COPILOT_PROJECT_DIR", false) {
-		if copilotHooksFileRunsHook(path, event, command, "copilot") {
+	if copilotHooksFileRunsHook(copilotUserHooksPath(), event, command, "copilot") {
+		return true
+	}
+	if hookDir := strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")); hookDir != "" {
+		sibling := filepath.Clean(filepath.Join(hookDir, "beacon-copilot.json"))
+		if sibling != filepath.Clean(copilotUserHooksPath()) &&
+			copilotHooksFileRunsHook(sibling, event, command, "copilot") {
 			return true
 		}
 	}
 	return false
 }
 
-// vscodeRecordsThisHook reports whether Beacon's own VS Code hooks file (user or project) runs
-// command for the event in input, so a run of Beacon's Copilot CLI hook file started by VS Code is
-// a duplicate.
+// vscodeRecordsThisHook reports whether Beacon's own VS Code hooks file provably runs command for
+// the event in input, so a run of Beacon's Copilot CLI hook file started by VS Code is a duplicate.
+//
+// Only files VS Code provably loads for this invocation count (a duplicate beats a lost event):
+//   - The user hook file (~/.copilot/hooks/beacon.json), which VS Code loads in every session.
+//   - A project-scope <dir>/.github/hooks/beacon.json ONLY when user-level beacon-copilot.json does
+//     not run this hook and <dir>/.github/hooks/beacon-copilot.json (for an exact cwd/workspace root
+//     in input, never a parent git root or VSCODE_CWD) does — which proves VS Code trusted that
+//     workspace and is actively loading .github/hooks/*.json from that exact directory.
 func vscodeRecordsThisHook(command string, input map[string]interface{}) bool {
 	event := copilotHookEventFor(command, input)
 	if event == "" {
 		return false
 	}
-	for _, path := range copilotHooksPathsFor(input, vscodeUserHooksPath(), "beacon.json", false, "VSCODE_CWD", true) {
-		if copilotHooksFileRunsHook(path, event, command, "vscode") {
+	if copilotHooksFileRunsHook(vscodeUserHooksPath(), event, command, "vscode") {
+		return true
+	}
+	if copilotHooksFileRunsHook(copilotUserHooksPath(), event, command, "copilot") {
+		// User-level beacon-copilot.json runs even in untrusted folders or subfolder workspaces
+		// where VS Code does not load a project-level .github/hooks/beacon.json, so do not suppress
+		// based on an unproven project file.
+		return false
+	}
+	for _, dir := range copilotInputWorkspaceDirs(input) {
+		hooksDir := filepath.Join(dir, ".github", "hooks")
+		if copilotHooksFileRunsHook(filepath.Join(hooksDir, "beacon-copilot.json"), event, command, "copilot") &&
+			copilotHooksFileRunsHook(filepath.Join(hooksDir, "beacon.json"), event, command, "vscode") {
 			return true
 		}
 	}
 	return false
 }
 
-// copilotHooksPathsFor returns the deduplicated list of user and project hook files where filename
-// can be loaded for this invocation. Both GitHub Copilot CLI and VS Code load user hooks under
-// ~/.copilot/hooks/*.json and repository/workspace hooks under <project>/.github/hooks/*.json
-// (including the enclosing git repository root when cwd is a subdirectory).
-//
-// When envFallbackOnly is true, envKey is consulted only when input carries no cwd/workspace root
-// (e.g. VSCODE_CWD reflects where VS Code was launched and may differ from the active workspace).
-func copilotHooksPathsFor(input map[string]interface{}, userPath, filename string, includeHookDir bool, envKey string, envFallbackOnly bool) []string {
-	var paths []string
-	seen := make(map[string]struct{})
-	add := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		p = filepath.Clean(p)
-		if _, ok := seen[p]; ok {
-			return
-		}
-		seen[p] = struct{}{}
-		paths = append(paths, p)
+// copilotInputWorkspaceDirs returns the deduplicated exact workspace/cwd directories explicitly
+// reported in the hook payload. It intentionally does not walk parent directories (e.g. git root)
+// or fall back to launch-time environment variables like VSCODE_CWD, because VS Code only loads
+// .github/hooks/*.json from opened, trusted workspace roots.
+func copilotInputWorkspaceDirs(input map[string]interface{}) []string {
+	if input == nil {
+		return nil
 	}
-
-	add(userPath)
-	if includeHookDir {
-		if hookDir := strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")); hookDir != "" {
-			add(filepath.Join(hookDir, filename))
-		}
-	}
-	for _, dir := range copilotProjectDirs(input, envKey, envFallbackOnly) {
-		add(filepath.Join(dir, ".github", "hooks", filename))
-		if gitRoot := findGitRoot(dir); gitRoot != "" {
-			add(filepath.Join(gitRoot, ".github", "hooks", filename))
-		}
-	}
-	return paths
-}
-
-func copilotProjectDirs(input map[string]interface{}, envKey string, envFallbackOnly bool) []string {
 	var dirs []string
 	seen := make(map[string]struct{})
 	add := func(dir string) {
@@ -165,41 +163,17 @@ func copilotProjectDirs(input map[string]interface{}, envKey string, envFallback
 		dirs = append(dirs, dir)
 	}
 
-	if input != nil {
-		add(getFirstStr(input, "cwd"))
-		for _, key := range []string{"workspace_roots", "workspaceFolders"} {
-			if roots, ok := input[key].([]interface{}); ok {
-				for _, root := range roots {
-					if s, ok := root.(string); ok {
-						add(s)
-					}
+	add(getFirstStr(input, "cwd"))
+	for _, key := range []string{"workspace_roots", "workspaceFolders"} {
+		if roots, ok := input[key].([]interface{}); ok {
+			for _, root := range roots {
+				if s, ok := root.(string); ok {
+					add(s)
 				}
 			}
 		}
 	}
-	if envKey != "" && (!envFallbackOnly || len(dirs) == 0) {
-		add(os.Getenv(envKey))
-	}
 	return dirs
-}
-
-// findGitRoot returns the enclosing git repository root for dir (the nearest ancestor containing
-// a .git directory or worktree pointer file), or "" when dir is not inside a git repository.
-func findGitRoot(dir string) string {
-	cur, err := filepath.Abs(dir)
-	if err != nil || cur == "" {
-		return ""
-	}
-	for {
-		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
-			return cur
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return ""
-		}
-		cur = parent
-	}
 }
 
 func copilotHookEventFor(command string, input map[string]interface{}) string {
