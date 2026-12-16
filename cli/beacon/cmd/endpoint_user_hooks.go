@@ -287,15 +287,12 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 }
 
 // nativeConfigCurrent reports whether the file Beacon writes for target already sends its
-// telemetry to the local collector, so the refresh does not rewrite (and back up) it again. It
+// telemetry to a local collector, so the refresh does not rewrite (and back up) it again. It
 // reads that file rather than discovery's status, which for Claude Code comes from a managed
-// settings file when one exists and so would never change after a write.
-func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
-	if target == "vscode" {
-		httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.effectiveHTTPPort())
-		status, ok := harness.WrittenTelemetryStatus(target, httpEndpoint)
-		return ok && status == harness.TelemetryEnabled
-	}
+// settings file when one exists and so would never change after a write. Accepting any loopback
+// port (matching claude, codex, and gemini) prevents a user-mode endpoint running beside a system
+// endpoint on an alternate HTTP port from fighting over settings.json on each refresh.
+func nativeConfigCurrent(target string, _ nativeConfigOptions) bool {
 	status, ok := harness.WrittenTelemetryStatus(target)
 	return ok && status == harness.TelemetryEnabled
 }

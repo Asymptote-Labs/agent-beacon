@@ -231,8 +231,21 @@ func TestNativeConfigCurrentReadsTheWrittenFile(t *testing.T) {
 	if !nativeConfigCurrent("vscode", opts) {
 		t.Fatal("VS Code not counted as set up after Beacon wrote its settings")
 	}
-	if nativeConfigCurrent("vscode", nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318}) {
-		t.Fatal("VS Code counted as current when written for a different HTTP port")
+	// A user-mode endpoint running beside a system endpoint on another loopback port must not
+	// treat the other mode's local OTLP HTTP endpoint as stale and flip-flop settings.json.
+	if !nativeConfigCurrent("vscode", nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318}) {
+		t.Fatal("VS Code should remain current for another local loopback HTTP port")
+	}
+	// Non-local OTLP endpoints still count as non-current so refresh re-points them locally.
+	vscodePath, err := harness.VSCodeUserSettingsPath()
+	if err != nil {
+		t.Fatalf("VSCodeUserSettingsPath: %v", err)
+	}
+	if err := os.WriteFile(vscodePath, []byte(`{"github.copilot.chat.otel.enabled":true,"github.copilot.chat.otel.otlpEndpoint":"https://remote.example:4318"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code counted as current when pointing at a non-local endpoint")
 	}
 }
 
