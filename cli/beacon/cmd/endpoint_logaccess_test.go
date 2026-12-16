@@ -14,7 +14,7 @@ func TestLogAccessFlagReachesTheInstallOptions(t *testing.T) {
 	t.Cleanup(func() { endpointOpts = old })
 	for flag, want := range map[string]string{"": "", "restricted": "restricted", " Restricted ": "restricted", "shared": "shared"} {
 		endpointOpts.logAccess = flag
-		if got := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto).LogAccess; got != want {
+		if got := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto, nil, nil).LogAccess; got != want {
 			t.Errorf("--log-access %q gave LogAccess %q, want %q", flag, got, want)
 		}
 	}
@@ -68,7 +68,7 @@ func TestLogReadersFlag(t *testing.T) {
 	old := endpointOpts
 	t.Cleanup(func() { endpointOpts = old })
 	endpointOpts.logReaders = []string{"alice", "svc_splunk"}
-	if got := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto).LogReaders; strings.Join(got, ",") != "alice,svc_splunk" {
+	if got := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto, nil, nil).LogReaders; strings.Join(got, ",") != "alice,svc_splunk" {
 		t.Fatalf("--log-readers gave LogReaders %v", got)
 	}
 }

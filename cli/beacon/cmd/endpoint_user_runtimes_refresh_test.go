@@ -1,0 +1,323 @@
+package cmd
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+)
+
+// withRefreshRecord points the refresh's record at a directory of the test's own.
+func withRefreshRecord(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	old := userRuntimesRefreshPath
+	userRuntimesRefreshPath = func(userMode bool) string {
+		if userMode {
+			return filepath.Join(dir, "user", "user-runtimes-refresh.json")
+		}
+		return filepath.Join(dir, "system", "user-runtimes-refresh.json")
+	}
+	oldLoaded := userRuntimesConfigLoaded
+	userRuntimesConfigLoaded = func(bool) bool { return true }
+	t.Cleanup(func() { userRuntimesRefreshPath, userRuntimesConfigLoaded = old, oldLoaded })
+}
+
+// A system refresh runs the per-user step for every signed-in person, leaving out the accounts that
+// hold the console without being a person, asks it to write only what is missing, and records what
+// each run set up and what failed, without failing itself.
+func TestRefreshUserRuntimesRunsEachSignedInPerson(t *testing.T) {
+	withRefreshRecord(t)
+	oldUsers, oldRun := activeConsoleUsers, runAutoUserConfig
+	t.Cleanup(func() { activeConsoleUsers, runAutoUserConfig = oldUsers, oldRun })
+	activeConsoleUsers = func() ([]consoleUserInfo, error) {
+		return []consoleUserInfo{
+			{Username: "alice", HomeDir: "/home/alice"},
+			{Username: "_mbsetupuser", HomeDir: "/var/setup"},
+			{Username: "bob", HomeDir: "/home/bob"},
+		}, nil
+	}
+	var ran []string
+	runAutoUserConfig = func(info consoleUserInfo, logPath string, opts nativeConfigOptions, run userConfigRun) (autoUserConfigResult, error) {
+		ran = append(ran, info.Username)
+		if !run.OnlyMissing || run.Selection != endpointconfig.UserHooksAuto {
+			t.Errorf("%s run = %+v, want auto writing only what is missing", info.Username, run)
+		}
+		if info.Username == "bob" {
+			return autoUserConfigResult{HookTargets: []string{}, Failures: []string{"crush hooks: unreadable crush.json"}}, errors.New("set up runtimes for bob")
+		}
+		return autoUserConfigResult{Detected: []string{"cursor"}, HookTargets: []string{"cursor"}, NativeConfigTargets: []string{}}, nil
+	}
+
+	cfg := endpointconfig.Default(false, filepath.Join(t.TempDir(), "runtime.jsonl"))
+	record, ran2 := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now())
+	if !ran2 {
+		t.Fatal("the refresh did not run")
+	}
+	if !slices.Equal(ran, []string{"alice", "bob"}) {
+		t.Fatalf("refreshed %v, want alice and bob and no service account", ran)
+	}
+	if len(record.Users) != 2 || !slices.Equal(record.Users[0].SetUp, []string{"cursor"}) || len(record.Users[1].Failures) != 1 {
+		t.Fatalf("record = %+v", record)
+	}
+
+	saved, ok := loadUserRuntimesRefresh(false)
+	if !ok || !saved.Failed() || saved.Users[0].User != "alice" {
+		t.Fatalf("saved record = %+v, %v", saved, ok)
+	}
+	line := userRuntimesRefreshStatusLine(saved, ok)
+	if !strings.Contains(line, "alice: set up cursor") || !strings.Contains(line, "bob: 1 failed") {
+		t.Fatalf("status line = %q", line)
+	}
+	check, ok := userRuntimesRefreshCheck(false)
+	if !ok || !strings.Contains(check.Message, "bob: crush hooks") || !strings.Contains(check.Action, "user-config repair-installed --system") {
+		t.Fatalf("doctor check = %+v, %v", check, ok)
+	}
+}
+
+// user_hooks off stops the refresh, and nobody signed in is recorded as such.
+func TestRefreshUserRuntimesSkips(t *testing.T) {
+	withRefreshRecord(t)
+	oldUsers, oldRun := activeConsoleUsers, runAutoUserConfig
+	t.Cleanup(func() { activeConsoleUsers, runAutoUserConfig = oldUsers, oldRun })
+	activeConsoleUsers = func() ([]consoleUserInfo, error) {
+		return []consoleUserInfo{{Username: "alice", HomeDir: "/home/alice"}}, nil
+	}
+	runAutoUserConfig = func(info consoleUserInfo, _ string, _ nativeConfigOptions, _ userConfigRun) (autoUserConfigResult, error) {
+		t.Fatalf("refreshed %s with user_hooks off", info.Username)
+		return autoUserConfigResult{}, nil
+	}
+	cfg := endpointconfig.Default(false, filepath.Join(t.TempDir(), "runtime.jsonl"))
+	cfg.UserHooks = endpointconfig.UserHooksOff
+	if record, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now()); record.SkippedReason != endpointconfig.UserHooksOff {
+		t.Fatalf("record = %+v, want it skipped as off", record)
+	}
+	if _, ok := userRuntimesRefreshCheck(false); ok {
+		t.Fatal("doctor reported a refresh that was switched off")
+	}
+
+	cfg.UserHooks = ""
+	activeConsoleUsers = func() ([]consoleUserInfo, error) { return nil, nil }
+	if record, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now()); record.SkippedReason != "no_active_console_user" {
+		t.Fatalf("record = %+v, want nobody signed in", record)
+	}
+}
+
+// A refresh that finds another one running skips rather than set up the same homes twice at once.
+func TestRefreshUserRuntimesSkipsWhileAnotherRuns(t *testing.T) {
+	withRefreshRecord(t)
+	release, ok := lockUserRuntimesRefresh(false)
+	if !ok {
+		t.Fatal("could not take the refresh lock")
+	}
+	defer release()
+	cfg := endpointconfig.Default(false, filepath.Join(t.TempDir(), "runtime.jsonl"))
+	if _, ran := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now()); ran {
+		t.Fatal("a refresh ran while another held the lock")
+	}
+}
+
+// On a user-mode endpoint the refresh is the person's own: it does nothing until the endpoint has
+// recorded which runtimes it wants (an endpoint installed before the setting may have chosen a
+// list), and then sets up what is missing in this home and leaves what is set up alone.
+func TestRefreshUserRuntimesInUserMode(t *testing.T) {
+	withRefreshRecord(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	oldDiscover, oldName := discoverUserHarnesses, currentAccountName
+	t.Cleanup(func() { discoverUserHarnesses, currentAccountName = oldDiscover, oldName })
+	currentAccountName = func() (string, bool) { return "alice", true }
+	discoverUserHarnesses = func() []harness.Harness {
+		return []harness.Harness{{Name: asymptoteobserve.HarnessCursor, DisplayName: "Cursor", Detected: true}}
+	}
+	cfg := endpointconfig.Default(true, filepath.Join(t.TempDir(), "runtime.jsonl"))
+
+	if record, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now()); record.SkippedReason != "not_recorded" {
+		t.Fatalf("record = %+v, want it skipped until the endpoint records its choice", record)
+	}
+	hooksPath := filepath.Join(home, ".cursor", "hooks.json")
+	if _, err := os.Stat(hooksPath); !os.IsNotExist(err) {
+		t.Fatalf("Cursor hooks written by a refresh with nothing recorded: %v", err)
+	}
+
+	cfg.UserHooks = endpointconfig.UserHooksAuto
+	first, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now())
+	if len(first.Users) != 1 || first.Users[0].User != "alice" || !slices.Contains(first.Users[0].SetUp, "cursor") {
+		t.Fatalf("first refresh = %+v, want Cursor set up for alice", first)
+	}
+	before, err := os.Stat(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now())
+	if len(second.Users) != 1 || len(second.Users[0].SetUp) != 0 || !slices.Contains(second.Users[0].Unchanged, "cursor") {
+		t.Fatalf("second refresh = %+v, want Cursor left as it was", second)
+	}
+	after, err := os.Stat(hooksPath)
+	if err != nil || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("Cursor hooks rewritten by a refresh that found them set up: %v", err)
+	}
+
+	// Hooks the person removed come back on the next run.
+	if err := os.Remove(hooksPath); err != nil {
+		t.Fatal(err)
+	}
+	third, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now())
+	if !slices.Contains(third.Users[0].SetUp, "cursor") {
+		t.Fatalf("third refresh = %+v, want the removed Cursor hooks set up again", third)
+	}
+}
+
+// Without the endpoint's own config, or with a user_hooks value that does not parse, the refresh
+// sets up nobody: the default it would otherwise read (auto) must never override an
+// administrator's off or list.
+func TestRefreshUserRuntimesSkipsWithoutTheEndpointsSetting(t *testing.T) {
+	withRefreshRecord(t)
+	oldUsers, oldRun := activeConsoleUsers, runAutoUserConfig
+	t.Cleanup(func() { activeConsoleUsers, runAutoUserConfig = oldUsers, oldRun })
+	activeConsoleUsers = func() ([]consoleUserInfo, error) {
+		return []consoleUserInfo{{Username: "alice", HomeDir: t.TempDir()}}, nil
+	}
+	ran := 0
+	runAutoUserConfig = func(consoleUserInfo, string, nativeConfigOptions, userConfigRun) (autoUserConfigResult, error) {
+		ran++
+		return autoUserConfigResult{}, nil
+	}
+	cfg := endpointconfig.Default(false, filepath.Join(t.TempDir(), "runtime.jsonl"))
+
+	userRuntimesConfigLoaded = func(bool) bool { return false }
+	if record, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now()); record.SkippedReason != "config_unreadable" || ran != 0 {
+		t.Fatalf("record = %+v, %d runs; want it skipped without the endpoint's config", record, ran)
+	}
+	userRuntimesConfigLoaded = func(bool) bool { return true }
+	cfg.UserHooks = "off,claude"
+	if record, _ := refreshUserRuntimes(cfg, &bytes.Buffer{}, time.Now()); record.SkippedReason != "user_hooks_invalid" || ran != 0 {
+		t.Fatalf("record = %+v, %d runs; want it skipped for a user_hooks that does not parse", record, ran)
+	}
+}
+
+// The refresh judges a native config by the file Beacon writes: once written, it is not written
+// again, whatever discovery reads (a Claude Code managed settings file, when one exists).
+func TestNativeConfigCurrentReadsTheWrittenFile(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	if nativeConfigCurrent("claude", opts) {
+		t.Fatal("Claude Code counted as set up with no settings file")
+	}
+	if _, err := applyNativeRuntimeConfig([]string{"claude"}, opts); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("claude", opts) {
+		t.Fatal("Claude Code not counted as set up after Beacon wrote its settings")
+	}
+	if nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code counted as set up with no settings file")
+	}
+	if _, err := applyNativeRuntimeConfig([]string{"vscode"}, opts); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code not counted as set up after Beacon wrote its settings")
+	}
+	// A user-mode endpoint running beside a system endpoint on another loopback port must not
+	// treat the other mode's local OTLP HTTP endpoint as stale and flip-flop settings.json.
+	if !nativeConfigCurrent("vscode", nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318}) {
+		t.Fatal("VS Code should remain current for another local loopback HTTP port")
+	}
+	// Non-local OTLP endpoints still count as non-current so refresh re-points them locally.
+	vscodePath, err := harness.VSCodeUserSettingsPath()
+	if err != nil {
+		t.Fatalf("VSCodeUserSettingsPath: %v", err)
+	}
+	if err := os.WriteFile(vscodePath, []byte(`{"github.copilot.chat.otel.enabled":true,"github.copilot.chat.otel.otlpEndpoint":"https://remote.example:4318"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code counted as current when pointing at a non-local endpoint")
+	}
+}
+
+func TestOnlyMissingRefreshClearsVSCodeOutfileWithoutLooping(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	vscodePath, err := harness.VSCodeUserSettingsPath()
+	if err != nil {
+		t.Fatalf("VSCodeUserSettingsPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(vscodePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := "{\n  \"github.copilot.chat.otel.exporterType\": \"file\",\n  \"github.copilot.chat.otel.outfile\": \"/tmp/copilot-otel.jsonl\"\n}\n"
+	if err := os.WriteFile(vscodePath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldDiscover := discoverUserHarnesses
+	t.Cleanup(func() { discoverUserHarnesses = oldDiscover })
+	discoverUserHarnesses = func() []harness.Harness {
+		return []harness.Harness{{Name: asymptoteobserve.HarnessVSCodeCopilot, DisplayName: "VS Code Copilot", Detected: true}}
+	}
+
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	run := userConfigRun{Selection: endpointconfig.UserHooksAuto, OnlyMissing: true}
+
+	first := applyAutoUserConfig(&bytes.Buffer{}, logPath, opts, run)
+	if len(first.Failures) > 0 {
+		t.Fatalf("first refresh failures = %v", first.Failures)
+	}
+	if !slices.Contains(first.NativeConfigTargets, "vscode") {
+		t.Fatalf("first refresh native targets = %v, want vscode", first.NativeConfigTargets)
+	}
+	if !nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code not counted as current after clearing outfile")
+	}
+	beforeStat, err := os.Stat(vscodePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeBackups, err := filepath.Glob(vscodePath + ".beacon*.bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := applyAutoUserConfig(&bytes.Buffer{}, logPath, opts, run)
+	if len(second.Failures) > 0 {
+		t.Fatalf("second refresh failures = %v", second.Failures)
+	}
+	if slices.Contains(second.NativeConfigTargets, "vscode") {
+		t.Fatalf("second refresh rewrote vscode: %+v", second)
+	}
+	if !slices.Contains(second.Unchanged, "vscode") {
+		t.Fatalf("second refresh unchanged = %v, want vscode", second.Unchanged)
+	}
+	afterStat, err := os.Stat(vscodePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterStat.ModTime().Equal(beforeStat.ModTime()) {
+		t.Fatalf("settings.json was rewritten on second --only-missing refresh")
+	}
+	afterBackups, err := filepath.Glob(vscodePath + ".beacon*.bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(afterBackups, beforeBackups) {
+		t.Fatalf("backups changed from %v to %v on second --only-missing refresh", beforeBackups, afterBackups)
+	}
+}

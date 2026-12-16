@@ -35,6 +35,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorforwarder"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
@@ -167,6 +168,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if !status.RuntimeLog.EffectiveUserMode {
 		checks = append(checks, consoleUserConfigCheck())
 	}
+	if check, ok := userRuntimesRefreshCheck(status.RuntimeLog.EffectiveUserMode); ok {
+		checks = append(checks, check)
+	}
 	codexDetected := false
 	dshDetected := false
 	for _, h := range status.Harnesses {
@@ -203,6 +207,21 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	}
 	if status.Netd != nil {
 		checks = append(checks, netdCheck(*status.Netd))
+	}
+	if check, ok := managedTelemetryCheck(status.ManagedTelemetry); ok {
+		checks = append(checks, check)
+	}
+	if st := status.CLIAccess; st != nil {
+		// Doctor also checks the helper is a copy of the CLI, which status does not read for.
+		if cfg, err := endpointconfig.Load(false); err == nil {
+			st = lifecycle.CLIAccessStatusFor(cfg)
+		}
+		if check, ok := cliAccessCheck(st); ok {
+			checks = append(checks, check)
+		}
+	}
+	if check, ok := policyProviderCheck(os.Getenv); ok {
+		checks = append(checks, check)
 	}
 	var spoolRoots []string
 	if cfg, err := endpointconfig.Load(status.RuntimeLog.EffectiveUserMode); err == nil {
@@ -535,6 +554,9 @@ func runEndpointInventoryHeartbeat(cmd *cobra.Command, args []string) error {
 		// endpoint's live sessions are counted.
 		recordLiveTraces(cfg.LogPath, cfg.UserMode)
 		switchLegacyForwarder(cfg.UserMode)
+		// And where each person's runtimes are kept set up: someone who signed in after the install,
+		// or installed a runtime since, is set up within one interval.
+		scheduledUserRuntimesRefresh(cfg, os.Stderr, time.Now())
 	}
 	if endpointOpts.jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
@@ -936,6 +958,19 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 	case sessionSyncChosen:
 		actions = append(actions, plannedAction{Action: "unload_service", Message: "remove scheduled session sync job if present"})
 	}
+	if endpointOpts.noVectorForwarder {
+		actions = append(actions, plannedAction{Action: "unload_service", Message: "remove custom Vector forwarder if present"})
+	} else if strings.TrimSpace(endpointOpts.vectorConfig) != "" {
+		vectorMgr := service.ForwarderManager{UserMode: cfg.UserMode, Kind: kind, Spec: vectorforwarder.ForwarderSpec()}
+		vectorUnit := plannedAction{Action: "write_unit", Message: "custom Vector forwarder service"}
+		if unitPath, err := vectorMgr.UnitPath(); err == nil {
+			vectorUnit.Target = unitPath
+		}
+		actions = append(actions,
+			plannedAction{Action: "write_file", Target: vectorforwarder.ForwarderDir(cfg.UserMode), Message: "custom Vector forwarder configuration"},
+			vectorUnit,
+		)
+	}
 	for _, h := range otlpTargets {
 		actions = append(actions, plannedAction{Action: "configure_harness", Target: h})
 	}
@@ -949,6 +984,9 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 		}
 		if sessionSyncScheduled {
 			actions = append(actions, plannedAction{Action: "load_service", Message: "start scheduled session sync job"})
+		}
+		if strings.TrimSpace(endpointOpts.vectorConfig) != "" && !endpointOpts.noVectorForwarder {
+			actions = append(actions, plannedAction{Action: "load_service", Message: "start custom Vector forwarder service"})
 		}
 	}
 	return actions
@@ -986,6 +1024,9 @@ func plannedUninstallActions() []plannedAction {
 	}
 	if !endpointOpts.keepConfig {
 		actions = append(actions, plannedAction{Action: "restore_backup", Message: "restore backed up harness configs when available"})
+	}
+	if !cfg.UserMode && systemHooksRemovalSupported() {
+		actions = append(actions, plannedAction{Action: "remove_hook", Target: cfg.LogPath, Message: "remove, as each local account, the Beacon hooks in its runtimes that write to this log"})
 	}
 	actions = append(actions, plannedAction{Action: "remove_file", Target: endpointconfig.ConfigPath(cfg.UserMode), Message: "endpoint config"})
 	if !endpointOpts.keepLogs {
@@ -1182,6 +1223,25 @@ func collectorCheck(status lifecycle.Status) diagnostics.Check {
 		return diagnostics.Check{Name: "collector_reachability", Target: status.ConfigPath, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium, Message: "only one OTLP receiver is listening", Evidence: "collector_partially_ready", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
 	}
 	return diagnostics.Check{Name: "collector_reachability", Target: status.ConfigPath, Status: diagnostics.StatusFail, Severity: diagnostics.SeverityHigh, Message: status.Collector.Message, Evidence: "collector_not_ready", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
+}
+
+// policyProviderCheck warns while BEACON_POLICY_PROVIDER is still set. The hooks stopped reading
+// it when the policy seam was removed, so a provider someone wired up is never asked, the calls it
+// denied now run, and nothing at hook time can say so: a hook's stdout and stderr belong to the
+// runtime. Doctor sees its own environment, which is usually the shell the variable was set in.
+func policyProviderCheck(getenv func(string) string) (diagnostics.Check, bool) {
+	if strings.TrimSpace(getenv("BEACON_POLICY_PROVIDER")) == "" {
+		return diagnostics.Check{}, false
+	}
+	return diagnostics.Check{
+		Name:     "policy_provider_ignored",
+		Target:   "BEACON_POLICY_PROVIDER",
+		Status:   diagnostics.StatusWarn,
+		Severity: diagnostics.SeverityMedium,
+		Message:  "BEACON_POLICY_PROVIDER is set, but Beacon's hooks no longer call a policy provider: tool calls it would deny now run, and the hooks only record them",
+		Evidence: "policy_provider_ignored",
+		Action:   "remove BEACON_POLICY_PROVIDER from the environment, and enforce through the runtime's own permission settings",
+	}, true
 }
 
 func serviceCheck(status lifecycle.Status) diagnostics.Check {
@@ -1682,6 +1742,9 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		// The budget is fixed, so there is nothing to repair; a commit the hook left unlinked is
 		// linked by hand.
 		case "git_hook_budget":
+			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
+		// The variable is in an environment doctor does not own.
+		case "policy_provider_ignored":
 			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
 		}
 	}

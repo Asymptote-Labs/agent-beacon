@@ -178,3 +178,20 @@ func TestIsPresslyGooseVersion(t *testing.T) {
 		}
 	}
 }
+
+// Without version probes (SYSTEM detecting in a person's profile with their PATH), a goose on PATH
+// cannot be told from pressly/goose, so only goose's own app, config or hooks count.
+func TestDiscoverGooseIgnoresPathWithoutVersionProbes(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	setupGooseDiscovery(t)
+	binDir := t.TempDir()
+	t.Setenv("PATH", binDir)
+	if err := os.WriteFile(filepath.Join(binDir, "goose"), []byte("#!/bin/sh\necho 'goose version: v3.24.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	restore := WithoutVersionProbes()
+	defer restore()
+	if h := DiscoverGoose(); h.Detected {
+		t.Fatalf("DiscoverGoose() = %#v, want a goose found only on PATH not detected without version probes", h)
+	}
+}

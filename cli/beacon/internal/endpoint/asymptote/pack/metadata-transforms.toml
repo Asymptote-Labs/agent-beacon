@@ -51,7 +51,7 @@ if is_object(event.gen_ai) && is_empty(object!(event.gen_ai)) {
   del(event.gen_ai)
 }
 # An approval's or a policy's reason is free text: an operator's typed feedback (Kimi Code, Pi), the
-# runtime's description of the request (Hermes Agent), or a policy provider's explanation, which can
+# runtime's description of the request (Hermes Agent), or a policy's explanation, which can
 # quote the command. The decision, enforcement and policy identity stay.
 del(event.approval.reason)
 if is_object(event.approval) && is_empty(object!(event.approval)) {

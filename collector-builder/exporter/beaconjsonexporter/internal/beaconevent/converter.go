@@ -301,11 +301,35 @@ func shouldDropVSCodeCopilotMetric(resourceAttrs map[string]interface{}, name st
 	return true
 }
 
+func isVSCodeAgentHost(attrs map[string]interface{}) bool {
+	return strings.EqualFold(strings.TrimSpace(FirstString(attrs, "service.namespace")), "vscode.agent-host")
+}
+
+func isAllowedVSCodeAgentHostSpanName(spanName string) bool {
+	name := strings.ToLower(strings.TrimSpace(spanName))
+	for _, allowed := range []string{"permission", "invoke_agent", "execute_tool", "execute_hook", "hook"} {
+		if name == allowed || strings.HasPrefix(name, allowed+" ") {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldDropVSCodeCopilotSpan(attrs map[string]interface{}, spanName string, includeRuntimeMetrics bool) bool {
 	if includeRuntimeMetrics {
 		return false
 	}
-	operation := strings.ToLower(FirstString(attrs, "gen_ai.operation.name"))
+	operation := strings.ToLower(strings.TrimSpace(FirstString(attrs, "gen_ai.operation.name")))
+	if isVSCodeAgentHost(attrs) {
+		switch operation {
+		case "":
+			return !isAllowedVSCodeAgentHostSpanName(spanName)
+		case "embeddings":
+			return true
+		default:
+			return false
+		}
+	}
 	name := strings.ToLower(spanName)
 	switch operation {
 	case "invoke_agent", "execute_tool", "execute_hook":
@@ -331,6 +355,20 @@ func shouldDropCopilotMetric(resourceAttrs map[string]interface{}, name string, 
 		return false
 	}
 	return true
+}
+
+func shouldDropCopilotCLISpan(attrs map[string]interface{}, spanName string, includeRuntimeMetrics bool) bool {
+	if includeRuntimeMetrics {
+		return false
+	}
+	if strings.TrimSpace(FirstString(attrs, "gen_ai.operation.name")) != "" {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(spanName))
+	return strings.HasPrefix(name, "session.timing.") ||
+		name == "session.provisioning" ||
+		name == "session.first_turn" ||
+		name == "session.mcp_startup_wait"
 }
 
 // statedActionKeys and categoryKeys are the attributes a sender states an event's action and
@@ -467,6 +505,8 @@ func (c Converter) ShouldDropSpan(resourceAttrs map[string]interface{}, span ptr
 	switch harness {
 	case asymptoteobserve.HarnessVSCodeCopilot:
 		return shouldDropVSCodeCopilotSpan(attrs, span.Name(), c.opts.IncludeRuntimeMetrics)
+	case asymptoteobserve.HarnessCopilotCLI:
+		return shouldDropCopilotCLISpan(attrs, span.Name(), c.opts.IncludeRuntimeMetrics)
 	default:
 		return false
 	}
@@ -2143,8 +2183,16 @@ func NamedHarness(attrs map[string]interface{}, hints ...string) (string, bool) 
 	candidates := append([]string{FirstString(attrs, "service.name", "telemetry.sdk.name")}, hints...)
 	for _, candidate := range candidates {
 		if normalized := asymptoteobserve.NormalizeHarnessName(candidate); normalized != "" {
+			// VS Code 1.151+ runs Copilot Agent Mode inside its built-in Agent Host, whose bundled
+			// Copilot runtime sets service.name=github-copilot with service.namespace=vscode.agent-host.
+			if normalized == asymptoteobserve.HarnessCopilotCLI && isVSCodeAgentHost(attrs) {
+				return asymptoteobserve.HarnessVSCodeCopilot, true
+			}
 			return normalized, true
 		}
+	}
+	if isVSCodeAgentHost(attrs) {
+		return asymptoteobserve.HarnessVSCodeCopilot, true
 	}
 	return "", false
 }

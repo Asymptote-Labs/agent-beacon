@@ -10,6 +10,7 @@ import (
 
 	opencodeplugin "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/opencode"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -94,8 +95,8 @@ func opencodeDefaultDirPlugin(level Level) string {
 	if err != nil || current == path {
 		return ""
 	}
-	if a, err := os.Stat(filepath.Dir(current)); err == nil {
-		if b, err := os.Stat(filepath.Dir(path)); err == nil && os.SameFile(a, b) {
+	if a, err := userfile.Stat(filepath.Dir(current)); err == nil {
+		if b, err := userfile.Stat(filepath.Dir(path)); err == nil && os.SameFile(a, b) {
 			return ""
 		}
 	}
@@ -121,12 +122,12 @@ func opencodeStatusFromRuntime(status runtimeStatus) OpenCodeStatus {
 		Message:    status.Message,
 	}
 	if out.Installed && out.BinaryPath != "" {
-		if _, err := os.Stat(out.BinaryPath); err != nil {
+		if _, err := userfile.Stat(out.BinaryPath); err != nil {
 			out.Installed = false
 			out.Message = fmt.Sprintf("opencode plugin is installed, but Beacon hook binary is missing at %s", out.BinaryPath)
 			return out
 		}
-		data, err := os.ReadFile(out.PluginPath)
+		data, err := userfile.ReadFile(out.PluginPath)
 		if err != nil || !extensionReferencesBinary(string(data), out.BinaryPath) || strings.Contains(string(data), "__BEACON_") {
 			out.Installed = false
 			out.Message = fmt.Sprintf("opencode plugin at %s does not reference the active Beacon hook binary", out.PluginPath)
@@ -205,7 +206,7 @@ func opencodeLoadedPlugins(home, dir string) []string {
 	for _, root := range roots {
 		var entries []string
 		for _, name := range []string{"plugin", "plugins"} {
-			children, err := os.ReadDir(filepath.Join(root, name))
+			children, err := userfile.ReadDir(filepath.Join(root, name))
 			if err != nil {
 				continue
 			}
@@ -245,7 +246,7 @@ func opencodeProjectDirs(dir string, globalRoots ...string) []string {
 	var dirs []string
 	for current := dir; ; {
 		candidate := filepath.Join(current, ".opencode")
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() && !global[resolve(candidate)] {
+		if info, err := userfile.Stat(candidate); err == nil && info.IsDir() && !global[resolve(candidate)] {
 			dirs = append([]string{candidate}, dirs...)
 		}
 		parent := filepath.Dir(current)
@@ -257,7 +258,7 @@ func opencodeProjectDirs(dir string, globalRoots ...string) []string {
 }
 
 func installOpenCodePlugin(path, binaryPath, logPath, configPath string) error {
-	if existing, err := os.ReadFile(path); err == nil {
+	if existing, err := userfile.ReadFile(path); err == nil {
 		if !strings.Contains(string(existing), opencodeManagedPluginMarker) {
 			return fmt.Errorf("refusing to overwrite unmanaged opencode plugin at %s", path)
 		}
@@ -268,11 +269,11 @@ func installOpenCodePlugin(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(plugin), 0644)
+	return userfile.WriteFile(path, []byte(plugin), 0644)
 }
 
 func removeOpenCodePlugin(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -282,11 +283,11 @@ func removeOpenCodePlugin(path string) (bool, error) {
 	if !strings.Contains(string(data), opencodeManagedPluginMarker) {
 		return false, nil
 	}
-	return true, os.Remove(path)
+	return true, userfile.Remove(path)
 }
 
 func isOpenCodeInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}

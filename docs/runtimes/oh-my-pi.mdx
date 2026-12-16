@@ -188,7 +188,7 @@ The extension itself sends nothing over the network. It spawns the local `beacon
 
 ## Known gaps
 
-- **No enforcement.** As with every other runtime, enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is not wired to Oh My Pi. Its blocking `tool_call` handler and its approval events make it a viable target for that seam later.
+- **No enforcement.** Beacon's extension never blocks or changes a tool call.
 - **Streaming events are not collected.** The extension subscribes to eleven of Oh My Pi's event types and ignores the rest, which are provider-request internals, streaming message updates, compaction and retry signals, and TUI plumbing. The `context` event is narrowly used only to extract the skill index and the MCP tool routes from the supported system-prompt accessor; its conversation messages are discarded. Assistant output is recorded once when a message finalizes rather than token by token, so Beacon stays out of the streaming path.
 - **MCP notifications are not collected.** `mcp_notification` fires for every JSON-RPC notification a connected server sends, most of them routine tools and resources list refreshes. It describes MCP transport plumbing rather than an action the agent took. MCP tool calls the agent makes *are* collected.
 - **One profile at a time.** Beacon installs into the active profile, named by `OMP_PROFILE` or `PI_PROFILE`, or into the default profile. It does not enumerate `~/.omp/profiles/`, so instrumenting another profile means running the install with that profile's variable set.

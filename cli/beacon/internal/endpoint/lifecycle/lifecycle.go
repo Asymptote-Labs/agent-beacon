@@ -29,6 +29,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorforwarder"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
@@ -98,6 +99,14 @@ var (
 	}
 	removeSentinelForwarder = sentinel.Remove
 	sentinelForwarderStatus = sentinel.ReadStatus
+	// Seams for the custom Vector forwarder (--vector-config / --no-vector-forwarder).
+	preflightVectorForwarder = vectorforwarder.Preflight
+	installVectorForwarder   = vectorforwarder.Install
+	reconcileVectorForwarder = func(userMode, start bool) (vectorforwarder.ReconcileResult, error) {
+		return vectorforwarder.Reconcile(vectorforwarder.ReconcileOptions{UserMode: userMode, Restart: start, NoStart: !start})
+	}
+	removeVectorForwarder = vectorforwarder.Remove
+	vectorForwarderStatus = vectorforwarder.ReadStatus
 	// reconcileNetd, removeNetd and netdStatus are the seams for beacon-netd. Install restarts it in
 	// place, keeping its port held, since an upgrade may have installed a new beacon-netd.
 	reconcileNetd = func(logPath string, start bool) (netd.ReconcileResult, error) {
@@ -435,6 +444,31 @@ type InstallOptions struct {
 	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
 	// keeps the recorded setting.
 	CodexHooks string
+	// RuntimeTelemetry is where a system install points Claude Code's and Codex's telemetry, "user"
+	// or "managed" (see endpointconfig.Config.RuntimeTelemetry); empty keeps the recorded setting.
+	// The command applies it once the install succeeded (ReconcileManagedTelemetry).
+	RuntimeTelemetry string
+	// CLIAccess is who may run a system install's CLI, "shared" or "restricted" (see
+	// endpointconfig.Config.CLIAccess); empty keeps the recorded setting.
+	CLIAccess string
+	// UserHooks is which runtimes a system install sets up in each person's own config ("auto",
+	// "all", "off" or a list; see endpointconfig.Config.UserHooks); empty keeps the recorded setting.
+	UserHooks string
+	// VectorForwarder installs or removes a custom Vector forwarder config; nil leaves any
+	// existing custom Vector forwarder in place and reconciles it.
+	VectorForwarder *VectorForwarderOptions
+}
+
+// VectorForwarderOptions is what InstallOptions carries for --vector-config / --no-vector-forwarder.
+type VectorForwarderOptions struct {
+	ConfigPath string
+	VectorBin  string
+	Remove     bool
+	// NonFatal is set for package installs/upgrades (BEACON_INSTALL_SOURCE=package) so a
+	// fleet-configured BEACON_VECTOR_CONFIG that Vector rejects warns and keeps any already-stored
+	// forwarder running instead of failing dpkg/rpm postinstall or rolling back the Windows MSI.
+	// Explicit operator CLI invocations keep NonFatal=false so bad configs fail fast in preflight.
+	NonFatal bool
 }
 
 type UninstallOptions struct {
@@ -490,6 +524,13 @@ type InstallResult struct {
 	// SentinelForwarder reports the managed Sentinel forwarder reconcile on a system install. Like
 	// ManagedForwarder it never fails the install.
 	SentinelForwarder *sentinel.ReconcileResult `json:"sentinel_forwarder,omitempty"`
+	// VectorForwarderInstall reports an explicit --vector-config install.
+	VectorForwarderInstall *vectorforwarder.InstallResult `json:"vector_forwarder_install,omitempty"`
+	// VectorForwarderRemoved is true when --no-vector-forwarder removed the custom Vector forwarder.
+	VectorForwarderRemoved bool `json:"vector_forwarder_removed,omitempty"`
+	// VectorForwarder reports the custom Vector forwarder reconcile when --vector-config was not
+	// passed. Like SentinelForwarder it never fails the install.
+	VectorForwarder *vectorforwarder.ReconcileResult `json:"vector_forwarder,omitempty"`
 	// Netd reports the beacon-netd reconcile on a system install where it is enabled. It never
 	// fails the install.
 	Netd *netd.ReconcileResult `json:"netd,omitempty"`
@@ -497,6 +538,9 @@ type InstallResult struct {
 	// version's rules. It never fails the install: the writers then search past their cut with
 	// the plan they find, or the one built into Beacon, and say which in each event.
 	ExcerptPlanError string `json:"excerpt_plan_error,omitempty"`
+	// CLIAccess reports what a system install did to who may run its CLI; nil in user mode. It
+	// never fails the install.
+	CLIAccess *CLIAccessResult `json:"cli_access,omitempty"`
 }
 
 type Status struct {
@@ -531,6 +575,9 @@ type Status struct {
 	// SentinelForwarder is the managed Sentinel forwarder, on a system endpoint where one is set up
 	// and this account can read its settings.
 	SentinelForwarder *sentinel.Status `json:"sentinel_forwarder,omitempty"`
+	// VectorForwarder is the custom Vector forwarder (--vector-config), when one is set up and
+	// this account can read its settings.
+	VectorForwarder *vectorforwarder.Status `json:"vector_forwarder,omitempty"`
 	// Netd is beacon-netd, on a system endpoint where it is enabled.
 	Netd *netd.Status `json:"netd,omitempty"`
 	// LogAccess is the system log's access mode, "shared" or "restricted"; empty in user mode.
@@ -541,6 +588,12 @@ type Status struct {
 	// case the dashboard refuses to start and Dashboard reads disabled.
 	Dashboard      string `json:"dashboard"`
 	DashboardError string `json:"dashboard_error,omitempty"`
+	// ManagedTelemetry is what Claude Code's and Codex's administrator settings hold of a system
+	// endpoint's; nil in user mode.
+	ManagedTelemetry *ManagedTelemetryStatus `json:"managed_telemetry,omitempty"`
+	// CLIAccess is who may run a system endpoint's CLI and what its files are; nil in user mode and
+	// where Beacon does not restrict it (Windows, for now).
+	CLIAccess *CLIAccessStatus `json:"cli_access,omitempty"`
 }
 
 type DestinationStatus struct {
@@ -756,6 +809,20 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	collectorBinary, err := usableCollectorBinary(cfg)
 	if err != nil {
 		return InstallResult{}, err
+	}
+	var vectorPreflightErr error
+	if opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" {
+		if err := preflightVectorForwarder(vectorforwarder.InstallOptions{
+			UserMode:   cfg.UserMode,
+			ConfigPath: opts.VectorForwarder.ConfigPath,
+			VectorBin:  opts.VectorForwarder.VectorBin,
+			NoStart:    !opts.StartService,
+		}); err != nil {
+			if !opts.VectorForwarder.NonFatal {
+				return InstallResult{}, err
+			}
+			vectorPreflightErr = err
+		}
 	}
 
 	logReadersGroupCreated := false
@@ -993,6 +1060,55 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		}
 		sentinelForwarder = &reconciled
 	}
+	// Custom Vector forwarder runs after the endpoint install has committed, like the Beacon Cloud
+	// and Sentinel forwarders above, so a late service-manager error never aborts an already
+	// completed install, skips beacon-netd/rules-store reconcile, or makes Repair restore a stale
+	// config snapshot.
+	var vectorForwarderInstall *vectorforwarder.InstallResult
+	var vectorForwarderRemoved bool
+	var vectorForwarder *vectorforwarder.ReconcileResult
+	switch {
+	case opts.VectorForwarder != nil && opts.VectorForwarder.Remove:
+		if err := removeVectorForwarder(cfg.UserMode, false); err != nil {
+			vectorForwarder = &vectorforwarder.ReconcileResult{
+				Warning: fmt.Sprintf("could not remove custom Vector forwarder: %v", err),
+			}
+		} else {
+			vectorForwarderRemoved = true
+		}
+	case opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" && vectorPreflightErr != nil:
+		// Package install/upgrade whose BEACON_VECTOR_CONFIG failed validation: keep and reconcile
+		// any already-stored custom forwarder rather than breaking the package install or upgrade.
+		reconciled, recErr := reconcileVectorForwarder(cfg.UserMode, opts.StartService)
+		warn := fmt.Sprintf("kept existing custom Vector forwarder because %s was rejected: %v", opts.VectorForwarder.ConfigPath, vectorPreflightErr)
+		if recErr != nil && reconciled.Warning == "" {
+			reconciled.Warning = recErr.Error()
+		}
+		if reconciled.Warning != "" {
+			warn += "; " + reconciled.Warning
+		}
+		reconciled.Skipped = ""
+		reconciled.Warning = warn
+		vectorForwarder = &reconciled
+	case opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "":
+		installed, err := installVectorForwarder(vectorforwarder.InstallOptions{
+			UserMode:   cfg.UserMode,
+			ConfigPath: opts.VectorForwarder.ConfigPath,
+			VectorBin:  opts.VectorForwarder.VectorBin,
+			NoStart:    !opts.StartService,
+		})
+		if err != nil {
+			vectorForwarder = &vectorforwarder.ReconcileResult{Warning: err.Error()}
+		} else {
+			vectorForwarderInstall = &installed
+		}
+	default:
+		reconciled, err := reconcileVectorForwarder(cfg.UserMode, opts.StartService)
+		if err != nil && reconciled.Warning == "" {
+			reconciled.Warning = err.Error()
+		}
+		vectorForwarder = &reconciled
+	}
 	// beacon-netd keeps its settings and job current on every install, repair and upgrade. It is
 	// never enabled here: that changes trust and proxy settings, which needs a person's consent.
 	var netdResult *netd.ReconcileResult
@@ -1012,9 +1128,16 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	if _, err := detect.EnsureStore(cfg.UserMode); err != nil {
 		excerptPlanError = err.Error()
 	}
+	// Last of the system steps, before the command runs anything as each person: those steps run
+	// the helper once the CLI is restricted, so the helper is in place first.
+	cliAccess := reconcileCLIAccessFn(cfg)
 	return InstallResult{
+		CLIAccess:              cliAccess,
 		ManagedForwarder:       managedForwarder,
 		SentinelForwarder:      sentinelForwarder,
+		VectorForwarderInstall: vectorForwarderInstall,
+		VectorForwarderRemoved: vectorForwarderRemoved,
+		VectorForwarder:        vectorForwarder,
 		Netd:                   netdResult,
 		ConfigPath:             configPath,
 		CollectorConfigPath:    cfg.Collector.ConfigPath,
@@ -1064,6 +1187,10 @@ var removeManagedCodexHooks = func() error {
 	return err
 }
 
+// removeManagedTelemetryFn removes Claude Code's and Codex's administrator settings. Tests point
+// managedtelemetry's paths away (ReplaceDefaultPathsForTests) rather than replace it.
+var removeManagedTelemetryFn = removeManagedTelemetry
+
 func Uninstall(opts UninstallOptions) error {
 	cfg := loadOrDefault(opts.UserMode, opts.LogPath)
 	// Refuse a system uninstall we cannot carry out, instead of half-doing it and reporting
@@ -1094,6 +1221,9 @@ func Uninstall(opts UninstallOptions) error {
 	}
 	removeInventoryJob(cfg.UserMode)
 	removeSessionSyncJob(cfg.UserMode)
+	if !opts.KeepForwarders {
+		fail("remove the custom Vector forwarder", removeVectorForwarder(cfg.UserMode, opts.KeepConfig))
+	}
 	// The S3, GCS and Falcon forwarders run from /opt/beacon and read the customer's credentials
 	// from their env files, so they go with the endpoint the same way the managed forwarder does.
 	if !cfg.UserMode && !opts.KeepForwarders {
@@ -1132,6 +1262,12 @@ func Uninstall(opts UninstallOptions) error {
 	// follows it writes them again.)
 	if !cfg.UserMode && !opts.KeepManagedIngest {
 		fail("remove the managed Codex hooks", removeManagedCodexHooks())
+		// The administrator settings pin every account's Claude Code and Codex to this collector,
+		// so they go with it on the same terms as the managed hooks.
+		fail("remove the managed runtime telemetry settings", removeManagedTelemetryFn())
+		// The CLI is runnable by every account again, as the package installs it, once nothing of
+		// this endpoint needs it restricted.
+		fail("restore who may run the beacon CLI", shareCLIAccessFn())
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
 	if !opts.KeepConfig {
@@ -1254,6 +1390,16 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 	// program root may run, so a repair that could not put them back is refused here too.
 	if err := checkSystemProgram(opts.UserMode, DefaultInventoryJobProgram(opts.UserMode)); err != nil {
 		return InstallResult{}, err
+	}
+	if opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" && !opts.VectorForwarder.NonFatal {
+		if err := preflightVectorForwarder(vectorforwarder.InstallOptions{
+			UserMode:   opts.UserMode,
+			ConfigPath: opts.VectorForwarder.ConfigPath,
+			VectorBin:  opts.VectorForwarder.VectorBin,
+			NoStart:    !opts.StartService,
+		}); err != nil {
+			return InstallResult{}, err
+		}
 	}
 	_ = Uninstall(repairUninstallOptions(opts))
 	result, err := Install(opts)
@@ -1400,10 +1546,13 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		SessionSync:        sessionSyncStatus(requestedUserMode, runtimeLog.RequestedLogPath),
 		ScriptForwarders:   scriptForwarderStatuses(),
 		SentinelForwarder:  sentinelForwarderStatusFor(requestedUserMode),
+		VectorForwarder:    vectorForwarderStatusFor(requestedUserMode),
 		Netd:               netdStatusFor(requestedUserMode),
 		LogAccess:          logAccessOf(effectiveCfg),
 		Dashboard:          dashboardMode,
 		DashboardError:     dashboardErr,
+		ManagedTelemetry:   managedTelemetryStatusFor(effectiveCfg),
+		CLIAccess:          cliAccessStatusFor(effectiveCfg, false),
 	}
 }
 
@@ -1447,6 +1596,14 @@ func sentinelForwarderStatusFor(userMode bool) *sentinel.Status {
 		return nil
 	}
 	status := sentinelForwarderStatus()
+	if !status.Installed {
+		return nil
+	}
+	return &status
+}
+
+func vectorForwarderStatusFor(userMode bool) *vectorforwarder.Status {
+	status := vectorForwarderStatus(userMode)
 	if !status.Installed {
 		return nil
 	}
@@ -1544,6 +1701,20 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		if mode, err := endpointconfig.ParseCodexHooksMode(existing.CodexHooks); err == nil {
 			cfg.CodexHooks = mode
 		}
+		// And whether each runtime's telemetry is pinned in its administrator settings: an upgrade
+		// must not pin what an administrator chose to leave to each person.
+		if mode, err := endpointconfig.ParseRuntimeTelemetryMode(existing.RuntimeTelemetry); err == nil {
+			cfg.RuntimeTelemetry = mode
+		}
+		// And who may run the CLI: an upgrade must not open a CLI an administrator restricted.
+		if mode, err := endpointconfig.ParseCLIAccess(existing.CLIAccess); err == nil {
+			cfg.CLIAccess = mode
+		}
+		// And which runtimes each person gets: an upgrade must not turn back on what an
+		// administrator switched off, or widen a list they narrowed.
+		if selection, err := endpointconfig.ParseUserHooks(existing.UserHooks); err == nil {
+			cfg.UserHooks = selection
+		}
 	} else if !opts.UserMode {
 		if logIsRestricted(cfg.LogPath) {
 			// No config to carry the mode over from -- an uninstall with --keep-logs removed it, or it
@@ -1555,6 +1726,17 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 			// Likewise a config that no longer loads still has the dashboard marker beside it, so a
 			// repair of a damaged file keeps the dashboard off instead of turning it back on.
 			cfg.Dashboard = endpointconfig.DashboardDisabled
+		}
+		if cliAccessMarked() {
+			// The per-person helper is written only by a restricted install and removed by every
+			// way back to shared, so it marks the setting: defaulting to shared here would open the
+			// CLI to every account and delete the helper.
+			cfg.CLIAccess = endpointconfig.CLIAccessRestricted
+		}
+		if managedTelemetryMarked() {
+			// Likewise Beacon's own administrator telemetry settings are there only while an
+			// administrator chose them: defaulting to user here would take the pin away.
+			cfg.RuntimeTelemetry = endpointconfig.RuntimeTelemetryManaged
 		}
 	}
 	if opts.LogAccess != "" {
@@ -1568,6 +1750,15 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.CodexHooks != "" {
 		cfg.CodexHooks = opts.CodexHooks
+	}
+	if opts.RuntimeTelemetry != "" {
+		cfg.RuntimeTelemetry = opts.RuntimeTelemetry
+	}
+	if opts.CLIAccess != "" {
+		cfg.CLIAccess = opts.CLIAccess
+	}
+	if opts.UserHooks != "" {
+		cfg.UserHooks = opts.UserHooks
 	}
 	if opts.Harnesses != nil {
 		cfg.Harnesses = opts.Harnesses
@@ -1840,7 +2031,7 @@ func configureHarnesses(cfg endpointconfig.Config) ([]string, error) {
 			}
 			paths = append(paths, path)
 		case "vscode", "vs_code", "vscode_copilot":
-			path, err := harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint})
+			path, err := harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint, PreserveCaptureContent: true})
 			if err != nil {
 				return paths, err
 			}

@@ -129,7 +129,7 @@ The poll half is unaffected. `beacon endpoint dsh sync` runs outside the harness
 
 Your options:
 
-- **Rely on the poll path.** Keep the sandbox and run `beacon endpoint dsh sync`, or ask `dsh` to run it through the Beacon skill. You get everything the store holds, without live capture or the policy seam.
+- **Rely on the poll path.** Keep the sandbox and run `beacon endpoint dsh sync`, or ask `dsh` to run it through the Beacon skill. You get everything the store holds, without live capture.
 - **Run in `workspace-write` and sweep on a schedule.** Hooks capture live and stage into the workspace spool; a scheduled `beacon endpoint dsh sync` (or `--watch`) drains staged events into the runtime log as hook events. Until the sweep runs they are counted in `dsh status` as `spool_bytes`, not in the log.
 - **Run `dsh` in `danger-full-access` mode** for sessions that need direct live capture. This removes the sandbox for the whole session, not just for the hooks, so it is a security decision to make on its own merits. Beacon does not change the sandbox mode for you.
 
@@ -273,15 +273,7 @@ The bridge supports seven events and `PermissionRequest` is not among them, so t
 
 Beacon's observing hooks answer with an empty JSON object, which the bridge's decoder reads as no opinion. They deliberately do **not** answer `allow`: on this runtime that is a real pre-approval, so an observing hook answering it would be disarming your permission gate for every tool call rather than watching it.
 
-Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. DeepSeek Harness is one of the runtimes where a provider deny takes effect, using Claude Code's deny shape — which is the shape the bridge's decoder reads:
-
-```json
-{"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                        "permissionDecision": "deny",
-                        "permissionDecisionReason": "..."}}
-```
-
-`hookEventName` must equal the firing event or the bridge discards the whole block; it passes the event name in as a guard precisely to stop a hook answering for an event that is not running.
+Beacon never blocks or changes a tool call on DeepSeek Harness.
 
 ## Data handling
 

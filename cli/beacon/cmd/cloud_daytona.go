@@ -84,5 +84,5 @@ func renderDaytonaSetup(version string) (string, error) {
 # session that starts while another runs loses the earlier one's events. Sessions one after another
 # are each uploaded.`,
 		`install curl and ca-certificates in the Dockerfile before this step`,
-		daytonaHooksDropIn, renderDaytonaHooks("/tmp/beacon/bin/beacon-hooks", "/tmp/beacon/runtime.jsonl"))
+		cloudSandboxDir+"/bin", "", daytonaHooksDropIn, renderDaytonaHooks("/tmp/beacon/bin/beacon-hooks", "/tmp/beacon/runtime.jsonl"))
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -87,8 +88,8 @@ const kimiManagedComment = "# Beacon endpoint telemetry. Managed by `beacon endp
 // Kimi Code validates the field as an integer in 1..600 and refuses to load the whole config file
 // if it is outside that range, which is the other reason none of these is left implicit.
 //
-// The two long ones are long for a reason: the closing events flush cloud telemetry, which has a
-// ten-second timeout of its own, and prompt submission can wait on the policy seam.
+// The long ones leave room for the closing events, which flush cloud telemetry with a ten-second
+// timeout of its own.
 const (
 	kimiSessionStartTimeoutSeconds = 10
 	kimiPromptSubmitTimeoutSeconds = 30
@@ -625,7 +626,7 @@ func kimiLineEnding(text string) string {
 }
 
 func readKimiConfigText(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
@@ -658,13 +659,13 @@ func parseKimiConfig(path, text string) (map[string]interface{}, error) {
 // runtime may be launched by a different account.
 func writeKimiConfig(path, text string) error {
 	mode := os.FileMode(0600)
-	if info, err := os.Stat(path); err == nil {
+	if info, err := userfile.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(text), mode)
+	return userfile.WriteFile(path, []byte(text), mode)
 }
 
 // KimiConfigPath is where Beacon registers Kimi Code's hooks.

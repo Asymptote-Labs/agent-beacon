@@ -9,6 +9,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +22,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
@@ -129,6 +134,9 @@ func runEndpointDashboard(cmd *cobra.Command, args []string) error {
 var (
 	endpointLifecycleInstall = lifecycle.Install
 	endpointLifecycleRepair  = lifecycle.Repair
+	// endpointLifecycleUninstall and uninstallPrivileged are seams for the uninstall command's tests.
+	endpointLifecycleUninstall = lifecycle.Uninstall
+	uninstallPrivileged        = lifecycle.HasSystemPrivileges
 )
 
 // endpointInstallOptions builds the lifecycle options shared by `endpoint install` and
@@ -140,13 +148,18 @@ var (
 // "unspecified" and substitutes the config default of Claude Code and Codex, which is how
 // `--harness omp` came to rewrite ~/.claude/settings.json and ~/.codex/config.toml on every
 // install and repair (#640). So the list is always handed over non-nil.
-func endpointInstallOptions(selection endpointTargetSelection, serviceKind service.Kind) lifecycle.InstallOptions {
+//
+// otlpForward is the forward install and repair built once, up front, with otlpForwardOptions: it
+// can read --otlp-forward-headers-file, so building it again here could give another answer, and a
+// failed read would turn into nil, which keeps the existing forward behind the command's back.
+func endpointInstallOptions(selection endpointTargetSelection, serviceKind service.Kind, otlpForward *endpointconfig.OTLPForward, vectorForwarder *lifecycle.VectorForwarderOptions) lifecycle.InstallOptions {
 	harnesses := append([]string{}, selection.OTLP...)
-	// Install and repair validate the forward flags before anything is written.
-	otlpForward, _ := otlpForwardOptions()
 	sessionSync, _ := sessionSyncOption()
 	dashboardSwitch, _ := dashboardSwitchOption()
 	codexHooks, _ := codexHooksOption()
+	runtimeTelemetry, _ := runtimeTelemetryOption()
+	cliAccess, _ := cliAccessOption()
+	userHooks, _ := userHooksOption()
 	return lifecycle.InstallOptions{
 		UserMode:                  endpointUserMode(),
 		LogPath:                   endpointOpts.logPath,
@@ -162,12 +175,16 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		SplunkHEC:                 splunkHECOptions(),
 		FalconHEC:                 falconHECOptions(),
 		OTLPForward:               otlpForward,
+		VectorForwarder:           vectorForwarder,
 		SessionSync:               sessionSync,
 		ServiceKind:               serviceKind,
 		LogAccess:                 strings.ToLower(strings.TrimSpace(endpointOpts.logAccess)),
 		LogReaders:                endpointOpts.logReaders,
 		Dashboard:                 dashboardSwitch,
 		CodexHooks:                codexHooks,
+		RuntimeTelemetry:          runtimeTelemetry,
+		CLIAccess:                 cliAccess,
+		UserHooks:                 userHooks,
 	}
 }
 
@@ -175,8 +192,8 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 // are gone -- a package removal or cleanup took otlp-forward-headers.json -- and this run does not
 // set them again. The forward keeps running, so without this the backend would just start
 // refusing it.
-func warnMissingOTLPForwardHeaders(out io.Writer) {
-	if forward, _ := otlpForwardOptions(); forward != nil {
+func warnMissingOTLPForwardHeaders(out io.Writer, given *endpointconfig.OTLPForward) {
+	if given != nil {
 		return
 	}
 	cfg, err := endpointconfig.Load(endpointUserMode())
@@ -231,7 +248,13 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := otlpForwardOptions(); err != nil {
+	// Built once: it may read --otlp-forward-headers-file, and every later use takes this value.
+	otlpForward, err := otlpForwardOptions()
+	if err != nil {
+		return err
+	}
+	vectorForwarder, err := vectorForwarderOptions()
+	if err != nil {
 		return err
 	}
 	if _, err := sessionSyncOption(); err != nil {
@@ -243,13 +266,22 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if _, err := codexHooksOption(); err != nil {
 		return err
 	}
+	if _, err := runtimeTelemetryOption(); err != nil {
+		return err
+	}
+	if _, err := cliAccessOption(); err != nil {
+		return err
+	}
+	if _, err := userHooksOption(); err != nil {
+		return err
+	}
 	if err := validateInstallEmailFlag(); err != nil {
 		return err
 	}
 	if _, err := asymptoteobserve.NormalizeMetadataHash(connectOpts.metadataHash); err != nil {
 		return fmt.Errorf("--metadata-hash: %w", err)
 	}
-	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr())
+	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr(), otlpForward)
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedInstallActions(false, serviceKind, selection.OTLP, selection.Hooks))
 	}
@@ -282,7 +314,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 		details = io.Discard
 		fmt.Fprintln(cmd.OutOrStdout(), "Installing Beacon and connecting to Beacon Cloud...")
 	}
-	result, err := endpointLifecycleInstall(endpointInstallOptions(selection, serviceKind))
+	result, err := endpointLifecycleInstall(endpointInstallOptions(selection, serviceKind, otlpForward, vectorForwarder))
 	if err != nil {
 		return err
 	}
@@ -309,10 +341,13 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportLogAccess(details, result)
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportVectorForwarder(details, cmd.ErrOrStderr(), result)
 	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
+	reportCLIAccess(details, cmd.ErrOrStderr(), result.CLIAccess)
+	reconcileManagedTelemetry(details, cmd.ErrOrStderr())
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
-	installHookTargetsFromEndpointInstall(details, cmd.ErrOrStderr(), selection.Hooks)
+	installEndpointHooks(details, cmd.ErrOrStderr(), selection)
 	refreshAgentSkills(cmd.ErrOrStderr())
 	installAgentSkillsFromOnboarding(cmd, onboarded)
 	// Read recent history from the agents' own session stores so the dashboard has sessions
@@ -445,10 +480,15 @@ func suggestMCPConnect(out io.Writer, chosenInWizard bool) {
 func runEndpointStatus(cmd *cobra.Command, args []string) error {
 	status := lifecycle.GetStatus(endpointUserMode(), endpointOpts.logPath)
 	if endpointOpts.jsonOutput {
+		var refresh *userRuntimesRefresh
+		if record, ok := loadUserRuntimesRefresh(endpointUserMode()); ok {
+			refresh = &record
+		}
 		return json.NewEncoder(os.Stdout).Encode(struct {
 			lifecycle.Status
-			Enforcement bool `json:"enforcement"`
-		}{status, enforcementOn()})
+			Enforcement         bool                 `json:"enforcement"`
+			UserRuntimesRefresh *userRuntimesRefresh `json:"user_runtimes_refresh,omitempty"`
+		}{status, enforcementOn(), refresh})
 	}
 	return writeEndpointStatus(os.Stdout, status)
 }
@@ -490,6 +530,12 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 		fmt.Fprintf(w, "Runtime log access: %s\n", status.LogAccess)
 	}
 	fmt.Fprintln(w, dashboardStatusLine(status))
+	if line := managedTelemetryStatusLine(status.ManagedTelemetry); line != "" {
+		fmt.Fprintln(w, line)
+	}
+	if line := cliAccessStatusLine(status.CLIAccess); line != "" {
+		fmt.Fprintln(w, line)
+	}
 	switch {
 	case status.LastEvent != "":
 		fmt.Fprintln(w, "Last event: "+lastEventSummary(status, time.Now()))
@@ -506,10 +552,13 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	if status.SentinelForwarder != nil {
 		fmt.Fprintln(w, sentinelForwarderStatusLine(*status.SentinelForwarder))
 	}
+	if status.VectorForwarder != nil {
+		fmt.Fprintln(w, vectorForwarderStatusLine(*status.VectorForwarder))
+	}
 	if status.Netd != nil {
 		fmt.Fprintln(w, netdStatusLine(*status.Netd))
 	}
-	otherForwarders := len(status.ScriptForwarders) > 0 || status.SentinelForwarder != nil
+	otherForwarders := len(status.ScriptForwarders) > 0 || status.SentinelForwarder != nil || status.VectorForwarder != nil
 	if line := cloudStatusLine(status.ManagedIngest, endpointUserMode(), otherForwarders); line != "" {
 		fmt.Fprintln(w, line)
 	}
@@ -518,6 +567,13 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	}
 	fmt.Fprintln(w, inventoryHeartbeatStatusLine(status.InventoryHeartbeat))
 	fmt.Fprintln(w, sessionSyncStatusLine(status.SessionSync))
+	if runtime.GOOS != "windows" {
+		if userRuntimesRefreshUnreadable(endpointUserMode()) {
+			fmt.Fprintf(w, "People's runtimes refreshed: unknown (this account cannot read the record; run %s)\n", elevatedRunHint())
+		} else {
+			fmt.Fprintln(w, userRuntimesRefreshStatusLine(loadUserRuntimesRefresh(endpointUserMode())))
+		}
+	}
 	if hint := statusNextStepHint(status); hint != "" {
 		fmt.Fprintln(w, hint)
 	}
@@ -674,7 +730,26 @@ func runEndpointUninstall(cmd *cobra.Command, args []string) error {
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedUninstallActions())
 	}
-	if err := lifecycle.Uninstall(lifecycle.UninstallOptions{UserMode: endpointUserMode(), LogPath: endpointOpts.logPath, KeepLogs: endpointOpts.keepLogs, KeepConfig: endpointOpts.keepConfig}); err != nil {
+	// The logs the per-person hooks write to, read before the uninstall removes config.json: the
+	// endpoint's own, and any an earlier uninstall could not finish removing hooks for.
+	var hookLogs []string
+	if !endpointUserMode() && uninstallPrivileged() && systemHooksRemovalSupported() {
+		hookLogs = systemHookLogs(loadConfigForMode(false, endpointOpts.logPath).LogPath)
+	}
+	err := endpointLifecycleUninstall(lifecycle.UninstallOptions{UserMode: endpointUserMode(), LogPath: endpointOpts.logPath, KeepLogs: endpointOpts.keepLogs, KeepConfig: endpointOpts.keepConfig})
+	// Here rather than in lifecycle.Uninstall, which repair runs too: a repair must keep them. Every
+	// system uninstall, --keep-config included, because the Linux package removal runs that and no
+	// install follows; like the managed Codex hooks it removes.
+	if len(hookLogs) > 0 {
+		problems, incomplete := removeSystemHooksFromAccounts(os.Stderr, hookLogs)
+		if recordErr := recordPendingHookRemoval(hookLogs, len(problems) > 0 || incomplete); recordErr != nil {
+			problems = append(problems, fmt.Sprintf("record the logs whose hooks are left for the next uninstall: %v", recordErr))
+		}
+		if len(problems) > 0 && err == nil {
+			err = fmt.Errorf("endpoint uninstall left %d item(s) behind; run it again to retry:\n  %s", len(problems), strings.Join(problems, "\n  "))
+		}
+	}
+	if err != nil {
 		return err
 	}
 	// Here rather than in lifecycle.Uninstall, which repair runs too: repairing must keep enforcement.
@@ -698,7 +773,13 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := otlpForwardOptions(); err != nil {
+	// Built once: it may read --otlp-forward-headers-file, and every later use takes this value.
+	otlpForward, err := otlpForwardOptions()
+	if err != nil {
+		return err
+	}
+	vectorForwarder, err := vectorForwarderOptions()
+	if err != nil {
 		return err
 	}
 	if _, err := sessionSyncOption(); err != nil {
@@ -710,17 +791,26 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	if _, err := codexHooksOption(); err != nil {
 		return err
 	}
+	if _, err := runtimeTelemetryOption(); err != nil {
+		return err
+	}
+	if _, err := cliAccessOption(); err != nil {
+		return err
+	}
+	if _, err := userHooksOption(); err != nil {
+		return err
+	}
 	if err := validateInstallEmailFlag(); err != nil {
 		return err
 	}
-	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr())
+	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr(), otlpForward)
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedInstallActions(true, serviceKind, selection.OTLP, selection.Hooks))
 	}
 	// Resend only. Repair is a maintenance command and never asks a question, but a
 	// signup that failed on a flaky network deserves the retry the docs promise.
 	retryPendingOnboarding()
-	result, err := endpointLifecycleRepair(endpointInstallOptions(selection, serviceKind))
+	result, err := endpointLifecycleRepair(endpointInstallOptions(selection, serviceKind, otlpForward, vectorForwarder))
 	if err != nil {
 		return err
 	}
@@ -729,10 +819,13 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportLogAccess(os.Stdout, result)
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportVectorForwarder(os.Stdout, cmd.ErrOrStderr(), result)
 	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
+	reportCLIAccess(os.Stdout, cmd.ErrOrStderr(), result.CLIAccess)
+	reconcileManagedTelemetry(os.Stdout, cmd.ErrOrStderr())
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
-	installHookTargetsFromEndpointInstall(os.Stdout, cmd.ErrOrStderr(), selection.Hooks)
+	installEndpointHooks(os.Stdout, cmd.ErrOrStderr(), selection)
 	refreshAgentSkills(cmd.ErrOrStderr())
 	return nil
 }
@@ -803,6 +896,96 @@ func printLingerGap(out io.Writer, result lifecycle.InstallResult) {
 	if result.LingerRemediation != "" {
 		fmt.Fprintf(out, "To keep collecting after logout, run: %s\n", result.LingerRemediation)
 	}
+}
+
+// endpointInstallHookTargets is which of a selection's hook targets an install or repair writes in
+// its own process. A privileged system run that detected its runtimes (auto) writes Codex's managed
+// hooks, and the hooks it detected only when its home is a person's own (an elevated Windows shell,
+// sudo keeping HOME): in root's or SYSTEM's home, where nobody runs agents, what it detected is
+// root's, and each person's runtimes are set up by the per-user step a package install runs next
+// (`user-config repair-installed`), which detects them in that person's own home. The managed Codex
+// hooks are written whether or not root found Codex: Codex is found only on PATH, which root's
+// rarely shares with the people who use the machine, and the managed file is what serves them. An
+// endpoint whose user_hooks setting is off sets up nobody's runtimes, so it writes none of these
+// (installEndpointHooks also takes out the managed Codex hooks). A named list, a user-mode install
+// and an unprivileged run are unchanged.
+func endpointInstallHookTargets(selection endpointTargetSelection) []string {
+	if !selection.Automatic || endpointUserMode() || !codexHooksPrivileged() {
+		return selection.Hooks
+	}
+	cfg := installedEndpointConfig()
+	if cfg.UserHooksSelection() == endpointconfig.UserHooksOff {
+		return nil
+	}
+	var targets []string
+	if privilegedRunInPersonsHome() {
+		targets = append(targets, selection.Hooks...)
+	}
+	if writesManagedCodexHooks(cfg) && !slices.Contains(targets, "codex") {
+		targets = append(targets, "codex")
+	}
+	return targets
+}
+
+// installEndpointHooks writes an install's or repair's own hook targets (endpointInstallHookTargets)
+// and, on a privileged automatic run of an endpoint whose user_hooks setting is off, takes out the
+// managed Codex hooks an earlier install wrote: they record every account's Codex sessions, which
+// off says nobody's runtimes are set up for.
+func installEndpointHooks(report, out io.Writer, selection endpointTargetSelection) {
+	installHookTargetsFromEndpointInstall(report, out, endpointInstallHookTargets(selection))
+	if !selection.Automatic || endpointUserMode() {
+		return
+	}
+	cfg := installedEndpointConfig()
+	if cfg.UserHooksSelection() != endpointconfig.UserHooksOff || !writesManagedCodexHooks(cfg) {
+		return
+	}
+	status, err := uninstallCodexManagedHooks()
+	if err != nil {
+		fmt.Fprintf(out, "Warning: could not remove Beacon's managed Codex hooks (user_hooks is off): %v\n", err)
+		return
+	}
+	if strings.HasSuffix(status.Message, "removed") {
+		fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+	}
+}
+
+// installedEndpointConfig is the config the install or repair just saved. A seam for tests.
+var installedEndpointConfig = loadOrDefaultConfig
+
+// uninstallCodexManagedHooks is endpointhooks.UninstallCodexManaged. A seam for tests.
+var uninstallCodexManagedHooks = endpointhooks.UninstallCodexManaged
+
+// privilegedRunInPersonsHome reports whether a privileged run's home is a person's own rather than
+// root's or a Windows service account's. A seam for tests.
+var privilegedRunInPersonsHome = defaultPrivilegedRunInPersonsHome
+
+func defaultPrivilegedRunInPersonsHome() bool {
+	if runtime.GOOS == "windows" {
+		current, err := user.Current()
+		if err != nil {
+			return false
+		}
+		switch current.Uid {
+		case "S-1-5-18", "S-1-5-19", "S-1-5-20": // LocalSystem, LocalService, NetworkService
+			return false
+		}
+		return true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || filepath.Clean(home) == "/" {
+		return false
+	}
+	rootHomes := []string{"/root", "/var/root"}
+	if root, err := user.LookupId("0"); err == nil && root.HomeDir != "" {
+		rootHomes = append(rootHomes, root.HomeDir)
+	}
+	for _, rootHome := range rootHomes {
+		if filepath.Clean(home) == filepath.Clean(rootHome) {
+			return false
+		}
+	}
+	return true
 }
 
 // installHookTargetsFromEndpointInstall installs the hook targets that ride an endpoint

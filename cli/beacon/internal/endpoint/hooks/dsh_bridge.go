@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 )
 
 // Whether DeepSeek Harness can actually load the Claude Code hook bridge.
@@ -237,6 +239,18 @@ type dshInstallation struct {
 	err     error
 }
 
+// programRunsOff stops the installers starting a program found on PATH (WithoutProgramRuns).
+var programRunsOff atomic.Bool
+
+// WithoutProgramRuns stops the hook installers starting any program they find on PATH (today
+// `dsh --version`) until the returned function is called. A privileged process working in another
+// account's home with that person's PATH uses it, through harness.WithoutVersionProbes: SYSTEM or
+// root would otherwise run a program the person can replace.
+func WithoutProgramRuns() (restore func()) {
+	previous := programRunsOff.Swap(true)
+	return func() { programRunsOff.Store(previous) }
+}
+
 // probeDshInstallation finds the dsh installation, a seam for tests.
 var probeDshInstallation = defaultProbeDshInstallation
 
@@ -262,7 +276,11 @@ func defaultProbeDshInstallation() dshInstallation {
 		}
 	}
 	// The installation could not be found from the launcher. Ask dsh itself; --version prints
-	// the version and boots nothing.
+	// the version and boots nothing. Not in a privileged run in another account's home, where the
+	// launcher found on that person's PATH is a program they can replace (WithoutProgramRuns).
+	if programRunsOff.Load() {
+		return dshInstallation{err: fmt.Errorf("dsh's installation could not be read from its launcher %s, and this run does not start programs it finds on the person's PATH", launcher)}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), dshVersionTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, launcher, "--version").Output()
@@ -290,11 +308,11 @@ func dshPackageFromLauncher(path string, depth int) string {
 	if filepath.Base(path) == "bin.js" && filepath.Base(filepath.Dir(path)) == "lib" {
 		return filepath.Dir(filepath.Dir(path))
 	}
-	info, err := os.Stat(path)
+	info, err := userfile.Stat(path)
 	if err != nil || info.IsDir() || info.Size() > 256<<10 {
 		return ""
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return ""
 	}
@@ -334,7 +352,7 @@ func InspectDshBridge(home, hooksPath string) DshBridgeReport {
 	}
 
 	profilesDir := filepath.Join(home, dshProfilesDirName)
-	entries, _ := os.ReadDir(profilesDir)
+	entries, _ := userfile.ReadDir(profilesDir)
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -493,7 +511,7 @@ func readPackageManifest(dir string) packageManifest {
 	if dir == "" {
 		return packageManifest{}
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	data, err := userfile.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
 		return packageManifest{}
 	}
@@ -518,7 +536,7 @@ func dshPatchLayers(home string) []string {
 // from `insert` lists. A configPath written as an expression cannot be evaluated here and does not
 // match.
 func dshPathMountNames(layer, hooksPath string) []string {
-	data, err := os.ReadFile(layer)
+	data, err := userfile.ReadFile(layer)
 	if err != nil {
 		return nil
 	}

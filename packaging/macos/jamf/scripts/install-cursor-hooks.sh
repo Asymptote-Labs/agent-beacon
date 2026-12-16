@@ -18,9 +18,18 @@ if [ -z "$HOME_DIR" ] || [ ! -d "$HOME_DIR" ]; then
   exit 1
 fi
 
+# With the CLI restricted to administrators (--cli-access restricted) the console user cannot run
+# it, and the per-person helper the install wrote runs this step instead, as Beacon's own
+# per-person steps do.
+BEACON_HELPER="${BEACON_HELPER:-/Library/Application Support/Beacon/Endpoint/helper/beacon-user}"
+USER_BIN="$BEACON_BIN"
+if [ -z "$(find -L "$BEACON_BIN" -prune -perm -0001 2>/dev/null)" ] && [ -x "$BEACON_HELPER" ]; then
+  USER_BIN="$BEACON_HELPER"
+fi
+
 # BEACON_INTERNAL_CHILD=1 keeps the CLI's one-time telemetry notice out of the policy log, where
 # the person would never see it, so it is left for a command they run themselves.
-exec sudo -u "$CONSOLE_USER" HOME="$HOME_DIR" BEACON_INTERNAL_CHILD=1 "$BEACON_BIN" endpoint hooks install \
+exec sudo -u "$CONSOLE_USER" HOME="$HOME_DIR" BEACON_INTERNAL_CHILD=1 "$USER_BIN" endpoint hooks install \
   --harness "$HOOK_HARNESSES" \
   --level "$HOOK_LEVEL" \
   --log-path "$HOOK_LOG_PATH"

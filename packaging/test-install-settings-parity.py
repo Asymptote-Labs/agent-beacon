@@ -8,7 +8,12 @@ PACKAGING = Path(__file__).resolve().parent
 
 # The macOS package always installs a launchd service. Linux and Windows expose
 # the service backend because their installers also support a supervised process.
-PLATFORM_ONLY = {"BEACON_SERVICE": {"linux", "windows"}}
+PLATFORM_ONLY = {
+    "BEACON_SERVICE": {"linux", "windows"},
+    # Registry policy can hold a list of lines (REG_MULTI_SZ); the shell settings sources hold one
+    # line per key, so Linux and macOS take the headers from BEACON_OTLP_FORWARD_HEADERS_FILE only.
+    "BEACON_OTLP_FORWARD_HEADERS": {"windows"},
+}
 
 SETTING_FLAGS = {
     "BEACON_ENDPOINT_HARNESSES": "--harness",
@@ -21,7 +26,14 @@ SETTING_FLAGS = {
     "BEACON_LOG_READERS": "--log-readers",
     "BEACON_DASHBOARD": "--dashboard",
     "BEACON_CODEX_HOOKS": "--codex-hooks",
+    "BEACON_RUNTIME_TELEMETRY": "--runtime-telemetry",
+    "BEACON_CLI_ACCESS": "--cli-access",
     "BEACON_SESSION_SYNC": "--session-sync",
+    "BEACON_OTLP_FORWARD": "--no-otlp-forward",
+    "BEACON_OTLP_FORWARD_HARNESSES": "--otlp-forward-harness",
+    "BEACON_OTLP_FORWARD_HEADERS": "--otlp-forward-header",
+    "BEACON_VECTOR_CONFIG": "--vector-config",
+    "BEACON_VECTOR_FORWARDER": "--no-vector-forwarder",
 }
 
 
@@ -39,7 +51,7 @@ def shell_settings(platform):
 
 
 def windows_settings(script):
-    keys = set(re.findall(r"\bGet-BeaconSetting\s+'(BEACON_[A-Z0-9_]+)'", script))
+    keys = set(re.findall(r"\bGet-Beacon(?:Multi)?Setting\s+'(BEACON_[A-Z0-9_]+)'", script))
     # A present but empty log readers value has meaning, so Windows reads that
     # setting directly, with a policy fallback, instead of Get-BeaconSetting.
     for key in re.findall(r"\bGetEnvironmentVariable\('(BEACON_[A-Z0-9_]+)'\)", script):
@@ -63,7 +75,7 @@ def main():
         expected = PLATFORM_ONLY.get(key, settings.keys())
         flag = SETTING_FLAGS.get(key)
         if flag is None:
-            if key.startswith(("BEACON_SPLUNK_", "BEACON_FALCON_")):
+            if key.startswith(("BEACON_SPLUNK_", "BEACON_FALCON_", "BEACON_OTLP_FORWARD_")):
                 flag = "--" + key.removeprefix("BEACON_").lower().replace("_", "-")
             else:
                 problems.append(f"{key}: add the CLI flag to SETTING_FLAGS")

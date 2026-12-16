@@ -264,7 +264,7 @@ beacon:
       - file: /etc/default/beacon
 ```
 
-The file is read, not run: each line is a `KEY=VALUE` written as a shell would read it (an `export` in front, quotes around the value, and `# comments` on their own line or after the value are allowed; a value with an unquoted space or an unclosed quote is skipped with a warning naming the key), and only the install settings the script documents are taken (`BEACON_LOG_ACCESS`, `BEACON_LOG_READERS`, `BEACON_ENDPOINT_HARNESSES`, `BEACON_OTLP_GRPC_PORT`, `BEACON_OTLP_HTTP_PORT`, `BEACON_SESSION_SYNC`, `BEACON_SERVICE`, `BEACON_NO_START`, `BEACON_COLLECTOR`, `BEACON_DASHBOARD`, `BEACON_CODEX_HOOKS`, and the forwarding settings below). Because the install script runs as root, the file is ignored, with a warning, unless root owns it and no other account can write it. A variable set in the install script's environment, or passed as one of its positional arguments when you run `/opt/beacon/scripts/install-endpoint.sh` yourself, wins over the file. A key the file sets twice takes the last value, as a shell would, so appending a line overrides an earlier one. The package reads it for both of its steps, so `BEACON_ENDPOINT_HARNESSES` reaches the system install and the agent runtimes of the people it configures. The file is read on every install and upgrade, so keep it in step with what you want the endpoint to be; an unset `BEACON_LOG_ACCESS` on an upgrade keeps the mode the endpoint has.
+The file is read, not run: each line is a `KEY=VALUE` written as a shell would read it (an `export` in front, quotes around the value, and `# comments` on their own line or after the value are allowed; a value with an unquoted space or an unclosed quote is skipped with a warning naming the key), and only the install settings the script documents are taken (`BEACON_LOG_ACCESS`, `BEACON_LOG_READERS`, `BEACON_ENDPOINT_HARNESSES`, `BEACON_OTLP_GRPC_PORT`, `BEACON_OTLP_HTTP_PORT`, `BEACON_SESSION_SYNC`, `BEACON_SERVICE`, `BEACON_NO_START`, `BEACON_COLLECTOR`, `BEACON_DASHBOARD`, `BEACON_CODEX_HOOKS`, `BEACON_RUNTIME_TELEMETRY` ([pinned runtime telemetry](/cli/endpoint-install#pinned-runtime-telemetry)), `BEACON_CLI_ACCESS` ([restricted CLI access](/cli/endpoint-install#restricted-cli-access)), and the forwarding settings below). Because the install script runs as root, the file is ignored, with a warning, unless root owns it and no other account can write it. A variable set in the install script's environment, or passed as one of its positional arguments when you run `/opt/beacon/scripts/install-endpoint.sh` yourself, wins over the file. A key the file sets twice takes the last value, as a shell would, so appending a line overrides an earlier one. The package reads it for both of its steps, so `BEACON_ENDPOINT_HARNESSES` reaches the system install and the agent runtimes of the people it configures. The file is read on every install and upgrade, so keep it in step with what you want the endpoint to be; an unset `BEACON_LOG_ACCESS` on an upgrade keeps the mode the endpoint has.
 
 | Forwarding setting | Value |
 |---|---|
@@ -282,6 +282,87 @@ The file is read, not run: each line is a `KEY=VALUE` written as a shell would r
 | `BEACON_FALCON_SOURCETYPE` | Optional Falcon LogScale parser or sourcetype |
 | `BEACON_FALCON_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
 | `BEACON_FALCON_CA_FILE` | Optional Falcon LogScale CA certificate path |
+
+#### OTLP forward
+
+The [OTLP forward](/guides/kandji-otlp-forward-mdm) sends the Claude Code and Codex OTLP the local collector receives on to a backend of yours. The same file sets it up:
+
+| OTLP forward setting | Value |
+|---|---|
+| `BEACON_OTLP_FORWARD_ENDPOINT` | The backend: `host:port` or a URL for gRPC, the base URL for HTTP. Setting it sets up the forward |
+| `BEACON_OTLP_FORWARD_PROTOCOL` | `grpc` (default) or `http/protobuf` |
+| `BEACON_OTLP_FORWARD_HARNESSES` | Runtimes whose OTLP is forwarded, comma-separated (default `claude,codex`) |
+| `BEACON_OTLP_FORWARD_HEADERS_FILE` | A file of headers sent with every export, one `name=value` per line |
+| `BEACON_OTLP_FORWARD_INSECURE` | accepts `1`, `true`, or `yes`: send without TLS (plaintext gRPC) |
+| `BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_OTLP_FORWARD_CA_FILE` | Optional CA certificate path |
+| `BEACON_OTLP_FORWARD` | `0`, `false`, or `no` removes the forward |
+
+Headers go in a file of their own, not in `/etc/default/beacon`, because a header value can hold commas (`VL-Stream-Fields=service.name,host.name`) and is often a credential. Each line is `name=value`, split at the first `=`; blank lines and lines starting with `#` are skipped. `beacon endpoint install` refuses the file unless root owns it and no other account can read or write it (mode `0600`), and stores the values in its own root-only `otlp-forward-headers.json`, so no header value is ever on a command line or in `config.json`.
+
+```bash title="/etc/default/beacon"
+BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com
+BEACON_OTLP_FORWARD_PROTOCOL=http/protobuf
+BEACON_OTLP_FORWARD_HARNESSES=claude,codex
+BEACON_OTLP_FORWARD_HEADERS_FILE=/etc/beacon/otlp-forward-headers
+```
+
+```bash title="/etc/beacon/otlp-forward-headers"
+x-tenant=devtools
+VL-Stream-Fields=service.name,host.name
+```
+
+```yaml title="Salt state"
+/etc/beacon/otlp-forward-headers:
+  file.managed:
+    - user: root
+    - group: root
+    - mode: "0600"
+    - makedirs: True
+    - contents: |
+        x-tenant=devtools
+        VL-Stream-Fields=service.name,host.name
+
+/etc/default/beacon:
+  file.managed:
+    - user: root
+    - group: root
+    - mode: "0600"
+    - contents: |
+        BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com
+        BEACON_OTLP_FORWARD_PROTOCOL=http/protobuf
+        BEACON_OTLP_FORWARD_HARNESSES=claude,codex
+        BEACON_OTLP_FORWARD_HEADERS_FILE=/etc/beacon/otlp-forward-headers
+
+beacon:
+  pkg.installed:
+    - sources:
+      - beacon: salt://beacon/beacon_<version>_linux_amd64.deb
+    - require:
+      - file: /etc/beacon/otlp-forward-headers
+      - file: /etc/default/beacon
+```
+
+With `BEACON_OTLP_FORWARD_ENDPOINT` set, every install and upgrade sets the whole forward again from these settings, so a setting you remove from the file is removed from the forward. With none of them set, the install passes nothing and the endpoint keeps the forward it already has, headers included. The other settings without `BEACON_OTLP_FORWARD_ENDPOINT` are skipped with a warning rather than failing the install, and so is the whole forward when the headers file would be refused (missing, not owned by root, open to another account, or a line that is not `name=value`): the warning gives the reason and a line number, never a line's content, and the endpoint keeps the forward it has. Changing the headers file alone does not reach an installed endpoint until the next install or upgrade; to apply it now, run `sudo /opt/beacon/scripts/install-endpoint.sh`.
+
+#### Custom Vector forwarder
+
+If you maintain your own Vector configuration (for example, a customized Sentinel or SIEM pipeline), pass it at install time instead of overwriting files post-install:
+
+| Setting | Value |
+|---|---|
+| `BEACON_VECTOR_CONFIG` | Path to a `.toml`, `.yaml`, `.yml`, or `.json` Vector config file owned by root and not writable by other accounts (`chmod 600` or `644`). Passed as `--vector-config` |
+| `BEACON_VECTOR_FORWARDER` | `0`, `false`, or `no` stops and removes the custom Vector forwarder (`--no-vector-forwarder`) |
+
+Beacon validates the config with Vector before touching any running service, copies it verbatim into `/etc/beacon/endpoint/forwarders/custom/` (mode `0600` inside a `0700` directory), and manages it as `beacon-vector-forwarder.service`. Repairs and package upgrades keep the custom config untouched instead of overwriting it with a default template. With neither setting set, an upgrade keeps and reconciles any already-installed custom Vector forwarder.
+
+```bash title="Single-step direct install"
+sudo /opt/beacon/bin/beacon endpoint install --system --vector-config /etc/beacon/custom-vector.toml
+```
+
+```bash title="/etc/default/beacon"
+BEACON_VECTOR_CONFIG=/etc/beacon/custom-vector.toml
+```
 
 ## Managing the service
 

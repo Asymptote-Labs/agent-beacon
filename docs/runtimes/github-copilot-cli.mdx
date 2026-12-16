@@ -5,7 +5,7 @@ description: "Beacon support details for GitHub Copilot CLI endpoint telemetry"
 
 ## Runtime overview
 
-Beacon supports GitHub Copilot CLI through MDM-managed OpenTelemetry export to the local OTLP HTTP receiver, plus offline polling of Copilot's local session records.
+Beacon supports GitHub Copilot CLI through user/project hooks (`~/.copilot/hooks/beacon-copilot.json`), MDM-managed OpenTelemetry export to the local OTLP HTTP receiver, and offline polling of Copilot's local session records.
 
 ## Prerequisites
 
@@ -38,11 +38,9 @@ Beacon reports Copilot CLI telemetry as configured only when `COPILOT_OTEL_ENABL
 
 ## Install or configuration support
 
-`beacon endpoint install` prepares the collector, endpoint config, and runtime log paths. Copilot CLI telemetry is configured outside Beacon through MDM, shell profile management, or another customer-owned launch policy.
+`beacon endpoint install` (with the default `--harness auto`, or `--harness copilot`) and `beacon endpoint hooks install --harness copilot` install Beacon's Copilot CLI hooks into `$COPILOT_HOME/hooks/beacon-copilot.json` (default `~/.copilot/hooks/beacon-copilot.json`). When both VS Code Copilot and GitHub Copilot CLI hooks are installed under `~/.copilot/hooks/`, Beacon attributes events to each runtime separately and deduplicates shared hook runs.
 
-Do not add Copilot CLI to the `--harness` list. If `copilot`, `copilot_cli`, or `github_copilot` is passed to `beacon endpoint install --harness` or `beacon endpoint repair --harness`, Beacon rejects it as an unsupported harness and writes no Copilot configuration.
-
-Configure Copilot CLI's launch environment to export to the local OTLP HTTP receiver:
+If you also want OpenTelemetry export alongside hooks, configure Copilot CLI's launch environment to export to the local OTLP HTTP receiver:
 
 ```bash title="Configure Copilot CLI's launch environment to export to the local OTLP HTTP receiver"
 export COPILOT_OTEL_ENABLED="true"
@@ -74,7 +72,7 @@ For a one-command local validation flow, see [Test GitHub Copilot CLI telemetry]
 
 Copilot CLI currently exports OTLP over HTTP, not gRPC. Point it at Beacon's HTTP receiver, usually `http://127.0.0.1:4318`, or the custom `--otlp-http-port` used by your endpoint install.
 
-Beacon validates the effective Copilot environment but does not write Copilot shell profiles or `~/.copilot/config.json`. Keep Copilot CLI outside the default Beacon harness list, and deploy its environment settings with the same MDM or shell-management mechanism you use to launch Copilot.
+Beacon validates the effective Copilot environment and manages `$COPILOT_HOME/hooks/beacon-copilot.json` without modifying `~/.copilot/config.json` or shell profiles. If you also enable OTLP export, deploy its environment settings with the same MDM or shell-management mechanism you use to launch Copilot.
 
 To backfill local session records, schedule `beacon endpoint copilot sync` in the logged-in user's context or leave it running with `--watch`. Nothing sweeps on its own.
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -179,7 +180,7 @@ func readSettingsHooks(path string) (settingsHooksFile, error) {
 		values: map[string]json.RawMessage{},
 		hooks:  map[string][]settingsHookGroup{},
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		return parseSettingsHooks(data)
 	} else if !os.IsNotExist(err) {
@@ -265,7 +266,7 @@ func installSettingsEndpointHookGroups(path, platform string, endpointHooks map[
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return userfile.WriteFile(path, data, 0600)
 }
 
 // withEndpointHookGroups is the file's text with Beacon's hooks for platform replaced by
@@ -344,7 +345,7 @@ func removeSettingsEndpointHooks(path, platform string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0600)
+	return true, userfile.WriteFile(path, out, 0600)
 }
 
 func filterSettingsEndpointHooks(group settingsHookGroup, platform string) (settingsHookGroup, bool) {

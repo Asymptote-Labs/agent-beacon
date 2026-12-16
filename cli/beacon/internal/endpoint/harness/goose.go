@@ -40,8 +40,10 @@ func isPresslyGooseVersion(version string) bool {
 func DiscoverGoose() Harness {
 	h := Harness{Name: "goose", DisplayName: "goose", Capability: "hooks"}
 	detectExecutable(&h, "goose")
-	if isPresslyGooseVersion(h.Version) {
-		// pressly/goose, the database-migration tool, installs a binary with the same name.
+	// pressly/goose, the database-migration tool, installs a binary with the same name, which only
+	// its version output tells apart. Without version probes a goose on PATH is no evidence either
+	// way, so only goose's own app, config or hooks below count.
+	if isPresslyGooseVersion(h.Version) || versionProbesOff.Load() {
 		h.Detected, h.ExecutablePath, h.Version = false, "", ""
 	}
 

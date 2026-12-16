@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"gopkg.in/yaml.v3"
 )
@@ -51,7 +52,7 @@ func installRuntimeHooks(runtime hookRuntime, opts RuntimeOptions) (runtimeStatu
 	if err != nil {
 		return runtimeStatus{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
 		return runtimeStatus{}, err
 	}
 	binaryPath, err := writeEndpointHookBinary(opts.UserMode)
@@ -211,8 +212,9 @@ func hookCommandQuote(value string) string {
 }
 
 // ConfigHasEndpointHook reports whether a runtime's JSON or YAML hooks config holds a command
-// hookcmd.IsEndpointHook accepts for platform. Every string under a "command" key is checked,
-// wherever the runtime nests it. The error is the document's parse error.
+// hookcmd.IsEndpointHook accepts for platform. Every string under a hook command key ("command",
+// "bash", "powershell", or "windows") is checked, wherever the runtime nests it. The error is the
+// document's parse error.
 func ConfigHasEndpointHook(data []byte, platform string) (bool, error) {
 	var doc any
 	var err error
@@ -227,11 +229,20 @@ func ConfigHasEndpointHook(data []byte, platform string) (bool, error) {
 	return hasEndpointCommand(doc, platform), nil
 }
 
+func isHookCommandKey(key string) bool {
+	switch key {
+	case "command", "bash", "powershell", "windows":
+		return true
+	default:
+		return false
+	}
+}
+
 func hasEndpointCommand(node any, platform string) bool {
 	switch typed := node.(type) {
 	case map[string]any:
 		for key, value := range typed {
-			if command, ok := value.(string); ok && key == "command" && hookcmd.IsEndpointHook(command, platform) {
+			if command, ok := value.(string); ok && isHookCommandKey(key) && hookcmd.IsEndpointHook(command, platform) {
 				return true
 			}
 			if hasEndpointCommand(value, platform) {
@@ -253,7 +264,7 @@ func writeEndpointHookBinary(userMode bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
 	return path, replaceHookBinary(path)
@@ -267,16 +278,16 @@ func writeEndpointHookBinary(userMode bool) (string, error) {
 func replaceHookBinary(path string) error {
 	if old, _ := filepath.Glob(path + ".old-*"); len(old) > 0 {
 		for _, stale := range old {
-			_ = os.Remove(stale)
+			_ = userfile.Remove(stale)
 		}
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := userfile.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		aside := fmt.Sprintf("%s.old-%d", path, time.Now().UnixNano())
-		if renameErr := os.Rename(path, aside); renameErr != nil {
+		if renameErr := userfile.Rename(path, aside); renameErr != nil {
 			return fmt.Errorf("replace %s: %w", path, renameErr)
 		}
 	}
-	return os.WriteFile(path, embedded.HooksBinary(), 0755)
+	return userfile.WriteFile(path, embedded.HooksBinary(), 0755)
 }
 
 func endpointHookBinaryPath(userMode bool) (string, error) {

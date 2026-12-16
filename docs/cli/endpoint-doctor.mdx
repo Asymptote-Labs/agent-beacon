@@ -31,6 +31,8 @@ Doctor verifies:
 - Whether Beacon's git hooks ran out of time recently (`git_hook_budget`)
 - Whether a real user's agent runtime points at the collector (system mode only)
 - The system log's access mode, and in the restricted mode whether the collector is serving the ingest socket (`runtime_log_access`)
+- Whether the last scheduled refresh of each person's runtimes could set up every runtime it detected (`user_runtimes_refresh`)
+- Whether `BEACON_POLICY_PROVIDER` is still set, though the hooks no longer call a policy provider (`policy_provider_ignored`)
 
 The runtime log itself can be missing before the first event is written. In that case, doctor reports a warning instead of a hard failure.
 
@@ -137,6 +139,18 @@ git_hook_budget: warn target=/work/my-repo (2 hook run(s) ran out of time in the
 
 It warns when a run was cut short, because a commit may have been left unlinked; runs that only finished late are reported as ok. The budgets are fixed, so `--fix` lists the check as a manual skip.
 
+### `policy_provider_ignored`
+
+This check appears only when `BEACON_POLICY_PROVIDER` is set in the environment doctor runs in. Beacon's hooks used to ask the executable it named before a tool call and honor a deny; they no longer read the variable, so calls that provider denied now run and are only recorded. Doctor warns because nothing at hook time can say so.
+
+```
+policy_provider_ignored: warn target=BEACON_POLICY_PROVIDER (BEACON_POLICY_PROVIDER is set, but Beacon's hooks
+  no longer call a policy provider: tool calls it would deny now run, and the hooks only record them)
+  action="remove BEACON_POLICY_PROVIDER from the environment, and enforce through the runtime's own permission settings"
+```
+
+Doctor sees only its own environment, not the one a runtime starts its hooks with. `--fix` lists the check as a manual skip.
+
 ### `workspace_spool`
 
 This check appears only when a [workspace spool](/cli/endpoint-spool) holds hook events: a sandboxed hook could not reach the socket or the runtime log, staged its events in the session workspace, and nothing has drained them yet. Capture is working; only the drain is missing.
@@ -152,6 +166,14 @@ workspace_spool: warn target=workspace_spool (2 session(s) have hook events stag
 | `workspace_spool_pending_drain` | warn (low) | Sessions Beacon has recorded, or sessions under `workspace_spool_roots`, have staged events waiting for a drain |
 
 DeepSeek Harness sessions are left out: [`dsh_spool_pending_drain`](#dsh_hook_capture) already reports them.
+
+### `user_runtimes_refresh`
+
+Appears only when the scheduled inventory job's last run of [the per-user step](/cli/endpoint-install#keeping-runtimes-set-up-for-each-person) could not set up a runtime it detected for someone, for example a config file Beacon cannot read. The message names each person and runtime.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `user_runtimes_refresh_failed` | warn (medium) | A detected runtime was not set up. On a system endpoint the action is `sudo beacon endpoint user-config repair-installed --system` (from an elevated shell on Windows); on a user-mode endpoint, `beacon endpoint repair` |
 
 ### `rules_store`
 

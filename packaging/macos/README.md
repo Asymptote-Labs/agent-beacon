@@ -268,7 +268,7 @@ file and starts `com.beacon.endpoint.falcon-forwarder`.
 Environment variables take precedence, followed by MDM script parameters:
 
 ```text
-BEACON_ENDPOINT_HARNESSES: default claude,codex
+BEACON_ENDPOINT_HARNESSES: default auto (each signed-in person's detected runtimes); off, or a list
 BEACON_OTLP_GRPC_PORT: default 4317
 BEACON_OTLP_HTTP_PORT: default 4318
 BEACON_COLLECTOR: default /opt/beacon/bin/beacon-otelcol when present

@@ -2,14 +2,18 @@ package cmd
 
 import (
 	"fmt"
-	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedtelemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -44,6 +48,16 @@ func TestMain(m *testing.M) {
 		}
 		return filepath.Join(dir, "sweep-lock", "system", "session-sweep.lock")
 	}
+	// A scheduled inventory job under test must not set up the machine's real people, and the
+	// refresh's record and lock stay out of the system base directory; refresh tests call
+	// refreshUserRuntimes themselves.
+	scheduledUserRuntimesRefresh = func(endpointconfig.Config, io.Writer, time.Time) {}
+	userRuntimesRefreshPath = func(userMode bool) string {
+		if userMode {
+			return filepath.Join(dir, "user-runtimes", "user", "user-runtimes-refresh.json")
+		}
+		return filepath.Join(dir, "user-runtimes", "system", "user-runtimes-refresh.json")
+	}
 	// A wizard install under test that reaches the end of a Beacon Cloud connect must not open
 	// the developer's browser; tests that check the opening stub this themselves.
 	onboardingOpenDashboard = func(string) error { return nil }
@@ -55,8 +69,14 @@ func TestMain(m *testing.M) {
 	// A system install under test must not write the machine's /etc/codex/hooks.json, nor find one
 	// there; the tests about managed Codex hooks point it at a temp file themselves.
 	endpointhooks.ReplaceCodexManagedForTests("", "")
+	// Nor Claude Code's and Codex's administrator settings (managedtelemetry), which status reads.
+	managedtelemetry.ReplaceDefaultPathsForTests(managedtelemetry.Paths{}, false)
+	// Nor change who may run the machine's own beacon CLI, nor take its per-person helper.
+	cliaccess.ReplaceDefaultPathsForTests(cliaccess.Paths{}, false)
 	// Nor reach the machine's own accounts when it removes their copies of the Codex hooks.
 	localAccountNames = func() ([]string, error) { return nil, nil }
+	// Nor keep a system uninstall's pending hook removal in the machine's system directory.
+	pendingHookRemovalPath = func() string { return filepath.Join(dir, "pending-hook-removal.json") }
 	// No command under test sends telemetry or writes its state, whatever version a test sets; a
 	// test of an event swaps the capture seam instead.
 	_ = os.Setenv(telemetry.EnvTelemetry, "0")

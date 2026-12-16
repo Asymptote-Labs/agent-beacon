@@ -38,7 +38,7 @@ The package also installs `/opt/beacon/bin/beacon-netd`, Beacon's [network proxy
 
 A first install from the package sets up [restricted log access](/security/restricted-log-access): only the collector writes the log, and only root and the `beacon-log` group can read it. An upgrade keeps the mode the endpoint already has. A person who installs the package in Installer.app is added to `beacon-log`, so the dashboard, `beacon traces` and `beacon share` work for them after they log in again; an MDM install adds nobody and turns the [local dashboard](/cli/dashboard#turning-the-dashboard-off) off, unless `BEACON_DASHBOARD=enabled` is set. See [Package installs](/security/restricted-log-access#package-installs).
 
-The package installs Codex CLI's hooks as [managed hooks](/runtimes/codex-cli#managed-hooks) in `/etc/codex/hooks.json`, which Codex runs for every account without asking each person to review them. Set `BEACON_CODEX_HOOKS=user` to install them in each person's `~/.codex/hooks.json` instead. See [Codex hooks on system installs](/guides/codex-system-installs).
+The package installs Codex CLI's hooks as [managed hooks](/runtimes/codex-cli#managed-hooks) in `/etc/codex/hooks.json`, which Codex runs for every account without asking each person to review them. Set `BEACON_CODEX_HOOKS=user` to install them in each person's `~/.codex/hooks.json` instead. See [Codex hooks on system installs](/guides/codex-system-installs). Set `BEACON_RUNTIME_TELEMETRY=managed` to also pin Claude Code's and Codex's telemetry to the collector in their administrator settings, which a person's own settings do not override; unset, it is left to each person's own settings. See [Pinned runtime telemetry](/cli/endpoint-install#pinned-runtime-telemetry). Set `BEACON_CLI_ACCESS=restricted` to keep the `beacon` CLI for administrators; see [Restricted CLI access](/cli/endpoint-install#restricted-cli-access).
 
 ### Settings for MDM installs
 
@@ -65,6 +65,26 @@ sudo defaults write /Library/Preferences/com.beacon.endpoint BEACON_LOG_READERS 
 ```
 
 Managed preferences win over local ones, and a variable set in the install script's environment wins over both. Only the documented `BEACON_*` install settings are read, one key at a time, so nothing in the files runs, and a file is ignored with a warning unless root owns it and no other account can write it. The settings are read on every install and upgrade.
+
+The [OTLP forward](/guides/kandji-otlp-forward-mdm) takes the same settings as on Linux (see [OTLP forward](/platforms/linux#otlp-forward)): `BEACON_OTLP_FORWARD_ENDPOINT`, `BEACON_OTLP_FORWARD_PROTOCOL`, `BEACON_OTLP_FORWARD_HARNESSES`, `BEACON_OTLP_FORWARD_HEADERS_FILE`, `BEACON_OTLP_FORWARD_INSECURE`, `BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY`, `BEACON_OTLP_FORWARD_CA_FILE`, and `BEACON_OTLP_FORWARD=0` to remove it. A configuration profile is readable by every account, so the headers, which can be credentials and whose values can hold commas, are never a key of their own: put them in a file of `name=value` lines that root owns with mode `0600` (deploy it with a Jamf or Kandji script before the package), and name it in `BEACON_OTLP_FORWARD_HEADERS_FILE`. The install refuses a headers file any other account can open. With `BEACON_OTLP_FORWARD_ENDPOINT` set, every install and upgrade sets the whole forward again; with none of these set, the endpoint keeps the forward it already has.
+
+```xml title="Configuration profile payload (com.beacon.endpoint)"
+<key>BEACON_OTLP_FORWARD_ENDPOINT</key>
+<string>https://otel.example.com</string>
+<key>BEACON_OTLP_FORWARD_PROTOCOL</key>
+<string>http/protobuf</string>
+<key>BEACON_OTLP_FORWARD_HEADERS_FILE</key>
+<string>/Library/Application Support/Beacon/otlp-forward-headers</string>
+```
+
+```bash title="Headers file, written by a script that runs before the package"
+install -d -o root -g wheel -m 0755 "/Library/Application Support/Beacon"
+umask 077
+printf '%s\n' 'x-tenant=devtools' 'VL-Stream-Fields=service.name,host.name' \
+  >"/Library/Application Support/Beacon/otlp-forward-headers"
+```
+
+To run a custom Vector configuration at install time, set `BEACON_VECTOR_CONFIG` to a root-owned `.toml`, `.yaml`, `.yml`, or `.json` file that no other account can write (or pass `--vector-config` directly to `beacon endpoint install --system`). Beacon validates it with Vector, copies it into a private directory, runs it as `com.beacon.endpoint.vector-forwarder`, and preserves it across repairs and package upgrades. Set `BEACON_VECTOR_FORWARDER=0` (or pass `--no-vector-forwarder`) to remove it; see [Custom Vector forwarder](/platforms/linux#custom-vector-forwarder).
 
 <Columns cols={2}>
   <Card title="Jamf Pro" icon="screwdriver-wrench" href="/mdm/jamf">

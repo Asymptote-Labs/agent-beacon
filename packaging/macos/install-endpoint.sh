@@ -30,7 +30,10 @@ if [ -z "${BEACON_BIN:-}" ]; then
   fi
 fi
 
-BEACON_ENDPOINT_HARNESSES="${BEACON_ENDPOINT_HARNESSES:-${4:-claude,codex}}"
+# What each signed-in person gets is recorded only when it is set: unset, an upgrade keeps the
+# endpoint's user_hooks setting (auto when it records none) rather than resetting it.
+beacon_user_hooks="${BEACON_ENDPOINT_HARNESSES:-}"
+BEACON_ENDPOINT_HARNESSES="${BEACON_ENDPOINT_HARNESSES:-${4:-auto}}"
 BEACON_OTLP_GRPC_PORT="${BEACON_OTLP_GRPC_PORT:-${5:-4317}}"
 BEACON_OTLP_HTTP_PORT="${BEACON_OTLP_HTTP_PORT:-${6:-4318}}"
 BEACON_COLLECTOR="${BEACON_COLLECTOR:-${7:-}}"
@@ -100,6 +103,17 @@ BEACON_SESSION_SYNC="${BEACON_SESSION_SYNC:-}"
 # hooks file or in each person's ~/.codex/hooks.json. Empty keeps what the endpoint already has.
 BEACON_CODEX_HOOKS="${BEACON_CODEX_HOOKS:-}"
 BEACON_CODEX_HOOKS="$(printf '%s' "$BEACON_CODEX_HOOKS" | tr -d '[:space:]')"
+# user (the default) or managed: whether the install leaves Claude Code's and Codex's telemetry to
+# each person's own settings, or also pins it to the collector in their administrator settings
+# (managed-settings.d, /etc/codex/requirements.toml), which a person's own settings do not
+# override. Empty keeps what the endpoint already has.
+BEACON_RUNTIME_TELEMETRY="${BEACON_RUNTIME_TELEMETRY:-}"
+BEACON_RUNTIME_TELEMETRY="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY" | tr -d '[:space:]')"
+# shared (the default) or restricted: whether every account may run the beacon CLI, or only root,
+# with the setup the install runs as each person done by a helper that runs nothing else. Empty
+# keeps what the endpoint already has.
+BEACON_CLI_ACCESS="${BEACON_CLI_ACCESS:-}"
+BEACON_CLI_ACCESS="$(printf '%s' "$BEACON_CLI_ACCESS" | tr -d '[:space:]')"
 
 # Install-setting booleans are case-insensitive, matching the Linux and Windows packages.
 beacon_setting_is_true() {
@@ -120,9 +134,21 @@ if [ -z "$BEACON_COLLECTOR" ] && [ -x "/opt/beacon/bin/beacon-otelcol" ]; then
   BEACON_COLLECTOR="/opt/beacon/bin/beacon-otelcol"
 fi
 
+# BEACON_ENDPOINT_HARNESSES is also what each signed-in person gets (--user-hooks, recorded for the
+# per-user step): auto, the runtimes found in their own home; off, nobody; or a list. off says
+# nothing about root's own install, which then detects as usual.
+beacon_root_harnesses="$BEACON_ENDPOINT_HARNESSES"
+case "$(printf '%s' "$BEACON_ENDPOINT_HARNESSES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+  off) beacon_root_harnesses=auto ;;
+esac
+
 set -- endpoint install \
   --system \
-  --harness "$BEACON_ENDPOINT_HARNESSES" \
+  --harness "$beacon_root_harnesses"
+if [ -n "$beacon_user_hooks" ]; then
+  set -- "$@" --user-hooks "$beacon_user_hooks"
+fi
+set -- "$@" \
   --otlp-grpc-port "$BEACON_OTLP_GRPC_PORT" \
   --otlp-http-port "$BEACON_OTLP_HTTP_PORT"
 
@@ -142,6 +168,12 @@ if [ -n "$BEACON_DASHBOARD" ]; then
 fi
 if [ -n "$BEACON_CODEX_HOOKS" ]; then
   set -- "$@" --codex-hooks "$BEACON_CODEX_HOOKS"
+fi
+if [ -n "$BEACON_RUNTIME_TELEMETRY" ]; then
+  set -- "$@" --runtime-telemetry "$BEACON_RUNTIME_TELEMETRY"
+fi
+if [ -n "$BEACON_CLI_ACCESS" ]; then
+  set -- "$@" --cli-access "$BEACON_CLI_ACCESS"
 fi
 
 if beacon_setting_is_true "$BEACON_SESSION_SYNC"; then
@@ -192,6 +224,79 @@ if beacon_setting_is_true "$BEACON_FALCON_INSECURE_SKIP_VERIFY"; then
 fi
 if [ -n "$BEACON_FALCON_CA_FILE" ]; then
   set -- "$@" --falcon-ca-file "$BEACON_FALCON_CA_FILE"
+fi
+
+# The OTLP forward: a second OTLP backend the collector sends Claude Code and Codex OTLP on to.
+# BEACON_OTLP_FORWARD_ENDPOINT sets it, and every install then sets it again from these settings
+# alone, since --otlp-forward-endpoint replaces the whole forward. BEACON_OTLP_FORWARD=0 removes it.
+# With neither, nothing is passed and the endpoint keeps the forward it already has, headers
+# included, so an upgrade never changes it. The headers come from BEACON_OTLP_FORWARD_HEADERS_FILE, a
+# file of name=value lines (values may hold commas) that the CLI refuses unless root owns it and no
+# one else can open it, so no header value is ever on this command line. The same settings as the
+# Linux package.
+beacon_forward_endpoint="$(printf '%s' "${BEACON_OTLP_FORWARD_ENDPOINT:-}" | tr -d '[:space:]')"
+beacon_forward_protocol="$(printf '%s' "${BEACON_OTLP_FORWARD_PROTOCOL:-}" | tr -d '[:space:]')"
+beacon_forward_harnesses="$(printf '%s' "${BEACON_OTLP_FORWARD_HARNESSES:-}" | tr -d '[:space:]')"
+beacon_forward_headers_file="${BEACON_OTLP_FORWARD_HEADERS_FILE:-}"
+beacon_forward_ca_file="${BEACON_OTLP_FORWARD_CA_FILE:-}"
+# A headers file the CLI would refuse (missing, open to other accounts, a line that is not
+# name=value) would fail the whole install, so the forward is skipped instead, as for settings
+# without an endpoint, and the endpoint keeps the one it has.
+beacon_forward_headers_problem=''
+if [ -n "$beacon_forward_endpoint" ] && [ -n "$beacon_forward_headers_file" ]; then
+  beacon_forward_headers_problem="$(beacon_headers_file_problem "$beacon_forward_headers_file")"
+fi
+if beacon_setting_is_false "${BEACON_OTLP_FORWARD:-}"; then
+  if [ -n "$beacon_forward_endpoint" ]; then
+    echo "beacon: BEACON_OTLP_FORWARD is off, so the OTLP forward is removed and BEACON_OTLP_FORWARD_ENDPOINT is ignored" >&2
+  fi
+  set -- "$@" --no-otlp-forward
+elif [ -n "$beacon_forward_headers_problem" ]; then
+  echo "beacon: ignoring the BEACON_OTLP_FORWARD_* settings: the file BEACON_OTLP_FORWARD_HEADERS_FILE names is $beacon_forward_headers_problem, so the endpoint keeps the OTLP forward it has" >&2
+elif [ -n "$beacon_forward_endpoint" ]; then
+  set -- "$@" --otlp-forward-endpoint "$beacon_forward_endpoint"
+  if [ -n "$beacon_forward_protocol" ]; then
+    set -- "$@" --otlp-forward-protocol "$beacon_forward_protocol"
+  fi
+  if [ -n "$beacon_forward_harnesses" ]; then
+    set -- "$@" --otlp-forward-harness "$beacon_forward_harnesses"
+  fi
+  if [ -n "$beacon_forward_headers_file" ]; then
+    set -- "$@" --otlp-forward-headers-file "$beacon_forward_headers_file"
+  fi
+  if beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE:-}"; then
+    set -- "$@" --otlp-forward-insecure
+  fi
+  if beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY:-}"; then
+    set -- "$@" --otlp-forward-insecure-skip-verify
+  fi
+  if [ -n "$beacon_forward_ca_file" ]; then
+    set -- "$@" --otlp-forward-ca-file "$beacon_forward_ca_file"
+  fi
+elif [ -n "$beacon_forward_protocol$beacon_forward_harnesses$beacon_forward_headers_file$beacon_forward_ca_file" ] ||
+  beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE:-}" ||
+  beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY:-}"; then
+  # A partial forward would fail the whole install; keeping the forward the endpoint has does not.
+  echo "beacon: ignoring the BEACON_OTLP_FORWARD_* settings: BEACON_OTLP_FORWARD_ENDPOINT is not set, so the endpoint keeps the OTLP forward it has" >&2
+fi
+
+# Custom Vector forwarder: BEACON_VECTOR_CONFIG points at a root-owned Vector config file (.toml,
+# .yaml, .yml, or .json) to validate and run as com.beacon.endpoint.vector-forwarder.
+# BEACON_VECTOR_FORWARDER=0 removes it. With neither set, nothing is passed and any existing custom
+# Vector forwarder is kept and reconciled across upgrades. The same settings as the Linux package.
+beacon_vector_config="${BEACON_VECTOR_CONFIG:-}"
+if beacon_setting_is_false "${BEACON_VECTOR_FORWARDER:-}"; then
+  if [ -n "$beacon_vector_config" ]; then
+    echo "beacon: BEACON_VECTOR_FORWARDER is off, so the custom Vector forwarder is removed and BEACON_VECTOR_CONFIG is ignored" >&2
+  fi
+  set -- "$@" --no-vector-forwarder
+elif [ -n "$beacon_vector_config" ]; then
+  beacon_vector_config_problem="$(beacon_vector_config_problem "$beacon_vector_config")"
+  if [ -n "$beacon_vector_config_problem" ]; then
+    echo "beacon: ignoring BEACON_VECTOR_CONFIG: the file BEACON_VECTOR_CONFIG names is $beacon_vector_config_problem, so the endpoint keeps the custom Vector forwarder it has" >&2
+  else
+    set -- "$@" --vector-config "$beacon_vector_config"
+  fi
 fi
 
 if beacon_setting_is_true "$BEACON_NO_START"; then
