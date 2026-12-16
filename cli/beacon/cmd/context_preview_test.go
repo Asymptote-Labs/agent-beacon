@@ -47,7 +47,7 @@ func TestContextPreviewShowsOnlyRecentLocalWorkInThisRepository(t *testing.T) {
 		}
 		return out
 	}
-	const header = "[beacon] Last session here: codex (2026-12-15 10:03 UTC)\n"
+	const header = "[beacon] Last session here: Codex CLI (2026-12-15 10:03 UTC)\n"
 	const prompt = "Asked: \"Fix the rotation tests\"\n"
 	const denial = "An approval was denied in that session.\n"
 	t.Run("reports a failure and a denial", func(t *testing.T) {
@@ -61,6 +61,13 @@ func TestContextPreviewShowsOnlyRecentLocalWorkInThisRepository(t *testing.T) {
 `
 		if got, want := preview(t, success+recorded), header+prompt+denial; got != want {
 			t.Fatalf("want:\n%s\ngot:\n%s", want, got)
+		}
+	})
+	t.Run("prints nothing without matching work", func(t *testing.T) {
+		const other = `{"timestamp":"2026-12-15T10:20:00Z","origin":"local","event":{"action":"prompt.submitted"},"harness":{"name":"codex"},"session":{"id":"outside","working_directory":OUTSIDE},"prompt":{"text":"Another repository"}}
+`
+		if got := preview(t, other); got != "" {
+			t.Fatalf("want empty stdout, got %q", got)
 		}
 	})
 	t.Run("redacts before truncating the brief", func(t *testing.T) {
