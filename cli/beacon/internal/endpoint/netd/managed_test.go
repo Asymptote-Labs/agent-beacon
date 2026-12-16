@@ -303,9 +303,26 @@ func TestManagedDisableLeavesTheProfileAlone(t *testing.T) {
 	}
 }
 
+// runningKit names the kit whose CA beacon-netd runs with: its key in ca/ and its CA in the state.
+func runningKit(t *testing.T, f *fixture, kits map[string]Kit) string {
+	t.Helper()
+	_, _, caDir := paths(f.dir)
+	key, _ := os.ReadFile(filepath.Join(caDir, "ca.key"))
+	state, err := ReadState()
+	if err != nil {
+		return "none"
+	}
+	for name, k := range kits {
+		if bytes.Equal(key, k.KeyPEM) && state.CA.SHA256 == k.SHA256 {
+			return name
+		}
+	}
+	return "mixed"
+}
+
 // A Mac running one kit that gets a newer kit's script before its profile keeps the running CA:
 // the earlier profile still sends the apps to beacon-netd, and leaves from a CA they do not trust
-// would break them. It switches once macOS trusts the new CA.
+// would break them. The kit job switches a minute after macOS trusts the new CA, and goes.
 func TestNewKitWaitsForItsProfile(t *testing.T) {
 	testenv.RequirePOSIXFileModes(t)
 	f := newManagedFixture(t)
@@ -314,22 +331,11 @@ func TestNewKitWaitsForItsProfile(t *testing.T) {
 	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); err != nil {
 		t.Fatal(err)
 	}
+	f.mac.installProfile(first)
 	second := newTestKit(t, "claude", "chatgpt")
 	stageKit(t, second, second.Apps)
+	kits := map[string]Kit{"first": first, "second": second}
 	before := len(f.mac.calls)
-	running := func() string {
-		t.Helper()
-		_, _, caDir := paths(f.dir)
-		key, _ := os.ReadFile(filepath.Join(caDir, "ca.key"))
-		state, _ := ReadState()
-		switch {
-		case bytes.Equal(key, first.KeyPEM) && state.CA.SHA256 == first.SHA256:
-			return "first"
-		case bytes.Equal(key, second.KeyPEM) && state.CA.SHA256 == second.SHA256:
-			return "second"
-		}
-		return "mixed"
-	}
 
 	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); !errors.Is(err, ErrKitAwaitsProfile) {
 		t.Fatalf("enable before the profile: %v", err)
@@ -339,58 +345,115 @@ func TestNewKitWaitsForItsProfile(t *testing.T) {
 			t.Fatalf("a waiting kit touched the daemon: %s", c)
 		}
 	}
+	if !f.kitJob.installed() || f.kitJob.loads != 1 || f.kitJob.program != "/opt/beacon/bin/beacon" {
+		t.Fatalf("kit job: %+v installed %v", f.kitJob, f.kitJob.installed())
+	}
 	if r, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil || r.FromKit {
 		t.Fatalf("reconcile before the profile: %+v %v", r, err)
 	}
-	if switched, err := SwitchToStagedKit(f.log); err != nil || switched {
-		t.Fatalf("switch before the profile: %v %v", switched, err)
+	if applied, err := ApplyStagedKit(f.log); err != nil || applied {
+		t.Fatalf("the job before the profile: %v %v", applied, err)
 	}
-	if got := running(); got != "first" || !KitStaged() {
-		t.Fatalf("running %s, staged %v", got, KitStaged())
+	if got := runningKit(t, f, kits); got != "first" || !KitStaged() || !f.kitJob.installed() || f.kitJob.loads != 1 {
+		t.Fatalf("running %s, staged %v, job %v (%d loads)", got, KitStaged(), f.kitJob.installed(), f.kitJob.loads)
 	}
 
-	f.mac.profile = true
-	if switched, err := SwitchToStagedKit(f.log); err != nil || !switched {
-		t.Fatalf("switch with the profile: %v %v", switched, err)
+	f.mac.installProfile(second)
+	if applied, err := ApplyStagedKit(f.log); err != nil || !applied {
+		t.Fatalf("the job with the profile: %v %v", applied, err)
 	}
-	if got := running(); got != "second" {
+	if got := runningKit(t, f, kits); got != "second" {
 		t.Fatalf("running %s after the switch", got)
 	}
 	if state, _ := ReadState(); !slices.Equal(state.Apps, second.Apps) {
 		t.Fatalf("apps %v", state.Apps)
 	}
-	if switched, err := SwitchToStagedKit(f.log); err != nil || switched {
-		t.Fatalf("a second switch: %v %v", switched, err)
+	if f.kitJob.installed() || f.kitJob.unloads != 1 {
+		t.Fatalf("the job stayed after the switch: %+v", f.kitJob)
+	}
+	if applied, err := ApplyStagedKit(f.log); err != nil || applied {
+		t.Fatalf("a second run: %v %v", applied, err)
 	}
 	if got := changedTrustOrProxy(f); len(got) != 0 {
 		t.Fatalf("changed %v", got)
 	}
 }
 
-func TestSwitchToStagedKitLeavesOtherMacsAlone(t *testing.T) {
+// A Mac whose proxy an earlier kit's profile points at beacon-netd, with beacon-netd off (a new
+// enrollment during a rollout, a reinstall), waits the same way: the port was closed, so the apps
+// went direct; serving them an untrusted CA would break them.
+func TestFirstEnableWaitsWhileAnEarlierProfileSendsTheAppsHere(t *testing.T) {
 	testenv.RequirePOSIXFileModes(t)
 	f := newManagedFixture(t)
-	f.mac.profile = true
-	// No kit: nothing to do.
-	if switched, err := SwitchToStagedKit(f.log); err != nil || switched {
-		t.Fatalf("no kit: %v %v", switched, err)
-	}
-	// A kit on a Mac where beacon-netd is off: the job never turns it on.
-	k := newTestKit(t, "claude")
+	earlier, k := newTestKit(t, "claude"), newTestKit(t, "claude")
+	f.mac.installProfile(earlier)
 	stageKit(t, k, k.Apps)
-	if switched, err := SwitchToStagedKit(f.log); err != nil || switched {
-		t.Fatalf("not enabled: %v %v", switched, err)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); !errors.Is(err, ErrKitAwaitsProfile) {
+		t.Fatalf("enable: %v", err)
 	}
-	if _, err := ReadState(); !errors.Is(err, ErrNotEnabled) {
-		t.Fatalf("state: %v", err)
+	if _, err := ReadState(); !errors.Is(err, ErrNotEnabled) || f.svc.loaded || !f.kitJob.installed() {
+		t.Fatalf("state %v, daemon loaded %v, job %v", err, f.svc.loaded, f.kitJob.installed())
 	}
-	// A kit beside an enable of its own: left to the person who ran it.
-	f2 := newManagedFixture(t)
-	f2.mac.profile = true
-	f2.enable(t)
+	// The package's reconcile waits too.
+	if r, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil || r.FromKit || f.svc.loaded {
+		t.Fatalf("reconcile: %+v %v", r, err)
+	}
+	f.mac.installProfile(k)
+	if applied, err := ApplyStagedKit(f.log); err != nil || !applied {
+		t.Fatalf("the job with the profile: %v %v", applied, err)
+	}
+	if got := runningKit(t, f, map[string]Kit{"k": k}); got != "k" || f.kitJob.installed() {
+		t.Fatalf("running %s, job %v", got, f.kitJob.installed())
+	}
+
+	// The first rollout, where no profile points the proxy here yet, does not wait.
+	g := newManagedFixture(t)
 	stageKit(t, k, k.Apps)
-	if switched, err := SwitchToStagedKit(f2.log); err != nil || switched {
-		t.Fatalf("unmanaged: %v %v", switched, err)
+	if _, err := Enable(EnableOptions{LogPath: g.log, Managed: true}); err != nil || g.kitJob.installed() {
+		t.Fatalf("first rollout: %v, job %v", err, g.kitJob.installed())
+	}
+}
+
+func TestKitJobGoesWhenNothingIsLeftToWaitFor(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	f := newManagedFixture(t)
+	earlier, k := newTestKit(t, "claude"), newTestKit(t, "claude")
+	f.mac.installProfile(earlier)
+	stageKit(t, k, k.Apps)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); !errors.Is(err, ErrKitAwaitsProfile) {
+		t.Fatalf("enable: %v", err)
+	}
+	// Disable removes the staged kit and the job waiting for it.
+	if err := Disable(); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if KitStaged() || f.kitJob.installed() || f.kitJob.unloads != 1 {
+		t.Fatalf("staged %v, job %v", KitStaged(), f.kitJob.installed())
+	}
+	// A job left with no kit to apply removes itself.
+	if _, err := f.kitJob.WriteUnit("/opt/beacon/bin/beacon"); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := ApplyStagedKit(f.log); err != nil || applied || f.kitJob.installed() {
+		t.Fatalf("no kit: %v %v, job %v", applied, err, f.kitJob.installed())
+	}
+	// So does one beside an enable of its own, which the kit never replaces.
+	g := newManagedFixture(t)
+	g.enable(t)
+	stageKit(t, k, k.Apps)
+	if _, err := g.kitJob.WriteUnit("/opt/beacon/bin/beacon"); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := ApplyStagedKit(g.log); err != nil || applied || g.kitJob.installed() {
+		t.Fatalf("unmanaged: %v %v, job %v", applied, err, g.kitJob.installed())
+	}
+	// A job that cannot be set up fails the script rather than leave a kit no one will apply.
+	h := newManagedFixture(t)
+	h.mac.installProfile(earlier)
+	stageKit(t, k, k.Apps)
+	h.kitJob.loadErr = errors.New("bootstrap failed")
+	if _, err := Enable(EnableOptions{LogPath: h.log, Managed: true}); err == nil || errors.Is(err, ErrKitAwaitsProfile) || h.kitJob.installed() {
+		t.Fatalf("enable with no job: %v, job %v", err, h.kitJob.installed())
 	}
 }
 

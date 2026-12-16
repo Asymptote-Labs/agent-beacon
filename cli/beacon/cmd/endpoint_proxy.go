@@ -231,6 +231,18 @@ this on their own; the macOS package runs it after an upgrade.`,
 	}
 	addEndpointPathFlags(reconcile)
 
+	applyKit := &cobra.Command{
+		Use:   "apply-kit",
+		Short: "Internal: move beacon-netd onto a staged MDM kit once this Mac trusts its CA",
+		Long: `Run every minute by a launchd job that exists only while an MDM kit's script has staged a kit
+this Mac's proxy cannot use yet: beacon-netd switches to it once macOS trusts its CA, and the job
+removes itself.`,
+		Hidden:       true,
+		SilenceUsage: true,
+		RunE:         runNetdApplyKit,
+	}
+	addEndpointPathFlags(applyKit)
+
 	mdmKit := &cobra.Command{
 		Use:   "mdm-kit",
 		Short: "Make the files that roll beacon-netd out to Macs through an MDM",
@@ -266,7 +278,7 @@ or empty directory; no file is ever replaced.`,
 	}
 	apps.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print output as JSON")
 
-	group.AddCommand(enable, disable, status, apps, mdmKit, reconcile)
+	group.AddCommand(enable, disable, status, apps, mdmKit, reconcile, applyKit)
 	return group
 }
 
@@ -414,6 +426,8 @@ Next, in your MDM, for the Macs that get the Beacon package:
   1. Upload %s as a custom configuration profile.
   2. Add %s as a script that runs once, as root.
 Each Mac starts recording once it has the package, the profile and the script, in any order.
+Macs already running an earlier kit switch to this one a minute after its profile arrives; keep the
+earlier profile on them until then (beacon endpoint proxy status --system shows this CA).
 
 The script and the key file hold the CA's private key. Keep them where only MDM administrators
 can read them, and delete the key file if you do not need to rebuild the script.
@@ -612,6 +626,23 @@ func runNetdReconcile(cmd *cobra.Command, args []string) error {
 	}
 	if msg := result.Message(); msg != "" {
 		fmt.Fprintln(cmd.OutOrStdout(), msg)
+	}
+	return nil
+}
+
+// applyStagedKit is the seam for the kit job's run.
+var applyStagedKit = netd.ApplyStagedKit
+
+func runNetdApplyKit(cmd *cobra.Command, args []string) error {
+	if err := requireSystemNetd("updating"); err != nil {
+		return err
+	}
+	applied, err := applyStagedKit(loadOrDefaultConfig().LogPath)
+	if err != nil {
+		return err
+	}
+	if applied {
+		fmt.Fprintln(cmd.OutOrStdout(), "beacon-netd is running from the new MDM kit.")
 	}
 	return nil
 }

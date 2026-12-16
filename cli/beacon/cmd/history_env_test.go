@@ -50,7 +50,6 @@ func TestMain(m *testing.M) {
 	// refresh's record and lock stay out of the system base directory; refresh tests call
 	// refreshUserRuntimes themselves.
 	scheduledUserRuntimesRefresh = func(endpointconfig.Config, io.Writer, time.Time) {}
-	scheduledNetdKitSwitch = func(endpointconfig.Config, io.Writer) {}
 	userRuntimesRefreshPath = func(userMode bool) string {
 		if userMode {
 			return filepath.Join(dir, "user-runtimes", "user", "user-runtimes-refresh.json")

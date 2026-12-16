@@ -9,18 +9,35 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 )
 
 // managedCertFile is a copy of the kit's certificate beside the state, readable by every account:
 // status and doctor run without root and cannot read ca/, and ask macOS whether it trusts the CA.
 const managedCertFile = "managed-ca.pem"
 
-// ErrKitAwaitsProfile is what a managed enable returns, having changed nothing, when a new MDM kit
-// is staged on a Mac that runs an earlier one and macOS does not trust the new kit's CA yet. The
-// earlier kit's profile still points the apps at beacon-netd, so serving them leaves from a CA they
-// refuse would break the apps until the new profile arrives. The kit stays staged, and
-// SwitchToStagedKit, which the scheduled inventory job runs, moves beacon-netd onto it then.
-var ErrKitAwaitsProfile = errors.New("this Mac does not trust the new MDM kit's CA yet, so beacon-netd keeps running with its current one; it switches within 6 hours of your MDM installing the new kit's " + KitProfileFile)
+// ErrKitAwaitsProfile is what a managed enable returns when the Mac's proxy already sends the apps
+// to beacon-netd (an earlier kit's profile) but macOS does not trust the staged kit's CA yet: leaves
+// from a CA the apps refuse would break them until the new profile arrives. Nothing beacon-netd
+// serves is changed; the kit stays staged, and the kit job (kitWatcher) applies it a minute after
+// macOS trusts its CA.
+var ErrKitAwaitsProfile = errors.New("this Mac's proxy sends the apps to beacon-netd, but the Mac does not trust the new MDM kit's CA yet, so beacon-netd does not use it yet; it switches within a minute of your MDM installing the new kit's " + KitProfileFile + ". Keep the earlier kit's profile on this Mac until then")
+
+// kitWatcher is the job that applies a staged kit once it is safe to (service.NetdKitManager).
+type kitWatcher interface {
+	UnitPath() (string, error)
+	WriteUnit(program string) (string, error)
+	Load() error
+	Unload() error
+	RemoveUnits()
+}
+
+var (
+	newKitWatcher = func() kitWatcher { return service.NetdKitManager{} }
+	// kitJobProgram is the beacon the kit job runs: this one, the package's when the kit's script or
+	// the package ran it.
+	kitJobProgram = os.Executable
+)
 
 // enableManaged turns beacon-netd on with the MDM kit staged on this Mac (`enable --managed`). The
 // admin's deployment of the kit is the consent. It differs from Enable in what it leaves to the
@@ -59,8 +76,15 @@ func enableManaged(opts EnableOptions) (EnableResult, error) {
 	case enabled && !prior.Managed:
 		return EnableResult{}, errors.New("beacon-netd was turned on with `enable` on this Mac, with a CA of its own; run `sudo beacon endpoint proxy disable --system`, then run the kit's script again")
 	}
-	if enabled && !strings.EqualFold(kit.sha256, prior.CA.SHA256) {
-		if trusted, _ := caTrustedBySystem(filepath.Join(KitDir(), stagedCert)); !trusted {
+	// Never serve leaves from a CA macOS does not trust while the Mac's proxy sends the apps here:
+	// an earlier kit's profile can do that whether or not beacon-netd runs (a new enrollment, a
+	// reinstall). With no proxy pointing here (the first rollout) nothing reaches beacon-netd until
+	// the profile brings the CA and the proxy together.
+	if !enabled || !strings.EqualFold(kit.sha256, prior.CA.SHA256) {
+		if trusted, _ := caTrustedBySystem(filepath.Join(KitDir(), stagedCert)); !trusted && proxyPointsHere() {
+			if err := watchKit(); err != nil {
+				return EnableResult{}, fmt.Errorf("%v; and the job that switches then could not be set up: %w", ErrKitAwaitsProfile, err)
+			}
 			return EnableResult{}, ErrKitAwaitsProfile
 		}
 	}
@@ -166,7 +190,56 @@ func enableManaged(opts EnableOptions) (EnableResult, error) {
 		return fail(err)
 	}
 	_ = os.RemoveAll(aside)
+	// Last: when the kit job is what ran this, stopping it ends this process.
+	stopKitWatch()
 	return EnableResult{CA: ca, Apps: kit.apps, Managed: true}, nil
+}
+
+// proxyPointsHere reports whether the Mac's proxy configuration in effect sends the apps to
+// beacon-netd. Not knowing counts as yes, the side that never breaks the apps.
+func proxyPointsHere() bool {
+	on, err := proxyInEffect()
+	return err != nil || on
+}
+
+// watchKit installs and loads the kit job, unless it is already there.
+func watchKit() error {
+	w := newKitWatcher()
+	path, err := w.UnitPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	program, err := kitJobProgram()
+	if err != nil {
+		return err
+	}
+	if _, err := w.WriteUnit(program); err != nil {
+		return err
+	}
+	if err := w.Load(); err != nil {
+		w.RemoveUnits()
+		return err
+	}
+	return nil
+}
+
+// stopKitWatch removes the kit job if it is there, reporting whether it was. The job is unloaded
+// last, since unloading it ends the job's own run.
+func stopKitWatch() bool {
+	w := newKitWatcher()
+	path, err := w.UnitPath()
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	w.RemoveUnits()
+	_ = w.Unload()
+	return true
 }
 
 // writeKitCA puts the kit's CA in a new directory as beacon-netd keeps its own: the directory and
@@ -235,27 +308,43 @@ func pacInEffect(out string) bool {
 	return enabled && ours
 }
 
-// SwitchToStagedKit moves a managed beacon-netd onto a newer MDM kit staged on this Mac once macOS
-// trusts its CA: the switch a managed enable left for later (ErrKitAwaitsProfile). The scheduled
-// inventory job runs it; where no kit is staged it costs a stat.
-func SwitchToStagedKit(logPath string) (bool, error) {
-	if goos != "darwin" || !KitStaged() {
+// ApplyStagedKit is what the kit job runs every minute while a staged kit waits for its profile:
+// it applies the kit once that is safe (enableManaged decides), and removes the job when nothing is
+// left to wait for, or when applying fails for another reason, which retrying each minute would
+// only repeat, restarting beacon-netd each time; running the kit's script again sets it up again.
+func ApplyStagedKit(logPath string) (bool, error) {
+	if goos != "darwin" {
 		return false, nil
 	}
-	state, err := ReadState()
-	if err != nil || !state.Managed || state.Disabling {
-		return false, nil
-	}
-	if kit, err := readStagedKit(); err != nil || strings.EqualFold(kit.sha256, state.CA.SHA256) {
+	if !kitPending() {
+		stopKitWatch()
 		return false, nil
 	}
 	if _, err := enableManaged(EnableOptions{LogPath: logPath}); err != nil {
 		if errors.Is(err, ErrKitAwaitsProfile) {
 			return false, nil
 		}
+		stopKitWatch()
 		return false, err
 	}
 	return true, nil
+}
+
+// kitPending reports whether a staged kit is not yet what beacon-netd runs: beacon-netd is off, or
+// managed and running another kit.
+func kitPending() bool {
+	if !KitStaged() {
+		return false
+	}
+	state, err := ReadState()
+	if errors.Is(err, ErrNotEnabled) {
+		return true
+	}
+	if err != nil || !state.Managed || state.Disabling {
+		return false
+	}
+	kit, err := readStagedKit()
+	return err == nil && !strings.EqualFold(kit.sha256, state.CA.SHA256)
 }
 
 // managedProblems names what a managed beacon-netd lacks that only the MDM's profile can give it.

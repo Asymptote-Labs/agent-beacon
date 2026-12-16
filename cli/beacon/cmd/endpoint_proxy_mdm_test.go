@@ -106,7 +106,7 @@ func TestProxyEnableManaged(t *testing.T) {
 		return netd.EnableResult{}, netd.ErrKitAwaitsProfile
 	}
 	out, err = runProxyCmd(t, "", "enable", "--system", "--managed", "--yes")
-	if err != nil || !strings.Contains(out, "Staged the new MDM kit. This Mac does not trust") {
+	if err != nil || !strings.Contains(out, "Staged the new MDM kit. This Mac's proxy sends the apps to beacon-netd") {
 		t.Fatalf("a kit waiting for its profile: %v\n%s", err, out)
 	}
 	stagedKitApps = func() ([]string, error) { return nil, errors.New("no MDM kit is staged") }
@@ -197,5 +197,25 @@ func TestNetdDoctorCheckManaged(t *testing.T) {
 		if strings.Contains(c.Action, "proxy enable") {
 			t.Errorf("%s: a managed Mac is told to %q", evidence, c.Action)
 		}
+	}
+}
+
+func TestProxyApplyKit(t *testing.T) {
+	stubNetd(t, true, false)
+	old := applyStagedKit
+	t.Cleanup(func() { applyStagedKit = old })
+	var gotLog string
+	applyStagedKit = func(logPath string) (bool, error) { gotLog = logPath; return true, nil }
+	out, err := runProxyCmd(t, "", "apply-kit", "--system")
+	if err != nil || !strings.Contains(out, "running from the new MDM kit") || gotLog == "" {
+		t.Fatalf("applied: %v %q (log %q)", err, out, gotLog)
+	}
+	applyStagedKit = func(string) (bool, error) { return false, nil }
+	if out, err := runProxyCmd(t, "", "apply-kit", "--system"); err != nil || out != "" {
+		t.Fatalf("waiting: %v %q", err, out)
+	}
+	applyStagedKit = func(string) (bool, error) { return false, errors.New("health check failed") }
+	if _, err := runProxyCmd(t, "", "apply-kit", "--system"); err == nil {
+		t.Fatal("a failed apply exited 0")
 	}
 }

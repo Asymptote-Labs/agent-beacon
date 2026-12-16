@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -545,28 +544,11 @@ func runEndpointInventoryHeartbeat(cmd *cobra.Command, args []string) error {
 		// And where each person's runtimes are kept set up: someone who signed in after the install,
 		// or installed a runtime since, is set up within one interval.
 		scheduledUserRuntimesRefresh(cfg, os.Stderr, time.Now())
-		// And where a Mac moves onto a new beacon-netd MDM kit once its profile is installed.
-		scheduledNetdKitSwitch(cfg, os.Stderr)
 	}
 	if endpointOpts.jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 	}
 	return err
-}
-
-// scheduledNetdKitSwitch moves a system endpoint's managed beacon-netd onto a new MDM kit its
-// script staged before the new kit's profile was installed, once macOS trusts the new CA. A seam
-// for tests.
-var scheduledNetdKitSwitch = func(cfg endpointconfig.Config, notes io.Writer) {
-	if cfg.UserMode {
-		return
-	}
-	switched, err := netd.SwitchToStagedKit(cfg.LogPath)
-	if err != nil {
-		fmt.Fprintf(notes, "beacon-netd: switching to the new MDM kit: %v\n", err)
-	} else if switched {
-		fmt.Fprintln(notes, "beacon-netd: switched to the new MDM kit")
-	}
 }
 
 // switchLegacyForwarder finishes, from the scheduled inventory job, an upgrade that left the Beacon

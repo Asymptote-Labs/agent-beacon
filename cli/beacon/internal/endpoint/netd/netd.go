@@ -642,9 +642,11 @@ func Disable() error {
 		}
 		svc.RemoveUnits()
 	}
-	// A staged MDM kit goes too, so the next package upgrade does not turn beacon-netd back on.
+	// A staged MDM kit goes too, so the next package upgrade does not turn beacon-netd back on, and
+	// the job waiting to apply one.
 	kitRemoved := false
 	if goos == "darwin" {
+		kitRemoved = stopKitWatch()
 		if _, err := os.Lstat(KitDir()); err == nil {
 			if err := os.RemoveAll(KitDir()); err != nil {
 				errs = append(errs, err)
@@ -843,7 +845,7 @@ func reconcileKit(opts ReconcileOptions, state State, enabled bool) (ReconcileRe
 	}
 	if _, err := enableManaged(EnableOptions{LogPath: opts.LogPath}); err != nil {
 		if errors.Is(err, ErrKitAwaitsProfile) {
-			// The running kit stays; the scheduled inventory job switches once the new profile is in.
+			// The kit job applies it once the new profile is in.
 			return ReconcileResult{Skipped: true}, nil
 		}
 		return ReconcileResult{}, fmt.Errorf("turning beacon-netd on from the MDM kit: %w", err)
