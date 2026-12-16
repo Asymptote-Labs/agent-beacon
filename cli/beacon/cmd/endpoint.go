@@ -99,6 +99,9 @@ var endpointOpts struct {
 	otlpForwardSkipVerify     bool
 	otlpForwardCAFile         string
 	noOTLPForward             bool
+	vectorConfig              string
+	vectorBin                 string
+	noVectorForwarder         bool
 	dashboardAddr             string
 	dashboardOpen             bool
 	includeEventSummaries     bool
@@ -402,6 +405,7 @@ func init() {
 	endpointCmd.AddCommand(endpointOnboardingCmd)
 	endpointCmd.AddCommand(endpointTracesCmd)
 	endpointCmd.AddCommand(newEndpointProxyCommand())
+	endpointCmd.AddCommand(newEndpointVectorCommand())
 	for _, c := range buildDestinationCommands() {
 		endpointCmd.AddCommand(c)
 	}
@@ -484,6 +488,7 @@ func init() {
 	registerSplunkFlags(endpointInstallCmd)
 	registerFalconFlags(endpointInstallCmd)
 	registerOTLPForwardFlags(endpointInstallCmd)
+	registerVectorForwarderFlags(endpointInstallCmd)
 	registerSessionSyncFlags(endpointInstallCmd)
 	endpointRepairCmd.Flags().StringVar(&endpointOpts.harnesses, "harness", endpointHarnessAuto, "Harnesses to configure: auto (detected runtimes), all, or a comma-separated list")
 	endpointRepairCmd.Flags().IntVar(&endpointOpts.grpcPort, "otlp-grpc-port", endpointconfig.DefaultGRPCPort, "Local OTLP gRPC port")
@@ -507,6 +512,7 @@ func init() {
 	registerSplunkFlags(endpointRepairCmd)
 	registerFalconFlags(endpointRepairCmd)
 	registerOTLPForwardFlags(endpointRepairCmd)
+	registerVectorForwarderFlags(endpointRepairCmd)
 	registerSessionSyncFlags(endpointRepairCmd)
 	endpointDashboardCmd.Flags().BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
 	endpointDashboardCmd.Flags().BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")

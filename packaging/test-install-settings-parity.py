@@ -30,6 +30,8 @@ SETTING_FLAGS = {
     "BEACON_OTLP_FORWARD": "--no-otlp-forward",
     "BEACON_OTLP_FORWARD_HARNESSES": "--otlp-forward-harness",
     "BEACON_OTLP_FORWARD_HEADERS": "--otlp-forward-header",
+    "BEACON_VECTOR_CONFIG": "--vector-config",
+    "BEACON_VECTOR_FORWARDER": "--no-vector-forwarder",
 }
 
 

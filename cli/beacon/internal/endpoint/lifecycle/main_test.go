@@ -10,6 +10,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorforwarder"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 )
 
@@ -39,6 +40,15 @@ func TestMain(m *testing.M) {
 	removeSentinelForwarder = func(bool) error { return nil }
 	removeManagedCodexHooks = func() error { return nil }
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }
+	preflightVectorForwarder = func(vectorforwarder.InstallOptions) error { return nil }
+	installVectorForwarder = func(vectorforwarder.InstallOptions) (vectorforwarder.InstallResult, error) {
+		return vectorforwarder.InstallResult{}, nil
+	}
+	reconcileVectorForwarder = func(bool, bool) (vectorforwarder.ReconcileResult, error) {
+		return vectorforwarder.ReconcileResult{Skipped: "not installed"}, nil
+	}
+	removeVectorForwarder = func(bool, bool) error { return nil }
+	vectorForwarderStatus = func(bool) vectorforwarder.Status { return vectorforwarder.Status{} }
 	reconcileNetd = func(string, bool) (netd.ReconcileResult, error) { return netd.ReconcileResult{Skipped: true}, nil }
 	removeNetd = func() error { return nil }
 	suspendNetd = func() error { return nil }

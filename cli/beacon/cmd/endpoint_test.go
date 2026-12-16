@@ -681,7 +681,7 @@ func TestEndpointInstallOptionsUseTheForwardBuiltOnce(t *testing.T) {
 	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
 	endpointOpts.otlpForwardHeadersFile = filepath.Join(t.TempDir(), "gone")
 	built := &endpointconfig.OTLPForward{Endpoint: "otel.example.com:4317", Headers: map[string]string{"x-org": "1"}}
-	opts := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto, built)
+	opts := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto, built, nil)
 	if opts.OTLPForward != built {
 		t.Fatalf("OTLPForward = %#v, want the forward built up front", opts.OTLPForward)
 	}

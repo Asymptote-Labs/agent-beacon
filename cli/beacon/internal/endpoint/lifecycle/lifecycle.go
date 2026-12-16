@@ -29,6 +29,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorforwarder"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
@@ -98,6 +99,14 @@ var (
 	}
 	removeSentinelForwarder = sentinel.Remove
 	sentinelForwarderStatus = sentinel.ReadStatus
+	// Seams for the custom Vector forwarder (--vector-config / --no-vector-forwarder).
+	preflightVectorForwarder = vectorforwarder.Preflight
+	installVectorForwarder   = vectorforwarder.Install
+	reconcileVectorForwarder = func(userMode, start bool) (vectorforwarder.ReconcileResult, error) {
+		return vectorforwarder.Reconcile(vectorforwarder.ReconcileOptions{UserMode: userMode, Restart: start, NoStart: !start})
+	}
+	removeVectorForwarder = vectorforwarder.Remove
+	vectorForwarderStatus = vectorforwarder.ReadStatus
 	// reconcileNetd, removeNetd and netdStatus are the seams for beacon-netd. Install restarts it in
 	// place, keeping its port held, since an upgrade may have installed a new beacon-netd.
 	reconcileNetd = func(logPath string, start bool) (netd.ReconcileResult, error) {
@@ -438,6 +447,16 @@ type InstallOptions struct {
 	// UserHooks is which runtimes a system install sets up in each person's own config ("auto",
 	// "all", "off" or a list; see endpointconfig.Config.UserHooks); empty keeps the recorded setting.
 	UserHooks string
+	// VectorForwarder installs or removes a custom Vector forwarder config; nil leaves any
+	// existing custom Vector forwarder in place and reconciles it.
+	VectorForwarder *VectorForwarderOptions
+}
+
+// VectorForwarderOptions is what InstallOptions carries for --vector-config / --no-vector-forwarder.
+type VectorForwarderOptions struct {
+	ConfigPath string
+	VectorBin  string
+	Remove     bool
 }
 
 type UninstallOptions struct {
@@ -493,6 +512,13 @@ type InstallResult struct {
 	// SentinelForwarder reports the managed Sentinel forwarder reconcile on a system install. Like
 	// ManagedForwarder it never fails the install.
 	SentinelForwarder *sentinel.ReconcileResult `json:"sentinel_forwarder,omitempty"`
+	// VectorForwarderInstall reports an explicit --vector-config install.
+	VectorForwarderInstall *vectorforwarder.InstallResult `json:"vector_forwarder_install,omitempty"`
+	// VectorForwarderRemoved is true when --no-vector-forwarder removed the custom Vector forwarder.
+	VectorForwarderRemoved bool `json:"vector_forwarder_removed,omitempty"`
+	// VectorForwarder reports the custom Vector forwarder reconcile when --vector-config was not
+	// passed. Like SentinelForwarder it never fails the install.
+	VectorForwarder *vectorforwarder.ReconcileResult `json:"vector_forwarder,omitempty"`
 	// Netd reports the beacon-netd reconcile on a system install where it is enabled. It never
 	// fails the install.
 	Netd *netd.ReconcileResult `json:"netd,omitempty"`
@@ -534,6 +560,9 @@ type Status struct {
 	// SentinelForwarder is the managed Sentinel forwarder, on a system endpoint where one is set up
 	// and this account can read its settings.
 	SentinelForwarder *sentinel.Status `json:"sentinel_forwarder,omitempty"`
+	// VectorForwarder is the custom Vector forwarder (--vector-config), when one is set up and
+	// this account can read its settings.
+	VectorForwarder *vectorforwarder.Status `json:"vector_forwarder,omitempty"`
 	// Netd is beacon-netd, on a system endpoint where it is enabled.
 	Netd *netd.Status `json:"netd,omitempty"`
 	// LogAccess is the system log's access mode, "shared" or "restricted"; empty in user mode.
@@ -759,6 +788,16 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	collectorBinary, err := usableCollectorBinary(cfg)
 	if err != nil {
 		return InstallResult{}, err
+	}
+	if opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" {
+		if err := preflightVectorForwarder(vectorforwarder.InstallOptions{
+			UserMode:   cfg.UserMode,
+			ConfigPath: opts.VectorForwarder.ConfigPath,
+			VectorBin:  opts.VectorForwarder.VectorBin,
+			NoStart:    !opts.StartService,
+		}); err != nil {
+			return InstallResult{}, err
+		}
 	}
 
 	logReadersGroupCreated := false
@@ -996,6 +1035,33 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		}
 		sentinelForwarder = &reconciled
 	}
+	var vectorForwarderInstall *vectorforwarder.InstallResult
+	var vectorForwarderRemoved bool
+	var vectorForwarder *vectorforwarder.ReconcileResult
+	switch {
+	case opts.VectorForwarder != nil && opts.VectorForwarder.Remove:
+		if err := removeVectorForwarder(cfg.UserMode, false); err != nil {
+			return InstallResult{}, fmt.Errorf("remove custom Vector forwarder: %w", err)
+		}
+		vectorForwarderRemoved = true
+	case opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "":
+		installed, err := installVectorForwarder(vectorforwarder.InstallOptions{
+			UserMode:   cfg.UserMode,
+			ConfigPath: opts.VectorForwarder.ConfigPath,
+			VectorBin:  opts.VectorForwarder.VectorBin,
+			NoStart:    !opts.StartService,
+		})
+		if err != nil {
+			return InstallResult{}, err
+		}
+		vectorForwarderInstall = &installed
+	default:
+		reconciled, err := reconcileVectorForwarder(cfg.UserMode, opts.StartService)
+		if err != nil && reconciled.Warning == "" {
+			reconciled.Warning = err.Error()
+		}
+		vectorForwarder = &reconciled
+	}
 	// beacon-netd keeps its settings and job current on every install, repair and upgrade. It is
 	// never enabled here: that changes trust and proxy settings, which needs a person's consent.
 	var netdResult *netd.ReconcileResult
@@ -1018,6 +1084,9 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	return InstallResult{
 		ManagedForwarder:       managedForwarder,
 		SentinelForwarder:      sentinelForwarder,
+		VectorForwarderInstall: vectorForwarderInstall,
+		VectorForwarderRemoved: vectorForwarderRemoved,
+		VectorForwarder:        vectorForwarder,
 		Netd:                   netdResult,
 		ConfigPath:             configPath,
 		CollectorConfigPath:    cfg.Collector.ConfigPath,
@@ -1097,6 +1166,9 @@ func Uninstall(opts UninstallOptions) error {
 	}
 	removeInventoryJob(cfg.UserMode)
 	removeSessionSyncJob(cfg.UserMode)
+	if !opts.KeepForwarders {
+		fail("remove the custom Vector forwarder", removeVectorForwarder(cfg.UserMode, opts.KeepConfig))
+	}
 	// The S3, GCS and Falcon forwarders run from /opt/beacon and read the customer's credentials
 	// from their env files, so they go with the endpoint the same way the managed forwarder does.
 	if !cfg.UserMode && !opts.KeepForwarders {
@@ -1258,6 +1330,16 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 	if err := checkSystemProgram(opts.UserMode, DefaultInventoryJobProgram(opts.UserMode)); err != nil {
 		return InstallResult{}, err
 	}
+	if opts.VectorForwarder != nil && opts.VectorForwarder.ConfigPath != "" {
+		if err := preflightVectorForwarder(vectorforwarder.InstallOptions{
+			UserMode:   opts.UserMode,
+			ConfigPath: opts.VectorForwarder.ConfigPath,
+			VectorBin:  opts.VectorForwarder.VectorBin,
+			NoStart:    !opts.StartService,
+		}); err != nil {
+			return InstallResult{}, err
+		}
+	}
 	_ = Uninstall(repairUninstallOptions(opts))
 	result, err := Install(opts)
 	if err != nil {
@@ -1403,6 +1485,7 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		SessionSync:        sessionSyncStatus(requestedUserMode, runtimeLog.RequestedLogPath),
 		ScriptForwarders:   scriptForwarderStatuses(),
 		SentinelForwarder:  sentinelForwarderStatusFor(requestedUserMode),
+		VectorForwarder:    vectorForwarderStatusFor(requestedUserMode),
 		Netd:               netdStatusFor(requestedUserMode),
 		LogAccess:          logAccessOf(effectiveCfg),
 		Dashboard:          dashboardMode,
@@ -1450,6 +1533,14 @@ func sentinelForwarderStatusFor(userMode bool) *sentinel.Status {
 		return nil
 	}
 	status := sentinelForwarderStatus()
+	if !status.Installed {
+		return nil
+	}
+	return &status
+}
+
+func vectorForwarderStatusFor(userMode bool) *vectorforwarder.Status {
+	status := vectorForwarderStatus(userMode)
 	if !status.Installed {
 		return nil
 	}

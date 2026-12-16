@@ -84,6 +84,8 @@ printf '%s\n' 'x-tenant=devtools' 'VL-Stream-Fields=service.name,host.name' \
   >"/Library/Application Support/Beacon/otlp-forward-headers"
 ```
 
+To run a custom Vector configuration at install time, set `BEACON_VECTOR_CONFIG` to a root-owned `.toml`, `.yaml`, `.yml`, or `.json` file that no other account can write (or pass `--vector-config` directly to `beacon endpoint install --system`). Beacon validates it with Vector, copies it into a private directory, runs it as `com.beacon.endpoint.vector-forwarder`, and preserves it across repairs and package upgrades. Set `BEACON_VECTOR_FORWARDER=0` (or pass `--no-vector-forwarder`) to remove it; see [Custom Vector forwarder](/platforms/linux#custom-vector-forwarder).
+
 <Columns cols={2}>
   <Card title="Jamf Pro" icon="screwdriver-wrench" href="/mdm/jamf">
     Package deployment, policy scripts, validation, and Extension Attributes.

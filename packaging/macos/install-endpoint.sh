@@ -263,6 +263,25 @@ elif [ -n "$beacon_forward_protocol$beacon_forward_harnesses$beacon_forward_head
   echo "beacon: ignoring the BEACON_OTLP_FORWARD_* settings: BEACON_OTLP_FORWARD_ENDPOINT is not set, so the endpoint keeps the OTLP forward it has" >&2
 fi
 
+# Custom Vector forwarder: BEACON_VECTOR_CONFIG points at a root-owned Vector config file (.toml,
+# .yaml, .yml, or .json) to validate and run as com.beacon.endpoint.vector-forwarder.
+# BEACON_VECTOR_FORWARDER=0 removes it. With neither set, nothing is passed and any existing custom
+# Vector forwarder is kept and reconciled across upgrades. The same settings as the Linux package.
+beacon_vector_config="${BEACON_VECTOR_CONFIG:-}"
+if beacon_setting_is_false "${BEACON_VECTOR_FORWARDER:-}"; then
+  if [ -n "$beacon_vector_config" ]; then
+    echo "beacon: BEACON_VECTOR_FORWARDER is off, so the custom Vector forwarder is removed and BEACON_VECTOR_CONFIG is ignored" >&2
+  fi
+  set -- "$@" --no-vector-forwarder
+elif [ -n "$beacon_vector_config" ]; then
+  beacon_vector_config_problem="$(beacon_vector_config_problem "$beacon_vector_config")"
+  if [ -n "$beacon_vector_config_problem" ]; then
+    echo "beacon: ignoring BEACON_VECTOR_CONFIG: the file BEACON_VECTOR_CONFIG names is $beacon_vector_config_problem, so the endpoint keeps the custom Vector forwarder it has" >&2
+  else
+    set -- "$@" --vector-config "$beacon_vector_config"
+  fi
+fi
+
 if beacon_setting_is_true "$BEACON_NO_START"; then
   set -- "$@" --no-start
 fi
