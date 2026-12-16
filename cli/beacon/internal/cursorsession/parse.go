@@ -863,7 +863,7 @@ func truncateLine(value string, limit int) string {
 	if len(value) <= limit {
 		return value
 	}
-	return value[:limit]
+	return asymptoteobserve.TruncateUTF8(value, limit)
 }
 
 func shortID(id string) string {
