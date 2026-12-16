@@ -176,7 +176,7 @@ func VSCodeOTelStatus(path, expectedEndpoint string) (TelemetryStatus, string) {
 		return agentHostStatus, agentHostMsg
 	}
 	if legacyStatus == TelemetryEnabled {
-		return legacyStatus, legacyMsg
+		return legacyStatus, "VS Code Copilot OTel is configured for local OTLP HTTP via legacy github.copilot.chat.otel.* settings; re-run `beacon endpoint integrations vscode setup` to also enable chat.agentHost.otel.* for VS Code 1.151+"
 	}
 	return TelemetryDisabled, "VS Code Copilot OTel is not enabled"
 }

@@ -1301,10 +1301,16 @@ func TestVSCodeAgentHostAttributesToVSCodeAndFiltersTimingSpans(t *testing.T) {
 		"vscode.agent_host.turn_timing",
 		"vscode.agent_host.session",
 		"vscode.chat.user_perceived_time_to_first_progress",
+		"POST",
+		"agent_host.internal.heartbeat",
 	} {
 		s := spans.AppendEmpty()
 		s.SetName(noisy)
 	}
+
+	embeddings := spans.AppendEmpty()
+	embeddings.SetName("embeddings text-embedding-3")
+	embeddings.Attributes().PutStr("gen_ai.operation.name", "embeddings")
 
 	chat := spans.AppendEmpty()
 	chat.SetName("chat mai-code-2-flash")
@@ -1320,6 +1326,9 @@ func TestVSCodeAgentHostAttributesToVSCodeAndFiltersTimingSpans(t *testing.T) {
 
 	perm := spans.AppendEmpty()
 	perm.SetName("permission")
+
+	hook := spans.AppendEmpty()
+	hook.SetName("execute_hook preToolUse")
 
 	agent := spans.AppendEmpty()
 	agent.SetName("invoke_agent")
@@ -1346,12 +1355,15 @@ func TestVSCodeAgentHostAttributesToVSCodeAndFiltersTimingSpans(t *testing.T) {
 		"vscode.agent_host.turn_timing",
 		"vscode.agent_host.session",
 		"vscode.chat.user_perceived_time_to_first_progress",
+		`"span_name":"POST"`,
+		"agent_host.internal.heartbeat",
+		"embeddings text-embedding-3",
 	} {
 		if strings.Contains(text, dropped) {
-			t.Fatalf("vscode agent-host timing span %q should be dropped: %s", dropped, text)
+			t.Fatalf("vscode agent-host noisy span %q should be dropped: %s", dropped, text)
 		}
 	}
-	for _, kept := range []string{"chat mai-code-2-flash", "execute_tool view", "permission", "invoke_agent"} {
+	for _, kept := range []string{"chat mai-code-2-flash", "execute_tool view", "permission", "execute_hook preToolUse", "invoke_agent"} {
 		if !strings.Contains(text, kept) {
 			t.Fatalf("vscode agent-host span %q missing: %s", kept, text)
 		}
@@ -1364,6 +1376,31 @@ func TestVSCodeAgentHostAttributesToVSCodeAndFiltersTimingSpans(t *testing.T) {
 	}
 	if !strings.Contains(text, `"claude_code"`) {
 		t.Fatalf("non-Copilot agent inside vscode.agent-host lost its harness name: %s", text)
+	}
+}
+
+func TestVSCodeAgentHostKeepsUnrecognizedSpansWhenRuntimeMetricsEnabled(t *testing.T) {
+	exp, path := newTestExporter(t, func(cfg *Config) { cfg.IncludeRuntimeMetrics = true })
+
+	traces := ptrace.NewTraces()
+	rs := traces.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "github-copilot")
+	rs.Resource().Attributes().PutStr("service.namespace", "vscode.agent-host")
+	spans := rs.ScopeSpans().AppendEmpty().Spans()
+
+	httpSpan := spans.AppendEmpty()
+	httpSpan.SetName("POST")
+	timingSpan := spans.AppendEmpty()
+	timingSpan.SetName("vscode.agent_host.turn_timing")
+
+	if err := exp.consumeTraces(context.Background(), traces); err != nil {
+		t.Fatalf("consumeTraces returned error: %v", err)
+	}
+	text := readLog(t, path)
+	for _, kept := range []string{`"span_name":"POST"`, "vscode.agent_host.turn_timing"} {
+		if !strings.Contains(text, kept) {
+			t.Fatalf("vscode agent-host span %q should be kept when IncludeRuntimeMetrics is true: %s", kept, text)
+		}
 	}
 }
 

@@ -150,6 +150,9 @@ func TestVSCodeOTelStatus(t *testing.T) {
 	if status != TelemetryEnabled {
 		t.Fatalf("status = %s msg=%s, want enabled", status, msg)
 	}
+	if !strings.Contains(msg, "chat.agentHost.otel.*") || !strings.Contains(msg, "local OTLP") {
+		t.Fatalf("legacy-only status msg = %q, want upgrade hint mentioning chat.agentHost.otel.* and local OTLP", msg)
+	}
 
 	if err := os.WriteFile(path, []byte(`{"github.copilot.chat.otel.enabled":true,"github.copilot.chat.otel.otlpEndpoint":"https://example.com"}`), 0600); err != nil {
 		t.Fatal(err)
@@ -167,6 +170,9 @@ func TestVSCodeOTelStatus(t *testing.T) {
 	status, msg = VSCodeOTelStatus(path, "http://127.0.0.1:4318")
 	if status != TelemetryEnabled {
 		t.Fatalf("agentHost-only status = %s msg=%s, want enabled", status, msg)
+	}
+	if strings.Contains(msg, "legacy") {
+		t.Fatalf("agentHost-only status msg = %q, should not mention legacy upgrade hint", msg)
 	}
 
 	if err := os.WriteFile(path, []byte(`{"github.copilot.chat.otel.enabled":true,"github.copilot.chat.otel.otlpEndpoint":"http://127.0.0.1:4318","chat.agentHost.otel.exporterType":"file"}`), 0600); err != nil {

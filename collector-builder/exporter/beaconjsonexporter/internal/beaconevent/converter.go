@@ -305,28 +305,31 @@ func isVSCodeAgentHost(attrs map[string]interface{}) bool {
 	return strings.EqualFold(strings.TrimSpace(FirstString(attrs, "service.namespace")), "vscode.agent-host")
 }
 
-func isCopilotInternalTimingSpan(spanName string) bool {
+func isAllowedVSCodeAgentHostSpanName(spanName string) bool {
 	name := strings.ToLower(strings.TrimSpace(spanName))
-	return strings.HasPrefix(name, "session.timing.") ||
-		name == "session.provisioning" ||
-		name == "session.first_turn" ||
-		name == "session.mcp_startup_wait"
+	for _, allowed := range []string{"permission", "invoke_agent", "execute_tool", "execute_hook", "hook"} {
+		if name == allowed || strings.HasPrefix(name, allowed+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 func shouldDropVSCodeCopilotSpan(attrs map[string]interface{}, spanName string, includeRuntimeMetrics bool) bool {
 	if includeRuntimeMetrics {
 		return false
 	}
+	operation := strings.ToLower(strings.TrimSpace(FirstString(attrs, "gen_ai.operation.name")))
 	if isVSCodeAgentHost(attrs) {
-		if strings.TrimSpace(FirstString(attrs, "gen_ai.operation.name")) != "" {
+		switch operation {
+		case "":
+			return !isAllowedVSCodeAgentHostSpanName(spanName)
+		case "embeddings":
+			return true
+		default:
 			return false
 		}
-		name := strings.ToLower(strings.TrimSpace(spanName))
-		return isCopilotInternalTimingSpan(name) ||
-			strings.HasPrefix(name, "vscode.agent_host.") ||
-			strings.HasPrefix(name, "vscode.chat.")
 	}
-	operation := strings.ToLower(FirstString(attrs, "gen_ai.operation.name"))
 	name := strings.ToLower(spanName)
 	switch operation {
 	case "invoke_agent", "execute_tool", "execute_hook":
