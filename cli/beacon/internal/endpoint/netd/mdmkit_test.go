@@ -325,6 +325,11 @@ func TestKitScriptStagesWhatEnableReads(t *testing.T) {
 	if entries, _ := os.ReadDir(KitDir()); len(entries) != 3 {
 		t.Fatalf("the script left %v", entries)
 	}
+	// The staged certificate is the kit's file byte for byte: the docs' Fleet policy finds a Mac
+	// the script ran on by the SHA-256 of beacon-proxy-ca.pem.
+	if got, _ := os.ReadFile(filepath.Join(KitDir(), stagedCert)); !bytes.Equal(got, k.CertPEM()) {
+		t.Fatalf("staged certificate %q differs from %s", got, KitCertFile)
+	}
 	// Running it again with a new kit replaces the staged one.
 	k2 := newTestKit(t, "claude")
 	runKitScript(t, k2, root)
