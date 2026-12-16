@@ -1332,7 +1332,7 @@ func sliceLen(raw interface{}) int {
 func beaconManaged(item candidate, data []byte) bool {
 	text := string(data)
 	switch item.runtime {
-	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCursor, asymptoteobserve.HarnessAntigravityCLI, asymptoteobserve.HarnessVSCodeCopilot, asymptoteobserve.HarnessFactory, asymptoteobserve.HarnessHermes, asymptoteobserve.HarnessDevinCLI, asymptoteobserve.HarnessDevinDesktop:
+	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCursor, asymptoteobserve.HarnessAntigravityCLI, asymptoteobserve.HarnessVSCodeCopilot, asymptoteobserve.HarnessCopilotCLI, asymptoteobserve.HarnessFactory, asymptoteobserve.HarnessHermes, asymptoteobserve.HarnessDevinCLI, asymptoteobserve.HarnessDevinDesktop:
 		if strings.Contains(text, "BEACON_ENDPOINT_MODE=1") {
 			return true
 		}

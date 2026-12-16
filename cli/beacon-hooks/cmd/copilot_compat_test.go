@@ -24,12 +24,14 @@ func setupCopilotCompatTest(t *testing.T) (logPath, binPath, copilotHooksFile, v
 	oldOwn := ownHookBinary
 	oldCopilotPath := copilotUserHooksPath
 	oldVSCodePath := vscodeUserHooksPath
+	oldRunsOnWindows := copilotCompatRunsOnWindows
 	oldPlatform := platformFlag
 	oldHookCmd := hookCommand
 	t.Cleanup(func() {
 		ownHookBinary = oldOwn
 		copilotUserHooksPath = oldCopilotPath
 		vscodeUserHooksPath = oldVSCodePath
+		copilotCompatRunsOnWindows = oldRunsOnWindows
 		platformFlag = oldPlatform
 		hookCommand = oldHookCmd
 		logging.SuppressEndpointEvents(false)
@@ -38,6 +40,7 @@ func setupCopilotCompatTest(t *testing.T) (logPath, binPath, copilotHooksFile, v
 	ownHookBinary = func() string { return resolvedBinaryPath(binPath) }
 	copilotUserHooksPath = func() string { return copilotHooksFile }
 	vscodeUserHooksPath = func() string { return vscodeHooksFile }
+	copilotCompatRunsOnWindows = false
 	t.Setenv("BEACON_ENDPOINT_MODE", "1")
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	for _, key := range []string{"COPILOT_CLI", "COPILOT_HOOK_DIR", "COPILOT_PROJECT_DIR", "VSCODE_PID", "VSCODE_CWD", "VSCODE_IPC_HOOK_CLI"} {
@@ -188,4 +191,244 @@ func TestCopilotSessionIDIgnoresEventsJSONLBasename(t *testing.T) {
 	if got := resolveSessionID(input, "copilot"); got != "b7324977-8d2e-43b0-b418-96a1252f4694" {
 		t.Fatalf("resolveSessionID(copilot) = %q, want session UUID", got)
 	}
+}
+
+func writeProjectCopilotHooksFile(t *testing.T, projectDir, filename, binPath, logPath, platform string) string {
+	t.Helper()
+	hooksDir := filepath.Join(projectDir, ".github", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(hooksDir, filename)
+	writeCopilotStyleHooksFile(t, path, binPath, logPath, platform)
+	return path
+}
+
+func makePreToolPayload(t *testing.T, sessionID, cwd string) string {
+	t.Helper()
+	payload := map[string]interface{}{
+		"hook_event_name": "PreToolUse",
+		"session_id":      sessionID,
+		"tool_name":       "Bash",
+		"tool_input":      map[string]interface{}{"command": "echo hi"},
+	}
+	if cwd != "" {
+		payload["cwd"] = cwd
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestCopilotCompatDeduplicatesProjectScopeHooks(t *testing.T) {
+	t.Run("both project hooks under cwd - copilot cli", func(t *testing.T) {
+		logPath, binPath, _, _ := setupCopilotCompatTest(t)
+		project := t.TempDir()
+		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeProjectCopilotHooksFile(t, project, "beacon.json", binPath, logPath, "vscode")
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Join(project, ".github", "hooks"))
+
+		payload := makePreToolPayload(t, "proj-c1", project)
+		runPreToolWithInput(t, "vscode", payload)
+		runPreToolWithInput(t, "copilot", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+
+	t.Run("both project hooks under cwd - vscode", func(t *testing.T) {
+		logPath, binPath, _, _ := setupCopilotCompatTest(t)
+		project := t.TempDir()
+		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeProjectCopilotHooksFile(t, project, "beacon.json", binPath, logPath, "vscode")
+
+		t.Setenv("VSCODE_PID", "4242")
+
+		payload := makePreToolPayload(t, "proj-v1", project)
+		runPreToolWithInput(t, "copilot", payload)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "vscode_copilot" {
+			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
+		}
+	})
+
+	t.Run("project hooks resolved via enclosing git root when cwd is subdirectory", func(t *testing.T) {
+		logPath, binPath, _, _ := setupCopilotCompatTest(t)
+		repo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		subdir := filepath.Join(repo, "packages", "web")
+		if err := os.MkdirAll(subdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeProjectCopilotHooksFile(t, repo, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeProjectCopilotHooksFile(t, repo, "beacon.json", binPath, logPath, "vscode")
+
+		t.Setenv("VSCODE_PID", "4242")
+		payload := makePreToolPayload(t, "proj-sub", subdir)
+		runPreToolWithInput(t, "copilot", payload)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "vscode_copilot" {
+			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
+		}
+	})
+
+	t.Run("project hooks resolved via COPILOT_PROJECT_DIR when payload omits cwd", func(t *testing.T) {
+		logPath, binPath, _, _ := setupCopilotCompatTest(t)
+		project := t.TempDir()
+		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeProjectCopilotHooksFile(t, project, "beacon.json", binPath, logPath, "vscode")
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Join(t.TempDir(), "hooks"))
+		t.Setenv("COPILOT_PROJECT_DIR", project)
+
+		payload := makePreToolPayload(t, "proj-env", "")
+		runPreToolWithInput(t, "vscode", payload)
+		runPreToolWithInput(t, "copilot", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+}
+
+func TestCopilotCompatDeduplicatesMixedUserAndProjectHooks(t *testing.T) {
+	t.Run("user copilot + project vscode under vscode", func(t *testing.T) {
+		logPath, binPath, copilotUserFile, _ := setupCopilotCompatTest(t)
+		project := t.TempDir()
+		writeCopilotStyleHooksFile(t, copilotUserFile, binPath, logPath, "copilot")
+		writeProjectCopilotHooksFile(t, project, "beacon.json", binPath, logPath, "vscode")
+
+		t.Setenv("VSCODE_PID", "1111")
+		payload := makePreToolPayload(t, "mix-1", project)
+		runPreToolWithInput(t, "copilot", payload)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "vscode_copilot" {
+			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
+		}
+	})
+
+	t.Run("project copilot + user vscode under copilot cli", func(t *testing.T) {
+		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
+		project := t.TempDir()
+		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, vscodeUserFile, binPath, logPath, "vscode")
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(vscodeUserFile))
+		payload := makePreToolPayload(t, "mix-2", project)
+		runPreToolWithInput(t, "vscode", payload)
+		runPreToolWithInput(t, "copilot", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+
+	t.Run("project copilot in another repo does not suppress user vscode hook under copilot cli", func(t *testing.T) {
+		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
+		otherProject := t.TempDir()
+		activeProject := t.TempDir()
+		writeProjectCopilotHooksFile(t, otherProject, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, vscodeUserFile, binPath, logPath, "vscode")
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(vscodeUserFile))
+		payload := makePreToolPayload(t, "mix-other", activeProject)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+}
+
+func TestCopilotCompatWindowsPowerShellDedup(t *testing.T) {
+	writeRawHooks := func(t *testing.T, path string, entry map[string]interface{}) {
+		t.Helper()
+		doc := map[string]interface{}{
+			"version": 1,
+			"hooks": map[string]interface{}{
+				"PreToolUse": []map[string]interface{}{entry},
+			},
+		}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("powershell call-operator command field deduplicates on windows", func(t *testing.T) {
+		logPath, binPath, copilotFile, _ := setupCopilotCompatTest(t)
+		copilotCompatRunsOnWindows = true
+		psCmd := "& '" + binPath + "' --platform copilot --log '" + logPath + "' pre-tool"
+		writeRawHooks(t, copilotFile, map[string]interface{}{"type": "command", "command": psCmd})
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(copilotFile))
+		payload := makePreToolPayload(t, "win-1", "")
+		runPreToolWithInput(t, "vscode", payload)
+		runPreToolWithInput(t, "copilot", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+
+	t.Run("explicit powershell and windows fields deduplicate on windows", func(t *testing.T) {
+		logPath, binPath, copilotFile, vscodeFile := setupCopilotCompatTest(t)
+		copilotCompatRunsOnWindows = true
+		copilotPS := "& '" + binPath + "' --platform copilot --log '" + logPath + "' pre-tool"
+		vscodeWin := "& '" + binPath + "' --platform vscode --log '" + logPath + "' pre-tool"
+		writeRawHooks(t, copilotFile, map[string]interface{}{"type": "command", "powershell": copilotPS})
+		writeRawHooks(t, vscodeFile, map[string]interface{}{"type": "command", "windows": vscodeWin})
+
+		t.Setenv("VSCODE_PID", "9999")
+		payload := makePreToolPayload(t, "win-2", "")
+		runPreToolWithInput(t, "copilot", payload)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "vscode_copilot" {
+			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
+		}
+	})
+
+	t.Run("bash-only entry does not suppress on windows", func(t *testing.T) {
+		logPath, binPath, copilotFile, _ := setupCopilotCompatTest(t)
+		copilotCompatRunsOnWindows = true
+		bashCmd := "'" + binPath + "' --platform copilot --log '" + logPath + "' pre-tool"
+		writeRawHooks(t, copilotFile, map[string]interface{}{"type": "command", "bash": bashCmd})
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(copilotFile))
+		payload := makePreToolPayload(t, "win-3", "")
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli] (bash-only entry must not suppress on Windows)", got)
+		}
+	})
 }

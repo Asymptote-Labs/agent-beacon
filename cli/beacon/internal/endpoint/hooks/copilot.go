@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
@@ -26,7 +27,10 @@ type CopilotStatus struct {
 
 type copilotHookRef struct {
 	Type       string `json:"type"`
-	Command    string `json:"command"`
+	Command    string `json:"command,omitempty"`
+	Bash       string `json:"bash,omitempty"`
+	PowerShell string `json:"powershell,omitempty"`
+	Windows    string `json:"windows,omitempty"`
 	TimeoutSec int    `json:"timeoutSec,omitempty"`
 }
 
@@ -72,6 +76,31 @@ func copilotStatusFromRuntime(status runtimeStatus) CopilotStatus {
 	}
 }
 
+// copilotHooksRunInPowerShell is whether GitHub Copilot CLI runs a hook command through
+// PowerShell, as it does on Windows. A test may override it to exercise the Windows form on Unix
+// or vice versa.
+var copilotHooksRunInPowerShell = runtime.GOOS == "windows"
+
+// copilotCommandPrefix builds the command GitHub Copilot CLI will run, quoted for the shell it
+// runs it with: Bash on macOS and Linux, and PowerShell on Windows. PowerShell reads a quoted path
+// in command position as a string to print rather than a program to run, so the Windows form starts
+// with PowerShell's call operator: `& 'C:\...\beacon-hooks.exe' ...`.
+func copilotCommandPrefix(binaryPath, logPath, configPath string) string {
+	if copilotHooksRunInPowerShell {
+		return powershellCommandPrefix("copilot", binaryPath, logPath, configPath)
+	}
+	return endpointCommandPrefix("copilot", binaryPath, logPath, configPath)
+}
+
+func isCopilotEndpointHookRef(ref copilotHookRef) bool {
+	for _, cmd := range []string{ref.Command, ref.Bash, ref.PowerShell, ref.Windows} {
+		if cmd != "" && hookcmd.IsEndpointHook(cmd, "copilot") {
+			return true
+		}
+	}
+	return false
+}
+
 func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
 	hooksFile, err := readCopilotHooks(path)
 	if err != nil {
@@ -80,7 +109,7 @@ func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
 	if hooksFile.Version == 0 {
 		hooksFile.Version = 1
 	}
-	prefix := endpointCommandPrefix("copilot", binaryPath, logPath, configPath)
+	prefix := copilotCommandPrefix(binaryPath, logPath, configPath)
 	endpointHooks := map[string]copilotHookRef{
 		"SessionStart":       {Type: "command", Command: prefix + " session-start"},
 		"SessionEnd":         {Type: "command", Command: prefix + " session-end"},
@@ -124,7 +153,7 @@ func readCopilotHooks(path string) (copilotHooksFile, error) {
 func mergeCopilotEndpointHook(existing []copilotHookRef, ref copilotHookRef) []copilotHookRef {
 	out := make([]copilotHookRef, 0, len(existing)+1)
 	for _, item := range existing {
-		if !hookcmd.IsEndpointHook(item.Command, "copilot") {
+		if !isCopilotEndpointHookRef(item) {
 			out = append(out, item)
 		}
 	}
@@ -143,7 +172,7 @@ func removeCopilotEndpointHooks(path string) (bool, error) {
 	for eventName, refs := range hooksFile.Hooks {
 		filtered := refs[:0]
 		for _, ref := range refs {
-			if hookcmd.IsEndpointHook(ref.Command, "copilot") {
+			if isCopilotEndpointHookRef(ref) {
 				changed = true
 				continue
 			}
@@ -175,7 +204,7 @@ func isCopilotInstalledAt(path string) bool {
 	}
 	for _, refs := range hooksFile.Hooks {
 		for _, ref := range refs {
-			if hookcmd.IsEndpointHook(ref.Command, "copilot") {
+			if isCopilotEndpointHookRef(ref) {
 				return true
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
 func TestCopilotHooksInstallStatusUninstall(t *testing.T) {
@@ -87,5 +88,94 @@ func TestCopilotHooksRespectsCopilotHome(t *testing.T) {
 	want := filepath.Join(custom, "hooks", "beacon-copilot.json")
 	if got != want {
 		t.Fatalf("copilotHooksPath(user) = %q, want %q", got, want)
+	}
+}
+
+func TestCopilotHooksOnWindowsRunThroughPowerShell(t *testing.T) {
+	prev := copilotHooksRunInPowerShell
+	copilotHooksRunInPowerShell = true
+	t.Cleanup(func() { copilotHooksRunInPowerShell = prev })
+
+	path := filepath.Join(t.TempDir(), "beacon-copilot.json")
+	binary := `C:\ProgramData\Beacon\Endpoint\hooks\beacon-hooks.exe`
+	logPath := `C:\Users\O'Brien\.beacon\endpoint\logs\runtime.jsonl`
+	configPath := `C:\ProgramData\Beacon\Endpoint\config.json`
+
+	// Seed an unrelated user hook using the powershell/bash fields to verify roundtrip preservation.
+	existing := `{"version":1,"hooks":{"PreToolUse":[{"type":"command","bash":"echo keep","powershell":"Write-Output keep"}]}}`
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := installCopilotHooks(path, binary, logPath, configPath); err != nil {
+		t.Fatalf("installCopilotHooks: %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	managed, err := ConfigHasEndpointHook(data, "copilot")
+	if err != nil || !managed {
+		t.Fatalf("ConfigHasEndpointHook = (%v, %v), want (true, nil)", managed, err)
+	}
+	if !isCopilotInstalledAt(path) {
+		t.Fatalf("isCopilotInstalledAt(%s) = false, want true", path)
+	}
+
+	var doc copilotHooksFile
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("unmarshal %s: %v", path, err)
+	}
+
+	wantSubcommands := map[string]string{
+		"SessionStart":       "session-start",
+		"SessionEnd":         "session-end",
+		"UserPromptSubmit":   "prompt-submit",
+		"PreToolUse":         "pre-tool",
+		"PostToolUse":        "post-tool",
+		"PostToolUseFailure": "post-tool",
+		"SubagentStart":      "subagent-start",
+		"SubagentStop":       "subagent-stop",
+		"Stop":               "stop",
+	}
+	for event, subcommand := range wantSubcommands {
+		refs := doc.Hooks[event]
+		var beaconCmd string
+		for _, ref := range refs {
+			if hookcmd.IsEndpointHook(ref.Command, "copilot") {
+				beaconCmd = ref.Command
+			}
+		}
+		if beaconCmd == "" {
+			t.Fatalf("%s missing Beacon copilot hook: %+v", event, refs)
+		}
+		if !strings.HasPrefix(beaconCmd, "& '"+binary+"' --platform copilot ") {
+			t.Fatalf("%s command = %q, want PowerShell call operator prefix", event, beaconCmd)
+		}
+		if !hookcmd.Runs(beaconCmd, "copilot", subcommand) {
+			t.Fatalf("hookcmd.Runs(%q, copilot, %s) = false", beaconCmd, subcommand)
+		}
+		if got := hookcmd.Executable(beaconCmd); got != binary {
+			t.Fatalf("Executable(%q) = %q, want %q", beaconCmd, got, binary)
+		}
+		if got := hookcmd.FlagValue(beaconCmd, "--log"); got != logPath {
+			t.Fatalf("--log = %q, want %q (single quote doubled in PowerShell string)", got, logPath)
+		}
+	}
+
+	changed, err := removeCopilotEndpointHooks(path)
+	if err != nil || !changed {
+		t.Fatalf("removeCopilotEndpointHooks = (%v, %v), want (true, nil)", changed, err)
+	}
+	if isCopilotInstalledAt(path) {
+		t.Fatal("isCopilotInstalledAt = true after uninstall")
+	}
+	remaining, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read remaining %s: %v", path, err)
+	}
+	if !strings.Contains(string(remaining), "Write-Output keep") || !strings.Contains(string(remaining), "echo keep") {
+		t.Fatalf("uninstall dropped non-Beacon bash/powershell hook fields:\n%s", remaining)
 	}
 }
