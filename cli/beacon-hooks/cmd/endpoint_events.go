@@ -187,7 +187,7 @@ func toolEventWithResponse(toolName string, toolInput, toolResponse map[string]i
 // table says acted on a file: OpenHands' file editors, Kiro's write tool (descended from Amazon Q
 // Developer CLI's fs_write) and DeepSeek Harness's `str_replace_editor` name view/create/
 // str_replace/insert there, and recording that as command.command would store an editor operation
-// as shell execution and let the policy seam upgrade tool.invoked to command.executed. The file
+// as shell execution. The file
 // block's operation is the kind's (toolclass.Kind.FileOperation), so it cannot disagree with the
 // action the same class names; a path on a call of no file kind is kept with no operation.
 //

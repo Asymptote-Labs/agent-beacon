@@ -73,8 +73,8 @@ var pathKeys = []string{"file_path", "filePath", "path", "Path", "AbsolutePath",
 // FromEnforceRequest is the Event the telemetry hooks write for the hook input r was built from,
 // so a CEL rule reads the same fields live as in history. It follows the hook adapter: the prompt
 // as prompt-submit records it (cmd/prompt_submit.go, setPrompt in cmd/hook_event.go), a tool call
-// as the policy seam builds it for a provider (cmd/policy.go newPolicyCandidate and event): the
-// blocks classifiedToolEvent (cmd/endpoint_events.go) reads from the name and arguments under the
+// as the pre-tool hook classifies it (toolEventInSession in cmd/post_tool.go): the blocks
+// classifiedToolEvent (cmd/endpoint_events.go) reads from the name and arguments under the
 // harness's toolclass table, the call id from the envelope (setToolCallID), and the action
 // hookToolAction names, a command-bearing tool.invoked being command.executed. An MCP call is
 // named by mcp_parts (enforce.py): mcp_server/mcp_tool, else the mcp__<server>__<tool> name.

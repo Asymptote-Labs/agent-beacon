@@ -19,14 +19,12 @@ import (
 var declaredPlatform string
 
 // duplicateCursorRun is set when this run is Cursor running Beacon's Claude Code hook for an event
-// Beacon's own Cursor hook records too. Such a run writes no events and consults no policy
-// provider; see cursorRecordsThisHook.
+// Beacon's own Cursor hook records too. Such a run writes no events; see cursorRecordsThisHook.
 var duplicateCursorRun bool
 
 // duplicateCortexRun is the Cortex Code counterpart: Cortex Code running Beacon's Claude Code hook
-// for an event Beacon's own Cortex Code hook records too. Like the Cursor case it writes no events
-// and consults no policy provider, so one tool call is never evaluated twice and a deny is never
-// raised by the run that leaves no record; see cortexRecordsThisHook.
+// for an event Beacon's own Cortex Code hook records too. Like the Cursor case it writes no events;
+// see cortexRecordsThisHook.
 var duplicateCortexRun bool
 
 // cursorDraftRun is set when this run is the Cursor desktop app running its session start hook for
@@ -36,13 +34,13 @@ var duplicateCortexRun bool
 var cursorDraftRun bool
 
 // duplicateGrokRun is the Grok Build counterpart: Grok running Beacon's Claude Code or Cursor hook
-// for an event Beacon's own Grok hook records too. It writes no events and consults no policy
-// provider, for the same reasons; see grokRecordsThisHook.
+// for an event Beacon's own Grok hook records too. It writes no events, for the same reasons; see
+// grokRecordsThisHook.
 var duplicateGrokRun bool
 
 // duplicateDevinRun is the Devin counterpart: Devin running Beacon's Claude Code hook for an event
-// Beacon's own Devin hook records too. It writes no events and consults no policy provider, for the
-// same reasons; see devinRecordsThisHook.
+// Beacon's own Devin hook records too. It writes no events, for the same reasons; see
+// devinRecordsThisHook.
 var duplicateDevinRun bool
 
 // readStdinJSON decodes JSON from stdin into a map.

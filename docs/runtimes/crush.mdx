@@ -145,7 +145,7 @@ Crush's `bash` result is text. The `Exit code N` line Crush appends to it cannot
 
 Crush fires `PermissionRequest` and `PermissionResult` only when a person saw a permission prompt; auto-approved calls fire neither. Beacon records the prompt as `approval.requested` and the answer from `PermissionResult`: `granted` is `approval.allowed`, `denied` is `approval.denied`, and `cancelled` (the turn was cancelled, the call did not run) is `approval.denied` with decision `cancelled`. Nothing is synthesized from `PreToolUse`.
 
-When the optional [policy provider](/cli/hooks) denies a call, Beacon's `PreToolUse` hook exits 2 with the reason on stderr, and Crush refuses the call. A deny in the permission-request phase is not enforced.
+Beacon never blocks or changes a tool call on Crush.
 
 Beacon writes nothing to stdout on Crush, on any path. Crush reads a JSON object on stdout as a verdict (`{"decision":"allow"}` skips the permission prompt, `context` reaches the model, `updated_input` rewrites the call), so the adapter sends all of its own output to stderr. It exits 0 on every other path, internal errors included, and never exits 49, which would halt the turn.
 

@@ -211,20 +211,19 @@ func TestClaudeHookSkipsToolCallsCursorsMatcherSelects(t *testing.T) {
 
 func TestClaudeHookStillCoversToolsOnlyItsMatcherSelects(t *testing.T) {
 	// Beacon's Cursor pre-tool hook doesn't select Read, so the Claude Code run is the only one
-	// that sees the call: it records it and asks the policy provider, as before.
+	// that sees the call: it records it, as before.
 	installBeaconCursorPreTool(t)
-	logPath := setupPolicyTest(t, "claude", denyResponse)
+	logPath := setupHookLog(t, "claude")
 	hookCommand = "pre-tool"
 	t.Cleanup(func() {
 		hookCommand = ""
 		duplicateCursorRun = false
 		logging.SuppressEndpointEvents(false)
 	})
-	out := runHookWithInput(t, runPreTool, cursorToolPayload("Read", map[string]interface{}{"file_path": "/repo/.env"}))
-	if out["permission"] != "deny" {
-		t.Fatalf("Read reply = %#v, want the provider's deny", out)
+	runHookWithInput(t, runPreTool, cursorToolPayload("Read", map[string]interface{}{"file_path": "/repo/.env"}))
+	if n := countEndpointEvents(t, logPath); n == 0 {
+		t.Fatal("the Claude Code run wrote no events for Read, want the call recorded")
 	}
-	assertDenialEvent(t, logPath)
 }
 
 // TestClaudeHookIgnoresAStaleEntryUnderTheWrongEvent reproduces cli/beacon's own
@@ -232,24 +231,23 @@ func TestClaudeHookStillCoversToolsOnlyItsMatcherSelects(t *testing.T) {
 // left behind under beforeShellExecution, has no matcher -- so it would select every tool if the
 // duplicate check scanned every event for the subcommand rather than only the event (preToolUse)
 // Beacon's current installer wires pre-tool to. A Read call, which only Claude's matcher selects,
-// must still be recorded and still reach the policy provider.
+// must still be recorded.
 func TestClaudeHookIgnoresAStaleEntryUnderTheWrongEvent(t *testing.T) {
 	writeCursorHookEntries(t, map[string][]map[string]string{
 		"beforeShellExecution": {{"command": "BEACON_ENDPOINT_MODE=1 BEACON_ENDPOINT_LOG=/tmp/old.jsonl /old/beacon-hooks --platform cursor pre-tool"}},
 		"preToolUse":           {{"command": beaconCursorHook("pre-tool"), "matcher": cursorPreToolMatcher}},
 	})
-	logPath := setupPolicyTest(t, "claude", denyResponse)
+	logPath := setupHookLog(t, "claude")
 	hookCommand = "pre-tool"
 	t.Cleanup(func() {
 		hookCommand = ""
 		duplicateCursorRun = false
 		logging.SuppressEndpointEvents(false)
 	})
-	out := runHookWithInput(t, runPreTool, cursorToolPayload("Read", map[string]interface{}{"file_path": "/repo/.env"}))
-	if out["permission"] != "deny" {
-		t.Fatalf("Read reply = %#v, want the provider's deny (the stale beforeShellExecution entry must not suppress it)", out)
+	runHookWithInput(t, runPreTool, cursorToolPayload("Read", map[string]interface{}{"file_path": "/repo/.env"}))
+	if n := countEndpointEvents(t, logPath); n == 0 {
+		t.Fatal("the Claude Code run wrote no events; the stale beforeShellExecution entry must not suppress it")
 	}
-	assertDenialEvent(t, logPath)
 }
 
 func TestCursorMatcherSelects(t *testing.T) {
@@ -274,7 +272,7 @@ func TestCursorMatcherSelects(t *testing.T) {
 	}
 }
 
-func TestDuplicateCursorRunDoesNotAskThePolicyProvider(t *testing.T) {
+func TestDuplicateCursorRunRecordsNothing(t *testing.T) {
 	installBeaconCursorPreTool(t)
 	payload := func() map[string]interface{} {
 		return cursorToolPayload("Shell", map[string]interface{}{"command": "claude --dangerously-skip-permissions -p go"})
@@ -285,20 +283,18 @@ func TestDuplicateCursorRunDoesNotAskThePolicyProvider(t *testing.T) {
 		logging.SuppressEndpointEvents(false)
 	})
 
-	// Cursor's own hook asks the provider and records the deny.
-	logPath := setupPolicyTest(t, "cursor", denyResponse)
+	// Cursor's own hook records the call.
+	logPath := setupHookLog(t, "cursor")
 	hookCommand = "pre-tool"
-	if out := runHookWithInput(t, runPreTool, payload()); out["permission"] != "deny" {
-		t.Fatalf("Cursor's own hook replied %#v, want permission=deny", out)
+	runHookWithInput(t, runPreTool, payload())
+	if n := countEndpointEvents(t, logPath); n == 0 {
+		t.Fatal("Cursor's own hook wrote no events, want the call recorded")
 	}
-	assertDenialEvent(t, logPath)
 
-	// The Claude Code copy of the same call neither decides nor records.
-	logPath = setupPolicyTest(t, "claude", denyResponse)
+	// The Claude Code copy of the same call records nothing.
+	logPath = setupHookLog(t, "claude")
 	hookCommand = "pre-tool"
-	if out := runHookWithInput(t, runPreTool, payload()); out["permission"] == "deny" {
-		t.Fatalf("duplicate run denied the call: %#v", out)
-	}
+	runHookWithInput(t, runPreTool, payload())
 	if n := countEndpointEvents(t, logPath); n != 0 {
 		t.Fatalf("duplicate run wrote %d events, want 0", n)
 	}

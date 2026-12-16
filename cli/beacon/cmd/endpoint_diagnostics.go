@@ -207,6 +207,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if status.Netd != nil {
 		checks = append(checks, netdCheck(*status.Netd))
 	}
+	if check, ok := policyProviderCheck(os.Getenv); ok {
+		checks = append(checks, check)
+	}
 	var spoolRoots []string
 	if cfg, err := endpointconfig.Load(status.RuntimeLog.EffectiveUserMode); err == nil {
 		spoolRoots = cfg.WorkspaceSpoolRoots
@@ -1193,6 +1196,25 @@ func collectorCheck(status lifecycle.Status) diagnostics.Check {
 	return diagnostics.Check{Name: "collector_reachability", Target: status.ConfigPath, Status: diagnostics.StatusFail, Severity: diagnostics.SeverityHigh, Message: status.Collector.Message, Evidence: "collector_not_ready", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
 }
 
+// policyProviderCheck warns while BEACON_POLICY_PROVIDER is still set. The hooks stopped reading
+// it when the policy seam was removed, so a provider someone wired up is never asked, the calls it
+// denied now run, and nothing at hook time can say so: a hook's stdout and stderr belong to the
+// runtime. Doctor sees its own environment, which is usually the shell the variable was set in.
+func policyProviderCheck(getenv func(string) string) (diagnostics.Check, bool) {
+	if strings.TrimSpace(getenv("BEACON_POLICY_PROVIDER")) == "" {
+		return diagnostics.Check{}, false
+	}
+	return diagnostics.Check{
+		Name:     "policy_provider_ignored",
+		Target:   "BEACON_POLICY_PROVIDER",
+		Status:   diagnostics.StatusWarn,
+		Severity: diagnostics.SeverityMedium,
+		Message:  "BEACON_POLICY_PROVIDER is set, but Beacon's hooks no longer call a policy provider: tool calls it would deny now run, and the hooks only record them",
+		Evidence: "policy_provider_ignored",
+		Action:   "remove BEACON_POLICY_PROVIDER from the environment, and enforce through the runtime's own permission settings",
+	}, true
+}
+
 func serviceCheck(status lifecycle.Status) diagnostics.Check {
 	if status.Service.Unknown {
 		return diagnostics.Check{Name: "service", Status: diagnostics.StatusUnknown, Severity: diagnostics.SeverityLow, Message: status.Service.Message, Evidence: "service_state_unknown"}
@@ -1691,6 +1713,9 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		// The budget is fixed, so there is nothing to repair; a commit the hook left unlinked is
 		// linked by hand.
 		case "git_hook_budget":
+			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
+		// The variable is in an environment doctor does not own.
+		case "policy_provider_ignored":
 			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
 		}
 	}
