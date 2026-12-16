@@ -32,13 +32,13 @@ var (
 )
 
 // scheduledPerPersonProgram is the program the scheduled jobs' per-person setup runs as each person:
-// the package's CLI, or its helper when the CLI is restricted, whatever binary doctor itself was
-// started from. Only when the package's CLI is not installed (a Homebrew system install) is it this
-// program's; a package CLI this account cannot see is still the one to check.
+// the package's CLI, or its helper when the CLI is restricted (cliaccess.PerPersonProgramToCheck),
+// whatever binary doctor itself was started from and whatever this account can see. Only when the
+// package's CLI is not installed (a Homebrew system install) is it this program's.
 func scheduledPerPersonProgram() (string, error) {
 	if p, ok := cliaccess.DefaultPaths(); ok {
 		if _, err := os.Stat(p.Program); !errors.Is(err, fs.ErrNotExist) {
-			return cliaccess.PerPersonProgramFor(p.Program), nil
+			return cliaccess.PerPersonProgramToCheck(p), nil
 		}
 	}
 	return cliaccess.PerPersonProgram()

@@ -312,23 +312,32 @@ func PerPersonProgram() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("find the beacon executable: %w", err)
 	}
-	return PerPersonProgramFor(exe), nil
-}
-
-// PerPersonProgramFor is the program a system install running program would run as each person, as
-// PerPersonProgram decides for this process. Doctor asks it of the package's CLI, which the scheduled
-// jobs run, rather than of whatever binary doctor itself was started from.
-func PerPersonProgramFor(program string) string {
 	if runtime.GOOS == "windows" {
-		return program
+		return exe, nil
 	}
-	if info, err := os.Stat(program); err == nil && runnableByOthers(info) {
-		return program
+	if info, err := os.Stat(exe); err == nil && runnableByOthers(info) {
+		return exe, nil
 	}
 	if p, ok := DefaultPaths(); ok && helperUsable(p.Helper) {
-		return p.Helper
+		return p.Helper, nil
 	}
-	return program
+	return exe, nil
+}
+
+// PerPersonProgramToCheck is the program doctor checks every account can reach: the one the
+// scheduled jobs' setup runs as each person, decided only from what any account can tell, since
+// doctor may run as one that cannot see everything root's jobs do. The CLI while other accounts may
+// run it, or when this account cannot tell (checking its path names what is in the way); otherwise the
+// helper unless it is known not to exist, because a helper this account cannot see is still the one
+// that runs. Whether the helper is usable is cli_access's to report, not this choice's.
+func PerPersonProgramToCheck(p Paths) string {
+	if info, err := os.Stat(p.Program); err != nil || runnableByOthers(info) {
+		return p.Program
+	}
+	if _, err := os.Lstat(p.Helper); errors.Is(err, fs.ErrNotExist) {
+		return p.Program
+	}
+	return p.Helper
 }
 
 // helperUsable reports whether the helper is there, runnable by every account and root's alone.

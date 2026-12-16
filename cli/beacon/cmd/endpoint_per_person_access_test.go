@@ -167,7 +167,6 @@ func TestScheduledPerPersonProgramIsThePackagesNotDoctors(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(cliaccess.ReplaceDefaultPathsForTests(cliaccess.Paths{Program: program, Helper: helper}, true))
-	t.Cleanup(cliaccess.ReplaceRootCheckForTests(func(string) error { return nil }))
 	if got, err := scheduledPerPersonProgram(); err != nil || got != program {
 		t.Fatalf("open CLI: %q, %v; want the package's CLI", got, err)
 	}
@@ -176,6 +175,34 @@ func TestScheduledPerPersonProgramIsThePackagesNotDoctors(t *testing.T) {
 	}
 	if got, _ := scheduledPerPersonProgram(); got != helper {
 		t.Fatalf("restricted CLI: %q; want its helper", got)
+	}
+	// Whether the helper is usable is cli_access's to say: an unusable one is still what runs.
+	if err := os.Chmod(helper, 0o710); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := scheduledPerPersonProgram(); got != helper {
+		t.Fatalf("unusable helper: %q; want it checked all the same", got)
+	}
+	// A helper behind a directory closed to other accounts is still the one the setup runs, whether or
+	// not the account running doctor can see it: the check names the directory.
+	perPersonProgram = scheduledPerPersonProgram
+	codexManagedHookBinaries = func() (string, []string, error) { return "", nil, nil }
+	helperDir := filepath.Dir(helper)
+	if err := os.Chmod(helperDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if check, _ := perPersonAccessCheck(false); check.Evidence != "per_person_access_blocked" || !strings.Contains(check.Message, helperDir+" is mode 0700") {
+		t.Fatalf("closed helper directory: %+v", check)
+	}
+	if err := os.Chmod(helperDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Only a helper known not to exist sends the check back to the CLI.
+	if err := os.Remove(helper); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := scheduledPerPersonProgram(); got != program {
+		t.Fatalf("no helper: %q; want the CLI", got)
 	}
 }
 
