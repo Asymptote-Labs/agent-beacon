@@ -32,11 +32,12 @@ func TestRuntimeTelemetryMode(t *testing.T) {
 		cfg  endpointconfig.Config
 		want string
 	}{
-		{endpointconfig.Config{}, endpointconfig.RuntimeTelemetryManaged},
-		{endpointconfig.Config{RuntimeTelemetry: " User "}, endpointconfig.RuntimeTelemetryUser},
-		{endpointconfig.Config{RuntimeTelemetry: "pinned"}, endpointconfig.RuntimeTelemetryManaged},
+		// Opt-in: nothing is pinned that the administrator did not ask for.
+		{endpointconfig.Config{}, endpointconfig.RuntimeTelemetryUser},
+		{endpointconfig.Config{RuntimeTelemetry: " Managed "}, endpointconfig.RuntimeTelemetryManaged},
+		{endpointconfig.Config{RuntimeTelemetry: "pinned"}, endpointconfig.RuntimeTelemetryUser},
 		// A user-mode endpoint can write only its own person's settings.
-		{endpointconfig.Config{UserMode: true}, endpointconfig.RuntimeTelemetryUser},
+		{endpointconfig.Config{UserMode: true, RuntimeTelemetry: "managed"}, endpointconfig.RuntimeTelemetryUser},
 	} {
 		if got := tc.cfg.RuntimeTelemetryMode(); got != tc.want {
 			t.Fatalf("%+v: RuntimeTelemetryMode = %q, want %q", tc.cfg, got, tc.want)
@@ -55,26 +56,48 @@ func managedTelemetryTestPaths(t *testing.T) managedtelemetry.Paths {
 	return paths
 }
 
-// A system endpoint pins both runtimes to its collector's port by default, takes Beacon's settings
-// out when the administrator chooses "user", and an uninstall takes them out too. A user-mode
-// endpoint never touches the administrator files.
-func TestManagedTelemetryFollowsTheEndpointSetting(t *testing.T) {
-	paths := managedTelemetryTestPaths(t)
-	system := endpointconfig.Config{Collector: endpointconfig.Collector{GRPCPort: 14317}}
-
-	if got := reconcileManagedTelemetry(endpointconfig.Config{UserMode: true, Collector: system.Collector}); got != nil {
-		t.Fatalf("user-mode reconcile = %+v, want nothing", got)
-	}
-	if _, err := os.Stat(paths.ClaudeDropIn()); !os.IsNotExist(err) {
-		t.Fatalf("user-mode endpoint wrote the managed drop-in: %v", err)
-	}
-
-	for _, r := range reconcileManagedTelemetry(system) {
-		if r.State != managedtelemetry.StateWritten {
-			t.Fatalf("system reconcile = %+v, want written", r)
+func assertManagedTelemetryFilesAbsent(t *testing.T, paths managedtelemetry.Paths, why string) {
+	t.Helper()
+	for _, path := range []string{paths.ClaudeDropIn(), paths.CodexRequirements} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s: %s exists (%v)", why, path, err)
 		}
 	}
-	status := managedTelemetryStatusFor(system)
+}
+
+// A system endpoint leaves the administrator files alone by default, pins its collector's port when
+// the administrator opts in, takes Beacon's settings out again when they opt out or turn off the
+// per-person setup, and an uninstall takes them out too. A user-mode endpoint never touches the
+// administrator files, and its status names what a system endpoint pinned.
+func TestManagedTelemetryFollowsTheEndpointSetting(t *testing.T) {
+	paths := managedTelemetryTestPaths(t)
+	defaults := endpointconfig.Config{Collector: endpointconfig.Collector{GRPCPort: 14317}}
+	user := endpointconfig.Config{UserMode: true, RuntimeTelemetry: "managed", Collector: defaults.Collector}
+
+	if got := ReconcileManagedTelemetry(user); got != nil {
+		t.Fatalf("user-mode reconcile = %+v, want nothing", got)
+	}
+	for _, r := range ReconcileManagedTelemetry(defaults) {
+		if r.State != managedtelemetry.StateAbsent {
+			t.Fatalf("default reconcile = %+v, want nothing written", r)
+		}
+	}
+	assertManagedTelemetryFilesAbsent(t, paths, "default install")
+	if st := managedTelemetryStatusFor(defaults); st.Mode != endpointconfig.RuntimeTelemetryUser || len(st.Runtimes) != 0 {
+		t.Fatalf("default status = %+v", st)
+	}
+	if st := managedTelemetryStatusFor(user); st != nil {
+		t.Fatalf("user-mode status with nothing pinned = %+v, want nil", st)
+	}
+
+	managed := defaults
+	managed.RuntimeTelemetry = endpointconfig.RuntimeTelemetryManaged
+	for _, r := range ReconcileManagedTelemetry(managed) {
+		if r.State != managedtelemetry.StateWritten {
+			t.Fatalf("opted-in reconcile = %+v, want written", r)
+		}
+	}
+	status := managedTelemetryStatusFor(managed)
 	if status == nil || status.Mode != endpointconfig.RuntimeTelemetryManaged || len(status.Runtimes) != 2 {
 		t.Fatalf("status = %+v", status)
 	}
@@ -83,19 +106,31 @@ func TestManagedTelemetryFollowsTheEndpointSetting(t *testing.T) {
 			t.Fatalf("status = %+v, want current for port 14317", status.Runtimes)
 		}
 	}
+	if st := managedTelemetryStatusFor(user); st == nil || len(st.PinnedBySystem) != 2 {
+		t.Fatalf("user-mode status beside a pinning system endpoint = %+v, want both runtimes named", st)
+	}
 
-	optOut := system
-	optOut.RuntimeTelemetry = endpointconfig.RuntimeTelemetryUser
-	for _, r := range reconcileManagedTelemetry(optOut) {
+	// The administrator chose not to set up any runtime for people: none is pinned either.
+	off := managed
+	off.UserHooks = endpointconfig.UserHooksOff
+	for _, r := range ReconcileManagedTelemetry(off) {
 		if r.State != managedtelemetry.StateRemoved {
-			t.Fatalf("reconcile with runtime_telemetry=user = %+v, want removed", r)
+			t.Fatalf("reconcile with user_hooks off = %+v, want removed", r)
 		}
 	}
-	if st := managedTelemetryStatusFor(optOut); st.Mode != endpointconfig.RuntimeTelemetryUser || len(st.Runtimes) != 0 {
-		t.Fatalf("status with runtime_telemetry=user = %+v", st)
+	if st := managedTelemetryStatusFor(off); len(st.Runtimes) != 0 {
+		t.Fatalf("status with user_hooks off = %+v, want no runtime", st)
 	}
 
-	reconcileManagedTelemetry(system)
+	ReconcileManagedTelemetry(managed)
+	for _, r := range ReconcileManagedTelemetry(defaults) {
+		if r.State != managedtelemetry.StateRemoved {
+			t.Fatalf("reconcile after opting out = %+v, want removed", r)
+		}
+	}
+	assertManagedTelemetryFilesAbsent(t, paths, "opt-out")
+
+	ReconcileManagedTelemetry(managed)
 	if err := removeManagedTelemetry(); err != nil {
 		t.Fatal(err)
 	}

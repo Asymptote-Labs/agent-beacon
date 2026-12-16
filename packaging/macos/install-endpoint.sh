@@ -103,10 +103,10 @@ BEACON_SESSION_SYNC="${BEACON_SESSION_SYNC:-}"
 # hooks file or in each person's ~/.codex/hooks.json. Empty keeps what the endpoint already has.
 BEACON_CODEX_HOOKS="${BEACON_CODEX_HOOKS:-}"
 BEACON_CODEX_HOOKS="$(printf '%s' "$BEACON_CODEX_HOOKS" | tr -d '[:space:]')"
-# managed (the default) or user: whether the install pins Claude Code's and Codex's telemetry to the
-# collector in their administrator settings (managed-settings.d, /etc/codex/requirements.toml),
-# which a person cannot override, or leaves it to each person's own settings. Empty keeps what the
-# endpoint already has.
+# user (the default) or managed: whether the install leaves Claude Code's and Codex's telemetry to
+# each person's own settings, or also pins it to the collector in their administrator settings
+# (managed-settings.d, /etc/codex/requirements.toml), which a person's own settings do not
+# override. Empty keeps what the endpoint already has.
 BEACON_RUNTIME_TELEMETRY="${BEACON_RUNTIME_TELEMETRY:-}"
 BEACON_RUNTIME_TELEMETRY="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY" | tr -d '[:space:]')"
 

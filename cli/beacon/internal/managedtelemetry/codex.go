@@ -80,43 +80,97 @@ func withoutOTEL(doc map[string]any) map[string]any {
 // codexDocument is what a requirements.toml holds of otel settings.
 type codexDocument struct {
 	doc map[string]any
-	// present is whether the document sets any otel requirement.
-	present bool
-	// ours is whether those are exactly one [otel] table carrying Beacon's marker, with no other
-	// otel table or key anywhere in the document.
+	// ours is whether the document holds Beacon's [otel] table: the [otel] header with Beacon's
+	// marker in its block.
 	ours bool
+	// rest is the text without Beacon's table (the text itself when it has none), and restDoc rest
+	// decoded. An administrator's [otel.*] subtables and otel keys stay in rest.
+	rest    string
+	restDoc map[string]any
+	// others is whether rest still sets otel requirements: an administrator's, which decide.
+	others bool
+}
+
+// withoutBeaconTable returns text without the lines of Beacon's marked [otel] table, its header to
+// the next header, and the keys that table set. Subtables ([otel.exporter...]) are separate blocks
+// and stay: an administrator may have added them. TOML allows one [otel] header, so there is at
+// most one such block.
+func withoutBeaconTable(text string) (rest string, keys map[string]any, ours bool, err error) {
+	lines := strings.SplitAfter(text, "\n")
+	start, end := -1, len(lines)
+	for i, line := range lines {
+		key, array, ok := tomledit.Header(line)
+		if !ok {
+			continue
+		}
+		if start >= 0 {
+			end = i
+			break
+		}
+		if !array && len(key) == 1 && key[0] == "otel" {
+			start = i
+		}
+	}
+	if start < 0 {
+		return text, nil, false, nil
+	}
+	block := strings.Join(lines[start:end], "")
+	marked := false
+	for _, line := range lines[start+1 : end] {
+		if strings.TrimSpace(line) == codexMarker {
+			marked = true
+		}
+	}
+	if !marked {
+		return text, nil, false, nil
+	}
+	parsed, err := parseTOML(block)
+	if err != nil {
+		return "", nil, false, err
+	}
+	keys, _ = parsed["otel"].(map[string]any)
+	rest = strings.Join(lines[:start], "") + strings.Join(lines[end:], "")
+	if end == len(lines) {
+		// The block ran to the end, as Append left it: take the blank lines Append put above it too.
+		rest = tomledit.EndWithNewline(rest, tomledit.LineEnding(text, "\n"))
+	}
+	return rest, keys, true, nil
 }
 
 func inspectCodex(text string) (codexDocument, error) {
 	doc, err := parseTOML(text)
 	if err != nil {
+		return codexDocument{}, fmt.Errorf("not valid TOML: %w", err)
+	}
+	d := codexDocument{doc: doc, rest: text, restDoc: doc}
+	rest, keys, ours, err := withoutBeaconTable(text)
+	if err != nil {
 		return codexDocument{}, err
 	}
-	d := codexDocument{doc: doc}
-	_, d.present = doc["otel"]
-	if !d.present {
-		return d, nil
-	}
-	headers, marked, inOTEL := 0, false, false
-	for _, line := range strings.Split(text, "\n") {
-		if key, array, ok := tomledit.Header(line); ok {
-			inOTEL = !array && len(key) == 1 && key[0] == "otel"
-			if len(key) > 0 && key[0] == "otel" {
-				headers++
+	if ours {
+		restDoc, err := parseTOML(rest)
+		if err != nil {
+			return codexDocument{}, err
+		}
+		// Taking the table out must change exactly the keys it set, nothing else in the document.
+		expected := withoutOTEL(doc)
+		if otel, _ := doc["otel"].(map[string]any); otel != nil {
+			left := map[string]any{}
+			for key, value := range otel {
+				if _, beacons := keys[key]; !beacons {
+					left[key] = value
+				}
 			}
-			continue
+			if len(left) > 0 {
+				expected["otel"] = left
+			}
 		}
-		if inOTEL && strings.TrimSpace(line) == codexMarker {
-			marked = true
+		if !sameValue(expected, restDoc) {
+			return codexDocument{}, fmt.Errorf("Beacon's [otel] table cannot be told apart from the rest of the file")
 		}
+		d.ours, d.rest, d.restDoc = true, rest, restDoc
 	}
-	if marked && headers == 1 {
-		stripped, _ := tomledit.RemoveTable(text, "otel")
-		if rest, err := parseTOML(stripped); err == nil {
-			_, elsewhere := rest["otel"]
-			d.ours = !elsewhere
-		}
-	}
+	_, d.others = d.restDoc["otel"]
 	return d, nil
 }
 
@@ -148,8 +202,8 @@ func codexMDMHasOTEL(p Paths) (bool, error) {
 // codexConflicts names the administrator otel requirements that stand in Beacon's way.
 func codexConflicts(p Paths, d codexDocument) ([]string, error) {
 	var conflicts []string
-	if d.present && !d.ours {
-		conflicts = append(conflicts, p.CodexRequirements+": [otel]")
+	if d.others {
+		conflicts = append(conflicts, p.CodexRequirements+": otel requirements Beacon did not write")
 	}
 	mdm, err := codexMDMHasOTEL(p)
 	if err != nil {
@@ -161,10 +215,10 @@ func codexConflicts(p Paths, d codexDocument) ([]string, error) {
 	return conflicts, nil
 }
 
-// codexUnreadable is the error for a requirements.toml that does not parse, which Beacon leaves
+// codexUnreadable is the error for a requirements.toml Beacon cannot read safely, which it leaves
 // alone rather than guess at.
 func codexUnreadable(path string, err error) error {
-	return fmt.Errorf("%s is not valid TOML, so Beacon leaves it alone (%v)", path, err)
+	return fmt.Errorf("Beacon leaves %s alone: %v", path, err)
 }
 
 func applyCodex(p Paths, s Settings) Result {
@@ -183,10 +237,10 @@ func applyCodex(p Paths, s Settings) Result {
 	}
 	if len(conflicts) > 0 {
 		res := Result{Runtime: RuntimeCodex, Path: path, State: StateConflict, Conflicts: conflicts}
-		// Beacon's table, written before an MDM profile delivered otel requirements, goes: the
-		// administrator's settings decide.
+		// Beacon's table, written before the administrator's otel requirements, goes and theirs
+		// stay: the administrator's settings decide.
 		if d.ours {
-			if removed := removeCodexTable(path, text, d); removed.State == StateFailed {
+			if removed := removeCodexTable(path, d); removed.State == StateFailed {
 				return removed
 			}
 			res.Detail = "removed Beacon's earlier [otel] table"
@@ -198,11 +252,7 @@ func applyCodex(p Paths, s Settings) Result {
 		return Result{Runtime: RuntimeCodex, Path: path, State: StateUnchanged}
 	}
 	eol := tomledit.LineEnding(text, "\n")
-	stripped := text
-	if d.ours {
-		stripped, _ = tomledit.RemoveTable(text, "otel")
-	}
-	updated := tomledit.Append(stripped, codexBlock(s, eol), eol)
+	updated := tomledit.Append(d.rest, codexBlock(s, eol), eol)
 	after, err := parseTOML(updated)
 	if err != nil {
 		return failed(RuntimeCodex, path, fmt.Errorf("the edited %s would not parse: %w", path, err))
@@ -216,23 +266,16 @@ func applyCodex(p Paths, s Settings) Result {
 	return Result{Runtime: RuntimeCodex, Path: path, State: StateWritten}
 }
 
-// removeCodexTable takes Beacon's [otel] table out of text, the contents of path, and removes the
-// file when nothing else is left in it.
-func removeCodexTable(path, text string, d codexDocument) Result {
-	eol := tomledit.LineEnding(text, "\n")
-	stripped, _ := tomledit.RemoveTable(text, "otel")
-	stripped = tomledit.EndWithNewline(stripped, eol)
-	if strings.TrimSpace(stripped) == "" {
+// removeCodexTable writes path, whose document is d, without Beacon's [otel] table (inspectCodex
+// proved that changes exactly that table's keys), and removes the file when nothing is left in it.
+func removeCodexTable(path string, d codexDocument) Result {
+	if strings.TrimSpace(d.rest) == "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return failed(RuntimeCodex, path, err)
 		}
 		return Result{Runtime: RuntimeCodex, Path: path, State: StateRemoved}
 	}
-	after, err := parseTOML(stripped)
-	if err != nil || !sameValue(withoutOTEL(d.doc), after) {
-		return failed(RuntimeCodex, path, fmt.Errorf("removing Beacon's [otel] table from %s would change more than that table; it is left as it is", path))
-	}
-	if err := systemfile.Write(path, stripped); err != nil {
+	if err := systemfile.Write(path, d.rest); err != nil {
 		return failed(RuntimeCodex, path, err)
 	}
 	return Result{Runtime: RuntimeCodex, Path: path, State: StateRemoved}
@@ -254,7 +297,7 @@ func removeCodex(p Paths) Result {
 	if !d.ours {
 		return Result{Runtime: RuntimeCodex, Path: path, State: StateAbsent}
 	}
-	return removeCodexTable(path, text, d)
+	return removeCodexTable(path, d)
 }
 
 func codexStatus(p Paths, s Settings) Result {

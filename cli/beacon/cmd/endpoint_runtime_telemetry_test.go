@@ -31,6 +31,27 @@ func TestRuntimeTelemetryOption(t *testing.T) {
 	}
 }
 
+// The runtimes a system endpoint pins are those its user_hooks setting sets up for people, however a
+// list spells them: a runtime the administrator left out is not monitored through its administrator
+// settings.
+func TestManagedTelemetryRuntimesFollowTheUserHooksSelection(t *testing.T) {
+	for selection, want := range map[string]string{
+		"":                  "claude,codex",
+		"auto":              "claude,codex",
+		"all":               "claude,codex",
+		"off":               "",
+		"cursor,claude":     "claude",
+		"cursor,codex-cli":  "codex",
+		"Claude_Code,codex": "claude,codex",
+		"cursor":            "",
+	} {
+		got := strings.Join(managedTelemetryRuntimes(endpointconfig.Config{UserHooks: selection}), ",")
+		if got != want {
+			t.Errorf("user_hooks %q pins %q, want %q", selection, got, want)
+		}
+	}
+}
+
 func TestManagedTelemetryCheck(t *testing.T) {
 	result := func(rt string, state managedtelemetry.State, conflicts ...string) managedtelemetry.Result {
 		return managedtelemetry.Result{Runtime: rt, Path: "/etc/" + rt, State: state, Conflicts: conflicts}
@@ -51,6 +72,8 @@ func TestManagedTelemetryCheck(t *testing.T) {
 			status: &lifecycle.ManagedTelemetryStatus{Mode: "managed", Runtimes: []managedtelemetry.Result{result("claude", managedtelemetry.StateCurrent), result("codex", managedtelemetry.StateStale)}}},
 		{name: "an administrator's collector", reported: true, want: diagnostics.StatusWarn, evidence: "managed_telemetry_conflict",
 			status: &lifecycle.ManagedTelemetryStatus{Mode: "managed", Runtimes: []managedtelemetry.Result{result("claude", managedtelemetry.StateConflict, "/etc/claude-code/managed-settings.json: OTEL_EXPORTER_OTLP_ENDPOINT"), result("codex", managedtelemetry.StateAbsent)}}},
+		{name: "a user-mode endpoint beside a pinning system endpoint", reported: true, want: diagnostics.StatusWarn, evidence: "managed_telemetry_pinned_by_system",
+			status: &lifecycle.ManagedTelemetryStatus{Mode: endpointconfig.RuntimeTelemetryUser, PinnedBySystem: []string{"claude"}}},
 	} {
 		check, ok := managedTelemetryCheck(tc.status)
 		if ok != tc.reported {

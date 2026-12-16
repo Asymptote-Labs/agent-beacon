@@ -31,7 +31,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedtelemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
@@ -436,8 +435,9 @@ type InstallOptions struct {
 	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
 	// keeps the recorded setting.
 	CodexHooks string
-	// RuntimeTelemetry is where a system install pins Claude Code's and Codex's telemetry, "managed"
-	// or "user" (see endpointconfig.Config.RuntimeTelemetry); empty keeps the recorded setting.
+	// RuntimeTelemetry is where a system install points Claude Code's and Codex's telemetry, "user"
+	// or "managed" (see endpointconfig.Config.RuntimeTelemetry); empty keeps the recorded setting.
+	// The command applies it once the install succeeded (ReconcileManagedTelemetry).
 	RuntimeTelemetry string
 	// UserHooks is which runtimes a system install sets up in each person's own config ("auto",
 	// "all", "off" or a list; see endpointconfig.Config.UserHooks); empty keeps the recorded setting.
@@ -504,10 +504,6 @@ type InstallResult struct {
 	// version's rules. It never fails the install: the writers then search past their cut with
 	// the plan they find, or the one built into Beacon, and say which in each event.
 	ExcerptPlanError string `json:"excerpt_plan_error,omitempty"`
-	// ManagedTelemetry reports, on a system install, what was written to or taken out of Claude
-	// Code's and Codex's administrator settings (see endpointconfig.Config.RuntimeTelemetry). It
-	// never fails the install.
-	ManagedTelemetry []managedtelemetry.Result `json:"managed_telemetry,omitempty"`
 }
 
 type Status struct {
@@ -1026,11 +1022,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	if _, err := detect.EnsureStore(cfg.UserMode); err != nil {
 		excerptPlanError = err.Error()
 	}
-	// Last, like the forwarder reconciles: the administrator settings point every account's Claude
-	// Code and Codex at this collector, so they are written only once nothing can roll it back.
-	managedTelemetry := reconcileManagedTelemetryFn(cfg)
 	return InstallResult{
-		ManagedTelemetry:       managedTelemetry,
 		ManagedForwarder:       managedForwarder,
 		SentinelForwarder:      sentinelForwarder,
 		Netd:                   netdResult,
@@ -1082,13 +1074,9 @@ var removeManagedCodexHooks = func() error {
 	return err
 }
 
-// reconcileManagedTelemetryFn and removeManagedTelemetryFn write and remove Claude Code's and
-// Codex's administrator settings. Tests replace them, since those files belong to the machine
-// running them.
-var (
-	reconcileManagedTelemetryFn = reconcileManagedTelemetry
-	removeManagedTelemetryFn    = removeManagedTelemetry
-)
+// removeManagedTelemetryFn removes Claude Code's and Codex's administrator settings. Tests point
+// managedtelemetry's paths away (ReplaceDefaultPathsForTests) rather than replace it.
+var removeManagedTelemetryFn = removeManagedTelemetry
 
 func Uninstall(opts UninstallOptions) error {
 	cfg := loadOrDefault(opts.UserMode, opts.LogPath)

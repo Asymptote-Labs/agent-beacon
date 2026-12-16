@@ -11,6 +11,9 @@
 //     Beacon edits that file as text, owns the table only when it carries Beacon's marker, and
 //     parses the result to prove nothing else changed.
 //
+// It is opt-in: an endpoint writes these only when its administrator chose to (runtime_telemetry
+// managed), and only for the runtimes it sets up for people.
+//
 // An administrator's own settings win. When another administrator source already sets a value
 // Beacon would set differently, Beacon writes nothing for that runtime (and takes out what it wrote
 // before) and reports the conflict: the OTLP forward, not a second exporter, is how a fleet sends
@@ -24,6 +27,8 @@ package managedtelemetry
 import (
 	"path/filepath"
 	"runtime"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/systemfile"
 )
 
 // Runtime names, as reported.
@@ -31,6 +36,9 @@ const (
 	RuntimeClaude = "claude"
 	RuntimeCodex  = "codex"
 )
+
+// Runtimes are every runtime whose administrator settings Beacon writes, in the order reported.
+var Runtimes = []string{RuntimeClaude, RuntimeCodex}
 
 // ClaudeDropInName is the managed-settings.d file Beacon owns whole.
 const ClaudeDropInName = "beacon-telemetry.json"
@@ -93,6 +101,17 @@ type Settings struct {
 	Endpoint string
 	// CaptureModelContext is the --claude-capture-model-context opt-in.
 	CaptureModelContext bool
+	// Runtimes are the runtimes to pin (of Runtimes). Apply takes Beacon's settings out of the others.
+	Runtimes []string
+}
+
+func (s Settings) pins(rt string) bool {
+	for _, r := range s.Runtimes {
+		if r == rt {
+			return true
+		}
+	}
+	return false
 }
 
 // State is what one runtime's administrator file holds of Beacon's, or what happened to it.
@@ -122,9 +141,37 @@ type Result struct {
 	Detail    string   `json:"detail,omitempty"`
 }
 
-// Apply pins both runtimes to s. One runtime failing does not stop the other.
+// Apply pins the runtimes s names and takes Beacon's settings out of the others. One runtime
+// failing does not stop the other.
 func Apply(p Paths, s Settings) []Result {
-	return []Result{applyClaude(p, s), applyCodex(p, s)}
+	var claude, codex Result
+	if s.pins(RuntimeClaude) {
+		claude = applyClaude(p, s)
+	} else {
+		claude = removeClaude(p)
+	}
+	if s.pins(RuntimeCodex) {
+		codex = applyCodex(p, s)
+	} else {
+		codex = removeCodex(p)
+	}
+	return []Result{claude, codex}
+}
+
+// Written names the runtimes whose administrator files hold settings Beacon wrote, whatever they
+// point at: what a user-mode endpoint on the same machine needs to know, since those runtimes then
+// send to the system collector and not to it.
+func Written(p Paths) []string {
+	var written []string
+	if _, exists, err := systemfile.Read(p.ClaudeDropIn()); err == nil && exists {
+		written = append(written, RuntimeClaude)
+	}
+	if text, exists, err := systemfile.Read(p.CodexRequirements); err == nil && exists {
+		if d, err := inspectCodex(text); err == nil && d.ours {
+			written = append(written, RuntimeCodex)
+		}
+	}
+	return written
 }
 
 // Remove takes Beacon's settings out of both runtimes' administrator files.

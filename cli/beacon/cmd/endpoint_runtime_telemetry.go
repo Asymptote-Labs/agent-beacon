@@ -13,12 +13,83 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedtelemetry"
 )
 
-const runtimeTelemetryUsage = "Where a system install (--system) pins Claude Code's and Codex's telemetry to its collector: " +
-	"managed (the default), in each runtime's administrator settings as well as each person's own, so a person cannot send it elsewhere, " +
-	"or user, in each person's own settings only; empty keeps the recorded setting"
+const runtimeTelemetryUsage = "Where a system install (--system) points Claude Code's and Codex's telemetry at its collector: " +
+	"user (the default), in each person's own settings only, or managed, in each runtime's administrator settings as well, " +
+	"which a person's own settings do not override; empty keeps the recorded setting"
 
 func registerRuntimeTelemetryFlag(c *cobra.Command) {
 	c.Flags().StringVar(&endpointOpts.runtimeTelemetry, "runtime-telemetry", "", runtimeTelemetryUsage)
+}
+
+func init() {
+	lifecycle.ManagedTelemetryRuntimes = managedTelemetryRuntimes
+}
+
+// managedTelemetryRuntimes names the runtimes a system endpoint with runtime_telemetry managed pins:
+// those its user_hooks setting sets up for people, as the managed Codex hooks follow it. A runtime
+// the administrator left out of the list is not monitored through its administrator settings.
+func managedTelemetryRuntimes(cfg endpointconfig.Config) []string {
+	switch selection := cfg.UserHooksSelection(); selection {
+	case endpointconfig.UserHooksOff:
+		return nil
+	case endpointconfig.UserHooksAuto, endpointconfig.UserHooksAll:
+		return managedtelemetry.Runtimes
+	default:
+		listed := map[string]bool{}
+		for _, value := range splitCSV(selection) {
+			if target, ok := normalizeEndpointTarget(value); ok {
+				listed[target.Name] = true
+			}
+		}
+		var runtimes []string
+		for _, rt := range managedtelemetry.Runtimes {
+			if listed[rt] {
+				runtimes = append(runtimes, rt)
+			}
+		}
+		return runtimes
+	}
+}
+
+// reconcileManagedTelemetry runs after a successful install or repair. A system endpoint brings the
+// runtimes' administrator settings in line with its config and reports what changed; a user-mode
+// endpoint warns when a system endpoint pinned the runtimes to its own collector, since this one
+// then receives none of their OTLP.
+func reconcileManagedTelemetry(out, errOut io.Writer) {
+	if endpointUserMode() {
+		if pinned := lifecycle.SystemPinnedRuntimes(); len(pinned) > 0 {
+			fmt.Fprintf(errOut, "Warning: %s\n", pinnedBySystemMessage(pinned))
+		}
+		return
+	}
+	cfg, err := endpointconfig.Load(false)
+	if err != nil {
+		fmt.Fprintf(errOut, "Warning: could not read the endpoint config to update the runtimes' administrator telemetry settings: %v\n", err)
+		return
+	}
+	reportManagedTelemetry(out, errOut, lifecycle.ReconcileManagedTelemetry(cfg))
+}
+
+// pinnedBySystemMessage tells a user-mode endpoint which runtimes send to the system collector.
+func pinnedBySystemMessage(runtimes []string) string {
+	names := make([]string, 0, len(runtimes))
+	for _, rt := range runtimes {
+		names = append(names, runtimeDisplayName(rt))
+	}
+	return fmt.Sprintf("this machine's administrator settings point %s telemetry at the system Beacon endpoint's collector, so this user-mode endpoint receives none of that OTLP (hooks still record here)",
+		strings.Join(names, " and "))
+}
+
+// runtimeMinimumVersion is the first release of a runtime that honors the administrator settings
+// Beacon writes; earlier ones ignore them and use each person's own settings.
+func runtimeMinimumVersion(runtime string) string {
+	switch runtime {
+	case managedtelemetry.RuntimeClaude:
+		return "2.1.223"
+	case managedtelemetry.RuntimeCodex:
+		return "0.166.0"
+	}
+	return ""
 }
 
 // runtimeTelemetryOption turns --runtime-telemetry into the install option: "" when not given, so
@@ -53,9 +124,10 @@ func reportManagedTelemetry(out, errOut io.Writer, results []managedtelemetry.Re
 		name := runtimeDisplayName(r.Runtime)
 		switch r.State {
 		case managedtelemetry.StateWritten, managedtelemetry.StateUnchanged:
-			fmt.Fprintf(out, "%s telemetry pinned to this collector in its administrator settings: %s (a person's own settings cannot redirect it)\n", name, r.Path)
+			fmt.Fprintf(out, "%s telemetry pinned to this collector in its administrator settings: %s (%s %s and later honor it over a person's own settings)\n",
+				name, r.Path, name, runtimeMinimumVersion(r.Runtime))
 		case managedtelemetry.StateRemoved:
-			fmt.Fprintf(out, "Removed Beacon's %s telemetry settings from %s (runtime_telemetry is %q)\n", name, r.Path, endpointconfig.RuntimeTelemetryUser)
+			fmt.Fprintf(out, "Removed Beacon's %s administrator telemetry settings from %s; each person's own settings decide it again\n", name, r.Path)
 		case managedtelemetry.StateConflict:
 			fmt.Fprintf(errOut, "Warning: %s telemetry is not pinned to this collector: an administrator's own settings already set it (%s), and Beacon leaves them alone. Point them at this collector, or send to another backend with --otlp-forward-endpoint.%s\n",
 				name, strings.Join(r.Conflicts, "; "), detailSuffix(r.Detail))
@@ -73,16 +145,19 @@ func detailSuffix(detail string) string {
 }
 
 // managedTelemetryStatusLine is the status line for the runtimes' administrator settings; "" when
-// there is nothing to report (user mode).
+// there is nothing to report (a user-mode endpoint no system endpoint affects).
 func managedTelemetryStatusLine(st *lifecycle.ManagedTelemetryStatus) string {
-	if st == nil {
+	switch {
+	case st == nil:
 		return ""
-	}
-	if st.Mode != endpointconfig.RuntimeTelemetryManaged {
-		return "Runtime telemetry: each person's own settings (runtime_telemetry is user)"
-	}
-	if len(st.Runtimes) == 0 {
+	case len(st.PinnedBySystem) > 0:
+		return "Runtime telemetry: " + pinnedBySystemMessage(st.PinnedBySystem)
+	case st.Mode != endpointconfig.RuntimeTelemetryManaged:
+		return "Runtime telemetry: each person's own settings"
+	case st.Unsupported:
 		return "Runtime telemetry: each person's own settings (administrator settings are not written on this platform)"
+	case len(st.Runtimes) == 0:
+		return "Runtime telemetry: each person's own settings (user_hooks sets up neither Claude Code nor Codex)"
 	}
 	parts := make([]string, 0, len(st.Runtimes))
 	for _, r := range st.Runtimes {
@@ -91,16 +166,28 @@ func managedTelemetryStatusLine(st *lifecycle.ManagedTelemetryStatus) string {
 	return "Runtime telemetry pinned in administrator settings: " + strings.Join(parts, ", ")
 }
 
-// managedTelemetryCheck is doctor's view of the runtimes' administrator settings, for a system
-// endpoint that writes them.
+// managedTelemetryCheck is doctor's view of the runtimes' administrator settings: for a system
+// endpoint that writes them, whether they are as it writes them; for a user-mode endpoint, whether a
+// system endpoint's take the runtimes' OTLP away from it.
 func managedTelemetryCheck(st *lifecycle.ManagedTelemetryStatus) (diagnostics.Check, bool) {
+	if st != nil && len(st.PinnedBySystem) > 0 {
+		return diagnostics.Check{
+			Name:     "managed_runtime_telemetry",
+			Status:   diagnostics.StatusWarn,
+			Severity: diagnostics.SeverityMedium,
+			Evidence: "managed_telemetry_pinned_by_system",
+			Message:  pinnedBySystemMessage(st.PinnedBySystem),
+			Action:   "use the system endpoint, or ask the administrator to run `sudo beacon endpoint repair --system --runtime-telemetry user`",
+		}, true
+	}
 	if st == nil || st.Mode != endpointconfig.RuntimeTelemetryManaged || len(st.Runtimes) == 0 {
 		return diagnostics.Check{}, false
 	}
 	check := diagnostics.Check{Name: "managed_runtime_telemetry"}
-	var conflicts, missing, unreadable []string
+	var conflicts, missing, unreadable, pinned []string
 	for _, r := range st.Runtimes {
 		name := runtimeDisplayName(r.Runtime)
+		pinned = append(pinned, name)
 		switch r.State {
 		case managedtelemetry.StateConflict:
 			conflicts = append(conflicts, name+" ("+strings.Join(r.Conflicts, "; ")+")")
@@ -124,7 +211,7 @@ func managedTelemetryCheck(st *lifecycle.ManagedTelemetryStatus) (diagnostics.Ch
 		check.Action = doctorRepairCommand(false)
 	default:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusOK, diagnostics.SeverityInfo, "managed_telemetry_current"
-		check.Message = "Claude Code's and Codex's telemetry is pinned to this collector in their administrator settings"
+		check.Message = strings.Join(pinned, " and ") + " telemetry is pinned to this collector in their administrator settings"
 	}
 	return check, true
 }

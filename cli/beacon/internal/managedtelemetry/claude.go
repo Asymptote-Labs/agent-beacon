@@ -37,6 +37,19 @@ func renderClaude(s Settings) string {
 type envSource struct {
 	path string
 	env  map[string]any
+	// mdm is whether the source ranks above the managed settings files Beacon's drop-in is read
+	// with: there the telemetry unit (telemetryUnit) moves as a whole.
+	mdm bool
+	// headersHelper is whether the source sets otelHeadersHelper, which claims the telemetry unit.
+	headersHelper bool
+}
+
+// telemetryUnit reports whether key is one of the variables Claude Code takes from a single
+// administrator source as a unit: the highest source that sets any of them supplies all of them,
+// so a source above Beacon's that sets one of them replaces every telemetry setting Beacon wrote.
+func telemetryUnit(key string) bool {
+	return strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_") || strings.HasPrefix(key, "OTEL_LOG_") ||
+		key == "OTEL_LOGS_EXPORTER" || key == "ENABLE_BETA_TRACING_DETAILED" || key == "BETA_TRACING_ENDPOINT"
 }
 
 // plutilExtract runs `plutil -extract <key> <format> -o - <plist>`. ok is false when the plist has
@@ -67,12 +80,13 @@ func claudeSources(p Paths) ([]envSource, error) {
 			return err
 		}
 		var doc struct {
-			Env map[string]any `json:"env"`
+			Env           map[string]any `json:"env"`
+			HeadersHelper any            `json:"otelHeadersHelper"`
 		}
 		if err := json.Unmarshal(data, &doc); err != nil {
 			return fmt.Errorf("%s is not valid JSON, so Claude Code refuses to start until it is fixed (%v)", path, err)
 		}
-		sources = append(sources, envSource{path: path, env: doc.Env})
+		sources = append(sources, envSource{path: path, env: doc.Env, headersHelper: doc.HeadersHelper != nil})
 		return nil
 	}
 	if err := read(filepath.Join(p.ClaudeDir, "managed-settings.json")); err != nil {
@@ -95,34 +109,46 @@ func claudeSources(p Paths) ([]envSource, error) {
 	}
 	if p.ClaudeManagedPrefs != "" {
 		if _, err := os.Stat(p.ClaudeManagedPrefs); err == nil {
+			src := envSource{path: p.ClaudeManagedPrefs, mdm: true}
 			out, ok, err := plutilExtract(p.ClaudeManagedPrefs, "env", "json")
 			if err != nil {
 				return nil, fmt.Errorf("read the env of %s: %w", p.ClaudeManagedPrefs, err)
 			}
 			if ok {
-				var env map[string]any
-				if err := json.Unmarshal(out, &env); err != nil {
+				if err := json.Unmarshal(out, &src.env); err != nil {
 					return nil, fmt.Errorf("read the env of %s: %w", p.ClaudeManagedPrefs, err)
 				}
-				sources = append(sources, envSource{path: p.ClaudeManagedPrefs, env: env})
 			}
+			if _, src.headersHelper, err = plutilExtract(p.ClaudeManagedPrefs, "otelHeadersHelper", "raw"); err != nil {
+				return nil, fmt.Errorf("read %s: %w", p.ClaudeManagedPrefs, err)
+			}
+			sources = append(sources, src)
 		}
 	}
 	return sources, nil
 }
 
-// claudeConflicts names each variable an administrator source sets that Beacon's drop-in would set
-// to something else.
+// claudeConflicts names each administrator setting that would decide Claude Code's telemetry instead
+// of Beacon's drop-in: a variable the drop-in sets, set to something else; in a source ranked above
+// the managed settings files, any telemetry-unit variable the drop-in does not set as well, since
+// that source then supplies the whole unit; and an otelHeadersHelper anywhere, which claims it too.
 func claudeConflicts(sources []envSource, want map[string]string) []string {
-	keys := make([]string, 0, len(want))
-	for key := range want {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
 	var conflicts []string
 	for _, src := range sources {
+		if src.headersHelper {
+			conflicts = append(conflicts, src.path+": otelHeadersHelper")
+		}
+		keys := make([]string, 0, len(src.env))
+		for key := range src.env {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
 		for _, key := range keys {
-			if value, ok := src.env[key]; ok && fmt.Sprint(value) != want[key] {
+			wanted, set := want[key]
+			switch {
+			case set && fmt.Sprint(src.env[key]) != wanted:
+				conflicts = append(conflicts, src.path+": "+key)
+			case !set && src.mdm && telemetryUnit(key):
 				conflicts = append(conflicts, src.path+": "+key)
 			}
 		}
