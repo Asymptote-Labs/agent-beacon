@@ -18,7 +18,7 @@ For what `beacon-netd` records and how it works, see [Network proxy](/runtimes/n
 | `beacon-proxy-ca.pem` | The certificate authority's certificate | Keep it for reference |
 | `beacon-proxy-ca-key.pem` | The certificate authority's private key | Keep it offline, or delete it |
 
-Each Mac needs three things from your MDM: the Beacon package, the profile and the script. They can arrive in any order:
+Each Mac needs three things from your MDM: the Beacon package, the profile and the script. On the first rollout, they can arrive in any order:
 
 - When the script runs and Beacon is already installed, it turns `beacon-netd` on. When Beacon is not installed yet, it leaves the certificate authority in place and the Beacon package turns `beacon-netd` on when it installs.
 - Until the profile arrives, the Mac's proxy settings do not point at `beacon-netd`, so apps connect directly and nothing is recorded. Once it arrives, apps opened after that are recorded.
@@ -140,11 +140,13 @@ Rippling documents few of these screens, so check on the pilot Mac that the prof
 The certificate authority can sign only for the apps' hosts it was made for, so changing the apps is a new kit:
 
 1. Run `beacon endpoint proxy mdm-kit --apps <apps> --out <new directory>`.
-2. Upload the new profile beside the old one. Each kit's profile has its own identifier, so the two do not replace each other.
+2. Upload the new profile beside the old one, for the same Macs. Each kit's profile has its own identifier, so the two do not replace each other. Keep the old one for now: it still sends the apps to `beacon-netd` until each Mac has switched.
 3. Replace the script in your MDM with the new one, and run it once more on every Mac (in Jamf Pro, flush the policy's logs; in Iru, add the new script as a new Custom Script; in Fleet, put the new `beacon-proxy-ca.pem`'s SHA-256 in the policy's query and the new key in the secret).
-4. Once `beacon endpoint proxy status --system` on the Macs shows the new apps, remove the old profile.
+4. Once `beacon endpoint proxy status --system` on the Macs shows the new apps and the new CA, remove the old profile.
 
-People need to quit and reopen the apps once the new profile arrives.
+The order of steps 2 and 3 does not matter. A Mac switches to the new certificate authority only once it trusts it, so the apps never meet a certificate authority they refuse. When the script runs before the new profile has arrived, it leaves the new kit on the Mac and prints `Staged the new MDM kit`, and the Mac switches within 6 hours of the profile arriving.
+
+People need to quit and reopen the apps once the Mac has switched.
 
 ## Replace the certificate authority
 

@@ -53,11 +53,11 @@ On a Mac in a fleet, the [MDM kit](/runtimes/network-proxy-mdm)'s script runs `e
 sudo beacon endpoint proxy enable --system --managed --yes
 ```
 
-It uses the certificate authority and the apps the kit's script staged on the Mac, starts `beacon-netd` with them, and changes no trust or proxy setting: the kit's configuration profile, installed by your MDM, does that. It refuses `--apps` (the kit decides the apps), a Mac where `beacon-netd` was turned on with a plain `enable`, and a plain `enable` on a Mac turned on from a kit. macOS only.
+It uses the certificate authority and the apps the kit's script staged on the Mac, starts `beacon-netd` with them, and changes no trust or proxy setting: the kit's configuration profile, installed by your MDM, does that. On a Mac already running an earlier kit, it switches to the new kit only once the Mac trusts its certificate authority; until then it prints `Staged the new MDM kit`, exits 0, and the scheduled inventory job switches within 6 hours of the new profile arriving. It refuses `--apps` (the kit decides the apps), a Mac where `beacon-netd` was turned on with a plain `enable`, and a plain `enable` on a Mac turned on from a kit. macOS only.
 
 ## beacon endpoint proxy mdm-kit
 
-Makes the files that roll `beacon-netd` out to Macs through an MDM: a certificate authority for the chosen apps' hosts, `BeaconProxy.mobileconfig` (a configuration profile that trusts it and points the Mac's proxy at `beacon-netd`), and `install-beacon-proxy.sh` (a root script that stages the certificate authority and its key on the Mac and runs `enable --managed`). It needs no `sudo`, changes nothing on the machine it runs on, and refuses to write over an existing file. See [Roll out the network proxy with an MDM](/runtimes/network-proxy-mdm).
+Makes the files that roll `beacon-netd` out to Macs through an MDM: a certificate authority for the chosen apps' hosts, `BeaconProxy.mobileconfig` (a configuration profile that trusts it and points the Mac's proxy at `beacon-netd`), and `install-beacon-proxy.sh` (a root script that stages the certificate authority and its key on the Mac and runs `enable --managed`). It needs no `sudo`, changes nothing on the machine it runs on, and writes only into a new or empty directory, since the kit holds the certificate authority's key. See [Roll out the network proxy with an MDM](/runtimes/network-proxy-mdm).
 
 ```bash
 beacon endpoint proxy mdm-kit --apps claude,chatgpt --out ./beacon-proxy-kit
