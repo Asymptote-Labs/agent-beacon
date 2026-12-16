@@ -136,6 +136,24 @@ func HostsFor(apps []string) []string {
 	return out
 }
 
+// hostDomains are the DNS names a CA for these hosts carries: each entry without its leading
+// dot, once, in order (same as proxy.Hosts.Domains).
+func hostDomains(hosts []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, h := range hosts {
+		d := strings.TrimPrefix(h, ".")
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// caDomains are the DNS names a CA for these apps carries.
+func caDomains(apps []string) []string { return hostDomains(HostsFor(apps)) }
+
 // PlannedApps are the apps an enable given names (nil when `--apps` was not given) would record:
 // those named, or the apps an earlier enable recorded, or DefaultApps. `enable` shows them before
 // it asks for consent.
