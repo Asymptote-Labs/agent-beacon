@@ -1,41 +1,123 @@
 package harness
 
 import (
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
+
+// copilotLinuxProfileDDir is the system profile.d directory searched on Linux for
+// administrator-managed Copilot CLI OTel exports. Replaced in tests.
+var copilotLinuxProfileDDir = "/etc/profile.d"
 
 func DiscoverCopilotCLI() Harness {
 	return discoverCopilotCLI("")
 }
 
 func discoverCopilotCLI(expectedEndpoint string) Harness {
-	h := known(asymptoteobserve.HarnessCopilotCLI, "otel_env")
+	h := known(asymptoteobserve.HarnessCopilotCLI, "hooks")
 	detectExecutable(&h, "copilot")
 	home, _ := os.UserHomeDir()
 	if dir, err := copilotsession.DefaultCopilotDir(); !h.Detected && err == nil && fileExists(filepath.Join(dir, "config.json")) {
 		h.Detected = true
 	}
-	h.ConfigPath = factoryProfilePath(home)
-	if fileExists(h.ConfigPath) {
-		status, msg := copilotStatus(h.ConfigPath, expectedEndpoint)
-		h.TelemetryStatus = status
-		h.Message = msg
-	} else {
-		status, msg := copilotStatusFromEnv(copilotEnvFromProcess(), expectedEndpoint)
-		h.TelemetryStatus = status
-		h.Message = msg
-		if status == TelemetryDisabled {
-			h.TelemetryStatus = TelemetryMissing
-			h.Message = "GitHub Copilot CLI telemetry is MDM-managed; set COPILOT_OTEL_ENABLED=true and OTEL_EXPORTER_OTLP_ENDPOINT to the local OTLP HTTP receiver"
+
+	hookStatus := hooks.CopilotHookStatus(hooks.CopilotOptions{Level: hooks.LevelUser})
+	if !h.Detected && hookStatus.Installed {
+		h.Detected = true
+	}
+
+	profilePath, envStatus, envMsg, hasProfile := copilotEnvStatusForHome(home, expectedEndpoint)
+	if envStatus == TelemetryEnabled {
+		h.ConfigPath = profilePath
+		if h.ConfigPath == "" && hookStatus.Installed {
+			h.ConfigPath = hookStatus.HooksPath
 		}
+		h.TelemetryStatus = TelemetryEnabled
+		h.Message = envMsg
+		return h
+	}
+	if hookStatus.Installed {
+		h.ConfigPath = hookStatus.HooksPath
+		if envStatus == TelemetryMisconfigured {
+			h.TelemetryStatus = TelemetryMisconfigured
+			h.Message = envMsg
+			return h
+		}
+		h.TelemetryStatus = TelemetryEnabled
+		h.Message = "GitHub Copilot CLI hooks are configured"
+		return h
+	}
+
+	h.ConfigPath = profilePath
+	if h.ConfigPath == "" {
+		h.ConfigPath = factoryProfilePath(home)
+	}
+	if hasProfile || envStatus != TelemetryDisabled {
+		h.TelemetryStatus = envStatus
+		h.Message = envMsg
+	} else {
+		h.TelemetryStatus = TelemetryMissing
+		h.Message = "GitHub Copilot CLI hooks are not installed; run `beacon endpoint hooks install --harness copilot` or set COPILOT_OTEL_ENABLED=true and OTEL_EXPORTER_OTLP_ENDPOINT to the local OTLP HTTP receiver"
 	}
 	return h
+}
+
+func copilotEnvStatusForHome(home, expectedEndpoint string) (profilePath string, status TelemetryStatus, msg string, hasProfile bool) {
+	candidates := copilotProfileCandidates(home)
+	for _, path := range candidates {
+		if !fileExists(path) {
+			continue
+		}
+		hasProfile = true
+		s, m := copilotStatus(path, expectedEndpoint)
+		if s == TelemetryEnabled || s == TelemetryMisconfigured {
+			return path, s, m, true
+		}
+		if profilePath == "" {
+			profilePath, status, msg = path, s, m
+		}
+	}
+	if hasProfile {
+		return profilePath, status, msg, true
+	}
+	s, m := copilotStatusFromEnv(copilotEnvFromProcess(), expectedEndpoint)
+	return "", s, m, false
+}
+
+func copilotProfileCandidates(home string) []string {
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	if home != "" {
+		add(factoryProfilePath(home))
+		// Interactive bash shells on Linux commonly source ~/.bashrc rather than ~/.bash_profile.
+		if filepath.Base(os.Getenv("SHELL")) == "bash" || runtime.GOOS == "linux" {
+			add(filepath.Join(home, ".bashrc"))
+		}
+	}
+	if runtime.GOOS == "linux" && copilotLinuxProfileDDir != "" {
+		if matches, err := filepath.Glob(filepath.Join(copilotLinuxProfileDDir, "*.sh")); err == nil {
+			sort.Strings(matches)
+			for _, m := range matches {
+				add(m)
+			}
+		}
+	}
+	return paths
 }
 
 func copilotStatus(path string, expectedEndpoint ...string) (TelemetryStatus, string) {

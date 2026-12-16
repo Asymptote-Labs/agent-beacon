@@ -346,7 +346,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, antigravityCandidates(home, wd)...)
 	items = append(items, vscodeCandidates(home, wd)...)
 	items = append(items, factoryCandidates(home, wd)...)
-	items = append(items, copilotCandidates(home)...)
+	items = append(items, copilotCandidates(home, wd)...)
 	items = append(items, opencodeCandidates(home, wd)...)
 	items = append(items, kiloCandidates(home, wd)...)
 	items = append(items, clineCandidates(home, wd)...)
@@ -454,8 +454,16 @@ func factoryCandidates(home, wd string) []candidate {
 	}
 }
 
-func copilotCandidates(home string) []candidate {
-	return []candidate{{runtime: asymptoteobserve.HarnessCopilotCLI, path: shellProfilePath(home), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile}}
+func copilotCandidates(home, wd string) []candidate {
+	copilotDir := filepath.Join(home, ".copilot")
+	if custom := strings.TrimSpace(os.Getenv("COPILOT_HOME")); custom != "" {
+		copilotDir = custom
+	}
+	return []candidate{
+		{runtime: asymptoteobserve.HarnessCopilotCLI, path: shellProfilePath(home), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile},
+		{runtime: asymptoteobserve.HarnessCopilotCLI, path: filepath.Join(copilotDir, "hooks", "beacon-copilot.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessCopilotCLI, path: filepath.Join(wd, ".github", "hooks", "beacon-copilot.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+	}
 }
 
 // opencodeCandidates resolves the user plugin through OPENCODE_CONFIG_DIR and XDG_CONFIG_HOME, as
@@ -1324,7 +1332,7 @@ func sliceLen(raw interface{}) int {
 func beaconManaged(item candidate, data []byte) bool {
 	text := string(data)
 	switch item.runtime {
-	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCursor, asymptoteobserve.HarnessAntigravityCLI, asymptoteobserve.HarnessVSCodeCopilot, asymptoteobserve.HarnessFactory, asymptoteobserve.HarnessHermes, asymptoteobserve.HarnessDevinCLI, asymptoteobserve.HarnessDevinDesktop:
+	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCursor, asymptoteobserve.HarnessAntigravityCLI, asymptoteobserve.HarnessVSCodeCopilot, asymptoteobserve.HarnessCopilotCLI, asymptoteobserve.HarnessFactory, asymptoteobserve.HarnessHermes, asymptoteobserve.HarnessDevinCLI, asymptoteobserve.HarnessDevinDesktop:
 		if strings.Contains(text, "BEACON_ENDPOINT_MODE=1") {
 			return true
 		}

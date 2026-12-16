@@ -118,6 +118,7 @@ func TestApplyAutoUserConfigSetsUpWhatItDetects(t *testing.T) {
 		return []harness.Harness{
 			{Name: asymptoteobserve.HarnessClaudeCode, DisplayName: "Claude Code", Detected: true},
 			{Name: asymptoteobserve.HarnessCodexCLI, DisplayName: "Codex CLI", Detected: true},
+			{Name: asymptoteobserve.HarnessCopilotCLI, DisplayName: "GitHub Copilot CLI", Detected: true},
 			{Name: asymptoteobserve.HarnessCursor, DisplayName: "Cursor", Detected: true},
 			{Name: asymptoteobserve.HarnessVSCodeCopilot, DisplayName: "VS Code Copilot", Detected: true},
 			{Name: asymptoteobserve.HarnessGeminiCLI, DisplayName: "Gemini CLI", Detected: false},
@@ -136,7 +137,7 @@ func TestApplyAutoUserConfigSetsUpWhatItDetects(t *testing.T) {
 	var notes bytes.Buffer
 	result := applyAutoUserConfig(&notes, logPath, nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
 
-	for _, want := range []string{"codex", "cursor", "vscode"} {
+	for _, want := range []string{"codex", "copilot", "cursor", "vscode"} {
 		if !slices.Contains(result.HookTargets, want) {
 			t.Errorf("hook targets = %v, want %s set up past Claude Code's unreadable settings", result.HookTargets, want)
 		}
