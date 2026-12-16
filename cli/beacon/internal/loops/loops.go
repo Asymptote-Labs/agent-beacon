@@ -176,15 +176,7 @@ func Detect(reports []asymptoteobserve.Event, since time.Time) []Finding {
 }
 
 func fileEdit(e *asymptoteobserve.Event) bool {
-	if e.File == nil || e.File.Path == "" {
-		return false
-	}
-	switch e.Event.Action {
-	case "file.modified", "file.created", "file.deleted":
-		return true
-	default:
-		return false
-	}
+	return e.File != nil && e.File.Path != "" && asymptoteobserve.EventWroteFile(e)
 }
 
 func commandResult(e *asymptoteobserve.Event) bool {

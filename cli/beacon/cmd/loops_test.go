@@ -38,6 +38,9 @@ func TestLoopsRejectsNearMisses(t *testing.T) {
 		otherDirectory = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"elsewhere","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/other"},"command":{"command":"go test ./...","exit_code":1}}` + "\n"
 		editParser     = `{"timestamp":"2026-12-15T10:02:30Z","event":{"id":"edit-parser","action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"session-one","working_directory":"/repo"},"file":{"path":"/repo/parser.go"}}` + "\n"
 		editTest       = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"edit-test","action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"session-one","working_directory":"/repo"},"file":{"path":"/repo/parser_test.go"}}` + "\n"
+		legacyEdit     = `{"timestamp":"2026-12-15T10:02:30Z","event":{"id":"legacy-edit","action":"file.edited"},"harness":{"name":"claude_code"},"session":{"id":"session-one","working_directory":"/repo"},"file":{"path":"/repo/parser.go"}}` + "\n"
+		operationEdit  = `{"timestamp":"2026-12-15T10:02:30Z","event":{"id":"operation-edit","action":"tool.completed"},"harness":{"name":"claude_code"},"session":{"id":"session-one","working_directory":"/repo"},"file":{"path":"/repo/parser.go","operation":"write"}}` + "\n"
+		failedEdit     = `{"timestamp":"2026-12-15T10:02:30Z","event":{"id":"failed-edit","action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"session-one","working_directory":"/repo"},"file":{"path":"/repo/parser.go"},"error":{"message":"permission denied"}}` + "\n"
 		unknownExit    = `{"timestamp":"2026-12-15T10:03:00Z","event":{"id":"unknown","action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./..."}}` + "\n"
 	)
 	for _, tc := range []struct{ name, log string }{
@@ -46,6 +49,8 @@ func TestLoopsRejectsNearMisses(t *testing.T) {
 		{"third attempt in another directory", first + second + otherDirectory},
 		{"third attempt with unknown exit", first + second + unknownExit},
 		{"two distinct files edited before third attempt", first + second + editParser + editTest + third},
+		{"legacy file.edited still counts as progress", first + second + legacyEdit + editTest + third},
+		{"file operation records a write", first + second + operationEdit + editTest + third},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := readLoopFindings(t, tc.log); len(got) != 0 {
@@ -53,6 +58,12 @@ func TestLoopsRejectsNearMisses(t *testing.T) {
 			}
 		})
 	}
+	t.Run("failed edit does not count as progress", func(t *testing.T) {
+		got := readLoopFindings(t, first+second+failedEdit+editTest+third)
+		if len(got) != 1 || !slices.Equal(got[0].EventIDs, []string{"hook-a", "hook-b", "hook-c"}) {
+			t.Fatalf("want one loop with all three attempts, got %+v", got)
+		}
+	})
 }
 
 func TestLoopsRejectsMissingExplicitLog(t *testing.T) {
