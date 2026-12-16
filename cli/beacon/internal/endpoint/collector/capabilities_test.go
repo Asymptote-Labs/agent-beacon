@@ -28,7 +28,7 @@ import (
 // refuses the whole config for one setting it does not know, so a setting belongs here only if
 // every collector with the component it is under knows it. Anything newer is a field of
 // capabilities, with its settings in capabilitySettings.
-var baselineSettings = setOf(
+var baselineSettings = setOf(append(append([]string{
 	"receivers.otlp.protocols.grpc.endpoint",
 	"receivers.otlp.protocols.grpc.max_recv_msg_size_mib",
 	"receivers.otlp.protocols.http.endpoint",
@@ -66,33 +66,26 @@ var baselineSettings = setOf(
 	"exporters.falcon_hec.index",
 	"exporters.falcon_hec.insecure_skip_verify",
 	"exporters.falcon_hec.ca_file",
-	"exporters.otlp/forward.endpoint",
-	"exporters.otlp/forward.headers",
-	"exporters.otlp/forward.timeout",
-	"exporters.otlp/forward.sending_queue.enabled",
-	"exporters.otlp/forward.sending_queue.num_consumers",
-	"exporters.otlp/forward.sending_queue.queue_size",
-	"exporters.otlp/forward.retry_on_failure.enabled",
-	"exporters.otlp/forward.retry_on_failure.max_elapsed_time",
-	"exporters.otlp/forward.tls.insecure",
-	"exporters.otlp/forward.tls.insecure_skip_verify",
-	"exporters.otlp/forward.tls.ca_file",
-	"exporters.otlphttp/forward.endpoint",
-	"exporters.otlphttp/forward.headers",
-	"exporters.otlphttp/forward.timeout",
-	"exporters.otlphttp/forward.sending_queue.enabled",
-	"exporters.otlphttp/forward.sending_queue.num_consumers",
-	"exporters.otlphttp/forward.sending_queue.queue_size",
-	"exporters.otlphttp/forward.retry_on_failure.enabled",
-	"exporters.otlphttp/forward.retry_on_failure.max_elapsed_time",
-	"exporters.otlphttp/forward.tls.insecure",
-	"exporters.otlphttp/forward.tls.insecure_skip_verify",
-	"exporters.otlphttp/forward.tls.ca_file",
 	"extensions.health_check.endpoint",
 	"extensions.loopback_host",
 	"extensions.beacon_ingest.log_path",
 	"extensions.beacon_ingest.rotate_bytes",
-)
+}, forwardExporterSettings("otlp")...), forwardExporterSettings("otlphttp")...)...)
+
+// forwardExporterSettings are the settings the OTLP forward's exporter takes, under exporter type
+// kind, which every collector that lists that type knows.
+func forwardExporterSettings(kind string) []string {
+	settings := []string{
+		"endpoint", "headers", "timeout",
+		"sending_queue.enabled", "sending_queue.num_consumers", "sending_queue.queue_size",
+		"retry_on_failure.enabled", "retry_on_failure.max_elapsed_time",
+		"tls.insecure", "tls.insecure_skip_verify", "tls.ca_file",
+	}
+	for i, setting := range settings {
+		settings[i] = "exporters." + kind + "/forward." + setting
+	}
+	return settings
+}
 
 // capabilitySettings are the settings each field of capabilities adds, by field name.
 var capabilitySettings = map[string]map[string]bool{
@@ -113,6 +106,8 @@ var capabilitySettings = map[string]map[string]bool{
 	"PrivacyStringLimit": setOf(
 		"processors.beacon_privacy/splunk_hec.string_limit",
 	),
+	"OTLPGRPCExporter": setOf(forwardExporterSettings("otlp_grpc")...),
+	"OTLPHTTPExporter": setOf(forwardExporterSettings("otlp_http")...),
 }
 
 func setOf(paths ...string) map[string]bool {

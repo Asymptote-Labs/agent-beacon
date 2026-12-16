@@ -49,6 +49,8 @@ type toolCall struct {
 	ID        string
 	Name      string
 	Arguments map[string]interface{}
+	MCPServer string
+	MCPTool   string
 }
 
 type toolResult struct {
@@ -130,6 +132,8 @@ func (m *mapper) consumeContext(record Record) {
 		if call.ID != "" {
 			m.calls[call.ID] = call
 		}
+	case "hook.start":
+		m.applyPostToolHookArgs(record)
 	case "session.shutdown":
 		m.rememberShutdownTotals(record)
 	}
@@ -154,6 +158,8 @@ func (m *mapper) consume(record Record) {
 		m.emitAssistant(record)
 	case "tool.execution_start":
 		m.emitToolCall(record)
+	case "hook.start":
+		m.applyPostToolHookArgs(record)
 	case "tool.execution_complete":
 		m.emitToolResult(record)
 	case "session.shutdown":
@@ -313,6 +319,9 @@ func (m *mapper) emitToolCall(record Record) {
 	}
 	ev := m.base(record, "tool.invoked", schema.SeverityInfo, "GitHub Copilot CLI tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
+	if call.MCPServer != "" || call.MCPTool != "" {
+		ev.MCP = &schema.MCPInfo{Server: call.MCPServer, Tool: asymptoteobserve.FirstNonEmpty(call.MCPTool, call.Name)}
+	}
 	applyCall(&ev, call)
 	ev.Raw = m.raw(record, nil)
 	m.append(record, "tool.call", ev)
@@ -330,7 +339,12 @@ func (m *mapper) emitToolResult(record Record) {
 	if call.Name == "" {
 		return
 	}
-	class := toolclass.Copilot.Classify(toolclass.Call{Name: call.Name, Failed: !result.Success})
+	var class toolclass.Class
+	if call.MCPServer != "" || call.MCPTool != "" {
+		class = toolclass.Copilot.Of(toolclass.MCP, !result.Success)
+	} else {
+		class = toolclass.Copilot.Classify(toolclass.Call{Name: call.Name, Failed: !result.Success})
+	}
 	ev := m.base(record, class.Action, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	applyCall(&ev, call)
@@ -340,13 +354,76 @@ func (m *mapper) emitToolResult(record Record) {
 	case class.Kind.IsFile():
 		applyFile(&ev, call, result, class)
 	case class.Kind == toolclass.MCP:
-		ev.MCP = class.MCP(call.Name)
+		if call.MCPServer != "" || call.MCPTool != "" {
+			ev.MCP = &schema.MCPInfo{Server: call.MCPServer, Tool: asymptoteobserve.FirstNonEmpty(call.MCPTool, call.Name)}
+		} else {
+			ev.MCP = class.MCP(call.Name)
+		}
 	}
 	if !result.Success {
 		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
 	}
-	ev.Raw = m.raw(record, map[string]interface{}{"tool_result": result.Raw})
+	if result.Text != "" && asymptoteobserve.IngestedToolResult(ev) {
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+			if genAI.Tool == nil {
+				genAI.Tool = &schema.GenAIToolInfo{Name: call.Name}
+			}
+			if genAI.Tool.Call == nil {
+				genAI.Tool.Call = &schema.GenAIToolCallInfo{ID: call.ID, Arguments: call.Arguments}
+			}
+			genAI.Tool.Call.Result = result.Text
+		})
+		if ev.Content == nil {
+			ev.Content = asymptoteobserve.ContentMarker(result.Text)
+		}
+	}
+	rawResult := result.Raw
+	if class.Kind.WritesFile() {
+		rawResult = stripEditDetailedContent(result.Raw)
+	}
+	ev.Raw = m.raw(record, map[string]interface{}{"tool_result": rawResult})
 	m.append(record, "tool.result", ev)
+}
+
+func (m *mapper) applyPostToolHookArgs(record Record) {
+	if !strings.EqualFold(jsonmap.FirstText(record.Data, "hookType"), "postToolUse") {
+		return
+	}
+	input := jsonmap.FirstMap(record.Data, "input")
+	callID := jsonmap.FirstText(input, "toolCallId", "tool_call_id")
+	if callID == "" {
+		return
+	}
+	args := argumentsFrom(input["toolArgs"])
+	if len(args) == 0 {
+		return
+	}
+	if call, ok := m.calls[callID]; ok {
+		call.Arguments = args
+		m.calls[callID] = call
+	}
+}
+
+func stripEditDetailedContent(raw map[string]interface{}) map[string]interface{} {
+	res, ok := raw["result"].(map[string]interface{})
+	if !ok {
+		return raw
+	}
+	if _, has := res["detailedContent"]; !has {
+		return raw
+	}
+	cleanRes := make(map[string]interface{}, len(res)-1)
+	for k, v := range res {
+		if k != "detailedContent" {
+			cleanRes[k] = v
+		}
+	}
+	out := make(map[string]interface{}, len(raw))
+	for k, v := range raw {
+		out[k] = v
+	}
+	out["result"] = cleanRes
+	return out
 }
 
 func (m *mapper) emitAbort(record Record) {
@@ -463,6 +540,8 @@ func parseToolCall(record Record) toolCall {
 		ID:        jsonmap.FirstText(record.Data, "toolCallId", "tool_call_id", "id"),
 		Name:      jsonmap.FirstText(record.Data, "toolName", "tool_name", "name"),
 		Arguments: argumentsFrom(record.Data["arguments"]),
+		MCPServer: jsonmap.FirstText(record.Data, "mcpServerName", "mcpConfigServerName"),
+		MCPTool:   jsonmap.FirstText(record.Data, "mcpToolName"),
 	}
 }
 

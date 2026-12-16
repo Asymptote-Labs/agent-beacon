@@ -226,7 +226,7 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 		exporterNames = append(exporterNames, "falcon_hec")
 	}
 	exporters := "[" + strings.Join(exporterNames, ", ") + "]"
-	forwardExporter, forwardName := otlpForwardYAML(cfg)
+	forwardExporter, forwardName := otlpForwardYAML(cfg, caps)
 	// The OTLP forward stands in for the export a runtime had to another backend before Beacon's
 	// settings pointed it at this collector. It has pipelines of its own, fed by the same receiver,
 	// that keep Beacon's own pipelines independent of that backend and give it only:
@@ -399,22 +399,30 @@ func loopbackHostAuthYAML(indent string) string {
 // ForwardFilterProcessor keeps an OTLP forward to the runtimes it is meant to carry.
 const ForwardFilterProcessor = "beacon_forward_filter"
 
-// OTLPForwardExporters are the collector exporters an OTLP forward is rendered with, by protocol.
-var OTLPForwardExporters = map[string]string{
-	endpointconfig.OTLPForwardProtocolGRPC: "otlp",
-	endpointconfig.OTLPForwardProtocolHTTP: "otlphttp",
+// otlpForwardExporters are the exporter types an OTLP forward is rendered with, by protocol. The
+// collector named them otlp and otlphttp until v0.165, which renamed them otlp_grpc and otlp_http:
+// it still takes the old names in a config, as deprecated aliases, but `beacon-otelcol components`
+// lists only the new ones. So a collector that lists the current name gets it (capabilities), and
+// any other gets the legacy one, which collectors from before the rename take too.
+var otlpForwardExporters = map[string]struct{ legacy, current string }{
+	endpointconfig.OTLPForwardProtocolGRPC: {legacy: "otlp", current: "otlp_grpc"},
+	endpointconfig.OTLPForwardProtocolHTTP: {legacy: "otlphttp", current: "otlp_http"},
 }
 
 // otlpForwardYAML renders the exporter for the configured OTLP forward and returns its name, or
 // "" for both when forwarding is off.
-func otlpForwardYAML(cfg endpointconfig.Config) (string, string) {
+func otlpForwardYAML(cfg endpointconfig.Config, caps capabilities) (string, string) {
 	if cfg.Destinations == nil || cfg.Destinations.OTLPForward == nil || !cfg.Destinations.OTLPForward.Enabled {
 		return "", ""
 	}
 	forward := cfg.Destinations.OTLPForward
-	kind := OTLPForwardExporters[forward.Protocol]
-	if kind == "" {
-		kind = OTLPForwardExporters[endpointconfig.OTLPForwardProtocolGRPC]
+	protocol, listsCurrent := endpointconfig.OTLPForwardProtocolGRPC, caps.OTLPGRPCExporter
+	if forward.Protocol == endpointconfig.OTLPForwardProtocolHTTP {
+		protocol, listsCurrent = endpointconfig.OTLPForwardProtocolHTTP, caps.OTLPHTTPExporter
+	}
+	kind := otlpForwardExporters[protocol].legacy
+	if listsCurrent {
+		kind = otlpForwardExporters[protocol].current
 	}
 	name := kind + "/forward"
 	var b strings.Builder
