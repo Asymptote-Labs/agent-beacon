@@ -15,30 +15,28 @@ import (
 )
 
 type fakeService struct {
-	supported            bool
-	installed            bool
-	restoresRegistration bool
-	startsWhenStopped    bool
-	unitCurrent          bool
-	running              bool
-	unitPath             string
-	writtenBin           string
-	writtenCfg           string
-	writeCalls           int
-	loadCalls            int
-	restartCalls         int
-	unloadCalls          int
-	removeCalls          int
-	loadErr              error
-	restartErr           error
-	failNextLoad         bool
+	supported         bool
+	installed         bool
+	startsWhenStopped bool
+	unitCurrent       bool
+	running           bool
+	unitPath          string
+	writtenBin        string
+	writtenCfg        string
+	writeCalls        int
+	loadCalls         int
+	restartCalls      int
+	unloadCalls       int
+	removeCalls       int
+	loadErr           error
+	restartErr        error
+	failNextLoad      bool
 }
 
-func (f *fakeService) Supported() bool            { return f.supported }
-func (f *fakeService) UnsupportedReason() string  { return "no service manager" }
-func (f *fakeService) Installed() bool            { return f.installed || f.writeCalls > 0 }
-func (f *fakeService) RestoresRegistration() bool { return f.restoresRegistration }
-func (f *fakeService) StartsWhenStopped() bool    { return f.startsWhenStopped }
+func (f *fakeService) Supported() bool           { return f.supported }
+func (f *fakeService) UnsupportedReason() string { return "no service manager" }
+func (f *fakeService) Installed() bool           { return f.installed || f.writeCalls > 0 }
+func (f *fakeService) StartsWhenStopped() bool   { return f.startsWhenStopped }
 func (f *fakeService) WriteUnit(bin, cfg string) (string, error) {
 	f.writeCalls++
 	f.installed = true
@@ -433,16 +431,61 @@ func TestReconcileStartsStagedNoStartWindowsRestoredAndSupervisedForwarders(t *t
 		t.Fatalf("reconcile after stop = %+v, err=%v running=%t", res, err, svc.running)
 	}
 
-	// 2. Windows MSI upgrade removed the service (installed=false, RestoresRegistration=true).
-	svc.RemoveUnits()
-	svc.restoresRegistration = true
+	// 2. Unit removed by `uninstall --keep-config` on Linux/macOS or MSI upgrade on Windows:
+	//    Reconcile re-registers and starts it again.
+	if err := Remove(false, true); err != nil {
+		t.Fatalf("Remove(keepState=true): %v", err)
+	}
 	res, err = Reconcile(ReconcileOptions{Restart: true})
 	if err != nil || !res.Restarted || !svc.running || !svc.Installed() {
-		t.Fatalf("MSI restore reconcile = %+v, err=%v running=%t installed=%t", res, err, svc.running, svc.Installed())
+		t.Fatalf("keep-config restore reconcile = %+v, err=%v running=%t installed=%t", res, err, svc.running, svc.Installed())
+	}
+
+	// 2b. Reinstall after `uninstall --keep-config` via macOS .pkg (install --no-start then postinstall reconcile).
+	if err := Remove(false, true); err != nil {
+		t.Fatalf("Remove(keepState=true) for no-start: %v", err)
+	}
+	res, err = Reconcile(ReconcileOptions{NoStart: true})
+	if err != nil || !res.NotStarted || !svc.Installed() || svc.running {
+		t.Fatalf("keep-config no-start restore = %+v, err=%v installed=%t running=%t", res, err, svc.Installed(), svc.running)
+	}
+	svc.unitCurrent = true
+	res, err = Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Restarted || !svc.running {
+		t.Fatalf("postinstall reconcile after keep-config restore = %+v, err=%v running=%t", res, err, svc.running)
+	}
+
+	// 2c. macOS .pkg upgrade where plist changed during `install --no-start`: follow-up
+	//     `vector reconcile` must call Load() (bootout+bootstrap), not Restart() (kickstart -k),
+	//     when running, and still must NOT start an operator-stopped forwarder.
+	svc.running = true
+	svc.unitCurrent = false
+	prevLoads, prevRestarts := svc.loadCalls, svc.restartCalls
+	res, err = Reconcile(ReconcileOptions{NoStart: true})
+	if err != nil || !res.NotStarted {
+		t.Fatalf("upgrade no-start unit rewrite = %+v, err=%v", res, err)
+	}
+	svc.unitCurrent = true
+	res, err = Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Restarted || svc.loadCalls != prevLoads+1 || svc.restartCalls != prevRestarts {
+		t.Fatalf("postinstall reload after unit rewrite = %+v, err=%v loads=%d/%d restarts=%d/%d",
+			res, err, svc.loadCalls, prevLoads+1, svc.restartCalls, prevRestarts)
+	}
+	// Same unit-rewrite path when operator had stopped the service: stays stopped.
+	svc.running = false
+	svc.unitCurrent = false
+	prevLoads = svc.loadCalls
+	if _, err := Reconcile(ReconcileOptions{NoStart: true}); err != nil {
+		t.Fatalf("stopped upgrade no-start unit rewrite: %v", err)
+	}
+	svc.unitCurrent = true
+	res, err = Reconcile(ReconcileOptions{Restart: true})
+	if err != nil || !res.Stopped || svc.running || svc.loadCalls != prevLoads {
+		t.Fatalf("postinstall reload of stopped service = %+v, err=%v running=%t loads=%d/%d",
+			res, err, svc.running, svc.loadCalls, prevLoads)
 	}
 
 	// 3. Windows user-mode supervised forwarder (StartsWhenStopped=true).
-	svc.restoresRegistration = false
 	svc.startsWhenStopped = true
 	svc.running = false
 	svc.unitCurrent = true
