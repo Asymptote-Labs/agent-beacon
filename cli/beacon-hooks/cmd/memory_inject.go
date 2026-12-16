@@ -20,6 +20,9 @@ var memoryInjectTimeout = time.Second
 // memoryInjectSettingsPath is where the setting is read from. Tests replace it.
 var memoryInjectSettingsPath = memoryinject.Path
 
+// Empty in the hook response until a project explicitly opts in.
+var sessionBriefDirectory = func() string { return "" }
+
 // sessionStartResponse is a SessionStart hook's reply on Claude Code and Codex: the project's
 // approved memory as additionalContext when the person turned that on with `beacon memory inject
 // enable`, and the empty reply otherwise.
