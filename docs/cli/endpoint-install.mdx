@@ -61,6 +61,9 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | `--otlp-forward-insecure-skip-verify` | Skip TLS certificate verification for the forward |
 | `--otlp-forward-ca-file <path>` | Optional CA certificate path for the forward's TLS verification |
 | `--no-otlp-forward` | Remove a configured OTLP forward |
+| `--vector-config <path>` | Path to a custom Vector configuration file (`.toml`, `.yaml`, `.yml`, or `.json`) to validate with Vector and run as a Beacon-managed forwarder service (`beacon-vector-forwarder.service` on Linux, `com.beacon.endpoint.vector-forwarder` on macOS, `BeaconVectorForwarder` on Windows). Refused unless the account running the command owns it and no other account can write it (`chmod 600` or `644`; on Windows only SYSTEM, Administrators, and its owner may write). Copied into a private forwarder directory and preserved verbatim across repairs and package upgrades. Package installs set it from `BEACON_VECTOR_CONFIG`; see [Custom Vector forwarder](/platforms/linux#custom-vector-forwarder) |
+| `--vector-bin <path>` | Vector binary to run with `--vector-config` (defaults to `BEACON_VECTOR_BIN`, the packaged Vector, Homebrew, then `PATH`) |
+| `--no-vector-forwarder` | Stop and remove a configured custom Vector forwarder |
 | `--session-sync` | Turn on the [scheduled session sync](#scheduled-session-sync): every 15 minutes, read new records from the agent runtimes' local session stores into the runtime log. Kept by repair and package upgrades |
 | `--no-session-sync` | Turn the scheduled session sync off and remove its job |
 | `--log-access <mode>` | System log access: `shared` (the default) or `restricted`. See [Restricted log access](#restricted-log-access). Omitted, an install keeps the mode the endpoint already has. A first install from a package is restricted ([Package installs](/security/restricted-log-access#package-installs)). System installs only |

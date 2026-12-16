@@ -1613,6 +1613,7 @@ for expected in \
   'endpoint sessions install-daemon --system' \
   'endpoint asymptote reconcile --system' \
   'endpoint sentinel forwarder reconcile --system' \
+  'endpoint vector reconcile --system' \
   'endpoint proxy reconcile --system'
 do
   if ! grep -qxF "$expected" "$POSTINSTALL_BEACON_LOG"; then

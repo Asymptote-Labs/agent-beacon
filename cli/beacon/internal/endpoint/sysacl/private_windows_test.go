@@ -23,4 +23,8 @@ func TestReadPrivateFileReadsAUserSecretFile(t *testing.T) {
 	if _, err := ReadPrivateFile(path, 4); err == nil {
 		t.Fatal("an oversized file was read")
 	}
+	got, err = ReadTrustedFile(path, 1024)
+	if err != nil || string(got) != secret {
+		t.Fatalf("ReadTrustedFile = %q, %v", got, err)
+	}
 }

@@ -248,6 +248,53 @@ function Get-BeaconHeadersFileProblem {
     return ''
 }
 
+# Get-BeaconVectorConfigProblem says why beacon.exe would refuse Path as its --vector-config, or
+# returns '' when it would take it, so a bad file skips the custom Vector forwarder with a warning
+# instead of failing the install (and rolling back the MSI). beacon.exe checks again
+# (sysacl.ReadTrustedFile, vectorforwarder.ReadSource); this is the same rule: a regular file, not
+# a link, owned by SYSTEM, Administrators or the running account, whose access list lets no other
+# account write, delete or re-permission it, ending in .toml, .yaml, .yml, or .json.
+function Get-BeaconVectorConfigProblem {
+    param([string]$Path)
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    } catch {
+        return 'missing'
+    }
+    if ($item.PSIsContainer) { return 'not a regular file' }
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return 'a link' }
+    $ext = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
+    if ($ext -notin @('.toml', '.yaml', '.yml', '.json')) {
+        return 'not a .toml, .yaml, .yml, or .json file'
+    }
+    try {
+        $trustedSids = @('S-1-5-18', 'S-1-5-32-544', [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $testTrustedSids = [Environment]::GetEnvironmentVariable('BEACON_POLICY_TEST_TRUSTED_SIDS')
+        if (-not [string]::Equals($policyKey, $realPolicyKey, [StringComparison]::OrdinalIgnoreCase) -and
+            -not [string]::IsNullOrWhiteSpace($testTrustedSids)) {
+            $trustedSids += @($testTrustedSids -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedSids -notcontains $owner) { return 'not owned by Administrators' }
+        # Write data, append, write EA/attributes, delete, change permissions, take ownership,
+        # access system security, maximum allowed, generic all, generic write (fileForbidden =
+        # 0x010D0116 plus MAXIMUM_ALLOWED, GENERIC_ALL, GENERIC_WRITE).
+        $writeMask = [uint32]17629462 -bor [uint32]33554432 -bor [uint32]268435456 -bor [uint32]1073741824
+        foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+            if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+            $rights = [uint32]([int64][int]$rule.FileSystemRights -band 4294967295)
+            if (($rights -band $writeMask) -ne 0 -and $trustedSids -notcontains $rule.IdentityReference.Value) {
+                return 'writable by other accounts (give only SYSTEM and Administrators write access to it)'
+            }
+        }
+    } catch {
+        return 'unreadable'
+    }
+    return ''
+}
+
 # The installed layout, which mirrors /opt/beacon: bin next to scripts, so the collector sits beside
 # the CLI where DiscoverBinary looks for it first.
 $installRoot = Get-EnvOrDefault 'BEACON_INSTALL_ROOT' (Join-Path $env:ProgramFiles 'Beacon')
@@ -294,6 +341,12 @@ $otlpForwardHeadersFile = Get-BeaconSetting 'BEACON_OTLP_FORWARD_HEADERS_FILE' '
 $otlpForwardInsecure = Get-BeaconSetting 'BEACON_OTLP_FORWARD_INSECURE' '0'
 $otlpForwardInsecureSkipVerify = Get-BeaconSetting 'BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY' '0'
 $otlpForwardCaFile = Get-BeaconSetting 'BEACON_OTLP_FORWARD_CA_FILE' ''
+# Custom Vector forwarder: BEACON_VECTOR_CONFIG points at an administrator-owned Vector config file
+# (.toml, .yaml, .yml, or .json) to validate and run as BeaconVectorForwarder.
+# BEACON_VECTOR_FORWARDER=0 removes it. With neither set, any existing custom Vector forwarder is
+# kept and reconciled across upgrades. The same settings the Linux and macOS install scripts read.
+$vectorForwarder = (Get-BeaconSetting 'BEACON_VECTOR_FORWARDER' '').Trim()
+$vectorConfig = (Get-BeaconSetting 'BEACON_VECTOR_CONFIG' '').Trim()
 # shared or restricted; empty keeps whatever the endpoint already has, so an upgrade never changes
 # the mode. Restricted makes the SYSTEM collector the only writer of the runtime log: hooks send their
 # events to it over a local named pipe, and only SYSTEM, Administrators and the beacon-log group can
@@ -449,6 +502,20 @@ if ($otlpForward -in @('0', 'false', 'no')) {
     $otlpForwardInsecure -in @('1', 'true', 'yes') -or $otlpForwardInsecureSkipVerify -in @('1', 'true', 'yes')) {
     # A partial forward would fail the whole install; keeping the forward the endpoint has does not.
     Write-BeaconPackageLog 'beacon: ignoring the BEACON_OTLP_FORWARD_* settings: BEACON_OTLP_FORWARD_ENDPOINT is not set, so the endpoint keeps the OTLP forward it has'
+}
+if ($vectorForwarder -in @('0', 'false', 'no')) {
+    if (-not [string]::IsNullOrWhiteSpace($vectorConfig)) {
+        Write-BeaconPackageLog 'beacon: BEACON_VECTOR_FORWARDER is off, so the custom Vector forwarder is removed and BEACON_VECTOR_CONFIG is ignored'
+    }
+    $installArgs += '--no-vector-forwarder'
+} elseif (-not [string]::IsNullOrWhiteSpace($vectorConfig)) {
+    $vectorConfigProblem = Get-BeaconVectorConfigProblem $vectorConfig
+    if ($vectorConfigProblem) {
+        Write-BeaconPackageLog ("beacon: ignoring BEACON_VECTOR_CONFIG: the file BEACON_VECTOR_CONFIG names is " +
+            "$vectorConfigProblem, so the endpoint keeps the custom Vector forwarder it has")
+    } else {
+        $installArgs += @('--vector-config', $vectorConfig)
+    }
 }
 if ($sessionSync -in @('1', 'true', 'yes')) { $installArgs += '--session-sync' }
 elseif ($sessionSync -in @('0', 'false', 'no')) { $installArgs += '--no-session-sync' }

@@ -152,7 +152,7 @@ var (
 // otlpForward is the forward install and repair built once, up front, with otlpForwardOptions: it
 // can read --otlp-forward-headers-file, so building it again here could give another answer, and a
 // failed read would turn into nil, which keeps the existing forward behind the command's back.
-func endpointInstallOptions(selection endpointTargetSelection, serviceKind service.Kind, otlpForward *endpointconfig.OTLPForward) lifecycle.InstallOptions {
+func endpointInstallOptions(selection endpointTargetSelection, serviceKind service.Kind, otlpForward *endpointconfig.OTLPForward, vectorForwarder *lifecycle.VectorForwarderOptions) lifecycle.InstallOptions {
 	harnesses := append([]string{}, selection.OTLP...)
 	sessionSync, _ := sessionSyncOption()
 	dashboardSwitch, _ := dashboardSwitchOption()
@@ -174,6 +174,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		SplunkHEC:                 splunkHECOptions(),
 		FalconHEC:                 falconHECOptions(),
 		OTLPForward:               otlpForward,
+		VectorForwarder:           vectorForwarder,
 		SessionSync:               sessionSync,
 		ServiceKind:               serviceKind,
 		LogAccess:                 strings.ToLower(strings.TrimSpace(endpointOpts.logAccess)),
@@ -250,6 +251,10 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	vectorForwarder, err := vectorForwarderOptions()
+	if err != nil {
+		return err
+	}
 	if _, err := sessionSyncOption(); err != nil {
 		return err
 	}
@@ -304,7 +309,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 		details = io.Discard
 		fmt.Fprintln(cmd.OutOrStdout(), "Installing Beacon and connecting to Beacon Cloud...")
 	}
-	result, err := endpointLifecycleInstall(endpointInstallOptions(selection, serviceKind, otlpForward))
+	result, err := endpointLifecycleInstall(endpointInstallOptions(selection, serviceKind, otlpForward, vectorForwarder))
 	if err != nil {
 		return err
 	}
@@ -331,6 +336,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportLogAccess(details, result)
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportVectorForwarder(details, cmd.ErrOrStderr(), result)
 	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
 	reconcileManagedTelemetry(details, cmd.ErrOrStderr())
 	printLingerGap(cmd.ErrOrStderr(), result)
@@ -537,10 +543,13 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	if status.SentinelForwarder != nil {
 		fmt.Fprintln(w, sentinelForwarderStatusLine(*status.SentinelForwarder))
 	}
+	if status.VectorForwarder != nil {
+		fmt.Fprintln(w, vectorForwarderStatusLine(*status.VectorForwarder))
+	}
 	if status.Netd != nil {
 		fmt.Fprintln(w, netdStatusLine(*status.Netd))
 	}
-	otherForwarders := len(status.ScriptForwarders) > 0 || status.SentinelForwarder != nil
+	otherForwarders := len(status.ScriptForwarders) > 0 || status.SentinelForwarder != nil || status.VectorForwarder != nil
 	if line := cloudStatusLine(status.ManagedIngest, endpointUserMode(), otherForwarders); line != "" {
 		fmt.Fprintln(w, line)
 	}
@@ -760,6 +769,10 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	vectorForwarder, err := vectorForwarderOptions()
+	if err != nil {
+		return err
+	}
 	if _, err := sessionSyncOption(); err != nil {
 		return err
 	}
@@ -785,7 +798,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	// Resend only. Repair is a maintenance command and never asks a question, but a
 	// signup that failed on a flaky network deserves the retry the docs promise.
 	retryPendingOnboarding()
-	result, err := endpointLifecycleRepair(endpointInstallOptions(selection, serviceKind, otlpForward))
+	result, err := endpointLifecycleRepair(endpointInstallOptions(selection, serviceKind, otlpForward, vectorForwarder))
 	if err != nil {
 		return err
 	}
@@ -794,6 +807,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportLogAccess(os.Stdout, result)
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportVectorForwarder(os.Stdout, cmd.ErrOrStderr(), result)
 	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
 	reconcileManagedTelemetry(os.Stdout, cmd.ErrOrStderr())
 	printLingerGap(cmd.ErrOrStderr(), result)
