@@ -16,13 +16,13 @@ func TestNormalizeEndpointTargetCharacterization(t *testing.T) {
 	}
 	cases := map[string]want{
 		// OTLP harnesses
-		"claude":         {"claude", endpointTargetOTLP, true},
-		"claude-code":    {"claude", endpointTargetOTLP, true},
-		"claude_code":    {"claude", endpointTargetOTLP, true},
-		"codex":          {"codex", endpointTargetOTLP, true},
-		"codex-cli":      {"codex", endpointTargetOTLP, true},
-		"gemini":         {"gemini", endpointTargetOTLP, true},
-		"gemini-cli":     {"gemini", endpointTargetOTLP, true},
+		"claude":             {"claude", endpointTargetOTLP, true},
+		"claude-code":        {"claude", endpointTargetOTLP, true},
+		"claude_code":        {"claude", endpointTargetOTLP, true},
+		"codex":              {"codex", endpointTargetOTLP, true},
+		"codex-cli":          {"codex", endpointTargetOTLP, true},
+		"gemini":             {"gemini", endpointTargetOTLP, true},
+		"gemini-cli":         {"gemini", endpointTargetOTLP, true},
 		"vscode":             {"vscode", endpointTargetOTLP, true},
 		"vs-code":            {"vscode", endpointTargetOTLP, true},
 		"vscode-copilot":     {"vscode", endpointTargetOTLP, true},
