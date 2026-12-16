@@ -11,6 +11,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/memoryinject"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/sessionbrief"
 )
 
 // memoryInjectTimeout is the longest a session start waits for its memory block. It takes about
@@ -20,8 +21,7 @@ var memoryInjectTimeout = time.Second
 // memoryInjectSettingsPath is where the setting is read from. Tests replace it.
 var memoryInjectSettingsPath = memoryinject.Path
 
-// Empty in the hook response until a project explicitly opts in.
-var sessionBriefDirectory = func() string { return "" }
+var sessionBriefDirectory = sessionbrief.AccountDirectory
 
 // sessionStartResponse is a SessionStart hook's reply on Claude Code and Codex: the project's
 // approved memory as additionalContext when the person turned that on with `beacon memory inject
@@ -37,20 +37,31 @@ func sessionStartResponse(logger *logging.Logger, input map[string]interface{}) 
 		return emptyResponse
 	}
 	// A resumed or forked conversation already holds the block from when it began.
-	if source := getFirstStr(input, "source"); source == "resume" || source == "fork" {
+	source := getFirstStr(input, "source")
+	if source == "resume" || source == "fork" {
 		return emptyResponse
 	}
-	block, err := memoryBlock(resolveCwd(input, platformFlag))
+	cwd := resolveCwd(input, platformFlag)
+	if platformFlag == "claude" && (source == "startup" || source == "clear") {
+		if brief := sessionbrief.Read(sessionBriefDirectory(), cwd, time.Now()); brief != "" {
+			return additionalContext(brief)
+		}
+	}
+	block, err := memoryBlock(cwd)
 	if err != nil {
 		logger.Warn("Project memory was not added to the session", "error", err.Error())
 	}
 	if err != nil || block == "" {
 		return emptyResponse
 	}
+	return additionalContext(block)
+}
+
+func additionalContext(text string) map[string]interface{} {
 	return map[string]interface{}{
 		"hookSpecificOutput": map[string]interface{}{
 			"hookEventName":     "SessionStart",
-			"additionalContext": block,
+			"additionalContext": text,
 		},
 	}
 }
