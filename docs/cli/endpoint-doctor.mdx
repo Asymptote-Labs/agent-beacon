@@ -187,8 +187,10 @@ System mode on macOS and Linux. A system endpoint has every account run a few th
 |----------|--------|---------|
 | `per_person_access_ok` | ok | Every account can reach all of them |
 | `per_person_access_blocked` | warn (high) | The message names each file and the directory or file in the way with its mode, and the action is the `chmod` that opens it. The program's own mode is reported by `cli_access` |
+| `per_person_access_unreadable` | unknown (low) | A file could not be checked; the message names it and why |
+| `permission_denied` | unknown (low) | Doctor ran without root, which cannot see what a closed directory keeps from other accounts. Run it with `sudo` |
 
-Only the permission for every account counts: a group or ACL grant reaches only some accounts.
+The program checked is the one the scheduled setup runs, the package's `beacon` CLI or its helper, whichever binary doctor itself was started from. Only the permission for every account counts: a group or ACL grant reaches only some accounts.
 
 ### `cli_access`
 
@@ -199,6 +201,7 @@ System mode on macOS and Linux. Who may run the `beacon` CLI: every account, as 
 | `cli_access_restricted` | ok | The CLI runs only for administrators, and the per-person helper is in place and a copy of it |
 | `cli_access_open` | warn (medium) | `cli_access` is `restricted`, but every account can run the CLI. A package upgrade leaves it so until its postinstall finishes; repair restricts it again |
 | `cli_access_helper_missing` | warn (medium) | The per-person helper is missing, so each person's setup fails. Repair writes it |
+| `cli_access_helper_unusable` | warn (medium) | The helper is there, but not every account can run it, or an account other than root could replace it, so each person's setup falls back to the restricted CLI and fails. Repair opens it and its directory again |
 | `cli_access_helper_stale` | warn (medium) | The helper is not a copy of the CLI, so each person's setup runs another version of Beacon. Repair rewrites it |
 | `cli_not_runnable_by_people` | warn (medium) | `cli_access` is `shared`, but something else made the CLI unrunnable by other accounts, so each person's setup fails. Make it runnable again (`chmod 755`), or use `--cli-access restricted` |
 

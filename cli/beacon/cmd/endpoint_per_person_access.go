@@ -19,12 +19,25 @@ import (
 // /etc/beacon or /opt/beacon root's alone) stops all of them for every account but root, and nothing
 // said so: the setup failed with exit 126, Codex's hooks with an error in each session.
 
-// perPersonProgram and codexManagedHookStatus are what the check asks about; variables so tests can
-// point them at files of their own.
+// perPersonProgram, codexManagedHookStatus and perPersonAccessPrivileged are what the check asks
+// about; variables so tests can point them at files of their own and stand in for root.
 var (
-	perPersonProgram       = cliaccess.PerPersonProgram
-	codexManagedHookStatus = endpointhooks.CodexManagedHookStatus
+	perPersonProgram          = scheduledPerPersonProgram
+	codexManagedHookStatus    = endpointhooks.CodexManagedHookStatus
+	perPersonAccessPrivileged = func() bool { return os.Geteuid() == 0 }
 )
+
+// scheduledPerPersonProgram is the program the scheduled jobs' per-person setup runs as each person:
+// the package's CLI, or its helper when the CLI is restricted, whatever binary doctor itself was
+// started from. Only without the package's CLI (a Homebrew system install) is it this program's.
+func scheduledPerPersonProgram() (string, error) {
+	if p, ok := cliaccess.DefaultPaths(); ok {
+		if _, err := os.Stat(p.Program); err == nil {
+			return cliaccess.PerPersonProgramFor(p.Program), nil
+		}
+	}
+	return cliaccess.PerPersonProgram()
+}
 
 // perPersonFile is one file every account needs, and what it needs of it.
 type perPersonFile struct {
@@ -98,16 +111,28 @@ func perPersonAccessCheck(userMode bool) (diagnostics.Check, bool) {
 	if userMode || runtime.GOOS == "windows" {
 		return diagnostics.Check{}, false
 	}
+	check := diagnostics.Check{Name: "per_person_access"}
+	// Another account cannot see what a closed directory holds, so it cannot tell what is in other
+	// accounts' way (the managed Codex hooks it cannot find read as not installed): only root can.
+	if !perPersonAccessPrivileged() {
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusUnknown, diagnostics.SeverityLow, "permission_denied"
+		check.Message = "only root can see what other accounts are kept from"
+		check.Action = "run doctor with sudo"
+		return check, true
+	}
 	files := perPersonFiles()
 	if len(files) == 0 {
 		return diagnostics.Check{}, false
 	}
-	check := diagnostics.Check{Name: "per_person_access"}
-	var problems, fixes []string
+	var problems, fixes, unread []string
 	seen := map[string]bool{}
 	for _, file := range files {
 		blocker, mode, isFile, err := blockedForOthers(file)
-		if err != nil || blocker == "" {
+		if err != nil {
+			unread = append(unread, fmt.Sprintf("%s (%s): %v", file.what, file.path, err))
+			continue
+		}
+		if blocker == "" {
 			continue
 		}
 		problems = append(problems, fmt.Sprintf("%s (%s): %s is mode %04o", file.what, file.path, blocker, mode))
@@ -120,14 +145,21 @@ func perPersonAccessCheck(userMode bool) (diagnostics.Check, bool) {
 			fixes = append(fixes, diagnostics.ElevatedCommand(fix))
 		}
 	}
-	if len(problems) == 0 {
+	switch {
+	case len(problems) > 0:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityHigh, "per_person_access_blocked"
+		check.Message = "accounts other than root cannot reach what this endpoint has them run, so it fails for them " +
+			"(a program with exit 126): " + strings.Join(problems, "; ")
+		if len(unread) > 0 {
+			check.Message += "; could not check " + strings.Join(unread, "; ")
+		}
+		check.Action = strings.Join(fixes, "; ")
+	case len(unread) > 0:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusUnknown, diagnostics.SeverityLow, "per_person_access_unreadable"
+		check.Message = "could not check " + strings.Join(unread, "; ")
+	default:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusOK, diagnostics.SeverityInfo, "per_person_access_ok"
 		check.Message = "every account can reach what this endpoint has them run"
-		return check, true
 	}
-	check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityHigh, "per_person_access_blocked"
-	check.Message = "accounts other than root cannot reach what this endpoint has them run, so it fails for them " +
-		"(a program with exit 126): " + strings.Join(problems, "; ")
-	check.Action = strings.Join(fixes, "; ")
 	return check, true
 }

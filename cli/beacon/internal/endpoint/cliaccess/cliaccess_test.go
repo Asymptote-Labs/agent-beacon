@@ -239,8 +239,25 @@ func TestInspect(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := Inspect(p, true)
-	if st.ProgramOpen || !st.HelperPresent || st.HelperCurrent == nil || !*st.HelperCurrent {
+	if st.ProgramOpen || !st.HelperPresent || !st.HelperUsable || st.HelperMode != "0711" || st.HelperCurrent == nil || !*st.HelperCurrent {
 		t.Fatalf("after Restrict: %+v", st)
+	}
+	// A recursive chmod that takes every account's access away leaves the helper there but unusable,
+	// and a repair (Restrict) opens it and its directory again.
+	if err := os.Chmod(p.Helper, 0o710); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(p.Helper), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if st := Inspect(p, false); !st.HelperPresent || st.HelperUsable {
+		t.Fatalf("closed helper: %+v, want present but not usable", st)
+	}
+	if _, err := Restrict(p); err != nil {
+		t.Fatal(err)
+	}
+	if mode(t, p.Helper) != 0o711 || mode(t, filepath.Dir(p.Helper)) != 0o755 || !Inspect(p, false).HelperUsable {
+		t.Fatalf("after repair: helper %o, directory %o", mode(t, p.Helper), mode(t, filepath.Dir(p.Helper)))
 	}
 	writeProgram(t, p.Program, "beacon v2")
 	if st := Inspect(p, true); st.HelperCurrent == nil || *st.HelperCurrent {

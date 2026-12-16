@@ -104,6 +104,10 @@ func cliAccessCheck(st *lifecycle.CLIAccessStatus) (diagnostics.Check, bool) {
 		check.Evidence = "cli_access_helper_missing"
 		check.Message = fmt.Sprintf("the per-person helper %s is missing, so the setup a system install runs as each person fails", st.Helper)
 		check.Action = repair
+	case !st.HelperUsable:
+		check.Evidence = "cli_access_helper_unusable"
+		check.Message = fmt.Sprintf("the per-person helper %s (mode %s) is not runnable by every account, or an account other than root could replace it, so the setup a system install runs as each person falls back to the restricted CLI and fails", st.Helper, st.HelperMode)
+		check.Action = repair
 	case st.HelperCurrent != nil && !*st.HelperCurrent:
 		check.Evidence = "cli_access_helper_stale"
 		check.Message = fmt.Sprintf("the per-person helper %s is not a copy of %s, so each person's setup runs another version of Beacon", st.Helper, st.Program)

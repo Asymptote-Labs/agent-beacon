@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 )
@@ -51,8 +52,11 @@ func perPersonTree(t *testing.T) (sys, program, hooksBin, hooksJSON string) {
 			t.Fatal(err)
 		}
 	}
-	prevProgram, prevCodex := perPersonProgram, codexManagedHookStatus
-	t.Cleanup(func() { perPersonProgram, codexManagedHookStatus = prevProgram, prevCodex })
+	prevProgram, prevCodex, prevPrivileged := perPersonProgram, codexManagedHookStatus, perPersonAccessPrivileged
+	t.Cleanup(func() {
+		perPersonProgram, codexManagedHookStatus, perPersonAccessPrivileged = prevProgram, prevCodex, prevPrivileged
+	})
+	perPersonAccessPrivileged = func() bool { return true }
 	perPersonProgram = func() (string, error) { return program, nil }
 	codexManagedHookStatus = func() endpointhooks.CodexStatus {
 		return endpointhooks.CodexStatus{Installed: true, Managed: true, BinaryPath: hooksBin, HooksPath: hooksJSON}
@@ -107,6 +111,54 @@ func TestPerPersonAccessCheckNamesFilesOthersCannotUse(t *testing.T) {
 	}
 	if strings.Contains(check.Message, "beacon-user") {
 		t.Fatalf("message = %q; the program's own mode belongs to cli_access", check.Message)
+	}
+}
+
+// Only root can see what a closed directory keeps from other accounts: run as anyone else, the check
+// says so instead of passing what it could not see.
+func TestPerPersonAccessCheckIsUnknownWithoutRoot(t *testing.T) {
+	sys, _, _, _ := perPersonTree(t)
+	if err := os.Chmod(sys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	perPersonAccessPrivileged = func() bool { return false }
+	check, ok := perPersonAccessCheck(false)
+	if !ok || check.Status != diagnostics.StatusUnknown || check.Evidence != "permission_denied" || !strings.Contains(check.Action, "sudo") {
+		t.Fatalf("check = %+v, %v; want unknown, asking for sudo", check, ok)
+	}
+}
+
+// A file the check cannot resolve is reported as unchecked, never passed over as fine.
+func TestPerPersonAccessCheckReportsWhatItCouldNotCheck(t *testing.T) {
+	perPersonTree(t)
+	perPersonProgram = func() (string, error) { return "/nonexistent/beacon", nil }
+	check, _ := perPersonAccessCheck(false)
+	if check.Status != diagnostics.StatusUnknown || check.Evidence != "per_person_access_unreadable" || !strings.Contains(check.Message, "/nonexistent/beacon") {
+		t.Fatalf("check = %+v; want unknown naming the file", check)
+	}
+}
+
+// The check asks about the program the scheduled setup runs, the package's CLI or its helper when the
+// CLI is restricted, never about the binary doctor was started from.
+func TestScheduledPerPersonProgramIsThePackagesNotDoctors(t *testing.T) {
+	_, helper, _, _ := perPersonTree(t)
+	program := filepath.Join(filepath.Dir(filepath.Dir(helper)), "bin", "beacon")
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(program, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cliaccess.ReplaceDefaultPathsForTests(cliaccess.Paths{Program: program, Helper: helper}, true))
+	t.Cleanup(cliaccess.ReplaceRootCheckForTests(func(string) error { return nil }))
+	if got, err := scheduledPerPersonProgram(); err != nil || got != program {
+		t.Fatalf("open CLI: %q, %v; want the package's CLI", got, err)
+	}
+	if err := os.Chmod(program, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := scheduledPerPersonProgram(); got != helper {
+		t.Fatalf("restricted CLI: %q; want its helper", got)
 	}
 }
 
