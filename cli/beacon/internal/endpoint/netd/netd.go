@@ -16,6 +16,11 @@
 // job current and restarts the daemon in place. It never touches the keychain or proxy settings:
 // changing trust needs a person at the Mac, and Enable is where they consent to both.
 //
+// A fleet of Macs runs it from an MDM kit instead (mdmkit.go, managed.go): one CA for the
+// organization, which an MDM configuration profile trusts and whose profile sets the proxy, since no
+// program can trust a CA on a Mac without a person at it. `enable --managed`, which the kit's script
+// runs, and Reconcile, when the script ran before the package, do steps 1 and 3 with the kit's CA.
+//
 // On Windows the same steps trust the CA in the LocalMachine Root store, run the daemon as the
 // BeaconNetd service (which binds its own port), and point the machine-wide WinINet proxy
 // configuration at the PAC file for every account (winproxy.go).
@@ -229,6 +234,10 @@ type State struct {
 	// Disabling marks state a disable kept because it could not undo everything. beacon-netd is
 	// off; the state only says what is left to undo, for the next disable.
 	Disabling bool `json:"disabling,omitempty"`
+	// Managed marks beacon-netd turned on from an MDM kit (`enable --managed`): the kit's CA, whose
+	// trust and the proxy settings come from the MDM's configuration profile, not from Enable.
+	// Services is empty and CA.Cert is the public copy of the kit's certificate.
+	Managed bool `json:"managed,omitempty"`
 }
 
 // PriorProxy is a network service's automatic proxy configuration before Enable changed it.
@@ -300,6 +309,9 @@ type EnableOptions struct {
 	// Apps are the apps to record (App.Name). Nil keeps the apps an earlier enable recorded, or is
 	// DefaultApps on a first enable.
 	Apps []string
+	// Managed turns beacon-netd on from the MDM kit staged on this Mac (macOS only): the kit names
+	// the apps, and the MDM's profile trusts the CA and sets the proxy.
+	Managed bool
 }
 
 // EnableResult says what Enable did.
@@ -312,6 +324,8 @@ type EnableResult struct {
 	// Skipped are the services that would not take a proxy configuration, with why. Traffic that
 	// leaves through one of them is not read.
 	Skipped []string
+	// Managed says beacon-netd runs from an MDM kit.
+	Managed bool `json:",omitempty"`
 }
 
 // CARenewal is how long before its CA expires that enable replaces it, and doctor says so.
@@ -326,6 +340,9 @@ func CAExpiring(ca CA) bool {
 // undoes what was done, so the Mac is left as it was. Enabling again keeps what the first Enable
 // recorded about each service.
 func Enable(opts EnableOptions) (EnableResult, error) {
+	if opts.Managed {
+		return enableManaged(opts)
+	}
 	plat, ok := platformFor(goos)
 	if !ok {
 		return EnableResult{}, errUnsupported
@@ -364,6 +381,9 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	// call added is undone. After a disable that did not finish, the daemon is already gone, but
 	// what each service had before is still the record to keep.
 	wasEnabled := err == nil && !prior.Disabling
+	if wasEnabled && prior.Managed {
+		return EnableResult{}, errors.New("beacon-netd runs from your MDM's kit on this Mac; to change its apps, make a new kit with `beacon endpoint proxy mdm-kit`, or run `sudo beacon endpoint proxy disable --system` first to manage it here")
+	}
 	apps := DefaultApps()
 	if wasEnabled {
 		apps = recordedApps(prior)
@@ -608,9 +628,13 @@ func Disable() error {
 		}
 	}
 	// What is left of beacon-netd on a service is its address, switched off: harmless, so a failure
-	// here is reported without keeping the state, and the next disable looks again.
-	if err := plat.clearPACURLs(); err != nil {
-		errs = append(errs, err)
+	// here is reported without keeping the state, and the next disable looks again. A managed Mac's
+	// proxy settings are its MDM profile's, which only the MDM removes.
+	managed := enabled && state.Managed
+	if !managed {
+		if err := plat.clearPACURLs(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if svc.Supported() {
 		if err := svc.Unload(); err != nil {
@@ -618,7 +642,19 @@ func Disable() error {
 		}
 		svc.RemoveUnits()
 	}
-	if enabled {
+	// A staged MDM kit goes too, so the next package upgrade does not turn beacon-netd back on.
+	kitRemoved := false
+	if goos == "darwin" {
+		if _, err := os.Lstat(KitDir()); err == nil {
+			if err := os.RemoveAll(KitDir()); err != nil {
+				errs = append(errs, err)
+			}
+			kitRemoved = true
+		}
+	}
+	// The kit's CA is trusted by the MDM profile, which also put it in the System keychain:
+	// removing it here would break the profile, and the MDM would not know.
+	if enabled && !managed {
 		if err := plat.untrustCA(state.CA); err != nil {
 			errs = append(errs, err)
 			unfinished = true
@@ -633,7 +669,7 @@ func Disable() error {
 	} else if err := os.RemoveAll(Dir()); err != nil {
 		errs = append(errs, err)
 	}
-	if !enabled && len(errs) == 0 {
+	if !enabled && !kitRemoved && len(errs) == 0 {
 		return ErrNotEnabled
 	}
 	return errors.Join(errs...)
@@ -671,6 +707,9 @@ type ReconcileResult struct {
 	Unchanged  bool
 	Restarted  bool
 	NotStarted bool
+	// FromKit says Reconcile turned beacon-netd on, or onto a new CA, from the MDM kit staged on
+	// this Mac.
+	FromKit bool
 	// Warning names what Reconcile cannot fix itself: trust or proxy settings that are gone.
 	Warning string
 }
@@ -681,6 +720,8 @@ func (r ReconcileResult) Message() string {
 	switch {
 	case r.Skipped:
 		return ""
+	case r.FromKit:
+		msg = "beacon-netd: turned on from the MDM kit"
 	case r.NotStarted:
 		msg = "beacon-netd: settings updated; it starts with the endpoint's services"
 	case r.Restarted:
@@ -712,10 +753,15 @@ func registered(svc daemonService) bool {
 func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	state, err := ReadState()
 	if errors.Is(err, ErrNotEnabled) {
-		return ReconcileResult{Skipped: true}, nil
+		return reconcileKit(opts, state, false)
 	}
 	if err != nil {
 		return ReconcileResult{}, err
+	}
+	if state.Managed && !state.Disabling {
+		if r, err := reconcileKit(opts, state, true); err != nil || !r.Skipped {
+			return r, err
+		}
 	}
 	svc := newService()
 	plat, ok := platformFor(goos)
@@ -781,8 +827,32 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	return result, err
 }
 
+// reconcileKit turns beacon-netd on from an MDM kit staged on this Mac, when the kit's script ran
+// before the Beacon package was installed, or moves it to a newly staged kit whose script could not
+// turn it on. It is Skipped otherwise. It starts nothing when told not to: the package's install
+// step does not, and its postinstall's reconcile then does.
+func reconcileKit(opts ReconcileOptions, state State, enabled bool) (ReconcileResult, error) {
+	if goos != "darwin" || opts.NoStart || !KitStaged() {
+		return ReconcileResult{Skipped: true}, nil
+	}
+	if enabled {
+		kit, err := readStagedKit()
+		if err != nil || strings.EqualFold(kit.sha256, state.CA.SHA256) {
+			return ReconcileResult{Skipped: true}, nil
+		}
+	}
+	if _, err := enableManaged(EnableOptions{LogPath: opts.LogPath}); err != nil {
+		return ReconcileResult{}, fmt.Errorf("turning beacon-netd on from the MDM kit: %w", err)
+	}
+	st, _ := ReadState()
+	return ReconcileResult{FromKit: true, Restarted: true, Warning: managedProblems(st)}, nil
+}
+
 // problems names what an enabled daemon has lost that only Enable can put back.
 func problems(plat platform, state State) string {
+	if state.Managed {
+		return managedProblems(state)
+	}
 	var out []string
 	if trusted, err := plat.caTrusted(state.CA.SHA1); err == nil && !trusted {
 		out = append(out, "its CA is no longer trusted")
@@ -843,6 +913,9 @@ type Status struct {
 	// Services are the enabled network services, but those that refused the configuration, and
 	// whether each uses beacon-netd.
 	Services []ServiceStatus `json:"services,omitempty"`
+	// ProxyInEffect says the Mac's proxy configuration in effect is beacon-netd's PAC file. Read only
+	// for a managed Mac, whose MDM profile sets it.
+	ProxyInEffect bool `json:"proxy_in_effect,omitempty"`
 	// Unfinished says a disable could not undo everything: beacon-netd is off, and running
 	// disable again finishes.
 	Unfinished bool `json:"disable_unfinished,omitempty"`
@@ -871,7 +944,10 @@ func ReadStatus() Status {
 	if goos != "linux" || st.Service.Running {
 		st.Answering = healthy(time.Second) == nil
 	}
-	if plat, ok := platformFor(goos); ok {
+	if state.Managed {
+		st.CATrusted, _ = caTrustedBySystem(state.CA.Cert)
+		st.ProxyInEffect, _ = proxyInEffect()
+	} else if plat, ok := platformFor(goos); ok {
 		st.CATrusted, _ = plat.caTrusted(state.CA.SHA1)
 		st.Services = serviceStatuses(plat, state)
 	}

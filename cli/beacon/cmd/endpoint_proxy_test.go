@@ -47,9 +47,11 @@ func stubNetd(t *testing.T, privileged, tty bool) (*netd.EnableOptions, *int) {
 
 func runProxyCmd(t *testing.T, stdin string, args ...string) (string, error) {
 	t.Helper()
-	saved, savedYes, savedStdin, savedApps := endpointOpts, netdConfirmYes, netdStdin, netdApps
-	t.Cleanup(func() { endpointOpts, netdConfirmYes, netdStdin, netdApps = saved, savedYes, savedStdin, savedApps })
-	netdConfirmYes, netdApps = false, nil
+	saved, savedYes, savedStdin, savedApps, savedManaged, savedOut := endpointOpts, netdConfirmYes, netdStdin, netdApps, netdManaged, netdKitOut
+	t.Cleanup(func() {
+		endpointOpts, netdConfirmYes, netdStdin, netdApps, netdManaged, netdKitOut = saved, savedYes, savedStdin, savedApps, savedManaged, savedOut
+	})
+	netdConfirmYes, netdApps, netdManaged, netdKitOut = false, nil, false, ""
 	netdStdin = strings.NewReader(stdin)
 	cmd := newEndpointProxyCommand()
 	var out bytes.Buffer

@@ -2,8 +2,11 @@ package netd
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"html"
@@ -35,7 +38,9 @@ type fakeMac struct {
 	failUntrust bool
 	failTrust   bool
 	scutilFails bool
-	calls       []string
+	// profile says an MDM profile trusts the kit's CA and sets the proxy to the PAC file.
+	profile bool
+	calls   []string
 }
 
 // fakeServiceID names a service in the fake network preferences: its name in hex.
@@ -95,8 +100,23 @@ func (f *fakeMac) run(name string, args ...string) (string, error) {
 		return f.networksetup(args)
 	case "security":
 		return f.security(args)
+	case "scutil":
+		if slices.Equal(args, []string{"--proxy"}) {
+			if f.profile {
+				return "<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : " + PACURL() + "\n}\n", nil
+			}
+			return "<dictionary> {\n  HTTPEnable : 0\n}\n", nil
+		}
 	}
 	if len(args) == 3 && args[0] == "init" {
+		// A CA already in place (an MDM kit's) is loaded, as beacon-netd init does.
+		if data, err := os.ReadFile(filepath.Join(f.dir, "ca", "ca.pem")); err == nil {
+			if b, _ := pem.Decode(data); b != nil {
+				s1, s256 := sha1.Sum(b.Bytes), sha256.Sum256(b.Bytes)
+				return fmt.Sprintf(`{"cert":%q,"sha1":%q,"sha256":%q,"not_after":"2029-12-15T12:00:00Z"}`, filepath.Join(f.dir, "ca", "ca.pem"),
+					strings.ToUpper(hex.EncodeToString(s1[:])), strings.ToUpper(hex.EncodeToString(s256[:]))), nil
+			}
+		}
 		if f.failInit {
 			return "the CA directory is open to other accounts", errors.New("exit status 1")
 		}
@@ -177,6 +197,11 @@ func (f *fakeMac) security(args []string) (string, error) {
 	case "delete-certificate":
 		delete(f.keychain, args[2])
 		return "", nil
+	case "verify-cert":
+		if f.profile {
+			return "", nil
+		}
+		return "Cert Verify Result: CSSMERR_TP_NOT_TRUSTED", errors.New("exit status 1")
 	case "find-certificate":
 		var b strings.Builder
 		for sha := range f.keychain {
