@@ -97,6 +97,9 @@ var targets = []Target{
 	target("vscode", "VS Code hooks", vscodeRuntime.configPath, InstallVSCode, UninstallVSCode, VSCodeHookStatus, func(s VSCodeStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
+	target("copilot", "GitHub Copilot CLI hooks", copilotRuntime.configPath, InstallCopilot, UninstallCopilot, CopilotHookStatus, func(s CopilotStatus) TargetStatus {
+		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
+	}),
 	target("factory", "Factory hooks", factoryRuntime.configPath, InstallFactory, UninstallFactory, FactoryHookStatus, func(s FactoryStatus) TargetStatus {
 		return found(s.Installed, s.SettingsPath, s.BinaryPath, s.Message)
 	}),

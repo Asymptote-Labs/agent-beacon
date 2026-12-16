@@ -536,6 +536,8 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		{runtime: "factory", path: filepath.Join(home, ".factory", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "factory", path: filepath.Join(work, ".factory", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		{runtime: "copilot_cli", path: filepath.Join(home, ".bash_profile"), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile},
+		{runtime: "copilot_cli", path: filepath.Join(home, ".copilot", "hooks", "beacon-copilot.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "copilot_cli", path: filepath.Join(work, ".github", "hooks", "beacon-copilot.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		{runtime: "opencode", path: filepath.Join(home, ".config", "opencode", "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
 		{runtime: "opencode", path: filepath.Join(work, ".opencode", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
 		// Kilo Code's plugin, at the user config directory (~/.config/kilo, as Kilo resolves it)

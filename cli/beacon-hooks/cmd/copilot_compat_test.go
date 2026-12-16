@@ -1,0 +1,191 @@
+package cmd
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+)
+
+func setupCopilotCompatTest(t *testing.T) (logPath, binPath, copilotHooksFile, vscodeHooksFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	logPath = filepath.Join(dir, "runtime.jsonl")
+	binPath = filepath.Join(dir, "beacon-hooks")
+	if err := os.WriteFile(binPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copilotHooksFile = filepath.Join(dir, "beacon-copilot.json")
+	vscodeHooksFile = filepath.Join(dir, "beacon.json")
+
+	oldOwn := ownHookBinary
+	oldCopilotPath := copilotUserHooksPath
+	oldVSCodePath := vscodeUserHooksPath
+	oldPlatform := platformFlag
+	oldHookCmd := hookCommand
+	t.Cleanup(func() {
+		ownHookBinary = oldOwn
+		copilotUserHooksPath = oldCopilotPath
+		vscodeUserHooksPath = oldVSCodePath
+		platformFlag = oldPlatform
+		hookCommand = oldHookCmd
+		logging.SuppressEndpointEvents(false)
+	})
+
+	ownHookBinary = func() string { return resolvedBinaryPath(binPath) }
+	copilotUserHooksPath = func() string { return copilotHooksFile }
+	vscodeUserHooksPath = func() string { return vscodeHooksFile }
+	t.Setenv("BEACON_ENDPOINT_MODE", "1")
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	for _, key := range []string{"COPILOT_CLI", "COPILOT_HOOK_DIR", "COPILOT_PROJECT_DIR", "VSCODE_PID", "VSCODE_CWD", "VSCODE_IPC_HOOK_CLI"} {
+		t.Setenv(key, "")
+	}
+	return logPath, binPath, copilotHooksFile, vscodeHooksFile
+}
+
+func writeCopilotStyleHooksFile(t *testing.T, path, binPath, logPath, platform string) {
+	t.Helper()
+	doc := map[string]interface{}{
+		"version": 1,
+		"hooks": map[string]interface{}{
+			"PreToolUse": []map[string]interface{}{
+				{"type": "command", "command": binPath + " --platform " + platform + " --log " + logPath + " pre-tool"},
+			},
+			"UserPromptSubmit": []map[string]interface{}{
+				{"type": "command", "command": binPath + " --platform " + platform + " --log " + logPath + " prompt-submit"},
+			},
+		},
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runPreToolWithInput(t *testing.T, platform, payload string) {
+	t.Helper()
+	platformFlag = platform
+	hookCommand = "pre-tool"
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString(payload); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	oldStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = oldStdin
+		_ = r.Close()
+	})
+	runPreTool(nil, nil)
+}
+
+func readEventHarnesses(t *testing.T, logPath string) []string {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var ev struct {
+			Harness struct {
+				Name string `json:"name"`
+			} `json:"harness"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("parse event %q: %v", line, err)
+		}
+		out = append(out, ev.Harness.Name)
+	}
+	return out
+}
+
+func TestCopilotCompatVSCodeHookRelabelsWhenRunByCopilotCLIWithoutCopilotHooks(t *testing.T) {
+	logPath, _, _, _ := setupCopilotCompatTest(t)
+	t.Setenv("COPILOT_CLI", "1")
+	t.Setenv("COPILOT_HOOK_DIR", "/home/u/.copilot/hooks")
+
+	runPreToolWithInput(t, "vscode", `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+	got := readEventHarnesses(t, logPath)
+	if len(got) != 1 || got[0] != "copilot_cli" {
+		t.Fatalf("recorded harnesses = %v, want [copilot_cli]", got)
+	}
+}
+
+func TestCopilotCompatDeduplicatesWhenBothHookFilesInstalled(t *testing.T) {
+	t.Run("copilot cli run suppresses vscode hook file", func(t *testing.T) {
+		logPath, binPath, copilotFile, vscodeFile := setupCopilotCompatTest(t)
+		writeCopilotStyleHooksFile(t, copilotFile, binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, vscodeFile, binPath, logPath, "vscode")
+
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", "/home/u/.copilot/hooks")
+		// Even when launched inside VS Code's integrated terminal.
+		t.Setenv("VSCODE_IPC_HOOK_CLI", "/tmp/vscode.sock")
+
+		payload := `{"hook_event_name":"PreToolUse","session_id":"s2","tool_name":"Bash","tool_input":{"command":"echo hi"}}`
+		runPreToolWithInput(t, "vscode", payload)
+		runPreToolWithInput(t, "copilot", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+
+	t.Run("vscode run suppresses copilot hook file", func(t *testing.T) {
+		logPath, binPath, copilotFile, vscodeFile := setupCopilotCompatTest(t)
+		writeCopilotStyleHooksFile(t, copilotFile, binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, vscodeFile, binPath, logPath, "vscode")
+
+		t.Setenv("VSCODE_PID", "1234")
+		// Inherited COPILOT_CLI without COPILOT_HOOK_DIR must not fool VS Code attribution.
+		t.Setenv("COPILOT_CLI", "1")
+
+		payload := `{"hook_event_name":"PreToolUse","sessionId":"s3","tool_name":"readFile","tool_input":{"path":"a.go"}}`
+		runPreToolWithInput(t, "copilot", payload)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "vscode_copilot" {
+			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
+		}
+	})
+}
+
+func TestCopilotCompatCopilotHookRelabelsWhenRunByVSCodeWithoutVSCodeHooks(t *testing.T) {
+	logPath, _, _, _ := setupCopilotCompatTest(t)
+	t.Setenv("VSCODE_PID", "5678")
+
+	runPreToolWithInput(t, "copilot", `{"hook_event_name":"PreToolUse","sessionId":"s4","tool_name":"readFile","tool_input":{"path":"a.go"}}`)
+	got := readEventHarnesses(t, logPath)
+	if len(got) != 1 || got[0] != "vscode_copilot" {
+		t.Fatalf("recorded harnesses = %v, want [vscode_copilot]", got)
+	}
+}
+
+func TestCopilotSessionIDIgnoresEventsJSONLBasename(t *testing.T) {
+	input := map[string]interface{}{
+		"session_id":      "b7324977-8d2e-43b0-b418-96a1252f4694",
+		"transcript_path": "/home/u/.copilot/session-state/b7324977-8d2e-43b0-b418-96a1252f4694/events.jsonl",
+	}
+	if got := resolveSessionID(input, "copilot"); got != "b7324977-8d2e-43b0-b418-96a1252f4694" {
+		t.Fatalf("resolveSessionID(copilot) = %q, want session UUID", got)
+	}
+}
