@@ -181,6 +181,9 @@ func TestNetdDoctorCheckManaged(t *testing.T) {
 	for evidence, breakIt := range map[string]func(*netd.Status){
 		"netd_ca_untrusted":           func(s *netd.Status) { s.CATrusted = false },
 		"netd_proxy_settings_missing": func(s *netd.Status) { s.ProxyInEffect = false },
+		"netd_kit_switch_failed": func(s *netd.Status) {
+			s.KitSwitchFailure = "switching to the MDM kit staged on this Mac failed 2 times"
+		},
 		"netd_ca_expiring": func(s *netd.Status) {
 			s.State = &netd.State{Managed: true, Apps: []string{"claude", "perplexity"}, CA: netd.CA{NotAfter: time.Now().Add(10 * 24 * time.Hour)}}
 		},
@@ -194,6 +197,9 @@ func TestNetdDoctorCheckManaged(t *testing.T) {
 		// A new kit made as doctor says keeps the apps the fleet records, opt-in ones included.
 		if evidence == "netd_ca_expiring" && !strings.Contains(c.Action, "--apps claude,perplexity") {
 			t.Errorf("renewal advice %q drops the recorded apps", c.Action)
+		}
+		if evidence == "netd_kit_switch_failed" && (!strings.Contains(c.Message, "failed 2 times") || !strings.Contains(c.Action, "com.beacon.endpoint.netd-kit.err")) {
+			t.Errorf("kit switch: %+v", c)
 		}
 		// The fix is the MDM's, never `enable`.
 		if strings.Contains(c.Action, "proxy enable") {

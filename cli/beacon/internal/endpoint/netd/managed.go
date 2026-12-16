@@ -425,6 +425,15 @@ func kitPending() (string, bool) {
 	return kit.sha256, true
 }
 
+// KitJobLog is where the kit job writes what each attempt did.
+func KitJobLog() string {
+	dir, err := service.LaunchdLogDir(false)
+	if err != nil {
+		return service.NetdKitLabel + ".err"
+	}
+	return filepath.Join(dir, service.NetdKitLabel+".err")
+}
+
 // kitProblem names the kit job's failures to apply the staged kit, when this account can read them.
 func kitProblem() string {
 	sha256, pending := kitPending()

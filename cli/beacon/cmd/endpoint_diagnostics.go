@@ -1271,6 +1271,10 @@ func netdCheck(st netd.Status) diagnostics.Check {
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_proxy_settings_missing"
 		check.Message = "this Mac's proxy configuration does not use beacon-netd, so chats are not recorded"
 		check.Action = installProfile
+	case managed && st.KitSwitchFailure != "":
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_kit_switch_failed"
+		check.Message = st.KitSwitchFailure + "; beacon-netd keeps the earlier kit and tries again, waiting longer each time"
+		check.Action = "see " + netd.KitJobLog() + " for each attempt"
 	case managed && netd.CAExpiring(st.State.CA):
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
 		check.Message = "the MDM kit's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +

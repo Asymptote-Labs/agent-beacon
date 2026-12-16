@@ -559,6 +559,9 @@ func runNetdStatus(cmd *cobra.Command, args []string) error {
 			state = "does not use beacon-netd; install " + netd.KitProfileFile + " through your MDM"
 		}
 		fmt.Fprintf(out, "  Proxy:    %s\n", state)
+		if status.KitSwitchFailure != "" {
+			fmt.Fprintf(out, "  New kit:  %s\n", status.KitSwitchFailure)
+		}
 	}
 	for _, s := range status.Services {
 		state := "uses beacon-netd"
@@ -604,6 +607,9 @@ func netdStatusLine(status netd.Status) string {
 	}
 	if status.State != nil && status.State.Managed && !status.ProxyInEffect {
 		problems = append(problems, "this Mac's proxy does not use it")
+	}
+	if status.KitSwitchFailure != "" {
+		problems = append(problems, "it has not switched to the new MDM kit")
 	}
 	for _, s := range status.Services {
 		if !s.Proxy {

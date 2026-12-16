@@ -490,6 +490,9 @@ func TestKitJobRetriesAFailedSwitch(t *testing.T) {
 	if p := managedProblems(state); !strings.Contains(p, "failed 1 times") || !strings.Contains(p, "no answer") {
 		t.Fatalf("status says %q", p)
 	}
+	if st := ReadStatus(); !strings.Contains(st.KitSwitchFailure, "failed 1 times") {
+		t.Fatalf("status: %+v", st)
+	}
 
 	// Within the wait the job tries nothing; after it, it tries again.
 	clock = clock.Add(time.Minute)

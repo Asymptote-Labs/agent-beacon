@@ -928,6 +928,9 @@ type Status struct {
 	// PortHolder names the process that listens on the daemon's port when it is not the daemon's
 	// service (Windows only, where no launchd holds the port for it).
 	PortHolder string `json:"port_holder,omitempty"`
+	// KitSwitchFailure says why the kit job has not switched a managed Mac to the kit staged on it,
+	// when this account can read the staged kit (root).
+	KitSwitchFailure string `json:"kit_switch_failure,omitempty"`
 }
 
 // ServiceStatus is one network service.
@@ -953,6 +956,7 @@ func ReadStatus() Status {
 	if state.Managed {
 		st.CATrusted, _ = caTrustedBySystem(state.CA.Cert)
 		st.ProxyInEffect, _ = proxyInEffect()
+		st.KitSwitchFailure = kitProblem()
 	} else if plat, ok := platformFor(goos); ok {
 		st.CATrusted, _ = plat.caTrusted(state.CA.SHA1)
 		st.Services = serviceStatuses(plat, state)
