@@ -2,6 +2,8 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -51,6 +53,37 @@ func codexCommandsByEvent(t *testing.T, path string) map[string][]string {
 		}
 	}
 	return out
+}
+
+// What Beacon's managed entries name is read from the hooks file, apart from whether this account can
+// see the binary: doctor checks every account can reach it, and the status counts only one it can stat.
+func TestCodexManagedHookBinariesNamesWhatTheFileRunsWhetherOrNotItIsThere(t *testing.T) {
+	hooksPath, binaryPath := managedCodexFixture(t)
+	if path, binaries, err := CodexManagedHookBinaries(); err != nil || path != hooksPath || len(binaries) != 0 {
+		t.Fatalf("no hooks file: %q %v %v, want none named", path, binaries, err)
+	}
+	if _, err := InstallCodexManaged(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(binaryPath); err != nil {
+		t.Fatal(err)
+	}
+	if CodexManagedHookStatus().Installed {
+		t.Fatal("status counts a binary that is not there")
+	}
+	if _, binaries, err := CodexManagedHookBinaries(); err != nil || len(binaries) != 1 || binaries[0] != binaryPath {
+		t.Fatalf("binaries = %v, %v; want %s", binaries, err, binaryPath)
+	}
+	if os.Geteuid() == 0 || !testenv.HasPOSIXFileModes() {
+		return
+	}
+	if err := os.Chmod(filepath.Dir(hooksPath), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(hooksPath), 0o755) })
+	if _, binaries, err := CodexManagedHookBinaries(); !errors.Is(err, fs.ErrPermission) || binaries != nil {
+		t.Fatalf("unreadable file: %v, %v; want a permission error, not none named", binaries, err)
+	}
 }
 
 func TestInstallCodexManagedWritesTheSystemHooksFile(t *testing.T) {

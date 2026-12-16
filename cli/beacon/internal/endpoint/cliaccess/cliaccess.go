@@ -136,6 +136,11 @@ func Restrict(p Paths) (changed bool, err error) {
 	if err := ensureMode(p.Helper, helperMode); err != nil {
 		return changed, err
 	}
+	// Beacon's own directory too, so a repair opens one something else closed (a recursive chmod of
+	// the system directory) even when the helper in it is current.
+	if err := ensureMode(filepath.Dir(p.Helper), helperDirMode); err != nil {
+		return changed, err
+	}
 	if err := rootsAlone(p.Helper); err != nil {
 		return changed, fmt.Errorf("the per-person helper is not root's alone: %w", err)
 	}
@@ -319,6 +324,22 @@ func PerPersonProgram() (string, error) {
 	return exe, nil
 }
 
+// PerPersonProgramToCheck is the program doctor checks every account can reach: the one the
+// scheduled jobs' setup runs as each person, decided only from what any account can tell, since
+// doctor may run as one that cannot see everything root's jobs do. The CLI while other accounts may
+// run it, or when this account cannot tell (checking its path names what is in the way); otherwise the
+// helper unless it is known not to exist, because a helper this account cannot see is still the one
+// that runs. Whether the helper is usable is cli_access's to report, not this choice's.
+func PerPersonProgramToCheck(p Paths) string {
+	if info, err := os.Stat(p.Program); err != nil || runnableByOthers(info) {
+		return p.Program
+	}
+	if _, err := os.Lstat(p.Helper); errors.Is(err, fs.ErrNotExist) {
+		return p.Program
+	}
+	return p.Helper
+}
+
 // helperUsable reports whether the helper is there, runnable by every account and root's alone.
 // One another account could replace would run as each person a system install runs it for.
 func helperUsable(helper string) bool {
@@ -339,20 +360,41 @@ type Status struct {
 	ProgramOpen   bool   `json:"program_open"`
 	Helper        string `json:"helper"`
 	HelperPresent bool   `json:"helper_present"`
-	HelperCurrent *bool  `json:"helper_current,omitempty"`
+	HelperMode    string `json:"helper_mode,omitempty"`
+	// HelperUsable is whether the steps run as each person can use the helper: every account may run
+	// it and only root can replace it. A helper that is there but not usable leaves those steps
+	// running the restricted CLI, which fails for each person.
+	HelperUsable  bool  `json:"helper_usable"`
+	HelperCurrent *bool `json:"helper_current,omitempty"`
+	// Unreadable names what this account could not look at, with why; what it could not look at is
+	// not known to be missing.
+	Unreadable []string `json:"unreadable,omitempty"`
 }
 
 // Inspect reads p's files; compare also checks the helper holds what the CLI does, which reads both
 // whole, so only doctor asks it.
 func Inspect(p Paths, compare bool) Status {
 	st := Status{Program: p.Program, Helper: p.Helper}
-	if info, err := os.Stat(p.Program); err == nil {
+	unreadable := func(path string, err error) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			st.Unreadable = append(st.Unreadable, fmt.Sprintf("%s: %v", path, err))
+		}
+	}
+	info, err := os.Stat(p.Program)
+	unreadable(p.Program, err)
+	if err == nil {
 		st.ProgramPresent = true
 		st.ProgramMode = fmt.Sprintf("%04o", info.Mode().Perm())
 		st.ProgramOpen = runnableByOthers(info)
 	}
-	if _, err := os.Lstat(p.Helper); err == nil {
+	info, err = os.Lstat(p.Helper)
+	unreadable(p.Helper, err)
+	if err == nil {
 		st.HelperPresent = true
+		st.HelperMode = fmt.Sprintf("%04o", info.Mode().Perm())
+		st.HelperUsable = helperUsable(p.Helper)
+		// Comparing reads the helper, which only root can (mode 0711), so another account leaves
+		// HelperCurrent unset rather than calling the helper unreadable: that is its design.
 		if compare && st.ProgramPresent {
 			if same, err := sameContent(p.Program, p.Helper); err == nil {
 				st.HelperCurrent = &same

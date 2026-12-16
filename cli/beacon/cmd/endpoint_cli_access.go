@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -81,10 +82,20 @@ func cliAccessStatusLine(st *lifecycle.CLIAccessStatus) string {
 // administrators' alone and the helper is there and current; for "shared", whether something else
 // made the CLI unrunnable by the accounts the install sets up.
 func cliAccessCheck(st *lifecycle.CLIAccessStatus) (diagnostics.Check, bool) {
-	if st == nil || !st.ProgramPresent {
+	if st == nil {
 		return diagnostics.Check{}, false
 	}
 	check := diagnostics.Check{Name: "cli_access", Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium}
+	if len(st.Unreadable) > 0 {
+		// What this account could not look at is not known to be missing or closed.
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusUnknown, diagnostics.SeverityLow, "permission_denied"
+		check.Message = "could not look at " + strings.Join(st.Unreadable, "; ")
+		check.Action = "run doctor with sudo"
+		return check, true
+	}
+	if !st.ProgramPresent {
+		return diagnostics.Check{}, false
+	}
 	repair := doctorRepairCommand(false)
 	if st.Mode != endpointconfig.CLIAccessRestricted {
 		if st.ProgramOpen || st.HelperPresent {
@@ -103,6 +114,10 @@ func cliAccessCheck(st *lifecycle.CLIAccessStatus) (diagnostics.Check, bool) {
 	case !st.HelperPresent:
 		check.Evidence = "cli_access_helper_missing"
 		check.Message = fmt.Sprintf("the per-person helper %s is missing, so the setup a system install runs as each person fails", st.Helper)
+		check.Action = repair
+	case !st.HelperUsable:
+		check.Evidence = "cli_access_helper_unusable"
+		check.Message = fmt.Sprintf("the per-person helper %s (mode %s) is not runnable by every account, or an account other than root could replace it, so the setup a system install runs as each person falls back to the restricted CLI and fails", st.Helper, st.HelperMode)
 		check.Action = repair
 	case st.HelperCurrent != nil && !*st.HelperCurrent:
 		check.Evidence = "cli_access_helper_stale"
