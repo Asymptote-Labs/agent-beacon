@@ -11,6 +11,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorforwarder"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedtelemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 )
 
@@ -39,6 +40,9 @@ func TestMain(m *testing.M) {
 	}
 	removeSentinelForwarder = func(bool) error { return nil }
 	removeManagedCodexHooks = func() error { return nil }
+	// Claude Code's and Codex's administrator settings belong to the machine too: an install or
+	// status reads none and writes none unless a test points them at a directory of its own.
+	managedtelemetry.ReplaceDefaultPathsForTests(managedtelemetry.Paths{}, false)
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }
 	preflightVectorForwarder = func(vectorforwarder.InstallOptions) error { return nil }
 	installVectorForwarder = func(vectorforwarder.InstallOptions) (vectorforwarder.InstallResult, error) {

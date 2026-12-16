@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -110,6 +111,36 @@ func TestCheckComponentsRequiresWhatEachDestinationAdds(t *testing.T) {
 			stubComponents(t, listing, nil)
 			if err := CheckComponents("beacon-otelcol", cfg); err != nil {
 				t.Fatalf("CheckComponents = %v, want a collector with them accepted", err)
+			}
+		})
+	}
+}
+
+// Collector v0.165 lists the OTLP exporters as otlp_grpc and otlp_http, and only those. Held to what
+// a release collector really prints, an install with an OTLP forward is accepted, and its config names
+// the exporter as that collector lists it; v1.3.68 to v1.4.6 rendered the old names and refused their
+// own collector.
+func TestCheckComponentsAcceptsTheReleaseCollectorWithAnOTLPForward(t *testing.T) {
+	listing, err := os.ReadFile("testdata/release-components-v1.4.6.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		protocol, endpoint, exporter string
+	}{
+		{endpointconfig.OTLPForwardProtocolGRPC, "otel.example:4317", "otlp_grpc/forward"},
+		{endpointconfig.OTLPForwardProtocolHTTP, "https://otel.example", "otlp_http/forward"},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			stubComponents(t, string(listing), nil)
+			cfg := testConfig(t)
+			cfg.Destinations = &endpointconfig.Destinations{OTLPForward: &endpointconfig.OTLPForward{Endpoint: tc.endpoint, Protocol: tc.protocol}}
+			if err := CheckComponents("beacon-otelcol", cfg); err != nil {
+				t.Fatalf("CheckComponents = %v, want the release collector accepted", err)
+			}
+			rendered := renderConfig(cfg, capabilitiesFor("beacon-otelcol"))
+			if !strings.Contains(rendered, "  "+tc.exporter+":\n") || !strings.Contains(rendered, "exporters: ["+tc.exporter+"]") {
+				t.Fatalf("config does not name the exporter as %s:\n%s", tc.exporter, rendered)
 			}
 		})
 	}

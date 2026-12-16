@@ -416,6 +416,11 @@ $sessionSync = (Get-BeaconSetting 'BEACON_SESSION_SYNC' '').Trim()
 # hooks file (%ProgramData%\OpenAI\Codex\hooks.json) or in each person's ~/.codex/hooks.json. Empty
 # keeps what the endpoint already has. The same variable the Linux and macOS install scripts read.
 $codexHooks = (Get-BeaconSetting 'BEACON_CODEX_HOOKS' '').Trim()
+# user (the default) or managed: whether the install also pins Claude Code's and Codex's telemetry
+# in their administrator settings, which a person's own settings do not override. Beacon writes
+# those on macOS and Linux; on Windows the setting is recorded and has no effect yet. The same
+# variable the Linux and macOS install scripts read.
+$runtimeTelemetry = (Get-BeaconSetting 'BEACON_RUNTIME_TELEMETRY' '').Trim()
 
 # Auto-detected rather than required, so a manual invocation without BEACON_COLLECTOR still works.
 # DiscoverBinary would find this on its own -- it is passed explicitly so that a failure says which
@@ -449,6 +454,7 @@ if (-not [string]::IsNullOrWhiteSpace($logAccess)) { $installArgs += @('--log-ac
 if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-readers', $logReaders.Trim()) }
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
 if (-not [string]::IsNullOrWhiteSpace($codexHooks)) { $installArgs += @('--codex-hooks', $codexHooks) }
+if (-not [string]::IsNullOrWhiteSpace($runtimeTelemetry)) { $installArgs += @('--runtime-telemetry', $runtimeTelemetry) }
 if (-not $policyTokenRejected['Splunk']) {
     if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }
     if (-not [string]::IsNullOrWhiteSpace($splunkHecToken)) { $installArgs += @('--splunk-hec-token', $splunkHecToken) }

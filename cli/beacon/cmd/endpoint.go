@@ -71,6 +71,7 @@ var endpointOpts struct {
 	hookLevel                 string
 	hooksOnlyLog              string
 	codexHooks                string
+	runtimeTelemetry          string
 	userHooks                 string
 	logAccess                 string
 	logReaders                []string
@@ -484,6 +485,7 @@ func init() {
 	endpointInstallCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointInstallCmd)
 	registerCodexHooksFlag(endpointInstallCmd)
+	registerRuntimeTelemetryFlag(endpointInstallCmd)
 	registerUserHooksFlag(endpointInstallCmd)
 	registerSplunkFlags(endpointInstallCmd)
 	registerFalconFlags(endpointInstallCmd)
@@ -508,6 +510,7 @@ func init() {
 	endpointRepairCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointRepairCmd)
 	registerCodexHooksFlag(endpointRepairCmd)
+	registerRuntimeTelemetryFlag(endpointRepairCmd)
 	registerUserHooksFlag(endpointRepairCmd)
 	registerSplunkFlags(endpointRepairCmd)
 	registerFalconFlags(endpointRepairCmd)

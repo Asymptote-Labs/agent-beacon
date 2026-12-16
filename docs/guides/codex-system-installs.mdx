@@ -31,6 +31,7 @@ Set these wherever your management tool sets Beacon's install settings. Each one
 | Setting | Value | Why |
 |---|---|---|
 | `BEACON_CODEX_HOOKS` | leave unset, or `managed` | Managed hooks are the default. Set `user` only to keep per-person hooks, which bring the review prompt back. |
+| `BEACON_RUNTIME_TELEMETRY` | `managed` | On macOS and Linux the install also writes Codex's OTLP exporters into `/etc/codex/requirements.toml`, which Codex 0.166 and later honor over a person's own settings. Unset, telemetry is left to each person's `~/.codex/config.toml`. See [Pinned runtime telemetry](/cli/endpoint-install#pinned-runtime-telemetry). |
 | `BEACON_LOG_ACCESS` | `restricted` | Only the collector writes the system log, and only administrators and the `beacon-log` group can read it. A first package install is already restricted, but an upgrade keeps whatever mode the machine had, so set it explicitly to bring older endpoints along. See [Restricted log access](/security/restricted-log-access). |
 | `BEACON_ENDPOINT_HARNESSES` | leave unset (`auto`, the default), or a list that includes `codex` | With `auto`, the managed Codex hooks are always written (`off` removes them), and each person's other runtimes are set up as detected. A list must include `codex` for its hooks to be installed. |
 
