@@ -281,13 +281,20 @@ func removeCodexTable(path string, d codexDocument) Result {
 	return Result{Runtime: RuntimeCodex, Path: path, State: StateRemoved}
 }
 
+// removeCodex takes Beacon's table out of requirements.toml. It runs on every system install that
+// does not pin Codex, so a file Beacon cannot have written is left unread and reported absent: a
+// link (Beacon never writes through one) and a file without Beacon's marker, however it is written.
+// Only a marked file Beacon cannot take its table out of safely is a failure.
 func removeCodex(p Paths) Result {
 	path := p.CodexRequirements
+	if isSymlink(path) {
+		return Result{Runtime: RuntimeCodex, Path: path, State: StateAbsent}
+	}
 	text, exists, err := systemfile.Read(path)
 	if err != nil {
 		return failed(RuntimeCodex, path, err)
 	}
-	if !exists {
+	if !exists || !strings.Contains(text, codexMarker) {
 		return Result{Runtime: RuntimeCodex, Path: path, State: StateAbsent}
 	}
 	d, err := inspectCodex(text)

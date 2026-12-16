@@ -188,8 +188,13 @@ func applyClaude(p Paths, s Settings) Result {
 	return Result{Runtime: RuntimeClaude, Path: path, State: StateWritten}
 }
 
+// removeClaude deletes Beacon's drop-in. A link at its path is not a file Beacon wrote, since it
+// never writes through one, so it is left alone and reported absent.
 func removeClaude(p Paths) Result {
 	path := p.ClaudeDropIn()
+	if isSymlink(path) {
+		return Result{Runtime: RuntimeClaude, Path: path, State: StateAbsent}
+	}
 	_, exists, err := systemfile.Read(path)
 	if err != nil {
 		return failed(RuntimeClaude, path, err)

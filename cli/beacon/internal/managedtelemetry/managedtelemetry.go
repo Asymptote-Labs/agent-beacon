@@ -25,6 +25,7 @@
 package managedtelemetry
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 
@@ -156,6 +157,13 @@ func Apply(p Paths, s Settings) []Result {
 		codex = removeCodex(p)
 	}
 	return []Result{claude, codex}
+}
+
+// isSymlink reports whether path is a symbolic link. Beacon never writes through one, so a link
+// holds nothing Beacon wrote.
+func isSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
 // Written names the runtimes whose administrator files hold settings Beacon wrote, whatever they

@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -67,7 +68,11 @@ func reconcileManagedTelemetry(out, errOut io.Writer) {
 		fmt.Fprintf(errOut, "Warning: could not read the endpoint config to update the runtimes' administrator telemetry settings: %v\n", err)
 		return
 	}
-	reportManagedTelemetry(out, errOut, lifecycle.ReconcileManagedTelemetry(cfg))
+	var pinned []string
+	if cfg.RuntimeTelemetryMode() == endpointconfig.RuntimeTelemetryManaged {
+		pinned = managedTelemetryRuntimes(cfg)
+	}
+	reportManagedTelemetry(out, errOut, lifecycle.ReconcileManagedTelemetry(cfg), pinned)
 }
 
 // pinnedBySystemMessage tells a user-mode endpoint which runtimes send to the system collector.
@@ -117,9 +122,10 @@ func runtimeDisplayName(runtime string) string {
 }
 
 // reportManagedTelemetry prints what an install or repair did to the runtimes' administrator
-// settings. A conflict or failure goes to errOut: the install succeeded, but that runtime's
-// telemetry is left to settings Beacon did not write.
-func reportManagedTelemetry(out, errOut io.Writer, results []managedtelemetry.Result) {
+// settings; pinned names the runtimes it set out to pin, the rest it took Beacon's settings out of.
+// A conflict or failure goes to errOut: the install succeeded, but that runtime's telemetry is left
+// to settings Beacon did not write.
+func reportManagedTelemetry(out, errOut io.Writer, results []managedtelemetry.Result, pinned []string) {
 	for _, r := range results {
 		name := runtimeDisplayName(r.Runtime)
 		switch r.State {
@@ -132,7 +138,11 @@ func reportManagedTelemetry(out, errOut io.Writer, results []managedtelemetry.Re
 			fmt.Fprintf(errOut, "Warning: %s telemetry is not pinned to this collector: an administrator's own settings already set it (%s), and Beacon leaves them alone. Point them at this collector, or send to another backend with --otlp-forward-endpoint.%s\n",
 				name, strings.Join(r.Conflicts, "; "), detailSuffix(r.Detail))
 		case managedtelemetry.StateFailed:
-			fmt.Fprintf(errOut, "Warning: could not pin %s telemetry in %s: %s\n", name, r.Path, r.Detail)
+			if slices.Contains(pinned, r.Runtime) {
+				fmt.Fprintf(errOut, "Warning: could not pin %s telemetry in %s: %s\n", name, r.Path, r.Detail)
+			} else {
+				fmt.Fprintf(errOut, "Warning: could not remove Beacon's %s telemetry settings from %s: %s\n", name, r.Path, r.Detail)
+			}
 		}
 	}
 }

@@ -52,6 +52,25 @@ func TestManagedTelemetryRuntimesFollowTheUserHooksSelection(t *testing.T) {
 	}
 }
 
+// A failure while taking Beacon's settings out of a runtime it does not pin is reported as a removal,
+// never as pinning an administrator did not ask for.
+func TestReportManagedTelemetryNamesWhatFailed(t *testing.T) {
+	failed := []managedtelemetry.Result{{Runtime: "codex", Path: "/etc/codex/requirements.toml", State: managedtelemetry.StateFailed, Detail: "boom"}}
+	for _, tc := range []struct {
+		pinned []string
+		want   string
+	}{
+		{pinned: []string{"claude", "codex"}, want: "could not pin Codex telemetry"},
+		{pinned: nil, want: "could not remove Beacon's Codex telemetry settings"},
+	} {
+		var out, errOut strings.Builder
+		reportManagedTelemetry(&out, &errOut, failed, tc.pinned)
+		if !strings.Contains(errOut.String(), tc.want) {
+			t.Fatalf("pinned %v: warning = %q, want %q", tc.pinned, errOut.String(), tc.want)
+		}
+	}
+}
+
 func TestManagedTelemetryCheck(t *testing.T) {
 	result := func(rt string, state managedtelemetry.State, conflicts ...string) managedtelemetry.Result {
 		return managedtelemetry.Result{Runtime: rt, Path: "/etc/" + rt, State: state, Conflicts: conflicts}

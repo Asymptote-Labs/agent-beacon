@@ -391,6 +391,59 @@ func TestApplyPinsOnlyTheSelectedRuntimes(t *testing.T) {
 	}
 }
 
+// Every system install that does not pin telemetry runs the removal, so a file Beacon cannot have
+// written must read as absent and stay untouched: a link, or a file without Beacon's marker that
+// Beacon could not parse. Only a marked file it cannot take its table out of is a failure.
+func TestRemoveLeavesFilesBeaconCannotHaveWritten(t *testing.T) {
+	link := func(t *testing.T, path, content string) string {
+		t.Helper()
+		target := filepath.Join(t.TempDir(), "managed-by-config-management")
+		write(t, target, content)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		return target
+	}
+	t.Run("requirements.toml is a link", func(t *testing.T) {
+		p := testPaths(t)
+		target := link(t, p.CodexRequirements, "[otel]\nenvironment = \"prod\"\n")
+		if r := byRuntime(Remove(p), RuntimeCodex); r.State != StateAbsent {
+			t.Fatalf("remove = %+v, want absent", r)
+		}
+		if got := read(t, target); got != "[otel]\nenvironment = \"prod\"\n" {
+			t.Fatalf("link target changed: %q", got)
+		}
+	})
+	t.Run("requirements.toml does not parse and is not Beacon's", func(t *testing.T) {
+		p := testPaths(t)
+		write(t, p.CodexRequirements, "allowed = [\n")
+		if r := byRuntime(Remove(p), RuntimeCodex); r.State != StateAbsent || read(t, p.CodexRequirements) != "allowed = [\n" {
+			t.Fatalf("remove = %+v, want absent and the file untouched", r)
+		}
+	})
+	t.Run("requirements.toml with Beacon's table no longer parses", func(t *testing.T) {
+		p := testPaths(t)
+		Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint})
+		write(t, p.CodexRequirements, read(t, p.CodexRequirements)+"allowed = [\n")
+		if r := byRuntime(Remove(p), RuntimeCodex); r.State != StateFailed {
+			t.Fatalf("remove = %+v, want failed: Beacon's table is there and cannot be taken out safely", r)
+		}
+	})
+	t.Run("Claude Code drop-in path is a link", func(t *testing.T) {
+		p := testPaths(t)
+		link(t, p.ClaudeDropIn(), `{"env":{}}`)
+		if r := byRuntime(Remove(p), RuntimeClaude); r.State != StateAbsent {
+			t.Fatalf("remove = %+v, want absent", r)
+		}
+		if !isSymlink(p.ClaudeDropIn()) {
+			t.Fatal("the link was removed")
+		}
+	})
+}
+
 func TestCodexLeavesAnUnparsableFileAlone(t *testing.T) {
 	p := testPaths(t)
 	write(t, p.CodexRequirements, "allowed = [\n")
