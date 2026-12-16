@@ -33,6 +33,10 @@ type capabilities struct {
 	// PrivacyStringLimit gives splunk_hec pipelines of its own whose beacon_privacy takes
 	// string_limit; see PrivacyStringLimitExtension.
 	PrivacyStringLimit bool
+	// OTLPGRPCExporter and OTLPHTTPExporter render the OTLP forward's exporter under its current
+	// type name, otlp_grpc or otlp_http, for a collector that lists it; see otlpForwardExporters.
+	OTLPGRPCExporter bool
+	OTLPHTTPExporter bool
 }
 
 // ExcerptPlanExtension is the marker a collector lists in `beacon-otelcol components` when its
@@ -63,6 +67,8 @@ func capabilitiesOf(listing componentListing) capabilities {
 		ExcerptPlan:        listing.has("extension", ExcerptPlanExtension),
 		CommandOutputPlan:  listing.has("extension", CommandOutputPlanExtension),
 		PrivacyStringLimit: listing.has("extension", PrivacyStringLimitExtension),
+		OTLPGRPCExporter:   listing.has("exporter", otlpForwardExporters[endpointconfig.OTLPForwardProtocolGRPC].current),
+		OTLPHTTPExporter:   listing.has("exporter", otlpForwardExporters[endpointconfig.OTLPForwardProtocolHTTP].current),
 	}
 }
 
