@@ -1,0 +1,230 @@
+package managedtelemetry
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudeotel"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/systemfile"
+)
+
+// claudeEnv is the env Beacon's drop-in sets.
+func claudeEnv(s Settings) map[string]string {
+	env := claudeotel.PinnedEnv(s.Endpoint)
+	if s.CaptureModelContext {
+		env["OTEL_LOG_RAW_API_BODIES"] = "1"
+		env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] = claudeotel.ModelContextContentLimit
+	}
+	return env
+}
+
+// renderClaude is the drop-in for s. encoding/json sorts map keys, so the same settings always
+// render the same bytes and a re-install is a no-op.
+func renderClaude(s Settings) string {
+	data, _ := json.MarshalIndent(struct {
+		Env map[string]string `json:"env"`
+	}{claudeEnv(s)}, "", "  ")
+	return string(data) + "\n"
+}
+
+// envSource is one administrator source of Claude Code settings other than Beacon's drop-in.
+type envSource struct {
+	path string
+	env  map[string]any
+	// mdm is whether the source ranks above the managed settings files Beacon's drop-in is read
+	// with: there the telemetry unit (telemetryUnit) moves as a whole.
+	mdm bool
+	// headersHelper is whether the source sets otelHeadersHelper, which claims the telemetry unit.
+	headersHelper bool
+}
+
+// telemetryUnit reports whether key is one of the variables Claude Code takes from a single
+// administrator source as a unit: the highest source that sets any of them supplies all of them,
+// so a source above Beacon's that sets one of them replaces every telemetry setting Beacon wrote.
+func telemetryUnit(key string) bool {
+	return strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_") || strings.HasPrefix(key, "OTEL_LOG_") ||
+		key == "OTEL_LOGS_EXPORTER" || key == "ENABLE_BETA_TRACING_DETAILED" || key == "BETA_TRACING_ENDPOINT"
+}
+
+// plutilExtract runs `plutil -extract <key> <format> -o - <plist>`. ok is false when the plist has
+// no such key. A variable so tests on any platform can stand in for it.
+var plutilExtract = func(plist, key, format string) (out []byte, ok bool, err error) {
+	out, err = exec.Command("plutil", "-extract", key, format, "-o", "-", plist).Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		// plutil exits 1 for a key the plist does not have, which is the common case.
+		return nil, false, nil
+	}
+	return out, err == nil, err
+}
+
+// claudeSources reads the administrator sources whose env merges with Beacon's drop-in:
+// managed-settings.json and every other drop-in, which Claude Code reads with it, and on macOS the
+// managed preferences an MDM profile delivers, whose env ranks above it.
+func claudeSources(p Paths) ([]envSource, error) {
+	var sources []envSource
+	read := func(path string) error {
+		// An administrator's file is read wherever a link leads, as Claude Code reads it. Only
+		// Beacon's own drop-in is never written through one (systemfile).
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var doc struct {
+			Env           map[string]any `json:"env"`
+			HeadersHelper any            `json:"otelHeadersHelper"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			return fmt.Errorf("%s is not valid JSON, so Claude Code refuses to start until it is fixed (%v)", path, err)
+		}
+		sources = append(sources, envSource{path: path, env: doc.Env, headersHelper: doc.HeadersHelper != nil})
+		return nil
+	}
+	if err := read(filepath.Join(p.ClaudeDir, "managed-settings.json")); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(p.ClaudeDir, "managed-settings.d")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		// Claude Code reads every *.json file there but hidden ones.
+		if name == ClaudeDropInName || entry.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if err := read(filepath.Join(dir, name)); err != nil {
+			return nil, err
+		}
+	}
+	if p.ClaudeManagedPrefs != "" {
+		if _, err := os.Stat(p.ClaudeManagedPrefs); err == nil {
+			src := envSource{path: p.ClaudeManagedPrefs, mdm: true}
+			out, ok, err := plutilExtract(p.ClaudeManagedPrefs, "env", "json")
+			if err != nil {
+				return nil, fmt.Errorf("read the env of %s: %w", p.ClaudeManagedPrefs, err)
+			}
+			if ok {
+				if err := json.Unmarshal(out, &src.env); err != nil {
+					return nil, fmt.Errorf("read the env of %s: %w", p.ClaudeManagedPrefs, err)
+				}
+			}
+			if _, src.headersHelper, err = plutilExtract(p.ClaudeManagedPrefs, "otelHeadersHelper", "raw"); err != nil {
+				return nil, fmt.Errorf("read %s: %w", p.ClaudeManagedPrefs, err)
+			}
+			sources = append(sources, src)
+		}
+	}
+	return sources, nil
+}
+
+// claudeConflicts names each administrator setting that would decide Claude Code's telemetry instead
+// of Beacon's drop-in: a variable the drop-in sets, set to something else; in a source ranked above
+// the managed settings files, any telemetry-unit variable the drop-in does not set as well, since
+// that source then supplies the whole unit; and an otelHeadersHelper anywhere, which claims it too.
+func claudeConflicts(sources []envSource, want map[string]string) []string {
+	var conflicts []string
+	for _, src := range sources {
+		if src.headersHelper {
+			conflicts = append(conflicts, src.path+": otelHeadersHelper")
+		}
+		keys := make([]string, 0, len(src.env))
+		for key := range src.env {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			wanted, set := want[key]
+			switch {
+			case set && fmt.Sprint(src.env[key]) != wanted:
+				conflicts = append(conflicts, src.path+": "+key)
+			case !set && src.mdm && telemetryUnit(key):
+				conflicts = append(conflicts, src.path+": "+key)
+			}
+		}
+	}
+	return conflicts
+}
+
+func applyClaude(p Paths, s Settings) Result {
+	path := p.ClaudeDropIn()
+	sources, err := claudeSources(p)
+	if err != nil {
+		return failed(RuntimeClaude, path, err)
+	}
+	current, exists, err := systemfile.Read(path)
+	if err != nil {
+		return failed(RuntimeClaude, path, err)
+	}
+	if conflicts := claudeConflicts(sources, claudeEnv(s)); len(conflicts) > 0 {
+		res := Result{Runtime: RuntimeClaude, Path: path, State: StateConflict, Conflicts: conflicts}
+		// The administrator's settings decide; a drop-in Beacon wrote before they existed would
+		// override the ones in managed-settings.json, which Claude Code merges first.
+		if exists {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return failed(RuntimeClaude, path, err)
+			}
+			res.Detail = "removed Beacon's earlier drop-in"
+		}
+		return res
+	}
+	want := renderClaude(s)
+	if exists && current == want {
+		return Result{Runtime: RuntimeClaude, Path: path, State: StateUnchanged}
+	}
+	if err := systemfile.Write(path, want); err != nil {
+		return failed(RuntimeClaude, path, err)
+	}
+	return Result{Runtime: RuntimeClaude, Path: path, State: StateWritten}
+}
+
+// removeClaude deletes Beacon's drop-in. A link at its path is not a file Beacon wrote, since it
+// never writes through one, so it is left alone and reported absent.
+func removeClaude(p Paths) Result {
+	path := p.ClaudeDropIn()
+	if isSymlink(path) {
+		return Result{Runtime: RuntimeClaude, Path: path, State: StateAbsent}
+	}
+	_, exists, err := systemfile.Read(path)
+	if err != nil {
+		return failed(RuntimeClaude, path, err)
+	}
+	if !exists {
+		return Result{Runtime: RuntimeClaude, Path: path, State: StateAbsent}
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return failed(RuntimeClaude, path, err)
+	}
+	return Result{Runtime: RuntimeClaude, Path: path, State: StateRemoved}
+}
+
+func claudeStatus(p Paths, s Settings) Result {
+	path := p.ClaudeDropIn()
+	sources, err := claudeSources(p)
+	if err != nil {
+		return failed(RuntimeClaude, path, err)
+	}
+	if conflicts := claudeConflicts(sources, claudeEnv(s)); len(conflicts) > 0 {
+		return Result{Runtime: RuntimeClaude, Path: path, State: StateConflict, Conflicts: conflicts}
+	}
+	current, exists, err := systemfile.Read(path)
+	switch {
+	case err != nil:
+		return failed(RuntimeClaude, path, err)
+	case !exists:
+		return Result{Runtime: RuntimeClaude, Path: path, State: StateAbsent}
+	case current == renderClaude(s):
+		return Result{Runtime: RuntimeClaude, Path: path, State: StateCurrent}
+	}
+	return Result{Runtime: RuntimeClaude, Path: path, State: StateStale}
+}

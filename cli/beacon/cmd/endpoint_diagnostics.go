@@ -207,6 +207,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if status.Netd != nil {
 		checks = append(checks, netdCheck(*status.Netd))
 	}
+	if check, ok := managedTelemetryCheck(status.ManagedTelemetry); ok {
+		checks = append(checks, check)
+	}
 	if check, ok := policyProviderCheck(os.Getenv); ok {
 		checks = append(checks, check)
 	}

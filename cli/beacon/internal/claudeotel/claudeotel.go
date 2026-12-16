@@ -50,6 +50,33 @@ func OTLPEnv(endpoint string, caller map[string]string) map[string]string {
 	return env
 }
 
+// PinnedEnv returns the variables for an administrator's layer of Claude Code's settings (its
+// managed settings), which a person's own settings and shell cannot override. OTLPEnv cancels only
+// the routing variables the caller sets; an administrator's layer applies to people whose settings
+// it cannot see, so this cancels every one of them, set or not. Claude Code and the OpenTelemetry
+// SDK treat an empty value as unset, and a per-signal value set in managed settings is never
+// replaced by a person's, so no signal can be sent past the collector and no other backend's
+// credentials reach it.
+func PinnedEnv(endpoint string) map[string]string {
+	everything := map[string]string{"OTEL_EXPORTER_OTLP_HEADERS": "set"}
+	for _, signal := range signals {
+		everything["OTEL_EXPORTER_OTLP_"+signal+"_PROTOCOL"] = "set"
+		everything["OTEL_EXPORTER_OTLP_"+signal+"_HEADERS"] = "set"
+	}
+	for _, key := range RedirectKeys() {
+		everything[key] = "set"
+	}
+	return OTLPEnv(endpoint, everything)
+}
+
+// ModelContextContentLimit is the inline content limit Beacon sets for Claude Code with
+// --claude-capture-model-context. A request body lists the conversation and system prompt before
+// the tools array, and Claude Code puts MCP tools after its built-in ones, so at its default limit
+// the MCP tools are the first thing cut. In a one-prompt session they already start about 72 KB in;
+// the first request of a session is the one that matters, since the collector lists each tool once
+// per session.
+const ModelContextContentLimit = "262144"
+
 // RedirectKeys are the variables that send a Claude Code signal somewhere other than
 // OTEL_EXPORTER_OTLP_ENDPOINT.
 func RedirectKeys() []string {

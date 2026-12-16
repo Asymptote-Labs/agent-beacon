@@ -157,6 +157,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 	sessionSync, _ := sessionSyncOption()
 	dashboardSwitch, _ := dashboardSwitchOption()
 	codexHooks, _ := codexHooksOption()
+	runtimeTelemetry, _ := runtimeTelemetryOption()
 	userHooks, _ := userHooksOption()
 	return lifecycle.InstallOptions{
 		UserMode:                  endpointUserMode(),
@@ -179,6 +180,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		LogReaders:                endpointOpts.logReaders,
 		Dashboard:                 dashboardSwitch,
 		CodexHooks:                codexHooks,
+		RuntimeTelemetry:          runtimeTelemetry,
 		UserHooks:                 userHooks,
 	}
 }
@@ -257,6 +259,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if _, err := codexHooksOption(); err != nil {
 		return err
 	}
+	if _, err := runtimeTelemetryOption(); err != nil {
+		return err
+	}
 	if _, err := userHooksOption(); err != nil {
 		return err
 	}
@@ -327,6 +332,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
 	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
+	reconcileManagedTelemetry(details, cmd.ErrOrStderr())
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installEndpointHooks(details, cmd.ErrOrStderr(), selection)
@@ -512,6 +518,9 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 		fmt.Fprintf(w, "Runtime log access: %s\n", status.LogAccess)
 	}
 	fmt.Fprintln(w, dashboardStatusLine(status))
+	if line := managedTelemetryStatusLine(status.ManagedTelemetry); line != "" {
+		fmt.Fprintln(w, line)
+	}
 	switch {
 	case status.LastEvent != "":
 		fmt.Fprintln(w, "Last event: "+lastEventSummary(status, time.Now()))
@@ -760,6 +769,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	if _, err := codexHooksOption(); err != nil {
 		return err
 	}
+	if _, err := runtimeTelemetryOption(); err != nil {
+		return err
+	}
 	if _, err := userHooksOption(); err != nil {
 		return err
 	}
@@ -783,6 +795,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
 	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
+	reconcileManagedTelemetry(os.Stdout, cmd.ErrOrStderr())
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installEndpointHooks(os.Stdout, cmd.ErrOrStderr(), selection)

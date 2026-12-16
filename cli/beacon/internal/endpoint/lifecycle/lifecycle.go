@@ -435,6 +435,10 @@ type InstallOptions struct {
 	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
 	// keeps the recorded setting.
 	CodexHooks string
+	// RuntimeTelemetry is where a system install points Claude Code's and Codex's telemetry, "user"
+	// or "managed" (see endpointconfig.Config.RuntimeTelemetry); empty keeps the recorded setting.
+	// The command applies it once the install succeeded (ReconcileManagedTelemetry).
+	RuntimeTelemetry string
 	// UserHooks is which runtimes a system install sets up in each person's own config ("auto",
 	// "all", "off" or a list; see endpointconfig.Config.UserHooks); empty keeps the recorded setting.
 	UserHooks string
@@ -544,6 +548,9 @@ type Status struct {
 	// case the dashboard refuses to start and Dashboard reads disabled.
 	Dashboard      string `json:"dashboard"`
 	DashboardError string `json:"dashboard_error,omitempty"`
+	// ManagedTelemetry is what Claude Code's and Codex's administrator settings hold of a system
+	// endpoint's; nil in user mode.
+	ManagedTelemetry *ManagedTelemetryStatus `json:"managed_telemetry,omitempty"`
 }
 
 type DestinationStatus struct {
@@ -1067,6 +1074,10 @@ var removeManagedCodexHooks = func() error {
 	return err
 }
 
+// removeManagedTelemetryFn removes Claude Code's and Codex's administrator settings. Tests point
+// managedtelemetry's paths away (ReplaceDefaultPathsForTests) rather than replace it.
+var removeManagedTelemetryFn = removeManagedTelemetry
+
 func Uninstall(opts UninstallOptions) error {
 	cfg := loadOrDefault(opts.UserMode, opts.LogPath)
 	// Refuse a system uninstall we cannot carry out, instead of half-doing it and reporting
@@ -1135,6 +1146,9 @@ func Uninstall(opts UninstallOptions) error {
 	// follows it writes them again.)
 	if !cfg.UserMode && !opts.KeepManagedIngest {
 		fail("remove the managed Codex hooks", removeManagedCodexHooks())
+		// The administrator settings pin every account's Claude Code and Codex to this collector,
+		// so they go with it on the same terms as the managed hooks.
+		fail("remove the managed runtime telemetry settings", removeManagedTelemetryFn())
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
 	if !opts.KeepConfig {
@@ -1407,6 +1421,7 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		LogAccess:          logAccessOf(effectiveCfg),
 		Dashboard:          dashboardMode,
 		DashboardError:     dashboardErr,
+		ManagedTelemetry:   managedTelemetryStatusFor(effectiveCfg),
 	}
 }
 
@@ -1547,6 +1562,11 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		if mode, err := endpointconfig.ParseCodexHooksMode(existing.CodexHooks); err == nil {
 			cfg.CodexHooks = mode
 		}
+		// And whether each runtime's telemetry is pinned in its administrator settings: an upgrade
+		// must not pin what an administrator chose to leave to each person.
+		if mode, err := endpointconfig.ParseRuntimeTelemetryMode(existing.RuntimeTelemetry); err == nil {
+			cfg.RuntimeTelemetry = mode
+		}
 		// And which runtimes each person gets: an upgrade must not turn back on what an
 		// administrator switched off, or widen a list they narrowed.
 		if selection, err := endpointconfig.ParseUserHooks(existing.UserHooks); err == nil {
@@ -1576,6 +1596,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.CodexHooks != "" {
 		cfg.CodexHooks = opts.CodexHooks
+	}
+	if opts.RuntimeTelemetry != "" {
+		cfg.RuntimeTelemetry = opts.RuntimeTelemetry
 	}
 	if opts.UserHooks != "" {
 		cfg.UserHooks = opts.UserHooks
