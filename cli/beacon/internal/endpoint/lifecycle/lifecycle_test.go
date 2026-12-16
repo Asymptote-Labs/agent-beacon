@@ -166,7 +166,6 @@ func TestConfigureHarnessesRejectsRuntimesItCannotConfigure(t *testing.T) {
 	for name, want := range map[string][]string{
 		"unknown":   {"unsupported harness"},
 		"factory":   {"Factory Droid telemetry is MDM-managed", "54318"},
-		"copilot":   {"Copilot CLI telemetry is MDM-managed", "54318"},
 		"opencode":  {"endpoint hooks install --harness opencode"},
 		"cline":     {"endpoint hooks install --harness cline"},
 		"qwen":      {"endpoint hooks install --harness qwen"},
@@ -194,6 +193,8 @@ func TestConfigureHarnessesPointsEachRuntimeAtItsOTLPPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VSCodeUserSettingsPath returned error: %v", err)
 	}
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("COPILOT_HOME", "")
 	for _, tc := range []struct {
 		harness, path string
 		want          []string
@@ -201,6 +202,7 @@ func TestConfigureHarnessesPointsEachRuntimeAtItsOTLPPort(t *testing.T) {
 		{"claude", filepath.Join(home, ".claude", "settings.json"), []string{`"CLAUDE_CODE_ENABLE_TELEMETRY": "1"`, `"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:54317"`}},
 		{"gemini", filepath.Join(home, ".gemini", "settings.json"), []string{`"otlpEndpoint": "http://127.0.0.1:54317"`, `"logPrompts": true`}},
 		{"vscode", vscodeSettings, []string{`"github.copilot.chat.otel.otlpEndpoint": "http://127.0.0.1:54318"`, `"github.copilot.chat.otel.captureContent": false`}},
+		{"copilot", filepath.Join(home, ".profile"), []string{`export COPILOT_OTEL_ENABLED=true`, `export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:54318"`, `export OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY`}},
 	} {
 		cfg := endpointconfig.Config{UserMode: true, Harnesses: []string{tc.harness}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
 		paths, err := configureHarnesses(cfg)

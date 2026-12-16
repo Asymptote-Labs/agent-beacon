@@ -118,6 +118,7 @@ var endpointUserConfigApplyAutoCmd = &cobra.Command{
 var applyAutoOpts struct {
 	logPath             string
 	grpcPort            int
+	httpPort            int
 	captureModelContext bool
 	selection           string
 	onlyMissing         bool
@@ -139,11 +140,15 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	if applyAutoOpts.grpcPort <= 0 || applyAutoOpts.grpcPort > 65535 {
 		return fmt.Errorf("--grpc-port must be a TCP port, got %d", applyAutoOpts.grpcPort)
 	}
+	if applyAutoOpts.httpPort <= 0 || applyAutoOpts.httpPort > 65535 {
+		return fmt.Errorf("--http-port must be a TCP port, got %d", applyAutoOpts.httpPort)
+	}
 	if strings.TrimSpace(applyAutoOpts.logPath) == "" {
 		return fmt.Errorf("--log-path is required")
 	}
 	result := applyAutoUserConfig(cmd.ErrOrStderr(), applyAutoOpts.logPath, nativeConfigOptions{
 		GRPCPort:            applyAutoOpts.grpcPort,
+		HTTPPort:            applyAutoOpts.httpPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
 	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
@@ -265,7 +270,7 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 		}
 		for _, target := range chosen.OTLP {
 			switch target {
-			case "claude", "codex", "gemini":
+			case "claude", "codex", "gemini", "copilot":
 				native = append(native, target)
 			}
 		}
@@ -506,7 +511,8 @@ func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeC
 	}
 	args := []string{"endpoint", "user-config", "apply-auto",
 		"--log-path", logPath,
-		"--grpc-port", strconv.Itoa(opts.GRPCPort)}
+		"--grpc-port", strconv.Itoa(opts.GRPCPort),
+		"--http-port", strconv.Itoa(opts.effectiveHTTPPort())}
 	if opts.CaptureModelContext {
 		args = append(args, "--claude-capture-model-context")
 	}

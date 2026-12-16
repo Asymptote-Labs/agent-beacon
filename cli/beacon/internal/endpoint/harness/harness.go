@@ -523,11 +523,12 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	return path, userfile.WriteFile(path, []byte(updated), 0600)
 }
 
-// WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex or
-// ConfigureGemini writes for target ("claude", "codex" or "gemini"), which is not always the file
-// discovery reports: a Claude Code managed-settings.json, when one exists, is what discovery reads,
-// and writing the user's settings never changes it. A caller deciding whether a write is still
-// needed asks this, so a write that has been made counts as made. False for any other target.
+// WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex,
+// ConfigureGemini or ConfigureCopilotCLI writes for target ("claude", "codex", "gemini" or
+// "copilot"), which is not always the file discovery reports: a Claude Code managed-settings.json,
+// when one exists, is what discovery reads, and writing the user's settings never changes it. A
+// caller deciding whether a write is still needed asks this, so a write that has been made counts
+// as made. False for any other target.
 func WrittenTelemetryStatus(target string) (TelemetryStatus, bool) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -547,6 +548,16 @@ func WrittenTelemetryStatus(target string) (TelemetryStatus, bool) {
 		path, status = filepath.Join(dir, "config.toml"), codexStatus
 	case "gemini":
 		path, status = GeminiSettingsPath(home), geminiStatus
+	case "copilot":
+		profilePath := factoryProfilePath(home)
+		if !fileExists(profilePath) {
+			return TelemetryMissing, true
+		}
+		got, _ := copilotStatus(profilePath)
+		if got == TelemetryEnabled && !copilotSettingsCaptureContentEnabled() {
+			return TelemetryDisabled, true
+		}
+		return got, true
 	default:
 		return "", false
 	}

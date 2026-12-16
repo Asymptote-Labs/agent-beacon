@@ -1905,7 +1905,11 @@ func configureHarnesses(cfg endpointconfig.Config) ([]string, error) {
 		case "qwen", "qwen_code":
 			return paths, fmt.Errorf("Qwen Code telemetry is installed with `beacon endpoint hooks install --harness qwen`, not endpoint install")
 		case "copilot", "copilot_cli", "github_copilot":
-			return paths, fmt.Errorf("Copilot CLI telemetry is MDM-managed; set COPILOT_OTEL_ENABLED=true and OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:%d in the Copilot CLI launch environment instead of using --harness %s", cfg.Collector.HTTPPort, name)
+			path, err := harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: cfg.UserMode})
+			if err != nil {
+				return paths, err
+			}
+			paths = append(paths, path)
 		case "factory", "droid":
 			return paths, fmt.Errorf("Factory Droid telemetry is MDM-managed; set OTEL_TELEMETRY_ENDPOINT=http://127.0.0.1:%d in the Droid launch environment instead of using --harness %s", cfg.Collector.HTTPPort, name)
 		case "":
