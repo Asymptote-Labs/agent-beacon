@@ -18,13 +18,43 @@ type copilotOTelToolDef struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
+// knownCopilotHyphenMCPServers are MCP servers whose own names contain hyphens and are
+// registered under Copilot CLI's `<server>-<tool>` naming convention. Matching them whole
+// avoids splitting at a hyphen inside the server name (as SplitUnderscoreMCPToolName does
+// for VS Code's `github_mcp_se`).
+var knownCopilotHyphenMCPServers = []string{
+	"github-mcp-server",
+	"beacon-managed",
+}
+
 func splitCopilotMCPToolName(name string) (server, tool string, ok bool) {
-	if s, t, matched := asymptoteobserve.SplitMCPToolName(name); matched && s != "" {
+	if s, t, matched := asymptoteobserve.SplitMCPToolName(name); matched {
 		return s, t, true
 	}
-	// Copilot CLI built-in tools use snake_case without hyphens; MCP tools are formatted as <server>-<tool>.
-	if s, t, cut := strings.Cut(strings.TrimSpace(name), "-"); cut && s != "" && t != "" {
-		return s, t, true
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.HasSuffix(trimmed, "-") {
+		return "", "", false
+	}
+	// Copilot CLI built-in tools use snake_case without hyphens; MCP tools are formatted as
+	// `<server>-<tool>`. Match known multi-hyphen server prefixes whole first.
+	for _, known := range knownCopilotHyphenMCPServers {
+		if t, found := strings.CutPrefix(trimmed, known+"-"); found {
+			return known, t, t != ""
+		}
+	}
+	// A single hyphen separates server and tool unambiguously.
+	if strings.Count(trimmed, "-") == 1 {
+		s, t, _ := strings.Cut(trimmed, "-")
+		if s != "" && t != "" {
+			return s, t, true
+		}
+		return "", "", false
+	}
+	// Multiple hyphens with an unrecognized server name cannot be split reversibly without
+	// guessing a nonexistent server (e.g. `my-server-get_me` -> `my`). Still emit the tool
+	// listing with no server so descriptions remain observable and rules do not misattribute it.
+	if strings.Contains(trimmed, "-") {
+		return "", trimmed, true
 	}
 	return "", "", false
 }
@@ -105,6 +135,19 @@ func copilotSpanDerivedEvent(span ptrace.Span, base Event, action, category, mes
 	ev := NewEvent(action, category, "info", base.Harness.Name, Timestamp(span.StartTimestamp().AsTime()))
 	ev.Event.Fidelity = asymptoteobserve.FidelityObserved
 	ev.Message = message
+	ev.User = base.User
+	ev.Harness.Version = base.Harness.Version
+	ev.Origin = base.Origin
+	if base.Run != nil {
+		copied := *base.Run
+		ev.Run = &copied
+	}
+	ev.Repository = base.Repository
+	ev.Branch = base.Branch
+	if base.UserAgent != nil {
+		copied := *base.UserAgent
+		ev.UserAgent = &copied
+	}
 	ev.Model = base.Model
 	if base.Session != nil {
 		copied := *base.Session
