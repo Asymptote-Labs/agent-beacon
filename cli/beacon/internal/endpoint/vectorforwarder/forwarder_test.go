@@ -11,6 +11,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 )
 
 type fakeService struct {
@@ -100,10 +101,7 @@ func stubSeams(t *testing.T, svc *fakeService, validateFn func(bin, cfg string) 
 func writeSampleConfig(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := sysacl.WriteUserSecretFile(path, []byte(body)); err != nil {
 		t.Fatal(err)
 	}
 	return path

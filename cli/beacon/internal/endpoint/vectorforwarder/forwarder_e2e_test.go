@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 )
 
 // End-to-end verification against real Vector (0.56+):
@@ -96,10 +98,7 @@ batch.timeout_secs = 1
 `, dataDir, runtimeLog, server.URL)
 
 	srcConfig := filepath.Join(work, "tower-custom.toml")
-	if err := os.WriteFile(srcConfig, []byte(customTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(srcConfig, 0o600); err != nil {
+	if err := sysacl.WriteUserSecretFile(srcConfig, []byte(customTOML)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -130,10 +129,7 @@ batch.timeout_secs = 1
 
 	// 2. Broken custom config must be rejected by real Vector without clobbering the working copy.
 	brokenSrc := filepath.Join(work, "broken.toml")
-	if err := os.WriteFile(brokenSrc, []byte("[sinks.bad]\ntype = \"not_a_real_sink\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(brokenSrc, 0o600); err != nil {
+	if err := sysacl.WriteUserSecretFile(brokenSrc, []byte("[sinks.bad]\ntype = \"not_a_real_sink\"\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Preflight(InstallOptions{ConfigPath: brokenSrc, VectorBin: vectorBin}); err == nil {
