@@ -102,10 +102,14 @@ func (f *fakeMac) run(name string, args ...string) (string, error) {
 		return f.security(args)
 	case "scutil":
 		if slices.Equal(args, []string{"--proxy"}) {
+			// Each interface's dictionary under __SCOPED__ says the opposite of the configuration in
+			// effect, which is the top-level one.
 			if f.profile {
-				return "<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : " + PACURL() + "\n}\n", nil
+				return "<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : " + PACURL() +
+					"\n  __SCOPED__ : <dictionary> {\n    en0 : <dictionary> {\n      ProxyAutoConfigEnable : 0\n    }\n  }\n}\n", nil
 			}
-			return "<dictionary> {\n  HTTPEnable : 0\n}\n", nil
+			return "<dictionary> {\n  HTTPEnable : 0\n  __SCOPED__ : <dictionary> {\n    utun3 : <dictionary> {\n      ProxyAutoConfigEnable : 1\n      ProxyAutoConfigURLString : " + PACURL() +
+				"\n    }\n  }\n}\n", nil
 		}
 	}
 	if len(args) == 3 && args[0] == "init" {

@@ -101,6 +101,14 @@ func TestProxyEnableManaged(t *testing.T) {
 	if _, err := runProxyCmd(t, "", "enable", "--system", "--managed"); err == nil || !strings.Contains(err.Error(), "--yes") {
 		t.Fatalf("no terminal, no --yes: %v", err)
 	}
+	// A new kit whose profile has not arrived is staged and waits: the script's run succeeds.
+	enableNetd = func(netd.EnableOptions) (netd.EnableResult, error) {
+		return netd.EnableResult{}, netd.ErrKitAwaitsProfile
+	}
+	out, err = runProxyCmd(t, "", "enable", "--system", "--managed", "--yes")
+	if err != nil || !strings.Contains(out, "Staged the new MDM kit. This Mac does not trust") {
+		t.Fatalf("a kit waiting for its profile: %v\n%s", err, out)
+	}
 	stagedKitApps = func() ([]string, error) { return nil, errors.New("no MDM kit is staged") }
 	if _, err := runProxyCmd(t, "", "enable", "--system", "--managed", "--yes"); err == nil {
 		t.Fatal("enabled without a kit")
@@ -172,7 +180,7 @@ func TestNetdDoctorCheckManaged(t *testing.T) {
 		"netd_ca_untrusted":           func(s *netd.Status) { s.CATrusted = false },
 		"netd_proxy_settings_missing": func(s *netd.Status) { s.ProxyInEffect = false },
 		"netd_ca_expiring": func(s *netd.Status) {
-			s.State = &netd.State{Managed: true, CA: netd.CA{NotAfter: time.Now().Add(10 * 24 * time.Hour)}}
+			s.State = &netd.State{Managed: true, Apps: []string{"claude", "perplexity"}, CA: netd.CA{NotAfter: time.Now().Add(10 * 24 * time.Hour)}}
 		},
 	} {
 		st := healthy
@@ -180,6 +188,10 @@ func TestNetdDoctorCheckManaged(t *testing.T) {
 		c := netdCheck(st)
 		if c.Evidence != evidence || c.Status == diagnostics.StatusOK {
 			t.Errorf("%s: %+v", evidence, c)
+		}
+		// A new kit made as doctor says keeps the apps the fleet records, opt-in ones included.
+		if evidence == "netd_ca_expiring" && !strings.Contains(c.Action, "--apps claude,perplexity") {
+			t.Errorf("renewal advice %q drops the recorded apps", c.Action)
 		}
 		// The fix is the MDM's, never `enable`.
 		if strings.Contains(c.Action, "proxy enable") {

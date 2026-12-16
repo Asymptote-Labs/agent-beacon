@@ -244,13 +244,14 @@ func TestWriteKitNeverReplacesAFile(t *testing.T) {
 	if again, _ := os.ReadFile(filepath.Join(dir, KitKeyFile)); !bytes.Equal(again, k.KeyPEM) {
 		t.Fatal("the first kit's key was replaced")
 	}
-	// A directory that holds any one of the files is refused before anything is written.
+	// A directory that holds anything (a checkout, a synced folder) is refused before anything is
+	// written, since the kit holds the CA's key.
 	other := t.TempDir()
-	if err := os.WriteFile(filepath.Join(other, KitKeyFile), []byte("keep"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(other, "README.md"), []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := WriteKit(other, k); err == nil {
-		t.Fatal("wrote a kit beside another kit's key")
+		t.Fatal("wrote a kit into a directory that holds other files")
 	}
 	if entries, _ := os.ReadDir(other); len(entries) != 1 {
 		t.Fatalf("a refused kit left files: %v", entries)

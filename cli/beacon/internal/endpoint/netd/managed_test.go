@@ -2,6 +2,7 @@ package netd
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -171,6 +172,7 @@ func TestManagedEnableThatFailsPutsBackTheRunningKit(t *testing.T) {
 	}
 	second := newTestKit(t, "claude")
 	stageKit(t, second, second.Apps)
+	f.mac.profile = true
 	f.healthy = os.ErrDeadlineExceeded
 	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); err == nil {
 		t.Fatal("enabled a daemon that did not answer")
@@ -181,6 +183,10 @@ func TestManagedEnableThatFailsPutsBackTheRunningKit(t *testing.T) {
 	}
 	if state, _ := ReadState(); state.CA.SHA256 != first.SHA256 {
 		t.Fatalf("state names %s", state.CA.SHA256)
+	}
+	// Status asks macOS about the public copy, so it is the running CA's again.
+	if public, _ := os.ReadFile(filepath.Join(f.dir, managedCertFile)); !bytes.Equal(public, first.CertPEM()) {
+		t.Fatal("the public copy of the CA is the new kit's, not the running one's")
 	}
 	if _, err := os.Stat(caDir + ".previous"); err == nil {
 		t.Fatal("the set-aside CA was left behind")
@@ -227,6 +233,7 @@ func TestKitInEitherOrder(t *testing.T) {
 		}
 		second := newTestKit(t, "claude", "chatgpt")
 		stageKit(t, second, second.Apps)
+		f.mac.profile = true
 		r, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true})
 		if err != nil || !r.FromKit {
 			t.Fatalf("reconcile: %+v %v", r, err)
@@ -293,5 +300,118 @@ func TestManagedDisableLeavesTheProfileAlone(t *testing.T) {
 	}
 	if KitStaged() {
 		t.Fatal("the kit is still staged")
+	}
+}
+
+// A Mac running one kit that gets a newer kit's script before its profile keeps the running CA:
+// the earlier profile still sends the apps to beacon-netd, and leaves from a CA they do not trust
+// would break them. It switches once macOS trusts the new CA.
+func TestNewKitWaitsForItsProfile(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	f := newManagedFixture(t)
+	first := newTestKit(t, "claude")
+	stageKit(t, first, first.Apps)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); err != nil {
+		t.Fatal(err)
+	}
+	second := newTestKit(t, "claude", "chatgpt")
+	stageKit(t, second, second.Apps)
+	before := len(f.mac.calls)
+	running := func() string {
+		t.Helper()
+		_, _, caDir := paths(f.dir)
+		key, _ := os.ReadFile(filepath.Join(caDir, "ca.key"))
+		state, _ := ReadState()
+		switch {
+		case bytes.Equal(key, first.KeyPEM) && state.CA.SHA256 == first.SHA256:
+			return "first"
+		case bytes.Equal(key, second.KeyPEM) && state.CA.SHA256 == second.SHA256:
+			return "second"
+		}
+		return "mixed"
+	}
+
+	if _, err := Enable(EnableOptions{LogPath: f.log, Managed: true}); !errors.Is(err, ErrKitAwaitsProfile) {
+		t.Fatalf("enable before the profile: %v", err)
+	}
+	for _, c := range f.mac.calls[before:] {
+		if strings.Contains(c, "kickstart") || strings.Contains(c, "bootstrap") || strings.HasSuffix(strings.Fields(c)[0], "beacon-netd") {
+			t.Fatalf("a waiting kit touched the daemon: %s", c)
+		}
+	}
+	if r, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil || r.FromKit {
+		t.Fatalf("reconcile before the profile: %+v %v", r, err)
+	}
+	if switched, err := SwitchToStagedKit(f.log); err != nil || switched {
+		t.Fatalf("switch before the profile: %v %v", switched, err)
+	}
+	if got := running(); got != "first" || !KitStaged() {
+		t.Fatalf("running %s, staged %v", got, KitStaged())
+	}
+
+	f.mac.profile = true
+	if switched, err := SwitchToStagedKit(f.log); err != nil || !switched {
+		t.Fatalf("switch with the profile: %v %v", switched, err)
+	}
+	if got := running(); got != "second" {
+		t.Fatalf("running %s after the switch", got)
+	}
+	if state, _ := ReadState(); !slices.Equal(state.Apps, second.Apps) {
+		t.Fatalf("apps %v", state.Apps)
+	}
+	if switched, err := SwitchToStagedKit(f.log); err != nil || switched {
+		t.Fatalf("a second switch: %v %v", switched, err)
+	}
+	if got := changedTrustOrProxy(f); len(got) != 0 {
+		t.Fatalf("changed %v", got)
+	}
+}
+
+func TestSwitchToStagedKitLeavesOtherMacsAlone(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	f := newManagedFixture(t)
+	f.mac.profile = true
+	// No kit: nothing to do.
+	if switched, err := SwitchToStagedKit(f.log); err != nil || switched {
+		t.Fatalf("no kit: %v %v", switched, err)
+	}
+	// A kit on a Mac where beacon-netd is off: the job never turns it on.
+	k := newTestKit(t, "claude")
+	stageKit(t, k, k.Apps)
+	if switched, err := SwitchToStagedKit(f.log); err != nil || switched {
+		t.Fatalf("not enabled: %v %v", switched, err)
+	}
+	if _, err := ReadState(); !errors.Is(err, ErrNotEnabled) {
+		t.Fatalf("state: %v", err)
+	}
+	// A kit beside an enable of its own: left to the person who ran it.
+	f2 := newManagedFixture(t)
+	f2.mac.profile = true
+	f2.enable(t)
+	stageKit(t, k, k.Apps)
+	if switched, err := SwitchToStagedKit(f2.log); err != nil || switched {
+		t.Fatalf("unmanaged: %v %v", switched, err)
+	}
+}
+
+func TestPACInEffectReadsTheTopLevelOnly(t *testing.T) {
+	ours := "  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : " + PACURL() + "\n"
+	scoped := func(inner string) string {
+		return "  __SCOPED__ : <dictionary> {\n    en0 : <dictionary> {\n" + inner + "    }\n  }\n"
+	}
+	for name, tc := range map[string]struct {
+		out  string
+		want bool
+	}{
+		"ours":              {"<dictionary> {\n" + ours + "}\n", true},
+		"ours, scoped off":  {"<dictionary> {\n" + ours + scoped("      ProxyAutoConfigEnable : 0\n") + "}\n", true},
+		"off, scoped ours":  {"<dictionary> {\n  HTTPEnable : 0\n" + scoped("  "+strings.ReplaceAll(ours, "\n  ", "\n    ")) + "}\n", false},
+		"another PAC":       {"<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : http://wpad/proxy.pac\n}\n", false},
+		"ours, not enabled": {"<dictionary> {\n  ProxyAutoConfigEnable : 0\n  ProxyAutoConfigURLString : " + PACURL() + "\n}\n", false},
+		"exceptions list":   {"<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n  }\n" + ours + "}\n", true},
+	} {
+		if got := pacInEffect(tc.out); got != tc.want {
+			t.Errorf("%s: %v, want %v\n%s", name, got, tc.want, tc.out)
+		}
 	}
 }

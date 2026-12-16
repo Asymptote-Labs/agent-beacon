@@ -15,6 +15,13 @@ import (
 // status and doctor run without root and cannot read ca/, and ask macOS whether it trusts the CA.
 const managedCertFile = "managed-ca.pem"
 
+// ErrKitAwaitsProfile is what a managed enable returns, having changed nothing, when a new MDM kit
+// is staged on a Mac that runs an earlier one and macOS does not trust the new kit's CA yet. The
+// earlier kit's profile still points the apps at beacon-netd, so serving them leaves from a CA they
+// refuse would break the apps until the new profile arrives. The kit stays staged, and
+// SwitchToStagedKit, which the scheduled inventory job runs, moves beacon-netd onto it then.
+var ErrKitAwaitsProfile = errors.New("this Mac does not trust the new MDM kit's CA yet, so beacon-netd keeps running with its current one; it switches within 6 hours of your MDM installing the new kit's " + KitProfileFile)
+
 // enableManaged turns beacon-netd on with the MDM kit staged on this Mac (`enable --managed`). The
 // admin's deployment of the kit is the consent. It differs from Enable in what it leaves to the
 // MDM's configuration profile: it trusts no CA and changes no network service's proxy settings.
@@ -51,6 +58,11 @@ func enableManaged(opts EnableOptions) (EnableResult, error) {
 		return EnableResult{}, errors.New("beacon-netd's last disable did not finish; run `sudo beacon endpoint proxy disable --system` again, then run the kit's script again")
 	case enabled && !prior.Managed:
 		return EnableResult{}, errors.New("beacon-netd was turned on with `enable` on this Mac, with a CA of its own; run `sudo beacon endpoint proxy disable --system`, then run the kit's script again")
+	}
+	if enabled && !strings.EqualFold(kit.sha256, prior.CA.SHA256) {
+		if trusted, _ := caTrustedBySystem(filepath.Join(KitDir(), stagedCert)); !trusted {
+			return EnableResult{}, ErrKitAwaitsProfile
+		}
 	}
 	if !enabled {
 		if err := portFree(); err != nil {
@@ -120,7 +132,15 @@ func enableManaged(opts EnableOptions) (EnableResult, error) {
 	if !strings.EqualFold(ca.SHA256, kit.sha256) {
 		return fail(fmt.Errorf("beacon-netd loaded the CA %s, not the kit's %s", ca.SHA256, kit.sha256))
 	}
+	// The public copy names the CA status asks macOS about, so a failure puts back the running one's.
 	public := filepath.Join(dir, managedCertFile)
+	oldPublic, publicErr := os.ReadFile(public)
+	undo = append(undo, func() error {
+		if publicErr == nil {
+			return atomicfile.Write(public, oldPublic, 0o644)
+		}
+		return os.Remove(public)
+	})
 	if err := atomicfile.Write(public, kit.certPEM, 0o644); err != nil {
 		return fail(err)
 	}
@@ -185,20 +205,57 @@ func proxyInEffect() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("scutil --proxy: %v", err)
 	}
+	return pacInEffect(out), nil
+}
+
+// pacInEffect reads `scutil --proxy`: the configuration in effect is its top-level dictionary. The
+// per-interface dictionaries under __SCOPED__ print the same keys and are not read.
+func pacInEffect(out string) bool {
 	var enabled, ours bool
+	depth := 0
 	for _, line := range strings.Split(out, "\n") {
-		key, value, ok := strings.Cut(line, " : ")
-		if !ok {
+		line = strings.TrimSpace(line)
+		if line == "}" {
+			depth--
 			continue
 		}
-		switch strings.TrimSpace(key) {
-		case "ProxyAutoConfigEnable":
-			enabled = strings.TrimSpace(value) == "1"
-		case "ProxyAutoConfigURLString":
-			ours = strings.TrimSpace(value) == PACURL()
+		key, value, ok := strings.Cut(line, " : ")
+		if ok && depth == 1 {
+			switch key {
+			case "ProxyAutoConfigEnable":
+				enabled = value == "1"
+			case "ProxyAutoConfigURLString":
+				ours = value == PACURL()
+			}
+		}
+		if strings.HasSuffix(line, "{") {
+			depth++
 		}
 	}
-	return enabled && ours, nil
+	return enabled && ours
+}
+
+// SwitchToStagedKit moves a managed beacon-netd onto a newer MDM kit staged on this Mac once macOS
+// trusts its CA: the switch a managed enable left for later (ErrKitAwaitsProfile). The scheduled
+// inventory job runs it; where no kit is staged it costs a stat.
+func SwitchToStagedKit(logPath string) (bool, error) {
+	if goos != "darwin" || !KitStaged() {
+		return false, nil
+	}
+	state, err := ReadState()
+	if err != nil || !state.Managed || state.Disabling {
+		return false, nil
+	}
+	if kit, err := readStagedKit(); err != nil || strings.EqualFold(kit.sha256, state.CA.SHA256) {
+		return false, nil
+	}
+	if _, err := enableManaged(EnableOptions{LogPath: logPath}); err != nil {
+		if errors.Is(err, ErrKitAwaitsProfile) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // managedProblems names what a managed beacon-netd lacks that only the MDM's profile can give it.

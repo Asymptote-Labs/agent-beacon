@@ -359,6 +359,15 @@ func runNetdEnableManaged(cmd *cobra.Command) error {
 		}
 	}
 	result, err := enableNetd(netd.EnableOptions{LogPath: loadOrDefaultConfig().LogPath, Managed: true})
+	if errors.Is(err, netd.ErrKitAwaitsProfile) {
+		// Not a failure: the new kit is staged and the switch waits for its profile, so the MDM's
+		// script run succeeds.
+		if endpointOpts.jsonOutput {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"pending": true, "reason": err.Error()})
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Staged the new MDM kit. %s.\n", strings.ToUpper(err.Error()[:1])+err.Error()[1:])
+		return nil
+	}
 	if err != nil {
 		return err
 	}

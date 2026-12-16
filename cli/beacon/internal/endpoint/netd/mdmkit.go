@@ -378,10 +378,12 @@ func WriteKit(dir string, k Kit) ([]string, error) {
 		{KitCertFile, k.CertPEM(), 0o644},
 		{KitKeyFile, k.KeyPEM, 0o600},
 	}
-	for _, f := range files {
-		if _, err := os.Lstat(filepath.Join(dir, f.name)); err == nil {
-			return nil, fmt.Errorf("%s already exists; choose an empty directory, so no kit's key is overwritten", filepath.Join(dir, f.name))
-		}
+	// The kit holds the CA's private key, so it goes only in a directory of its own: never beside
+	// other files (a checkout, a synced folder), and never over another kit.
+	if entries, err := os.ReadDir(dir); err != nil {
+		return nil, err
+	} else if len(entries) > 0 {
+		return nil, fmt.Errorf("%s is not empty; name a new or empty directory for the kit, which holds the CA's private key", dir)
 	}
 	var written []string
 	for _, f := range files {

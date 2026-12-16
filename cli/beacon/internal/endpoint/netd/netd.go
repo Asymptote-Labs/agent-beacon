@@ -842,6 +842,10 @@ func reconcileKit(opts ReconcileOptions, state State, enabled bool) (ReconcileRe
 		}
 	}
 	if _, err := enableManaged(EnableOptions{LogPath: opts.LogPath}); err != nil {
+		if errors.Is(err, ErrKitAwaitsProfile) {
+			// The running kit stays; the scheduled inventory job switches once the new profile is in.
+			return ReconcileResult{Skipped: true}, nil
+		}
 		return ReconcileResult{}, fmt.Errorf("turning beacon-netd on from the MDM kit: %w", err)
 	}
 	st, _ := ReadState()
