@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestContextPreviewShowsOnlyRecentLocalWorkInThisRepository(t *testing.T) {
+func TestContextDraftShowsOnlyRecentLocalWorkInThisRepository(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
 	subdir := filepath.Join(repo, "src")
@@ -41,9 +41,9 @@ func TestContextPreviewShowsOnlyRecentLocalWorkInThisRepository(t *testing.T) {
 		if err := os.WriteFile(log, []byte(paths.Replace(fixture)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, err := runBeaconCLI(t, "context", "preview", "--project", subdir, "--log-path", log, "--since", "2026-12-15T09:00:00Z")
+		out, err := runBeaconCLI(t, "context", "draft", "--project", subdir, "--log-path", log, "--since", "2026-12-15T09:00:00Z")
 		if err != nil {
-			t.Fatalf("context preview: %v\n%s", err, out)
+			t.Fatalf("context draft: %v\n%s", err, out)
 		}
 		return out
 	}
