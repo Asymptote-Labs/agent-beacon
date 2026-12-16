@@ -1874,7 +1874,7 @@ func configureHarnesses(cfg endpointconfig.Config) ([]string, error) {
 			}
 			paths = append(paths, path)
 		case "vscode", "vs_code", "vscode_copilot":
-			path, err := harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint})
+			path, err := harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint, PreserveCaptureContent: true})
 			if err != nil {
 				return paths, err
 			}

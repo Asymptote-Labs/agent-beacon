@@ -201,23 +201,28 @@ func repairInstalledEndpointUserConfig() (endpointUserConfigRepairResult, error)
 func repairEndpointUserConfigFor(info consoleUserInfo, cfg endpointconfig.Config, targets userConfigTargets) (endpointUserConfigRepairResult, error) {
 	result := endpointUserConfigRepairResult{User: info.Username, HomeDir: info.HomeDir, RuntimeLogPath: cfg.LogPath}
 	if targets.auto {
-		auto, err := runAutoUserConfig(info, cfg.LogPath, nativeConfigOptions{GRPCPort: cfg.Collector.GRPCPort, CaptureModelContext: cfg.ClaudeCaptureModelContext}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
+		auto, err := runAutoUserConfig(info, cfg.LogPath, nativeConfigOptions{
+			GRPCPort:            cfg.Collector.GRPCPort,
+			HTTPPort:            cfg.Collector.HTTPPort,
+			CaptureModelContext: cfg.ClaudeCaptureModelContext,
+		}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
 		result.NativeConfigTargets, result.NativeConfigPaths, result.HookTargets = auto.NativeConfigTargets, auto.NativeConfigPaths, auto.HookTargets
 		return result, err
 	}
+	var errs []error
 	nativeTargets, nativePaths, err := repairNativeRuntimeConfigForUser(info, cfg, targets.native)
 	result.NativeConfigTargets, result.NativeConfigPaths = nativeTargets, nativePaths
 	if err != nil {
-		return result, err
+		errs = append(errs, err)
 	}
 	if len(targets.hooks) > 0 {
 		hookTargets, err := repairHookTargetsForUser(info, cfg.LogPath, targets.hooks)
 		result.HookTargets = hookTargets
 		if err != nil {
-			return result, err
+			errs = append(errs, err)
 		}
 	}
-	return result, nil
+	return result, errors.Join(errs...)
 }
 
 func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
@@ -246,7 +251,7 @@ func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
 		}
 		if endpointOK && endpointTarget.Kind == endpointTargetOTLP {
 			switch endpointTarget.Name {
-			case "claude", "codex", "gemini":
+			case "claude", "codex", "gemini", "vscode":
 				if !seenNative[endpointTarget.Name] {
 					targets.native = append(targets.native, endpointTarget.Name)
 					seenNative[endpointTarget.Name] = true
@@ -265,7 +270,15 @@ func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
 // child process on its command line, so it holds only plain values.
 type nativeConfigOptions struct {
 	GRPCPort            int
+	HTTPPort            int
 	CaptureModelContext bool
+}
+
+func (o nativeConfigOptions) effectiveHTTPPort() int {
+	if o.HTTPPort > 0 {
+		return o.HTTPPort
+	}
+	return endpointconfig.Default(false, "").Collector.HTTPPort
 }
 
 // nativeConfigResult is what apply-native reports back to the root-side repair.
@@ -308,7 +321,11 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 	if len(targets) == 0 {
 		return nil, nil, nil
 	}
-	opts := nativeConfigOptions{GRPCPort: cfg.Collector.GRPCPort, CaptureModelContext: cfg.ClaudeCaptureModelContext}
+	opts := nativeConfigOptions{
+		GRPCPort:            cfg.Collector.GRPCPort,
+		HTTPPort:            cfg.Collector.HTTPPort,
+		CaptureModelContext: cfg.ClaudeCaptureModelContext,
+	}
 	var result nativeConfigResult
 	var err error
 	if writeAsConsoleUser() {
@@ -325,13 +342,16 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 // runs it.
 func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
 	grpcEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.GRPCPort)
+	httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.effectiveHTTPPort())
 	seen := map[string]bool{}
 	result := nativeConfigResult{Targets: []string{}, Paths: []string{}}
+	var errs []error
 	for _, target := range targets {
 		target = strings.TrimSpace(target)
 		if seen[target] {
 			continue
 		}
+		seen[target] = true
 		var path string
 		var err error
 		switch target {
@@ -341,20 +361,23 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
 		case "gemini":
 			path, err = harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
+		case "vscode":
+			path, err = harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint, PreserveCaptureContent: true})
 		default:
 			continue
 		}
 		if err != nil {
-			return result, err
+			errs = append(errs, err)
+			continue
 		}
 		if err := collapseUserConfigBackups(path); err != nil {
-			return result, err
+			errs = append(errs, err)
+			continue
 		}
 		result.Targets = append(result.Targets, target)
 		result.Paths = append(result.Paths, path)
-		seen[target] = true
 	}
-	return result, nil
+	return result, errors.Join(errs...)
 }
 
 var endpointUserConfigApplyNativeCmd = &cobra.Command{
@@ -369,6 +392,7 @@ var endpointUserConfigApplyNativeCmd = &cobra.Command{
 var applyNativeOpts struct {
 	harnesses           string
 	grpcPort            int
+	httpPort            int
 	captureModelContext bool
 }
 
@@ -378,14 +402,18 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 	if applyNativeOpts.grpcPort <= 0 || applyNativeOpts.grpcPort > 65535 {
 		return fmt.Errorf("--grpc-port must be a TCP port, got %d", applyNativeOpts.grpcPort)
 	}
+	if applyNativeOpts.httpPort <= 0 || applyNativeOpts.httpPort > 65535 {
+		return fmt.Errorf("--http-port must be a TCP port, got %d", applyNativeOpts.httpPort)
+	}
 	result, err := applyNativeRuntimeConfig(splitCSV(applyNativeOpts.harnesses), nativeConfigOptions{
 		GRPCPort:            applyNativeOpts.grpcPort,
+		HTTPPort:            applyNativeOpts.httpPort,
 		CaptureModelContext: applyNativeOpts.captureModelContext,
 	})
-	if err != nil {
-		return err
+	if encodeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); encodeErr != nil && err == nil {
+		return encodeErr
 	}
-	return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	return err
 }
 
 func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
@@ -395,7 +423,8 @@ func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts n
 	}
 	args := []string{"endpoint", "user-config", "apply-native",
 		"--harness", strings.Join(targets, ","),
-		"--grpc-port", strconv.Itoa(opts.GRPCPort)}
+		"--grpc-port", strconv.Itoa(opts.GRPCPort),
+		"--http-port", strconv.Itoa(opts.effectiveHTTPPort())}
 	if opts.CaptureModelContext {
 		args = append(args, "--claude-capture-model-context")
 	}
@@ -405,12 +434,13 @@ func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts n
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
-		return nativeConfigResult{}, fmt.Errorf("configure runtimes for %s: %s: %w", info.Username, strings.TrimSpace(stderr.String()), err)
-	}
 	var result nativeConfigResult
-	if err := json.Unmarshal(out, &result); err != nil {
-		return nativeConfigResult{}, fmt.Errorf("configure runtimes for %s: read result: %w", info.Username, err)
+	unmarshalErr := json.Unmarshal(bytes.TrimSpace(out), &result)
+	if err != nil {
+		return result, fmt.Errorf("configure runtimes for %s: %s: %w", info.Username, strings.TrimSpace(stderr.String()), err)
+	}
+	if unmarshalErr != nil {
+		return nativeConfigResult{}, fmt.Errorf("configure runtimes for %s: read result: %w", info.Username, unmarshalErr)
 	}
 	return result, nil
 }

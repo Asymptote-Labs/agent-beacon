@@ -210,13 +210,114 @@ func TestRefreshUserRuntimesSkipsWithoutTheEndpointsSetting(t *testing.T) {
 func TestNativeConfigCurrentReadsTheWrittenFile(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
-	if nativeConfigCurrent("claude") {
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	if nativeConfigCurrent("claude", opts) {
 		t.Fatal("Claude Code counted as set up with no settings file")
 	}
-	if _, err := applyNativeRuntimeConfig([]string{"claude"}, nativeConfigOptions{GRPCPort: 4317}); err != nil {
+	if _, err := applyNativeRuntimeConfig([]string{"claude"}, opts); err != nil {
 		t.Fatal(err)
 	}
-	if !nativeConfigCurrent("claude") {
+	if !nativeConfigCurrent("claude", opts) {
 		t.Fatal("Claude Code not counted as set up after Beacon wrote its settings")
+	}
+	if nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code counted as set up with no settings file")
+	}
+	if _, err := applyNativeRuntimeConfig([]string{"vscode"}, opts); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code not counted as set up after Beacon wrote its settings")
+	}
+	// A user-mode endpoint running beside a system endpoint on another loopback port must not
+	// treat the other mode's local OTLP HTTP endpoint as stale and flip-flop settings.json.
+	if !nativeConfigCurrent("vscode", nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318}) {
+		t.Fatal("VS Code should remain current for another local loopback HTTP port")
+	}
+	// Non-local OTLP endpoints still count as non-current so refresh re-points them locally.
+	vscodePath, err := harness.VSCodeUserSettingsPath()
+	if err != nil {
+		t.Fatalf("VSCodeUserSettingsPath: %v", err)
+	}
+	if err := os.WriteFile(vscodePath, []byte(`{"github.copilot.chat.otel.enabled":true,"github.copilot.chat.otel.otlpEndpoint":"https://remote.example:4318"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code counted as current when pointing at a non-local endpoint")
+	}
+}
+
+func TestOnlyMissingRefreshClearsVSCodeOutfileWithoutLooping(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	vscodePath, err := harness.VSCodeUserSettingsPath()
+	if err != nil {
+		t.Fatalf("VSCodeUserSettingsPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(vscodePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := "{\n  \"github.copilot.chat.otel.exporterType\": \"file\",\n  \"github.copilot.chat.otel.outfile\": \"/tmp/copilot-otel.jsonl\"\n}\n"
+	if err := os.WriteFile(vscodePath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldDiscover := discoverUserHarnesses
+	t.Cleanup(func() { discoverUserHarnesses = oldDiscover })
+	discoverUserHarnesses = func() []harness.Harness {
+		return []harness.Harness{{Name: asymptoteobserve.HarnessVSCodeCopilot, DisplayName: "VS Code Copilot", Detected: true}}
+	}
+
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	run := userConfigRun{Selection: endpointconfig.UserHooksAuto, OnlyMissing: true}
+
+	first := applyAutoUserConfig(&bytes.Buffer{}, logPath, opts, run)
+	if len(first.Failures) > 0 {
+		t.Fatalf("first refresh failures = %v", first.Failures)
+	}
+	if !slices.Contains(first.NativeConfigTargets, "vscode") {
+		t.Fatalf("first refresh native targets = %v, want vscode", first.NativeConfigTargets)
+	}
+	if !nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code not counted as current after clearing outfile")
+	}
+	beforeStat, err := os.Stat(vscodePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeBackups, err := filepath.Glob(vscodePath + ".beacon*.bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := applyAutoUserConfig(&bytes.Buffer{}, logPath, opts, run)
+	if len(second.Failures) > 0 {
+		t.Fatalf("second refresh failures = %v", second.Failures)
+	}
+	if slices.Contains(second.NativeConfigTargets, "vscode") {
+		t.Fatalf("second refresh rewrote vscode: %+v", second)
+	}
+	if !slices.Contains(second.Unchanged, "vscode") {
+		t.Fatalf("second refresh unchanged = %v, want vscode", second.Unchanged)
+	}
+	afterStat, err := os.Stat(vscodePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterStat.ModTime().Equal(beforeStat.ModTime()) {
+		t.Fatalf("settings.json was rewritten on second --only-missing refresh")
+	}
+	afterBackups, err := filepath.Glob(vscodePath + ".beacon*.bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(afterBackups, beforeBackups) {
+		t.Fatalf("backups changed from %v to %v on second --only-missing refresh", beforeBackups, afterBackups)
 	}
 }

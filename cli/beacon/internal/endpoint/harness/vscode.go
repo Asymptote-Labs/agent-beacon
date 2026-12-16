@@ -14,9 +14,10 @@ import (
 )
 
 type VSCodeConfigOptions struct {
-	Endpoint       string
-	CaptureContent bool
-	WorkspacePath  string
+	Endpoint               string
+	CaptureContent         bool
+	PreserveCaptureContent bool
+	WorkspacePath          string
 }
 
 func DiscoverVSCode() Harness {
@@ -114,9 +115,11 @@ func ConfigureVSCode(opts VSCodeConfigOptions) (string, error) {
 	// settings.json is JSONC that people edit by hand. Each key is set in place so the rest of the
 	// file, comments included, stays exactly as it was.
 	text := ""
+	var existing map[string]any
 	if data, err := userfile.ReadFile(path); err == nil {
 		text = string(data)
-		if _, err := jsonc.Decode(text); err != nil {
+		existing, err = jsonc.Decode(text)
+		if err != nil {
 			return "", fmt.Errorf("VS Code settings JSON is invalid: %w", err)
 		}
 		if err := backup(path, data); err != nil {
@@ -129,13 +132,18 @@ func ConfigureVSCode(opts VSCodeConfigOptions) (string, error) {
 		{Key: "github.copilot.chat.otel.enabled", Value: true},
 		{Key: "github.copilot.chat.otel.exporterType", Value: "otlp-http"},
 		{Key: "github.copilot.chat.otel.otlpEndpoint", Value: opts.Endpoint},
-		{Key: "github.copilot.chat.otel.captureContent", Value: opts.CaptureContent},
-		{Key: "github.copilot.chat.otel.maxAttributeSizeChars", Value: 8192},
 	}
+	if _, hasCaptureContent := existing["github.copilot.chat.otel.captureContent"].(bool); !opts.PreserveCaptureContent || !hasCaptureContent {
+		beaconSettings = append(beaconSettings, jsonc.Field{Key: "github.copilot.chat.otel.captureContent", Value: opts.CaptureContent})
+	}
+	beaconSettings = append(beaconSettings, jsonc.Field{Key: "github.copilot.chat.otel.maxAttributeSizeChars", Value: 8192})
 	for _, f := range beaconSettings {
 		if text, err = jsonc.SetMember(text, nil, f.Key, f.Value); err != nil {
 			return "", fmt.Errorf("cannot update VS Code settings %s: %w", path, err)
 		}
+	}
+	if text, err = jsonc.RemoveMember(text, nil, "github.copilot.chat.otel.outfile", 0); err != nil {
+		return "", fmt.Errorf("cannot update VS Code settings %s: %w", path, err)
 	}
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err

@@ -118,6 +118,7 @@ var endpointUserConfigApplyAutoCmd = &cobra.Command{
 var applyAutoOpts struct {
 	logPath             string
 	grpcPort            int
+	httpPort            int
 	captureModelContext bool
 	selection           string
 	onlyMissing         bool
@@ -139,11 +140,15 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	if applyAutoOpts.grpcPort <= 0 || applyAutoOpts.grpcPort > 65535 {
 		return fmt.Errorf("--grpc-port must be a TCP port, got %d", applyAutoOpts.grpcPort)
 	}
+	if applyAutoOpts.httpPort <= 0 || applyAutoOpts.httpPort > 65535 {
+		return fmt.Errorf("--http-port must be a TCP port, got %d", applyAutoOpts.httpPort)
+	}
 	if strings.TrimSpace(applyAutoOpts.logPath) == "" {
 		return fmt.Errorf("--log-path is required")
 	}
 	result := applyAutoUserConfig(cmd.ErrOrStderr(), applyAutoOpts.logPath, nativeConfigOptions{
 		GRPCPort:            applyAutoOpts.grpcPort,
+		HTTPPort:            applyAutoOpts.httpPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
 	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
@@ -185,7 +190,7 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 	}
 
 	for _, target := range native {
-		if run.OnlyMissing && nativeConfigCurrent(target) {
+		if run.OnlyMissing && nativeConfigCurrent(target, opts) {
 			result.Unchanged = append(result.Unchanged, target)
 			continue
 		}
@@ -265,7 +270,7 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 		}
 		for _, target := range chosen.OTLP {
 			switch target {
-			case "claude", "codex", "gemini":
+			case "claude", "codex", "gemini", "vscode":
 				native = append(native, target)
 			}
 		}
@@ -282,10 +287,12 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 }
 
 // nativeConfigCurrent reports whether the file Beacon writes for target already sends its
-// telemetry to the local collector, so the refresh does not rewrite (and back up) it again. It
+// telemetry to a local collector, so the refresh does not rewrite (and back up) it again. It
 // reads that file rather than discovery's status, which for Claude Code comes from a managed
-// settings file when one exists and so would never change after a write.
-func nativeConfigCurrent(target string) bool {
+// settings file when one exists and so would never change after a write. Accepting any loopback
+// port (matching claude, codex, and gemini) prevents a user-mode endpoint running beside a system
+// endpoint on an alternate HTTP port from fighting over settings.json on each refresh.
+func nativeConfigCurrent(target string, _ nativeConfigOptions) bool {
 	status, ok := harness.WrittenTelemetryStatus(target)
 	return ok && status == harness.TelemetryEnabled
 }
@@ -506,7 +513,8 @@ func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeC
 	}
 	args := []string{"endpoint", "user-config", "apply-auto",
 		"--log-path", logPath,
-		"--grpc-port", strconv.Itoa(opts.GRPCPort)}
+		"--grpc-port", strconv.Itoa(opts.GRPCPort),
+		"--http-port", strconv.Itoa(opts.effectiveHTTPPort())}
 	if opts.CaptureModelContext {
 		args = append(args, "--claude-capture-model-context")
 	}
