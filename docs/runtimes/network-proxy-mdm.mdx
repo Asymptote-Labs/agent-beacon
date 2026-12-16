@@ -147,6 +147,8 @@ The certificate authority can sign only for the apps' hosts it was made for, so 
 
 The order of steps 2 and 3 does not matter. A Mac switches to the new certificate authority only once it trusts it, so the apps never meet a certificate authority they refuse. When the script runs before the new profile has arrived, it leaves the new kit on the Mac and prints `Staged the new MDM kit`, and the Mac switches a minute after the profile arrives.
 
+A Mac never goes back to an older kit. When the old script runs again on a Mac that has the new kit, for example on a Mac enrolled while both scripts are deployed, it prints `A newer beacon-netd MDM kit is already on this Mac` and changes nothing.
+
 People need to quit and reopen the apps once the Mac has switched.
 
 ## Replace the certificate authority
@@ -173,6 +175,7 @@ beacon endpoint doctor --system
 | `the MDM kit's certificate authority is not trusted on this Mac` | Install `BeaconProxy.mobileconfig` on the Mac through your MDM |
 | `this Mac's proxy configuration does not use beacon-netd` | The same. If the profile is installed, another profile on the Mac may set the proxy: a Mac takes the proxy from only one |
 | `the MDM kit's certificate authority expires on ...` | [Replace the certificate authority](#replace-the-certificate-authority) |
+| `switching to the MDM kit staged on this Mac failed ...` | The Mac keeps the earlier kit and tries again, waiting longer each time, up to an hour. The message gives the reason, and `/Library/Logs/Beacon/com.beacon.endpoint.netd-kit.err` has each attempt's. Run `sudo beacon endpoint doctor --system` to see it, since only root can read the staged kit |
 | `beacon-netd is enabled but not answering` | `sudo beacon endpoint repair --system` |
 
 <AccordionGroup>
