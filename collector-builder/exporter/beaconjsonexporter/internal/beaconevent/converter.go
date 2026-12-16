@@ -301,11 +301,35 @@ func shouldDropVSCodeCopilotMetric(resourceAttrs map[string]interface{}, name st
 	return true
 }
 
+func isVSCodeAgentHost(attrs map[string]interface{}) bool {
+	return strings.EqualFold(strings.TrimSpace(FirstString(attrs, "service.namespace")), "vscode.agent-host")
+}
+
+func isAllowedVSCodeAgentHostSpanName(spanName string) bool {
+	name := strings.ToLower(strings.TrimSpace(spanName))
+	for _, allowed := range []string{"permission", "invoke_agent", "execute_tool", "execute_hook", "hook"} {
+		if name == allowed || strings.HasPrefix(name, allowed+" ") {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldDropVSCodeCopilotSpan(attrs map[string]interface{}, spanName string, includeRuntimeMetrics bool) bool {
 	if includeRuntimeMetrics {
 		return false
 	}
-	operation := strings.ToLower(FirstString(attrs, "gen_ai.operation.name"))
+	operation := strings.ToLower(strings.TrimSpace(FirstString(attrs, "gen_ai.operation.name")))
+	if isVSCodeAgentHost(attrs) {
+		switch operation {
+		case "":
+			return !isAllowedVSCodeAgentHostSpanName(spanName)
+		case "embeddings":
+			return true
+		default:
+			return false
+		}
+	}
 	name := strings.ToLower(spanName)
 	switch operation {
 	case "invoke_agent", "execute_tool", "execute_hook":
@@ -2159,8 +2183,16 @@ func NamedHarness(attrs map[string]interface{}, hints ...string) (string, bool) 
 	candidates := append([]string{FirstString(attrs, "service.name", "telemetry.sdk.name")}, hints...)
 	for _, candidate := range candidates {
 		if normalized := asymptoteobserve.NormalizeHarnessName(candidate); normalized != "" {
+			// VS Code 1.151+ runs Copilot Agent Mode inside its built-in Agent Host, whose bundled
+			// Copilot runtime sets service.name=github-copilot with service.namespace=vscode.agent-host.
+			if normalized == asymptoteobserve.HarnessCopilotCLI && isVSCodeAgentHost(attrs) {
+				return asymptoteobserve.HarnessVSCodeCopilot, true
+			}
 			return normalized, true
 		}
+	}
+	if isVSCodeAgentHost(attrs) {
+		return asymptoteobserve.HarnessVSCodeCopilot, true
 	}
 	return "", false
 }

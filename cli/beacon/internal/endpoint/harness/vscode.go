@@ -133,17 +133,34 @@ func ConfigureVSCode(opts VSCodeConfigOptions) (string, error) {
 		{Key: "github.copilot.chat.otel.exporterType", Value: "otlp-http"},
 		{Key: "github.copilot.chat.otel.otlpEndpoint", Value: opts.Endpoint},
 	}
-	if _, hasCaptureContent := existing["github.copilot.chat.otel.captureContent"].(bool); !opts.PreserveCaptureContent || !hasCaptureContent {
+	legacyCapture, hasLegacyCapture := existing["github.copilot.chat.otel.captureContent"].(bool)
+	if !opts.PreserveCaptureContent || !hasLegacyCapture {
 		beaconSettings = append(beaconSettings, jsonc.Field{Key: "github.copilot.chat.otel.captureContent", Value: opts.CaptureContent})
 	}
-	beaconSettings = append(beaconSettings, jsonc.Field{Key: "github.copilot.chat.otel.maxAttributeSizeChars", Value: 8192})
+	beaconSettings = append(beaconSettings,
+		jsonc.Field{Key: "github.copilot.chat.otel.maxAttributeSizeChars", Value: 8192},
+		// VS Code 1.151+ runs Copilot Agent Mode in the built-in Agent Host, which reads
+		// chat.agentHost.otel.* rather than the legacy github.copilot.chat.otel.* settings.
+		jsonc.Field{Key: "chat.agentHost.otel.enabled", Value: true},
+		jsonc.Field{Key: "chat.agentHost.otel.exporterType", Value: "otlp-http"},
+		jsonc.Field{Key: "chat.agentHost.otel.otlpEndpoint", Value: opts.Endpoint},
+	)
+	if _, hasAgentHostCapture := existing["chat.agentHost.otel.captureContent"].(bool); !opts.PreserveCaptureContent || !hasAgentHostCapture {
+		agentHostCapture := opts.CaptureContent
+		if opts.PreserveCaptureContent && hasLegacyCapture {
+			agentHostCapture = legacyCapture
+		}
+		beaconSettings = append(beaconSettings, jsonc.Field{Key: "chat.agentHost.otel.captureContent", Value: agentHostCapture})
+	}
 	for _, f := range beaconSettings {
 		if text, err = jsonc.SetMember(text, nil, f.Key, f.Value); err != nil {
 			return "", fmt.Errorf("cannot update VS Code settings %s: %w", path, err)
 		}
 	}
-	if text, err = jsonc.RemoveMember(text, nil, "github.copilot.chat.otel.outfile", 0); err != nil {
-		return "", fmt.Errorf("cannot update VS Code settings %s: %w", path, err)
+	for _, outfileKey := range []string{"github.copilot.chat.otel.outfile", "chat.agentHost.otel.outfile"} {
+		if text, err = jsonc.RemoveMember(text, nil, outfileKey, 0); err != nil {
+			return "", fmt.Errorf("cannot update VS Code settings %s: %w", path, err)
+		}
 	}
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
@@ -166,12 +183,30 @@ func VSCodeOTelStatus(path, expectedEndpoint string) (TelemetryStatus, string) {
 	if err != nil {
 		return TelemetryMisconfigured, "VS Code settings JSON is invalid"
 	}
-	if vscodeSettingString(settings, "github.copilot.chat.otel.exporterType") == "file" ||
-		vscodeSettingString(settings, "github.copilot.chat.otel.outfile") != "" {
+	agentHostStatus, agentHostMsg := vscodeOTelGroupStatus(settings, "chat.agentHost.otel.", expectedEndpoint)
+	legacyStatus, legacyMsg := vscodeOTelGroupStatus(settings, "github.copilot.chat.otel.", expectedEndpoint)
+	if agentHostStatus == TelemetryMisconfigured {
+		return agentHostStatus, agentHostMsg
+	}
+	if legacyStatus == TelemetryMisconfigured {
+		return legacyStatus, legacyMsg
+	}
+	if agentHostStatus == TelemetryEnabled {
+		return agentHostStatus, agentHostMsg
+	}
+	if legacyStatus == TelemetryEnabled {
+		return legacyStatus, "VS Code Copilot OTel is configured for local OTLP HTTP via legacy github.copilot.chat.otel.* settings; re-run `beacon endpoint integrations vscode setup` to also enable chat.agentHost.otel.* for VS Code 1.151+"
+	}
+	return TelemetryDisabled, "VS Code Copilot OTel is not enabled"
+}
+
+func vscodeOTelGroupStatus(settings map[string]interface{}, prefix, expectedEndpoint string) (TelemetryStatus, string) {
+	if vscodeSettingString(settings, prefix+"exporterType") == "file" ||
+		vscodeSettingString(settings, prefix+"outfile") != "" {
 		return TelemetryMisconfigured, "VS Code Copilot OTel file exporter is configured and will bypass local OTLP"
 	}
-	enabled := truthySetting(vscodeSettingString(settings, "github.copilot.chat.otel.enabled"))
-	endpoint := vscodeSettingString(settings, "github.copilot.chat.otel.otlpEndpoint")
+	enabled := truthySetting(vscodeSettingString(settings, prefix+"enabled"))
+	endpoint := vscodeSettingString(settings, prefix+"otlpEndpoint")
 	if !enabled && endpoint == "" {
 		return TelemetryDisabled, "VS Code Copilot OTel is not enabled"
 	}

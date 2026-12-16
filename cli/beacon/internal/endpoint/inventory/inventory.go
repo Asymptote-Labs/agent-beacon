@@ -1456,7 +1456,9 @@ func beaconManaged(item candidate, data []byte) bool {
 	if item.runtime == asymptoteobserve.HarnessGeminiCLI && strings.Contains(text, "otlpEndpoint") && localEndpointText(text) {
 		return true
 	}
-	if item.runtime == asymptoteobserve.HarnessVSCodeCopilot && strings.Contains(text, "github.copilot.chat.otel.otlpEndpoint") && localEndpointText(text) {
+	if item.runtime == asymptoteobserve.HarnessVSCodeCopilot &&
+		(strings.Contains(text, "github.copilot.chat.otel.otlpEndpoint") || strings.Contains(text, "chat.agentHost.otel.otlpEndpoint")) &&
+		localEndpointText(text) {
 		return true
 	}
 	if item.runtime == asymptoteobserve.HarnessFactory {

@@ -63,15 +63,19 @@ Add this to your VS Code %s:
     "github.copilot.chat.otel.exporterType": "otlp-http",
     "github.copilot.chat.otel.otlpEndpoint": %q,
     "github.copilot.chat.otel.captureContent": %s,
-    "github.copilot.chat.otel.maxAttributeSizeChars": 8192
+    "github.copilot.chat.otel.maxAttributeSizeChars": 8192,
+    "chat.agentHost.otel.enabled": true,
+    "chat.agentHost.otel.exporterType": "otlp-http",
+    "chat.agentHost.otel.otlpEndpoint": %q,
+    "chat.agentHost.otel.captureContent": %s
   }
 
 Notes:
 - Beacon listens for OTLP/HTTP on the local endpoint collector and writes low-noise normalized events to the runtime JSONL log.
-- Beacon drops standalone chat spans, token/duration histograms, TTFT, HTTP instrumentation, and runtime/process metrics by default.
+- Beacon drops standalone legacy chat spans, internal agent-host timing spans, token/duration histograms, TTFT, HTTP instrumentation, and runtime/process metrics by default.
 - Full prompt, response, tool argument, and tool result capture is off unless captureContent is explicitly enabled.
 - Use VS Code hooks for Cursor-like lifecycle, prompt, tool, file, command, MCP, approval, and subagent telemetry.
-`, scope, cfg.Endpoint, captureContent)
+`, scope, cfg.Endpoint, captureContent, cfg.Endpoint, captureContent)
 }
 
 func Setup(cfg Config) (string, error) {
