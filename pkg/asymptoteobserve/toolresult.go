@@ -48,7 +48,7 @@ func IngestedContentToolName(name string) bool {
 	case "webfetch", "websearch", "fetch", "fetchurl", "readurl", "readwebpage",
 		"readmcpresource", "listmcpresources", "listmcpresourcetemplates", "lsp",
 		"readmcpresourcetool", "listmcpresourcestool",
-		"skill", "readskill":
+		"skill", "readskill", "readbash":
 		return true
 	}
 	return false
