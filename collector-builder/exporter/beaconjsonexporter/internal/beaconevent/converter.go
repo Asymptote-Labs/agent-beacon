@@ -157,7 +157,9 @@ func (c Converter) EventsFromTraces(traces ptrace.Traces) []Event {
 				if c.ShouldDropSpan(resourceAttrs, span) {
 					continue
 				}
-				events = append(events, c.EventFromSpan(resourceAttrs, span))
+				ev := c.EventFromSpan(resourceAttrs, span)
+				events = append(events, ev)
+				events = append(events, c.copilotToolDefinitionEvents(span, ev)...)
 			}
 		}
 	}
