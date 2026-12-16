@@ -333,6 +333,19 @@ func shouldDropCopilotMetric(resourceAttrs map[string]interface{}, name string, 
 	return true
 }
 
+func shouldDropCopilotCLISpan(attrs map[string]interface{}, spanName string, includeRuntimeMetrics bool) bool {
+	if includeRuntimeMetrics {
+		return false
+	}
+	if strings.TrimSpace(FirstString(attrs, "gen_ai.operation.name")) != "" {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(spanName))
+	return strings.HasPrefix(name, "session.timing.") ||
+		name == "session.first_turn" ||
+		name == "session.mcp_startup_wait"
+}
+
 // statedActionKeys and categoryKeys are the attributes a sender states an event's action and
 // category under, on every signal. One list each, so a log, a span and a metric believe the same
 // statement, and the Claude normalizer keeps exactly what the converter took as stated.
@@ -467,6 +480,8 @@ func (c Converter) ShouldDropSpan(resourceAttrs map[string]interface{}, span ptr
 	switch harness {
 	case asymptoteobserve.HarnessVSCodeCopilot:
 		return shouldDropVSCodeCopilotSpan(attrs, span.Name(), c.opts.IncludeRuntimeMetrics)
+	case asymptoteobserve.HarnessCopilotCLI:
+		return shouldDropCopilotCLISpan(attrs, span.Name(), c.opts.IncludeRuntimeMetrics)
 	default:
 		return false
 	}
