@@ -302,6 +302,25 @@ func TestCopilotCompatDeduplicatesProjectScopeHooks(t *testing.T) {
 			t.Fatalf("recorded harnesses = %v, want [vscode_copilot]", got)
 		}
 	})
+
+	t.Run("user copilot + project vscode in trusted vscode workspace deduplicates project hook", func(t *testing.T) {
+		logPath, binPath, copilotUserFile, _ := setupCopilotCompatTest(t)
+		project := t.TempDir()
+		writeCopilotStyleHooksFile(t, copilotUserFile, binPath, logPath, "copilot")
+		writeProjectCopilotHooksFile(t, project, "beacon.json", binPath, logPath, "vscode")
+
+		t.Setenv("VSCODE_PID", "1111")
+		// In a trusted workspace VS Code runs both user beacon-copilot.json and project beacon.json.
+		// User beacon-copilot.json records as vscode_copilot, and project beacon.json is suppressed.
+		payload := makePreToolPayload(t, "trusted-mix-vs", project)
+		runPreToolWithInput(t, "copilot", payload)
+		runPreToolWithInput(t, "vscode", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "vscode_copilot" {
+			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
+		}
+	})
 }
 
 func TestCopilotCompatDeduplicatesMixedUserAndProjectHooks(t *testing.T) {
@@ -332,6 +351,27 @@ func TestCopilotCompatDeduplicatesMixedUserAndProjectHooks(t *testing.T) {
 		t.Setenv("COPILOT_HOOK_DIR", filepath.Join(project, ".github", "hooks"))
 		payload := makePreToolPayload(t, "mix-2", project)
 		runPreToolWithInput(t, "vscode", payload)
+		runPreToolWithInput(t, "copilot", payload)
+
+		got := readEventHarnesses(t, logPath)
+		if len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+		}
+	})
+
+	t.Run("user vscode + project copilot in trusted copilot cli repo deduplicates project hook", func(t *testing.T) {
+		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
+		project := t.TempDir()
+		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+		writeCopilotStyleHooksFile(t, vscodeUserFile, binPath, logPath, "vscode")
+
+		t.Setenv("COPILOT_CLI", "1")
+		payload := makePreToolPayload(t, "trusted-mix-cli", project)
+		// User beacon.json runs with COPILOT_HOOK_DIR = user dir and records as copilot_cli.
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(vscodeUserFile))
+		runPreToolWithInput(t, "vscode", payload)
+		// Project beacon-copilot.json runs with COPILOT_HOOK_DIR = <project>/.github/hooks and is suppressed.
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Join(project, ".github", "hooks"))
 		runPreToolWithInput(t, "copilot", payload)
 
 		got := readEventHarnesses(t, logPath)

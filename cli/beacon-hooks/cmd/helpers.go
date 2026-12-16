@@ -71,8 +71,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 			grokRecordsThisHook(hookCommand)
 		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
 			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
-		duplicateCopilotRun = (declaredPlatform == "vscode" && platformFlag == "copilot" && copilotRecordsThisHook(hookCommand, input)) ||
-			(declaredPlatform == "copilot" && !runsUnderCopilotCLI() && vscodeRecordsThisHook(hookCommand, input))
+		duplicateCopilotRun = isDuplicateCopilotRun(declaredPlatform, hookCommand, input)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}

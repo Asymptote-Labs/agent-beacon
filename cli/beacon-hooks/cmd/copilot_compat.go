@@ -79,65 +79,87 @@ var vscodeUserHooksPath = func() string {
 // Tests replace it.
 var copilotCompatRunsOnWindows = runtime.GOOS == "windows"
 
-// copilotRecordsThisHook reports whether Beacon's own Copilot CLI hooks file provably runs
-// command for the event in input, so a run of Beacon's VS Code hook file started by Copilot CLI is
-// a duplicate.
+// isDuplicateCopilotRun reports whether this hook invocation is a duplicate of Beacon's other
+// Copilot/VS Code hook file in the same runtime session.
 //
-// Only files Copilot CLI provably loads for this invocation count (a duplicate beats a lost event):
-//   - The user hook file ($COPILOT_HOME/hooks/beacon-copilot.json or ~/.copilot/hooks/beacon-copilot.json),
-//     which Copilot CLI loads in every session.
-//   - The sibling beacon-copilot.json inside COPILOT_HOOK_DIR, which is the exact directory Copilot
-//     CLI just loaded this beacon.json from (covering project-scope .github/hooks/ installs without
-//     guessing whether an untrusted folder's project hooks would run).
-func copilotRecordsThisHook(command string, input map[string]interface{}) bool {
+// Both GitHub Copilot CLI and VS Code Copilot load every *.json hook file in ~/.copilot/hooks/
+// (and, in trusted workspaces, <project>/.github/hooks/). Only files provably loaded for this
+// invocation cause suppression (a duplicate beats a lost event):
+//   - When both files are user-level, or both are project-level in the same .github/hooks/ dir,
+//     the foreign-platform copy is suppressed.
+//   - When one file is user-level and the other is project-level, the user-level file always runs
+//     in every session (even in untrusted or subfolder workspaces), while the project-level file
+//     runs only in trusted root workspaces. Suppressing the project-level run whenever the other
+//     runtime's user-level file provably runs (and records under the active runtime) keeps both
+//     trusted workspaces (1 event) and untrusted/subfolder workspaces (1 event, no loss) exact.
+func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]interface{}) bool {
+	if declaredPlatform != "vscode" && declaredPlatform != "copilot" {
+		return false
+	}
 	event := copilotHookEventFor(command, input)
 	if event == "" {
 		return false
 	}
-	if copilotHooksFileRunsHook(copilotUserHooksPath(), event, command, "copilot") {
-		return true
-	}
-	if hookDir := strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")); hookDir != "" {
-		sibling := filepath.Clean(filepath.Join(hookDir, "beacon-copilot.json"))
-		if sibling != filepath.Clean(copilotUserHooksPath()) &&
-			copilotHooksFileRunsHook(sibling, event, command, "copilot") {
-			return true
+	if runsUnderCopilotCLI() {
+		userCopilotPath := copilotUserHooksPath()
+		userCopilotRuns := copilotHooksFileRunsHook(userCopilotPath, event, command, "copilot")
+		if declaredPlatform == "vscode" {
+			if userCopilotRuns {
+				return true
+			}
+			if hookDir := strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")); hookDir != "" {
+				sibling := filepath.Clean(filepath.Join(hookDir, "beacon-copilot.json"))
+				if sibling != filepath.Clean(userCopilotPath) &&
+					copilotHooksFileRunsHook(sibling, event, command, "copilot") {
+					return true
+				}
+			}
+			return false
 		}
+		// declaredPlatform == "copilot": suppress a project-level beacon-copilot.json run when
+		// user-level beacon.json is provably loaded in Copilot CLI's user hooks directory (and
+		// relabelled to copilot_cli) while user-level beacon-copilot.json is absent.
+		if !userCopilotRuns && userCopilotPath != "" {
+			if hookDir := strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")); hookDir != "" &&
+				filepath.Clean(hookDir) != filepath.Clean(filepath.Dir(userCopilotPath)) {
+				userVSCodeSibling := filepath.Join(filepath.Dir(userCopilotPath), "beacon.json")
+				if copilotHooksFileRunsHook(userVSCodeSibling, event, command, "vscode") {
+					return true
+				}
+			}
+		}
+		return false
 	}
-	return false
-}
 
-// vscodeRecordsThisHook reports whether Beacon's own VS Code hooks file provably runs command for
-// the event in input, so a run of Beacon's Copilot CLI hook file started by VS Code is a duplicate.
-//
-// Only files VS Code provably loads for this invocation count (a duplicate beats a lost event):
-//   - The user hook file (~/.copilot/hooks/beacon.json), which VS Code loads in every session.
-//   - A project-scope <dir>/.github/hooks/beacon.json ONLY when user-level beacon-copilot.json does
-//     not run this hook and <dir>/.github/hooks/beacon-copilot.json (for an exact cwd/workspace root
-//     in input, never a parent git root or VSCODE_CWD) does — which proves VS Code trusted that
-//     workspace and is actively loading .github/hooks/*.json from that exact directory.
-func vscodeRecordsThisHook(command string, input map[string]interface{}) bool {
-	event := copilotHookEventFor(command, input)
-	if event == "" {
-		return false
+	// Non-Copilot-CLI run (VS Code Copilot): VS Code reads user hooks from ~/.copilot/hooks/
+	// (the directory containing vscodeUserHooksPath).
+	userVSCodePath := vscodeUserHooksPath()
+	userVSCodeRuns := copilotHooksFileRunsHook(userVSCodePath, event, command, "vscode")
+	userCopilotInVSCodeDir := ""
+	if userVSCodePath != "" {
+		userCopilotInVSCodeDir = filepath.Join(filepath.Dir(userVSCodePath), "beacon-copilot.json")
 	}
-	if copilotHooksFileRunsHook(vscodeUserHooksPath(), event, command, "vscode") {
-		return true
-	}
-	if copilotHooksFileRunsHook(copilotUserHooksPath(), event, command, "copilot") {
-		// User-level beacon-copilot.json runs even in untrusted folders or subfolder workspaces
-		// where VS Code does not load a project-level .github/hooks/beacon.json, so do not suppress
-		// based on an unproven project file.
-		return false
-	}
-	for _, dir := range copilotInputWorkspaceDirs(input) {
-		hooksDir := filepath.Join(dir, ".github", "hooks")
-		if copilotHooksFileRunsHook(filepath.Join(hooksDir, "beacon-copilot.json"), event, command, "copilot") &&
-			copilotHooksFileRunsHook(filepath.Join(hooksDir, "beacon.json"), event, command, "vscode") {
+	userCopilotRuns := copilotHooksFileRunsHook(userCopilotInVSCodeDir, event, command, "copilot")
+	if declaredPlatform == "copilot" {
+		if userVSCodeRuns {
 			return true
 		}
+		if userCopilotRuns {
+			return false
+		}
+		for _, dir := range copilotInputWorkspaceDirs(input) {
+			hooksDir := filepath.Join(dir, ".github", "hooks")
+			if copilotHooksFileRunsHook(filepath.Join(hooksDir, "beacon-copilot.json"), event, command, "copilot") &&
+				copilotHooksFileRunsHook(filepath.Join(hooksDir, "beacon.json"), event, command, "vscode") {
+				return true
+			}
+		}
+		return false
 	}
-	return false
+	// declaredPlatform == "vscode": suppress a project-level beacon.json run when user-level
+	// beacon-copilot.json is provably loaded by VS Code (and relabelled to vscode_copilot via
+	// runsUnderVSCodeHook) while user-level beacon.json is absent.
+	return runsUnderVSCodeHook() && !userVSCodeRuns && userCopilotRuns
 }
 
 // copilotInputWorkspaceDirs returns the deduplicated exact workspace/cwd directories explicitly
