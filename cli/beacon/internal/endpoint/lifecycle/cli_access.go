@@ -1,6 +1,8 @@
 package lifecycle
 
 import (
+	"os"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 )
@@ -68,6 +70,17 @@ func reconcileCLIAccess(cfg endpointconfig.Config) *CLIAccessResult {
 		result.ProgramClosed = true
 	}
 	return result
+}
+
+// cliAccessMarked reports whether the per-person helper is there, which only a restricted install
+// leaves: what a repair reads the setting from when config.json does not load.
+func cliAccessMarked() bool {
+	paths, ok := cliaccess.DefaultPaths()
+	if !ok {
+		return false
+	}
+	_, err := os.Lstat(paths.Helper)
+	return err == nil
 }
 
 // shareCLIAccess undoes restricted CLI access on uninstall.

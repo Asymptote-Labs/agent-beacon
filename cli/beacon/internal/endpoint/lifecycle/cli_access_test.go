@@ -41,6 +41,45 @@ func TestBuildConfigKeepsTheCLIAccessSetting(t *testing.T) {
 	}
 }
 
+// Repairing a system config that no longer loads must not open a restricted CLI to every account,
+// nor take away pinned runtime telemetry: the helper and Beacon's administrator telemetry settings
+// are there only while those were chosen, so they record the settings.
+func TestBuildConfigKeepsRestrictionsWhenTheSystemConfigDoesNotLoad(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	prevMarked, prevRestricted := systemDashboardMarked, logIsRestricted
+	t.Cleanup(func() { systemDashboardMarked, logIsRestricted = prevMarked, prevRestricted })
+	systemDashboardMarked = func() bool { return false }
+	logIsRestricted = func(string) bool { return false }
+	if _, err := endpointconfig.Load(false); err == nil {
+		t.Skip("this machine has a loadable system config")
+	}
+	dir := t.TempDir()
+	paths := cliaccess.Paths{Program: filepath.Join(dir, "bin", "beacon"), Helper: filepath.Join(dir, "endpoint", "helper", "beacon-user")}
+	t.Cleanup(cliaccess.ReplaceDefaultPathsForTests(paths, true))
+	telemetry := managedTelemetryTestPaths(t)
+
+	if cfg := buildConfig(InstallOptions{}); cfg.CLIAccess != "" || cfg.RuntimeTelemetry != "" {
+		t.Fatalf("without markers: cli_access %q, runtime_telemetry %q; want the defaults", cfg.CLIAccess, cfg.RuntimeTelemetry)
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.Helper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Helper, []byte("beacon"), 0o711); err != nil {
+		t.Fatal(err)
+	}
+	ReconcileManagedTelemetry(endpointconfig.Config{RuntimeTelemetry: endpointconfig.RuntimeTelemetryManaged, Collector: endpointconfig.Collector{GRPCPort: 4317}})
+	if _, err := os.Stat(telemetry.ClaudeDropIn()); err != nil {
+		t.Fatal(err)
+	}
+	cfg := buildConfig(InstallOptions{})
+	if cfg.CLIAccess != endpointconfig.CLIAccessRestricted || cfg.RuntimeTelemetry != endpointconfig.RuntimeTelemetryManaged {
+		t.Fatalf("from the markers: cli_access %q, runtime_telemetry %q; want restricted and managed", cfg.CLIAccess, cfg.RuntimeTelemetry)
+	}
+	if cfg := buildConfig(InstallOptions{CLIAccess: endpointconfig.CLIAccessShared, RuntimeTelemetry: endpointconfig.RuntimeTelemetryUser}); cfg.CLIAccess != endpointconfig.CLIAccessShared || cfg.RuntimeTelemetry != endpointconfig.RuntimeTelemetryUser {
+		t.Fatalf("explicit options: cli_access %q, runtime_telemetry %q; want them to win", cfg.CLIAccess, cfg.RuntimeTelemetry)
+	}
+}
+
 // A system install restricts the CLI when asked and reports it, opens it again when the setting goes
 // back to shared, reports nothing for the default, and says when something other than Beacon closed
 // the CLI, which leaves each person's setup failing. A user-mode install never touches it.

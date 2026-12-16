@@ -199,6 +199,35 @@ func TestIsHelperFollowsTheFileNotThePath(t *testing.T) {
 	if IsHelper() {
 		t.Fatal("the CLI was taken for the helper")
 	}
+
+	// An upgrade renames a new helper over the old one; the hard link keeps the old file, which is
+	// still a helper: root's, mode 0711. The CLI made 0711 by an administrator is not.
+	previousOwner := ownedByRoot
+	t.Cleanup(func() { ownedByRoot = previousOwner })
+	ownedByRoot = func(os.FileInfo) bool { return true }
+	writeProgram(t, p.Program, "beacon v2")
+	if _, err := Restrict(p); err != nil {
+		t.Fatal(err)
+	}
+	executable = func() (string, error) { return link, nil }
+	if helper, _ := os.Stat(p.Helper); func() bool { kept, _ := os.Stat(link); return os.SameFile(helper, kept) }() {
+		t.Fatal("the upgrade did not replace the helper's file; the test would prove nothing")
+	}
+	if !IsHelper() {
+		t.Fatal("a hard link kept from before an upgrade escaped the helper's command limit")
+	}
+	if err := os.Chmod(p.Program, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	executable = func() (string, error) { return p.Program, nil }
+	if IsHelper() {
+		t.Fatal("a CLI made 0711 was taken for the helper")
+	}
+	ownedByRoot = func(os.FileInfo) bool { return false }
+	executable = func() (string, error) { return link, nil }
+	if IsHelper() {
+		t.Fatal("a 0711 file root does not own was taken for the helper")
+	}
 }
 
 func TestInspect(t *testing.T) {

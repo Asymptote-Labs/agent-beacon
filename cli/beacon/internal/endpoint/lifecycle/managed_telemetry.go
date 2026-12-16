@@ -59,6 +59,14 @@ func ReconcileManagedTelemetry(cfg endpointconfig.Config) []managedtelemetry.Res
 	return managedtelemetry.Apply(paths, managedTelemetrySettings(cfg))
 }
 
+// managedTelemetryMarked reports whether Beacon's own administrator telemetry settings are there,
+// which only runtime_telemetry "managed" leaves: what a repair reads the setting from when
+// config.json does not load.
+func managedTelemetryMarked() bool {
+	paths, ok := managedtelemetry.DefaultPaths()
+	return ok && len(managedtelemetry.Written(paths)) > 0
+}
+
 // removeManagedTelemetry takes Beacon's settings out of the runtimes' administrator files.
 func removeManagedTelemetry() error {
 	paths, ok := managedtelemetry.DefaultPaths()

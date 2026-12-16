@@ -61,6 +61,10 @@ var rootsAlone = rootexec.Check
 // executable is os.Executable, a variable so tests can stand in for the running program.
 var executable = os.Executable
 
+// ownedByRoot reports whether root owns a file (fileOwnedByRoot); a variable so tests, whose files
+// are their own account's, can stand in for it.
+var ownedByRoot = fileOwnedByRoot
+
 // ReplaceRootCheckForTests replaces the root-ownership check and returns the function that restores
 // it.
 func ReplaceRootCheckForTests(check func(string) error) func() {
@@ -264,15 +268,14 @@ func fileDigest(path string) ([]byte, error) {
 // runnableByOthers reports whether accounts other than the file's owner and group may run path.
 func runnableByOthers(info fs.FileInfo) bool { return info.Mode().Perm()&0o001 != 0 }
 
-// IsHelper reports whether this process is the helper: whether the file it runs from is the
-// helper's file. A link to the helper, symbolic or hard, is the same file.
+// IsHelper reports whether this process is the helper. A link to the helper, symbolic or hard, is the
+// same file, and so is the file a hard link kept after an upgrade renamed a new helper over it: every
+// helper is root's with mode 0711, which no account but root can change, so a root-owned 0711
+// program that is not the package's CLI is a helper too. The CLI is left out by identity, so a CLI
+// an administrator made 0711 still runs every command.
 func IsHelper() bool {
 	p, ok := DefaultPaths()
 	if !ok {
-		return false
-	}
-	helper, err := os.Stat(p.Helper)
-	if err != nil {
 		return false
 	}
 	exe, err := executable()
@@ -283,7 +286,16 @@ func IsHelper() bool {
 	if err != nil {
 		return false
 	}
-	return os.SameFile(helper, self)
+	if helper, err := os.Stat(p.Helper); err == nil && os.SameFile(helper, self) {
+		return true
+	}
+	if self.Mode().Perm() != helperMode || !ownedByRoot(self) {
+		return false
+	}
+	if program, err := os.Stat(p.Program); err == nil && os.SameFile(program, self) {
+		return false
+	}
+	return true
 }
 
 // PerPersonProgram is the program a system install runs as each person: this one when every account

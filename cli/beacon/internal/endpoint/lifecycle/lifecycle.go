@@ -1605,6 +1605,17 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 			// repair of a damaged file keeps the dashboard off instead of turning it back on.
 			cfg.Dashboard = endpointconfig.DashboardDisabled
 		}
+		if cliAccessMarked() {
+			// The per-person helper is written only by a restricted install and removed by every
+			// way back to shared, so it marks the setting: defaulting to shared here would open the
+			// CLI to every account and delete the helper.
+			cfg.CLIAccess = endpointconfig.CLIAccessRestricted
+		}
+		if managedTelemetryMarked() {
+			// Likewise Beacon's own administrator telemetry settings are there only while an
+			// administrator chose them: defaulting to user here would take the pin away.
+			cfg.RuntimeTelemetry = endpointconfig.RuntimeTelemetryManaged
+		}
 	}
 	if opts.LogAccess != "" {
 		cfg.LogAccess = opts.LogAccess
