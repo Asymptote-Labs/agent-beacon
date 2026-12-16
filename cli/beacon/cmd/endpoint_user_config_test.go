@@ -45,14 +45,15 @@ func TestRepairNativeRuntimeConfigRunsAsConsoleUserWhenRoot(t *testing.T) {
 
 	cfg := endpointconfig.Default(false, "")
 	cfg.Collector.GRPCPort = 4999
+	cfg.Collector.HTTPPort = 54318
 	cfg.ClaudeCaptureModelContext = true
 	info := consoleUserInfo{Username: "alice", HomeDir: home}
 	configured, paths, err := repairNativeRuntimeConfigForUser(info, cfg, []string{"claude", "codex"})
 	if err != nil {
 		t.Fatalf("repairNativeRuntimeConfigForUser: %v", err)
 	}
-	if gotInfo != info || strings.Join(gotTargets, ",") != "claude,codex" || gotOpts != (nativeConfigOptions{GRPCPort: 4999, CaptureModelContext: true}) {
-		t.Fatalf("console-user run = %#v %v %#v, want alice's home, both targets and the config's port and capture setting", gotInfo, gotTargets, gotOpts)
+	if gotInfo != info || strings.Join(gotTargets, ",") != "claude,codex" || gotOpts != (nativeConfigOptions{GRPCPort: 4999, HTTPPort: 54318, CaptureModelContext: true}) {
+		t.Fatalf("console-user run = %#v %v %#v, want alice's home, both targets and the config's ports and capture setting", gotInfo, gotTargets, gotOpts)
 	}
 	if strings.Join(configured, ",") != "claude" || len(paths) != 1 {
 		t.Fatalf("result = %v %v, want what the console-user run reported", configured, paths)
@@ -75,10 +76,13 @@ func TestRepairNativeRuntimeConfigRunsAsConsoleUserWhenRoot(t *testing.T) {
 func TestApplyNativeWritesTheCallersHomeAndReportsPaths(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	old := applyNativeOpts
 	t.Cleanup(func() { applyNativeOpts = old })
-	applyNativeOpts.harnesses = "claude,codex,gemini,claude"
+	applyNativeOpts.harnesses = "claude,codex,gemini,vscode,claude"
 	applyNativeOpts.grpcPort = 4999
+	applyNativeOpts.httpPort = 54318
 
 	var out bytes.Buffer
 	cmd := endpointUserConfigApplyNativeCmd
@@ -91,22 +95,31 @@ func TestApplyNativeWritesTheCallersHomeAndReportsPaths(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatalf("apply-native output %q is not a result: %v", out.String(), err)
 	}
-	if got := strings.Join(result.Targets, ","); got != "claude,codex,gemini" {
+	if got := strings.Join(result.Targets, ","); got != "claude,codex,gemini,vscode" {
 		t.Fatalf("targets = %q, want each once", got)
 	}
-	for _, path := range result.Paths {
+	for i, path := range result.Paths {
 		if !strings.HasPrefix(path, home) {
 			t.Fatalf("path %s is outside the caller's home %s", path, home)
 		}
+		wantPort := "127.0.0.1:4999"
+		if result.Targets[i] == "vscode" {
+			wantPort = "127.0.0.1:54318"
+		}
 		data, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(data), "127.0.0.1:4999") {
-			t.Fatalf("%s = %q, %v; want it pointed at the collector port", path, data, err)
+		if err != nil || !strings.Contains(string(data), wantPort) {
+			t.Fatalf("%s = %q, %v; want it pointed at %s", path, data, err, wantPort)
 		}
 	}
 
 	applyNativeOpts.grpcPort = 0
 	if err := runEndpointUserConfigApplyNative(cmd, nil); err == nil {
-		t.Fatal("apply-native accepted port 0")
+		t.Fatal("apply-native accepted grpc port 0")
+	}
+	applyNativeOpts.grpcPort = 4999
+	applyNativeOpts.httpPort = 0
+	if err := runEndpointUserConfigApplyNative(cmd, nil); err == nil {
+		t.Fatal("apply-native accepted http port 0")
 	}
 }
 

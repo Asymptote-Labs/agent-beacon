@@ -110,6 +110,8 @@ func TestRepairInstalledEndpointUserConfigAutoRunsAsEachPerson(t *testing.T) {
 func TestApplyAutoUserConfigSetsUpWhatItDetects(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	oldOpts, oldDiscover := endpointOpts, discoverUserHarnesses
 	t.Cleanup(func() { endpointOpts, discoverUserHarnesses = oldOpts, oldDiscover })
 	discoverUserHarnesses = func() []harness.Harness {
@@ -117,6 +119,7 @@ func TestApplyAutoUserConfigSetsUpWhatItDetects(t *testing.T) {
 			{Name: asymptoteobserve.HarnessClaudeCode, DisplayName: "Claude Code", Detected: true},
 			{Name: asymptoteobserve.HarnessCodexCLI, DisplayName: "Codex CLI", Detected: true},
 			{Name: asymptoteobserve.HarnessCursor, DisplayName: "Cursor", Detected: true},
+			{Name: asymptoteobserve.HarnessVSCodeCopilot, DisplayName: "VS Code Copilot", Detected: true},
 			{Name: asymptoteobserve.HarnessGeminiCLI, DisplayName: "Gemini CLI", Detected: false},
 			{Name: asymptoteobserve.HarnessWarp, DisplayName: "Warp", Detected: true},
 		}
@@ -131,9 +134,9 @@ func TestApplyAutoUserConfigSetsUpWhatItDetects(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 
 	var notes bytes.Buffer
-	result := applyAutoUserConfig(&notes, logPath, nativeConfigOptions{GRPCPort: 4317}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
+	result := applyAutoUserConfig(&notes, logPath, nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
 
-	for _, want := range []string{"codex", "cursor"} {
+	for _, want := range []string{"codex", "cursor", "vscode"} {
 		if !slices.Contains(result.HookTargets, want) {
 			t.Errorf("hook targets = %v, want %s set up past Claude Code's unreadable settings", result.HookTargets, want)
 		}
@@ -141,8 +144,18 @@ func TestApplyAutoUserConfigSetsUpWhatItDetects(t *testing.T) {
 	if slices.Contains(result.NativeConfigTargets, "gemini") {
 		t.Errorf("native targets = %v, want no Gemini CLI, which was not detected", result.NativeConfigTargets)
 	}
-	if !slices.Contains(result.NativeConfigTargets, "codex") {
-		t.Errorf("native targets = %v, want Codex", result.NativeConfigTargets)
+	for _, want := range []string{"codex", "vscode"} {
+		if !slices.Contains(result.NativeConfigTargets, want) {
+			t.Errorf("native targets = %v, want %s", result.NativeConfigTargets, want)
+		}
+	}
+	vscodePath, err := harness.VSCodeUserSettingsPath()
+	if err != nil {
+		t.Fatalf("VSCodeUserSettingsPath: %v", err)
+	}
+	vscodeData, err := os.ReadFile(vscodePath)
+	if err != nil || !strings.Contains(string(vscodeData), "http://127.0.0.1:54318") {
+		t.Fatalf("VS Code settings = %s, %v; want OTLP HTTP endpoint configured", vscodeData, err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".cursor", "hooks.json"))
 	// The file is JSON, which writes each backslash of a Windows path twice.

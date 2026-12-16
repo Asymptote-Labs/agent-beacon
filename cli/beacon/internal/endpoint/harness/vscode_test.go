@@ -133,6 +133,28 @@ func TestConfigureVSCodeKeepsACommentedSettingsFile(t *testing.T) {
 	}
 }
 
+func TestWrittenTelemetryStatusVSCode(t *testing.T) {
+	home := t.TempDir()
+	isolateUserConfig(t, home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	status, ok := WrittenTelemetryStatus("vscode", "http://127.0.0.1:54318")
+	if !ok || status != TelemetryMissing {
+		t.Fatalf("before write: WrittenTelemetryStatus(vscode) = %q, %v; want missing, true", status, ok)
+	}
+	if _, err := ConfigureVSCode(VSCodeConfigOptions{Endpoint: "http://127.0.0.1:54318"}); err != nil {
+		t.Fatalf("ConfigureVSCode: %v", err)
+	}
+	status, ok = WrittenTelemetryStatus("vscode", "http://127.0.0.1:54318")
+	if !ok || status != TelemetryEnabled {
+		t.Fatalf("matching port: WrittenTelemetryStatus(vscode) = %q, %v; want enabled, true", status, ok)
+	}
+	status, ok = WrittenTelemetryStatus("vscode", "http://127.0.0.1:4318")
+	if !ok || status != TelemetryMisconfigured {
+		t.Fatalf("mismatched port: WrittenTelemetryStatus(vscode) = %q, %v; want misconfigured, true", status, ok)
+	}
+}
+
 func TestVSCodeOTelStatus(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := os.WriteFile(path, []byte(`{"github.copilot.chat.otel.enabled":true,"github.copilot.chat.otel.otlpEndpoint":"http://127.0.0.1:4318"}`), 0600); err != nil {

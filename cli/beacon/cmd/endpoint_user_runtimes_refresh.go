@@ -127,6 +127,7 @@ func refreshOwnRuntimes(cfg endpointconfig.Config, notes io.Writer) userRuntimes
 	name, _ := currentAccountName()
 	result := applyAutoUserConfig(notes, cfg.LogPath, nativeConfigOptions{
 		GRPCPort:            cfg.Collector.GRPCPort,
+		HTTPPort:            cfg.Collector.HTTPPort,
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
 	}, userConfigRun{Selection: cfg.UserHooksSelection(), OnlyMissing: true})
 	return refreshedUser(name, result)
@@ -146,6 +147,7 @@ func refreshConsoleUsersRuntimes(cfg endpointconfig.Config, notes io.Writer) ([]
 		}
 		result, err := runAutoUserConfig(info, cfg.LogPath, nativeConfigOptions{
 			GRPCPort:            cfg.Collector.GRPCPort,
+			HTTPPort:            cfg.Collector.HTTPPort,
 			CaptureModelContext: cfg.ClaudeCaptureModelContext,
 		}, userConfigRun{Selection: cfg.UserHooksSelection(), OnlyMissing: true})
 		user := refreshedUser(info.Username, result)

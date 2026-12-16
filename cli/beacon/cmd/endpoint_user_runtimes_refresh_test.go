@@ -210,13 +210,28 @@ func TestRefreshUserRuntimesSkipsWithoutTheEndpointsSetting(t *testing.T) {
 func TestNativeConfigCurrentReadsTheWrittenFile(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
-	if nativeConfigCurrent("claude") {
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	if nativeConfigCurrent("claude", opts) {
 		t.Fatal("Claude Code counted as set up with no settings file")
 	}
-	if _, err := applyNativeRuntimeConfig([]string{"claude"}, nativeConfigOptions{GRPCPort: 4317}); err != nil {
+	if _, err := applyNativeRuntimeConfig([]string{"claude"}, opts); err != nil {
 		t.Fatal(err)
 	}
-	if !nativeConfigCurrent("claude") {
+	if !nativeConfigCurrent("claude", opts) {
 		t.Fatal("Claude Code not counted as set up after Beacon wrote its settings")
+	}
+	if nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code counted as set up with no settings file")
+	}
+	if _, err := applyNativeRuntimeConfig([]string{"vscode"}, opts); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("vscode", opts) {
+		t.Fatal("VS Code not counted as set up after Beacon wrote its settings")
+	}
+	if nativeConfigCurrent("vscode", nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318}) {
+		t.Fatal("VS Code counted as current when written for a different HTTP port")
 	}
 }
