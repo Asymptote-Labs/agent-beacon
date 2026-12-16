@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/accounthome"
 )
 
 func TestContextPreviewMatchesTheOptedInCachedBrief(t *testing.T) {
 	home, repo := t.TempDir(), t.TempDir()
+	testenv.SetHome(t, home)
 	old := accounthome.Dir
 	accounthome.Dir = func() (string, error) { return home, nil }
 	t.Cleanup(func() { accounthome.Dir = old })
@@ -64,5 +66,21 @@ func TestContextPreviewMatchesTheOptedInCachedBrief(t *testing.T) {
 	run("disable")
 	if got := run("preview"); got != "" {
 		t.Fatalf("disabled: got %q", got)
+	}
+
+	// The user job can recreate a cache without another manual refresh.
+	run("enable")
+	if err := os.WriteFile(log, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enableSessionSyncConfig(t, true)
+	oldSweep := runSessionSweep
+	runSessionSweep = func(string, bool, bool) endpointBackfillResult { return endpointBackfillResult{} }
+	t.Cleanup(func() { runSessionSweep = oldSweep })
+	if out, err := runBeaconCLI(t, "endpoint", "sessions", "sync", "--scheduled", "--user", "--log-path", log); err != nil {
+		t.Fatalf("scheduled session sync: %v\n%s", err, out)
+	}
+	if got := run("preview"); !strings.Contains(got, `Asked: "Repair the tests"`) {
+		t.Fatalf("scheduled sync did not refresh the brief: %q", got)
 	}
 }

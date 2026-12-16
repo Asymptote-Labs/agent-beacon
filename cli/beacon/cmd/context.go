@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/contextbrief"
@@ -145,6 +148,25 @@ func refreshContextProject(dir, repo, logPath string, now time.Time) error {
 		return err
 	}
 	return sessionbrief.Write(dir, repo, brief)
+}
+
+// refreshEnabledContextBriefs runs only in the per-user scheduled session sync. A system job
+// must not write a user's consent directory or populate it from another account's records.
+func refreshEnabledContextBriefs(dir, logPath string, now time.Time) error {
+	settings, err := sessionbrief.Load(dir)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, repo := range slices.Sorted(maps.Keys(settings.Projects)) {
+		if !settings.Projects[repo] {
+			continue
+		}
+		if err := refreshContextProject(dir, repo, logPath, now); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", repo, err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func init() { rootCmd.AddCommand(newContextCommand()) }
