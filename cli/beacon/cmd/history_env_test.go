@@ -12,6 +12,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedtelemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -67,6 +68,8 @@ func TestMain(m *testing.M) {
 	// A system install under test must not write the machine's /etc/codex/hooks.json, nor find one
 	// there; the tests about managed Codex hooks point it at a temp file themselves.
 	endpointhooks.ReplaceCodexManagedForTests("", "")
+	// Nor Claude Code's and Codex's administrator settings (managedtelemetry), which status reads.
+	managedtelemetry.ReplaceDefaultPathsForTests(managedtelemetry.Paths{}, false)
 	// Nor reach the machine's own accounts when it removes their copies of the Codex hooks.
 	localAccountNames = func() ([]string, error) { return nil, nil }
 	// Nor keep a system uninstall's pending hook removal in the machine's system directory.

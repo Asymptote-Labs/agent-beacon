@@ -103,6 +103,12 @@ BEACON_SESSION_SYNC="${BEACON_SESSION_SYNC:-}"
 # hooks file or in each person's ~/.codex/hooks.json. Empty keeps what the endpoint already has.
 BEACON_CODEX_HOOKS="${BEACON_CODEX_HOOKS:-}"
 BEACON_CODEX_HOOKS="$(printf '%s' "$BEACON_CODEX_HOOKS" | tr -d '[:space:]')"
+# managed (the default) or user: whether the install pins Claude Code's and Codex's telemetry to the
+# collector in their administrator settings (managed-settings.d, /etc/codex/requirements.toml),
+# which a person cannot override, or leaves it to each person's own settings. Empty keeps what the
+# endpoint already has.
+BEACON_RUNTIME_TELEMETRY="${BEACON_RUNTIME_TELEMETRY:-}"
+BEACON_RUNTIME_TELEMETRY="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY" | tr -d '[:space:]')"
 
 # Install-setting booleans are case-insensitive, matching the Linux and Windows packages.
 beacon_setting_is_true() {
@@ -157,6 +163,9 @@ if [ -n "$BEACON_DASHBOARD" ]; then
 fi
 if [ -n "$BEACON_CODEX_HOOKS" ]; then
   set -- "$@" --codex-hooks "$BEACON_CODEX_HOOKS"
+fi
+if [ -n "$BEACON_RUNTIME_TELEMETRY" ]; then
+  set -- "$@" --runtime-telemetry "$BEACON_RUNTIME_TELEMETRY"
 fi
 
 if beacon_setting_is_true "$BEACON_SESSION_SYNC"; then

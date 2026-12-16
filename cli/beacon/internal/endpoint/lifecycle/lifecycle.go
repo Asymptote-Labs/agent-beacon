@@ -31,6 +31,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedtelemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
@@ -435,6 +436,9 @@ type InstallOptions struct {
 	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
 	// keeps the recorded setting.
 	CodexHooks string
+	// RuntimeTelemetry is where a system install pins Claude Code's and Codex's telemetry, "managed"
+	// or "user" (see endpointconfig.Config.RuntimeTelemetry); empty keeps the recorded setting.
+	RuntimeTelemetry string
 	// UserHooks is which runtimes a system install sets up in each person's own config ("auto",
 	// "all", "off" or a list; see endpointconfig.Config.UserHooks); empty keeps the recorded setting.
 	UserHooks string
@@ -500,6 +504,10 @@ type InstallResult struct {
 	// version's rules. It never fails the install: the writers then search past their cut with
 	// the plan they find, or the one built into Beacon, and say which in each event.
 	ExcerptPlanError string `json:"excerpt_plan_error,omitempty"`
+	// ManagedTelemetry reports, on a system install, what was written to or taken out of Claude
+	// Code's and Codex's administrator settings (see endpointconfig.Config.RuntimeTelemetry). It
+	// never fails the install.
+	ManagedTelemetry []managedtelemetry.Result `json:"managed_telemetry,omitempty"`
 }
 
 type Status struct {
@@ -544,6 +552,9 @@ type Status struct {
 	// case the dashboard refuses to start and Dashboard reads disabled.
 	Dashboard      string `json:"dashboard"`
 	DashboardError string `json:"dashboard_error,omitempty"`
+	// ManagedTelemetry is what Claude Code's and Codex's administrator settings hold of a system
+	// endpoint's; nil in user mode.
+	ManagedTelemetry *ManagedTelemetryStatus `json:"managed_telemetry,omitempty"`
 }
 
 type DestinationStatus struct {
@@ -1015,7 +1026,11 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	if _, err := detect.EnsureStore(cfg.UserMode); err != nil {
 		excerptPlanError = err.Error()
 	}
+	// Last, like the forwarder reconciles: the administrator settings point every account's Claude
+	// Code and Codex at this collector, so they are written only once nothing can roll it back.
+	managedTelemetry := reconcileManagedTelemetryFn(cfg)
 	return InstallResult{
+		ManagedTelemetry:       managedTelemetry,
 		ManagedForwarder:       managedForwarder,
 		SentinelForwarder:      sentinelForwarder,
 		Netd:                   netdResult,
@@ -1066,6 +1081,14 @@ var removeManagedCodexHooks = func() error {
 	_, err := endpointhooks.UninstallCodexManaged()
 	return err
 }
+
+// reconcileManagedTelemetryFn and removeManagedTelemetryFn write and remove Claude Code's and
+// Codex's administrator settings. Tests replace them, since those files belong to the machine
+// running them.
+var (
+	reconcileManagedTelemetryFn = reconcileManagedTelemetry
+	removeManagedTelemetryFn    = removeManagedTelemetry
+)
 
 func Uninstall(opts UninstallOptions) error {
 	cfg := loadOrDefault(opts.UserMode, opts.LogPath)
@@ -1135,6 +1158,9 @@ func Uninstall(opts UninstallOptions) error {
 	// follows it writes them again.)
 	if !cfg.UserMode && !opts.KeepManagedIngest {
 		fail("remove the managed Codex hooks", removeManagedCodexHooks())
+		// The administrator settings pin every account's Claude Code and Codex to this collector,
+		// so they go with it on the same terms as the managed hooks.
+		fail("remove the managed runtime telemetry settings", removeManagedTelemetryFn())
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
 	if !opts.KeepConfig {
@@ -1407,6 +1433,7 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		LogAccess:          logAccessOf(effectiveCfg),
 		Dashboard:          dashboardMode,
 		DashboardError:     dashboardErr,
+		ManagedTelemetry:   managedTelemetryStatusFor(effectiveCfg),
 	}
 }
 
@@ -1547,6 +1574,11 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		if mode, err := endpointconfig.ParseCodexHooksMode(existing.CodexHooks); err == nil {
 			cfg.CodexHooks = mode
 		}
+		// And whether each runtime's telemetry is pinned in its administrator settings: an upgrade
+		// must not pin what an administrator chose to leave to each person.
+		if mode, err := endpointconfig.ParseRuntimeTelemetryMode(existing.RuntimeTelemetry); err == nil {
+			cfg.RuntimeTelemetry = mode
+		}
 		// And which runtimes each person gets: an upgrade must not turn back on what an
 		// administrator switched off, or widen a list they narrowed.
 		if selection, err := endpointconfig.ParseUserHooks(existing.UserHooks); err == nil {
@@ -1576,6 +1608,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.CodexHooks != "" {
 		cfg.CodexHooks = opts.CodexHooks
+	}
+	if opts.RuntimeTelemetry != "" {
+		cfg.RuntimeTelemetry = opts.RuntimeTelemetry
 	}
 	if opts.UserHooks != "" {
 		cfg.UserHooks = opts.UserHooks

@@ -68,6 +68,7 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | `--dashboard <mode>` | `enabled` (the default) or `disabled`: whether any account on this machine may run the [local dashboard](/cli/dashboard). See [Local dashboard](#local-dashboard). Omitted, an install keeps the recorded setting. System installs only |
 | `--user-hooks <selection>` | Which agent runtimes a system install sets up in each signed-in person's own config, in the step a package install runs as each of them: `auto` (the default) sets up the runtimes found in that person's home and on their `PATH`; `off` sets up nobody, and takes out Codex's managed hooks, which record every account's Codex sessions; `all` every runtime Beacon supports; or a comma-separated list. Detection runs as the person, never as root; a person with a Codex home counts as having Codex even when it is not on their `PATH`. A privileged install with `--harness auto` run from root's or SYSTEM's own home writes no per-user hooks there (Codex's managed hooks are still written unless the setting is `off`); run from a person's own profile, such as an elevated Windows shell, it sets up that person's detected runtimes. Omitted, an install keeps the recorded setting (`user_hooks` in `config.json`). Package installs set it from `BEACON_ENDPOINT_HARNESSES`, and leave the recorded setting alone when that is unset. The scheduled inventory job keeps the same runtimes set up afterwards; see [Keeping runtimes set up for each person](#keeping-runtimes-set-up-for-each-person). In user mode it names what that job keeps set up for you, and defaults to the install's `--harness` |
 | `--codex-hooks <mode>` | `managed` (the default) or `user`: where a system install writes Beacon's Codex CLI hooks, in Codex's system hooks file, which Codex runs for every account without asking each person to review them, or in each person's `~/.codex/hooks.json`. See [Codex CLI: managed hooks](/runtimes/codex-cli#managed-hooks). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_CODEX_HOOKS`. System installs only |
+| `--runtime-telemetry <mode>` | `managed` (the default) or `user`: whether a system install also pins Claude Code's and Codex's telemetry to its collector in each runtime's administrator settings, which a person's own settings cannot override. See [Pinned runtime telemetry](#pinned-runtime-telemetry). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_RUNTIME_TELEMETRY`. System installs only |
 | `--no-backfill` | Skip the [session backfill](#session-backfill). `BEACON_BACKFILL=0` does the same |
 | `--connect` | After a successful install, attempt to connect this endpoint to Beacon Cloud ingest. User mode uses the signed-in CLI account; system mode opens browser approval. A connection failure does not roll back or fail the completed local install; verify with `beacon endpoint status --json` and retry with [`beacon endpoint connect`](/cli/endpoint-connect) |
 | `--metadata-hash <mode>` | With `--connect` or the wizard's Beacon Cloud choice: what Metadata-only forwarding writes for content hashes, byte counts and event ids, `plain` (default; SHA-256, exact sizes), `keyed` (HMACs under a key that stays on this machine, sizes rounded up to a power of two) or `omit` (no hashes or sizes, keyed ids). Ignored, with a note, when the install does not connect. See [Metadata hashes](/cli/endpoint-connect#metadata-hashes) |
@@ -350,6 +351,48 @@ What this does and does not change:
 - The collector's OTLP ports on `127.0.0.1` still accept telemetry from any local process, as they do in the shared mode. Agents that export over OTLP, such as Claude Code and Codex, and the browser extension use them. Events that arrive that way are recorded under the account that owns the sending connection, as the operating system reports it, in either mode and on Linux, macOS and Windows (with no `user` when the sender disconnected before the collector could look). That names the sender; it does not stop an account sending whatever it likes under its own name.
 
 While the endpoint is restricted, commands that read the system log as the person running them (`beacon endpoint dashboard`, `beacon scan`, `beacon traces`, and the session lookups in `beacon share`, `beacon handoff` and `beacon git` commit linking) see it only when run as root or by a `beacon-log` member. [`beacon endpoint doctor`](/cli/endpoint-doctor#runtime_log_access) connects to the socket and reports a collector that is not answering on it, including one that was killed and left its socket behind, and any events waiting in the caller's spool. On Windows the mode works the same way with Windows mechanisms: hooks send to the named pipe `\\.\pipe\beacon-agent-ingest`, the log directory's ACL gives SYSTEM and Administrators full control, the `beacon-log` local group read and nobody else anything, events record the sender's SID and account name, and the commands run from an elevated shell (see [On Windows](/security/restricted-log-access#on-windows)). For how the mode fits with log shippers such as Microsoft Sentinel, and what it does and does not protect, see [Restricted log access](/security/restricted-log-access).
+
+## Pinned runtime telemetry
+
+Beacon points Claude Code and Codex at the collector in each person's own settings
+(`~/.claude/settings.json`, `~/.codex/config.toml`). Those files belong to the person, so they can
+send their agent's telemetry to a collector of their own. On macOS and Linux, a system install (the
+packages, and `install` or `repair --system`) therefore also writes the same settings where each
+runtime reads its administrator's settings, which a person's settings, shell and command line
+cannot override:
+
+| Runtime | What Beacon writes | Enforced by |
+|---|---|---|
+| Claude Code | `managed-settings.d/beacon-telemetry.json` in `/Library/Application Support/ClaudeCode` (macOS) or `/etc/claude-code` (Linux) | Claude Code 2.1.223 or later |
+| Codex | An `[otel]` table, marked as Beacon's, in `/etc/codex/requirements.toml` | Codex 0.166 or later |
+
+The Claude Code drop-in sets the endpoint, protocol and exporters, and clears every per-signal
+endpoint, protocol and header variable, so no signal can go to another collector. The Codex table
+sets the exporter and trace exporter; Codex then ignores a person's own `[otel]` exporters and
+`codex -c` overrides. Older versions of either start normally and keep using each person's own
+settings, which Beacon still writes.
+
+**An administrator's own settings win.** When Claude Code's `managed-settings.json`, another
+drop-in, or a `com.anthropic.claudecode` configuration profile already sets one of these variables
+to something else, or `requirements.toml` (or `requirements_toml_base64` in a `com.openai.codex`
+profile) already has `otel` requirements Beacon did not write, Beacon writes nothing for that
+runtime, removes what it wrote before, and warns. To send this telemetry to another backend as well,
+use [`--otlp-forward-endpoint`](#flags) rather than a second exporter. Beacon cannot see Claude
+Code's server-managed settings or the collector set in its Enterprise Admin Console, or Codex's
+cloud-managed requirements; all of these rank above the files Beacon writes.
+
+Repair and package upgrades rewrite both files for the collector's current port and keep the
+setting. Every system uninstall removes Beacon's drop-in and table, and deletes `requirements.toml`
+when nothing else is left in it; a repair keeps them. `--runtime-telemetry user` (`BEACON_RUNTIME_TELEMETRY=user`
+for packages) takes them out and leaves telemetry to each person's settings. Choose `user` when people
+on the machine run their own [user-mode endpoint](#running-user-and-system-mode-together): while the
+telemetry is pinned, their Claude Code and Codex send to the system collector.
+
+`beacon endpoint status` prints `Runtime telemetry pinned in administrator settings: Claude Code
+current, Codex current` (`managed_telemetry` in `--json`), and
+[`beacon endpoint doctor`](/cli/endpoint-doctor) warns (`managed_runtime_telemetry`) when a file is
+missing, written for another port, or replaced by an administrator's own settings. On Windows the
+setting is recorded and has no effect yet.
 
 ## Local dashboard
 

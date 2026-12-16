@@ -149,6 +149,10 @@ For rolling this out with Jamf, Salt, Intune, Configuration Manager or Workspace
 
 To keep per-person hooks instead, install with `--codex-hooks user`, or set `BEACON_CODEX_HOOKS=user` for a package install (on Windows, also as a value under `HKLM\SOFTWARE\Policies\Beacon\Endpoint`). Repair and package upgrades keep the setting.
 
+### Pinned telemetry
+
+On a system endpoint on macOS or Linux, Beacon also writes its OTLP exporters as an `[otel]` table in `/etc/codex/requirements.toml`, which Codex 0.166 and later enforce over a person's own `config.toml` and `codex -c` overrides. An `otel` requirement an administrator already set is left alone. See [Pinned runtime telemetry](/cli/endpoint-install#pinned-runtime-telemetry).
+
 ## Telemetry coverage
 
 | Area | Support |
