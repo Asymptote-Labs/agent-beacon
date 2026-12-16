@@ -53,7 +53,7 @@ On a Mac in a fleet, the [MDM kit](/runtimes/network-proxy-mdm)'s script runs `e
 sudo beacon endpoint proxy enable --system --managed --yes
 ```
 
-It uses the certificate authority and the apps the kit's script staged on the Mac, starts `beacon-netd` with them, and changes no trust or proxy setting: the kit's configuration profile, installed by your MDM, does that. On a Mac already running an earlier kit, it switches to the new kit only once the Mac trusts its certificate authority; until then it prints `Staged the new MDM kit`, exits 0, and the scheduled inventory job switches within 6 hours of the new profile arriving. It refuses `--apps` (the kit decides the apps), a Mac where `beacon-netd` was turned on with a plain `enable`, and a plain `enable` on a Mac turned on from a kit. macOS only.
+It uses the certificate authority and the apps the kit's script staged on the Mac, starts `beacon-netd` with them, and changes no trust or proxy setting: the kit's configuration profile, installed by your MDM, does that. It never uses a certificate authority the Mac does not trust while the Mac's proxy points at `beacon-netd`, as an earlier kit's profile does: there it prints `Staged the new MDM kit`, exits 0, and a launchd job (`com.beacon.endpoint.netd-kit`) switches a minute after the new profile arrives, then removes itself. It refuses `--apps` (the kit decides the apps), a Mac where `beacon-netd` was turned on with a plain `enable`, and a plain `enable` on a Mac turned on from a kit. macOS only.
 
 ## beacon endpoint proxy mdm-kit
 
