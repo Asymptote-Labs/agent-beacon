@@ -136,23 +136,25 @@ func RunScan(userMode bool, logPath, rulesDir, session, minSeverity string) (Fin
 // the log and its rotated archives, every capture path's, in append order, or, when session is
 // set, those of the sessions whose ID contains it (case-insensitive).
 func ReadScanEvents(logPath, session string) ([]asymptoteobserve.Event, error) {
-	return readScanEvents(logPath, session, false, false)
+	events, _, err := readScanEvents(logPath, session, false)
+	return events, err
 }
 
 // ReadScanEventsWithFallbackIDs is ReadScanEvents with the same line-record fallback IDs that
 // lensFindings uses. It is for consumers whose evidence must cite an event even when an older
 // writer left event.id empty; the runtime log itself is not changed.
 func ReadScanEventsWithFallbackIDs(logPath, session string) ([]asymptoteobserve.Event, error) {
-	return readScanEvents(logPath, session, true, false)
+	events, _, err := readScanEvents(logPath, session, true)
+	return events, err
 }
 
-// ReadCompleteScanEvents gives all recorded reports fallback evidence IDs and
-// rejects malformed lines. Use it when a skipped line could negate a finding.
-func ReadCompleteScanEvents(logPath string) ([]asymptoteobserve.Event, error) {
-	return readScanEvents(logPath, "", true, true)
+// ReadScanEventsWithDiagnostics reads reports with fallback evidence IDs and
+// returns the number of malformed or oversized lines skipped across the log and archives.
+func ReadScanEventsWithDiagnostics(logPath string) (events []asymptoteobserve.Event, skipped int, err error) {
+	return readScanEvents(logPath, "", true)
 }
 
-func readScanEvents(logPath, session string, fallbackIDs, requireComplete bool) ([]asymptoteobserve.Event, error) {
+func readScanEvents(logPath, session string, fallbackIDs bool) ([]asymptoteobserve.Event, int, error) {
 	query := strings.ToLower(strings.TrimSpace(session))
 	var events []asymptoteobserve.Event
 	malformed, err := scanRecords(logPath, func(record EventRecord) error {
@@ -167,10 +169,7 @@ func readScanEvents(logPath, session string, fallbackIDs, requireComplete bool) 
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read telemetry %s: %w", logPath, err)
+		return nil, malformed, fmt.Errorf("read telemetry %s: %w", logPath, err)
 	}
-	if requireComplete && malformed > 0 {
-		return nil, fmt.Errorf("incomplete telemetry %s: %d malformed or oversized log lines", logPath, malformed)
-	}
-	return events, nil
+	return events, malformed, nil
 }

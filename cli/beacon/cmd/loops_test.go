@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,12 +10,13 @@ import (
 	"testing"
 )
 
-func TestLoopsReportsEvidenceForThreeFailedAttempts(t *testing.T) {
-	const log = `{"timestamp":"2026-12-15T10:00:00Z","event":{"id":"attempt-a","action":"command.executed"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
+const threeLoopFailures = `{"timestamp":"2026-12-15T10:00:00Z","event":{"id":"attempt-a","action":"command.executed"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
 {"timestamp":"2026-12-15T10:02:00Z","event":{"id":"attempt-b","action":"command.executed"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
 {"timestamp":"2026-12-15T10:04:00Z","event":{"id":"attempt-c","action":"command.executed"},"session":{"id":"session-one","working_directory":"/repo"},"command":{"command":"go test ./...","exit_code":1}}
 `
-	findings := readLoopFindings(t, log)
+
+func TestLoopsReportsEvidenceForThreeFailedAttempts(t *testing.T) {
+	findings := readLoopFindings(t, threeLoopFailures)
 	if len(findings) != 1 {
 		t.Fatalf("want one retry loop, got %+v", findings)
 	}
@@ -60,13 +62,28 @@ func TestLoopsRejectsMissingExplicitLog(t *testing.T) {
 	}
 }
 
-func TestLoopsRejectsIncompleteLog(t *testing.T) {
+func TestLoopsWarnsAboutMalformedArchiveWithoutDroppingFindings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	if err := os.WriteFile(path, []byte("{invalid json}\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(threeLoopFailures), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runBeaconCLI(t, "loops", "--json", "--log-path", path); err == nil {
-		t.Fatalf("unreadable rows must not look like a successful scan: %s", out)
+	if err := os.WriteFile(path+".1", []byte("{invalid json}\n{truncated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	out, err := runBeaconCLIWithStderr(t, &stderr, "loops", "--json", "--since", "2026-12-15T09:00:00Z", "--log-path", path)
+	if err != nil {
+		t.Fatalf("beacon loops: %v, stderr: %s", err, &stderr)
+	}
+	var findings []loopFindingJSON
+	if err := json.Unmarshal([]byte(out), &findings); err != nil {
+		t.Fatalf("stdout must contain only JSON, got %q: %v", out, err)
+	}
+	if len(findings) != 1 || !slices.Equal(findings[0].EventIDs, []string{"attempt-a", "attempt-b", "attempt-c"}) {
+		t.Fatalf("want one finding with all three attempts, got %+v", findings)
+	}
+	if warning := stderr.String(); !strings.Contains(warning, "2 malformed or oversized log lines") || !strings.Contains(warning, "incomplete") {
+		t.Fatalf("stderr must explain why results may be incomplete, got %q", warning)
 	}
 }
 

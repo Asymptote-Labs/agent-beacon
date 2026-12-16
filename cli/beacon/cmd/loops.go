@@ -32,9 +32,14 @@ func newLoopsCommand() *cobra.Command {
 				}
 			}
 			log := lifecycle.ResolveRuntimeLog(flagsUserMode(userMode, systemMode), logPath)
-			reports, err := dashboard.ReadCompleteScanEvents(log.EffectiveLogPath)
+			reports, skipped, err := dashboard.ReadScanEventsWithDiagnostics(log.EffectiveLogPath)
 			if err != nil {
 				return err
+			}
+			if skipped > 0 {
+				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Warning: skipped %d malformed or oversized log lines; retry-loop results may be incomplete.\n", skipped); err != nil {
+					return err
+				}
 			}
 			findings := loops.Detect(reports, start)
 			out := cmd.OutOrStdout()
