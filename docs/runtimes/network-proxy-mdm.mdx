@@ -1,0 +1,188 @@
+---
+title: "Roll Out the Network Proxy with an MDM"
+description: "Turn on beacon-netd on every managed Mac with no one at the keyboard: one certificate authority for your organization, a configuration profile and a script, deployed with Jamf Pro, Iru (Kandji), Fleet or Rippling"
+---
+
+On one Mac, `sudo beacon endpoint proxy enable --system` sets up `beacon-netd`, but macOS asks someone at the Mac to approve trusting its certificate authority. Since macOS 11, only a configuration profile installed by an MDM can trust a certificate authority without that approval. So a fleet uses an MDM kit instead: one certificate authority for your organization, made once, plus the two files your MDM delivers to every Mac.
+
+For what `beacon-netd` records and how it works, see [Network proxy](/runtimes/network-proxy).
+
+## How it works
+
+`beacon endpoint proxy mdm-kit` writes four files:
+
+| File | What it is | What you do with it |
+|---|---|---|
+| `BeaconProxy.mobileconfig` | A configuration profile that trusts your certificate authority and points the Mac's proxy settings at `beacon-netd` | Upload it to your MDM as a custom profile |
+| `install-beacon-proxy.sh` | A script that copies the certificate authority and its key onto the Mac and turns `beacon-netd` on | Upload it to your MDM as a script that runs as root |
+| `beacon-proxy-ca.pem` | The certificate authority's certificate | Keep it for reference |
+| `beacon-proxy-ca-key.pem` | The certificate authority's private key | Keep it offline, or delete it |
+
+Each Mac needs three things from your MDM: the Beacon package, the profile and the script. They can arrive in any order:
+
+- When the script runs and Beacon is already installed, it turns `beacon-netd` on. When Beacon is not installed yet, it leaves the certificate authority in place and the Beacon package turns `beacon-netd` on when it installs.
+- Until the profile arrives, the Mac's proxy settings do not point at `beacon-netd`, so apps connect directly and nothing is recorded. Once it arrives, apps opened after that are recorded.
+
+Nobody at the Mac is asked anything. Your deployment is the consent, as it is for the rest of Beacon's fleet settings, so tell the people who use these Macs that their chats in the chosen apps are recorded.
+
+## About the private key
+
+The certificate authority can sign certificates only for the chosen apps' hosts, such as `claude.ai` and `chatgpt.com`. It cannot sign for any other site, or for an IP address. Its key is still sensitive: anyone who has it, and whose traffic a Mac sends through them, could read that Mac's chats in those apps.
+
+- Every Mac gets a copy of the key, readable only by root, so `beacon-netd` can use it.
+- The script carries the key, so anyone who can read scripts in your MDM can read the key. Limit who can view MDM scripts, or keep the key in Fleet's secrets (see [Fleet](#fleet)).
+- Keep `beacon-proxy-ca-key.pem` offline, or delete it. You need it only to rebuild the script; making a new kit is the other way.
+- If the key leaks, make a new kit, deploy it, and remove the old profile from every Mac (see [Replace the certificate authority](#replace-the-certificate-authority)).
+
+## Roll it out
+
+<Steps>
+  <Step title="Check the Macs">
+    - Apple Silicon Macs that get the signed Beacon package from your MDM. See [MDM deployment](/mdm) and [macOS](/platforms/macos).
+    - No other proxy configuration profile. A Mac can have only one, so if your Macs already get one (a corporate proxy, or another security product's PAC file), do not roll this out to them yet: `beacon-netd` cannot share a Mac with another proxy.
+    - No Mac in the group where someone already ran `sudo beacon endpoint proxy enable --system` by hand. Turn it off there first with `sudo beacon endpoint proxy disable --system`.
+  </Step>
+  <Step title="Make the kit">
+    On any machine with Beacon, choose the apps and run:
+
+    ```bash
+    beacon endpoint proxy mdm-kit --apps claude,chatgpt --out ./beacon-proxy-kit
+    ```
+
+    It needs no `sudo` and changes nothing on the machine it runs on. Without `--apps` it records Claude and ChatGPT. See [Supported AI apps](/runtimes/ai-apps) for the names; any other app is recorded only when named. It prints:
+
+    ```text
+    Wrote an MDM kit for Claude and ChatGPT to ./beacon-proxy-kit:
+      ./beacon-proxy-kit/BeaconProxy.mobileconfig
+      ./beacon-proxy-kit/install-beacon-proxy.sh
+      ./beacon-proxy-kit/beacon-proxy-ca.pem
+      ./beacon-proxy-kit/beacon-proxy-ca-key.pem
+
+    CA SHA-256 6F35C4D6..., valid until 2029-12-15. It can sign only for claude.ai, chatgpt.com.
+    ```
+
+    Write down the SHA-256. It is how you will recognize this certificate authority on a Mac.
+  </Step>
+  <Step title="Upload the profile and the script">
+    Follow the section for your MDM below: [Jamf Pro](#jamf-pro), [Iru (Kandji)](#iru-kandji), [Fleet](#fleet) or [Rippling](#rippling). Scope both to a pilot group of Macs that get the Beacon package.
+  </Step>
+  <Step title="Check one Mac">
+    On a pilot Mac that has all three, run:
+
+    ```bash
+    beacon endpoint proxy status --system
+    ```
+
+    ```text
+    beacon-netd: loaded=true running=true
+      Apps:     claude, chatgpt
+      CA:       trusted, SHA-1 5A1C09E2..., valid until 2029-12-15
+      Managed:  from an MDM kit; the MDM's profile trusts the CA and sets the proxy
+      Proxy:    uses beacon-netd
+    ```
+
+    Status needs no `sudo`. Then have someone on that Mac quit and reopen the apps (see [Set up the network proxy](/runtimes/network-proxy-setup#set-it-up) for apps that keep running after their window closes), send a short chat, and find it in the [local dashboard](/cli/dashboard) or your SIEM. If something is missing, see [Troubleshooting](#troubleshooting).
+  </Step>
+  <Step title="Widen the scope">
+    Add Macs to the group once the pilot records as expected. People on each Mac need to quit and reopen the apps once after the profile arrives.
+  </Step>
+</Steps>
+
+Run the script once on each Mac. Running it again is harmless, but it turns `beacon-netd` back on, so on a Mac where you want it off, take the Mac out of the script's scope first.
+
+## Jamf Pro
+
+1. **Profile.** In **Computers > Configuration Profiles**, click **Upload** and choose `BeaconProxy.mobileconfig`. It is a computer-level profile. Scope it to your pilot group and save.
+2. **Script.** In **Settings > Computer management > Scripts**, click **New**, name it `Install Beacon network proxy`, and paste the contents of `install-beacon-proxy.sh` into the **Script** tab. Save.
+3. **Policy.** In **Computers > Policies**, click **New**. Under **General**, set the trigger to **Recurring Check-in** and **Execution Frequency** to **Once per computer**. Add the script under **Scripts**, scope the policy to the same group, and save.
+
+The Beacon package can be in the same policy or another; the order does not matter. Anyone with permission to view scripts in Jamf Pro can read the key in the script.
+
+## Iru (Kandji)
+
+1. **Profile.** In **Library**, add a **Custom Profile**, upload `BeaconProxy.mobileconfig`, and assign it to your pilot Blueprint.
+2. **Script.** In **Library**, add a **Custom Script**, paste the contents of `install-beacon-proxy.sh` as its script, set **Execution Frequency** to **Run once per device**, and assign it to the same Blueprint. Iru runs custom scripts as root.
+
+The Beacon package is a separate **Custom App** in the same Blueprint. Anyone who can view the Library item can read the key in the script.
+
+## Fleet
+
+Fleet can keep the key out of the script, in a secret variable that Fleet fills in only when the script runs on a Mac.
+
+1. **Secret.** Create a secret variable named `BEACON_PROXY_CA_KEY` (see Fleet's guide to [Fleet variables](https://fleetdm.com/guides/fleet-variables)). Its value is the text between the quotes on the script's `CA_KEY_B64=` line.
+2. **Script.** In `install-beacon-proxy.sh`, replace that line with:
+
+   ```bash
+   CA_KEY_B64="$FLEET_SECRET_BEACON_PROXY_CA_KEY"
+   ```
+
+   Then upload it in **Controls > Scripts** for your pilot team.
+3. **Profile.** In **Controls > OS settings > Custom settings**, upload `BeaconProxy.mobileconfig` for the same team.
+4. **Run the script once per Mac.** Add a policy that passes once the script has run on a Mac, and run the script as its automation. The script leaves a copy of `beacon-proxy-ca.pem` on the Mac, so the policy looks for it by its SHA-256, which `shasum -a 256 beacon-proxy-ca.pem` prints:
+
+   ```sql
+   SELECT 1 FROM hash WHERE path = '/Library/Application Support/Beacon/Endpoint/netd-kit/ca.pem' AND sha256 = '<SHA-256 of beacon-proxy-ca.pem>';
+   ```
+
+   In **Policies > Manage automations > Run script**, choose the script for this policy. A Mac that fails the policy runs the script, and passes from then on.
+
+Without the secret, anyone who can view scripts in Fleet can read the key.
+
+## Rippling
+
+1. **Profile.** In the Rippling Devices app, add a custom configuration profile, upload `BeaconProxy.mobileconfig`, and assign it to your pilot Supergroup.
+2. **Script.** Add `install-beacon-proxy.sh` as a custom Bash script for the same Supergroup. It must run as root; the script stops with `install-beacon-proxy.sh must run as root` otherwise, which shows in the script's output in Rippling. Rippling may run it on a schedule, which is harmless (see above).
+
+Rippling documents few of these screens, so check on the pilot Mac that the profile is installed (**System Settings > General > Device Management**) and that `beacon endpoint proxy status --system` says the CA is `trusted` and the proxy `uses beacon-netd`. Anyone who can view the script in Rippling can read the key in it.
+
+## Change the apps
+
+The certificate authority can sign only for the apps' hosts it was made for, so changing the apps is a new kit:
+
+1. Run `beacon endpoint proxy mdm-kit --apps <apps> --out <new directory>`.
+2. Upload the new profile beside the old one. Each kit's profile has its own identifier, so the two do not replace each other.
+3. Replace the script in your MDM with the new one, and run it once more on every Mac (in Jamf Pro, flush the policy's logs; in Iru, add the new script as a new Custom Script; in Fleet, put the new `beacon-proxy-ca.pem`'s SHA-256 in the policy's query and the new key in the secret).
+4. Once `beacon endpoint proxy status --system` on the Macs shows the new apps, remove the old profile.
+
+People need to quit and reopen the apps once the new profile arrives.
+
+## Replace the certificate authority
+
+The certificate authority lasts three years. From 30 days before it expires, `beacon endpoint doctor --system` warns on every Mac. Replace it the same way as changing the apps, with the same `--apps`. Do the same at once if the key may have leaked.
+
+## Turn it off
+
+- **On one Mac.** Take the Mac out of the script's scope, then run `sudo beacon endpoint proxy disable --system` there and remove the profile from it in your MDM. `disable` stops and removes `beacon-netd` and the copy of the key; it does not touch the trust or proxy settings, which belong to the profile.
+- **On every Mac.** Remove the script from your MDM, run `/opt/beacon/bin/beacon endpoint proxy disable --system` on every Mac as an MDM script (it runs as root, so no `sudo`), and remove the profile. Without the profile, apps connect directly and nothing is recorded, but `beacon-netd` keeps running until it is disabled.
+
+Uninstalling Beacon also disables it.
+
+## Troubleshooting
+
+Start with doctor on the Mac. On a Mac set up from a kit, its `network_proxy` check names your MDM as the fix, never `enable`:
+
+```bash
+beacon endpoint doctor --system
+```
+
+| Doctor says | Fix |
+|---|---|
+| `the MDM kit's certificate authority is not trusted on this Mac` | Install `BeaconProxy.mobileconfig` on the Mac through your MDM |
+| `this Mac's proxy configuration does not use beacon-netd` | The same. If the profile is installed, another profile on the Mac may set the proxy: a Mac takes the proxy from only one |
+| `the MDM kit's certificate authority expires on ...` | [Replace the certificate authority](#replace-the-certificate-authority) |
+| `beacon-netd is enabled but not answering` | `sudo beacon endpoint repair --system` |
+
+<AccordionGroup>
+  <Accordion title="The script fails: beacon-netd was turned on with enable on this Mac, with a CA of its own">
+    Someone set `beacon-netd` up on this Mac by hand. Run `sudo beacon endpoint proxy disable --system` there, then run the script again.
+  </Accordion>
+  <Accordion title="The script ran, but status says beacon-netd is not enabled">
+    Beacon was not installed when the script ran, so it only staged the certificate authority, and the package's install turns `beacon-netd` on. Check that the Beacon package is installed. On a Mac that already had Beacon, run the script again, or run `sudo /opt/beacon/bin/beacon endpoint proxy enable --system --managed --yes`.
+  </Accordion>
+  <Accordion title="Chats do not show up">
+    Check that `beacon endpoint proxy status --system` lists the app under `Apps`, says the CA is `trusted` and the proxy `uses beacon-netd`. Then have the person quit and reopen the app: apps pick up the proxy settings and the certificate authority only when they start. For the rest, see the [troubleshooting](/runtimes/network-proxy-setup#troubleshooting) for a single Mac.
+  </Accordion>
+  <Accordion title="Which certificate authority is this Mac using?">
+    `beacon endpoint proxy status --system --json` shows the SHA-256 of the certificate authority `beacon-netd` uses. Compare it with the one `mdm-kit` printed.
+  </Accordion>
+</AccordionGroup>
