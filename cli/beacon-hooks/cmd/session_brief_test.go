@@ -77,14 +77,27 @@ func TestClaudeSessionStartUsesOnlyAnOptedInFreshBrief(t *testing.T) {
 			if tc.platform == "codex" {
 				platform, run = "codex", runCodexSessionContext
 			}
-			reply, log := startSession(t, platform, run, "startup", repo)
-			if !tc.want && len(reply) != 0 {
-				t.Fatalf("want no context, got %v", reply)
+			setupHookConfigDirs(t)
+			log := filepath.Join(t.TempDir(), "runtime.jsonl")
+			t.Setenv("BEACON_ENDPOINT_LOG", log)
+			previousPlatform := platformFlag
+			platformFlag = platform
+			t.Cleanup(func() { platformFlag = previousPlatform })
+			raw := runHookStdout(t, run, map[string]interface{}{
+				"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup", "cwd": repo,
+			})
+			if !tc.want && string(raw) != "{}\n" {
+				t.Fatalf("want byte-identical empty response, got %q", raw)
 			}
 			if tc.want {
-				output, _ := reply["hookSpecificOutput"].(map[string]interface{})
-				if output["hookEventName"] != "SessionStart" || output["additionalContext"] != brief {
-					t.Fatalf("want cached brief, got %v", reply)
+				var reply struct {
+					Output struct {
+						Event string `json:"hookEventName"`
+						Text  string `json:"additionalContext"`
+					} `json:"hookSpecificOutput"`
+				}
+				if err := json.Unmarshal(raw, &reply); err != nil || reply.Output.Event != "SessionStart" || reply.Output.Text != brief {
+					t.Fatalf("want cached brief, got %s (%v)", raw, err)
 				}
 			}
 			if n := len(endpointEvents(t, log)); n != 1 {
