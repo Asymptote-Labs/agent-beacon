@@ -460,6 +460,7 @@ func defaultRunHookRepairAsUser(info consoleUserInfo, args ...string) error {
 	if runtime.GOOS == "windows" {
 		return runHookRepairInProfile(ctx, bin, info, args...)
 	}
+	handBackBeforeDropping(info)
 	out, err := consoleUserCommand(ctx, info, bin, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("refresh hooks for %s: %s: %w", info.Username, strings.TrimSpace(string(out)), err)

@@ -123,6 +123,7 @@ func OpenFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
 		return os.OpenFile(path, flag, perm)
 	}
 	defer c.close()
+	existed := c.exists(c.rel)
 	f, err := c.root.OpenFile(c.rel, flag|extraOpenFlags, perm)
 	if err != nil {
 		return nil, err
@@ -130,6 +131,12 @@ func OpenFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
 	if err := c.check(f); err != nil {
 		_ = f.Close()
 		return nil, err
+	}
+	if !existed && flag&os.O_CREATE != 0 {
+		if err := c.handOver(f); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 	}
 	return f, nil
 }
@@ -160,6 +167,11 @@ func CreateTemp(dir, pattern string) (*os.File, error) {
 			continue
 		}
 		if err != nil {
+			return nil, err
+		}
+		if err := c.handOver(f); err != nil {
+			_ = f.Close()
+			_ = c.root.Remove(filepath.Join(relDir, name))
 			return nil, err
 		}
 		_ = f.Close()

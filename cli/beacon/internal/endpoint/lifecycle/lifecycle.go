@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -409,8 +410,11 @@ type InstallOptions struct {
 	// configure none. A caller that resolved an explicit selection must pass it non-nil, or a
 	// selection with no OTLP runtime silently configures the default ones (#640).
 	Harnesses []string
-	GRPCPort  int
-	HTTPPort  int
+	// HarnessConfigWriter, when set, writes the Harnesses' configs instead of this process (see
+	// HarnessConfigWriter). nil writes them here, in this process's home.
+	HarnessConfigWriter HarnessConfigWriter
+	GRPCPort            int
+	HTTPPort            int
 	// HealthPort is the collector health_check port. Zero derives it from the OTLP ports
 	// (endpointconfig.DeriveHealthCheckPort), which keeps 13133 for the default ports.
 	HealthPort                int
@@ -967,7 +971,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		sessionSyncResult.Skipped = "scheduled session sync job: " + sessionSyncErr.Error()
 	}
 
-	harnessPaths, copilotProfiles, err := configureHarnesses(cfg, tx)
+	harnessPaths, copilotProfiles, err := configureHarnessesWith(cfg, opts.HarnessConfigWriter, tx)
 	allHarnessConfigs := make([]string, 0, len(harnessPaths)+len(copilotProfiles))
 	allHarnessConfigs = append(allHarnessConfigs, harnessPaths...)
 	allHarnessConfigs = append(allHarnessConfigs, copilotProfiles...)
@@ -2048,66 +2052,73 @@ func existingCollectorReady(cfg endpointconfig.Config) bool {
 	return endpointcollector.CheckStatus(existing).HealthReady
 }
 
-// configureHarnesses writes each runtime's telemetry settings. It returns the config files (backed
-// up whole) and the shell profiles that carry Beacon's Copilot block, and records on tx what it
-// changed in those profiles, so a rollback leaves a block an earlier install wrote.
+// HarnessConfigWriter writes the runtime telemetry configs of targets (canonical names: claude,
+// codex, gemini, vscode, copilot), in that order, for cfg, and reports the files written and,
+// apart, the Copilot CLI shell profiles. InstallOptions.HarnessConfigWriter sets one when this
+// process must not write them itself: a system install run as root whose home is a person's, where
+// a file root creates is root's and the runtime is locked out of it (#1873).
+type HarnessConfigWriter func(cfg endpointconfig.Config, targets []string) (paths, copilotProfiles []string, err error)
+
+// configureHarnesses writes each runtime's telemetry settings in this process. It returns the config
+// files (backed up whole) and the shell profiles that carry Beacon's Copilot block, and records on
+// tx what it changed in those profiles, so a rollback leaves a block an earlier install wrote.
 func configureHarnesses(cfg endpointconfig.Config, tx *installRollback) ([]string, []string, error) {
+	return configureHarnessesWith(cfg, nil, tx)
+}
+
+// configureHarnessesWith resolves cfg.Harnesses to the runtimes endpoint install configures,
+// refusing every name it does not configure before anything is written, then writes them: with
+// write when one is given, otherwise in this process, recording its Copilot profile edits on tx.
+// A writer runs elsewhere, as another account, so its profile edits are not this rollback's to
+// undo; the per-person repair rewrites that block in place.
+func configureHarnessesWith(cfg endpointconfig.Config, write HarnessConfigWriter, tx *installRollback) ([]string, []string, error) {
+	targets, err := harnessConfigTargets(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(targets) == 0 {
+		return nil, nil, nil
+	}
+	if write != nil {
+		return write(cfg, targets)
+	}
+	return writeHarnessConfigs(cfg, targets, tx)
+}
+
+// writeHarnessConfigs writes the configs of targets in this process's home, recording on tx what
+// it changed in Copilot CLI shell profiles.
+func writeHarnessConfigs(cfg endpointconfig.Config, targets []string, tx *installRollback) ([]string, []string, error) {
 	grpcEndpoint := fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.GRPCPort)
 	httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.HTTPPort)
 	var paths []string
 	var copilotProfiles []string
-	for _, name := range cfg.Harnesses {
-		switch name {
-		case "claude", "claude_code":
+	for _, target := range targets {
+		switch target {
+		case "claude":
 			path, err := harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, CaptureModelContext: cfg.ClaudeCaptureModelContext})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
-		case "codex", "codex_cli":
+		case "codex":
 			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
-		case "gemini", "gemini_cli":
+		case "gemini":
 			path, err := harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
-		case "vscode", "vs_code", "vscode_copilot":
+		case "vscode":
 			path, err := harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint, PreserveCaptureContent: true})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
-		case "opencode":
-			return paths, copilotProfiles, fmt.Errorf("opencode telemetry is installed with `beacon endpoint hooks install --harness opencode`, not endpoint install")
-		case "kilo", "kilo_code", "kilo-code", "kilocode":
-			return paths, copilotProfiles, fmt.Errorf("Kilo Code telemetry is installed with `beacon endpoint hooks install --harness kilo`, not endpoint install")
-		case "cline":
-			return paths, copilotProfiles, fmt.Errorf("Cline telemetry is installed with `beacon endpoint hooks install --harness cline`, not endpoint install")
-		case "pi", "pi_cli":
-			return paths, copilotProfiles, fmt.Errorf("Pi telemetry is installed with `beacon endpoint hooks install --harness pi`, not endpoint install")
-		case "omp", "oh_my_pi", "oh-my-pi":
-			return paths, copilotProfiles, fmt.Errorf("Oh My Pi telemetry is installed with `beacon endpoint hooks install --harness omp`, not endpoint install")
-		case "prime", "prime_agent", "prime-agent":
-			return paths, copilotProfiles, fmt.Errorf("Prime Agent telemetry is installed with `beacon endpoint hooks install --harness prime`, not endpoint install")
-		// OpenClaw has an OTLP surface, and it is still not one `endpoint install` can configure:
-		// it lives in OpenClaw's own config behind its diagnostics-otel plugin, so Beacon prints
-		// the settings rather than writing them. The agent-activity path is the managed plugin.
-		// Both commands are named, because an operator who reached for --harness openclaw wants
-		// one of them and cannot tell from here which.
-		case "openclaw", "openclaw_gateway", "openclaw-gateway":
-			return paths, copilotProfiles, fmt.Errorf("OpenClaw agent telemetry is installed with `beacon endpoint hooks install --harness openclaw`, and its gateway OTLP export is set up with `beacon endpoint integrations openclaw print-config`, not endpoint install")
-		// Qwen Code has no OpenTelemetry export to point at the local collector, so `endpoint
-		// install --harness qwen` has nothing to configure. Saying so beats the generic
-		// "unsupported harness", which reads as "Beacon does not support Qwen Code" when the
-		// support exists behind a different command.
-		case "qwen", "qwen_code":
-			return paths, copilotProfiles, fmt.Errorf("Qwen Code telemetry is installed with `beacon endpoint hooks install --harness qwen`, not endpoint install")
-		case "copilot", "copilot_cli", "github_copilot":
+		case "copilot":
 			res, err := harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: cfg.UserMode})
 			if res.SettingsPath != "" {
 				paths = append(paths, res.SettingsPath)
@@ -2117,14 +2128,65 @@ func configureHarnesses(cfg endpointconfig.Config, tx *installRollback) ([]strin
 			if err != nil {
 				return paths, copilotProfiles, err
 			}
-		case "factory", "droid":
-			return paths, copilotProfiles, fmt.Errorf("Factory Droid telemetry is MDM-managed; set OTEL_TELEMETRY_ENDPOINT=http://127.0.0.1:%d in the Droid launch environment instead of using --harness %s", cfg.Collector.HTTPPort, name)
-		case "":
-		default:
-			return paths, copilotProfiles, fmt.Errorf("unsupported harness %q", name)
 		}
 	}
 	return paths, copilotProfiles, nil
+}
+
+// harnessConfigTargets is cfg.Harnesses as the canonical runtimes endpoint install configures, in
+// order and once each, or the refusal of the first name it does not configure.
+func harnessConfigTargets(cfg endpointconfig.Config) ([]string, error) {
+	var targets []string
+	add := func(target string) {
+		if !slices.Contains(targets, target) {
+			targets = append(targets, target)
+		}
+	}
+	for _, name := range cfg.Harnesses {
+		switch name {
+		case "claude", "claude_code":
+			add("claude")
+		case "codex", "codex_cli":
+			add("codex")
+		case "gemini", "gemini_cli":
+			add("gemini")
+		case "vscode", "vs_code", "vscode_copilot":
+			add("vscode")
+		case "opencode":
+			return nil, fmt.Errorf("opencode telemetry is installed with `beacon endpoint hooks install --harness opencode`, not endpoint install")
+		case "kilo", "kilo_code", "kilo-code", "kilocode":
+			return nil, fmt.Errorf("Kilo Code telemetry is installed with `beacon endpoint hooks install --harness kilo`, not endpoint install")
+		case "cline":
+			return nil, fmt.Errorf("Cline telemetry is installed with `beacon endpoint hooks install --harness cline`, not endpoint install")
+		case "pi", "pi_cli":
+			return nil, fmt.Errorf("Pi telemetry is installed with `beacon endpoint hooks install --harness pi`, not endpoint install")
+		case "omp", "oh_my_pi", "oh-my-pi":
+			return nil, fmt.Errorf("Oh My Pi telemetry is installed with `beacon endpoint hooks install --harness omp`, not endpoint install")
+		case "prime", "prime_agent", "prime-agent":
+			return nil, fmt.Errorf("Prime Agent telemetry is installed with `beacon endpoint hooks install --harness prime`, not endpoint install")
+		// OpenClaw has an OTLP surface, and it is still not one `endpoint install` can configure:
+		// it lives in OpenClaw's own config behind its diagnostics-otel plugin, so Beacon prints
+		// the settings rather than writing them. The agent-activity path is the managed plugin.
+		// Both commands are named, because an operator who reached for --harness openclaw wants
+		// one of them and cannot tell from here which.
+		case "openclaw", "openclaw_gateway", "openclaw-gateway":
+			return nil, fmt.Errorf("OpenClaw agent telemetry is installed with `beacon endpoint hooks install --harness openclaw`, and its gateway OTLP export is set up with `beacon endpoint integrations openclaw print-config`, not endpoint install")
+		// Qwen Code has no OpenTelemetry export to point at the local collector, so `endpoint
+		// install --harness qwen` has nothing to configure. Saying so beats the generic
+		// "unsupported harness", which reads as "Beacon does not support Qwen Code" when the
+		// support exists behind a different command.
+		case "qwen", "qwen_code":
+			return nil, fmt.Errorf("Qwen Code telemetry is installed with `beacon endpoint hooks install --harness qwen`, not endpoint install")
+		case "copilot", "copilot_cli", "github_copilot":
+			add("copilot")
+		case "factory", "droid":
+			return nil, fmt.Errorf("Factory Droid telemetry is MDM-managed; set OTEL_TELEMETRY_ENDPOINT=http://127.0.0.1:%d in the Droid launch environment instead of using --harness %s", cfg.Collector.HTTPPort, name)
+		case "":
+		default:
+			return nil, fmt.Errorf("unsupported harness %q", name)
+		}
+	}
+	return targets, nil
 }
 
 func discoverBackups(paths []string) []string {

@@ -164,6 +164,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		UserMode:                  endpointUserMode(),
 		LogPath:                   endpointOpts.logPath,
 		Harnesses:                 harnesses,
+		HarnessConfigWriter:       harnessConfigWriterForHome(os.Stderr),
 		GRPCPort:                  endpointOpts.grpcPort,
 		HTTPPort:                  endpointOpts.httpPort,
 		HealthPort:                endpointOpts.healthPort,
@@ -1077,6 +1078,15 @@ func installHookTargetsFromEndpointInstall(report, out io.Writer, targets []stri
 		install = func(target string) error {
 			return installHooksWithEnterpriseBeacon(context.Background(), bin, cfg, "--harness", target)
 		}
+	} else if person, ok, err := homePerson(); err != nil {
+		// Nothing goes into a home whose owner cannot be settled, but the managed hooks are outside
+		// every home and serve every account, so they are still written.
+		installManagedHookTargets(report, out, targets, cfg)
+		noteHomePersonSkip(out, err)
+		return
+	} else if ok {
+		installHookTargetsAsHomePerson(report, out, person, targets, cfg)
+		return
 	}
 	var failed []string
 	for _, target := range targets {

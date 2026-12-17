@@ -124,25 +124,8 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 	if !ok {
 		return err
 	}
-	if target.Name == "codex" && writesManagedCodexHooks(cfg) {
-		if managed, err := installCodexHooksForSystem(report, cfg); managed || err != nil {
-			return err
-		}
-	}
-	if target.Name == "copilot" && writesManagedCopilotHooks(cfg) {
-		if managed, err := installCopilotHooksForSystem(report, cfg); managed || err != nil {
-			return err
-		}
-	}
-	if target.Name == "cursor" && writesManagedCursorHooks(cfg) {
-		if managed, err := installCursorHooksForSystem(report, cfg); managed || err != nil {
-			return err
-		}
-	}
-	if target.Name == "grok" && writesManagedGrokHooks(cfg) {
-		if managed, err := installGrokHooksForSystem(report, cfg); managed || err != nil {
-			return err
-		}
+	if managed, err := installManagedHookTarget(report, target.Name, cfg); managed || err != nil {
+		return err
 	}
 	status, err := target.Install(hookTargetOptions(cfg))
 	if err != nil {
@@ -151,6 +134,24 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 	fmt.Fprintf(report, "%s installed: %s\n", target.Label, status.Path)
 	printHookInstallNotes(report, notes, target.Name, status.Raw)
 	return nil
+}
+
+// installManagedHookTarget writes target's hooks into its runtime's administrator layer when cfg
+// puts them there (Codex, Copilot CLI, Cursor, Grok Build), and reports whether it did. Those
+// files sit outside every home and serve every account, so they are root's to write whoever's home
+// the run is in. False with no error means the target's hooks go into a home.
+func installManagedHookTarget(report io.Writer, target string, cfg endpointconfig.Config) (bool, error) {
+	switch {
+	case target == "codex" && writesManagedCodexHooks(cfg):
+		return installCodexHooksForSystem(report, cfg)
+	case target == "copilot" && writesManagedCopilotHooks(cfg):
+		return installCopilotHooksForSystem(report, cfg)
+	case target == "cursor" && writesManagedCursorHooks(cfg):
+		return installCursorHooksForSystem(report, cfg)
+	case target == "grok" && writesManagedGrokHooks(cfg):
+		return installGrokHooksForSystem(report, cfg)
+	}
+	return false, nil
 }
 
 // lookupHookTarget resolves a canonical target name. An empty name is no target and no error; an

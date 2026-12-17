@@ -13,6 +13,9 @@ import (
 
 const extraOpenFlags = 0
 
+// noFollowFlag is unused on Windows, where HandBack has nothing to hand over.
+const noFollowFlag = 0
+
 // anchorFor confines LocalSystem (how the MSI's custom actions and the system jobs run) and an
 // elevated token to the user profile a path is in, when that profile is not the token's own:
 // withUserHome points the profile variables at the console user's, and an uninstall restores
@@ -90,3 +93,10 @@ func privileged() bool {
 	user, err := token.GetTokenUser()
 	return err == nil && user.User.Sid.IsWellKnown(windows.WinLocalSystemSid)
 }
+
+// handOverOwner never hands anything over on Windows: a file created in a profile inherits the
+// profile's ACL, which gives its owner full control, so the person can read and replace it.
+func handOverOwner(os.FileInfo) (int, int, bool) { return 0, 0, false }
+
+// ownerOf has no numeric owner to report on Windows.
+func ownerOf(os.FileInfo) (uint32, bool) { return 0, false }
