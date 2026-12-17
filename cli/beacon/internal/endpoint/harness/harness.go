@@ -1,10 +1,12 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -911,11 +913,21 @@ func commandVersion(path string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
+	// Stdout is the version. Stderr is not: gemini --version exits 0 and writes a config
+	// warning there, and that warning was being shown as the harness version. A multi-line
+	// stdout (Cursor's version, commit, and arch) stays whole. Empty stdout is unknown.
+	// A version that exists only on stderr is not taken from there.
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
 		return "unknown"
 	}
-	return strings.TrimSpace(string(out))
+	version := strings.TrimSpace(stdout.String())
+	if version == "" {
+		return "unknown"
+	}
+	return version
 }
 
 // versionProbesOff stops commandVersion running anything (WithoutVersionProbes).
