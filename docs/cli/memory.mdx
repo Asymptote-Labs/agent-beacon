@@ -156,6 +156,10 @@ score and keeps it as a `failed` evaluation with the error. Retry it with
 `beacon memory evaluations run --trace <trace-id>`: a retry that succeeds replaces the failed
 evaluation, and a failure never replaces a completed one. `--dry-run` stores nothing.
 
+A reply cannot be scored when it skips a rubric question, answers one twice, or gives a probability
+or an overall `score` outside 0 to 1. The error names the question or the score. Beacon does not count a
+skipped question as 0, and does not rescale a percentage such as `90`.
+
 ## Write a candidate yourself
 
 Jev and SubQ score traces; they do not draft lessons from them. When you, or an agent acting for you, have
