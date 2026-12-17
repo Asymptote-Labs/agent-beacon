@@ -537,6 +537,7 @@ func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeC
 		env = append(env, telemetry.OptOutEnv()...)
 		child.Env = append(env, telemetry.InternalChildEnv())
 	} else {
+		handBackBeforeDropping(info)
 		child = consoleUserCommand(ctx, info, bin, args...)
 	}
 	var stderr bytes.Buffer

@@ -9,6 +9,13 @@
 // would copy a root-only file into the user's home or overwrite a system file with content the user
 // chose.
 //
+// What a privileged process creates there (a new file, a backup, a directory a config lives in) is
+// handed to the account that owns the directory it is confined to, on POSIX by fchown on the handle
+// it was created through, so no name is looked up again and no link is followed: a root-owned
+// ~/.codex left by an install that ran before the runtime did locked the runtime out of its own
+// config (#1873). A file that already existed keeps its owner. On Windows the profile's inherited
+// ACL already gives its owner full control, so nothing changes hands there.
+//
 // So a privileged process (root on POSIX, LocalSystem or an elevated token on Windows) works out,
 // for every path, the directory another account controls that the path lies in: on POSIX the
 // first directory down the path that root does not own (the user's home, say), on Windows the
@@ -91,6 +98,7 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 		return os.WriteFile(path, data, perm)
 	}
 	defer c.close()
+	existed := c.exists(c.rel)
 	// Not O_TRUNC: the file is checked before anything in it changes.
 	f, err := c.root.OpenFile(c.rel, os.O_WRONLY|os.O_CREATE|extraOpenFlags, perm)
 	if err != nil {
@@ -99,6 +107,12 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := c.check(f); err != nil {
 		_ = f.Close()
 		return err
+	}
+	if !existed {
+		if err := c.handOver(f); err != nil {
+			_ = f.Close()
+			return err
+		}
 	}
 	if err := f.Truncate(0); err != nil {
 		_ = f.Close()
@@ -128,6 +142,12 @@ func CreateExclusive(path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	if c != nil {
+		if err := c.handOver(f); err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return err
@@ -145,7 +165,16 @@ func MkdirAll(path string, perm os.FileMode) error {
 		return os.MkdirAll(path, perm)
 	}
 	defer c.close()
-	return c.root.MkdirAll(c.rel, perm)
+	missing := c.missingDirs(c.rel)
+	if err := c.root.MkdirAll(c.rel, perm); err != nil {
+		return err
+	}
+	for _, dir := range missing {
+		if err := c.handOverDir(dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Remove removes path. A link is removed itself, never what it points at.
@@ -388,6 +417,124 @@ func (c *confined) check(f *os.File) error {
 		return &fs.PathError{Op: "open", Path: c.path, Err: err}
 	}
 	return nil
+}
+
+// exists reports whether rel names anything, a link included, inside the anchor.
+func (c *confined) exists(rel string) bool {
+	_, err := c.root.Lstat(rel)
+	return err == nil
+}
+
+// missingDirs lists, parent first, the directories on the way to rel (rel included) that do not
+// exist yet: the ones MkdirAll is about to create.
+func (c *confined) missingDirs(rel string) []string {
+	if rel == "." || rel == "" {
+		return nil
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	var missing []string
+	for i := range parts {
+		dir := filepath.Join(parts[:i+1]...)
+		if len(missing) > 0 || !c.exists(dir) {
+			missing = append(missing, dir)
+		}
+	}
+	return missing
+}
+
+// handOver gives f, which this process has just created, to the account that owns the anchor
+// (handOverOwner). It acts on the open handle, so nothing is looked up by name again, and only on a
+// file this process's account owns: a file another account put there first is already theirs.
+func (c *confined) handOver(f *os.File) error {
+	uid, gid, ok := handOverOwner(c.anchor)
+	if !ok {
+		return nil
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if owner, known := ownerOf(info); !known || int(owner) != os.Geteuid() {
+		return nil
+	}
+	if err := f.Chown(uid, gid); err != nil {
+		return &fs.PathError{Op: "chown", Path: c.path, Err: err}
+	}
+	return nil
+}
+
+// handOverDir hands over a directory MkdirAll created. It is opened through the root, and only a
+// directory is changed: a directory cannot be another name for a file elsewhere, as a hard link
+// can, so whatever was swapped in under that name since it was made, nothing outside the anchor
+// changes owner.
+func (c *confined) handOverDir(rel string) error {
+	if _, _, ok := handOverOwner(c.anchor); !ok {
+		return nil
+	}
+	f, err := c.root.OpenFile(rel, os.O_RDONLY|extraOpenFlags, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	return c.handOver(f)
+}
+
+// HandBack gives path, a file or directory root created in another account's home, to the account
+// that owns that home, and reports whether it did. It is for files an earlier run of Beacon left
+// root's there before handOver existed (#1873): a root-owned ~/.codex/config.toml the runtime
+// cannot read.
+//
+// The final name is opened without following a link, and only a directory, or a regular file with
+// no other hard link, that root owns changes hands, through the opened handle: a link, a FIFO, a
+// file another account owns, or a second name for a file elsewhere is left alone. Nothing changes
+// for an unprivileged process, on Windows, or for a path no other account controls.
+func HandBack(path string) (bool, error) {
+	c, err := confine(path, false)
+	if err != nil || c == nil {
+		return false, err
+	}
+	defer c.close()
+	if c.rel == "." {
+		return false, nil // the home itself is its owner's already
+	}
+	if _, _, ok := handOverOwner(c.anchor); !ok {
+		return false, nil
+	}
+	f, err := c.root.OpenFile(c.rel, os.O_RDONLY|noFollowFlag|extraOpenFlags, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case info.IsDir():
+	case info.Mode().IsRegular():
+		if err := c.check(f); err != nil {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	if owner, known := ownerOf(info); !known || int(owner) != os.Geteuid() {
+		return false, nil
+	}
+	if err := c.handOver(f); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Privileged reports whether this process's accesses to a home another account controls are

@@ -75,6 +75,10 @@ func TestMain(m *testing.M) {
 	cliaccess.ReplaceDefaultPathsForTests(cliaccess.Paths{}, false)
 	// Nor reach the machine's own accounts when it removes their copies of the Codex hooks.
 	localAccountNames = func() ([]string, error) { return nil, nil }
+	// Nor set up, or give files back to, the account that owns the home a run as root finds itself
+	// in: the tests of that (#1873) stub homePerson and handBackRuntimeFiles themselves.
+	homePerson = func() (consoleUserInfo, bool, error) { return consoleUserInfo{}, false, nil }
+	handBackRuntimeFiles = func(consoleUserInfo) []string { return nil }
 	// Nor keep a system uninstall's pending hook removal in the machine's system directory.
 	pendingHookRemovalPath = func() string { return filepath.Join(dir, "pending-hook-removal.json") }
 	// No command under test sends telemetry or writes its state, whatever version a test sets; a

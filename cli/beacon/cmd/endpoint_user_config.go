@@ -292,6 +292,10 @@ func (o nativeConfigOptions) effectiveHTTPPort() int {
 type nativeConfigResult struct {
 	Targets []string `json:"native_config_targets"`
 	Paths   []string `json:"native_config_paths"`
+	// CopilotProfiles are the shell profiles among Paths that the Copilot CLI's settings were
+	// written to: an install records them apart, because uninstall removes Beacon's block from a
+	// profile rather than restoring a backup of it.
+	CopilotProfiles []string `json:"copilot_profiles,omitempty"`
 }
 
 var (
@@ -388,6 +392,7 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 				result.Paths = append(result.Paths, res.SettingsPath)
 			}
 			result.Paths = append(result.Paths, res.ProfilePaths...)
+			result.CopilotProfiles = append(result.CopilotProfiles, res.ProfilePaths...)
 			result.Targets = append(result.Targets, target)
 			continue
 		case "vscode":
@@ -446,6 +451,7 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 }
 
 func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
+	handBackBeforeDropping(info)
 	bin, err := cliaccess.PerPersonProgram()
 	if err != nil {
 		return nativeConfigResult{}, err
