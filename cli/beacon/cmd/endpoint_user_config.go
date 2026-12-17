@@ -253,7 +253,10 @@ func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
 		if endpointOK && endpointTarget.Kind == endpointTargetOTLP {
 			switch endpointTarget.Name {
 			case "claude", "codex", "gemini", "vscode", "copilot":
-				if endpointTarget.Name == "copilot" && harness.CopilotOTelAutoSkipReason() != "" {
+				// On Windows the OS-level skip applies to every account; on Unix each
+				// account's SHELL, ZDOTDIR, and profile permissions are evaluated inside
+				// that account's own applyNativeRuntimeConfig run.
+				if endpointTarget.Name == "copilot" && runtime.GOOS == "windows" {
 					break
 				}
 				if !seenNative[endpointTarget.Name] {
@@ -366,6 +369,12 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 		case "gemini":
 			path, err = harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
 		case "copilot":
+			// Evaluate shell/profile support in the target user's own environment so a
+			// root-run repair skips fish/tcsh/nu or read-only profiles per user instead
+			// of checking root's SHELL/HOME or failing the repair.
+			if harness.CopilotOTelAutoSkipReason() != "" {
+				continue
+			}
 			res, err := harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: true})
 			if err != nil {
 				errs = append(errs, err)

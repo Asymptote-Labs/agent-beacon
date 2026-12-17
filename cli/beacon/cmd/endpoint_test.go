@@ -231,15 +231,14 @@ func TestResolveTargetsDropsCopilotOTLPButKeepsHooksForUnsupportedShell(t *testi
 		}
 	}
 
-	userTargets, err := resolveUserConfigTargets([]string{"copilot"})
+	// applyNativeRuntimeConfig evaluates the target user's own SHELL/profile inside the per-user
+	// run and skips Copilot OTLP cleanly without returning an error under fish.
+	nativeRes, err := applyNativeRuntimeConfig([]string{"copilot"}, nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318})
 	if err != nil {
-		t.Fatalf("resolveUserConfigTargets(copilot): %v", err)
+		t.Fatalf("applyNativeRuntimeConfig(copilot) under fish returned error: %v", err)
 	}
-	if len(userTargets.native) != 0 {
-		t.Fatalf("resolveUserConfigTargets(copilot) native = %v, want empty under fish", userTargets.native)
-	}
-	if strings.Join(userTargets.hooks, ",") != "copilot" {
-		t.Fatalf("resolveUserConfigTargets(copilot) hooks = %v, want [copilot]", userTargets.hooks)
+	if len(nativeRes.Targets) != 0 || len(nativeRes.Paths) != 0 {
+		t.Fatalf("applyNativeRuntimeConfig(copilot) under fish = %+v, want skipped (empty)", nativeRes)
 	}
 }
 
