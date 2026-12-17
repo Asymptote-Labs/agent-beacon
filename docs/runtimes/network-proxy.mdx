@@ -21,7 +21,7 @@ It is off until an administrator turns it on with one command per machine:
 sudo beacon endpoint proxy enable --system
 ```
 
-See [Set up the network proxy](/runtimes/network-proxy-setup).
+See [Set up the network proxy](/runtimes/network-proxy-setup). On a fleet of Macs, an MDM turns it on instead, with no one at the keyboard: see [Roll out the network proxy with an MDM](/runtimes/network-proxy-mdm).
 
 ## Architecture
 
@@ -47,7 +47,7 @@ flowchart LR
 
 The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read the diagram by its numbers:
 
-1. **Only the chosen apps' hosts reach `beacon-netd`.** `enable` points the machine's automatic proxy configuration at a small PAC file that `beacon-netd` serves on `127.0.0.1:8899`. It sends the chosen apps' hosts to `beacon-netd`, and every other site connects directly, as before. `beacon-netd` completes the app's encrypted connection with a certificate signed by a certificate authority created on the machine.
+1. **Only the chosen apps' hosts reach `beacon-netd`.** `enable` points the machine's automatic proxy configuration at a small PAC file that `beacon-netd` serves on `127.0.0.1:8899`. It sends the chosen apps' hosts to `beacon-netd`, and every other site connects directly, as before. `beacon-netd` completes the app's encrypted connection with a certificate signed by a certificate authority created on the machine, or, on a Mac set up with an MDM kit, your organization's.
 2. **It opens its own encrypted connection** to the app's host and relays requests and replies unchanged. A streamed reply is forwarded piece by piece as it arrives.
 3. **An adapter for the app reads a copy** of the conversation, and Beacon writes prompt, reasoning, tool and reply events to the runtime log, with the account and app the operating system names for the connection.
 4. **The events follow the rest of Beacon's telemetry** to the dashboard, `beacon scan`, and whatever forwarding you configured: your SIEM or object storage, or Beacon Cloud.
@@ -66,7 +66,7 @@ The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read t
 ### Components
 
 - **PAC file.** A short script that names only the chosen apps' hosts. If nothing answers on its port, apps fall back to connecting directly, so they keep working. On Windows, while `beacon-netd` is stopped another program could listen on that port instead and serve a PAC file of its own ([the port during a restart](/runtimes/network-proxy-setup#on-windows)).
-- **Certificate authority.** Created on the machine when you enable `beacon-netd`. It can sign certificates only for the chosen apps' domains and their subdomains (`claude.ai` and `*.claude.ai`, for example), only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows. Choosing other apps makes a new certificate authority for their hosts and removes the old one, and `disable` deletes it.
+- **Certificate authority.** Created on the machine when you enable `beacon-netd`. It can sign certificates only for the chosen apps' domains and their subdomains (`claude.ai` and `*.claude.ai`, for example), only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows. Choosing other apps makes a new certificate authority for their hosts and removes the old one, and `disable` deletes it. Macs set up through an [MDM kit](/runtimes/network-proxy-mdm) are the exception: they share one certificate authority made for your organization, which a configuration profile from your MDM trusts, so `disable` leaves its trust to the profile and changing the apps is a new kit.
 - **Relay.** Carries HTTP/1.1, HTTP/2, server-sent events and WebSockets unchanged. It refuses to connect anywhere but the chosen hosts on port 443. Any account on the machine can connect to it, so what one account can make it hold is bounded: at most 128 open connections per account, and at most 16 MiB of prompt requests held for reading per account (64 MiB in all). A request past that waits briefly for room and is otherwise refused with a 503 for the app to retry, so it is never sent without being read first; one whose body stops arriving for 30 seconds is ended.
 - **App adapters.** One per app, reading only that app's chat requests and replies. The proxy forwards unrecognized requests without recording them.
 - **Attribution.** For each connection, `beacon-netd` asks the operating system which account owns it and which program opened it. That decides the event's `user`, and whether a chat came from a desktop app (`claude_desktop`) or a browser (`claude_web`). The app's own claims are never used.
@@ -147,6 +147,8 @@ To check a site yourself, open your bank's site in Safari, click the padlock, an
 ### Consent
 
 `enable` is the consent point. It lists the apps it will record and the hosts it will decrypt, explains what it changes, and asks before changing anything. It records every account on the machine, so tell the people who use it that their chats in the chosen apps are recorded.
+
+On Macs set up with an [MDM kit](/runtimes/network-proxy-mdm), your MDM runs `enable --managed --yes`, and nobody at the Mac is shown or asked anything. The deployment is the consent, so tell the people who use those Macs the same way.
 
 ## Limits
 
