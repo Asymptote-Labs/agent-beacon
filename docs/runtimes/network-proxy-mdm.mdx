@@ -160,7 +160,7 @@ The certificate authority lasts three years. From 30 days before it expires, `be
 - **On one Mac.** Take the Mac out of the script's scope, then run `sudo beacon endpoint proxy disable --system` there and remove the profile from it in your MDM. `disable` stops and removes `beacon-netd` and the copy of the key; it does not touch the trust or proxy settings, which belong to the profile.
 - **On every Mac.** Remove the script from your MDM, run `/opt/beacon/bin/beacon endpoint proxy disable --system` on every Mac as an MDM script (it runs as root, so no `sudo`), and remove the profile. Without the profile, apps connect directly and nothing is recorded, but `beacon-netd` keeps running until it is disabled.
 
-Uninstalling Beacon also disables it.
+Uninstalling Beacon also disables it, but it leaves the profile, and a script your MDM still runs on the Mac puts the key back (in Fleet, the policy fails once the kit is gone and runs the script again). So when you uninstall Beacon from one of these Macs, also take it out of the script's scope and remove the profile.
 
 ## Troubleshooting
 

@@ -109,6 +109,8 @@ Use the vendor uninstall helper to remove endpoint service files. Set `BEACON_KE
 
 The endpoint uninstall removes service and configuration state. Package payload removal remains under the MDM or package receipt lifecycle.
 
+On a Mac that records AI chat apps with a [network proxy MDM kit](/runtimes/network-proxy-mdm), also take the Mac out of the kit script's scope and remove `BeaconProxy.mobileconfig`. Uninstalling leaves the profile, and a script your MDM runs again puts the certificate authority's key back. See [Turn it off](/runtimes/network-proxy-mdm#turn-it-off).
+
 ## Related
 
 <Columns cols={2}>

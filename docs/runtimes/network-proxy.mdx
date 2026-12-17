@@ -21,7 +21,7 @@ It is off until an administrator turns it on with one command per machine:
 sudo beacon endpoint proxy enable --system
 ```
 
-See [Set up the network proxy](/runtimes/network-proxy-setup).
+See [Set up the network proxy](/runtimes/network-proxy-setup). On a fleet of Macs, an MDM turns it on instead, with no one at the keyboard: see [Roll out the network proxy with an MDM](/runtimes/network-proxy-mdm).
 
 ## Architecture
 
@@ -47,7 +47,7 @@ flowchart LR
 
 The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read the diagram by its numbers:
 
-1. **Only the chosen apps' hosts reach `beacon-netd`.** `enable` points the machine's automatic proxy configuration at a small PAC file that `beacon-netd` serves on `127.0.0.1:8899`. It sends the chosen apps' hosts to `beacon-netd`, and every other site connects directly, as before. `beacon-netd` completes the app's encrypted connection with a certificate signed by a certificate authority created on the machine.
+1. **Only the chosen apps' hosts reach `beacon-netd`.** `enable` points the machine's automatic proxy configuration at a small PAC file that `beacon-netd` serves on `127.0.0.1:8899`. It sends the chosen apps' hosts to `beacon-netd`, and every other site connects directly, as before. `beacon-netd` completes the app's encrypted connection with a certificate signed by a certificate authority created on the machine, or, on a Mac set up with an MDM kit, your organization's.
 2. **It opens its own encrypted connection** to the app's host and relays requests and replies unchanged. A streamed reply is forwarded piece by piece as it arrives.
 3. **An adapter for the app reads a copy** of the conversation, and Beacon writes prompt, reasoning, tool and reply events to the runtime log, with the account and app the operating system names for the connection.
 4. **The events follow the rest of Beacon's telemetry** to the dashboard, `beacon scan`, and whatever forwarding you configured: your SIEM or object storage, or Beacon Cloud.
@@ -147,6 +147,8 @@ To check a site yourself, open your bank's site in Safari, click the padlock, an
 ### Consent
 
 `enable` is the consent point. It lists the apps it will record and the hosts it will decrypt, explains what it changes, and asks before changing anything. It records every account on the machine, so tell the people who use it that their chats in the chosen apps are recorded.
+
+On Macs set up with an [MDM kit](/runtimes/network-proxy-mdm), your MDM runs `enable --managed --yes`, and nobody at the Mac is shown or asked anything. The deployment is the consent, so tell the people who use those Macs the same way.
 
 ## Limits
 
