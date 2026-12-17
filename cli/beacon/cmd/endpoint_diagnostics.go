@@ -1277,6 +1277,8 @@ func netdCheck(st netd.Status) diagnostics.Check {
 			missing = append(missing, s.Name)
 		}
 	}
+	managed := st.State != nil && st.State.Managed
+	installProfile := "install " + netd.KitProfileFile + " (from `beacon endpoint proxy mdm-kit`) on this Mac through your MDM"
 	switch {
 	case st.Unfinished:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_disable_unfinished"
@@ -1293,6 +1295,23 @@ func netdCheck(st netd.Status) diagnostics.Check {
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
 		check.Message = "beacon-netd is enabled but not answering; the chats it records are not recorded"
 		check.Action = netdCommand("endpoint repair --system")
+	case managed && !st.CATrusted:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
+		check.Message = "the MDM kit's certificate authority is not trusted on this Mac, so apps refuse beacon-netd and their chats are not recorded"
+		check.Action = installProfile
+	case managed && !st.ProxyInEffect:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_proxy_settings_missing"
+		check.Message = "this Mac's proxy configuration does not use beacon-netd, so chats are not recorded"
+		check.Action = installProfile
+	case managed && st.KitSwitchFailure != "":
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_kit_switch_failed"
+		check.Message = st.KitSwitchFailure + "; beacon-netd keeps the earlier kit and tries again, waiting longer each time"
+		check.Action = "see " + netd.KitJobLog() + " for each attempt"
+	case managed && netd.CAExpiring(st.State.CA):
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
+		check.Message = "the MDM kit's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +
+			"; make a new kit and deploy its profile and script"
+		check.Action = "beacon endpoint proxy mdm-kit --apps " + strings.Join(st.State.Apps, ",") + " --out <new directory>"
 	case !st.CATrusted:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
 		check.Message = "beacon-netd's certificate authority is no longer trusted, so apps refuse it and their chats are not recorded"

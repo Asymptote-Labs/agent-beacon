@@ -157,7 +157,9 @@ if command -v launchctl >/dev/null 2>&1; then
   # beacon-netd, where `beacon endpoint proxy enable` turned it on, gets this version's settings and
   # is restarted in place onto the binary this package installed. Its job stays loaded throughout,
   # so launchd keeps holding the port every account's proxy settings point at. It never changes
-  # trust or proxy settings, and is a no-op where beacon-netd is not enabled. Non-fatal.
+  # trust or proxy settings, and is a no-op where beacon-netd is not enabled. Where an MDM kit's
+  # script ran before this package (`beacon endpoint proxy mdm-kit`), it turns beacon-netd on from
+  # the staged kit; the MDM's profile, not Beacon, trusts the kit's CA and sets the proxy. Non-fatal.
   "${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint proxy reconcile --system || \
     echo "Warning: beacon-netd not reconciled (endpoint is installed and running)" >&2
 fi
