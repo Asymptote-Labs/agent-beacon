@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
@@ -190,7 +191,7 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 	}
 
 	for _, target := range native {
-		if run.OnlyMissing && nativeConfigCurrent(target) {
+		if run.OnlyMissing && nativeConfigCurrent(target, opts) {
 			result.Unchanged = append(result.Unchanged, target)
 			continue
 		}
@@ -270,7 +271,7 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 		}
 		for _, target := range chosen.OTLP {
 			switch target {
-			case "claude", "codex", "gemini", "copilot":
+			case "claude", "codex", "gemini", "vscode", "copilot":
 				native = append(native, target)
 			}
 		}
@@ -287,10 +288,12 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 }
 
 // nativeConfigCurrent reports whether the file Beacon writes for target already sends its
-// telemetry to the local collector, so the refresh does not rewrite (and back up) it again. It
+// telemetry to a local collector, so the refresh does not rewrite (and back up) it again. It
 // reads that file rather than discovery's status, which for Claude Code comes from a managed
-// settings file when one exists and so would never change after a write.
-func nativeConfigCurrent(target string) bool {
+// settings file when one exists and so would never change after a write. Accepting any loopback
+// port (matching claude, codex, and gemini) prevents a user-mode endpoint running beside a system
+// endpoint on an alternate HTTP port from fighting over settings.json on each refresh.
+func nativeConfigCurrent(target string, _ nativeConfigOptions) bool {
 	status, ok := harness.WrittenTelemetryStatus(target)
 	return ok && status == harness.TelemetryEnabled
 }
@@ -505,7 +508,7 @@ func extendPathWithUserBins() func() {
 // on POSIX, so root never reads or writes their files itself, and as SYSTEM with their profile
 // swapped in on Windows, as the hook repair does there (runHookRepairInProfile).
 func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeConfigOptions, run userConfigRun) (autoUserConfigResult, error) {
-	bin, err := os.Executable()
+	bin, err := cliaccess.PerPersonProgram()
 	if err != nil {
 		return autoUserConfigResult{}, err
 	}

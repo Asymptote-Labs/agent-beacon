@@ -308,6 +308,29 @@ has_flag --otlp-forward-headers-file && fail "a headers file without an endpoint
 grep -q "BEACON_OTLP_FORWARD_ENDPOINT is not set" "$TMP_DIR/out" || fail "forward settings without an endpoint: no warning"
 rm -f "$MANAGED.plist"
 
+# Custom Vector forwarder settings: BEACON_VECTOR_CONFIG and BEACON_VECTOR_FORWARDER=0.
+VECTOR_CFG="$TMP_DIR/custom-vector.toml"
+printf '[sources.in]\ntype = "demo_logs"\n' >"$VECTOR_CFG"
+chmod 644 "$VECTOR_CFG"
+printf 'BEACON_VECTOR_CONFIG=%s\n' "$VECTOR_CFG" >"$MANAGED.plist"
+chmod 644 "$MANAGED.plist"
+run_install
+expect --vector-config "$VECTOR_CFG" "managed BEACON_VECTOR_CONFIG"
+has_flag --no-vector-forwarder && fail "managed BEACON_VECTOR_CONFIG also passed --no-vector-forwarder"
+chmod 666 "$VECTOR_CFG"
+run_install || fail "writable vector config failed the install"
+has_flag --vector-config && fail "writable vector config passed --vector-config"
+grep -q "BEACON_VECTOR_CONFIG names is writable by other accounts" "$TMP_DIR/out" || fail "writable vector config: no warning"
+chmod 644 "$VECTOR_CFG"
+run_install BEACON_SETTINGS_OWNER=12345 BEACON_VECTOR_CONFIG="$VECTOR_CFG"
+has_flag --vector-config && fail "untrusted-owner vector config passed --vector-config"
+grep -q "names is not owned by root" "$TMP_DIR/out" || fail "untrusted-owner vector config: no warning"
+run_install BEACON_VECTOR_FORWARDER=0
+has_flag --no-vector-forwarder || fail "BEACON_VECTOR_FORWARDER=0 did not pass --no-vector-forwarder"
+has_flag --vector-config && fail "BEACON_VECTOR_FORWARDER=0 still passed --vector-config"
+grep -q "BEACON_VECTOR_FORWARDER is off" "$TMP_DIR/out" || fail "BEACON_VECTOR_FORWARDER=0 over config: no warning"
+rm -f "$MANAGED.plist" "$VECTOR_CFG"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2
   exit 1

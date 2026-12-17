@@ -35,6 +35,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorforwarder"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
@@ -170,6 +171,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if check, ok := userRuntimesRefreshCheck(status.RuntimeLog.EffectiveUserMode); ok {
 		checks = append(checks, check)
 	}
+	if check, ok := perPersonAccessCheck(status.RuntimeLog.EffectiveUserMode); ok {
+		checks = append(checks, check)
+	}
 	codexDetected := false
 	dshDetected := false
 	for _, h := range status.Harnesses {
@@ -209,6 +213,15 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	}
 	if check, ok := managedTelemetryCheck(status.ManagedTelemetry); ok {
 		checks = append(checks, check)
+	}
+	if st := status.CLIAccess; st != nil {
+		// Doctor also checks the helper is a copy of the CLI, which status does not read for.
+		if cfg, err := endpointconfig.Load(false); err == nil {
+			st = lifecycle.CLIAccessStatusFor(cfg)
+		}
+		if check, ok := cliAccessCheck(st); ok {
+			checks = append(checks, check)
+		}
 	}
 	if check, ok := policyProviderCheck(os.Getenv); ok {
 		checks = append(checks, check)
@@ -948,6 +961,19 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 	case sessionSyncChosen:
 		actions = append(actions, plannedAction{Action: "unload_service", Message: "remove scheduled session sync job if present"})
 	}
+	if endpointOpts.noVectorForwarder {
+		actions = append(actions, plannedAction{Action: "unload_service", Message: "remove custom Vector forwarder if present"})
+	} else if strings.TrimSpace(endpointOpts.vectorConfig) != "" {
+		vectorMgr := service.ForwarderManager{UserMode: cfg.UserMode, Kind: kind, Spec: vectorforwarder.ForwarderSpec()}
+		vectorUnit := plannedAction{Action: "write_unit", Message: "custom Vector forwarder service"}
+		if unitPath, err := vectorMgr.UnitPath(); err == nil {
+			vectorUnit.Target = unitPath
+		}
+		actions = append(actions,
+			plannedAction{Action: "write_file", Target: vectorforwarder.ForwarderDir(cfg.UserMode), Message: "custom Vector forwarder configuration"},
+			vectorUnit,
+		)
+	}
 	for _, h := range otlpTargets {
 		actions = append(actions, plannedAction{Action: "configure_harness", Target: h})
 	}
@@ -961,6 +987,9 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 		}
 		if sessionSyncScheduled {
 			actions = append(actions, plannedAction{Action: "load_service", Message: "start scheduled session sync job"})
+		}
+		if strings.TrimSpace(endpointOpts.vectorConfig) != "" && !endpointOpts.noVectorForwarder {
+			actions = append(actions, plannedAction{Action: "load_service", Message: "start custom Vector forwarder service"})
 		}
 	}
 	return actions

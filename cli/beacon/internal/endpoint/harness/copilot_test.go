@@ -3,20 +3,31 @@ package harness
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
+func forceUnixCopilotGOOS(t *testing.T) {
+	t.Helper()
+	old := copilotGOOS
+	if old == "windows" {
+		copilotGOOS = "linux"
+		t.Cleanup(func() { copilotGOOS = old })
+	}
+}
+
 func TestConfigureCopilotCLIWritesProfileAndSettings(t *testing.T) {
+	forceUnixCopilotGOOS(t)
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	clearCopilotEnv(t)
 	t.Setenv("COPILOT_HOME", "")
 	t.Setenv("SHELL", "/bin/zsh")
 
-	profilePath, err := ConfigureCopilotCLI(ConfigureOptions{
+	res, err := ConfigureCopilotCLI(ConfigureOptions{
 		Endpoint: "http://127.0.0.1:54318",
 		UserMode: true,
 	})
@@ -24,11 +35,15 @@ func TestConfigureCopilotCLIWritesProfileAndSettings(t *testing.T) {
 		t.Fatalf("ConfigureCopilotCLI returned error: %v", err)
 	}
 	wantProfile := filepath.Join(home, ".zshrc")
-	if profilePath != wantProfile {
-		t.Fatalf("profilePath = %q, want %q", profilePath, wantProfile)
+	wantSettings := filepath.Join(home, ".copilot", "settings.json")
+	if res.SettingsPath != wantSettings {
+		t.Fatalf("SettingsPath = %q, want %q", res.SettingsPath, wantSettings)
+	}
+	if len(res.ProfilePaths) != 1 || res.ProfilePaths[0] != wantProfile {
+		t.Fatalf("ProfilePaths = %#v, want [%q]", res.ProfilePaths, wantProfile)
 	}
 
-	profileBytes, err := os.ReadFile(profilePath)
+	profileBytes, err := os.ReadFile(wantProfile)
 	if err != nil {
 		t.Fatalf("read profile: %v", err)
 	}
@@ -36,17 +51,23 @@ func TestConfigureCopilotCLIWritesProfileAndSettings(t *testing.T) {
 	for _, want := range []string{
 		copilotOTelBlockStart,
 		"export COPILOT_OTEL_ENABLED=true",
-		`export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:54318"`,
-		"export OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY",
+		`export COPILOT_OTEL_ENDPOINT="http://127.0.0.1:54318"`,
 		copilotOTelBlockEnd,
 	} {
 		if !strings.Contains(profileText, want) {
 			t.Fatalf("profile missing %q:\n%s", want, profileText)
 		}
 	}
+	for _, forbidden := range []string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT",
+	} {
+		if strings.Contains(profileText, forbidden) {
+			t.Fatalf("profile must not export global %s:\n%s", forbidden, profileText)
+		}
+	}
 
-	settingsPath := filepath.Join(home, ".copilot", "settings.json")
-	settingsBytes, err := os.ReadFile(settingsPath)
+	settingsBytes, err := os.ReadFile(wantSettings)
 	if err != nil {
 		t.Fatalf("read settings.json: %v", err)
 	}
@@ -61,6 +82,7 @@ func TestConfigureCopilotCLIWritesProfileAndSettings(t *testing.T) {
 }
 
 func TestConfigureCopilotCLIPreservesExistingFilesAndIsIdempotent(t *testing.T) {
+	forceUnixCopilotGOOS(t)
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	clearCopilotEnv(t)
@@ -80,20 +102,29 @@ func TestConfigureCopilotCLIPreservesExistingFilesAndIsIdempotent(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	profilePath, err := ConfigureCopilotCLI(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true})
+	res, err := ConfigureCopilotCLI(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true})
 	if err != nil {
 		t.Fatalf("first ConfigureCopilotCLI: %v", err)
 	}
-	if profilePath != bashProfile {
-		t.Fatalf("profilePath = %q, want %q", profilePath, bashProfile)
+	bashrc := filepath.Join(home, ".bashrc")
+	if res.SettingsPath != settingsPath {
+		t.Fatalf("SettingsPath = %q, want %q", res.SettingsPath, settingsPath)
+	}
+	if len(res.ProfilePaths) != 2 || res.ProfilePaths[0] != bashProfile || res.ProfilePaths[1] != bashrc {
+		t.Fatalf("ProfilePaths = %#v, want [%q, %q]", res.ProfilePaths, bashProfile, bashrc)
 	}
 	// Bash installs also write ~/.bashrc for interactive non-login shells.
-	bashrcBytes, err := os.ReadFile(filepath.Join(home, ".bashrc"))
+	bashrcBytes, err := os.ReadFile(bashrc)
 	if err != nil {
 		t.Fatalf("expected ~/.bashrc to be written: %v", err)
 	}
-	if !strings.Contains(string(bashrcBytes), `export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:4318"`) {
+	if !strings.Contains(string(bashrcBytes), `export COPILOT_OTEL_ENDPOINT="http://127.0.0.1:4318"`) {
 		t.Fatalf("~/.bashrc missing endpoint:\n%s", bashrcBytes)
+	}
+
+	// Shell profiles must NOT accumulate .beacon.*.bak snapshots.
+	if matches, _ := filepath.Glob(bashProfile + ".beacon.*"); len(matches) != 0 {
+		t.Fatalf("unexpected shell profile backup files: %v", matches)
 	}
 
 	// Re-running with an updated port replaces the managed block in place without duplicating it.
@@ -125,9 +156,164 @@ func TestConfigureCopilotCLIPreservesExistingFilesAndIsIdempotent(t *testing.T) 
 			t.Fatalf("settings.json missing %q:\n%s", want, settingsData)
 		}
 	}
+
+	// User adds edits after install; RemoveCopilotCLIProfiles removes only the managed block.
+	if err := os.WriteFile(bashProfile, append(data, []byte("\nexport USER_ADDED_LATER=1\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	RemoveCopilotCLIProfiles(res.ProfilePaths)
+	afterRemove, err := os.ReadFile(bashProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(afterRemove), copilotOTelBlockStart) || strings.Contains(string(afterRemove), "COPILOT_OTEL_ENABLED") {
+		t.Fatalf("managed block still present after remove:\n%s", afterRemove)
+	}
+	for _, keep := range []string{"export FOO=bar", "export USER_ADDED_LATER=1"} {
+		if !strings.Contains(string(afterRemove), keep) {
+			t.Fatalf("user line %q lost after remove:\n%s", keep, afterRemove)
+		}
+	}
+	afterBashrc, err := os.ReadFile(bashrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(afterBashrc), copilotOTelBlockStart) {
+		t.Fatalf("managed block still present in ~/.bashrc after remove:\n%s", afterBashrc)
+	}
+}
+
+func TestConfigureCopilotCLIBashUsesExistingDotProfileWithoutShadowing(t *testing.T) {
+	forceUnixCopilotGOOS(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	clearCopilotEnv(t)
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("SHELL", "/bin/bash")
+
+	dotProfile := filepath.Join(home, ".profile")
+	if err := os.WriteFile(dotProfile, []byte("export PATH=\"$HOME/.local/bin:$PATH\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ConfigureCopilotCLI(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true})
+	if err != nil {
+		t.Fatalf("ConfigureCopilotCLI: %v", err)
+	}
+	if len(res.ProfilePaths) < 1 || res.ProfilePaths[0] != dotProfile {
+		t.Fatalf("ProfilePaths = %#v, want primary %q", res.ProfilePaths, dotProfile)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".bash_profile")); !os.IsNotExist(err) {
+		t.Fatalf("must not create ~/.bash_profile when ~/.profile exists")
+	}
+	status, ok := WrittenTelemetryStatus("copilot")
+	if !ok || status != TelemetryEnabled {
+		t.Fatalf("WrittenTelemetryStatus(copilot) = (%q, %v), want (%q, true)", status, ok, TelemetryEnabled)
+	}
+}
+
+func TestConfigureCopilotCLISkipsOnWindowsAndDoesNotReadDotProfile(t *testing.T) {
+	oldGOOS := copilotGOOS
+	copilotGOOS = "windows"
+	t.Cleanup(func() { copilotGOOS = oldGOOS })
+
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	clearCopilotEnv(t)
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("SHELL", "")
+
+	if reason := CopilotOTelAutoSkipReason(); !strings.Contains(reason, "Windows") {
+		t.Fatalf("CopilotOTelAutoSkipReason() = %q, want Windows skip reason", reason)
+	}
+	if _, err := ConfigureCopilotCLI(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true}); err == nil {
+		t.Fatal("ConfigureCopilotCLI succeeded on Windows, want refusal")
+	}
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("export COPILOT_OTEL_ENABLED=true\nexport COPILOT_OTEL_ENDPOINT=http://127.0.0.1:4318\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, ok := WrittenTelemetryStatus("copilot")
+	if !ok || status != TelemetryMissing {
+		t.Fatalf("WrittenTelemetryStatus(copilot) on Windows with only ~/.profile = (%q, %v), want (%q, true)", status, ok, TelemetryMissing)
+	}
+}
+
+func TestConfigureCopilotCLIChecksReadOnlyProfileBeforeWritingOrBackingUp(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX non-root read-only file test")
+	}
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	clearCopilotEnv(t)
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("SHELL", "/bin/zsh")
+
+	roTarget := filepath.Join(t.TempDir(), "nix-store-zshrc")
+	if err := os.WriteFile(roTarget, []byte("export PATH=/run/current-system/sw/bin\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	zshrc := filepath.Join(home, ".zshrc")
+	if err := os.Symlink(roTarget, zshrc); err != nil {
+		t.Fatal(err)
+	}
+
+	if reason := CopilotOTelAutoSkipReason(); !strings.Contains(reason, "not writable") {
+		t.Fatalf("CopilotOTelAutoSkipReason() = %q, want not-writable skip reason", reason)
+	}
+	if _, err := ConfigureCopilotCLI(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true}); err == nil {
+		t.Fatal("ConfigureCopilotCLI succeeded on read-only symlinked ~/.zshrc, want error")
+	}
+	if matches, _ := filepath.Glob(zshrc + ".beacon.*"); len(matches) != 0 {
+		t.Fatalf("read-only profile check created backups: %v", matches)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".copilot", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("must not write settings.json when shell profile is unwritable")
+	}
+}
+
+func TestUpsertManagedShellBlockPreservesUserLinesWithOrphanedStartMarker(t *testing.T) {
+	initial := strings.Join([]string{
+		"export BEFORE=1",
+		copilotOTelBlockStart,
+		"export KEEP_MY_PATH=\"$HOME/bin:$PATH\"",
+		"alias ll='ls -la'",
+		"",
+	}, "\n")
+	block1 := renderCopilotOTelProfileBlock("http://127.0.0.1:4318")
+	run1 := upsertManagedShellBlock(initial, copilotOTelBlockStart, copilotOTelBlockEnd, block1)
+	block2 := renderCopilotOTelProfileBlock("http://127.0.0.1:54318")
+	run2 := upsertManagedShellBlock(run1, copilotOTelBlockStart, copilotOTelBlockEnd, block2)
+
+	for _, keep := range []string{"export BEFORE=1", `export KEEP_MY_PATH="$HOME/bin:$PATH"`, "alias ll='ls -la'"} {
+		if !strings.Contains(run2, keep) {
+			t.Fatalf("user line %q dropped after 2 runs with orphaned start marker:\nrun1:\n%s\nrun2:\n%s", keep, run1, run2)
+		}
+	}
+	if strings.Count(run2, copilotOTelBlockStart) != 1 || strings.Count(run2, copilotOTelBlockEnd) != 1 {
+		t.Fatalf("unexpected marker count after 2 runs:\n%s", run2)
+	}
+	if !strings.Contains(run2, ":54318") || strings.Contains(run2, ":4318") {
+		t.Fatalf("endpoint not updated on run 2:\n%s", run2)
+	}
+
+	// Also verify a pre-existing file that ALREADY has an orphaned start marker followed by user
+	// lines and then a valid block never deletes the user lines in between.
+	alreadyBroken := strings.Join([]string{
+		copilotOTelBlockStart,
+		"export CRITICAL_USER_LINE=1",
+		block1,
+		"",
+	}, "\n")
+	fixed := upsertManagedShellBlock(alreadyBroken, copilotOTelBlockStart, copilotOTelBlockEnd, block2)
+	if !strings.Contains(fixed, "export CRITICAL_USER_LINE=1") {
+		t.Fatalf("spliced across user line after orphaned start marker:\n%s", fixed)
+	}
+	if !strings.Contains(fixed, ":54318") {
+		t.Fatalf("valid block was not updated:\n%s", fixed)
+	}
 }
 
 func TestWrittenTelemetryStatusCopilotRequiresCaptureContent(t *testing.T) {
+	forceUnixCopilotGOOS(t)
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	clearCopilotEnv(t)
@@ -135,7 +321,7 @@ func TestWrittenTelemetryStatusCopilotRequiresCaptureContent(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 
 	profile := filepath.Join(home, ".profile")
-	if err := os.WriteFile(profile, []byte("export COPILOT_OTEL_ENABLED=true\nexport OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318\n"), 0o600); err != nil {
+	if err := os.WriteFile(profile, []byte("export COPILOT_OTEL_ENABLED=true\nexport COPILOT_OTEL_ENDPOINT=http://127.0.0.1:4318\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	status, ok := WrittenTelemetryStatus("copilot")

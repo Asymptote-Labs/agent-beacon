@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
@@ -209,19 +210,20 @@ func repairEndpointUserConfigFor(info consoleUserInfo, cfg endpointconfig.Config
 		result.NativeConfigTargets, result.NativeConfigPaths, result.HookTargets = auto.NativeConfigTargets, auto.NativeConfigPaths, auto.HookTargets
 		return result, err
 	}
+	var errs []error
 	nativeTargets, nativePaths, err := repairNativeRuntimeConfigForUser(info, cfg, targets.native)
 	result.NativeConfigTargets, result.NativeConfigPaths = nativeTargets, nativePaths
 	if err != nil {
-		return result, err
+		errs = append(errs, err)
 	}
 	if len(targets.hooks) > 0 {
 		hookTargets, err := repairHookTargetsForUser(info, cfg.LogPath, targets.hooks)
 		result.HookTargets = hookTargets
 		if err != nil {
-			return result, err
+			errs = append(errs, err)
 		}
 	}
-	return result, nil
+	return result, errors.Join(errs...)
 }
 
 func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
@@ -250,7 +252,7 @@ func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
 		}
 		if endpointOK && endpointTarget.Kind == endpointTargetOTLP {
 			switch endpointTarget.Name {
-			case "claude", "codex", "gemini", "copilot":
+			case "claude", "codex", "gemini", "vscode", "copilot":
 				if !seenNative[endpointTarget.Name] {
 					targets.native = append(targets.native, endpointTarget.Name)
 					seenNative[endpointTarget.Name] = true
@@ -344,11 +346,13 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 	httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.effectiveHTTPPort())
 	seen := map[string]bool{}
 	result := nativeConfigResult{Targets: []string{}, Paths: []string{}}
+	var errs []error
 	for _, target := range targets {
 		target = strings.TrimSpace(target)
 		if seen[target] {
 			continue
 		}
+		seen[target] = true
 		var path string
 		var err error
 		switch target {
@@ -359,21 +363,38 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 		case "gemini":
 			path, err = harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
 		case "copilot":
-			path, err = harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: true})
+			res, err := harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: true})
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if res.SettingsPath != "" {
+				if err := collapseUserConfigBackups(res.SettingsPath); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				result.Paths = append(result.Paths, res.SettingsPath)
+			}
+			result.Paths = append(result.Paths, res.ProfilePaths...)
+			result.Targets = append(result.Targets, target)
+			continue
+		case "vscode":
+			path, err = harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint, PreserveCaptureContent: true})
 		default:
 			continue
 		}
 		if err != nil {
-			return result, err
+			errs = append(errs, err)
+			continue
 		}
 		if err := collapseUserConfigBackups(path); err != nil {
-			return result, err
+			errs = append(errs, err)
+			continue
 		}
 		result.Targets = append(result.Targets, target)
 		result.Paths = append(result.Paths, path)
-		seen[target] = true
 	}
-	return result, nil
+	return result, errors.Join(errs...)
 }
 
 var endpointUserConfigApplyNativeCmd = &cobra.Command{
@@ -406,14 +427,14 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 		HTTPPort:            applyNativeOpts.httpPort,
 		CaptureModelContext: applyNativeOpts.captureModelContext,
 	})
-	if err != nil {
-		return err
+	if encodeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); encodeErr != nil && err == nil {
+		return encodeErr
 	}
-	return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	return err
 }
 
 func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
-	bin, err := os.Executable()
+	bin, err := cliaccess.PerPersonProgram()
 	if err != nil {
 		return nativeConfigResult{}, err
 	}
@@ -430,12 +451,13 @@ func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts n
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
-		return nativeConfigResult{}, fmt.Errorf("configure runtimes for %s: %s: %w", info.Username, strings.TrimSpace(stderr.String()), err)
-	}
 	var result nativeConfigResult
-	if err := json.Unmarshal(out, &result); err != nil {
-		return nativeConfigResult{}, fmt.Errorf("configure runtimes for %s: read result: %w", info.Username, err)
+	unmarshalErr := json.Unmarshal(bytes.TrimSpace(out), &result)
+	if err != nil {
+		return result, fmt.Errorf("configure runtimes for %s: %s: %w", info.Username, strings.TrimSpace(stderr.String()), err)
+	}
+	if unmarshalErr != nil {
+		return nativeConfigResult{}, fmt.Errorf("configure runtimes for %s: read result: %w", info.Username, unmarshalErr)
 	}
 	return result, nil
 }

@@ -11,6 +11,14 @@ import (
 )
 
 func readPrivateFile(path string, limit int64) ([]byte, error) {
+	return readCheckedFile(path, limit, ExposedTo, "open to other accounts (%s); give only SYSTEM, Administrators and its owner access to it")
+}
+
+func readTrustedFile(path string, limit int64) ([]byte, error) {
+	return readCheckedFile(path, limit, WritableBy, "writable by other accounts (%s); give only SYSTEM, Administrators and its owner write access to it")
+}
+
+func readCheckedFile(path string, limit int64, check func(Object, ...string) []string, aclMessage string) ([]byte, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -46,8 +54,8 @@ func readPrivateFile(path string, limit int64) ([]byte, error) {
 	if !obj.OwnedByAdministrators() && obj.Owner != self {
 		return nil, fmt.Errorf("%s is owned by %s; it must be owned by Administrators or the account running this command", path, obj.Owner)
 	}
-	if others := ExposedTo(obj, self); len(others) > 0 {
-		return nil, fmt.Errorf("%s is open to other accounts (%s); give only SYSTEM, Administrators and its owner access to it", path, strings.Join(others, ", "))
+	if others := check(obj, self); len(others) > 0 {
+		return nil, fmt.Errorf("%s is "+aclMessage, path, strings.Join(others, ", "))
 	}
 	return readLimited(f, path, limit)
 }

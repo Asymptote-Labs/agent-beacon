@@ -524,12 +524,12 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 }
 
 // WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex,
-// ConfigureGemini or ConfigureCopilotCLI writes for target ("claude", "codex", "gemini" or
-// "copilot"), which is not always the file discovery reports: a Claude Code managed-settings.json,
-// when one exists, is what discovery reads, and writing the user's settings never changes it. A
-// caller deciding whether a write is still needed asks this, so a write that has been made counts
-// as made. False for any other target.
-func WrittenTelemetryStatus(target string) (TelemetryStatus, bool) {
+// ConfigureGemini, ConfigureVSCode or ConfigureCopilotCLI writes for target ("claude", "codex",
+// "gemini", "vscode" or "copilot"), which is not always the file discovery reports: a Claude Code
+// managed-settings.json, when one exists, is what discovery reads, and writing the user's settings
+// never changes it. A caller deciding whether a write is still needed asks this, so a write that
+// has been made counts as made. False for any other target.
+func WrittenTelemetryStatus(target string, expectedEndpoint ...string) (TelemetryStatus, bool) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return TelemetryMissing, true
@@ -549,15 +549,36 @@ func WrittenTelemetryStatus(target string) (TelemetryStatus, bool) {
 	case "gemini":
 		path, status = GeminiSettingsPath(home), geminiStatus
 	case "copilot":
-		profilePath := factoryProfilePath(home)
+		expected := asymptoteobserve.FirstNonEmpty(expectedEndpoint...)
+		if copilotGOOS == "windows" {
+			env := copilotEnvFromProcess()
+			if !env.configured() {
+				return TelemetryMissing, true
+			}
+			got, _ := copilotStatusFromEnv(env, expected)
+			if got == TelemetryEnabled && !copilotSettingsCaptureContentEnabled() {
+				return TelemetryDisabled, true
+			}
+			return got, true
+		}
+		profilePath := copilotPrimaryProfilePath(home)
 		if !fileExists(profilePath) {
 			return TelemetryMissing, true
 		}
-		got, _ := copilotStatus(profilePath)
+		got, _ := copilotStatus(profilePath, expected)
 		if got == TelemetryEnabled && !copilotSettingsCaptureContentEnabled() {
 			return TelemetryDisabled, true
 		}
 		return got, true
+	case "vscode":
+		p, err := VSCodeUserSettingsPath()
+		if err != nil {
+			return TelemetryMissing, true
+		}
+		expected := asymptoteobserve.FirstNonEmpty(expectedEndpoint...)
+		path, status = p, func(filePath string) (TelemetryStatus, string) {
+			return VSCodeOTelStatus(filePath, expected)
+		}
 	default:
 		return "", false
 	}

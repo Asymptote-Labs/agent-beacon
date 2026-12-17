@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra/doc"
 	"golang.org/x/term"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
@@ -417,6 +418,12 @@ var docsCmd = &cobra.Command{
 // Execute runs the root command
 func Execute() {
 	startDebugStackTimer(os.Stderr)
+	if cliaccess.IsHelper() {
+		if err := helperGate(rootCmd, os.Args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			exitProcess(1)
+		}
+	}
 	if err := rootCmd.Execute(); err != nil {
 		// A program beacon ran for the person (beacon packages run) ends beacon with its own status.
 		var status *exitStatusError
@@ -426,6 +433,20 @@ func Execute() {
 		exitProcess(1)
 	}
 	telemetry.Close()
+}
+
+// helperGate refuses, in the per-person helper of a system install with restricted CLI access,
+// every command but the per-person steps (cliaccess.HelperCommands), before anything runs.
+func helperGate(root *cobra.Command, args []string) error {
+	found, _, err := root.Find(args)
+	path := ""
+	if err == nil && found != nil {
+		path = strings.TrimSpace(strings.TrimPrefix(found.CommandPath(), root.Name()))
+	}
+	if err != nil || !cliaccess.HelperAllows(path) {
+		return fmt.Errorf("this program is the per-person helper of a system Beacon install, and runs only the setup steps the install runs as each person; the beacon CLI on this machine is restricted to administrators (cli_access restricted)")
+	}
+	return nil
 }
 
 func init() {

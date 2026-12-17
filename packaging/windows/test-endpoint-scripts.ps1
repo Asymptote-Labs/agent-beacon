@@ -136,6 +136,8 @@ foreach ($contract in @(
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_INSECURE'; Flag = '--otlp-forward-insecure'; Default = '0' }
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY'; Flag = '--otlp-forward-insecure-skip-verify'; Default = '0' }
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_CA_FILE'; Flag = '--otlp-forward-ca-file'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_VECTOR_CONFIG'; Flag = '--vector-config'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_VECTOR_FORWARDER'; Flag = '--no-vector-forwarder'; Default = '' }
 )) {
     if ($install -notmatch [regex]::Escape("Get-BeaconSetting '$($contract.Setting)' '$($contract.Default)'")) {
         Fail "install-endpoint.ps1 no longer reads $($contract.Setting) through Get-BeaconSetting"

@@ -51,7 +51,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	asymptoteobserve.HarnessCodexCLI:        {OTLP: []string{"codex"}, Hooks: []string{"codex"}},
 	asymptoteobserve.HarnessGeminiCLI:       {OTLP: []string{"gemini"}},
 	asymptoteobserve.HarnessAntigravityCLI:  {Hooks: []string{"antigravity"}},
-	asymptoteobserve.HarnessCopilotCLI:      {OTLP: []string{"copilot"}},
+	asymptoteobserve.HarnessCopilotCLI:      {OTLP: []string{"copilot"}, Hooks: []string{"copilot"}},
 	asymptoteobserve.HarnessOpenCode:        {Hooks: []string{"opencode"}},
 	asymptoteobserve.HarnessKiloCode:        {Hooks: []string{"kilo"}},
 	asymptoteobserve.HarnessCline:           {Hooks: []string{"cline"}},
@@ -120,7 +120,7 @@ var harnessTargets = []harnessTarget{
 	{name: "codex", endpointKind: endpointTargetOTLP, endpointAliases: []string{"codex", "codex-cli"}, hookAliases: []string{"codex", "codex-cli"}},
 	{name: "gemini", endpointKind: endpointTargetOTLP, endpointAliases: []string{"gemini", "gemini-cli"}},
 	{name: "vscode", endpointKind: endpointTargetOTLP, endpointAliases: []string{"vscode", "vs-code", "vscode-copilot"}, hookAliases: []string{"vscode", "vs-code"}},
-	{name: "copilot", endpointKind: endpointTargetOTLP, endpointAliases: []string{"copilot", "copilot-cli", "github-copilot", "github-copilot-cli"}},
+	{name: "copilot", endpointKind: endpointTargetOTLP, endpointAliases: []string{"copilot", "copilot-cli", "github-copilot", "github-copilot-cli"}, hookAliases: []string{"copilot", "copilot-cli", "github-copilot", "github-copilot-cli"}},
 	{name: "cursor", endpointKind: endpointTargetHook, endpointAliases: []string{"cursor"}, hookAliases: []string{"cursor"}},
 	{name: "factory", endpointKind: endpointTargetHook, endpointAliases: []string{"factory", "droid"}, hookAliases: []string{"factory", "droid"}},
 	{name: "opencode", endpointKind: endpointTargetHook, endpointAliases: []string{"opencode"}, hookAliases: []string{"opencode"}},
@@ -323,8 +323,9 @@ func normalizeHookTarget(name string) (string, bool) {
 // `beacon endpoint hooks install` still installs the same hooks on their own, and
 // `beacon endpoint hooks uninstall` removes them.
 var otlpTargetCarriesHook = map[string]bool{
-	"claude": true,
-	"codex":  true,
+	"claude":  true,
+	"codex":   true,
+	"copilot": true,
 }
 
 func splitEndpointTargets(values []string) (otlp []string, hooks []string, err error) {
@@ -403,6 +404,15 @@ func resolveEndpointTargets(value string, discovered []harness.Harness) (endpoin
 				continue
 			}
 			for _, name := range target.OTLP {
+				if name == "copilot" {
+					if reason := harness.CopilotOTelAutoSkipReason(); reason != "" {
+						selection.Skipped = append(selection.Skipped, skippedEndpointTarget{
+							Name:   found.DisplayName + " OTLP",
+							Reason: reason,
+						})
+						continue
+					}
+				}
 				if !seenOTLP[name] {
 					selection.OTLP = append(selection.OTLP, name)
 					seenOTLP[name] = true

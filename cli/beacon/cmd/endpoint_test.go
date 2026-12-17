@@ -169,6 +169,39 @@ func TestResolveEndpointTargetsAllIncludesOTLPAndHookVariants(t *testing.T) {
 	}
 }
 
+func TestResolveEndpointTargetsAutoSkipsUnwritableCopilotProfile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX non-root read-only profile test")
+	}
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/bin/zsh")
+
+	roTarget := filepath.Join(t.TempDir(), "nix-store-zshrc")
+	if err := os.WriteFile(roTarget, []byte("export PATH=/usr/bin\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(roTarget, filepath.Join(home, ".zshrc")); err != nil {
+		t.Fatal(err)
+	}
+
+	selection, err := resolveEndpointTargets("auto", []harness.Harness{
+		{Name: "copilot_cli", DisplayName: "GitHub Copilot CLI", Detected: true},
+	})
+	if err != nil {
+		t.Fatalf("resolveEndpointTargets(auto): %v", err)
+	}
+	if len(selection.OTLP) != 0 {
+		t.Fatalf("OTLP = %v, want empty when ~/.zshrc is unwritable", selection.OTLP)
+	}
+	if got := strings.Join(selection.Hooks, ","); got != "copilot" {
+		t.Fatalf("Hooks = %q, want copilot hooks still selected", got)
+	}
+	if len(selection.Skipped) != 1 || !strings.Contains(selection.Skipped[0].Reason, "not writable") {
+		t.Fatalf("Skipped = %+v, want Copilot OTLP skipped as not writable", selection.Skipped)
+	}
+}
+
 func TestAutoEndpointTargetsCoversDiscoveryRegistry(t *testing.T) {
 	for _, discovered := range harness.DiscoverAll() {
 		if _, ok := autoEndpointTargets[discovered.Name]; !ok {
@@ -681,7 +714,7 @@ func TestEndpointInstallOptionsUseTheForwardBuiltOnce(t *testing.T) {
 	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
 	endpointOpts.otlpForwardHeadersFile = filepath.Join(t.TempDir(), "gone")
 	built := &endpointconfig.OTLPForward{Endpoint: "otel.example.com:4317", Headers: map[string]string{"x-org": "1"}}
-	opts := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto, built)
+	opts := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto, built, nil)
 	if opts.OTLPForward != built {
 		t.Fatalf("OTLPForward = %#v, want the forward built up front", opts.OTLPForward)
 	}

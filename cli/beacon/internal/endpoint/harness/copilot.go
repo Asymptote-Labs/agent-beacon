@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/jsonc"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -19,29 +21,101 @@ const (
 	copilotOTelBlockEnd   = "# <<< beacon copilot otel <<<"
 )
 
+// copilotGOOS is runtime.GOOS; tests replace it to exercise Windows behavior on Unix hosts.
+var copilotGOOS = runtime.GOOS
+
+// copilotLinuxProfileDDir is the system profile.d directory searched on Linux for
+// administrator-managed Copilot CLI OTel exports. Replaced in tests.
+var copilotLinuxProfileDDir = "/etc/profile.d"
+
+// CopilotConfigureResult reports every file ConfigureCopilotCLI touched so callers can track
+// settings.json backups separately from shell profiles (whose managed block is removed in place
+// on uninstall/rollback rather than overwriting user edits with a stale snapshot).
+type CopilotConfigureResult struct {
+	SettingsPath string
+	ProfilePaths []string
+}
+
+// CopilotOTelAutoSkipReason reports why automatic installs (--harness auto) should skip
+// writing Copilot CLI OTLP shell exports, or "" when automatic configuration can proceed.
+func CopilotOTelAutoSkipReason() string {
+	if copilotGOOS == "windows" {
+		return "its OTLP endpoint is managed through the Copilot CLI launch environment on Windows"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Sprintf("could not locate user home directory: %v", err)
+	}
+	for _, path := range copilotProfileWritePaths(home) {
+		if err := checkCopilotProfileWritable(path); err != nil {
+			return fmt.Sprintf("shell profile %s is not writable (%v)", path, err)
+		}
+	}
+	return ""
+}
+
 // ConfigureCopilotCLI enables GitHub Copilot CLI OpenTelemetry export to Beacon's local HTTP
 // receiver and turns on telemetry.captureContent in $COPILOT_HOME/settings.json (default
 // ~/.copilot/settings.json) so chat spans include gen_ai.tool.definitions.
-func ConfigureCopilotCLI(opts ConfigureOptions) (string, error) {
+func ConfigureCopilotCLI(opts ConfigureOptions) (CopilotConfigureResult, error) {
 	endpoint := strings.TrimSpace(opts.Endpoint)
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:4318"
 	}
+	if copilotGOOS == "windows" {
+		return CopilotConfigureResult{}, fmt.Errorf("GitHub Copilot CLI OTLP environment variables are not written to shell profiles on Windows; set COPILOT_OTEL_ENABLED=true and COPILOT_OTEL_ENDPOINT=%s in the user environment instead", endpoint)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
-	}
-	if err := configureCopilotSettings(); err != nil {
-		return "", err
+		return CopilotConfigureResult{}, err
 	}
 	paths := copilotProfileWritePaths(home)
-	block := renderCopilotOTelProfileBlock(endpoint)
+	// Verify every target shell profile is writable before modifying settings.json or any profile,
+	// so read-only profiles (such as NixOS/home-manager symlinks into /nix/store) fail cleanly
+	// without leaving partial edits or backup files behind.
 	for _, path := range paths {
-		if err := upsertCopilotProfile(path, block); err != nil {
-			return "", err
+		if err := checkCopilotProfileWritable(path); err != nil {
+			return CopilotConfigureResult{}, fmt.Errorf("shell profile %s is not writable: %w", path, err)
 		}
 	}
-	return paths[0], nil
+	settingsPath, err := configureCopilotSettings()
+	if err != nil {
+		return CopilotConfigureResult{}, err
+	}
+	block := renderCopilotOTelProfileBlock(endpoint)
+	written := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if err := upsertCopilotProfile(path, block); err != nil {
+			RemoveCopilotCLIProfiles(written)
+			return CopilotConfigureResult{SettingsPath: settingsPath}, err
+		}
+		written = append(written, path)
+	}
+	return CopilotConfigureResult{
+		SettingsPath: settingsPath,
+		ProfilePaths: written,
+	}, nil
+}
+
+// RemoveCopilotCLIProfiles removes only the Beacon-managed Copilot OTel block from each
+// recorded shell profile, preserving every edit the user made before or after install.
+func RemoveCopilotCLIProfiles(paths []string) {
+	seen := map[string]bool{}
+	for _, path := range paths {
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		data, err := userfile.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		updated, changed := removeManagedShellBlock(string(data), copilotOTelBlockStart, copilotOTelBlockEnd)
+		if !changed {
+			continue
+		}
+		_ = userfile.WriteFile(path, []byte(updated), 0600)
+	}
 }
 
 func copilotSettingsPath() (string, error) {
@@ -52,10 +126,10 @@ func copilotSettingsPath() (string, error) {
 	return filepath.Join(dir, "settings.json"), nil
 }
 
-func configureCopilotSettings() error {
+func configureCopilotSettings() (string, error) {
 	path, err := copilotSettingsPath()
 	if err != nil {
-		return err
+		return "", err
 	}
 	text := ""
 	existed := false
@@ -66,29 +140,32 @@ func configureCopilotSettings() error {
 		text = string(data)
 		if strings.TrimSpace(text) != "" {
 			if _, err := jsonc.Decode(text); err != nil {
-				return fmt.Errorf("Copilot CLI settings JSON is invalid: %w", err)
+				return "", fmt.Errorf("Copilot CLI settings JSON is invalid: %w", err)
 			}
 		}
 		if copilotSettingsHasCaptureContent(text) {
-			return nil
+			return path, nil
 		}
 	} else if !os.IsNotExist(err) {
-		return err
+		return "", err
 	}
 
 	updated, err := jsonc.SetMember(text, []string{"telemetry"}, "captureContent", true)
 	if err != nil {
-		return fmt.Errorf("cannot update Copilot CLI settings %s: %w", path, err)
+		return "", fmt.Errorf("cannot update Copilot CLI settings %s: %w", path, err)
 	}
 	if existed {
 		if err := backup(path, existingBytes); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
+		return "", err
 	}
-	return userfile.WriteFile(path, []byte(updated), 0600)
+	if err := userfile.WriteFile(path, []byte(updated), 0600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func copilotSettingsHasCaptureContent(text string) bool {
@@ -119,11 +196,31 @@ func copilotSettingsCaptureContentEnabled() bool {
 	return copilotSettingsHasCaptureContent(string(data))
 }
 
+// copilotPrimaryProfilePath picks the login profile file Beacon edits for Copilot CLI without
+// creating a bash login file that shadows an existing ~/.profile (for example on Debian/Ubuntu
+// where ~/.profile exists by default and ~/.bash_profile does not).
+func copilotPrimaryProfilePath(home string) string {
+	switch filepath.Base(os.Getenv("SHELL")) {
+	case "zsh":
+		return filepath.Join(home, ".zshrc")
+	case "bash":
+		for _, name := range []string{".bash_profile", ".bash_login", ".profile"} {
+			candidate := filepath.Join(home, name)
+			if fileExists(candidate) {
+				return candidate
+			}
+		}
+		return filepath.Join(home, ".bash_profile")
+	default:
+		return filepath.Join(home, ".profile")
+	}
+}
+
 func copilotProfileWritePaths(home string) []string {
-	primary := factoryProfilePath(home)
+	primary := copilotPrimaryProfilePath(home)
 	paths := []string{primary}
 	bashrc := filepath.Join(home, ".bashrc")
-	if bashrc != primary && (filepath.Base(os.Getenv("SHELL")) == "bash" || runtime.GOOS == "linux" && fileExists(bashrc)) {
+	if bashrc != primary && (filepath.Base(os.Getenv("SHELL")) == "bash" || copilotGOOS == "linux" && fileExists(bashrc)) {
 		paths = append(paths, bashrc)
 	}
 	return paths
@@ -133,19 +230,57 @@ func renderCopilotOTelProfileBlock(endpoint string) string {
 	return strings.Join([]string{
 		copilotOTelBlockStart,
 		"export COPILOT_OTEL_ENABLED=true",
-		fmt.Sprintf("export OTEL_EXPORTER_OTLP_ENDPOINT=%q", endpoint),
-		"export OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY",
+		fmt.Sprintf("export COPILOT_OTEL_ENDPOINT=%q", endpoint),
 		copilotOTelBlockEnd,
 	}, "\n")
 }
 
+func checkCopilotProfileWritable(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("path is a directory")
+		}
+		f, openErr := os.OpenFile(path, os.O_WRONLY, 0)
+		if openErr != nil {
+			return openErr
+		}
+		_ = f.Close()
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	// If path is a dangling symlink (e.g. a broken home-manager link), refuse rather than
+	// attempting to write through it.
+	if linfo, lerr := os.Lstat(path); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("dangling symlink")
+	}
+	dir := filepath.Dir(path)
+	dirInfo, dirErr := os.Stat(dir)
+	if dirErr != nil {
+		if os.IsNotExist(dirErr) {
+			return nil
+		}
+		return dirErr
+	}
+	if !dirInfo.IsDir() {
+		return fmt.Errorf("parent %s is not a directory", dir)
+	}
+	if os.Geteuid() != 0 && dirInfo.Mode().Perm()&0222 == 0 {
+		return os.ErrPermission
+	}
+	return nil
+}
+
 func upsertCopilotProfile(path, block string) error {
+	if err := checkCopilotProfileWritable(path); err != nil {
+		return err
+	}
 	existing := ""
 	existed := false
-	var existingBytes []byte
 	if data, err := userfile.ReadFile(path); err == nil {
 		existed = true
-		existingBytes = data
 		existing = string(data)
 	} else if !os.IsNotExist(err) {
 		return err
@@ -154,15 +289,50 @@ func upsertCopilotProfile(path, block string) error {
 	if existed && updated == existing {
 		return nil
 	}
-	if existed {
-		if err := backup(path, existingBytes); err != nil {
-			return err
-		}
-	}
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	return userfile.WriteFile(path, []byte(updated), 0600)
+}
+
+// findManagedShellBlockRange locates a valid [startIdx, endIdx) span where endMarker appears
+// strictly before any subsequent startMarker, so an orphaned startMarker never causes a splice
+// across user lines.
+func findManagedShellBlockRange(text, startMarker, endMarker string) (startIdx, endIdx int, ok bool) {
+	offset := 0
+	for {
+		relStart := strings.Index(text[offset:], startMarker)
+		if relStart < 0 {
+			return 0, 0, false
+		}
+		s := offset + relStart
+		afterStart := s + len(startMarker)
+		relEnd := strings.Index(text[afterStart:], endMarker)
+		if relEnd < 0 {
+			return 0, 0, false
+		}
+		relNextStart := strings.Index(text[afterStart:], startMarker)
+		if relNextStart >= 0 && relNextStart < relEnd {
+			// The earlier startMarker is orphaned; advance to the next startMarker.
+			offset = afterStart + relNextStart
+			continue
+		}
+		return s, afterStart + relEnd + len(endMarker), true
+	}
+}
+
+// stripOrphanedStartMarkerLines removes standalone startMarker lines that have no matching
+// endMarker (leaving every surrounding user line intact).
+func stripOrphanedStartMarkerLines(text, startMarker, eol string) string {
+	lines := strings.Split(text, eol)
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == startMarker {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, eol)
 }
 
 func upsertManagedShellBlock(existing, startMarker, endMarker, block string) string {
@@ -172,19 +342,20 @@ func upsertManagedShellBlock(existing, startMarker, endMarker, block string) str
 	}
 	renderedBlock := strings.ReplaceAll(block, "\n", eol)
 
-	startIdx := strings.Index(existing, startMarker)
-	if startIdx >= 0 {
-		searchFrom := startIdx + len(startMarker)
-		if relEnd := strings.Index(existing[searchFrom:], endMarker); relEnd >= 0 {
-			endIdx := searchFrom + relEnd + len(endMarker)
-			return existing[:startIdx] + renderedBlock + existing[endIdx:]
-		}
+	if startIdx, endIdx, ok := findManagedShellBlockRange(existing, startMarker, endMarker); ok {
+		return existing[:startIdx] + renderedBlock + existing[endIdx:]
 	}
 
-	if existing == "" {
+	// Clean any orphaned start marker line before appending so a subsequent run cannot pair it
+	// with the newly appended block's end marker and drop user lines in between.
+	cleaned := existing
+	if strings.Contains(cleaned, startMarker) {
+		cleaned = stripOrphanedStartMarkerLines(cleaned, startMarker, eol)
+	}
+	if strings.TrimSpace(cleaned) == "" {
 		return renderedBlock + eol
 	}
-	prefix := existing
+	prefix := cleaned
 	if !strings.HasSuffix(prefix, "\n") {
 		prefix += eol
 	}
@@ -194,32 +365,132 @@ func upsertManagedShellBlock(existing, startMarker, endMarker, block string) str
 	return prefix + renderedBlock + eol
 }
 
+func removeManagedShellBlock(existing, startMarker, endMarker string) (string, bool) {
+	eol := "\n"
+	if strings.Contains(existing, "\r\n") {
+		eol = "\r\n"
+	}
+	startIdx, endIdx, ok := findManagedShellBlockRange(existing, startMarker, endMarker)
+	if !ok {
+		return existing, false
+	}
+	before := existing[:startIdx]
+	after := existing[endIdx:]
+	after = strings.TrimPrefix(after, eol)
+	// Collapse the blank separator line Beacon inserted before the block when removing it.
+	if strings.HasSuffix(before, eol+eol) && (after == "" || strings.HasPrefix(after, eol)) {
+		before = strings.TrimSuffix(before, eol)
+	}
+	return before + after, true
+}
+
 func DiscoverCopilotCLI() Harness {
 	return discoverCopilotCLI("")
 }
 
 func discoverCopilotCLI(expectedEndpoint string) Harness {
-	h := known(asymptoteobserve.HarnessCopilotCLI, "otel_env")
+	h := known(asymptoteobserve.HarnessCopilotCLI, "hooks")
 	detectExecutable(&h, "copilot")
 	home, _ := os.UserHomeDir()
 	if dir, err := copilotsession.DefaultCopilotDir(); !h.Detected && err == nil && fileExists(filepath.Join(dir, "config.json")) {
 		h.Detected = true
 	}
-	h.ConfigPath = factoryProfilePath(home)
-	if fileExists(h.ConfigPath) {
-		status, msg := copilotStatus(h.ConfigPath, expectedEndpoint)
-		h.TelemetryStatus = status
-		h.Message = msg
-	} else {
-		status, msg := copilotStatusFromEnv(copilotEnvFromProcess(), expectedEndpoint)
-		h.TelemetryStatus = status
-		h.Message = msg
-		if status == TelemetryDisabled {
-			h.TelemetryStatus = TelemetryMissing
-			h.Message = "GitHub Copilot CLI telemetry is MDM-managed; set COPILOT_OTEL_ENABLED=true and OTEL_EXPORTER_OTLP_ENDPOINT to the local OTLP HTTP receiver"
+
+	hookStatus := hooks.CopilotHookStatus(hooks.CopilotOptions{Level: hooks.LevelUser})
+	if !h.Detected && hookStatus.Installed {
+		h.Detected = true
+	}
+
+	profilePath, envStatus, envMsg, hasProfile := copilotEnvStatusForHome(home, expectedEndpoint)
+	if envStatus == TelemetryEnabled {
+		h.ConfigPath = profilePath
+		if h.ConfigPath == "" && hookStatus.Installed {
+			h.ConfigPath = hookStatus.HooksPath
 		}
+		h.TelemetryStatus = TelemetryEnabled
+		h.Message = envMsg
+		return h
+	}
+	if hookStatus.Installed {
+		h.ConfigPath = hookStatus.HooksPath
+		if envStatus == TelemetryMisconfigured {
+			h.TelemetryStatus = TelemetryMisconfigured
+			h.Message = envMsg
+			return h
+		}
+		h.TelemetryStatus = TelemetryEnabled
+		h.Message = "GitHub Copilot CLI hooks are configured"
+		return h
+	}
+
+	h.ConfigPath = profilePath
+	if h.ConfigPath == "" && (copilotGOOS != "windows" || os.Getenv("SHELL") != "") {
+		h.ConfigPath = copilotPrimaryProfilePath(home)
+	}
+	if hasProfile || envStatus != TelemetryDisabled {
+		h.TelemetryStatus = envStatus
+		h.Message = envMsg
+	} else {
+		h.TelemetryStatus = TelemetryMissing
+		h.Message = "GitHub Copilot CLI hooks are not installed; run `beacon endpoint hooks install --harness copilot` or set COPILOT_OTEL_ENABLED=true and COPILOT_OTEL_ENDPOINT to the local OTLP HTTP receiver"
 	}
 	return h
+}
+
+func copilotEnvStatusForHome(home, expectedEndpoint string) (profilePath string, status TelemetryStatus, msg string, hasProfile bool) {
+	candidates := copilotProfileCandidates(home)
+	for _, path := range candidates {
+		if !fileExists(path) {
+			continue
+		}
+		hasProfile = true
+		s, m := copilotStatus(path, expectedEndpoint)
+		if s == TelemetryEnabled || s == TelemetryMisconfigured {
+			return path, s, m, true
+		}
+		if profilePath == "" {
+			profilePath, status, msg = path, s, m
+		}
+	}
+	if hasProfile {
+		return profilePath, status, msg, true
+	}
+	s, m := copilotStatusFromEnv(copilotEnvFromProcess(), expectedEndpoint)
+	return "", s, m, false
+}
+
+func copilotProfileCandidates(home string) []string {
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	// On Windows PowerShell and cmd never source POSIX shell profiles; skip reading ~/.profile
+	// unless SHELL is explicitly set (e.g. Git Bash).
+	if home != "" && (copilotGOOS != "windows" || os.Getenv("SHELL") != "") {
+		add(copilotPrimaryProfilePath(home))
+		if filepath.Base(os.Getenv("SHELL")) == "bash" {
+			add(filepath.Join(home, ".bash_profile"))
+			add(filepath.Join(home, ".bash_login"))
+			add(filepath.Join(home, ".profile"))
+			add(filepath.Join(home, ".bashrc"))
+		} else if copilotGOOS == "linux" {
+			add(filepath.Join(home, ".bashrc"))
+		}
+	}
+	if copilotGOOS == "linux" && copilotLinuxProfileDDir != "" {
+		if matches, err := filepath.Glob(filepath.Join(copilotLinuxProfileDDir, "*.sh")); err == nil {
+			sort.Strings(matches)
+			for _, m := range matches {
+				add(m)
+			}
+		}
+	}
+	return paths
 }
 
 func copilotStatus(path string, expectedEndpoint ...string) (TelemetryStatus, string) {
