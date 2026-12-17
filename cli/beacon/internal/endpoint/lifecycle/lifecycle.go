@@ -698,6 +698,10 @@ type installRollback struct {
 	RestoreLogAccess func()
 	files            []string
 	snapshots        map[string]fileSnapshot
+	// copilotEdits is what this install changed in Copilot CLI shell profiles. A rollback undoes
+	// exactly these; the manifest's CopilotProfiles also lists profiles that already carried the
+	// same block, which only an uninstall may remove.
+	copilotEdits []harness.CopilotProfileEdit
 }
 
 func newInstallRollback(manager service.Manager) *installRollback {
@@ -716,6 +720,14 @@ func (r *installRollback) Track(path string) {
 	}
 	r.snapshots[path] = snapshotFile(path)
 	r.files = append(r.files, path)
+}
+
+// TrackCopilotEdits records shell profile edits for Rollback to undo.
+func (r *installRollback) TrackCopilotEdits(edits []harness.CopilotProfileEdit) {
+	if r == nil {
+		return
+	}
+	r.copilotEdits = append(r.copilotEdits, edits...)
 }
 
 func (r *installRollback) Rollback(manifest Manifest) {
@@ -743,7 +755,7 @@ func (r *installRollback) Rollback(manifest Manifest) {
 	}
 
 	restoreBackups(manifest.Backups)
-	harness.RemoveCopilotCLIProfiles(manifest.CopilotProfiles)
+	harness.UndoCopilotCLIProfileEdits(r.copilotEdits)
 	for i := len(r.files) - 1; i >= 0; i-- {
 		path := r.files[i]
 		restoreFile(path, r.snapshots[path])
@@ -955,7 +967,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		sessionSyncResult.Skipped = "scheduled session sync job: " + sessionSyncErr.Error()
 	}
 
-	harnessPaths, copilotProfiles, err := configureHarnesses(cfg)
+	harnessPaths, copilotProfiles, err := configureHarnesses(cfg, tx)
 	allHarnessConfigs := make([]string, 0, len(harnessPaths)+len(copilotProfiles))
 	allHarnessConfigs = append(allHarnessConfigs, harnessPaths...)
 	allHarnessConfigs = append(allHarnessConfigs, copilotProfiles...)
@@ -2016,7 +2028,10 @@ func existingCollectorReady(cfg endpointconfig.Config) bool {
 	return endpointcollector.CheckStatus(existing).HealthReady
 }
 
-func configureHarnesses(cfg endpointconfig.Config) ([]string, []string, error) {
+// configureHarnesses writes each runtime's telemetry settings. It returns the config files (backed
+// up whole) and the shell profiles that carry Beacon's Copilot block, and records on tx what it
+// changed in those profiles, so a rollback leaves a block an earlier install wrote.
+func configureHarnesses(cfg endpointconfig.Config, tx *installRollback) ([]string, []string, error) {
 	grpcEndpoint := fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.GRPCPort)
 	httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.HTTPPort)
 	var paths []string
@@ -2078,6 +2093,7 @@ func configureHarnesses(cfg endpointconfig.Config) ([]string, []string, error) {
 				paths = append(paths, res.SettingsPath)
 			}
 			copilotProfiles = append(copilotProfiles, res.ProfilePaths...)
+			tx.TrackCopilotEdits(res.Edits)
 			if err != nil {
 				return paths, copilotProfiles, err
 			}
@@ -2149,9 +2165,10 @@ func manifestPath(userMode bool) string {
 	return filepath.Join(endpointconfig.BaseDir(userMode), "install-manifest.json")
 }
 
+// rollback is Rollback with nothing tracked. Copilot shell profiles are left alone: without the
+// edits this install made it cannot tell a block it added from one an earlier install wrote.
 func rollback(manifest Manifest) {
 	restoreBackups(manifest.Backups)
-	harness.RemoveCopilotCLIProfiles(manifest.CopilotProfiles)
 	for i := len(manifest.Files) - 1; i >= 0; i-- {
 		_ = os.Remove(manifest.Files[i])
 	}

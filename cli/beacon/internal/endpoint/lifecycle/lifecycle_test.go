@@ -172,7 +172,7 @@ func TestConfigureHarnessesRejectsRuntimesItCannotConfigure(t *testing.T) {
 		"qwen_code": {"endpoint hooks install --harness qwen"},
 	} {
 		cfg := endpointconfig.Config{Harnesses: []string{name}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
-		_, _, err := configureHarnesses(cfg)
+		_, _, err := configureHarnesses(cfg, nil)
 		if err == nil {
 			t.Fatalf("configureHarnesses(%q) succeeded, want a refusal", name)
 		}
@@ -204,7 +204,7 @@ func TestConfigureHarnessesPointsEachRuntimeAtItsOTLPPort(t *testing.T) {
 		{"vscode", vscodeSettings, []string{`"github.copilot.chat.otel.otlpEndpoint": "http://127.0.0.1:54318"`, `"github.copilot.chat.otel.captureContent": false`}},
 	} {
 		cfg := endpointconfig.Config{UserMode: true, Harnesses: []string{tc.harness}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
-		paths, _, err := configureHarnesses(cfg)
+		paths, _, err := configureHarnesses(cfg, nil)
 		if err != nil {
 			t.Fatalf("configureHarnesses(%q) returned error: %v", tc.harness, err)
 		}
@@ -225,7 +225,7 @@ func TestConfigureHarnessesPointsEachRuntimeAtItsOTLPPort(t *testing.T) {
 	// Copilot CLI writes settings.json (backup-tracked) + shell profile(s) (managed-block-tracked)
 	// on Unix, and refuses on Windows where PowerShell/cmd do not source POSIX profiles.
 	copilotCfg := endpointconfig.Config{UserMode: true, Harnesses: []string{"copilot"}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
-	paths, copilotProfiles, err := configureHarnesses(copilotCfg)
+	paths, copilotProfiles, err := configureHarnesses(copilotCfg, nil)
 	if runtime.GOOS == "windows" {
 		if err == nil {
 			t.Fatal("configureHarnesses(copilot) succeeded on Windows, want refusal")
@@ -281,7 +281,8 @@ func TestRollbackRestoresCopilotSettingsAndRemovesOnlyManagedProfileBlocks(t *te
 	}
 
 	cfg := endpointconfig.Config{UserMode: true, Harnesses: []string{"copilot"}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
-	harnessPaths, copilotProfiles, err := configureHarnesses(cfg)
+	tx := &installRollback{snapshots: map[string]fileSnapshot{}}
+	harnessPaths, copilotProfiles, err := configureHarnesses(cfg, tx)
 	if err != nil {
 		t.Fatalf("configureHarnesses(copilot): %v", err)
 	}
@@ -310,7 +311,7 @@ func TestRollbackRestoresCopilotSettingsAndRemovesOnlyManagedProfileBlocks(t *te
 		t.Fatal(err)
 	}
 
-	rollback(manifest)
+	tx.Rollback(manifest)
 
 	gotSettings, err := os.ReadFile(settingsPath)
 	if err != nil {
@@ -332,6 +333,66 @@ func TestRollbackRestoresCopilotSettingsAndRemovesOnlyManagedProfileBlocks(t *te
 	}
 	if !strings.Contains(string(gotBashrc), "export BASHRC_AFTER_INSTALL=1") {
 		t.Fatalf("~/.bashrc lost user edit made after install:\n%s", gotBashrc)
+	}
+}
+
+// A reinstall that fails must leave the Copilot profiles as the previous install left them: a block
+// that was already there stays, and one this install rewrote gets its old text back.
+func TestRollbackKeepsCopilotProfileBlocksAnEarlierInstallWrote(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell profile test")
+	}
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/bin/bash")
+	t.Setenv("COPILOT_HOME", "")
+
+	for _, name := range []string{".profile", ".bashrc"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte("export MINE=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	earlier := endpointconfig.Config{UserMode: true, Harnesses: []string{"copilot"}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
+	if _, _, err := configureHarnesses(earlier, nil); err != nil {
+		t.Fatalf("earlier install: %v", err)
+	}
+	profiles := map[string]string{}
+	for _, name := range []string{".profile", ".bashrc"} {
+		data, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "COPILOT_OTEL_ENABLED") {
+			t.Fatalf("earlier install left no block in ~/%s:\n%s", name, data)
+		}
+		profiles[name] = string(data)
+	}
+
+	for name, port := range map[string]int{"same endpoint": 54318, "new endpoint": 54320} {
+		t.Run(name, func(t *testing.T) {
+			cfg := earlier
+			cfg.Collector.HTTPPort = port
+			tx := &installRollback{snapshots: map[string]fileSnapshot{}}
+			_, copilotProfiles, err := configureHarnesses(cfg, tx)
+			if err != nil {
+				t.Fatalf("reinstall: %v", err)
+			}
+			if len(copilotProfiles) == 0 {
+				t.Fatal("reinstall listed no Copilot profiles for the manifest")
+			}
+
+			tx.Rollback(Manifest{CopilotProfiles: copilotProfiles})
+
+			for file, want := range profiles {
+				got, err := os.ReadFile(filepath.Join(home, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Fatalf("~/%s after rollback =\n%s\nwant the earlier install's\n%s", file, got, want)
+				}
+			}
+		})
 	}
 }
 
