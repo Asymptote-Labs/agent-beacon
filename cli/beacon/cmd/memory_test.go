@@ -1267,6 +1267,79 @@ func TestMemoryEvaluationsRunKeepsAFailureUntilARetrySucceeds(t *testing.T) {
 	}
 }
 
+// A reply that skips a rubric question is a failure like any other: the batch stops there, the
+// trace is stored as failed with the question named, nothing becomes a candidate, a retry answered
+// in full replaces it, and a later reply that skips a question does not replace that.
+func TestMemoryEvaluationsRunFailsAReplyThatSkipsAQuestion(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	line, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := strings.NewReplacer(`"s1"`, `"s2"`, `"event-1"`, `"event-2"`, `"metric-1"`, `"metric-2"`).Replace(string(line))
+	if err := os.WriteFile(logPath, append(line, second...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// With reusable_correction counted as 0 this was (0.9 + 0.95) / 3 = 0.6167, a candidate.
+	skips := `{"answers":{"task_success":{"type":"noul","noul":0.9},"evidence_supported":{"type":"noul","noul":0.95}}}`
+	reply := skips
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer server.Close()
+
+	resetMemoryOpts(t)
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jevEndpoint = server.URL
+	memoryOpts.jevAPIKey = "test-key"
+	run := func() error {
+		cmd := &cobra.Command{}
+		cmd.SetOut(&bytes.Buffer{})
+		return runMemoryEvaluationsRun(cmd, nil)
+	}
+	stored := func(status string) []asymptoteobserve.LearningEvaluationV1 {
+		t.Helper()
+		evals, err := memoryStore().ListEvaluations(learning.Query{ProjectPath: project, State: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evals
+	}
+
+	const want = "did not answer reusable_correction"
+	if err := run(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("evaluations run error = %v, want %q", err, want)
+	}
+	if calls != 1 {
+		t.Fatalf("evaluator calls = %d, want the batch to stop at the first of two traces", calls)
+	}
+	if failed := stored("failed"); len(failed) != 1 || !strings.Contains(failed[0].Error, want) {
+		t.Fatalf("failed evaluations = %#v, want one naming the question", failed)
+	}
+	if candidates, err := memoryStore().ListCandidates(learning.Query{ProjectPath: project}); err != nil || len(candidates) != 0 {
+		t.Fatalf("candidates = %#v, err %v, want none", candidates, err)
+	}
+
+	reply = `{"answers":{"task_success":{"type":"noul","noul":0.9},"reusable_correction":{"type":"noul","noul":0.8},"evidence_supported":{"type":"noul","noul":0.7}}}`
+	if err := run(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if failed, completed := stored("failed"), stored("completed"); len(failed) != 0 || len(completed) != 2 {
+		t.Fatalf("after the retry: %d failed, %d completed, want 0 and 2", len(failed), len(completed))
+	}
+
+	reply = skips
+	if err := run(); err == nil {
+		t.Fatal("evaluations run accepted a reply that skips a question")
+	}
+	if failed, completed := stored("failed"), stored("completed"); len(failed) != 0 || len(completed) != 2 {
+		t.Fatalf("after a later bad reply: %d failed, %d completed, want 0 and 2", len(failed), len(completed))
+	}
+}
+
 // The --jev-endpoint and --jev-model flags used to default to the hosted TypeSafe
 // values, so BEACON_JEV_ENDPOINT and BEACON_JEV_MODEL were never consulted even
 // though the docs and the --jev-api-key help text promise them. Leaving the flags
