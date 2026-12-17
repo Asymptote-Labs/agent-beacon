@@ -169,6 +169,79 @@ func TestResolveEndpointTargetsAllIncludesOTLPAndHookVariants(t *testing.T) {
 	}
 }
 
+func TestResolveEndpointTargetsAutoSkipsUnwritableCopilotProfile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX non-root read-only profile test")
+	}
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/bin/zsh")
+
+	roTarget := filepath.Join(t.TempDir(), "nix-store-zshrc")
+	if err := os.WriteFile(roTarget, []byte("export PATH=/usr/bin\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(roTarget, filepath.Join(home, ".zshrc")); err != nil {
+		t.Fatal(err)
+	}
+
+	selection, err := resolveEndpointTargets("auto", []harness.Harness{
+		{Name: "copilot_cli", DisplayName: "GitHub Copilot CLI", Detected: true},
+	})
+	if err != nil {
+		t.Fatalf("resolveEndpointTargets(auto): %v", err)
+	}
+	if len(selection.OTLP) != 0 {
+		t.Fatalf("OTLP = %v, want empty when ~/.zshrc is unwritable", selection.OTLP)
+	}
+	if got := strings.Join(selection.Hooks, ","); got != "copilot" {
+		t.Fatalf("Hooks = %q, want copilot hooks still selected", got)
+	}
+	if len(selection.Skipped) != 1 || !strings.Contains(selection.Skipped[0].Reason, "not writable") {
+		t.Fatalf("Skipped = %+v, want Copilot OTLP skipped as not writable", selection.Skipped)
+	}
+}
+
+func TestResolveTargetsDropsCopilotOTLPButKeepsHooksForUnsupportedShell(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/usr/bin/fish")
+
+	for _, flag := range []string{"copilot", "all"} {
+		selection, err := resolveEndpointTargets(flag, nil)
+		if err != nil {
+			t.Fatalf("resolveEndpointTargets(%q): %v", flag, err)
+		}
+		for _, otlp := range selection.OTLP {
+			if otlp == "copilot" {
+				t.Fatalf("resolveEndpointTargets(%q) OTLP still contains copilot under fish: %v", flag, selection.OTLP)
+			}
+		}
+		foundHook := false
+		for _, hook := range selection.Hooks {
+			if hook == "copilot" {
+				foundHook = true
+			}
+		}
+		if !foundHook {
+			t.Fatalf("resolveEndpointTargets(%q) Hooks = %v, want copilot hooks kept", flag, selection.Hooks)
+		}
+		if len(selection.Skipped) == 0 {
+			t.Fatalf("resolveEndpointTargets(%q) Skipped = empty, want Copilot OTLP skip note", flag)
+		}
+	}
+
+	// applyNativeRuntimeConfig evaluates the target user's own SHELL/profile inside the per-user
+	// run and skips Copilot OTLP cleanly without returning an error under fish.
+	nativeRes, err := applyNativeRuntimeConfig([]string{"copilot"}, nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318})
+	if err != nil {
+		t.Fatalf("applyNativeRuntimeConfig(copilot) under fish returned error: %v", err)
+	}
+	if len(nativeRes.Targets) != 0 || len(nativeRes.Paths) != 0 {
+		t.Fatalf("applyNativeRuntimeConfig(copilot) under fish = %+v, want skipped (empty)", nativeRes)
+	}
+}
+
 func TestAutoEndpointTargetsCoversDiscoveryRegistry(t *testing.T) {
 	for _, discovered := range harness.DiscoverAll() {
 		if _, ok := autoEndpointTargets[discovered.Name]; !ok {

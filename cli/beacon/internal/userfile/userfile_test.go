@@ -293,3 +293,28 @@ func TestReadFileLimitRefusesALongerFile(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckWritableConfinesPrivilegedChecks(t *testing.T) {
+	home, outside := privilegedHome(t)
+	regular := filepath.Join(home, ".zshrc")
+	if err := os.WriteFile(regular, []byte("export A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWritable(regular); err != nil {
+		t.Fatalf("CheckWritable on regular in-home file: %v", err)
+	}
+	escape := filepath.Join(home, ".escape")
+	symlinkOrSkip(t, outside, escape)
+	if err := CheckWritable(escape); err == nil {
+		t.Fatal("CheckWritable followed symlink outside privileged home")
+	}
+	dangling := filepath.Join(home, ".dangling")
+	symlinkOrSkip(t, filepath.Join(home, "does-not-exist"), dangling)
+	if err := CheckWritable(dangling); err == nil {
+		t.Fatal("CheckWritable accepted dangling symlink")
+	}
+	missing := filepath.Join(home, ".new_profile")
+	if err := CheckWritable(missing); err != nil {
+		t.Fatalf("CheckWritable on nonexistent in-home file: %v", err)
+	}
+}

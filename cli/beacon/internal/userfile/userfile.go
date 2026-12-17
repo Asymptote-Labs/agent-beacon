@@ -161,6 +161,95 @@ func Remove(path string) error {
 	return c.root.Remove(c.rel)
 }
 
+// CheckWritable verifies that path can be safely written by WriteFile without creating or
+// modifying path. On privileged runs it confines the check inside the user's anchor (refusing
+// symlinks that escape the anchor, non-regular files such as FIFOs or devices, hard links, and
+// files owned by another account) and opens non-blocking so a planted FIFO cannot hang the caller.
+func CheckWritable(path string) error {
+	c, err := confine(path, true)
+	if err != nil {
+		return err
+	}
+	if c != nil {
+		defer c.close()
+		f, openErr := c.root.OpenFile(c.rel, os.O_WRONLY|extraOpenFlags, 0)
+		if openErr == nil {
+			checkErr := c.check(f)
+			_ = f.Close()
+			return checkErr
+		}
+		if !errors.Is(openErr, fs.ErrNotExist) {
+			return openErr
+		}
+		// Reject a dangling symlink at the target name (including an absolute in-home link whose
+		// target was rewritten by inside() before OpenFile saw ENOENT).
+		if linfo, lerr := c.root.Lstat(c.rel); lerr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+			return &fs.PathError{Op: "open", Path: path, Err: errors.New("dangling symlink")}
+		}
+		if nf, nfErr := confine(path, false); nfErr == nil && nf != nil {
+			linfo, lerr := nf.root.Lstat(nf.rel)
+			nf.close()
+			if lerr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+				return &fs.PathError{Op: "open", Path: path, Err: errors.New("dangling symlink")}
+			}
+		}
+		dir := filepath.Dir(c.rel)
+		if dir != "" && dir != "." {
+			dirInfo, dirErr := c.root.Stat(dir)
+			if dirErr != nil && !errors.Is(dirErr, fs.ErrNotExist) {
+				return dirErr
+			}
+			if dirErr == nil && !dirInfo.IsDir() {
+				return &fs.PathError{Op: "open", Path: path, Err: errors.New("parent is not a directory")}
+			}
+		}
+		return nil
+	}
+
+	// Unprivileged process: verify non-blocking open for existing regular files, or parent dir
+	// writability when the file does not exist yet.
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return &fs.PathError{Op: "open", Path: path, Err: errors.New("not a regular file")}
+		}
+		f, openErr := os.OpenFile(path, os.O_WRONLY|extraOpenFlags, 0)
+		if openErr != nil {
+			return openErr
+		}
+		finfo, statErr := f.Stat()
+		_ = f.Close()
+		if statErr != nil {
+			return statErr
+		}
+		if !finfo.Mode().IsRegular() {
+			return &fs.PathError{Op: "open", Path: path, Err: errors.New("not a regular file")}
+		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if linfo, lerr := os.Lstat(path); lerr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+		return &fs.PathError{Op: "open", Path: path, Err: errors.New("dangling symlink")}
+	}
+	dir := filepath.Dir(path)
+	dirInfo, dirErr := os.Stat(dir)
+	if dirErr != nil {
+		if errors.Is(dirErr, fs.ErrNotExist) {
+			return nil
+		}
+		return dirErr
+	}
+	if !dirInfo.IsDir() {
+		return &fs.PathError{Op: "open", Path: path, Err: errors.New("parent is not a directory")}
+	}
+	if dirInfo.Mode().Perm()&0222 == 0 {
+		return &fs.PathError{Op: "open", Path: path, Err: os.ErrPermission}
+	}
+	return nil
+}
+
 // ErrOutsideHome is returned, wrapped, for a privileged access to a path outside every directory
 // it could be confined to.
 var ErrOutsideHome = errors.New("path is outside the home directory")
