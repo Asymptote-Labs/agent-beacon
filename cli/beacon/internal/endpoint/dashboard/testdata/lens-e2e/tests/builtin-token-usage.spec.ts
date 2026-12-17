@@ -6,7 +6,8 @@ test('token usage: counted totals, by model, by turn and line items', async ({ p
   await expect(frame.locator('#root')).toBeVisible();
 
   // 5,200 + 800 on the first turn; 1,200 + 300 + 4,000 cache read + 800 cache write on the second.
-  await expect(frame.locator('#root')).toContainText('12,300 tokens over 2 usage reports · $0.035 reported by the runtime.');
+  await expect(frame.locator('#root')).toContainText('12.3K tokens over 2 usage reports · $0.035 reported by the runtime.');
+  await expect(frame.locator('#root p data').first()).toHaveAttribute('title', '12,300');
   // The events agree with Beacon's count, so there is nothing to reconcile.
   await expect(frame.locator('#root')).not.toContainText('Beacon counts');
 
@@ -20,7 +21,7 @@ test('token usage: counted totals, by model, by turn and line items', async ({ p
   await expect(byTurn.locator('tbody tr')).toHaveCount(2);
   await expect(byTurn.locator('tbody tr').nth(0)).toContainText('Make the retry backoff deterministic');
   await expect(byTurn.locator('tbody tr').nth(1)).toContainText('Now document the change');
-  await expect(byTurn.locator('tbody tr').nth(1)).toContainText('4,000'); // cache read column shown
+  await expect(byTurn.locator('tbody tr').nth(1).locator('data[title="4,000"]')).toHaveText('4K');
 
   const items = tables.nth(3);
   await expect(items.locator('tbody tr')).toHaveCount(2);
@@ -54,7 +55,7 @@ test('token usage: without Beacon\'s count it bills what the events reported, an
   await page.goto('/session.html?id=rich&lens=token-usage');
   const frame = page.frameLocator('iframe.lens-frame');
   await expect(frame.locator('h2').first()).toHaveText('Reported usage');
-  await expect(frame.locator('#root')).toContainText('12,300 tokens over 2 usage reports');
+  await expect(frame.locator('#root')).toContainText('12.3K tokens over 2 usage reports');
   await expect(frame.locator('#root')).toContainText('Beacon could not count this trace\'s usage from the live log');
   await expect(frame.locator('table').nth(1).locator('tbody tr')).toHaveCount(2); // by model, from the events
   await expect(frame.locator('table').nth(3).locator('tbody tr')).toHaveCount(2); // line items
@@ -81,6 +82,6 @@ test('token usage: events that carry usage are never called silent', async ({ pa
   await page.goto('/session.html?id=rich&lens=token-usage');
   const frame = page.frameLocator('iframe.lens-frame');
   await expect(frame.locator('h2').first()).toHaveText('Reported usage');
-  await expect(frame.locator('#root')).toContainText('12,300 tokens over 2 usage reports');
+  await expect(frame.locator('#root')).toContainText('12.3K tokens over 2 usage reports');
   await expect(frame.locator('#root')).not.toContainText('this trace reported none');
 });

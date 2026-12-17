@@ -295,7 +295,7 @@ function renderActivitySessionChart() {
         `;
       }).join("")}
     </div>
-    <p class="muted analytics-footnote">${escapeHTML(formatTokens(total))} local events across top harnesses</p>
+    <p class="muted analytics-footnote">${escapeHTML(formatCount(total))} local events across top harnesses</p>
   `;
   $$("[data-activity-harness]").forEach((button) => {
     button.addEventListener("click", () => applyFilters({ harness: button.dataset.activityHarness }, { reset: true }));
@@ -697,7 +697,7 @@ function sessionValueKind(event) {
 }
 
 function sessionUsageValue(value) {
-  return value === undefined || value === null ? `<span class="muted">-</span>` : escapeHTML(formatTokens(value));
+  return value === undefined || value === null ? `<span class="muted">-</span>` : tokenCountHTML(value);
 }
 
 function shortEventID(value) {
@@ -1661,14 +1661,14 @@ function sessionActivitySummary(session) {
     })
     .join("");
   const visibleItems = items.filter(([, count]) => count > 0).slice(0, 3);
-  const totalLabel = `${formatTokens(eventCount)} event${eventCount === 1 ? "" : "s"}`;
+  const totalLabel = `${formatCount(eventCount)} event${eventCount === 1 ? "" : "s"}`;
   const detailLabel = visibleItems.length
-    ? visibleItems.map(([label, count]) => `${formatTokens(count)} ${label}`).join(" · ")
+    ? visibleItems.map(([label, count]) => `${formatCount(count)} ${label}`).join(" · ")
     : "session lifecycle";
-  const ariaLabel = `${totalLabel}; ${items.filter(([, count]) => count > 0).map(([label, count]) => `${formatTokens(count)} ${label}`).join(", ") || "session lifecycle events"}`;
+  const ariaLabel = `${totalLabel}; ${items.filter(([, count]) => count > 0).map(([label, count]) => `${formatCount(count)} ${label}`).join(", ") || "session lifecycle events"}`;
   return `
     <div class="session-activity-summary" aria-label="${escapeHTML(ariaLabel)}">
-      <div class="session-activity-total"><strong>${escapeHTML(formatTokens(eventCount))}</strong><span>event${eventCount === 1 ? "" : "s"}</span></div>
+      <div class="session-activity-total"><strong>${escapeHTML(formatCount(eventCount))}</strong><span>event${eventCount === 1 ? "" : "s"}</span></div>
       <svg class="session-activity-track" aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 100 1">${segmentRects}</svg>
       <div class="session-activity-detail">${escapeHTML(detailLabel)}</div>
     </div>
@@ -1796,7 +1796,7 @@ function renderSessionMetadata(session, records, tokenUsage) {
       className: "session-meta-harness",
     },
     { label: "Model", value: models.length ? escapeHTML(models.join(", ")) : `<span class="muted">-</span>`, className: "mono" },
-    { label: "Tokens", value: usage.tokens ? escapeHTML(formatCompactTokens(usage.tokens)) : `<span class="muted">-</span>` },
+    { label: "Tokens", value: usage.tokens ? tokenCountHTML(usage.tokens) : `<span class="muted">-</span>` },
     { label: "Reported Cost", value: usage.cost ? `$${escapeHTML(usage.cost.toFixed(4))}` : `<span class="muted">-</span>` },
     { label: "Repository", value: session.repository ? escapeHTML(repositoryOptionLabel(session.repository)) : `<span class="muted">-</span>`, className: "mono" },
     { label: "Branch", value: session.branch ? escapeHTML(session.branch) : `<span class="muted">-</span>`, className: "mono" },
@@ -2515,21 +2515,21 @@ function formatEstimatedCost(usage = {}) {
 
 function renderTokenCards(totals, pricing) {
   if (!$("#token-cards")) return;
-  const totalTokens = usageTotal(totals);
+  const cached = (totals.cache_read_input_tokens || 0) + (totals.cache_creation_input_tokens || 0);
   const cards = [
-    { label: "Total Tokens", value: formatTokens(totalTokens), hint: "local captured usage" },
-    { label: "Input Tokens", value: formatTokens((totals.input_tokens || 0) + (totals.cache_read_input_tokens || 0) + (totals.cache_creation_input_tokens || 0)), hint: "fresh + cached" },
-    { label: "Output Tokens", value: formatTokens(totals.output_tokens), hint: "includes reasoning" },
-    { label: "Cached Tokens", value: formatTokens((totals.cache_read_input_tokens || 0) + (totals.cache_creation_input_tokens || 0)) },
-    { label: "Reasoning", value: formatTokens(totals.reasoning_output_tokens) },
-    { label: "Reported cost (USD)", value: totals.cost_usd ? totals.cost_usd.toFixed(4) : "-", hint: "runtime-reported only" },
-    { label: "Est. cost (USD)", value: formatEstimatedCost(totals), hint: estimateHint(totals, pricing) },
+    { label: "Total Tokens", tokens: usageTotal(totals), hint: "local captured usage" },
+    { label: "Input Tokens", tokens: (totals.input_tokens || 0) + cached, hint: "fresh + cached" },
+    { label: "Output Tokens", tokens: totals.output_tokens, hint: "includes reasoning" },
+    { label: "Cached Tokens", tokens: cached },
+    { label: "Reasoning", tokens: totals.reasoning_output_tokens },
+    { label: "Reported cost (USD)", cost: totals.cost_usd ? totals.cost_usd.toFixed(4) : "-", hint: "runtime-reported only" },
+    { label: "Est. cost (USD)", cost: formatEstimatedCost(totals), hint: estimateHint(totals, pricing) },
   ];
   $("#token-cards").innerHTML = cards
     .map((card) => `
       <div class="card">
         <span class="muted">${escapeHTML(card.label)}</span>
-        <span class="value">${escapeHTML(card.value)}</span>
+        <span class="value">${card.cost === undefined ? tokenCountHTML(card.tokens) : escapeHTML(card.cost)}</span>
         ${card.hint ? `<span class="muted">${escapeHTML(card.hint)}</span>` : ""}
       </div>
     `)
@@ -2562,7 +2562,7 @@ function renderTokenSplit(totals) {
   el.innerHTML = `
     <div class="token-donut" style="background: conic-gradient(${stops})">
       <div>
-        <strong>${escapeHTML(formatCompactTokens(total))}</strong>
+        <strong>${tokenCountHTML(total)}</strong>
         <span>total tokens</span>
       </div>
     </div>
@@ -2571,11 +2571,11 @@ function renderTokenSplit(totals) {
         <div>
           <span><i style="background:${segment.color}"></i>${escapeHTML(segment.name)}</span>
           <em>${escapeHTML(formatWholePercent(segment.value / total))}</em>
-          <strong>${escapeHTML(formatCompactTokens(segment.value))}</strong>
+          <strong>${tokenCountHTML(segment.value)}</strong>
         </div>
       `).join("")}
     </div>
-    ${reasoning > 0 && output > 0 ? `<p class="muted token-reasoning-note">Reasoning: ${escapeHTML(formatTokens(reasoning))} tokens (included in output).</p>` : ""}
+    ${reasoning > 0 && output > 0 ? `<p class="muted token-reasoning-note">Reasoning: ${tokenCountHTML(reasoning)} tokens (included in output).</p>` : ""}
   `;
 }
 
@@ -2639,7 +2639,7 @@ function tokenBreakdownRowHTML({ title, breakdownTitle, items, emptyLabel, label
             ${visibleItems.map((item, index) => `
               <div class="stacked-chart-column">
                 <span class="stacked-chart-bar" style="height:${Math.max(8, Math.round((item.total / max) * 100))}%; background:${chartColor(index)}"></span>
-                <span class="stacked-chart-value">${escapeHTML(formatCompactTokens(item.total))}</span>
+                <span class="stacked-chart-value">${tokenCountHTML(item.total)}</span>
                 <span class="stacked-chart-label">${escapeHTML(truncateMiddle(labelFormatter(item.key), 14))}</span>
               </div>
             `).join("")}
@@ -2652,7 +2652,7 @@ function tokenBreakdownRowHTML({ title, breakdownTitle, items, emptyLabel, label
             <h2>${escapeHTML(breakdownTitle)}</h2>
             <p class="muted">Total token counts for the selected range.</p>
           </div>
-          <span class="panel-total">${escapeHTML(formatCompactTokens(total))}</span>
+          <span class="panel-total">${tokenCountHTML(total)}</span>
         </div>
         ${visibleItems.length ? `
           <div class="breakdown-list">
@@ -2663,7 +2663,7 @@ function tokenBreakdownRowHTML({ title, breakdownTitle, items, emptyLabel, label
                 <button type="button" ${sessionLinks ? `data-token-breakdown-session="${escapeHTML(item.key)}"` : ""}>
                   <span><i style="background:${chartColor(index)}"></i><em>${escapeHTML(truncateMiddle(label, 30))}</em></span>
                   <small>${escapeHTML(formatWholePercent(ratio))}</small>
-                  <strong>${escapeHTML(formatCompactTokens(item.total))}</strong>
+                  <strong>${tokenCountHTML(item.total)}</strong>
                   <b style="width:${Math.max(item.total > 0 ? 4 : 0, (item.total / max) * 100)}%; background:${chartColor(index)}"></b>
                 </button>
               `;
@@ -2722,7 +2722,7 @@ function renderTokenThroughput(series, range = TOKEN_RANGES.all) {
             <span class="throughput-input" style="width: ${Math.max(3, inputWidth)}%"></span>
             <span class="throughput-output" style="width: ${outputWidth}%"></span>
           </div>
-          <strong>${escapeHTML(formatTokens(bucket.total))}</strong>
+          <strong>${tokenCountHTML(bucket.total)}</strong>
         </div>
       `;
     })
@@ -2740,9 +2740,9 @@ function renderUtilizationRows(utilization) {
     .map((item) => `
       <tr>
         <td class="mono">${escapeHTML(item.model)}</td>
-        <td>${item.context_window ? formatTokens(item.context_window) : `<span class="muted">unknown</span>`}</td>
+        <td>${item.context_window ? tokenCountHTML(item.context_window) : `<span class="muted">unknown</span>`}</td>
         <td>${escapeHTML(item.calls)}</td>
-        <td>${formatTokens(item.max_input_tokens)}</td>
+        <td>${tokenCountHTML(item.max_input_tokens)}</td>
         <td>${formatRatio(item.max_ratio, item.context_window)}</td>
         <td>${formatRatio(item.p95_ratio, item.context_window)}</td>
         <td>${item.near_limit_calls ? badge(`${item.near_limit_calls} near limit`, "badge-warn") : ""}</td>
@@ -2805,29 +2805,29 @@ function renderSessionDetail(detail, session) {
 }
 
 function usageCells(usage = {}, { events = true } = {}) {
-  const cells = [
-    formatTokens(usage.input_tokens),
-    formatTokens(usage.output_tokens),
-    formatTokens(usage.cache_read_input_tokens),
-    formatTokens(usage.cache_creation_input_tokens),
-    formatTokens(usage.reasoning_output_tokens),
-    usage.cost_usd ? usage.cost_usd.toFixed(4) : "-",
-    formatEstimatedCost(usage),
+  const tokens = [
+    usage.input_tokens,
+    usage.output_tokens,
+    usage.cache_read_input_tokens,
+    usage.cache_creation_input_tokens,
+    usage.reasoning_output_tokens,
   ];
-  if (events) cells.push(String(usage.events ?? 0));
-  return cells.map((value) => `<td>${escapeHTML(value)}</td>`).join("");
+  const other = [usage.cost_usd ? usage.cost_usd.toFixed(4) : "-", formatEstimatedCost(usage)];
+  if (events) other.push(usage.events ?? 0);
+  return tokens.map((value) => `<td>${tokenCountHTML(value)}</td>`).join("") +
+    other.map((value) => `<td>${escapeHTML(value)}</td>`).join("");
 }
 
-function formatTokens(value) {
-  if (!value) return "0";
-  return Number(value).toLocaleString();
+function formatCount(value) {
+  return Number(value || 0).toLocaleString();
 }
 
-function formatCompactTokens(value) {
-  const number = Number(value || 0);
-  if (number >= 1000000) return `${(number / 1000000).toFixed(1)}M`;
-  if (number >= 1000) return `${(number / 1000).toFixed(1)}K`;
-  return number.toLocaleString();
+const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+function tokenCountHTML(value) {
+  const count = Number(value || 0);
+  if (count < 1000) return escapeHTML(formatCount(count));
+  return `<data value="${count}" title="${escapeHTML(formatCount(count))}">${compactTokens.format(count)}</data>`;
 }
 
 function formatWholePercent(value) {
