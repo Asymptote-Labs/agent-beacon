@@ -671,8 +671,12 @@ function finishResult<T>(result: T, span: Span, options?: ObserveOptions): unkno
         } catch (error) {
           // A disposer failure is not a consumer calling throw(). Do not offer it to
           // source.throw(), which could recover and leave the failed disposal open.
-          if (!started) await tracedMethods.throw(error);
-          else await context.with(spanContext, () => iterator.throw(new StreamDisposalError(error)));
+          try {
+            if (!started) await tracedMethods.throw(error);
+            else await context.with(spanContext, () => iterator.throw(new StreamDisposalError(error)));
+          } catch {
+            // A completed generator rejects with the internal wrapper without running its body.
+          }
           throw error;
         }
       }
@@ -739,9 +743,8 @@ async function* finishAsyncIterable(
           if (error instanceof StreamDisposalError) throw error;
           const raise = source.throw;
           if (typeof raise !== "function") throw error;
-          // Once delegated, the source owns the throw (including any cleanup on failure).
-          resumed = true;
           item = await raise.call(source, error);
+          resumed = true;
           continue;
         }
         resumed = true;
@@ -749,7 +752,7 @@ async function* finishAsyncIterable(
         failed = true;
         throw error;
       } finally {
-        // Close on cancellation or when throw could not be delegated.
+        // Close on cancellation or when the delegated throw did not resolve.
         if (!resumed) {
           try {
             const close = source.return;

@@ -138,3 +138,25 @@ it.skipIf(!nativeDisposal)("closes a promised observed generator at await-using 
   expect(exporter.getFinishedSpans()).toHaveLength(1);
   expect(exporter.getFinishedSpans()[0]?.status.code).toBe(SpanStatusCode.UNSET);
 });
+
+it.each([false, true])("preserves custom disposal errors after leaving a for-await loop (breakEarly=%s)", async breakEarly => {
+  const failure = new Error("cleanup failed");
+  let yielded = false;
+  const source = {
+    [Symbol.asyncIterator]() { return this; },
+    async next(): Promise<IteratorResult<string>> {
+      if (yielded) return { value: undefined, done: true };
+      yielded = true;
+      return { value: "item", done: false };
+    },
+    async [Symbol.asyncDispose]() { throw failure; },
+  };
+  await expect((async () => {
+    await using stream = observe({ name: "completed custom disposal" }, () => source)();
+    for await (const _item of stream) {
+      if (breakEarly) break;
+    }
+  })()).rejects.toBe(failure);
+  await flush();
+  expect(exporter.getFinishedSpans()).toHaveLength(1);
+});

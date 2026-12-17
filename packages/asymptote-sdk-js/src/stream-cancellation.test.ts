@@ -15,6 +15,7 @@ function queryResource(close: () => Promise<IteratorResult<unknown> | void> = as
       nextCalls++;
       return { value: "message", done: false };
     },
+    async throw(error: unknown): Promise<IteratorResult<unknown>> { throw error; },
     async return(value?: unknown): Promise<IteratorResult<unknown>> {
       returnCalls++;
       return await close() ?? { value, done: true };
