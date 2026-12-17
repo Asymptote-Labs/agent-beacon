@@ -47,6 +47,11 @@ func TestTargetWritesToEveryTarget(t *testing.T) {
 		t.Run(target.Name, func(t *testing.T) {
 			home := t.TempDir()
 			testenv.SetHome(t, home)
+			// Install writes for real: a path that follows XDG_CONFIG_HOME (set on GitHub's Linux
+			// runners) would otherwise put hooks in the machine's own config.
+			for _, name := range runtimePathEnv {
+				t.Setenv(name, "")
+			}
 			systemLog := filepath.Join(t.TempDir(), "system", "runtime.jsonl")
 			opts := RuntimeOptions{Level: LevelUser, LogPath: systemLog, UserMode: true}
 			if _, err := target.Install(opts); err != nil {
@@ -93,4 +98,17 @@ func assertPathIsStatusPath(t *testing.T, target Target, opts RuntimeOptions) {
 	if status := target.Status(opts).Path; path != status {
 		t.Fatalf("Path(%s) = %q, Status names %q", opts.Level, path, status)
 	}
+}
+
+// runtimePathEnv is every variable a runtime's config path follows besides the home.
+var runtimePathEnv = []string{
+	"AUGGIE_CODING_AGENT_DIR", "AUGMENT_CACHE_DIR", "CLAUDE_CONFIG_DIR", "CLINE_DIR", "CODEX_HOME",
+	"COPILOT_HOME", "CORTEX_HOME", "CRUSH_GLOBAL_CONFIG", "CURSOR_CONFIG_DIR", "DSH_HOME",
+	"GEMINI_CLI_HOME", "GOOSE_PATH_ROOT", "HERMES_DATA_DIR_SUFFIX", "HERMES_HOME", "JUNIE_HOME",
+	"KILO_CONFIG_DIR", "KIMI_CODE_HOME", "KIRO_HOME", "OH_PERSISTENCE_DIR", "OMO_CODING_AGENT_DIR",
+	"OMP_PROFILE", "OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCODE_CONFIG_DIR",
+	"ORCA_CLAUDE_INJECTED_CONFIG_DIR", "ORCA_CLAUDE_USER_CONFIG_DIR", "ORCA_CODEX_HOME",
+	"PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "PI_PROFILE", "PRIME_AGENT_CODING_AGENT_DIR", "QWEN_HOME",
+	"SENPI_CODING_AGENT_DIR", "SNOWFLAKE_HOME", "VIBE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+	"XDG_STATE_HOME",
 }
