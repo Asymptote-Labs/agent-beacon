@@ -24,14 +24,30 @@ type VSCodeStatus struct {
 }
 
 type vscodeHookRef struct {
-	Type    string `json:"type"`
-	Command string `json:"command"`
-	Timeout int    `json:"timeout,omitempty"`
+	Type       string `json:"type"`
+	Command    string `json:"command"`
+	Matcher    string `json:"matcher,omitempty"`
+	Timeout    int    `json:"timeout,omitempty"`
+	TimeoutSec int    `json:"timeoutSec,omitempty"`
 }
 
 type vscodeHooksFile struct {
 	Hooks map[string][]vscodeHookRef `json:"hooks"`
 }
+
+// Extension points for a build of Beacon that compiles in hook subcommands of its own (see
+// version.Edition). Both are nil in this build, which installs exactly the hooks listed in
+// installVSCodeHooks.
+var (
+	// vscodeExtraHooks returns further hook entries to install for VS Code Copilot, keyed by
+	// event, given the command prefix Beacon's own hooks use. Their commands carry that prefix,
+	// so repair, status and uninstall treat them as Beacon's hooks.
+	vscodeExtraHooks func(prefix string) map[string][]vscodeHookRef
+
+	// vscodeHooksChanged runs after Beacon has written its hooks into a VS Code hooks file
+	// (installed true) or taken them out (installed false), as whoever ran the install.
+	vscodeHooksChanged func(hooksPath string, installed bool) error
+)
 
 var vscodeRuntime = hookRuntime{
 	displayName: "VS Code",
@@ -85,14 +101,37 @@ func installVSCodeHooks(path, binaryPath, logPath, configPath string) error {
 		"SubagentStop":     {Type: "command", Command: prefix + " subagent-stop"},
 		"Stop":             {Type: "command", Command: prefix + " stop", Timeout: 45},
 	}
+	entries := make(map[string][]vscodeHookRef, len(endpointHooks))
 	for eventName, ref := range endpointHooks {
-		hooksFile.Hooks[eventName] = mergeVSCodeEndpointHook(hooksFile.Hooks[eventName], ref)
+		entries[eventName] = []vscodeHookRef{ref}
+	}
+	if vscodeExtraHooks != nil {
+		for eventName, refs := range vscodeExtraHooks(prefix) {
+			entries[eventName] = append(entries[eventName], refs...)
+		}
+	}
+	for eventName, refs := range entries {
+		existing := hooksFile.Hooks[eventName]
+		merged := mergeVSCodeEndpointHooks(existing, refs)
+		if len(merged) == 0 {
+			if len(existing) > 0 {
+				delete(hooksFile.Hooks, eventName)
+			}
+			continue
+		}
+		hooksFile.Hooks[eventName] = merged
 	}
 	data, err := json.MarshalIndent(hooksFile, "", "  ")
 	if err != nil {
 		return err
 	}
-	return userfile.WriteFile(path, data, 0600)
+	if err := userfile.WriteFile(path, data, 0600); err != nil {
+		return err
+	}
+	if vscodeHooksChanged != nil {
+		return vscodeHooksChanged(path, true)
+	}
+	return nil
 }
 
 func readVSCodeHooks(path string) (vscodeHooksFile, error) {
@@ -111,17 +150,30 @@ func readVSCodeHooks(path string) (vscodeHooksFile, error) {
 	return hooksFile, nil
 }
 
-func mergeVSCodeEndpointHook(existing []vscodeHookRef, ref vscodeHookRef) []vscodeHookRef {
-	out := make([]vscodeHookRef, 0, len(existing)+1)
+func mergeVSCodeEndpointHooks(existing []vscodeHookRef, refs []vscodeHookRef) []vscodeHookRef {
+	out := make([]vscodeHookRef, 0, len(existing)+len(refs))
 	for _, item := range existing {
 		if !hookcmd.IsEndpointHook(item.Command, "vscode") {
 			out = append(out, item)
 		}
 	}
-	return append(out, ref)
+	return append(out, refs...)
 }
 
 func removeVSCodeEndpointHooks(path string) (bool, error) {
+	removed, err := removeVSCodeEndpointHooksFile(path)
+	if err != nil {
+		return removed, err
+	}
+	if vscodeHooksChanged != nil {
+		if err := vscodeHooksChanged(path, false); err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
+func removeVSCodeEndpointHooksFile(path string) (bool, error) {
 	hooksFile, err := readVSCodeHooks(path)
 	if err != nil {
 		if os.IsNotExist(err) {

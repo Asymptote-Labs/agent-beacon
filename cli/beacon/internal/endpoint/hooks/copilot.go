@@ -31,6 +31,7 @@ type copilotHookRef struct {
 	Bash       string `json:"bash,omitempty"`
 	PowerShell string `json:"powershell,omitempty"`
 	Windows    string `json:"windows,omitempty"`
+	Matcher    string `json:"matcher,omitempty"`
 	TimeoutSec int    `json:"timeoutSec,omitempty"`
 }
 
@@ -38,6 +39,23 @@ type copilotHooksFile struct {
 	Version int                         `json:"version"`
 	Hooks   map[string][]copilotHookRef `json:"hooks"`
 }
+
+// Extension points for a build of Beacon that compiles in hook subcommands of its own (see
+// version.Edition). Both are nil in this build, which installs exactly the hooks listed in
+// installCopilotHooks.
+var (
+	// copilotExtraHooks returns further hook entries to install for GitHub Copilot CLI, keyed by
+	// event, given the command prefix Beacon's own hooks use. Their commands carry that prefix,
+	// so repair, status and uninstall treat them as Beacon's hooks. Every event the map names is
+	// stripped of Beacon's entries like the events Beacon installs, then gets Beacon's own entry,
+	// if it has one, followed by these. An event named with no entries is stripped and left with
+	// only the user's.
+	copilotExtraHooks func(prefix string) map[string][]copilotHookRef
+
+	// copilotHooksChanged runs after Beacon has written its hooks into a Copilot hooks file
+	// (installed true) or taken them out (installed false), as whoever ran the install.
+	copilotHooksChanged func(hooksPath string, installed bool) error
+)
 
 var copilotRuntime = hookRuntime{
 	displayName: "GitHub Copilot CLI",
@@ -121,14 +139,37 @@ func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
 		"SubagentStop":       {Type: "command", Command: prefix + " subagent-stop"},
 		"Stop":               {Type: "command", Command: prefix + " stop", TimeoutSec: 45},
 	}
+	entries := make(map[string][]copilotHookRef, len(endpointHooks))
 	for eventName, ref := range endpointHooks {
-		hooksFile.Hooks[eventName] = mergeCopilotEndpointHook(hooksFile.Hooks[eventName], ref)
+		entries[eventName] = []copilotHookRef{ref}
+	}
+	if copilotExtraHooks != nil {
+		for eventName, refs := range copilotExtraHooks(prefix) {
+			entries[eventName] = append(entries[eventName], refs...)
+		}
+	}
+	for eventName, refs := range entries {
+		existing := hooksFile.Hooks[eventName]
+		merged := mergeCopilotEndpointHooks(existing, refs)
+		if len(merged) == 0 {
+			if len(existing) > 0 {
+				delete(hooksFile.Hooks, eventName)
+			}
+			continue
+		}
+		hooksFile.Hooks[eventName] = merged
 	}
 	data, err := json.MarshalIndent(hooksFile, "", "  ")
 	if err != nil {
 		return err
 	}
-	return userfile.WriteFile(path, data, 0600)
+	if err := userfile.WriteFile(path, data, 0600); err != nil {
+		return err
+	}
+	if copilotHooksChanged != nil {
+		return copilotHooksChanged(path, true)
+	}
+	return nil
 }
 
 func readCopilotHooks(path string) (copilotHooksFile, error) {
@@ -150,17 +191,30 @@ func readCopilotHooks(path string) (copilotHooksFile, error) {
 	return hooksFile, nil
 }
 
-func mergeCopilotEndpointHook(existing []copilotHookRef, ref copilotHookRef) []copilotHookRef {
-	out := make([]copilotHookRef, 0, len(existing)+1)
+func mergeCopilotEndpointHooks(existing []copilotHookRef, refs []copilotHookRef) []copilotHookRef {
+	out := make([]copilotHookRef, 0, len(existing)+len(refs))
 	for _, item := range existing {
 		if !isCopilotEndpointHookRef(item) {
 			out = append(out, item)
 		}
 	}
-	return append(out, ref)
+	return append(out, refs...)
 }
 
 func removeCopilotEndpointHooks(path string) (bool, error) {
+	removed, err := removeCopilotEndpointHooksFile(path)
+	if err != nil {
+		return removed, err
+	}
+	if copilotHooksChanged != nil {
+		if err := copilotHooksChanged(path, false); err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
+func removeCopilotEndpointHooksFile(path string) (bool, error) {
 	hooksFile, err := readCopilotHooks(path)
 	if err != nil {
 		if os.IsNotExist(err) {
