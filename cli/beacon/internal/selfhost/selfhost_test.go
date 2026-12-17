@@ -529,6 +529,9 @@ func TestTwoMachinesShareOneHistoryAndOneMemory(t *testing.T) {
 	if waiting, _ := f.mcp(minted.Token, "beacon_memory_candidates_list", map[string]any{"repository": "widgets"}); waiting["total"] != float64(1) {
 		t.Fatalf("candidates_list: %v", waiting)
 	}
+	if got, problem := f.mcp(minted.Token, "beacon_memory_candidates_list", map[string]any{"query": "toolchain absentword"}); problem != "" || got["total"] != float64(0) {
+		t.Fatalf("candidate matched only one word: %v %s", got, problem)
+	}
 	if nothing, _ := f.mcp(minted.Token, "beacon_memory_search", map[string]any{"query": "toolchain"}); nothing["total"] != float64(0) {
 		t.Fatalf("an unreviewed candidate is already memory: %v", nothing)
 	}
@@ -542,6 +545,11 @@ func TestTwoMachinesShareOneHistoryAndOneMemory(t *testing.T) {
 	recalled, problem := f.mcp(minted.Token, "beacon_memory_search", map[string]any{"query": "toolchain release", "repository": "widgets"})
 	if problem != "" || recalled["total"] != float64(1) {
 		t.Fatalf("memory_search: %v %s", recalled, problem)
+	}
+	for tool, field := range map[string]string{"beacon_memory_search": "query", "search_memory": "q", "get_memory_context": "task"} {
+		if got, problem := f.mcp(minted.Token, tool, map[string]any{field: "toolchain absentword"}); problem != "" || got["total"] != float64(0) {
+			t.Fatalf("%s matched only one word: %v %s", tool, got, problem)
+		}
 	}
 	if got, problem := f.mcp(minted.Token, "beacon_memory_get", map[string]any{"memory_id": memoryID}); problem != "" || got["id"] != memoryID {
 		t.Fatalf("memory_get: %v %s", got, problem)
@@ -682,6 +690,33 @@ func TestShareUploadsWithASignInAndAnAPIKey(t *testing.T) {
 	}
 	if resp, body := f.get(http.DefaultClient, put.URL+".json"); resp.StatusCode != http.StatusOK || !strings.Contains(body, asymptoteobserve.TraceSchemaVersion) {
 		t.Fatalf("the trace JSON answered %d", resp.StatusCode)
+	}
+
+	// A real refresh re-sends the previous last event and appends new ones,
+	// all numbered zero. Replaying that batch must also be harmless.
+	last := len(bundle.Events) - 1
+	bundle.Events[last].Title = "updated on refresh"
+	bundle.Events = append(bundle.Events, asymptoteobserve.TraceEventV1{ID: "next"}, asymptoteobserve.TraceEventV1{ID: "last"})
+	refresh := asymptoteobserve.ShareEventsAfter(bundle.Events, state.LastEventID, state.MaxNumber)
+	for i := 0; i < 2; i++ {
+		if _, err := client.PostEvents(ctx, externalID, asymptoteobserve.ShareEventsBatchV1{Events: refresh}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, found, err := client.GetTrace(ctx, externalID)
+	if err != nil || !found || after.EventCount != len(bundle.Events) || after.LastEventID != "last" || after.MaxNumber != state.MaxNumber+2 {
+		t.Fatalf("trace after refresh: %+v found=%v err=%v", after, found, err)
+	}
+	_, body := f.get(http.DefaultClient, put.URL+".json")
+	var shared asymptoteobserve.TraceBundleV1
+	if err := json.Unmarshal([]byte(body), &shared); err != nil || len(shared.Events) != len(bundle.Events) {
+		t.Fatalf("read refreshed trace: %v (%d events)", err, len(shared.Events))
+	}
+	for i, got := range shared.Events {
+		want := bundle.Events[i]
+		if got.ID != want.ID || got.Title != want.Title || got.Number != i+1 {
+			t.Fatalf("refreshed event %d = %s #%d %q, want %s #%d %q", i, got.ID, got.Number, got.Title, want.ID, i+1, want.Title)
+		}
 	}
 
 	// An API key made on the API Keys page stands in for a sign-in, as in CI.
@@ -891,7 +926,7 @@ func TestStateSurvivesARestartAndHoldsNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	device, key, err := first.store.enrollDevice(asymptote.DeviceInfo{InstallID: "install-a", Hostname: "laptop"}, time.Now())
+	device, key, err := first.store.enrollDevice(asymptote.DeviceInfo{InstallID: "install-a", Hostname: "laptop"}, time.Time{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1003,21 +1038,6 @@ func TestLoginLockIsPerClient(t *testing.T) {
 	}
 }
 
-func TestAnonymousFeedbackIsCapped(t *testing.T) {
-	dir := t.TempDir()
-	if feedbackFull(dir) {
-		t.Fatal("an empty directory is full")
-	}
-	for i := 0; i < maxFeedbackReports; i++ {
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%04d.json", i)), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !feedbackFull(dir) {
-		t.Fatalf("%d reports did not fill the directory", maxFeedbackReports)
-	}
-}
-
 func TestDashboardHidesTheServerHostsInventory(t *testing.T) {
 	f := newFixture(t)
 	f.signIn()
@@ -1035,5 +1055,67 @@ func TestDashboardHidesTheServerHostsInventory(t *testing.T) {
 		if _, ok := status[key]; ok {
 			t.Errorf("/api/status describes the server host's %s", key)
 		}
+	}
+}
+
+func TestFeedbackRotatesOnlyAnonymousReports(t *testing.T) {
+	f := newFixture(t)
+	f.signIn()
+	session := f.login()
+	sender, err := account.ResolveFeedbackSender(account.ResolveFeedbackSenderOptions{
+		Load: func() (*account.Session, error) { return session, nil },
+	})
+	if err != nil || sender.APIBase != f.url || sender.Signed() {
+		t.Fatalf("expected the CLI to send anonymously to this server: %v %v", sender, err)
+	}
+	dir := filepath.Join(f.server.opts.DataDir, "feedback")
+	// Fill the directory as it would look after a restart. The earliest
+	// report is attributed and must survive every anonymous rotation.
+	var earlier feedbackStore
+	base := time.Unix(1_800_000_000, 0)
+	for i := 0; i <= maxFeedbackReports; i++ {
+		id := fmt.Sprintf("report-%d", i)
+		if _, err := earlier.save(dir, id, []byte("{}"), i == 0, base.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := []byte(`{"schema_version":"beacon.feedback.v1","report_id":"new-report","attributed":true}`)
+	for _, duplicate := range []bool{false, true} {
+		got, err := account.SendFeedback(context.Background(), sender, body, nil)
+		if err != nil || got.Duplicate != duplicate || got.Attributed {
+			t.Fatalf("feedback at capacity: %+v %v", got, err)
+		}
+	}
+	if _, err := os.Stat(feedbackPath(dir, "report-1")); !os.IsNotExist(err) {
+		t.Fatalf("oldest anonymous report still present: %v", err)
+	}
+	for _, id := range []string{"report-0", "report-2", "new-report"} {
+		if _, err := os.Stat(feedbackPath(dir, id)); err != nil {
+			t.Fatalf("report %s: %v", id, err)
+		}
+	}
+	var restored feedbackStore
+	if err := restored.load(dir); err != nil || len(restored.anonymous) != maxFeedbackReports {
+		t.Fatalf("restored %d anonymous reports: %v", len(restored.anonymous), err)
+	}
+}
+
+func TestFeedbackRotatesBeforeCrossingByteLimit(t *testing.T) {
+	dir := t.TempDir()
+	// Model a nearly full directory without writing 64 MiB per test.
+	old := feedbackPath(dir, "old")
+	if err := os.WriteFile(old, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const used = maxFeedbackBytes - 1
+	store := feedbackStore{anonymous: []feedbackFile{{path: old, size: used}}, bytes: used}
+	if _, err := store.save(dir, "new", []byte("{}"), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("old report survived the byte limit")
+	}
+	if got := int64(len(mustRead(t, feedbackPath(dir, "new")))); store.bytes != got {
+		t.Fatalf("accounted for %d bytes, want %d", store.bytes, got)
 	}
 }

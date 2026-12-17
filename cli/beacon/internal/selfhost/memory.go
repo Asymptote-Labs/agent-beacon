@@ -85,6 +85,7 @@ func (s *Server) memories(a args) ([]asymptoteobserve.LearningMemoryV1, error) {
 	query := learning.Query{
 		// task is the local memory tools' name for the text query (mcpserver parseMemoryQuery).
 		Q:     a.str("query", "q", "task"),
+		Match: learning.MatchAll,
 		Kind:  a.str("kind"),
 		Tags:  a.list("tags", "tag"),
 		Limit: memoryScan,
@@ -109,6 +110,7 @@ func (s *Server) candidates(a args) ([]asymptoteobserve.LearningCandidateV1, err
 	query := learning.Query{
 		State: state,
 		Q:     a.str("query", "q"),
+		Match: learning.MatchAll,
 		Kind:  a.str("kind"),
 		Tags:  a.list("tags", "tag"),
 		Limit: memoryScan,

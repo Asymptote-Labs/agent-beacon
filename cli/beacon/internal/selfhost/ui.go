@@ -434,10 +434,17 @@ func (s *Server) renderOAuthApproval(w http.ResponseWriter, r *http.Request, _ *
 func (s *Server) pageDevices(w http.ResponseWriter, r *http.Request, _ *adminSession) {
 	p := page{Title: "Devices", Page: "devices"}
 	if r.Method == http.MethodPost {
-		if err := s.store.revokeDevice(r.PostForm.Get("device"), s.now()); err != nil {
+		id := r.PostForm.Get("device")
+		if r.PostForm.Get("action") == "allow" {
+			if err := s.store.allowReenrollment(id); err != nil {
+				p.Error = err.Error()
+			} else {
+				p.Notice = "Re-enrollment allowed. Run beacon endpoint connect on the machine to get a new key."
+			}
+		} else if err := s.store.revokeDevice(id, s.now()); err != nil {
 			p.Error = "That device does not exist."
 		} else {
-			p.Notice = "Device revoked. This server rejects its uploads from now on; history it already sent is kept."
+			p.Notice = "Device revoked. Its key no longer works. History it already sent is kept."
 		}
 	}
 	p.Data = s.store.devices()

@@ -19,17 +19,19 @@ import (
 // redirect delivers together with the verifier that never left its process.
 
 const (
-	flowLogin   = "login"
-	flowEnroll  = "enroll"
-	flowTTL     = 10 * time.Minute
-	maxFlows    = 256
-	cliTokenTTL = 90 * 24 * time.Hour
+	flowLogin         = "login"
+	flowEnroll        = "enroll"
+	flowTTL           = 10 * time.Minute
+	maxFlows          = 256
+	maxFlowsPerClient = 16
+	cliTokenTTL       = 90 * 24 * time.Hour
 	// maxMCPTokens is how many personal MCP tokens can be active at once, as on Beacon Cloud.
 	maxMCPTokens = 25
 )
 
 type flow struct {
 	kind      string
+	addr      string
 	state     string
 	challenge string
 	port      int
@@ -38,7 +40,8 @@ type flow struct {
 	device    asymptote.DeviceInfo
 	created   time.Time
 	// codeHash is set when the admin approves: the hash of the one-time exchange code.
-	codeHash string
+	codeHash   string
+	approvedAt time.Time
 }
 
 type flowInit struct {
@@ -62,7 +65,9 @@ type flowExchange struct {
 	CodeVerifier string `json:"code_verifier"`
 }
 
-func (s *Server) startFlow(kind string, req flowInit) error {
+var errFlowLimit = errors.New("too many pending approvals, try again later")
+
+func (s *Server) startFlow(kind, addr string, req flowInit) error {
 	switch {
 	case req.CodeChallengeMethod != "S256":
 		return errors.New("code_challenge_method must be S256")
@@ -77,6 +82,7 @@ func (s *Server) startFlow(kind string, req flowInit) error {
 	}
 	f := &flow{
 		kind:      kind,
+		addr:      addr,
 		state:     req.State,
 		challenge: req.CodeChallenge,
 		port:      req.RedirectPort,
@@ -89,18 +95,21 @@ func (s *Server) startFlow(kind string, req flowInit) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Both init endpoints are public. Bound each peer's pending requests together,
+	// and never discard a live approval to admit another request.
+	pending := 0
+	for key, existing := range s.flows {
+		if f.created.Sub(existing.created) > flowTTL {
+			delete(s.flows, key)
+		} else if existing.addr == addr {
+			pending++
+		}
+	}
 	if _, taken := s.flows[req.State]; taken {
 		return errors.New("state is already in use")
 	}
-	// Starting a flow needs no credential, so the table is bounded: the oldest give way.
-	for len(s.flows) >= maxFlows {
-		var oldest string
-		for key, existing := range s.flows {
-			if oldest == "" || existing.created.Before(s.flows[oldest].created) {
-				oldest = key
-			}
-		}
-		delete(s.flows, oldest)
+	if pending >= maxFlowsPerClient || len(s.flows) >= maxFlows {
+		return errFlowLimit
 	}
 	s.flows[req.State] = f
 	return nil
@@ -144,6 +153,7 @@ func (s *Server) approveFlow(kind, state string) (code string, port int, err err
 	}
 	code = randomString(32)
 	f.codeHash = hashSecret(code)
+	f.approvedAt = s.now()
 	return code, f.port, nil
 }
 
@@ -199,18 +209,26 @@ func callbackURL(port int, state, code, failure string) string {
 	return fmt.Sprintf("http://127.0.0.1:%d/callback?%s", port, query.Encode())
 }
 
-// --- beacon login
-
-func (s *Server) handleLoginInit(w http.ResponseWriter, r *http.Request) {
+func (s *Server) initFlow(w http.ResponseWriter, r *http.Request, kind string) {
 	var req flowInit
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if err := s.startFlow(flowLogin, req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := s.startFlow(kind, clientAddr(r), req); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errFlowLimit) {
+			status = http.StatusTooManyRequests
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "pending"})
+}
+
+// --- beacon login
+
+func (s *Server) handleLoginInit(w http.ResponseWriter, r *http.Request) {
+	s.initFlow(w, r, flowLogin)
 }
 
 type accountView struct {
@@ -276,15 +294,7 @@ func (s *Server) handleLoginRevoke(w http.ResponseWriter, r *http.Request) {
 // --- beacon endpoint connect
 
 func (s *Server) handleEnrollInit(w http.ResponseWriter, r *http.Request) {
-	var req flowInit
-	if !readJSON(w, r, &req) {
-		return
-	}
-	if err := s.startFlow(flowEnroll, req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "pending"})
+	s.initFlow(w, r, flowEnroll)
 }
 
 func (s *Server) handleEnrollExchange(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +307,7 @@ func (s *Server) handleEnrollExchange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.enroll(w, f.device)
+	s.enroll(w, f.device, f.approvedAt)
 }
 
 // handleEnrollAccount is user-mode connect: the signed-in CLI token authorizes a device key.
@@ -315,11 +325,15 @@ func (s *Server) handleEnrollAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "device.install_id is required")
 		return
 	}
-	s.enroll(w, req.Device)
+	s.enroll(w, req.Device, time.Time{})
 }
 
-func (s *Server) enroll(w http.ResponseWriter, info asymptote.DeviceInfo) {
-	device, key, err := s.store.enrollDevice(info, s.now())
+func (s *Server) enroll(w http.ResponseWriter, info asymptote.DeviceInfo, approvedAt time.Time) {
+	device, key, err := s.store.enrollDevice(info, approvedAt, s.now())
+	if errors.Is(err, errDeviceRevoked) {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not store the device")
 		return

@@ -50,8 +50,17 @@ need https: pass --tls-cert and --tls-key, or put the server behind a proxy that
 }
 
 var serverServeCmd = &cobra.Command{
-	Use:          "serve",
-	Short:        "Serve the self-hosted Beacon server",
+	Use:   "serve",
+	Short: "Serve the self-hosted Beacon server",
+	Long: `Serve the self-hosted Beacon server.
+
+Pending sign-ins, enrollments and recent OAuth registrations are limited by the
+connecting address. Clients behind a reverse proxy share that address and its
+limits. Apply per-client rate limits at the proxy as well.
+
+The server keeps up to 1,000 anonymous feedback reports or 64 MiB, whichever
+comes first. New reports replace the oldest anonymous reports. This includes
+reports from CLI sign-ins without feedback:write. Attributed reports are kept.`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -83,6 +92,13 @@ var serverServeCmd = &cobra.Command{
 			}
 			publicURL = scheme + "://" + net.JoinHostPort(host, port)
 		}
+		// Bind before creating the first admin secret. A failed listen must
+		// leave the next start able to show the operator that secret.
+		ln, err := net.Listen("tcp", serverOpts.addr)
+		if err != nil {
+			return err
+		}
+		defer ln.Close()
 		server, adminSecret, err := selfhost.New(selfhost.Options{
 			DataDir:     dataDir,
 			PublicURL:   publicURL,
@@ -96,16 +112,15 @@ var serverServeCmd = &cobra.Command{
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		out := cmd.ErrOrStderr()
-		return server.ListenAndServe(ctx, serverOpts.addr, serverOpts.tlsCert, serverOpts.tlsKey, func(addr net.Addr) {
-			fmt.Fprintf(out, "Beacon server listening on %s\n", addr)
-			fmt.Fprintf(out, "  Address for machines and browsers: %s\n", server.PublicURL())
-			fmt.Fprintf(out, "  Data directory:                    %s\n", dataDir)
-			if adminSecret != "" {
-				fmt.Fprintf(out, "\nAdmin secret (shown once, kept only as a hash):\n\n  %s\n\n", adminSecret)
-				fmt.Fprintln(out, "You sign in to the server's pages with it. `beacon server reset-admin-secret` makes a new one.")
-			}
-			fmt.Fprintf(out, "\nOn each machine:\n  beacon login --auth-url %s\n  beacon endpoint connect\n  beacon mcp connect\n", server.PublicURL())
-		})
+		fmt.Fprintf(out, "Beacon server listening on %s\n", ln.Addr())
+		fmt.Fprintf(out, "  Address for machines and browsers: %s\n", server.PublicURL())
+		fmt.Fprintf(out, "  Data directory:                    %s\n", dataDir)
+		if adminSecret != "" {
+			fmt.Fprintf(out, "\nAdmin secret (shown once, kept only as a hash):\n\n  %s\n\n", adminSecret)
+			fmt.Fprintln(out, "You sign in to the server's pages with it. `beacon server reset-admin-secret` makes a new one.")
+		}
+		fmt.Fprintf(out, "\nOn each machine:\n  beacon login --auth-url %s\n  beacon endpoint connect\n  beacon mcp connect\n", server.PublicURL())
+		return server.Serve(ctx, ln, serverOpts.tlsCert, serverOpts.tlsKey)
 	},
 }
 

@@ -159,20 +159,21 @@ beacon endpoint connect</code>
 <h3>{{if .Hostname}}{{.Hostname}}{{else}}Unnamed machine{{end}} {{if .RevokedAt}}<span class="srv-badge revoked">Revoked</span>{{end}}</h3>
 <dl>
 <dt>Install ID</dt><dd>{{.InstallID}}</dd>
-<dt>Key</dt><dd>{{.KeyPrefix}}…</dd>
+<dt>Key</dt><dd>{{if .KeyPrefix}}{{.KeyPrefix}}…{{else}}Waiting for re-enrollment{{end}}</dd>
 <dt>Created</dt><dd>{{date .CreatedAt}}</dd>
 <dt>Last heard</dt><dd>{{if .LastSeenAt.IsZero}}Waiting for first event{{else}}{{ago .LastSeenAt}}{{end}}</dd>
 <dt>Events</dt><dd>{{.RuntimeEvents}}</dd>
 <dt>System</dt><dd>{{.OS}} {{.Arch}} · Beacon {{.BeaconVersion}}</dd>
 <dt>Privacy mode</dt><dd>{{if .PrivacyMode}}{{.PrivacyMode}}{{else}}standard{{end}}</dd>
 </dl>
-{{if not .RevokedAt}}<form method="post" action="/dashboard/devices" class="srv-inline">
+<form method="post" action="/dashboard/devices" class="srv-inline">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="device" value="{{.ID}}">
-<button class="srv-danger" type="submit">Revoke device</button>
-</form>{{end}}
+{{if .RevokedAt}}<button type="submit" name="action" value="allow">Allow re-enrollment</button>
+{{else}}<button class="srv-danger" type="submit">Revoke device</button>{{end}}
+</form>
 </div>{{end}}
 </div>{{else}}<p class="srv-empty">No device is connected yet.</p>{{end}}
-<p class="muted">A revoked key cannot be restored. To bring the machine back, run <code>beacon endpoint connect</code> on it again.</p>
+<p class="muted">A revoked key cannot be restored. To reconnect a trusted machine, allow re-enrollment here and run <code>beacon endpoint connect</code> on it again. For a system install, you can also approve a new connection in the browser.</p>
 </section>
 {{template "bottom" .}}{{end}}
 

@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
@@ -186,16 +188,31 @@ func (s *Server) postTraceEvents(w http.ResponseWriter, r *http.Request, externa
 		return
 	}
 	index := make(map[string]int, len(events))
+	maxNumber := 0
 	for i, event := range events {
 		index[event.ID] = i
+		maxNumber = max(maxNumber, event.Number)
 	}
 	for _, event := range batch.Events {
+		// ShareEventsAfter sends zero on refresh. Keep the original position of
+		// a re-sent event and append unseen events in the order they arrive.
 		if i, known := index[event.ID]; known {
+			if event.Number == 0 {
+				event.Number = events[i].Number
+			}
 			events[i] = event
-			continue
+		} else {
+			if event.Number == 0 {
+				if maxNumber == math.MaxInt {
+					writeError(w, http.StatusBadRequest, "trace event number out of range")
+					return
+				}
+				event.Number = maxNumber + 1
+			}
+			index[event.ID] = len(events)
+			events = append(events, event)
 		}
-		index[event.ID] = len(events)
-		events = append(events, event)
+		maxNumber = max(maxNumber, event.Number)
 	}
 	if len(events) > maxTraceEvents {
 		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("a trace holds at most %d events", maxTraceEvents))
@@ -354,29 +371,113 @@ func firstNonEmpty(values ...string) string {
 
 // --- feedback
 
-// maxFeedbackReports and maxFeedbackBytes bound the feedback directory for reports sent without a
-// credential that carries feedback:write.
+// The CLI can send feedback anonymously even when signed in. Rotate the oldest anonymous
+// reports at either limit so the next report can always be received. Keep attributed reports.
 const (
 	maxFeedbackReports = 1000
 	maxFeedbackBytes   = 64 << 20
 )
 
-// feedbackFull reports whether the feedback directory has reached either bound.
-func feedbackFull(dir string) bool {
+type feedbackFile struct {
+	path     string
+	size     int64
+	received time.Time
+}
+
+type feedbackStore struct {
+	mu        sync.Mutex
+	anonymous []feedbackFile // oldest first, loaded on the first anonymous submission
+	bytes     int64
+}
+
+func feedbackPath(dir, id string) string {
+	return filepath.Join(dir, hashSecret(id)[:32]+".json")
+}
+
+// load reconstructs the queue from the server's own envelopes, including reports
+// written by earlier versions. Never remove unrelated files or unreadable reports.
+func (f *feedbackStore) load(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return false
+		return err
 	}
-	if len(entries) >= maxFeedbackReports {
-		return true
-	}
+	files := make([]feedbackFile, 0)
 	var total int64
 	for _, entry := range entries {
-		if info, err := entry.Info(); err == nil {
-			total += info.Size()
+		if !entry.Type().IsRegular() || len(entry.Name()) != 32+len(".json") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var meta struct {
+			ID         string    `json:"id"`
+			Received   time.Time `json:"received_at"`
+			Attributed *bool     `json:"attributed"`
+		}
+		if json.Unmarshal(raw, &meta) != nil || meta.Attributed == nil || *meta.Attributed ||
+			meta.Received.IsZero() || path != feedbackPath(dir, meta.ID) {
+			continue
+		}
+		files = append(files, feedbackFile{path, int64(len(raw)), meta.Received})
+		total += int64(len(raw))
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].received.Before(files[j].received) })
+	f.anonymous, f.bytes = files, total
+	return nil
+}
+
+// save serializes duplicate detection, rotation and writes so concurrent submissions
+// cannot race past the limits. Only the server's attribution decision enters the queue.
+func (f *feedbackStore) save(dir, id string, body []byte, attributed bool, now time.Time) (duplicate bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	path := feedbackPath(dir, id)
+	if _, err := os.Stat(path); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	stored, err := json.Marshal(map[string]any{
+		"id":          id,
+		"received_at": now.Format(time.RFC3339Nano),
+		"attributed":  attributed,
+		"report":      json.RawMessage(body),
+	})
+	if err != nil {
+		return false, err
+	}
+	if attributed {
+		return false, writeFileAtomic(path, stored)
+	}
+	if f.anonymous == nil {
+		if err := f.load(dir); err != nil {
+			return false, err
 		}
 	}
-	return total >= maxFeedbackBytes
+	size := int64(len(stored))
+	if size > maxFeedbackBytes {
+		return false, errors.New("report exceeds the anonymous feedback limit")
+	}
+	// Keep the previous reports intact if the new write fails.
+	if err := writeFileAtomic(path, stored); err != nil {
+		return false, err
+	}
+	for len(f.anonymous) >= maxFeedbackReports || f.bytes+size > maxFeedbackBytes {
+		oldest := f.anonymous[0]
+		if err := os.Remove(oldest.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			// A failed rotation must not allow repeated submissions to grow the directory.
+			_ = os.Remove(path)
+			return false, err
+		}
+		f.anonymous = f.anonymous[1:]
+		f.bytes -= oldest.size
+	}
+	f.anonymous = append(f.anonymous, feedbackFile{path, size, now})
+	f.bytes += size
+	return false, nil
 }
 
 var feedbackIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -412,28 +513,10 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		id = "fb_" + hashSecret(string(body))[:24]
 	}
 	dir := filepath.Join(s.opts.DataDir, "feedback")
-	path := filepath.Join(dir, hashSecret(id)[:32]+".json")
-	duplicate := false
-	if _, err := os.Stat(path); err == nil {
-		duplicate = true
-	} else {
-		// Anyone who can reach the server may send a report without a credential, so what such
-		// reports can take of the data directory, which the runtime log and state share, is capped.
-		// A report from an enrolled CLI credential is always kept.
-		if !attributed && feedbackFull(dir) {
-			writeError(w, http.StatusInsufficientStorage, "the server holds as many feedback reports as it keeps; send it signed in")
-			return
-		}
-		stored, _ := json.Marshal(map[string]any{
-			"id":          id,
-			"received_at": s.now().Format(time.RFC3339),
-			"attributed":  attributed,
-			"report":      json.RawMessage(body),
-		})
-		if err := writeFileAtomic(path, stored); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not store the report")
-			return
-		}
+	duplicate, err := s.feedback.save(dir, id, body, attributed, s.now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not store the report")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":              id,

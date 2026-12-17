@@ -111,6 +111,9 @@ type OAuthClient struct {
 	Name         string    `json:"name,omitempty"`
 	RedirectURIs []string  `json:"redirect_uris"`
 	CreatedAt    time.Time `json:"created_at"`
+	// Keep the peer address and any pending approval in memory only.
+	registeredBy string
+	lastUsed     time.Time
 }
 
 // SharedTrace is a trace published by link. An uploaded one (`beacon share`) keeps the summary and
@@ -179,19 +182,21 @@ type store struct {
 	dirty     bool
 }
 
-func openStore(dir string) (st *store, newAdminSecret string, err error) {
+// openStore reports whether the caller needs to create the first admin secret.
+// Wait until the rest of the server has initialized before writing its hash.
+func openStore(dir string) (st *store, needsAdminSecret bool, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, "", err
+		return nil, false, err
 	}
 	st = &store{path: filepath.Join(dir, "state.json"), adminPath: filepath.Join(dir, adminHashFile), byHash: map[string]string{}}
 	raw, err := os.ReadFile(st.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
-		return nil, "", err
+		return nil, false, err
 	default:
 		if err := json.Unmarshal(raw, &st.data); err != nil {
-			return nil, "", fmt.Errorf("parse %s: %w", st.path, err)
+			return nil, false, fmt.Errorf("parse %s: %w", st.path, err)
 		}
 	}
 	st.data.SchemaVersion = 1
@@ -215,27 +220,21 @@ func openStore(dir string) (st *store, newAdminSecret string, err error) {
 	}
 	switch current, err := st.adminHash(); {
 	case err != nil && !errors.Is(err, os.ErrNotExist):
-		return nil, "", err
+		return nil, false, err
 	case current != "":
 	case st.data.AdminSecretHash != "":
 		// An older data directory kept the hash in state.json: move it to its own file.
 		if err := writeFileAtomic(st.adminPath, []byte(st.data.AdminSecretHash+"\n")); err != nil {
-			return nil, "", err
+			return nil, false, err
 		}
 		st.data.AdminSecretHash = ""
 		if err := st.saveLocked(); err != nil {
-			return nil, "", err
+			return nil, false, err
 		}
 	default:
-		newAdminSecret = prefixAdmin + randomString(32)
-		if err := writeFileAtomic(st.adminPath, []byte(hashSecret(newAdminSecret)+"\n")); err != nil {
-			return nil, "", err
-		}
-		if err := st.saveLocked(); err != nil {
-			return nil, "", err
-		}
+		needsAdminSecret = true
 	}
-	return st, newAdminSecret, nil
+	return st, needsAdminSecret, nil
 }
 
 // adminHashFile is the file in the data directory holding the admin secret's hash.
@@ -304,14 +303,20 @@ func (st *store) flush() {
 
 // --- devices
 
+var errDeviceRevoked = errors.New("this device was revoked. Ask the admin to allow re-enrollment on the Devices page")
+
 // enrollDevice registers a machine or, for an install id already enrolled, rotates its key in
-// place, as Beacon Cloud does. It returns the new key, shown to nobody but the caller.
-func (st *store) enrollDevice(info asymptote.DeviceInfo, now time.Time) (Device, string, error) {
+// place. Only the browser flow supplies an admin approval time. Check it under the same lock
+// as revocation and key rotation, including when a revocation followed an earlier approval.
+func (st *store) enrollDevice(info asymptote.DeviceInfo, approvedAt, now time.Time) (Device, string, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	var device *Device
 	for _, existing := range st.data.Devices {
 		if existing.InstallID == info.InstallID {
+			if existing.RevokedAt != nil && !approvedAt.After(*existing.RevokedAt) {
+				return Device{}, "", errDeviceRevoked
+			}
 			device = existing
 			break
 		}
@@ -377,6 +382,24 @@ func (st *store) revokeDevice(id string, now time.Time) error {
 		device.RevokedAt = &now
 	}
 	return st.saveLocked()
+}
+
+// User-mode connect has no browser approval step. An admin can allow a new
+// enrollment from the Devices page without ever reactivating the old key.
+func (st *store) allowReenrollment(id string) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	device := st.data.Devices[id]
+	if device == nil || device.RevokedAt == nil {
+		return errors.New("only a revoked device can be approved for re-enrollment")
+	}
+	previous := *device
+	device.KeyHash, device.KeyPrefix, device.RevokedAt = "", "", nil
+	if err := st.saveLocked(); err != nil {
+		*device = previous
+		return errors.New("could not save the approval")
+	}
+	return nil
 }
 
 func (st *store) devices() []Device {
@@ -510,12 +533,23 @@ func (st *store) credentials(now time.Time, kinds ...string) []Credential {
 
 // --- OAuth clients
 
-func (st *store) registerClient(name string, redirects []string, now time.Time) (OAuthClient, error) {
+var errRegistrationLimit = errors.New("too many recent client registrations, try again later")
+
+func (st *store) registerClient(name string, redirects []string, addr string, now time.Time) (OAuthClient, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	// Registration is open, as dynamic client registration is, so the list is bounded: the oldest
-	// clients that hold no live grant go first.
-	if len(st.data.OAuthClients) >= 200 {
+	recent := 0
+	for _, client := range st.data.OAuthClients {
+		if client.registeredBy == addr && now.Sub(client.CreatedAt) <= flowTTL {
+			recent++
+		}
+	}
+	if recent >= maxRegistrationsPerClient {
+		return OAuthClient{}, errRegistrationLimit
+	}
+	// A client awaiting browser approval has no grant yet. Protect new registrations
+	// and clients in use for a full approval window before reclaiming idle slots.
+	if len(st.data.OAuthClients) >= maxOAuthClients {
 		live := map[string]bool{}
 		for _, cred := range st.data.Credentials {
 			if cred.active(now) {
@@ -524,30 +558,31 @@ func (st *store) registerClient(name string, redirects []string, now time.Time) 
 		}
 		var idle []*OAuthClient
 		for _, client := range st.data.OAuthClients {
-			if !live[client.ID] {
+			if !live[client.ID] && now.Sub(client.CreatedAt) > flowTTL && now.Sub(client.lastUsed) > flowTTL {
 				idle = append(idle, client)
 			}
 		}
 		sort.Slice(idle, func(i, j int) bool { return idle[i].CreatedAt.Before(idle[j].CreatedAt) })
-		for i := 0; i < len(idle) && len(st.data.OAuthClients) >= 200; i++ {
+		for i := 0; i < len(idle) && len(st.data.OAuthClients) >= maxOAuthClients; i++ {
 			delete(st.data.OAuthClients, idle[i].ID)
 		}
-		if len(st.data.OAuthClients) >= 200 {
+		if len(st.data.OAuthClients) >= maxOAuthClients {
 			return OAuthClient{}, errors.New("too many registered clients")
 		}
 	}
-	client := &OAuthClient{ID: "client_" + randomString(16), Name: clip(name, 100), RedirectURIs: redirects, CreatedAt: now}
+	client := &OAuthClient{ID: "client_" + randomString(16), Name: clip(name, 100), RedirectURIs: redirects, CreatedAt: now, registeredBy: addr}
 	st.data.OAuthClients[client.ID] = client
 	return *client, st.saveLocked()
 }
 
-func (st *store) client(id string) (OAuthClient, bool) {
+func (st *store) client(id string, now time.Time) (OAuthClient, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	client := st.data.OAuthClients[id]
 	if client == nil {
 		return OAuthClient{}, false
 	}
+	client.lastUsed = now
 	return *client, true
 }
 

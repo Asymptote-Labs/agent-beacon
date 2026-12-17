@@ -93,6 +93,7 @@ type Server struct {
 	hostCache   logCache
 	inventoryMu sync.Mutex
 	traceMu     sync.Mutex
+	feedback    feedbackStore
 	stop        chan struct{}
 }
 
@@ -126,7 +127,7 @@ func New(opts Options) (server *Server, adminSecret string, err error) {
 	if err := os.Setenv(endpointconfig.HistoryStoreEnv, filepath.Join(opts.DataDir, "no-history", endpointconfig.HistoryStoreFile)); err != nil {
 		return nil, "", err
 	}
-	st, adminSecret, err := openStore(opts.DataDir)
+	st, needsAdminSecret, err := openStore(opts.DataDir)
 	if err != nil {
 		return nil, "", err
 	}
@@ -170,6 +171,12 @@ func New(opts Options) (server *Server, adminSecret string, err error) {
 	}
 	s.mcpRead, s.mcpWrite = s.newMCP(false), s.newMCP(true)
 	s.handler = s.routes()
+	if needsAdminSecret {
+		adminSecret, err = st.resetAdminSecret()
+		if err != nil {
+			return nil, "", err
+		}
+	}
 	go s.housekeeping()
 	return s, adminSecret, nil
 }
@@ -186,12 +193,9 @@ func (s *Server) Close() {
 
 // ResetAdminSecret replaces the admin secret of the server at dataDir and returns the new one.
 func ResetAdminSecret(dataDir string) (string, error) {
-	st, created, err := openStore(dataDir)
+	st, _, err := openStore(dataDir)
 	if err != nil {
 		return "", err
-	}
-	if created != "" {
-		return created, nil
 	}
 	return st.resetAdminSecret()
 }
@@ -391,21 +395,13 @@ func equalSecret(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// ListenAndServe serves until ctx ends. With certFile and keyFile it terminates TLS itself;
+// Serve serves until ctx ends. With certFile and keyFile it terminates TLS itself;
 // without them it serves plain HTTP, for loopback or behind a reverse proxy that terminates TLS.
-// ready, when set, runs once the port is bound.
-func (s *Server) ListenAndServe(ctx context.Context, addr, certFile, keyFile string, ready func(net.Addr)) error {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
-	}
+func (s *Server) Serve(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	server := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
-	}
-	if ready != nil {
-		ready(ln.Addr())
 	}
 	done := make(chan error, 1)
 	go func() {

@@ -1,6 +1,7 @@
 package selfhost
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,10 +16,12 @@ import (
 // browser, signed in as the admin, and chooses there whether it may write.
 
 const (
-	oauthAccessTTL  = time.Hour
-	oauthRefreshTTL = 90 * 24 * time.Hour
-	authCodeTTL     = 2 * time.Minute
-	prefixOAuth     = "bcn_mcpa_"
+	oauthAccessTTL            = time.Hour
+	oauthRefreshTTL           = 90 * 24 * time.Hour
+	authCodeTTL               = 2 * time.Minute
+	maxOAuthClients           = 200
+	maxRegistrationsPerClient = 16
+	prefixOAuth               = "bcn_mcpa_"
 )
 
 type authCode struct {
@@ -126,7 +129,11 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	client, err := s.store.registerClient(req.ClientName, req.RedirectURIs, s.now())
+	client, err := s.store.registerClient(req.ClientName, req.RedirectURIs, clientAddr(r), s.now())
+	if errors.Is(err, errRegistrationLimit) {
+		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", err.Error())
+		return
+	}
 	if err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", err.Error())
 		return
@@ -155,7 +162,7 @@ type authorizeRequest struct {
 // parseAuthorize validates an authorization request. Until the client and its redirect URI are
 // known to match, a problem is shown to the person and never sent to the redirect URI.
 func (s *Server) parseAuthorize(values url.Values) (authorizeRequest, string) {
-	client, ok := s.store.client(values.Get("client_id"))
+	client, ok := s.store.client(values.Get("client_id"), s.now())
 	if !ok {
 		return authorizeRequest{}, "This app is not registered with this server. Start the connection again from the app."
 	}
@@ -289,7 +296,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) issueOAuthTokens(w http.ResponseWriter, clientID, grant string, scopes []string) {
 	name := "MCP client"
-	if client, ok := s.store.client(clientID); ok && client.Name != "" {
+	if client, ok := s.store.client(clientID, s.now()); ok && client.Name != "" {
 		name = client.Name
 	}
 	now := s.now()
