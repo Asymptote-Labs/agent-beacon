@@ -550,7 +550,8 @@ func WrittenTelemetryStatus(target string, expectedEndpoint ...string) (Telemetr
 		path, status = GeminiSettingsPath(home), geminiStatus
 	case "copilot":
 		expected := asymptoteobserve.FirstNonEmpty(expectedEndpoint...)
-		if copilotGOOS == "windows" {
+		profilePath, skipReason := copilotPrimaryProfilePath(home)
+		if copilotGOOS == "windows" || skipReason != "" {
 			env := copilotEnvFromProcess()
 			if !env.configured() {
 				return TelemetryMissing, true
@@ -561,7 +562,6 @@ func WrittenTelemetryStatus(target string, expectedEndpoint ...string) (Telemetr
 			}
 			return got, true
 		}
-		profilePath := copilotPrimaryProfilePath(home)
 		if !fileExists(profilePath) {
 			return TelemetryMissing, true
 		}

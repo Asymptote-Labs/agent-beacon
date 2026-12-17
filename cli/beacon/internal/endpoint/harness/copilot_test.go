@@ -26,6 +26,7 @@ func TestConfigureCopilotCLIWritesProfileAndSettings(t *testing.T) {
 	clearCopilotEnv(t)
 	t.Setenv("COPILOT_HOME", "")
 	t.Setenv("SHELL", "/bin/zsh")
+	t.Setenv("ZDOTDIR", "")
 
 	res, err := ConfigureCopilotCLI(ConfigureOptions{
 		Endpoint: "http://127.0.0.1:54318",
@@ -246,6 +247,7 @@ func TestConfigureCopilotCLIChecksReadOnlyProfileBeforeWritingOrBackingUp(t *tes
 	clearCopilotEnv(t)
 	t.Setenv("COPILOT_HOME", "")
 	t.Setenv("SHELL", "/bin/zsh")
+	t.Setenv("ZDOTDIR", "")
 
 	roTarget := filepath.Join(t.TempDir(), "nix-store-zshrc")
 	if err := os.WriteFile(roTarget, []byte("export PATH=/run/current-system/sw/bin\n"), 0o444); err != nil {
@@ -327,5 +329,64 @@ func TestWrittenTelemetryStatusCopilotRequiresCaptureContent(t *testing.T) {
 	status, ok := WrittenTelemetryStatus("copilot")
 	if !ok || status != TelemetryDisabled {
 		t.Fatalf("WrittenTelemetryStatus without settings.json captureContent = (%q, %v), want (%q, true)", status, ok, TelemetryDisabled)
+	}
+}
+
+func TestConfigureCopilotCLIZshHonorsZDOTDIR(t *testing.T) {
+	forceUnixCopilotGOOS(t)
+	home := t.TempDir()
+	zdotdir := filepath.Join(home, ".config", "zsh")
+	if err := os.MkdirAll(zdotdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testenv.SetHome(t, home)
+	clearCopilotEnv(t)
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("SHELL", "/bin/zsh")
+	t.Setenv("ZDOTDIR", zdotdir)
+
+	res, err := ConfigureCopilotCLI(ConfigureOptions{Endpoint: "http://127.0.0.1:54318", UserMode: true})
+	if err != nil {
+		t.Fatalf("ConfigureCopilotCLI with ZDOTDIR: %v", err)
+	}
+	wantProfile := filepath.Join(zdotdir, ".zshrc")
+	if len(res.ProfilePaths) != 1 || res.ProfilePaths[0] != wantProfile {
+		t.Fatalf("ProfilePaths = %#v, want [%q]", res.ProfilePaths, wantProfile)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".zshrc")); !os.IsNotExist(err) {
+		t.Fatalf("must not write ~/.zshrc when ZDOTDIR is set")
+	}
+	status, ok := WrittenTelemetryStatus("copilot")
+	if !ok || status != TelemetryEnabled {
+		t.Fatalf("WrittenTelemetryStatus(copilot) with ZDOTDIR = (%q, %v), want (%q, true)", status, ok, TelemetryEnabled)
+	}
+}
+
+func TestConfigureCopilotCLISkipsUnsupportedShells(t *testing.T) {
+	forceUnixCopilotGOOS(t)
+	for _, shell := range []string{"/usr/bin/fish", "/bin/tcsh", "/usr/local/bin/nu"} {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			home := t.TempDir()
+			testenv.SetHome(t, home)
+			clearCopilotEnv(t)
+			t.Setenv("COPILOT_HOME", "")
+			t.Setenv("SHELL", shell)
+
+			if reason := CopilotOTelAutoSkipReason(); !strings.Contains(reason, "does not source a POSIX profile") {
+				t.Fatalf("CopilotOTelAutoSkipReason(%s) = %q, want unsupported shell reason", shell, reason)
+			}
+			if _, err := ConfigureCopilotCLI(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true}); err == nil {
+				t.Fatalf("ConfigureCopilotCLI(%s) succeeded, want error", shell)
+			}
+			// Even if ~/.profile exists with Copilot exports, fish/tcsh/nu never source it, so
+			// WrittenTelemetryStatus must not report TelemetryEnabled.
+			if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("export COPILOT_OTEL_ENABLED=true\nexport COPILOT_OTEL_ENDPOINT=http://127.0.0.1:4318\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			status, ok := WrittenTelemetryStatus("copilot")
+			if !ok || status != TelemetryMissing {
+				t.Fatalf("WrittenTelemetryStatus(%s) with ~/.profile = (%q, %v), want (%q, true)", shell, status, ok, TelemetryMissing)
+			}
+		})
 	}
 }

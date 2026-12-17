@@ -253,6 +253,9 @@ func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
 		if endpointOK && endpointTarget.Kind == endpointTargetOTLP {
 			switch endpointTarget.Name {
 			case "claude", "codex", "gemini", "vscode", "copilot":
+				if endpointTarget.Name == "copilot" && harness.CopilotOTelAutoSkipReason() != "" {
+					break
+				}
 				if !seenNative[endpointTarget.Name] {
 					targets.native = append(targets.native, endpointTarget.Name)
 					seenNative[endpointTarget.Name] = true

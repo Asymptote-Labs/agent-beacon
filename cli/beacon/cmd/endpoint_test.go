@@ -202,6 +202,47 @@ func TestResolveEndpointTargetsAutoSkipsUnwritableCopilotProfile(t *testing.T) {
 	}
 }
 
+func TestResolveTargetsDropsCopilotOTLPButKeepsHooksForUnsupportedShell(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/usr/bin/fish")
+
+	for _, flag := range []string{"copilot", "all"} {
+		selection, err := resolveEndpointTargets(flag, nil)
+		if err != nil {
+			t.Fatalf("resolveEndpointTargets(%q): %v", flag, err)
+		}
+		for _, otlp := range selection.OTLP {
+			if otlp == "copilot" {
+				t.Fatalf("resolveEndpointTargets(%q) OTLP still contains copilot under fish: %v", flag, selection.OTLP)
+			}
+		}
+		foundHook := false
+		for _, hook := range selection.Hooks {
+			if hook == "copilot" {
+				foundHook = true
+			}
+		}
+		if !foundHook {
+			t.Fatalf("resolveEndpointTargets(%q) Hooks = %v, want copilot hooks kept", flag, selection.Hooks)
+		}
+		if len(selection.Skipped) == 0 {
+			t.Fatalf("resolveEndpointTargets(%q) Skipped = empty, want Copilot OTLP skip note", flag)
+		}
+	}
+
+	userTargets, err := resolveUserConfigTargets([]string{"copilot"})
+	if err != nil {
+		t.Fatalf("resolveUserConfigTargets(copilot): %v", err)
+	}
+	if len(userTargets.native) != 0 {
+		t.Fatalf("resolveUserConfigTargets(copilot) native = %v, want empty under fish", userTargets.native)
+	}
+	if strings.Join(userTargets.hooks, ",") != "copilot" {
+		t.Fatalf("resolveUserConfigTargets(copilot) hooks = %v, want [copilot]", userTargets.hooks)
+	}
+}
+
 func TestAutoEndpointTargetsCoversDiscoveryRegistry(t *testing.T) {
 	for _, discovered := range harness.DiscoverAll() {
 		if _, ok := autoEndpointTargets[discovered.Name]; !ok {

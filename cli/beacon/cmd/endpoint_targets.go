@@ -370,16 +370,44 @@ func splitEndpointTargets(values []string) (otlp []string, hooks []string, err e
 	return otlp, hooks, nil
 }
 
+func filterUnsupportedCopilotOTLP(selection endpointTargetSelection) endpointTargetSelection {
+	reason := harness.CopilotOTelAutoSkipReason()
+	if reason == "" {
+		return selection
+	}
+	filtered := make([]string, 0, len(selection.OTLP))
+	dropped := false
+	for _, name := range selection.OTLP {
+		if name == "copilot" {
+			dropped = true
+			continue
+		}
+		filtered = append(filtered, name)
+	}
+	if !dropped {
+		return selection
+	}
+	selection.OTLP = filtered
+	selection.Skipped = append(selection.Skipped, skippedEndpointTarget{
+		Name:   "GitHub Copilot CLI OTLP",
+		Reason: reason,
+	})
+	return selection
+}
+
 func resolveEndpointTargets(value string, discovered []harness.Harness) (endpointTargetSelection, error) {
 	values := splitHarnessCSV(value)
 	if len(values) != 1 || (normalizeHarnessKey(values[0]) != endpointHarnessAuto && normalizeHarnessKey(values[0]) != "all") {
 		otlp, hooks, err := splitEndpointTargets(values)
-		return endpointTargetSelection{OTLP: otlp, Hooks: hooks}, err
+		if err != nil {
+			return endpointTargetSelection{}, err
+		}
+		return filterUnsupportedCopilotOTLP(endpointTargetSelection{OTLP: otlp, Hooks: hooks}), nil
 	}
 
 	switch normalizeHarnessKey(values[0]) {
 	case "all":
-		return allInstallableEndpointTargets(), nil
+		return filterUnsupportedCopilotOTLP(allInstallableEndpointTargets()), nil
 	case endpointHarnessAuto:
 		selection := endpointTargetSelection{Automatic: true}
 		seenOTLP := map[string]bool{}
@@ -404,15 +432,6 @@ func resolveEndpointTargets(value string, discovered []harness.Harness) (endpoin
 				continue
 			}
 			for _, name := range target.OTLP {
-				if name == "copilot" {
-					if reason := harness.CopilotOTelAutoSkipReason(); reason != "" {
-						selection.Skipped = append(selection.Skipped, skippedEndpointTarget{
-							Name:   found.DisplayName + " OTLP",
-							Reason: reason,
-						})
-						continue
-					}
-				}
 				if !seenOTLP[name] {
 					selection.OTLP = append(selection.OTLP, name)
 					seenOTLP[name] = true
@@ -425,7 +444,7 @@ func resolveEndpointTargets(value string, discovered []harness.Harness) (endpoin
 				}
 			}
 		}
-		return selection, nil
+		return filterUnsupportedCopilotOTLP(selection), nil
 	default:
 		panic("unreachable endpoint harness selection")
 	}

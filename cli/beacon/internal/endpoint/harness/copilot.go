@@ -36,8 +36,8 @@ type CopilotConfigureResult struct {
 	ProfilePaths []string
 }
 
-// CopilotOTelAutoSkipReason reports why automatic installs (--harness auto) should skip
-// writing Copilot CLI OTLP shell exports, or "" when automatic configuration can proceed.
+// CopilotOTelAutoSkipReason reports why installs should skip writing Copilot CLI OTLP shell
+// exports, or "" when shell profile configuration can proceed.
 func CopilotOTelAutoSkipReason() string {
 	if copilotGOOS == "windows" {
 		return "its OTLP endpoint is managed through the Copilot CLI launch environment on Windows"
@@ -46,7 +46,11 @@ func CopilotOTelAutoSkipReason() string {
 	if err != nil {
 		return fmt.Sprintf("could not locate user home directory: %v", err)
 	}
-	for _, path := range copilotProfileWritePaths(home) {
+	paths, skipReason := copilotProfileWritePaths(home)
+	if skipReason != "" {
+		return skipReason
+	}
+	for _, path := range paths {
 		if err := checkCopilotProfileWritable(path); err != nil {
 			return fmt.Sprintf("shell profile %s is not writable (%v)", path, err)
 		}
@@ -69,7 +73,10 @@ func ConfigureCopilotCLI(opts ConfigureOptions) (CopilotConfigureResult, error) 
 	if err != nil {
 		return CopilotConfigureResult{}, err
 	}
-	paths := copilotProfileWritePaths(home)
+	paths, skipReason := copilotProfileWritePaths(home)
+	if skipReason != "" {
+		return CopilotConfigureResult{}, fmt.Errorf("cannot configure GitHub Copilot CLI OTLP profile: %s", skipReason)
+	}
 	// Verify every target shell profile is writable before modifying settings.json or any profile,
 	// so read-only profiles (such as NixOS/home-manager symlinks into /nix/store) fail cleanly
 	// without leaving partial edits or backup files behind.
@@ -189,41 +196,56 @@ func copilotSettingsCaptureContentEnabled() bool {
 	if err != nil {
 		return false
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	return copilotSettingsHasCaptureContent(string(data))
 }
 
-// copilotPrimaryProfilePath picks the login profile file Beacon edits for Copilot CLI without
+// copilotPrimaryProfilePath picks the startup profile file Beacon edits for Copilot CLI without
 // creating a bash login file that shadows an existing ~/.profile (for example on Debian/Ubuntu
-// where ~/.profile exists by default and ~/.bash_profile does not).
-func copilotPrimaryProfilePath(home string) string {
-	switch filepath.Base(os.Getenv("SHELL")) {
+// where ~/.profile exists by default and ~/.bash_profile does not), honoring ZDOTDIR for zsh,
+// and returning a skip reason for shells that do not source POSIX profiles (such as fish, tcsh,
+// or nushell).
+func copilotPrimaryProfilePath(home string) (string, string) {
+	shellEnv := strings.TrimSpace(os.Getenv("SHELL"))
+	shellName := ""
+	if shellEnv != "" {
+		shellName = strings.ToLower(filepath.Base(shellEnv))
+	}
+	switch shellName {
 	case "zsh":
-		return filepath.Join(home, ".zshrc")
+		if zdotdir := strings.TrimSpace(os.Getenv("ZDOTDIR")); zdotdir != "" {
+			return filepath.Join(zdotdir, ".zshrc"), ""
+		}
+		return filepath.Join(home, ".zshrc"), ""
 	case "bash":
 		for _, name := range []string{".bash_profile", ".bash_login", ".profile"} {
 			candidate := filepath.Join(home, name)
 			if fileExists(candidate) {
-				return candidate
+				return candidate, ""
 			}
 		}
-		return filepath.Join(home, ".bash_profile")
+		return filepath.Join(home, ".bash_profile"), ""
+	case "", "sh", "dash", "ash", "ksh", "mksh":
+		return filepath.Join(home, ".profile"), ""
 	default:
-		return filepath.Join(home, ".profile")
+		return "", fmt.Sprintf("shell %q does not source a POSIX profile; set COPILOT_OTEL_ENABLED=true and COPILOT_OTEL_ENDPOINT in your shell configuration instead", shellName)
 	}
 }
 
-func copilotProfileWritePaths(home string) []string {
-	primary := copilotPrimaryProfilePath(home)
+func copilotProfileWritePaths(home string) ([]string, string) {
+	primary, skipReason := copilotPrimaryProfilePath(home)
+	if skipReason != "" {
+		return nil, skipReason
+	}
 	paths := []string{primary}
 	bashrc := filepath.Join(home, ".bashrc")
-	if bashrc != primary && (filepath.Base(os.Getenv("SHELL")) == "bash" || copilotGOOS == "linux" && fileExists(bashrc)) {
+	if bashrc != primary && (strings.ToLower(filepath.Base(os.Getenv("SHELL"))) == "bash" || copilotGOOS == "linux" && fileExists(bashrc)) {
 		paths = append(paths, bashrc)
 	}
-	return paths
+	return paths, ""
 }
 
 func renderCopilotOTelProfileBlock(endpoint string) string {
@@ -236,41 +258,7 @@ func renderCopilotOTelProfileBlock(endpoint string) string {
 }
 
 func checkCopilotProfileWritable(path string) error {
-	info, err := os.Stat(path)
-	if err == nil {
-		if info.IsDir() {
-			return fmt.Errorf("path is a directory")
-		}
-		f, openErr := os.OpenFile(path, os.O_WRONLY, 0)
-		if openErr != nil {
-			return openErr
-		}
-		_ = f.Close()
-		return nil
-	}
-	if !os.IsNotExist(err) {
-		return err
-	}
-	// If path is a dangling symlink (e.g. a broken home-manager link), refuse rather than
-	// attempting to write through it.
-	if linfo, lerr := os.Lstat(path); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("dangling symlink")
-	}
-	dir := filepath.Dir(path)
-	dirInfo, dirErr := os.Stat(dir)
-	if dirErr != nil {
-		if os.IsNotExist(dirErr) {
-			return nil
-		}
-		return dirErr
-	}
-	if !dirInfo.IsDir() {
-		return fmt.Errorf("parent %s is not a directory", dir)
-	}
-	if os.Geteuid() != 0 && dirInfo.Mode().Perm()&0222 == 0 {
-		return os.ErrPermission
-	}
-	return nil
+	return userfile.CheckWritable(path)
 }
 
 func upsertCopilotProfile(path, block string) error {
@@ -425,7 +413,9 @@ func discoverCopilotCLI(expectedEndpoint string) Harness {
 
 	h.ConfigPath = profilePath
 	if h.ConfigPath == "" && (copilotGOOS != "windows" || os.Getenv("SHELL") != "") {
-		h.ConfigPath = copilotPrimaryProfilePath(home)
+		if primary, skipReason := copilotPrimaryProfilePath(home); skipReason == "" {
+			h.ConfigPath = primary
+		}
 	}
 	if hasProfile || envStatus != TelemetryDisabled {
 		h.TelemetryStatus = envStatus
@@ -470,16 +460,18 @@ func copilotProfileCandidates(home string) []string {
 		paths = append(paths, p)
 	}
 	// On Windows PowerShell and cmd never source POSIX shell profiles; skip reading ~/.profile
-	// unless SHELL is explicitly set (e.g. Git Bash).
+	// unless SHELL is explicitly set (e.g. Git Bash). Also skip unsupported shells like fish/tcsh/nu.
 	if home != "" && (copilotGOOS != "windows" || os.Getenv("SHELL") != "") {
-		add(copilotPrimaryProfilePath(home))
-		if filepath.Base(os.Getenv("SHELL")) == "bash" {
-			add(filepath.Join(home, ".bash_profile"))
-			add(filepath.Join(home, ".bash_login"))
-			add(filepath.Join(home, ".profile"))
-			add(filepath.Join(home, ".bashrc"))
-		} else if copilotGOOS == "linux" {
-			add(filepath.Join(home, ".bashrc"))
+		if primary, skipReason := copilotPrimaryProfilePath(home); skipReason == "" {
+			add(primary)
+			if strings.ToLower(filepath.Base(os.Getenv("SHELL"))) == "bash" {
+				add(filepath.Join(home, ".bash_profile"))
+				add(filepath.Join(home, ".bash_login"))
+				add(filepath.Join(home, ".profile"))
+				add(filepath.Join(home, ".bashrc"))
+			} else if copilotGOOS == "linux" {
+				add(filepath.Join(home, ".bashrc"))
+			}
 		}
 	}
 	if copilotGOOS == "linux" && copilotLinuxProfileDDir != "" {
@@ -494,7 +486,7 @@ func copilotProfileCandidates(home string) []string {
 }
 
 func copilotStatus(path string, expectedEndpoint ...string) (TelemetryStatus, string) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		status, msg := copilotStatusFromEnv(copilotEnvFromProcess(), asymptoteobserve.FirstNonEmpty(expectedEndpoint...))
 		if status != TelemetryDisabled {
