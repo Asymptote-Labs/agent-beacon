@@ -673,12 +673,28 @@ func (s *Server) pageFindings(w http.ResponseWriter, r *http.Request, _ *adminSe
 
 func (s *Server) pageMemory(w http.ResponseWriter, r *http.Request, _ *adminSession) {
 	p := page{Title: "Memory", Page: "memory"}
+	if trace := r.URL.Query().Get("evidence"); r.Method == http.MethodGet && trace != "" {
+		summary, err := s.resolveTrace(trace)
+		if err == nil && summary.Session != nil && summary.Session.ID != "" {
+			http.Redirect(w, r, "/session.html?id="+url.QueryEscape(summary.Session.ID), http.StatusSeeOther)
+			return
+		}
+		p.Error = "This evidence has no session in the retained history."
+	}
 	if r.Method == http.MethodPost {
 		form := r.PostForm
 		var err error
 		switch form.Get("action") {
+		case "generate":
+			p.Notice, err = s.generateCandidates(r.Context())
 		case "approve":
-			_, _, err = learning.ApproveCandidateWithEdits(s.memory, form.Get("id"), form.Get("reason"), learning.ApprovalEdits{})
+			if form.Has("body") && strings.TrimSpace(form.Get("body")) == "" {
+				p.Error = "Enter the lesson you want to approve."
+				break
+			}
+			_, _, err = learning.ApproveCandidateWithEdits(s.memory, form.Get("id"), form.Get("reason"), learning.ApprovalEdits{
+				Body: form.Get("body"),
+			})
 			p.Notice = "Candidate approved. It is now memory on every connected machine."
 		case "reject":
 			_, err = learning.RejectCandidate(s.memory, form.Get("id"), form.Get("reason"))
@@ -695,7 +711,10 @@ func (s *Server) pageMemory(w http.ResponseWriter, r *http.Request, _ *adminSess
 	if err != nil {
 		p.Error = "The memory store could not be read: " + err.Error()
 	}
-	memories, _ := s.memories(args{})
+	memories, err := s.memories(args{})
+	if err != nil {
+		p.Error = "The memory store could not be read: " + err.Error()
+	}
 	p.Data = map[string]any{"Candidates": candidates, "Memories": memories}
 	s.render(w, r, http.StatusOK, "memory", p)
 }

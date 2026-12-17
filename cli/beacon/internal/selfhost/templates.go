@@ -17,6 +17,14 @@ const serverCSS = `
 .srv-badge.ok, .srv-badge.resolved { color: var(--ok); border-color: var(--ok); }
 .srv-inline { display: inline-flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; margin: 0; }
 .srv-inline input[type=text], .srv-inline input[type=number] { min-width: 0; }
+.srv-generate { flex-shrink: 0; }
+.srv-memory-intro p { margin-top: 0.35rem; }
+@media (max-width: 760px) { .srv-memory-intro { flex-direction: column; } }
+.srv-lesson { display: grid; gap: 0.6rem; margin-top: 0.65rem; }
+.srv-lesson textarea { box-sizing: border-box; width: 100%; min-height: 5.5rem; resize: vertical; field-sizing: content; padding: 0.7rem; font: inherit; color: var(--text); background: var(--panel-soft); border: 1px solid var(--line); border-radius: 8px; }
+.srv-evidence { margin-top: 0.5rem; font-size: 0.88rem; overflow-wrap: anywhere; }
+.srv-evidence summary { cursor: pointer; }
+.srv-evidence li { margin: 0.35rem 0; }
 .srv-form { display: flex; gap: 0.6rem; align-items: end; flex-wrap: wrap; }
 .srv-form label { display: grid; gap: 0.25rem; font-size: 0.85rem; color: var(--muted); }
 .srv-danger { color: var(--danger); border-color: var(--danger); background: transparent; }
@@ -329,26 +337,36 @@ beacon share --cwd . --json</code>
 {{template "bottom" .}}{{end}}
 
 {{define "memory"}}{{template "top" .}}
-<section class="dashboard-hero"><div>
+<section class="dashboard-hero srv-memory-intro"><div>
 <h2>Memory</h2>
-<p class="muted">One reviewed memory for every connected machine. Agents file candidates from sessions over MCP; nothing becomes memory until you approve it. Evaluations and the read-only store view are under <a href="/memory.html">Memory</a> in the dashboard.</p>
-</div></section>
+<p class="muted">Scan sessions locally for repeated project checks, security findings and denied actions. Agents can reuse lessons after you approve them.</p>
+<p><a href="/memory.html">View evaluations and stored memory</a></p>
+</div>
+<form class="srv-generate" method="post" action="/dashboard/memory">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button class="srv-primary" type="submit" name="action" value="generate">Generate candidates</button>
+</form>
+</section>
 <section class="panel">
-<h2>Awaiting review</h2>
+<h2>Awaiting review ({{len .Data.Candidates}})</h2>
 {{if .Data.Candidates}}<ul class="srv-list">
 {{range .Data.Candidates}}<li>
 <div class="srv-row"><h3>{{.Title}}</h3><span class="srv-badge">{{.Kind}}</span><span class="muted">{{.Project.Path}} · {{day .CreatedAt}}</span></div>
 {{if .Applicability}}<p class="muted">Applies: {{.Applicability}}</p>{{end}}
-<pre class="srv-code">{{.Body}}</pre>
 {{if .Tags}}<p class="muted">Tags: {{join .Tags ", "}}</p>{{end}}
-<form method="post" action="/dashboard/memory" class="srv-inline">
+{{template "memoryEvidence" .Evidence}}
+<form method="post" action="/dashboard/memory" class="srv-lesson">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+<label><span>Lesson · Edit before approving</span>
+<textarea name="body" rows="3" required>{{.Body}}</textarea></label>
+<div class="srv-inline">
 <input type="text" name="reason" maxlength="500" placeholder="Reason (optional)">
 <button class="srv-primary" type="submit" name="action" value="approve">Approve</button>
-<button class="srv-danger" type="submit" name="action" value="reject">Reject</button>
+<button class="srv-danger" type="submit" name="action" value="reject" formnovalidate>Reject</button>
+</div>
 </form>
 </li>{{end}}
-</ul>{{else}}<p class="srv-empty">No candidate is waiting. Ask your agent to turn a session into Beacon memory.</p>{{end}}
+</ul>{{else}}<p class="srv-empty">No candidates awaiting review. Generate candidates from recorded sessions or ask a connected agent to draft a lesson.</p>{{end}}
 </section>
 <section class="panel">
 <h2>Approved memory</h2>
@@ -357,6 +375,7 @@ beacon share --cwd . --json</code>
 <details><summary><strong>{{.Title}}</strong> <span class="srv-badge">{{.Kind}}</span> <span class="muted">{{.Project.Path}}{{if .Tags}} · {{join .Tags ", "}}{{end}}</span></summary>
 {{if .Applicability}}<p class="muted">Applies: {{.Applicability}}</p>{{end}}
 <pre class="srv-code">{{.Body}}</pre>
+{{template "memoryEvidence" .Evidence}}
 <p class="muted">Memory <code>{{.ID}}</code></p>
 <form method="post" action="/dashboard/memory" class="srv-inline">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
@@ -368,6 +387,15 @@ beacon share --cwd . --json</code>
 </ul>{{else}}<p class="srv-empty">No memory yet.</p>{{end}}
 </section>
 {{template "bottom" .}}{{end}}
+
+{{define "memoryEvidence"}}{{if .}}
+<details class="srv-evidence"><summary>Evidence ({{len .}})</summary><ul>
+{{range .}}<li><a href="/dashboard/memory?evidence={{.TraceID}}" target="_blank" rel="noopener">Open session</a>
+{{.Summary}} · <code>{{.TraceID}}</code>
+{{if .EventIDs}}<details><summary>Source events ({{len .EventIDs}})</summary><code>{{join .EventIDs ", "}}</code></details>{{end}}
+</li>{{end}}
+</ul></details>
+{{end}}{{end}}
 
 {{define "lenses"}}{{template "top" .}}
 <section class="dashboard-hero"><div>

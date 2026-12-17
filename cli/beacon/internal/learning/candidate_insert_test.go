@@ -168,3 +168,24 @@ func TestInsertCandidateDoesNotOverwriteConcurrentReview(t *testing.T) {
 		t.Fatalf("generation broke approved skill access: memory=%s err=%v", retained.ID, err)
 	}
 }
+
+func TestInsertCandidatesCountsNewDraftsAndRollsBackOnFailure(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	first, _ := CandidateFromEvaluation(testLearningEvaluation())
+	second := first
+	second.ID = "second"
+	batch := []asymptoteobserve.LearningCandidateV1{first, second, first}
+	execReviewSQL(t, store, "CREATE TRIGGER fail_batch BEFORE INSERT ON candidates WHEN new.id='second' BEGIN SELECT RAISE(ABORT, 'stop'); END")
+	if n, err := store.InsertCandidates(batch); err == nil || n != 0 {
+		t.Fatalf("failed batch returned %d, %v", n, err)
+	}
+	if _, found, err := store.GetCandidate(first.ID); err != nil || found {
+		t.Fatalf("partial draft persisted: %v, %v", found, err)
+	}
+	execReviewSQL(t, store, "DROP TRIGGER fail_batch")
+	for _, want := range []int{2, 0} {
+		if n, err := store.InsertCandidates(batch); err != nil || n != want {
+			t.Fatalf("inserted %d, want %d, err=%v", n, want, err)
+		}
+	}
+}

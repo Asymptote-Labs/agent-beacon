@@ -790,22 +790,64 @@ func putCandidate(db recordDB, c asymptoteobserve.LearningCandidateV1) error {
 // InsertCandidate stores a generated candidate unless its ID already exists and
 // returns the stored record, so regenerating never resets a completed review.
 func (s *Store) InsertCandidate(c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, error) {
-	c, data, err := prepareCandidate(c)
-	if err != nil {
-		return asymptoteobserve.LearningCandidateV1{}, err
-	}
 	db, err := s.db()
 	if err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, err
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO candidates (id, project_id, state, kind, title, source_evaluation_id, memory_id, created_at, updated_at, candidate_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO NOTHING`, c.ID, c.Project.ID, c.State, c.Kind, c.Title, c.SourceEvaluationID, c.MemoryID, c.CreatedAt, c.UpdatedAt, string(data)); err != nil {
+	id, _, err := insertCandidate(db, c)
+	if err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, err
 	}
-	stored, _, err := s.GetCandidate(c.ID)
+	stored, _, err := getCandidate(db, id)
 	return stored, err
+}
+
+// InsertCandidates saves a scan in one transaction and counts only new drafts.
+// An existing ID keeps its original evidence and review, even after rejection.
+func (s *Store) InsertCandidates(candidates []asymptoteobserve.LearningCandidateV1) (int, error) {
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+	db, err := s.db()
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	added := 0
+	for _, c := range candidates {
+		_, inserted, err := insertCandidate(tx, c)
+		if err != nil {
+			return 0, err
+		}
+		if inserted {
+			added++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return added, nil
+}
+
+func insertCandidate(db recordDB, c asymptoteobserve.LearningCandidateV1) (string, bool, error) {
+	c, data, err := prepareCandidate(c)
+	if err != nil {
+		return "", false, err
+	}
+	result, err := db.Exec(`INSERT INTO candidates (id, project_id, state, kind, title, source_evaluation_id, memory_id, created_at, updated_at, candidate_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO NOTHING`, c.ID, c.Project.ID, c.State, c.Kind, c.Title, c.SourceEvaluationID, c.MemoryID, c.CreatedAt, c.UpdatedAt, string(data))
+	if err != nil {
+		return "", false, err
+	}
+	n, err := result.RowsAffected()
+	return c.ID, n != 0, err
 }
 
 func prepareCandidate(c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, []byte, error) {

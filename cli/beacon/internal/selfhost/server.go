@@ -90,6 +90,7 @@ type Server struct {
 	loginFailures map[string]*loginLock
 
 	findings    findingsCache
+	generateMu  sync.Mutex
 	hostCache   logCache
 	inventoryMu sync.Mutex
 	traceMu     sync.Mutex

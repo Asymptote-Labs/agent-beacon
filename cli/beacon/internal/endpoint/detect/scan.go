@@ -127,6 +127,13 @@ func LoadScanRules(userMode bool, rulesDir string) (*ScanRules, error) {
 // Judge runs the rules over reports, every report of a log or of the part of it judged on its own
 // (a session), in the order the lines were written (Scan).
 func (r *ScanRules) Judge(reports []asymptoteobserve.Event) ScanReport {
+	report, _ := r.JudgeWithPhases(reports)
+	return report
+}
+
+// JudgeWithPhases also returns the merged actions behind the report, so a caller
+// looking for workflows and denials can use the same projection as the rules.
+func (r *ScanRules) JudgeWithPhases(reports []asymptoteobserve.Event) (ScanReport, []asymptoteobserve.PhaseView) {
 	phases, events, at := JudgedEvents(reports)
 	result := threatrules.Scan(r.Rules, events)
 	for k := range result.Findings {
@@ -143,7 +150,7 @@ func (r *ScanRules) Judge(reports []asymptoteobserve.Event) ScanReport {
 		Failed:   threatrules.FailuresByRule(result.Failures),
 	}
 	report.ExcerptPlan, report.OtherPlans, report.ExcerptPlanError = r.excerptPlanOf(events)
-	return report
+	return report, phases
 }
 
 // Digest names what the rules would find in any reports: a scan judged under the same digest
