@@ -2,8 +2,12 @@ package netd
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"html"
@@ -35,7 +39,53 @@ type fakeMac struct {
 	failUntrust bool
 	failTrust   bool
 	scutilFails bool
-	calls       []string
+	// profile says an MDM profile trusts the kit's CA and sets the proxy to the PAC file.
+	profile bool
+	// profiles are installed kit profiles, by the SHA-256 of the CA each trusts; each also sets the
+	// proxy to the PAC file. installProfile adds one.
+	profiles map[string]bool
+	calls    []string
+}
+
+func (f *fakeMac) installProfile(k Kit) {
+	if f.profiles == nil {
+		f.profiles = map[string]bool{}
+	}
+	f.profiles[strings.ToLower(k.SHA256)] = true
+}
+
+// pacInEffect is what scutil --proxy reports: an installed profile sets the PAC file.
+func (f *fakeMac) pacInEffect() bool { return f.profile || len(f.profiles) > 0 }
+
+// validDays is how long the certificate in the file is valid for.
+func validDays(certFile string) int {
+	data, _ := os.ReadFile(certFile)
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return 0
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return 0
+	}
+	return int(c.NotAfter.Sub(c.NotBefore).Hours() / 24)
+}
+
+// trusts says whether an installed profile trusts the certificate in the file.
+func (f *fakeMac) trusts(certFile string) bool {
+	if f.profile {
+		return true
+	}
+	data, err := os.ReadFile(certFile)
+	if err != nil {
+		return false
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return false
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return f.profiles[hex.EncodeToString(sum[:])]
 }
 
 // fakeServiceID names a service in the fake network preferences: its name in hex.
@@ -95,8 +145,27 @@ func (f *fakeMac) run(name string, args ...string) (string, error) {
 		return f.networksetup(args)
 	case "security":
 		return f.security(args)
+	case "scutil":
+		if slices.Equal(args, []string{"--proxy"}) {
+			// Each interface's dictionary under __SCOPED__ says the opposite of the configuration in
+			// effect, which is the top-level one.
+			if f.pacInEffect() {
+				return "<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : " + PACURL() +
+					"\n  __SCOPED__ : <dictionary> {\n    en0 : <dictionary> {\n      ProxyAutoConfigEnable : 0\n    }\n  }\n}\n", nil
+			}
+			return "<dictionary> {\n  HTTPEnable : 0\n  __SCOPED__ : <dictionary> {\n    utun3 : <dictionary> {\n      ProxyAutoConfigEnable : 1\n      ProxyAutoConfigURLString : " + PACURL() +
+				"\n    }\n  }\n}\n", nil
+		}
 	}
 	if len(args) == 3 && args[0] == "init" {
+		// A CA already in place (an MDM kit's) is loaded, as beacon-netd init does.
+		if data, err := os.ReadFile(filepath.Join(f.dir, "ca", "ca.pem")); err == nil {
+			if b, _ := pem.Decode(data); b != nil {
+				s1, s256 := sha1.Sum(b.Bytes), sha256.Sum256(b.Bytes)
+				return fmt.Sprintf(`{"cert":%q,"sha1":%q,"sha256":%q,"not_after":"2029-12-15T12:00:00Z"}`, filepath.Join(f.dir, "ca", "ca.pem"),
+					strings.ToUpper(hex.EncodeToString(s1[:])), strings.ToUpper(hex.EncodeToString(s256[:]))), nil
+			}
+		}
 		if f.failInit {
 			return "the CA directory is open to other accounts", errors.New("exit status 1")
 		}
@@ -177,6 +246,15 @@ func (f *fakeMac) security(args []string) (string, error) {
 	case "delete-certificate":
 		delete(f.keychain, args[2])
 		return "", nil
+	case "verify-cert":
+		// As macOS does, the TLS server policy refuses a root valid for longer than 825 days, which
+		// it evaluates as the leaf here; the kit's CA is valid for three years.
+		i, p := slices.Index(args, "-c"), slices.Index(args, "-p")
+		if i >= 0 && i+1 < len(args) && p >= 0 && p+1 < len(args) && f.trusts(args[i+1]) &&
+			(args[p+1] == "basic" || args[p+1] == "ssl" && validDays(args[i+1]) <= 825) {
+			return "", nil
+		}
+		return "Cert Verify Result: CSSMERR_TP_NOT_TRUSTED", errors.New("exit status 1")
 	case "find-certificate":
 		var b strings.Builder
 		for sha := range f.keychain {
@@ -244,6 +322,7 @@ func (s *fakeService) Status() service.Status {
 type fixture struct {
 	mac       *fakeMac
 	svc       *fakeService
+	kitJob    *fakeKitJob
 	dir       string
 	log       string // the runtime log path, absolute on every platform
 	healthy   error
@@ -273,6 +352,10 @@ func newFixture(t *testing.T) *fixture {
 	}
 	oldDir, oldRules, oldService, oldGOOS, oldRun, oldFind, oldHealthy, oldPort := Dir, RulesDir, newService, goos, run, findBinary, healthy, portFree
 	oldRunInput, oldPrefs := runInput, readNetworkPrefs
+	oldKitWatcher, oldKitProgram := newKitWatcher, kitJobProgram
+	f.kitJob = &fakeKitJob{path: filepath.Join(root, "LaunchDaemons", service.NetdKitLabel+".plist")}
+	newKitWatcher = func() kitWatcher { return f.kitJob }
+	kitJobProgram = func() (string, error) { return "/opt/beacon/bin/beacon", nil }
 	Dir = func() string { return f.dir }
 	RulesDir = func() string { return filepath.Join(root, "rules") }
 	newService = func() daemonService { return f.svc }
@@ -286,8 +369,35 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(func() {
 		Dir, RulesDir, newService, goos, run, findBinary, healthy, portFree = oldDir, oldRules, oldService, oldGOOS, oldRun, oldFind, oldHealthy, oldPort
 		runInput, readNetworkPrefs = oldRunInput, oldPrefs
+		newKitWatcher, kitJobProgram = oldKitWatcher, oldKitProgram
 	})
 	return f
+}
+
+// fakeKitJob stands in for the launchd job that applies a staged MDM kit: a unit file and counts.
+type fakeKitJob struct {
+	path           string
+	program        string
+	loads, unloads int
+	loadErr        error
+}
+
+func (j *fakeKitJob) UnitPath() (string, error) { return j.path, nil }
+func (j *fakeKitJob) WriteUnit(program string) (string, error) {
+	j.program = program
+	if err := os.MkdirAll(filepath.Dir(j.path), 0o755); err != nil {
+		return "", err
+	}
+	return j.path, os.WriteFile(j.path, []byte(program), 0o644)
+}
+func (j *fakeKitJob) Load() error   { j.loads++; return j.loadErr }
+func (j *fakeKitJob) Unload() error { j.unloads++; return nil }
+func (j *fakeKitJob) RemoveUnits()  { _ = os.Remove(j.path) }
+
+// installed says the job's unit is in place.
+func (j *fakeKitJob) installed() bool {
+	_, err := os.Stat(j.path)
+	return err == nil
 }
 
 func (f *fixture) mutations() []string {

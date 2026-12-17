@@ -25,6 +25,7 @@ type mapper struct {
 
 	lastUsage             map[string]usageTotals
 	outputSinceLastTotals map[string]int64
+	sentContext           map[string]bool
 
 	// sessionStartMS decides whether the session is billed in AI credits;
 	// lastNanoAiu is the cumulative totalNanoAiu of the last shutdown seen.
@@ -78,6 +79,7 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 		session:               sessionFromRef(ref),
 		lastUsage:             map[string]usageTotals{},
 		outputSinceLastTotals: map[string]int64{},
+		sentContext:           map[string]bool{},
 	}
 	for _, record := range records {
 		if id := jsonmap.FirstText(record.Data, "interactionId"); id != "" {
@@ -132,8 +134,11 @@ func (m *mapper) consumeContext(record Record) {
 		if call.ID != "" {
 			m.calls[call.ID] = call
 		}
+	case "system.message":
+		m.consumeSystemMessage(record, false)
 	case "hook.start":
 		m.applyPostToolHookArgs(record)
+		m.consumePostToolContext(record, false)
 	case "session.shutdown":
 		m.rememberShutdownTotals(record)
 	}
@@ -154,12 +159,17 @@ func (m *mapper) consume(record Record) {
 		m.emitSessionContext(record, "model_change", "GitHub Copilot CLI model changed")
 	case "user.message":
 		m.emitPrompt(record)
+	case "system.message":
+		m.consumeSystemMessage(record, true)
+	case "skill.invoked":
+		m.emitSkillInvoked(record)
+	case "hook.start":
+		m.applyPostToolHookArgs(record)
+		m.consumePostToolContext(record, true)
 	case "assistant.message":
 		m.emitAssistant(record)
 	case "tool.execution_start":
 		m.emitToolCall(record)
-	case "hook.start":
-		m.applyPostToolHookArgs(record)
 	case "tool.execution_complete":
 		m.emitToolResult(record)
 	case "session.shutdown":
@@ -212,7 +222,7 @@ func (m *mapper) base(record Record, action string, severity schema.Severity, me
 	if ts := timestampMS(at, m.ref.ModTimeUnixMS); ts > 0 {
 		ev.Timestamp = schema.FormatTimestamp(time.UnixMilli(ts))
 	}
-	ev.Session = &schema.SessionInfo{ID: asymptoteobserve.FirstNonEmpty(m.session.ID, m.ref.ID), WorkingDirectory: m.session.Workspace}
+	ev.Session = &schema.SessionInfo{ID: m.recordSessionID(record), WorkingDirectory: m.session.Workspace}
 	if model := asymptoteobserve.FirstNonEmpty(m.model); model != "" {
 		ev.Model = model
 	}
@@ -269,6 +279,7 @@ func (m *mapper) emitPrompt(record Record) {
 	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(record, "prompt.submitted.handoff", link)
 	}
+	m.emitPromptAttachments(record)
 }
 
 func (m *mapper) emitAssistant(record Record) {
@@ -348,6 +359,14 @@ func (m *mapper) emitToolResult(record Record) {
 	ev := m.base(record, class.Action, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	applyCall(&ev, call)
+	mediaText, mediaSummaries := viewedMediaText(call, record)
+	if mediaText != "" {
+		if result.Text != "" {
+			result.Text = result.Text + "\n" + mediaText
+		} else {
+			result.Text = mediaText
+		}
+	}
 	switch {
 	case class.Kind == toolclass.Command:
 		applyCommand(&ev, call, result)
@@ -381,7 +400,11 @@ func (m *mapper) emitToolResult(record Record) {
 	if class.Kind.WritesFile() {
 		rawResult = stripEditDetailedContent(result.Raw)
 	}
-	ev.Raw = m.raw(record, map[string]interface{}{"tool_result": rawResult})
+	extra := map[string]interface{}{"tool_result": rawResult}
+	if len(mediaSummaries) > 0 {
+		extra["media"] = mediaSummaries
+	}
+	ev.Raw = m.raw(record, extra)
 	m.append(record, "tool.result", ev)
 }
 
@@ -439,10 +462,17 @@ func (m *mapper) emitAssistantUsage(record Record) {
 		return
 	}
 	ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI assistant output token usage")
+	// Keep poll usage on the parent session ID that live Copilot OTLP reports under so
+	// preferLiveOverPoll suppresses subagent poll usage instead of double-counting it.
+	ev.Session.ID = m.parentSessionID()
 	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Usage = asymptoteobserve.NewUsage(0, output, 0, 0, 0, 0)
 	})
-	ev.Raw = m.raw(record, map[string]interface{}{"token_source": "assistant_message_output_tokens"})
+	extra := map[string]interface{}{"token_source": "assistant_message_output_tokens"}
+	if agentID := strings.TrimSpace(record.AgentID); agentID != "" {
+		extra["agent_id"] = agentID
+	}
+	ev.Raw = m.raw(record, extra)
 	m.append(record, "assistant.usage", ev)
 }
 
@@ -503,14 +533,19 @@ func (m *mapper) emitShutdownUsage(record Record) {
 			continue
 		}
 		ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI shutdown token usage")
+		ev.Session.ID = m.parentSessionID()
 		ev.Model = model
 		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
-		ev.Raw = m.raw(record, costRaw(map[string]interface{}{
+		rawExtra := costRaw(map[string]interface{}{
 			"token_source":                      "session_shutdown_model_metrics_delta",
 			"output_tokens_already_reported":    outputAlreadyReported,
 			"cumulative_total_premium_requests": numberValue(record.Data["totalPremiumRequests"]),
 			"cumulative_total_nano_aiu":         numberValue(record.Data["totalNanoAiu"]),
-		}))
+		})
+		if agentID := strings.TrimSpace(record.AgentID); agentID != "" {
+			rawExtra["agent_id"] = agentID
+		}
+		ev.Raw = m.raw(record, rawExtra)
 		m.append(record, "shutdown.usage."+model, ev)
 	}
 	if costNano <= 0 || costOnModel {
@@ -518,19 +553,24 @@ func (m *mapper) emitShutdownUsage(record Record) {
 	}
 	cost := nanoAiuToUSD(costNano)
 	ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI session cost")
+	ev.Session.ID = m.parentSessionID()
 	ev.Model = ""
 	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Usage = asymptoteobserve.NewUsage(0, 0, 0, 0, 0, cost)
 	})
-	ev.Raw = m.raw(record, costRaw(map[string]interface{}{
+	costExtra := costRaw(map[string]interface{}{
 		"cumulative_total_premium_requests": numberValue(record.Data["totalPremiumRequests"]),
 		"cumulative_total_nano_aiu":         numberValue(record.Data["totalNanoAiu"]),
-	}))
+	})
+	if agentID := strings.TrimSpace(record.AgentID); agentID != "" {
+		costExtra["agent_id"] = agentID
+	}
+	ev.Raw = m.raw(record, costExtra)
 	m.append(record, "shutdown.cost", ev)
 }
 
 func (m *mapper) append(record Record, suffix string, ev schema.Event) {
-	dedupID := fmt.Sprintf("%s:%s:%d:%s", recordSourcePath(m.ref), asymptoteobserve.FirstNonEmpty(m.session.ID, m.ref.ID), record.Line, suffix)
+	dedupID := fmt.Sprintf("%s:%s:%d:%s", recordSourcePath(m.ref), m.parentSessionID(), record.Line, suffix)
 	ev.Event.ID = copilotEventID(dedupID)
 	m.out = append(m.out, MappedEvent{SourceLine: record.Line, DedupID: dedupID, Event: ev})
 }

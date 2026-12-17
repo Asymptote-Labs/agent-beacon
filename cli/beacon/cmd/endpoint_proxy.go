@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -26,8 +27,12 @@ var (
 	netdStdin       io.Reader = os.Stdin
 	netdConfirmYes  bool
 	netdApps        []string
+	netdManaged     bool
+	netdKitOut      string
 	netdGOOS        = func() string { return runtime.GOOS }
 	plannedNetdApps = netd.PlannedApps
+	stagedKitApps   = netd.StagedKitApps
+	netdNow         = time.Now
 )
 
 // netdMachine is how messages name the machine.
@@ -124,6 +129,25 @@ apps connect directly too. Another app is recorded only when --apps names it (se
 	return b.String()
 }
 
+// netdManagedConsent is what `enable --managed` says on a terminal. The admin who deployed the MDM
+// kit chose the apps; the kit's profile, not Beacon, trusts the CA and sets the proxy.
+func netdManagedConsent(apps []string) string {
+	var b strings.Builder
+	b.WriteString("beacon-netd reads the chats of the apps below, for every account on this Mac, and records each\n")
+	b.WriteString("prompt and reply in Beacon's log:\n\n")
+	for _, name := range apps {
+		a, _ := netd.Lookup(name)
+		fmt.Fprintf(&b, "  - %s (decrypts %s)\n", a.Title, strings.Join(a.Hosts, ", "))
+	}
+	b.WriteString(`
+It uses the certificate authority in your organization's MDM kit, staged on this Mac by the kit's
+script, and runs as a system service on 127.0.0.1:8899. It changes no trust or proxy setting:
+the kit's configuration profile, installed by your MDM, trusts the CA and points this Mac's proxy
+at beacon-netd. 'sudo beacon endpoint proxy disable --system' stops it and removes the staged kit.
+`)
+	return b.String()
+}
+
 // netdAppsHelp describes --apps from the apps beacon-netd has.
 func netdAppsHelp() string {
 	var names []string
@@ -172,6 +196,7 @@ Quit and reopen the apps and your browsers afterwards, so they pick up the proxy
 	addEndpointPathFlags(enable)
 	enable.Flags().BoolVar(&netdConfirmYes, "yes", false, "Enable without asking for confirmation")
 	enable.Flags().StringSliceVar(&netdApps, "apps", nil, netdAppsHelp())
+	enable.Flags().BoolVar(&netdManaged, "managed", false, "Turn beacon-netd on from the MDM kit staged on this Mac by the kit's script (macOS); the kit names the apps, and its profile trusts the CA and sets the proxy")
 	enable.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print output as JSON")
 
 	disable := &cobra.Command{
@@ -197,13 +222,53 @@ Quit and reopen the apps and your browsers afterwards, so they pick up the proxy
 		Use:   "reconcile",
 		Short: "Internal: bring beacon-netd's settings and service up to date",
 		Long: `Rewrite beacon-netd's settings and launchd job for this version and restart it in place,
-keeping its port held. It never changes trust or proxy settings. Install and repair do this on
-their own; the macOS package runs it after an upgrade.`,
+keeping its port held. It never changes trust or proxy settings. Where an MDM kit's script staged
+its CA before Beacon was installed, it turns beacon-netd on from the kit. Install and repair do
+this on their own; the macOS package runs it after an upgrade.`,
 		Hidden:       true,
 		SilenceUsage: true,
 		RunE:         runNetdReconcile,
 	}
 	addEndpointPathFlags(reconcile)
+
+	applyKit := &cobra.Command{
+		Use:   "apply-kit",
+		Short: "Internal: move beacon-netd onto a staged MDM kit once this Mac trusts its CA",
+		Long: `Run every minute by a launchd job that exists only while an MDM kit's script has staged a kit
+this Mac's proxy cannot use yet: beacon-netd switches to it once macOS trusts its CA, and the job
+removes itself.`,
+		Hidden:       true,
+		SilenceUsage: true,
+		RunE:         runNetdApplyKit,
+	}
+	addEndpointPathFlags(applyKit)
+
+	mdmKit := &cobra.Command{
+		Use:   "mdm-kit",
+		Short: "Make the files that roll beacon-netd out to Macs through an MDM",
+		Long: `Make a certificate authority for your organization's Macs, constrained to the hosts of the apps
+--apps names, and the files that deliver it through an MDM such as Jamf Pro, Kandji, Fleet or
+Rippling. It changes nothing on this machine and needs no Beacon install or root.
+
+  BeaconProxy.mobileconfig   upload to your MDM as a custom configuration profile: it trusts the
+                             CA and points each Mac's proxy at beacon-netd
+  install-beacon-proxy.sh    run as root from your MDM on each Mac: it stages the CA and turns
+                             beacon-netd on ('enable --managed') once Beacon is installed
+  beacon-proxy-ca.pem        the CA certificate
+  beacon-proxy-ca-key.pem    the CA's private key
+
+The script and the key file hold the CA's private key: anyone who has it can impersonate those
+hosts to your Macs. Keep both where only MDM administrators can read them. --out must name a new
+or empty directory; no file is ever replaced.`,
+		Example:      "  beacon endpoint proxy mdm-kit --out ./beacon-proxy-kit\n  beacon endpoint proxy mdm-kit --apps claude,chatgpt,gemini --out ./beacon-proxy-kit",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE:         runNetdMDMKit,
+	}
+	mdmKit.Flags().StringSliceVar(&netdApps, "apps", nil, fmt.Sprintf("Apps to record, comma-separated (default %s); see 'beacon endpoint proxy apps'", strings.Join(netd.DefaultApps(), ",")))
+	mdmKit.Flags().StringVar(&netdKitOut, "out", "", "Directory to write the kit into; must be new or empty (required)")
+	_ = mdmKit.MarkFlagRequired("out")
+	mdmKit.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print output as JSON")
 
 	apps := &cobra.Command{
 		Use:          "apps",
@@ -213,7 +278,7 @@ their own; the macOS package runs it after an upgrade.`,
 	}
 	apps.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print output as JSON")
 
-	group.AddCommand(enable, disable, status, apps, reconcile)
+	group.AddCommand(enable, disable, status, apps, mdmKit, reconcile, applyKit)
 	return group
 }
 
@@ -234,6 +299,9 @@ func requireSystemNetd(action string) error {
 func runNetdEnable(cmd *cobra.Command, args []string) error {
 	if err := requireSystemNetd("enabling"); err != nil {
 		return err
+	}
+	if netdManaged {
+		return runNetdEnableManaged(cmd)
 	}
 	var named []string
 	if cmd.Flags().Changed("apps") {
@@ -277,6 +345,93 @@ func runNetdEnable(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(out, "  CA: %s (SHA-1 %s, valid until %s)\n", result.CA.Cert, result.CA.SHA1, result.CA.NotAfter.Format("2006-01-02"))
 	fmt.Fprintln(out, "Quit and reopen the apps and your browsers so they pick up the proxy.")
+	return nil
+}
+
+// runNetdEnableManaged is `enable --managed`, which the MDM kit's script runs.
+func runNetdEnableManaged(cmd *cobra.Command) error {
+	if netdGOOS() != "darwin" {
+		return errors.New("--managed is for macOS; on Windows, have your MDM run `beacon endpoint proxy enable --system --yes` as an administrator")
+	}
+	if cmd.Flags().Changed("apps") {
+		return errors.New("--apps cannot be used with --managed: the MDM kit names the apps; make a new kit with `beacon endpoint proxy mdm-kit --apps ...` to change them")
+	}
+	apps, err := stagedKitApps()
+	if err != nil {
+		return err
+	}
+	if !netdConfirmYes {
+		if !netdIsTTY() || isCIEnvironment() {
+			return errors.New("enabling beacon-netd records AI chat conversations for every account on this Mac; pass --yes to enable it without a terminal to confirm")
+		}
+		fmt.Fprint(cmd.ErrOrStderr(), netdManagedConsent(apps))
+		fmt.Fprint(cmd.ErrOrStderr(), "\nEnable beacon-netd? [y/N] ")
+		if !confirmNo(netdStdin) {
+			return errors.New("not enabled")
+		}
+	}
+	result, err := enableNetd(netd.EnableOptions{LogPath: loadOrDefaultConfig().LogPath, Managed: true})
+	if errors.Is(err, netd.ErrKitAwaitsProfile) {
+		// Not a failure: the new kit is staged and the switch waits for its profile, so the MDM's
+		// script run succeeds.
+		if endpointOpts.jsonOutput {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"pending": true, "reason": err.Error()})
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Staged the new MDM kit. %s.\n", strings.ToUpper(err.Error()[:1])+err.Error()[1:])
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if endpointOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "beacon-netd is running from the MDM kit and recording %s.\n", joinAnd(netd.Titles(result.Apps)))
+	fmt.Fprintf(out, "  CA: SHA-256 %s, valid until %s\n", result.CA.SHA256, result.CA.NotAfter.Format("2006-01-02"))
+	if st := readNetd(); !st.CATrusted || !st.ProxyInEffect {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Chats are recorded once your MDM installs %s on this Mac; it is not installed yet.\n", netd.KitProfileFile)
+	}
+	return nil
+}
+
+// runNetdMDMKit is `beacon endpoint proxy mdm-kit`.
+func runNetdMDMKit(cmd *cobra.Command, args []string) error {
+	apps := netd.DefaultApps()
+	if cmd.Flags().Changed("apps") {
+		apps = netdApps
+	}
+	kit, err := netd.NewKit(apps, netdNow())
+	if err != nil {
+		return err
+	}
+	files, err := netd.WriteKit(netdKitOut, kit)
+	if err != nil {
+		return err
+	}
+	if endpointOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+			netd.Kit
+			Files []string `json:"files"`
+		}{kit, files})
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Wrote an MDM kit for %s to %s:\n", joinAnd(netd.Titles(kit.Apps)), netdKitOut)
+	for _, f := range files {
+		fmt.Fprintf(out, "  %s\n", f)
+	}
+	fmt.Fprintf(out, "\nCA SHA-256 %s, valid until %s. It can sign only for %s.\n", kit.SHA256, kit.NotAfter.Format("2006-01-02"), strings.Join(kit.Hosts, ", "))
+	fmt.Fprintf(out, `
+Next, in your MDM, for the Macs that get the Beacon package:
+  1. Upload %s as a custom configuration profile.
+  2. Add %s as a script that runs once, as root.
+Each Mac starts recording once it has the package, the profile and the script, in any order.
+Macs already running an earlier kit switch to this one a minute after its profile arrives; keep the
+earlier profile on them until then (beacon endpoint proxy status --system shows this CA).
+
+The script and the key file hold the CA's private key. Keep them where only MDM administrators
+can read them, and delete the key file if you do not need to rebuild the script.
+`, netd.KitProfileFile, netd.KitScriptFile)
 	return nil
 }
 
@@ -356,12 +511,20 @@ func runNetdDisable(cmd *cobra.Command, args []string) error {
 	if err := requireSystemNetd("disabling"); err != nil {
 		return err
 	}
+	var before netd.State
+	if st := readNetd(); st.State != nil {
+		before = *st.State
+	}
 	if err := disableNetd(); err != nil {
 		if errors.Is(err, netd.ErrNotEnabled) {
 			fmt.Fprintln(cmd.OutOrStdout(), "beacon-netd is not enabled.")
 			return nil
 		}
 		return err
+	}
+	if before.Managed {
+		fmt.Fprintf(cmd.OutOrStdout(), "beacon-netd is stopped and removed, with the MDM kit staged on this Mac. Remove %s from this Mac in your MDM, and stop its script from running here again.\n", netd.KitProfileFile)
+		return nil
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "beacon-netd is stopped and removed, with its certificate authority, and the proxy settings it changed are put back.")
 	return nil
@@ -389,6 +552,17 @@ func runNetdStatus(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(out, "  CA:       %s, SHA-1 %s, valid until %s\n", trustedWord(status.CATrusted), status.State.CA.SHA1,
 		status.State.CA.NotAfter.Format("2006-01-02"))
+	if status.State.Managed {
+		fmt.Fprintln(out, "  Managed:  from an MDM kit; the MDM's profile trusts the CA and sets the proxy")
+		state := "uses beacon-netd"
+		if !status.ProxyInEffect {
+			state = "does not use beacon-netd; install " + netd.KitProfileFile + " through your MDM"
+		}
+		fmt.Fprintf(out, "  Proxy:    %s\n", state)
+		if status.KitSwitchFailure != "" {
+			fmt.Fprintf(out, "  New kit:  %s\n", status.KitSwitchFailure)
+		}
+	}
 	for _, s := range status.Services {
 		state := "uses beacon-netd"
 		if !s.Proxy {
@@ -431,6 +605,12 @@ func netdStatusLine(status netd.Status) string {
 	if !status.CATrusted {
 		problems = append(problems, "its CA is not trusted")
 	}
+	if status.State != nil && status.State.Managed && !status.ProxyInEffect {
+		problems = append(problems, "this Mac's proxy does not use it")
+	}
+	if status.KitSwitchFailure != "" {
+		problems = append(problems, "it has not switched to the new MDM kit")
+	}
 	for _, s := range status.Services {
 		if !s.Proxy {
 			problems = append(problems, s.Name+" no longer uses it")
@@ -454,6 +634,18 @@ func runNetdReconcile(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), msg)
 	}
 	return nil
+}
+
+// applyStagedKit is the seam for the kit job's run.
+var applyStagedKit = netd.ApplyStagedKit
+
+func runNetdApplyKit(cmd *cobra.Command, args []string) error {
+	if err := requireSystemNetd("updating"); err != nil {
+		return err
+	}
+	// It reports to the job's log itself: once the kit is applied, removing the job ends this run.
+	_, err := applyStagedKit(loadOrDefaultConfig().LogPath, cmd.OutOrStdout())
+	return err
 }
 
 // reportNetd prints the install or repair reconcile outcome when beacon-netd is enabled.

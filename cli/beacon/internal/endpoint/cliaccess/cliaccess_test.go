@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -230,6 +231,27 @@ func TestIsHelperFollowsTheFileNotThePath(t *testing.T) {
 	}
 }
 
+// A helper this account cannot look at is reported as such, not as missing: run by an ordinary
+// account behind a directory it cannot enter, Inspect says it could not see.
+func TestInspectDoesNotCallWhatItCannotSeeMissing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root sees through every directory")
+	}
+	p := testPaths(t)
+	if _, err := Restrict(p); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(filepath.Dir(p.Helper))
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	st := Inspect(p, true)
+	if st.HelperPresent || len(st.Unreadable) != 1 || !strings.Contains(st.Unreadable[0], p.Helper) {
+		t.Fatalf("status = %+v; want the helper named as unreadable", st)
+	}
+}
+
 func TestInspect(t *testing.T) {
 	p := testPaths(t)
 	if st := Inspect(p, true); !st.ProgramPresent || !st.ProgramOpen || st.HelperPresent || st.ProgramMode != "0755" {
@@ -239,8 +261,25 @@ func TestInspect(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := Inspect(p, true)
-	if st.ProgramOpen || !st.HelperPresent || st.HelperCurrent == nil || !*st.HelperCurrent {
+	if st.ProgramOpen || !st.HelperPresent || !st.HelperUsable || st.HelperMode != "0711" || st.HelperCurrent == nil || !*st.HelperCurrent {
 		t.Fatalf("after Restrict: %+v", st)
+	}
+	// A recursive chmod that takes every account's access away leaves the helper there but unusable,
+	// and a repair (Restrict) opens it and its directory again.
+	if err := os.Chmod(p.Helper, 0o710); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(p.Helper), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if st := Inspect(p, false); !st.HelperPresent || st.HelperUsable {
+		t.Fatalf("closed helper: %+v, want present but not usable", st)
+	}
+	if _, err := Restrict(p); err != nil {
+		t.Fatal(err)
+	}
+	if mode(t, p.Helper) != 0o711 || mode(t, filepath.Dir(p.Helper)) != 0o755 || !Inspect(p, false).HelperUsable {
+		t.Fatalf("after repair: helper %o, directory %o", mode(t, p.Helper), mode(t, filepath.Dir(p.Helper)))
 	}
 	writeProgram(t, p.Program, "beacon v2")
 	if st := Inspect(p, true); st.HelperCurrent == nil || *st.HelperCurrent {

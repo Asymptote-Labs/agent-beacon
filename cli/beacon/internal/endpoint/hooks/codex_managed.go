@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
@@ -173,17 +174,12 @@ func activeCodexManagedHooks() (CodexStatus, bool) {
 		return CodexStatus{}, false
 	}
 	binary, logPath := "", ""
-	for subcommand, event := range hookcmd.CodexEvents {
+	for _, commands := range beaconCodexHookCommands(settings) {
 		found := false
-		for _, group := range settings.hooks[event] {
-			for _, hook := range group.Hooks {
-				if !hookcmd.Runs(hook.Command, "codex", subcommand) {
-					continue
-				}
-				program := hookcmd.Executable(hook.Command)
-				if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() {
-					found, binary, logPath = true, program, hookcmd.FlagValue(hook.Command, "--log")
-				}
+		for _, command := range commands {
+			program := hookcmd.Executable(command)
+			if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() {
+				found, binary, logPath = true, program, hookcmd.FlagValue(command, "--log")
 			}
 		}
 		if !found {
@@ -198,6 +194,50 @@ func activeCodexManagedHooks() (CodexStatus, bool) {
 		LogPath:    logPath,
 		Message:    "Codex CLI managed hooks are installed for every account",
 	}, true
+}
+
+// beaconCodexHookCommands are the commands of Beacon's entries in a Codex hooks file, by Beacon Codex
+// subcommand; a subcommand with no entry has an empty list.
+func beaconCodexHookCommands(settings settingsHooksFile) map[string][]string {
+	commands := map[string][]string{}
+	for subcommand, event := range hookcmd.CodexEvents {
+		commands[subcommand] = nil
+		for _, group := range settings.hooks[event] {
+			for _, hook := range group.Hooks {
+				if hookcmd.Runs(hook.Command, "codex", subcommand) {
+					commands[subcommand] = append(commands[subcommand], hook.Command)
+				}
+			}
+		}
+	}
+	return commands
+}
+
+// CodexManagedHookBinaries names the hooks binaries Beacon's entries in Codex's system hooks file
+// run, whether or not this account can see them, which is what doctor needs to check every account
+// can reach them (CodexManagedHookStatus counts only a binary it can stat). hooksPath is "" where
+// Codex has no system hooks file on this platform; err says the file could not be read, which is not
+// its absence (an absent file names none).
+func CodexManagedHookBinaries() (hooksPath string, binaries []string, err error) {
+	hooksPath = codexManagedHooksPath()
+	if hooksPath == "" {
+		return "", nil, nil
+	}
+	settings, err := readSettingsHooks(hooksPath)
+	if err != nil {
+		return hooksPath, nil, err
+	}
+	seen := map[string]bool{}
+	for _, commands := range beaconCodexHookCommands(settings) {
+		for _, command := range commands {
+			if program := hookcmd.Executable(command); program != "" && !seen[program] {
+				seen[program] = true
+				binaries = append(binaries, program)
+			}
+		}
+	}
+	sort.Strings(binaries)
+	return hooksPath, binaries, nil
 }
 
 // writeManagedHookBinary writes the hooks binary the managed hooks run into the system base

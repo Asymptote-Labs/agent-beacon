@@ -321,6 +321,14 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 			if !found {
 				latest = memory
 			}
+			// A retired lesson is already out of use: superseding it would replace the retirement and
+			// its reason with a replacement link.
+			if latest.RetiredAt != "" {
+				if latest.RetiredReason != "" {
+					return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("memory %s was retired: %s; it cannot be superseded", latest.ID, latest.RetiredReason)
+				}
+				return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("memory %s was retired; it cannot be superseded", latest.ID)
+			}
 			current, hasMemory = latest, true
 			lineageID, _ := asymptoteobserve.LearningMemoryLineage(memory)
 			if replacementLineage, _ := asymptoteobserve.LearningMemoryLineage(replacement); replacementLineage == lineageID {
@@ -384,7 +392,10 @@ func RetireMemory(store *Store, id, reason string) (asymptoteobserve.LearningMem
 	if memory.RetiredAt == "" {
 		memory.RetiredAt = now
 	}
-	memory.RetiredReason = strings.TrimSpace(reason)
+	// A repeat retire without a reason keeps the one already recorded.
+	if reason = strings.TrimSpace(reason); reason != "" {
+		memory.RetiredReason = reason
+	}
 	memory.UpdatedAt = now
 	if err := putMemory(tx, memory); err != nil {
 		return asymptoteobserve.LearningMemoryV1{}, err

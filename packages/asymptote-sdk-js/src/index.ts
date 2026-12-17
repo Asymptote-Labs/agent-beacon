@@ -530,7 +530,8 @@ function patchOpenLLMetryModules(modules: InstrumentModules): void {
 
 function manuallyInstrumentModules(instrumentations: Instrumentation[], modules: InstrumentModules): void {
   const openAIModule = modules.OpenAI ?? modules.openAI ?? modules.openai;
-  const anthropicModule = anthropicModuleShape(modules.Anthropic ?? modules.anthropic);
+  const anthropic = instrumentations.find(i => i.instrumentationName.toLowerCase().includes("anthropic"));
+  const anthropicModule = anthropic ? anthropicModuleShape(modules.Anthropic ?? modules.anthropic) : undefined;
   for (const instrumentation of instrumentations) {
     const maybeManual = instrumentation as Instrumentation & {
       manuallyInstrument?: (moduleValue: unknown) => void;
@@ -539,7 +540,7 @@ function manuallyInstrumentModules(instrumentations: Instrumentation[], modules:
     if (openAIModule && instrumentationName.includes("openai")) {
       maybeManual.manuallyInstrument?.(openAIModule);
     }
-    if (anthropicModule && instrumentationName.includes("anthropic")) {
+    if (anthropicModule && instrumentation === anthropic) {
       maybeManual.manuallyInstrument?.(anthropicModule);
     }
   }

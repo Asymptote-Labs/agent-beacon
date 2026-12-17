@@ -271,7 +271,7 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 		}
 		for _, target := range chosen.OTLP {
 			switch target {
-			case "claude", "codex", "gemini", "vscode":
+			case "claude", "codex", "gemini", "vscode", "copilot":
 				native = append(native, target)
 			}
 		}

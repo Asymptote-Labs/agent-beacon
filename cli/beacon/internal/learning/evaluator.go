@@ -136,10 +136,17 @@ type jevResponse struct {
 	Answers map[string]jevAnswer                        `json:"answers"`
 	Usage   *asymptoteobserve.LearningEvaluationUsageV1 `json:"usage,omitempty"`
 	// Compatibility with tests or local shims that still return the earlier internal shape.
-	Questions       []asymptoteobserve.LearningEvaluationQuestionV1 `json:"questions,omitempty"`
-	Results         []asymptoteobserve.LearningEvaluationQuestionV1 `json:"results,omitempty"`
-	Score           *float64                                        `json:"score,omitempty"`
-	CostEstimateUSD *float64                                        `json:"cost_estimate_usd,omitempty"`
+	Questions       []jevQuestionResult `json:"questions,omitempty"`
+	Results         []jevQuestionResult `json:"results,omitempty"`
+	Score           *float64            `json:"score,omitempty"`
+	CostEstimateUSD *float64            `json:"cost_estimate_usd,omitempty"`
+}
+
+// jevQuestionResult is one answer as the evaluator sent it. Its Probability hides the embedded one
+// and is nil when the reply gave no value, which a stored question could only show as 0.
+type jevQuestionResult struct {
+	asymptoteobserve.LearningEvaluationQuestionV1
+	Probability *float64 `json:"probability"`
 }
 
 type jevQuestion struct {
@@ -189,13 +196,8 @@ func Evaluate(ctx context.Context, opts EvaluatorOptions, input EvaluationInput)
 	if len(questions) == 0 {
 		questions = resp.Results
 	}
-	if len(questions) == 0 {
+	if len(questions) == 0 && len(resp.Answers) == 0 {
 		return fail(fmt.Errorf("%s response did not include answers, questions, or results", providerLabel(opts)))
-	}
-	evaluation.Questions = normalizeQuestionResults(questions)
-	evaluation.Score = evaluationScore(evaluation.Questions)
-	if resp.Score != nil {
-		evaluation.Score = *resp.Score
 	}
 	if resp.Model != "" {
 		evaluation.EvaluatorModel = resp.Model
@@ -210,6 +212,19 @@ func Evaluate(ctx context.Context, opts EvaluatorOptions, input EvaluationInput)
 		evaluation.CostEstimateUSD = *resp.CostEstimateUSD
 	} else if evaluation.CostEstimateUSD == 0 {
 		evaluation.CostEstimateUSD = costPerTrace(opts)
+	}
+	// Checked once the model and usage are recorded: a reply that cannot be scored was still paid for.
+	answered, err := rubricAnswers(questions)
+	if err != nil {
+		return fail(fmt.Errorf("%s response %w", providerLabel(opts), err))
+	}
+	if resp.Score != nil && !isProbability(*resp.Score) {
+		return fail(fmt.Errorf("%s response gave an overall score of %v, not a number from 0 to 1", providerLabel(opts), *resp.Score))
+	}
+	evaluation.Questions = normalizeQuestionResults(answered)
+	evaluation.Score = evaluationScore(evaluation.Questions)
+	if resp.Score != nil {
+		evaluation.Score = *resp.Score
 	}
 	evaluation.Status = asymptoteobserve.LearningEvaluationStatusCompleted
 	evaluation.ID = EvaluationID(evaluation)
@@ -362,6 +377,40 @@ func callEvaluator(ctx context.Context, opts EvaluatorOptions, projection Projec
 	return parsed, nil
 }
 
+// rubricAnswers returns the reply's answer to each rubric question, or an error naming the first
+// question without exactly one usable answer. Nothing is filled in or rescaled: a skipped question
+// is not a 0, and 90 may mean 90% or be a mistake. Answers to other questions are ignored.
+func rubricAnswers(results []jevQuestionResult) ([]asymptoteobserve.LearningEvaluationQuestionV1, error) {
+	byID := map[string][]jevQuestionResult{}
+	for _, result := range results {
+		byID[result.ID] = append(byID[result.ID], result)
+	}
+	out := make([]asymptoteobserve.LearningEvaluationQuestionV1, 0, len(RubricQuestions))
+	for _, question := range RubricQuestions {
+		answers := byID[question.ID]
+		if len(answers) > 1 {
+			return nil, fmt.Errorf("answered %s more than once", question.ID)
+		}
+		if len(answers) == 0 || answers[0].Probability == nil {
+			return nil, fmt.Errorf("did not answer %s", question.ID)
+		}
+		probability := *answers[0].Probability
+		if !isProbability(probability) {
+			return nil, fmt.Errorf("answered %s with %v, not a probability from 0 to 1", question.ID, probability)
+		}
+		answer := answers[0].LearningEvaluationQuestionV1
+		answer.Probability = probability
+		out = append(out, answer)
+	}
+	return out, nil
+}
+
+// isProbability is false for NaN, which compares false with every number.
+func isProbability(value float64) bool {
+	return value >= 0 && value <= 1
+}
+
+// normalizeQuestionResults puts checked answers in rubric order with their prompts and clean reasons.
 func normalizeQuestionResults(results []asymptoteobserve.LearningEvaluationQuestionV1) []asymptoteobserve.LearningEvaluationQuestionV1 {
 	byID := map[string]asymptoteobserve.LearningEvaluationQuestionV1{}
 	for _, result := range results {
@@ -369,18 +418,12 @@ func normalizeQuestionResults(results []asymptoteobserve.LearningEvaluationQuest
 	}
 	out := make([]asymptoteobserve.LearningEvaluationQuestionV1, 0, len(RubricQuestions))
 	for _, question := range RubricQuestions {
-		result := byID[question.ID]
-		if result.ID == "" {
-			result.ID = question.ID
+		result, ok := byID[question.ID]
+		if !ok {
+			continue
 		}
 		if result.Prompt == "" {
 			result.Prompt = question.Prompt
-		}
-		if result.Probability < 0 {
-			result.Probability = 0
-		}
-		if result.Probability > 1 {
-			result.Probability = 1
 		}
 		// Compatibility responses can still use the older questions/results
 		// shapes, whose schema includes reason. Keep real values while dropping
@@ -406,30 +449,32 @@ func jevQuestions() map[string]jevQuestion {
 	return out
 }
 
-func questionsFromJevAnswers(answers map[string]jevAnswer) []asymptoteobserve.LearningEvaluationQuestionV1 {
+func questionsFromJevAnswers(answers map[string]jevAnswer) []jevQuestionResult {
 	if len(answers) == 0 {
 		return nil
 	}
-	out := make([]asymptoteobserve.LearningEvaluationQuestionV1, 0, len(RubricQuestions))
+	out := make([]jevQuestionResult, 0, len(RubricQuestions))
 	for _, question := range RubricQuestions {
 		answer, ok := answers[question.ID]
 		if !ok {
 			continue
 		}
-		probability := 0.0
+		var probability *float64
 		switch {
 		case answer.Noul != nil:
-			probability = *answer.Noul
+			probability = answer.Noul
 		case answer.Probability != nil:
-			probability = *answer.Probability
+			probability = answer.Probability
 		case answer.Score != nil:
-			probability = *answer.Score
+			probability = answer.Score
 		}
-		out = append(out, asymptoteobserve.LearningEvaluationQuestionV1{
-			ID:          question.ID,
-			Prompt:      question.Prompt,
+		out = append(out, jevQuestionResult{
+			LearningEvaluationQuestionV1: asymptoteobserve.LearningEvaluationQuestionV1{
+				ID:         question.ID,
+				Prompt:     question.Prompt,
+				Confidence: answer.Confidence,
+			},
 			Probability: probability,
-			Confidence:  answer.Confidence,
 		})
 	}
 	return out

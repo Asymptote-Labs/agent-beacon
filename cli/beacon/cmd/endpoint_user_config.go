@@ -252,7 +252,13 @@ func resolveUserConfigTargets(values []string) (userConfigTargets, error) {
 		}
 		if endpointOK && endpointTarget.Kind == endpointTargetOTLP {
 			switch endpointTarget.Name {
-			case "claude", "codex", "gemini", "vscode":
+			case "claude", "codex", "gemini", "vscode", "copilot":
+				// On Windows the OS-level skip applies to every account; on Unix each
+				// account's SHELL, ZDOTDIR, and profile permissions are evaluated inside
+				// that account's own applyNativeRuntimeConfig run.
+				if endpointTarget.Name == "copilot" && runtime.GOOS == "windows" {
+					break
+				}
 				if !seenNative[endpointTarget.Name] {
 					targets.native = append(targets.native, endpointTarget.Name)
 					seenNative[endpointTarget.Name] = true
@@ -362,6 +368,28 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
 		case "gemini":
 			path, err = harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
+		case "copilot":
+			// Evaluate shell/profile support in the target user's own environment so a
+			// root-run repair skips fish/tcsh/nu or read-only profiles per user instead
+			// of checking root's SHELL/HOME or failing the repair.
+			if harness.CopilotOTelAutoSkipReason() != "" {
+				continue
+			}
+			res, err := harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: true})
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if res.SettingsPath != "" {
+				if err := collapseUserConfigBackups(res.SettingsPath); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				result.Paths = append(result.Paths, res.SettingsPath)
+			}
+			result.Paths = append(result.Paths, res.ProfilePaths...)
+			result.Targets = append(result.Targets, target)
+			continue
 		case "vscode":
 			path, err = harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint, PreserveCaptureContent: true})
 		default:

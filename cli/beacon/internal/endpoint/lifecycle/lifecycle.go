@@ -632,13 +632,14 @@ type RuntimeLogSource struct {
 }
 
 type Manifest struct {
-	CreatedAt      string   `json:"created_at"`
-	UserMode       bool     `json:"user_mode"`
-	Files          []string `json:"files"`
-	Backups        []string `json:"backups,omitempty"`
-	HarnessConfigs []string `json:"harness_configs,omitempty"`
-	ServiceLabel   string   `json:"service_label"`
-	LogPath        string   `json:"log_path"`
+	CreatedAt       string   `json:"created_at"`
+	UserMode        bool     `json:"user_mode"`
+	Files           []string `json:"files"`
+	Backups         []string `json:"backups,omitempty"`
+	HarnessConfigs  []string `json:"harness_configs,omitempty"`
+	CopilotProfiles []string `json:"copilot_profiles,omitempty"`
+	ServiceLabel    string   `json:"service_label"`
+	LogPath         string   `json:"log_path"`
 	// LingerEnabled and LingerDetail record whether a systemd --user unit was made to survive
 	// logout. Recorded rather than silently attempted, so status and doctor can report the gap
 	// instead of the user discovering it after their next logout. Absent on other backends.
@@ -742,6 +743,7 @@ func (r *installRollback) Rollback(manifest Manifest) {
 	}
 
 	restoreBackups(manifest.Backups)
+	harness.RemoveCopilotCLIProfiles(manifest.CopilotProfiles)
 	for i := len(r.files) - 1; i >= 0; i-- {
 		path := r.files[i]
 		restoreFile(path, r.snapshots[path])
@@ -953,8 +955,15 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		sessionSyncResult.Skipped = "scheduled session sync job: " + sessionSyncErr.Error()
 	}
 
-	harnessPaths, err := configureHarnesses(cfg)
-	manifest.HarnessConfigs = harnessPaths
+	harnessPaths, copilotProfiles, err := configureHarnesses(cfg)
+	allHarnessConfigs := make([]string, 0, len(harnessPaths)+len(copilotProfiles))
+	allHarnessConfigs = append(allHarnessConfigs, harnessPaths...)
+	allHarnessConfigs = append(allHarnessConfigs, copilotProfiles...)
+	manifest.HarnessConfigs = allHarnessConfigs
+	manifest.CopilotProfiles = copilotProfiles
+	// Only JSON/TOML harness configs (including Copilot settings.json) use full-file backups.
+	// Shell profiles stay out of manifest.Backups so uninstall/rollback deletes only Beacon's
+	// managed block without wiping edits the user made later.
 	manifest.Backups = discoverBackups(harnessPaths)
 	if err != nil {
 		tx.Rollback(manifest)
@@ -1144,7 +1153,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		PlistPath:              plistPath,
 		LogPath:                cfg.LogPath,
 		ManifestPath:           manifestPath,
-		HarnessConfigPaths:     harnessPaths,
+		HarnessConfigPaths:     allHarnessConfigs,
 		LingerApplicable:       lingerOutcome.Applicable,
 		LingerEnabled:          lingerOutcome.Enabled,
 		LingerDetail:           lingerOutcome.Detail,
@@ -1272,6 +1281,7 @@ func Uninstall(opts UninstallOptions) error {
 	manifest, _ := ReadManifest(cfg.UserMode)
 	if !opts.KeepConfig {
 		restoreBackups(manifest.Backups)
+		harness.RemoveCopilotCLIProfiles(manifest.CopilotProfiles)
 	}
 	// Repair (KeepManagedIngest) keeps config.json so the reinstall carries over what connect,
 	// disconnect and the operator own in it (managed_ingest, inventory, auto_update); without it
@@ -2006,71 +2016,79 @@ func existingCollectorReady(cfg endpointconfig.Config) bool {
 	return endpointcollector.CheckStatus(existing).HealthReady
 }
 
-func configureHarnesses(cfg endpointconfig.Config) ([]string, error) {
+func configureHarnesses(cfg endpointconfig.Config) ([]string, []string, error) {
 	grpcEndpoint := fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.GRPCPort)
 	httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.HTTPPort)
 	var paths []string
+	var copilotProfiles []string
 	for _, name := range cfg.Harnesses {
 		switch name {
 		case "claude", "claude_code":
 			path, err := harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, CaptureModelContext: cfg.ClaudeCaptureModelContext})
 			if err != nil {
-				return paths, err
+				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
 		case "codex", "codex_cli":
 			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode})
 			if err != nil {
-				return paths, err
+				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
 		case "gemini", "gemini_cli":
 			path, err := harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode})
 			if err != nil {
-				return paths, err
+				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
 		case "vscode", "vs_code", "vscode_copilot":
 			path, err := harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: httpEndpoint, PreserveCaptureContent: true})
 			if err != nil {
-				return paths, err
+				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
 		case "opencode":
-			return paths, fmt.Errorf("opencode telemetry is installed with `beacon endpoint hooks install --harness opencode`, not endpoint install")
+			return paths, copilotProfiles, fmt.Errorf("opencode telemetry is installed with `beacon endpoint hooks install --harness opencode`, not endpoint install")
 		case "kilo", "kilo_code", "kilo-code", "kilocode":
-			return paths, fmt.Errorf("Kilo Code telemetry is installed with `beacon endpoint hooks install --harness kilo`, not endpoint install")
+			return paths, copilotProfiles, fmt.Errorf("Kilo Code telemetry is installed with `beacon endpoint hooks install --harness kilo`, not endpoint install")
 		case "cline":
-			return paths, fmt.Errorf("Cline telemetry is installed with `beacon endpoint hooks install --harness cline`, not endpoint install")
+			return paths, copilotProfiles, fmt.Errorf("Cline telemetry is installed with `beacon endpoint hooks install --harness cline`, not endpoint install")
 		case "pi", "pi_cli":
-			return paths, fmt.Errorf("Pi telemetry is installed with `beacon endpoint hooks install --harness pi`, not endpoint install")
+			return paths, copilotProfiles, fmt.Errorf("Pi telemetry is installed with `beacon endpoint hooks install --harness pi`, not endpoint install")
 		case "omp", "oh_my_pi", "oh-my-pi":
-			return paths, fmt.Errorf("Oh My Pi telemetry is installed with `beacon endpoint hooks install --harness omp`, not endpoint install")
+			return paths, copilotProfiles, fmt.Errorf("Oh My Pi telemetry is installed with `beacon endpoint hooks install --harness omp`, not endpoint install")
 		case "prime", "prime_agent", "prime-agent":
-			return paths, fmt.Errorf("Prime Agent telemetry is installed with `beacon endpoint hooks install --harness prime`, not endpoint install")
+			return paths, copilotProfiles, fmt.Errorf("Prime Agent telemetry is installed with `beacon endpoint hooks install --harness prime`, not endpoint install")
 		// OpenClaw has an OTLP surface, and it is still not one `endpoint install` can configure:
 		// it lives in OpenClaw's own config behind its diagnostics-otel plugin, so Beacon prints
 		// the settings rather than writing them. The agent-activity path is the managed plugin.
 		// Both commands are named, because an operator who reached for --harness openclaw wants
 		// one of them and cannot tell from here which.
 		case "openclaw", "openclaw_gateway", "openclaw-gateway":
-			return paths, fmt.Errorf("OpenClaw agent telemetry is installed with `beacon endpoint hooks install --harness openclaw`, and its gateway OTLP export is set up with `beacon endpoint integrations openclaw print-config`, not endpoint install")
+			return paths, copilotProfiles, fmt.Errorf("OpenClaw agent telemetry is installed with `beacon endpoint hooks install --harness openclaw`, and its gateway OTLP export is set up with `beacon endpoint integrations openclaw print-config`, not endpoint install")
 		// Qwen Code has no OpenTelemetry export to point at the local collector, so `endpoint
 		// install --harness qwen` has nothing to configure. Saying so beats the generic
 		// "unsupported harness", which reads as "Beacon does not support Qwen Code" when the
 		// support exists behind a different command.
 		case "qwen", "qwen_code":
-			return paths, fmt.Errorf("Qwen Code telemetry is installed with `beacon endpoint hooks install --harness qwen`, not endpoint install")
+			return paths, copilotProfiles, fmt.Errorf("Qwen Code telemetry is installed with `beacon endpoint hooks install --harness qwen`, not endpoint install")
 		case "copilot", "copilot_cli", "github_copilot":
-			return paths, fmt.Errorf("Copilot CLI telemetry is MDM-managed; set COPILOT_OTEL_ENABLED=true and OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:%d in the Copilot CLI launch environment instead of using --harness %s", cfg.Collector.HTTPPort, name)
+			res, err := harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: cfg.UserMode})
+			if res.SettingsPath != "" {
+				paths = append(paths, res.SettingsPath)
+			}
+			copilotProfiles = append(copilotProfiles, res.ProfilePaths...)
+			if err != nil {
+				return paths, copilotProfiles, err
+			}
 		case "factory", "droid":
-			return paths, fmt.Errorf("Factory Droid telemetry is MDM-managed; set OTEL_TELEMETRY_ENDPOINT=http://127.0.0.1:%d in the Droid launch environment instead of using --harness %s", cfg.Collector.HTTPPort, name)
+			return paths, copilotProfiles, fmt.Errorf("Factory Droid telemetry is MDM-managed; set OTEL_TELEMETRY_ENDPOINT=http://127.0.0.1:%d in the Droid launch environment instead of using --harness %s", cfg.Collector.HTTPPort, name)
 		case "":
 		default:
-			return paths, fmt.Errorf("unsupported harness %q", name)
+			return paths, copilotProfiles, fmt.Errorf("unsupported harness %q", name)
 		}
 	}
-	return paths, nil
+	return paths, copilotProfiles, nil
 }
 
 func discoverBackups(paths []string) []string {
@@ -2133,6 +2151,7 @@ func manifestPath(userMode bool) string {
 
 func rollback(manifest Manifest) {
 	restoreBackups(manifest.Backups)
+	harness.RemoveCopilotCLIProfiles(manifest.CopilotProfiles)
 	for i := len(manifest.Files) - 1; i >= 0; i-- {
 		_ = os.Remove(manifest.Files[i])
 	}
