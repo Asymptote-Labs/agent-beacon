@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -562,7 +563,7 @@ func TestMemorySkillsPreviewAndInstallCommands(t *testing.T) {
 		t.Fatalf("list output = %q, want %q", list.String(), want)
 	}
 
-	// Editing the memory after the install makes the skill stale, and the fix names the candidate.
+	// Editing the memory after the install makes the skill stale, and the fix names sync.
 	memory.Body = "Rerun once, then check the network before changing code."
 	if err := store.PutMemory(memory); err != nil {
 		t.Fatal(err)
@@ -572,9 +573,9 @@ func TestMemorySkillsPreviewAndInstallCommands(t *testing.T) {
 		t.Fatalf("runMemorySkillsList returned error: %v", err)
 	}
 	// The fix names the project and the store the list read, so it rewrites the listed file.
-	reinstall := shellCommand("beacon", "memory", "skills", "install", candidate.ID, "--project", project, "--log-path", logPath, "--force")
-	if !strings.HasPrefix(list.String(), "stale\t"+memory.ID) || !strings.Contains(list.String(), "  reinstall: "+reinstall+"\n") {
-		t.Fatalf("stale list output = %q, want reinstall %q", list.String(), reinstall)
+	syncCommand := shellCommand("beacon", "memory", "skills", "sync", "--project", project, "--log-path", logPath)
+	if !strings.HasPrefix(list.String(), "stale\t"+memory.ID) || !strings.Contains(list.String(), "  run: "+syncCommand+"\n") {
+		t.Fatalf("stale list output = %q, want sync %q", list.String(), syncCommand)
 	}
 
 	memoryOpts.jsonOutput = true
@@ -624,9 +625,8 @@ func TestMemorySkillsListReadsAnExplicitProjectAsGiven(t *testing.T) {
 	}
 }
 
-// A superseded skill's hint installs the memory that replaced it and names the old directory,
-// and following it leaves only the replacement, current.
-func TestMemorySkillsListSupersededHintInstallsTheReplacement(t *testing.T) {
+// A superseded skill's hint uses sync, and following it leaves only the replacement, current.
+func TestMemorySkillsListSupersededHintSyncsTheReplacement(t *testing.T) {
 	logPath, project := writeMemoryCommandFixture(t)
 	resetMemoryOpts(t)
 	memoryOpts.userMode = true
@@ -665,19 +665,14 @@ func TestMemorySkillsListSupersededHintInstallsTheReplacement(t *testing.T) {
 	if err := runMemorySkillsList(cmd, nil); err != nil {
 		t.Fatalf("runMemorySkillsList returned error: %v", err)
 	}
-	oldDir := filepath.Join(".agents", "skills", "beacon-debugging-pattern-retry-package-smoke")
-	install := shellCommand("beacon", "memory", "skills", "install", replacementCandidate.ID, "--project", project, "--log-path", logPath, "--force")
-	if want := "  superseded by " + replacementMemory.ID + "; run: " + install + ", then remove " + oldDir + "\n"; !strings.Contains(list.String(), want) {
-		t.Fatalf("list output = %q, want the line %q", list.String(), want)
+	syncCommand := shellCommand("beacon", "memory", "skills", "sync", "--project", project, "--log-path", logPath)
+	if !strings.Contains(list.String(), "  superseded by "+replacementMemory.ID+"\n") || !strings.Contains(list.String(), "  run: "+syncCommand+"\n") {
+		t.Fatalf("list output = %q, want sync hint %q", list.String(), syncCommand)
 	}
 
-	memoryOpts.force = true
 	memoryOpts.yes = true
-	if err := runMemorySkillsInstall(cmd, []string{replacementCandidate.ID}); err != nil {
-		t.Fatalf("installing the replacement: %v", err)
-	}
-	if err := os.RemoveAll(filepath.Join(project, oldDir)); err != nil {
-		t.Fatal(err)
+	if err := runMemorySkillsSync(cmd, nil); err != nil {
+		t.Fatalf("syncing the replacement: %v", err)
 	}
 	list.Reset()
 	if err := runMemorySkillsList(cmd, nil); err != nil {
@@ -734,14 +729,14 @@ func TestMemorySkillsListSaysToRemoveARetiredSkill(t *testing.T) {
 	}
 }
 
-func TestMemorySkillsReinstallCommandNamesTheStore(t *testing.T) {
+func TestMemorySkillsSyncCommandNamesTheStore(t *testing.T) {
 	resetMemoryOpts(t)
 	memoryOpts.userMode = true
-	if got, want := memorySkillsReinstallCommand("candidate-1", "/repo/my app"), "beacon memory skills install candidate-1 --project '/repo/my app' --force"; got != want {
+	if got, want := memorySkillsSyncCommand("/repo/my app"), "beacon memory skills sync --project '/repo/my app'"; got != want {
 		t.Fatalf("user store: %q, want %q", got, want)
 	}
 	memoryOpts.systemMode = true
-	if got, want := memorySkillsReinstallCommand("candidate-1", "/repo"), "beacon memory skills install candidate-1 --project /repo --system --force"; got != want {
+	if got, want := memorySkillsSyncCommand("/repo"), "beacon memory skills sync --project /repo --system"; got != want {
 		t.Fatalf("--system: %q, want %q", got, want)
 	}
 }
@@ -768,6 +763,343 @@ func TestMemorySkillsListWithNoSkills(t *testing.T) {
 	}
 	if strings.TrimSpace(out.String()) != "[]" {
 		t.Fatalf("--json output = %q, want []", out.String())
+	}
+}
+
+func TestMemorySkillsSyncTextJSONAndFlags(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	candidate, memory := testApprovedCommandMemory()
+	store := memoryStore()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.SetOut(io.Discard)
+	memoryOpts.yes = true
+	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
+		t.Fatal(err)
+	}
+	memory.Body = "Rerun once, then inspect the network."
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+
+	if memorySkillsSyncCmd.Use != "sync" || memorySkillsSyncCmd.Flags().Lookup("dry-run") == nil || memorySkillsSyncCmd.Flags().Lookup("keep") == nil || memorySkillsSyncCmd.Flags().Lookup("json") == nil || memorySkillsSyncCmd.Flags().Lookup("yes") == nil {
+		t.Fatalf("sync command or flags missing: %#v", memorySkillsSyncCmd)
+	}
+	memoryOpts.dryRun = true
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := runMemorySkillsSync(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsSync text: %v", err)
+	}
+	if !strings.Contains(out.String(), "would_rewrite\t"+memory.ID+"\t") {
+		t.Fatalf("text output = %q", out.String())
+	}
+
+	memoryOpts.dryRun = false
+	memoryOpts.jsonOutput = true
+	out.Reset()
+	if err := runMemorySkillsSync(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsSync --json: %v", err)
+	}
+	var result learning.SkillSyncResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatalf("json output %q: %v", out.String(), err)
+	}
+	if len(result.Skills) != 1 || result.Skills[0].Action != learning.SkillSyncActionRewrite || result.DryRun {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestMemorySkillsProjectHelpNamesCurrentRepositoryResolution(t *testing.T) {
+	for _, command := range []*cobra.Command{memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd, memorySkillsSyncCmd} {
+		flag := command.Flags().Lookup("project")
+		if flag == nil {
+			t.Errorf("%s has no --project flag", command.CommandPath())
+			continue
+		}
+		if !strings.Contains(flag.Usage, "current repository") || strings.Contains(flag.Usage, "trace's repository") {
+			t.Errorf("%s --project help = %q", command.CommandPath(), flag.Usage)
+		}
+	}
+}
+
+func TestMemorySkillsSyncJSONReportsFilesystemErrors(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("read-only file permissions are not enforced")
+	}
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jsonOutput = true
+	candidate, memory := testApprovedCommandMemory()
+	store := memoryStore()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.SetOut(io.Discard)
+	memoryOpts.yes = true
+	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
+		t.Fatal(err)
+	}
+	skillPath := filepath.Join(project, ".agents", "skills", "beacon-debugging-pattern-retry-package-smoke", "SKILL.md")
+	memory.Body = "changed"
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(skillPath, 0444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(skillPath, 0644) })
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := runMemorySkillsSync(cmd, nil); err == nil {
+		t.Fatal("runMemorySkillsSync should return a filesystem error")
+	}
+	var result learning.SkillSyncResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatalf("json output %q: %v", out.String(), err)
+	}
+	if len(result.Skills) != 1 || result.Skills[0].Action != learning.SkillSyncActionRewrite || result.Skills[0].Error == "" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestMemorySkillsSyncKeepReportsReplacementInTextAndJSON(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.keep = true
+	oldCandidate, oldMemory := testApprovedCommandMemory()
+	replacementCandidate, replacementMemory := testApprovedCommandMemory()
+	replacementCandidate.ID = "candidate-replacement"
+	replacementCandidate.MemoryID = "memory-replacement"
+	replacementCandidate.Title = "Debugging pattern: Inspect package smoke"
+	replacementMemory.ID = replacementCandidate.MemoryID
+	replacementMemory.CandidateID = replacementCandidate.ID
+	replacementMemory.Title = replacementCandidate.Title
+	store := memoryStore()
+	for _, candidate := range []asymptoteobserve.LearningCandidateV1{oldCandidate, replacementCandidate} {
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{oldMemory, replacementMemory} {
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installed, err := learning.InstallSkill(project, oldCandidate, oldMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := learning.SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "newer lesson"); err != nil {
+		t.Fatal(err)
+	}
+	wantReplacementPath := filepath.Join(project, ".agents", "skills", learning.SkillSlug(replacementMemory), "SKILL.md")
+	before, err := os.ReadFile(installed.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := runMemorySkillsSync(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsSync text: %v", err)
+	}
+	oldRel, _ := filepath.Rel(project, installed.Path)
+	replacementRel, _ := filepath.Rel(project, wantReplacementPath)
+	wantText := strings.Join([]string{"keep", oldMemory.ID, oldRel, replacementMemory.ID, replacementRel}, "\t")
+	if strings.TrimSpace(out.String()) != wantText {
+		t.Fatalf("text output = %q, want %q", out.String(), wantText)
+	}
+
+	memoryOpts.jsonOutput = true
+	out.Reset()
+	if err := runMemorySkillsSync(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsSync JSON: %v", err)
+	}
+	var result learning.SkillSyncResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatalf("json output %q: %v", out.String(), err)
+	}
+	if len(result.Skills) != 1 || result.Skills[0].Action != learning.SkillSyncActionKeep || result.Skills[0].ReplacementMemoryID != replacementMemory.ID || result.Skills[0].ReplacementPath != wantReplacementPath {
+		t.Fatalf("result = %#v", result)
+	}
+	after, err := os.ReadFile(installed.Path)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("--keep changed old skill: %v", err)
+	}
+	if _, err := os.Stat(wantReplacementPath); !os.IsNotExist(err) {
+		t.Fatalf("--keep wrote replacement: %v", err)
+	}
+}
+
+func TestMemorySkillsSyncTextReportsInstallAndRemovalError(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("read-only directory permissions are not enforced")
+	}
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.yes = true
+	oldCandidate, oldMemory := testApprovedCommandMemory()
+	replacementCandidate, replacementMemory := testApprovedCommandMemory()
+	replacementCandidate.ID = "candidate-replacement"
+	replacementCandidate.MemoryID = "memory-replacement"
+	replacementCandidate.Title = "Debugging pattern: Inspect package smoke"
+	replacementMemory.ID = replacementCandidate.MemoryID
+	replacementMemory.CandidateID = replacementCandidate.ID
+	replacementMemory.Title = replacementCandidate.Title
+	store := memoryStore()
+	for _, candidate := range []asymptoteobserve.LearningCandidateV1{oldCandidate, replacementCandidate} {
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{oldMemory, replacementMemory} {
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installed, err := learning.InstallSkill(project, oldCandidate, oldMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := learning.SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "newer lesson"); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Dir(installed.Path)
+	if err := os.Chmod(oldDir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(oldDir, 0755) })
+
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	syncErr := runMemorySkillsSync(cmd, nil)
+	if syncErr == nil {
+		t.Fatal("runMemorySkillsSync should return the removal error")
+	}
+	replacementPath := filepath.Join(project, ".agents", "skills", learning.SkillSlug(replacementMemory), "SKILL.md")
+	oldRel, _ := filepath.Rel(project, installed.Path)
+	replacementRel, _ := filepath.Rel(project, replacementPath)
+	wantPrefix := strings.Join([]string{"replace", oldMemory.ID, oldRel, replacementMemory.ID, replacementRel}, "\t") + "\t"
+	printedError := strings.TrimSpace(strings.TrimPrefix(out.String(), wantPrefix))
+	if !strings.HasPrefix(out.String(), wantPrefix) || printedError == "" || !strings.Contains(syncErr.Error(), printedError) {
+		t.Fatalf("text output = %q, want action and removal error", out.String())
+	}
+	if _, err := os.Stat(replacementPath); err != nil {
+		t.Fatalf("replacement was not installed: %v", err)
+	}
+	if _, err := os.Stat(installed.Path); err != nil {
+		t.Fatalf("old skill should remain after failed removal: %v", err)
+	}
+}
+
+func TestMemorySkillsSyncSinglePartialReplaceStillAppliesWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink setup is not portable to Windows CI")
+	}
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.yes = true
+	oldCandidate, oldMemory := testApprovedCommandMemory()
+	replacementCandidate, replacementMemory := testApprovedCommandMemory()
+	replacementCandidate.ID = "candidate-replacement"
+	replacementCandidate.MemoryID = "memory-replacement"
+	replacementCandidate.Title = "Debugging pattern: Inspect package smoke"
+	replacementMemory.ID = replacementCandidate.MemoryID
+	replacementMemory.CandidateID = replacementCandidate.ID
+	replacementMemory.Title = replacementCandidate.Title
+	store := memoryStore()
+	for _, candidate := range []asymptoteobserve.LearningCandidateV1{oldCandidate, replacementCandidate} {
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{oldMemory, replacementMemory} {
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installed, err := learning.InstallSkill(project, oldCandidate, oldMemory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realOldDir := filepath.Join(project, "real-old-skill")
+	if err := os.Rename(filepath.Dir(installed.Path), realOldDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realOldDir, filepath.Dir(installed.Path)); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := learning.SupersedeCandidate(store, oldCandidate.ID, replacementMemory.ID, "newer lesson"); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	syncErr := runMemorySkillsSync(cmd, nil)
+	if syncErr == nil {
+		t.Fatal("runMemorySkillsSync should report the linked old directory")
+	}
+	replacementPath := filepath.Join(project, ".agents", "skills", learning.SkillSlug(replacementMemory), "SKILL.md")
+	if _, err := os.Stat(replacementPath); err != nil {
+		t.Fatalf("validated replacement write was not applied: %v\n%s", err, out.String())
+	}
+	if !strings.HasPrefix(out.String(), "replace\t"+oldMemory.ID+"\t") {
+		t.Fatalf("output = %q, want applied replace action", out.String())
+	}
+}
+
+func TestMemorySkillsSyncTextDoesNotReportEmptyWhenListingFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("on Windows, reading a file as the .agents/skills directory reports a missing directory, not a listing error")
+	}
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	if err := os.MkdirAll(filepath.Join(project, ".agents"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".agents", "skills"), []byte("not a directory\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runMemorySkillsSync(cmd, nil); err == nil {
+		t.Fatal("runMemorySkillsSync should return the listing error")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("output = %q, want no empty-state message", out.String())
 	}
 }
 
@@ -1002,6 +1334,7 @@ func resetMemoryOpts(t *testing.T) {
 		reason       string
 		replacement  string
 		force        bool
+		keep         bool
 		title        string
 		body         string
 		bodyFile     string
