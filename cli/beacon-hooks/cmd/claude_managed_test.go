@@ -175,13 +175,14 @@ func TestYieldingClaudeSessionStartSkipsEnvAndMemoryInjection(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_MODE", "1")
 	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
 
-	envFile := filepath.Join(t.TempDir(), "claude.env")
-	t.Setenv("CLAUDE_ENV_FILE", envFile)
+	managedEnvFile := filepath.Join(t.TempDir(), "claude-managed.env")
+	legacyEnvFile := filepath.Join(t.TempDir(), "claude-legacy.env")
 
 	cwd := t.TempDir()
-	payload := map[string]interface{}{"hook_event_name": "SessionStart", "session_id": "s-mem-managed", "cwd": cwd}
+	payload := map[string]interface{}{"hook_event_name": "SessionStart", "session_id": "s-mem-managed", "source": "startup", "cwd": cwd}
 
-	// Managed run executes: writes 1 event, writes CLAUDE_ENV_FILE once, emits memory block.
+	// Managed run executes: writes 1 event, writes its CLAUDE_ENV_FILE once, emits memory block.
+	t.Setenv("CLAUDE_ENV_FILE", managedEnvFile)
 	runningAs(t, system)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
@@ -190,8 +191,9 @@ func TestYieldingClaudeSessionStartSkipsEnvAndMemoryInjection(t *testing.T) {
 		t.Fatalf("managed SessionStart did not emit memory block: %#v", managedResp)
 	}
 
-	// Legacy user run yields: writes no second event, does not append to CLAUDE_ENV_FILE, and
-	// prints emptyResponse (no second memory block).
+	// Legacy user run yields even when given its own per-hook CLAUDE_ENV_FILE: writes no second
+	// event, does not write legacyEnvFile, and prints emptyResponse (no second memory block).
+	t.Setenv("CLAUDE_ENV_FILE", legacyEnvFile)
 	runningAs(t, home)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
@@ -202,12 +204,15 @@ func TestYieldingClaudeSessionStartSkipsEnvAndMemoryInjection(t *testing.T) {
 	if n := countEndpointEvents(t, logPath); n != 1 {
 		t.Fatalf("total session.started events = %d, want 1", n)
 	}
-	envBytes, err := os.ReadFile(envFile)
+	envBytes, err := os.ReadFile(managedEnvFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if count := strings.Count(string(envBytes), "BEACON_SESSION_ID=s-mem-managed"); count != 1 {
-		t.Fatalf("CLAUDE_ENV_FILE has %d BEACON_SESSION_ID exports, want 1:\n%s", count, envBytes)
+		t.Fatalf("managed CLAUDE_ENV_FILE has %d BEACON_SESSION_ID exports, want 1:\n%s", count, envBytes)
+	}
+	if _, err := os.Stat(legacyEnvFile); !os.IsNotExist(err) {
+		t.Fatalf("yielding legacy SessionStart unexpectedly wrote its own CLAUDE_ENV_FILE: %v", err)
 	}
 }
 
@@ -220,10 +225,9 @@ func TestLegacyUserClaudeHookRecoversOnResumedSessionWithoutManagedRun(t *testin
 	claudeManagedFixture(t, system, managedTestLog, "/etc/beacon/config.json")
 	sessionID := "s-resumed"
 
-	// Launch 1 (managed-capable Claude Code): managed SessionStart + PreToolUse run.
-	t.Setenv("CLAUDE_ENV_FILE", filepath.Join(t.TempDir(), "launch1.env"))
+	// Launch 1 (managed-capable Claude Code): managed SessionStart (startup) + PreToolUse run.
 	runningAs(t, system)
-	if duplicateOfManagedClaudeHook("session-start", map[string]interface{}{"hook_event_name": "SessionStart", "session_id": sessionID}) {
+	if duplicateOfManagedClaudeHook("session-start", map[string]interface{}{"hook_event_name": "SessionStart", "session_id": sessionID, "source": "startup"}) {
 		t.Fatal("launch 1 managed SessionStart stood down")
 	}
 	if duplicateOfManagedClaudeHook("pre-tool", map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": sessionID, "tool_name": "Bash"}) {
@@ -235,9 +239,8 @@ func TestLegacyUserClaudeHookRecoversOnResumedSessionWithoutManagedRun(t *testin
 		t.Fatal("launch 1 legacy PreToolUse did not yield")
 	}
 
-	// Launch 2 (--resume in a Claude Code that does not execute the drop-in): new CLAUDE_ENV_FILE
-	// (or empty on older builds); only the legacy copy runs.
-	t.Setenv("CLAUDE_ENV_FILE", filepath.Join(t.TempDir(), "launch2.env"))
+	// Launch 2 (--resume in a Claude Code that does not execute the drop-in): source="resume"
+	// (distinct from launch 1's "startup") and only the legacy copy runs.
 	runningAs(t, home)
 	if duplicateOfManagedClaudeHook("session-start", map[string]interface{}{"hook_event_name": "SessionStart", "session_id": sessionID, "source": "resume"}) {
 		t.Fatal("launch 2 resumed SessionStart unexpectedly yielded to stale marker")
@@ -248,26 +251,25 @@ func TestLegacyUserClaudeHookRecoversOnResumedSessionWithoutManagedRun(t *testin
 }
 
 // Even when an un-refreshed legacy SessionStart reaches duplicateOfManagedClaudeHook BEFORE a
-// parallel managed SessionStart writes its launch marker, the legacy copy observes the sibling
-// managed marker during the brief SessionStart grace window and yields cleanly (no duplicate
-// session.started, memory block, or CLAUDE_ENV_FILE exports).
+// parallel managed SessionStart writes its launch marker (and with a different CLAUDE_ENV_FILE),
+// the legacy copy observes the sibling managed marker during the brief SessionStart grace window
+// and yields cleanly (no duplicate session.started, memory block, or CLAUDE_ENV_FILE exports).
 func TestParallelClaudeSessionStartLegacyBeforeManagedYields(t *testing.T) {
 	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
 	claudeManagedFixture(t, system, managedTestLog, "/etc/beacon/config.json")
 	sessionID := "s-parallel"
-	envFile := filepath.Join(t.TempDir(), "parallel.env")
-	t.Setenv("CLAUDE_ENV_FILE", envFile)
 
 	// Simulate a sibling managed SessionStart process writing its marker 40ms AFTER the legacy
 	// copy enters duplicateOfManagedClaudeHook.
 	done := make(chan error, 1)
 	go func() {
 		time.Sleep(40 * time.Millisecond)
-		done <- state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(true, envFile, time.Now())
+		done <- state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(true, "startup", time.Now())
 	}()
 
+	t.Setenv("CLAUDE_ENV_FILE", filepath.Join(t.TempDir(), "legacy-only.env"))
 	runningAs(t, home)
-	if !duplicateOfManagedClaudeHook("session-start", map[string]interface{}{"hook_event_name": "SessionStart", "session_id": sessionID}) {
+	if !duplicateOfManagedClaudeHook("session-start", map[string]interface{}{"hook_event_name": "SessionStart", "session_id": sessionID, "source": "startup"}) {
 		t.Fatal("legacy SessionStart did not yield to parallel managed SessionStart")
 	}
 	if err := <-done; err != nil {

@@ -85,11 +85,11 @@ func duplicateOfManagedClaudeHook(subcommand string, input map[string]interface{
 				// hook executed for this session (and for this SessionStart's launch identity).
 				if sessionID != "" {
 					isSessionStart := event == "SessionStart"
-					envFile := ""
+					source := ""
 					if isSessionStart {
-						envFile = strings.TrimSpace(os.Getenv("CLAUDE_ENV_FILE"))
+						source = strings.TrimSpace(getFirstStr(input, "source"))
 					}
-					_ = state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(isSessionStart, envFile, time.Now())
+					_ = state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(isSessionStart, source, time.Now())
 				}
 				return false
 			}
@@ -106,11 +106,12 @@ func duplicateOfManagedClaudeHook(subcommand string, input map[string]interface{
 	}
 	st := state.NewSessionState(sessionID, "claude")
 	if event == "SessionStart" {
-		// Atomically check whether this exact launch's managed SessionStart already ran, or clear
-		// any stale marker from an earlier launch under a single state lock so a concurrent managed
-		// mark for this launch can never be erased.
-		envFile := strings.TrimSpace(os.Getenv("CLAUDE_ENV_FILE"))
-		if st.BeginLegacyClaudeSessionStart(envFile, time.Now()) {
+		// Atomically check whether this exact launch's managed SessionStart already ran (matched by
+		// session_id + SessionStart source within a short window, which both hooks always share
+		// even if Claude Code hands each hook its own CLAUDE_ENV_FILE), or clear any stale marker
+		// from an earlier launch under a single state lock.
+		source := strings.TrimSpace(getFirstStr(input, "source"))
+		if st.BeginLegacyClaudeSessionStart(source, time.Now()) {
 			return true
 		}
 		// Claude Code runs matching SessionStart hooks in parallel, so an un-refreshed legacy copy
@@ -120,7 +121,7 @@ func duplicateOfManagedClaudeHook(subcommand string, input map[string]interface{
 			deadline := time.Now().Add(claudeSessionStartGrace)
 			for time.Now().Before(deadline) {
 				time.Sleep(claudeSessionStartPollInterval)
-				if st.HasManagedClaudeSessionStart(envFile, time.Now()) {
+				if st.HasManagedClaudeSessionStart(source, time.Now()) {
 					return true
 				}
 			}

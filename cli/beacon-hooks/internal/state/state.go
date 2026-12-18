@@ -98,14 +98,14 @@ type SessionData struct {
 	// that every other session is cleaned up on.
 	LastReplyAt string `json:"last_reply_at,omitempty"`
 	// ManagedClaudeSeen records that an administrator-managed Claude Code hook ran for this
-	// session. ManagedClaudeEnvFile and ManagedClaudeStartAt identify the Claude Code launch whose
-	// managed SessionStart ran, so a sibling legacy SessionStart in the same launch can yield
-	// atomically while a later resumed launch clears the stale marker if the resuming Claude Code
-	// skips the drop-in.
-	ManagedClaudeSeen    bool   `json:"managed_claude_seen,omitempty"`
-	ManagedClaudeEnvFile string `json:"managed_claude_env_file,omitempty"`
-	ManagedClaudeStartAt string `json:"managed_claude_start_at,omitempty"`
-	CreatedAt            string `json:"created_at,omitempty"`
+	// session. ManagedClaudeStartSource and ManagedClaudeStartAt identify the Claude Code launch
+	// whose managed SessionStart ran (shared by both hooks even when each hook gets its own
+	// CLAUDE_ENV_FILE), so a sibling legacy SessionStart yields atomically while a later resumed
+	// launch clears the stale marker if the resuming Claude Code skips the drop-in.
+	ManagedClaudeSeen        bool   `json:"managed_claude_seen,omitempty"`
+	ManagedClaudeStartSource string `json:"managed_claude_start_source,omitempty"`
+	ManagedClaudeStartAt     string `json:"managed_claude_start_at,omitempty"`
+	CreatedAt                string `json:"created_at,omitempty"`
 }
 
 // SessionState manages session state
@@ -231,14 +231,11 @@ func (s *SessionState) MarkReplyRecorded(id string) (bool, error) {
 
 const managedClaudeStartWindow = 5 * time.Second
 
-func managedMatchesSessionStart(cur *SessionData, envFile string, now time.Time) bool {
-	if cur == nil || !cur.ManagedClaudeSeen {
+func managedMatchesSessionStart(cur *SessionData, source string, now time.Time) bool {
+	if cur == nil || !cur.ManagedClaudeSeen || cur.ManagedClaudeStartAt == "" {
 		return false
 	}
-	if envFile != "" {
-		return cur.ManagedClaudeEnvFile == envFile
-	}
-	if cur.ManagedClaudeEnvFile != "" || cur.ManagedClaudeStartAt == "" {
+	if cur.ManagedClaudeStartSource != source {
 		return false
 	}
 	startAt, err := time.Parse(time.RFC3339Nano, cur.ManagedClaudeStartAt)
@@ -250,9 +247,10 @@ func managedMatchesSessionStart(cur *SessionData, envFile string, now time.Time)
 }
 
 // MarkManagedClaudeSeen records that an administrator-managed Claude Code hook ran for this
-// session. When isSessionStart is true it also records this launch's CLAUDE_ENV_FILE and timestamp
-// so a sibling legacy SessionStart can yield while a later resumed launch clears stale state.
-func (s *SessionState) MarkManagedClaudeSeen(isSessionStart bool, sessionStartEnvFile string, now time.Time) error {
+// session. When isSessionStart is true it also records this launch's SessionStart source and
+// timestamp so a sibling legacy SessionStart can yield regardless of whether CLAUDE_ENV_FILE is
+// shared or per-hook, while a later resumed launch clears stale state.
+func (s *SessionState) MarkManagedClaudeSeen(isSessionStart bool, sessionStartSource string, now time.Time) error {
 	defer lockState(s.platform)()
 
 	state := s.loadStateFile()
@@ -265,8 +263,8 @@ func (s *SessionState) MarkManagedClaudeSeen(isSessionStart bool, sessionStartEn
 	}
 	if isSessionStart {
 		startAt := now.UTC().Format(time.RFC3339Nano)
-		if cur.ManagedClaudeEnvFile != sessionStartEnvFile || cur.ManagedClaudeStartAt != startAt {
-			cur.ManagedClaudeEnvFile = sessionStartEnvFile
+		if cur.ManagedClaudeStartSource != sessionStartSource || cur.ManagedClaudeStartAt != startAt {
+			cur.ManagedClaudeStartSource = sessionStartSource
 			cur.ManagedClaudeStartAt = startAt
 			changed = true
 		}
@@ -290,20 +288,19 @@ func (s *SessionState) HasManagedClaudeSeen() bool {
 }
 
 // HasManagedClaudeSessionStart reports whether an administrator-managed SessionStart hook already
-// ran for this Claude Code launch (identified by its CLAUDE_ENV_FILE path or recent start time
-// when CLAUDE_ENV_FILE is unset).
-func (s *SessionState) HasManagedClaudeSessionStart(envFile string, now time.Time) bool {
+// ran for this Claude Code launch (matched by SessionStart source within managedClaudeStartWindow).
+func (s *SessionState) HasManagedClaudeSessionStart(source string, now time.Time) bool {
 	defer lockState(s.platform)()
 
 	state := s.loadStateFile()
-	return managedMatchesSessionStart(state[s.sessionID], envFile, now)
+	return managedMatchesSessionStart(state[s.sessionID], source, now)
 }
 
 // BeginLegacyClaudeSessionStart atomically decides under a single state lock whether a legacy
 // per-person SessionStart hook should yield to an administrator-managed SessionStart from this
 // same launch, or clear a stale marker left by an earlier launch so a resumed session in a Claude
 // Code that skips the drop-in records every subsequent event.
-func (s *SessionState) BeginLegacyClaudeSessionStart(envFile string, now time.Time) bool {
+func (s *SessionState) BeginLegacyClaudeSessionStart(source string, now time.Time) bool {
 	defer lockState(s.platform)()
 
 	state := s.loadStateFile()
@@ -311,11 +308,11 @@ func (s *SessionState) BeginLegacyClaudeSessionStart(envFile string, now time.Ti
 	if !ok || !cur.ManagedClaudeSeen {
 		return false
 	}
-	if managedMatchesSessionStart(cur, envFile, now) {
+	if managedMatchesSessionStart(cur, source, now) {
 		return true
 	}
 	cur.ManagedClaudeSeen = false
-	cur.ManagedClaudeEnvFile = ""
+	cur.ManagedClaudeStartSource = ""
 	cur.ManagedClaudeStartAt = ""
 	_ = s.saveStateFile(state)
 	return false
