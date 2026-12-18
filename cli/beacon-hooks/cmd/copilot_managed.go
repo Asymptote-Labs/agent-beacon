@@ -6,13 +6,24 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
 // copilotManagedHooksPath is Beacon's drop-in under Copilot CLI's policy.d directory. Tests point
 // it at a temp file.
 var copilotManagedHooksPath = hookcmd.CopilotManagedHooksPath
+
+// Bounded grace window on SessionStart in case a non-managed Copilot hook races a sibling managed
+// policy.d SessionStart. Copilot CLI executes policy hooks before user/repo hooks, so this loop
+// normally never runs; it only protects against concurrent execution while keeping older Copilot
+// CLIs (which never load policy.d) recording after a brief one-time wait on SessionStart.
+var (
+	copilotSessionStartGrace        = 250 * time.Millisecond
+	copilotSessionStartPollInterval = 20 * time.Millisecond
+)
 
 // isManagedCopilotRun reports whether this process was invoked from Copilot CLI's
 // administrator-managed policy.d drop-in rather than a user, repository, or VS Code hook file.
@@ -37,6 +48,28 @@ func isManagedCopilotRun() bool {
 	return sameHookDirectory(hookDir, filepath.Dir(path))
 }
 
+// recordManagedCopilotRun records in the session's copilot state that an administrator-managed
+// policy.d hook actually executed in this Copilot CLI session. Non-managed user/repo/VS Code runs
+// require this marker before standing down so older Copilot CLI releases that do not load policy.d
+// continue recording every event instead of silently dropping telemetry.
+func recordManagedCopilotRun(subcommand string, input map[string]interface{}) {
+	path := copilotManagedHooksPath()
+	if path == "" || !ownedByAdministrators(path) {
+		return
+	}
+	sessionID := resolveSessionID(input, "copilot")
+	if sessionID == "" {
+		return
+	}
+	event := copilotHookEventFor(subcommand, input)
+	isSessionStart := event == "SessionStart"
+	source := ""
+	if isSessionStart {
+		source = strings.TrimSpace(getFirstStr(input, "source"))
+	}
+	_ = state.NewSessionState(sessionID, "copilot").MarkManagedCopilotSeen(isSessionStart, source, time.Now())
+}
+
 func sameHookDirectory(a, b string) bool {
 	cleanA := filepath.Clean(a)
 	cleanB := filepath.Clean(b)
@@ -54,15 +87,20 @@ func sameHookDirectory(a, b string) bool {
 
 // duplicateOfManagedCopilotHook reports whether this Copilot CLI hook run is a redundant user,
 // repository or VS Code hook copy while the machine's administrator-owned policy.d drop-in already
-// runs this subcommand feeding the same endpoint.
+// runs this subcommand feeding the same endpoint in this Copilot CLI session.
 //
-// Security invariant: the managed policy run NEVER stands down — isManagedCopilotRun() returns true
-// before any user or repository file is consulted, only an administrator-owned policy.d file
-// (ownedByAdministrators) can suppress a non-managed run, and only under Copilot CLI
-// (runsUnderCopilotCLI) so VS Code's own ~/.copilot/hooks/beacon.json and beacon-copilot.json runs
-// are never affected.
+// Security invariant: the managed policy run NEVER stands down — isManagedCopilotRun() records the
+// session marker and returns false before any user or repository file is consulted, only an
+// administrator-owned policy.d file (ownedByAdministrators) can suppress a non-managed run, and
+// only under Copilot CLI (runsUnderCopilotCLI) after the managed run has actually been observed in
+// this session (so older Copilot CLIs that do not load policy.d, as well as VS Code's own
+// ~/.copilot/hooks/beacon.json and beacon-copilot.json runs, are never suppressed).
 func duplicateOfManagedCopilotHook(subcommand string, input map[string]interface{}) bool {
-	if !runsUnderCopilotCLI() || isManagedCopilotRun() {
+	if !runsUnderCopilotCLI() {
+		return false
+	}
+	if isManagedCopilotRun() {
+		recordManagedCopilotRun(subcommand, input)
 		return false
 	}
 	path := copilotManagedHooksPath()
@@ -86,6 +124,7 @@ func duplicateOfManagedCopilotHook(subcommand string, input map[string]interface
 	if json.Unmarshal(data, &file) != nil {
 		return false
 	}
+	covered := false
 	for _, ref := range file.Hooks[event] {
 		if matcher := strings.TrimSpace(ref.Matcher); matcher != "" && matcher != "*" {
 			continue
@@ -98,8 +137,33 @@ func duplicateOfManagedCopilotHook(subcommand string, input map[string]interface
 			continue
 		}
 		if info, err := os.Stat(hookcmd.Executable(cmdText)); err == nil && info.Mode().IsRegular() {
-			return true
+			covered = true
+			break
 		}
 	}
-	return false
+	if !covered {
+		return false
+	}
+	sessionID := resolveSessionID(input, "copilot")
+	if sessionID == "" {
+		return false
+	}
+	st := state.NewSessionState(sessionID, "copilot")
+	if event == "SessionStart" {
+		source := strings.TrimSpace(getFirstStr(input, "source"))
+		if st.BeginLegacyCopilotSessionStart(source, time.Now()) {
+			return true
+		}
+		if copilotSessionStartGrace > 0 {
+			deadline := time.Now().Add(copilotSessionStartGrace)
+			for time.Now().Before(deadline) {
+				time.Sleep(copilotSessionStartPollInterval)
+				if st.HasManagedCopilotSessionStart(source, time.Now()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return st.HasManagedCopilotSeen()
 }

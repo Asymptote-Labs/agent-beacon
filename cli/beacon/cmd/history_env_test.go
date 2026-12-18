@@ -69,6 +69,7 @@ func TestMain(m *testing.M) {
 	// A system install under test must not write or find real managed hook files on the host.
 	endpointhooks.ReplaceCodexManagedForTests("", "")
 	endpointhooks.ReplaceCopilotManagedForTests("", "")
+	endpointhooks.ReplaceClaudeManagedForTests("")
 	endpointhooks.ReplaceCursorManagedForTests("", "")
 	endpointhooks.ReplaceGrokManagedForTests("", "")
 	// Nor Claude Code's and Codex's administrator settings (managedtelemetry), which status reads.

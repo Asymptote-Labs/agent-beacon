@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -87,8 +88,14 @@ func TestSystemInstallCopilotHooksWritesManagedPolicyAndRemovesUserCopies(t *tes
 	if st := endpointhooks.CopilotManagedHookStatus(); !st.Installed || st.HooksPath != managedPath {
 		t.Fatalf("CopilotManagedHookStatus = %+v, want installed at %q", st, managedPath)
 	}
-	if len(removedFor) != 1 || !strings.HasPrefix(removedFor[0], "alice:") || !strings.Contains(removedFor[0], "--harness copilot") {
-		t.Fatalf("removedFor = %v, want uninstall only for alice (not bob without beacon.json)", removedFor)
+	if len(removedFor) != 2 {
+		t.Fatalf("removedFor = %v, want uninstall for alice and refresh-install for bob", removedFor)
+	}
+	if !strings.HasPrefix(removedFor[0], "alice:") || !strings.Contains(removedFor[0], "uninstall --harness copilot") {
+		t.Fatalf("removedFor[0] = %q, want copilot uninstall for alice (covered by beacon.json)", removedFor[0])
+	}
+	if !strings.HasPrefix(removedFor[1], "bob:") || !strings.Contains(removedFor[1], "install --harness copilot") {
+		t.Fatalf("removedFor[1] = %q, want copilot install refresh for bob (kept for VS Code Chat)", removedFor[1])
 	}
 	if _, err := os.Stat(managedPath); err != nil {
 		t.Fatalf("managed policy drop-in missing: %v", err)
@@ -232,5 +239,50 @@ func TestManagedCopilotDoesNotTriggerUserRepairSweepForNonCopilotAccount(t *test
 	}
 	if hookTargetNeedsWrite(managedOnly) {
 		t.Fatalf("hookTargetNeedsWrite(managedOnly with beacon.json) = true, want false")
+	}
+
+	// For a Windows per-profile repair child (BEACON_INTERNAL_PROFILE_REPAIR=1 running elevated),
+	// writesManagedCopilotHooks must be false so installEndpointHookTargetTo reaches InstallCopilot
+	// instead of returning early after writing policy.d.
+	oldPriv := codexHooksPrivileged
+	codexHooksPrivileged = func() bool { return true }
+	t.Cleanup(func() { codexHooksPrivileged = oldPriv })
+	if !writesManagedCopilotHooks(endpointconfig.Config{UserMode: false, LogPath: systemLog}) {
+		t.Fatal("writesManagedCopilotHooks = false for top-level privileged system install")
+	}
+	t.Setenv("BEACON_INTERNAL_PROFILE_REPAIR", "1")
+	if writesManagedCopilotHooks(endpointconfig.Config{UserMode: false, LogPath: systemLog}) {
+		t.Fatal("writesManagedCopilotHooks = true inside per-profile repair child (BEACON_INTERNAL_PROFILE_REPAIR=1)")
+	}
+
+	// If a kept per-user beacon-copilot.json points at a stale pre-upgrade hooks binary,
+	// hookTargetNeedsWrite must return true so OnlyMissing refreshes it.
+	profileHome := filepath.Join(dir, "home", "winuser")
+	if err := os.MkdirAll(profileHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", profileHome)
+	t.Setenv("USERPROFILE", profileHome)
+	t.Setenv("COPILOT_HOME", filepath.Join(profileHome, ".copilot"))
+	if _, err := endpointhooks.InstallCopilot(endpointhooks.CopilotOptions{
+		Level:    endpointhooks.LevelUser,
+		LogPath:  systemLog,
+		UserMode: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keptStatus := hookStatusesWithConfig([]string{"copilot"}, endpointconfig.Config{UserMode: false, LogPath: systemLog})["copilot"]
+	if hookTargetNeedsWrite(keptStatus) {
+		t.Fatalf("hookTargetNeedsWrite(fresh kept copy) = true, want false")
+	}
+	userBinPath := filepath.Join(profileHome, ".beacon", "endpoint", "hooks", "beacon-hooks")
+	if runtime.GOOS == "windows" {
+		userBinPath += ".exe"
+	}
+	if err := os.WriteFile(userBinPath, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !hookTargetNeedsWrite(keptStatus) {
+		t.Fatalf("hookTargetNeedsWrite(stale pre-upgrade binary) = false, want true")
 	}
 }

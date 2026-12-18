@@ -6,6 +6,9 @@
 //     beacon-telemetry.json in managed-settings.d. Claude Code merges `env` per variable across
 //     every administrator source (2.1.223 and later), and an OTEL_EXPORTER_OTLP_* value there makes
 //     it drop the person's conflicting endpoint, protocol and credential variables (2.1.217 and later).
+//     The same drop-in carries Beacon's hooks (Settings.ClaudeHooks), which Claude Code runs for
+//     every account and merges with each person's own: a home made after the per-person setup ran
+//     is recorded from its first session, not only after the next scheduled run reaches it.
 //   - Codex enforces an [otel] table in its system requirements.toml over the person's config.toml
 //     and `-c` overrides (Codex 0.166 and later; earlier versions start normally and ignore it).
 //     Beacon edits that file as text, owns the table only when it carries Beacon's marker, and
@@ -17,7 +20,8 @@
 // An administrator's own settings win. When another administrator source already sets a value
 // Beacon would set differently, Beacon writes nothing for that runtime (and takes out what it wrote
 // before) and reports the conflict: the OTLP forward, not a second exporter, is how a fleet sends
-// this telemetry to another backend too.
+// this telemetry to another backend too. Claude Code's hooks are the exception: hooks merge across
+// sources rather than override, so they are written whatever decides the telemetry.
 //
 // Each person's own settings keep being written as before: they serve runtimes too old to read the
 // administrator layer, and an administrator source above Beacon's (server-managed Claude settings,
@@ -25,11 +29,13 @@
 package managedtelemetry
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/systemfile"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
 // Runtime names, as reported.
@@ -41,8 +47,9 @@ const (
 // Runtimes are every runtime whose administrator settings Beacon writes, in the order reported.
 var Runtimes = []string{RuntimeClaude, RuntimeCodex}
 
-// ClaudeDropInName is the managed-settings.d file Beacon owns whole.
-const ClaudeDropInName = "beacon-telemetry.json"
+// ClaudeDropInName is the managed-settings.d file Beacon owns whole. The hook adapter reads it too
+// (hookcmd), to tell its managed runs from a person's own.
+const ClaudeDropInName = hookcmd.ClaudeManagedDropInName
 
 // Paths are the administrator files Beacon reads and writes.
 type Paths struct {
@@ -71,14 +78,14 @@ var defaultPaths = func() (Paths, bool) {
 	switch runtime.GOOS {
 	case "darwin":
 		return Paths{
-			ClaudeDir:          "/Library/Application Support/ClaudeCode",
-			ClaudeManagedPrefs: "/Library/Managed Preferences/com.anthropic.claudecode.plist",
+			ClaudeDir:          hookcmd.ClaudeManagedSettingsDir(),
+			ClaudeManagedPrefs: hookcmd.ClaudeManagedPrefsPath(),
 			CodexRequirements:  "/etc/codex/requirements.toml",
 			CodexManagedPrefs:  "/Library/Managed Preferences/com.openai.codex.plist",
 		}, true
 	case "linux":
 		return Paths{
-			ClaudeDir:         "/etc/claude-code",
+			ClaudeDir:         hookcmd.ClaudeManagedSettingsDir(),
 			CodexRequirements: "/etc/codex/requirements.toml",
 		}, true
 	}
@@ -104,6 +111,8 @@ type Settings struct {
 	CaptureModelContext bool
 	// Runtimes are the runtimes to pin (of Runtimes). Apply takes Beacon's settings out of the others.
 	Runtimes []string
+	// ClaudeHooks is the `hooks` object Claude Code's drop-in carries beside its env; nil writes none.
+	ClaudeHooks json.RawMessage
 }
 
 func (s Settings) pins(rt string) bool {

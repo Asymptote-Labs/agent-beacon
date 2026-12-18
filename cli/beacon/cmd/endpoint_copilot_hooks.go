@@ -19,14 +19,19 @@ func isManagedOnlyHookStatus(raw any) bool {
 	return ok && cs.Managed && !cs.UserInstalled
 }
 
-// copilotManagedNeedsUserHook reports whether a managed-only Copilot status still needs
-// InstallCopilot to create ~/.copilot/hooks/beacon-copilot.json for VS Code Copilot Chat during an
-// OnlyMissing periodic refresh (when the account has Copilot, has no per-user beacon-copilot.json,
-// and does not have ~/.copilot/hooks/beacon.json writing to the same log).
+// copilotManagedNeedsUserHook reports whether a managed Copilot status still needs InstallCopilot
+// during an OnlyMissing periodic refresh:
+//   - managed-only without ~/.copilot/hooks/beacon.json (so beacon-copilot.json gets created for
+//     VS Code Copilot Chat), or
+//   - a kept per-user beacon-copilot.json whose hooks binary is stale (pre-upgrade binary without
+//     policy.d runtime deduplication).
 func copilotManagedNeedsUserHook(raw any) bool {
 	cs, ok := raw.(endpointhooks.CopilotStatus)
-	if !ok || !cs.Managed || cs.UserInstalled {
+	if !ok || !cs.Managed {
 		return false
+	}
+	if cs.UserInstalled {
+		return endpointhooks.CopilotUserHooksBinaryStale(cs.BinaryPath)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -40,6 +45,7 @@ func copilotManagedNeedsUserHook(raw any) bool {
 // a privileged system-mode run at user level on a platform with a policy.d path.
 func writesManagedCopilotHooks(cfg endpointconfig.Config) bool {
 	return !cfg.UserMode &&
+		os.Getenv("BEACON_INTERNAL_PROFILE_REPAIR") != "1" &&
 		endpointhooks.Level(endpointOpts.hookLevel) != endpointhooks.LevelProject &&
 		endpointhooks.CopilotManagedSupported() &&
 		codexHooksPrivileged()
@@ -74,13 +80,24 @@ func removeReplacedCopilotHooks(report io.Writer, logPath string) {
 		}
 		path := filepath.Join(info.HomeDir, ".copilot", "hooks", "beacon-copilot.json")
 		vscodePath := filepath.Join(info.HomeDir, ".copilot", "hooks", "beacon.json")
-		if !endpointhooks.CopilotUserHooksWriteTo(path, logPath) || !endpointhooks.VSCodeUserHooksWriteTo(vscodePath, logPath) {
+		if !endpointhooks.CopilotUserHooksWriteTo(path, logPath) {
 			continue
 		}
-		if err := runHookRepairAsUser(info, "endpoint", "hooks", "uninstall", "--harness", "copilot", "--level", string(endpointhooks.LevelUser)); err != nil {
-			fmt.Fprintf(report, "Warning: could not remove Beacon's Copilot CLI hooks from %s, which the managed policy hooks replace: %v\n", path, err)
+		if endpointhooks.VSCodeUserHooksWriteTo(vscodePath, logPath) {
+			if err := runHookRepairAsUser(info, "endpoint", "hooks", "uninstall", "--harness", "copilot", "--level", string(endpointhooks.LevelUser)); err != nil {
+				fmt.Fprintf(report, "Warning: could not remove Beacon's Copilot CLI hooks from %s, which the managed policy hooks replace: %v\n", path, err)
+				continue
+			}
+			fmt.Fprintf(report, "Removed Beacon's Copilot CLI hooks from %s; the managed policy hooks replace them\n", path)
 			continue
 		}
-		fmt.Fprintf(report, "Removed Beacon's Copilot CLI hooks from %s; the managed policy hooks replace them\n", path)
+		// Kept for VS Code Copilot Chat because ~/.copilot/hooks/beacon.json does not cover
+		// logPath: refresh the per-user copy and its hooks binary so it has policy.d runtime
+		// deduplication and does not double-log Copilot CLI events after an upgrade.
+		if err := runHookRepairAsUser(info, "endpoint", "hooks", "install", "--harness", "copilot", "--level", string(endpointhooks.LevelUser), "--log-path", logPath); err != nil {
+			fmt.Fprintf(report, "Warning: could not refresh kept Copilot hooks at %s: %v\n", path, err)
+			continue
+		}
+		fmt.Fprintf(report, "Refreshed Beacon's Copilot hooks at %s for VS Code Copilot Chat alongside managed policy hooks\n", path)
 	}
 }

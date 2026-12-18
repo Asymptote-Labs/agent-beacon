@@ -13,6 +13,7 @@ func TestMain(m *testing.M) {
 	// running the tests cannot change what a user-level install does.
 	ReplaceCodexManagedForTests("", "")
 	ReplaceCopilotManagedForTests("", "")
+	ReplaceClaudeManagedForTests("")
 	ReplaceCursorManagedForTests("", "")
 	ReplaceGrokManagedForTests("", "")
 	os.Exit(m.Run())

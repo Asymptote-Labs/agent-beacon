@@ -24,12 +24,22 @@ func claudeEnv(s Settings) map[string]string {
 	return env
 }
 
-// renderClaude is the drop-in for s. encoding/json sorts map keys, so the same settings always
-// render the same bytes and a re-install is a no-op.
-func renderClaude(s Settings) string {
-	data, _ := json.MarshalIndent(struct {
-		Env map[string]string `json:"env"`
-	}{claudeEnv(s)}, "", "  ")
+// renderClaude is the drop-in for s: its env unless an administrator's own settings decide the
+// telemetry (withEnv false), and its hooks. encoding/json sorts map keys, so the same settings
+// always render the same bytes and a re-install is a no-op. "" when there is nothing to write.
+func renderClaude(s Settings, withEnv bool) string {
+	var doc struct {
+		Env   map[string]string `json:"env,omitempty"`
+		Hooks json.RawMessage   `json:"hooks,omitempty"`
+	}
+	if withEnv {
+		doc.Env = claudeEnv(s)
+	}
+	doc.Hooks = s.ClaudeHooks
+	if doc.Env == nil && len(doc.Hooks) == 0 {
+		return ""
+	}
+	data, _ := json.MarshalIndent(doc, "", "  ")
 	return string(data) + "\n"
 }
 
@@ -168,9 +178,17 @@ func applyClaude(p Paths, s Settings) Result {
 	}
 	if conflicts := claudeConflicts(sources, claudeEnv(s)); len(conflicts) > 0 {
 		res := Result{Runtime: RuntimeClaude, Path: path, State: StateConflict, Conflicts: conflicts}
-		// The administrator's settings decide; a drop-in Beacon wrote before they existed would
-		// override the ones in managed-settings.json, which Claude Code merges first.
-		if exists {
+		// The administrator's settings decide the telemetry; an env Beacon wrote before they
+		// existed would override the ones in managed-settings.json, which Claude Code merges first.
+		// Hooks merge rather than override, so they stay.
+		want := renderClaude(s, false)
+		switch {
+		case want != "" && (!exists || current != want):
+			if err := systemfile.Write(path, want); err != nil {
+				return failed(RuntimeClaude, path, err)
+			}
+			res.Detail = "wrote Beacon's hooks without its telemetry settings"
+		case want == "" && exists:
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return failed(RuntimeClaude, path, err)
 			}
@@ -178,7 +196,7 @@ func applyClaude(p Paths, s Settings) Result {
 		}
 		return res
 	}
-	want := renderClaude(s)
+	want := renderClaude(s, true)
 	if exists && current == want {
 		return Result{Runtime: RuntimeClaude, Path: path, State: StateUnchanged}
 	}
@@ -223,7 +241,7 @@ func claudeStatus(p Paths, s Settings) Result {
 		return failed(RuntimeClaude, path, err)
 	case !exists:
 		return Result{Runtime: RuntimeClaude, Path: path, State: StateAbsent}
-	case current == renderClaude(s):
+	case current == renderClaude(s, true):
 		return Result{Runtime: RuntimeClaude, Path: path, State: StateCurrent}
 	}
 	return Result{Runtime: RuntimeClaude, Path: path, State: StateStale}

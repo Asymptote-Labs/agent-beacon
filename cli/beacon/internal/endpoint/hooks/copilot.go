@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"runtime"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -96,6 +98,48 @@ func removeUserCopilotHooksUnderManaged(opts CopilotOptions, managed CopilotStat
 // never installed Copilot CLI appear to use it.
 func CopilotUserHookInstalled() bool {
 	return runtimeHookStatus(copilotRuntime, RuntimeOptions{Level: LevelUser}).Installed
+}
+
+// CopilotUserHooksBinaryStale reports whether the current account's ~/.copilot/hooks/beacon-copilot.json
+// invokes a per-user hooks binary that is missing or does not match the current embedded binary
+// (and is not already the managed system binary). OnlyMissing periodic refreshes use this so
+// pre-upgrade per-user Copilot binaries that lack policy.d deduplication get updated.
+func CopilotUserHooksBinaryStale(managedBinary string) bool {
+	if !embedded.HasEmbeddedBinary() {
+		return false
+	}
+	userPath, err := copilotHooksPath(LevelUser)
+	if err != nil {
+		return false
+	}
+	hooksFile, err := readCopilotHooks(userPath)
+	if err != nil {
+		return false
+	}
+	want := embedded.HooksBinary()
+	checked := map[string]bool{}
+	for _, refs := range hooksFile.Hooks {
+		for _, ref := range refs {
+			for _, cmd := range []string{ref.Command, ref.Bash, ref.PowerShell, ref.Windows} {
+				if cmd == "" || !hookcmd.IsEndpointHook(cmd, "copilot") {
+					continue
+				}
+				prog := hookcmd.Executable(cmd)
+				if prog == "" || checked[prog] {
+					continue
+				}
+				checked[prog] = true
+				if managedBinary != "" && sameHookPath(prog, managedBinary) {
+					continue
+				}
+				data, err := os.ReadFile(prog)
+				if err != nil || !bytes.Equal(data, want) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func UninstallCopilot(opts CopilotOptions) (CopilotStatus, error) {

@@ -86,7 +86,8 @@ func TestCopilotManagedPolicyHookDeduplicatesUserAndVSCodeRuns(t *testing.T) {
 	}
 
 	// Managed policy run (--managed + policy.d COPILOT_HOOK_DIR) ALWAYS records, even with a
-	// user-level beacon.json present.
+	// user-level beacon.json present, and marks the session so sibling user/repo/VS Code runs yield.
+	setupHookConfigDirs(t)
 	prevManaged := managedFlag
 	t.Cleanup(func() { managedFlag = prevManaged })
 	managedFlag = true
@@ -100,7 +101,7 @@ func TestCopilotManagedPolicyHookDeduplicatesUserAndVSCodeRuns(t *testing.T) {
 	}
 
 	// User ~/.copilot/hooks/beacon-copilot.json running the SAME system binary (without --managed
-	// and from the user hooks dir) stands down cleanly under Copilot CLI.
+	// and from the user hooks dir) stands down cleanly under Copilot CLI once managed ran.
 	managedFlag = false
 	t.Setenv("COPILOT_HOOK_DIR", userHooksDir)
 	runningAs(t, system)
@@ -124,6 +125,25 @@ func TestCopilotManagedPolicyHookDeduplicatesUserAndVSCodeRuns(t *testing.T) {
 	runHookWithInput(t, runPreTool, payload)
 	if n := countEndpointEvents(t, logPath); n != 1 {
 		t.Fatalf("vscode hook under Copilot CLI beside managed policy wrote %d total events, want 1", n)
+	}
+
+	// Older Copilot CLI that does NOT load policy.d: for a brand-new session where no managed
+	// policy.d hook ever ran, the user copy must NOT stand down and MUST record the event.
+	platformFlag = "copilot"
+	olderPayload := map[string]interface{}{
+		"hook_event_name": "PreToolUse",
+		"session_id":      "copilot-older-cli-no-policy",
+		"tool_name":       "bash",
+		"tool_input":      map[string]interface{}{"command": "echo older"},
+		"cwd":             t.TempDir(),
+	}
+	t.Setenv("COPILOT_HOOK_DIR", userHooksDir)
+	runningAs(t, system)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	runHookWithInput(t, runPreTool, olderPayload)
+	if n := countEndpointEvents(t, logPath); n != 2 {
+		t.Fatalf("older Copilot CLI without policy.d execution wrote %d total events, want 2", n)
 	}
 }
 

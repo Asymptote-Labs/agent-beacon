@@ -102,6 +102,7 @@ func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]in
 	}
 	if runsUnderCopilotCLI() {
 		if isManagedCopilotRun() {
+			recordManagedCopilotRun(command, input)
 			return false
 		}
 		if duplicateOfManagedCopilotHook(command, input) {

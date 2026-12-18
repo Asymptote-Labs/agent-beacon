@@ -97,7 +97,15 @@ type SessionData struct {
 	// reply marker is younger than replyMarkerTTL, so the dedupe outlives the two-hour window
 	// that every other session is cleaned up on.
 	LastReplyAt string `json:"last_reply_at,omitempty"`
-	CreatedAt   string `json:"created_at,omitempty"`
+	// ManagedClaudeSeen records that an administrator-managed Claude Code hook ran for this
+	// session. ManagedClaudeStartSource and ManagedClaudeStartAt identify the Claude Code launch
+	// whose managed SessionStart ran (shared by both hooks even when each hook gets its own
+	// CLAUDE_ENV_FILE), so a sibling legacy SessionStart yields atomically while a later resumed
+	// launch clears the stale marker if the resuming Claude Code skips the drop-in.
+	ManagedClaudeSeen        bool   `json:"managed_claude_seen,omitempty"`
+	ManagedClaudeStartSource string `json:"managed_claude_start_source,omitempty"`
+	ManagedClaudeStartAt     string `json:"managed_claude_start_at,omitempty"`
+	CreatedAt                string `json:"created_at,omitempty"`
 }
 
 // SessionState manages session state
@@ -221,6 +229,123 @@ func (s *SessionState) MarkReplyRecorded(id string) (bool, error) {
 	return true, nil
 }
 
+const managedClaudeStartWindow = 5 * time.Second
+
+func managedMatchesSessionStart(cur *SessionData, source string, now time.Time) bool {
+	if cur == nil || !cur.ManagedClaudeSeen || cur.ManagedClaudeStartAt == "" {
+		return false
+	}
+	if cur.ManagedClaudeStartSource != source {
+		return false
+	}
+	startAt, err := time.Parse(time.RFC3339Nano, cur.ManagedClaudeStartAt)
+	if err != nil {
+		return false
+	}
+	delta := now.Sub(startAt)
+	return delta > -managedClaudeStartWindow && delta < managedClaudeStartWindow
+}
+
+// MarkManagedClaudeSeen records that an administrator-managed Claude Code hook ran for this
+// session. When isSessionStart is true it also records this launch's SessionStart source and
+// timestamp so a sibling legacy SessionStart can yield regardless of whether CLAUDE_ENV_FILE is
+// shared or per-hook, while a later resumed launch clears stale state.
+func (s *SessionState) MarkManagedClaudeSeen(isSessionStart bool, sessionStartSource string, now time.Time) error {
+	defer lockState(s.platform)()
+
+	state := s.loadStateFile()
+	s.ensureSession(state)
+	cur := state[s.sessionID]
+	changed := false
+	if !cur.ManagedClaudeSeen {
+		cur.ManagedClaudeSeen = true
+		changed = true
+	}
+	if isSessionStart {
+		startAt := now.UTC().Format(time.RFC3339Nano)
+		createdAt := now.UTC().Format(time.RFC3339)
+		if cur.ManagedClaudeStartSource != sessionStartSource || cur.ManagedClaudeStartAt != startAt || cur.CreatedAt != createdAt {
+			cur.ManagedClaudeStartSource = sessionStartSource
+			cur.ManagedClaudeStartAt = startAt
+			cur.CreatedAt = createdAt
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveStateFile(state)
+}
+
+// HasManagedClaudeSeen reports whether an administrator-managed Claude Code hook has already run
+// for the current Claude Code launch of this session.
+func (s *SessionState) HasManagedClaudeSeen() bool {
+	defer lockState(s.platform)()
+
+	state := s.loadStateFile()
+	if sessionData, ok := state[s.sessionID]; ok {
+		return sessionData.ManagedClaudeSeen
+	}
+	return false
+}
+
+// HasManagedClaudeSessionStart reports whether an administrator-managed SessionStart hook already
+// ran for this Claude Code launch (matched by SessionStart source within managedClaudeStartWindow).
+func (s *SessionState) HasManagedClaudeSessionStart(source string, now time.Time) bool {
+	defer lockState(s.platform)()
+
+	state := s.loadStateFile()
+	return managedMatchesSessionStart(state[s.sessionID], source, now)
+}
+
+// BeginLegacyClaudeSessionStart atomically decides under a single state lock whether a legacy
+// per-person SessionStart hook should yield to an administrator-managed SessionStart from this
+// same launch, or clear a stale marker left by an earlier launch so a resumed session in a Claude
+// Code that skips the drop-in records every subsequent event.
+func (s *SessionState) BeginLegacyClaudeSessionStart(source string, now time.Time) bool {
+	defer lockState(s.platform)()
+
+	state := s.loadStateFile()
+	cur, ok := state[s.sessionID]
+	if !ok || !cur.ManagedClaudeSeen {
+		return false
+	}
+	if managedMatchesSessionStart(cur, source, now) {
+		return true
+	}
+	cur.ManagedClaudeSeen = false
+	cur.ManagedClaudeStartSource = ""
+	cur.ManagedClaudeStartAt = ""
+	_ = s.saveStateFile(state)
+	return false
+}
+
+// MarkManagedCopilotSeen records that an administrator-managed Copilot CLI policy.d hook ran for
+// this session (stored in the copilot platform's own state.json).
+func (s *SessionState) MarkManagedCopilotSeen(isSessionStart bool, sessionStartSource string, now time.Time) error {
+	return s.MarkManagedClaudeSeen(isSessionStart, sessionStartSource, now)
+}
+
+// HasManagedCopilotSeen reports whether an administrator-managed Copilot CLI policy.d hook has
+// already run for the current launch of this session.
+func (s *SessionState) HasManagedCopilotSeen() bool {
+	return s.HasManagedClaudeSeen()
+}
+
+// HasManagedCopilotSessionStart reports whether an administrator-managed Copilot CLI SessionStart
+// hook already ran for this launch.
+func (s *SessionState) HasManagedCopilotSessionStart(source string, now time.Time) bool {
+	return s.HasManagedClaudeSessionStart(source, now)
+}
+
+// BeginLegacyCopilotSessionStart atomically decides under a single state lock whether a user,
+// repo, or VS Code Copilot SessionStart hook should yield to an administrator-managed policy.d
+// SessionStart from this same launch, or clear a stale marker left by an earlier launch so an
+// older Copilot CLI that does not load policy.d records every subsequent event.
+func (s *SessionState) BeginLegacyCopilotSessionStart(source string, now time.Time) bool {
+	return s.BeginLegacyClaudeSessionStart(source, now)
+}
+
 // CleanupStaleForPlatform removes stale sessions for the given platform
 func CleanupStaleForPlatform(platform string) int {
 	defer lockState(platform)()
@@ -245,7 +370,7 @@ func CleanupStaleForPlatform(platform string) int {
 	sessionsToRemove := []string{}
 
 	for sessionID, sessionData := range state {
-		if sessionData.hasRecentReplyMarker() || sessionData.hasRecentPromptMarker() {
+		if sessionData.hasRecentReplyMarker() || sessionData.hasRecentPromptMarker() || sessionData.hasRecentManagedClaudeMarker(cutoff) {
 			continue
 		}
 		createdAt, err := time.Parse(time.RFC3339, sessionData.CreatedAt)
@@ -278,6 +403,17 @@ func (d *SessionData) hasRecentReplyMarker() bool {
 	}
 	at, err := time.Parse(time.RFC3339, d.LastReplyAt)
 	return err == nil && time.Since(at) < replyMarkerTTL
+}
+
+// hasRecentManagedClaudeMarker reports whether the session's managed-Claude launch marker was
+// recorded after cutoff so CleanupStaleForPlatform does not sweep a resumed session's fresh
+// launch marker just because the original session started more than staleSessionTTLHours ago.
+func (d *SessionData) hasRecentManagedClaudeMarker(cutoff time.Time) bool {
+	if !d.ManagedClaudeSeen || d.ManagedClaudeStartAt == "" {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, d.ManagedClaudeStartAt)
+	return err == nil && !at.Before(cutoff)
 }
 
 // hasRecentPromptMarker reports whether the session's first-prompt marker was set within
