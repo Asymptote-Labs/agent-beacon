@@ -212,4 +212,25 @@ func TestManagedCopilotDoesNotTriggerUserRepairSweepForNonCopilotAccount(t *test
 	if !found {
 		t.Fatalf("installedHookTargetsForUser(userHome) = %v, want copilot included when user file exists", targets)
 	}
+
+	// For a real Copilot user (in targets) whose OnlyMissing periodic refresh sees a managed-only
+	// status, hookTargetNeedsWrite is true when ~/.copilot/hooks/beacon.json is absent (so
+	// beacon-copilot.json gets created for VS Code Chat) and false once beacon.json covers the log.
+	t.Setenv("HOME", cleanHome)
+	t.Setenv("USERPROFILE", cleanHome)
+	t.Setenv("COPILOT_HOME", filepath.Join(cleanHome, ".copilot"))
+	managedOnly := hookStatusesWithConfig([]string{"copilot"}, endpointconfig.Config{UserMode: false, LogPath: systemLog})["copilot"]
+	if !hookTargetNeedsWrite(managedOnly) {
+		t.Fatalf("hookTargetNeedsWrite(managedOnly without beacon.json) = false, want true")
+	}
+	if _, err := endpointhooks.InstallVSCode(endpointhooks.VSCodeOptions{
+		Level:    endpointhooks.LevelUser,
+		LogPath:  systemLog,
+		UserMode: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hookTargetNeedsWrite(managedOnly) {
+		t.Fatalf("hookTargetNeedsWrite(managedOnly with beacon.json) = true, want false")
+	}
 }

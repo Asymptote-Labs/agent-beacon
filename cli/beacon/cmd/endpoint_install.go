@@ -945,6 +945,12 @@ func endpointInstallHookTargets(selection endpointTargetSelection) []string {
 	if writesManagedCopilotHooks(cfg) && userHooksIncludes(cfg, "copilot") && !slices.Contains(targets, "copilot") {
 		targets = append(targets, "copilot")
 	}
+	if writesManagedCursorHooks(cfg) && userHooksIncludes(cfg, "cursor") && !slices.Contains(targets, "cursor") {
+		targets = append(targets, "cursor")
+	}
+	if writesManagedGrokHooks(cfg) && userHooksIncludes(cfg, "grok") && !slices.Contains(targets, "grok") {
+		targets = append(targets, "grok")
+	}
 	return targets
 }
 
@@ -978,6 +984,30 @@ func installEndpointHooks(report, out io.Writer, selection endpointTargetSelecti
 			fmt.Fprintf(report, "%s: %s (%s)\n", status.Message, status.HooksPath, reason)
 		}
 	}
+	if !userHooksIncludes(cfg, "cursor") && writesManagedCursorHooks(cfg) {
+		reason := "user_hooks is off"
+		if cfg.UserHooksSelection() != endpointconfig.UserHooksOff {
+			reason = "cursor is not in user_hooks"
+		}
+		status, err := uninstallCursorManagedHooks()
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Cursor hooks (%s): %v\n", reason, err)
+		} else if strings.HasSuffix(status.Message, "removed") {
+			fmt.Fprintf(report, "%s: %s (%s)\n", status.Message, status.HooksJSONPath, reason)
+		}
+	}
+	if !userHooksIncludes(cfg, "grok") && writesManagedGrokHooks(cfg) {
+		reason := "user_hooks is off"
+		if cfg.UserHooksSelection() != endpointconfig.UserHooksOff {
+			reason = "grok is not in user_hooks"
+		}
+		status, err := uninstallGrokManagedHooks()
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Grok hooks (%s): %v\n", reason, err)
+		} else if strings.HasSuffix(status.Message, "removed") {
+			fmt.Fprintf(report, "%s: %s (%s)\n", status.Message, status.HooksPath, reason)
+		}
+	}
 }
 
 // installedEndpointConfig is the config the install or repair just saved. A seam for tests.
@@ -989,21 +1019,23 @@ var uninstallCodexManagedHooks = endpointhooks.UninstallCodexManaged
 // uninstallCopilotManagedHooks is endpointhooks.UninstallCopilotManaged. A seam for tests.
 var uninstallCopilotManagedHooks = endpointhooks.UninstallCopilotManaged
 
+// uninstallCursorManagedHooks is endpointhooks.UninstallCursorManaged. A seam for tests.
+var uninstallCursorManagedHooks = endpointhooks.UninstallCursorManaged
+
+// uninstallGrokManagedHooks is endpointhooks.UninstallGrokManaged. A seam for tests.
+var uninstallGrokManagedHooks = endpointhooks.UninstallGrokManaged
+
 // privilegedRunInPersonsHome reports whether a privileged run's home is a person's own rather than
-// root's or a Windows service account's. A seam for tests.
+// root's, or, on Windows, whether its account is signed in to the machine. A seam for tests.
 var privilegedRunInPersonsHome = defaultPrivilegedRunInPersonsHome
 
 func defaultPrivilegedRunInPersonsHome() bool {
 	if runtime.GOOS == "windows" {
-		current, err := user.Current()
-		if err != nil {
-			return false
-		}
-		switch current.Uid {
-		case "S-1-5-18", "S-1-5-19", "S-1-5-20": // LocalSystem, LocalService, NetworkService
-			return false
-		}
-		return true
+		// Elevation does not say whose home this is: a separate administrator account ("Run as
+		// different user") or a remote PowerShell session has a profile nobody runs agents in. Only
+		// an account signed in to the machine, such as an administrator elevating in their own
+		// session, is a person here; LocalSystem and the service accounts never are.
+		return windowsRunsAsSignedInPerson()
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || filepath.Clean(home) == "/" {

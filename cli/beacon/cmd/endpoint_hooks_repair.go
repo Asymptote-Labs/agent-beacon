@@ -293,10 +293,14 @@ func logindSessionUsers() []string {
 //
 // On Linux that is the installing sudo user, then every account with a live logind session, each
 // once, in activeConsoleUser's order, so the first entry is always what activeConsoleUser returns.
-// macOS and Windows have one console user at a time and keep that single answer. An account that
-// cannot be resolved (root, no home, a directory service that does not answer) is skipped, as
-// activeConsoleUser skips it; an error is returned only when nobody could be resolved.
+// On Windows it is everyone signed in, at the console or in a Remote Desktop session
+// (windowsActiveConsoleUsers). macOS has one console user at a time and keeps that single answer.
+// An account that cannot be resolved (root, no home, a directory service that does not answer) is
+// skipped, as activeConsoleUser skips it; an error is returned only when nobody could be resolved.
 func defaultActiveConsoleUsers() ([]consoleUserInfo, error) {
+	if runtime.GOOS == "windows" {
+		return windowsActiveConsoleUsers()
+	}
 	if runtime.GOOS != "linux" {
 		info, ok, err := activeConsoleUser()
 		if err != nil || !ok {

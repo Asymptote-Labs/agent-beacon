@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
@@ -16,6 +17,22 @@ import (
 func isManagedOnlyHookStatus(raw any) bool {
 	cs, ok := raw.(endpointhooks.CopilotStatus)
 	return ok && cs.Managed && !cs.UserInstalled
+}
+
+// copilotManagedNeedsUserHook reports whether a managed-only Copilot status still needs
+// InstallCopilot to create ~/.copilot/hooks/beacon-copilot.json for VS Code Copilot Chat during an
+// OnlyMissing periodic refresh (when the account has Copilot, has no per-user beacon-copilot.json,
+// and does not have ~/.copilot/hooks/beacon.json writing to the same log).
+func copilotManagedNeedsUserHook(raw any) bool {
+	cs, ok := raw.(endpointhooks.CopilotStatus)
+	if !ok || !cs.Managed || cs.UserInstalled {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return true
+	}
+	return !endpointhooks.VSCodeUserHooksWriteTo(filepath.Join(home, ".copilot", "hooks", "beacon.json"), cs.LogPath)
 }
 
 // writesManagedCopilotHooks reports whether this run installs or removes Beacon's GitHub Copilot

@@ -198,9 +198,9 @@ adapter_owner="$(docker exec "$CONTAINER" stat -c %U "$ADAPTER" 2>/dev/null || t
   echo "$ADAPTER is owned by $adapter_owner, not $SMOKE_USER" >&2; exit 1; }
 echo "ok: hooks installed for the user and runnable by them"
 
-docker exec "$CONTAINER" test -f "/home/$SMOKE_USER/.cursor/hooks.json" || {
+docker exec "$CONTAINER" test -f "/etc/cursor/hooks.json" && grep -q "^Configured $SMOKE_USER (/home/$SMOKE_USER): .*cursor" "$POSTINST_LOG" || {
   echo "Cursor from /etc/default/beacon was not configured for $SMOKE_USER" >&2
-  grep -i "hook\|ignoring" "$POSTINST_LOG" >&2 || true
+  grep -i "hook\|ignoring\|Configured" "$POSTINST_LOG" >&2 || true
   exit 1
 }
 grep -q "sudo usermod -aG beacon-log" "$POSTINST_LOG" || {

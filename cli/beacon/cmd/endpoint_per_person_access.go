@@ -30,6 +30,8 @@ var (
 	perPersonProgram           = scheduledPerPersonProgram
 	codexManagedHookBinaries   = endpointhooks.CodexManagedHookBinaries
 	copilotManagedHookBinaries = endpointhooks.CopilotManagedHookBinaries
+	cursorManagedHookBinaries  = endpointhooks.CursorManagedHookBinaries
+	grokManagedHookBinaries    = endpointhooks.GrokManagedHookBinaries
 )
 
 // scheduledPerPersonProgram is the program the scheduled jobs' per-person setup runs as each person:
@@ -87,6 +89,26 @@ func perPersonFiles() (files []perPersonFile, unchecked []uncheckedFile) {
 			files = append(files, perPersonFile{what: "the hooks binary GitHub Copilot CLI runs for every account", path: binary, perm: 0o001})
 		}
 		files = append(files, perPersonFile{what: "GitHub Copilot CLI's managed policy hooks file", path: copilotPath, perm: 0o004})
+	}
+	cursorPath, cursorBinaries, cursorErr := cursorManagedHookBinaries()
+	switch {
+	case cursorErr != nil:
+		unchecked = append(unchecked, uncheckedFile{perPersonFile{what: "Cursor's managed enterprise hooks file", path: cursorPath, perm: 0o004}, cursorErr})
+	case len(cursorBinaries) > 0:
+		for _, binary := range cursorBinaries {
+			files = append(files, perPersonFile{what: "the hooks binary Cursor runs for every account", path: binary, perm: 0o001})
+		}
+		files = append(files, perPersonFile{what: "Cursor's managed enterprise hooks file", path: cursorPath, perm: 0o004})
+	}
+	grokPath, grokBinaries, grokErr := grokManagedHookBinaries()
+	switch {
+	case grokErr != nil:
+		unchecked = append(unchecked, uncheckedFile{perPersonFile{what: "Grok Build CLI's managed hooks file", path: grokPath, perm: 0o004}, grokErr})
+	case len(grokBinaries) > 0:
+		for _, binary := range grokBinaries {
+			files = append(files, perPersonFile{what: "the hooks binary Grok Build CLI runs for every account", path: binary, perm: 0o001})
+		}
+		files = append(files, perPersonFile{what: "Grok Build CLI's managed hooks file", path: grokPath, perm: 0o004})
 	}
 	return files, unchecked
 }

@@ -39,6 +39,9 @@ var cursorUserHooksPath = func() string {
 //
 // It is one read of a small file, made only when a Claude Code hook receives a Cursor payload.
 func cursorRecordsThisHook(command string, input map[string]interface{}) bool {
+	if managedCursorRecordsThisHook(command, input) {
+		return true
+	}
 	events := hookcmd.CursorEvents[command]
 	if len(events) == 0 {
 		return false

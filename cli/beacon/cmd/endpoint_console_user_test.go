@@ -114,25 +114,56 @@ func TestDefaultActiveConsoleUserIsSilentOnUnsupportedPlatforms(t *testing.T) {
 	}
 }
 
-// TestWindowsActiveConsoleUserResolvesTheAccountRunningTheTest is the positive half.
+// TestWindowsActiveConsoleUsersNeverHalfIdentified is the positive half.
 //
-// A test process is not LocalSystem, so resolution should take the "elevation does not change the
-// account" path and describe the account running it. Whatever it returns, it must never report a user
-// with no profile directory: callers build every runtime config path from that field, and an empty one
-// would send hook installation to the filesystem root.
-func TestWindowsActiveConsoleUserResolvesTheAccountRunningTheTest(t *testing.T) {
+// An unelevated test process may write only its own profile, so it must resolve the account running
+// it. An elevated one (a CI runner) resolves whoever is signed in to the machine, which on a runner
+// with no interactive session is nobody. Either way it must never report a user with no profile
+// directory: callers build every runtime config path from that field, and an empty one would send
+// hook installation to the filesystem root. Nor may it report one person twice, which would set
+// them up twice.
+func TestWindowsActiveConsoleUsersNeverHalfIdentified(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("windows-only resolution")
 	}
-	info, ok, err := windowsActiveConsoleUser()
+	privileged, err := windowsSetsUpOthers()
+	if err != nil {
+		t.Fatalf("windowsSetsUpOthers: %v", err)
+	}
+	users, err := windowsActiveConsoleUsers()
+	if err != nil {
+		t.Fatalf("windowsActiveConsoleUsers: %v", err)
+	}
+	if !privileged && len(users) != 1 {
+		t.Fatalf("an unelevated run resolved %#v, want exactly the account running the test", users)
+	}
+	seen := map[string]bool{}
+	for _, info := range users {
+		if info.Username == "" || info.HomeDir == "" {
+			t.Fatalf("resolved a half-identified user %#v; callers build config paths from HomeDir", info)
+		}
+		if seen[strings.ToLower(info.Username)] {
+			t.Fatalf("resolved %s twice in %#v", info.Username, users)
+		}
+		seen[strings.ToLower(info.Username)] = true
+	}
+	// A GitHub-hosted runner signs its own account in at the console, and runs the tests elevated
+	// but not as LocalSystem, so its session is resolved by name: the account must be found.
+	if privileged && os.Getenv("GITHUB_ACTIONS") == "true" {
+		me, ok, err := currentWindowsUser()
+		if err != nil || !ok {
+			t.Fatalf("currentWindowsUser = %#v, %v, %v", me, ok, err)
+		}
+		if !seen[strings.ToLower(me.Username)] {
+			t.Fatalf("an elevated run on a runner signed in at the console resolved %#v, want it to include %s", users, me.Username)
+		}
+	}
+	first, ok, err := windowsActiveConsoleUser()
 	if err != nil {
 		t.Fatalf("windowsActiveConsoleUser: %v", err)
 	}
-	if !ok {
-		t.Fatal("no console user resolved while running as an interactive account")
-	}
-	if info.Username == "" || info.HomeDir == "" {
-		t.Fatalf("resolved a half-identified user %#v; callers build config paths from HomeDir", info)
+	if ok != (len(users) > 0) || (ok && first != users[0]) {
+		t.Fatalf("windowsActiveConsoleUser = %#v, %v; want the first of %#v", first, ok, users)
 	}
 }
 

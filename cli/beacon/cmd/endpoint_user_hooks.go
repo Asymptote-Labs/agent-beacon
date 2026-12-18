@@ -302,7 +302,7 @@ func nativeConfigCurrent(target string, _ nativeConfigOptions) bool {
 // runtime will not run. An installed target with a condition of its own (goose "disabled" in its
 // settings) is left alone: rewriting its hooks would not change it.
 func hookTargetNeedsWrite(status hookTargetResult) bool {
-	return !status.Installed || status.Status == "needs_reinstall"
+	return !status.Installed || status.Status == "needs_reinstall" || copilotManagedNeedsUserHook(status.Raw)
 }
 
 // countCodexHome counts Codex as detected when this person has a Codex home (CODEX_HOME, else
