@@ -737,24 +737,38 @@ function sessionEventValue(event) {
   if (event.approval) return [event.approval.decision, event.approval.reason].filter(Boolean).join(": ");
   if (event.policy) return [event.policy.decision, event.policy.reason].filter(Boolean).join(": ");
   if (event.tool) return [event.tool.name, event.tool.command, event.tool.path].filter(Boolean).join(" ");
+  // A reply is a text part. event.message on that row is the label "Agent response captured".
+  const response = sessionResponseValue(event);
+  if (response) return response;
   return event.message || "";
 }
 
-function sessionReasoningValue(event) {
+function sessionGenAIOutput(event) {
   let messages = event.gen_ai?.output?.messages;
   if (typeof messages === "string") {
     try {
       messages = JSON.parse(messages);
     } catch {
-      return "";
+      return [];
     }
   }
-  if (!Array.isArray(messages)) return "";
-  return messages.flatMap((message) => Array.isArray(message?.parts) ? message.parts : [])
-    .filter((part) => part?.type === "reasoning" && typeof part.content === "string")
+  return Array.isArray(messages) ? messages : [];
+}
+
+function sessionOutputParts(event, type) {
+  return sessionGenAIOutput(event)
+    .flatMap((message) => Array.isArray(message?.parts) ? message.parts : [])
+    .filter((part) => part?.type === type && typeof part.content === "string" && part.content)
     .map((part) => part.content)
-    .filter(Boolean)
     .join("\n\n");
+}
+
+function sessionReasoningValue(event) {
+  return sessionOutputParts(event, "reasoning");
+}
+
+function sessionResponseValue(event) {
+  return sessionOutputParts(event, "text");
 }
 
 function sessionValueKind(event) {
@@ -764,6 +778,8 @@ function sessionValueKind(event) {
   if (event.file?.path) return "file";
   if (event.mcp) return "MCP value";
   if (event.approval || event.policy) return "decision";
+  if (event.tool) return "value";
+  if (sessionResponseValue(event)) return "response";
   return "value";
 }
 
