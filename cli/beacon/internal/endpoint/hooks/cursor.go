@@ -154,7 +154,14 @@ func cursorStatusFromRuntime(status runtimeStatus) CursorStatus {
 }
 
 func applyCursorEndpointHooks(hooksFile *cursorHooksFile, binaryPath, logPath, configPath string) error {
-	commandPrefix := endpointCommandPrefix("cursor", binaryPath, logPath, configPath)
+	return applyCursorEndpointHooksWithPrefix(hooksFile, endpointCommandPrefix("cursor", binaryPath, logPath, configPath))
+}
+
+func applyCursorManagedEndpointHooks(hooksFile *cursorHooksFile, binaryPath, logPath, configPath string) error {
+	return applyCursorEndpointHooksWithPrefix(hooksFile, endpointCommandPrefix("cursor", binaryPath, logPath, configPath)+" --managed")
+}
+
+func applyCursorEndpointHooksWithPrefix(hooksFile *cursorHooksFile, commandPrefix string) error {
 	// The subcommand-to-event wiring is hookcmd.CursorEvents, which the hooks binary also reads to
 	// decide which Cursor entries a Claude Code hook running the same subcommand may defer to.
 	entries := make(map[string][]json.RawMessage)

@@ -263,7 +263,7 @@ func GrokUserHooksWriteTo(path, logPath string) bool {
 }
 
 func renderGrokManagedTOMLBlock(binaryPath, logPath, configPath, eol string) string {
-	prefix := endpointCommandPrefix("grok", binaryPath, logPath, configPath)
+	prefix := endpointCommandPrefix("grok", binaryPath, logPath, configPath) + " --managed"
 	type eventEntry struct {
 		event      string
 		subcommand string

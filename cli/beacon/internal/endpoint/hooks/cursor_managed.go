@@ -85,7 +85,7 @@ func InstallCursorManaged(logPath string) (CursorStatus, error) {
 	if err != nil {
 		return CursorStatus{}, err
 	}
-	if err := applyCursorEndpointHooks(&hooksFile, binaryPath, logPath, endpointconfig.ConfigPath(false)); err != nil {
+	if err := applyCursorManagedEndpointHooks(&hooksFile, binaryPath, logPath, endpointconfig.ConfigPath(false)); err != nil {
 		return CursorStatus{}, err
 	}
 	data, err := hooksFile.marshal()

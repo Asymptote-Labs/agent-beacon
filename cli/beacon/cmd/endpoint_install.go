@@ -909,6 +909,24 @@ func printLingerGap(out io.Writer, result lifecycle.InstallResult) {
 // endpoint whose user_hooks setting is off sets up nobody's runtimes, so it writes none of these
 // (installEndpointHooks also takes out the managed Codex hooks). A named list, a user-mode install
 // and an unprivileged run are unchanged.
+// userHooksIncludes reports whether cfg's user_hooks selection covers target: false for "off",
+// true for "auto" or "all", and otherwise true only when the comma-separated list names target.
+func userHooksIncludes(cfg endpointconfig.Config, target string) bool {
+	switch selection := cfg.UserHooksSelection(); selection {
+	case endpointconfig.UserHooksOff:
+		return false
+	case endpointconfig.UserHooksAuto, endpointconfig.UserHooksAll:
+		return true
+	default:
+		for _, value := range splitCSV(selection) {
+			if resolved, ok := normalizeEndpointTarget(value); ok && resolved.Name == target {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 func endpointInstallHookTargets(selection endpointTargetSelection) []string {
 	if !selection.Automatic || endpointUserMode() || !codexHooksPrivileged() {
 		return selection.Hooks
@@ -924,29 +942,26 @@ func endpointInstallHookTargets(selection endpointTargetSelection) []string {
 	if writesManagedCodexHooks(cfg) && !slices.Contains(targets, "codex") {
 		targets = append(targets, "codex")
 	}
-	if writesManagedCursorHooks(cfg) && !slices.Contains(targets, "cursor") {
+	if writesManagedCursorHooks(cfg) && userHooksIncludes(cfg, "cursor") && !slices.Contains(targets, "cursor") {
 		targets = append(targets, "cursor")
 	}
-	if writesManagedGrokHooks(cfg) && !slices.Contains(targets, "grok") {
+	if writesManagedGrokHooks(cfg) && userHooksIncludes(cfg, "grok") && !slices.Contains(targets, "grok") {
 		targets = append(targets, "grok")
 	}
 	return targets
 }
 
 // installEndpointHooks writes an install's or repair's own hook targets (endpointInstallHookTargets)
-// and, on a privileged automatic run of an endpoint whose user_hooks setting is off, takes out the
-// managed Codex hooks an earlier install wrote: they record every account's Codex sessions, which
-// off says nobody's runtimes are set up for.
+// and, on a privileged automatic run, takes out managed hooks that the endpoint's user_hooks
+// setting no longer includes: they record every account's sessions, which off or an excluding list
+// says not to monitor.
 func installEndpointHooks(report, out io.Writer, selection endpointTargetSelection) {
 	installHookTargetsFromEndpointInstall(report, out, endpointInstallHookTargets(selection))
 	if !selection.Automatic || endpointUserMode() {
 		return
 	}
 	cfg := installedEndpointConfig()
-	if cfg.UserHooksSelection() != endpointconfig.UserHooksOff {
-		return
-	}
-	if writesManagedCodexHooks(cfg) {
+	if cfg.UserHooksSelection() == endpointconfig.UserHooksOff && writesManagedCodexHooks(cfg) {
 		status, err := uninstallCodexManagedHooks()
 		if err != nil {
 			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Codex hooks (user_hooks is off): %v\n", err)
@@ -954,20 +969,28 @@ func installEndpointHooks(report, out io.Writer, selection endpointTargetSelecti
 			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
 		}
 	}
-	if writesManagedCursorHooks(cfg) {
+	if !userHooksIncludes(cfg, "cursor") && writesManagedCursorHooks(cfg) {
+		reason := "user_hooks is off"
+		if cfg.UserHooksSelection() != endpointconfig.UserHooksOff {
+			reason = "cursor is not in user_hooks"
+		}
 		status, err := uninstallCursorManagedHooks()
 		if err != nil {
-			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Cursor hooks (user_hooks is off): %v\n", err)
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Cursor hooks (%s): %v\n", reason, err)
 		} else if strings.HasSuffix(status.Message, "removed") {
-			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksJSONPath)
+			fmt.Fprintf(report, "%s: %s (%s)\n", status.Message, status.HooksJSONPath, reason)
 		}
 	}
-	if writesManagedGrokHooks(cfg) {
+	if !userHooksIncludes(cfg, "grok") && writesManagedGrokHooks(cfg) {
+		reason := "user_hooks is off"
+		if cfg.UserHooksSelection() != endpointconfig.UserHooksOff {
+			reason = "grok is not in user_hooks"
+		}
 		status, err := uninstallGrokManagedHooks()
 		if err != nil {
-			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Grok hooks (user_hooks is off): %v\n", err)
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Grok hooks (%s): %v\n", reason, err)
 		} else if strings.HasSuffix(status.Message, "removed") {
-			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+			fmt.Fprintf(report, "%s: %s (%s)\n", status.Message, status.HooksPath, reason)
 		}
 	}
 }

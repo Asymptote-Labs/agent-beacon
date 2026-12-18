@@ -14,7 +14,7 @@ func writeManagedCursorHooks(t *testing.T, binary, logPath, configPath string) s
 		t.Fatal(err)
 	}
 	cmdFor := func(sub string) string {
-		return fmt.Sprintf("'%s' --platform cursor --log '%s' --config '%s' %s", binary, logPath, configPath, sub)
+		return fmt.Sprintf("'%s' --platform cursor --log '%s' --config '%s' --managed %s", binary, logPath, configPath, sub)
 	}
 	text := fmt.Sprintf(`{
   "version": 1,
@@ -52,7 +52,10 @@ func TestCursorManagedHooksDeduplicateUserAndClaudeRuns(t *testing.T) {
 		"workspace_roots": []interface{}{t.TempDir()},
 	}
 
-	// Managed enterprise run always records.
+	// Managed enterprise run (--managed) always records.
+	prevManaged := managedFlag
+	t.Cleanup(func() { managedFlag = prevManaged })
+	managedFlag = true
 	runningAs(t, system)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
@@ -61,7 +64,18 @@ func TestCursorManagedHooksDeduplicateUserAndClaudeRuns(t *testing.T) {
 		t.Fatalf("managed Cursor run wrote %d events, want 1", n)
 	}
 
-	// Un-refreshed user ~/.cursor/hooks.json copy stands down.
+	// Un-refreshed user ~/.cursor/hooks.json copy running the SAME system binary (without
+	// --managed) stands down cleanly.
+	managedFlag = false
+	runningAs(t, system)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	runHookWithInput(t, runPreTool, payload)
+	if n := countEndpointEvents(t, logPath); n != 1 {
+		t.Fatalf("shared-binary user Cursor copy beside enterprise hooks wrote %d total events, want 1", n)
+	}
+
+	// Un-refreshed user ~/.cursor/hooks.json copy running a separate home binary also stands down.
 	runningAs(t, home)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
@@ -71,13 +85,21 @@ func TestCursorManagedHooksDeduplicateUserAndClaudeRuns(t *testing.T) {
 	}
 
 	// Claude Code hook carrying a Cursor payload also stands down when managed enterprise Cursor
-	// hooks cover the event and matcher.
+	// hooks cover the event, matcher, and endpoint.
 	prevUser := cursorUserHooksPath
 	cursorUserHooksPath = func() string { return filepath.Join(t.TempDir(), "absent.json") }
 	t.Cleanup(func() { cursorUserHooksPath = prevUser })
 	if !cursorRecordsThisHook("pre-tool", payload) {
 		t.Fatal("cursorRecordsThisHook did not recognize active managed enterprise Cursor hooks")
 	}
+
+	// A user-mode endpoint feeding a DIFFERENT log/config must NOT stand down just because a
+	// system managed Cursor file exists.
+	t.Setenv("BEACON_ENDPOINT_LOG", filepath.Join(t.TempDir(), "user-runtime.jsonl"))
+	if cursorRecordsThisHook("pre-tool", payload) {
+		t.Fatal("cursorRecordsThisHook suppressed a user-mode Claude hook for a managed entry feeding a different log")
+	}
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	// Unowned enterprise file must NEVER suppress.
 	ownedByAdministrators = func(string) bool { return false }
@@ -93,7 +115,7 @@ func writeManagedGrokTOML(t *testing.T, binary, logPath, configPath string) stri
 		t.Fatal(err)
 	}
 	cmdFor := func(sub string) string {
-		return fmt.Sprintf("'%s' --platform grok --log '%s' --config '%s' %s", binary, logPath, configPath, sub)
+		return fmt.Sprintf("'%s' --platform grok --log '%s' --config '%s' --managed %s", binary, logPath, configPath, sub)
 	}
 	text := fmt.Sprintf(`allow_managed_hooks_only = false
 
@@ -130,7 +152,10 @@ func TestGrokManagedHooksDeduplicateUserAndCompatRuns(t *testing.T) {
 		"cwd":             t.TempDir(),
 	}
 
-	// Managed /etc/grok/managed_config.toml run always records.
+	// Managed /etc/grok/managed_config.toml run (--managed) always records.
+	prevManaged := managedFlag
+	t.Cleanup(func() { managedFlag = prevManaged })
+	managedFlag = true
 	runningAs(t, system)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
@@ -139,7 +164,18 @@ func TestGrokManagedHooksDeduplicateUserAndCompatRuns(t *testing.T) {
 		t.Fatalf("managed Grok run wrote %d events, want 1", n)
 	}
 
-	// Un-refreshed user ~/.grok/hooks/beacon-endpoint.json copy stands down.
+	// Un-refreshed user ~/.grok/hooks/beacon-endpoint.json copy running the SAME system binary
+	// (without --managed) stands down cleanly.
+	managedFlag = false
+	runningAs(t, system)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	runHookWithInput(t, runPreTool, payload)
+	if n := countEndpointEvents(t, logPath); n != 1 {
+		t.Fatalf("shared-binary user Grok copy beside managed_config.toml wrote %d total events, want 1", n)
+	}
+
+	// Un-refreshed user ~/.grok/hooks/beacon-endpoint.json copy running a separate home binary also stands down.
 	runningAs(t, home)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
@@ -148,13 +184,19 @@ func TestGrokManagedHooksDeduplicateUserAndCompatRuns(t *testing.T) {
 		t.Fatalf("user Grok copy beside managed_config.toml wrote %d total events, want 1", n)
 	}
 
-	// Compat path: Claude hook invoked under Grok also recognizes managed_config.toml.
+	// Compat path: Claude hook invoked under Grok also recognizes managed_config.toml for the same
+	// endpoint, and does NOT stand down for a user-mode endpoint writing to a different log.
 	prevHome := grokHomeDir
 	grokHomeDir = func() string { return t.TempDir() }
 	t.Cleanup(func() { grokHomeDir = prevHome })
 	if !grokRecordsThisHook("pre-tool") {
 		t.Fatal("grokRecordsThisHook did not recognize active /etc/grok/managed_config.toml")
 	}
+	t.Setenv("BEACON_ENDPOINT_LOG", filepath.Join(t.TempDir(), "user-runtime.jsonl"))
+	if grokRecordsThisHook("pre-tool") {
+		t.Fatal("grokRecordsThisHook suppressed a user-mode Claude hook for a managed entry feeding a different log")
+	}
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	// Unowned managed_config.toml must NEVER suppress.
 	ownedByAdministrators = func(string) bool { return false }

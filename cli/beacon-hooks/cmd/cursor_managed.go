@@ -11,12 +11,16 @@ import (
 var cursorManagedHooksPath = hookcmd.CursorManagedHooksPath
 
 // duplicateOfManagedCursorHook reports whether this Cursor hook run is a person's un-refreshed
-// ~/.cursor/hooks.json copy while Cursor's administrator-owned enterprise hooks.json already runs
-// this subcommand for the same event, tool matcher and endpoint.
+// ~/.cursor/hooks.json or project copy while Cursor's administrator-owned enterprise hooks.json
+// already runs this subcommand for the same event, tool matcher and endpoint.
 //
-// Security invariant: the enterprise managed run NEVER stands down — only an administrator-owned
-// enterprise hooks.json (ownedByAdministrators) can suppress a non-managed run.
+// Security invariant: the enterprise managed run (tagged with --managed) NEVER stands down — only
+// an administrator-owned enterprise hooks.json (ownedByAdministrators) can suppress a non-managed
+// copy, even when both share the system hooks binary.
 func duplicateOfManagedCursorHook(subcommand string, input map[string]interface{}) bool {
+	if managedFlag {
+		return false
+	}
 	path := cursorManagedHooksPath()
 	events := hookcmd.CursorEvents[subcommand]
 	if path == "" || len(events) == 0 || !ownedByAdministrators(path) {
@@ -37,7 +41,6 @@ func duplicateOfManagedCursorHook(subcommand string, input map[string]interface{
 	}
 	tool := getFirstStr(input, "tool_name", "toolName")
 	payloadEvent := getFirstStr(input, "hook_event_name", "hookEventName")
-	hasOtherManagedEntry := false
 	for _, event := range events {
 		if payloadEvent != "" && event != payloadEvent {
 			continue
@@ -46,24 +49,20 @@ func duplicateOfManagedCursorHook(subcommand string, input map[string]interface{
 			if !hookcmd.Runs(entry.Command, "cursor", subcommand) || !cursorMatcherSelects(entry.Matcher, tool) {
 				continue
 			}
-			if entryRunsThisBinary(entry.Command) {
-				// This process IS the managed enterprise hook run: never stand down.
-				return false
-			}
 			if !feedsThisEndpoint(entry.Command) {
 				continue
 			}
 			if info, err := os.Stat(hookcmd.Executable(entry.Command)); err == nil && info.Mode().IsRegular() {
-				hasOtherManagedEntry = true
+				return true
 			}
 		}
 	}
-	return hasOtherManagedEntry
+	return false
 }
 
 // managedCursorRecordsThisHook reports whether an administrator-owned Cursor enterprise hooks.json
-// runs subcommand for this Cursor payload (used when Cursor runs Beacon's Claude Code hook beside
-// its enterprise hooks).
+// runs subcommand for this Cursor payload and feeds the same endpoint (used when Cursor runs
+// Beacon's Claude Code hook beside its enterprise hooks).
 func managedCursorRecordsThisHook(subcommand string, input map[string]interface{}) bool {
 	path := cursorManagedHooksPath()
 	events := hookcmd.CursorEvents[subcommand]
@@ -87,6 +86,9 @@ func managedCursorRecordsThisHook(subcommand string, input map[string]interface{
 	for _, event := range events {
 		for _, entry := range file.Hooks[event] {
 			if !hookcmd.Runs(entry.Command, "cursor", subcommand) || !cursorMatcherSelects(entry.Matcher, tool) {
+				continue
+			}
+			if !feedsThisEndpoint(entry.Command) {
 				continue
 			}
 			if info, err := os.Stat(hookcmd.Executable(entry.Command)); err == nil && info.Mode().IsRegular() {

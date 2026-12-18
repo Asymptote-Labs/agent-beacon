@@ -14,39 +14,39 @@ import (
 var grokManagedHooksPath = hookcmd.GrokManagedHooksPath
 
 // duplicateOfManagedGrokHook reports whether this Grok hook run is a person's un-refreshed
-// ~/.grok/hooks/ copy while the administrator-owned /etc/grok/managed_config.toml already runs
-// this subcommand for the same event and endpoint.
+// ~/.grok/hooks/ or project copy while the administrator-owned /etc/grok/managed_config.toml
+// already runs this subcommand for the same event and endpoint.
 //
-// Security invariant: the managed run in /etc/grok/managed_config.toml NEVER stands down — only an
-// administrator-owned managed_config.toml (ownedByAdministrators) can suppress a non-managed copy.
+// Security invariant: the managed run in /etc/grok/managed_config.toml (tagged with --managed)
+// NEVER stands down — only an administrator-owned managed_config.toml (ownedByAdministrators) can
+// suppress a non-managed copy, even when both share the system hooks binary.
 func duplicateOfManagedGrokHook(subcommand string, input map[string]interface{}) bool {
+	if managedFlag {
+		return false
+	}
 	path := grokManagedHooksPath()
 	event := grokCurrentEventForSubcommand(subcommand, input)
 	if path == "" || event == "" || !ownedByAdministrators(path) {
 		return false
 	}
 	commands := grokManagedCommandsForEvent(path, event)
-	hasOtherManagedEntry := false
 	for _, command := range commands {
 		if !hookcmd.Runs(command, "grok", subcommand) {
 			continue
-		}
-		if entryRunsThisBinary(command) {
-			// This process IS the managed run: never stand down.
-			return false
 		}
 		if !feedsThisEndpoint(command) {
 			continue
 		}
 		if info, err := os.Stat(hookcmd.Executable(command)); err == nil && info.Mode().IsRegular() {
-			hasOtherManagedEntry = true
+			return true
 		}
 	}
-	return hasOtherManagedEntry
+	return false
 }
 
 // managedGrokRecordsThisHook reports whether an administrator-owned /etc/grok/managed_config.toml
-// runs subcommand for the current Grok event (used when Grok also executes Claude/Cursor hooks).
+// runs subcommand for the current Grok event and feeds the same endpoint (used when Grok also
+// executes Claude/Cursor hooks).
 func managedGrokRecordsThisHook(subcommand, event string) bool {
 	path := grokManagedHooksPath()
 	if path == "" || event == "" || !ownedByAdministrators(path) {
@@ -54,6 +54,9 @@ func managedGrokRecordsThisHook(subcommand, event string) bool {
 	}
 	for _, command := range grokManagedCommandsForEvent(path, event) {
 		if !hookcmd.Runs(command, "grok", subcommand) {
+			continue
+		}
+		if !feedsThisEndpoint(command) {
 			continue
 		}
 		if info, err := os.Stat(hookcmd.Executable(command)); err == nil && info.Mode().IsRegular() {
