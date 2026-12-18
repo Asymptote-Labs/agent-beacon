@@ -35,6 +35,7 @@ import (
 	"runtime"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/systemfile"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
 // Runtime names, as reported.
@@ -46,8 +47,9 @@ const (
 // Runtimes are every runtime whose administrator settings Beacon writes, in the order reported.
 var Runtimes = []string{RuntimeClaude, RuntimeCodex}
 
-// ClaudeDropInName is the managed-settings.d file Beacon owns whole.
-const ClaudeDropInName = "beacon-telemetry.json"
+// ClaudeDropInName is the managed-settings.d file Beacon owns whole. The hook adapter reads it too
+// (hookcmd), to tell its managed runs from a person's own.
+const ClaudeDropInName = hookcmd.ClaudeManagedDropInName
 
 // Paths are the administrator files Beacon reads and writes.
 type Paths struct {
@@ -76,14 +78,14 @@ var defaultPaths = func() (Paths, bool) {
 	switch runtime.GOOS {
 	case "darwin":
 		return Paths{
-			ClaudeDir:          "/Library/Application Support/ClaudeCode",
-			ClaudeManagedPrefs: "/Library/Managed Preferences/com.anthropic.claudecode.plist",
+			ClaudeDir:          hookcmd.ClaudeManagedSettingsDir(),
+			ClaudeManagedPrefs: hookcmd.ClaudeManagedPrefsPath(),
 			CodexRequirements:  "/etc/codex/requirements.toml",
 			CodexManagedPrefs:  "/Library/Managed Preferences/com.openai.codex.plist",
 		}, true
 	case "linux":
 		return Paths{
-			ClaudeDir:         "/etc/claude-code",
+			ClaudeDir:         hookcmd.ClaudeManagedSettingsDir(),
 			CodexRequirements: "/etc/codex/requirements.toml",
 		}, true
 	}

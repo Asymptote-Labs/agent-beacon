@@ -12,6 +12,5 @@ func TestMain(m *testing.M) {
 	// Managed Codex hooks are off unless a test turns them on, so a /etc/codex/hooks.json on the
 	// machine running the tests cannot change what a user-level Codex install does.
 	ReplaceCodexManagedForTests("", "")
-	ReplaceClaudeManagedForTests("")
 	os.Exit(m.Run())
 }

@@ -49,6 +49,10 @@ var duplicateDevinRun bool
 // the event.
 var duplicateCopilotRun bool
 
+// duplicateManagedClaudeRun is the managed copy of a Beacon Claude Code hook standing down for a
+// person's own copy, which Claude Code runs too; see managedClaudeRunYields.
+var duplicateManagedClaudeRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
@@ -58,6 +62,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 	duplicateGrokRun = false
 	duplicateDevinRun = false
 	duplicateCopilotRun = false
+	duplicateManagedClaudeRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -72,12 +77,13 @@ func readStdinJSON() (map[string]interface{}, error) {
 		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
 			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
 		duplicateCopilotRun = isDuplicateCopilotRun(declaredPlatform, hookCommand, input)
+		duplicateManagedClaudeRun = declaredPlatform == "claude" && platformFlag == "claude" && managedClaudeRunYields(hookCommand, input)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun || duplicateCopilotRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun || duplicateCopilotRun || duplicateManagedClaudeRun)
 	compatSource := ""
 	if declaredPlatform == "claude" && platformFlag == devinCLIPlatform {
 		compatSource = declaredPlatform

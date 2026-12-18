@@ -381,11 +381,13 @@ The Claude Code drop-in also carries Beacon's Claude Code hooks, pointing at the
 binary under the system base directory. Claude Code runs managed hooks for every account and no
 other settings file can remove them, so an account whose home is created after the install (a new
 person, or a rebuilt development environment) is recorded from its first session, instead of waiting
-for the scheduled inventory job to set up its own `~/.claude/settings.json`. A person's
-own copy of Beacon's hooks would run as well, so while the managed hooks are in place Beacon takes
-its entries out of each person's `~/.claude/settings.json` that writes to the same log (the install
-does so for every local account, and the per-person setup and scheduled refresh no longer write
-them). A user-mode endpoint, which writes its own log, keeps its hooks. Hooks combine across
+for the scheduled inventory job to set up its own `~/.claude/settings.json`. Each
+person's own copy is kept, because Claude Code may not run the managed settings (a release before
+managed drop-ins, server-managed settings, or a configuration profile; see below). When a person's
+own copy records the same call, the managed copy writes nothing, so nothing is recorded twice; when
+anything might stop a person's own hooks from running (`allowManagedHooksOnly` or
+`strictPluginOnlyCustomization` in managed settings, `disableAllHooks` in theirs or the project's),
+the managed copy records. Hooks combine across
 settings files rather than override one another, so Beacon keeps writing them when an
 administrator's own settings decide where the telemetry goes (below). A `com.anthropic.claudecode`
 configuration profile that sets any setting makes Claude Code ignore the managed settings files,
