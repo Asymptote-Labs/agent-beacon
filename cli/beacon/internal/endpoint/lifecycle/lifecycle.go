@@ -1208,6 +1208,13 @@ var removeManagedCodexHooks = func() error {
 	return err
 }
 
+// removeManagedCopilotHooks takes Beacon's hooks out of Copilot CLI's policy.d drop-in. Tests
+// replace it, since that file belongs to the machine running them.
+var removeManagedCopilotHooks = func() error {
+	_, err := endpointhooks.UninstallCopilotManaged()
+	return err
+}
+
 // removeManagedTelemetryFn removes Claude Code's and Codex's administrator settings. Tests point
 // managedtelemetry's paths away (ReplaceDefaultPathsForTests) rather than replace it.
 var removeManagedTelemetryFn = removeManagedTelemetry
@@ -1283,6 +1290,7 @@ func Uninstall(opts UninstallOptions) error {
 	// follows it writes them again.)
 	if !cfg.UserMode && !opts.KeepManagedIngest {
 		fail("remove the managed Codex hooks", removeManagedCodexHooks())
+		fail("remove the managed Copilot CLI policy hooks", removeManagedCopilotHooks())
 		// The administrator settings pin every account's Claude Code and Codex to this collector,
 		// so they go with it on the same terms as the managed hooks.
 		fail("remove the managed runtime telemetry settings", removeManagedTelemetryFn())

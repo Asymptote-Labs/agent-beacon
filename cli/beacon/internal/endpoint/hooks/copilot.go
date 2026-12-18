@@ -19,10 +19,15 @@ type CopilotOptions struct {
 }
 
 type CopilotStatus struct {
-	Installed  bool   `json:"installed"`
+	Installed bool `json:"installed"`
+	// Managed is true when HooksPath is Copilot CLI's machine-wide policy.d drop-in
+	// (InstallCopilotManaged), which Copilot CLI runs for every account and users cannot disable.
+	Managed    bool   `json:"managed,omitempty"`
 	BinaryPath string `json:"binary_path,omitempty"`
 	HooksPath  string `json:"hooks_path,omitempty"`
-	Message    string `json:"message,omitempty"`
+	// LogPath is the log the managed policy hooks write to.
+	LogPath string `json:"log_path,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 type copilotHookRef struct {
@@ -48,11 +53,30 @@ var copilotRuntime = hookRuntime{
 }
 
 func InstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
+	if managed, ok := managedCopilotHooksCover(opts); ok {
+		return removeUserCopilotHooksUnderManaged(opts, managed)
+	}
 	status, err := installRuntimeHooks(copilotRuntime, RuntimeOptions(opts))
 	if err != nil {
 		return CopilotStatus{}, err
 	}
 	return copilotStatusFromRuntime(status), nil
+}
+
+func removeUserCopilotHooksUnderManaged(opts CopilotOptions, managed CopilotStatus) (CopilotStatus, error) {
+	userPath, err := copilotHooksPath(opts.Level)
+	if err != nil {
+		return CopilotStatus{}, err
+	}
+	removed, err := removeCopilotEndpointHooks(userPath)
+	if err != nil {
+		return CopilotStatus{}, fmt.Errorf("remove Beacon's Copilot CLI hooks from %s, which %s already runs: %w", userPath, managed.HooksPath, err)
+	}
+	managed.Message = fmt.Sprintf("GitHub Copilot CLI runs Beacon's hooks from the machine's managed %s, for every account", managed.HooksPath)
+	if removed {
+		managed.Message += fmt.Sprintf("; removed Beacon's copy from %s", userPath)
+	}
+	return managed, nil
 }
 
 func UninstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
@@ -64,7 +88,25 @@ func UninstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
 }
 
 func CopilotHookStatus(opts CopilotOptions) CopilotStatus {
+	if managed, ok := managedCopilotHooksCover(opts); ok {
+		return managed
+	}
 	return copilotStatusFromRuntime(runtimeHookStatus(copilotRuntime, RuntimeOptions(opts)))
+}
+
+func managedCopilotHooksCover(opts CopilotOptions) (CopilotStatus, bool) {
+	if opts.Level == LevelProject {
+		return CopilotStatus{}, false
+	}
+	logPath := opts.LogPath
+	if logPath == "" {
+		logPath = defaultLogPath(opts.UserMode)
+	}
+	managed, ok := activeCopilotManagedHooks()
+	if !ok || !sameHookPath(managed.LogPath, logPath) {
+		return CopilotStatus{}, false
+	}
+	return managed, true
 }
 
 func copilotStatusFromRuntime(status runtimeStatus) CopilotStatus {
@@ -101,16 +143,9 @@ func isCopilotEndpointHookRef(ref copilotHookRef) bool {
 	return false
 }
 
-func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
-	hooksFile, err := readCopilotHooks(path)
-	if err != nil {
-		return err
-	}
-	if hooksFile.Version == 0 {
-		hooksFile.Version = 1
-	}
+func copilotEndpointHooks(binaryPath, logPath, configPath string) map[string]copilotHookRef {
 	prefix := copilotCommandPrefix(binaryPath, logPath, configPath)
-	endpointHooks := map[string]copilotHookRef{
+	return map[string]copilotHookRef{
 		"SessionStart":       {Type: "command", Command: prefix + " session-start"},
 		"SessionEnd":         {Type: "command", Command: prefix + " session-end"},
 		"UserPromptSubmit":   {Type: "command", Command: prefix + " prompt-submit", TimeoutSec: 30},
@@ -121,7 +156,17 @@ func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
 		"SubagentStop":       {Type: "command", Command: prefix + " subagent-stop"},
 		"Stop":               {Type: "command", Command: prefix + " stop", TimeoutSec: 45},
 	}
-	for eventName, ref := range endpointHooks {
+}
+
+func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
+	hooksFile, err := readCopilotHooks(path)
+	if err != nil {
+		return err
+	}
+	if hooksFile.Version == 0 {
+		hooksFile.Version = 1
+	}
+	for eventName, ref := range copilotEndpointHooks(binaryPath, logPath, configPath) {
 		hooksFile.Hooks[eventName] = mergeCopilotEndpointHook(hooksFile.Hooks[eventName], ref)
 	}
 	data, err := json.MarshalIndent(hooksFile, "", "  ")

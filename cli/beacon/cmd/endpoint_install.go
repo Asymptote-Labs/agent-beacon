@@ -924,6 +924,9 @@ func endpointInstallHookTargets(selection endpointTargetSelection) []string {
 	if writesManagedCodexHooks(cfg) && !slices.Contains(targets, "codex") {
 		targets = append(targets, "codex")
 	}
+	if writesManagedCopilotHooks(cfg) && !slices.Contains(targets, "copilot") {
+		targets = append(targets, "copilot")
+	}
 	return targets
 }
 
@@ -937,16 +940,24 @@ func installEndpointHooks(report, out io.Writer, selection endpointTargetSelecti
 		return
 	}
 	cfg := installedEndpointConfig()
-	if cfg.UserHooksSelection() != endpointconfig.UserHooksOff || !writesManagedCodexHooks(cfg) {
+	if cfg.UserHooksSelection() != endpointconfig.UserHooksOff {
 		return
 	}
-	status, err := uninstallCodexManagedHooks()
-	if err != nil {
-		fmt.Fprintf(out, "Warning: could not remove Beacon's managed Codex hooks (user_hooks is off): %v\n", err)
-		return
+	if writesManagedCodexHooks(cfg) {
+		status, err := uninstallCodexManagedHooks()
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Codex hooks (user_hooks is off): %v\n", err)
+		} else if strings.HasSuffix(status.Message, "removed") {
+			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+		}
 	}
-	if strings.HasSuffix(status.Message, "removed") {
-		fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+	if writesManagedCopilotHooks(cfg) {
+		status, err := uninstallCopilotManagedHooks()
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Copilot CLI hooks (user_hooks is off): %v\n", err)
+		} else if strings.HasSuffix(status.Message, "removed") {
+			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+		}
 	}
 }
 
@@ -955,6 +966,9 @@ var installedEndpointConfig = loadOrDefaultConfig
 
 // uninstallCodexManagedHooks is endpointhooks.UninstallCodexManaged. A seam for tests.
 var uninstallCodexManagedHooks = endpointhooks.UninstallCodexManaged
+
+// uninstallCopilotManagedHooks is endpointhooks.UninstallCopilotManaged. A seam for tests.
+var uninstallCopilotManagedHooks = endpointhooks.UninstallCopilotManaged
 
 // privilegedRunInPersonsHome reports whether a privileged run's home is a person's own rather than
 // root's or a Windows service account's. A seam for tests.
