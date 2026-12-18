@@ -1,5 +1,13 @@
 package selfhost
 
+import _ "embed"
+
+//go:embed shared.html
+var sharedTemplates string
+
+//go:embed shared.css
+var sharedCSS string
+
 // serverCSS adds to the dashboard's stylesheet only what the server's own pages need. It uses the
 // dashboard's variables, so the pages follow its colors.
 const serverCSS = `
@@ -38,12 +46,6 @@ const serverCSS = `
 .srv-list > li:first-child { border-top: 0; }
 .srv-row { display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
 .srv-row h3 { margin: 0; font-size: 1rem; }
-.srv-msg { border: 1px solid var(--line); border-radius: 12px; padding: 0.8rem 1rem; margin: 0.8rem 0; }
-.srv-msg.user { background: var(--panel-soft); }
-.srv-msg header { display: flex; gap: 0.6rem; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.4rem; text-transform: capitalize; }
-.srv-msg .srv-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
-.srv-msg details { margin-top: 0.5rem; }
-.srv-msg summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
 .srv-nav-form { margin: 0; }
 .nav-toggle .srv-signout { position: relative; width: 100%; display: flex; align-items: center; gap: 0.6rem; min-height: 1.95rem; padding: 0.42rem 0.58rem; border: 0; border-radius: 9px; background: none; color: #374151; font: inherit; font-size: 0.8rem; font-weight: 600; text-align: left; cursor: pointer; box-shadow: none; }
 .nav-toggle .srv-signout:hover { background: var(--panel-soft); color: var(--text); }
@@ -71,7 +73,7 @@ const pageTemplates = `
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/_server/server.css">
 <link rel="stylesheet" href="/dashboard.css">
-{{if .Settings}}<link rel="stylesheet" href="/settings.css">{{end}}
+{{if or .Settings .ManageShares}}<link rel="stylesheet" href="/settings.css">{{end}}
 {{if .ScriptNonce}}<script nonce="{{.ScriptNonce}}" src="/theme.js"></script>{{end}}
 </head>
 <body data-page="server"{{if not .Admin}} class="srv-bare"{{end}}>
@@ -86,7 +88,7 @@ const pageTemplates = `
 {{end}}
 
 {{define "bottom"}}</main>
-{{if and .Settings .ScriptNonce}}{{template "settingsFooter" .}}{{end}}
+{{if and (or .Settings .ManageShares) .ScriptNonce}}{{template "settingsFooter" .}}{{end}}
 </body>
 </html>{{end}}
 
@@ -152,25 +154,6 @@ const pageTemplates = `
 </section>
 {{template "bottom" .}}{{end}}
 
-{{define "shared"}}{{template "top" .}}
-<section class="dashboard-hero"><div>
-<h2>Shared Traces</h2>
-<p class="muted">Sessions published by link, with <code>beacon share</code>, auto-share, or your agent over MCP. Direct and public traces open for anyone who has the link; a private one opens only while you are signed in here.</p>
-</div></section>
-<section class="panel">
-{{if .Data}}<div class="table-wrap"><table>
-<thead><tr><th>Trace</th><th>Harness</th><th>Events</th><th>Views</th><th>Updated</th><th>Visibility</th><th></th></tr></thead>
-<tbody>{{range .Data}}<tr>
-<td><a href="{{.Link}}">{{if .Title}}{{.Title}}{{else}}{{.ExternalID}}{{end}}</a><br><span class="muted">{{.Link}}</span></td>
-<td>{{.Harness}}</td><td>{{if eq .Source "session"}}live{{else}}{{.EventCount}}{{end}}</td><td>{{.Views}}</td><td>{{ago .UpdatedAt}}</td>
-<td><form method="post" action="/dashboard/shared" class="srv-inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="external_id" value="{{.ExternalID}}">
-<select name="visibility"><option value="direct"{{if eq .Visibility "direct"}} selected{{end}}>Direct</option><option value="public"{{if eq .Visibility "public"}} selected{{end}}>Public</option><option value="private"{{if eq .Visibility "private"}} selected{{end}}>Private</option></select>
-<button type="submit" name="action" value="update">Save</button></form></td>
-<td><form method="post" action="/dashboard/shared" class="srv-inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="external_id" value="{{.ExternalID}}"><button class="srv-danger" type="submit" name="action" value="unshare">Unshare</button></form></td>
-</tr>{{end}}</tbody></table></div>{{else}}<p class="srv-empty">Nothing is shared yet. On a signed-in machine, <code>beacon share</code> publishes the session you are in.</p>{{end}}
-</section>
-{{template "bottom" .}}{{end}}
-
 {{define "reviewPager"}}
 {{if gt .Pages 1}}<nav class="review-pager" aria-label="Results pages">
 {{if .Previous}}<a href="{{.First}}" aria-label="First page">First</a><a href="{{.Previous}}" rel="prev">Previous</a>{{end}}
@@ -226,7 +209,7 @@ const pageTemplates = `
 <p>{{.Reason}}</p>
 {{if .SessionID}}<a href="/session.html?id={{.SessionID}}">Open session</a>{{end}}
 <details class="srv-evidence"><summary>Evidence ({{.Events}} event{{if ne .Events 1}}s{{end}})</summary>
-<p class="muted">Rule <code>{{.RuleID}}</code> · finding <code>{{.ID}}</code></p>
+<p class="muted">Rule <a href="/detections.html#rule-{{.RuleID}}"><code>{{.RuleID}}</code></a> · finding <code>{{.ID}}</code></p>
 {{if gt .Events (len .Evidence)}}<p>Showing the first {{len .Evidence}} events.</p>{{end}}
 {{range .Evidence}}<code class="srv-code">{{day .Timestamp}}  {{.Action}}{{if .Tool}}  {{.Tool}}{{end}}{{if .File}}  {{.File}}{{end}}{{if .Command}}
 {{.Command}}{{end}}</code>{{end}}
@@ -332,20 +315,4 @@ const pageTemplates = `
 </li>{{end}}
 </ul></details>
 {{end}}{{end}}
-
-{{define "trace"}}{{template "top" .}}
-<section class="dashboard-hero"><div>
-<h2>{{.Title}}</h2>
-<p class="muted">{{.Data.Harness}}{{if .Data.Model}} · {{.Data.Model}}{{end}}{{if .Data.Project}} · {{.Data.Project}}{{end}}{{if .Data.Started}} · {{day .Data.Started}}{{end}} · {{.Data.Events}} events · <span class="srv-badge">{{.Data.Trace.Visibility}}</span> · <a href="{{.Data.JSON}}">beacon.trace.v1 JSON</a></p>
-</div></section>
-<section class="panel">
-{{if .Data.Messages}}{{range .Data.Messages}}<article class="srv-msg {{.Role}}">
-<header><strong>{{.Role}}</strong>{{if .Model}}<span>{{.Model}}</span>{{end}}<span>{{day .Time}}</span></header>
-{{if .Text}}<pre class="srv-text">{{.Text}}</pre>{{end}}
-{{range .Parts}}<details><summary>{{.Label}}</summary><pre class="srv-code">{{.Body}}</pre></details>{{end}}
-</article>{{end}}
-{{if .Data.Cut}}<p class="muted">This trace is longer than what is shown here. The JSON holds all of it.</p>{{end}}
-{{else}}<p class="srv-empty">This trace has no messages yet.</p>{{end}}
-</section>
-{{template "bottom" .}}{{end}}
 `

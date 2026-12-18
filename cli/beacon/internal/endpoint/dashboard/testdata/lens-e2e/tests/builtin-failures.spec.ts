@@ -118,9 +118,15 @@ test('failures: a long list pages, and later attempts past the first page still 
   await expect(rows.nth(0).locator('td').nth(5)).toHaveText('succeeded at #251');
   await expect(rows.nth(1).locator('td').nth(5)).toHaveText('no later attempt');
   await expect(more).toHaveText('Show more (150 left)');
+  // The frame grows by another 100 rows per page. Wait for the outer
+  // document to finish scrolling to the frame's new bottom before clicking.
+  await more.scrollIntoViewIfNeeded();
+  await expect(more).toBeInViewport();
   await more.click();
   await expect(rows).toHaveCount(200);
   await expect(more).toHaveText('Show more (50 left)');
+  await more.scrollIntoViewIfNeeded();
+  await expect(more).toBeInViewport();
   await more.click();
   await expect(rows).toHaveCount(250);
   await expect(more).toHaveCount(0);

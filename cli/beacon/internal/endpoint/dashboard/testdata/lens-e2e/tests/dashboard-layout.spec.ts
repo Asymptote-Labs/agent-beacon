@@ -104,3 +104,95 @@ test('the responsive sidebar shares preferences with lens tabs across dashboard 
   const cookie = (await page.context().cookies()).find(c => c.name === 'beacon_ui');
   expect(JSON.parse(decodeURIComponent(cookie!.value))).toEqual({ lenses: ['activity'], nav_collapsed: 1 });
 });
+
+test('overview uses the selected period for counts, refreshes and review links', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  const requests: URL[] = [];
+  page.on('request', r => { if (r.url().includes('/api/summary')) requests.push(new URL(r.url())); });
+  await page.goto('/overview.html?range=7d');
+  await expect(page.locator('[data-period="7d"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#cards button')).toHaveCount(6);
+  const daysAgo = (url: URL) => (Date.now() - Date.parse(url.searchParams.get('since')!)) / 86400000;
+  expect(daysAgo(requests[0])).toBeCloseTo(7, 2);
+  await page.locator('[data-period="24h"]').click();
+  await expect(page.locator('#overview-content')).toBeVisible();
+  expect(daysAgo(requests.at(-1)!)).toBeCloseTo(1, 2);
+  await page.reload();
+  await expect(page.locator('[data-period="24h"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-period="all"]')).toBeInViewport();
+  await fits(page);
+  const request = page.waitForRequest(r => r.url().includes('/api/sessions'));
+  await page.getByRole('button', { name: /Sessions with review events/ }).click();
+  const url = new URL((await request).url());
+  expect(url.searchParams.get('review')).toBe('true');
+  expect(url.searchParams.get('session_state')).toBe('');
+  expect(daysAgo(url)).toBeCloseTo(1, 2);
+  await expect(page.locator('#range-filter')).toHaveValue('24h');
+});
+
+test('overview handles errors and empty periods without presenting stale totals', async ({ page }) => {
+  let fail = true;
+  await page.route('**/api/summary?*', route => fail
+    ? route.fulfill({ status: 500, json: { error: 'Read failed' } })
+    : route.fulfill({ json: { total_events: 0 } }));
+  await page.goto('/overview.html');
+  await expect(page.locator('#overview-content')).toBeVisible();
+  await page.locator('[data-period="30d"]').click();
+  await expect(page.getByRole('status')).toContainText('Read failed');
+  await expect(page.locator('#overview-content')).toBeHidden();
+  fail = false;
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('status')).toContainText('No activity in this period');
+  await page.locator('[data-period="all"]').click();
+  await expect(page.locator('#overview-content')).toBeVisible();
+});
+
+test('rules filter together, support direct links and preserve expansion on poll', async ({ page }) => {
+  const rules = [
+    { id: 'secret.example', title: 'Hidden credential', severity: 'high', status: 'stable', posture: 'detect',
+      source: 'baseline', description: 'A token in a command', taxonomy: { beacon_category: 'credential-access' } },
+    { id: 'curl-pipe-to-shell', title: 'Custom <rule>', severity: 'medium', status: 'experimental', posture: 'enforce-capable',
+      source: 'store', reason: 'Custom event', taxonomy: { beacon_category: 'risky-command' } },
+  ];
+  await page.clock.install();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.route('**/api/detections', route => route.fulfill({ json: { rules, skipped: ['file'] } }));
+  await page.goto('/detections.html?q=missing#rule-secret.example');
+  const first = page.locator('[id="rule-secret.example"]');
+  await expect(first).toHaveAttribute('open', '');
+  await expect(first).toContainText('Monitor only');
+  await expect(page.locator('.rule-warning')).toContainText('newer Beacon');
+  await page.locator('[name=q]').fill('custom');
+  await page.locator('[name=severity]').selectOption('medium');
+  await page.locator('[name=status]').selectOption('experimental');
+  await page.locator('[name=category]').selectOption('risky-command');
+  await expect(page.locator('.rule-row:visible')).toHaveCount(1);
+  await page.reload();
+  const second = page.locator('#rule-curl-pipe-to-shell');
+  await second.locator('summary').first().click();
+  await expect(second).toContainText('Custom <rule>');
+  await expect(second).toContainText('Custom event');
+  await expect(second).toContainText('Enforcement eligible');
+  await expect(second).not.toContainText('downloads content');
+  await fits(page);
+  const polled = page.waitForResponse('**/api/detections');
+  await page.clock.fastForward(16000);
+  await polled;
+  await expect(second).toHaveAttribute('open', '');
+  await page.locator('[name=severity]').selectOption('high');
+  await expect(page.locator('#rule-empty')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.locator('.rule-row:visible')).toHaveCount(2);
+  await expect(page).toHaveURL(/detections\.html$/);
+});
+
+test('an expired self-hosted session offers sign-in back to the selected view', async ({ page }) => {
+  await page.route('**/api/detections', route => route.fulfill({ status: 302, headers: { location: '/login' } }));
+  await page.route('**/login', route => route.fulfill({ contentType: 'text/html', body: '<h1>Sign in</h1>' }));
+  await page.goto('/detections.html?severity=high#rule-example');
+  const signIn = page.getByRole('link', { name: 'Sign in to continue' });
+  await expect(signIn).toBeVisible();
+  expect(new URL(await signIn.evaluate((a: HTMLAnchorElement) => a.href)).searchParams.get('next'))
+    .toBe('/detections.html?severity=high#rule-example');
+  await expect(page.locator('#detections-meta')).toContainText('Sign in');
+});

@@ -171,6 +171,21 @@ function writeAddedLenses(ids) {
   document.addEventListener("DOMContentLoaded", () => {
     const nav = document.querySelector(".nav-toggle");
     if (!nav) return;
+    const main = document.querySelector("main");
+    if (main && document.body.dataset.page !== "tokens") {
+      const skip = document.createElement("a");
+      skip.className = "skip-nav";
+      skip.textContent = "Skip to content";
+      skip.onclick = event => {
+        // Keep the current hash, which may identify a rule or session tab.
+        event.preventDefault();
+        main.focus();
+      };
+      main.id ||= "main-content";
+      skip.href = "#" + main.id;
+      main.tabIndex = -1;
+      document.body.prepend(skip);
+    }
     setupNavCollapse();
     setupThemeToggle();
     setupMenu(nav);

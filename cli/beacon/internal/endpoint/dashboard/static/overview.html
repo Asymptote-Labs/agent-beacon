@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Beacon | Self‑improving memory for coding agents</title>
+    <title>Activity Overview | Beacon</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
@@ -42,21 +42,29 @@
       <section class="dashboard-hero analytics-hero">
         <div>
           <h2>Activity Overview</h2>
-          <p class="muted">All recorded activity across agents</p>
+          <p class="muted" id="last-updated"></p>
         </div>
-        <div id="last-updated" class="muted"></div>
+        <div class="range-pills" role="group" aria-label="Activity date range">
+          <button type="button" data-period="24h">24h</button>
+          <button type="button" data-period="7d">7d</button>
+          <button type="button" data-period="30d">30d</button>
+          <button type="button" data-period="all">All time</button>
+        </div>
       </section>
 
-      <section>
-        <div class="cards" id="cards"></div>
-      </section>
+      <div class="panel page-message" id="overview-notice" role="status">
+        <span>Loading activity…</span>
+        <button type="button" hidden>Retry</button>
+      </div>
+      <div id="overview-content" hidden>
+      <section class="cards" id="cards" aria-label="Activity totals"></section>
 
       <section class="analytics-grid">
         <div class="analytics-panel">
           <div class="panel-title-row">
             <div>
               <h2>Events by agent</h2>
-              <p class="muted">Top agents by recorded event volume.</p>
+              <p class="muted">Select an agent to see its sessions.</p>
             </div>
           </div>
           <div id="activity-session-chart" class="chart-bars"></div>
@@ -65,14 +73,15 @@
           <div class="panel-title-row">
             <div>
               <h2>Review queue</h2>
-              <p class="muted">High-risk activity, failures, and blocked or denied actions.</p>
+              <p class="muted">Open matching sessions. A session can appear in multiple groups.</p>
             </div>
           </div>
           <div id="activity-attention" class="attention-list"></div>
         </div>
       </section>
 
-      <section class="insights" id="insights"></section>
+      <section class="insights" id="insights" aria-label="Top five by event count"></section>
+      </div>
     </main>
 
     <script src="/app.js"></script>

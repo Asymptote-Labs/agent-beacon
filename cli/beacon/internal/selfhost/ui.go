@@ -215,7 +215,7 @@ func (s *Server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/_server/server.css", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = w.Write([]byte(serverCSS))
+		_, _ = w.Write([]byte(serverCSS + sharedCSS))
 	})
 	// The dashboard's stylesheet, fonts and marks hold no data, and the sign-in page and a shared
 	// trace opened by link need them before anyone has signed in.
@@ -288,15 +288,16 @@ func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request, session 
 // --- rendering
 
 type page struct {
-	ScriptNonce string
-	Title       string
-	Page        string
-	Admin       bool
-	CSRF        string
-	URL         string
-	Notice      string
-	Error       string
-	Data        any
+	ScriptNonce  string
+	Title        string
+	Page         string
+	ManageShares bool
+	Admin        bool
+	CSRF         string
+	URL          string
+	Notice       string
+	Error        string
+	Data         any
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) {
@@ -375,7 +376,7 @@ var pages = template.Must(template.New("pages").Funcs(template.FuncMap{
 	"navbar":       func(active, csrf string) template.HTML { return template.HTML(navHTML(active, csrf)) },
 	"join":         strings.Join,
 	"kindLabel":    func(kind string) string { return strings.ReplaceAll(kind, "_", " ") },
-}).Parse(pageTemplates + settingsTemplates))
+}).Parse(pageTemplates + settingsTemplates + sharedTemplates))
 
 // --- approval of a CLI sign-in or a device
 
@@ -636,7 +637,7 @@ type sharedRow struct {
 }
 
 func (s *Server) pageShared(w http.ResponseWriter, r *http.Request, _ *adminSession) {
-	p := page{Title: "Shared Traces", Page: "shared"}
+	p := page{Title: "Shared Traces", Page: "shared", ManageShares: true}
 	if r.Method == http.MethodPost {
 		form := r.PostForm
 		trace, ok := s.store.trace(form.Get("external_id"))
@@ -649,20 +650,41 @@ func (s *Server) pageShared(w http.ResponseWriter, r *http.Request, _ *adminSess
 			} else {
 				p.Notice = "Trace unshared. Its link no longer opens; the session itself is kept."
 			}
-		case asymptoteobserve.ValidShareVisibility(form.Get("visibility")):
+		case form.Get("action") == "update" && asymptoteobserve.ValidShareVisibility(form.Get("visibility")):
 			visibility := form.Get("visibility")
 			if _, _, err := s.store.upsertTrace(trace.ExternalID, s.now(), func(trace *SharedTrace, _ bool) { trace.Visibility = visibility }); err != nil {
 				p.Error = "The trace could not be changed."
 			} else {
 				p.Notice = "Visibility changed."
 			}
+		default:
+			p.Error = "Choose a valid visibility setting."
 		}
 	}
-	rows := []sharedRow{}
-	for _, trace := range s.store.traces() {
-		rows = append(rows, sharedRow{SharedTrace: trace, Link: s.traceURL(trace)})
+	query := r.URL.Query()
+	search := strings.TrimSpace(query.Get("q"))
+	terms := strings.Fields(strings.ToLower(search))
+	visibility := query.Get("visibility")
+	if !asymptoteobserve.ValidShareVisibility(visibility) {
+		visibility = ""
 	}
-	p.Data = rows
+	traces := s.store.traces()
+	var rows []sharedRow
+	for _, trace := range traces {
+		if visibility != "" && trace.Visibility != visibility {
+			continue
+		}
+		link := s.traceURL(trace)
+		name := firstNonEmpty(asymptoteobserve.HarnessDisplayName(trace.Harness), trace.Harness)
+		if !reviewMatches(terms, trace.Title, trace.ExternalID, trace.Harness, name, link) {
+			continue
+		}
+		trace.Harness = name
+		rows = append(rows, sharedRow{SharedTrace: trace, Link: link})
+	}
+	filters := url.Values{"q": {search}, "visibility": {visibility}}
+	shown, pager := paginate(rows, "/dashboard/shared", filters, query.Get("page"))
+	p.Data = map[string]any{"Rows": shown, "Total": len(traces), "Search": search, "Visibility": visibility, "Pager": pager}
 	s.render(w, r, http.StatusOK, "shared", p)
 }
 
@@ -728,9 +750,16 @@ func (s *Server) pageLenses(w http.ResponseWriter, r *http.Request, _ *adminSess
 
 // --- a shared trace
 
+// Fold only consecutive tool steps. Interleaved replies, prompts and approvals
+// remain in the same order as the shared JSON.
+type messageGroup struct {
+	Actions                bool
+	Calls, Results, Failed int
+	Messages               []messageView
+}
+
 type messageView struct {
 	Role  string
-	Kind  string
 	Time  string
 	Model string
 	Text  string
@@ -753,43 +782,54 @@ func (s *Server) renderTrace(w http.ResponseWriter, r *http.Request, trace Share
 	if cut {
 		messages = messages[:maxShownMessages]
 	}
-	views := make([]messageView, 0, len(messages))
+	var groups []messageGroup
 	for _, message := range messages {
-		view := messageView{Role: message.Role, Kind: message.Kind, Time: message.Timestamp, Model: message.Model, Text: message.Text}
+		action := message.Kind == asymptoteobserve.TraceMessageKindToolCall || message.Kind == asymptoteobserve.TraceMessageKindToolResult
+		if len(groups) == 0 || groups[len(groups)-1].Actions != action {
+			groups = append(groups, messageGroup{Actions: action})
+		}
+		group := &groups[len(groups)-1]
+		view := messageView{Role: message.Role, Time: message.Timestamp, Model: message.Model, Text: message.Text}
 		for _, part := range message.Parts {
-			encoded, err := json.MarshalIndent(part.Content, "", "  ")
-			if err != nil {
-				continue
-			}
-			var fields map[string]any
-			_ = json.Unmarshal(encoded, &fields)
-			text, _ := fields["text"].(string)
-			switch part.Type {
-			case "text":
-				if view.Text == "" {
-					view.Text = text
+			label := strings.ReplaceAll(part.Type, "_", " ")
+			switch content := part.Content.(type) {
+			case asymptoteobserve.TraceTextContentV1:
+				if part.Type == asymptoteobserve.TracePartThinking {
+					view.Text = ""
+					view.Parts = append(view.Parts, partView{Label: "Reasoning", Body: asymptoteobserve.TruncateUTF8(content.Text, maxShownPart)})
+				} else if view.Text == "" {
+					view.Text = content.Text
 				}
 				continue
-			case "thinking":
-				view.Parts = append(view.Parts, partView{Label: "Reasoning", Body: asymptoteobserve.TruncateUTF8(text, maxShownPart)})
-				continue
+			case *asymptoteobserve.TraceToolCallContentV1:
+				group.Calls++
+				label = firstNonEmpty(content.ToolName, "Tool call")
+				if target := firstNonEmpty(content.Command, content.FilePath, content.Input); target != "" {
+					label += " · " + asymptoteobserve.TruncateUTF8(target, 110)
+				}
+			case *asymptoteobserve.TraceToolResultContentV1:
+				group.Results++
+				label = firstNonEmpty(content.ToolName, "Tool") + " result"
+				if content.Status == asymptoteobserve.TraceToolStatusError {
+					group.Failed++
+					label += " · Failed"
+				}
 			}
-			label := strings.ReplaceAll(part.Type, "_", " ")
-			if name, _ := fields["name"].(string); name != "" {
-				label += ": " + name
+			if encoded, err := json.MarshalIndent(part.Content, "", "  "); err == nil {
+				view.Parts = append(view.Parts, partView{Label: label, Body: asymptoteobserve.TruncateUTF8(string(encoded), maxShownPart)})
 			}
-			view.Parts = append(view.Parts, partView{Label: label, Body: asymptoteobserve.TruncateUTF8(string(encoded), maxShownPart)})
 		}
-		views = append(views, view)
+		group.Messages = append(group.Messages, view)
 	}
 	title := firstNonEmpty(trace.Title, bundle.Summary.Title, "Shared trace")
+	harness := firstNonEmpty(bundle.Summary.Harness.Name, trace.Harness)
 	model := ""
 	if bundle.Summary.Model != nil {
 		model = bundle.Summary.Model.Primary
 	}
 	s.render(w, r, http.StatusOK, "trace", page{Title: title, Page: "shared", Data: map[string]any{
-		"Trace": trace, "Harness": firstNonEmpty(bundle.Summary.Harness.Name, trace.Harness), "Model": model,
-		"Project": repositoryName(bundle.Summary), "Events": len(bundle.Events), "Messages": views, "Cut": cut,
+		"Trace": trace, "Harness": firstNonEmpty(asymptoteobserve.HarnessDisplayName(harness), harness), "Model": model,
+		"Project": repositoryName(bundle.Summary), "Events": len(bundle.Events), "Groups": groups, "Cut": cut, "Shown": len(messages),
 		"Started": bundle.Summary.StartedAt, "JSON": "/t/" + trace.ID + ".json", "Owner": admin,
 	}})
 }

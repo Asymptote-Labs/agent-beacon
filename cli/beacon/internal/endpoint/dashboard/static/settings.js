@@ -32,15 +32,18 @@
   }
 
   for (const button of document.querySelectorAll(".copy-command")) {
-    const source = button.parentElement.querySelector("code, input");
+    const source = button.parentElement.querySelector("code, input, a[data-share-link]");
     button.hidden = false;
     button.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(source.value ?? source.textContent);
+        await navigator.clipboard.writeText(source.href ?? source.value ?? source.textContent);
         notify("Copied to clipboard");
       } catch {
         // Clipboard writes can be unavailable on non-secure origins.
-        if (source instanceof HTMLInputElement) {
+        if (source instanceof HTMLAnchorElement) {
+          window.prompt("Copy this trace link", source.href);
+          return;
+        } else if (source instanceof HTMLInputElement) {
           source.focus();
           source.select();
         } else {

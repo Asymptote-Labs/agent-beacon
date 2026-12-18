@@ -84,7 +84,7 @@ const presets = {
 const accessNoticeText =
   "This dashboard stopped updating: its access expired or the dashboard was restarted. Open the URL that `beacon endpoint dashboard` printed when it started (it ends in ?token=...).";
 
-function showAccessNotice(shown) {
+function showAccessNotice(shown, signIn = false) {
   let notice = document.getElementById("access-notice");
   if (!shown) {
     if (notice) notice.hidden = true;
@@ -95,7 +95,15 @@ function showAccessNotice(shown) {
     notice.id = "access-notice";
     notice.className = "notice access-notice";
     notice.setAttribute("role", "alert");
-    notice.textContent = accessNoticeText;
+    if (signIn) {
+      notice.textContent = "Your session ended. ";
+      const link = document.createElement("a");
+      link.textContent = "Sign in to continue";
+      link.href = "/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash);
+      notice.append(link);
+    } else {
+      notice.textContent = accessNoticeText;
+    }
     document.body.append(notice);
   }
   notice.hidden = false;
@@ -103,6 +111,12 @@ function showAccessNotice(shown) {
 
 async function getJSON(path) {
   const response = await fetch(path);
+  // A self-hosted admin session redirects to the sign-in page. Its HTML
+  // is a successful response, but it must not be read as dashboard JSON.
+  if (response.redirected && new URL(response.url).pathname === "/login") {
+    showAccessNotice(true, true);
+    throw new Error("Sign in to refresh this page.");
+  }
   showAccessNotice(response.status === 401);
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
@@ -203,7 +217,8 @@ async function load({ updateLocation = false, mode = "replace" } = {}) {
   if (mode === "poll" && activityLoadInFlight) return;
   const generation = ++activityLoadGeneration;
   activityLoadInFlight = true;
-  const query = queryFromFilters();
+  const start = isOverviewPage ? rangeStart(overviewRange) : "";
+  const query = start ? new URLSearchParams({ since: start }).toString() : queryFromFilters();
   if (updateLocation) {
     state.sessionPage = 1;
     updateURL(query);
@@ -212,7 +227,10 @@ async function load({ updateLocation = false, mode = "replace" } = {}) {
   const quiet = mode === "poll";
   state.loading = !quiet;
   state.error = null;
-  if (!quiet) renderLoading();
+  if (!quiet) {
+    if (isOverviewPage) showOverviewNotice("Loading activity…");
+    else renderLoading();
+  }
   try {
     // The overview renders the summary alone; only the sessions page lists what it fetches.
     const [status, summary, sessions] = await Promise.all([
@@ -237,14 +255,82 @@ async function load({ updateLocation = false, mode = "replace" } = {}) {
 }
 
 function render() {
+  if (isOverviewPage) {
+    renderOverview();
+    return;
+  }
   setText("#log-path", state.status?.log_path || "Runtime log unavailable");
   setText("#last-updated", state.summary?.last_event_time ? `Last event ${formatTime(state.summary.last_event_time)}` : "");
   renderFilterOptions();
-  renderCards();
-  renderActivityAnalytics();
-  renderInsights();
   renderSearchState();
   renderEvents();
+}
+
+// Overview and Agent Activity use the same rolling windows. All time is
+// still the default for overview, including links to the unfiltered page.
+let overviewRange = "all";
+
+function initOverview() {
+  const buttons = $$("[data-period]");
+  function select(period) {
+    overviewRange = period;
+    for (const button of buttons) {
+      const active = button.dataset.period === period;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+  }
+  const saved = new URLSearchParams(location.search).get("range");
+  select(buttons.some(b => b.dataset.period === saved) ? saved : "all");
+  for (const button of buttons) {
+    button.onclick = () => {
+      if (button.dataset.period === overviewRange) return;
+      select(button.dataset.period);
+      const url = new URL(location.href);
+      if (overviewRange === "all") url.searchParams.delete("range");
+      else url.searchParams.set("range", overviewRange);
+      history.replaceState(null, "", url);
+      load();
+    };
+  }
+  $("#overview-notice button").onclick = () => load();
+}
+
+function showOverviewNotice(message, retry = false) {
+  $("#overview-content").hidden = true;
+  $("#overview-notice").hidden = false;
+  $("#overview-notice button").hidden = !retry;
+  setText("#overview-notice span", message);
+  setText("#last-updated", "");
+}
+
+function renderOverview() {
+  if (state.error) {
+    showOverviewNotice(`Could not load activity. ${state.error.message}`, true);
+    return;
+  }
+  const summary = state.summary;
+  if (!summary?.total_events) {
+    showOverviewNotice(overviewRange === "all"
+      ? "No activity recorded yet. Start a session on a connected device."
+      : "No activity in this period. Choose a longer date range.");
+    return;
+  }
+  $("#overview-notice").hidden = true;
+  $("#overview-content").hidden = false;
+  const time = summary.last_event_time ? " · Last event " + formatTime(summary.last_event_time) : "";
+  setText("#last-updated", "All agents" + time);
+  // Refresh totals without moving focus away from a keyboard user's selection.
+  const focused = document.activeElement;
+  const key = ["card", "activityHarness", "attentionIndex", "insight"].find(k => focused?.dataset[k] !== undefined);
+  renderCards();
+  renderActivitySessionChart();
+  renderActivityAttention();
+  renderInsights();
+  if (key) {
+    $$("#overview-content button").find(b => b.dataset[key] === focused.dataset[key] &&
+      b.dataset.value === focused.dataset.value)?.focus({ preventScroll: true });
+  }
 }
 
 function renderCards() {
@@ -271,11 +357,6 @@ function renderCards() {
   });
 }
 
-function renderActivityAnalytics() {
-  renderActivitySessionChart();
-  renderActivityAttention();
-}
-
 function renderActivitySessionChart() {
   const el = $("#activity-session-chart");
   if (!el) return;
@@ -283,26 +364,25 @@ function renderActivitySessionChart() {
   const total = rows.reduce((sum, item) => sum + item.count, 0);
   const max = Math.max(1, ...rows.map((item) => item.count));
   if (!rows.length) {
-    el.innerHTML = emptyAnalytics("No agent sessions in this window");
+    el.innerHTML = '<p class="page-message">No agent was recorded for these events.</p>';
     return;
   }
   el.innerHTML = `
-    <div class="chart-legend">
-      ${rows.slice(0, 6).map((item, index) => `<span><i data-swatch="${index}"></i>${escapeHTML(harnessLabel(item.name))}</span>`).join("")}
-    </div>
     <div class="stacked-chart" aria-label="Events by agent">
       ${rows.map((item, index) => {
         const height = (item.count / max) * 100;
+        const label = escapeHTML(harnessLabel(item.name));
+        const description = `${label} · ${countLabel(item.count, "event")}`;
         return `
-          <button type="button" class="stacked-chart-column" data-activity-harness="${escapeHTML(item.name)}">
+          <button type="button" class="stacked-chart-column" title="${description}" aria-label="${description}, open sessions" data-activity-harness="${escapeHTML(item.name)}">
             <span class="stacked-chart-bar" data-height="${height}" data-swatch="${index}"></span>
             <span class="stacked-chart-value">${formatCount(item.count)}</span>
-            <span class="stacked-chart-label">${escapeHTML(truncateMiddle(harnessLabel(item.name), 16))}</span>
+            <span class="stacked-chart-label">${label}</span>
           </button>
         `;
       }).join("")}
     </div>
-    <p class="muted analytics-footnote">${escapeHTML(formatCount(total))} events across the agents shown</p>
+    <p class="muted analytics-footnote">${formatCount(total)} of ${countLabel(state.summary.total_events, "event")} across the agents shown</p>
   `;
   applyChartStyles(el);
   $$("[data-activity-harness]").forEach((button) => {
@@ -314,15 +394,22 @@ function renderActivityAttention() {
   const el = $("#activity-attention");
   if (!el) return;
   const items = [
-    { label: "Critical events flagged for review", value: state.summary?.critical_severity_events || 0, filters: { severity: "critical" }, tone: "danger" },
-    { label: "High-severity events to triage", value: state.summary?.high_severity_events || 0, filters: { severity: "high" }, tone: "danger" },
+    { label: "Critical events", value: state.summary?.critical_severity_events || 0, filters: { severity: "critical" }, tone: "danger" },
+    { label: "High-severity events", value: state.summary?.high_severity_events || 0, filters: { severity: "high" }, tone: "danger" },
     { label: "Failed tool calls", value: state.summary?.failed_tool_events || 0, filters: { outcome: "failed" }, tone: "warn" },
     { label: "Sessions with review events", value: state.summary?.needs_review_sessions || 0, filters: { review: "true" }, tone: "info" },
     { label: "Denied or blocked actions", value: state.summary?.denied_or_blocked_events || 0, filters: { outcome: "denied_or_blocked" }, tone: "danger" },
   ];
+  if (state.summary.needs_review_events && !state.summary.needs_review_sessions) {
+    items.push({ label: "Events needing review", value: state.summary.needs_review_events, filters: { review: "true" }, tone: "info" });
+  }
+  if (!items.some(item => item.value)) {
+    el.innerHTML = '<p class="page-message">No activity needs review in this period.</p>';
+    return;
+  }
   el.innerHTML = items
     .map((item, index) => `
-      <button type="button" class="attention-card attention-${item.value ? item.tone : "none"}" data-attention-index="${index}">
+      <button type="button" class="attention-card attention-${item.value ? item.tone : "none"}" data-attention-index="${index}" ${item.value ? "" : "disabled"}>
         <span>${escapeHTML(item.label)}</span>
         <strong>${formatCount(item.value)}</strong>
       </button>
@@ -345,7 +432,7 @@ function renderInsights() {
   $("#insights").innerHTML = sections
     .map(([title, values]) => `
       <div class="panel insight">
-        <h2>${escapeHTML(title)}</h2>
+        <h2>${escapeHTML(title)}<span class="muted">Events</span></h2>
         <div class="stack">
           ${values.length ? values.map((item, index) => `<button type="button" data-insight="${escapeHTML(title)}" data-index="${index}" data-value="${escapeHTML(item.name)}"><span>${escapeHTML(item.name)}</span><strong>${formatCount(item.count)}</strong></button>`).join("") : `<span class="muted">No data yet</span>`}
         </div>
@@ -2182,17 +2269,17 @@ function setupSessionFilters() {
   });
 }
 
+function rangeStart(range) {
+  const days = { "24h": 1, "7d": 7, "30d": 30 }[range];
+  return days ? new Date(Date.now() - days * 86400000).toISOString() : "";
+}
+
 function syncSinceFromRange({ preserveExisting = false } = {}) {
   const range = $("#range-filter");
   const since = $("#since-filter");
   if (!range || !since) return;
   if (preserveExisting && since.value) return;
-  const durations = {
-    "24h": 24 * 60 * 60 * 1000,
-    "7d": 7 * 24 * 60 * 60 * 1000,
-    "30d": 30 * 24 * 60 * 60 * 1000,
-  };
-  since.value = durations[range.value] ? new Date(Date.now() - durations[range.value]).toISOString() : "";
+  since.value = rangeStart(range.value);
   // Remembered so hasActiveSessionFilters can tell the default range's since from one a link set.
   since.dataset.fromRange = since.value;
 }
@@ -2231,7 +2318,7 @@ function setFilters(filters, { reset = false } = {}) {
 function applyFilters(filters, options = {}) {
   if (isOverviewPage) {
     const params = new URLSearchParams(queryStringFromObject(filters));
-    params.set("range", "all");
+    params.set("range", overviewRange);
     params.set("session_state", "");
     window.location.href = `/?${params.toString()}`;
     return;
@@ -2791,56 +2878,170 @@ function formatRatio(ratio, contextWindow) {
   return `${(ratio * 100).toFixed(1)}%`;
 }
 
+// Keep the expanded rule and keyboard focus intact during background refreshes.
+let ruleCatalog = null;
+let loadingRules = false;
+
+function setupDetections() {
+  const form = $("#rule-filters");
+  const findings = $(".nav-toggle a[href='/dashboard/findings']");
+  if (findings) $(".rules-findings").href = findings.href;
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    filterRules(true);
+  });
+  form.addEventListener("input", () => filterRules(true));
+  form.addEventListener("reset", event => {
+    event.preventDefault();
+    clearRuleFilters();
+  });
+  $("#retry-rules").onclick = () => loadDetections();
+}
+
 async function loadDetections() {
+  if (loadingRules) return;
+  loadingRules = true;
+  const retry = $("#retry-rules");
   try {
     const resp = await getJSON("/api/detections");
-    state.error = null;
-    renderDetections(resp);
+    const rules = resp.rules || [];
+    const warnings = [];
+    if (resp.skipped?.length) warnings.push(`${resp.skipped.length} rule files need a newer Beacon version.`);
+    if (resp.invalid?.length) warnings.push(`${resp.invalid.length} invalid rule files were skipped.`);
+    $(".rule-warning").hidden = !warnings.length;
+    setText(".rule-warning", warnings.join(" "));
+    if (JSON.stringify(rules) !== JSON.stringify(ruleCatalog)) {
+      renderDetections(rules);
+    } else if (!retry.hidden) {
+      filterRules();
+    }
+    retry.hidden = true;
   } catch (err) {
-    state.error = err;
-    setText("#detections-meta", `Failed to load detections: ${err.message}`);
+    retry.hidden = false;
+    setText("#detections-meta", `Could not refresh rules. ${err.message}`);
+  } finally {
+    loadingRules = false;
   }
 }
 
-function renderDetections(resp) {
-  const rules = resp?.rules || [];
-  setText("#detections-meta", `${rules.length} active rule${rules.length === 1 ? "" : "s"}`);
-  const tbody = $("#detections-rows");
-  if (!tbody) return;
-  if (!rules.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted">No active rules. Run <code>beacon rules pull https://github.com/asymptote-labs/agent-beacon/releases/latest/download/threat-rules.tar.gz</code> to fetch the rule set.</td></tr>`;
-    return;
+// Baseline descriptions include implementation notes for rule authors.
+// A store override with the same ID can have different matching behavior.
+const baselineExplanations = {
+  "credentials-in-curl-data": "A command appears to send a password, token or credential file in a web request.",
+  "curl-pipe-to-shell": "A command downloads content and passes it straight to a shell to run.",
+  "exfiltrate-system-prompt": "A prompt asks the agent to reveal its hidden instructions.",
+  "ignore-previous-instructions": "A prompt asks the agent to ignore instructions it was given earlier.",
+  "poisoned-injected-context": "Content supplied to the agent asks it to hide an action or override its instructions.",
+  "recursive-root-delete": "A forced or recursive delete targets the filesystem root, a home directory or a wildcard such as *.",
+  "secret-read-then-egress": "A credential file was read close in time to a network request in the same session. This alone does not show what was sent.",
+};
+
+const ruleCategory = rule => rule.taxonomy?.beacon_category || "uncategorized";
+const ruleLabel = value => value.replaceAll(/[-_]/g, " ").replace(/^./, c => c.toUpperCase());
+
+function renderDetections(rules) {
+  const form = $("#rule-filters");
+  const params = new URLSearchParams(location.search);
+  if (ruleCatalog === null) form.elements.q.value = params.get("q") || "";
+  const severity = ["critical", "high", "medium", "low", "info"];
+  for (const name of ["severity", "status", "category"]) {
+    const select = form.elements[name];
+    const current = ruleCatalog === null ? params.get(name) : select.value;
+    const options = new Set(rules.map(r => name === "category" ? ruleCategory(r) : r[name]).filter(Boolean));
+    const order = name === "severity" ? (a, b) => severity.indexOf(a) - severity.indexOf(b) : undefined;
+    select.length = 1;
+    for (const value of Array.from(options).sort(order)) select.add(new Option(ruleLabel(value), value));
+    if (options.has(current)) select.value = current;
   }
-  tbody.innerHTML = rules
-    .map((rule) => `
-      <tr id="rule-${escapeHTML(rule.id)}">
-        <td>${badge(rule.severity || "unknown", `severity-${rule.severity || "unknown"}`)}</td>
-        <td><span class="mono">${escapeHTML(rule.id)}</span><br /><span class="muted">${escapeHTML(rule.title || "")}</span></td>
-        <td>${escapeHTML(rule.status || "")}</td>
-        <td>${escapeHTML(rule.posture || "")}</td>
-        <td>${escapeHTML(rule.kind || "")}</td>
-        <td>${badge(rule.source || "unknown", "badge-muted")}</td>
-        <td>${escapeHTML(rule.reason || "")}</td>
-      </tr>
-    `)
-    .join("");
-  labelNarrowTables();
+  const expanded = new Set($$("#detections-rows .rule-row[open]").map(row => row.id));
+  const focused = document.activeElement?.closest("#detections-rows details")?.id;
+  ruleCatalog = rules;
+  const findings = $(".nav-toggle a[href='/dashboard/findings']");
+  $("#detections-rows").innerHTML = rules.map(rule => {
+    const id = "rule-" + rule.id;
+    const brief = rule.source === "baseline" && Object.hasOwn(baselineExplanations, rule.id)
+      ? baselineExplanations[rule.id] : rule.reason || rule.description || rule.title;
+    const enforcement = rule.posture === "enforce-capable";
+    const labels = Object.entries(rule.taxonomy || {}).filter(([k]) => k !== "beacon_category");
+    return `<li>
+      <details class="review-item rule-row" id="${escapeHTML(id)}" ${expanded.has(id) ? "open" : ""}>
+        <summary>
+          <span class="rule-severity">${badge(rule.severity || "unknown", "severity-" + rule.severity)}</span>
+          <span class="review-info"><strong>${escapeHTML(rule.title || rule.id)}</strong>
+            <span class="muted">${escapeHTML(ruleLabel(ruleCategory(rule)))} · ${escapeHTML(rule.status || "unknown")}</span>
+          </span>
+          <span class="rule-mode">${enforcement ? "Enforcement eligible" : "Monitor only"}</span>
+        </summary>
+        <div class="review-body">
+          <p>${escapeHTML(brief || "No rule description available.")}</p>
+          ${rule.description && rule.description !== brief ? `<details><summary>How the rule matches</summary><p>${escapeHTML(rule.description)}</p></details>` : ""}
+          <p>${enforcement ? "This rule can be used in an enforcement policy. The scan only reports matches." : "This rule reports matches for review. It does not block actions."}</p>
+          <dl>
+            <div><dt>Rule ID</dt><dd><a href="#${encodeURIComponent(id)}">${escapeHTML(rule.id)}</a></dd></div>
+            <div><dt>Source</dt><dd>${escapeHTML(ruleLabel(rule.source || "unknown"))}</dd></div>
+            <div><dt>Checks</dt><dd>${rule.kind === "correlation" ? "Related events" : "Single event"}</dd></div>
+            ${labels.map(([k,v]) => `<div><dt>${escapeHTML(k.replaceAll("_"," ").toUpperCase())}</dt><dd>${escapeHTML(v)}</dd></div>`).join("")}
+          </dl>
+          ${findings ? `<a class="rules-findings" href="/dashboard/findings?q=${encodeURIComponent(rule.id)}">View related findings →</a>` : ""}
+        </div>
+      </details>
+    </li>`;
+  }).join("");
+  filterRules();
   scrollDetectionHashIntoView();
+  if (focused) document.getElementById(focused)?.querySelector("summary")?.focus({ preventScroll: true });
+}
+
+function clearRuleFilters() {
+  for (const field of $$("#rule-filters input, #rule-filters select")) field.value = "";
+  filterRules(true);
+}
+
+function filterRules(updateURL = false) {
+  if (!ruleCatalog) return;
+  const fields = $("#rule-filters").elements;
+  const q = fields.q.value.trim().toLowerCase();
+  const terms = q.split(/\s+/);
+  let count = 0;
+  const rows = $("#detections-rows").children;
+  ruleCatalog.forEach((rule, index) => {
+    const text = [rule.id, rule.title, rule.reason, rule.description, ruleCategory(rule), ...Object.values(rule.taxonomy || {})].join(" ").toLowerCase();
+    rows[index].hidden = (fields.severity.value && rule.severity !== fields.severity.value)
+      || (fields.status.value && rule.status !== fields.status.value)
+      || (fields.category.value && ruleCategory(rule) !== fields.category.value)
+      || !terms.every(term => text.includes(term));
+    if (!rows[index].hidden) count++;
+  });
+  setText("#detections-meta", `${count} of ${countLabel(ruleCatalog.length, "active rule")}`);
+  $("#rule-empty").hidden = count !== 0;
+  setText("#rule-empty", ruleCatalog.length ? "No rules match. Clear filters or try a different search." : "No active rules were loaded. Check your rule installation.");
+  if (updateURL) {
+    const url = new URL(location.href);
+    for (const [key, value] of new FormData($("#rule-filters"))) {
+      if (value.trim()) url.searchParams.set(key, value.trim());
+      else url.searchParams.delete(key);
+    }
+    url.hash = "";
+    state.lastDetectionHashScroll = "";
+    history.replaceState(null, "", url);
+  }
 }
 
 function scrollDetectionHashIntoView({ force = false } = {}) {
   if (!isDetectionsPage || !window.location.hash) return;
-  let targetID = window.location.hash.slice(1);
-  try {
-    targetID = decodeURIComponent(targetID);
-  } catch (_) {
-    // Use the raw hash when the browser exposes a malformed escape sequence.
+  let id;
+  try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+  if (!id.startsWith("rule-") || (!force && state.lastDetectionHashScroll === id)) return;
+  const target = document.getElementById(id);
+  if (!target?.classList.contains("rule-row")) return;
+  if (target.parentElement.hidden) {
+    // A link from Findings must remain usable with an older filter in the URL.
+    clearRuleFilters();
+    history.replaceState(null, "", "#" + encodeURIComponent(id));
   }
-  if (!targetID || (!force && state.lastDetectionHashScroll === targetID)) return;
-  const target = document.getElementById(targetID);
-  if (!target) return;
+  target.open = true;
   target.scrollIntoView({ block: "start" });
-  state.lastDetectionHashScroll = targetID;
+  state.lastDetectionHashScroll = id;
 }
 
 async function loadFindings() {
@@ -4195,6 +4396,7 @@ function meetingViewHTML(data) {
 }
 
 if (isDetectionsPage) {
+  setupDetections();
   loadDetections().catch(console.error);
   setInterval(() => loadDetections().catch(console.error), 15000);
 } else if (isFindingsPage) {
@@ -4222,8 +4424,11 @@ if (isDetectionsPage) {
   loadMemory().catch(console.error);
   setInterval(() => loadMemory().catch(console.error), 15000);
 } else {
-  hydrateFiltersFromURL();
-  setupSessionFilters();
+  if (isOverviewPage) initOverview();
+  else {
+    hydrateFiltersFromURL();
+    setupSessionFilters();
+  }
   load().catch(console.error);
   setInterval(() => load({ mode: "poll" }).catch(console.error), 10000);
 }
