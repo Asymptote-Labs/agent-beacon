@@ -143,7 +143,7 @@ Approval telemetry comes from Muse's `PermissionRequest` event and is recorded a
 
 Beacon's `PreToolUse` hook answers with an empty object, for two independent reasons. Muse reads a tool decision from `hookSpecificOutput`, so answering `allow` would disarm the user's own permission prompt on a runtime the hook was installed only to watch. And Muse rejects a stdout object carrying keys it does not know, so a differently shaped permissive answer would not read as permissive — it would fail the hook run.
 
-Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. See [Known gaps](#known-gaps) for the status of Muse's deny contract.
+Beacon never blocks or changes a tool call on Muse Code.
 
 ## Data handling
 
@@ -157,7 +157,6 @@ Muse's `turn_id`, the only per-turn boundary anything in its payload offers, is 
 - **Token usage and cost are not collected.** Muse's usage counts arrive on `PostLLMCall` and in its own session log, neither of which Beacon reads. Muse Code activity therefore does not appear in `beacon token-usage` reports or the dashboard token view.
 - **No session-end event.** Muse emits `Stop` at the end of a turn but no session-end lifecycle event, so Beacon records no `session.ended` for this runtime.
 - **Subagents cannot be correlated to their parent.** On `SubagentStart` the payload's own `session_id` is the *child's*, and no parent id is present, so `session.id` on a subagent event identifies the subagent's session rather than the one that spawned it. Muse's on-disk session log does carry `parent_session_id`, but reading it is a poll path Beacon does not implement; synthesizing a parent from a payload that does not name one would be a fabricated join key in a security log.
-- **The policy deny shape is inferred, not measured.** Muse is fail-open on everything except `{"decision":"block"}` and exit code 2. That JSON shape is confirmed to block, but only on `UserPromptSubmit`, where blocking cancels the whole turn — emitting it from a tool phase would escalate "do not run this command" into "abandon what the user asked for", so Beacon does not use it. The tool-family shape it sends instead (`hookSpecificOutput.permissionDecision`) comes from the binary's own validation strings and has never been exercised against a live tool call. Because sending the wrong shape is ignored silently and the seam fails open, the cost of that inference being wrong is a deny that does not take effect — never a tool call blocked for the wrong reason. Exit code 2 is not used: it is a confirmed deny channel, but it would also fire on a hook crash.
 - **No Windows support.** Muse Code has no Windows build, so there is no host to hook.
 
 ## Deployment notes

@@ -590,7 +590,18 @@ func defaultRunUserEnterpriseBeacon(ctx context.Context, bin string, args ...str
 	child := exec.CommandContext(ctx, bin, args...)
 	child.Env = append(os.Environ(), enforcementHandoffEnv+"=1")
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if out, ok := ctx.Value(enterpriseStdoutKey{}).(io.Writer); ok {
+		child.Stdout = out
+	}
 	return child.Run()
+}
+
+type enterpriseStdoutKey struct{}
+
+// withEnterpriseStdout sends the enterprise binary's stdout to out instead of this process's, for
+// a caller whose own stdout carries a result to parse (the per-user step's apply-auto).
+func withEnterpriseStdout(ctx context.Context, out io.Writer) context.Context {
+	return context.WithValue(ctx, enterpriseStdoutKey{}, out)
 }
 
 func userEnterpriseBeaconPath() string {

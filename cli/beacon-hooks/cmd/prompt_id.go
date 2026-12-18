@@ -37,8 +37,10 @@ func payloadPromptID(input map[string]interface{}, platform string) string {
 //
 // UserPromptSubmit is excluded deliberately. It runs before Claude Code records the prompt it is
 // about, so the newest id in the transcript at that moment is the previous prompt's, and stamping
-// it would put the new prompt in the old turn. That event's id comes from Claude Code's own OTLP
-// user_prompt event, which carries it. Session start and end are not part of any one turn.
+// it would put the new prompt in the old turn. That event's id comes from its own payload's
+// prompt_id (2.1.196+), the value Claude Code's OTLP user_prompt event carries as prompt.id, so the
+// two reports of one prompt name one action; an older payload has none, and its prompt names no
+// action. Session start and end are not part of any one turn.
 func claudeTurnScopedHook(input map[string]interface{}) bool {
 	switch getFirstStr(input, "hook_event_name", "hookEventName") {
 	case "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied",

@@ -261,12 +261,23 @@ func TestAHandedOffTurnIsReportedOnceByItsResume(t *testing.T) {
 }
 
 // The browser reads the handoff as soon as it is relayed, while the send stream decodes on a
-// goroutine of its own, so the resume can be read before the handoff is. It still takes the turn over.
+// goroutine of its own, so the resume can be read before the handoff is, and for a new conversation
+// before the send stream has read the conversation's id. It still takes the turn over.
 func TestAResumeBeforeItsHandoffIsDecodedTakesTheTurnOver(t *testing.T) {
-	for name, offset := range map[string]int{"continued": 6, "replayed": 0} {
+	for name, tc := range map[string]struct {
+		offset  int
+		newConv bool
+	}{
+		"continued":                  {offset: 6},
+		"replayed":                   {offset: 0},
+		"new conversation continued": {offset: 6, newConv: true},
+		"new conversation replayed":  {offset: 0, newConv: true},
+	} {
 		t.Run(name, func(t *testing.T) {
+			offset := tc.offset
 			f := newFixture(nil)
 			turn := basic
+			turn.NewConversation = tc.newConv
 			send, resume := chatgptfake.Handoff(turn, 6)
 			if offset == 0 {
 				resume = chatgptfake.Stream(turn)

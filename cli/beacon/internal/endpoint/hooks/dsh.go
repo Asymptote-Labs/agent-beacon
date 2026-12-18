@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -341,14 +342,14 @@ func writeDshHooksFile(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	// 0644 rather than 0600. The Harness home is the user's own, but dsh may be launched by a
 	// service or a desktop host running as a different account, and a file only its author can
 	// read would make the hooks stop working there with no diagnostic -- the bridge logs a warning
 	// and registers nothing. The file contains a command line and no secrets.
-	return os.WriteFile(path, data, 0644)
+	return userfile.WriteFile(path, data, 0644)
 }
 
 // removeDshHooks removes both halves, and reports whether anything was there.
@@ -364,7 +365,7 @@ func removeDshHooks(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	if _, err := userfile.Stat(path); os.IsNotExist(err) {
 		return patchRemoved, nil
 	}
 	if err := dshHookFileIsBeacons(path); err != nil {
@@ -373,7 +374,7 @@ func removeDshHooks(path string) (bool, error) {
 		// would report failure after the patch entry was already gone.
 		return patchRemoved, nil
 	}
-	if err := os.Remove(path); err != nil {
+	if err := userfile.Remove(path); err != nil {
 		return patchRemoved, err
 	}
 	return true, nil
@@ -444,7 +445,7 @@ func dshHookFileIsBeacons(path string) error {
 // readDshHooks parses the hooks file, or returns an empty one when there is none.
 func readDshHooks(path string) (dshHooksFile, error) {
 	file := dshHooksFile{}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return file, nil
@@ -499,22 +500,22 @@ func dshHomeDir(level Level) (string, error) {
 
 func installDshSkill(home string) error {
 	path := filepath.Join(home, dshSkillRelPath)
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := userfile.ReadFile(path); err == nil {
 		if !strings.Contains(string(data), dshSkillMarker) {
 			return fmt.Errorf("%s already exists and is not Beacon-managed; remove it or choose a different skill name before reinstalling", path)
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(dshSkillContent()), 0644)
+	return userfile.WriteFile(path, []byte(dshSkillContent()), 0644)
 }
 
 func removeDshSkill(home string) error {
 	path := filepath.Join(home, dshSkillRelPath)
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -524,10 +525,10 @@ func removeDshSkill(home string) error {
 	if !strings.Contains(string(data), dshSkillMarker) {
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := userfile.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	_ = os.Remove(filepath.Dir(path))
+	_ = userfile.Remove(filepath.Dir(path))
 	return nil
 }
 

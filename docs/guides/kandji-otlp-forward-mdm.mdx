@@ -225,6 +225,10 @@ Flags you may also need:
   This script holds the backend's API key, and Kandji admins can read Custom App scripts. If that is not acceptable, deliver the key the way Step 3 delivers the GCS key, as a root-only file in its own package, and read it into `OTLP_FORWARD_HEADERS` here and in Step 6. Beacon never prints header values: `beacon endpoint status` and `beacon endpoint doctor` list header names only.
 </Note>
 
+<Tip>
+  **Without a script.** The package's own install step can set up the forward from install settings instead, on macOS, Linux and Windows alike: `BEACON_OTLP_FORWARD_ENDPOINT`, `BEACON_OTLP_FORWARD_PROTOCOL`, `BEACON_OTLP_FORWARD_HARNESSES` and `BEACON_OTLP_FORWARD_HEADERS_FILE`, a root-only (`0600`) file of `name=value` lines, which also keeps the key out of the command line (`--otlp-forward-headers-file`). On a Mac, push them in a `com.beacon.endpoint` configuration profile and deliver the headers file the way Step 3 delivers the GCS key. Every install and upgrade then sets the forward from those settings; see [OTLP forward](/platforms/linux#otlp-forward) and, for macOS, [Settings for MDM installs](/platforms/macos#settings-for-mdm-installs).
+</Tip>
+
 ## Step 6: configure GCS and keep everything applied (Custom Script)
 
 Add a **Custom Script** library item, set it to **Run every 15 minutes** during rollout (daily once the pilot is stable), and assign it to the same Blueprint. Its remediation configures the GCS forwarder once the key has arrived, and both scripts together repair anything that drifts.

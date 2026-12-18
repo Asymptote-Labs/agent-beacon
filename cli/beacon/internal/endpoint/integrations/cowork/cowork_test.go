@@ -8,7 +8,7 @@ import (
 
 func TestGetStatusIncludesLastEventObservedAt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	data := `{"timestamp":"2026-05-13T16:20:40Z","harness":{"name":"claude_cowork"}}` + "\n"
+	data := `{"timestamp":"2026-05-13T16:20:40Z","harness":{"name":"claude_cowork","collection_method":"otlp"}}` + "\n"
 	if err := os.WriteFile(path, []byte(data), 0644); err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"gopkg.in/yaml.v3"
 )
@@ -236,11 +237,11 @@ func installGooseHooks(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	// 0644 so a project-scope plugin committed to a repository is readable by other contributors.
-	return os.WriteFile(path, data, 0644)
+	return userfile.WriteFile(path, data, 0644)
 }
 
 // goosePluginDirIsBeacons reports whether Beacon owns the `beacon-endpoint/` directory holding
@@ -257,7 +258,7 @@ func goosePluginDirIsBeacons(hooksPath string) error {
 	hooksDir := filepath.Dir(hooksPath)
 	pluginDir := filepath.Dir(hooksDir)
 
-	info, err := os.Lstat(pluginDir)
+	info, err := userfile.Lstat(pluginDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -268,7 +269,7 @@ func goosePluginDirIsBeacons(hooksPath string) error {
 		return fmt.Errorf("%s already exists and is not a Beacon-owned plugin directory; refusing to modify it", pluginDir)
 	}
 
-	entries, err := os.ReadDir(pluginDir)
+	entries, err := userfile.ReadDir(pluginDir)
 	if err != nil {
 		return err
 	}
@@ -280,7 +281,7 @@ func goosePluginDirIsBeacons(hooksPath string) error {
 		}
 	}
 
-	hooksDirInfo, err := os.Lstat(hooksDir)
+	hooksDirInfo, err := userfile.Lstat(hooksDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -291,7 +292,7 @@ func goosePluginDirIsBeacons(hooksPath string) error {
 		return fmt.Errorf("%s already exists and is not a Beacon-owned hooks directory; refusing to modify it", hooksDir)
 	}
 
-	hookEntries, err := os.ReadDir(hooksDir)
+	hookEntries, err := userfile.ReadDir(hooksDir)
 	if err != nil {
 		return err
 	}
@@ -303,7 +304,7 @@ func goosePluginDirIsBeacons(hooksPath string) error {
 		}
 	}
 
-	hooksFileInfo, err := os.Lstat(hooksPath)
+	hooksFileInfo, err := userfile.Lstat(hooksPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -318,7 +319,7 @@ func goosePluginDirIsBeacons(hooksPath string) error {
 }
 
 func gooseHookFileIsBeacons(path string) error {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -360,7 +361,7 @@ func gooseHookFileIsBeacons(path string) error {
 // removeGooseHooks removes Beacon's plugin hooks file and its enclosing `hooks/` and
 // `beacon-endpoint/` directories only when Beacon owns them.
 func removeGooseHooks(path string) (bool, error) {
-	if _, err := os.Lstat(path); os.IsNotExist(err) {
+	if _, err := userfile.Lstat(path); os.IsNotExist(err) {
 		return false, nil
 	} else if err != nil {
 		return false, err
@@ -371,34 +372,34 @@ func removeGooseHooks(path string) (bool, error) {
 	if !isGooseInstalledAt(path) {
 		return false, nil
 	}
-	if err := os.Remove(path); err != nil {
+	if err := userfile.Remove(path); err != nil {
 		return false, err
 	}
 	hooksDir := filepath.Dir(path)
 	pluginDir := filepath.Dir(hooksDir)
 	removeGooseIgnorableEntries(hooksDir)
-	_ = os.Remove(hooksDir)
+	_ = userfile.Remove(hooksDir)
 	removeGooseIgnorableEntries(pluginDir)
-	_ = os.Remove(pluginDir)
+	_ = userfile.Remove(pluginDir)
 	return true, nil
 }
 
 // removeGooseIgnorableEntries deletes the OS and editor leftovers gooseIgnorableEntry accepts, so
 // uninstall can remove a Beacon plugin directory that Finder or an editor wrote into.
 func removeGooseIgnorableEntries(dir string) {
-	entries, err := os.ReadDir(dir)
+	entries, err := userfile.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
 		if gooseIgnorableEntry(entry) {
-			_ = os.Remove(filepath.Join(dir, entry.Name()))
+			_ = userfile.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
 }
 
 func isGooseInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -563,7 +564,7 @@ func goosePluginDisabled(pluginDir string, level Level) (bool, string) {
 }
 
 func goosePluginDisabledInConfigYAML(configPath, pluginDir string) bool {
-	data, err := os.ReadFile(configPath)
+	data, err := userfile.ReadFile(configPath)
 	if err != nil || len(strings.TrimSpace(string(data))) == 0 {
 		return false
 	}
@@ -584,7 +585,7 @@ func goosePluginDisabledInConfigYAML(configPath, pluginDir string) bool {
 }
 
 func readGoosePluginSetting(path, pluginName string) (disabled, enabled bool) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false, false
 	}
@@ -609,7 +610,7 @@ func readGoosePluginSetting(path, pluginName string) (disabled, enabled bool) {
 }
 
 func gooseDirExists(path string) bool {
-	info, err := os.Stat(path)
+	info, err := userfile.Stat(path)
 	return err == nil && info.IsDir()
 }
 
@@ -617,8 +618,8 @@ func sameGooseDir(a, b string) bool {
 	if filepath.Clean(a) == filepath.Clean(b) {
 		return true
 	}
-	if infoA, errA := os.Stat(a); errA == nil {
-		if infoB, errB := os.Stat(b); errB == nil && os.SameFile(infoA, infoB) {
+	if infoA, errA := userfile.Stat(a); errA == nil {
+		if infoB, errB := userfile.Stat(b); errB == nil && os.SameFile(infoA, infoB) {
 			return true
 		}
 	}

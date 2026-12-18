@@ -1017,6 +1017,20 @@ func TestAggregatePrefersLiveCaptureOverPollBackfill(t *testing.T) {
 			suppressed: 1,
 		},
 		{
+			// VS Code 1.151+'s Agent Host runs the Copilot runtime and exports live OTLP spans
+			// attributed to vscode_copilot, while sessions written to ~/.copilot/session-state
+			// are backfilled by `copilot sync` as copilot_cli poll rows. One session id, so live
+			// capture suppresses the poll backfill instead of double-counting tokens.
+			name: "vscode agent host live capture suppresses copilot sync poll for same session",
+			events: []schema.Event{
+				event("2026-06-11T10:00:00Z", "vscode_copilot", otlp, "copilot-session-1", "prompt.submitted", &tokens{input: 400, output: 50}, model("claude-sonnet-4-5")),
+				event("2026-06-11T10:00:10Z", "copilot_cli", poll, "copilot-session-1", "token.usage", &tokens{input: 400, output: 50}, model("claude-sonnet-4-5")),
+			},
+			want:       tokens{input: 400, output: 50},
+			wantEvents: 1,
+			suppressed: 1,
+		},
+		{
 			// Cline's plugin reports usage once, on the run result at task end; `cline sync`
 			// reports it per API request from the task's ui_messages. The task-end total covers
 			// every request after the plugin's first event, so all of those poll rows go.

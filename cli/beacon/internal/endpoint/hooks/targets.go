@@ -1,5 +1,7 @@
 package hooks
 
+import "path/filepath"
+
 // TargetStatus is one hook target's install state in the shape every reader shares. Each runtime
 // keeps its own status type, because their files differ (a hooks file, a settings file, a plugin,
 // a patch layer), and the CLI, doctor and the dashboard used to translate each of them by hand in
@@ -50,6 +52,11 @@ type Target struct {
 	Install       func(RuntimeOptions) (TargetStatus, error)
 	Uninstall     func(RuntimeOptions) (TargetStatus, error)
 	Status        func(RuntimeOptions) TargetStatus
+	// Path is the file Status reports on at a level, resolved from the environment and the home
+	// alone: it reads, runs and follows nothing, so a privileged process may ask it of another
+	// account's home (TargetWritesTo). Status, which reads the file with the account's own rights
+	// in mind, may not be.
+	Path func(Level) (string, error)
 }
 
 // Targets lists every hook target, in the order sweeps and repair visit them. Adding a runtime's
@@ -78,37 +85,40 @@ func TargetNames() []string {
 }
 
 var targets = []Target{
-	target("claude", "Claude Code hooks", InstallClaude, UninstallClaude, ClaudeHookStatus, func(s ClaudeStatus) TargetStatus {
+	target("claude", "Claude Code hooks", claudeRuntime.configPath, InstallClaude, UninstallClaude, ClaudeHookStatus, func(s ClaudeStatus) TargetStatus {
 		return TargetStatus{Installed: s.Installed, NeedsReinstall: s.NeedsReinstall, Path: s.SettingsPath, BinaryPath: s.BinaryPath, Message: s.Message}
 	}),
-	target("codex", "Codex CLI hooks", InstallCodex, UninstallCodex, CodexHookStatus, func(s CodexStatus) TargetStatus {
+	target("codex", "Codex CLI hooks", codexRuntime.configPath, InstallCodex, UninstallCodex, CodexHookStatus, func(s CodexStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
-	target("cursor", "Cursor hooks", InstallCursor, UninstallCursor, CursorHookStatus, func(s CursorStatus) TargetStatus {
+	target("cursor", "Cursor hooks", cursorRuntime.configPath, InstallCursor, UninstallCursor, CursorHookStatus, func(s CursorStatus) TargetStatus {
 		return found(s.Installed, s.HooksJSONPath, s.BinaryPath, s.Message)
 	}),
-	target("vscode", "VS Code hooks", InstallVSCode, UninstallVSCode, VSCodeHookStatus, func(s VSCodeStatus) TargetStatus {
+	target("vscode", "VS Code hooks", vscodeRuntime.configPath, InstallVSCode, UninstallVSCode, VSCodeHookStatus, func(s VSCodeStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
-	target("factory", "Factory hooks", InstallFactory, UninstallFactory, FactoryHookStatus, func(s FactoryStatus) TargetStatus {
+	target("copilot", "GitHub Copilot CLI hooks", copilotRuntime.configPath, InstallCopilot, UninstallCopilot, CopilotHookStatus, func(s CopilotStatus) TargetStatus {
+		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
+	}),
+	target("factory", "Factory hooks", factoryRuntime.configPath, InstallFactory, UninstallFactory, FactoryHookStatus, func(s FactoryStatus) TargetStatus {
 		return found(s.Installed, s.SettingsPath, s.BinaryPath, s.Message)
 	}),
-	target("opencode", "opencode plugin", InstallOpenCode, UninstallOpenCode, OpenCodeHookStatus, func(s OpenCodeStatus) TargetStatus {
+	target("opencode", "opencode plugin", opencodeRuntime.configPath, InstallOpenCode, UninstallOpenCode, OpenCodeHookStatus, func(s OpenCodeStatus) TargetStatus {
 		return found(s.Installed, s.PluginPath, s.BinaryPath, s.Message)
 	}),
 	// Kilo Code is built on OpenCode's plugin loader, under its own config directory.
-	target("kilo", "Kilo Code plugin", InstallKilo, UninstallKilo, KiloHookStatus, func(s KiloStatus) TargetStatus {
+	target("kilo", "Kilo Code plugin", kiloRuntime.configPath, InstallKilo, UninstallKilo, KiloHookStatus, func(s KiloStatus) TargetStatus {
 		return found(s.Installed, s.PluginPath, s.BinaryPath, s.Message)
 	}),
-	target("openhands", "OpenHands hooks", InstallOpenHands, UninstallOpenHands, OpenHandsHookStatus, func(s OpenHandsStatus) TargetStatus {
+	target("openhands", "OpenHands hooks", openHandsRuntime.configPath, InstallOpenHands, UninstallOpenHands, OpenHandsHookStatus, func(s OpenHandsStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
-	target("kiro", "Kiro hooks", InstallKiro, UninstallKiro, KiroHookStatus, func(s KiroStatus) TargetStatus {
+	target("kiro", "Kiro hooks", kiroRuntime.configPath, InstallKiro, UninstallKiro, KiroHookStatus, func(s KiroStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
 	// One row covers the goose CLI and desktop app: both discover plugins from the same
 	// .agents/plugins directory.
-	target("goose", "goose hooks", InstallGoose, UninstallGoose, GooseHookStatus, func(s GooseStatus) TargetStatus {
+	target("goose", "goose hooks", gooseRuntime.configPath, InstallGoose, UninstallGoose, GooseHookStatus, func(s GooseStatus) TargetStatus {
 		out := found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 		out.Condition = s.Condition()
 		return out
@@ -116,76 +126,86 @@ var targets = []Target{
 	// Kimi Code reads one user-level config.toml and has no project-level config mechanism at all:
 	// its project-local .kimi-code directory holds a workspace override and an MCP server list,
 	// neither of which can register a hook.
-	userScopeOnly(target("kimi", "Kimi Code hooks", InstallKimi, UninstallKimi, KimiHookStatus, func(s KimiStatus) TargetStatus {
+	userScopeOnly(target("kimi", "Kimi Code hooks", kimiRuntime.configPath, InstallKimi, UninstallKimi, KimiHookStatus, func(s KimiStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	})),
-	target("cortex", "Cortex Code hooks", InstallCortex, UninstallCortex, CortexHookStatus, func(s CortexStatus) TargetStatus {
+	target("cortex", "Cortex Code hooks", cortexRuntime.configPath, InstallCortex, UninstallCortex, CortexHookStatus, func(s CortexStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
-	target("auggie", "Auggie CLI hooks", InstallAuggie, UninstallAuggie, AuggieHookStatus, func(s AuggieStatus) TargetStatus {
+	target("auggie", "Auggie CLI hooks", auggieRuntime.configPath, InstallAuggie, UninstallAuggie, AuggieHookStatus, func(s AuggieStatus) TargetStatus {
 		return found(s.Installed, s.SettingsPath, s.BinaryPath, s.Message)
 	}),
 	// Mistral Vibe reads one user-level $VIBE_HOME/hooks.toml; its installer refuses --level project.
-	userScopeOnly(target("vibe", "Mistral Vibe hooks", InstallVibe, UninstallVibe, VibeHookStatus, func(s VibeStatus) TargetStatus {
+	userScopeOnly(target("vibe", "Mistral Vibe hooks", vibeRuntime.configPath, InstallVibe, UninstallVibe, VibeHookStatus, func(s VibeStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	})),
 	// Junie ignores the hooks in a project's .junie/config.json as untrusted.
-	userScopeOnly(target("junie", "Junie CLI hooks", InstallJunie, UninstallJunie, JunieHookStatus, func(s JunieStatus) TargetStatus {
+	userScopeOnly(target("junie", "Junie CLI hooks", junieRuntime.configPath, InstallJunie, UninstallJunie, JunieHookStatus, func(s JunieStatus) TargetStatus {
 		return found(s.Installed, s.ConfigPath, s.BinaryPath, s.Message)
 	})),
 	// Crush's project crush.json lives in the repository; Beacon writes only the user file. Stale
 	// and modified entries still count as installed, so repair rewrites them; the state that says
 	// which rides along in Raw.
-	userScopeOnly(target("crush", "Crush hooks", InstallCrush, UninstallCrush, CrushHookStatus, func(s CrushStatus) TargetStatus {
+	userScopeOnly(target("crush", "Crush hooks", crushConfigPath, InstallCrush, UninstallCrush, CrushHookStatus, func(s CrushStatus) TargetStatus {
 		return found(s.Installed, s.ConfigPath, s.BinaryPath, s.Message)
 	})),
 	// DeepSeek Harness composes its plugin tree from the Harness home, so there is nowhere in a
 	// repository to mount a hook bridge from. Path is the hooks file, the one a person would open;
 	// the patch file that mounts the bridge at it rides along in Raw.
-	userScopeOnly(target("dsh", "DeepSeek Harness hooks", InstallDsh, UninstallDsh, DshHookStatus, func(s DshStatus) TargetStatus {
+	userScopeOnly(target("dsh", "DeepSeek Harness hooks", dshRuntime.configPath, InstallDsh, UninstallDsh, DshHookStatus, func(s DshStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	})),
-	target("cline", "Cline plugin", InstallCline, UninstallCline, ClineHookStatus, func(s ClineStatus) TargetStatus {
+	target("cline", "Cline plugin", clineRuntime.configPath, InstallCline, UninstallCline, ClineHookStatus, func(s ClineStatus) TargetStatus {
 		return found(s.Installed, s.PluginPath, s.BinaryPath, s.Message)
 	}),
-	target("pi", "Pi extension", InstallPi, UninstallPi, PiHookStatus, func(s PiStatus) TargetStatus {
+	target("pi", "Pi extension", piRuntime.configPath, InstallPi, UninstallPi, PiHookStatus, func(s PiStatus) TargetStatus {
 		return found(s.Installed, s.ExtensionPath, s.BinaryPath, s.Message)
 	}),
-	target("omp", "Oh My Pi extension", InstallOmp, UninstallOmp, OmpHookStatus, func(s OmpStatus) TargetStatus {
+	target("omp", "Oh My Pi extension", ompRuntime.configPath, InstallOmp, UninstallOmp, OmpHookStatus, func(s OmpStatus) TargetStatus {
 		return TargetStatus{Installed: s.Installed, NeedsReinstall: s.NeedsReinstall, Path: s.ExtensionPath, BinaryPath: s.BinaryPath, Message: s.Message}
 	}),
-	target("prime", "Prime Agent extension", InstallPrime, UninstallPrime, PrimeHookStatus, func(s PrimeStatus) TargetStatus {
+	target("prime", "Prime Agent extension", primeRuntime.configPath, InstallPrime, UninstallPrime, PrimeHookStatus, func(s PrimeStatus) TargetStatus {
 		return found(s.Installed, s.ExtensionPath, s.BinaryPath, s.Message)
 	}),
-	target("omo", "Senpi extension", InstallOmo, UninstallOmo, OmoHookStatus, func(s OmoStatus) TargetStatus {
+	target("omo", "Senpi extension", omoRuntime.configPath, InstallOmo, UninstallOmo, OmoHookStatus, func(s OmoStatus) TargetStatus {
 		return found(s.Installed, s.ExtensionPath, s.BinaryPath, s.Message)
 	}),
-	target("amp", "Amp plugin", InstallAmp, UninstallAmp, AmpHookStatus, func(s AmpStatus) TargetStatus {
+	target("amp", "Amp plugin", ampRuntime.configPath, InstallAmp, UninstallAmp, AmpHookStatus, func(s AmpStatus) TargetStatus {
 		return found(s.Installed, s.PluginPath, s.BinaryPath, s.Message)
 	}),
-	target("openclaw", "OpenClaw plugin", InstallOpenClaw, UninstallOpenClaw, OpenClawHookStatus, func(s OpenClawStatus) TargetStatus {
+	target("openclaw", "OpenClaw plugin", openClawStatusDir, InstallOpenClaw, UninstallOpenClaw, OpenClawHookStatus, func(s OpenClawStatus) TargetStatus {
 		return found(s.Installed, s.PluginPath, s.BinaryPath, s.Message)
 	}),
-	target("grok", "Grok hooks", InstallGrok, UninstallGrok, GrokHookStatus, func(s GrokStatus) TargetStatus {
+	target("grok", "Grok hooks", grokRuntime.configPath, InstallGrok, UninstallGrok, GrokHookStatus, func(s GrokStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
-	target("qwen", "Qwen Code hooks", InstallQwen, UninstallQwen, QwenHookStatus, func(s QwenStatus) TargetStatus {
+	target("qwen", "Qwen Code hooks", qwenRuntime.configPath, InstallQwen, UninstallQwen, QwenHookStatus, func(s QwenStatus) TargetStatus {
 		return found(s.Installed, s.SettingsPath, s.BinaryPath, s.Message)
 	}),
 	// Muse's project .muse/hooks.json is ignored by the shipping build. Path is the hooks file
 	// Beacon owns; the settings.json key that makes Muse read it rides along in Raw.
-	userScopeOnly(target("muse", "Muse Code hooks", InstallMuse, UninstallMuse, MuseHookStatus, func(s MuseStatus) TargetStatus {
+	userScopeOnly(target("muse", "Muse Code hooks", museRuntime.configPath, InstallMuse, UninstallMuse, MuseHookStatus, func(s MuseStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	})),
 	// Hermes has no project config at all.
-	userScopeOnly(target("hermes", "Hermes Agent hooks", InstallHermes, UninstallHermes, HermesHookStatus, func(s HermesStatus) TargetStatus {
+	userScopeOnly(target("hermes", "Hermes Agent hooks", hermesRuntime.configPath, InstallHermes, UninstallHermes, HermesHookStatus, func(s HermesStatus) TargetStatus {
 		return found(s.Installed, s.ConfigPath, s.BinaryPath, s.Message)
 	})),
-	target("devin-cli", "Devin CLI hooks", InstallDevin, UninstallDevin, DevinHookStatus, devinTargetStatus),
-	target("devin-desktop", "Devin Desktop hooks", InstallDevinDesktop, UninstallDevinDesktop, DevinDesktopHookStatus, devinTargetStatus),
-	target("antigravity", "Antigravity hooks", InstallAntigravity, UninstallAntigravity, AntigravityHookStatus, func(s AntigravityStatus) TargetStatus {
+	target("devin-cli", "Devin CLI hooks", devinRuntime.configPath, InstallDevin, UninstallDevin, DevinHookStatus, devinTargetStatus),
+	target("devin-desktop", "Devin Desktop hooks", devinDesktopRuntime.configPath, InstallDevinDesktop, UninstallDevinDesktop, DevinDesktopHookStatus, devinTargetStatus),
+	target("antigravity", "Antigravity hooks", antigravityRuntime.configPath, InstallAntigravity, UninstallAntigravity, AntigravityHookStatus, func(s AntigravityStatus) TargetStatus {
 		return TargetStatus{Installed: s.Installed, NeedsReinstall: s.NeedsReinstall, Path: s.ConfigPath, BinaryPath: s.BinaryPath, Message: s.Message}
 	}),
+}
+
+// openClawStatusDir is the directory OpenClaw's status reports on: the plugin is the entry and the
+// two manifests beside it.
+func openClawStatusDir(level Level) (string, error) {
+	entry, err := openClawRuntime.configPath(level)
+	if err != nil || entry == "" {
+		return "", err
+	}
+	return filepath.Dir(entry), nil
 }
 
 func devinTargetStatus(s DevinStatus) TargetStatus {
@@ -207,7 +227,7 @@ func target[O ~struct {
 	Level    Level
 	LogPath  string
 	UserMode bool
-}, S any](name, label string, install, uninstall func(O) (S, error), status func(O) S, view func(S) TargetStatus) Target {
+}, S any](name, label string, path func(Level) (string, error), install, uninstall func(O) (S, error), status func(O) S, view func(S) TargetStatus) Target {
 	result := func(s S) TargetStatus {
 		out := view(s)
 		out.Raw = s
@@ -228,5 +248,6 @@ func target[O ~struct {
 		Install:   change(install),
 		Uninstall: change(uninstall),
 		Status:    func(opts RuntimeOptions) TargetStatus { return result(status(O(opts))) },
+		Path:      path,
 	}
 }

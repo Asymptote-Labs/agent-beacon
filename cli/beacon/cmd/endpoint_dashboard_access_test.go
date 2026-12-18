@@ -99,6 +99,9 @@ func TestRunEndpointDashboardOpensTheBrowserOnlyAfterThePortBinds(t *testing.T) 
 	}
 }
 
+// fakeChosenPort stands in for the port the system picks for a default (port 0) address.
+const fakeChosenPort = 49152
+
 func acceptDashboardBind(opts dashboard.Options) error {
 	if opts.Ready == nil {
 		return nil
@@ -106,6 +109,10 @@ func acceptDashboardBind(opts dashboard.Options) error {
 	addr, err := net.ResolveTCPAddr("tcp", opts.Addr)
 	if err != nil {
 		return err
+	}
+	if addr.Port == 0 {
+		// As the real listener does, report the port the system chose, not the 0 it was asked for.
+		addr.Port = fakeChosenPort
 	}
 	return opts.Ready(addr)
 }
@@ -171,7 +178,7 @@ func TestDashboardSwitchOption(t *testing.T) {
 
 	endpointOpts.systemMode = true
 	endpointOpts.dashboardSwitch = "disabled"
-	if opts := endpointInstallOptions(endpointTargetSelection{}, ""); opts.Dashboard != "disabled" {
+	if opts := endpointInstallOptions(endpointTargetSelection{}, "", nil, nil); opts.Dashboard != "disabled" {
 		t.Errorf("install options carry dashboard %q", opts.Dashboard)
 	}
 }

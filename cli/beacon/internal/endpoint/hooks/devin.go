@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -149,7 +150,7 @@ func installDevinDesktopHooks(path, binaryPath, logPath, configPath string) erro
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return userfile.WriteFile(path, data, 0600)
 }
 
 func installDevinHooks(path, binaryPath, logPath, configPath string) error {
@@ -174,7 +175,7 @@ func installDevinHooksForPlatform(path, binaryPath, logPath, configPath, platfor
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return userfile.WriteFile(path, data, 0600)
 }
 
 func readDevinConfig(path string) (devinConfig, error) {
@@ -183,7 +184,7 @@ func readDevinConfig(path string) (devinConfig, error) {
 		hooks:      map[string][]devinHookGroup{},
 		standalone: filepath.Base(path) == "hooks.v1.json",
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		if config.standalone {
 			if err := json.Unmarshal(data, &config.hooks); err != nil {
@@ -213,7 +214,7 @@ func readWindsurfHooks(path string) (windsurfHooksFile, error) {
 		values: map[string]json.RawMessage{},
 		hooks:  map[string][]windsurfHookRef{},
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(data, &config.values); err != nil {
 			return windsurfHooksFile{}, err
@@ -336,7 +337,7 @@ func removeDevinDesktopEndpointHooks(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0600)
+	return true, userfile.WriteFile(path, out, 0600)
 }
 
 func removeDevinEndpointHooksForPlatforms(path string, platforms ...string) (bool, error) {
@@ -370,13 +371,13 @@ func removeDevinEndpointHooksForPlatforms(path string, platforms ...string) (boo
 		return false, nil
 	}
 	if config.standalone && len(config.hooks) == 0 {
-		return true, os.Remove(path)
+		return true, userfile.Remove(path)
 	}
 	out, err := config.marshal()
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0600)
+	return true, userfile.WriteFile(path, out, 0600)
 }
 
 func isDevinEndpointHookGroup(group devinHookGroup, platforms ...string) bool {

@@ -159,6 +159,8 @@ exit 0
 
 Use the same runtimes in `--harness` as in `BEACON_ENDPOINT_HARNESSES`.
 
+The Beacon package also sets up whoever is signed in by itself, at install, at boot and every 6 hours after ([Keeping runtimes set up for each person](/cli/endpoint-install#keeping-runtimes-set-up-for-each-person)). This application adds a run at each person's first sign-in, so someone new is recorded from their first session rather than within 6 hours. Leave it out if that wait is acceptable.
+
 Create a second application, this time choosing **Manually specify the application information**, with a **Script Installer** deployment type:
 
 | Setting | Value |

@@ -48,6 +48,7 @@ func ParseSkillListing(source, text string, names []string) SkillListing {
 			remaining[name] = true
 		}
 	}
+	named := len(remaining) > 0
 	var name string
 	var lines []string
 	flush := func() {
@@ -58,7 +59,7 @@ func ParseSkillListing(source, text string, names []string) SkillListing {
 	}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, "\r")
-		if next, ok := skillEntryName(line, len(names) > 0, remaining); ok {
+		if next, ok := skillEntryName(line, named, remaining); ok {
 			flush()
 			name = next
 			delete(remaining, next)

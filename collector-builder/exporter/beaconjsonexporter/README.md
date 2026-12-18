@@ -73,9 +73,11 @@ Noise controls:
   troubleshooting all Codex OTLP internals.
 - Codex metrics and transport/startup/debug logs remain suppressed by default so
   one prompt does not flood the endpoint runtime log.
-- Copilot CLI metrics are suppressed by default, including
-  `github.copilot.*`, legacy `copilot_chat.*`, and `gen_ai.client.*` metrics.
-  Activity comes from OTLP spans. Set `include_runtime_metrics: true` for
+- Copilot CLI metrics (`github.copilot.*`, legacy `copilot_chat.*`, and
+  `gen_ai.client.*`) and internal timing spans without `gen_ai.operation.name`
+  (`session.timing.*`, `session.provisioning`, `session.first_turn`, and
+  `session.mcp_startup_wait`) are suppressed by default. Activity comes from
+  the remaining OTLP spans. Set `include_runtime_metrics: true` for
   troubleshooting.
 - OpenClaw metrics are suppressed by default, including `openclaw.*` and
   `gen_ai.client.*` token metrics. Activity comes from OTLP logs and traces.

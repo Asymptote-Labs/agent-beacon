@@ -134,13 +134,15 @@ Both options end in the same place: the Beacon package, the AWS keys, three scri
   <Tab title="Admin helper (recommended)">
     The helper runs once on your workstation and makes all the Fleet changes for you. It checks your token's role before changing anything.
 
-    **Download it:**
+    **Download it** from a release tag, not `main`, so you run the helper that release shipped:
 
     ```bash
     curl -fsSL -o configure-beacon-macos-s3.sh \
-      https://raw.githubusercontent.com/asymptote-labs/agent-beacon/main/examples/fleet/configure-beacon-macos-s3.sh
+      https://raw.githubusercontent.com/asymptote-labs/agent-beacon/v1.4.1/examples/fleet/configure-beacon-macos-s3.sh
     chmod +x configure-beacon-macos-s3.sh
     ```
+
+    Read it before you run it: it changes your Fleet team with your API token.
 
     **Preview it.** This prints the plan and the scripts it would create, and makes no network calls:
 
@@ -343,7 +345,7 @@ Collector: grpc=true http=true
 Service: loaded=true running=true
 Harness: Claude Code <version> telemetry=enabled
 Harness: Codex CLI <version> telemetry=enabled
-Last event: present
+Last event: 2m ago (claude_code)
 ```
 
 `running=true` and `telemetry=enabled` are the lines that matter. Once step 5 has run, a line reading `S3 forwarder: loaded=true running=true` appears too. Older versions also print `Beacon Cloud: not connected`. Ignore it: Beacon's hosted service isn't used in this setup.

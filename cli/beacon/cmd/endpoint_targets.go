@@ -51,7 +51,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	asymptoteobserve.HarnessCodexCLI:        {OTLP: []string{"codex"}, Hooks: []string{"codex"}},
 	asymptoteobserve.HarnessGeminiCLI:       {OTLP: []string{"gemini"}},
 	asymptoteobserve.HarnessAntigravityCLI:  {Hooks: []string{"antigravity"}},
-	asymptoteobserve.HarnessCopilotCLI:      {Skip: "its OTLP endpoint is managed through the Copilot CLI launch environment"},
+	asymptoteobserve.HarnessCopilotCLI:      {OTLP: []string{"copilot"}, Hooks: []string{"copilot"}},
 	asymptoteobserve.HarnessOpenCode:        {Hooks: []string{"opencode"}},
 	asymptoteobserve.HarnessKiloCode:        {Hooks: []string{"kilo"}},
 	asymptoteobserve.HarnessCline:           {Hooks: []string{"cline"}},
@@ -120,6 +120,7 @@ var harnessTargets = []harnessTarget{
 	{name: "codex", endpointKind: endpointTargetOTLP, endpointAliases: []string{"codex", "codex-cli"}, hookAliases: []string{"codex", "codex-cli"}},
 	{name: "gemini", endpointKind: endpointTargetOTLP, endpointAliases: []string{"gemini", "gemini-cli"}},
 	{name: "vscode", endpointKind: endpointTargetOTLP, endpointAliases: []string{"vscode", "vs-code", "vscode-copilot"}, hookAliases: []string{"vscode", "vs-code"}},
+	{name: "copilot", endpointKind: endpointTargetOTLP, endpointAliases: []string{"copilot", "copilot-cli", "github-copilot", "github-copilot-cli"}, hookAliases: []string{"copilot", "copilot-cli", "github-copilot", "github-copilot-cli"}},
 	{name: "cursor", endpointKind: endpointTargetHook, endpointAliases: []string{"cursor"}, hookAliases: []string{"cursor"}},
 	{name: "factory", endpointKind: endpointTargetHook, endpointAliases: []string{"factory", "droid"}, hookAliases: []string{"factory", "droid"}},
 	{name: "opencode", endpointKind: endpointTargetHook, endpointAliases: []string{"opencode"}, hookAliases: []string{"opencode"}},
@@ -322,8 +323,9 @@ func normalizeHookTarget(name string) (string, bool) {
 // `beacon endpoint hooks install` still installs the same hooks on their own, and
 // `beacon endpoint hooks uninstall` removes them.
 var otlpTargetCarriesHook = map[string]bool{
-	"claude": true,
-	"codex":  true,
+	"claude":  true,
+	"codex":   true,
+	"copilot": true,
 }
 
 func splitEndpointTargets(values []string) (otlp []string, hooks []string, err error) {
@@ -368,16 +370,44 @@ func splitEndpointTargets(values []string) (otlp []string, hooks []string, err e
 	return otlp, hooks, nil
 }
 
+func filterUnsupportedCopilotOTLP(selection endpointTargetSelection) endpointTargetSelection {
+	reason := harness.CopilotOTelAutoSkipReason()
+	if reason == "" {
+		return selection
+	}
+	filtered := make([]string, 0, len(selection.OTLP))
+	dropped := false
+	for _, name := range selection.OTLP {
+		if name == "copilot" {
+			dropped = true
+			continue
+		}
+		filtered = append(filtered, name)
+	}
+	if !dropped {
+		return selection
+	}
+	selection.OTLP = filtered
+	selection.Skipped = append(selection.Skipped, skippedEndpointTarget{
+		Name:   "GitHub Copilot CLI OTLP",
+		Reason: reason,
+	})
+	return selection
+}
+
 func resolveEndpointTargets(value string, discovered []harness.Harness) (endpointTargetSelection, error) {
 	values := splitHarnessCSV(value)
 	if len(values) != 1 || (normalizeHarnessKey(values[0]) != endpointHarnessAuto && normalizeHarnessKey(values[0]) != "all") {
 		otlp, hooks, err := splitEndpointTargets(values)
-		return endpointTargetSelection{OTLP: otlp, Hooks: hooks}, err
+		if err != nil {
+			return endpointTargetSelection{}, err
+		}
+		return filterUnsupportedCopilotOTLP(endpointTargetSelection{OTLP: otlp, Hooks: hooks}), nil
 	}
 
 	switch normalizeHarnessKey(values[0]) {
 	case "all":
-		return allInstallableEndpointTargets(), nil
+		return filterUnsupportedCopilotOTLP(allInstallableEndpointTargets()), nil
 	case endpointHarnessAuto:
 		selection := endpointTargetSelection{Automatic: true}
 		seenOTLP := map[string]bool{}
@@ -414,7 +444,7 @@ func resolveEndpointTargets(value string, discovered []harness.Harness) (endpoin
 				}
 			}
 		}
-		return selection, nil
+		return filterUnsupportedCopilotOTLP(selection), nil
 	default:
 		panic("unreachable endpoint harness selection")
 	}

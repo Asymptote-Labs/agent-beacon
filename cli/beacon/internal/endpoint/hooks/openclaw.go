@@ -9,6 +9,7 @@ import (
 
 	openclawplugin "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/openclaw"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -156,21 +157,21 @@ func openClawReachableStatus(status runtimeStatus) runtimeStatus {
 	if status.BinaryPath == "" {
 		return status
 	}
-	if _, err := os.Stat(status.BinaryPath); err != nil {
+	if _, err := userfile.Stat(status.BinaryPath); err != nil {
 		status.Installed = false
 		status.Message = fmt.Sprintf("OpenClaw plugin is installed, but Beacon hook binary is missing at %s",
 			status.BinaryPath)
 		return status
 	}
 	for _, name := range []string{openClawPackageFileName, openClawManifestFileName} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+		if _, err := userfile.Stat(filepath.Join(dir, name)); err != nil {
 			status.Installed = false
 			status.Message = fmt.Sprintf("OpenClaw plugin at %s is missing %s, so OpenClaw will not load it",
 				dir, name)
 			return status
 		}
 	}
-	data, err := os.ReadFile(status.ConfigPath)
+	data, err := userfile.ReadFile(status.ConfigPath)
 	if err != nil || !extensionReferencesBinary(string(data), status.BinaryPath) ||
 		strings.Contains(string(data), "__BEACON_") {
 		status.Installed = false
@@ -187,7 +188,7 @@ func openClawReachableStatus(status runtimeStatus) runtimeStatus {
 // still recognised as Beacon's, while a `beacon-endpoint` plugin somebody else installed from
 // ClawHub is not overwritten.
 func installOpenClawPlugin(path, binaryPath, logPath, configPath string) error {
-	if existing, err := os.ReadFile(path); err == nil {
+	if existing, err := userfile.ReadFile(path); err == nil {
 		if !strings.Contains(string(existing), OpenClawManagedPluginMarker) {
 			return fmt.Errorf("refusing to overwrite unmanaged OpenClaw plugin at %s", path)
 		}
@@ -199,7 +200,7 @@ func installOpenClawPlugin(path, binaryPath, logPath, configPath string) error {
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := userfile.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 	// The manifests first, then the entry. OpenClaw's scan reads the manifests before it loads the
@@ -213,11 +214,11 @@ func installOpenClawPlugin(path, binaryPath, logPath, configPath string) error {
 		{openClawPackageFileName, openclawplugin.PackageManifest},
 		{openClawManifestFileName, openclawplugin.PluginManifest},
 	} {
-		if err := os.WriteFile(filepath.Join(dir, file.name), []byte(file.content), 0644); err != nil {
+		if err := userfile.WriteFile(filepath.Join(dir, file.name), []byte(file.content), 0644); err != nil {
 			return err
 		}
 	}
-	return os.WriteFile(path, []byte(entry), 0644)
+	return userfile.WriteFile(path, []byte(entry), 0644)
 }
 
 // renderOpenClawEntry substitutes the hook invocation and the marker into the plugin's entry
@@ -236,7 +237,7 @@ func renderOpenClawEntry(binaryPath, logPath, configPath string) (string, error)
 // rather than as an absent one. Removal is file by file and then the directory, so an operator's
 // own file dropped in there stops the rmdir rather than being deleted with it.
 func removeOpenClawPlugin(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -248,18 +249,18 @@ func removeOpenClawPlugin(path string) (bool, error) {
 	}
 	dir := filepath.Dir(path)
 	for _, name := range []string{openClawEntryFileName, openClawPackageFileName, openClawManifestFileName} {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+		if err := userfile.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
 			return false, err
 		}
 	}
 	// Fails harmlessly when the operator left something else in there, which is the intended
 	// outcome: the plugin is gone either way, and their file is not.
-	_ = os.Remove(dir)
+	_ = userfile.Remove(dir)
 	return true, nil
 }
 
 func openClawInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -371,7 +372,7 @@ func OpenClawStateDir(home string) (string, error) {
 // common case there, and telling an operator their config is missing a key that is in it -- three
 // lines below a comment -- would be worse than saying nothing.
 func OpenClawConfigAdvice() []string {
-	data, err := os.ReadFile(openClawConfigPath())
+	data, err := userfile.ReadFile(openClawConfigPath())
 	if err != nil {
 		return nil
 	}

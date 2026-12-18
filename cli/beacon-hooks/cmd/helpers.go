@@ -19,14 +19,12 @@ import (
 var declaredPlatform string
 
 // duplicateCursorRun is set when this run is Cursor running Beacon's Claude Code hook for an event
-// Beacon's own Cursor hook records too. Such a run writes no events and consults no policy
-// provider; see cursorRecordsThisHook.
+// Beacon's own Cursor hook records too. Such a run writes no events; see cursorRecordsThisHook.
 var duplicateCursorRun bool
 
 // duplicateCortexRun is the Cortex Code counterpart: Cortex Code running Beacon's Claude Code hook
-// for an event Beacon's own Cortex Code hook records too. Like the Cursor case it writes no events
-// and consults no policy provider, so one tool call is never evaluated twice and a deny is never
-// raised by the run that leaves no record; see cortexRecordsThisHook.
+// for an event Beacon's own Cortex Code hook records too. Like the Cursor case it writes no events;
+// see cortexRecordsThisHook.
 var duplicateCortexRun bool
 
 // cursorDraftRun is set when this run is the Cursor desktop app running its session start hook for
@@ -36,14 +34,20 @@ var duplicateCortexRun bool
 var cursorDraftRun bool
 
 // duplicateGrokRun is the Grok Build counterpart: Grok running Beacon's Claude Code or Cursor hook
-// for an event Beacon's own Grok hook records too. It writes no events and consults no policy
-// provider, for the same reasons; see grokRecordsThisHook.
+// for an event Beacon's own Grok hook records too. It writes no events, for the same reasons; see
+// grokRecordsThisHook.
 var duplicateGrokRun bool
 
 // duplicateDevinRun is the Devin counterpart: Devin running Beacon's Claude Code hook for an event
-// Beacon's own Devin hook records too. It writes no events and consults no policy provider, for the
-// same reasons; see devinRecordsThisHook.
+// Beacon's own Devin hook records too. It writes no events, for the same reasons; see
+// devinRecordsThisHook.
 var duplicateDevinRun bool
+
+// duplicateCopilotRun is the Copilot CLI / VS Code counterpart: both runtimes load every *.json
+// file under ~/.copilot/hooks/, so installing hooks for both would record each event twice unless
+// the other runtime's hook file suppresses itself when the active runtime's own hook file handles
+// the event.
+var duplicateCopilotRun bool
 
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
@@ -53,6 +57,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 	cursorDraftRun = false
 	duplicateGrokRun = false
 	duplicateDevinRun = false
+	duplicateCopilotRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -66,12 +71,13 @@ func readStdinJSON() (map[string]interface{}, error) {
 			grokRecordsThisHook(hookCommand)
 		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
 			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
+		duplicateCopilotRun = isDuplicateCopilotRun(declaredPlatform, hookCommand, input)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun || duplicateCopilotRun)
 	compatSource := ""
 	if declaredPlatform == "claude" && platformFlag == devinCLIPlatform {
 		compatSource = declaredPlatform
@@ -131,6 +137,16 @@ func applyPayloadPlatformOverride(input map[string]interface{}) {
 	// relabel the kept reply onto devin-cli so the whole turn stays in one session.
 	if platformFlag == "devin-desktop" && relabelCascadeResponseToDevin() {
 		platformFlag = devinCLIPlatform
+		return
+	}
+	// GitHub Copilot CLI and VS Code Copilot both read ~/.copilot/hooks/*.json. Relabel when the
+	// runtime that invoked the hook is the other one so events stay attributed to the real runtime.
+	if platformFlag == "vscode" && runsUnderCopilotCLI() {
+		platformFlag = "copilot"
+		return
+	}
+	if platformFlag == "copilot" && runsUnderVSCodeHook() {
+		platformFlag = "vscode"
 		return
 	}
 	if platformFlag != "claude" {

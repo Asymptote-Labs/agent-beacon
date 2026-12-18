@@ -1,4 +1,4 @@
-import * as Anthropic from "@anthropic-ai/sdk";
+import AnthropicClient, * as Anthropic from "@anthropic-ai/sdk";
 import { afterEach, expect, it } from "vitest";
 import { initialize, patch, shutdown } from "./index.js";
 
@@ -20,6 +20,16 @@ it.each(["initial modules", "later patch"])("keeps disabled providers unpatched 
     ...(mode === "initial modules" ? { instrumentModules: { Anthropic } } : {}),
   });
   if (mode === "later patch") patch({ Anthropic });
+  resources.forEach((resource, index) => { expect(resource.prototype.create).toBe(originals[index]); });
+});
+
+it("ignores the default-export client class when only Anthropic is disabled", () => {
+  initialize({
+    disableDefaultExporter: true,
+    instrumentationOptions: { anthropic: false },
+    instrumentModules: { Anthropic: AnthropicClient },
+  });
+  patch({ anthropic: AnthropicClient });
   resources.forEach((resource, index) => { expect(resource.prototype.create).toBe(originals[index]); });
 });
 

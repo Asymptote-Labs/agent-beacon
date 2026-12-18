@@ -1,0 +1,92 @@
+---
+title: "beacon cloud e2b print-setup"
+description: "Print a script that installs Beacon and its Claude hooks while an E2B template builds"
+---
+
+## Command overview
+
+`beacon cloud e2b print-setup` prints a script that installs Beacon into an
+[E2B](https://e2b.dev/docs) template, so Claude Code sessions in every sandbox
+started from the template are recorded and uploaded.
+
+```bash title="Command syntax"
+beacon cloud e2b print-setup --version vX.Y.Z
+```
+
+Run the script as root while the template builds, from a build script next to
+it:
+
+```python title="claude-agent/build.py"
+from e2b import Template, default_build_logger
+
+template = (
+    Template()
+    .from_template("claude")
+    .copy("beacon-e2b-setup.sh", "/opt/beacon-e2b-setup.sh")
+    .run_cmd("bash /opt/beacon-e2b-setup.sh", user="root")
+)
+
+Template.build(
+    template,
+    "claude-agent",
+    cpu_count=2,
+    memory_mb=2048,
+    on_build_logs=default_build_logger(),
+)
+```
+
+The script:
+
+- downloads `beacon-hooks` from the release you name into `/opt/beacon/bin`,
+  outside `/tmp`, which E2B empties when it boots a built template,
+- adds `/etc/tmpfiles.d/beacon.conf`, which makes `/tmp/beacon` on every boot,
+  writable by every account with the sticky bit, so the hooks can write the
+  session log whichever user the agent runs as,
+- writes Beacon's Claude hooks, the set
+  [`beacon cloud e2b print-hooks`](/cli/cloud-e2b-print-hooks) prints, to the
+  managed-settings drop-in
+  `/etc/claude-code/managed-settings.d/beacon-e2b-hooks.json`.
+
+Claude Code reads managed settings for every account and adds their hooks to the
+account's own, so nothing in a user's `~/.claude/settings.json` is replaced. The
+hooks mark each session as an E2B cloud run and take its run id from
+`BEACON_RUN_ID`, or else from `E2B_SANDBOX_ID`, the sandbox id the E2B SDK, CLI
+and dashboard show. Where the log goes comes from the `BEACON_CLOUD_*`
+variables, which you pass when you create the sandbox.
+
+The template needs `curl` and `tar`.
+
+Run one Claude Code session at a time in each sandbox. Sessions in one sandbox
+share one log and run id, so a session that starts while another is still
+running loses the earlier session's events.
+
+## Examples
+
+Write the script for a specific Beacon release:
+
+```bash title="Write the setup script for a specific Beacon release"
+mkdir claude-agent
+beacon cloud e2b print-setup --version vX.Y.Z > claude-agent/beacon-e2b-setup.sh
+```
+
+Replace `vX.Y.Z` with the latest Beacon release tag.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud" icon="cloud" href="/cli/cloud">
+    Review cloud command group behavior.
+  </Card>
+  <Card title="beacon cloud e2b print-hooks" icon="plug" href="/cli/cloud-e2b-print-hooks">
+    Print the Claude hooks, to install them yourself.
+  </Card>
+  <Card title="beacon cloud gcs setup" icon="database" href="/cli/cloud-gcs-setup">
+    Create a GCS bucket and uploader for the session logs.
+  </Card>
+  <Card title="beacon cloud s3 setup" icon="database" href="/cli/cloud-s3-setup">
+    Create an S3 bucket and uploader for the session logs.
+  </Card>
+  <Card title="E2B" icon="cloud" href="/runtimes/e2b">
+    Configure E2B telemetry and upload end to end.
+  </Card>
+</Columns>

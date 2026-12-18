@@ -24,8 +24,8 @@ jobs:
       matrix:
         node-version: [20, 22, 24]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
@@ -75,8 +75,8 @@ jobs:
     env:
       BROWSER_CHANNEL: ${{ matrix.browser }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -149,7 +149,7 @@ jobs:
       - name: Cache Playwright browsers
         if: matrix.browser == 'chromium'
         id: pw-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-ubuntu-26.04-${{ steps.pw.outputs.version }}
@@ -186,7 +186,7 @@ jobs:
       # retains on failure; the HTML report alone is not enough to debug from.
       - name: Upload Playwright report and traces
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-extension-playwright-report-${{ matrix.browser }}
           path: |
@@ -214,8 +214,8 @@ jobs:
       BROWSER_CHANNEL: ${{ matrix.browser }}
       POLICY_E2E: "1"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -249,7 +249,7 @@ jobs:
 
       - name: Upload Playwright report and traces
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-extension-policy-playwright-report-${{ matrix.browser }}
           path: |
@@ -261,8 +261,8 @@ jobs:
   go-test:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
       - uses: ./.github/actions/setup-go
@@ -346,7 +346,7 @@ jobs:
   beacon-sandbox:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: beacon-sandbox/go.mod
@@ -388,7 +388,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: netproxy/go.mod
@@ -408,8 +408,8 @@ jobs:
   terraform:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: hashicorp/setup-terraform@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: 1.14.3
           terraform_wrapper: false
@@ -457,7 +457,7 @@ jobs:
             goarch: amd64
             make_target: build-windows-amd64
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go
         with:
           # Each target compiles a different package set, so each keeps its own build cache.
@@ -505,6 +505,50 @@ jobs:
             echo "ok: $bin is statically linked"
           done
 
+  # beacon-gateway (gateway/, its own module): vet, the tests and their race subset, then the release
+  # build itself (scripts/release-build.sh: static binaries, archives, checksums) and the image from
+  # it, for both platforms, then the native image smoke-tested. release-gateway.yml publishes exactly
+  # what this builds.
+  gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: gateway/go.mod
+          modules: |
+            gateway
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Test with the race detector
+        run: go test -race ./pipeline/... ./events/... ./litellm/... ./envoy/... ./portkey/... ./llm/... ./harness/... ./internal/jsonscan/... ./store/... ./sink/... .
+      - name: Build the release
+        run: sh scripts/release-build.sh
+      # A multi-platform build needs a builder of its own (the docker driver builds one platform).
+      # The image only copies the binaries in, so neither platform needs emulation. The builder's
+      # BuildKit image comes from Google's Docker Hub mirror first, since Docker Hub rate-limits and
+      # refuses anonymous pulls from shared runners, and from Docker Hub when the mirror cannot serve
+      # it. A builder pulls its image when it starts, so it is started here to find out.
+      - name: Build the image for both platforms
+        run: |
+          set -euo pipefail
+          docker buildx create --use --name gateway --driver-opt image=mirror.gcr.io/moby/buildkit:buildx-stable-1 >/dev/null
+          if ! docker buildx inspect --bootstrap >/dev/null 2>&1; then
+            echo "::warning::BuildKit image unavailable from mirror.gcr.io; using Docker Hub"
+            docker buildx rm gateway >/dev/null 2>&1 || true
+            docker buildx create --use --name gateway >/dev/null
+          fi
+          docker buildx build --platform linux/amd64,linux/arm64 -f Dockerfile dist/image
+          docker buildx build --platform linux/amd64 --load -t beacon-gateway:ci -f Dockerfile dist/image
+      - name: Smoke-test the image
+        run: sh scripts/image-smoke.sh beacon-gateway:ci "$(go run ./cmd/beacon-gateway -version | awk '{print $2}')"
+
   # Runs the real dashboard with hostile fixture lenses (testdata/lens-e2e) and drives the session
   # page in headless Chromium: every way out of the lens sandbox in spec/lenses/SPEC.md must be
   # refused, and a lens that throws, stalls or navigates must give way to the full session.
@@ -516,14 +560,14 @@ jobs:
       run:
         working-directory: cli/beacon/internal/endpoint/dashboard/testdata/lens-e2e
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go
         with:
           modules: |
             cli/beacon
             cli/beacon-hooks
             pkg/asymptoteobserve
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -541,7 +585,7 @@ jobs:
         run: npx playwright test
       - name: Upload Playwright report and traces
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lens-e2e-playwright-report
           path: |
@@ -553,7 +597,7 @@ jobs:
   linux-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go
         with:
           modules: |
@@ -605,7 +649,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Two settings, both measured on this runner (#1160):
       #
       # - TEMP, TMP, GOTMPDIR and GOCACHE go to RUNNER_TEMP on D:. TEMP and the Go cache default to
@@ -721,7 +765,7 @@ jobs:
       # The container image comes prebuilt from smoke-images.yml, not from apt; see smoke/image.sh.
       BEACON_SMOKE_REGISTRY: ghcr.io/asymptote-labs
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check package install settings across platforms
         run: python3 packaging/test-install-settings-parity.py
       # Not fatal: without a login the pull fails and image.sh builds the image itself.
@@ -771,7 +815,7 @@ jobs:
       # smoke/image.sh.
       BEACON_SMOKE_REGISTRY: ghcr.io/asymptote-labs
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Not fatal: without a login the pull fails and image.sh builds the image itself.
       - name: Log in to GHCR
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || echo "::warning::GHCR login failed; the smoke images will be built locally"
@@ -813,7 +857,7 @@ jobs:
           cp dist/beacon-otelcol/linux_amd64/beacon-otelcol dist/beacon-otelcol/windows_amd64/beacon-otelcol.exe
       # The real Vector build, not a stand-in: the smoke test runs it and checks it is static.
       # Cached by the script's hash, which is where the version is pinned.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: vector-cache
         with:
           path: cli/beacon/release-vector
@@ -822,7 +866,7 @@ jobs:
         if: steps.vector-cache.outputs.cache-hit != 'true'
         run: sh packaging/linux/fetch-vector.sh
       # The version release.yml publishes with, so this smoke builds what a release would.
-      - uses: goreleaser/goreleaser-action@v7
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "v2.13.3"
           install-only: true
@@ -845,6 +889,12 @@ jobs:
           sh packaging/linux/validate-vector-packs.sh \
             cli/beacon/release-vector/linux_amd64/beacon-vector \
             cli/beacon/dist/beacon_linux_amd64_v1/beacon
+      - name: Prepare the installed browser smoke
+        working-directory: netproxy
+        run: |
+          /opt/google/chrome/chrome --version
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/smoke-sites" ./internal/browsersmoke
+          echo "BEACON_SMOKE_SITES=$RUNNER_TEMP/smoke-sites" >> "$GITHUB_ENV"
       - name: Install the .deb and verify the endpoint
         env:
           BEACON_SMOKE_ARCH: amd64
@@ -864,7 +914,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install apt repository tools
         run: |
           sudo apt-get update -qq
@@ -875,7 +925,7 @@ jobs:
   package-smoke:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go
         with:
           modules: |
@@ -920,7 +970,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go
         with:
           # The exporter is listed because builder.yaml compiles it into the
@@ -1073,6 +1123,11 @@ jobs:
           }
           Write-Output "installed, running, backend=windows-service"
           exit 0
+
+      # Codex runs the managed hooks for every account with no review, so only administrators may be
+      # able to change them.
+      - name: Codex's managed hooks must be installed, and only administrators may change them
+        run: pwsh -NoProfile -File packaging/windows/smoke-codex-hooks.ps1 -Phase installed
 
       # The managed Sentinel forwarder the way a fleet sets it up: as SYSTEM, with a certificate,
       # against a mock of Entra ID and the Logs Ingestion API that refuses the first batches with 403.
@@ -1254,6 +1309,9 @@ jobs:
           Write-Output "config retained: $(Test-Path -LiteralPath $configPath), logs retained: $(Test-Path -LiteralPath $logDir)"
           exit 0
 
+      - name: Uninstall must take Beacon's managed Codex hooks out
+        run: pwsh -NoProfile -File packaging/windows/smoke-codex-hooks.ps1 -Phase removed
+
       # The install and uninstall scripts bound every beacon.exe call and stop one that outlives its
       # bound (packaging/windows/package-common.ps1), so a hang no longer wedges the MSI -- which also
       # means it no longer fails a step on its own. Each script leaves a package log in SYSTEM's
@@ -1339,7 +1397,7 @@ jobs:
 
       - name: Upload the package logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-package-logs
           path: |

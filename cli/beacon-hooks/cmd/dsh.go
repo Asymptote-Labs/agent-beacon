@@ -23,7 +23,7 @@ import (
 //	 "agent_id": "...", "agent_type": "general-purpose", "stop_hook_active": false}
 //
 // dsh therefore rides the shared subcommands, the way Kiro and OpenHands do and for the same
-// reason: the shared path already carries log rotation, session state, the policy seam, content
+// reason: the shared path already carries log rotation, session state, content
 // retention and the tool call id, and a second implementation of those is the thing that drifts.
 // There is no envelope reader in this file, because there is nothing to translate -- `session_id`,
 // `cwd`, `prompt`, `tool_use_id` and the subagent pair all resolve through the shared default

@@ -1,0 +1,78 @@
+{
+  "description": "Claude Code UserPromptSubmit: the prompt phase records prompt.submitted with prompt.text.",
+  "request": {
+    "phase": "prompt",
+    "session_id": "sess-1",
+    "harness": "claude",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "prompt": "deploy the staging branch to prod",
+    "capabilities": [
+      "prompt_steer",
+      "tool_ask"
+    ]
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "prompt.submitted",
+      "category": "prompt"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "prompt": {
+      "text": "deploy the staging branch to prod"
+    },
+    "content": {
+      "retention": "full",
+      "included": true,
+      "hash": "06a0257a84c14d5f04c08ec2bf4ba291c6d81d523a5182dbb95c41ef035483bd",
+      "bytes": 33
+    },
+    "gen_ai": {
+      "input": {
+        "messages": [
+          {
+            "parts": [
+              {
+                "content": "deploy the staging branch to prod",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ]
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "prompt",
+  "live_visible": true
+}

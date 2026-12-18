@@ -536,6 +536,8 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		{runtime: "factory", path: filepath.Join(home, ".factory", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "factory", path: filepath.Join(work, ".factory", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		{runtime: "copilot_cli", path: filepath.Join(home, ".bash_profile"), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile},
+		{runtime: "copilot_cli", path: filepath.Join(home, ".copilot", "hooks", "beacon-copilot.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "copilot_cli", path: filepath.Join(work, ".github", "hooks", "beacon-copilot.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		{runtime: "opencode", path: filepath.Join(home, ".config", "opencode", "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
 		{runtime: "opencode", path: filepath.Join(work, ".opencode", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
 		// Kilo Code's plugin, at the user config directory (~/.config/kilo, as Kilo resolves it)
@@ -789,6 +791,69 @@ func TestCopilotManagedDetectionFalsePositives(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScanCopilotHookConfigBeaconManaged(t *testing.T) {
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("SHELL", "/bin/zsh")
+
+	t.Run("managed user and project hooks plus otel profile", func(t *testing.T) {
+		home := t.TempDir()
+		work := t.TempDir()
+
+		userHookPath := filepath.Join(home, ".copilot", "hooks", "beacon-copilot.json")
+		projectHookPath := filepath.Join(work, ".github", "hooks", "beacon-copilot.json")
+		profilePath := filepath.Join(home, ".zshrc")
+
+		writeFile(t, userHookPath, `{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"'/home/u/.beacon/endpoint/hooks/beacon-hooks' --platform copilot --log '/home/u/.beacon/endpoint/logs/runtime.jsonl' pre-tool"}]}}`)
+		writeFile(t, projectHookPath, `{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"& 'C:\\ProgramData\\Beacon\\Endpoint\\hooks\\beacon-hooks.exe' --platform copilot --log 'C:\\ProgramData\\Beacon\\Endpoint\\logs\\runtime.jsonl' pre-tool"}]}}`)
+		writeFile(t, profilePath, "export COPILOT_OTEL_ENABLED=true\nexport OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318\n")
+
+		result := Scan(Options{
+			HomeDir:    home,
+			WorkingDir: work,
+			Runtimes:   []string{"copilot_cli"},
+			Now:        fixedNow,
+		})
+
+		for _, path := range []string{userHookPath, projectHookPath, profilePath} {
+			cfg := findConfig(result.Configs, "copilot_cli", path)
+			if cfg == nil {
+				t.Fatalf("copilot_cli config %s not found", path)
+			}
+			if !cfg.BeaconManaged {
+				t.Fatalf("copilot_cli config %s BeaconManaged = false, want true", path)
+			}
+		}
+	})
+
+	t.Run("unrelated hook file and unrelated shell profile are not beacon managed", func(t *testing.T) {
+		home := t.TempDir()
+		work := t.TempDir()
+
+		userHookPath := filepath.Join(home, ".copilot", "hooks", "beacon-copilot.json")
+		profilePath := filepath.Join(home, ".zshrc")
+
+		writeFile(t, userHookPath, `{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"/usr/local/bin/custom-guard"}]}}`)
+		writeFile(t, profilePath, "export PATH=\"$HOME/bin:$PATH\"\n")
+
+		result := Scan(Options{
+			HomeDir:    home,
+			WorkingDir: work,
+			Runtimes:   []string{"copilot_cli"},
+			Now:        fixedNow,
+		})
+
+		for _, path := range []string{userHookPath, profilePath} {
+			cfg := findConfig(result.Configs, "copilot_cli", path)
+			if cfg == nil {
+				t.Fatalf("copilot_cli config %s not found", path)
+			}
+			if cfg.BeaconManaged {
+				t.Fatalf("copilot_cli config %s BeaconManaged = true, want false", path)
+			}
+		}
+	})
 }
 
 func TestScanCurrentUserAndProjectSkillInventory(t *testing.T) {

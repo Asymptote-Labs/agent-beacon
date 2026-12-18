@@ -372,7 +372,7 @@ STUB_LOG="$STUB_LOG" \
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness claude,codex,cursor --otlp-grpc-port 5317 --otlp-http-port 5318 --collector /tmp/beacon-otelcol --splunk-hec-endpoint https://splunk.example:8088/services/collector --splunk-hec-token hec-token --splunk-index beacon --splunk-source beacon-source --splunk-sourcetype beacon:sourcetype --splunk-insecure-skip-verify --splunk-ca-file /tmp/splunk-ca.pem --falcon-hec-endpoint https://cloud.us.humio.com/api/v1/ingest/hec --falcon-hec-token falcon-token --falcon-index beacon-repo --falcon-source falcon-source --falcon-sourcetype json --falcon-insecure-skip-verify --falcon-ca-file /tmp/falcon-ca.pem") ;;
+  "endpoint install --system --harness claude,codex,cursor --user-hooks claude,codex,cursor --otlp-grpc-port 5317 --otlp-http-port 5318 --collector /tmp/beacon-otelcol --splunk-hec-endpoint https://splunk.example:8088/services/collector --splunk-hec-token hec-token --splunk-index beacon --splunk-source beacon-source --splunk-sourcetype beacon:sourcetype --splunk-insecure-skip-verify --splunk-ca-file /tmp/splunk-ca.pem --falcon-hec-endpoint https://cloud.us.humio.com/api/v1/ingest/hec --falcon-hec-token falcon-token --falcon-index beacon-repo --falcon-source falcon-source --falcon-sourcetype json --falcon-insecure-skip-verify --falcon-ca-file /tmp/falcon-ca.pem") ;;
   *)
     echo "unexpected install args: $INSTALL_ARGS" >&2
     exit 1
@@ -390,7 +390,7 @@ STUB_LOG="$STUB_LOG" \
 
 REPAIR_ARGS="$(cat "$STUB_LOG")"
 case "$REPAIR_ARGS" in
-  "endpoint repair --collector /tmp/beacon-otelcol --harness claude,codex --otlp-grpc-port 4317 --otlp-http-port 4318 --splunk-hec-endpoint https://splunk.example:8088/services/collector --splunk-hec-token hec-token --falcon-hec-endpoint https://cloud.us.humio.com/api/v1/ingest/hec --falcon-hec-token falcon-token") ;;
+  "endpoint repair --collector /tmp/beacon-otelcol --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --splunk-hec-endpoint https://splunk.example:8088/services/collector --splunk-hec-token hec-token --falcon-hec-endpoint https://cloud.us.humio.com/api/v1/ingest/hec --falcon-hec-token falcon-token") ;;
   *)
     echo "unexpected repair args: $REPAIR_ARGS" >&2
     exit 1
@@ -451,13 +451,42 @@ case "$HOOK_ARGS" in
     ;;
 esac
 
+# With the CLI restricted to administrators (--cli-access restricted, mode 0700) the console user
+# cannot run it, so the per-person step goes through the install's helper; while the CLI is
+# runnable by everyone, as the package installs it, the CLI itself runs it.
+RESTRICTED_CLI="$TMP_DIR/restricted-cli/beacon"
+RESTRICTED_HELPER="$TMP_DIR/restricted-cli/helper/beacon-user"
+RESTRICTED_LOG="$TMP_DIR/restricted-cli-log"
+mkdir -p "$(dirname "$RESTRICTED_HELPER")"
+printf '#!/bin/sh\nprintf "cli %%s\\n" "$*" >>"%s"\n' "$RESTRICTED_LOG" >"$RESTRICTED_CLI"
+printf '#!/bin/sh\nprintf "helper %%s\\n" "$*" >>"%s"\n' "$RESTRICTED_LOG" >"$RESTRICTED_HELPER"
+chmod 711 "$RESTRICTED_HELPER"
+for mode in 700 755; do
+  chmod "$mode" "$RESTRICTED_CLI"
+  : >"$RESTRICTED_LOG"
+  BEACON_BIN="$RESTRICTED_CLI" \
+  BEACON_HELPER="$RESTRICTED_HELPER" \
+  PATH="$FAKE_BIN:$PATH" \
+  FAKE_HOME="$FAKE_HOME" \
+  "$ROOT_DIR/packaging/macos/jamf/scripts/install-cursor-hooks.sh"
+  want=helper
+  [ "$mode" = 755 ] && want=cli
+  case "$(cat "$RESTRICTED_LOG")" in
+    "$want endpoint hooks install "*) ;;
+    *)
+      echo "install-cursor-hooks.sh with the CLI at mode $mode should run the $want: $(cat "$RESTRICTED_LOG")" >&2
+      exit 1
+      ;;
+  esac
+done
+
 BEACON_BIN="$STUB_BIN" \
 STUB_LOG="$STUB_LOG" \
 "$INSTALL_SCRIPT" _ _ _ "claude" "6317" "6318" "/tmp/jamf-otelcol" "1" "https://jamf-splunk.example:8088/services/collector" "jamf-token" "jamf-index" "jamf-source" "jamf:sourcetype" "true" "/tmp/jamf-ca.pem"
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness claude --otlp-grpc-port 6317 --otlp-http-port 6318 --collector /tmp/jamf-otelcol --splunk-hec-endpoint https://jamf-splunk.example:8088/services/collector --splunk-hec-token jamf-token --splunk-index jamf-index --splunk-source jamf-source --splunk-sourcetype jamf:sourcetype --splunk-insecure-skip-verify --splunk-ca-file /tmp/jamf-ca.pem --no-start") ;;
+  "endpoint install --system --harness claude --user-hooks claude --otlp-grpc-port 6317 --otlp-http-port 6318 --collector /tmp/jamf-otelcol --splunk-hec-endpoint https://jamf-splunk.example:8088/services/collector --splunk-hec-token jamf-token --splunk-index jamf-index --splunk-source jamf-source --splunk-sourcetype jamf:sourcetype --splunk-insecure-skip-verify --splunk-ca-file /tmp/jamf-ca.pem --no-start") ;;
   *)
     echo "unexpected Jamf positional install args: $INSTALL_ARGS" >&2
     exit 1
@@ -479,7 +508,7 @@ for value in 1 True TRUE 0 False FALSE; do
   esac
   INSTALL_ARGS="$(cat "$STUB_LOG")"
   case "$INSTALL_ARGS" in
-    "endpoint install --system --harness claude,codex --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol $want_flag") ;;
+    "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol $want_flag") ;;
     *)
       echo "unexpected session sync install args for BEACON_SESSION_SYNC=$value: $INSTALL_ARGS" >&2
       exit 1
@@ -515,9 +544,25 @@ STUB_LOG="$STUB_LOG" \
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness claude,codex --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --log-access restricted --dashboard disabled") ;;
+  "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --log-access restricted --dashboard disabled") ;;
   *)
     echo "unexpected log access/dashboard install args: $INSTALL_ARGS" >&2
+    exit 1
+    ;;
+esac
+
+# BEACON_ENDPOINT_HARNESSES=off sets up nobody's runtimes; the install's own still detects.
+BEACON_BIN="$STUB_BIN" \
+BEACON_COLLECTOR="/tmp/beacon-otelcol" \
+BEACON_ENDPOINT_HARNESSES="off" \
+STUB_LOG="$STUB_LOG" \
+"$INSTALL_SCRIPT"
+
+INSTALL_ARGS="$(cat "$STUB_LOG")"
+case "$INSTALL_ARGS" in
+  "endpoint install --system --harness auto --user-hooks off --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol") ;;
+  *)
+    echo "unexpected install args with BEACON_ENDPOINT_HARNESSES=off: $INSTALL_ARGS" >&2
     exit 1
     ;;
 esac
@@ -531,9 +576,28 @@ for value in enabled disabled; do
 
   INSTALL_ARGS="$(cat "$STUB_LOG")"
   case "$INSTALL_ARGS" in
-    "endpoint install --system --harness claude,codex --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --dashboard $value") ;;
+    "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --dashboard $value") ;;
     *)
       echo "unexpected dashboard install args for BEACON_DASHBOARD=$value: $INSTALL_ARGS" >&2
+      exit 1
+      ;;
+  esac
+done
+
+# BEACON_CODEX_HOOKS passes straight through as --codex-hooks, on macOS and Linux alike; unset
+# passes nothing and keeps the endpoint's own setting.
+for script in "$INSTALL_SCRIPT" "$ROOT_DIR/packaging/linux/install-endpoint.sh"; do
+  BEACON_BIN="$STUB_BIN" \
+  BEACON_COLLECTOR="/tmp/beacon-otelcol" \
+  BEACON_CODEX_HOOKS=" user " \
+  STUB_LOG="$STUB_LOG" \
+  sh "$script"
+
+  INSTALL_ARGS="$(cat "$STUB_LOG")"
+  case "$INSTALL_ARGS" in
+    "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --codex-hooks user"*) ;;
+    *)
+      echo "unexpected Codex hooks install args from $script: $INSTALL_ARGS" >&2
       exit 1
       ;;
   esac
@@ -550,7 +614,7 @@ sh "$LINUX_INSTALL_SCRIPT"
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness claude,codex --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --log-access restricted --dashboard disabled") ;;
+  "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --log-access restricted --dashboard disabled") ;;
   *)
     echo "unexpected Linux log access/dashboard install args: $INSTALL_ARGS" >&2
     exit 1
@@ -563,9 +627,25 @@ sh "$LINUX_INSTALL_SCRIPT"
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness claude,codex --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol") ;;
+  "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol") ;;
   *)
     echo "unexpected Linux default install args: $INSTALL_ARGS" >&2
+    exit 1
+    ;;
+esac
+
+# off sets up nobody's runtimes, and says nothing about the install's own, which still detects.
+BEACON_BIN="$STUB_BIN" \
+BEACON_COLLECTOR="/tmp/beacon-otelcol" \
+BEACON_ENDPOINT_HARNESSES="Off" \
+STUB_LOG="$STUB_LOG" \
+sh "$LINUX_INSTALL_SCRIPT"
+
+INSTALL_ARGS="$(cat "$STUB_LOG")"
+case "$INSTALL_ARGS" in
+  "endpoint install --system --harness auto --user-hooks Off --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol") ;;
+  *)
+    echo "unexpected Linux install args with BEACON_ENDPOINT_HARNESSES=off: $INSTALL_ARGS" >&2
     exit 1
     ;;
 esac
@@ -605,7 +685,7 @@ STUB_LOG="$STUB_LOG" \
 
 INSTALL_ARGS="$(cat "$STUB_LOG")"
 case "$INSTALL_ARGS" in
-  "endpoint install --system --harness cursor --otlp-grpc-port 7317 --otlp-http-port 7318 --collector /tmp/fleet-otelcol --splunk-hec-endpoint https://fleet-splunk.example:8088/services/collector --splunk-hec-token fleet-token --splunk-index fleet-index --splunk-source fleet-source --splunk-sourcetype fleet:sourcetype --splunk-insecure-skip-verify --splunk-ca-file /tmp/fleet-ca.pem --no-start") ;;
+  "endpoint install --system --harness cursor --user-hooks cursor --otlp-grpc-port 7317 --otlp-http-port 7318 --collector /tmp/fleet-otelcol --splunk-hec-endpoint https://fleet-splunk.example:8088/services/collector --splunk-hec-token fleet-token --splunk-index fleet-index --splunk-source fleet-source --splunk-sourcetype fleet:sourcetype --splunk-insecure-skip-verify --splunk-ca-file /tmp/fleet-ca.pem --no-start") ;;
   *)
     echo "unexpected Fleet positional install args: $INSTALL_ARGS" >&2
     exit 1
@@ -1556,12 +1636,13 @@ if grep -q falcon-forwarder "$POSTINSTALL_LAUNCHCTL_LOG"; then
 fi
 for expected in \
   'install-endpoint no_start=1' \
-  'endpoint user-config repair-installed --system --harness claude,codex' \
+  'endpoint user-config repair-installed --system' \
   'endpoint update install-daemon' \
   'endpoint inventory install-daemon --system' \
   'endpoint sessions install-daemon --system' \
   'endpoint asymptote reconcile --system' \
   'endpoint sentinel forwarder reconcile --system' \
+  'endpoint vector reconcile --system' \
   'endpoint proxy reconcile --system'
 do
   if ! grep -qxF "$expected" "$POSTINSTALL_BEACON_LOG"; then

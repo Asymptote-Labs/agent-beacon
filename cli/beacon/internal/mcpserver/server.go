@@ -98,13 +98,19 @@ type textContent struct {
 	Text string `json:"text"`
 }
 
+// IDs leads the memory results so that the IDs of everything returned survive the runtime log's
+// cut of a tool result to its first DefaultStringLimit bytes: summaries carry bodies of up to 1,200
+// characters, so the later summaries' own IDs fall past the cut, and `beacon memory show` counts a
+// retrieval only from an ID it finds in the recorded result (learning.CountMemoryRetrievals).
 type memorySearchResult struct {
+	IDs      []string        `json:"ids"`
 	Memories []memorySummary `json:"memories"`
 	Returned int             `json:"returned"`
 	Limit    int             `json:"limit"`
 }
 
 type memoryContextResult struct {
+	IDs      []string        `json:"ids"`
 	Context  []memorySummary `json:"context"`
 	Returned int             `json:"returned"`
 	Limit    int             `json:"limit"`
@@ -359,7 +365,7 @@ func (s *Server) registerTools() {
 			if len(memories) > limit {
 				memories = memories[:limit]
 			}
-			return memorySearchResult{Memories: memorySummaries(memories), Returned: len(memories), Limit: limit}, nil
+			return memorySearchResult{IDs: memoryIDs(memories), Memories: memorySummaries(memories), Returned: len(memories), Limit: limit}, nil
 		},
 	})
 	s.register(Tool{
@@ -416,7 +422,7 @@ func (s *Server) registerTools() {
 			if len(memories) > query.Limit {
 				memories = memories[:query.Limit]
 			}
-			return memoryContextResult{Context: memorySummaries(memories), Returned: len(memories), Limit: query.Limit}, nil
+			return memoryContextResult{IDs: memoryIDs(memories), Context: memorySummaries(memories), Returned: len(memories), Limit: query.Limit}, nil
 		},
 	})
 	s.registerIntelTools()
@@ -459,6 +465,14 @@ func memoryQuerySchema(description string) map[string]interface{} {
 		"project":    map[string]interface{}{"type": "string", "description": "Project path for memory scoping."},
 		"project_id": map[string]interface{}{"type": "string", "description": "Resolved Beacon project ID for memory scoping."},
 	}, nil, description)
+}
+
+func memoryIDs(memories []asymptoteobserve.LearningMemoryV1) []string {
+	out := make([]string, 0, len(memories))
+	for _, memory := range memories {
+		out = append(out, memory.ID)
+	}
+	return out
 }
 
 func memorySummaries(memories []asymptoteobserve.LearningMemoryV1) []memorySummary {

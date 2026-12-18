@@ -38,23 +38,47 @@ var Anchor = anchorFor
 
 // ReadFile reads path.
 func ReadFile(path string) ([]byte, error) {
+	return ReadFileLimit(path, -1)
+}
+
+// ErrTooLarge is ReadFileLimit's answer for a file longer than its limit.
+var ErrTooLarge = errors.New("file is larger than the limit")
+
+// ReadFileLimit reads path, refusing with ErrTooLarge a file longer than limit bytes (no limit when
+// limit is negative). The bound is on what is read, not on a size taken beforehand, so a file
+// replaced or grown after a caller's own check is still not read past it.
+func ReadFileLimit(path string, limit int64) ([]byte, error) {
 	c, err := confine(path, true)
 	if err != nil {
 		return nil, err
 	}
+	var f *os.File
 	if c == nil {
-		return os.ReadFile(path)
+		f, err = os.Open(path)
+	} else {
+		defer c.close()
+		f, err = c.root.OpenFile(c.rel, os.O_RDONLY|extraOpenFlags, 0)
 	}
-	defer c.close()
-	f, err := c.root.OpenFile(c.rel, os.O_RDONLY|extraOpenFlags, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if err := c.check(f); err != nil {
+	if c != nil {
+		if err := c.check(f); err != nil {
+			return nil, err
+		}
+	}
+	if limit < 0 {
+		return io.ReadAll(f)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(f)
+	if int64(len(data)) > limit {
+		return nil, &fs.PathError{Op: "read", Path: path, Err: ErrTooLarge}
+	}
+	return data, nil
 }
 
 // WriteFile replaces the contents of path, creating it with perm if it does not exist.
@@ -135,6 +159,95 @@ func Remove(path string) error {
 	}
 	defer c.close()
 	return c.root.Remove(c.rel)
+}
+
+// CheckWritable verifies that path can be safely written by WriteFile without creating or
+// modifying path. On privileged runs it confines the check inside the user's anchor (refusing
+// symlinks that escape the anchor, non-regular files such as FIFOs or devices, hard links, and
+// files owned by another account) and opens non-blocking so a planted FIFO cannot hang the caller.
+func CheckWritable(path string) error {
+	c, err := confine(path, true)
+	if err != nil {
+		return err
+	}
+	if c != nil {
+		defer c.close()
+		f, openErr := c.root.OpenFile(c.rel, os.O_WRONLY|extraOpenFlags, 0)
+		if openErr == nil {
+			checkErr := c.check(f)
+			_ = f.Close()
+			return checkErr
+		}
+		if !errors.Is(openErr, fs.ErrNotExist) {
+			return openErr
+		}
+		// Reject a dangling symlink at the target name (including an absolute in-home link whose
+		// target was rewritten by inside() before OpenFile saw ENOENT).
+		if linfo, lerr := c.root.Lstat(c.rel); lerr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+			return &fs.PathError{Op: "open", Path: path, Err: errors.New("dangling symlink")}
+		}
+		if nf, nfErr := confine(path, false); nfErr == nil && nf != nil {
+			linfo, lerr := nf.root.Lstat(nf.rel)
+			nf.close()
+			if lerr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+				return &fs.PathError{Op: "open", Path: path, Err: errors.New("dangling symlink")}
+			}
+		}
+		dir := filepath.Dir(c.rel)
+		if dir != "" && dir != "." {
+			dirInfo, dirErr := c.root.Stat(dir)
+			if dirErr != nil && !errors.Is(dirErr, fs.ErrNotExist) {
+				return dirErr
+			}
+			if dirErr == nil && !dirInfo.IsDir() {
+				return &fs.PathError{Op: "open", Path: path, Err: errors.New("parent is not a directory")}
+			}
+		}
+		return nil
+	}
+
+	// Unprivileged process: verify non-blocking open for existing regular files, or parent dir
+	// writability when the file does not exist yet.
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return &fs.PathError{Op: "open", Path: path, Err: errors.New("not a regular file")}
+		}
+		f, openErr := os.OpenFile(path, os.O_WRONLY|extraOpenFlags, 0)
+		if openErr != nil {
+			return openErr
+		}
+		finfo, statErr := f.Stat()
+		_ = f.Close()
+		if statErr != nil {
+			return statErr
+		}
+		if !finfo.Mode().IsRegular() {
+			return &fs.PathError{Op: "open", Path: path, Err: errors.New("not a regular file")}
+		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if linfo, lerr := os.Lstat(path); lerr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+		return &fs.PathError{Op: "open", Path: path, Err: errors.New("dangling symlink")}
+	}
+	dir := filepath.Dir(path)
+	dirInfo, dirErr := os.Stat(dir)
+	if dirErr != nil {
+		if errors.Is(dirErr, fs.ErrNotExist) {
+			return nil
+		}
+		return dirErr
+	}
+	if !dirInfo.IsDir() {
+		return &fs.PathError{Op: "open", Path: path, Err: errors.New("parent is not a directory")}
+	}
+	if dirInfo.Mode().Perm()&0222 == 0 {
+		return &fs.PathError{Op: "open", Path: path, Err: os.ErrPermission}
+	}
+	return nil
 }
 
 // ErrOutsideHome is returned, wrapped, for a privileged access to a path outside every directory
@@ -276,3 +389,7 @@ func (c *confined) check(f *os.File) error {
 	}
 	return nil
 }
+
+// Privileged reports whether this process's accesses to a home another account controls are
+// confined: root on POSIX, LocalSystem or an elevated token on Windows.
+func Privileged() bool { return privileged() }

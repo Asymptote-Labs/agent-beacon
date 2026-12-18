@@ -79,3 +79,28 @@ test('overview renders proportional bars under CSP and links counts to the same 
   await page.locator('#cards button').filter({ hasText: 'High / critical events' }).click();
   await expect(page).toHaveURL(url => url.searchParams.get('severity') === 'high,critical' && url.searchParams.get('range') === 'all');
 });
+
+test('the responsive sidebar shares preferences with lens tabs across dashboard launches', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.evaluate(() => {
+    localStorage.setItem('beacon.dashboard.navCollapsed', '1');
+    document.cookie = 'beacon_ui=' + encodeURIComponent(JSON.stringify({ lenses: ['activity'] })) + '; Path=/';
+  });
+  await page.reload();
+  const toggle = page.locator('.nav-collapse');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.theme-toggle')).toHaveCount(1);
+  await toggle.click();
+  await toggle.click();
+  // A fresh port has no local storage, but still receives the host cookie.
+  await page.evaluate(() => localStorage.clear());
+  await page.goto('/overview.html');
+  await expect(page.locator('body')).toHaveClass(/nav-collapsed/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('body')).not.toHaveClass(/nav-collapsed/);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator('body')).toHaveClass(/nav-collapsed/);
+  const cookie = (await page.context().cookies()).find(c => c.name === 'beacon_ui');
+  expect(JSON.parse(decodeURIComponent(cookie!.value))).toEqual({ lenses: ['activity'], nav_collapsed: 1 });
+});

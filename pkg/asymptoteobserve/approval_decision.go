@@ -12,7 +12,7 @@ const (
 )
 
 // The decision words a writer records in approval.decision when the runtime stated none of its own:
-// an inferred pre-tool allow, a policy provider's deny (the words policy.decision already uses), a
+// an inferred pre-tool allow, a policy deny (the words policy.decision already uses), a
 // request nobody has answered yet, and a resolution payload that arrived without a decision.
 //
 // When the runtime does state a decision, approval.decision is that word verbatim, and the outcome
@@ -33,7 +33,7 @@ const (
 // would be a claim about whether a tool ran that nothing stated.
 //
 // Where the words come from:
-//   - Beacon's own: allow, deny (pre-tool inference, policy providers, Oh My Pi's boolean answer),
+//   - Beacon's own: allow, deny (pre-tool inference, policy denies, Oh My Pi's boolean answer),
 //     approve (what Oh My Pi's answer was recorded as in logs written before that), allowed, denied
 //     (the Grok collector), block (goose's policy answer and the Grok collector).
 //   - Claude Code's tool_decision: accept, reject.

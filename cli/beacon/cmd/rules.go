@@ -690,5 +690,6 @@ func init() {
 	}
 	rulesPullCmd.Flags().StringVar(&rulesOpts.sha256, "sha256", "", "Expected SHA-256 of the downloaded file (hex); nothing is installed on a mismatch")
 	rulesCmd.AddCommand(rulesListCmd, rulesAddCmd, rulesRemoveCmd, rulesPullCmd, rulesLintCmd, rulesFieldsCmd)
+	rulesCmd.AddCommand(rulesCheckCmd, rulesEvalCmd, rulesReferenceCmd)
 	rootCmd.AddCommand(rulesCmd)
 }

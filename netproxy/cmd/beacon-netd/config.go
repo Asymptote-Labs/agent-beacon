@@ -25,6 +25,7 @@ type Config struct {
 	// LaunchdSocket names the socket entry of the daemon's launchd job to listen on. launchd holds
 	// it while the job is loaded, so no other account can take the port between runs.
 	LaunchdSocket string `json:"launchd_socket,omitempty"`
+	SystemdSocket bool   `json:"systemd_socket,omitempty"`
 	// Listen is the loopback address to bind when there is no launchd socket.
 	Listen string `json:"listen,omitempty"`
 }
@@ -52,7 +53,9 @@ func loadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: ca_dir must be an absolute path", path)
 	case !filepath.IsAbs(c.LogPath):
 		return Config{}, fmt.Errorf("%s: log_path must be an absolute path", path)
-	case c.LaunchdSocket == "" && c.Listen == "":
+	case c.SystemdSocket && (c.Listen != "" || c.LaunchdSocket != ""):
+		return Config{}, errors.New(path + ": systemd_socket cannot be combined with another listener")
+	case !c.SystemdSocket && c.LaunchdSocket == "" && c.Listen == "":
 		return Config{}, errors.New(path + ": neither launchd_socket nor listen")
 	case c.RotateBytes < 0:
 		return Config{}, fmt.Errorf("%s: rotate_bytes is negative", path)

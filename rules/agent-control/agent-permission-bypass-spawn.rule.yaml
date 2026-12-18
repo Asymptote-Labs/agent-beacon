@@ -12,8 +12,7 @@ description: >
   Spawning a nested agent with its approval gate turned off is a control-bypass signal:
   whatever guardrails the parent runtime enforces (interactive approvals, sandboxing) do
   not apply inside the spawned agent, so the child can run arbitrary tools and commands
-  unattended. This is the detect twin of the enforce-side bypass-spawn control; it flags
-  the pattern in the runtime log without blocking anything. The runtime is found by
+  unattended. It flags the pattern in the runtime log without blocking anything. The runtime is found by
   what the line runs (its command name, also behind sudo or env, by absolute path,
   inside `bash -c` or launched by npx) and the flag as a whole word of that same
   command, so the flag in a commit message or on another command of the line does

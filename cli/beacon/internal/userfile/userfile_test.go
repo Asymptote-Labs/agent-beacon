@@ -270,3 +270,51 @@ func TestPrivilegedAccessFollowsAbsoluteLinksInsideTheHome(t *testing.T) {
 		t.Fatalf("outside file changed: %q", got)
 	}
 }
+
+// ReadFileLimit bounds what it reads, privileged or not, so a file replaced by a larger one after
+// a caller's own size check is refused rather than read whole.
+func TestReadFileLimitRefusesALongerFile(t *testing.T) {
+	for name, privileged := range map[string]bool{"privileged": true, "unprivileged": false} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			if privileged {
+				home, _ = privilegedHome(t)
+			}
+			path := filepath.Join(home, "hooks.json")
+			if err := os.WriteFile(path, []byte("0123456789"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := ReadFileLimit(path, 10); err != nil || string(data) != "0123456789" {
+				t.Fatalf("at the limit: %q, %v", data, err)
+			}
+			if _, err := ReadFileLimit(path, 9); !errors.Is(err, ErrTooLarge) {
+				t.Fatalf("past the limit: %v, want ErrTooLarge", err)
+			}
+		})
+	}
+}
+
+func TestCheckWritableConfinesPrivilegedChecks(t *testing.T) {
+	home, outside := privilegedHome(t)
+	regular := filepath.Join(home, ".zshrc")
+	if err := os.WriteFile(regular, []byte("export A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWritable(regular); err != nil {
+		t.Fatalf("CheckWritable on regular in-home file: %v", err)
+	}
+	escape := filepath.Join(home, ".escape")
+	symlinkOrSkip(t, outside, escape)
+	if err := CheckWritable(escape); err == nil {
+		t.Fatal("CheckWritable followed symlink outside privileged home")
+	}
+	dangling := filepath.Join(home, ".dangling")
+	symlinkOrSkip(t, filepath.Join(home, "does-not-exist"), dangling)
+	if err := CheckWritable(dangling); err == nil {
+		t.Fatal("CheckWritable accepted dangling symlink")
+	}
+	missing := filepath.Join(home, ".new_profile")
+	if err := CheckWritable(missing); err != nil {
+		t.Fatalf("CheckWritable on nonexistent in-home file: %v", err)
+	}
+}

@@ -82,8 +82,76 @@ func HasHarnessEventSince(logPath, harnessName string, since time.Time) bool {
 	return !last.Before(since)
 }
 
+// LastHarnessEvent returns the newest timestamp among the events harnessName sent to logPath, and
+// whether any is there (one without a usable timestamp counts as observed but adds no time).
+//
+// An event counts only when a capture path wrote it (sentByRuntime): Beacon's own records carry a
+// harness name too, and the time Beacon wrote them. `beacon endpoint discover` records each harness
+// it detects, a commit `beacon git` links to a session is recorded under the session's harness, and
+// either would otherwise make a harness whose telemetry stopped days ago read as active. A
+// timestamp further ahead of the clock than maxClockSkew is not used (usableTime).
 func LastHarnessEvent(logPath, harnessName string) (time.Time, bool) {
 	return lastHarnessEvent(logPath, harnessName, "")
+}
+
+// LastEvent returns the newest event a runtime sent to logPath: the largest usable timestamp among
+// the events a capture path wrote, as LastHarnessEvent reads them, and that event's canonical
+// harness name. The newest event, not the last line: a session sync or the install backfill
+// appends events that keep the time the agent acted, so the last line can be days older than
+// events before it. ok is false when no such event has a usable timestamp. The whole file is read,
+// line by line as every reader of the log reads it (eachLogLine); it holds at most the rotation
+// size.
+func LastEvent(logPath string) (at time.Time, harnessName string, ok bool) {
+	if logPath == "" {
+		return time.Time{}, "", false
+	}
+	limit := timeNow().Add(maxClockSkew)
+	eachLogLine(logPath, func(line []byte) bool {
+		var event struct {
+			Timestamp string `json:"timestamp"`
+			Harness   struct {
+				Name             string `json:"name"`
+				CollectionMethod string `json:"collection_method"`
+			} `json:"harness"`
+		}
+		if json.Unmarshal(line, &event) != nil || !sentByRuntime(event.Harness.CollectionMethod) {
+			return true
+		}
+		parsed, usable := usableTime(event.Timestamp, limit)
+		if !usable || ok && parsed.Before(at) {
+			return true
+		}
+		at, harnessName, ok = parsed, asymptoteobserve.NormalizeHarnessName(event.Harness.Name), true
+		return true
+	})
+	return at, harnessName, ok
+}
+
+// sentByRuntime reports whether an event with this harness.collection_method came from a runtime
+// through one of Beacon's capture paths. Every capture path sets the marker (the provenance
+// contract in asymptoteobserve/provenance.go); the records Beacon writes itself, about the
+// endpoint, an install, a detected harness, a session's commits or shares, or a pipeline test,
+// carry none.
+func sentByRuntime(collectionMethod string) bool {
+	return strings.TrimSpace(collectionMethod) != ""
+}
+
+// maxClockSkew is how far ahead of the clock an event's timestamp may be and still count. Any local
+// process can send the collector an event with a timestamp of its choosing, and the newest one
+// wins: one stamped next year would otherwise read as "just now" until the log rotates, and keep
+// doctor's stale warning quiet.
+const maxClockSkew = 5 * time.Minute
+
+// timeNow is the clock the readers bound timestamps by; tests set it.
+var timeNow = time.Now
+
+// usableTime is an event's timestamp when it parses and is no later than limit.
+func usableTime(timestamp string, limit time.Time) (time.Time, bool) {
+	parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(timestamp))
+	if err != nil || parsed.After(limit) {
+		return time.Time{}, false
+	}
+	return parsed, true
 }
 
 // LastHarnessEventByCollectionMethod is LastHarnessEvent restricted to events whose
@@ -138,27 +206,26 @@ func lastHarnessEvent(logPath, harnessName, method string) (time.Time, bool) {
 	// agent they have already been running. The runtime itself is compared, not its family:
 	// Cowork's events say nothing about whether Claude Code's own telemetry settings work.
 	want := asymptoteobserve.NormalizeHarnessName(harnessName)
+	limit := timeNow().Add(maxClockSkew)
 	var last time.Time
 	found := false
 	eachLogLine(logPath, func(line []byte) bool {
-		var event map[string]interface{}
-		if err := json.Unmarshal(line, &event); err != nil {
+		var event struct {
+			Timestamp string `json:"timestamp"`
+			Harness   struct {
+				Name             string `json:"name"`
+				CollectionMethod string `json:"collection_method"`
+			} `json:"harness"`
+		}
+		if json.Unmarshal(line, &event) != nil || !sentByRuntime(event.Harness.CollectionMethod) {
 			return true
 		}
-		if harness, ok := event["harness"].(map[string]interface{}); ok {
-			if name, _ := harness["name"].(string); asymptoteobserve.NormalizeHarnessName(name) == want {
-				if method != "" {
-					if got, _ := harness["collection_method"].(string); got != method {
-						return true
-					}
-				}
-				found = true
-				if ts, ok := event["timestamp"].(string); ok {
-					if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil && parsed.After(last) {
-						last = parsed
-					}
-				}
-			}
+		if asymptoteobserve.NormalizeHarnessName(event.Harness.Name) != want || method != "" && event.Harness.CollectionMethod != method {
+			return true
+		}
+		found = true
+		if parsed, usable := usableTime(event.Timestamp, limit); usable && parsed.After(last) {
+			last = parsed
 		}
 		return true
 	})

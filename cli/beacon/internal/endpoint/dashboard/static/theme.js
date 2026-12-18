@@ -1,3 +1,50 @@
+// Preferences (the collapsed nav, the lens tabs a person added) live in one cookie rather than
+// localStorage: the dashboard listens on a new port each launch, localStorage belongs to one
+// origin, port included, and cookies belong to the host. Any page on 127.0.0.1 can read or set it,
+// so it holds only choices, never anything secret, and every reader checks what it reads.
+const prefsCookieName = "beacon_ui";
+const prefsMaxAgeSeconds = 400 * 24 * 60 * 60;
+const prefsMaxBytes = 2048;
+
+function readPrefs() {
+  try {
+    for (const part of document.cookie.split(";")) {
+      const [name, ...rest] = part.trim().split("=");
+      if (name !== prefsCookieName) continue;
+      const value = JSON.parse(decodeURIComponent(rest.join("=")));
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    }
+  } catch (_) {
+    // A cookie this page cannot read is treated as no preferences.
+  }
+  return {};
+}
+
+// readPref returns a preference, falling back to what an earlier dashboard kept in localStorage
+// on its fixed port.
+function readPref(key, legacyKey) {
+  const prefs = readPrefs();
+  if (Object.prototype.hasOwnProperty.call(prefs, key)) return prefs[key];
+  try {
+    const legacy = localStorage.getItem(legacyKey);
+    return legacy === null ? undefined : JSON.parse(legacy);
+  } catch (_) {
+    return undefined;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    const prefs = readPrefs();
+    prefs[key] = value;
+    const encoded = encodeURIComponent(JSON.stringify(prefs));
+    if (encoded.length > prefsMaxBytes) return;
+    document.cookie = `${prefsCookieName}=${encoded}; Path=/; Max-Age=${prefsMaxAgeSeconds}; SameSite=Strict`;
+  } catch (_) {
+    // Remembering a choice is a convenience; a browser without cookies still works.
+  }
+}
+
 // Run before first paint. Storage can be unavailable in private browsing.
 (() => {
   const navCollapsedStorageKey = "beacon.dashboard.navCollapsed";
@@ -30,12 +77,12 @@
       button.setAttribute("title", collapsed ? "Expand navigation" : "Collapse navigation");
     };
 
-    const initial = read(navCollapsedStorageKey) === "1";
-    apply(initial);
-    mobile.addEventListener("change", () => apply(read(navCollapsedStorageKey) === "1"));
+    const collapsedPreference = () => readPref("nav_collapsed", navCollapsedStorageKey) === 1;
+    apply(collapsedPreference());
+    mobile.addEventListener("change", () => apply(collapsedPreference()));
     button.addEventListener("click", () => {
       const collapsed = !document.body.classList.contains("nav-collapsed");
-      save(navCollapsedStorageKey, collapsed ? "1" : "0");
+      writePref("nav_collapsed", collapsed ? 1 : 0);
       apply(collapsed);
     });
   }
