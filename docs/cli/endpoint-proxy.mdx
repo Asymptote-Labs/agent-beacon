@@ -42,7 +42,34 @@ Quit and reopen the apps and your browsers afterwards.
 | `--system` | Required: `beacon-netd` runs only with a system install |
 | `--apps` | The apps to record, comma-separated. See `beacon endpoint proxy apps` for the names |
 | `--yes` | Enable without asking for confirmation |
+| `--managed` | Use the certificate authority and apps an [MDM kit](/runtimes/network-proxy-mdm)'s script staged on this Mac (macOS) |
 | `--json` | Print the result as JSON: the certificate authority and the network services attached and skipped |
+
+### Turn it on from an MDM kit
+
+On a Mac in a fleet, the [MDM kit](/runtimes/network-proxy-mdm)'s script runs `enable --managed`:
+
+```bash
+sudo beacon endpoint proxy enable --system --managed --yes
+```
+
+It uses the certificate authority and the apps the kit's script staged on the Mac, starts `beacon-netd` with them, and changes no trust or proxy setting: the kit's configuration profile, installed by your MDM, does that. It never uses a certificate authority the Mac does not trust while the Mac's proxy points at `beacon-netd`, as an earlier kit's profile does: there it prints `Staged the new MDM kit`, exits 0, and a launchd job (`com.beacon.endpoint.netd-kit`) switches a minute after the new profile arrives, then removes itself. It refuses `--apps` (the kit decides the apps), a Mac where `beacon-netd` was turned on with a plain `enable`, and a plain `enable` on a Mac turned on from a kit. macOS only.
+
+## beacon endpoint proxy mdm-kit
+
+Makes the files that roll `beacon-netd` out to Macs through an MDM: a certificate authority for the chosen apps' hosts, `BeaconProxy.mobileconfig` (a configuration profile that trusts it and points the Mac's proxy at `beacon-netd`), and `install-beacon-proxy.sh` (a root script that stages the certificate authority and its key on the Mac and runs `enable --managed`). It needs no `sudo`, changes nothing on the machine it runs on, and writes only into a new or empty directory, since the kit holds the certificate authority's key. See [Roll out the network proxy with an MDM](/runtimes/network-proxy-mdm).
+
+```bash
+beacon endpoint proxy mdm-kit --apps claude,chatgpt --out ./beacon-proxy-kit
+```
+
+| Flag | Meaning |
+|------|---------|
+| `--out` | Required: the directory to write the kit to |
+| `--apps` | The apps to record, comma-separated. Default Claude and ChatGPT |
+| `--json` | Print the kit's apps, hosts, fingerprints and files as JSON. The key is never printed |
+
+The script and `beacon-proxy-ca-key.pem` hold the certificate authority's private key. Keep them where only MDM administrators can read them.
 
 ## beacon endpoint proxy disable
 
@@ -51,6 +78,8 @@ Puts back each network service's proxy configuration as `enable` found it (on Wi
 ```bash
 sudo beacon endpoint proxy disable --system
 ```
+
+On a Mac turned on from an MDM kit, it stops and removes `beacon-netd` and the staged kit, and leaves the trust and proxy settings to the kit's profile: remove the profile in your MDM.
 
 ## beacon endpoint proxy status
 
@@ -70,6 +99,6 @@ beacon endpoint proxy apps [--json]
 
 ## Install, repair and upgrades
 
-`beacon endpoint install`, `repair` and package upgrades keep an enabled `beacon-netd`'s settings and service current and restart it in place. They never enable it, and never change trust or proxy settings. `beacon endpoint uninstall` disables it.
+`beacon endpoint install`, `repair` and package upgrades keep an enabled `beacon-netd`'s settings and service current and restart it in place. They never change trust or proxy settings, and never enable it, with one exception: on a Mac where an [MDM kit](/runtimes/network-proxy-mdm)'s script ran before Beacon was installed, the macOS package turns it on from the kit. `beacon endpoint uninstall` disables it.
 
 On Windows, an MSI upgrade stops and removes the `BeaconNetd` service so it can replace `beacon-netd.exe`, and the install step that follows registers and starts it again; `beacon-netd` stays enabled, with its trust, proxy settings and apps. Removing the MSI disables it.

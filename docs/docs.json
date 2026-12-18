@@ -232,6 +232,7 @@
                 "pages": [
                   "runtimes/network-proxy",
                   "runtimes/network-proxy-setup",
+                  "runtimes/network-proxy-mdm",
                   "runtimes/ai-apps"
                 ]
               },

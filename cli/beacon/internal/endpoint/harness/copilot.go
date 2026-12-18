@@ -33,7 +33,22 @@ var copilotLinuxProfileDDir = "/etc/profile.d"
 // on uninstall/rollback rather than overwriting user edits with a stale snapshot).
 type CopilotConfigureResult struct {
 	SettingsPath string
+	// ProfilePaths is every shell profile that carries Beacon's block once the call returns,
+	// whether or not this call wrote it, for the install manifest uninstall reads.
 	ProfilePaths []string
+	// Edits is what this call changed in those profiles, for a rollback to undo. A profile that
+	// already held the same block is in ProfilePaths and not here.
+	Edits []CopilotProfileEdit
+}
+
+// CopilotProfileEdit is one shell profile ConfigureCopilotCLI changed, with what it held before,
+// so a rollback undoes this install's edit and never removes a block an earlier install wrote.
+type CopilotProfileEdit struct {
+	Path string
+	// Previous is Beacon's block as the profile held it before the edit, or "" when it had none.
+	Previous string
+	// Created says the profile did not exist before the edit.
+	Created bool
 }
 
 // CopilotOTelAutoSkipReason reports why installs should skip writing Copilot CLI OTLP shell
@@ -91,17 +106,56 @@ func ConfigureCopilotCLI(opts ConfigureOptions) (CopilotConfigureResult, error) 
 	}
 	block := renderCopilotOTelProfileBlock(endpoint)
 	written := make([]string, 0, len(paths))
+	var edits []CopilotProfileEdit
 	for _, path := range paths {
-		if err := upsertCopilotProfile(path, block); err != nil {
-			RemoveCopilotCLIProfiles(written)
+		edit, changed, err := upsertCopilotProfile(path, block)
+		if err != nil {
+			UndoCopilotCLIProfileEdits(edits)
 			return CopilotConfigureResult{SettingsPath: settingsPath}, err
 		}
 		written = append(written, path)
+		if changed {
+			edits = append(edits, edit)
+		}
 	}
 	return CopilotConfigureResult{
 		SettingsPath: settingsPath,
 		ProfilePaths: written,
+		Edits:        edits,
 	}, nil
+}
+
+// UndoCopilotCLIProfileEdits reverses the edits ConfigureCopilotCLI reported, latest first: a
+// block it added is removed (and a profile it created, once nothing else is left in it), and a
+// block it changed gets its previous text back. Everything else in the profile is kept.
+func UndoCopilotCLIProfileEdits(edits []CopilotProfileEdit) {
+	for i := len(edits) - 1; i >= 0; i-- {
+		edit := edits[i]
+		data, err := userfile.ReadFile(edit.Path)
+		if err != nil {
+			continue
+		}
+		existing := string(data)
+		var updated string
+		if edit.Previous == "" {
+			var changed bool
+			updated, changed = removeManagedShellBlock(existing, copilotOTelBlockStart, copilotOTelBlockEnd)
+			if !changed {
+				continue
+			}
+			if edit.Created && strings.TrimSpace(updated) == "" {
+				_ = userfile.Remove(edit.Path)
+				continue
+			}
+		} else {
+			start, end, ok := findManagedShellBlockRange(existing, copilotOTelBlockStart, copilotOTelBlockEnd)
+			if !ok {
+				continue
+			}
+			updated = existing[:start] + edit.Previous + existing[end:]
+		}
+		_ = userfile.WriteFile(edit.Path, []byte(updated), 0600)
+	}
 }
 
 // RemoveCopilotCLIProfiles removes only the Beacon-managed Copilot OTel block from each
@@ -261,9 +315,12 @@ func checkCopilotProfileWritable(path string) error {
 	return userfile.CheckWritable(path)
 }
 
-func upsertCopilotProfile(path, block string) error {
+// upsertCopilotProfile writes Beacon's block into the profile and reports what it held before,
+// with changed false when the profile already carried exactly this block.
+func upsertCopilotProfile(path, block string) (CopilotProfileEdit, bool, error) {
+	edit := CopilotProfileEdit{Path: path}
 	if err := checkCopilotProfileWritable(path); err != nil {
-		return err
+		return edit, false, err
 	}
 	existing := ""
 	existed := false
@@ -271,16 +328,23 @@ func upsertCopilotProfile(path, block string) error {
 		existed = true
 		existing = string(data)
 	} else if !os.IsNotExist(err) {
-		return err
+		return edit, false, err
 	}
 	updated := upsertManagedShellBlock(existing, copilotOTelBlockStart, copilotOTelBlockEnd, block)
 	if existed && updated == existing {
-		return nil
+		return edit, false, nil
+	}
+	edit.Created = !existed
+	if start, end, ok := findManagedShellBlockRange(existing, copilotOTelBlockStart, copilotOTelBlockEnd); ok {
+		edit.Previous = existing[start:end]
 	}
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
+		return edit, false, err
 	}
-	return userfile.WriteFile(path, []byte(updated), 0600)
+	if err := userfile.WriteFile(path, []byte(updated), 0600); err != nil {
+		return edit, false, err
+	}
+	return edit, true, nil
 }
 
 // findManagedShellBlockRange locates a valid [startIdx, endIdx) span where endMarker appears

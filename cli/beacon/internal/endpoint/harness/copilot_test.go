@@ -390,3 +390,87 @@ func TestConfigureCopilotCLISkipsUnsupportedShells(t *testing.T) {
 		})
 	}
 }
+
+// A rollback undoes what one ConfigureCopilotCLI call did and nothing an earlier one did: a
+// profile it created goes, a block it added goes, a block it rewrote gets its old text back, and a
+// profile that already held the same block is not an edit at all.
+func TestUndoCopilotCLIProfileEditsPutsBackWhatTheProfilesHeld(t *testing.T) {
+	forceUnixCopilotGOOS(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	clearCopilotEnv(t)
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("SHELL", "/bin/zsh")
+	t.Setenv("ZDOTDIR", "")
+	configure := func(endpoint string) CopilotConfigureResult {
+		t.Helper()
+		res, err := ConfigureCopilotCLI(ConfigureOptions{Endpoint: endpoint, UserMode: true})
+		if err != nil {
+			t.Fatalf("ConfigureCopilotCLI(%s): %v", endpoint, err)
+		}
+		if len(res.ProfilePaths) == 0 {
+			t.Fatalf("ConfigureCopilotCLI(%s) wrote no profile", endpoint)
+		}
+		return res
+	}
+	contents := func(paths []string) map[string]string {
+		t.Helper()
+		got := map[string]string{}
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got[path] = string(data)
+		}
+		return got
+	}
+	same := func(step string, got, want map[string]string) {
+		t.Helper()
+		for path, w := range want {
+			if got[path] != w {
+				t.Fatalf("%s: %s =\n%s\nwant\n%s", step, path, got[path], w)
+			}
+		}
+	}
+
+	created := configure("http://127.0.0.1:4318")
+	for _, edit := range created.Edits {
+		if !edit.Created || edit.Previous != "" {
+			t.Fatalf("edit of a new profile = %+v, want Created and no previous block", edit)
+		}
+	}
+	if len(created.Edits) != len(created.ProfilePaths) {
+		t.Fatalf("edits %+v do not cover profiles %v", created.Edits, created.ProfilePaths)
+	}
+	UndoCopilotCLIProfileEdits(created.Edits)
+	for _, path := range created.ProfilePaths {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("undo left the profile it created: %s (%v)", path, err)
+		}
+	}
+
+	for _, path := range created.ProfilePaths {
+		if err := os.WriteFile(path, []byte("export MINE=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	untouched := contents(created.ProfilePaths)
+	added := configure("http://127.0.0.1:4318")
+	UndoCopilotCLIProfileEdits(added.Edits)
+	same("undo of an added block", contents(added.ProfilePaths), untouched)
+
+	earlier := configure("http://127.0.0.1:4318")
+	before := contents(earlier.ProfilePaths)
+	if again := configure("http://127.0.0.1:4318"); len(again.Edits) != 0 {
+		t.Fatalf("rewriting the same block reported edits %+v", again.Edits)
+	}
+	moved := configure("http://127.0.0.1:4320")
+	for _, edit := range moved.Edits {
+		if edit.Created || !strings.Contains(edit.Previous, `"http://127.0.0.1:4318"`) {
+			t.Fatalf("edit of an existing block = %+v, want its previous text", edit)
+		}
+	}
+	UndoCopilotCLIProfileEdits(moved.Edits)
+	same("undo of a rewritten block", contents(moved.ProfilePaths), before)
+}
