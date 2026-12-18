@@ -47,7 +47,8 @@ func removeReplacedCopilotHooks(report io.Writer, logPath string) {
 			continue
 		}
 		path := filepath.Join(info.HomeDir, ".copilot", "hooks", "beacon-copilot.json")
-		if !endpointhooks.CopilotUserHooksWriteTo(path, logPath) {
+		vscodePath := filepath.Join(info.HomeDir, ".copilot", "hooks", "beacon.json")
+		if !endpointhooks.CopilotUserHooksWriteTo(path, logPath) || !endpointhooks.VSCodeUserHooksWriteTo(vscodePath, logPath) {
 			continue
 		}
 		if err := runHookRepairAsUser(info, "endpoint", "hooks", "uninstall", "--harness", "copilot", "--level", string(endpointhooks.LevelUser)); err != nil {

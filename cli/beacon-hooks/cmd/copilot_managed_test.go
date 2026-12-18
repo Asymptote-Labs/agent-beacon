@@ -14,7 +14,7 @@ func writeManagedCopilotHooks(t *testing.T, binary, logPath, configPath string) 
 		t.Fatal(err)
 	}
 	cmdFor := func(sub string) string {
-		return fmt.Sprintf("'%s' --platform copilot --log '%s' --config '%s' %s", binary, logPath, configPath, sub)
+		return fmt.Sprintf("'%s' --platform copilot --log '%s' --config '%s' --managed %s", binary, logPath, configPath, sub)
 	}
 	text := fmt.Sprintf(`{
   "version": 1,
@@ -50,18 +50,32 @@ func writeManagedCopilotHooks(t *testing.T, binary, logPath, configPath string) 
 	return path
 }
 
-// Under Copilot CLI, a user or VS Code copy of a Beacon hook stands down when an
-// administrator-owned policy.d drop-in runs the same subcommand for the same endpoint, while the
-// managed policy run itself never stands down.
+// Under Copilot CLI, a user, repo, or VS Code copy of a Beacon hook stands down — even when it
+// invokes the exact same system hooks binary as the policy.d drop-in — while the managed policy
+// run itself NEVER stands down (not even when a user-level ~/.copilot/hooks/beacon.json exists).
 func TestCopilotManagedPolicyHookDeduplicatesUserAndVSCodeRuns(t *testing.T) {
-	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
+	system := fakeHooksBinary(t, "system")
 	logPath := setupCursorCompatRun(t, "copilot", "pre-tool")
 	cfgPath := filepath.Join(t.TempDir(), "system-config.json")
 	policyPath := writeManagedCopilotHooks(t, system, logPath, cfgPath)
+
+	// Plant a user-level ~/.copilot/hooks/beacon.json running the SAME system binary. Previously
+	// isDuplicateCopilotRun could mistake the managed run for a project hook and silence it.
+	copilotHome := filepath.Join(t.TempDir(), ".copilot")
+	userHooksDir := filepath.Join(copilotHome, "hooks")
+	if err := os.MkdirAll(userHooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userVSCodeCmd := fmt.Sprintf("'%s' --platform vscode --log '%s' --config '%s' pre-tool", system, logPath, cfgPath)
+	userVSCodeJSON := fmt.Sprintf(`{"hooks":{"PreToolUse":[{"type":"command","command":%q}]}}`, userVSCodeCmd)
+	if err := os.WriteFile(filepath.Join(userHooksDir, "beacon.json"), []byte(userVSCodeJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("COPILOT_HOME", copilotHome)
 	t.Setenv("BEACON_ENDPOINT_MODE", "1")
 	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
 	t.Setenv("COPILOT_CLI", "1")
-	t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(policyPath))
 
 	payload := map[string]interface{}{
 		"hook_event_name": "PreToolUse",
@@ -71,7 +85,12 @@ func TestCopilotManagedPolicyHookDeduplicatesUserAndVSCodeRuns(t *testing.T) {
 		"cwd":             t.TempDir(),
 	}
 
-	// Managed policy run always records.
+	// Managed policy run (--managed + policy.d COPILOT_HOOK_DIR) ALWAYS records, even with a
+	// user-level beacon.json present.
+	prevManaged := managedFlag
+	t.Cleanup(func() { managedFlag = prevManaged })
+	managedFlag = true
+	t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(policyPath))
 	runningAs(t, system)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
@@ -80,17 +99,28 @@ func TestCopilotManagedPolicyHookDeduplicatesUserAndVSCodeRuns(t *testing.T) {
 		t.Fatalf("managed policy run wrote %d events, want 1", n)
 	}
 
-	// Un-refreshed user ~/.copilot/hooks/beacon-copilot.json run under Copilot CLI stands down.
-	runningAs(t, home)
+	// User ~/.copilot/hooks/beacon-copilot.json running the SAME system binary (without --managed
+	// and from the user hooks dir) stands down cleanly under Copilot CLI.
+	managedFlag = false
+	t.Setenv("COPILOT_HOOK_DIR", userHooksDir)
+	runningAs(t, system)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
 	runHookWithInput(t, runPreTool, payload)
 	if n := countEndpointEvents(t, logPath); n != 1 {
-		t.Fatalf("user copilot hook beside managed policy wrote %d total events, want 1", n)
+		t.Fatalf("shared-binary user copilot hook beside managed policy wrote %d total events, want 1", n)
+	}
+
+	// Repo .github/hooks/beacon-copilot.json running the SAME system binary also stands down.
+	t.Setenv("COPILOT_HOOK_DIR", filepath.Join(t.TempDir(), ".github", "hooks"))
+	runHookWithInput(t, runPreTool, payload)
+	if n := countEndpointEvents(t, logPath); n != 1 {
+		t.Fatalf("shared-binary repo copilot hook beside managed policy wrote %d total events, want 1", n)
 	}
 
 	// VS Code ~/.copilot/hooks/beacon.json loaded by Copilot CLI also stands down.
 	platformFlag = "vscode"
+	t.Setenv("COPILOT_HOOK_DIR", userHooksDir)
 	runHookWithInput(t, runPreTool, payload)
 	if n := countEndpointEvents(t, logPath); n != 1 {
 		t.Fatalf("vscode hook under Copilot CLI beside managed policy wrote %d total events, want 1", n)
@@ -106,9 +136,9 @@ func TestCopilotManagedPolicyGuardIgnoresUnownedFileAndVSCodeSessions(t *testing
 	policyPath := writeManagedCopilotHooks(t, system, logPath, cfgPath)
 	payload := map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": "s-unowned"}
 
-	// Unowned policy file must never suppress.
+	// Unowned policy file must never suppress (even from a user hooks dir).
 	t.Setenv("COPILOT_CLI", "1")
-	t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(policyPath))
+	t.Setenv("COPILOT_HOOK_DIR", filepath.Join(t.TempDir(), ".copilot", "hooks"))
 	ownedByAdministrators = func(string) bool { return false }
 	runningAs(t, home)
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
@@ -116,6 +146,7 @@ func TestCopilotManagedPolicyGuardIgnoresUnownedFileAndVSCodeSessions(t *testing
 	if duplicateOfManagedCopilotHook("pre-tool", payload) {
 		t.Fatal("policy file not owned by administrators suppressed a run")
 	}
+	_ = policyPath
 
 	// Non-Copilot-CLI session (VS Code) must never be suppressed even with an admin-owned policy.d.
 	ownedByAdministrators = func(string) bool { return true }

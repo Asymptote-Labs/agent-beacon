@@ -93,7 +93,7 @@ func InstallCopilotManaged(logPath string) (CopilotStatus, error) {
 	if err != nil {
 		return CopilotStatus{}, err
 	}
-	for eventName, ref := range copilotEndpointHooks(binaryPath, logPath, endpointconfig.ConfigPath(false)) {
+	for eventName, ref := range copilotManagedEndpointHooks(binaryPath, logPath, endpointconfig.ConfigPath(false)) {
 		hooksFile.Hooks[eventName] = mergeCopilotEndpointHook(hooksFile.Hooks[eventName], ref)
 	}
 	data, err := json.MarshalIndent(hooksFile, "", "  ")

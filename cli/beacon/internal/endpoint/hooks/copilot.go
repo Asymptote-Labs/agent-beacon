@@ -68,15 +68,31 @@ func removeUserCopilotHooksUnderManaged(opts CopilotOptions, managed CopilotStat
 	if err != nil {
 		return CopilotStatus{}, err
 	}
+	managed.Message = fmt.Sprintf("GitHub Copilot CLI runs Beacon's hooks from the machine's managed %s, for every account", managed.HooksPath)
+	// Only remove the person's ~/.copilot/hooks/beacon-copilot.json when their VS Code hook file
+	// (~/.copilot/hooks/beacon.json) already records to the same log. VS Code Copilot Chat also
+	// loads beacon-copilot.json and does not read Copilot CLI's policy.d; keeping it preserves VS
+	// Code recording while beacon-hooks deduplicates Copilot CLI runs at runtime.
+	vscodePath, vscodeErr := vscodeHooksPath(opts.Level)
+	if vscodeErr != nil || !VSCodeUserHooksWriteTo(vscodePath, managed.LogPath) {
+		return managed, nil
+	}
 	removed, err := removeCopilotEndpointHooks(userPath)
 	if err != nil {
 		return CopilotStatus{}, fmt.Errorf("remove Beacon's Copilot CLI hooks from %s, which %s already runs: %w", userPath, managed.HooksPath, err)
 	}
-	managed.Message = fmt.Sprintf("GitHub Copilot CLI runs Beacon's hooks from the machine's managed %s, for every account", managed.HooksPath)
 	if removed {
 		managed.Message += fmt.Sprintf("; removed Beacon's copy from %s", userPath)
 	}
 	return managed, nil
+}
+
+// CopilotUserHookInstalled reports whether the current account has Beacon's per-user Copilot CLI
+// hook file (~/.copilot/hooks/beacon-copilot.json), ignoring the machine-wide policy.d drop-in.
+// Harness discovery uses this so a machine-wide managed policy file does not make accounts that
+// never installed Copilot CLI appear to use it.
+func CopilotUserHookInstalled() bool {
+	return runtimeHookStatus(copilotRuntime, RuntimeOptions{Level: LevelUser}).Installed
 }
 
 func UninstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
@@ -144,7 +160,14 @@ func isCopilotEndpointHookRef(ref copilotHookRef) bool {
 }
 
 func copilotEndpointHooks(binaryPath, logPath, configPath string) map[string]copilotHookRef {
-	prefix := copilotCommandPrefix(binaryPath, logPath, configPath)
+	return copilotEndpointHooksWithPrefix(copilotCommandPrefix(binaryPath, logPath, configPath))
+}
+
+func copilotManagedEndpointHooks(binaryPath, logPath, configPath string) map[string]copilotHookRef {
+	return copilotEndpointHooksWithPrefix(copilotCommandPrefix(binaryPath, logPath, configPath) + " --managed")
+}
+
+func copilotEndpointHooksWithPrefix(prefix string) map[string]copilotHookRef {
 	return map[string]copilotHookRef{
 		"SessionStart":       {Type: "command", Command: prefix + " session-start"},
 		"SessionEnd":         {Type: "command", Command: prefix + " session-end"},

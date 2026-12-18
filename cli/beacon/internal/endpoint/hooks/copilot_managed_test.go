@@ -121,10 +121,13 @@ func TestUserInstallCopilotRemovesUserCopyUnderManagedAndKeepsUserModeSeparate(t
 	_, _ = managedCopilotFixture(t)
 	systemLog := filepath.Join(t.TempDir(), "system", "runtime.jsonl")
 	userLog := filepath.Join(t.TempDir(), "user", "runtime.jsonl")
-	copilotHome := t.TempDir()
+	homeDir := t.TempDir()
+	copilotHome := filepath.Join(homeDir, ".copilot")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("COPILOT_HOME", copilotHome)
 
-	// Install a user-level copy pointing at the system log first.
+	// Install a user-level copy pointing at the system log first (without vscode beacon.json).
 	userHooksPath := filepath.Join(copilotHome, "hooks", "beacon-copilot.json")
 	if _, err := InstallCopilot(CopilotOptions{Level: LevelUser, LogPath: systemLog, UserMode: true}); err != nil {
 		t.Fatal(err)
@@ -138,7 +141,8 @@ func TestUserInstallCopilotRemovesUserCopyUnderManagedAndKeepsUserModeSeparate(t
 		t.Fatal(err)
 	}
 
-	// Re-running InstallCopilot for systemLog removes the redundant user copy and reports managed.
+	// Without a VS Code ~/.copilot/hooks/beacon.json writing to systemLog, InstallCopilot reports
+	// managed status but keeps beacon-copilot.json so VS Code Copilot Chat keeps recording.
 	st, err := InstallCopilot(CopilotOptions{Level: LevelUser, LogPath: systemLog, UserMode: true})
 	if err != nil {
 		t.Fatal(err)
@@ -146,8 +150,27 @@ func TestUserInstallCopilotRemovesUserCopyUnderManagedAndKeepsUserModeSeparate(t
 	if !st.Managed || !st.Installed {
 		t.Fatalf("InstallCopilot under managed = %+v, want Managed=true Installed=true", st)
 	}
+	if _, err := os.Stat(userHooksPath); err != nil {
+		t.Fatalf("beacon-copilot.json was removed without vscode beacon.json covering VS Code: %v", err)
+	}
+
+	// Once VS Code ~/.copilot/hooks/beacon.json writes to systemLog, InstallCopilot removes the
+	// redundant beacon-copilot.json copy.
+	if _, err := InstallVSCode(VSCodeOptions{Level: LevelUser, LogPath: systemLog, UserMode: true}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = InstallCopilot(CopilotOptions{Level: LevelUser, LogPath: systemLog, UserMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Managed || !st.Installed {
+		t.Fatalf("InstallCopilot under managed+vscode = %+v, want Managed=true Installed=true", st)
+	}
 	if _, err := os.Stat(userHooksPath); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("redundant user copy was not removed: %v", err)
+		t.Fatalf("redundant user copy was not removed once vscode beacon.json covered the log: %v", err)
+	}
+	if CopilotUserHookInstalled() {
+		t.Fatal("CopilotUserHookInstalled() = true after user copy removed; managed policy must not count as a user install")
 	}
 
 	// A user-mode endpoint feeding its own log still installs and keeps its own user hooks.

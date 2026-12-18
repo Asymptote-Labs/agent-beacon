@@ -23,10 +23,15 @@ func TestSystemInstallCopilotHooksWritesManagedPolicyAndRemovesUserCopies(t *tes
 	})
 	codexHooksPrivileged = func() bool { return true }
 
-	// Seed a local user account that still has a user-level ~/.copilot/hooks/beacon-copilot.json
-	// pointing at the same system log.
+	// Seed two local accounts with user-level ~/.copilot/hooks/beacon-copilot.json pointing at the
+	// same system log: alice ALSO has ~/.copilot/hooks/beacon.json (VS Code target), bob does not.
+	// Only alice's redundant beacon-copilot.json should be removed; bob's is kept for VS Code Chat.
 	aliceHome := filepath.Join(dir, "home", "alice")
+	bobHome := filepath.Join(dir, "home", "bob")
 	systemLog := filepath.Join(dir, "var", "log", "runtime.jsonl")
+
+	t.Setenv("HOME", aliceHome)
+	t.Setenv("USERPROFILE", aliceHome)
 	t.Setenv("COPILOT_HOME", filepath.Join(aliceHome, ".copilot"))
 	if _, err := endpointhooks.InstallCopilot(endpointhooks.CopilotOptions{
 		Level:    endpointhooks.LevelUser,
@@ -35,9 +40,30 @@ func TestSystemInstallCopilotHooksWritesManagedPolicyAndRemovesUserCopies(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := endpointhooks.InstallVSCode(endpointhooks.VSCodeOptions{
+		Level:    endpointhooks.LevelUser,
+		LogPath:  systemLog,
+		UserMode: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	localAccountNames = func() ([]string, error) { return []string{"alice"}, nil }
+	t.Setenv("HOME", bobHome)
+	t.Setenv("USERPROFILE", bobHome)
+	t.Setenv("COPILOT_HOME", filepath.Join(bobHome, ".copilot"))
+	if _, err := endpointhooks.InstallCopilot(endpointhooks.CopilotOptions{
+		Level:    endpointhooks.LevelUser,
+		LogPath:  systemLog,
+		UserMode: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	localAccountNames = func() ([]string, error) { return []string{"alice", "bob"}, nil }
 	lookupConsoleUser = func(name string) (consoleUserInfo, bool, error) {
+		if name == "bob" {
+			return consoleUserInfo{Username: name, HomeDir: bobHome}, true, nil
+		}
 		return consoleUserInfo{Username: name, HomeDir: aliceHome}, true, nil
 	}
 	var removedFor []string
@@ -55,8 +81,8 @@ func TestSystemInstallCopilotHooksWritesManagedPolicyAndRemovesUserCopies(t *tes
 	if st := endpointhooks.CopilotManagedHookStatus(); !st.Installed || st.HooksPath != managedPath {
 		t.Fatalf("CopilotManagedHookStatus = %+v, want installed at %q", st, managedPath)
 	}
-	if len(removedFor) != 1 || !strings.Contains(removedFor[0], "--harness copilot") {
-		t.Fatalf("removedFor = %v, want uninstall for alice", removedFor)
+	if len(removedFor) != 1 || !strings.HasPrefix(removedFor[0], "alice:") || !strings.Contains(removedFor[0], "--harness copilot") {
+		t.Fatalf("removedFor = %v, want uninstall only for alice (not bob without beacon.json)", removedFor)
 	}
 	if _, err := os.Stat(managedPath); err != nil {
 		t.Fatalf("managed policy drop-in missing: %v", err)
@@ -68,5 +94,58 @@ func TestSystemInstallCopilotHooksWritesManagedPolicyAndRemovesUserCopies(t *tes
 	}
 	if st := endpointhooks.CopilotManagedHookStatus(); st.Installed {
 		t.Fatalf("managed policy hooks still installed after uninstall: %+v", st)
+	}
+}
+
+func TestManagedCopilotRespectsUserHooksList(t *testing.T) {
+	dir := t.TempDir()
+	managedPath := filepath.Join(dir, "policy.d", "beacon-copilot.json")
+	binaryPath := filepath.Join(dir, "system", "hooks", "beacon-hooks")
+	t.Cleanup(endpointhooks.ReplaceCopilotManagedForTests(managedPath, binaryPath))
+
+	oldPriv, oldCfg, oldUserMode, oldHome := codexHooksPrivileged, installedEndpointConfig, endpointOpts.userMode, privilegedRunInPersonsHome
+	t.Cleanup(func() {
+		codexHooksPrivileged, installedEndpointConfig, endpointOpts.userMode, privilegedRunInPersonsHome = oldPriv, oldCfg, oldUserMode, oldHome
+	})
+	codexHooksPrivileged = func() bool { return true }
+	endpointOpts.userMode = false
+	privilegedRunInPersonsHome = func() bool { return false }
+
+	// Explicit user_hooks list omitting copilot must NOT include copilot in automatic targets.
+	installedEndpointConfig = func() endpointconfig.Config {
+		return endpointconfig.Config{UserMode: false, UserHooks: "claude,codex"}
+	}
+	targets := endpointInstallHookTargets(endpointTargetSelection{Automatic: true})
+	for _, target := range targets {
+		if target == "copilot" {
+			t.Fatalf("endpointInstallHookTargets = %v, must not include copilot when user_hooks=claude,codex", targets)
+		}
+	}
+
+	// An existing managed drop-in is removed on repair when user_hooks no longer includes copilot.
+	if _, err := endpointhooks.InstallCopilotManaged(filepath.Join(dir, "runtime.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	var report, out bytes.Buffer
+	installEndpointHooks(&report, &out, endpointTargetSelection{Automatic: true})
+	if st := endpointhooks.CopilotManagedHookStatus(); st.Installed {
+		t.Fatalf("managed Copilot hooks stayed installed after user_hooks dropped copilot: %+v", st)
+	}
+
+	// Listing copilot explicitly (or auto/all) includes copilot.
+	for _, sel := range []string{"auto", "all", "claude,copilot"} {
+		installedEndpointConfig = func() endpointconfig.Config {
+			return endpointconfig.Config{UserMode: false, UserHooks: sel}
+		}
+		got := endpointInstallHookTargets(endpointTargetSelection{Automatic: true})
+		found := false
+		for _, target := range got {
+			if target == "copilot" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("user_hooks=%q: targets = %v, want copilot included", sel, got)
+		}
 	}
 }
