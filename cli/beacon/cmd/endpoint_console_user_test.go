@@ -147,6 +147,17 @@ func TestWindowsActiveConsoleUsersNeverHalfIdentified(t *testing.T) {
 		}
 		seen[strings.ToLower(info.Username)] = true
 	}
+	// A GitHub-hosted runner signs its own account in at the console, and runs the tests elevated
+	// but not as LocalSystem, so its session is resolved by name: the account must be found.
+	if privileged && os.Getenv("GITHUB_ACTIONS") == "true" {
+		me, ok, err := currentWindowsUser()
+		if err != nil || !ok {
+			t.Fatalf("currentWindowsUser = %#v, %v, %v", me, ok, err)
+		}
+		if !seen[strings.ToLower(me.Username)] {
+			t.Fatalf("an elevated run on a runner signed in at the console resolved %#v, want it to include %s", users, me.Username)
+		}
+	}
 	first, ok, err := windowsActiveConsoleUser()
 	if err != nil {
 		t.Fatalf("windowsActiveConsoleUser: %v", err)

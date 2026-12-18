@@ -20,3 +20,5 @@ func windowsRunsAsSignedInPerson() bool {
 func windowsSetsUpOthers() (bool, error) {
 	return false, nil
 }
+
+func currentWindowsUser() (consoleUserInfo, bool, error) { return consoleUserInfo{}, false, nil }

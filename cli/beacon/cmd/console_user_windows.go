@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	osuser "os/user"
 	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // windowsActiveConsoleUsers resolves the people whose runtime configuration a system install
@@ -207,19 +207,46 @@ func windowsSessionUserByName(id uint32) (consoleUserInfo, bool, error) {
 		return consoleUserInfo{}, false, nil
 	}
 	account := qualifiedAccountName(wtsSessionString(id, wtsDomainName), name)
-	u, err := osuser.Lookup(account)
+	// The account's SID, then its profile. Not os/user.Lookup: it also reads the account's primary
+	// group with NetUserGetInfo, which fails for accounts that are not local, such as Microsoft Entra
+	// ID accounts, and would leave those people set up by nobody.
+	sid, _, _, err := windows.LookupSID("", account)
 	if err != nil {
 		return consoleUserInfo{}, false, fmt.Errorf("resolve %s, signed in to session %d: %w", account, id, err)
 	}
-	// The profile directory comes from the account's ProfileList entry; a profile that is not there
-	// would have its runtimes configured in a directory nobody uses.
-	if u.HomeDir == "" {
+	// The name as Windows renders it for the SID, as a session read through its token is named, so
+	// one person is never listed twice under two spellings.
+	if acct, domain, _, err := sid.LookupAccount(""); err == nil && acct != "" {
+		account = qualifiedAccountName(domain, acct)
+	}
+	// A profile that is not there would have its runtimes configured in a directory nobody uses.
+	home := profileImagePath(sid.String())
+	if home == "" {
 		return consoleUserInfo{}, false, nil
 	}
-	if info, err := os.Stat(u.HomeDir); err != nil || !info.IsDir() {
+	if info, err := os.Stat(home); err != nil || !info.IsDir() {
 		return consoleUserInfo{}, false, nil
 	}
-	return consoleUserInfo{Username: u.Username, HomeDir: u.HomeDir}, true, nil
+	return consoleUserInfo{Username: account, HomeDir: home}, true, nil
+}
+
+// profileImagePath is the profile directory Windows records for an account SID, or "" when it has
+// none.
+func profileImagePath(sid string) string {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`+sid, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer key.Close()
+	value, _, err := key.GetStringValue("ProfileImagePath")
+	if err != nil {
+		return ""
+	}
+	path, err := registry.ExpandString(value)
+	if err != nil {
+		return ""
+	}
+	return path
 }
 
 // WTS_INFO_CLASS values for WTSQuerySessionInformationW.
