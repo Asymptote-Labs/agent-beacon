@@ -127,31 +127,25 @@ func TestUserInstallCopilotRemovesUserCopyUnderManagedAndKeepsUserModeSeparate(t
 	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("COPILOT_HOME", copilotHome)
 
-	// Install a user-level copy pointing at the system log first (without vscode beacon.json).
+	// Install managed policy hooks for systemLog first (brand-new account has no beacon-copilot.json
+	// and no vscode beacon.json yet).
 	userHooksPath := filepath.Join(copilotHome, "hooks", "beacon-copilot.json")
-	if _, err := InstallCopilot(CopilotOptions{Level: LevelUser, LogPath: systemLog, UserMode: true}); err != nil {
-		t.Fatal(err)
-	}
-	if !CopilotUserHooksWriteTo(userHooksPath, systemLog) {
-		t.Fatal("CopilotUserHooksWriteTo = false for installed user hooks")
-	}
-
-	// Now install managed policy hooks for systemLog.
 	if _, err := InstallCopilotManaged(systemLog); err != nil {
 		t.Fatal(err)
 	}
 
-	// Without a VS Code ~/.copilot/hooks/beacon.json writing to systemLog, InstallCopilot reports
-	// managed status but keeps beacon-copilot.json so VS Code Copilot Chat keeps recording.
+	// Without a VS Code ~/.copilot/hooks/beacon.json writing to systemLog, InstallCopilot still
+	// creates/refreshes beacon-copilot.json so VS Code Copilot Chat keeps recording (while
+	// beacon-hooks dedupes Copilot CLI runs at runtime).
 	st, err := InstallCopilot(CopilotOptions{Level: LevelUser, LogPath: systemLog, UserMode: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.Managed || !st.Installed {
-		t.Fatalf("InstallCopilot under managed = %+v, want Managed=true Installed=true", st)
+	if !st.Installed {
+		t.Fatalf("InstallCopilot under managed without vscode = %+v, want Installed=true", st)
 	}
-	if _, err := os.Stat(userHooksPath); err != nil {
-		t.Fatalf("beacon-copilot.json was removed without vscode beacon.json covering VS Code: %v", err)
+	if !CopilotUserHooksWriteTo(userHooksPath, systemLog) {
+		t.Fatal("InstallCopilot did not create beacon-copilot.json when vscode beacon.json is absent")
 	}
 
 	// Once VS Code ~/.copilot/hooks/beacon.json writes to systemLog, InstallCopilot removes the

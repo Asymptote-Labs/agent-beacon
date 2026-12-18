@@ -54,7 +54,14 @@ var copilotRuntime = hookRuntime{
 
 func InstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
 	if managed, ok := managedCopilotHooksCover(opts); ok {
-		return removeUserCopilotHooksUnderManaged(opts, managed)
+		// Only remove ~/.copilot/hooks/beacon-copilot.json when ~/.copilot/hooks/beacon.json
+		// (VS Code target) already covers the same log. VS Code Copilot Chat also reads
+		// beacon-copilot.json and does not load Copilot CLI's policy.d drop-in; falling through to
+		// installRuntimeHooks keeps creating/refreshing beacon-copilot.json for VS Code while
+		// beacon-hooks suppresses the duplicate under Copilot CLI (duplicateOfManagedCopilotHook).
+		if vscodePath, err := vscodeHooksPath(opts.Level); err == nil && VSCodeUserHooksWriteTo(vscodePath, managed.LogPath) {
+			return removeUserCopilotHooksUnderManaged(opts, managed)
+		}
 	}
 	status, err := installRuntimeHooks(copilotRuntime, RuntimeOptions(opts))
 	if err != nil {
@@ -69,14 +76,6 @@ func removeUserCopilotHooksUnderManaged(opts CopilotOptions, managed CopilotStat
 		return CopilotStatus{}, err
 	}
 	managed.Message = fmt.Sprintf("GitHub Copilot CLI runs Beacon's hooks from the machine's managed %s, for every account", managed.HooksPath)
-	// Only remove the person's ~/.copilot/hooks/beacon-copilot.json when their VS Code hook file
-	// (~/.copilot/hooks/beacon.json) already records to the same log. VS Code Copilot Chat also
-	// loads beacon-copilot.json and does not read Copilot CLI's policy.d; keeping it preserves VS
-	// Code recording while beacon-hooks deduplicates Copilot CLI runs at runtime.
-	vscodePath, vscodeErr := vscodeHooksPath(opts.Level)
-	if vscodeErr != nil || !VSCodeUserHooksWriteTo(vscodePath, managed.LogPath) {
-		return managed, nil
-	}
 	removed, err := removeCopilotEndpointHooks(userPath)
 	if err != nil {
 		return CopilotStatus{}, fmt.Errorf("remove Beacon's Copilot CLI hooks from %s, which %s already runs: %w", userPath, managed.HooksPath, err)
