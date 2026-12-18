@@ -57,4 +57,13 @@
     <field name="event.action">tool.failed</field>
     <description>AI agent runtime tool failure</description>
   </rule>
+
+  <!-- A command that ran and exited non-zero remains command.executed, and error.type lets this
+       child raise the failed call at level 9. Custom command children must name both 100520 and
+       100561 in if_sid because this rule can match failed lines before later local rules. -->
+  <rule id="100561" level="9">
+    <if_sid>100520</if_sid>
+    <field name="error.type">\.+</field>
+    <description>AI agent runtime command failure</description>
+  </rule>
 </group>

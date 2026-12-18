@@ -123,14 +123,13 @@ func TestClaudeBashPostToolJoinsStreams(t *testing.T) {
 	}
 }
 
-// A failed command reaches the hook with its exit status and interleaved output in `error`. It is
-// a tool failure, as every failed call is, and its command block keeps the exit code Claude
-// reported and the output.
+// A failed command reaches the hook with its exit status and interleaved output in `error`. The
+// exit status proves the shell ran, so the event stays command.executed and is marked failed.
 func TestClaudeBashFailureRecordsExitCodeAndOutput(t *testing.T) {
 	_, event := runPostToolOnce(t, "claude", claudeBashFailurePayload("Exit code 1\nError: Cannot find module 'express'"))
 
-	if event.Event.Action != "tool.failed" || event.Severity != "high" {
-		t.Fatalf("event = %s/%s, want high-severity tool.failed", event.Event.Action, event.Severity)
+	if event.Event.Action != "command.executed" || event.Severity != "high" {
+		t.Fatalf("event = %s/%s, want high-severity command.executed", event.Event.Action, event.Severity)
 	}
 	if event.Command == nil || event.Command.Command != "npm test" || event.Command.Output != "Error: Cannot find module 'express'" {
 		t.Fatalf("command = %+v, want the command and its output without the exit line", event.Command)
@@ -138,8 +137,47 @@ func TestClaudeBashFailureRecordsExitCodeAndOutput(t *testing.T) {
 	if event.Command.ExitCode == nil || *event.Command.ExitCode != 1 {
 		t.Fatalf("command.exit_code = %v, want 1 from Claude's exit line", event.Command.ExitCode)
 	}
+	if event.Error == nil || event.Error.Type != "tool_error" {
+		t.Fatalf("error = %+v, want tool_error", event.Error)
+	}
 	if event.Content == nil || !event.Content.Included || event.Content.Bytes != len("Error: Cannot find module 'express'") {
 		t.Fatalf("content = %+v, want a marker describing the retained output", event.Content)
+	}
+}
+
+func TestClaudePowerShellFailureRecordsExitCodeAndOutput(t *testing.T) {
+	payload := claudeBashFailurePayload("Exit code 7\nPowerShell failure")
+	payload["tool_name"] = "PowerShell"
+	payload["tool_input"] = map[string]interface{}{"command": "Write-Error failure"}
+	_, event := runPostToolOnce(t, "claude", payload)
+
+	if event.Event.Action != "command.executed" || event.Severity != "high" || event.Command == nil ||
+		event.Command.ExitCode == nil || *event.Command.ExitCode != 7 || event.Command.Output != "PowerShell failure" {
+		t.Fatalf("event = %s/%s command %+v, want high PowerShell command.executed exit 7", event.Event.Action, event.Severity, event.Command)
+	}
+}
+
+func TestClaudeAllowDecisionIsNotAFailureType(t *testing.T) {
+	payload := claudeBashFailurePayload("Exit code 1\nfailed")
+	payload["permissionDecision"] = "approve"
+	_, event := runPostToolOnce(t, "claude", payload)
+	if event.Event.Action != "command.executed" || event.Error == nil || event.Error.Type != "tool_error" {
+		t.Fatalf("event = %s error %+v, want executed failure with tool_error", event.Event.Action, event.Error)
+	}
+}
+
+func TestClaudeBashExitMarkerMakesFailureWordsCommandOutput(t *testing.T) {
+	for _, output := range []string{
+		"cat: /etc/shadow: Permission denied",
+		"Aborted (core dumped)",
+		"UnhandledPromiseRejection: rejected promise",
+	} {
+		t.Run(output, func(t *testing.T) {
+			_, event := runPostToolOnce(t, "claude", claudeBashFailurePayload("Exit code 1\n"+output))
+			if event.Event.Action != "command.executed" || event.Command == nil || event.Command.ExitCode == nil || *event.Command.ExitCode != 1 {
+				t.Fatalf("event = %s command %+v, want command.executed with exit 1", event.Event.Action, event.Command)
+			}
+		})
 	}
 }
 
@@ -152,6 +190,26 @@ func TestClaudeBashFailureWithoutExitLineStaysAToolFailure(t *testing.T) {
 	}
 	if event.Command != nil && (event.Command.Output != "" || event.Command.ExitCode != nil) {
 		t.Fatalf("command = %+v, want no output or exit code for a shell that never started", event.Command)
+	}
+}
+
+func TestClaudeBashRejectedOrZeroExitFailureIsNotExecuted(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		errorText   string
+		failureType string
+	}{
+		{"rejected payload with stray exit", "Exit code 1\nnot run", "rejected"},
+		{"is_error despite exit zero", "Exit code 0\npost-processing failed", "tool_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := claudeBashFailurePayload(tc.errorText)
+			payload["failure_type"] = tc.failureType
+			_, event := runPostToolOnce(t, "claude", payload)
+			if event.Event.Action != "tool.failed" || event.Command == nil || event.Command.ExitCode != nil {
+				t.Fatalf("event = %s command %+v, want tool.failed with no exit code", event.Event.Action, event.Command)
+			}
+		})
 	}
 }
 
@@ -198,18 +256,19 @@ func TestClaudeBashOutputSurvivesAnEarlierCollectorReport(t *testing.T) {
 	}
 }
 
-// The transcript copy of a failed command is tool.failed with the same call id and output, as the
+// The transcript copy of a failed command is command.executed with the same call id and output, as the
 // session sync classifies it. It is the hook's report again under the same event.id, so a reader
 // listing the log skips it and the output is not shown a second time.
 func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {
 	logPath, _ := runClaudePostTool(t, claudeBashFailurePayload("Exit code 1\nError: Cannot find module 'express'"))
 	poll := claudeCommandLine(t, map[string]interface{}{
-		"event":      map[string]interface{}{"action": "tool.failed", "category": "tool"},
+		"event":      map[string]interface{}{"action": "command.executed", "category": "command"},
 		"severity":   "high",
 		"harness":    map[string]interface{}{"name": "claude_code", "collection_method": "poll"},
 		"session":    map[string]interface{}{"id": "s-743", "working_directory": "/repo"},
 		"repository": "/repo",
-		"command":    map[string]interface{}{"command": "npm test", "output": "Exit code 1\nError: Cannot find module 'express'"},
+		"command":    map[string]interface{}{"command": "npm test", "output": "Error: Cannot find module 'express'", "exit_code": 1},
+		"error":      map[string]interface{}{"type": "tool_error"},
 	})
 	data, err := os.ReadFile(logPath)
 	if err != nil {
