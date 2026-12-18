@@ -540,20 +540,11 @@ func (s *Server) reviewFinding(id, status string, helpful *bool, note string) (f
 		if view.ID != id {
 			continue
 		}
-		review, _ := s.store.findingReview(id)
-		if status != "" {
-			review.Status = status
-		}
-		if helpful != nil {
-			review.Helpful = helpful
-		}
-		if note != "" {
-			review.Note = clip(note, 2000)
-		}
-		review.UpdatedAt = s.now()
-		if err := s.store.setFindingReview(id, review); err != nil {
+		edit := FindingReview{Status: status, Helpful: helpful, Note: note, UpdatedAt: s.now()}
+		if err := s.store.updateFindingReviews([]string{id}, edit); err != nil {
 			return findingView{}, err
 		}
+		review, _ := s.store.findingReview(id)
 		view.Helpful, view.Note = review.Helpful, review.Note
 		if review.Status != "" {
 			view.Status = review.Status

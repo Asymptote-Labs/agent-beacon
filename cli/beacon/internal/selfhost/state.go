@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -663,11 +664,35 @@ func (st *store) findingReview(id string) (FindingReview, bool) {
 	return *review, true
 }
 
-func (st *store) setFindingReview(id string, review FindingReview) error {
+// updateFindingReviews merges a review into the latest state for every selected
+// finding in one atomic write. A status-only change preserves notes and feedback.
+func (st *store) updateFindingReviews(ids []string, edit FindingReview) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.data.FindingReviews[id] = &review
-	return st.saveLocked()
+	previous, dirty := st.data.FindingReviews, st.dirty
+	st.data.FindingReviews = maps.Clone(previous)
+	for _, id := range ids {
+		var review FindingReview
+		if existing := previous[id]; existing != nil {
+			review = *existing
+		}
+		if edit.Status != "" {
+			review.Status = edit.Status
+		}
+		if edit.Helpful != nil {
+			review.Helpful = edit.Helpful
+		}
+		if edit.Note != "" {
+			review.Note = clip(edit.Note, 2000)
+		}
+		review.UpdatedAt = edit.UpdatedAt
+		st.data.FindingReviews[id] = &review
+	}
+	if err := st.saveLocked(); err != nil {
+		st.data.FindingReviews, st.dirty = previous, dirty
+		return err
+	}
+	return nil
 }
 
 // --- helpers

@@ -942,6 +942,13 @@ func putMemory(db recordDB, m asymptoteobserve.LearningMemoryV1) error {
 	return err
 }
 
+// ListMemoryVersions pages through the review history, including retired and
+// superseded versions. Retrieval and agent tools must continue to use ListMemories.
+func (s *Store) ListMemoryVersions(page, limit int) ([]asymptoteobserve.LearningMemoryV1, error) {
+	return listJSON[asymptoteobserve.LearningMemoryV1](s, Query{Page: page, Limit: limit},
+		`SELECT memory_json FROM memories`, nil, nil, nil)
+}
+
 func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, error) {
 	if err := checkFilter("kind", query.Kind, MemoryKinds); err != nil {
 		return nil, err

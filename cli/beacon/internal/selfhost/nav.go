@@ -1,7 +1,6 @@
 package selfhost
 
 import (
-	"bytes"
 	"html"
 	"regexp"
 	"strings"
@@ -43,8 +42,8 @@ var navigation = []navGroup{
 // dashboardPages says which entry a page of the local dashboard belongs under.
 var dashboardPages = map[string]string{
 	"/": "sessions", "/index.html": "sessions", "/session.html": "sessions",
-	"/findings.html": "findings", "/memory.html": "memory",
-	"/tokens.html": "tokens", "/overview.html": "overview",
+	"/findings.html": "findings",
+	"/tokens.html":   "tokens", "/overview.html": "overview",
 	"/detections.html": "detections",
 }
 
@@ -107,9 +106,6 @@ func withServerNav(page []byte, path, csrf string) []byte {
 		replaced = true
 		return []byte(nav)
 	})
-	if path == "/memory.html" {
-		page = bytes.Replace(page, []byte("<!-- memory views -->"), []byte(`<nav class="view-links" aria-label="Memory views"><a href="/dashboard/memory">Awaiting review</a><a href="/dashboard/memory?view=approved">Approved</a><a href="/memory.html" aria-current="page">History</a></nav>`), 1)
-	}
 	link := []byte(`<link rel="stylesheet" href="/_server/server.css">` + "\n  </head>")
 	if i := strings.Index(string(page), string(dashboardHeadEnd)); i >= 0 {
 		page = append(page[:i:i], append(link, page[i+len(dashboardHeadEnd):]...)...)

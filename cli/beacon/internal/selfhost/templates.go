@@ -12,7 +12,7 @@ const serverCSS = `
 .srv-card dt { color: var(--muted); }
 .srv-card dd { margin: 0; overflow-wrap: anywhere; }
 .srv-badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 0.05rem 0.55rem; font-size: 0.78rem; background: var(--panel-soft); }
-.srv-badge.critical, .srv-badge.high, .srv-badge.revoked { color: var(--danger); border-color: var(--danger); }
+.srv-badge.revoked { color: var(--danger); border-color: var(--danger); }
 .srv-badge.medium { color: var(--warn); border-color: var(--warn); }
 .srv-badge.ok, .srv-badge.resolved { color: var(--ok); border-color: var(--ok); }
 .srv-inline { display: inline-flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; margin: 0; }
@@ -300,53 +300,81 @@ beacon share --cwd . --json</code>
 </section>
 {{template "bottom" .}}{{end}}
 
+{{define "reviewPager"}}
+{{if gt .Pages 1}}<nav class="review-pager" aria-label="Results pages">
+{{if .Previous}}<a href="{{.First}}" aria-label="First page">First</a><a href="{{.Previous}}" rel="prev">Previous</a>{{end}}
+<span>Page {{.Page}} of {{.Pages}}</span>
+{{if .Next}}<a href="{{.Next}}" rel="next">Next</a><a href="{{.Last}}" aria-label="Last page">Last</a>{{end}}
+</nav>{{end}}
+{{end}}
+
 {{define "findings"}}{{template "top" .}}
 <section class="dashboard-hero"><div>
 <h2>Findings</h2>
 <p class="muted">{{.Data.Open}} open · {{.Data.Total}} total · {{.Data.Scan.Scanned}} events scanned</p>
 </div></section>
-<section class="panel">
-<form method="get" action="/dashboard/findings" class="srv-form finding-filters">
-<label>Severity <select name="severity">
-<option value="">All</option>{{range $s := .Data.Severities}}<option value="{{$s}}"{{if eq $s $.Data.Severity}} selected{{end}}>{{$s}}</option>{{end}}
+<section class="panel review-panel">
+<form method="get" action="/dashboard/findings" class="review-filters">
+<label class="review-search"><span>Search findings</span><input type="search" name="q" placeholder="Search rule, agent, device or note" value="{{.Data.Search}}"></label>
+<label><span>Severity</span><select name="severity">
+<option value="">All severities</option>{{range $s := .Data.Severities}}<option value="{{$s}}"{{if eq $s $.Data.Severity}} selected{{end}}>{{$s}}</option>{{end}}
 </select></label>
-<label>Status <select name="status">
-<option value="">All</option>{{range $s := .Data.Statuses}}<option value="{{$s}}"{{if eq $s $.Data.Status}} selected{{end}}>{{$s}}</option>{{end}}
+<label><span>Status</span><select name="status">
+<option value="">All statuses</option>{{range $s := .Data.Statuses}}<option value="{{$s}}"{{if eq $s $.Data.Status}} selected{{end}}>{{$s}}</option>{{end}}
 </select></label>
-<button type="submit">Filter</button>
-{{if or .Data.Severity .Data.Status}}<a href="/dashboard/findings">Clear filters</a>{{end}}
-<span class="muted">Showing {{len .Data.Findings}} of {{.Data.Matched}} matches</span>
+<label><span>Sort by</span><select name="sort">
+<option value="">By priority</option><option value="severity"{{if eq .Data.Sort "severity"}} selected{{end}}>Highest severity</option>
+<option value="newest"{{if eq .Data.Sort "newest"}} selected{{end}}>Newest first</option><option value="oldest"{{if eq .Data.Sort "oldest"}} selected{{end}}>Oldest first</option>
+</select></label>
+<button type="submit">Apply</button>
 </form>
-{{if .Data.Scan.Invalid}}<p class="srv-flash error">Rule files that do not load were left out: {{join .Data.Scan.Invalid ", "}}</p>{{end}}
+{{if .Data.Scan.Invalid}}<p class="srv-flash error">Rule files that could not load were left out. {{join .Data.Scan.Invalid ", "}}</p>{{end}}
+<div class="review-toolbar">
+{{if .Data.Findings}}<label id="select-page" hidden><input type="checkbox" id="select-findings"> Select page</label>
+<form id="bulk-review" method="post" action="{{.Data.Pager.Current}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="bulk">
+<span id="selected-count" role="status"></span>
+<select required name="status" aria-label="Change selected status">
+<option value="">Set status…</option><option value="resolved">Resolve</option><option value="dismissed">Dismiss</option><option value="open">Reopen</option>
+</select>
+<button class="srv-primary" type="submit">Update selected</button>
+</form>{{end}}
+{{if or .Data.Severity .Data.Status .Data.Sort .Data.Search}}<a href="/dashboard/findings">Clear filters</a>{{end}}
+{{with .Data.Pager}}<span class="review-count">{{if .Total}}{{.Start}}–{{.End}} of {{.Total}}{{else}}0 results{{end}}</span>{{end}}
+</div>
 {{if .Data.Findings}}<ul class="srv-list review-list">
-{{range .Data.Findings}}<li>
+{{range $finding := .Data.Findings}}<li class="finding-row">
+<input type="checkbox" name="id" value="{{.ID}}" form="bulk-review" aria-label="Select {{.Title}}">
 <details class="review-item">
 <summary>
-<span class="srv-badge {{.Severity}}">{{.Severity}}</span>
-<span class="review-info"><strong>{{.Title}}</strong><span class="muted">{{.Harness}}{{if .Device}} · {{.Device}}{{end}} · {{day .At}}</span></span>
-<span class="srv-badge {{.Status}}">{{.Status}}</span>
+<span class="srv-badge finding-severity {{.Severity}}">{{.Severity}}</span>
+<span class="review-info"><strong>{{.Title}}</strong><span class="muted">{{if .Harness}}{{.Harness}} · {{end}}{{if .Device}}{{.Device}} · {{end}}{{day .At}}</span></span>
+<span class="finding-status {{.Status}}">{{.Status}}</span>
 </summary>
 <div class="review-body">
 <p>{{.Reason}}</p>
 {{if .SessionID}}<a href="/session.html?id={{.SessionID}}">Open session</a>{{end}}
 <details class="srv-evidence"><summary>Evidence ({{.Events}} event{{if ne .Events 1}}s{{end}})</summary>
 <p class="muted">Rule <code>{{.RuleID}}</code> · finding <code>{{.ID}}</code></p>
+{{if gt .Events (len .Evidence)}}<p>Showing the first {{len .Evidence}} events.</p>{{end}}
 {{range .Evidence}}<code class="srv-code">{{day .Timestamp}}  {{.Action}}{{if .Tool}}  {{.Tool}}{{end}}{{if .File}}  {{.File}}{{end}}{{if .Command}}
 {{.Command}}{{end}}</code>{{end}}
 </details>
-{{if .Note}}<p class="muted">Note: {{.Note}}</p>{{end}}
-<form method="post" action="/dashboard/findings?severity={{$.Data.Severity}}&amp;status={{$.Data.Status}}" class="srv-inline">
+{{if .Note}}<p class="muted">Note · {{.Note}}</p>{{end}}
+<form method="post" action="{{$.Data.Pager.Current}}" class="review-edit">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
-<label class="srv-inline">Mark as <select name="status"><option value="">(keep)</option><option value="open">open</option><option value="resolved">resolved</option><option value="dismissed">dismissed</option></select></label>
-<label class="srv-inline">Helpful <select name="helpful"><option value="">(keep)</option><option value="yes">yes</option><option value="no">no</option></select></label>
-<input type="text" name="note" maxlength="2000" placeholder="Note" aria-label="Review note">
+<label>Status<select name="status"><option value="">{{.Status}}</option>{{range $s := $.Data.Statuses}}{{if ne $s $finding.Status}}<option value="{{$s}}">{{$s}}</option>{{end}}{{end}}</select></label>
+<label>Helpful<select name="helpful"><option value="">{{.Rating}}</option>{{if ne .Rating "Yes"}}<option value="yes">Yes</option>{{end}}{{if ne .Rating "No"}}<option value="no">No</option>{{end}}</select></label>
+<label class="review-note">Note<input type="text" name="note" maxlength="2000" placeholder="Add or replace a note" aria-label="Review note"></label>
 <button type="submit" class="srv-primary">Save review</button>
 </form>
 </div>
 </details>
 </li>{{end}}
-</ul>{{else}}<p class="srv-empty">No findings match.</p>{{end}}
+</ul>{{else}}<p class="srv-empty">{{if .Data.Total}}No findings match these filters.{{else}}No findings recorded.{{end}}</p>{{end}}
+{{template "reviewPager" .Data.Pager}}
 </section>
+{{if .ScriptNonce}}<script nonce="{{.ScriptNonce}}" src="/review.js"></script>{{end}}
 {{template "bottom" .}}{{end}}
 
 {{define "memory"}}{{template "top" .}}
@@ -354,66 +382,82 @@ beacon share --cwd . --json</code>
 <h2>Memory</h2>
 <p class="muted">Review lessons from your sessions before agents can reuse them.</p>
 </div>
-<form class="srv-generate" method="post" action="/dashboard/memory">
+<form class="srv-generate" method="post" action="{{.Data.ReviewURL}}">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <button class="srv-primary" type="submit" name="action" value="generate">Generate candidates</button>
 </form>
 </section>
-<nav class="view-links" aria-label="Memory views">
-<a href="/dashboard/memory"{{if not .Data.Approved}} aria-current="page"{{end}}>Awaiting review ({{len .Data.Candidates}})</a>
-<a href="/dashboard/memory?view=approved"{{if .Data.Approved}} aria-current="page"{{end}}>Approved ({{len .Data.Memories}})</a>
-<a href="/memory.html">History</a>
+<nav class="view-links memory-views" aria-label="Memory views">
+<a href="{{.Data.ReviewURL}}"{{if not .Data.View}} aria-current="page"{{end}}>Awaiting review ({{.Data.Awaiting}})</a>
+<a href="{{.Data.ApprovedURL}}"{{if eq .Data.View "approved"}} aria-current="page"{{end}}>Approved ({{.Data.Approved}})</a>
+<a href="{{.Data.HistoryURL}}"{{if eq .Data.View "history"}} aria-current="page"{{end}}>History</a>
 </nav>
-<section class="panel">
-{{if not .Data.Approved}}
-{{if .Data.Candidates}}<ul class="srv-list review-list">
-{{range .Data.Candidates}}<li>
+<section class="panel review-panel memory-panel">
+<form method="get" action="/dashboard/memory" class="review-filters">
+{{if .Data.View}}<input type="hidden" name="view" value="{{.Data.View}}">{{end}}
+<label class="review-search"><span>Search memory</span><input type="search" name="q" value="{{.Data.Search}}" placeholder="Search lesson, tag or review reason"></label>
+<label><span>Project</span><select name="project">
+<option value="">All projects</option>
+{{range .Data.Projects}}<option value="{{.}}"{{if eq . $.Data.Project}} selected{{end}}>{{.}}</option>{{end}}
+</select></label>
+<button type="submit">Apply</button>
+{{if or .Data.Search .Data.Project}}<a href="{{.Data.ClearURL}}">Clear filters</a>{{end}}
+</form>
+{{if gt .Data.Pager.Pages 1}}<div class="review-toolbar"><span class="review-count">{{.Data.Pager.Start}}–{{.Data.Pager.End}} of {{.Data.Pager.Total}}</span></div>{{end}}
+{{if .Data.Entries}}<ul class="srv-list review-list">
+{{range .Data.Entries}}<li>
 <details class="review-item">
-<summary><span class="review-info"><strong>{{.Title}}</strong><span class="muted">{{.Project.Path}} · {{day .CreatedAt}}</span></span><span class="srv-badge">{{.Kind}}</span></summary>
+<summary>
+{{if .Action}}<span class="memory-action" data-action="{{.Action}}">{{.Action}}</span>{{end}}
+<span class="review-info"><strong>{{.Title}}</strong>
+<span class="muted">{{.Project}} · {{day .At}}{{if .Evidence}} · {{len .Evidence}} source{{if ne (len .Evidence) 1}}s{{end}}{{end}}</span></span>
+<span class="srv-badge memory-kind">{{kindLabel .Kind}}</span>
+</summary>
 <div class="review-body">
-{{if .Applicability}}<p class="muted">Applies: {{.Applicability}}</p>{{end}}
-{{if .Tags}}<p class="muted">Tags: {{join .Tags ", "}}</p>{{end}}
-{{template "memoryEvidence" .Evidence}}
-<form method="post" action="/dashboard/memory" class="srv-lesson">
+{{if .Reason}}<p class="review-reason">{{.Reason}}</p>{{end}}
+{{if .Applicability}}<p class="muted">{{.Applicability}}</p>{{end}}
+{{if .Tags}}<p class="muted">Tags · {{join .Tags ", "}}</p>{{end}}
+{{if not $.Data.View}}
+<form method="post" action="{{$.Data.Pager.Current}}" class="srv-lesson">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
 <label><span>Lesson · Edit before approving</span>
 <textarea name="body" rows="3" required>{{.Body}}</textarea></label>
+{{template "memoryEvidence" .Evidence}}
 <div class="srv-inline">
 <input type="text" name="reason" maxlength="500" placeholder="Reason (optional)" aria-label="Reason for review">
 <button class="srv-primary" type="submit" name="action" value="approve">Approve</button>
 <button class="srv-danger" type="submit" name="action" value="reject" formnovalidate>Reject</button>
 </div>
 </form>
-</div></details>
-</li>{{end}}
-</ul>{{else}}<p class="srv-empty">No candidates awaiting review. Generate candidates from recorded sessions or ask a connected agent to draft a lesson.</p>{{end}}
 {{else}}
-{{if .Data.Memories}}<ul class="srv-list review-list">
-{{range .Data.Memories}}<li>
-<details class="review-item">
-<summary><span class="review-info"><strong>{{.Title}}</strong><span class="muted">{{.Project.Path}}{{if .Tags}} · {{join .Tags ", "}}{{end}}</span></span><span class="srv-badge">{{.Kind}}</span></summary>
-<div class="review-body">
-{{if .Applicability}}<p class="muted">Applies: {{.Applicability}}</p>{{end}}
-<pre class="srv-code">{{.Body}}</pre>
+{{if .Body}}<div class="lesson-text">{{.Body}}</div>{{end}}
 {{template "memoryEvidence" .Evidence}}
-<p class="muted">Memory <code>{{.ID}}</code></p>
-<form method="post" action="/dashboard/memory?view=approved" class="srv-inline">
+{{if eq $.Data.View "approved"}}
+<form method="post" action="{{$.Data.Pager.Current}}" class="srv-inline">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
-<input type="text" name="reason" maxlength="500" placeholder="Reason" aria-label="Reason to retire" required>
+<input type="text" name="reason" maxlength="500" placeholder="Reason for retirement" aria-label="Reason to retire" required>
 <button class="srv-danger" type="submit" name="action" value="retire">Retire</button>
 </form>
+{{end}}
+{{end}}
 </div></details>
 </li>{{end}}
-</ul>{{else}}<p class="srv-empty">No approved lessons yet.</p>{{end}}
-{{end}}
+</ul>{{else}}<p class="srv-empty">
+{{if or .Data.Search .Data.Project}}No matches in this view. Try another search or clear the filters.
+{{else if eq .Data.View "history"}}No memory activity yet. Proposals and review decisions will appear here.
+{{else if .Data.View}}No approved lessons yet.
+{{else}}No candidates awaiting review. Generate candidates from recorded sessions or ask a connected agent to draft a lesson.{{end}}
+</p>{{end}}
+{{template "reviewPager" .Data.Pager}}
 </section>
 {{template "bottom" .}}{{end}}
 
 {{define "memoryEvidence"}}{{if .}}
 <details class="srv-evidence"><summary>Evidence ({{len .}})</summary><ul>
 {{range .}}<li><a href="/dashboard/memory?evidence={{.TraceID}}" target="_blank" rel="noopener">Open session</a>
-{{.Summary}} · <code>{{.TraceID}}</code>
-{{if .EventIDs}}<details><summary>Source events ({{len .EventIDs}})</summary><code>{{join .EventIDs ", "}}</code></details>{{end}}
+{{.Summary}}
+<details><summary>Source details</summary><code>{{.TraceID}}</code>
+{{if .EventIDs}}<p>Source events · <code>{{join .EventIDs ", "}}</code></p>{{end}}</details>
 </li>{{end}}
 </ul></details>
 {{end}}{{end}}

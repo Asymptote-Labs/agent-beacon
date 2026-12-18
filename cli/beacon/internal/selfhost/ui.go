@@ -246,6 +246,11 @@ func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request, session 
 		return
 	}
 	switch r.URL.Path {
+	case "/memory.html":
+		q := r.URL.Query()
+		q.Set("view", "history")
+		http.Redirect(w, r, "/dashboard/memory?"+q.Encode(), http.StatusSeeOther)
+		return
 	case "/api/status":
 		// The local dashboard's status describes the machine it runs on: its harnesses, collector
 		// and service. Here that is the server, not any connected device, so the pages get only
@@ -365,8 +370,9 @@ var pages = template.Must(template.New("pages").Funcs(template.FuncMap{
 		}
 		return false
 	},
-	"navbar": func(active, csrf string) template.HTML { return template.HTML(navHTML(active, csrf)) },
-	"join":   strings.Join,
+	"navbar":    func(active, csrf string) template.HTML { return template.HTML(navHTML(active, csrf)) },
+	"join":      strings.Join,
+	"kindLabel": func(kind string) string { return strings.ReplaceAll(kind, "_", " ") },
 }).Parse(pageTemplates))
 
 // --- approval of a CLI sign-in or a device
@@ -634,52 +640,6 @@ func (s *Server) pageShared(w http.ResponseWriter, r *http.Request, _ *adminSess
 	s.render(w, r, http.StatusOK, "shared", p)
 }
 
-// --- Findings
-
-func (s *Server) pageFindings(w http.ResponseWriter, r *http.Request, _ *adminSession) {
-	p := page{Title: "Findings", Page: "findings"}
-	if r.Method == http.MethodPost {
-		form := r.PostForm
-		var helpful *bool
-		switch form.Get("helpful") {
-		case "yes":
-			value := true
-			helpful = &value
-		case "no":
-			value := false
-			helpful = &value
-		}
-		if _, err := s.reviewFinding(form.Get("id"), form.Get("status"), helpful, form.Get("note")); err != nil {
-			p.Error = "That finding could not be updated."
-		} else {
-			p.Notice = "Finding updated."
-		}
-	}
-	query := r.URL.Query()
-	f := findingFilter{severity: query.Get("severity"), status: query.Get("status")}
-	all, notes, err := s.scanFindings()
-	if err != nil {
-		p.Error = "The scan could not run: " + err.Error()
-	}
-	rows := []findingView{}
-	open, matched := 0, 0
-	for _, view := range all {
-		if view.Status == statusOpen {
-			open++
-		}
-		if f.keep(view) {
-			matched++
-			if len(rows) < 300 {
-				view.Harness = firstNonEmpty(asymptoteobserve.HarnessDisplayName(view.Harness), view.Harness)
-				rows = append(rows, view)
-			}
-		}
-	}
-	p.Data = map[string]any{"Findings": rows, "Matched": matched, "Total": len(all), "Open": open, "Scan": notes, "Severity": f.severity, "Status": f.status,
-		"Severities": []string{"critical", "high", "medium", "low", "info"}, "Statuses": []string{statusOpen, statusResolved, statusDismissed}}
-	s.render(w, r, http.StatusOK, "findings", p)
-}
-
 // --- Memory
 
 func (s *Server) pageMemory(w http.ResponseWriter, r *http.Request, _ *adminSession) {
@@ -706,7 +666,7 @@ func (s *Server) pageMemory(w http.ResponseWriter, r *http.Request, _ *adminSess
 			_, _, err = learning.ApproveCandidateWithEdits(s.memory, form.Get("id"), form.Get("reason"), learning.ApprovalEdits{
 				Body: form.Get("body"),
 			})
-			p.Notice = "Candidate approved. It is now memory on every connected machine."
+			p.Notice = "Lesson approved. Connected agents can now use it."
 		case "reject":
 			_, err = learning.RejectCandidate(s.memory, form.Get("id"), form.Get("reason"))
 			p.Notice = "Candidate rejected."
@@ -718,15 +678,12 @@ func (s *Server) pageMemory(w http.ResponseWriter, r *http.Request, _ *adminSess
 			p.Notice, p.Error = "", "That could not be done: "+err.Error()
 		}
 	}
-	candidates, err := s.candidates(args{})
+	data, err := s.memoryReviewPage(r.URL.Query())
 	if err != nil {
-		p.Error = "The memory store could not be read: " + err.Error()
+		s.renderStatus(w, r, http.StatusInternalServerError, "Memory", "The memory store could not be read.")
+		return
 	}
-	memories, err := s.memories(args{})
-	if err != nil {
-		p.Error = "The memory store could not be read: " + err.Error()
-	}
-	p.Data = map[string]any{"Candidates": candidates, "Memories": memories, "Approved": r.URL.Query().Get("view") == "approved"}
+	p.Data = data
 	s.render(w, r, http.StatusOK, "memory", p)
 }
 
