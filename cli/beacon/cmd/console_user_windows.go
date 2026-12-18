@@ -3,37 +3,92 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	osuser "os/user"
+	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// windowsActiveConsoleUser resolves the person whose runtime configuration a system install should
-// reach.
+// windowsActiveConsoleUsers resolves the people whose runtime configuration a system install
+// should reach.
 //
 // This is the gap that made the Linux package install useless: a system endpoint configured the
 // *installing* account's Claude Code and Codex settings, which for a package install is root rather
 // than the person at the keyboard, so the collector was healthy and captured nothing. Windows has no
 // SUDO_USER to answer it with, and the shape of the question is different enough to be worth stating.
 //
-// Elevation on Windows does not change the account. "Run as administrator" gives the same user a
-// token with more privileges, so an admin running `beacon endpoint install --system` from an elevated
-// prompt *is* the console user -- no lookup needed, and no guessing. That covers every interactive
-// install.
+// A privileged run -- LocalSystem (an MSI custom action, the scheduled inventory task, a fleet
+// management agent) or an elevated administrator -- sets up everyone signed in to the machine: the
+// person at the console and everyone in a Remote Desktop session, connected or disconnected. The
+// account running it is not the answer even when elevated: "Run as administrator" with a separate
+// administrator account, and a remote PowerShell session, are not the person who uses the machine,
+// and an administrator elevating in their own session is signed in, so is found anyway.
 //
-// The case that needs real work is an install running as LocalSystem: an MSI custom action, a
-// scheduled task, a fleet management agent. There the current account is not a person at all, and the
-// interactive session has to be found. Splitting on "am I SYSTEM" rather than on "am I elevated" is
-// what makes both paths correct.
-func windowsActiveConsoleUser() (consoleUserInfo, bool, error) {
-	isSystem, err := runningAsLocalSystem()
+// An unprivileged run (the SCCM guide's per-user application, which runs as each person) can only
+// write its own profile, so it answers with the account running it.
+func windowsActiveConsoleUsers() ([]consoleUserInfo, error) {
+	privileged, err := windowsSetsUpOthers()
 	if err != nil {
+		return nil, err
+	}
+	if !privileged {
+		info, ok, err := currentWindowsUser()
+		if err != nil || !ok {
+			return nil, err
+		}
+		return []consoleUserInfo{info}, nil
+	}
+	return windowsSignedInUsers()
+}
+
+// windowsActiveConsoleUser is the first of windowsActiveConsoleUsers: the person at the console
+// when someone is signed in there, otherwise the first person in a Remote Desktop session.
+func windowsActiveConsoleUser() (consoleUserInfo, bool, error) {
+	users, err := windowsActiveConsoleUsers()
+	if len(users) == 0 {
 		return consoleUserInfo{}, false, err
 	}
-	if !isSystem {
-		return currentWindowsUser()
+	return users[0], true, nil
+}
+
+// windowsSetsUpOthers reports whether this process may write other people's profiles: it runs as
+// LocalSystem or with an elevated token.
+func windowsSetsUpOthers() (bool, error) {
+	isSystem, err := runningAsLocalSystem()
+	if err != nil || isSystem {
+		return isSystem, err
 	}
-	return windowsConsoleSessionUser()
+	token, err := windows.OpenCurrentProcessToken()
+	if err != nil {
+		return false, fmt.Errorf("open this process's access token: %w", err)
+	}
+	defer token.Close()
+	return token.IsElevated(), nil
+}
+
+// windowsRunsAsSignedInPerson reports whether the account running this process is one of the
+// people signed in to the machine, so a privileged install may set up its own runtimes as well:
+// an administrator elevating in their own session is, while LocalSystem, a service account, a
+// separate administrator account and a remote PowerShell session's account are not.
+func windowsRunsAsSignedInPerson() bool {
+	if isSystem, err := runningAsLocalSystem(); err != nil || isSystem {
+		return false
+	}
+	current, ok, err := currentWindowsUser()
+	if err != nil || !ok {
+		return false
+	}
+	users, _ := windowsSignedInUsers()
+	for _, info := range users {
+		if strings.EqualFold(info.Username, current.Username) {
+			return true
+		}
+	}
+	return false
 }
 
 // runningAsLocalSystem reports whether this process's own account is LocalSystem.
@@ -69,30 +124,124 @@ func currentWindowsUser() (consoleUserInfo, bool, error) {
 	return describeTokenUser(token)
 }
 
-// windowsConsoleSessionUser finds whoever is logged on at the physical console.
+// windowsSignedInUsers is everyone signed in to the machine, each once, in orderWindowsSessions'
+// order. Like the Linux lookup, a session whose person cannot be resolved is skipped, and an error
+// is returned only when nobody could be.
+func windowsSignedInUsers() ([]consoleUserInfo, error) {
+	console := windows.WTSGetActiveConsoleSessionId()
+	sessions, err := listWindowsSessions()
+	if err != nil {
+		// Without the list, the console session still answers for the person at the keyboard.
+		info, ok, consoleErr := windowsSessionUser(console)
+		if ok {
+			return []consoleUserInfo{info}, nil
+		}
+		return nil, errors.Join(err, consoleErr)
+	}
+	var users []consoleUserInfo
+	var errs []error
+	seen := map[string]bool{}
+	for _, session := range orderWindowsSessions(sessions, console) {
+		info, ok, err := windowsSessionUser(session.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		key := strings.ToLower(info.Username)
+		if !ok || seen[key] {
+			continue
+		}
+		seen[key] = true
+		users = append(users, info)
+	}
+	if len(users) == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return users, nil
+}
+
+// listWindowsSessions lists the sessions on this machine: the console's, each Remote Desktop
+// session, and session 0, where services run.
+func listWindowsSessions() ([]windowsSession, error) {
+	var infos *windows.WTS_SESSION_INFO
+	var count uint32
+	if err := windows.WTSEnumerateSessions(0, 0, 1, &infos, &count); err != nil {
+		return nil, fmt.Errorf("list the signed-in sessions: %w", err)
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(infos)))
+	sessions := make([]windowsSession, 0, count)
+	for _, info := range unsafe.Slice(infos, count) {
+		sessions = append(sessions, windowsSession{ID: info.SessionID, State: info.State})
+	}
+	return sessions, nil
+}
+
+// windowsSessionUser finds whoever is signed in to one session.
 //
-// The analogue of logind on Linux, and used for the same reason: the account running the install is
-// not a person, so the person has to be identified some other way. Reported as absent rather than
-// guessed at whenever that fails, which keeps the Linux rule -- an unresolvable user is reported, not
-// invented, because configuring the wrong profile writes hooks nobody runs and reports success.
-func windowsConsoleSessionUser() (consoleUserInfo, bool, error) {
-	sessionID := windows.WTSGetActiveConsoleSessionId()
-	// 0xFFFFFFFF means no session is attached to the console, which happens on a headless server and
-	// while the machine is at the lock screen mid-boot.
-	if sessionID == 0xFFFFFFFF {
+// LocalSystem reads the account and profile directory from the session's own token. An elevated
+// administrator may not ask for that token (it takes SeTcbPrivilege, which only LocalSystem holds),
+// so it reads the session's account name and resolves the account. A session nobody is signed in
+// to -- the console at the sign-in screen, or one that ended since the list was taken -- is an
+// absence, not an error to fail an install over.
+func windowsSessionUser(id uint32) (consoleUserInfo, bool, error) {
+	if id == 0xFFFFFFFF {
+		// No session is attached to the console: a headless machine, or the console mid-boot.
 		return consoleUserInfo{}, false, nil
 	}
-
 	var token windows.Token
-	// Needs SYSTEM rights, which is the only branch that reaches here. A failure normally means the
-	// session exists but nobody is signed in to it -- session 0 is the services session and has no
-	// interactive user -- so it is an absence, not an error to fail an install over.
-	if err := windows.WTSQueryUserToken(sessionID, &token); err != nil {
+	err := windows.WTSQueryUserToken(id, &token)
+	if err == nil {
+		defer token.Close()
+		return describeTokenUser(token)
+	}
+	if !errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
 		return consoleUserInfo{}, false, nil
 	}
-	defer token.Close()
+	return windowsSessionUserByName(id)
+}
 
-	return describeTokenUser(token)
+// windowsSessionUserByName resolves a session's person from the account name the session reports.
+func windowsSessionUserByName(id uint32) (consoleUserInfo, bool, error) {
+	name := wtsSessionString(id, wtsUserName)
+	if name == "" {
+		return consoleUserInfo{}, false, nil
+	}
+	account := qualifiedAccountName(wtsSessionString(id, wtsDomainName), name)
+	u, err := osuser.Lookup(account)
+	if err != nil {
+		return consoleUserInfo{}, false, fmt.Errorf("resolve %s, signed in to session %d: %w", account, id, err)
+	}
+	// The profile directory comes from the account's ProfileList entry; a profile that is not there
+	// would have its runtimes configured in a directory nobody uses.
+	if u.HomeDir == "" {
+		return consoleUserInfo{}, false, nil
+	}
+	if info, err := os.Stat(u.HomeDir); err != nil || !info.IsDir() {
+		return consoleUserInfo{}, false, nil
+	}
+	return consoleUserInfo{Username: u.Username, HomeDir: u.HomeDir}, true, nil
+}
+
+// WTS_INFO_CLASS values for WTSQuerySessionInformationW.
+const (
+	wtsUserName   = 5
+	wtsDomainName = 7
+)
+
+var procWTSQuerySessionInformationW = windows.NewLazySystemDLL("wtsapi32.dll").NewProc("WTSQuerySessionInformationW")
+
+// wtsSessionString reads one text property of a session, or "" when it has none.
+func wtsSessionString(id uint32, class uint32) string {
+	var buf *uint16
+	var size uint32
+	// WTS_CURRENT_SERVER_HANDLE is 0.
+	r, _, _ := procWTSQuerySessionInformationW.Call(0, uintptr(id), uintptr(class),
+		uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&size)))
+	if r == 0 || buf == nil {
+		return ""
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(buf)))
+	return strings.TrimSpace(windows.UTF16PtrToString(buf))
 }
 
 // describeTokenUser reads the account name and profile directory out of an access token.

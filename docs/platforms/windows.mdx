@@ -5,7 +5,7 @@ description: "Install the Beacon endpoint on Windows with the MSI, and understan
 
 Beacon runs a local collector on your machine, points your agent runtimes at it, and writes normalized events to a JSONL log you own. On Windows the collector runs as a Windows service, managed by the Service Control Manager.
 
-Installing the package is the whole setup. It unpacks the binaries, performs the system-mode install, registers and starts the `BeaconCollector` service, and configures the runtime of the interactive user. There is no second command to run.
+Installing the package is the whole setup. It unpacks the binaries, performs the system-mode install, registers and starts the `BeaconCollector` service, and configures the runtimes of everyone signed in, at the console or over Remote Desktop. There is no second command to run.
 
 ## Install
 
@@ -235,7 +235,7 @@ A few things below `%ProgramData%\Beacon` are kept from ordinary users entirely,
 beacon endpoint doctor --system --fix
 ```
 
-**The agent runtime row.** A system-mode endpoint is installed by an administrator or by a management agent running as `LocalSystem`, neither of which is necessarily the person at the keyboard, and the collector is useless if nothing exports to it. Beacon works out who is signed in at the console and configures their runtime. If it cannot identify anyone, it says so instead of failing, and you can configure yourself later:
+**The agent runtime row.** A system-mode endpoint is installed by an administrator or by a management agent running as `LocalSystem`, neither of which is necessarily the person at the keyboard, and the collector is useless if nothing exports to it. Beacon finds everyone signed in to the machine, at the console or in a Remote Desktop session (including one whose window was closed without signing out), and configures each of their runtimes. An administrator who runs the step from an elevated shell sets up those people, not their own administrator account, unless that account is signed in itself. If nobody is signed in, it says so instead of failing, and you can configure yourself later:
 
 ```powershell title="Configure your own agent runtime against an already-installed endpoint"
 beacon endpoint user-config repair-installed --system
