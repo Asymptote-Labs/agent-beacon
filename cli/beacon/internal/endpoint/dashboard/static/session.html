@@ -65,6 +65,22 @@
       </section>
       <section id="conversation-view" class="conversation-view" role="tabpanel" hidden></section>
 
+      <section id="work-view" aria-label="Coding conversation" role="tabpanel" hidden>
+        <header class="work-header">
+          <div id="work-identity"></div>
+          <div class="work-tools">
+            <label class="work-search"><span class="search-icon" aria-hidden="true"></span>
+              <input type="search" id="work-search" placeholder="Search conversation and actions" aria-label="Search conversation and actions">
+            </label>
+            <select id="work-jump" aria-label="Jump to prompt"></select>
+            <button type="button" id="work-review" aria-pressed="false">Needs review</button>
+          </div>
+        </header>
+        <div id="work-results" role="status" class="muted"></div>
+        <div id="work-turns"></div>
+        <nav id="work-pages" class="pager" aria-label="Conversation pages" hidden></nav>
+      </section>
+
       <section class="session-overview-panel">
         <div class="session-overview-head">
           <h2 id="session-page-title">Session Events</h2>
@@ -163,6 +179,7 @@
       <pre id="event-json"></pre>
     </dialog>
 
+    <script src="/session-review.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

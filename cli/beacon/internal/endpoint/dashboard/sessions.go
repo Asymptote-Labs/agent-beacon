@@ -72,6 +72,10 @@ type SessionEventRecord struct {
 	// the trace's event types come from, so the session page's chart and filters classify no event
 	// on their own.
 	Kind string `json:"kind"`
+	// Dialogue is the prompt or reply retained for the conversation. Empty on
+	// duplicate prompts, reasoning, telemetry, and turns without a retained reply.
+	Dialogue          string `json:"dialogue,omitempty"`
+	DialogueTruncated bool   `json:"dialogue_truncated,omitempty"`
 	// Phase names the action the event is a phase of, how a call ended, and every capture path's
 	// report of it.
 	Phase *RecordPhase `json:"phase,omitempty"`
@@ -204,6 +208,7 @@ func ReadSessionDetail(path, id string) (SessionDetail, bool, error) {
 			NeedsReview: isNeedsReview(record),
 		})
 	}
+	attachDialogue(records, events)
 	acc.finish()
 	acc.record.Sharing = sharingOf(id, records)
 	var reports []schema.Event

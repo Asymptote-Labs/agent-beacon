@@ -5,6 +5,7 @@ const state = {
   sessions: [],
   sessionPage: Math.max(1, parseInt(new URLSearchParams(location.search).get("page"), 10) || 1),
   eventPage: 1,
+  workPage: 1,
   sessionResult: null,
   sessionDetail: null,
   inventory: null,
@@ -130,7 +131,7 @@ function queryFromFilters() {
 }
 
 // Whether the Sessions page has a filter or search applied beyond the defaults
-// (the "Captured sessions" tab, the result limit and the "Last 30 days" range). It tells "nothing
+// (captured sessions, the result limit and the default 30-day range). It tells "nothing
 // captured yet" apart from "nothing matches the search".
 function hasActiveSessionFilters() {
   const params = new URLSearchParams(queryFromFilters());
@@ -144,7 +145,7 @@ function hasActiveSessionFilters() {
   return false;
 }
 
-// Whether since is the one the default "Last 30 days" range sets, which is not a search.
+// Whether since is the one the default 30-day range sets, which is not a search.
 function isDefaultRangeSince(value) {
   const range = $("#range-filter");
   const since = $("#since-filter");
@@ -364,7 +365,7 @@ function renderSearchState() {
   const returned = result.returned ?? state.sessions.length;
   const total = result.total_sessions ?? returned;
   const unit = "session";
-  const suffix = result.events_matched !== undefined ? ` · ${formatCount(result.events_matched)} matching events` : "";
+  const suffix = result.events_matched !== undefined ? ` · ${countLabel(result.events_matched, "event")}` : "";
   $("#result-meta").textContent = state.loading ? "Loading..." : `${formatCount(total)} ${unit}${total === 1 ? "" : "s"}${suffix}`;
 
   const notice = $("#notice");
@@ -385,10 +386,10 @@ function renderSearchState() {
   const params = new URLSearchParams(queryFromFilters());
   const chips = [];
   for (const [key, value] of params.entries()) {
-    if (!value || ["session_state", "limit"].includes(key) || (key === "since" && value === $("#since-filter").dataset.fromRange)) continue;
+    if (!value || ["q", "session_state", "limit"].includes(key) || (key === "since" && value === $("#since-filter").dataset.fromRange)) continue;
     chips.push(`<button type="button" class="chip" data-clear-filter="${escapeHTML(key)}"><strong>${escapeHTML(labelForParam(key))}</strong>${escapeHTML(displayFilterValue(key, value))}<span aria-hidden="true">x</span></button>`);
   }
-  $("#active-filters").innerHTML = chips.join("") + (chips.length ? '<button type="button" id="clear-search">Clear all</button>' : "");
+  $("#active-filters").innerHTML = chips.join("") + (chips.length || params.has("q") ? '<button type="button" id="clear-search">Clear all</button>' : "");
   $("#clear-search")?.addEventListener("click", clearSearch);
   const selected = Object.entries(presets).find(([name, preset]) =>
     name !== "all" && $(`[data-preset="${name}"]`) && Object.entries(preset).every(([key,value]) => key === "limit" || params.get(key) === value));
@@ -428,7 +429,7 @@ async function loadSessionPage() {
     state.loading = false;
     renderSessionPage();
   }
-  if (!initialLoad && lensHost.active === nativeViewTab) loadConversation().catch(console.error);
+  if (!initialLoad && lensHost.active === nativeViewTab && lensHost.native !== "coding") loadConversation().catch(console.error);
 }
 
 function renderSessionPage() {
@@ -441,7 +442,10 @@ function renderSessionPage() {
   renderSessionOverview(detail);
   renderSessionEventFilters();
   renderSessionEventTable();
-  if (detail.session) adoptNativeView(detail.session.harness);
+  if (detail.session) {
+    if (harnessView(detail.session.harness) === "coding") sessionReview.update(detail);
+    adoptNativeView(detail.session.harness);
+  }
   setSessionDetailViewState("ready");
   if ($("#notice")) {
     $("#notice").hidden = !state.error;
@@ -1473,7 +1477,7 @@ function renderEvents() {
 
 // Bound the DOM independently of the log scan. Filtering still searches all
 // records, and the raw event inspector always receives the original index.
-function pageRows(rows, size, key, selector, renderPage) {
+function pageRows(rows, size, key, selector, renderPage, scrollTarget) {
   const pages = Math.max(1, Math.ceil(rows.length / size));
   const page = state[key] = Math.min(state[key], pages);
   for (const pager of $$(selector)) {
@@ -1492,7 +1496,7 @@ function pageRows(rows, size, key, selector, renderPage) {
         history.replaceState(null, "", url);
       }
       renderPage();
-      const target = $("#events").closest(".table-wrap");
+      const target = scrollTarget || $("#events").closest(".table-wrap");
       if (target.getBoundingClientRect().top < 0) target.scrollIntoView({ block: "start" });
     };
   }
@@ -1506,14 +1510,14 @@ function renderSessions() {
     return;
   }
   if (state.error) {
-    $("#events").innerHTML = `<tr><td colspan="5">Failed to load dashboard: ${escapeHTML(state.error.message)}</td></tr>`;
+    $("#events").innerHTML = `<tr><td colspan="4">Failed to load dashboard: ${escapeHTML(state.error.message)}</td></tr>`;
     return;
   }
   if (!state.sessions.length) {
     const message = hasActiveSessionFilters()
       ? "No sessions match this search. Clear filters or broaden the query."
       : "No sessions captured yet. Run a supported agent, or `beacon endpoint test-event`. If nothing appears, run `beacon endpoint doctor`.";
-    $("#events").innerHTML = `<tr><td colspan="5">${message}</td></tr>`;
+    $("#events").innerHTML = `<tr><td colspan="4">${message}</td></tr>`;
     return;
   }
   $("#events").innerHTML = pageRows(state.sessions, 25, "sessionPage", "#session-pages", renderSessions)
@@ -1523,29 +1527,57 @@ function renderSessions() {
 }
 
 function sessionRowHTML(session) {
-  const review = session.review_count || 0;
-  const activity = sessionActivitySummary(session);
-  const title = session.original_prompt || session.last_message || session.last_action || "No prompt captured";
-  const project = session.repository ? repositoryOptionLabel(session.repository) : "";
-  const model = uniqueValues([...(session.models || []), session.model]).join(" · ");
-  const context = [project, model, formatSessionID(session.id)].filter(Boolean).map(escapeHTML).join(" · ");
+  const title = session.original_prompt?.trim() || session.last_message?.trim() || session.last_action || "No prompt captured";
+  const project = repositoryOptionLabel(session.repository);
+  const agent = harnessLabel(session.harness) || "Unknown agent";
+  const context = [agent, project, session.model || session.models?.[0]].filter(Boolean).join(" · ");
   const duration = durationLabel(session.first_event_at, session.last_event_at);
+  const review = session.review_count || 0;
+  const severity = session.max_severity;
+  const signal = severity === "high" || severity === "critical" ? severity : "";
+  const counts = ["tool", "command", "file", "mcp", "approval"].filter(k => session[k + "_count"])
+    .map(k => `${k}: ${formatCount(session[k + "_count"])}`).join(" · ");
   return `
     <tr class="row-link" data-session-id="${escapeHTML(session.id)}">
       <td class="col-message">
-        <a class="cell-link" href="${escapeHTML(sessionPageURL(session.id))}">${escapeHTML(truncateMiddle(title, 180))}</a>
-        <div class="session-context">${context}
-          ${session.is_recurring ? `<strong>Recurring ×${escapeHTML(session.recurrence_count)}</strong>` : ""}
-          ${sessionSharingIndicator(session.sharing)}
+        <div class="session-identity">
+          ${conversationAppLogo(session.harness || "", "session-harness-logo")}
+          <div>
+            <a class="cell-link" href="${escapeHTML(sessionPageURL(session.id))}" title="${escapeHTML(session.id)}">${escapeHTML(truncateMiddle(title, 180))}</a>
+            <div class="session-context">
+              <span title="${escapeHTML(context)}">${escapeHTML(context)}</span>
+              ${session.is_recurring ? `<strong>Recurring ×${formatCount(session.recurrence_count)}</strong>` : ""}
+              ${sessionSharingIndicator(session.sharing)}
+            </div>
+          </div>
         </div>
       </td>
-      <td>${sessionHarnessCell(session)}</td>
-      <td>${badge(session.max_severity || "unknown", `severity-${session.max_severity || "unknown"}`)}
-        ${review ? `<small>${formatCount(review)} to review</small>` : ""}</td>
-      <td class="session-activity-cell">${activity}</td>
-      <td title="${escapeHTML(formatTime(session.first_event_at))}">${timestampCellHTML(session.last_event_at)}<small>${escapeHTML(duration)}</small></td>
+      <td class="session-volume" title="${escapeHTML(counts)}">
+        ${countLabel(session.event_count, "event")}
+        ${session.prompt_count ? `<small>${countLabel(session.prompt_count, "prompt")}</small>` : ""}
+      </td>
+      <td class="session-risk" title="${escapeHTML(severity ? "Highest severity: " + severity : "")}">
+        ${review ? `<span class="review-flag ${signal ? "urgent" : ""}">${formatCount(review)} ${signal ? "to review · " + signal : "to review"}</span>` : '<span class="muted" aria-label="No review events">—</span>'}
+      </td>
+      <td class="session-last" title="${escapeHTML(formatTime(session.last_event_at))}">
+        ${escapeHTML(sessionActivityTime(session.last_event_at))}
+        ${session.first_event_at && duration !== "-" ? `<small>${escapeHTML(duration)}</small>` : ""}
+      </td>
     </tr>
   `;
+}
+
+function countLabel(value, unit) {
+  return `${formatCount(value)} ${unit}${value === 1 ? "" : "s"}`;
+}
+
+function sessionActivityTime(stamp) {
+  const date = new Date(stamp);
+  if (!stamp || Number.isNaN(date.getTime())) return "—";
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) return conversationTime(stamp);
+  const year = date.getFullYear() !== today.getFullYear() ? "numeric" : undefined;
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year });
 }
 
 // Sharing state comes from the session.shared record `beacon share` writes. The dashboard is
@@ -1619,7 +1651,7 @@ function sessionPageURL(id) {
 function renderLoading() {
   setText("#result-meta", "Loading...");
   if ($("#session-pages")) $("#session-pages").hidden = true;
-  const columns = isSessionDetailPage || isSessionsPage ? 5 : 8;
+  const columns = isSessionsPage ? 4 : isSessionDetailPage ? 5 : 8;
   if ($("#events")) $("#events").innerHTML = `<tr><td colspan="${columns}">Loading ${isSessionsPage ? "sessions" : "events"}...</td></tr>`;
 }
 
@@ -1654,45 +1686,6 @@ function signalAction(record) {
   const info = event.event || {};
   if (info.category === "metric") return metricName(event) || info.action || "metric.observed";
   return info.action || "unknown";
-}
-
-function sessionActivitySummary(session) {
-  const items = [
-    ["tool", Number(session.tool_count) || 0],
-    ["command", Number(session.command_count) || 0],
-    ["file", Number(session.file_count) || 0],
-    ["prompt", Number(session.prompt_count) || 0],
-    ["mcp", Number(session.mcp_count) || 0],
-    ["approval", Number(session.approval_count) || 0],
-  ];
-  const eventCount = Number(session.event_count) || 0;
-  const categorizedCount = items.reduce((sum, [, count]) => sum + count, 0);
-  const otherCount = Math.max(0, eventCount - categorizedCount);
-  const segments = otherCount > 0 ? [...items, ["other", otherCount]] : items;
-  const scale = Math.max(eventCount, categorizedCount, 1);
-  let segmentOffset = 0;
-  const segmentRects = segments
-    .filter(([, count]) => count > 0)
-    .map(([label, count]) => {
-      const x = (segmentOffset / scale) * 100;
-      const width = (count / scale) * 100;
-      segmentOffset += count;
-      return `<rect class="session-activity-segment session-activity-${escapeHTML(label)}" x="${x}%" width="${width}%" height="100%"></rect>`;
-    })
-    .join("");
-  const visibleItems = items.filter(([, count]) => count > 0).slice(0, 3);
-  const totalLabel = `${formatCount(eventCount)} event${eventCount === 1 ? "" : "s"}`;
-  const detailLabel = visibleItems.length
-    ? visibleItems.map(([label, count]) => `${formatCount(count)} ${label}`).join(" · ")
-    : "session lifecycle";
-  const ariaLabel = `${totalLabel}; ${items.filter(([, count]) => count > 0).map(([label, count]) => `${formatCount(count)} ${label}`).join(", ") || "session lifecycle events"}`;
-  return `
-    <div class="session-activity-summary" aria-label="${escapeHTML(ariaLabel)}">
-      <div class="session-activity-total"><strong>${escapeHTML(formatCount(eventCount))}</strong><span>event${eventCount === 1 ? "" : "s"}</span></div>
-      <svg class="session-activity-track" aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 100 1">${segmentRects}</svg>
-      <div class="session-activity-detail">${escapeHTML(detailLabel)}</div>
-    </div>
-  `;
 }
 
 function metricName(event) {
@@ -2116,8 +2109,8 @@ function harnessLabel(value) {
 }
 
 // harnessViews names the session view each harness gets on the session page: "chat" for chat apps,
-// "meeting" for apps that answer questions about a meeting, and the default, "coding", for agents,
-// which keep the full session page. A new app picks its view here.
+// "meeting" for apps that answer questions about a meeting, and "coding" for agents.
+// The event log is always available, including when no conversation was recorded.
 const harnessViews = {
   claude_desktop: "chat",
   claude_web: "chat",
@@ -2165,22 +2158,20 @@ function setupSessionFilters() {
     toggle.setAttribute("aria-expanded", String(visible));
     extra.hidden = !visible;
   };
-  const narrow = matchMedia("(max-width: 760px)");
-  showFilters(!narrow.matches);
-  narrow.addEventListener("change", () => showFilters(!narrow.matches));
+  form.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !extra.hidden) {
+      showFilters(false);
+      toggle.focus();
+    }
+  });
   toggle.onclick = () => showFilters(extra.hidden);
+  form.elements.q.addEventListener("search", () => {
+    if (!form.elements.q.value && new URLSearchParams(location.search).has("q")) {
+      load({ updateLocation: true }).catch(console.error);
+    }
+  });
   restoreRangeFromURL();
   syncSinceFromRange({ preserveExisting: true });
-  syncSessionStateTabs();
-  $$("[data-session-state]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const input = $("#session-state-filter");
-      if (!input) return;
-      input.value = button.dataset.sessionState === "all" ? "" : button.dataset.sessionState;
-      syncSessionStateTabs();
-      load({ updateLocation: true }).catch(console.error);
-    });
-  });
   $("#range-filter")?.addEventListener("change", () => {
     syncSinceFromRange();
     load({ updateLocation: true }).catch(console.error);
@@ -2188,15 +2179,6 @@ function setupSessionFilters() {
   form.addEventListener("change", (event) => {
     if (event.target?.id === "range-filter") return;
     if (event.target?.matches("select[name]")) load({ updateLocation: true }).catch(console.error);
-  });
-}
-
-function syncSessionStateTabs() {
-  const current = $("#session-state-filter")?.value || "all";
-  $$("[data-session-state]").forEach((button) => {
-    const active = button.dataset.sessionState === current || (button.dataset.sessionState === "all" && current === "");
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-pressed", active ? "true" : "false");
   });
 }
 
@@ -2280,7 +2262,6 @@ function clearFields(loadAfter = true) {
     if (input) input.value = field === "limit" ? "500" : field === "session_state" ? sessionState : "";
   }
   syncSinceFromRange();
-  syncSessionStateTabs();
   if (loadAfter) load({ updateLocation: true }).catch(console.error);
 }
 
@@ -3298,8 +3279,8 @@ const lensHost = {
   added: [],
   active: "",
   mount: null,
-  // native is the session view the session's app gets (harnessView: "chat" or "meeting"), shown as
-  // the first tab, or "" for a coding agent, which keeps the full session page.
+  // The first tab for a coding, chat or meeting session. Sessions with no
+  // reviewable content go straight to the full event log.
   native: "",
   // conversationKey is the conversation on screen, so a refresh that changed nothing leaves it.
   conversationKey: "",
@@ -3322,13 +3303,16 @@ function lensFromLocation() {
 // adoptNativeView gives the session its app's view once the session says which app it is.
 function adoptNativeView(harness) {
   const view = harnessView(harness);
-  const native = view === "coding" ? "" : view;
+  const native = view === "coding" && !sessionReview.available() ? "" : view;
   if (native === lensHost.native) {
     if (native) updateAllEventsTab();
     return;
   }
   lensHost.native = native;
-  if ($("#lens-tabs")) selectLens(lensFromLocation(), { history: false });
+  if (!$("#lens-tabs")) return;
+  const wanted = lensFromLocation();
+  if (wanted && wanted === lensHost.mount?.lens.id) renderLensTabs();
+  else selectLens(wanted, { history: false });
 }
 
 function readAddedLenses() {
@@ -3513,11 +3497,14 @@ function selectLens(id, { history = true } = {}) {
   if (id) $("#lens-notice").hidden = true;
   $("#session-detail-view").dataset.view = native ? "conversation" : id ? "lens" : "full";
   $("#lens-view").hidden = !id || native;
-  $("#conversation-view").hidden = !native;
+  const coding = native && lensHost.native === "coding";
+  $("#conversation-view").hidden = !native || coding;
+  $("#work-view").hidden = !coding;
   renderLensTabs();
   if (id && !native) mountLens(lensByID(id));
   else unmountLens();
-  if (native) loadConversation().catch(console.error);
+  if (coding) sessionReview.render();
+  else if (native) loadConversation().catch(console.error);
 }
 
 function lensData(mount) {
@@ -3563,9 +3550,9 @@ function mountLens(lens) {
     selectLens("", { history: false });
     const params = new URLSearchParams(window.location.search);
     params.delete("lens");
-    // With an app view the full session is All events, which the URL names, or a reload or
-    // back/forward would open the app view instead of what is on screen.
-    if (lensHost.native) params.set("view", "events");
+    // A failed lens can finish before the session request. Name the fallback
+    // explicitly so adopting a conversation later keeps the error visible.
+    params.set("view", "events");
     window.history.replaceState(null, "", `${window.location.pathname}?${params}`);
     notice.textContent = `The ${lens.title} lens could not be shown (${reason}). Showing the full session instead.`;
     notice.hidden = false;

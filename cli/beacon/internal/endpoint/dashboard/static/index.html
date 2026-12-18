@@ -49,26 +49,29 @@
       <section class="panel search-panel">
         <form id="filters" class="search-form">
           <div class="session-tools">
-            <div class="session-filter-tabs" aria-label="Session filters">
-              <button type="button" data-session-state="all">All sessions</button>
-              <button type="button" data-session-state="captured" class="active" aria-pressed="true">Captured sessions</button>
-              <button type="button" data-session-state="recurring">Recurring sessions</button>
-              <button type="button" data-session-state="empty">Empty sessions</button>
-            </div>
             <div class="query-row">
               <label class="search-input-wrap">
                 <span class="search-icon" aria-hidden="true"></span>
                 <input class="search-input" type="search" name="q" placeholder="Search sessions, projects or models" autocomplete="off" aria-label="Search sessions">
               </label>
+              <select name="session_state" id="session-state-filter" aria-label="Session type">
+                <option value="captured">Captured</option>
+                <option value="">All</option>
+                <option value="recurring">Recurring</option>
+                <option value="empty">Empty</option>
+              </select>
               <select id="range-filter" aria-label="Date range">
-                <option value="30d">Last 30 days</option>
-                <option value="7d">Last 7 days</option>
-                <option value="24h">Last 24 hours</option>
+                <option value="30d">30 days</option>
+                <option value="7d">7 days</option>
+                <option value="24h">24 hours</option>
                 <option value="all">All time</option>
               </select>
-              <button type="button" id="toggle-filters" aria-controls="more-filters" aria-expanded="true">Filters</button>
+              <button type="button" id="toggle-filters" aria-controls="more-filters" aria-expanded="false">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+                Filters
+              </button>
             </div>
-            <div id="more-filters" class="session-filter-grid">
+            <div id="more-filters" hidden>
               <select name="harness" id="harness-filter" aria-label="Agent harnesses & AI apps">
                 <option value="">All agents</option>
               </select>
@@ -100,15 +103,15 @@
                 <option value="validation">Validation</option>
                 <option value="metric">Metric</option>
               </select>
-            </div>
-            <div class="quick-filters" aria-label="Quick filters">
-              <button type="button" data-preset="all" class="active">All</button>
-              <button type="button" data-preset="denied">Denied or blocked</button>
-              <button type="button" data-preset="review">Needs review</button>
-              <button type="button" data-preset="high-risk">High risk</button>
-              <button type="button" data-preset="commands">Commands</button>
-              <button type="button" data-preset="writes">File writes</button>
-              <button type="button" data-preset="mcp">MCP</button>
+              <div class="quick-filters" aria-label="Quick filters">
+                <button type="button" data-preset="all" class="active">All</button>
+                <button type="button" data-preset="denied">Denied or blocked</button>
+                <button type="button" data-preset="review">Needs review</button>
+                <button type="button" data-preset="high-risk">High risk</button>
+                <button type="button" data-preset="commands">Commands</button>
+                <button type="button" data-preset="writes">File writes</button>
+                <button type="button" data-preset="mcp">MCP</button>
+              </div>
             </div>
           </div>
           <input type="hidden" name="action" />
@@ -121,7 +124,6 @@
           <input type="hidden" name="policy" />
           <input type="hidden" name="wazuh_level" />
           <input type="hidden" name="since" id="since-filter" />
-          <input type="hidden" name="session_state" id="session-state-filter" value="captured" />
           <input type="hidden" name="limit" value="500" />
           <input type="hidden" name="review" />
           <input type="hidden" name="outcome" />
@@ -133,9 +135,8 @@
             <thead>
               <tr>
                 <th>Session</th>
-                <th>Agent</th>
-                <th>Risk</th>
                 <th>Activity</th>
+                <th>Review</th>
                 <th>Last active</th>
               </tr>
             </thead>

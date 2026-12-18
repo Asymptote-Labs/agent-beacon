@@ -2601,65 +2601,6 @@ body[data-page="sessions"] .filter-section {
   padding: 0.7rem;
 }
 
-.session-filter-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  padding-bottom: 0.7rem;
-  border-bottom: 1px solid light-dark(rgba(17, 24, 39, 0.08), rgba(214, 217, 225, 0.08));
-}
-
-.session-filter-help {
-  margin: 0.6rem 0 0;
-  font-size: 0.72rem;
-}
-
-.session-filter-tabs button,
-body[data-page="sessions"] .quick-filters button {
-  min-height: 2rem;
-  border-color: transparent;
-  border-radius: 0.8rem;
-  background: light-dark(#f3f4f6, #1b1c20);
-  color: light-dark(#4b5563, #b3b7bd);
-  font-size: 0.74rem;
-  font-weight: 750;
-  box-shadow: none;
-}
-
-.session-filter-tabs button.active,
-body[data-page="sessions"] .quick-filters button.active {
-  background: light-dark(#111827, #d6d9e1);
-  color: light-dark(#ffffff, #111827);
-}
-
-.session-filter-tabs button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.session-filter-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(8.5rem, 1fr));
-  gap: 0.65rem;
-  margin-top: 0.75rem;
-}
-
-.session-filter-grid label {
-  min-width: 0;
-}
-
-.session-filter-grid select {
-  width: 100%;
-}
-
-body[data-page="sessions"] .session-filter-grid select,
-body[data-page="sessions"] .advanced-filters input,
-body[data-page="sessions"] .advanced-filters select {
-  min-height: 2.55rem;
-  font-size: 0.75rem;
-  font-weight: 650;
-}
-
 body[data-page="sessions"] .quick-filters button,
 body[data-page="sessions"] .chip {
   min-height: 1.85rem;
@@ -2742,134 +2683,6 @@ body[data-page="session-detail"] td {
   font-size: 0.8rem;
   font-weight: 750;
   line-height: 1.1;
-}
-
-.session-activity-cell {
-  width: clamp(15rem, 22vw, 21rem);
-  min-width: 15rem;
-  padding-top: 0.9rem;
-  padding-bottom: 0.9rem;
-}
-
-.session-list-prompt {
-  display: grid;
-  justify-items: center;
-  gap: 0.42rem;
-  text-align: center;
-}
-
-.session-list-prompt-model {
-  display: block;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  color: light-dark(#536070, #adb2b9);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.68rem;
-  font-weight: 700;
-  line-height: 1.3;
-}
-
-.session-recurring-indicator {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 999px;
-  background: light-dark(#eef2ff, #161c33);
-  color: light-dark(#4338ca, #a4affc);
-  font-size: 0.68rem;
-  font-weight: 800;
-  line-height: 1;
-  padding: 0.3rem 0.55rem;
-}
-
-.session-activity-summary {
-  width: 100%;
-  min-width: 0;
-  display: grid;
-  justify-items: center;
-  gap: 0.58rem;
-}
-
-.session-activity-total {
-  display: inline-flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 0.45rem;
-  color: light-dark(#6b7280, #a6a8ae);
-  line-height: 1;
-}
-
-.session-activity-total strong {
-  color: light-dark(#111827, #d6d9e1);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 1.15rem;
-  font-variant-numeric: tabular-nums;
-  font-weight: 750;
-  letter-spacing: -0.035em;
-}
-
-.session-activity-total span {
-  font-size: 0.74rem;
-  font-weight: 550;
-}
-
-.session-activity-track {
-  width: 100%;
-  height: 0.48rem;
-  display: block;
-  overflow: hidden;
-  border-radius: 999px;
-  background: light-dark(#edf0f3, #1a2025);
-}
-
-.session-activity-segment {
-  shape-rendering: crispEdges;
-}
-
-.session-activity-tool {
-  background: #0ea5e9;
-  fill: #0ea5e9;
-}
-
-.session-activity-command {
-  background: #8b5cf6;
-  fill: #8b5cf6;
-}
-
-.session-activity-file {
-  background: #10b981;
-  fill: #10b981;
-}
-
-.session-activity-prompt {
-  background: #60a5fa;
-  fill: #60a5fa;
-}
-
-.session-activity-mcp {
-  background: #14b8a6;
-  fill: #14b8a6;
-}
-
-.session-activity-approval {
-  background: light-dark(#fbbf24, #483400);
-  fill: #fbbf24;
-}
-
-.session-activity-other {
-  background: #fb8c00;
-  fill: #fb8c00;
-}
-
-.session-activity-detail {
-  width: 100%;
-  overflow: hidden;
-  color: light-dark(#6b7280, #a6a8ae);
-  font-size: 0.71rem;
-  font-weight: 500;
-  line-height: 1.2;
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .session-raw-note {
@@ -3280,10 +3093,6 @@ pre {
     margin: 0 auto;
   }
 
-  .session-filter-grid {
-    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  }
-
   .session-metadata {
     grid-template-columns: repeat(3, minmax(8rem, 1fr));
   }
@@ -3336,10 +3145,6 @@ pre {
   }
 
   .inventory-filter-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .session-filter-grid {
     grid-template-columns: 1fr;
   }
 
