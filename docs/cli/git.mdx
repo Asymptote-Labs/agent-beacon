@@ -252,8 +252,17 @@ Beacon recognizes these parsed commands by default:
 - `rspec`, `bundle exec rspec`, `phpunit`
 
 Detection uses the command words produced by Beacon's shell parser, not a regular expression over
-the raw command line. Quoted text such as `echo "go test ./..."` therefore does not count. Add
-repository-specific commands with a comma-separated local git config value:
+the raw command line. Quoted text such as `echo "go test ./..."` therefore does not count.
+
+A test command told only to build, list or plan its tests exits 0 without running one, so its
+success does not count as a passing test run: `go test -c`, `go test -list`, `go test -n`,
+`cargo test --no-run`, `pytest --collect-only` (or `--co`), `mvn test -DskipTests` (or
+`-Dmaven.test.skip`) and `dotnet test --list-tests` (or `-t`). Its failure still counts, because a
+test build that fails shows the tests cannot pass. This applies to a command matched by a custom
+glob as well. Words after `go test`'s `-args`, or after `--`, are the test binary's and are not
+read as these flags.
+
+Add repository-specific commands with a comma-separated local git config value:
 
 ```bash
 git config --local beacon.testCommands 'just verify*,task check'
