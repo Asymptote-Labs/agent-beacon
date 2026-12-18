@@ -97,7 +97,12 @@ type SessionData struct {
 	// reply marker is younger than replyMarkerTTL, so the dedupe outlives the two-hour window
 	// that every other session is cleaned up on.
 	LastReplyAt string `json:"last_reply_at,omitempty"`
-	CreatedAt   string `json:"created_at,omitempty"`
+	// ManagedClaudeSeen records that an administrator-managed Claude Code hook ran for this
+	// session. A person's legacy user-level hook checks it (beside the administrator-owned
+	// drop-in) before standing down, so a Claude Code that ignores the drop-in keeps recording
+	// while one that runs it stops duplicating events. The managed run never reads this field.
+	ManagedClaudeSeen bool   `json:"managed_claude_seen,omitempty"`
+	CreatedAt         string `json:"created_at,omitempty"`
 }
 
 // SessionState manages session state
@@ -219,6 +224,32 @@ func (s *SessionState) MarkReplyRecorded(id string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// MarkManagedClaudeSeen records that an administrator-managed Claude Code hook ran for this
+// session.
+func (s *SessionState) MarkManagedClaudeSeen() error {
+	defer lockState(s.platform)()
+
+	state := s.loadStateFile()
+	s.ensureSession(state)
+	if state[s.sessionID].ManagedClaudeSeen {
+		return nil
+	}
+	state[s.sessionID].ManagedClaudeSeen = true
+	return s.saveStateFile(state)
+}
+
+// HasManagedClaudeSeen reports whether an administrator-managed Claude Code hook has already run
+// for this session.
+func (s *SessionState) HasManagedClaudeSeen() bool {
+	defer lockState(s.platform)()
+
+	state := s.loadStateFile()
+	if sessionData, ok := state[s.sessionID]; ok {
+		return sessionData.ManagedClaudeSeen
+	}
+	return false
 }
 
 // CleanupStaleForPlatform removes stale sessions for the given platform

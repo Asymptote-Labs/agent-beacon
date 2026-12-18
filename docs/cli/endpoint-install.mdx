@@ -383,11 +383,11 @@ other settings file can remove them, so an account whose home is created after t
 person, or a rebuilt development environment) is recorded from its first session, instead of waiting
 for the scheduled inventory job to set up its own `~/.claude/settings.json`. Each
 person's own copy is kept, because Claude Code may not run the managed settings (a release before
-managed drop-ins, server-managed settings, or a configuration profile; see below). When a person's
-own copy records the same call, the managed copy writes nothing, so nothing is recorded twice; when
-anything might stop a person's own hooks from running (`allowManagedHooksOnly` or
-`strictPluginOnlyCustomization` in managed settings, `disableAllHooks` in theirs or the project's),
-the managed copy records. Hooks combine across
+managed drop-ins, server-managed settings, or a configuration profile; see below). When Beacon
+writes or refreshes a person's `~/.claude/settings.json` for the same log while the managed drop-in
+is active, it writes the exact same command string so Claude Code deduplicates the handler and runs
+it once. The managed copy never stands down; for any un-refreshed legacy copy running a separate
+home binary, the legacy copy stands down once the managed copy has run in the session. Hooks combine across
 settings files rather than override one another, so Beacon keeps writing them when an
 administrator's own settings decide where the telemetry goes (below). A `com.anthropic.claudecode`
 configuration profile that sets any setting makes Claude Code ignore the managed settings files,

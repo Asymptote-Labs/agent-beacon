@@ -9,8 +9,9 @@ import (
 // settings path follows it, and the tests here assume ~/.claude unless they set it themselves.
 func TestMain(m *testing.M) {
 	_ = os.Unsetenv("CLAUDE_CONFIG_DIR")
-	// Managed Codex hooks are off unless a test turns them on, so a /etc/codex/hooks.json on the
-	// machine running the tests cannot change what a user-level Codex install does.
+	// Managed Codex and Claude hooks are off unless a test turns them on, so files on the
+	// machine running the tests cannot change what a user-level install does.
 	ReplaceCodexManagedForTests("", "")
+	ReplaceClaudeManagedForTests("")
 	os.Exit(m.Run())
 }

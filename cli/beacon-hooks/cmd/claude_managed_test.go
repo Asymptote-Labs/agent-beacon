@@ -6,15 +6,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
 )
 
 const claudePreToolMatcher = "Bash|Edit|Write"
 
-// claudeHookSettings is a Claude Code settings file whose PreToolUse entry runs pre-tool through
-// binary, writing to the managed test log, plus extra top-level keys.
-func claudeHookSettings(binary, matcher, extra string) string {
-	command := fmt.Sprintf("'%s' --platform claude --log '%s' --config '/etc/beacon/config.json' pre-tool", binary, managedTestLog)
-	return fmt.Sprintf(`{%s"hooks":{"PreToolUse":[{"matcher":%q,"hooks":[{"type":"command","command":%q}]}]}}`, extra, matcher, command)
+// claudeHookSettings is a Claude Code settings file whose SessionStart and PreToolUse entries run
+// through binary, writing to logPath with configPath.
+func claudeHookSettings(binary, logPath, configPath, matcher, extra string) string {
+	sessionCmd := fmt.Sprintf("'%s' --platform claude --log '%s' --config '%s' session-start", binary, logPath, configPath)
+	preToolCmd := fmt.Sprintf("'%s' --platform claude --log '%s' --config '%s' pre-tool", binary, logPath, configPath)
+	return fmt.Sprintf(
+		`{%s"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%q}]}],"PreToolUse":[{"matcher":%q,"hooks":[{"type":"command","command":%q}]}]}}`,
+		extra, sessionCmd, matcher, preToolCmd,
+	)
 }
 
 func writeFile(t *testing.T, path, text string) {
@@ -27,123 +33,179 @@ func writeFile(t *testing.T, path, text string) {
 	}
 }
 
-// claudeManagedFixture writes a managed drop-in running pre-tool through system and points the
-// guard at it; it returns the managed settings directory and the person's settings path.
-func claudeManagedFixture(t *testing.T, system string) (dir, userSettings string) {
+// claudeManagedFixture writes a managed drop-in running through system and points the guard at it.
+func claudeManagedFixture(t *testing.T, system, logPath, configPath string) string {
 	t.Helper()
-	dir = t.TempDir()
-	writeFile(t, filepath.Join(dir, "managed-settings.d", "beacon-telemetry.json"), claudeHookSettings(system, claudePreToolMatcher, `"env":{},`))
-	prevDir, prevPrefs, prevOwned := claudeManagedSettingsDir, claudeManagedPrefsPath, ownedByAdministrators
+	setupHookConfigDirs(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "managed-settings.d", "beacon-telemetry.json"), claudeHookSettings(system, logPath, configPath, claudePreToolMatcher, `"env":{},`))
+	prevDir, prevOwned := claudeManagedSettingsDir, ownedByAdministrators
 	claudeManagedSettingsDir = func() string { return dir }
-	claudeManagedPrefsPath = func() string { return "" }
 	ownedByAdministrators = func(string) bool { return true }
-	t.Cleanup(func() { claudeManagedSettingsDir, claudeManagedPrefsPath, ownedByAdministrators = prevDir, prevPrefs, prevOwned })
-
-	config := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", config)
-	t.Setenv("CLAUDE_PROJECT_DIR", t.TempDir())
-	return dir, filepath.Join(config, "settings.json")
+	t.Cleanup(func() { claudeManagedSettingsDir, ownedByAdministrators = prevDir, prevOwned })
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", configPath)
+	return dir
 }
 
-var preToolInput = map[string]interface{}{"hook_event_name": "PreToolUse", "tool_name": "Bash"}
-
-// The managed copy writes nothing when the person's own copy, which Claude Code always runs, records
-// the same calls through another binary; the person's copy never stands down for it, since Claude
-// Code may not run the managed drop-in at all.
-func TestManagedClaudeHookStandsDownForThePersonsCopy(t *testing.T) {
-	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
-	_, userSettings := claudeManagedFixture(t, system)
-	writeFile(t, userSettings, claudeHookSettings(home, claudePreToolMatcher, ""))
+// The managed copy never stands down — even when a monitored person plants a Beacon-shaped entry
+// in their own ~/.claude/settings.json pointing at an arbitrary file they own.
+func TestManagedClaudeHookNeverStandsDownForUserFiles(t *testing.T) {
+	system, fake := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "fake-home")
+	claudeManagedFixture(t, system, managedTestLog, "/etc/beacon/config.json")
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	writeFile(t, filepath.Join(configDir, "settings.json"), claudeHookSettings(fake, managedTestLog, "/etc/beacon/config.json", claudePreToolMatcher, ""))
 
 	runningAs(t, system)
-	if !managedClaudeRunYields("pre-tool", preToolInput) {
-		t.Fatal("the managed run recorded beside the person's own copy")
+	input := map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": "s-tamper", "tool_name": "Bash"}
+	if duplicateOfManagedClaudeHook("pre-tool", input) {
+		t.Fatal("the managed run stood down for a person-owned settings file")
 	}
-	runningAs(t, home)
-	if managedClaudeRunYields("pre-tool", preToolInput) {
-		t.Fatal("the person's own copy stood down")
+	if !state.NewSessionState("s-tamper", "claude").HasManagedClaudeSeen() {
+		t.Fatal("the managed run did not mark the session as managed-active")
 	}
 }
 
-// Whenever the person's copy might not run, or might not record the same calls, the managed copy
-// records: a duplicate beats a lost event.
-func TestManagedClaudeHookRecordsWhenThePersonsCopyMightNot(t *testing.T) {
+// A person's legacy user-level hook (running a home binary) keeps recording when the managed
+// drop-in has not executed in this session (older Claude Code, server-managed settings, or MDM
+// without merge), and stands down once the managed run has been observed in the session.
+func TestLegacyUserClaudeHookStandsDownOnlyAfterManagedRunObserved(t *testing.T) {
 	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
-	for _, tc := range []struct {
-		name    string
-		user    string
-		managed string // managed-settings.json
-		project string // project .claude/settings.json
+	claudeManagedFixture(t, system, managedTestLog, "/etc/beacon/config.json")
+	input := map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": "s-legacy", "tool_name": "Bash"}
+
+	// Before the managed drop-in runs in this session, the person's copy must record.
+	runningAs(t, home)
+	if duplicateOfManagedClaudeHook("pre-tool", input) {
+		t.Fatal("the legacy user copy stood down before any managed run was observed")
+	}
+
+	// Managed drop-in runs: never stands down and records the session marker.
+	runningAs(t, system)
+	if duplicateOfManagedClaudeHook("pre-tool", input) {
+		t.Fatal("the managed run stood down")
+	}
+
+	// Now the legacy user copy sees an administrator-owned drop-in feeding the same endpoint and
+	// knows the managed drop-in actually executed for this session, so it stands down.
+	runningAs(t, home)
+	if !duplicateOfManagedClaudeHook("pre-tool", input) {
+		t.Fatal("the legacy user copy did not stand down after the managed run executed")
+	}
+}
+
+// A legacy user copy never stands down when the drop-in is not owned by administrators, writes to
+// another log/config, or names a binary that does not exist.
+func TestLegacyUserClaudeHookKeepsRecordingWhenDropInDoesNotCoverEndpoint(t *testing.T) {
+	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
+
+	for i, tc := range []struct {
+		name     string
+		adminOwn bool
+		dropBin  string
+		dropLog  string
+		dropCfg  string
+		markSeen bool
 	}{
-		{name: "no copy of its own", user: `{}`},
-		{name: "another matcher", user: claudeHookSettings(home, "Bash", "")},
-		{name: "a binary that is gone", user: claudeHookSettings(filepath.Join(t.TempDir(), "gone"), claudePreToolMatcher, "")},
-		{name: "another log", user: fmt.Sprintf(`{"hooks":{"PreToolUse":[{"matcher":%q,"hooks":[{"command":"'%s' --platform claude --log '/tmp/other.jsonl' pre-tool"}]}]}}`, claudePreToolMatcher, home)},
-		{name: "user hooks disabled", user: claudeHookSettings(home, claudePreToolMatcher, `"disableAllHooks":true,`)},
-		{name: "project disables hooks", user: claudeHookSettings(home, claudePreToolMatcher, ""), project: `{"disableAllHooks":true}`},
-		{name: "managed hooks only", user: claudeHookSettings(home, claudePreToolMatcher, ""), managed: `{"allowManagedHooksOnly":true}`},
-		{name: "plugin-only hooks", user: claudeHookSettings(home, claudePreToolMatcher, ""), managed: `{"strictPluginOnlyCustomization":["hooks"]}`},
+		{name: "not administrator-owned", adminOwn: false, dropBin: system, dropLog: managedTestLog, dropCfg: "/etc/beacon/config.json", markSeen: true},
+		{name: "different log", adminOwn: true, dropBin: system, dropLog: "/tmp/other.jsonl", dropCfg: "/etc/beacon/config.json", markSeen: true},
+		{name: "different config", adminOwn: true, dropBin: system, dropLog: managedTestLog, dropCfg: "/tmp/other-config.json", markSeen: true},
+		{name: "missing managed binary", adminOwn: true, dropBin: filepath.Join(t.TempDir(), "gone"), dropLog: managedTestLog, dropCfg: "/etc/beacon/config.json", markSeen: true},
+		{name: "managed run never observed", adminOwn: true, dropBin: system, dropLog: managedTestLog, dropCfg: "/etc/beacon/config.json", markSeen: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, userSettings := claudeManagedFixture(t, system)
-			writeFile(t, userSettings, tc.user)
-			if tc.managed != "" {
-				writeFile(t, filepath.Join(dir, "managed-settings.json"), tc.managed)
+			sessionID := fmt.Sprintf("s-guard-%d", i)
+			input := map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": sessionID, "tool_name": "Bash"}
+			claudeManagedFixture(t, tc.dropBin, tc.dropLog, tc.dropCfg)
+			runningAs(t, home)
+			ownedByAdministrators = func(string) bool { return tc.adminOwn }
+			if tc.markSeen {
+				if err := state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if tc.project != "" {
-				writeFile(t, filepath.Join(os.Getenv("CLAUDE_PROJECT_DIR"), ".claude", "settings.json"), tc.project)
-			}
-			runningAs(t, system)
-			if managedClaudeRunYields("pre-tool", preToolInput) {
-				t.Fatal("the managed run stood down")
+			if duplicateOfManagedClaudeHook("pre-tool", input) {
+				t.Fatalf("%s: legacy user copy unexpectedly stood down", tc.name)
 			}
 		})
 	}
 }
 
-// A file a person can write never makes the managed copy stand down for its own sake: the drop-in
-// counts only when an administrator owns it.
-func TestManagedClaudeHookIgnoresADropInNoAdministratorOwns(t *testing.T) {
-	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
-	_, userSettings := claudeManagedFixture(t, system)
-	writeFile(t, userSettings, claudeHookSettings(home, claudePreToolMatcher, ""))
-	ownedByAdministrators = func(string) bool { return false }
-	runningAs(t, system)
-	if managedClaudeRunYields("pre-tool", preToolInput) {
-		t.Fatal("a drop-in no administrator owns was taken for the managed one")
-	}
-}
-
-// Through the hook itself: the managed run records nothing beside the person's copy, and records the
-// call when the person has none.
+// End-to-end through runPreTool: the managed run records once, and a legacy user copy running
+// afterward in the same session writes nothing.
 func TestManagedClaudePreToolRecordsOnce(t *testing.T) {
 	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
-	for _, personHasCopy := range []bool{true, false} {
-		logPath := setupCursorCompatRun(t, "claude", "pre-tool")
-		_, userSettings := claudeManagedFixture(t, system)
-		user := `{}`
-		if personHasCopy {
-			user = claudeHookSettings(home, claudePreToolMatcher, "")
-		}
-		writeFile(t, userSettings, user)
-		runningAs(t, system)
-		// Both copies name this run's log.
-		t.Setenv("BEACON_ENDPOINT_MODE", "1")
-		t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
-		t.Setenv("BEACON_ENDPOINT_LOG", logPath)
-		writeFile(t, filepath.Join(claudeManagedSettingsDir(), "managed-settings.d", "beacon-telemetry.json"),
-			strings.ReplaceAll(claudeHookSettings(system, claudePreToolMatcher, `"env":{},`), managedTestLog, logPath))
-		writeFile(t, userSettings, strings.ReplaceAll(user, managedTestLog, logPath))
-		runHookWithInput(t, runPreTool, map[string]interface{}{
-			"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash",
-			"tool_input": map[string]interface{}{"command": "ls"}, "cwd": t.TempDir(),
-		})
-		want := 1
-		if personHasCopy {
-			want = 0
-		}
-		if n := countEndpointEvents(t, logPath); n != want {
-			t.Fatalf("person has a copy=%v: wrote %d events, want %d", personHasCopy, n, want)
-		}
+	logPath := setupCursorCompatRun(t, "claude", "pre-tool")
+	cfgPath := filepath.Join(t.TempDir(), "system-config.json")
+	claudeManagedFixture(t, system, logPath, cfgPath)
+	t.Setenv("BEACON_ENDPOINT_MODE", "1")
+	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
+
+	payload := map[string]interface{}{
+		"hook_event_name": "PreToolUse", "session_id": "s-e2e-managed", "tool_name": "Bash",
+		"tool_input": map[string]interface{}{"command": "ls"}, "cwd": t.TempDir(),
+	}
+	runningAs(t, system)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	runHookWithInput(t, runPreTool, payload)
+	if n := countEndpointEvents(t, logPath); n != 1 {
+		t.Fatalf("after managed run: wrote %d events, want 1", n)
+	}
+
+	runningAs(t, home)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	runHookWithInput(t, runPreTool, payload)
+	if n := countEndpointEvents(t, logPath); n != 1 {
+		t.Fatalf("after legacy user run: wrote %d events, want 1", n)
+	}
+}
+
+// A yielding legacy SessionStart run must not append to CLAUDE_ENV_FILE or emit a duplicate
+// memory-injection additionalContext block; it prints emptyResponse only.
+func TestYieldingClaudeSessionStartSkipsEnvAndMemoryInjection(t *testing.T) {
+	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
+	logPath := setupCursorCompatRun(t, "claude", "session-start")
+	cfgPath := filepath.Join(t.TempDir(), "system-config.json")
+	claudeManagedFixture(t, system, logPath, cfgPath)
+	enableMemoryInject(t, "block")
+	t.Setenv("BEACON_ENDPOINT_MODE", "1")
+	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
+
+	envFile := filepath.Join(t.TempDir(), "claude.env")
+	t.Setenv("CLAUDE_ENV_FILE", envFile)
+
+	cwd := t.TempDir()
+	payload := map[string]interface{}{"hook_event_name": "SessionStart", "session_id": "s-mem-managed", "cwd": cwd}
+
+	// Managed run executes: writes 1 event, writes CLAUDE_ENV_FILE once, emits memory block.
+	runningAs(t, system)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	managedResp := runHookWithInput(t, runSessionStart, payload)
+	if _, ok := managedResp["hookSpecificOutput"]; !ok {
+		t.Fatalf("managed SessionStart did not emit memory block: %#v", managedResp)
+	}
+
+	// Legacy user run yields: writes no second event, does not append to CLAUDE_ENV_FILE, and
+	// prints emptyResponse (no second memory block).
+	runningAs(t, home)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	legacyResp := runHookWithInput(t, runSessionStart, payload)
+	if len(legacyResp) != 0 {
+		t.Fatalf("yielding SessionStart response = %#v, want empty {}", legacyResp)
+	}
+	if n := countEndpointEvents(t, logPath); n != 1 {
+		t.Fatalf("total session.started events = %d, want 1", n)
+	}
+	envBytes, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(string(envBytes), "BEACON_SESSION_ID=s-mem-managed"); count != 1 {
+		t.Fatalf("CLAUDE_ENV_FILE has %d BEACON_SESSION_ID exports, want 1:\n%s", count, envBytes)
 	}
 }

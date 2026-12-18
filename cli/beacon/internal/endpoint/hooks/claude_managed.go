@@ -3,9 +3,12 @@ package hooks
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
 // Managed Claude Code hooks.
@@ -18,11 +21,25 @@ import (
 // hooks in the same managed drop-in (managedtelemetry).
 //
 // They run the root-owned hooks binary in the system base directory with the system log and config.
-// A person's own copy names the hooks binary in their home, so Claude Code runs both. The person's
-// copy is kept, since Claude Code may not run the managed drop-in (an older release, server-managed
-// settings, a configuration profile that replaces the managed files), and the hook adapter's managed
-// run writes nothing when the person's copy records the same call (managedClaudeRunYields in
-// cli/beacon-hooks).
+// When the managed drop-in is active for the same log, a user-level InstallClaude writes the exact
+// same command strings (same root-owned binary, log, and config) into ~/.claude/settings.json so
+// Claude Code deduplicates identical handlers natively while older releases, server-managed
+// settings, or MDM profiles without `merge` still execute the per-person copy. For any un-refreshed
+// legacy per-person copy pointing at a home binary, the managed run never stands down and the
+// legacy user copy yields once the managed run is proven active for the session
+// (duplicateOfManagedClaudeHook in cli/beacon-hooks).
+
+// claudeManagedSettingsDir is Claude Code's managed settings directory. Tests point it elsewhere.
+var claudeManagedSettingsDir = hookcmd.ClaudeManagedSettingsDir
+
+// ReplaceClaudeManagedForTests points the managed Claude settings directory at dir until the
+// returned function runs. An empty dir turns managed Claude detection off in tests so the host
+// machine's managed settings cannot interfere.
+func ReplaceClaudeManagedForTests(dir string) (restore func()) {
+	prev := claudeManagedSettingsDir
+	claudeManagedSettingsDir = func() string { return dir }
+	return func() { claudeManagedSettingsDir = prev }
+}
 
 // ClaudeManagedHooks is the `hooks` object of Claude Code's managed settings for a system endpoint
 // whose log is logPath. It writes nothing; WriteManagedHookBinary puts the binary it names in place.
@@ -52,4 +69,78 @@ func WriteManagedHookBinary() error {
 	}
 	_, err := writeManagedHookBinary()
 	return err
+}
+
+// activeClaudeManagedDropIn reports whether Claude Code's managed drop-in carries Beacon hooks
+// writing to logPath through the system hooks binary (which exists on disk), returning that binary
+// and config path so a user-level InstallClaude can emit byte-for-byte identical commands that
+// Claude Code deduplicates natively.
+func activeClaudeManagedDropIn(logPath string) (binaryPath, configPath string, ok bool) {
+	dir := claudeManagedSettingsDir()
+	if dir == "" || logPath == "" {
+		return "", "", false
+	}
+	expectedBinary, err := managedHookBinaryPath()
+	if err != nil || expectedBinary == "" {
+		return "", "", false
+	}
+	dropIn := filepath.Join(dir, "managed-settings.d", hookcmd.ClaudeManagedDropInName)
+	settings, err := readSettingsHooks(dropIn)
+	if err != nil {
+		return "", "", false
+	}
+	for _, group := range settings.hooks["SessionStart"] {
+		for _, hook := range group.Hooks {
+			if !hookcmd.Runs(hook.Command, "claude", "session-start") {
+				continue
+			}
+			program := hookcmd.Executable(hook.Command)
+			if !sameHookPath(program, expectedBinary) {
+				continue
+			}
+			if !sameHookPath(hookcmd.FlagValue(hook.Command, "--log"), logPath) {
+				continue
+			}
+			info, err := os.Stat(program)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			cfg := hookcmd.FlagValue(hook.Command, "--config")
+			if cfg == "" {
+				cfg = endpointconfig.ConfigPath(false)
+			}
+			return program, cfg, true
+		}
+	}
+	return "", "", false
+}
+
+// claudeManagedAlignmentNeedsReinstall reports whether a user-level Claude settings file has Beacon
+// hooks writing to logPath through a different binary or config than the active managed drop-in.
+func claudeManagedAlignmentNeedsReinstall(path, logPath string) bool {
+	wantBinary, wantConfig, ok := activeClaudeManagedDropIn(logPath)
+	if !ok {
+		return false
+	}
+	settings, err := readSettingsHooks(path)
+	if err != nil {
+		return false
+	}
+	for _, groups := range settings.hooks {
+		for _, group := range groups {
+			for _, hook := range group.Hooks {
+				if !isSettingsEndpointHookCommand(hook.Command, "claude") {
+					continue
+				}
+				if !sameHookPath(hookcmd.FlagValue(hook.Command, "--log"), logPath) {
+					continue
+				}
+				if !sameHookPath(hookcmd.Executable(hook.Command), wantBinary) ||
+					!sameHookPath(hookcmd.FlagValue(hook.Command, "--config"), wantConfig) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
