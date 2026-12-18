@@ -132,7 +132,10 @@ func CopilotUserHooksBinaryStale(managedBinary string) bool {
 				if managedBinary != "" && sameHookPath(prog, managedBinary) {
 					continue
 				}
-				data, err := os.ReadFile(prog)
+				if info, err := userfile.Lstat(prog); err != nil || !info.Mode().IsRegular() {
+					return true
+				}
+				data, err := userfile.ReadFileLimit(prog, int64(len(want))+1)
 				if err != nil || !bytes.Equal(data, want) {
 					return true
 				}
