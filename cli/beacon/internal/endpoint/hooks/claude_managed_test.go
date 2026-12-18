@@ -4,54 +4,98 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
-// Claude Code runs a handler defined in more than one settings file once, so the managed hooks
-// record nothing twice beside a person's own copy only while every command is byte for byte what a
-// system endpoint's per-person install writes into ~/.claude/settings.json.
-func TestClaudeManagedHooksAreThePerPersonHooksOfASystemEndpoint(t *testing.T) {
-	previous := managedHookBinaryPath
-	managedHookBinaryPath = func() (string, error) { return endpointHookBinaryPath(false) }
-	t.Cleanup(func() { managedHookBinaryPath = previous })
-
+// A system endpoint's per-person hooks run the hooks binary in the person's home, the managed ones
+// the system's, so Claude Code would run both. While the managed hooks are active and write to the
+// same log, the per-person install takes Beacon's entries out instead of writing them, and reports
+// the managed copy; a user-mode endpoint writing its own log keeps its hooks.
+func TestManagedClaudeHooksReplaceThePerPersonCopy(t *testing.T) {
+	_, _ = managedCodexFixture(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
 	logPath := endpointconfig.SystemLogPath()
+	perPerson := ClaudeOptions{Level: LevelUser, LogPath: logPath, UserMode: true}
+	settingsPath := filepath.Join(home, ".claude", "settings.json")
+
+	if _, err := InstallClaude(perPerson); err != nil {
+		t.Fatal(err)
+	}
+	if !ClaudeUserHooksWriteTo(settingsPath, logPath) {
+		t.Fatal("per-person install wrote no hooks for the system log")
+	}
+
+	if err := WriteManagedHookBinary(); err != nil {
+		t.Fatal(err)
+	}
 	managed, err := ClaudeManagedHooks(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string][]settingsHookGroup
-	if err := json.Unmarshal(managed, &got); err != nil {
-		t.Fatalf("decode %s: %v", managed, err)
+	dropIn := filepath.Join(t.TempDir(), "managed-settings.d", "beacon-telemetry.json")
+	if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(dropIn, []byte(`{"hooks":`+string(managed)+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ReplaceClaudeManagedForTests(dropIn))
 
-	// What installRuntimeHooks writes for a system endpoint, without writing the system binary.
-	binaryPath, _ := endpointHookBinaryPath(false)
-	settingsPath := filepath.Join(t.TempDir(), ".claude", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
-		t.Fatal(err)
+	// The per-person copy names a different binary: Claude Code counts it as another handler.
+	if !ClaudeManagedHooksCover(logPath) {
+		t.Fatal("managed hooks not active")
 	}
-	if err := installClaudeSettings(settingsPath, binaryPath, logPath, endpointConfigPathForHook(logPath, false)); err != nil {
-		t.Fatal(err)
-	}
-	settings, err := readSettingsHooks(settingsPath)
+	status, err := InstallClaude(perPerson)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	if len(got) != len(settings.hooks) {
-		t.Fatalf("managed events = %d, per-person events = %d", len(got), len(settings.hooks))
+	if !status.Managed || !status.Installed || status.SettingsPath != dropIn {
+		t.Fatalf("install under managed hooks = %+v, want the managed copy reported", status)
 	}
-	for event, groups := range settings.hooks {
-		if !reflect.DeepEqual(hookCommands(got[event]), hookCommands(groups)) {
-			t.Errorf("%s: managed %v, per-person %v", event, hookCommands(got[event]), hookCommands(groups))
-		}
-		if len(got[event]) != len(groups) || got[event][0].Matcher != groups[0].Matcher {
-			t.Errorf("%s: managed matcher differs from the per-person one", event)
-		}
+	if ClaudeUserHooksWriteTo(settingsPath, logPath) {
+		t.Fatal("per-person copy kept beside the managed hooks: every event would be recorded twice")
+	}
+	if st := ClaudeHookStatus(perPerson); !st.Managed || !st.Installed {
+		t.Fatalf("status = %+v, want the managed copy, so a refresh does not write the person's copy again", st)
+	}
+	if !IsClaudeInstalled(perPerson) {
+		t.Fatal("IsClaudeInstalled = false under managed hooks")
+	}
+
+	// A user-mode endpoint writes its own log, which the managed hooks do not cover.
+	own := ClaudeOptions{Level: LevelUser, UserMode: true}
+	if _, ok := managedClaudeHooksCover(own); ok {
+		t.Fatal("managed hooks cover a user-mode endpoint's own log")
+	}
+	if status, err := InstallClaude(own); err != nil || status.Managed {
+		t.Fatalf("user-mode install = %+v, %v; want its own hooks", status, err)
+	}
+	if !ClaudeUserHooksWriteTo(settingsPath, defaultLogPath(true)) {
+		t.Fatal("user-mode endpoint's own hooks not written")
+	}
+}
+
+// Entries whose hooks binary is gone do not stand in for a person's own copy.
+func TestManagedClaudeHooksWithoutTheirBinaryCoverNothing(t *testing.T) {
+	_, binaryPath := managedCodexFixture(t)
+	managed, err := ClaudeManagedHooks("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropIn := filepath.Join(t.TempDir(), "beacon-telemetry.json")
+	if err := os.WriteFile(dropIn, []byte(`{"hooks":`+string(managed)+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ReplaceClaudeManagedForTests(dropIn))
+	if _, err := os.Stat(binaryPath); !os.IsNotExist(err) {
+		t.Fatalf("binary unexpectedly present: %v", err)
+	}
+	if ClaudeManagedHooksCover(endpointconfig.SystemLogPath()) {
+		t.Fatal("managed hooks with no binary cover the per-person copy")
 	}
 }
 

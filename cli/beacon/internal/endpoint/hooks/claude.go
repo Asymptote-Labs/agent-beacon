@@ -24,10 +24,14 @@ type ClaudeStatus struct {
 	Installed bool `json:"installed"`
 	// NeedsReinstall reports that Beacon's pre-tool hook uses an older matcher. Installed stays
 	// true so repair still rewrites the hook group with the current matcher.
-	NeedsReinstall bool   `json:"needs_reinstall,omitempty"`
-	BinaryPath     string `json:"binary_path,omitempty"`
-	SettingsPath   string `json:"settings_path,omitempty"`
-	Message        string `json:"message,omitempty"`
+	NeedsReinstall bool `json:"needs_reinstall,omitempty"`
+	// Managed reports that Claude Code runs Beacon's hooks from its managed settings, for every
+	// account; SettingsPath is then that drop-in and LogPath the log its hooks write.
+	Managed      bool   `json:"managed,omitempty"`
+	BinaryPath   string `json:"binary_path,omitempty"`
+	SettingsPath string `json:"settings_path,omitempty"`
+	LogPath      string `json:"log_path,omitempty"`
+	Message      string `json:"message,omitempty"`
 }
 
 var claudeRuntime = hookRuntime{
@@ -38,7 +42,13 @@ var claudeRuntime = hookRuntime{
 	isInstalled: isClaudeInstalledAt,
 }
 
+// InstallClaude installs Beacon's Claude Code hooks for opts. When the machine's managed hooks already
+// write to the same log (managedClaudeHooksCover), a user-level install takes Beacon's entries out of
+// the person's settings instead: Claude Code would run both copies, since they name different binaries.
 func InstallClaude(opts ClaudeOptions) (ClaudeStatus, error) {
+	if managed, ok := managedClaudeHooksCover(opts); ok {
+		return removeUserClaudeHooksUnderManaged(opts, managed)
+	}
 	status, err := installRuntimeHooks(claudeRuntime, RuntimeOptions(opts))
 	if err != nil {
 		return ClaudeStatus{}, err
@@ -55,6 +65,9 @@ func UninstallClaude(opts ClaudeOptions) (ClaudeStatus, error) {
 }
 
 func ClaudeHookStatus(opts ClaudeOptions) ClaudeStatus {
+	if managed, ok := managedClaudeHooksCover(opts); ok {
+		return managed
+	}
 	status := claudeStatusFromRuntime(runtimeHookStatus(claudeRuntime, RuntimeOptions(opts)))
 	if status.Installed && claudePreToolMatcherNeedsReinstall(status.SettingsPath) {
 		status.NeedsReinstall = true
@@ -88,7 +101,14 @@ func claudePreToolMatcherNeedsReinstall(path string) bool {
 	return false
 }
 
+// IsClaudeInstalled reports whether Beacon's Claude Code hooks run for this scope: from its settings,
+// or, at user level, from the machine's managed drop-in, which runs for every account.
 func IsClaudeInstalled(opts ClaudeOptions) bool {
+	if opts.Level != LevelProject {
+		if _, ok := activeClaudeManagedHooks(); ok {
+			return true
+		}
+	}
 	return isRuntimeInstalled(claudeRuntime, RuntimeOptions(opts))
 }
 

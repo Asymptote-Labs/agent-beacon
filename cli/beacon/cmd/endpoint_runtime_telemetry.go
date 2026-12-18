@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedtelemetry"
 )
@@ -73,6 +75,38 @@ func reconcileManagedTelemetry(out, errOut io.Writer) {
 		pinned = managedTelemetryRuntimes(cfg)
 	}
 	reportManagedTelemetry(out, errOut, lifecycle.ReconcileManagedTelemetry(cfg), pinned)
+	if codexHooksPrivileged() && endpointhooks.ClaudeManagedHooksCover(cfg.LogPath) {
+		removeReplacedClaudeHooks(out, cfg.LogPath)
+	}
+}
+
+// removeReplacedClaudeHooks takes Beacon's own Claude Code hooks out of every local account whose
+// settings still have a copy writing to logPath, the log the managed hooks write to. That copy runs
+// the hooks binary in the person's home and the managed one the system's, so Claude Code runs both;
+// an account the per-person setup does not reach (one not logged in) would keep recording twice.
+// Each account's file is read through userfile and changed by a child running as that account,
+// never by root. Failures are reported, never fatal: the managed hooks are already in place.
+func removeReplacedClaudeHooks(report io.Writer, logPath string) {
+	names, err := localAccountNames()
+	if err != nil {
+		fmt.Fprintf(report, "Warning: could not list this machine's accounts to remove their own copies of Beacon's Claude Code hooks: %v\n", err)
+		return
+	}
+	for _, name := range names {
+		info, ok, err := lookupConsoleUser(name)
+		if err != nil || !ok {
+			continue
+		}
+		path := filepath.Join(info.HomeDir, ".claude", "settings.json")
+		if !endpointhooks.ClaudeUserHooksWriteTo(path, logPath) {
+			continue
+		}
+		if err := runHookRepairAsUser(info, "endpoint", "hooks", "uninstall", "--harness", "claude", "--level", string(endpointhooks.LevelUser)); err != nil {
+			fmt.Fprintf(report, "Warning: could not remove Beacon's Claude Code hooks from %s, which the managed hooks replace: %v\n", path, err)
+			continue
+		}
+		fmt.Fprintf(report, "Removed Beacon's Claude Code hooks from %s; the managed hooks replace them\n", path)
+	}
 }
 
 // pinnedBySystemMessage tells a user-mode endpoint which runtimes send to the system collector.
