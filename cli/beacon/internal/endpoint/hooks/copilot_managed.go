@@ -93,15 +93,18 @@ func InstallCopilotManaged(logPath string) (CopilotStatus, error) {
 	if err != nil {
 		return CopilotStatus{}, err
 	}
-	for eventName, ref := range copilotManagedEndpointHooks(binaryPath, logPath, endpointconfig.ConfigPath(false)) {
-		hooksFile.Hooks[eventName] = mergeCopilotEndpointHook(hooksFile.Hooks[eventName], ref)
-	}
+	applyCopilotManagedEndpointHooks(&hooksFile, binaryPath, logPath, endpointconfig.ConfigPath(false))
 	data, err := json.MarshalIndent(hooksFile, "", "  ")
 	if err != nil {
 		return CopilotStatus{}, err
 	}
 	if err := systemfile.Write(path, string(data)+"\n"); err != nil {
 		return CopilotStatus{}, err
+	}
+	if copilotHooksChanged != nil {
+		if err := copilotHooksChanged(path, true); err != nil {
+			return CopilotStatus{}, err
+		}
 	}
 	return CopilotStatus{
 		Installed:  true,
@@ -158,6 +161,11 @@ func UninstallCopilotManaged() (CopilotStatus, error) {
 			return status, err
 		}
 		if err := systemfile.Write(path, string(data)+"\n"); err != nil {
+			return status, err
+		}
+	}
+	if copilotHooksChanged != nil {
+		if err := copilotHooksChanged(path, false); err != nil {
 			return status, err
 		}
 	}
