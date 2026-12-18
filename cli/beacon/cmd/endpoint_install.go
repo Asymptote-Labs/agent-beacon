@@ -957,20 +957,16 @@ var installedEndpointConfig = loadOrDefaultConfig
 var uninstallCodexManagedHooks = endpointhooks.UninstallCodexManaged
 
 // privilegedRunInPersonsHome reports whether a privileged run's home is a person's own rather than
-// root's or a Windows service account's. A seam for tests.
+// root's, or, on Windows, whether its account is signed in to the machine. A seam for tests.
 var privilegedRunInPersonsHome = defaultPrivilegedRunInPersonsHome
 
 func defaultPrivilegedRunInPersonsHome() bool {
 	if runtime.GOOS == "windows" {
-		current, err := user.Current()
-		if err != nil {
-			return false
-		}
-		switch current.Uid {
-		case "S-1-5-18", "S-1-5-19", "S-1-5-20": // LocalSystem, LocalService, NetworkService
-			return false
-		}
-		return true
+		// Elevation does not say whose home this is: a separate administrator account ("Run as
+		// different user") or a remote PowerShell session has a profile nobody runs agents in. Only
+		// an account signed in to the machine, such as an administrator elevating in their own
+		// session, is a person here; LocalSystem and the service accounts never are.
+		return windowsRunsAsSignedInPerson()
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || filepath.Clean(home) == "/" {

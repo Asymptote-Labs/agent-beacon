@@ -557,6 +557,12 @@ if ($code -ne 0) {
 Write-BeaconPackageLog "beacon: configuring the interactive user's agent runtime"
 $userConfigArgs = @('endpoint', 'user-config', 'repair-installed', '--system')
 if (-not [string]::IsNullOrWhiteSpace($harnesses)) { $userConfigArgs += @('--harness', $harnesses) }
+# The step sets up every signed-in person in turn, each bounded at a minute by beacon itself, so a
+# machine with several people signed in (a Remote Desktop host) gets a minute more for each of them.
+# A session is counted by its shell: Explorer runs in every signed-in session, disconnected included.
+$signedIn = @(Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty SessionId -Unique | Where-Object { $_ -ne 0 }).Count
+$userConfigTimeoutSeconds += 60 * [Math]::Max(0, $signedIn - 1)
 $code = Invoke-BeaconBounded -Beacon $beaconBin -Arguments $userConfigArgs -TimeoutSeconds $userConfigTimeoutSeconds
 if ($code -ne 0) {
     Write-BeaconPackageLog ("beacon: could not configure the interactive user's agent runtime (exit $code); " +
