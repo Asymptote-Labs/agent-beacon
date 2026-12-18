@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
 func managedCursorFixture(t *testing.T) (hooksPath, binaryPath string) {
@@ -138,7 +140,7 @@ func TestInstallCursorManagedPreservesAdminHooksAndRunsE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.SetHome(t, home)
 	userHooks := filepath.Join(home, ".cursor", "hooks.json")
 	if err := os.MkdirAll(filepath.Dir(userHooks), 0o755); err != nil {
 		t.Fatal(err)

@@ -27,6 +27,9 @@ func TestSystemInstallCursorAndGrokManagedHooksAndCleanupUserCopies(t *testing.T
 	codexHooksPrivileged = func() bool { return true }
 
 	aliceHome := filepath.Join(dir, "home", "alice")
+	if err := os.MkdirAll(aliceHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	systemLog := filepath.Join(dir, "var", "log", "runtime.jsonl")
 	testenv.SetHome(t, aliceHome)
 	if _, err := endpointhooks.InstallCursor(endpointhooks.CursorOptions{Level: endpointhooks.LevelUser, LogPath: systemLog, UserMode: true}); err != nil {
