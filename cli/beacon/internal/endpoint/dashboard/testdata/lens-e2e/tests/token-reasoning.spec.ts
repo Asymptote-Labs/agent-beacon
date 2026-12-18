@@ -59,7 +59,9 @@ for (const fixture of cases) {
       await expect(page.locator('#token-split .token-split-legend')).not.toContainText('Reasoning');
       await expect(page.locator('#token-split .token-donut strong')).toHaveText(fixture.compact);
       await expect(page.locator('#token-throughput .throughput-row strong')).toHaveText(fixture.compact);
-      await expect(page.locator('#token-throughput .throughput-output')).toHaveAttribute('style', `width: ${fixture.width}`);
+      const bar = page.locator('#token-throughput .throughput-output');
+      const width = await bar.evaluate(el => (el as HTMLElement).style.width);
+      expect(`${Math.round(parseFloat(width))}%`).toBe(fixture.width);
     }
   });
 }

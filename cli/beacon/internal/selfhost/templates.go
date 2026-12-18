@@ -70,6 +70,8 @@ const pageTemplates = `
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/_server/server.css">
+<link rel="stylesheet" href="/dashboard.css">
+{{if .ScriptNonce}}<script nonce="{{.ScriptNonce}}" src="/theme.js"></script>{{end}}
 </head>
 <body data-page="server"{{if not .Admin}} class="srv-bare"{{end}}>
 <header class="topbar">
@@ -301,10 +303,10 @@ beacon share --cwd . --json</code>
 {{define "findings"}}{{template "top" .}}
 <section class="dashboard-hero"><div>
 <h2>Findings</h2>
-<p class="muted">What the open threat rules find in the sessions of every connected machine: {{.Data.Open}} open of {{.Data.Total}}, from {{.Data.Scan.Scanned}} events scanned. Install more rules on the server with <code>beacon rules add</code>.</p>
+<p class="muted">{{.Data.Open}} open · {{.Data.Total}} total · {{.Data.Scan.Scanned}} events scanned</p>
 </div></section>
 <section class="panel">
-<form method="get" action="/dashboard/findings" class="srv-form">
+<form method="get" action="/dashboard/findings" class="srv-form finding-filters">
 <label>Severity <select name="severity">
 <option value="">All</option>{{range $s := .Data.Severities}}<option value="{{$s}}"{{if eq $s $.Data.Severity}} selected{{end}}>{{$s}}</option>{{end}}
 </select></label>
@@ -312,25 +314,36 @@ beacon share --cwd . --json</code>
 <option value="">All</option>{{range $s := .Data.Statuses}}<option value="{{$s}}"{{if eq $s $.Data.Status}} selected{{end}}>{{$s}}</option>{{end}}
 </select></label>
 <button type="submit">Filter</button>
+{{if or .Data.Severity .Data.Status}}<a href="/dashboard/findings">Clear filters</a>{{end}}
+<span class="muted">Showing {{len .Data.Findings}} of {{.Data.Matched}} matches</span>
 </form>
 {{if .Data.Scan.Invalid}}<p class="srv-flash error">Rule files that do not load were left out: {{join .Data.Scan.Invalid ", "}}</p>{{end}}
-{{if .Data.Findings}}<ul class="srv-list">
+{{if .Data.Findings}}<ul class="srv-list review-list">
 {{range .Data.Findings}}<li>
-<div class="srv-row"><h3>{{.Title}}</h3><span class="srv-badge {{.Severity}}">{{.Severity}}</span><span class="srv-badge {{.Status}}">{{.Status}}</span><span class="muted">{{.Harness}}{{if .Device}} · {{.Device}}{{end}} · {{day .At}}</span></div>
-<p class="muted">{{.Reason}}</p>
-<details><summary>Evidence ({{.Events}} event{{if ne .Events 1}}s{{end}}){{if .SessionID}} · <a href="/session.html?id={{.SessionID}}">open session</a>{{end}}</summary>
+<details class="review-item">
+<summary>
+<span class="srv-badge {{.Severity}}">{{.Severity}}</span>
+<span class="review-info"><strong>{{.Title}}</strong><span class="muted">{{.Harness}}{{if .Device}} · {{.Device}}{{end}} · {{day .At}}</span></span>
+<span class="srv-badge {{.Status}}">{{.Status}}</span>
+</summary>
+<div class="review-body">
+<p>{{.Reason}}</p>
+{{if .SessionID}}<a href="/session.html?id={{.SessionID}}">Open session</a>{{end}}
+<details class="srv-evidence"><summary>Evidence ({{.Events}} event{{if ne .Events 1}}s{{end}})</summary>
 <p class="muted">Rule <code>{{.RuleID}}</code> · finding <code>{{.ID}}</code></p>
 {{range .Evidence}}<code class="srv-code">{{day .Timestamp}}  {{.Action}}{{if .Tool}}  {{.Tool}}{{end}}{{if .File}}  {{.File}}{{end}}{{if .Command}}
 {{.Command}}{{end}}</code>{{end}}
 </details>
 {{if .Note}}<p class="muted">Note: {{.Note}}</p>{{end}}
-<form method="post" action="/dashboard/findings" class="srv-inline">
+<form method="post" action="/dashboard/findings?severity={{$.Data.Severity}}&amp;status={{$.Data.Status}}" class="srv-inline">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
 <label class="srv-inline">Mark as <select name="status"><option value="">(keep)</option><option value="open">open</option><option value="resolved">resolved</option><option value="dismissed">dismissed</option></select></label>
 <label class="srv-inline">Helpful <select name="helpful"><option value="">(keep)</option><option value="yes">yes</option><option value="no">no</option></select></label>
-<input type="text" name="note" maxlength="2000" placeholder="Note">
-<button type="submit">Save</button>
+<input type="text" name="note" maxlength="2000" placeholder="Note" aria-label="Review note">
+<button type="submit" class="srv-primary">Save review</button>
 </form>
+</div>
+</details>
 </li>{{end}}
 </ul>{{else}}<p class="srv-empty">No findings match.</p>{{end}}
 </section>
@@ -339,19 +352,25 @@ beacon share --cwd . --json</code>
 {{define "memory"}}{{template "top" .}}
 <section class="dashboard-hero srv-memory-intro"><div>
 <h2>Memory</h2>
-<p class="muted">Scan sessions locally for repeated project checks, security findings and denied actions. Agents can reuse lessons after you approve them.</p>
-<p><a href="/memory.html">View evaluations and stored memory</a></p>
+<p class="muted">Review lessons from your sessions before agents can reuse them.</p>
 </div>
 <form class="srv-generate" method="post" action="/dashboard/memory">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <button class="srv-primary" type="submit" name="action" value="generate">Generate candidates</button>
 </form>
 </section>
+<nav class="view-links" aria-label="Memory views">
+<a href="/dashboard/memory"{{if not .Data.Approved}} aria-current="page"{{end}}>Awaiting review ({{len .Data.Candidates}})</a>
+<a href="/dashboard/memory?view=approved"{{if .Data.Approved}} aria-current="page"{{end}}>Approved ({{len .Data.Memories}})</a>
+<a href="/memory.html">History</a>
+</nav>
 <section class="panel">
-<h2>Awaiting review ({{len .Data.Candidates}})</h2>
-{{if .Data.Candidates}}<ul class="srv-list">
+{{if not .Data.Approved}}
+{{if .Data.Candidates}}<ul class="srv-list review-list">
 {{range .Data.Candidates}}<li>
-<div class="srv-row"><h3>{{.Title}}</h3><span class="srv-badge">{{.Kind}}</span><span class="muted">{{.Project.Path}} · {{day .CreatedAt}}</span></div>
+<details class="review-item">
+<summary><span class="review-info"><strong>{{.Title}}</strong><span class="muted">{{.Project.Path}} · {{day .CreatedAt}}</span></span><span class="srv-badge">{{.Kind}}</span></summary>
+<div class="review-body">
 {{if .Applicability}}<p class="muted">Applies: {{.Applicability}}</p>{{end}}
 {{if .Tags}}<p class="muted">Tags: {{join .Tags ", "}}</p>{{end}}
 {{template "memoryEvidence" .Evidence}}
@@ -360,31 +379,33 @@ beacon share --cwd . --json</code>
 <label><span>Lesson · Edit before approving</span>
 <textarea name="body" rows="3" required>{{.Body}}</textarea></label>
 <div class="srv-inline">
-<input type="text" name="reason" maxlength="500" placeholder="Reason (optional)">
+<input type="text" name="reason" maxlength="500" placeholder="Reason (optional)" aria-label="Reason for review">
 <button class="srv-primary" type="submit" name="action" value="approve">Approve</button>
 <button class="srv-danger" type="submit" name="action" value="reject" formnovalidate>Reject</button>
 </div>
 </form>
+</div></details>
 </li>{{end}}
 </ul>{{else}}<p class="srv-empty">No candidates awaiting review. Generate candidates from recorded sessions or ask a connected agent to draft a lesson.</p>{{end}}
-</section>
-<section class="panel">
-<h2>Approved memory</h2>
-{{if .Data.Memories}}<ul class="srv-list">
+{{else}}
+{{if .Data.Memories}}<ul class="srv-list review-list">
 {{range .Data.Memories}}<li>
-<details><summary><strong>{{.Title}}</strong> <span class="srv-badge">{{.Kind}}</span> <span class="muted">{{.Project.Path}}{{if .Tags}} · {{join .Tags ", "}}{{end}}</span></summary>
+<details class="review-item">
+<summary><span class="review-info"><strong>{{.Title}}</strong><span class="muted">{{.Project.Path}}{{if .Tags}} · {{join .Tags ", "}}{{end}}</span></span><span class="srv-badge">{{.Kind}}</span></summary>
+<div class="review-body">
 {{if .Applicability}}<p class="muted">Applies: {{.Applicability}}</p>{{end}}
 <pre class="srv-code">{{.Body}}</pre>
 {{template "memoryEvidence" .Evidence}}
 <p class="muted">Memory <code>{{.ID}}</code></p>
-<form method="post" action="/dashboard/memory" class="srv-inline">
+<form method="post" action="/dashboard/memory?view=approved" class="srv-inline">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
-<input type="text" name="reason" maxlength="500" placeholder="Reason" required>
+<input type="text" name="reason" maxlength="500" placeholder="Reason" aria-label="Reason to retire" required>
 <button class="srv-danger" type="submit" name="action" value="retire">Retire</button>
 </form>
-</details>
+</div></details>
 </li>{{end}}
-</ul>{{else}}<p class="srv-empty">No memory yet.</p>{{end}}
+</ul>{{else}}<p class="srv-empty">No approved lessons yet.</p>{{end}}
+{{end}}
 </section>
 {{template "bottom" .}}{{end}}
 

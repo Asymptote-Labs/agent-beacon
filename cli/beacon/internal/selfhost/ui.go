@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"html/template"
 	"net"
 	"net/http"
@@ -14,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/mcpconnect"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -23,7 +24,7 @@ import (
 // itself, served over the unified log. The pages here are the ones only a service has, laid out
 // after Beacon Cloud's dashboard as its documentation describes it: Devices, MCP Access and API
 // Keys under Identity; Findings, Shared Traces, Memory and Lenses under Observe. They use the
-// dashboard's own stylesheet and carry no script.
+// dashboard's stylesheet and navigation controls.
 
 const (
 	sessionCookie = "beacon_server_session"
@@ -213,12 +214,12 @@ func (s *Server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/logout", s.admin(s.handleLogout))
 	mux.HandleFunc("/_server/server.css", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = w.Write([]byte(serverCSS))
 	})
 	// The dashboard's stylesheet, fonts and marks hold no data, and the sign-in page and a shared
 	// trace opened by link need them before anyone has signed in.
-	for _, asset := range []string{"/styles.css", "/favicon.svg", "/logo.svg", "/fonts/"} {
+	for _, asset := range []string{"/styles.css", "/dashboard.css", "/favicon.svg", "/logo.svg", "/fonts/"} {
 		mux.Handle(asset, s.dashboard)
 	}
 	redirect := func(to string) http.HandlerFunc {
@@ -248,8 +249,8 @@ func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request, session 
 	case "/api/status":
 		// The local dashboard's status describes the machine it runs on: its harnesses, collector
 		// and service. Here that is the server, not any connected device, so the pages get only
-		// what they read (the log path) and the version.
-		writeJSON(w, http.StatusOK, map[string]string{"version": version.GetVersion(), "log_path": s.logPath})
+		// the log path, version and public agent display names.
+		writeJSON(w, http.StatusOK, map[string]any{"version": version.GetVersion(), "log_path": s.logPath, "harness_names": dashboard.HarnessDisplayNames()})
 		return
 	case "/api/inventory", "/inventory.html", "/inventory-hooks.html":
 		// The Agent Inventory scans the account the dashboard runs as, which here is the server's,
@@ -282,14 +283,15 @@ func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request, session 
 // --- rendering
 
 type page struct {
-	Title  string
-	Page   string
-	Admin  bool
-	CSRF   string
-	URL    string
-	Notice string
-	Error  string
-	Data   any
+	ScriptNonce string
+	Title       string
+	Page        string
+	Admin       bool
+	CSRF        string
+	URL         string
+	Notice      string
+	Error       string
+	Data        any
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) {
@@ -297,6 +299,11 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		p.Admin, p.CSRF = true, session.csrf
 	}
 	p.URL = s.PublicURL()
+	csp := pageCSP
+	if p.Admin && p.Page != "" {
+		p.ScriptNonce = randomString(18)
+		csp += "; script-src 'nonce-" + p.ScriptNonce + "'"
+	}
 	var buf bytes.Buffer
 	if err := pages.ExecuteTemplate(&buf, name, p); err != nil {
 		http.Error(w, "the page could not be rendered", http.StatusInternalServerError)
@@ -304,7 +311,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", pageCSP)
+	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
@@ -655,16 +662,20 @@ func (s *Server) pageFindings(w http.ResponseWriter, r *http.Request, _ *adminSe
 		p.Error = "The scan could not run: " + err.Error()
 	}
 	rows := []findingView{}
-	open := 0
+	open, matched := 0, 0
 	for _, view := range all {
 		if view.Status == statusOpen {
 			open++
 		}
-		if f.keep(view) && len(rows) < 300 {
-			rows = append(rows, view)
+		if f.keep(view) {
+			matched++
+			if len(rows) < 300 {
+				view.Harness = firstNonEmpty(asymptoteobserve.HarnessDisplayName(view.Harness), view.Harness)
+				rows = append(rows, view)
+			}
 		}
 	}
-	p.Data = map[string]any{"Findings": rows, "Total": len(all), "Open": open, "Scan": notes, "Severity": f.severity, "Status": f.status,
+	p.Data = map[string]any{"Findings": rows, "Matched": matched, "Total": len(all), "Open": open, "Scan": notes, "Severity": f.severity, "Status": f.status,
 		"Severities": []string{"critical", "high", "medium", "low", "info"}, "Statuses": []string{statusOpen, statusResolved, statusDismissed}}
 	s.render(w, r, http.StatusOK, "findings", p)
 }
@@ -715,7 +726,7 @@ func (s *Server) pageMemory(w http.ResponseWriter, r *http.Request, _ *adminSess
 	if err != nil {
 		p.Error = "The memory store could not be read: " + err.Error()
 	}
-	p.Data = map[string]any{"Candidates": candidates, "Memories": memories}
+	p.Data = map[string]any{"Candidates": candidates, "Memories": memories, "Approved": r.URL.Query().Get("view") == "approved"}
 	s.render(w, r, http.StatusOK, "memory", p)
 }
 

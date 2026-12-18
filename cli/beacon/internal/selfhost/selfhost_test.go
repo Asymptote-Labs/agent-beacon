@@ -330,6 +330,25 @@ func (f *fixture) token(form url.Values) map[string]string {
 	return out
 }
 
+func TestDashboardShellScriptPolicy(t *testing.T) {
+	f := newFixture(t)
+	resp, login := f.get(f.browser, "/login")
+	if resp.Header.Get("Content-Security-Policy") != pageCSP || strings.Contains(login, "<script") {
+		t.Fatal("public login should stay script-free")
+	}
+	f.signIn()
+	var previous string
+	for _, path := range []string{"/dashboard/memory", "/dashboard/findings"} {
+		resp, page := f.get(f.browser, path)
+		_, rest, ok := strings.Cut(page, `<script nonce="`)
+		nonce, _, valid := strings.Cut(rest, `" src="/theme.js"></script>`)
+		if !ok || !valid || nonce == "" || nonce == previous || resp.Header.Get("Content-Security-Policy") != pageCSP+"; script-src 'nonce-"+nonce+"'" {
+			t.Errorf("%s should authorize the shared navigation script with a fresh nonce", path)
+		}
+		previous = nonce
+	}
+}
+
 func TestTwoMachinesShareOneHistoryAndOneMemory(t *testing.T) {
 	f := newFixture(t)
 	f.signIn()
@@ -612,7 +631,8 @@ func TestTwoMachinesShareOneHistoryAndOneMemory(t *testing.T) {
 	}
 	for path, want := range map[string]string{
 		"/dashboard/devices": "laptop", "/dashboard/mcp": "Test Agent", "/dashboard/api-keys": "CLI sign-ins",
-		"/dashboard/shared": "Unshare", "/dashboard/findings": "dismissed", "/dashboard/memory": "Release test flakes", "/dashboard/lenses": "Lenses",
+		"/dashboard/shared": "Unshare", "/dashboard/findings": "dismissed", "/dashboard/memory": "Awaiting review",
+		"/dashboard/memory?view=approved": "Release test flakes", "/dashboard/lenses": "Lenses",
 	} {
 		if resp, page := f.get(f.browser, path); resp.StatusCode != http.StatusOK || !strings.Contains(page, want) {
 			t.Errorf("%s answered %d without %q", path, resp.StatusCode, want)

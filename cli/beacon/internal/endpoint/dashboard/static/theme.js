@@ -1,6 +1,120 @@
-// Loaded in <head> so a saved theme is applied before first paint; app.js
-// renders the toggle and writes the same key.
-{
-  const saved = localStorage.getItem("beacon.dashboard.theme");
+// Run before first paint. Storage can be unavailable in private browsing.
+(() => {
+  const navCollapsedStorageKey = "beacon.dashboard.navCollapsed";
+  const mobile = matchMedia("(max-width: 980px)");
+  function read(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+  function save(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* session only */ }
+  }
+  const saved = read("beacon.dashboard.theme");
   if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
-}
+
+  function setupNavCollapse() {
+    const nav = document.querySelector(".nav-toggle");
+    if (!nav) return;
+    let button = document.querySelector(".nav-collapse");
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "nav-collapse";
+      button.textContent = "\u2039";
+      nav.append(button);
+    }
+
+    const apply = (collapsed) => {
+      document.body.classList.toggle("nav-collapsed", collapsed && !mobile.matches);
+      button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      button.setAttribute("aria-label", collapsed ? "Expand navigation" : "Collapse navigation");
+      button.setAttribute("title", collapsed ? "Expand navigation" : "Collapse navigation");
+    };
+
+    const initial = read(navCollapsedStorageKey) === "1";
+    apply(initial);
+    mobile.addEventListener("change", () => apply(read(navCollapsedStorageKey) === "1"));
+    button.addEventListener("click", () => {
+      const collapsed = !document.body.classList.contains("nav-collapsed");
+      save(navCollapsedStorageKey, collapsed ? "1" : "0");
+      apply(collapsed);
+    });
+  }
+
+  const themeStorageKey = "beacon.dashboard.theme";
+  const themeIcons = {
+    light: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`,
+    dark: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+  };
+
+  // The theme follows the system until the person picks one; styles.css reads
+  // data-theme through color-scheme and light-dark(). theme.js applies a saved
+  // choice in <head>, before first paint.
+  function setupThemeToggle() {
+    const root = document.documentElement;
+    const system = matchMedia("(prefers-color-scheme: dark)");
+    const nav = document.querySelector(".nav-toggle");
+    if (!nav) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "theme-toggle";
+    nav.append(button);
+
+    const isDark = () => (root.dataset.theme || (system.matches ? "dark" : "light")) === "dark";
+    const render = () => {
+      const next = isDark() ? "light" : "dark";
+      button.innerHTML = themeIcons[next];
+      button.setAttribute("aria-label", `Switch to ${next} theme`);
+      button.title = `Switch to ${next} theme`;
+    };
+    render();
+    system.addEventListener("change", render);
+    button.addEventListener("click", () => {
+      root.dataset.theme = isDark() ? "light" : "dark";
+      save(themeStorageKey, root.dataset.theme);
+      render();
+    });
+  }
+
+  function setupMenu(nav) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "menu-toggle";
+    button.setAttribute("aria-controls", "dashboard-menu");
+    nav.id = "dashboard-menu";
+    nav.before(button);
+    const current = nav.querySelector('[aria-current="page"], .active');
+    button.textContent = current?.textContent.trim() || "Menu";
+    for (const item of nav.querySelectorAll("a, .srv-signout")) {
+      item.title = item.textContent.trim();
+      item.setAttribute("aria-label", item.title);
+    }
+    function toggle(open) {
+      nav.classList.toggle("menu-open", open);
+      button.setAttribute("aria-expanded", String(open));
+      button.setAttribute("aria-label", (open ? "Close" : "Open") + " navigation");
+      if (open) nav.querySelector("a")?.focus();
+    }
+    toggle(false);
+    button.onclick = () => toggle(!nav.classList.contains("menu-open"));
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && nav.classList.contains("menu-open")) {
+        toggle(false);
+        button.focus();
+      }
+    });
+    const closeOutside = event => {
+      if (!nav.contains(event.target) && !button.contains(event.target)) toggle(false);
+    };
+    document.addEventListener("click", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    mobile.addEventListener("change", () => toggle(false));
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    const nav = document.querySelector(".nav-toggle");
+    if (!nav) return;
+    setupNavCollapse();
+    setupThemeToggle();
+    setupMenu(nav);
+  });
+})();

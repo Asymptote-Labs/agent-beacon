@@ -7,6 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/dashboard.css" />
   </head>
   <body data-page="session-detail">
     <header class="topbar">
@@ -83,10 +84,14 @@
           <p id="session-prompt">No prompt captured</p>
         </div>
 
-        <div id="session-metadata" class="session-metadata"></div>
+        <details class="metadata-panel">
+          <summary>Session details and usage</summary>
+          <div id="session-metadata" class="session-metadata"></div>
+        </details>
       </section>
 
-      <section class="session-activity-panel">
+      <details class="session-activity-panel">
+        <summary>Activity timeline and risk</summary>
         <div class="session-activity-head">
           <div>
             <h2>Agent Activity over time</h2>
@@ -98,7 +103,7 @@
           <div id="session-activity-chart" class="session-activity-chart"></div>
           <div id="session-severity-breakdown" class="session-severity-breakdown"></div>
         </div>
-      </section>
+      </details>
 
       <section class="panel search-panel session-events-panel">
         <div class="session-event-filters">
@@ -106,33 +111,30 @@
             <span class="search-icon" aria-hidden="true"></span>
             <input id="session-event-search" type="search" placeholder="Search events by keyword, file, command, or message..." autocomplete="off" />
           </label>
-          <div id="session-type-filters" class="session-filter-row" aria-label="Filter events by type"></div>
-          <div id="session-action-filters" class="session-filter-row" aria-label="Filter events by action"></div>
-          <div id="session-severity-filters" class="session-filter-row" aria-label="Filter events by severity"></div>
-          <button type="button" id="toggle-internal-events" class="session-internal-toggle">Show internal events</button>
+          <select id="session-type-filters" aria-label="Event type"></select>
+          <button type="button" id="session-action-filters">Risky actions</button>
+          <select id="session-severity-filters" aria-label="Event severity"></select>
+          <button type="button" id="toggle-internal-events" class="session-internal-toggle">Include internal</button>
         </div>
-        <p id="result-meta" class="muted"></p>
+        <div class="event-results"><p id="result-meta" class="muted" role="status"></p>
+          <nav class="pager event-pages" id="event-pages" aria-label="Event pages" hidden></nav>
+        </div>
         <div id="notice" class="notice" hidden></div>
         <div class="table-wrap">
           <table class="session-raw-table">
             <thead>
               <tr>
-                <th>ID</th>
-                <th class="col-timestamp">Timestamp</th>
-                <th>Severity</th>
-                <th>Type</th>
-                <th>Agent Action</th>
-                <th>Value</th>
-                <th>Input tokens</th>
-                <th>Output tokens</th>
-                <th>Cache creation input tokens</th>
-                <th>Cache read input tokens</th>
+                <th>Time</th>
+                <th>Action</th>
+                <th>Details</th>
+                <th>Tokens</th>
                 <th>Inspect</th>
               </tr>
             </thead>
             <tbody id="events"></tbody>
           </table>
         </div>
+        <nav class="pager event-pages" aria-label="More event pages" hidden></nav>
       </section>
     </main>
 
@@ -152,14 +154,14 @@
       <p id="session-value-dialog-content"></p>
     </dialog>
 
-    <aside id="drawer" class="drawer" aria-hidden="true">
+    <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
       <div class="drawer-head">
-        <h2>Event Detail</h2>
+        <h2 id="drawer-title">Raw event JSON</h2>
         <button id="close-drawer">Close</button>
       </div>
       <div id="event-summary" class="event-summary"></div>
       <pre id="event-json"></pre>
-    </aside>
+    </dialog>
 
     <script src="/app.js"></script>
   </body>

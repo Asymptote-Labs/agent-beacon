@@ -7,6 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/dashboard.css" />
   </head>
   <body data-page="tokens">
     <header class="topbar">
@@ -40,8 +41,8 @@
     <main>
       <section class="dashboard-hero analytics-hero">
         <div>
-          <h2>Token usage analytics</h2>
-          <p class="muted">Token consumption, runtime-reported and list-price estimated cost, cache usage, and context-window pressure across local AI agents.</p>
+          <h2>Token Usage</h2>
+          <p id="token-meta" class="muted" role="status">Loading usage…</p>
         </div>
         <div class="range-pills" role="group" aria-label="Token usage range">
           <button type="button" data-token-range="24h" aria-pressed="false">24h</button>
@@ -51,35 +52,28 @@
         </div>
       </section>
 
-      <section class="panel status-panel">
-        <div>
-          <h2>Endpoint</h2>
-          <p id="log-path" class="muted">Loading runtime log...</p>
+      <section class="panel" id="token-session-panel" hidden tabindex="-1">
+        <div class="panel-title-row">
+          <h2 id="token-session-title">Session detail</h2>
+          <a id="token-session-link">Open session</a>
+          <a id="token-session-clear">All usage</a>
         </div>
+        <table>
+          <thead>
+            <tr><th>Step</th><th>Model</th><th>Input</th><th>Output</th><th>Cache Read</th><th>Cache Create</th><th>Reasoning</th><th title="What the runtime reported">Reported USD</th><th title="List-price estimate from the embedded catalog">Est. USD</th></tr>
+          </thead>
+          <tbody id="token-session-detail"></tbody>
+        </table>
       </section>
 
-      <section>
-        <div class="section-head overview-head">
-          <div>
-            <h2>Token Totals</h2>
-            <p class="muted">Prompt, completion, cache, reasoning, runtime-reported cost and a list-price estimate across all captured telemetry.</p>
-          </div>
-          <div id="token-meta" class="muted"></div>
-        </div>
-        <div class="cards" id="token-cards"></div>
-      </section>
-
-      <section class="panel" aria-labelledby="token-insights-title">
-        <h2 id="token-insights-title">Token insights</h2>
-        <div class="analytics-stack" id="token-insights" aria-live="polite"></div>
-      </section>
+      <section class="cards" id="token-cards" aria-label="Token totals"></section>
 
       <section class="analytics-grid token-analytics-grid">
         <div class="analytics-panel">
           <div class="panel-title-row">
             <div>
-              <h2>Token throughput</h2>
-              <p class="muted">Hourly local usage trend from the runtime log. Bars include input, cache, output, and reasoning tokens when captured.</p>
+              <h2 id="throughput-title">Token throughput</h2>
+              <p class="muted">Input includes cache. Output includes reasoning.</p>
             </div>
           </div>
           <div class="chart-legend">
@@ -92,17 +86,21 @@
           <div class="panel-title-row">
             <div>
               <h2>Token split</h2>
-              <p class="muted">Fresh input, cached input, output, and reasoning share for the selected local log.</p>
+              <p class="muted">Share of total tokens in this period.</p>
             </div>
           </div>
           <div id="token-split" class="token-split"></div>
         </div>
       </section>
 
+      <section class="panel" aria-labelledby="token-insights-title">
+        <h2 id="token-insights-title">Token insights</h2>
+        <div class="analytics-stack" id="token-insights" aria-live="polite"></div>
+      </section>
       <section id="token-breakdowns" class="analytics-stack"></section>
 
-      <section class="panel">
-        <h2>Context Window Utilization</h2>
+      <details class="panel usage-table">
+        <summary>Context Window Utilization</summary>
         <p class="muted">Input plus cache tokens per call against each model's context window. Unknown models show raw input tokens.</p>
         <table>
           <thead>
@@ -110,20 +108,20 @@
           </thead>
           <tbody id="token-utilization"></tbody>
         </table>
-      </section>
+      </details>
 
-      <section class="panel">
-        <h2>By Model</h2>
+      <details class="panel usage-table">
+        <summary>By Model</summary>
         <table>
           <thead>
             <tr><th>Model</th><th>Input</th><th>Output</th><th>Cache Read</th><th>Cache Create</th><th>Reasoning</th><th title="What the runtime reported">Reported USD</th><th title="List-price estimate from the embedded catalog">Est. USD</th><th>Events</th></tr>
           </thead>
           <tbody id="token-models"></tbody>
         </table>
-      </section>
+      </details>
 
-      <section class="panel">
-        <h2>By Session</h2>
+      <details class="panel usage-table">
+        <summary>By Session</summary>
         <p class="muted">Select a session to inspect per-step usage.</p>
         <table>
           <thead>
@@ -131,57 +129,47 @@
           </thead>
           <tbody id="token-sessions"></tbody>
         </table>
-      </section>
+      </details>
 
-      <section class="panel">
-        <h2>By User</h2>
+      <details class="panel usage-table">
+        <summary>By User</summary>
         <table>
           <thead>
             <tr><th>User</th><th>Input</th><th>Output</th><th>Cache Read</th><th>Cache Create</th><th>Reasoning</th><th title="What the runtime reported">Reported USD</th><th title="List-price estimate from the embedded catalog">Est. USD</th><th>Events</th></tr>
           </thead>
           <tbody id="token-users"></tbody>
         </table>
-      </section>
+      </details>
 
-      <section class="panel" id="token-session-panel" hidden>
-        <h2 id="token-session-title">Session Detail</h2>
-        <table>
-          <thead>
-            <tr><th>Step</th><th>Model</th><th>Input</th><th>Output</th><th>Cache Read</th><th>Cache Create</th><th>Reasoning</th><th title="What the runtime reported">Reported USD</th><th title="List-price estimate from the embedded catalog">Est. USD</th></tr>
-          </thead>
-          <tbody id="token-session-detail"></tbody>
-        </table>
-      </section>
-
-      <section class="panel">
-        <h2>By CI Run</h2>
+      <details class="panel usage-table">
+        <summary>By CI Run</summary>
         <table>
           <thead>
             <tr><th>Run</th><th>Input</th><th>Output</th><th>Cache Read</th><th>Cache Create</th><th>Reasoning</th><th title="What the runtime reported">Reported USD</th><th title="List-price estimate from the embedded catalog">Est. USD</th><th>Events</th></tr>
           </thead>
           <tbody id="token-runs"></tbody>
         </table>
-      </section>
+      </details>
 
-      <section class="panel">
-        <h2>By Harness</h2>
+      <details class="panel usage-table">
+        <summary>By Harness</summary>
         <table>
           <thead>
             <tr><th>Harness</th><th>Input</th><th>Output</th><th>Cache Read</th><th>Cache Create</th><th>Reasoning</th><th title="What the runtime reported">Reported USD</th><th title="List-price estimate from the embedded catalog">Est. USD</th><th>Events</th></tr>
           </thead>
           <tbody id="token-harnesses"></tbody>
         </table>
-      </section>
+      </details>
 
-      <section class="panel">
-        <h2>By Repository</h2>
+      <details class="panel usage-table">
+        <summary>By Repository</summary>
         <table>
           <thead>
             <tr><th>Repository</th><th>Input</th><th>Output</th><th>Cache Read</th><th>Cache Create</th><th>Reasoning</th><th title="What the runtime reported">Reported USD</th><th title="List-price estimate from the embedded catalog">Est. USD</th><th>Events</th></tr>
           </thead>
           <tbody id="token-repositories"></tbody>
         </table>
-      </section>
+      </details>
     </main>
 
     <script src="/app.js"></script>

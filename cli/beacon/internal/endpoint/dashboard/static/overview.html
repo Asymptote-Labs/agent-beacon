@@ -7,6 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/dashboard.css" />
   </head>
   <body data-page="overview">
     <header class="topbar">
@@ -40,30 +41,13 @@
     <main>
       <section class="dashboard-hero analytics-hero">
         <div>
-          <h2>Agent activity analytics</h2>
-          <p class="muted">At-a-glance view of local AI agent activity, risk, harnesses, and models.</p>
+          <h2>Activity Overview</h2>
+          <p class="muted">All recorded activity across agents</p>
         </div>
-        <div class="range-pills" aria-label="Local analytics range">
-          <span class="active">Local log</span>
-          <span>Offline</span>
-        </div>
-      </section>
-
-      <section class="panel status-panel">
-        <div>
-          <h2>Endpoint</h2>
-          <p id="log-path" class="muted">Loading runtime log...</p>
-        </div>
+        <div id="last-updated" class="muted"></div>
       </section>
 
       <section>
-        <div class="section-head overview-head">
-          <div>
-            <h2>Activity overview</h2>
-            <p class="muted">Current local totals, review pressure, active sessions, top harnesses, and top models.</p>
-          </div>
-          <div id="last-updated" class="muted"></div>
-        </div>
         <div class="cards" id="cards"></div>
       </section>
 
@@ -71,8 +55,8 @@
         <div class="analytics-panel">
           <div class="panel-title-row">
             <div>
-              <h2>Agent Sessions by Source</h2>
-              <p class="muted">Local session and event volume grouped by the top observed agent harnesses.</p>
+              <h2>Events by agent</h2>
+              <p class="muted">Top agents by recorded event volume.</p>
             </div>
           </div>
           <div id="activity-session-chart" class="chart-bars"></div>
@@ -80,7 +64,7 @@
         <div class="analytics-panel">
           <div class="panel-title-row">
             <div>
-              <h2>What Needs Attention</h2>
+              <h2>Review queue</h2>
               <p class="muted">High-risk activity, failures, and blocked or denied actions.</p>
             </div>
           </div>

@@ -1,6 +1,7 @@
 package selfhost
 
 import (
+	"bytes"
 	"html"
 	"regexp"
 	"strings"
@@ -48,7 +49,7 @@ var dashboardPages = map[string]string{
 }
 
 // navIcons are the dashboard's own icons where it has one for the entry (static/app.js draws
-// them in the browser; these pages run no script), and plain shapes for the server's entries.
+// them in the browser), and plain shapes for the server's entries.
 var navIcons = map[string]string{
 	"sessions":   `<svg viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>`,
 	"findings":   `<svg viewBox="0 0 24 24"><path d="M21.73 18 13.73 4a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
@@ -106,6 +107,9 @@ func withServerNav(page []byte, path, csrf string) []byte {
 		replaced = true
 		return []byte(nav)
 	})
+	if path == "/memory.html" {
+		page = bytes.Replace(page, []byte("<!-- memory views -->"), []byte(`<nav class="view-links" aria-label="Memory views"><a href="/dashboard/memory">Awaiting review</a><a href="/dashboard/memory?view=approved">Approved</a><a href="/memory.html" aria-current="page">History</a></nav>`), 1)
+	}
 	link := []byte(`<link rel="stylesheet" href="/_server/server.css">` + "\n  </head>")
 	if i := strings.Index(string(page), string(dashboardHeadEnd)); i >= 0 {
 		page = append(page[:i:i], append(link, page[i+len(dashboardHeadEnd):]...)...)

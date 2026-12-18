@@ -3,6 +3,8 @@ const state = {
   summary: null,
   events: [],
   sessions: [],
+  sessionPage: Math.max(1, parseInt(new URLSearchParams(location.search).get("page"), 10) || 1),
+  eventPage: 1,
   sessionResult: null,
   sessionDetail: null,
   inventory: null,
@@ -28,7 +30,6 @@ const state = {
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
-const navCollapsedStorageKey = "beacon.dashboard.navCollapsed";
 const isSessionsPage = document.body.dataset.page === "sessions";
 const isSessionDetailPage = document.body.dataset.page === "session-detail";
 const isOverviewPage = document.body.dataset.page === "overview";
@@ -64,9 +65,9 @@ const formFields = [
 
 const presets = {
   all: { limit: "500" },
-  destructive: { q: "destructive", limit: "500" },
+  denied: { outcome: "denied_or_blocked", limit: "500" },
   review: { review: "true", limit: "500" },
-  "high-risk": { severity: "high", limit: "500" },
+  "high-risk": { severity: "high,critical", limit: "500" },
   commands: { action: "command.executed", limit: "500" },
   writes: { action: "file.created,file.modified", limit: "500" },
   mcp: { category: "mcp", limit: "500" },
@@ -134,7 +135,6 @@ function hydrateFiltersFromURL() {
     if (!input) continue;
     if (!params.has(field)) continue;
     const value = params.get(field);
-    if (field === "limit") ensureLimitOption(input, value);
     ensureFacetOption(input, value);
     input.value = value;
   }
@@ -148,20 +148,6 @@ function ensureFacetOption(select, value) {
   const option = document.createElement("option");
   option.value = value;
   option.textContent = select.name === "harness" ? harnessLabel(value) : select.name === "repository" ? repositoryOptionLabel(value) : value;
-  select.append(option);
-}
-
-// The limit control is a fixed <select>; a URL like ?limit=5 would otherwise
-// silently deselect it and the query would fall back to the server default,
-// so add the requested limit as a selectable option.
-function ensureLimitOption(select, value) {
-  if (!(select instanceof HTMLSelectElement)) return;
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed <= 0) return;
-  if (Array.from(select.options).some((option) => option.value === value)) return;
-  const option = document.createElement("option");
-  option.value = value;
-  option.textContent = `${value} events`;
   select.append(option);
 }
 
@@ -193,7 +179,10 @@ async function load({ updateLocation = false, mode = "replace" } = {}) {
   const generation = ++activityLoadGeneration;
   activityLoadInFlight = true;
   const query = queryFromFilters();
-  if (updateLocation) updateURL(query);
+  if (updateLocation) {
+    state.sessionPage = 1;
+    updateURL(query);
+  }
   const suffix = query ? `?${query}` : "";
   const quiet = mode === "poll";
   state.loading = !quiet;
@@ -235,27 +224,20 @@ function render() {
 
 function renderCards() {
   if (!$("#cards")) return;
-  const topHarness = firstCount(state.summary?.top_harnesses);
-  const topModel = firstCount(state.summary?.top_models);
+  const summary = state.summary || {};
   const cards = [
-    { label: "Events", value: state.summary?.total_events || 0, hint: "matching current view" },
-    { label: "Needs Review", value: state.summary?.needs_review_events || 0, tone: "danger", filters: { review: "true" } },
-    { label: "High/Critical", value: (state.summary?.high_severity_events || 0) + (state.summary?.critical_severity_events || 0), tone: "danger", filters: { review: "true" } },
-    { label: "Denied/Blocked", value: (state.summary?.denied_approval_events || 0) + (state.summary?.policy_blocked_events || 0), tone: "danger", filters: { category: "approval", review: "true" } },
-    { label: "Failed Tools", value: state.summary?.failed_tool_events || 0, tone: "warn", filters: { outcome: "failed" } },
-    { label: "Sessions", value: state.summary?.active_sessions || 0, hint: "active sessions" },
-    { label: "Top Harness", value: topHarness?.name || "None", hint: topHarness ? `${topHarness.count} events` : "no harness events", filters: topHarness ? { harness: topHarness.name } : null },
-    { label: "Top Model", value: topModel?.name || "None", hint: topModel ? `${topModel.count} events` : "no model events", filters: topModel ? { model: topModel.name } : null },
+    { label: "Sessions", value: summary.active_sessions, filters: {} },
+    { label: "Events", value: summary.total_events, filters: {} },
+    { label: "Review events", value: summary.needs_review_events, filters: { review: "true" } },
+    { label: "High / critical events", value: (summary.high_severity_events || 0) + (summary.critical_severity_events || 0), filters: { severity: "high,critical" } },
+    { label: "Denied or blocked", value: summary.denied_or_blocked_events, filters: { outcome: "denied_or_blocked" } },
+    { label: "Failed calls", value: summary.failed_tool_events, filters: { outcome: "failed" } },
   ];
-  $("#cards").innerHTML = cards
-    .map((card, index) => `
-      <button type="button" class="card ${card.tone ? `card-${card.tone}` : ""}" data-card="${index}">
-        <span class="muted">${escapeHTML(card.label)}</span>
-        <span class="value">${escapeHTML(card.value)}</span>
-        ${card.hint ? `<span class="muted">${escapeHTML(card.hint)}</span>` : ""}
-      </button>
-    `)
-    .join("");
+  $("#cards").innerHTML = cards.map((card, index) => `
+    <button type="button" class="card" data-card="${index}">
+      <span class="muted">${card.label}</span>
+      <span class="value">${formatCount(card.value)}</span>
+    </button>`).join("");
   $$("#cards [data-card]").forEach((button) => {
     button.addEventListener("click", () => {
       const card = cards[Number(button.dataset.card)];
@@ -281,22 +263,23 @@ function renderActivitySessionChart() {
   }
   el.innerHTML = `
     <div class="chart-legend">
-      ${rows.slice(0, 6).map((item, index) => `<span><i style="background:${chartColor(index)}"></i>${escapeHTML(harnessLabel(item.name))}</span>`).join("")}
+      ${rows.slice(0, 6).map((item, index) => `<span><i data-swatch="${index}"></i>${escapeHTML(harnessLabel(item.name))}</span>`).join("")}
     </div>
-    <div class="stacked-chart" aria-label="Agent sessions by source">
+    <div class="stacked-chart" aria-label="Events by agent">
       ${rows.map((item, index) => {
-        const height = Math.max(10, Math.round((item.count / max) * 100));
+        const height = (item.count / max) * 100;
         return `
           <button type="button" class="stacked-chart-column" data-activity-harness="${escapeHTML(item.name)}">
-            <span class="stacked-chart-bar" style="height:${height}%; background:${chartColor(index)}"></span>
-            <span class="stacked-chart-value">${escapeHTML(item.count)}</span>
+            <span class="stacked-chart-bar" data-height="${height}" data-swatch="${index}"></span>
+            <span class="stacked-chart-value">${formatCount(item.count)}</span>
             <span class="stacked-chart-label">${escapeHTML(truncateMiddle(harnessLabel(item.name), 16))}</span>
           </button>
         `;
       }).join("")}
     </div>
-    <p class="muted analytics-footnote">${escapeHTML(formatCount(total))} local events across top harnesses</p>
+    <p class="muted analytics-footnote">${escapeHTML(formatCount(total))} events across the agents shown</p>
   `;
+  applyChartStyles(el);
   $$("[data-activity-harness]").forEach((button) => {
     button.addEventListener("click", () => applyFilters({ harness: button.dataset.activityHarness }, { reset: true }));
   });
@@ -309,14 +292,14 @@ function renderActivityAttention() {
     { label: "Critical events flagged for review", value: state.summary?.critical_severity_events || 0, filters: { severity: "critical" }, tone: "danger" },
     { label: "High-severity events to triage", value: state.summary?.high_severity_events || 0, filters: { severity: "high" }, tone: "danger" },
     { label: "Failed tool calls", value: state.summary?.failed_tool_events || 0, filters: { outcome: "failed" }, tone: "warn" },
-    { label: "Sessions awaiting review", value: state.summary?.needs_review_events || 0, filters: { review: "true" }, tone: "info" },
-    { label: "Denied or blocked actions", value: (state.summary?.denied_approval_events || 0) + (state.summary?.policy_blocked_events || 0), filters: { review: "true" }, tone: "danger" },
+    { label: "Sessions with review events", value: state.summary?.needs_review_sessions || 0, filters: { review: "true" }, tone: "info" },
+    { label: "Denied or blocked actions", value: state.summary?.denied_or_blocked_events || 0, filters: { outcome: "denied_or_blocked" }, tone: "danger" },
   ];
   el.innerHTML = items
     .map((item, index) => `
-      <button type="button" class="attention-card attention-${item.tone}" data-attention-index="${index}">
+      <button type="button" class="attention-card attention-${item.value ? item.tone : "none"}" data-attention-index="${index}">
         <span>${escapeHTML(item.label)}</span>
-        <strong>${escapeHTML(item.value)}</strong>
+        <strong>${formatCount(item.value)}</strong>
       </button>
     `)
     .join("");
@@ -328,46 +311,37 @@ function renderActivityAttention() {
 
 function renderInsights() {
   if (!$("#insights")) return;
-  const attention = attentionItems();
   const sections = [
-    ["What Needs Attention", attention, "attention"],
-    ["Agent Harnesses", state.summary?.top_harnesses || []],
     ["Models", state.summary?.top_models || []],
     ["Top Actions", state.summary?.top_actions || []],
     ["Top Repositories", state.summary?.top_repositories || []],
     ["MCP Servers", state.summary?.top_mcp_servers || []],
   ];
   $("#insights").innerHTML = sections
-    .map(([title, values, tone]) => `
+    .map(([title, values]) => `
       <div class="panel insight">
         <h2>${escapeHTML(title)}</h2>
         <div class="stack">
-          ${values.length ? values.map((item, index) => `<button type="button" class="${tone === "attention" ? "attention-item" : ""}" data-insight="${escapeHTML(title)}" data-index="${index}" data-value="${escapeHTML(item.name)}"><span>${escapeHTML(item.name)}</span><strong>${escapeHTML(item.count)}</strong></button>`).join("") : `<span class="muted">No data yet</span>`}
+          ${values.length ? values.map((item, index) => `<button type="button" data-insight="${escapeHTML(title)}" data-index="${index}" data-value="${escapeHTML(item.name)}"><span>${escapeHTML(item.name)}</span><strong>${formatCount(item.count)}</strong></button>`).join("") : `<span class="muted">No data yet</span>`}
         </div>
       </div>
     `)
     .join("");
   $$("[data-insight]").forEach((button) => {
     button.addEventListener("click", () => {
-      if (button.dataset.insight === "What Needs Attention") {
-        const item = attention[Number(button.dataset.index)];
-        if (item?.filters) applyFilters(item.filters, { reset: true });
-        return;
-      }
       applyInsight(button.dataset.insight, button.dataset.value);
     });
   });
-  renderFacets();
 }
 
 function renderSearchState() {
   if (!$("#result-meta")) return;
   const result = state.sessionResult || {};
   const returned = result.returned ?? state.sessions.length;
-  const total = result.total_sessions ?? 0;
+  const total = result.total_sessions ?? returned;
   const unit = "session";
-  const suffix = result.events_matched !== undefined ? ` (${result.events_matched} matching events)` : "";
-  $("#result-meta").textContent = state.loading ? "Loading..." : `${returned} shown of ${total} matched ${unit}${total === 1 ? "" : "s"}${suffix}`;
+  const suffix = result.events_matched !== undefined ? ` · ${formatCount(result.events_matched)} matching events` : "";
+  $("#result-meta").textContent = state.loading ? "Loading..." : `${formatCount(total)} ${unit}${total === 1 ? "" : "s"}${suffix}`;
 
   const notice = $("#notice");
   if (state.error) {
@@ -375,7 +349,7 @@ function renderSearchState() {
     notice.textContent = `Failed to load dashboard: ${state.error.message}`;
   } else if (result.truncated) {
     notice.hidden = false;
-    notice.textContent = `Showing the latest ${returned} matching ${unit}${returned === 1 ? "" : "s"}. Narrow the search or raise the limit to see more.`;
+    notice.textContent = `Showing the latest ${returned} matching ${unit}${returned === 1 ? "" : "s"}. Narrow the search to see older sessions.`;
   } else if (result.malformed_lines) {
     notice.hidden = false;
     notice.textContent = `${result.malformed_lines} malformed log line${result.malformed_lines === 1 ? "" : "s"} skipped.`;
@@ -387,10 +361,18 @@ function renderSearchState() {
   const params = new URLSearchParams(queryFromFilters());
   const chips = [];
   for (const [key, value] of params.entries()) {
-    if (key === "limit") continue;
+    if (!value || ["session_state", "limit"].includes(key) || (key === "since" && value === $("#since-filter").dataset.fromRange)) continue;
     chips.push(`<button type="button" class="chip" data-clear-filter="${escapeHTML(key)}"><strong>${escapeHTML(labelForParam(key))}</strong>${escapeHTML(displayFilterValue(key, value))}<span aria-hidden="true">x</span></button>`);
   }
-  $("#active-filters").innerHTML = chips.join("");
+  $("#active-filters").innerHTML = chips.join("") + (chips.length ? '<button type="button" id="clear-search">Clear all</button>' : "");
+  $("#clear-search")?.addEventListener("click", clearSearch);
+  const selected = Object.entries(presets).find(([name, preset]) =>
+    name !== "all" && $(`[data-preset="${name}"]`) && Object.entries(preset).every(([key,value]) => key === "limit" || params.get(key) === value));
+  $$("[data-preset]").forEach(button => {
+    const active = button.dataset.preset === (selected?.[0] || (chips.length ? "" : "all"));
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
   $$("[data-clear-filter]").forEach((button) => {
     button.addEventListener("click", () => clearFilter(button.dataset.clearFilter));
   });
@@ -482,80 +464,46 @@ const sessionSeverityOptions = [
 
 function renderSessionEventFilters() {
   const filters = state.sessionEventFilters;
+  const update = () => {
+    state.eventPage = 1;
+    renderSessionEventTable();
+  };
   const search = $("#session-event-search");
-  if (search) {
-    search.value = filters.search;
-    search.oninput = (event) => {
-      filters.search = event.target.value;
-      renderSessionEventTable();
+  let timer;
+  search.oninput = () => {
+    filters.search = search.value;
+    clearTimeout(timer);
+    timer = setTimeout(update, 120);
+  };
+  for (const [name, options] of [["type", sessionTypeOptions], ["severity", sessionSeverityOptions]]) {
+    const control = $("#session-" + name + "-filters");
+    if (!control.options.length) {
+      for (const [value, label] of options) control.add(new Option(label, value));
+    }
+    control.value = filters[name];
+    control.onchange = () => { filters[name] = control.value; update(); };
+  }
+  for (const [selector, name] of [["#session-action-filters", "destructive"], ["#toggle-internal-events", "showInternal"]]) {
+    const toggle = $(selector);
+    toggle.setAttribute("aria-pressed", String(filters[name]));
+    toggle.onclick = () => {
+      filters[name] = !filters[name];
+      toggle.setAttribute("aria-pressed", String(filters[name]));
+      update();
     };
   }
-  renderSessionFilterButtons("#session-type-filters", sessionTypeOptions, filters.type, "session-event-type");
-  renderSessionFilterButtons("#session-severity-filters", sessionSeverityOptions, filters.severity, "session-event-severity");
-  const actionFilters = $("#session-action-filters");
-  if (actionFilters) {
-    actionFilters.innerHTML = `
-      <button type="button" class="${filters.destructive ? "" : "active"}" data-session-destructive="false">All actions</button>
-      <button type="button" class="${filters.destructive ? "active" : ""}" data-session-destructive="true">Contains destructive action</button>
-    `;
-  }
-  $$("[data-session-event-type]").forEach((button) => {
-    button.onclick = () => {
-      filters.type = button.dataset.sessionEventType;
-      renderSessionEventFilters();
-      renderSessionEventTable();
-    };
-  });
-  $$("[data-session-event-severity]").forEach((button) => {
-    button.onclick = () => {
-      filters.severity = button.dataset.sessionEventSeverity;
-      renderSessionEventFilters();
-      renderSessionEventTable();
-    };
-  });
-  $$("[data-session-destructive]").forEach((button) => {
-    button.onclick = () => {
-      filters.destructive = button.dataset.sessionDestructive === "true";
-      renderSessionEventFilters();
-      renderSessionEventTable();
-    };
-  });
-  const internal = $("#toggle-internal-events");
-  if (internal) {
-    internal.textContent = filters.showInternal ? "Hide internal events" : "Show internal events";
-    internal.classList.toggle("active", filters.showInternal);
-    internal.onclick = () => {
-      filters.showInternal = !filters.showInternal;
-      renderSessionEventFilters();
-      renderSessionEventTable();
-    };
-  }
-}
-
-function renderSessionFilterButtons(selector, options, current, dataName) {
-  const container = $(selector);
-  if (!container) return;
-  const attribute = dataName.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-  container.innerHTML = options.map(([value, label]) => `
-    <button type="button" class="${current === value ? "active" : ""}" data-${attribute}="${escapeHTML(value)}">${escapeHTML(label)}</button>
-  `).join("");
 }
 
 function renderSessionEventTable() {
   const tbody = $("#events");
-  if (!tbody) return;
   const records = filteredSessionEvents();
-  const filters = state.sessionEventFilters;
-  const typeLabel = sessionTypeOptions.find(([value]) => value === filters.type)?.[1] || "All types";
-  const severityLabel = sessionSeverityOptions.find(([value]) => value === filters.severity)?.[1] || "All severities";
-  const actionLabel = filters.destructive ? "Destructive" : "All";
-  const runtimeLabel = filters.showInternal || internalSessionCategories.includes(filters.type) ? "internal shown" : "internal hidden";
-  setText("#result-meta", `Type: ${typeLabel} · Severity: ${severityLabel} · Action: ${actionLabel} · Runtime: ${runtimeLabel} · ${records.length} of ${state.events.length} events`);
+  const visible = pageRows(records, 40, "eventPage", ".event-pages", renderSessionEventTable);
+  setText("#result-meta", `${formatCount(records.length)} of ${formatCount(state.events.length)} events`);
   if (!records.length) {
-    tbody.innerHTML = `<tr><td colspan="11" class="muted">No events match these filters.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">No events match these filters.</td></tr>`;
     return;
   }
-  tbody.innerHTML = records.map(({ record, index }) => sessionEventRowHTML(record, index)).join("");
+  tbody.innerHTML = visible.map(({ record, index }) => sessionEventRowHTML(record, index)).join("");
   $$("[data-session-json-index]").forEach((button) => {
     button.onclick = (event) => {
       event.stopPropagation();
@@ -600,23 +548,22 @@ function sessionEventRowHTML(record, index) {
   const paths = reportedPaths(record);
   return `
     <tr>
-      <td class="mono session-event-id" title="${escapeHTML(eventID)}">${escapeHTML(shortEventID(eventID))}</td>
-      <td class="col-timestamp timestamp-cell">${timestampCellHTML(event.timestamp)}</td>
-      <td>${sessionSeverityPill(event.severity || "info")}</td>
-      <td>${sessionTypePill(type)}</td>
+      <td class="timestamp-cell">${timestampCellHTML(event.timestamp)}<small title="${escapeHTML(eventID)}">${escapeHTML(shortEventID(eventID))}</small></td>
       <td class="session-event-action">
         <strong>${escapeHTML(sessionActionLabel(event))}</strong>
         ${actionDetail ? `<span>${escapeHTML(actionDetail)}</span>` : ""}
-        ${paths.length > 1 ? paths.map((path) => `<span class="capture-method-badge">${escapeHTML(path)}</span>`).join("") : ""}
+        <div>${sessionTypePill(type)} ${sessionSeverityPill(event.severity || "info")}</div>
+        ${paths.length > 1 ? paths.map(path => `<span class="capture-method-badge">${escapeHTML(path)}</span>`).join("") : ""}
       </td>
       <td class="session-event-value">
         <span>${escapeHTML(truncateMiddle(value, 180) || "-")}</span>
         ${value ? `<button type="button" class="session-value-button" data-session-value-index="${index}">View full ${escapeHTML(sessionValueKind(event))}</button>` : ""}
       </td>
-      <td>${sessionUsageValue(usage.input_tokens)}</td>
-      <td>${sessionUsageValue(usage.output_tokens)}</td>
-      <td>${sessionUsageValue(usage.cache_creation?.input_tokens)}</td>
-      <td>${sessionUsageValue(usage.cache_read?.input_tokens)}</td>
+      <td class="event-usage">${[
+        ["In", usage.input_tokens], ["Out", usage.output_tokens],
+        ["Cache write", usage.cache_creation?.input_tokens], ["Cache read", usage.cache_read?.input_tokens],
+      ].filter(([, count]) => count != null).map(([label, count]) =>
+        `<span>${label} <b>${sessionUsageValue(count)}</b></span>`).join("") || "–"}</td>
       <td><button type="button" class="session-json-button" data-session-json-index="${index}" aria-label="Inspect raw JSON for ${escapeHTML(action)}">JSON</button></td>
     </tr>
   `;
@@ -709,11 +656,9 @@ function shortEventID(value) {
 function showRawSessionEvent(index) {
   const record = state.events[index];
   if (!record || !$("#drawer")) return;
-  setText("#drawer .drawer-head h2", "Raw Event JSON");
   $("#event-summary").innerHTML = detailSummary(record);
   $("#event-json").textContent = JSON.stringify(record.raw_event || record.event || {}, null, 2);
-  $("#drawer").classList.add("open");
-  $("#drawer").setAttribute("aria-hidden", "false");
+  $("#drawer").showModal();
 }
 
 function showSessionEventValue(index) {
@@ -748,6 +693,23 @@ async function loadInventory() {
   }
 }
 
+// Reuse the actual table headers as field labels when a row stacks on mobile.
+// Skip wide screens, where usage tables can have thousands of cells.
+const narrowTables = matchMedia("(max-width: 760px)");
+function labelNarrowTables() {
+  if (!narrowTables.matches) return;
+  for (const table of $$("main table:not(.session-raw-table, .session-list table)")) {
+    if (!table.tHead) continue;
+    const headings = Array.from(table.tHead.rows[0]?.cells || [], cell => cell.textContent.trim());
+    if (!headings.length) continue;
+    table.classList.add("field-table");
+    for (const cell of table.querySelectorAll("tbody > tr > td:not([colspan], [data-label])")) {
+      cell.dataset.label = headings[cell.cellIndex] || "";
+    }
+  }
+}
+narrowTables.addEventListener("change", labelNarrowTables);
+
 function renderInventory(resp) {
   setText("#log-path", state.status?.log_path || "Runtime log unavailable");
   const harnesses = resp?.harnesses || [];
@@ -770,6 +732,7 @@ function renderInventory(resp) {
   renderHookTargets(hooks, configs);
   renderHookManifests(hookConfigs);
   renderInventoryScope(resp?.user_scope || {});
+  labelNarrowTables();
 }
 
 const inventoryViewLabels = {
@@ -1484,23 +1447,52 @@ function renderEvents() {
   if (isSessionsPage) renderSessions();
 }
 
+// Bound the DOM independently of the log scan. Filtering still searches all
+// records, and the raw event inspector always receives the original index.
+function pageRows(rows, size, key, selector, renderPage) {
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const page = state[key] = Math.min(state[key], pages);
+  for (const pager of $$(selector)) {
+    pager.hidden = pages === 1;
+    if (pager.hidden) continue;
+    pager.innerHTML = `<button type="button" data-step="-1" ${page === 1 ? "disabled" : ""}>Previous</button>
+      <span>Page ${page} of ${pages}</span>
+      <button type="button" data-step="1" ${page === pages ? "disabled" : ""}>Next</button>`;
+    pager.onclick = event => {
+      const button = event.target.closest("[data-step]");
+      if (!button || button.disabled) return;
+      state[key] += Number(button.dataset.step);
+      if (key === "sessionPage") {
+        const url = new URL(location.href);
+        url.searchParams.set("page", state[key]);
+        history.replaceState(null, "", url);
+      }
+      renderPage();
+      const target = $("#events").closest(".table-wrap");
+      if (target.getBoundingClientRect().top < 0) target.scrollIntoView({ block: "start" });
+    };
+  }
+  return rows.slice((page - 1) * size, page * size);
+}
+
 function renderSessions() {
+  $("#session-pages").hidden = true;
   if (state.loading) {
     renderLoading();
     return;
   }
   if (state.error) {
-    $("#events").innerHTML = `<tr><td colspan="9">Failed to load dashboard: ${escapeHTML(state.error.message)}</td></tr>`;
+    $("#events").innerHTML = `<tr><td colspan="5">Failed to load dashboard: ${escapeHTML(state.error.message)}</td></tr>`;
     return;
   }
   if (!state.sessions.length) {
     const message = hasActiveSessionFilters()
       ? "No sessions match this search. Clear filters or broaden the query."
       : "No sessions captured yet. Run a supported agent, or `beacon endpoint test-event`. If nothing appears, run `beacon endpoint doctor`.";
-    $("#events").innerHTML = `<tr><td colspan="9">${message}</td></tr>`;
+    $("#events").innerHTML = `<tr><td colspan="5">${message}</td></tr>`;
     return;
   }
-  $("#events").innerHTML = state.sessions
+  $("#events").innerHTML = pageRows(state.sessions, 25, "sessionPage", "#session-pages", renderSessions)
     .map((session) => sessionRowHTML(session))
     .join("");
   bindSessionRows();
@@ -1509,29 +1501,25 @@ function renderSessions() {
 function sessionRowHTML(session) {
   const review = session.review_count || 0;
   const activity = sessionActivitySummary(session);
-  const lastDetail = session.last_artifact || session.last_message || "";
-  const models = uniqueValues([...(session.models || []), session.model]);
-  const prompt = session.original_prompt
-    ? escapeHTML(truncateMiddle(session.original_prompt, 180))
-    : `<span class="muted">No prompt captured</span>`;
+  const title = session.original_prompt || session.last_message || session.last_action || "No prompt captured";
+  const project = session.repository ? repositoryOptionLabel(session.repository) : "";
+  const model = uniqueValues([...(session.models || []), session.model]).join(" · ");
+  const context = [project, model, formatSessionID(session.id)].filter(Boolean).map(escapeHTML).join(" · ");
+  const duration = durationLabel(session.first_event_at, session.last_event_at);
   return `
     <tr class="row-link" data-session-id="${escapeHTML(session.id)}">
-      <td class="mono"><a class="cell-link" href="${escapeHTML(sessionPageURL(session.id))}">${escapeHTML(formatSessionID(session.id))}</a></td>
-      <td>${badge(session.max_severity || "unknown", `severity-${session.max_severity || "unknown"}`)}${review ? `<br /><span class="muted">${escapeHTML(review)} review</span>` : ""}</td>
-      <td>${sessionHarnessCell(session)}</td>
       <td class="col-message">
-        <span class="session-list-prompt">
-          ${models.length ? `<strong class="session-list-prompt-model">${models.map(escapeHTML).join(" · ")}</strong>` : ""}
-          ${session.is_recurring ? `<strong class="session-recurring-indicator">Recurring ×${escapeHTML(session.recurrence_count)}</strong>` : ""}
+        <a class="cell-link" href="${escapeHTML(sessionPageURL(session.id))}">${escapeHTML(truncateMiddle(title, 180))}</a>
+        <div class="session-context">${context}
+          ${session.is_recurring ? `<strong>Recurring ×${escapeHTML(session.recurrence_count)}</strong>` : ""}
           ${sessionSharingIndicator(session.sharing)}
-          <span>${prompt}</span>
-        </span>
+        </div>
       </td>
+      <td>${sessionHarnessCell(session)}</td>
+      <td>${badge(session.max_severity || "unknown", `severity-${session.max_severity || "unknown"}`)}
+        ${review ? `<small>${formatCount(review)} to review</small>` : ""}</td>
       <td class="session-activity-cell">${activity}</td>
-      <td class="col-timestamp timestamp-cell">${timestampCellHTML(session.first_event_at)}</td>
-      <td class="col-timestamp timestamp-cell">${timestampCellHTML(session.last_event_at)}</td>
-      <td class="col-duration">${escapeHTML(durationLabel(session.first_event_at, session.last_event_at))}</td>
-      <td class="col-message"><strong>${escapeHTML(session.last_action || "event")}</strong>${lastDetail ? `<br /><span class="muted">${escapeHTML(truncateMiddle(lastDetail, 140))}</span>` : ""}</td>
+      <td title="${escapeHTML(formatTime(session.first_event_at))}">${timestampCellHTML(session.last_event_at)}<small>${escapeHTML(duration)}</small></td>
     </tr>
   `;
 }
@@ -1580,8 +1568,21 @@ function bindShareRefreshCopy(scope = document) {
 function bindSessionRows(scope = document) {
   const rows = scope.matches?.("tr[data-session-id]") ? [scope] : Array.from(scope.querySelectorAll("tr[data-session-id]"));
   rows.forEach((row) => {
+    // The server sends Referrer-Policy: no-referrer. Keep the return filters in
+    // this tab, out of the session URL and any links copied from it.
+    const rememberList = () => {
+      if (!isSessionsPage) return;
+      try {
+        sessionStorage.setItem("beacon.sessionList", JSON.stringify({ id: row.dataset.sessionId, search: location.search }));
+      } catch { /* Back still opens the default list when storage is disabled. */ }
+    };
+    row.addEventListener("auxclick", event => {
+      if (event.button === 1 && event.target.closest("a.cell-link")) rememberList();
+    });
     row.addEventListener("click", (event) => {
-      if (event.defaultPrevented || event.target.closest("a, button, input, select, textarea")) return;
+      if (event.defaultPrevented || event.target.closest("button, input, select, textarea, a:not(.cell-link)")) return;
+      rememberList();
+      if (event.target.closest("a")) return;
       window.location.href = sessionPageURL(row.dataset.sessionId);
     });
   });
@@ -1591,15 +1592,10 @@ function sessionPageURL(id) {
   return `/session.html?id=${encodeURIComponent(id)}`;
 }
 
-function closeDrawer() {
-  if (!$("#drawer")) return;
-  $("#drawer").classList.remove("open");
-  $("#drawer").setAttribute("aria-hidden", "true");
-}
-
 function renderLoading() {
   setText("#result-meta", "Loading...");
-  const columns = isSessionDetailPage ? 11 : (isSessionsPage ? 9 : 8);
+  if ($("#session-pages")) $("#session-pages").hidden = true;
+  const columns = isSessionDetailPage || isSessionsPage ? 5 : 8;
   if ($("#events")) $("#events").innerHTML = `<tr><td colspan="${columns}">Loading ${isSessionsPage ? "sessions" : "events"}...</td></tr>`;
 }
 
@@ -1732,11 +1728,10 @@ function renderSessionOverview(detail) {
   const records = detail.events || [];
   const events = records.map((record) => record.event || {});
   const firstEvent = events[0] || {};
-  const userName = firstNonEmpty(events.map((event) => event.user?.name)) || "Local user";
   const harness = session.harness || firstNonEmpty(events.map((event) => event.harness?.name)) || "agent";
   const start = session.first_event_at || firstEvent.timestamp;
   const end = session.last_event_at || events[events.length - 1]?.timestamp;
-  const title = `${possessive(userName)} ${harnessLabel(harness)} session${sessionDateTitle(start, end)}`;
+  const title = `${harnessLabel(harness)} session`;
   setText("#session-page-title", title);
   setText("#session-full-id", session.id || "");
   setText("#session-time-range", sessionTimeRange(start, end));
@@ -1746,9 +1741,9 @@ function renderSessionOverview(detail) {
 
   const badges = [
     session.review_count
-      ? `<span class="session-badge session-badge-risk">${escapeHTML(session.review_count)} event${session.review_count === 1 ? "" : "s"} need review</span>`
-      : `<span class="session-badge session-badge-ok">No high risk events</span>`,
-    `<span class="session-badge session-badge-info">${escapeHTML(session.event_count || records.length)} events captured</span>`,
+      ? `<span class="session-badge session-badge-risk">${formatCount(session.review_count)} ${session.review_count === 1 ? "event needs" : "events need"} review</span>`
+      : `<span class="session-badge session-badge-ok">No events to review</span>`,
+    `<span class="session-badge session-badge-info">${formatCount(session.event_count || records.length)} ${(session.event_count || records.length) === 1 ? "event" : "events"} captured</span>`,
   ];
   if (session.sharing && session.sharing.url) {
     badges.push(session.sharing.state === "stale"
@@ -1797,7 +1792,7 @@ function renderSessionMetadata(session, records, tokenUsage) {
     },
     { label: "Model", value: models.length ? escapeHTML(models.join(", ")) : `<span class="muted">-</span>`, className: "mono" },
     { label: "Tokens", value: usage.tokens ? tokenCountHTML(usage.tokens) : `<span class="muted">-</span>` },
-    { label: "Reported Cost", value: usage.cost ? `$${escapeHTML(usage.cost.toFixed(4))}` : `<span class="muted">-</span>` },
+    { label: "Reported Cost", value: usage.cost ? `$${escapeHTML(costAmount(usage.cost))}` : `<span class="muted">-</span>` },
     { label: "Repository", value: session.repository ? escapeHTML(repositoryOptionLabel(session.repository)) : `<span class="muted">-</span>`, className: "mono" },
     { label: "Branch", value: session.branch ? escapeHTML(session.branch) : `<span class="muted">-</span>`, className: "mono" },
   ];
@@ -2020,6 +2015,10 @@ function formatSessionID(value, fallback = "") {
 
 function displayFilterValue(key, value) {
   if (key === "session") return formatSessionID(value);
+  if (key === "harness") return harnessLabel(value);
+  if (key === "severity" && value === "high,critical") return "High or critical";
+  if (key === "review" && value === "true") return "Required";
+  if (key === "outcome" && value === "denied_or_blocked") return "Denied or blocked";
   return value;
 }
 
@@ -2052,47 +2051,22 @@ function labelForParam(key) {
 
 function renderFilterOptions() {
   if (!$("#filters")) return;
-  renderHarnessSelect(state.summary?.top_harnesses || []);
-  renderModelSelect(state.summary?.top_models || []);
-  renderRepositorySelect(state.summary?.top_repositories || []);
-  renderDatalist("action-options", state.summary?.top_actions || []);
+  const summary = state.summary || {};
+  // Top-five lists drive the overview. The filters must offer every match.
+  const choices = (counts, top) => counts
+    ? Object.entries(counts).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    : top || [];
+  renderFacet("#harness-filter", "All agents", choices(summary.counts_by_harness, summary.top_harnesses), harnessLabel);
+  renderFacet("#model-filter", "All models", choices(summary.counts_by_model, summary.top_models), String);
+  renderFacet("#repository-filter", "All repositories", choices(summary.counts_by_repository, summary.top_repositories), repositoryOptionLabel);
 }
 
-function renderHarnessSelect(values) {
-  const select = $("#harness-filter");
-  if (!select) return;
+function renderFacet(selector, allLabel, values, label) {
+  const select = $(selector);
   const current = select.value;
-  const options = [
-    `<option value="">All agent harnesses & AI apps</option>`,
-    ...values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(harnessLabel(item.name))} (${escapeHTML(item.count)})</option>`),
-  ];
-  select.innerHTML = options.join("");
-  ensureFacetOption(select, current);
-  select.value = current;
-}
-
-function renderModelSelect(values) {
-  const select = $("#model-filter");
-  if (!select) return;
-  const current = select.value;
-  const options = [
-    `<option value="">All models</option>`,
-    ...values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(item.name)} (${escapeHTML(item.count)})</option>`),
-  ];
-  select.innerHTML = options.join("");
-  ensureFacetOption(select, current);
-  select.value = current;
-}
-
-function renderRepositorySelect(values) {
-  const select = $("#repository-filter");
-  if (!select) return;
-  const current = select.value;
-  const options = [
-    `<option value="">All repositories</option>`,
-    ...values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(repositoryOptionLabel(item.name))} (${escapeHTML(item.count)})</option>`),
-  ];
-  select.innerHTML = options.join("");
+  const options = values.map(({ name, count }) =>
+    new Option(`${label(name)} (${formatCount(count)} ${count === 1 ? "event" : "events"})`, name));
+  select.replaceChildren(new Option(allLabel, ""), ...options);
   ensureFacetOption(select, current);
   select.value = current;
 }
@@ -2101,12 +2075,6 @@ function repositoryOptionLabel(value) {
   if (!value) return "";
   const parts = value.split("/").filter(Boolean);
   return parts.length ? parts[parts.length - 1] : value;
-}
-
-function renderDatalist(id, values) {
-  const list = $(`#${id}`);
-  if (!list) return;
-  list.innerHTML = values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(item.count)} events</option>`).join("");
 }
 
 // Labels for names the API reports beside runtimes that are no runtime: Beacon's own CLI, and the
@@ -2154,37 +2122,6 @@ function harnessAppName(value) {
   return names[String(value || "").toLowerCase()] || harnessLabel(value) || "Assistant";
 }
 
-function renderFacets() {
-  if (!$("#facets")) return;
-  const groups = [
-    ["Harness", "harness", state.summary?.top_harnesses || []],
-    ["Model", "model", state.summary?.top_models || []],
-  ];
-  $("#facets").innerHTML = groups
-    .filter(([, , values]) => values.length)
-    .map(([label, key, values]) => `
-      <div class="facet-group">
-        <span class="muted">${escapeHTML(label)}</span>
-        ${values.slice(0, 5).map((item) => `<button type="button" data-apply-filter="${escapeHTML(key)}" data-value="${escapeHTML(item.name)}">${escapeHTML(item.name)} <strong>${escapeHTML(item.count)}</strong></button>`).join("")}
-      </div>
-    `)
-    .join("");
-  $$("#facets [data-apply-filter]").forEach((button) => {
-    button.addEventListener("click", () => applyFilters({ [button.dataset.applyFilter]: button.dataset.value }));
-  });
-}
-
-function attentionItems() {
-  const items = [
-    { name: "Needs review", count: state.summary?.needs_review_events || 0, filters: { review: "true" } },
-    { name: "Denied approvals", count: state.summary?.denied_approval_events || 0, filters: { outcome: "denied" } },
-    { name: "Blocked policies", count: state.summary?.policy_blocked_events || 0, filters: { action: "policy.blocked" } },
-    { name: "Failed tools", count: state.summary?.failed_tool_events || 0, filters: { outcome: "failed" } },
-    { name: "High or critical severity", count: (state.summary?.high_severity_events || 0) + (state.summary?.critical_severity_events || 0), filters: { review: "true" } },
-  ];
-  return items.filter((item) => item.count > 0);
-}
-
 function restoreRangeFromURL() {
   const range = $("#range-filter");
   if (!range) return;
@@ -2198,6 +2135,16 @@ function restoreRangeFromURL() {
 function setupSessionFilters() {
   const form = $("#filters");
   if (!form) return;
+  const toggle = $("#toggle-filters");
+  const extra = $("#more-filters");
+  const showFilters = visible => {
+    toggle.setAttribute("aria-expanded", String(visible));
+    extra.hidden = !visible;
+  };
+  const narrow = matchMedia("(max-width: 760px)");
+  showFilters(!narrow.matches);
+  narrow.addEventListener("change", () => showFilters(!narrow.matches));
+  toggle.onclick = () => showFilters(extra.hidden);
   restoreRangeFromURL();
   syncSinceFromRange({ preserveExisting: true });
   syncSessionStateTabs();
@@ -2242,10 +2189,6 @@ function syncSinceFromRange({ preserveExisting = false } = {}) {
   since.value = durations[range.value] ? new Date(Date.now() - durations[range.value]).toISOString() : "";
   // Remembered so hasActiveSessionFilters can tell the default range's since from one a link set.
   since.dataset.fromRange = since.value;
-}
-
-function firstCount(values) {
-  return values && values.length ? values[0] : null;
 }
 
 function detailFilterKey(label) {
@@ -2307,7 +2250,7 @@ function clearFilter(key) {
 
 function clearFields(loadAfter = true) {
   if (!$("#filters")) return;
-  const sessionState = $("#session-state-filter")?.value || "captured";
+  const sessionState = $("#session-state-filter")?.value ?? "captured";
   for (const field of formFields) {
     const input = $(`[name="${field}"]`);
     if (input) input.value = field === "limit" ? "500" : field === "session_state" ? sessionState : "";
@@ -2445,7 +2388,8 @@ async function loadTokens() {
 
 function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   setText("#log-path", state.status?.log_path || "Runtime log unavailable");
-  setText("#token-meta", `${report.events_with_usage} of ${report.total_events} events carry usage`);
+  setText("#token-meta", `${formatCount(report.events_with_usage)} of ${formatCount(report.total_events)} capture records include usage`);
+  setText("#throughput-title", range === TOKEN_RANGES.all ? "Last 24 active hours" : range.days ? "Daily token usage" : "Hourly token usage");
   renderTokenCards(report.totals || {}, report.pricing);
   renderTokenInsights(report.insights || [], report.insight_coverage || []);
   renderTokenThroughput(report.series || [], range);
@@ -2456,9 +2400,10 @@ function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   renderUsageGroupRows("#token-sessions", report.by_session || [], "session");
   renderUsageGroupRows("#token-users", report.by_user || []);
   renderUsageGroupRows("#token-runs", report.by_run || []);
-  renderUsageGroupRows("#token-harnesses", report.by_harness || []);
+  renderUsageGroupRows("#token-harnesses", report.by_harness || [], "harness");
   renderUsageGroupRows("#token-repositories", report.by_repository || []);
   renderSessionDetail(report.session_detail, session);
+  labelNarrowTables();
 }
 
 function renderTokenInsights(insights, coverage) {
@@ -2479,7 +2424,7 @@ function renderTokenInsights(insights, coverage) {
       return `<a href="?${escapeHTML(params.toString())}">${escapeHTML(formatSessionID(session))}</a>`;
     });
     return `<article class="card">
-      <h3>${escapeHTML(item.title)} <span class="muted">${escapeHTML(item.harness)}</span></h3>
+      <h3>${escapeHTML(item.title)} <span class="muted">${escapeHTML(harnessLabel(item.harness))}</span></h3>
       <p>${escapeHTML(item.detail)}</p>
       <p>${escapeHTML(item.recommendation)}</p>
       ${typeof item.impact_usd === "number" ? `<p class="muted">Estimated savings: $${escapeHTML(item.impact_usd.toFixed(6))}. ${escapeHTML(item.impact_assumption)}</p>` : ""}
@@ -2508,8 +2453,14 @@ function estimateHint(totals, pricing) {
   return parts.join(" · ");
 }
 
+function costAmount(value) {
+  if (!value) return "–";
+  if (value < .0001) return "<0.0001";
+  return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: value < 1 ? 4 : 2 });
+}
+
 function formatEstimatedCost(usage = {}) {
-  if (usage.estimated_cost_usd) return `~${usage.estimated_cost_usd.toFixed(4)}`;
+  if (usage.estimated_cost_usd) return `~${costAmount(usage.estimated_cost_usd)}`;
   return usage.unpriced_events ? "?" : "-";
 }
 
@@ -2517,12 +2468,12 @@ function renderTokenCards(totals, pricing) {
   if (!$("#token-cards")) return;
   const cached = (totals.cache_read_input_tokens || 0) + (totals.cache_creation_input_tokens || 0);
   const cards = [
-    { label: "Total Tokens", tokens: usageTotal(totals), hint: "local captured usage" },
-    { label: "Input Tokens", tokens: (totals.input_tokens || 0) + cached, hint: "fresh + cached" },
+    { label: "Total Tokens", tokens: usageTotal(totals), hint: "input, cache and output" },
+    { label: "Fresh input", tokens: totals.input_tokens, hint: "excludes cache" },
     { label: "Output Tokens", tokens: totals.output_tokens, hint: "includes reasoning" },
     { label: "Cached Tokens", tokens: cached },
-    { label: "Reasoning", tokens: totals.reasoning_output_tokens },
-    { label: "Reported cost (USD)", cost: totals.cost_usd ? totals.cost_usd.toFixed(4) : "-", hint: "runtime-reported only" },
+    { label: "Reasoning", tokens: totals.reasoning_output_tokens, hint: "part of output" },
+    { label: "Reported cost (USD)", cost: costAmount(totals.cost_usd), hint: "runtime-reported only" },
     { label: "Est. cost (USD)", cost: formatEstimatedCost(totals), hint: estimateHint(totals, pricing) },
   ];
   $("#token-cards").innerHTML = cards
@@ -2560,7 +2511,7 @@ function renderTokenSplit(totals) {
     return `${segment.color} ${start}% ${cursor}%`;
   }).join(", ");
   el.innerHTML = `
-    <div class="token-donut" style="background: conic-gradient(${stops})">
+    <div class="token-donut">
       <div>
         <strong>${tokenCountHTML(total)}</strong>
         <span>total tokens</span>
@@ -2569,7 +2520,7 @@ function renderTokenSplit(totals) {
     <div class="token-split-legend">
       ${segments.map((segment) => `
         <div>
-          <span><i style="background:${segment.color}"></i>${escapeHTML(segment.name)}</span>
+          <span><i></i>${escapeHTML(segment.name)}</span>
           <em>${escapeHTML(formatWholePercent(segment.value / total))}</em>
           <strong>${tokenCountHTML(segment.value)}</strong>
         </div>
@@ -2577,6 +2528,10 @@ function renderTokenSplit(totals) {
     </div>
     ${reasoning > 0 && output > 0 ? `<p class="muted token-reasoning-note">Reasoning: ${tokenCountHTML(reasoning)} tokens (included in output).</p>` : ""}
   `;
+  el.querySelector(".token-donut").style.backgroundImage = `conic-gradient(${stops})`;
+  el.querySelectorAll(".token-split-legend i").forEach((dot, i) => {
+    dot.style.backgroundColor = segments[i].color;
+  });
 }
 
 function renderTokenBreakdowns(report) {
@@ -2585,20 +2540,17 @@ function renderTokenBreakdowns(report) {
   const rows = [
     {
       title: "Tokens by model",
-      breakdownTitle: "Total tokens by model",
       items: report.by_model || [],
       emptyLabel: "No model token attribution for this range.",
     },
     {
       title: "Tokens by harness",
-      breakdownTitle: "Total tokens by harness",
       items: report.by_harness || [],
       emptyLabel: "No harness token attribution for this range.",
       labelFormatter: harnessLabel,
     },
     {
       title: "Tokens by session",
-      breakdownTitle: "Top token sessions",
       items: report.by_session || [],
       emptyLabel: "No session token attribution for this range.",
       labelFormatter: formatSessionID,
@@ -2606,6 +2558,7 @@ function renderTokenBreakdowns(report) {
     },
   ];
   el.innerHTML = rows.map((row) => tokenBreakdownRowHTML(row)).join("");
+  applyChartStyles(el);
   $$("[data-token-breakdown-session]").forEach((button) => {
     button.addEventListener("click", () => {
       const params = new URLSearchParams(window.location.search);
@@ -2615,64 +2568,26 @@ function renderTokenBreakdowns(report) {
   });
 }
 
-function tokenBreakdownRowHTML({ title, breakdownTitle, items, emptyLabel, labelFormatter = (value) => value, sessionLinks = false }) {
-  const visibleItems = (items || [])
-    .map((item) => ({ ...item, total: usageTotal(item.usage || {}) }))
-    .filter((item) => item.total > 0 || (item.usage?.cost_usd || 0) > 0)
-    .slice(0, 8);
-  const total = visibleItems.reduce((sum, item) => sum + item.total, 0);
-  const max = Math.max(1, ...visibleItems.map((item) => item.total));
-  return `
-    <div class="token-breakdown-row">
-      <div class="analytics-panel">
-        <div class="panel-title-row">
-          <div>
-            <h2>${escapeHTML(title)}</h2>
-            <p class="muted">Token usage over the local log, stacked by the top observed values.</p>
-          </div>
-        </div>
-        ${visibleItems.length ? `
-          <div class="chart-legend">
-            ${visibleItems.slice(0, 6).map((item, index) => `<span><i style="background:${chartColor(index)}"></i>${escapeHTML(truncateMiddle(labelFormatter(item.key), 20))}</span>`).join("")}
-          </div>
-          <div class="stacked-chart compact">
-            ${visibleItems.map((item, index) => `
-              <div class="stacked-chart-column">
-                <span class="stacked-chart-bar" style="height:${Math.max(8, Math.round((item.total / max) * 100))}%; background:${chartColor(index)}"></span>
-                <span class="stacked-chart-value">${tokenCountHTML(item.total)}</span>
-                <span class="stacked-chart-label">${escapeHTML(truncateMiddle(labelFormatter(item.key), 14))}</span>
-              </div>
-            `).join("")}
-          </div>
-        ` : emptyAnalytics(emptyLabel)}
-      </div>
-      <div class="analytics-panel">
-        <div class="panel-title-row">
-          <div>
-            <h2>${escapeHTML(breakdownTitle)}</h2>
-            <p class="muted">Total token counts for the selected range.</p>
-          </div>
-          <span class="panel-total">${tokenCountHTML(total)}</span>
-        </div>
-        ${visibleItems.length ? `
-          <div class="breakdown-list">
-            ${visibleItems.map((item, index) => {
-              const label = labelFormatter(item.key);
-              const ratio = total > 0 ? item.total / total : 0;
-              return `
-                <button type="button" ${sessionLinks ? `data-token-breakdown-session="${escapeHTML(item.key)}"` : ""}>
-                  <span><i style="background:${chartColor(index)}"></i><em>${escapeHTML(truncateMiddle(label, 30))}</em></span>
-                  <small>${escapeHTML(formatWholePercent(ratio))}</small>
-                  <strong>${tokenCountHTML(item.total)}</strong>
-                  <b style="width:${Math.max(item.total > 0 ? 4 : 0, (item.total / max) * 100)}%; background:${chartColor(index)}"></b>
-                </button>
-              `;
-            }).join("")}
-          </div>
-        ` : emptyAnalytics(emptyLabel)}
-      </div>
+function tokenBreakdownRowHTML({ title, items, emptyLabel, labelFormatter = String, sessionLinks = false }) {
+  const groups = items.map(item => ({ ...item, total: usageTotal(item.usage) }));
+  const total = groups.reduce((sum, item) => sum + item.total, 0);
+  const visible = groups.filter(item => item.total || item.usage?.cost_usd).slice(0, 6);
+  const max = Math.max(1, ...visible.map(item => item.total));
+  return `<section class="analytics-panel">
+    <div class="panel-title-row">
+      <h2>${escapeHTML(title)}</h2><span class="panel-total">${tokenCountHTML(total)}</span>
     </div>
-  `;
+    ${visible.length ? `<div class="usage-ranking">${visible.map((item, index) => {
+      const tag = sessionLinks ? "button" : "div";
+      const attr = sessionLinks ? `type="button" data-token-breakdown-session="${escapeHTML(item.key)}"` : "";
+      return `<${tag} ${attr}>
+        <span title="${escapeHTML(item.key)}">${escapeHTML(labelFormatter(item.key))}</span>
+        <small>${formatWholePercent(total ? item.total / total : 0)}</small>
+        <strong>${tokenCountHTML(item.total)}</strong>
+        <i data-width="${item.total / max * 100}" data-swatch="${index}"></i>
+      </${tag}>`;
+    }).join("")}</div>` : emptyAnalytics(emptyLabel)}
+  </section>`;
 }
 
 // localDayBuckets folds hourly buckets into the viewer's local calendar days, summing every
@@ -2713,20 +2628,21 @@ function renderTokenThroughput(series, range = TOKEN_RANGES.all) {
       const usage = bucket.usage || {};
       const input = (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
       const output = usage.output_tokens || 0;
-      const inputWidth = Math.max(0, Math.round((input / max) * 100));
-      const outputWidth = Math.max(0, Math.round((output / max) * 100));
+      const inputWidth = Math.max(0, (input / max) * 100);
+      const outputWidth = Math.max(0, (output / max) * 100);
       return `
         <div class="throughput-row">
           <span class="muted">${escapeHTML(bucket.label || formatTime(bucket.start))}</span>
           <div class="throughput-track" aria-hidden="true">
-            <span class="throughput-input" style="width: ${Math.max(3, inputWidth)}%"></span>
-            <span class="throughput-output" style="width: ${outputWidth}%"></span>
+            <span class="throughput-input" data-width="${inputWidth}"></span>
+            <span class="throughput-output" data-width="${outputWidth}"></span>
           </div>
           <strong>${tokenCountHTML(bucket.total)}</strong>
         </div>
       `;
     })
     .join("");
+  applyChartStyles(el);
 }
 
 function renderUtilizationRows(utilization) {
@@ -2761,7 +2677,7 @@ function renderUsageGroupRows(selector, groups, filterKey) {
   tbody.innerHTML = groups
     .map((group) => `
       <tr ${filterKey === "session" ? `class="row-link" data-token-session="${escapeHTML(group.key)}"` : ""}>
-        <td class="mono">${escapeHTML(filterKey === "session" ? formatSessionID(group.key) : group.key)}</td>
+        <td class="mono">${escapeHTML(filterKey === "session" ? formatSessionID(group.key) : filterKey === "harness" ? harnessLabel(group.key) : group.key)}</td>
         ${usageCells(group.usage)}
       </tr>
     `)
@@ -2783,6 +2699,10 @@ function renderSessionDetail(detail, session) {
     return;
   }
   panel.hidden = false;
+  const params = new URLSearchParams(location.search);
+  params.delete("session");
+  $("#token-session-clear").href = "/tokens.html" + (params.size ? "?" + params : "");
+  $("#token-session-link").href = sessionPageURL(detail.session_id);
   setText("#token-session-title", `Session ${formatSessionID(detail.session_id)}`);
   const rows = [];
   const walk = (steps, depth) => {
@@ -2812,7 +2732,7 @@ function usageCells(usage = {}, { events = true } = {}) {
     usage.cache_creation_input_tokens,
     usage.reasoning_output_tokens,
   ];
-  const other = [usage.cost_usd ? usage.cost_usd.toFixed(4) : "-", formatEstimatedCost(usage)];
+  const other = [costAmount(usage.cost_usd), formatEstimatedCost(usage)];
   if (events) other.push(usage.events ?? 0);
   return tokens.map((value) => `<td>${tokenCountHTML(value)}</td>`).join("") +
     other.map((value) => `<td>${escapeHTML(value)}</td>`).join("");
@@ -2832,7 +2752,20 @@ function tokenCountHTML(value) {
 
 function formatWholePercent(value) {
   if (value === null || value === undefined || Number.isNaN(value)) return "-";
+  if (value > 0 && value < .01) return "<1%";
+  if (value < 1 && value > .99) return ">99%";
   return `${Math.round(value * 100)}%`;
+}
+
+// Assign individual CSSOM properties. Inline style attributes in HTML are
+// blocked by the dashboard CSP. Only numeric data controls the geometry.
+function applyChartStyles(container) {
+  for (const node of container.querySelectorAll("[data-swatch], [data-width], [data-height]")) {
+    const { swatch, width, height } = node.dataset;
+    if (swatch !== undefined) node.style.backgroundColor = chartColor(Number(swatch));
+    if (width !== undefined) node.style.width = Number(width) + "%";
+    if (height !== undefined) node.style.setProperty("--bar-size", Number(height) + "%");
+  }
 }
 
 function chartColor(index) {
@@ -2886,6 +2819,7 @@ function renderDetections(resp) {
       </tr>
     `)
     .join("");
+  labelNarrowTables();
   scrollDetectionHashIntoView();
 }
 
@@ -2984,6 +2918,7 @@ function renderFindings(resp) {
     row.addEventListener("click", () => toggleFinding(Number(row.dataset.findingRow)));
   });
   applyFindingExpansions();
+  labelNarrowTables();
 }
 
 // The scan judged everything but three kinds of rule: one that could not be evaluated on some
@@ -3180,75 +3115,12 @@ const navIcons = {
 };
 
 function decorateDashboardNav() {
-  $$(".nav-toggle a, .nav-parent, .nav-section-title").forEach((item) => {
+  $$(".nav-toggle a, .nav-parent").forEach((item) => {
     if (item.querySelector(".nav-icon")) return;
     const label = item.textContent.trim();
     const icon = navIcons[label];
     if (!icon) return;
     item.innerHTML = `<span class="nav-icon" aria-hidden="true">${icon}</span><span>${escapeHTML(label)}</span>`;
-  });
-}
-
-function setupNavCollapse() {
-  const nav = $(".nav-toggle");
-  if (!nav) return;
-  let button = $(".nav-collapse");
-  if (!button) {
-    button = document.createElement("button");
-    button.type = "button";
-    button.className = "nav-collapse";
-    button.textContent = "\u2039";
-    nav.append(button);
-  }
-
-  const apply = (collapsed) => {
-    document.body.classList.toggle("nav-collapsed", collapsed);
-    button.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    button.setAttribute("aria-label", collapsed ? "Expand navigation" : "Collapse navigation");
-    button.setAttribute("title", collapsed ? "Expand navigation" : "Collapse navigation");
-  };
-
-  const initial = localStorage.getItem(navCollapsedStorageKey) === "1";
-  apply(initial);
-  button.addEventListener("click", () => {
-    const collapsed = !document.body.classList.contains("nav-collapsed");
-    localStorage.setItem(navCollapsedStorageKey, collapsed ? "1" : "0");
-    apply(collapsed);
-  });
-}
-
-const themeStorageKey = "beacon.dashboard.theme";
-const themeIcons = {
-  light: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`,
-  dark: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
-};
-
-// The theme follows the system until the person picks one; styles.css reads
-// data-theme through color-scheme and light-dark(). theme.js applies a saved
-// choice in <head>, before first paint.
-function setupThemeToggle() {
-  const root = document.documentElement;
-  const system = matchMedia("(prefers-color-scheme: dark)");
-  const nav = $(".nav-toggle");
-  if (!nav) return;
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "theme-toggle";
-  nav.append(button);
-
-  const isDark = () => (root.dataset.theme || (system.matches ? "dark" : "light")) === "dark";
-  const render = () => {
-    const next = isDark() ? "light" : "dark";
-    button.innerHTML = themeIcons[next];
-    button.setAttribute("aria-label", `Switch to ${next} theme`);
-    button.title = `Switch to ${next} theme`;
-  };
-  render();
-  system.addEventListener("change", render);
-  button.addEventListener("click", () => {
-    root.dataset.theme = isDark() ? "light" : "dark";
-    localStorage.setItem(themeStorageKey, root.dataset.theme);
-    render();
   });
 }
 
@@ -3300,6 +3172,7 @@ function renderMemory() {
     item.title || "",
     item.applicability || "",
   ]);
+  labelNarrowTables();
 }
 
 function memoryReviewMarker(review) {
@@ -3347,8 +3220,6 @@ function formatScore(value) {
 }
 
 decorateDashboardNav();
-setupNavCollapse();
-setupThemeToggle();
 
 $("#min-severity")?.addEventListener("change", (event) => {
   const params = new URLSearchParams(window.location.search);
@@ -3372,13 +3243,14 @@ $("#inventory-search")?.addEventListener("input", (event) => {
   state.inventorySearch = event.target.value;
   updateInventoryURL();
   renderInventoryActiveTable(currentInventoryContext());
+  labelNarrowTables();
 });
 $("#filters")?.addEventListener("submit", (event) => {
   event.preventDefault();
   load({ updateLocation: true }).catch(console.error);
 });
 $("#clear-search")?.addEventListener("click", clearSearch);
-$("#close-drawer")?.addEventListener("click", closeDrawer);
+$("#close-drawer")?.addEventListener("click", () => $("#drawer").close());
 window.addEventListener("hashchange", () => scrollDetectionHashIntoView({ force: true }));
 $$("[data-preset]").forEach((button) => {
   button.addEventListener("click", () => applyPreset(button.dataset.preset));
@@ -4340,6 +4212,12 @@ if (isDetectionsPage) {
   loadTokens().catch(console.error);
   setInterval(() => loadTokens().catch(console.error), 15000);
 } else if (isSessionDetailPage) {
+  try {
+    const from = JSON.parse(sessionStorage.getItem("beacon.sessionList"));
+    if (from?.id === new URLSearchParams(location.search).get("id") && from.search?.startsWith("?")) {
+      $(".session-back-link").href = "/" + from.search;
+    }
+  } catch { /* Use the default link if session storage is unavailable. */ }
   initLensTabs().catch(console.error);
   loadSessionPage().catch(console.error);
   setInterval(() => loadSessionPage().catch(console.error), 15000);

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"strconv"
@@ -67,6 +68,12 @@ var harnessDisplayNames = func() map[string]string {
 	}
 	return names
 }()
+
+// HarnessDisplayNames exposes only the public runtime registry to the
+// self-hosted dashboard, which does not serve local endpoint inventory.
+func HarnessDisplayNames() map[string]string {
+	return maps.Clone(harnessDisplayNames)
+}
 
 // InventoryResponse is the richer agent inventory served to the dashboard's
 // dedicated Agent Inventory tab. It combines runtime telemetry detection

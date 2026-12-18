@@ -762,10 +762,10 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 	if query.Model != "" && !containsFold(event.Model, query.Model) {
 		return false
 	}
-	if query.Action != "" && !matchesActionFilter(event.Event.Action, query.Action) {
+	if query.Action != "" && !matchesListFilter(event.Event.Action, query.Action) {
 		return false
 	}
-	if query.Severity != "" && !strings.EqualFold(string(event.Severity), query.Severity) {
+	if query.Severity != "" && !matchesListFilter(string(event.Severity), query.Severity) {
 		return false
 	}
 	if query.Category != "" && !strings.EqualFold(event.Event.Category, query.Category) {
@@ -832,9 +832,9 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 	return true
 }
 
-// matchesActionFilter reports whether action matches filter, which may be one action name or a
+// matchesListFilter matches a single action or severity, or a
 // comma-separated list (such as "file.created,file.modified" for the dashboard's write presets).
-func matchesActionFilter(action, filter string) bool {
+func matchesListFilter(action, filter string) bool {
 	if !strings.Contains(filter, ",") {
 		return strings.EqualFold(action, strings.TrimSpace(filter))
 	}
@@ -865,6 +865,9 @@ func matchesDecision(event schema.Event, decision string) bool {
 // counts.
 func matchesOutcome(record EventRecord, want string) bool {
 	want = strings.TrimSpace(want)
+	if want == "denied_or_blocked" {
+		return deniedOrBlocked(record.Event)
+	}
 	return strings.EqualFold(recordOutcome(record), want) || strings.EqualFold(asymptoteobserve.ApprovalOutcomeOf(record.Event), want)
 }
 
