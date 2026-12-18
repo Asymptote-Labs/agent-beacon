@@ -449,7 +449,7 @@ func discoverCopilotCLI(expectedEndpoint string) Harness {
 	}
 
 	hookStatus := hooks.CopilotHookStatus(hooks.CopilotOptions{Level: hooks.LevelUser})
-	if !h.Detected && ((hookStatus.Installed && !hookStatus.Managed) || hooks.CopilotUserHookInstalled()) {
+	if !h.Detected && hookStatus.Installed && (!hookStatus.Managed || hookStatus.UserInstalled) {
 		h.Detected = true
 	}
 

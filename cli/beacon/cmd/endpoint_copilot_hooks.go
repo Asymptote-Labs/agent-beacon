@@ -9,6 +9,15 @@ import (
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 )
 
+// isManagedOnlyHookStatus reports whether a hook status reflects only a machine-wide managed
+// policy drop-in with no per-user hook file in the current account's home. Per-person repair
+// sweeps skip such targets so they do not create per-user hook files in accounts that never
+// installed the runtime.
+func isManagedOnlyHookStatus(raw any) bool {
+	cs, ok := raw.(endpointhooks.CopilotStatus)
+	return ok && cs.Managed && !cs.UserInstalled
+}
+
 // writesManagedCopilotHooks reports whether this run installs or removes Beacon's GitHub Copilot
 // CLI hooks in Copilot CLI's machine-wide policy.d directory rather than in a person's own home:
 // a privileged system-mode run at user level on a platform with a policy.d path.

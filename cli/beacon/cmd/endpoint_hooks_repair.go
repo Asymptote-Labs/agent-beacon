@@ -145,7 +145,7 @@ func installedHookTargetsForUser(homeDir, logPath string) ([]string, error) {
 		statuses := hookStatusesWithConfig(candidates, cfg)
 		targets := []string{}
 		for _, name := range candidates {
-			if status, ok := statuses[name]; ok && status.Installed {
+			if status, ok := statuses[name]; ok && status.Installed && !isManagedOnlyHookStatus(status.Raw) {
 				targets = append(targets, name)
 			}
 		}

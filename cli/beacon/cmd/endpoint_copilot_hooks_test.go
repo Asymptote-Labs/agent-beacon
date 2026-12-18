@@ -28,6 +28,12 @@ func TestSystemInstallCopilotHooksWritesManagedPolicyAndRemovesUserCopies(t *tes
 	// Only alice's redundant beacon-copilot.json should be removed; bob's is kept for VS Code Chat.
 	aliceHome := filepath.Join(dir, "home", "alice")
 	bobHome := filepath.Join(dir, "home", "bob")
+	if err := os.MkdirAll(aliceHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(bobHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	systemLog := filepath.Join(dir, "var", "log", "runtime.jsonl")
 
 	t.Setenv("HOME", aliceHome)
@@ -147,5 +153,63 @@ func TestManagedCopilotRespectsUserHooksList(t *testing.T) {
 		if !found {
 			t.Fatalf("user_hooks=%q: targets = %v, want copilot included", sel, got)
 		}
+	}
+}
+
+func TestManagedCopilotDoesNotTriggerUserRepairSweepForNonCopilotAccount(t *testing.T) {
+	dir := t.TempDir()
+	managedPath := filepath.Join(dir, "policy.d", "beacon-copilot.json")
+	binaryPath := filepath.Join(dir, "system", "hooks", "beacon-hooks")
+	t.Cleanup(endpointhooks.ReplaceCopilotManagedForTests(managedPath, binaryPath))
+
+	systemLog := filepath.Join(dir, "var", "log", "runtime.jsonl")
+	if _, err := endpointhooks.InstallCopilotManaged(systemLog); err != nil {
+		t.Fatal(err)
+	}
+
+	// Account that never used Copilot (no ~/.copilot/hooks/beacon-copilot.json) must NOT be picked
+	// up by installedHookTargetsForUser just because managed policy.d hooks exist.
+	cleanHome := filepath.Join(dir, "home", "clean")
+	if err := os.MkdirAll(cleanHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COPILOT_HOME", filepath.Join(cleanHome, ".copilot"))
+	targets, err := installedHookTargetsForUser(cleanHome, systemLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		if target == "copilot" {
+			t.Fatalf("installedHookTargetsForUser(cleanHome) = %v, must not include copilot from managed policy alone", targets)
+		}
+	}
+
+	// Account that actually has its own ~/.copilot/hooks/beacon-copilot.json IS picked up.
+	userHome := filepath.Join(dir, "home", "user")
+	if err := os.MkdirAll(userHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	t.Setenv("COPILOT_HOME", filepath.Join(userHome, ".copilot"))
+	if _, err := endpointhooks.InstallCopilot(endpointhooks.CopilotOptions{
+		Level:    endpointhooks.LevelUser,
+		LogPath:  systemLog,
+		UserMode: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	targets, err = installedHookTargetsForUser(userHome, systemLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, target := range targets {
+		if target == "copilot" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("installedHookTargetsForUser(userHome) = %v, want copilot included when user file exists", targets)
 	}
 }

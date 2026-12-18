@@ -211,7 +211,7 @@ func applyAutoUserConfig(notes io.Writer, logPath string, opts nativeConfigOptio
 	}
 	statuses := hookStatusesWithConfig(endpointhooks.TargetNames(), cfg)
 	for name, status := range statuses {
-		if status.Installed {
+		if status.Installed && !isManagedOnlyHookStatus(status.Raw) {
 			targetSet[name] = true
 		}
 	}

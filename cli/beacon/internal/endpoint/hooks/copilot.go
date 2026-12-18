@@ -22,9 +22,13 @@ type CopilotStatus struct {
 	Installed bool `json:"installed"`
 	// Managed is true when HooksPath is Copilot CLI's machine-wide policy.d drop-in
 	// (InstallCopilotManaged), which Copilot CLI runs for every account and users cannot disable.
-	Managed    bool   `json:"managed,omitempty"`
-	BinaryPath string `json:"binary_path,omitempty"`
-	HooksPath  string `json:"hooks_path,omitempty"`
+	Managed bool `json:"managed,omitempty"`
+	// UserInstalled is true when the current account also has its own per-user
+	// ~/.copilot/hooks/beacon-copilot.json file (distinguishing real Copilot users from accounts
+	// covered only by the machine-wide policy.d drop-in during per-person repair sweeps).
+	UserInstalled bool   `json:"user_installed,omitempty"`
+	BinaryPath    string `json:"binary_path,omitempty"`
+	HooksPath     string `json:"hooks_path,omitempty"`
 	// LogPath is the log the managed policy hooks write to.
 	LogPath string `json:"log_path,omitempty"`
 	Message string `json:"message,omitempty"`
@@ -103,10 +107,13 @@ func UninstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
 }
 
 func CopilotHookStatus(opts CopilotOptions) CopilotStatus {
+	userStatus := copilotStatusFromRuntime(runtimeHookStatus(copilotRuntime, RuntimeOptions(opts)))
 	if managed, ok := managedCopilotHooksCover(opts); ok {
+		managed.UserInstalled = userStatus.Installed
 		return managed
 	}
-	return copilotStatusFromRuntime(runtimeHookStatus(copilotRuntime, RuntimeOptions(opts)))
+	userStatus.UserInstalled = userStatus.Installed
+	return userStatus
 }
 
 func managedCopilotHooksCover(opts CopilotOptions) (CopilotStatus, bool) {
