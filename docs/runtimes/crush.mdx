@@ -13,10 +13,10 @@ beacon endpoint hooks install --harness crush
 
 `--harness charm-crush` does the same install. Bare `charm` is not an alias, because Charm ships many other tools.
 
-Events carry the harness name `crush` and `harness.collection_method=hook`. `crush`, `charm-crush`, `charm_crush`, `charm crush`, `charmbracelet/crush` and `github.com/charmbracelet/crush` all normalize to `crush`.
+Hook events carry the harness name `crush` and `harness.collection_method=hook`. `crush`, `charm-crush`, `charm_crush`, `charm crush`, `charmbracelet/crush` and `github.com/charmbracelet/crush` all normalize to `crush`.
 
 <Note>
-**Crush has no OpenTelemetry export Beacon can point at the local collector.** Hooks are the whole integration, so this page covers no OTLP settings. Reading Crush's own session store (a `poll` backfill) is planned for a later release; it is not available yet.
+**Crush has no OpenTelemetry export Beacon can point at the local collector.** This page covers the hooks. What they cannot carry (prompts, reasoning and cost) comes from Crush's own session store through [`beacon endpoint crush sync`](/cli/endpoint-crush), which the install-time backfill also runs.
 </Note>
 
 ## Prerequisites
@@ -112,16 +112,16 @@ A reinstall replaces Beacon's entries instead of adding a second copy. Beacon's 
 | Runtime discovery | Supported through the `crush` executable, `crush.json`, or Crush's data directory |
 | Hook install, status, uninstall, and repair | Supported at user scope |
 | Session lifecycle | Supported: `session.started`, `session.ended`, `session.compacted`, and turn ends |
-| Prompts | **Not recorded.** Crush's hook payloads carry no prompt text |
-| Agent replies | Supported: `agent.message` from `last_assistant_message` on `TurnEnd` |
+| Prompts | From the session store only ([`crush sync`](/cli/endpoint-crush)). Crush's hook payloads carry no prompt text |
+| Agent replies | Supported: `agent.message` from `last_assistant_message` on `TurnEnd`; every reply and the reasoning before it from the session store |
 | Tool use | Supported, with `gen_ai.tool.call.id` from `tool_use_id` |
 | Commands | Supported: `command.executed` with the command and its output, **without an exit code** (see below) |
 | File activity | Supported: `file.read` and `file.modified` with paths and diffs |
 | MCP activity | Supported: `mcp.tool_invoked` |
 | Failed tools | Supported: `tool.failed` from `PostToolUseFailure` |
 | Approval decisions | Supported from `PermissionResult`. See [Approvals and enforcement](#approvals-and-enforcement) |
-| Token usage and cost | **Not collected.** No hook payload carries token counts |
-| Session backfill | Not yet. A session-store sync is planned for a later release |
+| Token usage and cost | Cost only, from the session store ([`crush sync`](/cli/endpoint-crush#cost-and-why-there-are-no-token-counts)). No token counts: no hook payload carries them, and Crush's store keeps only the latest call's |
+| Session backfill | Supported through [`beacon endpoint crush sync`](/cli/endpoint-crush): prompts, replies, reasoning and cost, plus the tool events of sessions the hooks did not cover |
 
 ### Tool taxonomy
 
@@ -151,7 +151,6 @@ Beacon writes nothing to stdout on Crush, on any path. Crush reads a JSON object
 
 ## Known gaps
 
-- **No prompts**, because Crush's hooks carry no prompt text.
-- **No token usage**, because no hook payload carries it.
+- **No prompts from the hooks**, because Crush's hooks carry no prompt text. [`crush sync`](/cli/endpoint-crush) records them from the session store.
+- **No token counts**, on either path. The session store gives the cost only.
 - **No command exit codes**, because the result text cannot prove one.
-- **No session backfill yet.** Sessions from before the install are not recorded until the planned session-store sync ships.
