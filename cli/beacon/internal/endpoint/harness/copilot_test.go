@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -473,4 +474,44 @@ func TestUndoCopilotCLIProfileEditsPutsBackWhatTheProfilesHeld(t *testing.T) {
 	}
 	UndoCopilotCLIProfileEdits(moved.Edits)
 	same("undo of a rewritten block", contents(moved.ProfilePaths), before)
+}
+
+func TestDiscoverCopilotCLIIgnoresManagedPolicyForDetection(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	clearCopilotEnv(t)
+	t.Setenv("COPILOT_HOME", filepath.Join(home, ".copilot"))
+	t.Setenv("PATH", t.TempDir())
+
+	dir := t.TempDir()
+	managedPath := filepath.Join(dir, "policy.d", "beacon-copilot.json")
+	binaryPath := filepath.Join(dir, "system", "hooks", "beacon-hooks")
+	t.Cleanup(hooks.ReplaceCopilotManagedForTests(managedPath, binaryPath))
+
+	if _, err := hooks.InstallCopilotManaged(""); err != nil {
+		t.Fatalf("InstallCopilotManaged: %v", err)
+	}
+
+	// Account with no copilot binary, no ~/.copilot/config.json, and no user hook file must NOT
+	// be marked Detected solely because the machine has managed policy.d hooks.
+	uninstalled := DiscoverCopilotCLI()
+	if uninstalled.Detected {
+		t.Fatalf("DiscoverCopilotCLI().Detected = true for account without Copilot CLI (managed policy only): %+v", uninstalled)
+	}
+
+	// Once the account actually has Copilot CLI (~/.copilot/config.json), discovery detects it and
+	// reports telemetry enabled via the managed policy drop-in.
+	if err := os.MkdirAll(filepath.Join(home, ".copilot"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".copilot", "config.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	installed := DiscoverCopilotCLI()
+	if !installed.Detected {
+		t.Fatalf("DiscoverCopilotCLI().Detected = false after ~/.copilot/config.json created: %+v", installed)
+	}
+	if installed.TelemetryStatus != TelemetryEnabled || installed.ConfigPath != managedPath {
+		t.Fatalf("DiscoverCopilotCLI() = %+v, want TelemetryEnabled at %q", installed, managedPath)
+	}
 }

@@ -111,6 +111,9 @@ func grokRecordsThisHook(command string) bool {
 	if event == "" {
 		return false
 	}
+	if managedGrokRecordsThisHook(command, event) {
+		return true
+	}
 	var dirs []string
 	if home := grokHomeDir(); home != "" {
 		dirs = append(dirs, filepath.Join(home, "hooks"))

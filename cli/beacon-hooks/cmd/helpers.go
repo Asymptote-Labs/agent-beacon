@@ -49,6 +49,11 @@ var duplicateDevinRun bool
 // the event.
 var duplicateCopilotRun bool
 
+// duplicateManagedClaudeRun is a person's legacy copy of a Beacon Claude Code hook standing down
+// once the administrator-managed drop-in is proven active for the session; see
+// duplicateOfManagedClaudeHook.
+var duplicateManagedClaudeRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
@@ -58,26 +63,30 @@ func readStdinJSON() (map[string]interface{}, error) {
 	duplicateGrokRun = false
 	duplicateDevinRun = false
 	duplicateCopilotRun = false
+	duplicateManagedClaudeRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
 	if err == nil {
 		applyPayloadPlatformOverride(input)
-		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)
+		duplicateCursorRun = (declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)) ||
+			(declaredPlatform == "cursor" && platformFlag == "cursor" && duplicateOfManagedCursorHook(hookCommand, input))
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
 		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
-		duplicateGrokRun = declaredPlatform != "grok" && (runsUnderGrok(input) || declaredPlatform == "cursor" && grokRunsCursorEntry(input)) &&
-			grokRecordsThisHook(hookCommand)
+		duplicateGrokRun = (declaredPlatform != "grok" && (runsUnderGrok(input) || declaredPlatform == "cursor" && grokRunsCursorEntry(input)) &&
+			grokRecordsThisHook(hookCommand)) ||
+			(declaredPlatform == "grok" && platformFlag == "grok" && duplicateOfManagedGrokHook(hookCommand, input))
 		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
 			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
 		duplicateCopilotRun = isDuplicateCopilotRun(declaredPlatform, hookCommand, input)
-		if platformFlag == "claude" {
+		duplicateManagedClaudeRun = declaredPlatform == "claude" && platformFlag == "claude" && duplicateOfManagedClaudeHook(hookCommand, input)
+		if platformFlag == "claude" && !duplicateManagedClaudeRun {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun || duplicateCopilotRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun || duplicateCopilotRun || duplicateManagedClaudeRun)
 	compatSource := ""
 	if declaredPlatform == "claude" && platformFlag == devinCLIPlatform {
 		compatSource = declaredPlatform

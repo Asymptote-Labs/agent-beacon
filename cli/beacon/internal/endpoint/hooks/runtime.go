@@ -305,21 +305,34 @@ func defaultLogPath(userMode bool) string {
 	return endpointconfig.SystemLogPath()
 }
 
+// loadSystemEndpointConfig reads the system endpoint's config.json. A seam for tests so a test's
+// custom log path does not depend on the host machine's system config.
+var loadSystemEndpointConfig = func() (endpointconfig.Config, error) {
+	return endpointconfig.Load(false)
+}
+
 // endpointConfigPathForHook picks which config a hook should read, from where its log lives.
 //
-// A log under a machine-wide location means the hook is feeding a system-mode endpoint, whatever
-// scope the caller asked for, so it must read the system config. That was decided by matching the
-// POSIX prefixes "/var/log/" and "/Library/" -- which named two of the three platforms' locations
-// and no Windows one, so a Windows system install would have sent its hooks to the *user* config
-// and pointed them at a log the collector never reads.
-//
-// Comparing against the resolved directories instead makes the question platform-independent, and
-// keeps working if either location ever moves.
+// A log under a machine-wide location — or matching the installed system endpoint's configured
+// log_path (e.g. a custom --log-path outside /var/log) — means the hook is feeding the system-mode
+// endpoint, whatever scope the caller asked for, so it must read the system config. That keeps
+// per-person hooks and managed hooks on the same --config flag even for a custom system log path.
 func endpointConfigPathForHook(logPath string, userMode bool) string {
-	if underSystemLocation(logPath) {
+	if underSystemLocation(logPath) || matchesSystemEndpointLog(logPath) {
 		return endpointconfig.ConfigPath(false)
 	}
 	return endpointconfig.ConfigPath(userMode)
+}
+
+func matchesSystemEndpointLog(logPath string) bool {
+	if logPath == "" {
+		return false
+	}
+	cfg, err := loadSystemEndpointConfig()
+	if err != nil {
+		return false
+	}
+	return sameHookPath(cfg.LogPath, logPath)
 }
 
 // underSystemLocation reports whether a path sits beneath a machine-wide Beacon directory.

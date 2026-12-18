@@ -36,8 +36,10 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 		return
 	}
 	// A Cursor draft is never continued under its own id, so registering it would only leave a
-	// session log and state for the stale sweep to clear.
-	if cursorDraftRun {
+	// session log and state for the stale sweep to clear. A yielding legacy Claude hook must also
+	// exit before exporting CLAUDE_ENV_FILE or printing additionalContext (memory injection), which
+	// the managed copy handles.
+	if cursorDraftRun || duplicateManagedClaudeRun {
 		outputJSON(emptyResponse)
 		return
 	}

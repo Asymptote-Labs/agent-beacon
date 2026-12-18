@@ -101,6 +101,13 @@ func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]in
 		return false
 	}
 	if runsUnderCopilotCLI() {
+		if isManagedCopilotRun() {
+			recordManagedCopilotRun(command, input)
+			return false
+		}
+		if duplicateOfManagedCopilotHook(command, input) {
+			return true
+		}
 		userCopilotPath := copilotUserHooksPath()
 		userCopilotRuns := copilotHooksFileRunsHook(userCopilotPath, event, command, "copilot")
 		if declaredPlatform == "vscode" {

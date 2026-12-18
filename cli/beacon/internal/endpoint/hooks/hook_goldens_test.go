@@ -17,15 +17,18 @@ func withoutHookExtensions(t *testing.T) {
 	cursorExtra, cursorChanged := cursorExtraHooks, cursorHooksChanged
 	codexGroups, codexChanged := codexExtraHookGroups, codexHooksChanged
 	devinGroups, devinChanged := devinExtraHookGroups, devinHooksChanged
+	factoryGroups, factoryChanged := factoryExtraHookGroups, factorySettingsChanged
 	claudeExtraHookGroups, claudeSettingsChanged = nil, nil
 	cursorExtraHooks, cursorHooksChanged = nil, nil
 	codexExtraHookGroups, codexHooksChanged = nil, nil
 	devinExtraHookGroups, devinHooksChanged = nil, nil
+	factoryExtraHookGroups, factorySettingsChanged = nil, nil
 	t.Cleanup(func() {
 		claudeExtraHookGroups, claudeSettingsChanged = claudeGroups, claudeChanged
 		cursorExtraHooks, cursorHooksChanged = cursorExtra, cursorChanged
 		codexExtraHookGroups, codexHooksChanged = codexGroups, codexChanged
 		devinExtraHookGroups, devinHooksChanged = devinGroups, devinChanged
+		factoryExtraHookGroups, factorySettingsChanged = factoryGroups, factoryChanged
 	})
 }
 
