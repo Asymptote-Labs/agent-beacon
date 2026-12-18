@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -39,6 +40,30 @@ var claudeRuntime = hookRuntime{
 }
 
 func InstallClaude(opts ClaudeOptions) (ClaudeStatus, error) {
+	if opts.Level == "" || opts.Level == LevelUser {
+		logPath := opts.LogPath
+		if logPath == "" {
+			logPath = defaultLogPath(opts.UserMode)
+		}
+		if binaryPath, hookConfigPath, ok := activeClaudeManagedDropIn(logPath); ok {
+			settingsPath, err := claudeSettingsPath(opts.Level)
+			if err != nil {
+				return ClaudeStatus{}, err
+			}
+			if err := userfile.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
+				return ClaudeStatus{}, err
+			}
+			if err := installClaudeSettings(settingsPath, binaryPath, logPath, hookConfigPath); err != nil {
+				return ClaudeStatus{}, err
+			}
+			return ClaudeStatus{
+				Installed:    true,
+				BinaryPath:   binaryPath,
+				SettingsPath: settingsPath,
+				Message:      fmt.Sprintf("%s endpoint hooks installed", claudeRuntime.displayName),
+			}, nil
+		}
+	}
 	status, err := installRuntimeHooks(claudeRuntime, RuntimeOptions(opts))
 	if err != nil {
 		return ClaudeStatus{}, err
@@ -59,6 +84,17 @@ func ClaudeHookStatus(opts ClaudeOptions) ClaudeStatus {
 	if status.Installed && claudePreToolMatcherNeedsReinstall(status.SettingsPath) {
 		status.NeedsReinstall = true
 		status.Message = ClaudeOutdatedHooksMessage(opts.Level)
+		return status
+	}
+	if status.Installed && (opts.Level == "" || opts.Level == LevelUser) {
+		logPath := opts.LogPath
+		if logPath == "" {
+			logPath = defaultLogPath(opts.UserMode)
+		}
+		if claudeManagedAlignmentNeedsReinstall(status.SettingsPath, logPath) {
+			status.NeedsReinstall = true
+			status.Message = "Beacon's Claude Code hooks use a different binary or config than the managed drop-in; rerun beacon endpoint hooks install --harness claude to align them"
+		}
 	}
 	return status
 }
@@ -119,7 +155,20 @@ var (
 )
 
 func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
-	prefix := endpointCommandPrefix("claude", binaryPath, logPath, configPath)
+	groups := claudeHookGroups(endpointCommandPrefix("claude", binaryPath, logPath, configPath))
+	if err := installSettingsEndpointHookGroups(path, "claude", groups); err != nil {
+		return err
+	}
+	if claudeSettingsChanged != nil {
+		return claudeSettingsChanged(path, true)
+	}
+	return nil
+}
+
+// claudeHookGroups are Beacon's Claude Code hooks, by event, for hooks whose command starts with
+// prefix: what a person's settings file gets, and what Claude Code's managed settings get
+// (ClaudeManagedHooks).
+func claudeHookGroups(prefix string) map[string][]settingsHookGroup {
 	endpointHooks := map[string]settingsHookGroup{
 		"SessionStart":       {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " session-start"}}},
 		"UserPromptSubmit":   {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " prompt-submit", Timeout: 30}}},
@@ -141,13 +190,7 @@ func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
 			groups[event] = append(groups[event], extra...)
 		}
 	}
-	if err := installSettingsEndpointHookGroups(path, "claude", groups); err != nil {
-		return err
-	}
-	if claudeSettingsChanged != nil {
-		return claudeSettingsChanged(path, true)
-	}
-	return nil
+	return groups
 }
 
 func removeClaudeEndpointHooks(path string) (bool, error) {

@@ -488,3 +488,75 @@ func TestOneRuntimeFailingDoesNotStopTheOther(t *testing.T) {
 		t.Fatalf("results = %+v", results)
 	}
 }
+
+const testHooks = `{"SessionStart":[{"hooks":[{"type":"command","command":"/opt/beacon/hooks/beacon-hooks --platform claude session-start"}]}]}`
+
+func dropInHooks(t *testing.T, p Paths) json.RawMessage {
+	t.Helper()
+	var doc struct {
+		Hooks json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal([]byte(read(t, p.ClaudeDropIn())), &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Hooks
+}
+
+// The drop-in carries Beacon's hooks beside the env, and a change to them is a stale drop-in that a
+// re-apply rewrites.
+func TestClaudeDropInCarriesBeaconsHooks(t *testing.T) {
+	p := testPaths(t)
+	s := Settings{Runtimes: Runtimes, Endpoint: endpoint, ClaudeHooks: json.RawMessage(testHooks)}
+	if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != StateWritten {
+		t.Fatalf("apply = %+v", r)
+	}
+	var got, want any
+	if err := json.Unmarshal(dropInHooks(t, p), &got); err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal([]byte(testHooks), &want)
+	if !sameValue(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
+	}
+	if env := dropInEnv(t, p); env["OTEL_EXPORTER_OTLP_ENDPOINT"] != endpoint {
+		t.Fatalf("env = %v, want the collector beside the hooks", env)
+	}
+	if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != StateUnchanged {
+		t.Fatalf("re-apply = %+v, want unchanged", r)
+	}
+	if r := byRuntime(Status(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != StateStale {
+		t.Fatalf("status without the hooks = %+v, want stale", r)
+	}
+	if r := byRuntime(Status(p, s), RuntimeClaude); r.State != StateCurrent {
+		t.Fatalf("status = %+v, want current", r)
+	}
+	// An uninstall takes the hooks out with the env: they are one file.
+	if r := byRuntime(Remove(p), RuntimeClaude); r.State != StateRemoved {
+		t.Fatalf("remove = %+v", r)
+	}
+}
+
+// An administrator's own collector decides the telemetry, but hooks merge across Claude Code's
+// settings rather than override, so Beacon's are still written, without its env.
+func TestClaudeHooksStayWhenAnAdministratorDecidesTheTelemetry(t *testing.T) {
+	p := testPaths(t)
+	s := Settings{Runtimes: Runtimes, Endpoint: endpoint, ClaudeHooks: json.RawMessage(testHooks)}
+	Apply(p, s)
+	write(t, filepath.Join(p.ClaudeDir, "managed-settings.json"), `{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"https://siem.example:4317"}}`)
+	r := byRuntime(Apply(p, s), RuntimeClaude)
+	if r.State != StateConflict || r.Detail == "" {
+		t.Fatalf("apply = %+v, want a conflict that says the hooks were written", r)
+	}
+	if env := dropInEnv(t, p); env != nil {
+		t.Fatalf("env = %v, want none beside an administrator's collector", env)
+	}
+	if len(dropInHooks(t, p)) == 0 {
+		t.Fatal("hooks taken out with the env")
+	}
+	if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != StateConflict || r.Detail != "" {
+		t.Fatalf("re-apply = %+v, want the conflict with nothing rewritten", r)
+	}
+	if got := Written(p); len(got) == 0 || got[0] != RuntimeClaude {
+		t.Fatalf("Written = %v, want claude, so a repair still reads the setting as managed", got)
+	}
+}
