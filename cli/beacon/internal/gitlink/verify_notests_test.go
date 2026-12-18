@@ -63,6 +63,7 @@ func TestVerifySessionDoesNotPassACommandThatRunsNoTests(t *testing.T) {
 		{"pytest --co after -- is a path", []schema.Event{write, after(1, "pytest -- --co", &exit0)}, VerifyPass, "passed"},
 		{"mvn test -DskipTests=false runs tests", []schema.Event{write, after(1, "mvn test -DskipTests=false", &exit0)}, VerifyPass, "passed"},
 		{"go vet is still a check", []schema.Event{write, after(1, "go vet ./...", &exit0)}, VerifyPass, "passed"},
+		{"go vet -c is a context flag, not a test build", []schema.Event{write, after(1, "go vet -c 3 ./...", &exit0)}, VerifyPass, "passed"},
 		{"exit code missing", []schema.Event{write, after(1, "go test -c ./pkg", nil)}, VerifyUnverified, noTest},
 	}
 	for _, tc := range tests {

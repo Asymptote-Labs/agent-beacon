@@ -292,6 +292,10 @@ func runsNoTests(words []string) bool {
 	if (name == "python" || name == "python3" || name == "py") && len(args) >= 2 && args[0] == "-m" {
 		name, args = strings.ToLower(args[1]), args[2:]
 	}
+	// Other subcommands such as `go vet -c 3` give these flags another meaning.
+	if (name == "go" || name == "cargo" || name == "dotnet") && (len(args) == 0 || args[0] != "test") {
+		return false
+	}
 	for _, arg := range args {
 		switch name {
 		case "go":
