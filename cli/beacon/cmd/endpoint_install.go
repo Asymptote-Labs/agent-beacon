@@ -924,6 +924,12 @@ func endpointInstallHookTargets(selection endpointTargetSelection) []string {
 	if writesManagedCodexHooks(cfg) && !slices.Contains(targets, "codex") {
 		targets = append(targets, "codex")
 	}
+	if writesManagedCursorHooks(cfg) && !slices.Contains(targets, "cursor") {
+		targets = append(targets, "cursor")
+	}
+	if writesManagedGrokHooks(cfg) && !slices.Contains(targets, "grok") {
+		targets = append(targets, "grok")
+	}
 	return targets
 }
 
@@ -937,16 +943,32 @@ func installEndpointHooks(report, out io.Writer, selection endpointTargetSelecti
 		return
 	}
 	cfg := installedEndpointConfig()
-	if cfg.UserHooksSelection() != endpointconfig.UserHooksOff || !writesManagedCodexHooks(cfg) {
+	if cfg.UserHooksSelection() != endpointconfig.UserHooksOff {
 		return
 	}
-	status, err := uninstallCodexManagedHooks()
-	if err != nil {
-		fmt.Fprintf(out, "Warning: could not remove Beacon's managed Codex hooks (user_hooks is off): %v\n", err)
-		return
+	if writesManagedCodexHooks(cfg) {
+		status, err := uninstallCodexManagedHooks()
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Codex hooks (user_hooks is off): %v\n", err)
+		} else if strings.HasSuffix(status.Message, "removed") {
+			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+		}
 	}
-	if strings.HasSuffix(status.Message, "removed") {
-		fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+	if writesManagedCursorHooks(cfg) {
+		status, err := uninstallCursorManagedHooks()
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Cursor hooks (user_hooks is off): %v\n", err)
+		} else if strings.HasSuffix(status.Message, "removed") {
+			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksJSONPath)
+		}
+	}
+	if writesManagedGrokHooks(cfg) {
+		status, err := uninstallGrokManagedHooks()
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Grok hooks (user_hooks is off): %v\n", err)
+		} else if strings.HasSuffix(status.Message, "removed") {
+			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+		}
 	}
 }
 
@@ -955,6 +977,12 @@ var installedEndpointConfig = loadOrDefaultConfig
 
 // uninstallCodexManagedHooks is endpointhooks.UninstallCodexManaged. A seam for tests.
 var uninstallCodexManagedHooks = endpointhooks.UninstallCodexManaged
+
+// uninstallCursorManagedHooks is endpointhooks.UninstallCursorManaged. A seam for tests.
+var uninstallCursorManagedHooks = endpointhooks.UninstallCursorManaged
+
+// uninstallGrokManagedHooks is endpointhooks.UninstallGrokManaged. A seam for tests.
+var uninstallGrokManagedHooks = endpointhooks.UninstallGrokManaged
 
 // privilegedRunInPersonsHome reports whether a privileged run's home is a person's own rather than
 // root's or a Windows service account's. A seam for tests.
