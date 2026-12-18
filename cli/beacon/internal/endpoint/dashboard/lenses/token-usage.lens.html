@@ -42,6 +42,7 @@
   "use strict";
   var root = document.getElementById("root");
   var number = new Intl.NumberFormat();
+  var compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
   var money = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 });
   var FIELDS = [
     { key: "input_tokens", label: "Input" },
@@ -68,6 +69,12 @@
   // Every usage object carries its total (total_tokens: input, output, cache reads and writes, each
   // once), so the lens shows the total every other view shows.
   function tokensOf(u) { return n(u, "total_tokens"); }
+  function tokenCount(value) {
+    var count = el("data", compactTokens.format(value));
+    count.value = value;
+    count.title = number.format(value);
+    return count;
+  }
 
   // Columns are the usage fields any row in this table reports, plus cost when any row has one.
   function columnsFor(rows) {
@@ -77,7 +84,10 @@
   }
   function cell(u, col) {
     var v = n(u, col.key);
-    return el("td", v ? (col.money ? money.format(v) : number.format(v)) : "—", "num");
+    if (!v || col.money) return el("td", v ? money.format(v) : "—", "num");
+    var td = el("td", null, "num");
+    td.appendChild(tokenCount(v));
+    return td;
   }
 
   // rows: [{ cells: [Node...], usage: {...} }], lead: header labels for the leading cells.
@@ -178,13 +188,15 @@
     var totals = hasCounted ? counted.totals : reported;
     var reports = hasCounted ? counted.events_with_usage : items.length;
     root.appendChild(el("h2", hasCounted ? "Counted usage" : "Reported usage"));
-    root.appendChild(el("p", number.format(tokensOf(totals)) + " tokens over " + number.format(reports) +
+    var summary = root.appendChild(el("p"));
+    summary.append(tokenCount(tokensOf(totals)), " tokens over " + number.format(reports) +
       (reports === 1 ? " usage report" : " usage reports") +
-      (n(totals, "cost_usd") ? " · " + money.format(n(totals, "cost_usd")) + " reported by the runtime" : "") + "."));
+      (n(totals, "cost_usd") ? " · " + money.format(n(totals, "cost_usd")) + " reported by the runtime" : "") + ".");
     root.appendChild(usageTable([""], [{ cells: [el("td", "Total")], usage: totals }]));
     if (!hasCounted) {
       root.appendChild(el("p", "Beacon could not count this trace's usage from the live log, usually because its lines have rotated out. These are the totals its events reported, which can count usage a runtime reported twice.", "muted"));
     } else if (tokensOf(reported) !== tokensOf(counted.totals)) {
+      // Keep both exact counts here so rounding cannot hide the difference.
       root.appendChild(el("p", "The events below report " + number.format(tokensOf(reported)) + " tokens in total; Beacon counts " +
         number.format(tokensOf(counted.totals)) + ". Beacon removes usage a runtime reported on more than one channel and turns cumulative counters into deltas, and the two can also differ when this trace was truncated or some of its lines are no longer in the live log.", "muted"));
     }

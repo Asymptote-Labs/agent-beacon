@@ -1,0 +1,106 @@
+{{define "shared"}}{{template "top" .}}
+<section class="dashboard-hero">
+  <div><h2>Shared Traces</h2>
+    <p class="muted">{{.Data.Total}} shared {{if eq .Data.Total 1}}session{{else}}sessions{{end}} · Manage links and who can open them.</p>
+  </div>
+  <details class="share-guide">
+    <summary>How sharing works</summary>
+    <p>Run <code>beacon share</code> in a project to share your current session. Links created through auto-share and MCP also appear here.</p>
+    <p>Anyone with a direct or public link can read the conversation and download the trace. Private links require admin sign-in on this server.</p>
+  </details>
+</section>
+<section class="panel review-panel">
+  <form method="get" action="/dashboard/shared" class="review-filters">
+    <label class="review-search"><span>Search traces</span><input type="search" name="q" placeholder="Search by title, agent or link" value="{{.Data.Search}}"></label>
+    <label><span>Visibility</span><select name="visibility" aria-label="Visibility">
+      <option value="">All visibility</option>
+      {{template "visibilityOptions" .Data.Visibility}}
+    </select></label>
+    <button type="submit">Apply</button>
+    {{if or .Data.Search .Data.Visibility}}<a href="/dashboard/shared">Clear filters</a>{{end}}
+  </form>
+  {{if .Data.Rows}}
+  <div class="review-toolbar"><span>{{.Data.Pager.Start}}–{{.Data.Pager.End}} of {{.Data.Pager.Total}} {{if eq .Data.Pager.Total 1}}trace{{else}}traces{{end}}</span></div>
+  <ul class="review-list share-list">
+    {{range .Data.Rows}}
+    {{$title := or .Title .ExternalID}}
+    <li class="shared-item">
+      <div class="share-overview">
+        <a data-share-link href="{{.Link}}">{{$title}}</a>
+        <p class="share-meta">
+          {{if .Harness}}<span>{{.Harness}}</span>{{end}}
+          <span>{{if eq .Source "session"}}Live link{{else}}{{.EventCount}} {{if eq .EventCount 1}}event{{else}}events{{end}}{{end}}</span>
+          <span>{{.Views}} {{if eq .Views 1}}view{{else}}views{{end}}</span>
+          <span title="{{date .UpdatedAt}}">Updated {{ago .UpdatedAt}}</span>
+        </p>
+        <span class="share-access"><span class="srv-badge">{{.Visibility}}</span>{{if eq .Visibility "private"}}Admin only{{else}}Anyone with the link{{end}}</span>
+        <button type="button" class="copy-command" aria-label="Copy link to {{$title}}" hidden>Copy link</button>
+      </div>
+      <details class="share-edit">
+        <summary aria-label="Manage {{$title}}">Manage</summary>
+        <div class="share-options">
+          <form method="post" action="{{$.Data.Pager.Current}}">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="external_id" value="{{.ExternalID}}">
+            <label>Visibility<select name="visibility">{{template "visibilityOptions" .Visibility}}</select></label>
+            <button class="srv-primary" type="submit" name="action" value="update">Save</button>
+          </form>
+          <form method="post" action="{{$.Data.Pager.Current}}" data-name="{{$title}}" data-confirm="This link will stop working for everyone. Only the shared copy will be removed.">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="external_id" value="{{.ExternalID}}">
+            <button class="srv-danger" type="submit" name="action" value="unshare">Unshare</button>
+          </form>
+          <p>Direct and public links allow anyone with the URL to read and download this trace. Private links require admin sign-in.</p>
+        </div>
+      </details>
+    </li>
+    {{end}}
+  </ul>
+  {{else if or .Data.Search .Data.Visibility}}<p class="share-empty">No traces match these filters. <a href="/dashboard/shared">Show all traces</a></p>
+  {{else}}<div class="share-empty"><h3>No shared traces yet</h3><p>Run <code>beacon share</code> in your project to create a link to a session.</p></div>{{end}}
+</section>
+{{template "reviewPager" .Data.Pager}}
+{{template "bottom" .}}{{end}}
+
+{{define "visibilityOptions"}}
+  <option value="private"{{if eq . "private"}} selected{{end}}>Private</option>
+  <option value="direct"{{if eq . "direct"}} selected{{end}}>Direct</option>
+  <option value="public"{{if eq . "public"}} selected{{end}}>Public</option>
+{{end}}
+
+{{define "trace"}}{{template "top" .}}
+<section class="trace-reader">
+  {{if .Data.Owner}}<a href="/dashboard/shared">← Shared Traces</a>{{end}}
+  <header>
+    <div class="trace-subhead"><span class="srv-badge">{{.Data.Trace.Visibility}}</span>
+      {{if .Data.Started}}<time>{{day .Data.Started}}</time>{{end}}
+      <a href="{{.Data.JSON}}">Trace JSON</a>
+    </div>
+    <h2>{{.Title}}</h2>
+    <p class="share-meta">{{if .Data.Harness}}<span>{{.Data.Harness}}</span>{{end}}{{if .Data.Model}}<span>{{.Data.Model}}</span>{{end}}{{if .Data.Project}}<span>{{.Data.Project}}</span>{{end}}<span>{{.Data.Events}} {{if eq .Data.Events 1}}event{{else}}events{{end}}</span></p>
+  </header>
+  {{range .Data.Groups}}
+    {{if .Actions}}
+    <details class="trace-actions">
+      <summary>{{if .Calls}}{{.Calls}} {{if eq .Calls 1}}tool call{{else}}tool calls{{end}}{{end}}{{if .Results}}{{if .Calls}} · {{end}}{{.Results}} {{if eq .Results 1}}result{{else}}results{{end}}{{end}}{{if .Failed}} · <span>{{.Failed}} failed</span>{{end}}</summary>
+      {{range .Messages}}{{template "traceParts" .}}{{end}}
+    </details>
+    {{else}}
+    {{range .Messages}}
+    <article class="trace-message {{.Role}}">
+      <header><strong>{{if eq .Role "user"}}User{{else if eq .Role "assistant"}}Agent{{else}}System{{end}}</strong>
+        {{if .Model}}<span>{{.Model}}</span>{{end}}{{if .Time}}<time>{{day .Time}}</time>{{end}}
+      </header>
+      {{if .Text}}<div class="trace-text">{{.Text}}</div>{{end}}
+      {{template "traceParts" .}}
+    </article>
+    {{end}}
+    {{end}}
+  {{else}}<p class="share-empty">This trace has no messages yet.</p>{{end}}
+  {{if .Data.Cut}}<p class="muted">Showing the first {{.Data.Shown}} messages. <a href="{{.Data.JSON}}">Open the full JSON</a></p>{{end}}
+</section>
+{{template "bottom" .}}{{end}}
+
+{{define "traceParts"}}
+{{range .Parts}}
+  <details class="trace-part"><summary>{{.Label}}{{if $.Time}}<time>{{day $.Time}}</time>{{end}}</summary><pre class="srv-code">{{.Body}}</pre></details>
+{{end}}
+{{end}}

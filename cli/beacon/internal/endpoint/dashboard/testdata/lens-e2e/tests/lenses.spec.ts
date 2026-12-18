@@ -145,26 +145,26 @@ test('tabs are added from the menu, deep-linked, and removed', async ({ page }) 
     document.cookie = 'beacon_ui=; Path=/; Max-Age=0';
   });
   await page.reload();
-  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(1);
+  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(2);
   await page.click('#lens-add-button');
   await page.locator('.lens-menu-item', { hasText: 'Activity' }).click();
   await expect(page).toHaveURL(/lens=activity/);
   await expect(lensFrame(page).locator('#root')).toBeVisible();
 
   await page.goBack();
-  await expect(page.locator('#session-detail-view')).toHaveAttribute('data-view', 'full');
+  await expect(page.locator('#session-detail-view')).toHaveAttribute('data-view', 'conversation');
   await page.goForward();
   await expect(page.locator('#session-detail-view')).toHaveAttribute('data-view', 'lens');
 
   await page.reload();
-  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(2); // remembered
+  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(3); // remembered
   // The next launch is another port, so another origin's localStorage: the host-wide cookie is
   // what carries the tabs across.
   await page.evaluate(() => localStorage.clear());
   await page.reload();
-  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(2);
+  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(3);
   await page.locator('.lens-tab', { hasText: 'Activity' }).locator('.lens-tab-remove').click();
-  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(1);
+  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(2);
   await expect(page).not.toHaveURL(/lens=/);
 });
 
@@ -177,7 +177,7 @@ test('going back to a lens whose tab was removed brings the tab back', async ({ 
   await page.goto('/session.html?id=s1&lens=activity');
   await expect(lensFrame(page).locator('#root')).toBeVisible();
   await page.locator('.lens-tab', { hasText: 'Activity' }).locator('.lens-tab-remove').click();
-  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(1);
+  await expect(page.locator('#lens-tabs .lens-tab')).toHaveCount(2);
 
   await page.goBack();
   await expect(page).toHaveURL(/lens=activity/);

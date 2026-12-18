@@ -174,6 +174,31 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 	}
 }
 
+func TestReviewSummaryMatchesDrilldowns(t *testing.T) {
+	// The same session may have several signals, and an event may be
+	// both a denied approval and a policy block.
+	rows := []EventRecord{
+		{Event: schema.Event{Session: &schema.SessionInfo{ID: "s1"}, Severity: schema.SeverityHigh}},
+		{Event: schema.Event{Session: &schema.SessionInfo{ID: "s1"}, Severity: schema.SeverityCritical}},
+		{Event: schema.Event{Session: &schema.SessionInfo{ID: "s2"}, Event: schema.EventInfo{Action: "policy.blocked"},
+			Approval: &schema.ApprovalInfo{Decision: "denied"}}},
+		{Event: schema.Event{Approval: &schema.ApprovalInfo{Decision: "denied"}}},
+		{Event: schema.Event{Session: &schema.SessionInfo{ID: "s3"}, Severity: schema.SeverityInfo}},
+	}
+	summary := BuildSummary(EventResult{TotalMatched: len(rows), Events: rows})
+	if summary.NeedsReviewSessions != 2 || summary.NeedsReviewEvents != 4 || summary.DeniedOrBlockedEvents != 2 {
+		t.Fatalf("review sessions/events, denied or blocked = %d/%d, %d", summary.NeedsReviewSessions, summary.NeedsReviewEvents, summary.DeniedOrBlockedEvents)
+	}
+	for i, row := range rows {
+		if matchesQuery(row, EventQuery{Severity: "high,critical"}) != (i < 2) {
+			t.Errorf("wrong high/critical drilldown for row %d", i)
+		}
+		if matchesQuery(row, EventQuery{Outcome: "denied_or_blocked"}) != (i == 2 || i == 3) {
+			t.Errorf("wrong denied/blocked drilldown for row %d", i)
+		}
+	}
+}
+
 func TestDashboardAPIsSurfaceVSCodeEvents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	events := []schema.Event{

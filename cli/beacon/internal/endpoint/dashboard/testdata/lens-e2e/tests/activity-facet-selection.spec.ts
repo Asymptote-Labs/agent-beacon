@@ -55,6 +55,7 @@ for (const [facet, value] of [['harness', 'codex_cli'], ['model', 'model-alpha']
     const requests = await fixture(page);
     await page.goto('/?range=all&session_state=');
     await settled(page);
+    await page.locator('#toggle-filters').click();
     await page.locator(`[name="${facet}"]`).selectOption(value);
     await page.locator('[name="q"]').fill('dog');
     await submit(page);
@@ -86,11 +87,25 @@ test('sessions select submission retains populated labels without duplicate opti
   const requests = await fixture(page);
   await page.goto('/?range=all&session_state=');
   await settled(page);
+  await page.locator('#toggle-filters').click();
   await page.locator('[name="harness"]').selectOption('codex_cli');
   await submit(page);
   await expect(page.locator('#events tr')).toHaveAttribute('data-session-id', 'session-alpha');
   expect(requests.filter((url) => url.pathname === '/api/sessions').at(-1)?.searchParams.get('harness')).toBe('codex_cli');
   await expect(page.locator('#harness-filter option[value="codex_cli"]')).toHaveCount(1);
-  await expect(page.locator('#harness-filter option[value="codex_cli"]')).toHaveText('Codex CLI (1)');
-  await expect(page.locator('#model-filter option[value="model-alpha"]')).toHaveText('model-alpha (1)');
+  await expect(page.locator('#harness-filter option[value="codex_cli"]')).toHaveText('Codex CLI (1 event)');
+  await expect(page.locator('#model-filter option[value="model-alpha"]')).toHaveText('model-alpha (1 event)');
+});
+
+test('a less frequent agent is selectable even when it is outside the overview ranking', async ({ page }) => {
+  await fixture(page);
+  await page.route('**/api/summary*', route => route.fulfill({ json: {
+    top_harnesses: [{ name: 'codex_cli', count: 18 }],
+    counts_by_harness: { codex_cli: 18, claude_code: 1 },
+  } }));
+  await page.goto('/?range=all&session_state=');
+  await settled(page);
+  await page.locator('#toggle-filters').click();
+  await page.locator('#harness-filter').selectOption('claude_code');
+  await expect(page.locator('#events tr')).toHaveAttribute('data-session-id', 'session-beta');
 });

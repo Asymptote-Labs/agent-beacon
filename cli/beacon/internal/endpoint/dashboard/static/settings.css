@@ -1,0 +1,157 @@
+/* Server settings share the dashboard palette and sidebar. */
+.settings-heading { position: relative; }
+.settings-heading .dashboard-hero { padding-right: 12rem; min-height: 3.25rem; }
+.settings-heading h2, .settings-heading p, .setup-body p, .secret-panel p, .setup-guide p,
+.access-panel p, .lens-card p, .access-heading h3, .setup-body h3, #settings-confirm h2 { margin: 0; }
+.settings-setup > summary {
+  position: absolute; top: .2rem; right: 0; display: inline-flex; gap: .55rem;
+  align-items: center; justify-content: center; min-height: 2.5rem; padding: .55rem .95rem;
+  background: var(--text); color: var(--bg); font-size: .875rem; list-style: none; border-radius: 8px;
+}
+.settings-setup > summary::-webkit-details-marker, .machine-row > summary::-webkit-details-marker { display: none; }
+.settings-setup > summary::before { content: "+"; font-size: 1.25rem; line-height: 1; font-weight: 400; }
+.settings-setup[open] > summary::before { content: "−"; }
+.settings-setup > summary:hover { background: var(--accent); }
+.settings-setup[open] > .setup-body { margin-top: 1.1rem; }
+.setup-body, .secret-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
+.setup-body p, .setup-guide p, .secret-panel p, .access-empty, .machine-action p, .lens-card p {
+  line-height: 1.55; font-size: .89rem; color: var(--muted);
+}
+.setup-body h3, .access-heading h3 { font-size: 1.04rem; color: var(--text); letter-spacing: -.015em; line-height: 1.3; }
+.setup-body code, .setup-guide code, .machine-body code, .secret-panel code, .access-name code { font-size: .83rem; }
+.setup-body .setup-warning { border-left: 3px solid var(--warn); padding-left: .7rem; }
+.setup-guide summary { color: var(--accent); font-size: .87rem; }
+.setup-guide[open] > :not(summary) { margin-top: .75rem; }
+.setup-options, .settings-actions, .secret-value, .settings-command, .machine-action,
+.access-heading, .lens-controls, .lens-filters, .credential-form, .setup-options label {
+  display: flex; align-items: center; gap: .75rem; min-width: 0;
+}
+.setup-options, .credential-form, .machine-action, .lens-filters { flex-wrap: wrap; }
+.setup-options { gap: .8rem 1.3rem; }
+.setup-options label { gap: .5rem; font-size: .87rem; }
+.setup-options select { min-width: 0; }
+.setup-options input[type=checkbox] {
+  appearance: auto; width: 1.1rem; height: 1.1rem; padding: 0; accent-color: var(--accent); margin: 0; flex-shrink: 0;
+}
+.settings-command { border: 1px solid var(--line); border-radius: 9px; background: var(--panel-soft); padding: .55rem .65rem .55rem .9rem; }
+.settings-command code {
+  min-width: 0; flex: 1; line-height: 1.6; font-size: .83rem;
+  white-space: pre-wrap; color: var(--text); overflow-wrap: anywhere;
+}
+main .settings-command button, main .access-row button, main .lens-controls button {
+  flex: none; padding: .42rem .68rem; font-size: .8rem; border-radius: 7px;
+}
+.settings-command button { color: var(--accent); background: var(--panel); }
+.settings-status:not(:empty) {
+  position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%); z-index: 200;
+  max-width: 95vw; box-shadow: var(--shadow-md); padding: .7rem 1rem; border-radius: 9px;
+  background: var(--text); color: var(--bg); font-size: .85rem;
+}
+main .access-panel { padding: 0; }
+.access-heading { gap: .65rem; }
+.access-panel > .access-heading { padding: 1rem 1.15rem; }
+.access-heading a { margin-left: auto; font-size: .85rem; font-weight: 550; }
+.settings-count, .access-scope { color: var(--muted); background: var(--panel-soft); font-size: .79rem; font-weight: 600; }
+.settings-count { min-width: 1.65rem; text-align: center; border-radius: 1rem; padding: .12rem .42rem; }
+.access-panel > :not(.access-heading) { border-top: 1px solid var(--line); }
+.access-panel .access-empty { padding: 1.1rem; }
+.machine-row > summary, .access-row {
+  display: grid; grid-template-columns: auto minmax(10rem, 1fr) minmax(7rem, .5fr) minmax(6rem, .38fr) minmax(6rem, .41fr) 1.5rem;
+  gap: .8rem; align-items: center; padding: 1rem 1.15rem; list-style: none;
+  font-size: .88rem; font-weight: 400; font-variant-numeric: tabular-nums;
+}
+.access-row { grid-template-columns: auto minmax(11rem,1fr) minmax(7rem,.47fr) minmax(6.4rem,.36fr) minmax(6.4rem,.36fr) 6.3rem; }
+.access-row form { grid-column: -2; justify-self: end; margin: 0; }
+.access-row:has(> :nth-child(5):last-child) { grid-template-columns: auto minmax(11rem,1fr) minmax(7rem,.47fr) minmax(6.4rem,.36fr) 6.3rem; }
+.access-meta, .access-name { display: grid; min-width: 0; gap: .18rem; overflow-wrap: anywhere; }
+.access-name strong { font-size: .97rem; font-weight: 600; }
+.access-meta small, .access-name small, .agent-setup small { font-size: .8rem; font-weight: 400; color: var(--muted); }
+.access-meta.expiring, .access-scope.elevated { color: var(--warn); }
+.access-scope, .access-state { justify-self: start; white-space: normal; font-size: .78rem; }
+.access-scope { padding: .23rem .5rem; border-radius: 6px; }
+.access-scope.elevated { background: color-mix(in srgb, var(--warn) 10%, var(--panel)); }
+.access-state { display: inline-flex; align-items: center; gap: .4rem; font-weight: 600; }
+.access-state::before { content: ""; border-radius: 50%; width: .48rem; height: .48rem; background: currentColor; flex: none; }
+.access-state.enrolled { color: var(--ok); }
+.access-state.waiting { color: var(--warn); }
+.access-state.revoked { color: var(--danger); }
+.settings-icon {
+  background: var(--accent-soft); color: var(--accent); flex: none;
+  width: 2.3rem; height: 2.3rem; display: inline-grid; place-items: center; border-radius: 9px;
+}
+.machine-row > summary::after {
+  content: ""; height: .44rem; width: .44rem; border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); justify-self: center;
+}
+.machine-row[open] > summary::after { transform: rotate(225deg); }
+.machine-row > summary:hover strong, .machine-row[open] > summary strong { color: var(--accent); }
+.machine-body { background: var(--panel-soft); margin: 0 1.1rem 1rem; padding: 1.1rem; border-radius: 9px; }
+.machine-body dl {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(15rem,100%),1fr));
+  gap: 1rem 1.45rem; margin: 0; font-size: .88rem;
+}
+.machine-body dt { color: var(--muted); font-size: .8rem; }
+.machine-body dd { margin: .2rem 0 0; }
+.machine-action { justify-content: space-between; border-top: 1px solid var(--line); margin-top: 1.1rem; padding-top: 1rem; }
+.machine-action p { flex: 1 1 15rem; }
+.credential-form { align-items: end; }
+.credential-form label { display: grid; flex: 0 1 10rem; gap: .32rem; font-size: .83rem; color: var(--muted); }
+.credential-form label:first-of-type { flex: 1 1 14rem; }
+.credential-form :is(input,select) { width: 100%; }
+.credential-form button, .secret-value button { min-height: 2.5rem; }
+main .secret-panel { border-color: var(--accent); }
+.secret-value input { flex: 1; width: 100%; font: .85rem monospace; }
+#agents { display: grid; gap: .8rem; padding-top: 1rem; border-top: 1px solid var(--line); scroll-margin-top: 4.5rem; }
+.agent-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; }
+.agent-setup strong { font-size: .9rem; }
+#settings-confirm {
+  max-width: min(26rem, calc(100vw - 2rem)); background: var(--panel); color: var(--text);
+  padding: 1.35rem; border: 1px solid var(--line); border-radius: var(--radius); text-align: left;
+}
+#settings-confirm::backdrop { background: rgb(8 16 28 / 48%); backdrop-filter: blur(3px); }
+#settings-confirm h2 { font-size: 1.12rem; overflow-wrap: anywhere; }
+#settings-confirm p { line-height: 1.55; color: var(--muted); font-size: .92rem; }
+.settings-actions { justify-content: flex-end; }
+.settings-actions .srv-danger { color: var(--danger); border-color: var(--danger); }
+.lens-filters input { flex: 0 1 23rem; }
+.lens-filters span { margin-left: auto; font-size: .85rem; }
+.settings-lenses { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(18rem,100%),1fr)); gap: 1rem; }
+.lens-card { display: flex; flex-direction: column; gap: .85rem; }
+.lens-card p { flex: 1; }
+.lens-controls { justify-content: space-between; color: var(--muted); font-size: .8rem; }
+.lens-controls button[aria-pressed=true], #lens-pinned[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.lens-controls button[aria-pressed=true]::before { content: "✓"; margin-right: .3rem; }
+@media (max-width: 1100px) {
+  .machine-row > summary, .access-row, .access-row:has(> :nth-child(5):last-child) {
+    grid-template-columns: auto minmax(0,1fr) auto auto; gap: .72rem;
+  }
+  .access-name { grid-column: 2 / 4; }
+  .access-state, .access-scope { grid-column: 2; }
+  .access-row form, .machine-row > summary::after { grid-area: 1 / 4; align-self: center; }
+  .access-meta { font-size: .82rem; }
+}
+@media (max-width: 640px) {
+  .settings-heading .dashboard-hero { min-height: 0; padding: 0; }
+  .settings-setup > summary { position: static; margin-top: .8rem; width: 100%; }
+  .settings-setup[open] > .setup-body { margin-top: .65rem; }
+  .settings-command { flex-wrap: wrap; gap: .55rem; }
+  .settings-command code { flex: 1 1 10rem; }
+  .machine-row > summary, .access-row, .access-row:has(> :nth-child(5):last-child) {
+    grid-template-columns: auto minmax(0,1fr) minmax(0,1fr) auto; gap: .75rem .55rem; padding: .9rem;
+  }
+  .access-state, .access-scope { grid-column: 1 / 3; }
+  .access-scope { padding: .25rem .4rem; }
+  .access-meta { font-size: .78rem; }
+  .access-meta small { font-size: .75rem; }
+  .machine-body { margin: 0 .75rem .8rem; padding: .85rem; }
+  .machine-action button { width: 100%; }
+  .credential-form, .secret-value { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .credential-form label:first-of-type, .secret-value input, .credential-form button { grid-column: 1 / -1; }
+  .credential-form label:nth-last-of-type(1):nth-of-type(2) { grid-column: 1 / -1; }
+  .credential-form select { padding-inline: .4rem; }
+  .lens-filters { gap: .5rem; }
+  .lens-filters input { flex: 1 0 100%; }
+  .access-heading { flex-wrap: wrap; }
+  .access-heading a { margin-left: 0; }
+  .settings-lenses { gap: .8rem; }
+}

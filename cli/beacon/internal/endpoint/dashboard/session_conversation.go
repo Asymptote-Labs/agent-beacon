@@ -46,3 +46,28 @@ func conversationAccount(name, uid string) string {
 	}
 	return uid
 }
+
+// attachDialogue reuses the trace projection's redaction, cross-capture prompt
+// matching and reply selection. Only project speech here. The session has already
+// read and paired its action phases, and the inspector needs those original rows.
+func attachDialogue(records []EventRecord, events []SessionEventRecord) {
+	var bundle asymptoteobserve.TraceBundleV1
+	index := make(map[string]int)
+	for i, row := range events {
+		if row.Internal || (row.Kind != asymptoteobserve.EventKindUserMessage && row.Kind != asymptoteobserve.EventKindAgentMessage) {
+			continue
+		}
+		event := traceEventFromRecord(records[i], i+1)
+		if _, seen := index[event.ID]; seen {
+			continue
+		}
+		index[event.ID] = i
+		bundle.Events = append(bundle.Events, event)
+		events[i].DialogueTruncated = event.Content != nil && event.Content.Truncated
+	}
+	for _, message := range asymptoteobserve.TraceMessages(bundle) {
+		if i, ok := index[message.ID]; ok && (message.Kind == asymptoteobserve.TraceMessageKindPrompt || message.Kind == asymptoteobserve.TraceMessageKindAssistant) {
+			events[i].Dialogue = message.Text
+		}
+	}
+}

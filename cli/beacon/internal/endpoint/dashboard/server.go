@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"strconv"
@@ -31,7 +32,7 @@ import (
 // origin, port included, so it would now have to be on whichever port the system hands this run:
 // that raises the cost to holding much of the ephemeral range beforehand, it does not rule it out.
 // --addr still takes a fixed port for those who need one. Preferences the pages keep go in a
-// host-wide cookie (static/app.js, prefsCookieName), since localStorage would not outlive the port.
+// host-wide cookie (static/theme.js, prefsCookieName), since localStorage would not outlive the port.
 const DefaultAddr = "127.0.0.1:0"
 
 //go:embed static/*
@@ -75,6 +76,12 @@ var harnessDisplayNames = func() map[string]string {
 	}
 	return names
 }()
+
+// HarnessDisplayNames exposes only the public runtime registry to the
+// self-hosted dashboard, which does not serve local endpoint inventory.
+func HarnessDisplayNames() map[string]string {
+	return maps.Clone(harnessDisplayNames)
+}
 
 // InventoryResponse is the richer agent inventory served to the dashboard's
 // dedicated Agent Inventory tab. It combines runtime telemetry detection

@@ -3,10 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Beacon | Self‑improving memory for coding agents</title>
+    <title>Detections | Beacon</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/dashboard.css" />
   </head>
   <body data-page="detections">
     <header class="topbar">
@@ -38,19 +39,28 @@
     </header>
 
     <main>
-      <div class="detections-page-head">
-        <h1>Detection Rules</h1>
-      </div>
-      <section class="panel">
-        <div class="section-head overview-head">
-          <div id="detections-meta" class="muted"></div>
+      <section class="dashboard-hero">
+        <div>
+          <h2>Detections</h2>
+          <p class="muted">Rules scan recorded activity for risks. A match doesn’t mean an action was blocked.</p>
         </div>
-        <table>
-          <thead>
-            <tr><th>Severity</th><th>Rule</th><th>Status</th><th>Posture</th><th>Kind</th><th>Source</th><th>Reason</th></tr>
-          </thead>
-          <tbody id="detections-rows"></tbody>
-        </table>
+        <a class="rules-findings" href="/findings.html">View findings →</a>
+      </section>
+      <section class="panel review-panel">
+        <form class="review-filters" id="rule-filters" role="search">
+          <label class="review-search"><span>Search rules</span><input name="q" type="search" placeholder="Search by name, ID or behavior"></label>
+          <label><span>Severity</span><select name="severity"><option value="">All severities</option></select></label>
+          <label><span>Status</span><select name="status"><option value="">All statuses</option></select></label>
+          <label><span>Category</span><select name="category"><option value="">All categories</option></select></label>
+          <button type="reset">Clear filters</button>
+        </form>
+        <div class="review-toolbar">
+          <span id="detections-meta" role="status">Loading rules…</span>
+          <button type="button" id="retry-rules" hidden>Retry</button>
+        </div>
+        <p class="rule-warning" role="alert" hidden></p>
+        <ul class="review-list" id="detections-rows"></ul>
+        <p class="page-message" id="rule-empty" hidden></p>
       </section>
     </main>
 

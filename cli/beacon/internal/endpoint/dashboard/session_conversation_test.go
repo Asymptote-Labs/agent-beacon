@@ -121,3 +121,48 @@ func sameJSON(t *testing.T, a, b json.RawMessage) bool {
 	by, _ := json.Marshal(y)
 	return bytes.Equal(ax, by)
 }
+
+func TestCodingSessionDialogue(t *testing.T) {
+	withoutHistory(t)
+	const reply = "I checked the test and it passed."
+	path := writeCodexRollout(t, "code-review", reply)
+	detail, ok, err := ReadSessionDetail(path, "code-review")
+	if err != nil || !ok {
+		t.Fatalf("read session: ok=%v err=%v", ok, err)
+	}
+	var messages []string
+	for _, row := range detail.Events {
+		if row.Dialogue != "" {
+			messages = append(messages, row.Kind+" "+row.Dialogue)
+		}
+	}
+	if len(messages) != 2 || messages[0] != "user_message What does the repro check?" || messages[1] != "agent_message "+reply {
+		t.Fatalf("unexpected coding conversation: %q", messages)
+	}
+}
+
+func TestDialogueExcludesLabelsAndReasoning(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	withoutHistory(t)
+	label := assistantEvent("agent.message", codexAnswerLabel, nil)
+	reasoning := assistantEvent("agent.reasoning", "reasoning", []any{
+		map[string]any{"role": "assistant", "parts": []any{map[string]any{"type": "reasoning", "content": "private"}}},
+	})
+	answer := assistantEvent("agent.message", codexAnswerLabel, []any{
+		map[string]any{"role": "assistant", "parts": []any{
+			map[string]any{"type": "reasoning", "content": "private"},
+			map[string]any{"type": "text", "content": "public answer"},
+		}},
+	})
+	answer.Event.ID = "evt-answer"
+	path := newTestLog(t, marshalEvents(t, label, reasoning, answer))
+	detail, ok, err := ReadSessionDetail(path, "s1")
+	if err != nil || !ok || len(detail.Events) != 3 {
+		t.Fatalf("read session: ok=%v err=%v events=%d", ok, err, len(detail.Events))
+	}
+	for i, want := range []string{"", "", "public answer"} {
+		if got := detail.Events[i].Dialogue; got != want {
+			t.Errorf("row %d has dialogue %q, want %q", i, got, want)
+		}
+	}
+}
