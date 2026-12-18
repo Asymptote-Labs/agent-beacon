@@ -71,6 +71,7 @@ const pageTemplates = `
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/_server/server.css">
 <link rel="stylesheet" href="/dashboard.css">
+{{if .Settings}}<link rel="stylesheet" href="/settings.css">{{end}}
 {{if .ScriptNonce}}<script nonce="{{.ScriptNonce}}" src="/theme.js"></script>{{end}}
 </head>
 <body data-page="server"{{if not .Admin}} class="srv-bare"{{end}}>
@@ -85,6 +86,7 @@ const pageTemplates = `
 {{end}}
 
 {{define "bottom"}}</main>
+{{if and .Settings .ScriptNonce}}{{template "settingsFooter" .}}{{end}}
 </body>
 </html>{{end}}
 
@@ -147,137 +149,6 @@ const pageTemplates = `
 <button type="submit" name="action" value="deny">Cancel</button>
 </div>
 </form>
-</section>
-{{template "bottom" .}}{{end}}
-
-{{define "devices"}}{{template "top" .}}
-<section class="dashboard-hero"><div>
-<h2>Devices</h2>
-<p class="muted">A device is one machine running Beacon that forwards its sessions to this server. Each device has its own key, so you can revoke one without touching the others.</p>
-</div></section>
-<section class="panel">
-<h2>Connect a device</h2>
-<p class="muted">On the machine, sign in to this server and connect. Signing in alone sends no telemetry.</p>
-<code class="srv-code">beacon login --auth-url {{.URL}}
-beacon endpoint connect</code>
-<p class="muted">Each time a device connects it also uploads the sessions it found on disk from the last 30 days. Pass <code>--no-backfill</code> to skip that. A system-wide install connects with <code>sudo beacon endpoint connect --system --dashboard-url {{.URL}}</code>.</p>
-</section>
-<section class="panel">
-<h2>Your devices</h2>
-{{if .Data}}<div class="srv-grid">
-{{range .Data}}<div class="srv-card">
-<h3>{{if .Hostname}}{{.Hostname}}{{else}}Unnamed machine{{end}} {{if .RevokedAt}}<span class="srv-badge revoked">Revoked</span>{{end}}</h3>
-<dl>
-<dt>Install ID</dt><dd>{{.InstallID}}</dd>
-<dt>Key</dt><dd>{{if .KeyPrefix}}{{.KeyPrefix}}…{{else}}Waiting for re-enrollment{{end}}</dd>
-<dt>Created</dt><dd>{{date .CreatedAt}}</dd>
-<dt>Last heard</dt><dd>{{if .LastSeenAt.IsZero}}Waiting for first event{{else}}{{ago .LastSeenAt}}{{end}}</dd>
-<dt>Events</dt><dd>{{.RuntimeEvents}}</dd>
-<dt>System</dt><dd>{{.OS}} {{.Arch}} · Beacon {{.BeaconVersion}}</dd>
-<dt>Privacy mode</dt><dd>{{if .PrivacyMode}}{{.PrivacyMode}}{{else}}standard{{end}}</dd>
-</dl>
-<form method="post" action="/dashboard/devices" class="srv-inline">
-<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="device" value="{{.ID}}">
-{{if .RevokedAt}}<button type="submit" name="action" value="allow">Allow re-enrollment</button>
-{{else}}<button class="srv-danger" type="submit">Revoke device</button>{{end}}
-</form>
-</div>{{end}}
-</div>{{else}}<p class="srv-empty">No device is connected yet.</p>{{end}}
-<p class="muted">A revoked key cannot be restored. To reconnect a trusted machine, allow re-enrollment here and run <code>beacon endpoint connect</code> on it again. For a system install, you can also approve a new connection in the browser.</p>
-</section>
-{{template "bottom" .}}{{end}}
-
-{{define "mcp"}}{{template "top" .}}
-<section class="dashboard-hero"><div>
-<h2>MCP Access</h2>
-<p class="muted">Everything that can reach your history over MCP.</p>
-</div></section>
-{{if .Data.NewToken}}<section class="panel srv-once">
-<h2>Your new token</h2>
-<p class="muted">Copy it now. It is shown once and kept only as a hash.</p>
-<code class="srv-code">{{.Data.NewToken}}</code>
-<code class="srv-code">export BEACON_MCP_TOKEN="{{.Data.NewToken}}"
-beacon mcp connect --url {{.Data.MCPURL}} --token-env BEACON_MCP_TOKEN</code>
-</section>{{end}}
-<section class="panel">
-<h2>What Beacon MCP can access</h2>
-<code class="srv-code">{{.Data.MCPURL}}</code>
-<p class="muted"><strong>Read</strong> lets an agent search and read your sessions from every connected machine, your findings and your memory. <strong>Write</strong> also lets it share sessions, record feedback on findings, and file and review memory candidates. Neither lets it change your sessions, your devices, or anything on your machine.</p>
-<p class="muted">On a connected device, <code>beacon mcp connect</code> registers this server in your agents as <code>beacon-managed</code>; your agent then signs in here in the browser.</p>
-</section>
-<section class="panel">
-<h2>Connected apps</h2>
-{{if .Data.Apps}}<div class="table-wrap"><table>
-<thead><tr><th>App</th><th>Access</th><th>Connected</th><th>Last used</th><th></th></tr></thead>
-<tbody>{{range .Data.Apps}}<tr>
-<td>{{.Name}}</td><td>{{if .Write}}Read + write{{else}}Read{{end}}</td><td>{{date .Created}}</td><td>{{ago .LastUsed}}</td>
-<td><form method="post" action="/dashboard/mcp" class="srv-inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="srv-danger" type="submit" name="action" value="disconnect">Disconnect</button></form></td>
-</tr>{{end}}</tbody></table></div>{{else}}<p class="srv-empty">No app has signed in yet.</p>{{end}}
-</section>
-<section class="panel">
-<h2>Access tokens</h2>
-<form method="post" action="/dashboard/mcp" class="srv-form">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
-<label>Name <input type="text" name="name" maxlength="100" placeholder="laptop" required></label>
-<label>Access <select name="access"><option value="read">Read</option><option value="write">Read + write</option></select></label>
-<label>Expires in days (0 for never) <input type="number" name="expires" min="0" max="366" value="90"></label>
-<button class="srv-primary" type="submit" name="action" value="create">Create token</button>
-</form>
-{{if .Data.Tokens}}<div class="table-wrap"><table>
-<thead><tr><th>Name</th><th>Token</th><th>Access</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
-<tbody>{{range .Data.Tokens}}<tr>
-<td>{{.Name}}</td><td>{{.Prefix}}…</td><td>{{if has .Scopes $.Data.Write}}Read + write{{else}}Read{{end}}</td><td>{{agoPtr .ExpiresAt}}</td><td>{{ago .LastUsedAt}}</td>
-<td><form method="post" action="/dashboard/mcp" class="srv-inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="srv-danger" type="submit" name="action" value="revoke">Revoke</button></form></td>
-</tr>{{end}}</tbody></table></div>{{else}}<p class="srv-empty">No token yet. <code>beacon mcp token create</code> on a signed-in machine makes a read-only one.</p>{{end}}
-</section>
-<section class="panel">
-<h2>Agents on your devices</h2>
-{{if .Data.Harnesses}}<p class="muted">Agents your connected devices have recorded. To give one Beacon MCP, run its command on that device.</p>
-<ul class="srv-list">{{range .Data.Harnesses}}<li><div class="srv-row"><h3>{{.Name}}</h3>{{if .Harness}}<code>beacon mcp connect --harness {{.Harness}}</code>{{if not .Automatic}}<span class="muted">prints the steps; Beacon does not write this agent's config</span>{{end}}{{else}}<span class="muted">Beacon does not know how this agent configures MCP servers. Add {{$.Data.MCPURL}} by hand, with a token from above.</span>{{end}}</div></li>{{end}}</ul>
-{{else}}<p class="srv-empty">No sessions have arrived yet.</p>{{end}}
-</section>
-{{template "bottom" .}}{{end}}
-
-{{define "apikeys"}}{{template "top" .}}
-<section class="dashboard-hero"><div>
-<h2>API Keys</h2>
-<p class="muted">A key lets CI and other headless machines publish shared traces with <code>beacon share</code>, without <code>beacon login</code>.</p>
-</div></section>
-{{if .Data.NewKey}}<section class="panel srv-once">
-<h2>Your new key</h2>
-<p class="muted">Copy it now. It is shown once and kept only as a hash. Store it as a secret; never commit it.</p>
-<code class="srv-code">{{.Data.NewKey}}</code>
-<code class="srv-code">export BEACON_API_URL={{.URL}}
-export BEACON_API_KEY={{.Data.NewKey}}
-beacon share --cwd . --json</code>
-</section>{{end}}
-<section class="panel">
-<h2>Create an API key</h2>
-<form method="post" action="/dashboard/api-keys" class="srv-form">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
-<label>Name <input type="text" name="name" maxlength="100" placeholder="ci" required></label>
-<label>Permission <select disabled><option>Publish shared traces</option></select></label>
-<label>Expires in days (0 for never) <input type="number" name="expires" min="0" max="366" value="90"></label>
-<button class="srv-primary" type="submit" name="action" value="create">Create key</button>
-</form>
-</section>
-<section class="panel">
-<h2>Your keys</h2>
-{{if .Data.Keys}}<div class="table-wrap"><table>
-<thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
-<tbody>{{range .Data.Keys}}<tr>
-<td>{{.Name}}</td><td>{{.Prefix}}…</td><td>{{date .CreatedAt}}</td><td>{{agoPtr .ExpiresAt}}</td><td>{{ago .LastUsedAt}}</td>
-<td><form method="post" action="/dashboard/api-keys" class="srv-inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="srv-danger" type="submit" name="action" value="revoke">Revoke</button></form></td>
-</tr>{{end}}</tbody></table></div>{{else}}<p class="srv-empty">No key yet.</p>{{end}}
-</section>
-<section class="panel">
-<h2>CLI sign-ins</h2>
-{{if .Data.CLI}}<div class="table-wrap"><table>
-<thead><tr><th>Client</th><th>Signed in</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
-<tbody>{{range .Data.CLI}}<tr>
-<td>{{.Name}}</td><td>{{date .CreatedAt}}</td><td>{{agoPtr .ExpiresAt}}</td><td>{{ago .LastUsedAt}}</td>
-<td><form method="post" action="/dashboard/api-keys" class="srv-inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="srv-danger" type="submit" name="action" value="revoke">Sign out</button></form></td>
-</tr>{{end}}</tbody></table></div>{{else}}<p class="srv-empty">No machine is signed in. Run <code>beacon login --auth-url {{.URL}}</code> on one.</p>{{end}}
 </section>
 {{template "bottom" .}}{{end}}
 
@@ -461,20 +332,6 @@ beacon share --cwd . --json</code>
 </li>{{end}}
 </ul></details>
 {{end}}{{end}}
-
-{{define "lenses"}}{{template "top" .}}
-<section class="dashboard-hero"><div>
-<h2>Lenses</h2>
-<p class="muted">Focused views of one session. They open as tabs above a session's timeline. Install one on the server with <code>beacon lenses add</code>; a lens is code you trust with the trace data it is shown.</p>
-</div></section>
-<section class="panel">
-{{if .Data}}<div class="srv-grid">{{range .Data}}<div class="srv-card">
-<h3>{{.Title}}</h3>
-<p class="muted">{{.Description}}</p>
-<p><span class="srv-badge">{{if .Source}}{{.Source}}{{else}}built-in{{end}}</span> <code>{{.ID}}</code></p>
-</div>{{end}}</div>{{else}}<p class="srv-empty">No lenses.</p>{{end}}
-</section>
-{{template "bottom" .}}{{end}}
 
 {{define "trace"}}{{template "top" .}}
 <section class="dashboard-hero"><div>

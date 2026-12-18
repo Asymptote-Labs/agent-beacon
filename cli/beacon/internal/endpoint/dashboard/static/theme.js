@@ -45,6 +45,17 @@ function writePref(key, value) {
   }
 }
 
+// The lens catalog and the session tab bar share one browser preference.
+const lensAddedStorageKey = "beacon.dashboard.lenses";
+function readAddedLenses() {
+  const value = readPref("lenses", lensAddedStorageKey);
+  return Array.isArray(value) ? value.filter((id) => typeof id === "string") : [];
+}
+
+function writeAddedLenses(ids) {
+  writePref("lenses", ids);
+}
+
 // Run before first paint. Storage can be unavailable in private browsing.
 (() => {
   const navCollapsedStorageKey = "beacon.dashboard.navCollapsed";

@@ -1,0 +1,242 @@
+{{define "settingsFooter"}}
+<dialog id="settings-confirm" aria-labelledby="confirm-title" aria-describedby="confirm-info">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-info"></p>
+    <div class="settings-actions">
+      <button type="submit" value="cancel" autofocus>Cancel</button>
+      <button type="submit" class="srv-danger" id="confirm-action" value="confirm"></button>
+    </div>
+  </form>
+</dialog>
+<div id="settings-status" role="status" class="settings-status"></div>
+<script nonce="{{.ScriptNonce}}" src="/settings.js"></script>
+{{end}}
+
+{{define "settingsIcon"}}<span class="settings-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="{{settingsIcon .}}"/></svg></span>{{end}}
+
+{{define "command"}}<div class="settings-command">
+  <code>{{.}}</code>
+  <button type="button" class="copy-command" hidden>Copy</button>
+</div>{{end}}
+
+{{define "devices"}}{{template "top" .}}
+<section class="settings-heading">
+  <div class="dashboard-hero"><div><h2>Devices</h2>
+    <p class="muted">{{.Data.Enrolled}} enrolled · {{len .Data.Devices}} total</p>
+  </div></div>
+  <details class="settings-setup" {{if not .Data.Enrolled}}open{{end}}>
+    <summary>Connect device</summary>
+    <div class="panel setup-body">
+      <h3>Connect a machine</h3>
+      {{if .Data.Loopback}}<p class="setup-warning">This server uses a local address. These commands work on this machine. Other devices need a reachable HTTPS address configured with <code>--public-url</code>.</p>{{end}}
+      <p>Run these commands on the machine with Beacon installed. Signing in alone sends no telemetry.</p>
+      <div class="setup-options" id="connect-options" hidden>
+        <label>Installation <select id="install-mode"><option value="user">Current user</option><option value="system">System-wide</option></select></label>
+        <label><input id="include-history" type="checkbox" checked> Upload the last 30 days of sessions</label>
+      </div>
+      <div id="connect-command" data-server="{{.URL}}">{{template "command" (printf "beacon login --auth-url %s\nbeacon endpoint connect" .URL)}}</div>
+      <p class="muted">By default, connecting includes 30 days of history. Add <code>--no-backfill</code> to send only new activity.</p>
+      <noscript>{{template "command" (printf "sudo beacon endpoint connect --system --dashboard-url %s" .URL)}}</noscript>
+    </div>
+  </details>
+</section>
+<section class="panel access-panel">
+  <div class="access-heading"><h3>Machines</h3><span class="settings-count">{{len .Data.Devices}}</span></div>
+  {{range .Data.Devices}}
+  {{$name := or .Hostname "Unnamed machine"}}
+  <details class="machine-row">
+    <summary>
+      {{template "settingsIcon" "device"}}
+      <span class="access-name"><strong>{{$name}}</strong>
+        <small>{{if .OS}}{{.OS}}{{if .Arch}} · {{.Arch}}{{end}}{{else}}System unknown{{end}}{{if .BeaconVersion}} · Beacon {{.BeaconVersion}}{{end}}</small>
+      </span>
+      {{if .RevokedAt}}<span class="access-state revoked">Revoked</span>
+      {{else if not .KeyPrefix}}<span class="access-state waiting">Awaiting re-enrollment</span>
+      {{else if .LastSeenAt.IsZero}}<span class="access-state waiting">Waiting for data</span>
+      {{else}}<span class="access-state enrolled">Enrolled</span>{{end}}
+      <span class="access-meta"><small>Last contact</small><span title="{{date .LastSeenAt}}">{{ago .LastSeenAt}}</span></span>
+      <span class="access-meta"><small>Events</small>{{eventCount .RuntimeEvents}}</span>
+    </summary>
+    <div class="machine-body">
+      <dl>
+        <div><dt>Install ID</dt><dd><code>{{.InstallID}}</code></dd></div>
+        <div><dt>Device key</dt><dd>{{if .KeyPrefix}}<code>{{.KeyPrefix}}…</code>{{else}}No active key{{end}}</dd></div>
+        <div><dt>First enrolled</dt><dd>{{date .CreatedAt}}</dd></div>
+        <div><dt>Privacy mode</dt><dd>{{or .PrivacyMode "standard"}}</dd></div>
+        {{if .InstallMode}}<div><dt>Installation</dt><dd>{{.InstallMode}}</dd></div>{{end}}
+        {{if not .BackfillAt.IsZero}}<div><dt>Last import</dt><dd>{{.BackfillTraces}} sessions · {{date .BackfillAt}}</dd></div>{{end}}
+      </dl>
+      <form method="post" action="/dashboard/devices" class="machine-action" data-name="{{$name}}" data-confirm="{{if .RevokedAt}}This machine can request a new key. Its revoked key will stay invalid.{{else}}This device will stop sending new activity. Its key will stop working immediately. Existing sessions will stay on this server.{{end}}">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="device" value="{{.ID}}">
+        {{if .RevokedAt}}<p>Allow a trusted machine to request a new key, then run <code>beacon endpoint connect</code> on it again.</p>
+        <button name="action" value="allow" type="submit">Allow re-enrollment</button>
+        {{else}}<p>{{if .KeyPrefix}}Revoking access keeps the sessions already recorded.{{else}}Run <code>beacon endpoint connect</code> again on this machine to issue a new key.{{end}}</p>
+        <button class="srv-danger" name="action" value="revoke" type="submit">{{if .KeyPrefix}}Revoke device{{else}}Cancel re-enrollment{{end}}</button>{{end}}
+      </form>
+    </div>
+  </details>
+  {{else}}<p class="access-empty">No devices yet. Once a machine connects, its last contact and event count will appear here.</p>{{end}}
+</section>
+{{template "bottom" .}}{{end}}
+
+{{define "expiry"}}
+<label>Expires in days <input type="number" name="expires" min="0" max="366" value="90" aria-describedby="expiry-hint" required></label>
+{{end}}
+
+{{define "secret"}}
+<section class="panel secret-panel">
+  <div class="access-heading"><h3>{{if .Data.NewKey}}Your new API key{{else}}Your new MCP token{{end}}</h3>
+    <a href="{{if .Data.NewKey}}/dashboard/api-keys{{else}}/dashboard/mcp{{end}}">Done</a>
+  </div>
+  <p>Copy it now and save it in a secret manager. Beacon stores only a hash and cannot show it again.</p>
+  <div class="secret-value">
+    <input type="password" autocomplete="off" spellcheck="false" aria-label="New credential" readonly value="{{or .Data.NewKey .Data.NewToken}}">
+    <button type="button" id="show-value" aria-pressed="false" hidden>Show</button>
+    <button type="button" class="srv-primary copy-command" hidden>Copy</button>
+  </div>
+  {{if .Data.NewKey}}
+    <p class="muted">Set <code>BEACON_API_KEY</code> to the key in your CI secrets, then publish a trace from your project.</p>
+    {{template "command" (printf "export BEACON_API_URL=%s\nbeacon share --cwd . --json" .URL)}}
+  {{else}}
+    <p class="muted">Set <code>BEACON_MCP_TOKEN</code> in the agent’s environment, then run this command.</p>
+    {{template "command" (printf "beacon mcp connect --url %s --token-env BEACON_MCP_TOKEN" .Data.MCPURL)}}
+  {{end}}
+</section>
+{{end}}
+
+{{define "accessGroups"}}
+{{range $group := .Data.Groups}}
+<section class="panel access-panel">
+  <div class="access-heading"><h3>{{.Title}}</h3><span class="settings-count">{{len .Items}}</span></div>
+  {{range .Items}}
+  <div class="access-row">
+    {{template "settingsIcon" $group.Icon}}
+    <span class="access-name"><strong>{{.Name}}</strong>
+      <small>{{if .Prefix}}<code>{{.Prefix}}…</code> · {{end}}<span title="{{date .Created}}">Added {{.Created.Format "Jan 2, 2006"}}</span></small>
+    </span>
+    <span class="access-scope{{if eq .Access "Read + write"}} elevated{{end}}">{{.Access}}</span>
+    <span class="access-meta"><small>Last used</small><span title="{{date .LastUsed}}">{{ago .LastUsed}}</span></span>
+    {{if ne $group.Action "disconnect"}}
+    <span class="access-meta{{if .Expiring}} expiring{{end}}"><small>Expires</small>{{if .Expires}}<span title="{{date .Expires}}">{{.Expires.Format "Jan 2, 2006"}}</span>{{else}}Never{{end}}</span>
+    {{end}}
+    <form method="post" action="{{$group.Path}}" data-name="{{.Name}}" data-confirm="{{$group.Consequence}}">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+      <button type="submit" class="srv-danger" name="action" value="{{$group.Action}}" aria-label="{{$group.Button}} {{.Name}}">{{$group.Button}}</button>
+    </form>
+  </div>
+  {{else}}<p class="access-empty">{{.Empty}}</p>{{end}}
+</section>
+{{end}}
+{{end}}
+
+{{define "mcp"}}{{template "top" .}}
+<section class="settings-heading">
+  <div class="dashboard-hero"><div><h2>MCP Access</h2><p class="muted">Manage which apps and agents can use your Beacon history.</p></div></div>
+  <details class="settings-setup" {{if .Error}}open{{end}}>
+    <summary>Create token</summary>
+    <div class="panel setup-body">
+      <h3>New access token</h3>
+      <p>Read access covers sessions across all connected devices, findings and memory. Write access also allows sharing sessions, reviewing findings and managing memory candidates.</p>
+      <form class="credential-form" method="post" action="/dashboard/mcp">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>Token name<input type="text" name="name" maxlength="100" placeholder="e.g. Editor on laptop" required></label>
+        <label>Access<select name="access"><option value="read">Read only</option><option value="write">Read + write</option></select></label>
+        {{template "expiry"}}
+        <button class="srv-primary" type="submit" name="action" value="create">Create token</button>
+      </form>
+      <p class="muted" id="expiry-hint">Use 0 for no expiration. The maximum is 366 days.</p>
+    </div>
+  </details>
+</section>
+{{if .Data.NewToken}}{{template "secret" .}}{{end}}
+<section class="panel setup-body mcp-connect">
+  <div class="access-heading"><h3>Connect an agent</h3>
+    {{if .Data.Setup}}<a href="/dashboard/mcp">Hide agent setup</a>{{else}}<a href="/dashboard/mcp?setup=agents#agents">Agent setup</a>{{end}}
+  </div>
+  <p>Use this server URL in your app and sign in through the browser. Use a token for clients without browser sign-in.</p>
+  {{template "command" .Data.MCPURL}}
+  <details class="setup-guide"><summary>Access permissions</summary>
+    <p><strong>Read only</strong> lets the app read sessions, prompts, tool output, findings and memory across connected devices.</p>
+    <p><strong>Read + write</strong> also lets it share sessions, submit finding feedback and create or review memory candidates.</p>
+  </details>
+  {{if .Data.Setup}}<div id="agents">
+    <h3>Agents on your devices</h3>
+    <p>Run the command on the device you want to connect. Then sign in from your agent.</p>
+    {{range .Data.Harnesses}}<div class="agent-setup">
+      <strong>{{.Name}}</strong>
+      {{if .Harness}}{{template "command" (printf "beacon mcp connect --harness %s --url %s" .Harness $.Data.MCPURL)}}
+      {{if not .Automatic}}<small>Prints instructions for manual configuration.</small>{{end}}
+      {{else}}<p>Add the server URL above to this agent’s MCP settings manually.</p>{{end}}
+    </div>{{else}}<p>No recorded agents yet. Run this on the device to discover supported agents.</p>
+      {{template "command" (printf "beacon mcp connect --url %s" .Data.MCPURL)}}
+    {{end}}
+  </div>{{end}}
+</section>
+{{template "accessGroups" .}}
+{{template "bottom" .}}{{end}}
+
+{{define "apikeys"}}{{template "top" .}}
+<section class="settings-heading">
+  <div class="dashboard-hero"><div><h2>API Keys</h2><p class="muted">Publish shared traces from CI jobs and scripts, and manage CLI sign-ins.</p></div></div>
+  <details class="settings-setup" {{if .Error}}open{{end}}>
+    <summary>Create API key</summary>
+    <div class="panel setup-body">
+      <h3>New API key</h3>
+      <p>Keys can publish shared traces with <code>beacon share</code>. Use a separate key for each job so you can revoke it independently.</p>
+      <form class="credential-form" method="post" action="/dashboard/api-keys">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>Key name<input type="text" name="name" maxlength="100" placeholder="e.g. Release pipeline" required></label>
+        {{template "expiry"}}
+        <button class="srv-primary" type="submit" name="action" value="create">Create key</button>
+      </form>
+      <p class="muted" id="expiry-hint">Use 0 for no expiration. The maximum is 366 days.</p>
+    </div>
+  </details>
+</section>
+{{if .Data.NewKey}}{{template "secret" .}}{{end}}
+{{template "accessGroups" .}}
+<details class="panel setup-guide">
+  <summary>Set up CI or sign in from the CLI</summary>
+  <p>Add the key as a <code>BEACON_API_KEY</code> secret in CI. Run the following from the project directory.</p>
+  {{template "command" (printf "export BEACON_API_URL=%s\nbeacon share --cwd . --json" .URL)}}
+  <p>For an interactive CLI, sign in using your browser.</p>
+  {{template "command" (printf "beacon login --auth-url %s" .URL)}}
+</details>
+{{template "bottom" .}}{{end}}
+
+{{define "lenses"}}{{template "top" .}}
+<section class="settings-heading">
+  <div class="dashboard-hero"><div><h2>Lenses</h2><p class="muted">Pin views to the session tabs in this browser. <a href="/">Open Agent Activity</a></p></div></div>
+  <details class="settings-setup">
+    <summary>Install a lens</summary>
+    <div class="panel setup-body">
+      <h3>Install from a file</h3>
+      <p>A lens can read the full trace you open in it. Review its code and only install files you trust.</p>
+      <p>Run this as the Beacon server user, replacing the example path with your file. Refresh this page after installation.</p>
+      {{template "command" "beacon lenses add ./example.lens.html"}}
+    </div>
+  </details>
+</section>
+{{if .Data}}
+<div class="lens-filters" hidden>
+  <input id="lens-search" type="search" placeholder="Search lenses" aria-label="Search lenses">
+  <button id="lens-pinned" type="button" aria-pressed="false">Pinned only</button>
+  <span id="lens-count" class="muted" role="status"></span>
+</div>
+<section class="settings-lenses" aria-label="Available lenses">
+  {{range .Data}}<article class="panel lens-card" data-id="{{.ID}}">
+    <div class="access-heading">{{template "settingsIcon" .Icon}}<h3>{{.Title}}</h3></div>
+    <p>{{.Description}}</p>
+    <div class="lens-controls">
+      <span>{{if eq .Source "builtin"}}Built-in{{else if eq .Source "store"}}Installed{{else}}Local file{{end}}</span>
+      <button type="button" data-pin aria-pressed="false" hidden>Pin to sessions</button>
+    </div>
+    {{if eq .Source "store"}}<details class="setup-guide"><summary>Manage installation</summary>
+      <p>To uninstall, run this on the server.</p>{{template "command" (printf "beacon lenses remove %s" .ID)}}
+    </details>{{end}}
+  </article>{{end}}
+</section>
+<p class="panel access-empty" id="lens-empty" hidden>No lenses match these filters. <button type="button" id="reset-lenses">Clear filters</button></p>
+{{else if not .Error}}<p class="panel access-empty">No lenses available. Use Install a lens to add a trusted file on the server.</p>{{end}}
+{{template "bottom" .}}{{end}}

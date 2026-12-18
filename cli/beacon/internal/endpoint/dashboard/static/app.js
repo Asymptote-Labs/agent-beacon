@@ -3266,7 +3266,6 @@ $$("[data-preset]").forEach((button) => {
 // MessagePort and answers getTrace over it with /api/lens-data. The frame never reaches the
 // dashboard any other way, and a lens that fails or stalls before it renders gives way to the full
 // session view.
-const lensAddedStorageKey = "beacon.dashboard.lenses";
 const lensRenderTimeoutMs = 10000;
 // After the data is delivered, a lens that throws within this window is treated as having failed
 // to render rather than as a lens with a late bug.
@@ -3313,15 +3312,6 @@ function adoptNativeView(harness) {
   const wanted = lensFromLocation();
   if (wanted && wanted === lensHost.mount?.lens.id) renderLensTabs();
   else selectLens(wanted, { history: false });
-}
-
-function readAddedLenses() {
-  const value = readPref("lenses", lensAddedStorageKey);
-  return Array.isArray(value) ? value.filter((id) => typeof id === "string") : [];
-}
-
-function writeAddedLenses(ids) {
-  writePref("lenses", ids);
 }
 
 function lensByID(id) {

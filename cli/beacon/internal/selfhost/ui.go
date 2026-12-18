@@ -370,10 +370,12 @@ var pages = template.Must(template.New("pages").Funcs(template.FuncMap{
 		}
 		return false
 	},
-	"navbar":    func(active, csrf string) template.HTML { return template.HTML(navHTML(active, csrf)) },
-	"join":      strings.Join,
-	"kindLabel": func(kind string) string { return strings.ReplaceAll(kind, "_", " ") },
-}).Parse(pageTemplates))
+	"settingsIcon": settingsIcon,
+	"eventCount":   eventCount,
+	"navbar":       func(active, csrf string) template.HTML { return template.HTML(navHTML(active, csrf)) },
+	"join":         strings.Join,
+	"kindLabel":    func(kind string) string { return strings.ReplaceAll(kind, "_", " ") },
+}).Parse(pageTemplates + settingsTemplates))
 
 // --- approval of a CLI sign-in or a device
 
@@ -448,19 +450,32 @@ func (s *Server) pageDevices(w http.ResponseWriter, r *http.Request, _ *adminSes
 	p := page{Title: "Devices", Page: "devices"}
 	if r.Method == http.MethodPost {
 		id := r.PostForm.Get("device")
-		if r.PostForm.Get("action") == "allow" {
+		switch r.PostForm.Get("action") {
+		case "allow":
 			if err := s.store.allowReenrollment(id); err != nil {
 				p.Error = err.Error()
 			} else {
 				p.Notice = "Re-enrollment allowed. Run beacon endpoint connect on the machine to get a new key."
 			}
-		} else if err := s.store.revokeDevice(id, s.now()); err != nil {
-			p.Error = "That device does not exist."
-		} else {
-			p.Notice = "Device revoked. Its key no longer works. History it already sent is kept."
+		case "", "revoke": // Earlier versions submitted the device ID alone.
+			if err := s.store.revokeDevice(id, s.now()); err != nil {
+				p.Error = "That device could not be revoked."
+			} else {
+				p.Notice = "Device revoked. Its key no longer works. Session history is preserved."
+			}
+		default:
+			p.Error = "Unknown device action."
 		}
 	}
-	p.Data = s.store.devices()
+	devices := s.store.devices()
+	enrolled := 0
+	for _, d := range devices {
+		if d.RevokedAt == nil && d.KeyPrefix != "" {
+			enrolled++
+		}
+	}
+	host := s.publicURL.Hostname()
+	p.Data = map[string]any{"Devices": devices, "Enrolled": enrolled, "Loopback": host == "localhost" || net.ParseIP(host).IsLoopback()}
 	s.render(w, r, http.StatusOK, "devices", p)
 }
 
@@ -523,7 +538,11 @@ func (s *Server) pageMCP(w http.ResponseWriter, r *http.Request, _ *adminSession
 			if form.Get("access") == "write" {
 				scopes = append(scopes, scopeMCPWrite)
 			}
-			days, _ := strconv.Atoi(form.Get("expires"))
+			days, err := strconv.Atoi(form.Get("expires"))
+			if err != nil {
+				p.Error = "Enter an expiry from 0 to 366 days."
+				break
+			}
 			token, _, err := s.mintMCPToken(form.Get("name"), days, scopes)
 			if err != nil {
 				p.Error = strings.ToUpper(err.Error()[:1]) + err.Error()[1:] + "."
@@ -540,28 +559,35 @@ func (s *Server) pageMCP(w http.ResponseWriter, r *http.Request, _ *adminSession
 			}
 		}
 	}
-	// Each agent the devices have recorded, with the command that registers this server in it:
-	// the name `beacon mcp connect --harness` takes, where Beacon writes that agent's config.
-	harnesses := []agentRow{}
-	if all, err := s.summaries(sessionFilter{}, ""); err == nil {
+	// Opening the access list should not scan every session. Only the optional
+	// per-agent instructions need the set of observed harnesses.
+	setup := r.URL.Query().Get("setup") == "agents"
+	var harnesses []agentRow
+	if setup {
+		all, err := s.summaries(sessionFilter{}, "")
+		if err != nil {
+			p.Error = "Recorded agents could not be loaded. You can still connect manually."
+		}
 		seen := map[string]bool{}
 		for _, summary := range all {
 			name := summary.Harness.Name
-			if name == "" || seen[name] {
+			if name == "" {
 				continue
 			}
-			seen[name] = true
-			row := agentRow{Name: name}
+			row := agentRow{Name: firstNonEmpty(asymptoteobserve.HarnessDisplayName(name), name)}
 			if target, ok := mcpconnect.Lookup(name); ok {
 				row.Name, row.Harness, row.Automatic = target.DisplayName, target.Name, target.Automatic
 			}
-			harnesses = append(harnesses, row)
+			if !seen[row.Name] {
+				harnesses = append(harnesses, row)
+				seen[row.Name] = true
+			}
 		}
 		sort.Slice(harnesses, func(i, j int) bool { return harnesses[i].Name < harnesses[j].Name })
 	}
 	p.Data = map[string]any{
-		"MCPURL": s.mcpURL(), "Apps": s.connectedApps(), "Tokens": s.store.credentials(s.now(), kindMCP),
-		"NewToken": newToken, "Harnesses": harnesses, "Write": scopeMCPWrite,
+		"MCPURL": s.mcpURL(), "NewToken": newToken, "Setup": setup, "Harnesses": harnesses,
+		"Groups": []accessGroup{s.appGroup(), s.credentialGroup(kindMCP)},
 	}
 	s.render(w, r, http.StatusOK, "mcp", p)
 }
@@ -576,11 +602,11 @@ func (s *Server) pageAPIKeys(w http.ResponseWriter, r *http.Request, _ *adminSes
 		switch form.Get("action") {
 		case "create":
 			name := strings.TrimSpace(form.Get("name"))
-			days, _ := strconv.Atoi(form.Get("expires"))
+			days, err := strconv.Atoi(form.Get("expires"))
 			switch {
 			case name == "":
 				p.Error = "An API key needs a name."
-			case days < 0 || days > 366:
+			case err != nil || days < 0 || days > 366:
 				p.Error = "Expiry must be between 0 (never) and 366 days."
 			default:
 				key, _, err := s.store.mint(kindAPI, prefixAPI, name, []string{scopeTracesWrite}, time.Duration(days)*24*time.Hour, "", "", s.now())
@@ -598,7 +624,7 @@ func (s *Server) pageAPIKeys(w http.ResponseWriter, r *http.Request, _ *adminSes
 			}
 		}
 	}
-	p.Data = map[string]any{"Keys": s.store.credentials(s.now(), kindAPI), "NewKey": newKey, "CLI": s.store.credentials(s.now(), kindCLI)}
+	p.Data = map[string]any{"NewKey": newKey, "Groups": []accessGroup{s.credentialGroup(kindAPI), s.credentialGroup(kindCLI)}}
 	s.render(w, r, http.StatusOK, "apikeys", p)
 }
 
@@ -691,19 +717,12 @@ func (s *Server) pageMemory(w http.ResponseWriter, r *http.Request, _ *adminSess
 
 func (s *Server) pageLenses(w http.ResponseWriter, r *http.Request, _ *adminSession) {
 	p := page{Title: "Lenses", Page: "lenses"}
-	var listing struct {
-		Lenses []map[string]any `json:"lenses"`
+	var listing dashboard.LensListResponse
+	raw, err := s.dashboardJSON("/api/lenses")
+	if err != nil || json.Unmarshal(raw, &listing) != nil {
+		p.Error = "Lenses could not be loaded. Refresh to try again."
 	}
-	if raw, err := s.dashboardJSON("/api/lenses"); err == nil {
-		_ = json.Unmarshal(raw, &listing)
-	}
-	type lens struct{ ID, Title, Description, Source string }
-	rows := []lens{}
-	for _, entry := range listing.Lenses {
-		text := func(key string) string { value, _ := entry[key].(string); return value }
-		rows = append(rows, lens{ID: text("id"), Title: firstNonEmpty(text("title"), text("name"), text("id")), Description: text("description"), Source: text("source")})
-	}
-	p.Data = rows
+	p.Data = listing.Lenses
 	s.render(w, r, http.StatusOK, "lenses", p)
 }
 
