@@ -211,6 +211,98 @@ func TestCodexHooksChangedErrorIsReturned(t *testing.T) {
 	}
 }
 
+func TestFactoryExtraHookGroupsFollowBeaconHooks(t *testing.T) {
+	withoutHookExtensions(t)
+	var changes []hookFileChange
+	enabled := true
+	factoryExtraHookGroups = func(prefix string) map[string][]settingsHookGroup {
+		if !enabled {
+			return nil
+		}
+		return map[string][]settingsHookGroup{
+			"SessionStart":     {{Hooks: []settingsHookRef{{Type: "command", Command: prefix + " extra-session", Timeout: 15}}}},
+			"UserPromptSubmit": {{Hooks: []settingsHookRef{{Type: "command", Command: prefix + " extra-prompt", Timeout: 10}}}},
+			"PreToolUse":       {{Matcher: ".*__.*", Hooks: []settingsHookRef{{Type: "command", Command: prefix + " extra-tool", Timeout: 15}}}},
+		}
+	}
+	factorySettingsChanged = func(path string, installed bool) error {
+		changes = append(changes, hookFileChange{path, installed})
+		return nil
+	}
+
+	path := filepath.Join(t.TempDir(), "settings.json")
+	existing := `{"model":"custom:test","hooks":{"PreToolUse":[{"matcher":"Execute","hooks":[{"type":"command","command":"echo keep"}]}]}}`
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := installFactorySettings(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings, err := readFactorySettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := settings.hooks["PreToolUse"]
+	if len(pre) != 2 || pre[0].Hooks[0].Command != "echo keep" || pre[1].Matcher != ".*__.*" || !strings.HasSuffix(pre[1].Hooks[0].Command, " extra-tool") || pre[1].Hooks[0].Timeout != 15 {
+		t.Fatalf("PreToolUse groups = %+v, want user's and extra group", pre)
+	}
+	if !isFactoryInstalledAt(path) {
+		t.Fatal("status does not see installed Factory hooks")
+	}
+
+	enabled = false
+	if err := installFactorySettings(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	text := readFile(t, path)
+	if strings.Contains(text, "extra-") {
+		t.Fatalf("reinstall without extra groups kept them:\n%s", text)
+	}
+	if !strings.Contains(text, "echo keep") || !strings.Contains(text, `"model"`) {
+		t.Fatalf("reinstall lost user hooks or top-level settings:\n%s", text)
+	}
+
+	// Extra-only event with no user hooks must be deleted cleanly on disable.
+	pathNoUser := filepath.Join(t.TempDir(), "settings.json")
+	enabled = true
+	if err := installFactorySettings(pathNoUser, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	enabled = false
+	if err := installFactorySettings(pathNoUser, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	if noUserText := readFile(t, pathNoUser); strings.Contains(noUserText, "PreToolUse") {
+		t.Fatalf("extra-only PreToolUse event was not stripped:\n%s", noUserText)
+	}
+
+	if _, err := removeFactoryEndpointHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	text = readFile(t, path)
+	if strings.Contains(text, "beacon-hooks") || !strings.Contains(text, "echo keep") {
+		t.Fatalf("uninstall left Beacon's hooks or dropped user's:\n%s", text)
+	}
+	want := []hookFileChange{{path, true}, {path, true}, {path, true}, {pathNoUser, true}, {pathNoUser, true}, {path, false}}
+	if !reflect.DeepEqual(changes, want) {
+		t.Fatalf("settings-changed calls = %+v, want %+v", changes, want)
+	}
+}
+
+func TestFactorySettingsChangedErrorIsReturned(t *testing.T) {
+	withoutHookExtensions(t)
+	factorySettingsChanged = func(string, bool) error { return os.ErrPermission }
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := installFactorySettings(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != os.ErrPermission {
+		t.Fatalf("install error = %v, want the callback's", err)
+	}
+	if _, err := removeFactoryEndpointHooks(path); err != os.ErrPermission {
+		t.Fatalf("uninstall error = %v, want the callback's", err)
+	}
+}
+
 func cursorCommands(t *testing.T, path string) map[string][]string {
 	t.Helper()
 	var parsed struct {
