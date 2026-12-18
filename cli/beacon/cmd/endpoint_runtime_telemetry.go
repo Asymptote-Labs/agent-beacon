@@ -130,8 +130,13 @@ func reportManagedTelemetry(out, errOut io.Writer, results []managedtelemetry.Re
 		name := runtimeDisplayName(r.Runtime)
 		switch r.State {
 		case managedtelemetry.StateWritten, managedtelemetry.StateUnchanged:
-			fmt.Fprintf(out, "%s telemetry pinned to this collector in its administrator settings: %s (%s %s and later honor it over a person's own settings)\n",
-				name, r.Path, name, runtimeMinimumVersion(r.Runtime))
+			what := "telemetry"
+			if r.Runtime == managedtelemetry.RuntimeClaude {
+				// The drop-in carries Beacon's hooks too, which Claude Code runs for every account.
+				what = "telemetry and hooks"
+			}
+			fmt.Fprintf(out, "%s %s pinned to this collector in its administrator settings: %s (%s %s and later honor it over a person's own settings)%s\n",
+				name, what, r.Path, name, runtimeMinimumVersion(r.Runtime), detailSuffix(r.Detail))
 		case managedtelemetry.StateRemoved:
 			fmt.Fprintf(out, "Removed Beacon's %s administrator telemetry settings from %s; each person's own settings decide it again\n", name, r.Path)
 		case managedtelemetry.StateConflict:

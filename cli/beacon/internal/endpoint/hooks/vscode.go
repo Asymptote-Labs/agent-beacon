@@ -77,6 +77,32 @@ func VSCodeHookStatus(opts VSCodeOptions) VSCodeStatus {
 	return vscodeStatusFromRuntime(runtimeHookStatus(vscodeRuntime, RuntimeOptions(opts)))
 }
 
+// VSCodeUserHooksWriteTo reports whether path (an account's ~/.copilot/hooks/beacon.json) holds
+// Beacon VS Code hooks writing to logPath. Reads through userfile so root may safely ask of any
+// account's home.
+func VSCodeUserHooksWriteTo(path, logPath string) bool {
+	if info, err := userfile.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := userfile.ReadFileLimit(path, maxHookConfigBytes)
+	if err != nil {
+		return false
+	}
+	var hooksFile vscodeHooksFile
+	if err := json.Unmarshal(data, &hooksFile); err != nil {
+		return false
+	}
+	for _, refs := range hooksFile.Hooks {
+		for _, ref := range refs {
+			if hookcmd.IsEndpointHook(ref.Command, "vscode") &&
+				sameHookPath(hookcmd.FlagValue(ref.Command, "--log"), logPath) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func vscodeStatusFromRuntime(status runtimeStatus) VSCodeStatus {
 	return VSCodeStatus{
 		Installed:  status.Installed,

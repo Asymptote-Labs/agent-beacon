@@ -1,8 +1,11 @@
 package lifecycle
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
@@ -137,6 +140,70 @@ func TestManagedTelemetryFollowsTheEndpointSetting(t *testing.T) {
 	for _, path := range []string{paths.ClaudeDropIn(), paths.CodexRequirements} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("%s left after uninstall: %v", path, err)
+		}
+	}
+}
+
+// A system endpoint that pins Claude Code puts its hooks in the same drop-in, after putting the
+// binary they run in place; when that fails the telemetry is still pinned and the result says why
+// the hooks are not. Status renders them without writing anything.
+func TestManagedTelemetryCarriesClaudeHooks(t *testing.T) {
+	paths := managedTelemetryTestPaths(t)
+	var installs int
+	var fail error
+	previous := managedClaudeHooks
+	managedClaudeHooks = func(logPath string, install bool) (json.RawMessage, error) {
+		if install {
+			installs++
+			if fail != nil {
+				return nil, fail
+			}
+		}
+		return json.RawMessage(`{"SessionStart":[{"hooks":[{"type":"command","command":"beacon-hooks --log ` + logPath + ` session-start"}]}]}`), nil
+	}
+	t.Cleanup(func() { managedClaudeHooks = previous })
+
+	managed := endpointconfig.Config{RuntimeTelemetry: endpointconfig.RuntimeTelemetryManaged, LogPath: "/var/log/beacon-agent/runtime.jsonl", Collector: endpointconfig.Collector{GRPCPort: 4317}}
+	ReconcileManagedTelemetry(managed)
+	data, err := os.ReadFile(paths.ClaudeDropIn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Env   map[string]string `json:"env"`
+		Hooks map[string]any    `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Hooks["SessionStart"] == nil || doc.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "" {
+		t.Fatalf("drop-in = %s, want hooks beside the env", data)
+	}
+	if installs != 1 {
+		t.Fatalf("hooks binary installed %d times, want once", installs)
+	}
+	if st := managedTelemetryStatusFor(managed); installs != 1 || st.Runtimes[0].State != managedtelemetry.StateCurrent {
+		t.Fatalf("status = %+v after %d installs, want current without installing", st.Runtimes, installs)
+	}
+
+	// Without user_hooks naming Claude Code, neither its telemetry nor its hooks are written.
+	codexOnly := managed
+	codexOnly.UserHooks = "codex"
+	restore := ManagedTelemetryRuntimes
+	ManagedTelemetryRuntimes = func(endpointconfig.Config) []string { return []string{managedtelemetry.RuntimeCodex} }
+	ReconcileManagedTelemetry(codexOnly)
+	ManagedTelemetryRuntimes = restore
+	if installs != 1 {
+		t.Fatalf("hooks binary installed for an endpoint that does not set up Claude Code")
+	}
+	if _, err := os.Stat(paths.ClaudeDropIn()); !os.IsNotExist(err) {
+		t.Fatalf("drop-in kept for an endpoint that does not set up Claude Code: %v", err)
+	}
+
+	fail = errors.New("no hooks binary embedded")
+	for _, r := range ReconcileManagedTelemetry(managed) {
+		if r.Runtime == managedtelemetry.RuntimeClaude && (r.State != managedtelemetry.StateWritten || !strings.Contains(r.Detail, "hooks not written: no hooks binary embedded")) {
+			t.Fatalf("reconcile without a binary = %+v, want telemetry written and the hooks' failure named", r)
 		}
 	}
 }

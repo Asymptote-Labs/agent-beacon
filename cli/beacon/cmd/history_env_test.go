@@ -66,9 +66,12 @@ func TestMain(m *testing.M) {
 	// homes outside the test's home; an install under test must write the test's own.
 	_ = os.Unsetenv("CLAUDE_CONFIG_DIR")
 	_ = os.Unsetenv("CODEX_HOME")
-	// A system install under test must not write the machine's /etc/codex/hooks.json, nor find one
-	// there; the tests about managed Codex hooks point it at a temp file themselves.
+	// A system install under test must not write or find real managed hook files on the host.
 	endpointhooks.ReplaceCodexManagedForTests("", "")
+	endpointhooks.ReplaceCopilotManagedForTests("", "")
+	endpointhooks.ReplaceClaudeManagedForTests("")
+	endpointhooks.ReplaceCursorManagedForTests("", "")
+	endpointhooks.ReplaceGrokManagedForTests("", "")
 	// Nor Claude Code's and Codex's administrator settings (managedtelemetry), which status reads.
 	managedtelemetry.ReplaceDefaultPathsForTests(managedtelemetry.Paths{}, false)
 	// Nor change who may run the machine's own beacon CLI, nor take its per-person helper.

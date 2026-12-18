@@ -238,7 +238,7 @@ sudo tail -n 20 /var/log/beacon-agent/runtime.jsonl | jq -c '{action: .event.act
 
 Hook events carry the user's own account name, stamped by the collector.
 
-If doctor reports `ingest_socket_missing` or `ingest_socket_unresponsive`, the collector is not serving the socket and hooks are spooling: restart or repair the collector. The full list of results is under [`runtime_log_access`](/cli/endpoint-doctor#runtime_log_access).
+If doctor reports `ingest_socket_network_signin`, it ran from a remote PowerShell or SSH session, which the Windows pipe refuses by design: run it from a shell on the machine or in a Remote Desktop session. Agents started from such a session are refused too, and their events wait in that account's spool until it records an event from a session at the machine or over Remote Desktop. If doctor reports `ingest_socket_missing` or `ingest_socket_unresponsive`, the collector is not serving the socket and hooks are spooling: restart or repair the collector. The full list of results is under [`runtime_log_access`](/cli/endpoint-doctor#runtime_log_access).
 
 ## Switch back
 

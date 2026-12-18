@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"runtime"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -19,10 +21,19 @@ type CopilotOptions struct {
 }
 
 type CopilotStatus struct {
-	Installed  bool   `json:"installed"`
-	BinaryPath string `json:"binary_path,omitempty"`
-	HooksPath  string `json:"hooks_path,omitempty"`
-	Message    string `json:"message,omitempty"`
+	Installed bool `json:"installed"`
+	// Managed is true when HooksPath is Copilot CLI's machine-wide policy.d drop-in
+	// (InstallCopilotManaged), which Copilot CLI runs for every account and users cannot disable.
+	Managed bool `json:"managed,omitempty"`
+	// UserInstalled is true when the current account also has its own per-user
+	// ~/.copilot/hooks/beacon-copilot.json file (distinguishing real Copilot users from accounts
+	// covered only by the machine-wide policy.d drop-in during per-person repair sweeps).
+	UserInstalled bool   `json:"user_installed,omitempty"`
+	BinaryPath    string `json:"binary_path,omitempty"`
+	HooksPath     string `json:"hooks_path,omitempty"`
+	// LogPath is the log the managed policy hooks write to.
+	LogPath string `json:"log_path,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 type copilotHookRef struct {
@@ -42,7 +53,7 @@ type copilotHooksFile struct {
 
 // Extension points for a build of Beacon that compiles in hook subcommands of its own (see
 // version.Edition). Both are nil in this build, which installs exactly the hooks listed in
-// installCopilotHooks.
+// copilotEndpointHooksWithPrefix.
 var (
 	// copilotExtraHooks returns further hook entries to install for GitHub Copilot CLI, keyed by
 	// event, given the command prefix Beacon's own hooks use. Their commands carry that prefix,
@@ -66,11 +77,104 @@ var copilotRuntime = hookRuntime{
 }
 
 func InstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
+	if managed, ok := managedCopilotHooksCover(opts); ok {
+		// Only remove ~/.copilot/hooks/beacon-copilot.json when ~/.copilot/hooks/beacon.json
+		// (VS Code target) already covers the same log. VS Code Copilot Chat also reads
+		// beacon-copilot.json and does not load Copilot CLI's policy.d drop-in; falling through to
+		// installRuntimeHooks keeps creating/refreshing beacon-copilot.json for VS Code while
+		// beacon-hooks suppresses the duplicate under Copilot CLI (duplicateOfManagedCopilotHook).
+		if vscodePath, err := vscodeHooksPath(opts.Level); err == nil && VSCodeUserHooksWriteTo(vscodePath, managed.LogPath) {
+			return removeUserCopilotHooksUnderManaged(opts, managed)
+		}
+	}
 	status, err := installRuntimeHooks(copilotRuntime, RuntimeOptions(opts))
 	if err != nil {
 		return CopilotStatus{}, err
 	}
 	return copilotStatusFromRuntime(status), nil
+}
+
+func removeUserCopilotHooksUnderManaged(opts CopilotOptions, managed CopilotStatus) (CopilotStatus, error) {
+	userPath, err := copilotHooksPath(opts.Level)
+	if err != nil {
+		return CopilotStatus{}, err
+	}
+	managed.Message = fmt.Sprintf("GitHub Copilot CLI runs Beacon's hooks from the machine's managed %s, for every account", managed.HooksPath)
+	removed, err := removeCopilotEndpointHooks(userPath)
+	if err != nil {
+		return CopilotStatus{}, fmt.Errorf("remove Beacon's Copilot CLI hooks from %s, which %s already runs: %w", userPath, managed.HooksPath, err)
+	}
+	if removed {
+		managed.Message += fmt.Sprintf("; removed Beacon's copy from %s", userPath)
+	}
+	return managed, nil
+}
+
+// CopilotUserHookInstalled reports whether the current account has Beacon's per-user Copilot CLI
+// hook file (~/.copilot/hooks/beacon-copilot.json), ignoring the machine-wide policy.d drop-in.
+// Harness discovery uses this so a machine-wide managed policy file does not make accounts that
+// never installed Copilot CLI appear to use it.
+func CopilotUserHookInstalled() bool {
+	return runtimeHookStatus(copilotRuntime, RuntimeOptions{Level: LevelUser}).Installed
+}
+
+// CopilotUserHooksBinaryStale reports whether the current account's ~/.copilot/hooks/beacon-copilot.json
+// invokes a per-user hooks binary that is missing or does not match the current embedded binary
+// (and is not already the managed system binary). OnlyMissing periodic refreshes use this so
+// pre-upgrade per-user Copilot binaries that lack policy.d deduplication get updated.
+func CopilotUserHooksBinaryStale(managedBinary string) bool {
+	if !embedded.HasEmbeddedBinary() {
+		return false
+	}
+	userPath, err := copilotHooksPath(LevelUser)
+	if err != nil {
+		return false
+	}
+	hooksFile, err := readCopilotHooks(userPath)
+	if err != nil {
+		return false
+	}
+	userBinary, err := endpointHookBinaryPath(true)
+	if err != nil {
+		return true
+	}
+	want := embedded.HooksBinary()
+	checkedUserBin := false
+	for _, refs := range hooksFile.Hooks {
+		for _, ref := range refs {
+			for _, cmd := range []string{ref.Command, ref.Bash, ref.PowerShell, ref.Windows} {
+				if cmd == "" || !hookcmd.IsEndpointHook(cmd, "copilot") {
+					continue
+				}
+				prog := hookcmd.Executable(cmd)
+				if prog == "" {
+					continue
+				}
+				if managedBinary != "" && sameHookPath(prog, managedBinary) {
+					continue
+				}
+				// Never touch an arbitrary path taken from a user-writable hook file (e.g. a
+				// Windows UNC share or named pipe): only inspect the exact per-user binary path
+				// Beacon itself writes for this account, treating any other path as stale without
+				// calling stat or open on it.
+				if !sameHookPath(prog, userBinary) {
+					return true
+				}
+				if checkedUserBin {
+					continue
+				}
+				checkedUserBin = true
+				if info, err := userfile.Lstat(userBinary); err != nil || !info.Mode().IsRegular() {
+					return true
+				}
+				data, err := userfile.ReadFileLimit(userBinary, int64(len(want))+1)
+				if err != nil || !bytes.Equal(data, want) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func UninstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
@@ -82,7 +186,28 @@ func UninstallCopilot(opts CopilotOptions) (CopilotStatus, error) {
 }
 
 func CopilotHookStatus(opts CopilotOptions) CopilotStatus {
-	return copilotStatusFromRuntime(runtimeHookStatus(copilotRuntime, RuntimeOptions(opts)))
+	userStatus := copilotStatusFromRuntime(runtimeHookStatus(copilotRuntime, RuntimeOptions(opts)))
+	if managed, ok := managedCopilotHooksCover(opts); ok {
+		managed.UserInstalled = userStatus.Installed
+		return managed
+	}
+	userStatus.UserInstalled = userStatus.Installed
+	return userStatus
+}
+
+func managedCopilotHooksCover(opts CopilotOptions) (CopilotStatus, bool) {
+	if opts.Level == LevelProject {
+		return CopilotStatus{}, false
+	}
+	logPath := opts.LogPath
+	if logPath == "" {
+		logPath = defaultLogPath(opts.UserMode)
+	}
+	managed, ok := activeCopilotManagedHooks()
+	if !ok || !sameHookPath(managed.LogPath, logPath) {
+		return CopilotStatus{}, false
+	}
+	return managed, true
 }
 
 func copilotStatusFromRuntime(status runtimeStatus) CopilotStatus {
@@ -119,26 +244,16 @@ func isCopilotEndpointHookRef(ref copilotHookRef) bool {
 	return false
 }
 
-func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
-	hooksFile, err := readCopilotHooks(path)
-	if err != nil {
-		return err
-	}
-	if hooksFile.Version == 0 {
-		hooksFile.Version = 1
-	}
-	prefix := copilotCommandPrefix(binaryPath, logPath, configPath)
-	endpointHooks := map[string]copilotHookRef{
-		"SessionStart":       {Type: "command", Command: prefix + " session-start"},
-		"SessionEnd":         {Type: "command", Command: prefix + " session-end"},
-		"UserPromptSubmit":   {Type: "command", Command: prefix + " prompt-submit", TimeoutSec: 30},
-		"PreToolUse":         {Type: "command", Command: prefix + " pre-tool"},
-		"PostToolUse":        {Type: "command", Command: prefix + " post-tool"},
-		"PostToolUseFailure": {Type: "command", Command: prefix + " post-tool"},
-		"SubagentStart":      {Type: "command", Command: prefix + " subagent-start"},
-		"SubagentStop":       {Type: "command", Command: prefix + " subagent-stop"},
-		"Stop":               {Type: "command", Command: prefix + " stop", TimeoutSec: 45},
-	}
+func applyCopilotEndpointHooks(hooksFile *copilotHooksFile, binaryPath, logPath, configPath string) {
+	applyCopilotEndpointHooksWithPrefix(hooksFile, copilotCommandPrefix(binaryPath, logPath, configPath))
+}
+
+func applyCopilotManagedEndpointHooks(hooksFile *copilotHooksFile, binaryPath, logPath, configPath string) {
+	applyCopilotEndpointHooksWithPrefix(hooksFile, copilotCommandPrefix(binaryPath, logPath, configPath)+" --managed")
+}
+
+func applyCopilotEndpointHooksWithPrefix(hooksFile *copilotHooksFile, prefix string) {
+	endpointHooks := copilotEndpointHooksWithPrefix(prefix)
 	entries := make(map[string][]copilotHookRef, len(endpointHooks))
 	for eventName, ref := range endpointHooks {
 		entries[eventName] = []copilotHookRef{ref}
@@ -159,6 +274,31 @@ func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
 		}
 		hooksFile.Hooks[eventName] = merged
 	}
+}
+
+func copilotEndpointHooksWithPrefix(prefix string) map[string]copilotHookRef {
+	return map[string]copilotHookRef{
+		"SessionStart":       {Type: "command", Command: prefix + " session-start"},
+		"SessionEnd":         {Type: "command", Command: prefix + " session-end"},
+		"UserPromptSubmit":   {Type: "command", Command: prefix + " prompt-submit", TimeoutSec: 30},
+		"PreToolUse":         {Type: "command", Command: prefix + " pre-tool"},
+		"PostToolUse":        {Type: "command", Command: prefix + " post-tool"},
+		"PostToolUseFailure": {Type: "command", Command: prefix + " post-tool"},
+		"SubagentStart":      {Type: "command", Command: prefix + " subagent-start"},
+		"SubagentStop":       {Type: "command", Command: prefix + " subagent-stop"},
+		"Stop":               {Type: "command", Command: prefix + " stop", TimeoutSec: 45},
+	}
+}
+
+func installCopilotHooks(path, binaryPath, logPath, configPath string) error {
+	hooksFile, err := readCopilotHooks(path)
+	if err != nil {
+		return err
+	}
+	if hooksFile.Version == 0 {
+		hooksFile.Version = 1
+	}
+	applyCopilotEndpointHooks(&hooksFile, binaryPath, logPath, configPath)
 	data, err := json.MarshalIndent(hooksFile, "", "  ")
 	if err != nil {
 		return err

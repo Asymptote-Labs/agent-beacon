@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,9 +42,13 @@ func TestMain(m *testing.M) {
 	}
 	removeSentinelForwarder = func(bool) error { return nil }
 	removeManagedCodexHooks = func() error { return nil }
+	removeManagedCopilotHooks = func() error { return nil }
+	removeManagedCursorHooks = func() error { return nil }
+	removeManagedGrokHooks = func() error { return nil }
 	// Claude Code's and Codex's administrator settings belong to the machine too: an install or
 	// status reads none and writes none unless a test points them at a directory of its own.
 	managedtelemetry.ReplaceDefaultPathsForTests(managedtelemetry.Paths{}, false)
+	managedClaudeHooks = func(string, bool) (json.RawMessage, error) { return nil, nil }
 	// So is who may run the machine's own beacon CLI.
 	cliaccess.ReplaceDefaultPathsForTests(cliaccess.Paths{}, false)
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }

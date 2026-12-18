@@ -1,10 +1,13 @@
 package lifecycle
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedtelemetry"
 )
 
@@ -34,12 +37,30 @@ var ManagedTelemetryRuntimes = func(cfg endpointconfig.Config) []string {
 	return managedtelemetry.Runtimes
 }
 
-func managedTelemetrySettings(cfg endpointconfig.Config) managedtelemetry.Settings {
-	return managedtelemetry.Settings{
+// managedClaudeHooks renders Beacon's Claude Code hooks for the managed drop-in, first putting the
+// root-owned hooks binary they run in place when install is set. A seam: tests must not write the
+// machine's system base directory.
+var managedClaudeHooks = func(logPath string, install bool) (json.RawMessage, error) {
+	if install {
+		if err := endpointhooks.WriteManagedHookBinary(); err != nil {
+			return nil, err
+		}
+	}
+	return endpointhooks.ClaudeManagedHooks(logPath)
+}
+
+// managedTelemetrySettings are what cfg pins. When it pins Claude Code, the drop-in carries its
+// hooks too; hooksErr says why they could not be, and the telemetry is pinned without them.
+func managedTelemetrySettings(cfg endpointconfig.Config, install bool) (settings managedtelemetry.Settings, hooksErr error) {
+	settings = managedtelemetry.Settings{
 		Endpoint:            fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.GRPCPort),
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
 		Runtimes:            ManagedTelemetryRuntimes(cfg),
 	}
+	if slices.Contains(settings.Runtimes, managedtelemetry.RuntimeClaude) {
+		settings.ClaudeHooks, hooksErr = managedClaudeHooks(cfg.LogPath, install)
+	}
+	return settings, hooksErr
 }
 
 // ReconcileManagedTelemetry brings a system endpoint's administrator settings in line with cfg: with
@@ -56,7 +77,16 @@ func ReconcileManagedTelemetry(cfg endpointconfig.Config) []managedtelemetry.Res
 	if cfg.RuntimeTelemetryMode() != endpointconfig.RuntimeTelemetryManaged {
 		return managedtelemetry.Remove(paths)
 	}
-	return managedtelemetry.Apply(paths, managedTelemetrySettings(cfg))
+	settings, hooksErr := managedTelemetrySettings(cfg, true)
+	results := managedtelemetry.Apply(paths, settings)
+	if hooksErr != nil {
+		for i := range results {
+			if results[i].Runtime == managedtelemetry.RuntimeClaude {
+				results[i].Detail = strings.TrimPrefix(results[i].Detail+"; ", "; ") + "hooks not written: " + hooksErr.Error()
+			}
+		}
+	}
+	return results
 }
 
 // managedTelemetryMarked reports whether Beacon's own administrator telemetry settings are there,
@@ -102,7 +132,7 @@ func managedTelemetryStatusFor(cfg endpointconfig.Config) *ManagedTelemetryStatu
 	}
 	status := &ManagedTelemetryStatus{Mode: cfg.RuntimeTelemetryMode(), Unsupported: !ok}
 	if ok && status.Mode == endpointconfig.RuntimeTelemetryManaged {
-		settings := managedTelemetrySettings(cfg)
+		settings, _ := managedTelemetrySettings(cfg, false)
 		for _, result := range managedtelemetry.Status(paths, settings) {
 			for _, rt := range settings.Runtimes {
 				if result.Runtime == rt {
