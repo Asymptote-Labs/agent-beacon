@@ -116,8 +116,12 @@ func CopilotUserHooksBinaryStale(managedBinary string) bool {
 	if err != nil {
 		return false
 	}
+	userBinary, err := endpointHookBinaryPath(true)
+	if err != nil {
+		return true
+	}
 	want := embedded.HooksBinary()
-	checked := map[string]bool{}
+	checkedUserBin := false
 	for _, refs := range hooksFile.Hooks {
 		for _, ref := range refs {
 			for _, cmd := range []string{ref.Command, ref.Bash, ref.PowerShell, ref.Windows} {
@@ -125,17 +129,27 @@ func CopilotUserHooksBinaryStale(managedBinary string) bool {
 					continue
 				}
 				prog := hookcmd.Executable(cmd)
-				if prog == "" || checked[prog] {
+				if prog == "" {
 					continue
 				}
-				checked[prog] = true
 				if managedBinary != "" && sameHookPath(prog, managedBinary) {
 					continue
 				}
-				if info, err := userfile.Lstat(prog); err != nil || !info.Mode().IsRegular() {
+				// Never touch an arbitrary path taken from a user-writable hook file (e.g. a
+				// Windows UNC share or named pipe): only inspect the exact per-user binary path
+				// Beacon itself writes for this account, treating any other path as stale without
+				// calling stat or open on it.
+				if !sameHookPath(prog, userBinary) {
 					return true
 				}
-				data, err := userfile.ReadFileLimit(prog, int64(len(want))+1)
+				if checkedUserBin {
+					continue
+				}
+				checkedUserBin = true
+				if info, err := userfile.Lstat(userBinary); err != nil || !info.Mode().IsRegular() {
+					return true
+				}
+				data, err := userfile.ReadFileLimit(userBinary, int64(len(want))+1)
 				if err != nil || !bytes.Equal(data, want) {
 					return true
 				}
