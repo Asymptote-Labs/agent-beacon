@@ -320,6 +320,32 @@ func (s *SessionState) BeginLegacyClaudeSessionStart(source string, now time.Tim
 	return false
 }
 
+// MarkManagedCopilotSeen records that an administrator-managed Copilot CLI policy.d hook ran for
+// this session (stored in the copilot platform's own state.json).
+func (s *SessionState) MarkManagedCopilotSeen(isSessionStart bool, sessionStartSource string, now time.Time) error {
+	return s.MarkManagedClaudeSeen(isSessionStart, sessionStartSource, now)
+}
+
+// HasManagedCopilotSeen reports whether an administrator-managed Copilot CLI policy.d hook has
+// already run for the current launch of this session.
+func (s *SessionState) HasManagedCopilotSeen() bool {
+	return s.HasManagedClaudeSeen()
+}
+
+// HasManagedCopilotSessionStart reports whether an administrator-managed Copilot CLI SessionStart
+// hook already ran for this launch.
+func (s *SessionState) HasManagedCopilotSessionStart(source string, now time.Time) bool {
+	return s.HasManagedClaudeSessionStart(source, now)
+}
+
+// BeginLegacyCopilotSessionStart atomically decides under a single state lock whether a user,
+// repo, or VS Code Copilot SessionStart hook should yield to an administrator-managed policy.d
+// SessionStart from this same launch, or clear a stale marker left by an earlier launch so an
+// older Copilot CLI that does not load policy.d records every subsequent event.
+func (s *SessionState) BeginLegacyCopilotSessionStart(source string, now time.Time) bool {
+	return s.BeginLegacyClaudeSessionStart(source, now)
+}
+
 // CleanupStaleForPlatform removes stale sessions for the given platform
 func CleanupStaleForPlatform(platform string) int {
 	defer lockState(platform)()

@@ -129,6 +129,11 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 			return err
 		}
 	}
+	if target.Name == "copilot" && writesManagedCopilotHooks(cfg) {
+		if managed, err := installCopilotHooksForSystem(report, cfg); managed || err != nil {
+			return err
+		}
+	}
 	if target.Name == "cursor" && writesManagedCursorHooks(cfg) {
 		if managed, err := installCursorHooksForSystem(report, cfg); managed || err != nil {
 			return err
@@ -358,6 +363,13 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 	}
 	if target.Name == "codex" && writesManagedCodexHooks(cfg) {
 		status, err := endpointhooks.UninstallCodexManaged()
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
+	}
+	if target.Name == "copilot" && writesManagedCopilotHooks(cfg) {
+		status, err := endpointhooks.UninstallCopilotManaged()
 		if err != nil {
 			return err
 		}

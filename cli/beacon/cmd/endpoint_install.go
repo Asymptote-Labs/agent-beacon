@@ -942,6 +942,9 @@ func endpointInstallHookTargets(selection endpointTargetSelection) []string {
 	if writesManagedCodexHooks(cfg) && !slices.Contains(targets, "codex") {
 		targets = append(targets, "codex")
 	}
+	if writesManagedCopilotHooks(cfg) && userHooksIncludes(cfg, "copilot") && !slices.Contains(targets, "copilot") {
+		targets = append(targets, "copilot")
+	}
 	if writesManagedCursorHooks(cfg) && userHooksIncludes(cfg, "cursor") && !slices.Contains(targets, "cursor") {
 		targets = append(targets, "cursor")
 	}
@@ -967,6 +970,18 @@ func installEndpointHooks(report, out io.Writer, selection endpointTargetSelecti
 			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Codex hooks (user_hooks is off): %v\n", err)
 		} else if strings.HasSuffix(status.Message, "removed") {
 			fmt.Fprintf(report, "%s: %s (user_hooks is off)\n", status.Message, status.HooksPath)
+		}
+	}
+	if !userHooksIncludes(cfg, "copilot") && writesManagedCopilotHooks(cfg) {
+		reason := "user_hooks is off"
+		if cfg.UserHooksSelection() != endpointconfig.UserHooksOff {
+			reason = "copilot is not in user_hooks"
+		}
+		status, err := uninstallCopilotManagedHooks()
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not remove Beacon's managed Copilot CLI hooks (%s): %v\n", reason, err)
+		} else if strings.HasSuffix(status.Message, "removed") {
+			fmt.Fprintf(report, "%s: %s (%s)\n", status.Message, status.HooksPath, reason)
 		}
 	}
 	if !userHooksIncludes(cfg, "cursor") && writesManagedCursorHooks(cfg) {
@@ -1000,6 +1015,9 @@ var installedEndpointConfig = loadOrDefaultConfig
 
 // uninstallCodexManagedHooks is endpointhooks.UninstallCodexManaged. A seam for tests.
 var uninstallCodexManagedHooks = endpointhooks.UninstallCodexManaged
+
+// uninstallCopilotManagedHooks is endpointhooks.UninstallCopilotManaged. A seam for tests.
+var uninstallCopilotManagedHooks = endpointhooks.UninstallCopilotManaged
 
 // uninstallCursorManagedHooks is endpointhooks.UninstallCursorManaged. A seam for tests.
 var uninstallCursorManagedHooks = endpointhooks.UninstallCursorManaged

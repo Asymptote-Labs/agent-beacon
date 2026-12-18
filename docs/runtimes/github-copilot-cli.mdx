@@ -39,7 +39,7 @@ Beacon reports Copilot CLI telemetry as configured only when `COPILOT_OTEL_ENABL
 
 ## Install or configuration support
 
-`beacon endpoint install` (with the default `--harness auto`, or `--harness copilot`) and `beacon endpoint hooks install --harness copilot` install Beacon's Copilot CLI hooks into `$COPILOT_HOME/hooks/beacon-copilot.json` (default `~/.copilot/hooks/beacon-copilot.json`). When both VS Code Copilot and GitHub Copilot CLI hooks are installed under `~/.copilot/hooks/`, Beacon attributes events to each runtime separately and deduplicates shared hook runs.
+`beacon endpoint install` (with the default `--harness auto`, or `--harness copilot`) and `beacon endpoint hooks install --harness copilot` install Beacon's Copilot CLI hooks into `$COPILOT_HOME/hooks/beacon-copilot.json` (default `~/.copilot/hooks/beacon-copilot.json`) on user-mode installs. On privileged system installs (`--system`), Beacon writes its Copilot CLI hooks into Copilot CLI's machine-wide `policy.d` drop-in instead (`/etc/github-copilot/policy.d/beacon-copilot.json` on macOS and Linux, `%ProgramData%\GitHub\Copilot\policy.d\beacon-copilot.json` on Windows), which runs for every local account and cannot be disabled by `disableAllHooks` or `disabledHooks`, and removes redundant per-person copies writing to the same system log. When both VS Code Copilot and GitHub Copilot CLI hooks are installed, Beacon attributes events to each runtime separately and deduplicates shared hook runs.
 
 The same install also turns on OpenTelemetry export to the local OTLP HTTP receiver. It sets `telemetry.captureContent: true` in `$COPILOT_HOME/settings.json`, keeping your other settings and comments, and adds a marked block to your shell profile:
 

@@ -12,6 +12,7 @@ func TestMain(m *testing.M) {
 	// Managed hooks are off unless a test turns them on, so system hook files on the machine
 	// running the tests cannot change what a user-level install does.
 	ReplaceCodexManagedForTests("", "")
+	ReplaceCopilotManagedForTests("", "")
 	ReplaceClaudeManagedForTests("")
 	ReplaceCursorManagedForTests("", "")
 	ReplaceGrokManagedForTests("", "")

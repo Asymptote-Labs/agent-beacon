@@ -145,7 +145,7 @@ func installedHookTargetsForUser(homeDir, logPath string) ([]string, error) {
 		statuses := hookStatusesWithConfig(candidates, cfg)
 		targets := []string{}
 		for _, name := range candidates {
-			if status, ok := statuses[name]; ok && status.Installed {
+			if status, ok := statuses[name]; ok && status.Installed && !isManagedOnlyHookStatus(status.Raw) {
 				targets = append(targets, name)
 			}
 		}
@@ -529,6 +529,7 @@ func runHookRepairInProfile(ctx context.Context, bin string, info consoleUserInf
 	}
 	env = append(env, telemetry.OptOutEnv()...)
 	env = append(env, telemetry.InternalChildEnv())
+	env = append(env, "BEACON_INTERNAL_PROFILE_REPAIR=1")
 	// Appended rather than replaced: a later assignment wins in Go's exec, so these override the
 	// inherited values while everything else the child needs -- PATH, SystemRoot -- survives. Dropping
 	// SystemRoot in particular makes Windows networking and crypto calls fail in ways that read as

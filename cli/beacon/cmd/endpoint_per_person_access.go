@@ -27,10 +27,11 @@ import (
 // perPersonProgram and codexManagedHookBinaries are what the check asks about; variables so tests can
 // point them at files of their own.
 var (
-	perPersonProgram          = scheduledPerPersonProgram
-	codexManagedHookBinaries  = endpointhooks.CodexManagedHookBinaries
-	cursorManagedHookBinaries = endpointhooks.CursorManagedHookBinaries
-	grokManagedHookBinaries   = endpointhooks.GrokManagedHookBinaries
+	perPersonProgram           = scheduledPerPersonProgram
+	codexManagedHookBinaries   = endpointhooks.CodexManagedHookBinaries
+	copilotManagedHookBinaries = endpointhooks.CopilotManagedHookBinaries
+	cursorManagedHookBinaries  = endpointhooks.CursorManagedHookBinaries
+	grokManagedHookBinaries    = endpointhooks.GrokManagedHookBinaries
 )
 
 // scheduledPerPersonProgram is the program the scheduled jobs' per-person setup runs as each person:
@@ -78,6 +79,16 @@ func perPersonFiles() (files []perPersonFile, unchecked []uncheckedFile) {
 			files = append(files, perPersonFile{what: "the hooks binary Codex runs for every account", path: binary, perm: 0o001})
 		}
 		files = append(files, perPersonFile{what: "Codex's managed hooks file", path: hooksPath, perm: 0o004})
+	}
+	copilotPath, copilotBinaries, copilotErr := copilotManagedHookBinaries()
+	switch {
+	case copilotErr != nil:
+		unchecked = append(unchecked, uncheckedFile{perPersonFile{what: "GitHub Copilot CLI's managed policy hooks file", path: copilotPath, perm: 0o004}, copilotErr})
+	case len(copilotBinaries) > 0:
+		for _, binary := range copilotBinaries {
+			files = append(files, perPersonFile{what: "the hooks binary GitHub Copilot CLI runs for every account", path: binary, perm: 0o001})
+		}
+		files = append(files, perPersonFile{what: "GitHub Copilot CLI's managed policy hooks file", path: copilotPath, perm: 0o004})
 	}
 	cursorPath, cursorBinaries, cursorErr := cursorManagedHookBinaries()
 	switch {
