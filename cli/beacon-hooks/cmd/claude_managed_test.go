@@ -121,7 +121,7 @@ func TestLegacyUserClaudeHookKeepsRecordingWhenDropInDoesNotCoverEndpoint(t *tes
 			runningAs(t, home)
 			ownedByAdministrators = func(string) bool { return tc.adminOwn }
 			if tc.markSeen {
-				if err := state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(); err != nil {
+				if err := state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -207,5 +207,41 @@ func TestYieldingClaudeSessionStartSkipsEnvAndMemoryInjection(t *testing.T) {
 	}
 	if count := strings.Count(string(envBytes), "BEACON_SESSION_ID=s-mem-managed"); count != 1 {
 		t.Fatalf("CLAUDE_ENV_FILE has %d BEACON_SESSION_ID exports, want 1:\n%s", count, envBytes)
+	}
+}
+
+// When a session first ran in a Claude Code that executed the managed drop-in and is later resumed
+// (same session_id) in a Claude Code that skips the drop-in (older release, server-managed
+// settings, or MDM without merge), the new launch's SessionStart clears the stale managed marker
+// so the person's legacy hook records SessionStart and every subsequent event.
+func TestLegacyUserClaudeHookRecoversOnResumedSessionWithoutManagedRun(t *testing.T) {
+	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
+	claudeManagedFixture(t, system, managedTestLog, "/etc/beacon/config.json")
+	sessionID := "s-resumed"
+
+	// Launch 1 (managed-capable Claude Code): managed SessionStart + PreToolUse run.
+	t.Setenv("CLAUDE_ENV_FILE", filepath.Join(t.TempDir(), "launch1.env"))
+	runningAs(t, system)
+	if duplicateOfManagedClaudeHook("session-start", map[string]interface{}{"hook_event_name": "SessionStart", "session_id": sessionID}) {
+		t.Fatal("launch 1 managed SessionStart stood down")
+	}
+	if duplicateOfManagedClaudeHook("pre-tool", map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": sessionID, "tool_name": "Bash"}) {
+		t.Fatal("launch 1 managed PreToolUse stood down")
+	}
+	// Legacy copy yields during launch 1.
+	runningAs(t, home)
+	if !duplicateOfManagedClaudeHook("pre-tool", map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": sessionID, "tool_name": "Bash"}) {
+		t.Fatal("launch 1 legacy PreToolUse did not yield")
+	}
+
+	// Launch 2 (--resume in a Claude Code that does not execute the drop-in): new CLAUDE_ENV_FILE
+	// (or empty on older builds); only the legacy copy runs.
+	t.Setenv("CLAUDE_ENV_FILE", filepath.Join(t.TempDir(), "launch2.env"))
+	runningAs(t, home)
+	if duplicateOfManagedClaudeHook("session-start", map[string]interface{}{"hook_event_name": "SessionStart", "session_id": sessionID, "source": "resume"}) {
+		t.Fatal("launch 2 resumed SessionStart unexpectedly yielded to stale marker")
+	}
+	if duplicateOfManagedClaudeHook("pre-tool", map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": sessionID, "tool_name": "Bash"}) {
+		t.Fatal("launch 2 resumed PreToolUse unexpectedly yielded after SessionStart cleared stale marker")
 	}
 }

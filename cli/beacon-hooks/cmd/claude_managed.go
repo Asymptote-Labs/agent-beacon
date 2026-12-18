@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
@@ -71,9 +72,13 @@ func duplicateOfManagedClaudeHook(subcommand string, input map[string]interface{
 			if entryRunsThisBinary(hook.Command) {
 				// This process is the managed copy (or a refreshed per-person copy running the
 				// same administrator-owned binary). Never stand down; record that the managed
-				// hook executed for this session.
+				// hook executed for this session (and for this SessionStart's CLAUDE_ENV_FILE).
 				if sessionID != "" {
-					_ = state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen()
+					envFile := ""
+					if event == "SessionStart" {
+						envFile = strings.TrimSpace(os.Getenv("CLAUDE_ENV_FILE"))
+					}
+					_ = state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(envFile)
 				}
 				return false
 			}
@@ -88,5 +93,18 @@ func duplicateOfManagedClaudeHook(subcommand string, input map[string]interface{
 	if !hasOtherManagedEntry || sessionID == "" {
 		return false
 	}
-	return state.NewSessionState(sessionID, "claude").HasManagedClaudeSeen()
+	st := state.NewSessionState(sessionID, "claude")
+	if event == "SessionStart" {
+		// Each Claude Code launch (including --resume/--continue) fires SessionStart with its own
+		// CLAUDE_ENV_FILE. Yield only when the managed copy already ran this exact launch's
+		// SessionStart; otherwise clear any marker left by an earlier launch so a resumed session
+		// in a Claude Code that skips the managed drop-in records every subsequent event.
+		envFile := strings.TrimSpace(os.Getenv("CLAUDE_ENV_FILE"))
+		if st.HasManagedClaudeSessionStart(envFile) {
+			return true
+		}
+		_ = st.ClearManagedClaudeSeen()
+		return false
+	}
+	return st.HasManagedClaudeSeen()
 }

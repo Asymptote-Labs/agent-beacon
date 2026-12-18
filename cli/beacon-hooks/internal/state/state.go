@@ -98,11 +98,13 @@ type SessionData struct {
 	// that every other session is cleaned up on.
 	LastReplyAt string `json:"last_reply_at,omitempty"`
 	// ManagedClaudeSeen records that an administrator-managed Claude Code hook ran for this
-	// session. A person's legacy user-level hook checks it (beside the administrator-owned
-	// drop-in) before standing down, so a Claude Code that ignores the drop-in keeps recording
-	// while one that runs it stops duplicating events. The managed run never reads this field.
-	ManagedClaudeSeen bool   `json:"managed_claude_seen,omitempty"`
-	CreatedAt         string `json:"created_at,omitempty"`
+	// session. ManagedClaudeEnvFile holds the CLAUDE_ENV_FILE path seen on the managed
+	// SessionStart (if any), so a sibling legacy SessionStart in the same Claude Code launch can
+	// stand down while a later resumed session (which gets a new CLAUDE_ENV_FILE or none) clears
+	// the stale marker and records normally if the resuming Claude Code skips the drop-in.
+	ManagedClaudeSeen    bool   `json:"managed_claude_seen,omitempty"`
+	ManagedClaudeEnvFile string `json:"managed_claude_env_file,omitempty"`
+	CreatedAt            string `json:"created_at,omitempty"`
 }
 
 // SessionState manages session state
@@ -227,21 +229,32 @@ func (s *SessionState) MarkReplyRecorded(id string) (bool, error) {
 }
 
 // MarkManagedClaudeSeen records that an administrator-managed Claude Code hook ran for this
-// session.
-func (s *SessionState) MarkManagedClaudeSeen() error {
+// session. When called from SessionStart with a non-empty CLAUDE_ENV_FILE path, it also records
+// that launch's env file so a sibling legacy SessionStart can stand down while a later resume
+// clears the marker.
+func (s *SessionState) MarkManagedClaudeSeen(sessionStartEnvFile string) error {
 	defer lockState(s.platform)()
 
 	state := s.loadStateFile()
 	s.ensureSession(state)
-	if state[s.sessionID].ManagedClaudeSeen {
+	cur := state[s.sessionID]
+	changed := false
+	if !cur.ManagedClaudeSeen {
+		cur.ManagedClaudeSeen = true
+		changed = true
+	}
+	if sessionStartEnvFile != "" && cur.ManagedClaudeEnvFile != sessionStartEnvFile {
+		cur.ManagedClaudeEnvFile = sessionStartEnvFile
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
-	state[s.sessionID].ManagedClaudeSeen = true
 	return s.saveStateFile(state)
 }
 
 // HasManagedClaudeSeen reports whether an administrator-managed Claude Code hook has already run
-// for this session.
+// for the current Claude Code launch of this session.
 func (s *SessionState) HasManagedClaudeSeen() bool {
 	defer lockState(s.platform)()
 
@@ -250,6 +263,36 @@ func (s *SessionState) HasManagedClaudeSeen() bool {
 		return sessionData.ManagedClaudeSeen
 	}
 	return false
+}
+
+// HasManagedClaudeSessionStart reports whether an administrator-managed SessionStart hook already
+// ran for this exact Claude Code launch (identified by its CLAUDE_ENV_FILE path).
+func (s *SessionState) HasManagedClaudeSessionStart(envFile string) bool {
+	if envFile == "" {
+		return false
+	}
+	defer lockState(s.platform)()
+
+	state := s.loadStateFile()
+	if sessionData, ok := state[s.sessionID]; ok {
+		return sessionData.ManagedClaudeSeen && sessionData.ManagedClaudeEnvFile == envFile
+	}
+	return false
+}
+
+// ClearManagedClaudeSeen clears the managed-hook marker for this session so a resumed session in a
+// Claude Code that does not execute the managed drop-in records normally again.
+func (s *SessionState) ClearManagedClaudeSeen() error {
+	defer lockState(s.platform)()
+
+	state := s.loadStateFile()
+	cur, ok := state[s.sessionID]
+	if !ok || (!cur.ManagedClaudeSeen && cur.ManagedClaudeEnvFile == "") {
+		return nil
+	}
+	cur.ManagedClaudeSeen = false
+	cur.ManagedClaudeEnvFile = ""
+	return s.saveStateFile(state)
 }
 
 // CleanupStaleForPlatform removes stale sessions for the given platform
