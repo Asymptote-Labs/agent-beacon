@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
@@ -12,6 +13,15 @@ import (
 
 // Where the managed Claude Code settings are. Tests point it at a directory of their own.
 var claudeManagedSettingsDir = hookcmd.ClaudeManagedSettingsDir
+
+// Bounded grace window for an un-refreshed legacy SessionStart hook to observe a sibling managed
+// SessionStart running in parallel (Claude Code executes matching hooks concurrently). Refreshed
+// homes share the drop-in's exact command string and are deduplicated by Claude Code itself, so
+// they never pay this wait.
+var (
+	claudeSessionStartGrace        = 250 * time.Millisecond
+	claudeSessionStartPollInterval = 20 * time.Millisecond
+)
 
 // claudeHookFile is the part of a Claude Code settings file the guard reads.
 type claudeHookFile struct {
@@ -72,13 +82,14 @@ func duplicateOfManagedClaudeHook(subcommand string, input map[string]interface{
 			if entryRunsThisBinary(hook.Command) {
 				// This process is the managed copy (or a refreshed per-person copy running the
 				// same administrator-owned binary). Never stand down; record that the managed
-				// hook executed for this session (and for this SessionStart's CLAUDE_ENV_FILE).
+				// hook executed for this session (and for this SessionStart's launch identity).
 				if sessionID != "" {
+					isSessionStart := event == "SessionStart"
 					envFile := ""
-					if event == "SessionStart" {
+					if isSessionStart {
 						envFile = strings.TrimSpace(os.Getenv("CLAUDE_ENV_FILE"))
 					}
-					_ = state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(envFile)
+					_ = state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(isSessionStart, envFile, time.Now())
 				}
 				return false
 			}
@@ -95,15 +106,25 @@ func duplicateOfManagedClaudeHook(subcommand string, input map[string]interface{
 	}
 	st := state.NewSessionState(sessionID, "claude")
 	if event == "SessionStart" {
-		// Each Claude Code launch (including --resume/--continue) fires SessionStart with its own
-		// CLAUDE_ENV_FILE. Yield only when the managed copy already ran this exact launch's
-		// SessionStart; otherwise clear any marker left by an earlier launch so a resumed session
-		// in a Claude Code that skips the managed drop-in records every subsequent event.
+		// Atomically check whether this exact launch's managed SessionStart already ran, or clear
+		// any stale marker from an earlier launch under a single state lock so a concurrent managed
+		// mark for this launch can never be erased.
 		envFile := strings.TrimSpace(os.Getenv("CLAUDE_ENV_FILE"))
-		if st.HasManagedClaudeSessionStart(envFile) {
+		if st.BeginLegacyClaudeSessionStart(envFile, time.Now()) {
 			return true
 		}
-		_ = st.ClearManagedClaudeSeen()
+		// Claude Code runs matching SessionStart hooks in parallel, so an un-refreshed legacy copy
+		// can reach this point before the managed copy finishes writing its launch marker. Wait
+		// briefly for a sibling managed SessionStart before deciding to record on our own.
+		if claudeSessionStartGrace > 0 {
+			deadline := time.Now().Add(claudeSessionStartGrace)
+			for time.Now().Before(deadline) {
+				time.Sleep(claudeSessionStartPollInterval)
+				if st.HasManagedClaudeSessionStart(envFile, time.Now()) {
+					return true
+				}
+			}
+		}
 		return false
 	}
 	return st.HasManagedClaudeSeen()

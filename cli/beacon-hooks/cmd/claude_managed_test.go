@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
 )
@@ -121,7 +122,7 @@ func TestLegacyUserClaudeHookKeepsRecordingWhenDropInDoesNotCoverEndpoint(t *tes
 			runningAs(t, home)
 			ownedByAdministrators = func(string) bool { return tc.adminOwn }
 			if tc.markSeen {
-				if err := state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(""); err != nil {
+				if err := state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(false, "", time.Now()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -243,5 +244,33 @@ func TestLegacyUserClaudeHookRecoversOnResumedSessionWithoutManagedRun(t *testin
 	}
 	if duplicateOfManagedClaudeHook("pre-tool", map[string]interface{}{"hook_event_name": "PreToolUse", "session_id": sessionID, "tool_name": "Bash"}) {
 		t.Fatal("launch 2 resumed PreToolUse unexpectedly yielded after SessionStart cleared stale marker")
+	}
+}
+
+// Even when an un-refreshed legacy SessionStart reaches duplicateOfManagedClaudeHook BEFORE a
+// parallel managed SessionStart writes its launch marker, the legacy copy observes the sibling
+// managed marker during the brief SessionStart grace window and yields cleanly (no duplicate
+// session.started, memory block, or CLAUDE_ENV_FILE exports).
+func TestParallelClaudeSessionStartLegacyBeforeManagedYields(t *testing.T) {
+	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
+	claudeManagedFixture(t, system, managedTestLog, "/etc/beacon/config.json")
+	sessionID := "s-parallel"
+	envFile := filepath.Join(t.TempDir(), "parallel.env")
+	t.Setenv("CLAUDE_ENV_FILE", envFile)
+
+	// Simulate a sibling managed SessionStart process writing its marker 40ms AFTER the legacy
+	// copy enters duplicateOfManagedClaudeHook.
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		done <- state.NewSessionState(sessionID, "claude").MarkManagedClaudeSeen(true, envFile, time.Now())
+	}()
+
+	runningAs(t, home)
+	if !duplicateOfManagedClaudeHook("session-start", map[string]interface{}{"hook_event_name": "SessionStart", "session_id": sessionID}) {
+		t.Fatal("legacy SessionStart did not yield to parallel managed SessionStart")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
