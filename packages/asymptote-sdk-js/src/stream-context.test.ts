@@ -147,3 +147,63 @@ it("keeps the existing asynchronous scalar context", async () => {
   const parent = spans.find(span => span.name === "scalar.parent")!;
   expect(spans.find(span => span.name === "scalar.child")?.parentSpanContext?.spanId).toBe(parent.spanContext().spanId);
 });
+
+it.each(["direct", "promised"])("preserves a generator's sent value and completion value (%s)", async delivery => {
+  async function* source(): AsyncGenerator<string, number, string> {
+    const input = yield "ready";
+    yield `received: ${input}`;
+    return 42;
+  }
+  const stream = await observe({ name: "interactive-stream" }, () =>
+    delivery === "promised" ? Promise.resolve(source()) : source())();
+
+  expect(await stream.next()).toEqual({ value: "ready", done: false });
+  expect(await stream.next("continue")).toEqual({ value: "received: continue", done: false });
+  expect(exporter.getFinishedSpans()).toHaveLength(0);
+  expect(await stream.next()).toEqual({ value: 42, done: true });
+  expect(exporter.getFinishedSpans()).toHaveLength(1);
+  expect(exporter.getFinishedSpans()[0].status.code).toBe(SpanStatusCode.OK);
+});
+
+it("forwards the first next input and preserves argument count on later calls", async () => {
+  const calls: unknown[][] = [];
+  const source = {
+    [Symbol.asyncIterator]() { return this; },
+    async next(...input: [] | [unknown]): Promise<IteratorResult<string>> {
+      expect(this).toBe(source);
+      calls.push(input);
+      return { done: calls.length === 3, value: "item" };
+    },
+  };
+  const stream = observe({ name: "custom iterator" }, () => source)();
+
+  const first = stream.next("first");
+  const second = stream.next();
+  const third = stream.next(undefined);
+  await expect(first).resolves.toEqual({ done: false, value: "item" });
+  await expect(second).resolves.toEqual({ done: false, value: "item" });
+  await expect(third).resolves.toEqual({ done: true, value: "item" });
+  expect(calls).toEqual([["first"], [], [undefined]]);
+});
+
+it("forwards consumer throws and keeps a recovering generator open in its span", async () => {
+  const failure = new Error("recoverable");
+  const stream = observe({ name: "recovering stream" }, async function* (): AsyncGenerator<string, string | undefined, string> {
+    try {
+      yield "ready";
+    } catch (error) {
+      expect(error).toBe(failure);
+      child("stream.recovery");
+      const input = yield "recovered";
+      return input;
+    }
+  })();
+
+  await expect(stream.next()).resolves.toEqual({ value: "ready", done: false });
+  await expect(stream.throw(failure)).resolves.toEqual({ value: "recovered", done: false });
+  expect(exporter.getFinishedSpans().map(span => span.name)).toEqual(["stream.recovery"]);
+  await expect(stream.next("complete")).resolves.toEqual({ value: "complete", done: true });
+  const [recovery, streamSpan] = exporter.getFinishedSpans();
+  expect(streamSpan.status.code).toBe(SpanStatusCode.OK);
+  expect(recovery.parentSpanContext?.spanId).toBe(streamSpan.spanContext().spanId);
+});
