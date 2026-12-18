@@ -232,7 +232,7 @@ func TestDevinExtraHookGroupsFollowBeaconHooks(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "config.json")
-	existing := `{"devin":{"org_id":"org-1"},"hooks":{"PreToolUse":[{"matcher":"exec","hooks":[{"type":"command","command":"echo keep"}]}]}}`
+	existing := `{"devin":{"org_id":"org-1"},"hooks":{"PreToolUse":[{"matcher":"exec","hooks":[{"type":"command","command":"echo keep"}]}],"EmptyUserEvent":[],"NullUserEvent":null}}`
 	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +264,9 @@ func TestDevinExtraHookGroupsFollowBeaconHooks(t *testing.T) {
 	if !strings.Contains(text, "echo keep") || !strings.Contains(text, `"org_id"`) {
 		t.Fatalf("reinstall lost user hooks or top-level settings:\n%s", text)
 	}
+	if !strings.Contains(text, `"EmptyUserEvent": []`) || !strings.Contains(text, `"NullUserEvent": null`) {
+		t.Fatalf("reinstall dropped untouched empty or null user events:\n%s", text)
+	}
 
 	if _, err := removeDevinCLIEndpointHooks(path); err != nil {
 		t.Fatal(err)
@@ -271,6 +274,9 @@ func TestDevinExtraHookGroupsFollowBeaconHooks(t *testing.T) {
 	text = readFile(t, path)
 	if strings.Contains(text, "beacon-hooks") || !strings.Contains(text, "echo keep") {
 		t.Fatalf("uninstall left Beacon's hooks or dropped user's:\n%s", text)
+	}
+	if !strings.Contains(text, `"EmptyUserEvent": []`) || !strings.Contains(text, `"NullUserEvent": null`) {
+		t.Fatalf("uninstall dropped untouched empty or null user events:\n%s", text)
 	}
 	want := []hookFileChange{{path, true}, {path, true}, {path, true}, {path, false}}
 	if !reflect.DeepEqual(changes, want) {

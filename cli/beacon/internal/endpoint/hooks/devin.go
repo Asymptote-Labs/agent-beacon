@@ -191,20 +191,12 @@ func installDevinHooksForPlatform(path, binaryPath, logPath, configPath, platfor
 			groupsByEvent[eventName] = append(groupsByEvent[eventName], extra...)
 		}
 	}
-	// Strip Beacon's entries from any event present in the file that no longer has groups here
-	// (e.g., an extra-only event after enforcement is disabled), and drop events left empty.
-	for eventName := range config.hooks {
-		if _, ok := groupsByEvent[eventName]; !ok {
-			groupsByEvent[eventName] = nil
-		}
-	}
+	removeDevinEndpointHooksFromLoaded(&config, replacePlatforms...)
 	for eventName, groups := range groupsByEvent {
-		merged := mergeDevinEndpointHooks(config.hooks[eventName], groups, replacePlatforms...)
-		if len(merged) == 0 {
-			delete(config.hooks, eventName)
+		if len(groups) == 0 {
 			continue
 		}
-		config.hooks[eventName] = merged
+		config.hooks[eventName] = append(config.hooks[eventName], groups...)
 	}
 	data, err := config.marshal()
 	if err != nil {
@@ -314,18 +306,37 @@ func (config devinConfig) marshal() ([]byte, error) {
 	return json.MarshalIndent(out, "", "  ")
 }
 
-func mergeDevinEndpointHooks(existing []devinHookGroup, groups []devinHookGroup, platforms ...string) []devinHookGroup {
-	out := make([]devinHookGroup, 0, len(existing)+len(groups))
-	for _, item := range existing {
-		filtered, changed := filterDevinEndpointHooks(item, platforms...)
-		if !changed || len(filtered.Hooks) > 0 {
-			out = append(out, item)
-			if changed {
-				out[len(out)-1] = filtered
+func removeDevinEndpointHooksFromLoaded(config *devinConfig, platforms ...string) bool {
+	if config == nil {
+		return false
+	}
+	changed := false
+	for eventName, groups := range config.hooks {
+		eventChanged := false
+		filtered := groups[:0]
+		for _, group := range groups {
+			withoutEndpointHooks, groupChanged := filterDevinEndpointHooks(group, platforms...)
+			if groupChanged {
+				eventChanged = true
 			}
+			// Drop a group only when removing Beacon's hooks emptied it. A group the user left
+			// empty is theirs, and is kept like any other entry Beacon did not write.
+			if groupChanged && len(withoutEndpointHooks.Hooks) == 0 {
+				continue
+			}
+			filtered = append(filtered, withoutEndpointHooks)
+		}
+		if !eventChanged {
+			continue
+		}
+		changed = true
+		if len(filtered) == 0 {
+			delete(config.hooks, eventName)
+		} else {
+			config.hooks[eventName] = filtered
 		}
 	}
-	return append(out, groups...)
+	return changed
 }
 
 func mergeWindsurfEndpointHook(existing []windsurfHookRef, hook windsurfHookRef, platform string) []windsurfHookRef {
@@ -398,26 +409,7 @@ func removeDevinEndpointHooksForPlatforms(path string, platforms ...string) (boo
 		}
 		return false, err
 	}
-	changed := false
-	for eventName, groups := range config.hooks {
-		filtered := groups[:0]
-		for _, group := range groups {
-			withoutEndpointHooks, groupChanged := filterDevinEndpointHooks(group, platforms...)
-			if groupChanged {
-				changed = true
-			}
-			if len(withoutEndpointHooks.Hooks) == 0 {
-				continue
-			}
-			filtered = append(filtered, withoutEndpointHooks)
-		}
-		if len(filtered) == 0 {
-			delete(config.hooks, eventName)
-		} else {
-			config.hooks[eventName] = filtered
-		}
-	}
-	if !changed {
+	if !removeDevinEndpointHooksFromLoaded(&config, platforms...) {
 		return false, nil
 	}
 	if config.standalone && len(config.hooks) == 0 {
