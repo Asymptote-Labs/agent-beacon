@@ -46,6 +46,14 @@ inputs:
       a 1.5-2 GB cache costs more than compiling warm from GOMODCACHE.
     required: false
     default: "true"
+  collector-builder:
+    description: >
+      OpenTelemetry Collector Builder version (such as v0.165.0) for jobs that
+      build collector-builder/builder.yaml. When set, the builder is installed
+      into GOPATH/bin and the collector's modules are downloaded, both with
+      retries.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -90,7 +98,8 @@ runs:
           cli/beacon-hooks/go.sum \
           collector-builder/exporter/beaconjsonexporter/go.sum \
           netproxy/go.sum \
-          beacon-sandbox/go.sum; do
+          beacon-sandbox/go.sum \
+          gateway/go.sum; do
           [ -f "$s" ] && all_sums+=("$s")
         done
         # Also verify every requested module has a go.sum.
@@ -181,7 +190,7 @@ runs:
         # prefetch every repository module so whichever job finishes first saves a complete cache
         # for every other job on the same OS.
         if [ "$SAVE_ALL_MODS" = "true" ]; then
-          for d in pkg/asymptoteobserve cli/beacon cli/beacon-hooks collector-builder/exporter/beaconjsonexporter netproxy beacon-sandbox; do
+          for d in pkg/asymptoteobserve cli/beacon cli/beacon-hooks collector-builder/exporter/beaconjsonexporter netproxy beacon-sandbox gateway; do
             [ -f "$d/go.mod" ] || continue
             seen=0
             for existing in "${dirs[@]}"; do
@@ -203,3 +212,38 @@ runs:
             attempt=$((attempt + 1))
           done
         done
+
+    # The collector's module tree (the builder itself and the contrib components builder.yaml
+    # lists) is in no repository go.sum, so the shared module cache does not reliably hold it, and
+    # the builder's own `go mod tidy` gives up on the first network error. Both are fetched here
+    # with the same retries as above, so the job's builder run finds every module in GOMODCACHE.
+    # --skip-compilation stops after generate, tidy and download, the parts that use the network,
+    # so a compile error is never retried.
+    - if: inputs.collector-builder != ''
+      name: Install the collector builder and download its modules
+      shell: bash
+      env:
+        BUILDER_VERSION: ${{ inputs.collector-builder }}
+      run: |
+        set -euo pipefail
+        retry() {
+          attempt=1
+          until "$@"; do
+            if [ "$attempt" -ge 4 ]; then
+              echo "::error::$* failed after $attempt attempts"
+              exit 1
+            fi
+            delay=$((attempt * attempt * 2))
+            echo "$* failed; retrying in ${delay}s" >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
+        }
+        retry go install "go.opentelemetry.io/collector/cmd/builder@${BUILDER_VERSION}"
+        gopath=$(go env GOPATH)
+        # Git Bash on Windows runs a POSIX path more reliably than GOPATH's C:\ form.
+        if command -v cygpath >/dev/null; then gopath=$(cygpath -u "$gopath"); fi
+        cd collector-builder
+        # builder mkdirs its output path without -p, so the parent has to exist.
+        mkdir -p dist
+        retry "$gopath/bin/builder" --config builder.yaml --skip-compilation

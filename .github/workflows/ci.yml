@@ -72,17 +72,24 @@ jobs:
           match() {
             if grep -qE "$1" <<<"$files"; then echo "true"; else echo "false"; fi
           }
+          # Tests also read files outside their own module, and each such file has to be in the
+          # filter of the job that runs the test, or a PR changing only that file skips it:
+          #   go:       action.yml, packaging/linux/apt/ keyring, packages/asymptote-sdk-js/src/
+          #   observe:  packages/asymptote-sdk-js/src/constants.ts (contract conformance)
+          #   netproxy: browser-extension/fixtures/ (gemini, perplexity adapters)
+          #   sandbox:  packaging/vector/ checksums, .github/workflows/windows-sandbox.yml
+          # Add a new cross-tree read here when a test gains one.
           # Only two docs pages are pinned by Go tests: docs/platforms/linux.mdx (release signing
           # fingerprint) and docs/detections/yaml-schema.mdx (field spec table). Every other docs/
           # change skips all Go, packaging, browser and SDK suites on pull requests.
-          go=$(match '^(cli/|pkg/|collector-builder/|plugins/|rules/|spec/|agent-skills/|packaging/(vector|macos|windows)/|packaging/linux/[^/]+$|docs/platforms/linux\.mdx$|package\.json$|\.(claude|cursor)-plugin/)')
-          observe=$(match '^(pkg/asymptoteobserve/|rules/|spec/threat-rules/|spec/lenses/|docs/detections/yaml-schema\.mdx$)')
+          go=$(match '^(cli/|pkg/|collector-builder/|plugins/|rules/|spec/|agent-skills/|packaging/(vector|macos|windows|linux/apt)/|packaging/linux/[^/]+$|packages/asymptote-sdk-js/src/|action\.yml$|docs/platforms/linux\.mdx$|package\.json$|\.(claude|cursor)-plugin/)')
+          observe=$(match '^(pkg/asymptoteobserve/|rules/|spec/threat-rules/|spec/lenses/|packages/asymptote-sdk-js/src/|docs/detections/yaml-schema\.mdx$)')
           lens_e2e=$(match '^(cli/beacon/|cli/beacon-hooks/|pkg/asymptoteobserve/|rules/|spec/lenses/|spec/threat-rules/)')
-          netproxy=$(match '^(netproxy/|pkg/asymptoteobserve/)')
+          netproxy=$(match '^(netproxy/|pkg/asymptoteobserve/|browser-extension/fixtures/)')
           # beacon-sandbox also runs gofmt over every tracked *.go file.
-          sandbox=$(match '^(beacon-sandbox/|pkg/asymptoteobserve/)|\.go$')
+          sandbox=$(match '^(beacon-sandbox/|pkg/asymptoteobserve/|packaging/vector/|\.github/workflows/windows-sandbox\.yml$)|\.go$')
           packaging_macos=$(match '^(cli/|pkg/|collector-builder/|netproxy/|plugins/|rules/|packaging/(macos|vector|test-install-settings-parity\.py))')
-          packaging_linux=$(match '^(cli/|pkg/|collector-builder/|plugins/|rules/|packaging/(linux/(smoke|[^/]+$)|vector|test-install-settings-parity\.py))')
+          packaging_linux=$(match '^(cli/|pkg/|collector-builder/|netproxy/|plugins/|rules/|packaging/(linux/(smoke|[^/]+$)|vector|test-install-settings-parity\.py))')
           packaging_windows=$(match '^(cli/|pkg/|collector-builder/|netproxy/|plugins/|rules/|packaging/(windows|vector|test-install-settings-parity\.py))')
           apt=$(match '^packaging/linux/apt/')
           ts_sdk=$(match '^packages/asymptote-sdk-js/')
@@ -942,20 +949,18 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           # The exporter is listed because builder.yaml compiles it into the
-          # collector this job builds. Its go.sum both keys this job's module
-          # cache apart from the CLI-only jobs -- which otherwise win the same
-          # key and leave the collector tree uncached -- and prefetches the
-          # collector core with retries before the builder runs.
+          # collector this job builds. collector-builder installs the builder
+          # and downloads the collector's modules with retries.
           modules: |
             cli/beacon
             cli/beacon-hooks
             collector-builder/exporter/beaconjsonexporter
+          collector-builder: v0.165.0
       - name: Build Linux beacon binary
         working-directory: cli/beacon
         run: make build-linux-amd64
       - name: Build collector for Linux
         run: |
-          go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
           cd collector-builder
           # builder mkdirs its output path without -p, so the parent has to exist. A fresh checkout
           # has no dist/ at all, which is why this only failed in CI.
@@ -995,17 +1000,15 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           # The exporter is listed because builder.yaml compiles it into the
-          # collector this job builds. Its go.sum both keys this job's module
-          # cache apart from the CLI-only jobs -- which otherwise win the same
-          # key and leave the collector tree uncached -- and prefetches the
-          # collector core with retries before the builder runs.
+          # collector this job builds. collector-builder installs the builder
+          # and downloads the collector's modules with retries.
           modules: |
             cli/beacon
             cli/beacon-hooks
             collector-builder/exporter/beaconjsonexporter
+          collector-builder: v0.165.0
       - name: Build collector for Linux
         run: |
-          go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
           cd collector-builder
           # builder mkdirs its output path without -p, so the parent has to exist.
           mkdir -p dist
@@ -1153,15 +1156,14 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           # The exporter is listed because builder.yaml compiles it into the
-          # collector this job builds. Its go.sum both keys this job's module
-          # cache apart from the CLI-only jobs -- which otherwise win the same
-          # key and leave the collector tree uncached -- and prefetches the
-          # collector core with retries before the builder runs.
+          # collector this job builds. collector-builder installs the builder
+          # and downloads the collector's modules with retries.
           modules: |
             cli/beacon
             cli/beacon-hooks
             collector-builder/exporter/beaconjsonexporter
             netproxy
+          collector-builder: v0.165.0
 
       # Cheap, and it runs before anything is built: a syntax error in a packaging script would
       # otherwise surface inside an MSI custom action, where what the user sees is a rollback.
@@ -1191,7 +1193,6 @@ jobs:
 
       - name: Build the collector
         run: |
-          go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
           Set-Location collector-builder
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
@@ -1218,8 +1219,10 @@ jobs:
           $vector = Join-Path $env:RUNNER_TEMP 'vector\vector.exe'
           if (-not (Test-Path -LiteralPath $vector)) {
             $vector = pwsh -NoProfile -File packaging\windows\fetch-vector.ps1 -OutDir "$env:RUNNER_TEMP\vector" | Select-Object -Last 1
+            # Checked only here: on a cache hit no native command runs and $LASTEXITCODE is $null.
+            if ($LASTEXITCODE -ne 0) { throw "fetch-vector.ps1 failed" }
           }
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $vector)) { throw "fetch-vector.ps1 staged no vector.exe" }
+          if (-not (Test-Path -LiteralPath $vector)) { throw "fetch-vector.ps1 staged no vector.exe" }
           "VECTOR_EXE=$vector" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build two MSIs, so the upgrade path can be exercised

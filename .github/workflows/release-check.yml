@@ -33,14 +33,13 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           # The exporter is listed because builder.yaml compiles it into the
-          # collector this job builds. Its go.sum both keys this job's module
-          # cache apart from the CLI-only jobs -- which otherwise win the same
-          # key and leave the collector tree uncached -- and prefetches the
-          # collector core with retries before the builder runs.
+          # collector this job builds. collector-builder installs the builder
+          # and downloads the collector's modules with retries.
           modules: |
             cli/beacon
             cli/beacon-hooks
             collector-builder/exporter/beaconjsonexporter
+          collector-builder: v0.165.0
           # This job is never part of a push to main, so it never saves a build cache of its own. It
           # reads linux-package-smoke's, which compiles the same three modules and the linux/amd64
           # collector on every push to main, and never writes to it, even when dispatched on main.
@@ -51,9 +50,6 @@ jobs:
           # Keep formulas working until we intentionally migrate the tap to casks.
           version: "v2.13.3"
           install-only: true
-
-      - name: Install OpenTelemetry Collector Builder
-        run: go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
 
       - name: Build collector distributions
         run: bash collector-builder/build-release-collectors.sh
