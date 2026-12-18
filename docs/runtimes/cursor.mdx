@@ -57,7 +57,7 @@ Use `beacon endpoint hooks status --harness cursor` to inspect Cursor hook statu
 
 ## Install or configuration support
 
-`beacon endpoint install` prepares shared endpoint config and runtime log paths, and installs the user-level Cursor hooks when it detects Cursor (or when run with `--harness cursor`). To refresh or manage the hooks on their own, run:
+`beacon endpoint install` prepares shared endpoint config and runtime log paths, and installs the user-level Cursor hooks when it detects Cursor (or when run with `--harness cursor`). On privileged system installs (`--system`), Beacon writes its Cursor hooks into Cursor's enterprise `hooks.json` instead (`/Library/Application Support/Cursor/hooks.json` on macOS, `/etc/cursor/hooks.json` on Linux, `%ProgramData%\Cursor\hooks.json` on Windows), which Cursor and Grok Build desktop load unconditionally for every local account and standard users cannot delete, and removes redundant per-person `~/.cursor/hooks.json` entries feeding the same system log. To refresh or manage the hooks on their own, run:
 
 ```bash title="Install runtime hooks"
 beacon endpoint hooks install --harness cursor

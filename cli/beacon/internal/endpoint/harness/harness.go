@@ -323,15 +323,24 @@ func DiscoverCursor() Harness {
 	if !h.Detected && dirExists(filepath.Join(home, ".cursor")) {
 		h.Detected = true
 	}
-	if fileExists(h.ConfigPath) {
+	userHooksExist := fileExists(h.ConfigPath)
+	if userHooksExist {
 		data, _ := os.ReadFile(h.ConfigPath)
 		if configured, _ := hooks.ConfigHasEndpointHook(data, "cursor"); configured {
 			h.TelemetryStatus = TelemetryEnabled
 			h.Message = "Cursor endpoint hooks are configured"
-		} else {
-			h.TelemetryStatus = TelemetryDisabled
-			h.Message = "Cursor hooks exist but endpoint hooks were not found"
+			return h
 		}
+	}
+	if managed := hooks.CursorManagedHookStatus(); managed.Installed {
+		h.ConfigPath = managed.HooksJSONPath
+		h.TelemetryStatus = TelemetryEnabled
+		h.Message = "Cursor managed enterprise hooks are configured"
+		return h
+	}
+	if userHooksExist {
+		h.TelemetryStatus = TelemetryDisabled
+		h.Message = "Cursor hooks exist but endpoint hooks were not found"
 	} else {
 		h.TelemetryStatus = TelemetryMissing
 		h.Message = "Cursor hooks.json was not found"
