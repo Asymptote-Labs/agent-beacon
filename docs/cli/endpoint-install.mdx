@@ -377,13 +377,26 @@ sets the exporter and trace exporter; Codex then ignores a person's own `[otel]`
 `codex -c` overrides. Older versions of either start normally and keep using each person's own
 settings, which Beacon still writes.
 
+The Claude Code drop-in also carries Beacon's Claude Code hooks, pointing at the root-owned hooks
+binary under the system base directory. Claude Code runs managed hooks for every account and no
+other settings file can remove them, so an account whose home is created after the install (a new
+person, or a rebuilt development environment) is recorded from its first session, instead of waiting
+for the scheduled inventory job to set up its own `~/.claude/settings.json`. The managed
+hooks run exactly the commands Beacon writes into each person's settings, and Claude Code runs a
+hook defined in more than one settings file once, so nothing is recorded twice. Hooks combine across
+settings files rather than override one another, so Beacon keeps writing them when an
+administrator's own settings decide where the telemetry goes (below). A `com.anthropic.claudecode`
+configuration profile that sets any setting makes Claude Code ignore the managed settings files,
+Beacon's drop-in included, unless the profile sets `managedSourcesBehavior` to `merge` (Claude Code
+2.1.242 or later).
+
 Only the runtimes the endpoint sets up for people are pinned: both with
 [`--user-hooks`](#flags) `auto` or `all`, those a list names, and neither with `off`. A runtime the
 administrator left out of the per-person setup is not monitored through its administrator settings
 either.
 
-**An administrator's own settings win.** Beacon writes nothing for a runtime, removes what it wrote
-before, and warns when:
+**An administrator's own settings win.** Beacon writes no telemetry settings for a runtime, removes
+the ones it wrote before (Claude Code's hooks stay), and warns when:
 
 - Claude Code's `managed-settings.json` or another drop-in sets one of these variables to something
   else, or sets `otelHeadersHelper`;

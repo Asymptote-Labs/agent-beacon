@@ -119,7 +119,20 @@ var (
 )
 
 func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
-	prefix := endpointCommandPrefix("claude", binaryPath, logPath, configPath)
+	groups := claudeHookGroups(endpointCommandPrefix("claude", binaryPath, logPath, configPath))
+	if err := installSettingsEndpointHookGroups(path, "claude", groups); err != nil {
+		return err
+	}
+	if claudeSettingsChanged != nil {
+		return claudeSettingsChanged(path, true)
+	}
+	return nil
+}
+
+// claudeHookGroups are Beacon's Claude Code hooks, by event, for hooks whose command starts with
+// prefix: what a person's settings file gets, and what Claude Code's managed settings get
+// (ClaudeManagedHooks).
+func claudeHookGroups(prefix string) map[string][]settingsHookGroup {
 	endpointHooks := map[string]settingsHookGroup{
 		"SessionStart":       {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " session-start"}}},
 		"UserPromptSubmit":   {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " prompt-submit", Timeout: 30}}},
@@ -141,13 +154,7 @@ func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
 			groups[event] = append(groups[event], extra...)
 		}
 	}
-	if err := installSettingsEndpointHookGroups(path, "claude", groups); err != nil {
-		return err
-	}
-	if claudeSettingsChanged != nil {
-		return claudeSettingsChanged(path, true)
-	}
-	return nil
+	return groups
 }
 
 func removeClaudeEndpointHooks(path string) (bool, error) {
