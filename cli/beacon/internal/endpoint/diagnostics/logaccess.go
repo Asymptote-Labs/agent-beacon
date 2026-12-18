@@ -59,6 +59,13 @@ func privilegedWriters() string {
 // a variable for tests.
 var restrictedLogProblems = writer.CheckRestrictedSystemLogACL
 
+// probeIngest asks the collector behind the ingest socket whether it answers. A variable for tests.
+var probeIngest = func(c localingest.Client) error { return c.Probe() }
+
+// signedInOverNetwork reports whether doctor runs under a network sign-in (networkSignIn). A
+// variable for tests.
+var signedInOverNetwork = networkSignIn
+
 // logMarkedRestricted reads the log's restricted marker. A variable because only a marker root owns
 // counts, and tests cannot be root.
 var logMarkedRestricted = asymptoteobserve.RuntimeLogAccessRestricted
@@ -151,7 +158,7 @@ func checkLogAccess(cfg endpointconfig.Config, ingest localingest.Deliverer) Che
 	// and only a connection tells a live collector from that.
 	probe := ingest.Client
 	probe.LogPath = path
-	switch err := probe.Probe(); {
+	switch err := probeIngest(probe); {
 	case errors.Is(err, localingest.ErrNoSocket):
 		return Check{Name: name, Target: ingestSocketPath(ingest), Status: StatusFail, Severity: SeverityHigh,
 			Message:  "the collector is not serving the ingest socket, so hooks cannot record events and are spooling them; start the collector",
@@ -163,6 +170,18 @@ func checkLogAccess(cfg endpointconfig.Config, ingest localingest.Deliverer) Che
 		return Check{Name: name, Target: ingestSocketPath(ingest), Status: StatusFail, Severity: SeverityHigh,
 			Message:  "the collector behind the ingest socket writes a different runtime log, so hooks writing " + path + " are spooling their events",
 			Evidence: "ingest_log_mismatch", Action: repairSystemAction}
+	case errors.Is(err, fs.ErrPermission) && signedInOverNetwork():
+		// The Windows pipe refuses every network sign-in by design (pipeSecurity), so this says
+		// nothing about the collector or about the hooks of the people signed in to the machine.
+		return Check{Name: name, Target: ingestSocketPath(ingest), Status: StatusUnknown, Severity: SeverityInfo,
+			Message: "doctor is running from a network sign-in, such as a remote PowerShell session, and the ingest pipe " +
+				"refuses those by design, so it cannot be checked from here; hooks run by people signed in to the machine are not affected",
+			Evidence: "ingest_socket_network_signin",
+			Action:   "run doctor from a shell on the machine or in a Remote Desktop session to check the ingest pipe"}
+	case errors.Is(err, fs.ErrPermission):
+		return Check{Name: name, Target: ingestSocketPath(ingest), Status: StatusFail, Severity: SeverityHigh,
+			Message:  "the ingest socket refused this account (" + err.Error() + "), so its hooks spool their events instead of recording them",
+			Evidence: "ingest_socket_refused", Action: repairSystemAction}
 	case err != nil:
 		return Check{Name: name, Target: ingestSocketPath(ingest), Status: StatusFail, Severity: SeverityHigh,
 			Message:  "the ingest socket is there but the collector does not answer (" + err.Error() + "), so hooks are spooling their events; restart the collector",
