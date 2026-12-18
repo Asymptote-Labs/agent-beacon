@@ -288,6 +288,12 @@ To turn on the [scheduled session sync](/cli/endpoint-install#scheduled-session-
 
 Use `/opt/beacon/jamf/scripts/uninstall.sh` to remove endpoint service files. Set `BEACON_KEEP_LOGS=1` or Jamf parameter 4 to preserve runtime logs during removal. Set `BEACON_KEEP_CONFIG=1` or Jamf parameter 5 to preserve harness telemetry configuration.
 
+## Record AI chat apps
+
+To record chats in Claude, ChatGPT and other AI chat apps on these Macs, roll out `beacon-netd` with an MDM kit: a configuration profile and a script, made by `beacon endpoint proxy mdm-kit`. See [Roll out the network proxy with an MDM](/runtimes/network-proxy-mdm#jamf-pro).
+
+Before uninstalling Beacon from one of these Macs, take it out of the script's scope and remove the profile (see [Turn it off](/runtimes/network-proxy-mdm#turn-it-off)), or the script puts the certificate authority's key back.
+
 ## Related
 
 <Columns cols={2}>

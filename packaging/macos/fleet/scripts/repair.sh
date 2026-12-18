@@ -3,7 +3,12 @@ set -eu
 
 BEACON_BIN="${BEACON_BIN:-/opt/beacon/bin/beacon}"
 BEACON_COLLECTOR="${BEACON_COLLECTOR:-/opt/beacon/bin/beacon-otelcol}"
-BEACON_ENDPOINT_HARNESSES="${BEACON_ENDPOINT_HARNESSES:-${1:-claude,codex}}"
+BEACON_ENDPOINT_HARNESSES="${BEACON_ENDPOINT_HARNESSES:-${1:-auto}}"
+# off switches off each person's runtimes, which this repair does not set up; its own install
+# detects as usual.
+case "$(printf '%s' "$BEACON_ENDPOINT_HARNESSES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+  off) BEACON_ENDPOINT_HARNESSES=auto ;;
+esac
 BEACON_OTLP_GRPC_PORT="${BEACON_OTLP_GRPC_PORT:-${2:-4317}}"
 BEACON_OTLP_HTTP_PORT="${BEACON_OTLP_HTTP_PORT:-${3:-4318}}"
 BEACON_SPLUNK_HEC_ENDPOINT="${BEACON_SPLUNK_HEC_ENDPOINT:-${4:-}}"

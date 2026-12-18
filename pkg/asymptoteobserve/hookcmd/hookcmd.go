@@ -74,6 +74,15 @@ var DevinEvents = map[string]string{
 	"session-end":        "SessionEnd",
 }
 
+// CodexEvents names the Codex hook event the installer wires each beacon-hooks subcommand to. The
+// installer writes Codex's hooks from it, and the hooks binary reads it to decide whether the
+// managed copy in Codex's system hooks file (CodexManagedHooksPath) already runs a hook that a
+// person's own ~/.codex/hooks.json also runs: Codex runs both, and dedupes neither.
+var CodexEvents = map[string]string{
+	"codex-session-context":    "SessionStart",
+	"codex-assistant-response": "Stop",
+}
+
 // IsEndpointHook decides whether command is one an endpoint install wrote for platform ("" for
 // any platform).
 //
@@ -155,6 +164,21 @@ func binaries(fields []string) (beacon, legacy bool) {
 		name = name[:len(name)-len(".exe")]
 	}
 	return strings.HasSuffix(name, BinaryStem), strings.HasSuffix(name, LegacyBinaryStem)
+}
+
+// FlagValue returns the value a hook command gives flag (such as "--log"), written either as
+// `--log value` or `--log=value`, unquoted; "" when the command does not give it.
+func FlagValue(command, flag string) string {
+	fields := Fields(command)
+	for i, field := range fields {
+		if field == flag && i+1 < len(fields) {
+			return fields[i+1]
+		}
+		if value, ok := strings.CutPrefix(field, flag+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 // Executable returns the program a hook command runs, unquoted, with the same prefixes skipped

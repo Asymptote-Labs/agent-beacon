@@ -12,7 +12,7 @@ Beacon records coding agents through the hooks, plugins, OpenTelemetry and sessi
 Today it records Claude (the desktop app and claude.ai), ChatGPT (the desktop app and chatgpt.com), questions asked in Granola about a meeting, and www.perplexity.ai and gemini.google.com in a browser. See [Supported AI apps](/runtimes/ai-apps).
 
 <Note>
-`beacon-netd` is in beta, on macOS with a system install of the signed Beacon package, and on Windows with a system install from the Beacon MSI. Linux is not supported. The apps' chat APIs are private and undocumented, so a change on a vendor's side can stop capture of that app until Beacon is updated. When that happens, Beacon records a `proxy.chat_unrecorded` event saying so.
+`beacon-netd` is in beta, on macOS with a system install of the signed Beacon package, on Windows with a system install from the Beacon MSI, and on systemd Linux with a system install from the Beacon `.deb` or `.rpm`, where it records the chat sites in Google Chrome or Debian Chromium only (see [On Linux](/runtimes/network-proxy-setup#on-linux)). The apps' chat APIs are private and undocumented, so a change on a vendor's side can stop capture of that app until Beacon is updated. Beacon writes `proxy.chat_unrecorded` when it recognizes a chat request but cannot read the request or reply. If the app moves chats to a new URL, the proxy may forward them without recognizing them or issuing a warning.
 </Note>
 
 It is off until an administrator turns it on with one command per machine:
@@ -21,7 +21,7 @@ It is off until an administrator turns it on with one command per machine:
 sudo beacon endpoint proxy enable --system
 ```
 
-See [Set up the network proxy](/runtimes/network-proxy-setup).
+See [Set up the network proxy](/runtimes/network-proxy-setup). On a fleet of Macs, an MDM turns it on instead, with no one at the keyboard: see [Roll out the network proxy with an MDM](/runtimes/network-proxy-mdm).
 
 ## Architecture
 
@@ -47,7 +47,7 @@ flowchart LR
 
 The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read the diagram by its numbers:
 
-1. **Only the chosen apps' hosts reach `beacon-netd`.** `enable` points the machine's automatic proxy configuration at a small PAC file that `beacon-netd` serves on `127.0.0.1:8899`. It sends the chosen apps' hosts to `beacon-netd`, and every other site connects directly, as before. `beacon-netd` completes the app's encrypted connection with a certificate signed by a certificate authority created on the machine.
+1. **Only the chosen apps' hosts reach `beacon-netd`.** `enable` points the machine's automatic proxy configuration at a small PAC file that `beacon-netd` serves on `127.0.0.1:8899`. It sends the chosen apps' hosts to `beacon-netd`, and every other site connects directly, as before. `beacon-netd` completes the app's encrypted connection with a certificate signed by a certificate authority created on the machine, or, on a Mac set up with an MDM kit, your organization's.
 2. **It opens its own encrypted connection** to the app's host and relays requests and replies unchanged. A streamed reply is forwarded piece by piece as it arrives.
 3. **An adapter for the app reads a copy** of the conversation, and Beacon writes prompt, reasoning, tool and reply events to the runtime log, with the account and app the operating system names for the connection.
 4. **The events follow the rest of Beacon's telemetry** to the dashboard, `beacon scan`, and whatever forwarding you configured: your SIEM or object storage, or Beacon Cloud.
@@ -65,10 +65,10 @@ The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read t
 
 ### Components
 
-- **PAC file.** A short script that names only the chosen apps' hosts. If `beacon-netd` is not answering, apps fall back to connecting directly, so they keep working.
-- **Certificate authority.** Created on the machine when you enable `beacon-netd`. It can sign certificates only for the chosen apps' domains and their subdomains (`claude.ai` and `*.claude.ai`, for example), only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows. Choosing other apps makes a new certificate authority for their hosts and removes the old one, and `disable` deletes it.
-- **Relay.** Carries HTTP/1.1, HTTP/2, server-sent events and WebSockets unchanged. It refuses to connect anywhere but the chosen hosts on port 443.
-- **App adapters.** One per app, reading only that app's chat requests and replies. A request it cannot read is passed through and recorded as `proxy.chat_unrecorded`.
+- **PAC file.** A short script that names only the chosen apps' hosts. If nothing answers on its port, apps fall back to connecting directly, so they keep working. On Windows, while `beacon-netd` is stopped another program could listen on that port instead and serve a PAC file of its own ([the port during a restart](/runtimes/network-proxy-setup#on-windows)).
+- **Certificate authority.** Created on the machine when you enable `beacon-netd`. It can sign certificates only for the chosen apps' domains and their subdomains (`claude.ai` and `*.claude.ai`, for example), only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows. Choosing other apps makes a new certificate authority for their hosts and removes the old one, and `disable` deletes it. Macs set up through an [MDM kit](/runtimes/network-proxy-mdm) are the exception: they share one certificate authority made for your organization, which a configuration profile from your MDM trusts, so `disable` leaves its trust to the profile and changing the apps is a new kit.
+- **Relay.** Carries HTTP/1.1, HTTP/2, server-sent events and WebSockets unchanged. It refuses to connect anywhere but the chosen hosts on port 443. Any account on the machine can connect to it, so what one account can make it hold is bounded: at most 128 open connections per account, and at most 16 MiB of prompt requests held for reading per account (64 MiB in all). A request past that waits briefly for room and is otherwise refused with a 503 for the app to retry, so it is never sent without being read first; one whose body stops arriving for 30 seconds is ended.
+- **App adapters.** One per app, reading only that app's chat requests and replies. The proxy forwards unrecognized requests without recording them.
 - **Attribution.** For each connection, `beacon-netd` asks the operating system which account owns it and which program opened it. That decides the event's `user`, and whether a chat came from a desktop app (`claude_desktop`) or a browser (`claude_web`). The app's own claims are never used.
 
 ## What it captures
@@ -125,7 +125,7 @@ Each event carries:
 | Event | When |
 |-------|------|
 | `proxy.bypassed` | An app refused `beacon-netd`'s certificate, so its traffic to that host is passed through without being read, for that program and account, for 24 hours |
-| `proxy.chat_unrecorded` | A chat request or reply could not be read, so its turn is not recorded. `error.type` is `unreadable` or `unsupported_encoding`. At most one per app and reason an hour |
+| `proxy.chat_unrecorded` | Beacon recognized a chat but could not read the request or reply. A readable prompt may still appear. `error.type` is `unreadable` or `unsupported_encoding`. At most one per app and reason an hour |
 
 In the [local dashboard](/cli/dashboard#conversation-and-meeting-views) and [Beacon Cloud](/cloud/sessions#ai-app-sessions), a chat opens as a conversation, and a Granola session as the meeting and the questions asked about it.
 
@@ -148,12 +148,14 @@ To check a site yourself, open your bank's site in Safari, click the padlock, an
 
 `enable` is the consent point. It lists the apps it will record and the hosts it will decrypt, explains what it changes, and asks before changing anything. It records every account on the machine, so tell the people who use it that their chats in the chosen apps are recorded.
 
+On Macs set up with an [MDM kit](/runtimes/network-proxy-mdm), your MDM runs `enable --managed --yes`, and nobody at the Mac is shown or asked anything. The deployment is the consent, so tell the people who use those Macs the same way.
+
 ## Limits
 
-- **macOS and Windows, system installs only.** Linux and user-mode installs are not supported. On Windows, x64 only, from the MSI.
+- **System installs only.** User-mode installs are not supported. On Windows, x64 only, from the MSI. On Linux, systemd hosts with the `.deb` or `.rpm`, and only the chat sites in Google Chrome or Debian Chromium 132 or newer: no desktop apps, no Granola, and no other browser.
 - **The listed apps only.** Apps without an adapter connect directly and are not recorded.
 - **ChatGPT chats, not Codex or Work.** The ChatGPT desktop app's Codex and Work threads are not read here. See [ChatGPT](/runtimes/ai-apps#chatgpt).
-- **Firefox** trusts the system's certificates by default from version 120 on macOS and Windows. An older Firefox, or one with that turned off (`security.enterprise_roots.enabled`), refuses the certificate authority: its traffic to the apps' hosts is passed through unread and recorded as `proxy.bypassed`.
+- **Firefox** is not recorded on Linux. On macOS and Windows it trusts the system's certificates by default from version 120 on macOS and Windows. An older Firefox, or one with that turned off (`security.enterprise_roots.enabled`), refuses the certificate authority: its traffic to the apps' hosts is passed through unread and recorded as `proxy.bypassed`.
 - **VPN apps.** A network service that will not take a proxy configuration is left alone, and chats over it are not recorded.
 - **No token usage.** The apps' chat traffic carries no token counts.
 - **The browser extension.** If the [browser extension](/runtimes/browser-extension) also records a site, a turn can be recorded twice, once with collection method `otlp` and once with `proxy`. Use one of them for each site.

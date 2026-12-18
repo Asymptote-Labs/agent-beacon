@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -179,23 +180,52 @@ func readSettingsHooks(path string) (settingsHooksFile, error) {
 		values: map[string]json.RawMessage{},
 		hooks:  map[string][]settingsHookGroup{},
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
-		if err := json.Unmarshal(data, &settings.values); err != nil {
-			return settingsHooksFile{}, err
-		}
-		if rawHooks, ok := settings.values["hooks"]; ok {
-			if err := json.Unmarshal(rawHooks, &settings.hooks); err != nil {
-				return settingsHooksFile{}, err
-			}
-		}
+		return parseSettingsHooks(data)
 	} else if !os.IsNotExist(err) {
 		return settingsHooksFile{}, err
+	}
+	return settings, nil
+}
+
+// parseSettingsHooks reads a hooks file's text; empty text is a file with no hooks yet.
+func parseSettingsHooks(data []byte) (settingsHooksFile, error) {
+	settings := settingsHooksFile{
+		values: map[string]json.RawMessage{},
+		hooks:  map[string][]settingsHookGroup{},
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return settings, nil
+	}
+	if err := json.Unmarshal(data, &settings.values); err != nil {
+		return settingsHooksFile{}, err
+	}
+	if rawHooks, ok := settings.values["hooks"]; ok {
+		if err := json.Unmarshal(rawHooks, &settings.hooks); err != nil {
+			return settingsHooksFile{}, err
+		}
+	}
+	if settings.values == nil {
+		settings.values = map[string]json.RawMessage{}
 	}
 	if settings.hooks == nil {
 		settings.hooks = map[string][]settingsHookGroup{}
 	}
 	return settings, nil
+}
+
+// empty reports whether the file holds nothing: no hooks and no other setting.
+func (settings settingsHooksFile) empty() bool {
+	if len(settings.hooks) > 0 {
+		return false
+	}
+	for key := range settings.values {
+		if key != "hooks" {
+			return false
+		}
+	}
+	return true
 }
 
 func (settings settingsHooksFile) marshal() ([]byte, error) {
@@ -232,6 +262,16 @@ func installSettingsEndpointHookGroups(path, platform string, endpointHooks map[
 	if err != nil {
 		return err
 	}
+	data, err := settings.withEndpointHookGroups(platform, endpointHooks)
+	if err != nil {
+		return err
+	}
+	return userfile.WriteFile(path, data, 0600)
+}
+
+// withEndpointHookGroups is the file's text with Beacon's hooks for platform replaced by
+// endpointHooks, everything else kept.
+func (settings settingsHooksFile) withEndpointHookGroups(platform string, endpointHooks map[string][]settingsHookGroup) ([]byte, error) {
 	removeSettingsEndpointHooksFromLoaded(&settings, platform)
 	for eventName, groups := range endpointHooks {
 		if len(groups) == 0 {
@@ -240,11 +280,7 @@ func installSettingsEndpointHookGroups(path, platform string, endpointHooks map[
 		merged := mergeSettingsEndpointHook(settings.hooks[eventName], groups[0], platform)
 		settings.hooks[eventName] = append(merged, groups[1:]...)
 	}
-	data, err := settings.marshal()
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0600)
+	return settings.marshal()
 }
 
 func removeSettingsEndpointHooksFromLoaded(settings *settingsHooksFile, platform string) bool {
@@ -309,7 +345,7 @@ func removeSettingsEndpointHooks(path, platform string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0600)
+	return true, userfile.WriteFile(path, out, 0600)
 }
 
 func filterSettingsEndpointHooks(group settingsHookGroup, platform string) (settingsHookGroup, bool) {

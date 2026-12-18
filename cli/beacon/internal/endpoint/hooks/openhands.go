@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -64,8 +65,8 @@ const openHandsAllToolsMatcher = "*"
 // rather than the inherited default because 60 seconds is a long time to hold an agent turn for a
 // telemetry hook that finishes in milliseconds -- these are ceilings on a hang, not budgets.
 //
-// The two long ones are long for a reason: prompt submission can wait on the policy seam, and the
-// closing events flush cloud telemetry, which has a ten-second timeout of its own.
+// The long ones leave room for the closing events, which flush cloud telemetry with a ten-second
+// timeout of its own.
 const (
 	openHandsSessionStartTimeoutSeconds = 10
 	openHandsPromptSubmitTimeoutSeconds = 30
@@ -129,9 +130,8 @@ type openHandsHookGroup struct {
 //
 // `type` and `command` are the contract; `name` is the marker; `timeout` is the ceiling. The
 // remaining accepted fields belong to hook types Beacon does not use -- prompt, system_prompt,
-// tools, max_iterations -- and `async` is deliberately absent: an async hook is fire-and-forget
-// with its stdout discarded, which would make the policy seam's deny unreachable on the one event
-// that can block.
+// tools, max_iterations -- and `async` is deliberately absent, so each event is written before the
+// agent moves on.
 type openHandsHookRef struct {
 	Type    string `json:"type"`
 	Name    string `json:"name,omitempty"`
@@ -236,7 +236,7 @@ func (file openHandsHooksFile) keyForEvent(event openHandsEvent) string {
 // went on loading nothing at all -- which is the failure mode this whole file is arranged against.
 func readOpenHandsHooks(path string) (openHandsHooksFile, error) {
 	file := openHandsHooksFile{events: map[string][]openHandsHookGroup{}}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return file, nil
@@ -320,13 +320,13 @@ func writeOpenHandsHooks(path string, file openHandsHooksFile) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	// 0644 rather than the 0600 the settings-file installers use: this is a project file that gets
 	// committed and read by everyone working in the repository, and a mode only its author can read
 	// would make the hooks stop working for the next person to check it out.
-	return os.WriteFile(path, data, 0644)
+	return userfile.WriteFile(path, data, 0644)
 }
 
 // removeOpenHandsGroupHooks strips Beacon's hook definitions out of an event's matcher groups,
@@ -371,7 +371,7 @@ func isOpenHandsEndpointHook(raw json.RawMessage) bool {
 // uninstall does not leave an empty hooks.json behind in somebody's repository. A file that still
 // holds another tool's hooks is rewritten without Beacon's rather than removed.
 func removeOpenHandsHooks(path string) (bool, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	if _, err := userfile.Stat(path); os.IsNotExist(err) {
 		return false, nil
 	}
 	file, err := readOpenHandsHooks(path)
@@ -397,7 +397,7 @@ func removeOpenHandsHooks(path string) (bool, error) {
 		return false, nil
 	}
 	if len(file.events) == 0 {
-		return true, os.Remove(path)
+		return true, userfile.Remove(path)
 	}
 	return true, writeOpenHandsHooks(path, file)
 }

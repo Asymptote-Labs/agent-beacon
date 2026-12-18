@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/spf13/cobra"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/cowork"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/openclaw"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/vscode"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -65,6 +69,11 @@ var endpointOpts struct {
 	vscodeCaptureContent      bool
 	elasticPackDir            string
 	hookLevel                 string
+	hooksOnlyLog              string
+	codexHooks                string
+	runtimeTelemetry          string
+	cliAccess                 string
+	userHooks                 string
 	logAccess                 string
 	logReaders                []string
 	dashboardSwitch           string
@@ -86,11 +95,15 @@ var endpointOpts struct {
 	otlpForwardEndpoint       string
 	otlpForwardProtocol       string
 	otlpForwardHeaders        []string
+	otlpForwardHeadersFile    string
 	otlpForwardHarnesses      string
 	otlpForwardInsecure       bool
 	otlpForwardSkipVerify     bool
 	otlpForwardCAFile         string
 	noOTLPForward             bool
+	vectorConfig              string
+	vectorBin                 string
+	noVectorForwarder         bool
 	dashboardAddr             string
 	dashboardOpen             bool
 	includeEventSummaries     bool
@@ -394,6 +407,7 @@ func init() {
 	endpointCmd.AddCommand(endpointOnboardingCmd)
 	endpointCmd.AddCommand(endpointTracesCmd)
 	endpointCmd.AddCommand(newEndpointProxyCommand())
+	endpointCmd.AddCommand(newEndpointVectorCommand())
 	for _, c := range buildDestinationCommands() {
 		endpointCmd.AddCommand(c)
 	}
@@ -415,6 +429,7 @@ func init() {
 	endpointHooksCmd.AddCommand(endpointHooksRepairInstalledCmd)
 	endpointUserConfigCmd.AddCommand(endpointUserConfigRepairInstalledCmd)
 	endpointUserConfigCmd.AddCommand(endpointUserConfigApplyNativeCmd)
+	endpointUserConfigCmd.AddCommand(endpointUserConfigApplyAutoCmd)
 	endpointTracesCmd.AddCommand(endpointTracesStatusCmd)
 	endpointTracesCmd.AddCommand(endpointTracesReindexCmd)
 	endpointTracesCmd.AddCommand(endpointTracesListCmd)
@@ -470,9 +485,14 @@ func init() {
 	endpointInstallCmd.Flags().StringVar(&endpointOpts.logAccess, "log-access", "", logAccessUsage)
 	endpointInstallCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointInstallCmd)
+	registerCodexHooksFlag(endpointInstallCmd)
+	registerRuntimeTelemetryFlag(endpointInstallCmd)
+	registerCLIAccessFlag(endpointInstallCmd)
+	registerUserHooksFlag(endpointInstallCmd)
 	registerSplunkFlags(endpointInstallCmd)
 	registerFalconFlags(endpointInstallCmd)
 	registerOTLPForwardFlags(endpointInstallCmd)
+	registerVectorForwarderFlags(endpointInstallCmd)
 	registerSessionSyncFlags(endpointInstallCmd)
 	endpointRepairCmd.Flags().StringVar(&endpointOpts.harnesses, "harness", endpointHarnessAuto, "Harnesses to configure: auto (detected runtimes), all, or a comma-separated list")
 	endpointRepairCmd.Flags().IntVar(&endpointOpts.grpcPort, "otlp-grpc-port", endpointconfig.DefaultGRPCPort, "Local OTLP gRPC port")
@@ -491,9 +511,14 @@ func init() {
 	endpointRepairCmd.Flags().StringVar(&endpointOpts.logAccess, "log-access", "", logAccessUsage)
 	endpointRepairCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointRepairCmd)
+	registerCodexHooksFlag(endpointRepairCmd)
+	registerRuntimeTelemetryFlag(endpointRepairCmd)
+	registerCLIAccessFlag(endpointRepairCmd)
+	registerUserHooksFlag(endpointRepairCmd)
 	registerSplunkFlags(endpointRepairCmd)
 	registerFalconFlags(endpointRepairCmd)
 	registerOTLPForwardFlags(endpointRepairCmd)
+	registerVectorForwarderFlags(endpointRepairCmd)
 	registerSessionSyncFlags(endpointRepairCmd)
 	endpointDashboardCmd.Flags().BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
 	endpointDashboardCmd.Flags().BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")
@@ -622,17 +647,26 @@ func init() {
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.repairHookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
-	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")
+	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "", "User runtimes to set up: auto (each person's detected runtimes), all, off, or a comma-separated list; empty uses the endpoint's user_hooks setting (auto by default)")
+	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.logPath, "log-path", "", "Runtime JSONL log the hooks write to")
+	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
+	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.httpPort, "http-port", 4318, "Local collector OTLP HTTP port")
+	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
+	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.selection, "harness", endpointconfig.UserHooksAuto, "Runtimes to set up: auto (detected here), all, or a comma-separated list")
+	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.onlyMissing, "only-missing", false, "Leave alone what is already set up")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointUserConfigRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
 	endpointUserConfigRepairInstalledCmd.Flags().StringArrayVar(&endpointOpts.configAccounts, "account", nil, "Configure this account instead of the logged-in users (repeatable; Linux and macOS only), for an account with no login session")
-	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.harnesses, "harness", "claude,codex", "Comma-separated native runtime configs to write: claude, codex, gemini")
+	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.harnesses, "harness", "claude,codex", "Comma-separated native runtime configs to write: claude, codex, gemini, vscode, copilot")
 	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
+	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.httpPort, "http-port", 4318, "Local collector OTLP HTTP port")
 	endpointUserConfigApplyNativeCmd.Flags().BoolVar(&applyNativeOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned hook actions without changing files")
 	endpointHooksUninstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")
 	endpointHooksUninstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned hook actions without changing files")
+	endpointHooksUninstallCmd.Flags().StringVar(&endpointOpts.hooksOnlyLog, onlyLogFlag, "", "Remove, from every hook target, only Beacon hooks that write to this log")
+	_ = endpointHooksUninstallCmd.Flags().MarkHidden(onlyLogFlag)
 	endpointHooksStatusCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print status as JSON")
 	endpointHooksStatusCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Show all supported hook harnesses")
 	endpointUninstallCmd.Flags().BoolVar(&endpointOpts.keepLogs, "keep-logs", false, "Keep runtime logs during uninstall")
@@ -838,6 +872,7 @@ func registerOTLPForwardFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardProtocol, "otlp-forward-protocol", endpointconfig.OTLPForwardProtocolGRPC, "OTLP forward protocol: grpc or http/protobuf")
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardHarnesses, "otlp-forward-harness", "", "Runtimes whose OTLP the forward carries, comma-separated (default claude,codex); other sources, such as the browser extension, stay local")
 	cmd.Flags().StringArrayVar(&endpointOpts.otlpForwardHeaders, "otlp-forward-header", nil, "Header sent with every OTLP forward export, as name=value (repeatable)")
+	cmd.Flags().StringVar(&endpointOpts.otlpForwardHeadersFile, "otlp-forward-headers-file", "", "File of headers sent with every OTLP forward export, one name=value per line; it must be owned by the account running the command and open to no other account (an --otlp-forward-header for the same name, in any case, wins)")
 	cmd.Flags().BoolVar(&endpointOpts.otlpForwardInsecure, "otlp-forward-insecure", false, "Send the OTLP forward without TLS (gRPC plaintext)")
 	cmd.Flags().BoolVar(&endpointOpts.otlpForwardSkipVerify, "otlp-forward-insecure-skip-verify", false, "Skip TLS certificate verification for the OTLP forward")
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardCAFile, "otlp-forward-ca-file", "", "Optional CA certificate path for OTLP forward TLS verification")
@@ -855,6 +890,7 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 	}
 	if endpointOpts.otlpForwardEndpoint == "" &&
 		len(endpointOpts.otlpForwardHeaders) == 0 &&
+		endpointOpts.otlpForwardHeadersFile == "" &&
 		endpointOpts.otlpForwardHarnesses == "" &&
 		(endpointOpts.otlpForwardProtocol == "" || endpointOpts.otlpForwardProtocol == endpointconfig.OTLPForwardProtocolGRPC) &&
 		!endpointOpts.otlpForwardInsecure &&
@@ -866,13 +902,22 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 		return nil, fmt.Errorf("--otlp-forward-endpoint is required with the other --otlp-forward flags")
 	}
 	headers := map[string]string{}
-	for _, header := range endpointOpts.otlpForwardHeaders {
+	if endpointOpts.otlpForwardHeadersFile != "" {
+		fromFile, err := readOTLPForwardHeadersFile(endpointOpts.otlpForwardHeadersFile)
+		if err != nil {
+			return nil, err
+		}
+		headers = fromFile
+	}
+	for i, header := range endpointOpts.otlpForwardHeaders {
 		name, value, ok := strings.Cut(header, "=")
 		name = strings.TrimSpace(name)
-		if !ok || name == "" {
-			return nil, fmt.Errorf("--otlp-forward-header %q must be name=value", header)
+		if !ok || !validOTLPForwardHeaderName(name) {
+			// The header is not quoted: one written as "Authorization: Bearer <token>" has no =,
+			// and this error reaches package logs.
+			return nil, fmt.Errorf("--otlp-forward-header number %d must be name=value", i+1)
 		}
-		headers[name] = value
+		setOTLPForwardHeader(headers, name, value)
 	}
 	if len(headers) == 0 {
 		headers = nil
@@ -890,6 +935,80 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 		InsecureSkipVerify: endpointOpts.otlpForwardSkipVerify,
 		CAFile:             endpointOpts.otlpForwardCAFile,
 	}, nil
+}
+
+// maxOTLPForwardHeadersFile bounds --otlp-forward-headers-file: a few headers, never a large file.
+const maxOTLPForwardHeadersFile = 64 << 10
+
+// readOTLPForwardHeadersFile reads --otlp-forward-headers-file: one name=value per line, split at
+// the first =, so a value may hold commas, = and spaces; blank lines and lines starting with # are
+// skipped, and the name and value are trimmed of surrounding blanks (a Windows line ending
+// included). The file is UTF-8, or UTF-16 with a byte order mark (otlpForwardHeadersText). It is how a package install takes the forward's headers from a
+// file a configuration manager writes without putting the values on a command line other accounts
+// can read, so the file is refused unless only its owner, the account running the install, can open
+// it (sysacl.ReadPrivateFile). Errors name the file and line, never a value.
+func readOTLPForwardHeadersFile(path string) (map[string]string, error) {
+	data, err := sysacl.ReadPrivateFile(path, maxOTLPForwardHeadersFile)
+	if err != nil {
+		return nil, fmt.Errorf("--otlp-forward-headers-file: %w", err)
+	}
+	headers := map[string]string{}
+	for i, line := range strings.Split(otlpForwardHeadersText(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, value, ok := strings.Cut(line, "=")
+		name = strings.TrimSpace(name)
+		if !ok || !validOTLPForwardHeaderName(name) {
+			return nil, fmt.Errorf("--otlp-forward-headers-file: %s line %d must be name=value", path, i+1)
+		}
+		setOTLPForwardHeader(headers, name, strings.TrimSpace(value))
+	}
+	return headers, nil
+}
+
+// otlpForwardHeadersText decodes a headers file by its byte order mark: UTF-16 (little or big
+// endian), which Windows PowerShell 5.1's Out-File and > write by default, or UTF-8 with or without
+// one. The Windows install script's check (Get-BeaconHeadersFileProblem) decodes it the same way.
+func otlpForwardHeadersText(data []byte) string {
+	var order binary.ByteOrder
+	switch {
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+		order = binary.LittleEndian
+	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		order = binary.BigEndian
+	default:
+		return strings.TrimPrefix(string(data), "\ufeff")
+	}
+	data = data[2:]
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = order.Uint16(data[2*i:])
+	}
+	return string(utf16.Decode(units))
+}
+
+// validOTLPForwardHeaderName is the rule for a header's name, from a flag or the headers file: not
+// empty, no blanks (a line such as "Authorization: Bearer a=b" is not split at its =), and no colon,
+// which the config refuses later (endpointconfig.ValidateDestinations) with an error that quotes the
+// name, and with it a colon-style header's token ("x-api-key:abc123==" splits into the name
+// "x-api-key:abc123"). The package scripts' checks apply the same rule.
+func validOTLPForwardHeaderName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, " \t:\r\n")
+}
+
+// setOTLPForwardHeader sets a header, replacing one already there whatever the case of its name:
+// HTTP headers and gRPC metadata ignore case, so two spellings of one name would both be sent and
+// the backend would see either value. The later one wins, so a --otlp-forward-header replaces the
+// headers file's entry and a later line or flag an earlier one.
+func setOTLPForwardHeader(headers map[string]string, name, value string) {
+	for existing := range headers {
+		if strings.EqualFold(existing, name) {
+			delete(headers, existing)
+		}
+	}
+	headers[name] = value
 }
 
 // otlpForwardHarnesses turns --otlp-forward-harness into canonical harness names; empty keeps the

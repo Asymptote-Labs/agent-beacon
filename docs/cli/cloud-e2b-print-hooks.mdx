@@ -1,0 +1,41 @@
+---
+title: "beacon cloud e2b print-hooks"
+description: "Print Claude hook settings for agents running in E2B"
+---
+
+## Command overview
+
+`beacon cloud e2b print-hooks` prints the Claude hook settings that
+[`beacon cloud e2b print-setup`](/cli/cloud-e2b-print-setup) installs.
+
+```bash title="Command syntax"
+beacon cloud e2b print-hooks --binary-path /opt/beacon/bin/beacon-hooks
+```
+
+This command is mostly useful for debugging or custom template builds. Each hook
+sets `BEACON_ORIGIN=cloud`, `BEACON_RUN_PROVIDER=e2b` and
+`BEACON_RUN_EPHEMERAL=true`, and takes the run id from `BEACON_RUN_ID` or
+`E2B_SANDBOX_ID`, the first one set.
+
+`--log-path` defaults to `/tmp/beacon/runtime.jsonl` and must name a file under `/tmp/beacon`, the only directory the cloud shuttle uploads from; any other path is rejected. E2B empties `/tmp` when it boots a built template, so install the binary elsewhere and make `/tmp/beacon` at boot, as the setup script does.
+
+## Examples
+
+Print hook settings for an E2B sandbox:
+
+```bash title="Print hook settings for an E2B sandbox"
+beacon cloud e2b print-hooks \
+  --binary-path /opt/beacon/bin/beacon-hooks \
+  --log-path /tmp/beacon/runtime.jsonl
+```
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud" icon="cloud" href="/cli/cloud">
+    Review cloud command group behavior.
+  </Card>
+  <Card title="beacon cloud e2b print-setup" icon="cloud" href="/cli/cloud-e2b-print-setup">
+    Print a script that installs Beacon while an E2B template builds.
+  </Card>
+</Columns>

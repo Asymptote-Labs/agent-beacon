@@ -17,9 +17,13 @@ BEACON_COLLECTOR="${BEACON_COLLECTOR:-/opt/beacon/bin/beacon-otelcol}" \
 BEACON_NO_START=1 \
   /opt/beacon/scripts/install-endpoint.sh
 
-"${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint user-config repair-installed \
-  --system \
-  --harness "${BEACON_ENDPOINT_HARNESSES:-claude,codex}" || {
+# Without BEACON_ENDPOINT_HARNESSES the endpoint's recorded user_hooks setting decides (auto when it
+# records none), so an upgrade never undoes what an administrator recorded.
+set -- endpoint user-config repair-installed --system
+if [ -n "${BEACON_ENDPOINT_HARNESSES:-}" ]; then
+  set -- "$@" --harness "$BEACON_ENDPOINT_HARNESSES"
+fi
+"${BEACON_BIN:-/opt/beacon/bin/beacon}" "$@" || {
   echo "Warning: could not refresh installed user endpoint configuration after package install" >&2
 }
 
@@ -145,10 +149,17 @@ if command -v launchctl >/dev/null 2>&1; then
   # is set up. Non-fatal: a rejected config keeps the old one.
   "${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint sentinel forwarder reconcile --system || \
     echo "Warning: Sentinel forwarder not reconciled (endpoint is installed and running)" >&2
+  # A custom Vector forwarder set up with `--vector-config` (or BEACON_VECTOR_CONFIG) is started or
+  # restarted onto this package's Vector without modifying its custom config. A no-op where none is
+  # set up. Non-fatal: a rejected config keeps the old one.
+  "${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint vector reconcile --system || \
+    echo "Warning: custom Vector forwarder not reconciled (endpoint is installed and running)" >&2
   # beacon-netd, where `beacon endpoint proxy enable` turned it on, gets this version's settings and
   # is restarted in place onto the binary this package installed. Its job stays loaded throughout,
   # so launchd keeps holding the port every account's proxy settings point at. It never changes
-  # trust or proxy settings, and is a no-op where beacon-netd is not enabled. Non-fatal.
+  # trust or proxy settings, and is a no-op where beacon-netd is not enabled. Where an MDM kit's
+  # script ran before this package (`beacon endpoint proxy mdm-kit`), it turns beacon-netd on from
+  # the staged kit; the MDM's profile, not Beacon, trusts the kit's CA and sets the proxy. Non-fatal.
   "${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint proxy reconcile --system || \
     echo "Warning: beacon-netd not reconciled (endpoint is installed and running)" >&2
 fi

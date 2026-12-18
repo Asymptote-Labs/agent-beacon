@@ -28,8 +28,8 @@ func ProcessUser() UserInfo {
 }
 
 // ProcessUserMap is ProcessUser as an event built as a map carries it -- the hook adapter's events
-// and the candidates it sends a policy provider -- so an action derived from the map is scoped by
-// the same account as the line the writer appends.
+// -- so an action derived from the map is scoped by the same account as the line the writer
+// appends.
 func ProcessUserMap() map[string]interface{} {
 	account := ProcessUser()
 	user := map[string]interface{}{"name": account.Name}

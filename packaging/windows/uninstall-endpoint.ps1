@@ -80,6 +80,7 @@ function Stop-BeaconServices {
     param([string]$InstallRoot)
     Stop-BeaconService -Name 'BeaconCollector' -Executable (Join-Path $InstallRoot 'bin\beacon-otelcol.exe')
     Stop-BeaconService -Name 'BeaconSentinelForwarder' -Executable (Join-Path $InstallRoot 'bin\vector.exe')
+    Stop-BeaconService -Name 'BeaconVectorForwarder' -Executable (Join-Path $InstallRoot 'bin\vector.exe')
     Stop-BeaconService -Name 'BeaconAsymptoteForwarder' -Executable (Join-Path $InstallRoot 'bin\vector.exe')
     Stop-BeaconService -Name 'BeaconNetd' -Executable (Join-Path $InstallRoot 'bin\beacon-netd.exe')
 }

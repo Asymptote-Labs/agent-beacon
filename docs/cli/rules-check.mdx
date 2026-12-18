@@ -1,0 +1,70 @@
+---
+title: "beacon rules check"
+description: "Check CEL policy expressions against the Beacon event schema"
+---
+
+## Command overview
+
+`beacon rules check` compiles CEL expressions the way the threat-rules engine compiles a rule's `match`, and reports for each one whether it compiles and what it reads. It is meant for tools that write expressions for an author to review, such as a policy editor, and reads and prints JSON only.
+
+```bash title="Command syntax"
+beacon rules check --json [--rules DIR] < request.json
+```
+
+The request on stdin lists the expressions:
+
+```json title="Request"
+{"expressions": [{"id": "r1", "expr": "e.event.action == \"file.read\" && e.file.path.endsWith(\".env\")"}]}
+```
+
+The output is one result per expression, in order:
+
+```json title="Output"
+[{"id": "r1", "ok": true, "error": null,
+  "fields": ["e.event.action", "e.file.path"], "actions": ["file.read"], "event_kinds": ["tool_call"],
+  "derived": false, "cost": {"min": 4, "max": 8}}]
+```
+
+| Field | Meaning |
+|-------|---------|
+| `ok` | The expression compiles against the event schema (bound as `e`) and evaluates to a bool |
+| `error` | Why it does not: `message`, and the 1-based `line` and `column` of the first error, or `null` when the error has no position (an expression that is not a bool) |
+| `fields` | The event fields it reads, including those read by the predicates it calls |
+| `actions` | The `event.action` values it can be true for, when it limits them; empty otherwise |
+| `event_kinds` | The policy event kinds (`prompt`, `tool_call`) of those actions; empty when the actions are not limited |
+| `derived` | It reads a field the engine derives, such as `e.command.parsed_commands` |
+| `cost` | The engine's static estimate of one evaluation's cost on an event of typical size (strings up to 1 KB, lists up to 16 entries), in the units of the engine's per-evaluation limit of 5,000,000; `null` when no estimate is available. A larger event can cost more |
+
+## Predicates and `--rules`
+
+Expressions may call the predicates built in with the baseline, such as `credential_file_read(e)`. The baseline carries only the definitions its own rules need, so many predicates of the full threat-rule pack (`agent_cli`, `file_changed`, ...) are not among them.
+
+With `--rules DIR`, expressions call the predicates of the pack under `DIR` instead of the baseline's: every `*.catalog.yaml` and `*.predicates.yaml` file anywhere under `DIR`, outside hidden folders. Its rule files are not loaded, so a rule that does not load does not matter. `DIR` can be a checkout's `rules/` folder or where the `threat-rules.tar.gz` release asset was extracted:
+
+```bash title="Check against the full rule pack"
+mkdir -p /opt/beacon-rules
+curl -fsSL https://github.com/asymptote-labs/agent-beacon/releases/latest/download/threat-rules.tar.gz | tar -xz -C /opt/beacon-rules
+beacon rules check --json --rules /opt/beacon-rules < request.json
+```
+
+`--rules` means the same for [`beacon rules check`](/cli/rules-check), [`beacon rules eval`](/cli/rules-eval) and [`beacon rules reference`](/cli/rules-reference), which lists the fields and the predicates an expression can call. A pack whose definitions do not load, or need a newer Beacon, fails the command.
+
+The command exits with an error only when the request or the pack's definitions cannot be read. An expression that does not compile is reported in its result.
+
+## Flags
+
+| Flag | Description |
+|------|-------------|
+| `--json` | Print JSON (required) |
+| `--rules DIR` | Use the definitions of the pack under this directory instead of the built-in ones |
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon rules eval" icon="play" href="/cli/rules-eval">
+    Evaluate expressions over a file of events.
+  </Card>
+  <Card title="beacon rules reference" icon="table-list" href="/cli/rules-reference">
+    List the fields and predicates expressions can use.
+  </Card>
+</Columns>

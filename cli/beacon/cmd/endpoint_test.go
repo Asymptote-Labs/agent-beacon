@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +11,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
@@ -163,6 +166,79 @@ func TestResolveEndpointTargetsAllIncludesOTLPAndHookVariants(t *testing.T) {
 	}
 	if got := strings.Join(selection.Hooks, ","); !strings.Contains(got, "openhands") || !strings.Contains(got, "muse") || !strings.Contains(got, "vscode") {
 		t.Fatalf("all hook targets = %q, want OpenHands, Muse, and VS Code", got)
+	}
+}
+
+func TestResolveEndpointTargetsAutoSkipsUnwritableCopilotProfile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX non-root read-only profile test")
+	}
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/bin/zsh")
+
+	roTarget := filepath.Join(t.TempDir(), "nix-store-zshrc")
+	if err := os.WriteFile(roTarget, []byte("export PATH=/usr/bin\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(roTarget, filepath.Join(home, ".zshrc")); err != nil {
+		t.Fatal(err)
+	}
+
+	selection, err := resolveEndpointTargets("auto", []harness.Harness{
+		{Name: "copilot_cli", DisplayName: "GitHub Copilot CLI", Detected: true},
+	})
+	if err != nil {
+		t.Fatalf("resolveEndpointTargets(auto): %v", err)
+	}
+	if len(selection.OTLP) != 0 {
+		t.Fatalf("OTLP = %v, want empty when ~/.zshrc is unwritable", selection.OTLP)
+	}
+	if got := strings.Join(selection.Hooks, ","); got != "copilot" {
+		t.Fatalf("Hooks = %q, want copilot hooks still selected", got)
+	}
+	if len(selection.Skipped) != 1 || !strings.Contains(selection.Skipped[0].Reason, "not writable") {
+		t.Fatalf("Skipped = %+v, want Copilot OTLP skipped as not writable", selection.Skipped)
+	}
+}
+
+func TestResolveTargetsDropsCopilotOTLPButKeepsHooksForUnsupportedShell(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/usr/bin/fish")
+
+	for _, flag := range []string{"copilot", "all"} {
+		selection, err := resolveEndpointTargets(flag, nil)
+		if err != nil {
+			t.Fatalf("resolveEndpointTargets(%q): %v", flag, err)
+		}
+		for _, otlp := range selection.OTLP {
+			if otlp == "copilot" {
+				t.Fatalf("resolveEndpointTargets(%q) OTLP still contains copilot under fish: %v", flag, selection.OTLP)
+			}
+		}
+		foundHook := false
+		for _, hook := range selection.Hooks {
+			if hook == "copilot" {
+				foundHook = true
+			}
+		}
+		if !foundHook {
+			t.Fatalf("resolveEndpointTargets(%q) Hooks = %v, want copilot hooks kept", flag, selection.Hooks)
+		}
+		if len(selection.Skipped) == 0 {
+			t.Fatalf("resolveEndpointTargets(%q) Skipped = empty, want Copilot OTLP skip note", flag)
+		}
+	}
+
+	// applyNativeRuntimeConfig evaluates the target user's own SHELL/profile inside the per-user
+	// run and skips Copilot OTLP cleanly without returning an error under fish.
+	nativeRes, err := applyNativeRuntimeConfig([]string{"copilot"}, nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318})
+	if err != nil {
+		t.Fatalf("applyNativeRuntimeConfig(copilot) under fish returned error: %v", err)
+	}
+	if len(nativeRes.Targets) != 0 || len(nativeRes.Paths) != 0 {
+		t.Fatalf("applyNativeRuntimeConfig(copilot) under fish = %+v, want skipped (empty)", nativeRes)
 	}
 }
 
@@ -562,6 +638,130 @@ func TestOTLPForwardOptions(t *testing.T) {
 	got, err = otlpForwardOptions()
 	if err != nil || got == nil || got.Enabled || got.Endpoint != "" {
 		t.Fatalf("--no-otlp-forward = %#v, %v; want an empty forward that removes it", got, err)
+	}
+}
+
+// A package install takes the forward's headers from a file, so a value may hold commas (the
+// VictoriaLogs stream fields header does) and none reaches a command line; the file is refused
+// unless only its owner can open it, and an error never quotes a value.
+func TestOTLPForwardHeadersFile(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+
+	path := filepath.Join(t.TempDir(), "otlp-forward-headers")
+	content := "\ufeff# Managed by Salt\r\n" +
+		"x-tenant=devtools\r\n" +
+		"\r\n" +
+		"  VL-Stream-Fields = service.name,host.name  \r\n" +
+		"authorization=Bearer a=b\n" +
+		"x-overridden=from-file"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardHeadersFile = path
+	if _, err := otlpForwardOptions(); err == nil || !strings.Contains(err.Error(), "--otlp-forward-endpoint is required") {
+		t.Fatalf("a headers file without an endpoint = %v, want the endpoint required", err)
+	}
+
+	endpointOpts.otlpForwardEndpoint = "https://otel.backend.example"
+	endpointOpts.otlpForwardHeaders = []string{"x-overridden=from-flag"}
+	got, err := otlpForwardOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"x-tenant":         "devtools",
+		"VL-Stream-Fields": "service.name,host.name",
+		"authorization":    "Bearer a=b",
+		"x-overridden":     "from-flag",
+	}
+	if !reflect.DeepEqual(got.Headers, want) {
+		t.Fatalf("headers = %#v, want %#v", got.Headers, want)
+	}
+
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := otlpForwardOptions(); err == nil || !strings.Contains(err.Error(), "open to other accounts") {
+		t.Fatalf("a world-readable headers file = %v, want it refused", err)
+	}
+
+	if err := os.WriteFile(path, []byte("x-tenant=devtools\nsecret-value-without-a-name\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = otlpForwardOptions()
+	if err == nil || !strings.Contains(err.Error(), "line 2 must be name=value") {
+		t.Fatalf("a line without = = %v, want it refused by line number", err)
+	}
+	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "devtools") {
+		t.Fatalf("the error quotes the file: %v", err)
+	}
+}
+
+// HTTP headers and gRPC metadata ignore case, so two spellings of one name would both be sent and
+// the backend would see either: the later one replaces the earlier, file or flag.
+func TestOTLPForwardHeadersMergeWithoutRegardToCase(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+
+	path := filepath.Join(t.TempDir(), "otlp-forward-headers")
+	if err := os.WriteFile(path, []byte("Authorization=Bearer old\nX-Tenant=a\nx-tenant=b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
+	endpointOpts.otlpForwardHeadersFile = path
+	endpointOpts.otlpForwardHeaders = []string{"authorization=Bearer new", "X-Org=1", "x-org=2"}
+	got, err := otlpForwardOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"authorization": "Bearer new", "x-tenant": "b", "x-org": "2"}
+	if !reflect.DeepEqual(got.Headers, want) {
+		t.Fatalf("headers = %#v, want %#v", got.Headers, want)
+	}
+}
+
+// A header written as "Authorization: Bearer <token>" has no =; the error reaches package logs, so
+// it must not quote the header.
+func TestOTLPForwardHeaderErrorDoesNotQuoteTheHeader(t *testing.T) {
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
+	endpointOpts.otlpForwardHeaders = []string{"x-org=1", "Authorization: Bearer s3cret-token"}
+	_, err := otlpForwardOptions()
+	if err == nil || !strings.Contains(err.Error(), "number 2 must be name=value") {
+		t.Fatalf("err = %v, want the header refused by its position", err)
+	}
+	if strings.Contains(err.Error(), "s3cret-token") {
+		t.Fatalf("the error quotes the header: %v", err)
+	}
+}
+
+// Install and repair build the forward once and hand that value on: the headers file is not read
+// again, so a file changed or removed mid-run cannot turn into nil, which keeps the old forward.
+func TestEndpointInstallOptionsUseTheForwardBuiltOnce(t *testing.T) {
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
+	endpointOpts.otlpForwardHeadersFile = filepath.Join(t.TempDir(), "gone")
+	built := &endpointconfig.OTLPForward{Endpoint: "otel.example.com:4317", Headers: map[string]string{"x-org": "1"}}
+	opts := endpointInstallOptions(endpointTargetSelection{}, service.KindAuto, built, nil)
+	if opts.OTLPForward != built {
+		t.Fatalf("OTLPForward = %#v, want the forward built up front", opts.OTLPForward)
+	}
+	var out bytes.Buffer
+	warnMissingOTLPForwardHeaders(&out, built)
+	if out.Len() != 0 {
+		t.Fatalf("a forward given on this run warned about missing headers: %s", out.String())
 	}
 }
 
@@ -2201,7 +2401,9 @@ func TestRepairInstalledEndpointUserConfigConfiguresEveryLoggedInUser(t *testing
 	endpointOpts.userMode = true
 	endpointOpts.systemMode = true
 	endpointOpts.logPath = logPath
-	endpointOpts.userConfigHarnesses = ""
+	// A named list, which root sets up itself; auto, which each person's own run detects, is
+	// TestRepairInstalledEndpointUserConfigAutoRunsAsEachPerson.
+	endpointOpts.userConfigHarnesses = "claude,codex,cursor"
 	endpointOpts.hookLevel = "user"
 	loadConfigForUserRepair = func(userMode bool, logPath string) endpointconfig.Config {
 		return endpointconfig.Default(userMode, logPath)
@@ -2292,5 +2494,61 @@ func TestRepairInstalledEndpointUserConfigReportsNobodyToConfigure(t *testing.T)
 	if !strings.Contains(out.String(), "No logged-in user to configure") ||
 		!strings.Contains(out.String(), diagnostics.ElevatedCommand("beacon endpoint user-config repair-installed --system")) {
 		t.Fatalf("report = %q, want the skip explained with the command to run", out.String())
+	}
+}
+
+// A header name with a colon passes "name=value" but the config refuses it, quoting the name, so a
+// colon-style header whose token holds = ("x-api-key:abc123==") is refused here, by position.
+func TestOTLPForwardHeaderNameWithAColonIsRefused(t *testing.T) {
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+	endpointOpts.otlpForwardProtocol = endpointconfig.OTLPForwardProtocolGRPC
+	endpointOpts.otlpForwardEndpoint = "otel.example.com:4317"
+	endpointOpts.otlpForwardHeaders = []string{"x-api-key:abc123=="}
+	_, err := otlpForwardOptions()
+	if err == nil || !strings.Contains(err.Error(), "number 1 must be name=value") || strings.Contains(err.Error(), "abc123") {
+		t.Fatalf("err = %v, want the header refused by its position without its token", err)
+	}
+
+	testenv.RequirePOSIXFileModes(t)
+	endpointOpts.otlpForwardHeaders = nil
+	endpointOpts.otlpForwardHeadersFile = filepath.Join(t.TempDir(), "headers")
+	if err := os.WriteFile(endpointOpts.otlpForwardHeadersFile, []byte("x-org=1\nx-api-key:abc123==\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = otlpForwardOptions()
+	if err == nil || !strings.Contains(err.Error(), "line 2 must be name=value") || strings.Contains(err.Error(), "abc123") {
+		t.Fatalf("err = %v, want line 2 refused without its token", err)
+	}
+}
+
+// Windows PowerShell 5.1 writes UTF-16 with a byte order mark by default (Out-File, >), and the
+// Windows install script's check decodes it, so the CLI takes it too.
+func TestOTLPForwardHeadersFileInUTF16(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	encode := func(text string, order binary.AppendByteOrder, bom []byte) []byte {
+		out := append([]byte{}, bom...)
+		for _, unit := range utf16.Encode([]rune(text)) {
+			out = order.AppendUint16(out, unit)
+		}
+		return out
+	}
+	text := "x-org=1\r\nAuthorization=Bearer é=\r\n"
+	for name, data := range map[string][]byte{
+		"little endian": encode(text, binary.LittleEndian, []byte{0xff, 0xfe}),
+		"big endian":    encode(text, binary.BigEndian, []byte{0xfe, 0xff}),
+	} {
+		path := filepath.Join(t.TempDir(), "headers")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readOTLPForwardHeadersFile(path)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := map[string]string{"x-org": "1", "Authorization": "Bearer é="}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: headers = %#v, want %#v", name, got, want)
+		}
 	}
 }

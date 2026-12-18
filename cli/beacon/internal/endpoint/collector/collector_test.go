@@ -517,13 +517,21 @@ func execLookPath(file string) (string, error) {
 }
 
 func TestConfigYAMLForwardsFilteredRedactedOTLPWhenConfigured(t *testing.T) {
+	// A collector that lists otlp_grpc and otlp_http (v0.165 on) gets those names; any other the
+	// legacy ones, which it takes too.
+	current := capabilities{OTLPGRPCExporter: true, OTLPHTTPExporter: true}
 	for _, tc := range []struct {
-		protocol, endpoint, exporter string
+		name               string
+		caps               capabilities
+		protocol, endpoint string
+		exporter           string
 	}{
-		{endpointconfig.OTLPForwardProtocolGRPC, "otel.backend.example:4317", "otlp/forward"},
-		{endpointconfig.OTLPForwardProtocolHTTP, "https://otel.backend.example", "otlphttp/forward"},
+		{"legacy grpc", capabilities{}, endpointconfig.OTLPForwardProtocolGRPC, "otel.backend.example:4317", "otlp/forward"},
+		{"legacy http", capabilities{}, endpointconfig.OTLPForwardProtocolHTTP, "https://otel.backend.example", "otlphttp/forward"},
+		{"current grpc", current, endpointconfig.OTLPForwardProtocolGRPC, "otel.backend.example:4317", "otlp_grpc/forward"},
+		{"current http", current, endpointconfig.OTLPForwardProtocolHTTP, "https://otel.backend.example", "otlp_http/forward"},
 	} {
-		t.Run(tc.protocol, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t)
 			cfg.Destinations = &endpointconfig.Destinations{OTLPForward: &endpointconfig.OTLPForward{
 				Endpoint: tc.endpoint,
@@ -533,7 +541,7 @@ func TestConfigYAMLForwardsFilteredRedactedOTLPWhenConfigured(t *testing.T) {
 			}}
 			endpointconfig.NormalizeDestinations(&cfg)
 
-			yaml := ConfigYAML(cfg)
+			yaml := renderConfig(cfg, tc.caps)
 
 			for _, want := range []string{
 				"  " + tc.exporter + ":\n    endpoint: \"" + tc.endpoint + "\"\n    headers:\n      \"authorization\": \"Bearer secret\"\n      \"x-b\": \"2\"\n",

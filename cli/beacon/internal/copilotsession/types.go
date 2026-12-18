@@ -42,6 +42,7 @@ type Record struct {
 	Line     int
 	ID       string                 `json:"id"`
 	ParentID string                 `json:"parentId,omitempty"`
+	AgentID  string                 `json:"agentId,omitempty"`
 	Time     interface{}            `json:"timestamp,omitempty"`
 	Type     string                 `json:"type"`
 	Data     map[string]interface{} `json:"data,omitempty"`

@@ -12,7 +12,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
@@ -60,14 +59,6 @@ import (
 // Stop hook. Beacon does not impose that on every session for one field.
 
 const auggiePlatform = "auggie"
-
-// auggieBlockExitCode is how an Auggie hook refuses the tool call that triggered it.
-//
-// Auggie's PreToolUse runner reads exit code 2 as a deny, with stderr as the reason, whatever
-// stdout says. A JSON deny would have to be printed, and Auggie hands a hook's plain stdout to
-// the session (as context on SessionStart, as a message to the user elsewhere), so Beacon prints
-// nothing on this runtime and refuses by exit code.
-const auggieBlockExitCode = 2
 
 // auggieCall is what the current payload's envelope says about its tool call, kept for the shared
 // readers that are handed only the tool's name and arguments. readStdinJSON sets it for every
@@ -344,13 +335,4 @@ func auggieStop(event *asymptoteobserve.Event, input map[string]interface{}) {
 	if cause := strings.TrimSpace(getFirstStr(input, "agent_stop_cause")); cause != "" {
 		event.Turn = &asymptoteobserve.TurnInfo{Status: cause}
 	}
-}
-
-// auggiePolicyDenial is the policy seam's denial on Auggie: exit code 2 with the reason on stderr.
-// Only the pre-tool phase can reach it, because Auggie has no permission-request hook.
-func auggiePolicyDenial(reason string, phase policycontract.Phase) *policyDenial {
-	if phase != policycontract.PhasePreTool {
-		return nil
-	}
-	return &policyDenial{exitCode: auggieBlockExitCode, stderr: reason}
 }

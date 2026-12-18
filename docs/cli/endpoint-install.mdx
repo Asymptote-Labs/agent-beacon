@@ -56,15 +56,23 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | `--otlp-forward-protocol <protocol>` | `grpc` (default) or `http/protobuf` |
 | `--otlp-forward-harness <list>` | Runtimes whose OTLP the forward carries, comma-separated. Default `claude,codex`; any other source, such as the browser extension, stays local |
 | `--otlp-forward-header <name=value>` | Header sent with every forwarded export, usually the backend's API key; repeatable. Values are stored in a root-only `otlp-forward-headers.json` beside `config.json`, which keeps only the names; status and doctor show names only |
+| `--otlp-forward-headers-file <path>` | A file of headers sent with every forwarded export, one `name=value` per line (split at the first `=`, so a value may hold commas; a name has no blanks or `:`; blank lines and `#` comments skipped; UTF-8, or UTF-16 with a byte order mark, as Windows PowerShell's `Out-File` writes). Refused unless the account running the command owns it and no other account can open it (`chmod 600`; on Windows only SYSTEM, Administrators and its owner). A `--otlp-forward-header` for the same name, in any case, wins. Package installs set it from `BEACON_OTLP_FORWARD_HEADERS_FILE`; see [OTLP forward](/platforms/linux#otlp-forward) |
 | `--otlp-forward-insecure` | Send the forward without TLS (plaintext gRPC) |
 | `--otlp-forward-insecure-skip-verify` | Skip TLS certificate verification for the forward |
 | `--otlp-forward-ca-file <path>` | Optional CA certificate path for the forward's TLS verification |
 | `--no-otlp-forward` | Remove a configured OTLP forward |
+| `--vector-config <path>` | Path to a custom Vector configuration file (`.toml`, `.yaml`, `.yml`, or `.json`) to validate with Vector and run as a Beacon-managed forwarder service (`beacon-vector-forwarder.service` on Linux, `com.beacon.endpoint.vector-forwarder` on macOS, `BeaconVectorForwarder` on Windows). Refused unless the account running the command owns it and no other account can write it (`chmod 600` or `644`; on Windows only SYSTEM, Administrators, and its owner may write). Copied into a private forwarder directory and preserved verbatim across repairs and package upgrades. Package installs set it from `BEACON_VECTOR_CONFIG`; see [Custom Vector forwarder](/platforms/linux#custom-vector-forwarder) |
+| `--vector-bin <path>` | Vector binary to run with `--vector-config` (defaults to `BEACON_VECTOR_BIN`, the packaged Vector, Homebrew, then `PATH`) |
+| `--no-vector-forwarder` | Stop and remove a configured custom Vector forwarder |
 | `--session-sync` | Turn on the [scheduled session sync](#scheduled-session-sync): every 15 minutes, read new records from the agent runtimes' local session stores into the runtime log. Kept by repair and package upgrades |
 | `--no-session-sync` | Turn the scheduled session sync off and remove its job |
 | `--log-access <mode>` | System log access: `shared` (the default) or `restricted`. See [Restricted log access](#restricted-log-access). Omitted, an install keeps the mode the endpoint already has. A first install from a package is restricted ([Package installs](/security/restricted-log-access#package-installs)). System installs only |
 | `--log-readers <accounts>` | Accounts to add to the `beacon-log` group of a restricted log, comma-separated (`DOMAIN\name` on Windows). Accounts are only added, never removed; one that cannot be added is reported without failing the install. Package installs set it from `BEACON_LOG_READERS`. System installs only |
 | `--dashboard <mode>` | `enabled` (the default) or `disabled`: whether any account on this machine may run the [local dashboard](/cli/dashboard). See [Local dashboard](#local-dashboard). Omitted, an install keeps the recorded setting. System installs only |
+| `--user-hooks <selection>` | Which agent runtimes a system install sets up in each signed-in person's own config, in the step a package install runs as each of them: `auto` (the default) sets up the runtimes found in that person's home and on their `PATH`; `off` sets up nobody, and takes out Codex's managed hooks, which record every account's Codex sessions; `all` every runtime Beacon supports; or a comma-separated list. Detection runs as the person, never as root; a person with a Codex home counts as having Codex even when it is not on their `PATH`. A privileged install with `--harness auto` run from root's or SYSTEM's own home writes no per-user hooks there (Codex's managed hooks are still written unless the setting is `off`); run from a person's own profile, such as an elevated Windows shell, it sets up that person's detected runtimes. Omitted, an install keeps the recorded setting (`user_hooks` in `config.json`). Package installs set it from `BEACON_ENDPOINT_HARNESSES`, and leave the recorded setting alone when that is unset. The scheduled inventory job keeps the same runtimes set up afterwards; see [Keeping runtimes set up for each person](#keeping-runtimes-set-up-for-each-person). In user mode it names what that job keeps set up for you, and defaults to the install's `--harness` |
+| `--codex-hooks <mode>` | `managed` (the default) or `user`: where a system install writes Beacon's Codex CLI hooks, in Codex's system hooks file, which Codex runs for every account without asking each person to review them, or in each person's `~/.codex/hooks.json`. See [Codex CLI: managed hooks](/runtimes/codex-cli#managed-hooks). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_CODEX_HOOKS`. System installs only |
+| `--cli-access <mode>` | `shared` (the default) or `restricted`: whether every account may run a system install's `beacon` CLI, or administrators only, with the setup the install runs as each person done by a helper that runs nothing else. See [Restricted CLI access](#restricted-cli-access). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_CLI_ACCESS`. System installs only |
+| `--runtime-telemetry <mode>` | `user` (the default) or `managed`: whether a system install also pins Claude Code's and Codex's telemetry to its collector in each runtime's administrator settings, which a person's own settings do not override. See [Pinned runtime telemetry](#pinned-runtime-telemetry). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_RUNTIME_TELEMETRY`. System installs only |
 | `--no-backfill` | Skip the [session backfill](#session-backfill). `BEACON_BACKFILL=0` does the same |
 | `--connect` | After a successful install, attempt to connect this endpoint to Beacon Cloud ingest. User mode uses the signed-in CLI account; system mode opens browser approval. A connection failure does not roll back or fail the completed local install; verify with `beacon endpoint status --json` and retry with [`beacon endpoint connect`](/cli/endpoint-connect) |
 | `--metadata-hash <mode>` | With `--connect` or the wizard's Beacon Cloud choice: what Metadata-only forwarding writes for content hashes, byte counts and event ids, `plain` (default; SHA-256, exact sizes), `keyed` (HMACs under a key that stays on this machine, sizes rounded up to a power of two) or `omit` (no hashes or sizes, keyed ids). Ignored, with a note, when the install does not connect. See [Metadata hashes](/cli/endpoint-connect#metadata-hashes) |
@@ -137,6 +145,18 @@ The first runs catch up. When the backfill stopped at its size limit, the rest o
 ### Settings and status
 
 The setting is `session_sync.enabled` in `config.json`. Repair and package upgrades keep it, and `beacon endpoint sessions disable` or `--no-session-sync` turns it off and removes the job. A scheduled run also checks the setting, so a job left behind after the config was set to off reads nothing. `beacon endpoint status` shows `Session sync: every 15m0s; job loaded=true`, and `beacon endpoint sessions sync` runs the same sweep by hand. A host without launchd, systemd or Windows Task Scheduler (a supervised collector in a container or under WSL) cannot run the job; run `beacon endpoint sessions sync` from your own scheduler there.
+
+## Keeping runtimes set up for each person
+
+A system install sets up the agent runtimes of the people signed in when it runs, as chosen by `--user-hooks` (`BEACON_ENDPOINT_HARNESSES` for a package). To cover everyone else, the scheduled inventory job runs the same per-user step again every 6 hours and when the job loads (at install, at boot and after a package upgrade), on macOS, Linux and Windows:
+
+- **Who:** every signed-in person on a system endpoint, each in a child process running as that person, so root never reads or writes their files itself and a home that hangs is stopped after a minute. On a user-mode endpoint, the person who installed it.
+- **What:** with `auto`, the runtimes found in that person's home and on their `PATH` at that moment, so someone who signs in after the install, or installs Cursor next week, is set up within 6 hours without anyone running a command. With a list, the runtimes it names.
+- **Only what is missing:** a runtime whose Beacon hooks and telemetry settings are in place is left alone, so a machine whose people are set up has nothing rewritten. Beacon hooks a person removed are put back on the next run.
+- **Turning it off:** `--user-hooks off` (`BEACON_ENDPOINT_HARNESSES=off`) stops it, and the install's own per-user step too. A user-mode endpoint keeps the `--harness` choice it was installed with; one installed before this setting existed is refreshed only after its next `beacon endpoint install` or `repair` records that choice.
+- **Status:** `beacon endpoint status` prints `People's runtimes refreshed:` with the time of the last run and, for each person, what it set up or that they were up to date (`user_runtimes_refresh` in `--json`). `beacon endpoint doctor` reports a runtime the last run could not set up, with the command that sets it up now. Reading a system endpoint's record needs `sudo`.
+
+On Windows the step runs as SYSTEM in the signed-in person's profile, as the package's own per-user step does there. Every file it reads or writes in the profile is confined to that profile, so a link the person planted cannot lead it to a file outside it. It looks for runtimes on that person's own `PATH` (from their registry environment, plus the folders npm, scoop, winget, uv, bun and cargo install commands into) but never runs a program it finds there, so their versions are reported as unknown.
 
 ## Interactive onboarding wizard
 
@@ -219,6 +239,18 @@ Install with system paths for a root-managed package or MDM deployment:
 ```bash title="Install with system paths for a root-managed package or MDM deployment"
 sudo beacon endpoint install --system --harness claude,codex
 ```
+
+A system install's collector, forwarders and scheduled jobs run as root, so on macOS and Linux it
+refuses to register a program that an account other than root could replace: one not owned by
+root, or in a directory another account owns or can write (a world-writable sticky directory such
+as `/tmp` counts only for entries root already owns there). A Homebrew `beacon` under
+`/opt/homebrew` (or a Linuxbrew one) is the usual case. Run the `beacon` the Beacon package
+installed, `sudo /opt/beacon/bin/beacon endpoint install --system`. When the package's `beacon`
+is installed, the scheduled jobs run it instead of the one you ran; without it, a repair from such
+a `beacon` is refused before it removes anything. The collector and Vector are checked before
+anything is stopped or rewritten, so a refused install, repair or connect leaves the running
+endpoint as it was. Run as root, discovery also skips the `--version` probe of an agent CLI that
+another account could replace and reports its version as `unknown`.
 
 Install and forward to CrowdStrike Falcon LogScale HEC:
 
@@ -323,6 +355,109 @@ What this does and does not change:
 - The collector's OTLP ports on `127.0.0.1` still accept telemetry from any local process, as they do in the shared mode. Agents that export over OTLP, such as Claude Code and Codex, and the browser extension use them. Events that arrive that way are recorded under the account that owns the sending connection, as the operating system reports it, in either mode and on Linux, macOS and Windows (with no `user` when the sender disconnected before the collector could look). That names the sender; it does not stop an account sending whatever it likes under its own name.
 
 While the endpoint is restricted, commands that read the system log as the person running them (`beacon endpoint dashboard`, `beacon scan`, `beacon traces`, and the session lookups in `beacon share`, `beacon handoff` and `beacon git` commit linking) see it only when run as root or by a `beacon-log` member. [`beacon endpoint doctor`](/cli/endpoint-doctor#runtime_log_access) connects to the socket and reports a collector that is not answering on it, including one that was killed and left its socket behind, and any events waiting in the caller's spool. On Windows the mode works the same way with Windows mechanisms: hooks send to the named pipe `\\.\pipe\beacon-agent-ingest`, the log directory's ACL gives SYSTEM and Administrators full control, the `beacon-log` local group read and nobody else anything, events record the sender's SID and account name, and the commands run from an elevated shell (see [On Windows](/security/restricted-log-access#on-windows)). For how the mode fits with log shippers such as Microsoft Sentinel, and what it does and does not protect, see [Restricted log access](/security/restricted-log-access).
+
+## Pinned runtime telemetry
+
+Beacon points Claude Code and Codex at the collector in each person's own settings
+(`~/.claude/settings.json`, `~/.codex/config.toml`). Those files belong to the person, so they can
+send their agent's telemetry to a collector of their own. An administrator who wants that telemetry
+kept on the collector can opt in with `--runtime-telemetry managed` (`BEACON_RUNTIME_TELEMETRY=managed`
+for the packages) on a macOS or Linux system install. The install then also writes the same settings
+where each runtime reads its administrator's settings, which a person's own settings, shell and
+command line do not override:
+
+| Runtime | What Beacon writes | Honored by |
+|---|---|---|
+| Claude Code | `managed-settings.d/beacon-telemetry.json` in `/Library/Application Support/ClaudeCode` (macOS) or `/etc/claude-code` (Linux) | Claude Code 2.1.223 or later |
+| Codex | An `[otel]` table, marked as Beacon's, in `/etc/codex/requirements.toml` | Codex 0.166 or later |
+
+The Claude Code drop-in sets the endpoint, protocol and exporters, and clears every per-signal
+endpoint, protocol and header variable, so no signal can go to another collector. The Codex table
+sets the exporter and trace exporter; Codex then ignores a person's own `[otel]` exporters and
+`codex -c` overrides. Older versions of either start normally and keep using each person's own
+settings, which Beacon still writes.
+
+Only the runtimes the endpoint sets up for people are pinned: both with
+[`--user-hooks`](#flags) `auto` or `all`, those a list names, and neither with `off`. A runtime the
+administrator left out of the per-person setup is not monitored through its administrator settings
+either.
+
+**An administrator's own settings win.** Beacon writes nothing for a runtime, removes what it wrote
+before, and warns when:
+
+- Claude Code's `managed-settings.json` or another drop-in sets one of these variables to something
+  else, or sets `otelHeadersHelper`;
+- a `com.anthropic.claudecode` configuration profile sets any of Claude Code's telemetry exporter
+  variables (`OTEL_EXPORTER_OTLP_*`, `OTEL_LOG_*`, `OTEL_LOGS_EXPORTER`, the beta tracing variables)
+  that Beacon would not set the same way, or `otelHeadersHelper`. Claude Code takes all of those from
+  the highest administrator source that sets any of them, so one of them in a profile replaces every
+  one Beacon writes;
+- `requirements.toml` (or `requirements_toml_base64` in a `com.openai.codex` profile) has `otel`
+  requirements Beacon did not write, `[otel.*]` subtables added beside Beacon's table included.
+  Beacon removes only its own table and leaves theirs.
+
+To send this telemetry to another backend as well, use [`--otlp-forward-endpoint`](#flags) rather
+than a second exporter. Beacon cannot see Claude Code's server-managed settings or the collector set
+in its Enterprise Admin Console, or Codex's cloud-managed requirements; all of these rank above the
+files Beacon writes, and decide where they set telemetry.
+
+Repair and package upgrades rewrite both files for the collector's current port and keep the
+setting. Every system uninstall removes Beacon's drop-in and table, and deletes `requirements.toml`
+when nothing else is left in it; a repair keeps them. `--runtime-telemetry user`
+(`BEACON_RUNTIME_TELEMETRY=user` for packages) takes them out and leaves telemetry to each person's
+settings again.
+
+While the telemetry is pinned, Claude Code and Codex send to the system collector for every account,
+including people who run their own [user-mode endpoint](#running-user-and-system-mode-together).
+That endpoint still records their hooks, but none of those runtimes' OTLP: its install warns, its
+`beacon endpoint status` says so, and `beacon endpoint doctor` warns
+(`managed_telemetry_pinned_by_system`).
+
+On a system endpoint, `beacon endpoint status` prints `Runtime telemetry pinned in administrator
+settings: Claude Code current, Codex current` (`managed_telemetry` in `--json`), and
+[`beacon endpoint doctor`](/cli/endpoint-doctor) warns (`managed_runtime_telemetry`) when a file is
+missing, written for another port, or replaced by an administrator's own settings. On Windows the
+setting is recorded and has no effect yet.
+
+## Restricted CLI access
+
+The packages install `/opt/beacon/bin/beacon` so every account can run it. An administrator who
+wants the CLI kept for administrators can opt in with `--cli-access restricted`
+(`BEACON_CLI_ACCESS=restricted` for the packages) on a macOS or Linux system install:
+
+- `/opt/beacon/bin/beacon` becomes root's alone (mode `0700`); administrators run it with `sudo`.
+- A system install still sets up each person's runtimes as that person, so the files in their home
+  stay theirs. Those steps run a copy of the CLI, `helper/beacon-user` in the system directory
+  (`/etc/beacon/endpoint` on Linux, `/Library/Application Support/Beacon/Endpoint` on macOS). It is
+  root's, every account can run it and none can read it, and it runs only those steps
+  (`endpoint user-config apply-auto` and `apply-native`, `endpoint hooks install` and `uninstall`,
+  `endpoint inventory resolve-packages`), refusing every other command, under any name a link gives
+  it. Every install, repair and package upgrade rewrites it from the CLI, so it takes as much disk as
+  the CLI does.
+- A package upgrade unpacks the new CLI runnable by every account, and its postinstall restricts it
+  again; until then the steps run as each person use the CLI itself.
+- People can no longer run `beacon` themselves: `beacon endpoint status`, `beacon share`,
+  `beacon handoff`, the [local dashboard](#local-dashboard), the `beacon git` hooks, the Claude Code
+  statusline, the local MCP server, and the Beacon Agent Skills that run `beacon` stop working for
+  them. Agent hooks keep recording, since they run `beacon-hooks`, not the CLI.
+
+<Warning>
+This is a policy control, not a security boundary. The CLI is a public release, so a person who
+gets another copy of it can run that. What keeps people from sending their agents' telemetry
+elsewhere is [pinned runtime telemetry](#pinned-runtime-telemetry).
+</Warning>
+
+`--cli-access shared`, the default, makes the CLI runnable by every account again and removes the
+helper; so does every system uninstall, while a repair keeps the setting. Beacon changes the CLI's
+mode only when it restricted it: a `chmod 700` from configuration management is left alone, but the
+setup run as each person cannot run `beacon` then, so install warns and doctor reports
+`cli_not_runnable_by_people`. Use `--cli-access restricted` instead of a `chmod`.
+
+On a system endpoint with the CLI restricted, `beacon endpoint status` prints
+`CLI access: restricted (...)` (`cli_access` in `--json`), and
+[`beacon endpoint doctor`](/cli/endpoint-doctor) warns (`cli_access`) when the CLI is runnable by
+every account again or the helper is missing or not a copy of the CLI. On Windows the setting is
+recorded and has no effect yet.
 
 ## Local dashboard
 

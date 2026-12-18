@@ -1,0 +1,127 @@
+# `beacon-otelcol components` from the v1.4.6 linux/arm64 package (collector v0.165.0).
+buildinfo:
+    command: beacon-otelcol
+    description: Beacon Endpoint Agent OpenTelemetry Collector
+    version: ""
+receivers:
+    - name: beacon_otlp_http
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+    - name: otlp
+      module: go.opentelemetry.io/collector/receiver/otlpreceiver v0.165.0
+      stability:
+        logs: Stable
+        metrics: Stable
+        traces: Stable
+processors:
+    - name: batch
+      module: go.opentelemetry.io/collector/processor/batchprocessor v0.165.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+    - name: beacon_forward_filter
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+    - name: beacon_peer
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+    - name: beacon_privacy
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+    - name: claude_api_body
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        logs: Beta
+        metrics: Undefined
+        traces: Undefined
+    - name: memory_limiter
+      module: go.opentelemetry.io/collector/processor/memorylimiterprocessor v0.165.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+exporters:
+    - name: beaconjson
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+    - name: falcon_hec
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+    - name: otlp_grpc
+      module: go.opentelemetry.io/collector/exporter/otlpexporter v0.165.0
+      stability:
+        logs: Stable
+        metrics: Stable
+        traces: Stable
+    - name: otlp_http
+      module: go.opentelemetry.io/collector/exporter/otlphttpexporter v0.165.0
+      stability:
+        logs: Stable
+        metrics: Stable
+        traces: Stable
+    - name: splunk_hec
+      module: github.com/open-telemetry/opentelemetry-collector-contrib/exporter/splunkhecexporter v0.165.0
+      stability:
+        logs: Beta
+        metrics: Beta
+        traces: Beta
+connectors: []
+extensions:
+    - name: beacon_command_output_plan
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        extension: Beta
+    - name: beacon_excerpt_plan
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        extension: Beta
+    - name: beacon_ingest
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        extension: Beta
+    - name: beacon_peer_lookup
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        extension: Beta
+    - name: beacon_privacy_string_limit
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        extension: Beta
+    - name: health_check
+      module: github.com/open-telemetry/opentelemetry-collector-contrib/extension/healthcheckextension v0.165.0
+      stability:
+        extension: Alpha
+    - name: loopback_host
+      module: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+      stability:
+        extension: Beta
+providers:
+    - scheme: env
+      module: go.opentelemetry.io/collector/confmap/provider/envprovider v1.71.0
+    - scheme: file
+      module: go.opentelemetry.io/collector/confmap/provider/fileprovider v1.71.0
+    - scheme: http
+      module: go.opentelemetry.io/collector/confmap/provider/httpprovider v1.71.0
+    - scheme: https
+      module: go.opentelemetry.io/collector/confmap/provider/httpsprovider v1.71.0
+    - scheme: yaml
+      module: go.opentelemetry.io/collector/confmap/provider/yamlprovider v1.71.0

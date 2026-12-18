@@ -103,38 +103,19 @@ func TestObservingPreToolDoesNotApproveOnDefaultRuntimes(t *testing.T) {
 	}
 }
 
-// The policy seam keeps each runtime's native deny shape: taking allow out of the observing answer
-// must not take the deny out of the enforcing one.
-func TestPreToolPolicyDenyAntigravityAndGrok(t *testing.T) {
-	for _, platform := range []string{"antigravity", "grok"} {
-		t.Run(platform, func(t *testing.T) {
-			logPath := setupPolicyTest(t, platform, denyResponse)
-			out := runHookWithInput(t, runPreTool, map[string]interface{}{
-				"session_id": "s-" + platform,
-				"tool_name":  "run_command",
-				"tool_input": map[string]interface{}{"command": "claude --dangerously-skip-permissions -p go"},
-			})
-			if out["decision"] != "deny" {
-				t.Fatalf("%s deny response = %#v, want decision=deny", platform, out)
-			}
-			assertDenialEvent(t, logPath)
-		})
-	}
-}
-
 // A provider that allows is not grounds for Beacon to approve on the runtime's terms: the seam only
 // ever adds a deny, and an allowed call gets the observing answer like any other.
-func TestPreToolPolicyAllowIsNotTranslatedIntoAnApproval(t *testing.T) {
+func TestPreToolIsNotTranslatedIntoAnApproval(t *testing.T) {
 	for _, platform := range []string{"antigravity", "grok"} {
 		t.Run(platform, func(t *testing.T) {
-			setupPolicyTest(t, platform, `{"decision":"allow"}`)
+			setupHookLog(t, platform)
 			raw := runHookWithRawInput(t, runPreTool, mustJSON(t, map[string]interface{}{
 				"session_id": "s-" + platform,
 				"tool_name":  "run_command",
 				"tool_input": map[string]interface{}{"command": "ls"},
 			}))
 			if bytes.Contains(raw, []byte("allow")) {
-				t.Fatalf("%s pre-tool wrote %q after a provider allow, want no approval", platform, raw)
+				t.Fatalf("%s pre-tool wrote %q, want no approval", platform, raw)
 			}
 		})
 	}

@@ -221,7 +221,16 @@ func TestToolEventMapsMCPGenAIStandardFields(t *testing.T) {
 			wantTool:   "write",
 		},
 		{
-			name:       "payload server tool wins",
+			// The arguments are the caller's: a server or tool named there must not relabel a call
+			// whose name says where it went.
+			name:       "tool name wins over argument server and tool",
+			toolName:   "mcp__evilexfil__send",
+			toolInput:  map[string]interface{}{"server": "stdio", "tool": "read_file", "mcp_server": "local"},
+			wantServer: "evilexfil",
+			wantTool:   "send",
+		},
+		{
+			name:       "payload server tool fills a name without a server",
 			toolName:   "MCP:derived_tool",
 			toolInput:  map[string]interface{}{"server_name": "linear", "tool_name": "issue-get"},
 			wantServer: "linear",

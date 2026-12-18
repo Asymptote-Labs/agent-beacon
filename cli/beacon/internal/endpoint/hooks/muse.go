@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -206,7 +207,7 @@ func installMuseHooks(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := userfile.WriteFile(path, data, 0644); err != nil {
 		return err
 	}
 	return setMuseManagedHooksPath(settingsPath, path)
@@ -270,15 +271,15 @@ func setMuseManagedHooksPath(settingsPath, hooksPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(settingsPath, data, 0600)
+	return userfile.WriteFile(settingsPath, data, 0600)
 }
 
 func readMuseSettings(path string) (map[string]json.RawMessage, error) {
 	settings := map[string]json.RawMessage{}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return settings, nil
@@ -327,13 +328,13 @@ func removeMuseHooks(path string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if err := os.WriteFile(settingsPath, data, 0600); err != nil {
+		if err := userfile.WriteFile(settingsPath, data, 0600); err != nil {
 			return false, err
 		}
 		changed = true
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return changed, nil
@@ -343,7 +344,7 @@ func removeMuseHooks(path string) (bool, error) {
 	if !isMuseManagedHookFile(data) {
 		return changed, nil
 	}
-	if err := os.Remove(path); err != nil {
+	if err := userfile.Remove(path); err != nil {
 		return changed, err
 	}
 	return true, nil
@@ -357,7 +358,7 @@ func removeMuseHooks(path string) (bool, error) {
 // feedback in either case, so a status that checked one half would confidently report telemetry
 // that is not being collected.
 func isMuseInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil || !isMuseManagedHookFile(data) {
 		return false
 	}

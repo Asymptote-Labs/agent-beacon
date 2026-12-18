@@ -1,14 +1,19 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudeotel"
@@ -17,8 +22,10 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/devinsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/cowork"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/rootexec"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"gopkg.in/yaml.v3"
@@ -477,19 +484,19 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	contentLimit, limited := env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"]
 	switch {
 	case opts.CaptureModelContext && !limited && claudeotel.InlineRawBodies(fmt.Sprint(env["OTEL_LOG_RAW_API_BODIES"])):
-		env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] = claudeModelContextContentLimit
-	case !opts.CaptureModelContext && fmt.Sprint(contentLimit) == claudeModelContextContentLimit:
+		env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] = claudeotel.ModelContextContentLimit
+	case !opts.CaptureModelContext && fmt.Sprint(contentLimit) == claudeotel.ModelContextContentLimit:
 		delete(env, "CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH")
 	}
 	settings["env"] = env
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	return path, os.WriteFile(path, data, 0600)
+	return path, userfile.WriteFile(path, data, 0600)
 }
 
 func ConfigureCodex(opts ConfigureOptions) (string, error) {
@@ -503,17 +510,85 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	}
 	path := filepath.Join(dir, "config.toml")
 	var existing string
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := userfile.ReadFile(path); err == nil {
 		existing = string(data)
 		if err := backup(path, data); err != nil {
 			return "", err
 		}
-	}
-	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, true)
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	return path, os.WriteFile(path, []byte(updated), 0600)
+	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, true)
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return "", err
+	}
+	return path, userfile.WriteFile(path, []byte(updated), 0600)
+}
+
+// WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex,
+// ConfigureGemini, ConfigureVSCode or ConfigureCopilotCLI writes for target ("claude", "codex",
+// "gemini", "vscode" or "copilot"), which is not always the file discovery reports: a Claude Code
+// managed-settings.json, when one exists, is what discovery reads, and writing the user's settings
+// never changes it. A caller deciding whether a write is still needed asks this, so a write that
+// has been made counts as made. False for any other target.
+func WrittenTelemetryStatus(target string, expectedEndpoint ...string) (TelemetryStatus, bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return TelemetryMissing, true
+	}
+	var path string
+	var status func(string) (TelemetryStatus, string)
+	switch target {
+	case "claude":
+		dir, _ := claudesession.InstallConfigDir(home)
+		path, status = filepath.Join(dir, "settings.json"), claudeStatus
+	case "codex":
+		dir, _, err := codexsession.InstallHomeDir(home)
+		if err != nil {
+			return TelemetryMissing, true
+		}
+		path, status = filepath.Join(dir, "config.toml"), codexStatus
+	case "gemini":
+		path, status = GeminiSettingsPath(home), geminiStatus
+	case "copilot":
+		expected := asymptoteobserve.FirstNonEmpty(expectedEndpoint...)
+		profilePath, skipReason := copilotPrimaryProfilePath(home)
+		if copilotGOOS == "windows" || skipReason != "" {
+			env := copilotEnvFromProcess()
+			if !env.configured() {
+				return TelemetryMissing, true
+			}
+			got, _ := copilotStatusFromEnv(env, expected)
+			if got == TelemetryEnabled && !copilotSettingsCaptureContentEnabled() {
+				return TelemetryDisabled, true
+			}
+			return got, true
+		}
+		if !fileExists(profilePath) {
+			return TelemetryMissing, true
+		}
+		got, _ := copilotStatus(profilePath, expected)
+		if got == TelemetryEnabled && !copilotSettingsCaptureContentEnabled() {
+			return TelemetryDisabled, true
+		}
+		return got, true
+	case "vscode":
+		p, err := VSCodeUserSettingsPath()
+		if err != nil {
+			return TelemetryMissing, true
+		}
+		expected := asymptoteobserve.FirstNonEmpty(expectedEndpoint...)
+		path, status = p, func(filePath string) (TelemetryStatus, string) {
+			return VSCodeOTelStatus(filePath, expected)
+		}
+	default:
+		return "", false
+	}
+	if !fileExists(path) {
+		return TelemetryMissing, true
+	}
+	got, _ := status(path)
+	return got, true
 }
 
 func ValidateConfigured(endpoint string) []ValidationResult {
@@ -827,24 +902,52 @@ func detectExecutable(h *Harness, names ...string) {
 	}
 }
 
+// commandVersion runs `path --version`. As root (sudo install, repair, status, doctor) it runs
+// only a program root owns in directories only root can write (rootexec.Check): the PATH sudo
+// keeps often names directories an ordinary account writes, and an agent CLI found there would
+// otherwise run as root. Such a program's version is reported as unknown.
 func commandVersion(path string) string {
+	if versionProbesOff.Load() || (runningAsRoot() && rootexec.Check(path) != nil) {
+		return "unknown"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
+	// Stdout is the version. Stderr is not: gemini --version exits 0 and writes a config
+	// warning there, and that warning was being shown as the harness version. A multi-line
+	// stdout (Cursor's version, commit, and arch) stays whole. Empty stdout is unknown.
+	// A version that exists only on stderr is not taken from there.
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
 		return "unknown"
 	}
-	return strings.TrimSpace(string(out))
+	version := strings.TrimSpace(stdout.String())
+	if version == "" {
+		return "unknown"
+	}
+	return version
 }
 
-// claudeModelContextContentLimit is the inline content limit Beacon sets for Claude Code with
-// --claude-capture-model-context. A request body lists the conversation and system prompt before
-// the tools array, and Claude Code puts MCP tools after its built-in ones, so at its default limit
-// the MCP tools are the first thing cut. In a one-prompt session they already start about 72 KB in;
-// the first request of a session is the one that matters, since the collector lists each tool once
-// per session.
-const claudeModelContextContentLimit = "262144"
+// versionProbesOff stops commandVersion running anything (WithoutVersionProbes).
+var versionProbesOff atomic.Bool
+
+// WithoutVersionProbes makes detection report every version as unknown rather than run the program
+// it found, until the returned function is called. A privileged Windows process detecting in
+// another account's profile, with that person's PATH, uses it: rootexec has no Windows rule, and
+// SYSTEM would otherwise run a program the person can replace.
+func WithoutVersionProbes() (restore func()) {
+	previous := versionProbesOff.Swap(true)
+	restoreHooks := hooks.WithoutProgramRuns()
+	return func() {
+		restoreHooks()
+		versionProbesOff.Store(previous)
+	}
+}
+
+// runningAsRoot is a variable so tests can stand in for it.
+var runningAsRoot = func() bool { return os.Geteuid() == 0 }
 
 // decodeSettings parses a harness's JSON settings file. The error names the file so the user
 // knows which one to fix.
@@ -863,7 +966,7 @@ func decodeSettings(product, path string, data []byte) (map[string]interface{}, 
 // file is an empty object. A file that does not parse is refused rather than replaced, because it
 // still holds the user's own settings; a file that does is backed up first.
 func readSettingsForUpdate(product, path string) (map[string]interface{}, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if os.IsNotExist(err) {
 		return map[string]interface{}{}, nil
 	}
@@ -880,12 +983,31 @@ func readSettingsForUpdate(product, path string) (map[string]interface{}, error)
 	return settings, nil
 }
 
+// backup copies data, the current contents of path, to a new file beside it named for the time.
+//
+// The file is created exclusively and never written through anything already at its name: the
+// name is predictable, and a link planted there would otherwise send the copy, as root or SYSTEM,
+// wherever it points (userfile). The nanoseconds keep two backups in one second apart; within a
+// second they still sort after one an older release named without them. A clock as coarse as
+// Windows' gives two backups in a row the same time, so a name already taken is counted
+// (<time>.2.bak) rather than retried at a time that may not have moved.
 func backup(path string, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	backupPath := fmt.Sprintf("%s.beacon.%s.bak", path, time.Now().UTC().Format("20060102T150405Z"))
-	return os.WriteFile(backupPath, data, 0600)
+	stamp := fmt.Sprintf("%s.beacon.%s", path, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	var err error
+	for n := 1; n <= 100; n++ {
+		backupPath := stamp + ".bak"
+		if n > 1 {
+			backupPath = fmt.Sprintf("%s.%d.bak", stamp, n)
+		}
+		err = userfile.CreateExclusive(backupPath, data, 0600)
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	return err
 }
 
 func validateEndpointMessage(status TelemetryStatus, msg, endpoint string) string {

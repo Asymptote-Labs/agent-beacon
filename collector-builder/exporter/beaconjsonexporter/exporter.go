@@ -174,7 +174,17 @@ func (e *beaconExporter) consumeLogs(ctx context.Context, logs plog.Logs) error 
 
 func (e *beaconExporter) consumeTraces(ctx context.Context, traces ptrace.Traces) error {
 	_ = ctx
-	return e.writeEvents(e.sortCodex(e.converter.EventsFromTraces(traces)))
+	var firstErr error
+	for _, event := range e.sortCodex(e.listings.Filter(e.converter.EventsFromTraces(traces))) {
+		if err := e.writer.append(event); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		e.listings.Remember(event)
+	}
+	return firstErr
 }
 
 func (e *beaconExporter) consumeMetrics(ctx context.Context, metrics pmetric.Metrics) error {

@@ -1,0 +1,41 @@
+---
+title: "beacon rules reference"
+description: "List the event fields and predicates CEL expressions can use, as JSON"
+---
+
+## Command overview
+
+`beacon rules reference` prints, as JSON, the event fields a CEL expression can read and the predicates it can call. It is the machine-readable form of [`beacon rules fields`](/cli/rules-fields), for tools that write expressions.
+
+```bash title="Command syntax"
+beacon rules reference --json [--rules DIR]
+```
+
+```json title="Output"
+{"fields": [{"path": "e.file.path", "type": "string"},
+            {"path": "e.command.parsed_commands[].name", "type": "string"}],
+ "predicates": [{"name": "credential_file_read", "signature": "credential_file_read(e)",
+                 "description": "...", "catalog": ""}]}
+```
+
+A field inside the entries of a list is listed as `<list>[].<field>`, what an expression reads of an entry it ranges over (`e.command.parsed_commands.exists(c, c.name == "rm")`). A predicate's `signature` is how it is called, and `catalog` names the catalog that provides it, empty for one a `*.predicates.yaml` file defines.
+
+The predicates are those built in with the baseline, the ones [`beacon rules check`](/cli/rules-check) and [`beacon rules eval`](/cli/rules-eval) resolve; with `--rules DIR`, those of the pack under `DIR`, such as an extracted `threat-rules.tar.gz` release asset (see [Predicates and `--rules`](/cli/rules-check#predicates-and-rules)).
+
+## Flags
+
+| Flag | Description |
+|------|-------------|
+| `--json` | Print JSON (required) |
+| `--rules DIR` | List the predicates of the pack under this directory instead of the built-in ones |
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon rules check" icon="check" href="/cli/rules-check">
+    Check expressions against the event schema.
+  </Card>
+  <Card title="beacon rules fields" icon="table-list" href="/cli/rules-fields">
+    Print the field list for a person.
+  </Card>
+</Columns>

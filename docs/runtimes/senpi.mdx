@@ -123,7 +123,7 @@ Senpi's own telemetry — the anonymous, PostHog-backed "OmO Native" analytics p
 ## Known gaps
 
 - **No approval telemetry.** Senpi's `tool_call` event lets an extension block a call, but that is an extension deciding rather than an operator being asked. Its own permission-system builtin owns the real approval prompt without publishing it as an extension event, so Beacon records these as tool activity and writes no approval events. [Pi](/runtimes/pi) and [Prime Agent](/runtimes/prime-agent) work the same way for the same reason; [Oh My Pi](/runtimes/oh-my-pi) is the fork that does report real ones. Detections in `rules/approval-abuse/` do not fire on Senpi activity.
-- **No enforcement.** As with every other runtime, enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is not wired to Senpi.
+- **No enforcement.** Beacon's extension never blocks or changes a tool call.
 - **Streaming and progress events are not collected.** The extension subscribes to seven of Senpi's event types and ignores the rest — provider request and response internals, streaming message and tool-execution updates, turn bookkeeping, compaction, model-select, and TUI plumbing. Assistant output is recorded once when a message finalizes rather than token by token, so Beacon stays out of the streaming path.
 - **The OpenCode and Codex CLI editions are out of scope for this page.** They ride the existing [OpenCode](/runtimes/opencode) and [Codex CLI](/runtimes/codex-cli) integrations rather than this extension, and are not separately attributed as `omo`-branded sessions today.
 

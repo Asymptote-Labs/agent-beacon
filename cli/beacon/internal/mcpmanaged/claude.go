@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/systemfile"
 	"os"
 	"sort"
 )
@@ -32,7 +33,7 @@ func renderClaude(d Declaration) string {
 
 func applyClaude(opts Options, d Declaration) Result {
 	path := opts.Paths.ClaudeDropIn
-	current, exists, err := readSystemFile(path)
+	current, exists, err := systemfile.Read(path)
 	if err != nil {
 		return failed(RuntimeClaude, path, err)
 	}
@@ -54,7 +55,7 @@ func applyClaude(opts Options, d Declaration) Result {
 		return res
 	}
 	if !opts.DryRun {
-		if err := writeSystemFile(path, want); err != nil {
+		if err := systemfile.Write(path, want); err != nil {
 			return failed(RuntimeClaude, path, err)
 		}
 	}
@@ -64,7 +65,7 @@ func applyClaude(opts Options, d Declaration) Result {
 
 func claudeStatus(p Paths) RuntimeStatus {
 	st := RuntimeStatus{Runtime: RuntimeClaude, Path: p.ClaudeDropIn, Servers: []Pushed{}}
-	text, exists, err := readSystemFile(p.ClaudeDropIn)
+	text, exists, err := systemfile.Read(p.ClaudeDropIn)
 	if err != nil {
 		st.Error = err.Error()
 		return st

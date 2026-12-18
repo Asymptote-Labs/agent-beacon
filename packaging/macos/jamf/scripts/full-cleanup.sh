@@ -590,6 +590,12 @@ case "$BEACON_CLEAN_ALL_USERS" in
 esac
 
 echo
+echo "Removing Beacon's managed Codex hooks..."
+# Uninstall takes them out; this covers a Mac where it did not run. They run a hooks binary under
+# $SYSTEM_CONFIG_DIR for every account, so left behind they would fail on every Codex session.
+remove_beacon_hooks_from_json /etc/codex/hooks.json
+
+echo
 echo "Removing system Beacon files..."
 rm -rf "$SYSTEM_CONFIG_DIR" || warn "Could not remove $SYSTEM_CONFIG_DIR"
 rm -rf "$OPT_BEACON_DIR" || warn "Could not remove $OPT_BEACON_DIR"

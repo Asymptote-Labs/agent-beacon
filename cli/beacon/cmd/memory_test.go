@@ -217,6 +217,7 @@ func TestMemoryApproveWithEditsThenListAndShow(t *testing.T) {
 	var approveOut bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&approveOut)
+	memoryOpts.yes = true
 	if err := runMemoryCandidatesApprove(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemoryCandidatesApprove returned error: %v", err)
 	}
@@ -540,6 +541,7 @@ func TestMemorySkillsPreviewAndInstallCommands(t *testing.T) {
 
 	var install bytes.Buffer
 	cmd.SetOut(&install)
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
 	}
@@ -608,6 +610,7 @@ func TestMemorySkillsListReadsAnExplicitProjectAsGiven(t *testing.T) {
 	}
 	cmd := &cobra.Command{}
 	cmd.SetOut(io.Discard)
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
 	}
@@ -639,6 +642,7 @@ func TestMemorySkillsListSupersededHintInstallsTheReplacement(t *testing.T) {
 	}
 	cmd := &cobra.Command{}
 	cmd.SetOut(io.Discard)
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
 	}
@@ -668,6 +672,7 @@ func TestMemorySkillsListSupersededHintInstallsTheReplacement(t *testing.T) {
 	}
 
 	memoryOpts.force = true
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{replacementCandidate.ID}); err != nil {
 		t.Fatalf("installing the replacement: %v", err)
 	}
@@ -709,6 +714,7 @@ func TestMemorySkillsListSaysToRemoveARetiredSkill(t *testing.T) {
 	}
 	cmd := &cobra.Command{}
 	cmd.SetOut(io.Discard)
+	memoryOpts.yes = true
 	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
 	}
@@ -934,6 +940,7 @@ func TestMemoryCandidatesCreateScopesToTraceRepository(t *testing.T) {
 	memoryOpts.reason = "reviewed"
 	var approved bytes.Buffer
 	cmd.SetOut(&approved)
+	memoryOpts.yes = true
 	if err := runMemoryCandidatesApprove(cmd, []string{candidate.ID}); err != nil {
 		t.Fatalf("runMemoryCandidatesApprove returned error: %v", err)
 	}
@@ -1000,6 +1007,7 @@ func resetMemoryOpts(t *testing.T) {
 		bodyFile     string
 		applies      string
 		tags         []string
+		yes          bool
 		history      bool
 		updates      string
 	}{userMode: true, limit: 25, page: 1, match: learning.MatchAny, costPerTrace: learning.DefaultCostPerTrace}
@@ -1256,6 +1264,79 @@ func TestMemoryEvaluationsRunKeepsAFailureUntilARetrySucceeds(t *testing.T) {
 	}
 	if got := listed("failed"); got != "" {
 		t.Fatalf("evaluations list --status failed = %q, want none", got)
+	}
+}
+
+// A reply that skips a rubric question is a failure like any other: the batch stops there, the
+// trace is stored as failed with the question named, nothing becomes a candidate, a retry answered
+// in full replaces it, and a later reply that skips a question does not replace that.
+func TestMemoryEvaluationsRunFailsAReplyThatSkipsAQuestion(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	line, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := strings.NewReplacer(`"s1"`, `"s2"`, `"event-1"`, `"event-2"`, `"metric-1"`, `"metric-2"`).Replace(string(line))
+	if err := os.WriteFile(logPath, append(line, second...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// With reusable_correction counted as 0 this was (0.9 + 0.95) / 3 = 0.6167, a candidate.
+	skips := `{"answers":{"task_success":{"type":"noul","noul":0.9},"evidence_supported":{"type":"noul","noul":0.95}}}`
+	reply := skips
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer server.Close()
+
+	resetMemoryOpts(t)
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jevEndpoint = server.URL
+	memoryOpts.jevAPIKey = "test-key"
+	run := func() error {
+		cmd := &cobra.Command{}
+		cmd.SetOut(&bytes.Buffer{})
+		return runMemoryEvaluationsRun(cmd, nil)
+	}
+	stored := func(status string) []asymptoteobserve.LearningEvaluationV1 {
+		t.Helper()
+		evals, err := memoryStore().ListEvaluations(learning.Query{ProjectPath: project, State: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evals
+	}
+
+	const want = "did not answer reusable_correction"
+	if err := run(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("evaluations run error = %v, want %q", err, want)
+	}
+	if calls != 1 {
+		t.Fatalf("evaluator calls = %d, want the batch to stop at the first of two traces", calls)
+	}
+	if failed := stored("failed"); len(failed) != 1 || !strings.Contains(failed[0].Error, want) {
+		t.Fatalf("failed evaluations = %#v, want one naming the question", failed)
+	}
+	if candidates, err := memoryStore().ListCandidates(learning.Query{ProjectPath: project}); err != nil || len(candidates) != 0 {
+		t.Fatalf("candidates = %#v, err %v, want none", candidates, err)
+	}
+
+	reply = `{"answers":{"task_success":{"type":"noul","noul":0.9},"reusable_correction":{"type":"noul","noul":0.8},"evidence_supported":{"type":"noul","noul":0.7}}}`
+	if err := run(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if failed, completed := stored("failed"), stored("completed"); len(failed) != 0 || len(completed) != 2 {
+		t.Fatalf("after the retry: %d failed, %d completed, want 0 and 2", len(failed), len(completed))
+	}
+
+	reply = skips
+	if err := run(); err == nil {
+		t.Fatal("evaluations run accepted a reply that skips a question")
+	}
+	if failed, completed := stored("failed"), stored("completed"); len(failed) != 0 || len(completed) != 2 {
+		t.Fatalf("after a later bad reply: %d failed, %d completed, want 0 and 2", len(failed), len(completed))
 	}
 }
 
@@ -1591,6 +1672,7 @@ func TestMemoryEditThenShowHistory(t *testing.T) {
 
 	memoryOpts.title = "Sharper lesson"
 	memoryOpts.reason = "clearer title"
+	memoryOpts.yes = true
 	var editOut bytes.Buffer
 	editCmd := &cobra.Command{}
 	editCmd.SetOut(&editOut)
@@ -1716,6 +1798,7 @@ func TestMemoryCandidatesFlagLikelyUpdatesAndApproveAsUpdate(t *testing.T) {
 
 	memoryOpts.jsonOutput = false
 	memoryOpts.updates = "memory_old"
+	memoryOpts.yes = true
 	var approveOut bytes.Buffer
 	approveCmd := &cobra.Command{}
 	approveCmd.SetOut(&approveOut)

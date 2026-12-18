@@ -166,14 +166,13 @@ func TestConfigureHarnessesRejectsRuntimesItCannotConfigure(t *testing.T) {
 	for name, want := range map[string][]string{
 		"unknown":   {"unsupported harness"},
 		"factory":   {"Factory Droid telemetry is MDM-managed", "54318"},
-		"copilot":   {"Copilot CLI telemetry is MDM-managed", "54318"},
 		"opencode":  {"endpoint hooks install --harness opencode"},
 		"cline":     {"endpoint hooks install --harness cline"},
 		"qwen":      {"endpoint hooks install --harness qwen"},
 		"qwen_code": {"endpoint hooks install --harness qwen"},
 	} {
 		cfg := endpointconfig.Config{Harnesses: []string{name}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
-		_, err := configureHarnesses(cfg)
+		_, _, err := configureHarnesses(cfg, nil)
 		if err == nil {
 			t.Fatalf("configureHarnesses(%q) succeeded, want a refusal", name)
 		}
@@ -194,6 +193,8 @@ func TestConfigureHarnessesPointsEachRuntimeAtItsOTLPPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VSCodeUserSettingsPath returned error: %v", err)
 	}
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("COPILOT_HOME", "")
 	for _, tc := range []struct {
 		harness, path string
 		want          []string
@@ -203,7 +204,7 @@ func TestConfigureHarnessesPointsEachRuntimeAtItsOTLPPort(t *testing.T) {
 		{"vscode", vscodeSettings, []string{`"github.copilot.chat.otel.otlpEndpoint": "http://127.0.0.1:54318"`, `"github.copilot.chat.otel.captureContent": false`}},
 	} {
 		cfg := endpointconfig.Config{UserMode: true, Harnesses: []string{tc.harness}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
-		paths, err := configureHarnesses(cfg)
+		paths, _, err := configureHarnesses(cfg, nil)
 		if err != nil {
 			t.Fatalf("configureHarnesses(%q) returned error: %v", tc.harness, err)
 		}
@@ -219,6 +220,179 @@ func TestConfigureHarnessesPointsEachRuntimeAtItsOTLPPort(t *testing.T) {
 				t.Fatalf("%s settings missing %s:\n%s", tc.harness, want, data)
 			}
 		}
+	}
+
+	// Copilot CLI writes settings.json (backup-tracked) + shell profile(s) (managed-block-tracked)
+	// on Unix, and refuses on Windows where PowerShell/cmd do not source POSIX profiles.
+	copilotCfg := endpointconfig.Config{UserMode: true, Harnesses: []string{"copilot"}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
+	paths, copilotProfiles, err := configureHarnesses(copilotCfg, nil)
+	if runtime.GOOS == "windows" {
+		if err == nil {
+			t.Fatal("configureHarnesses(copilot) succeeded on Windows, want refusal")
+		}
+	} else {
+		if err != nil {
+			t.Fatalf("configureHarnesses(copilot) returned error: %v", err)
+		}
+		wantSettings := filepath.Join(home, ".copilot", "settings.json")
+		wantProfile := filepath.Join(home, ".profile")
+		if len(paths) != 1 || paths[0] != wantSettings {
+			t.Fatalf("configureHarnesses(copilot) paths = %#v, want [%q]", paths, wantSettings)
+		}
+		if len(copilotProfiles) != 1 || copilotProfiles[0] != wantProfile {
+			t.Fatalf("configureHarnesses(copilot) profiles = %#v, want [%q]", copilotProfiles, wantProfile)
+		}
+		data, err := os.ReadFile(wantProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`export COPILOT_OTEL_ENABLED=true`, `export COPILOT_OTEL_ENDPOINT="http://127.0.0.1:54318"`} {
+			if !strings.Contains(string(data), want) {
+				t.Fatalf("copilot profile missing %s:\n%s", want, data)
+			}
+		}
+	}
+}
+
+func TestRollbackRestoresCopilotSettingsAndRemovesOnlyManagedProfileBlocks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell profile test")
+	}
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/bin/bash")
+	t.Setenv("COPILOT_HOME", "")
+
+	dotProfile := filepath.Join(home, ".profile")
+	bashrc := filepath.Join(home, ".bashrc")
+	settingsPath := filepath.Join(home, ".copilot", "settings.json")
+	if err := os.WriteFile(dotProfile, []byte("export INITIAL_PROFILE=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bashrc, []byte("export INITIAL_BASHRC=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origSettings := "{\n  \"theme\": \"dark\"\n}\n"
+	if err := os.WriteFile(settingsPath, []byte(origSettings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := endpointconfig.Config{UserMode: true, Harnesses: []string{"copilot"}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
+	tx := &installRollback{snapshots: map[string]fileSnapshot{}}
+	harnessPaths, copilotProfiles, err := configureHarnesses(cfg, tx)
+	if err != nil {
+		t.Fatalf("configureHarnesses(copilot): %v", err)
+	}
+	manifest := Manifest{
+		HarnessConfigs:  append(append([]string(nil), harnessPaths...), copilotProfiles...),
+		CopilotProfiles: copilotProfiles,
+		Backups:         discoverBackups(harnessPaths),
+	}
+	// Backups must include settings.json, never shell profiles.
+	if len(manifest.Backups) == 0 {
+		t.Fatalf("expected settings.json backup in manifest.Backups")
+	}
+	for _, b := range manifest.Backups {
+		if strings.Contains(b, ".profile") || strings.Contains(b, ".bashrc") {
+			t.Fatalf("shell profile must not be in manifest.Backups: %v", manifest.Backups)
+		}
+	}
+
+	// Simulate user editing ~/.profile and ~/.bashrc after install.
+	pData, _ := os.ReadFile(dotProfile)
+	if err := os.WriteFile(dotProfile, append(pData, []byte("export ADDED_AFTER_INSTALL=1\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bData, _ := os.ReadFile(bashrc)
+	if err := os.WriteFile(bashrc, append(bData, []byte("export BASHRC_AFTER_INSTALL=1\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tx.Rollback(manifest)
+
+	gotSettings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotSettings) != origSettings {
+		t.Fatalf("settings.json after rollback = %q, want %q", gotSettings, origSettings)
+	}
+	gotProfile, _ := os.ReadFile(dotProfile)
+	if strings.Contains(string(gotProfile), "COPILOT_OTEL_ENABLED") {
+		t.Fatalf("~/.profile still contains managed block after rollback:\n%s", gotProfile)
+	}
+	if !strings.Contains(string(gotProfile), "export ADDED_AFTER_INSTALL=1") {
+		t.Fatalf("~/.profile lost user edit made after install:\n%s", gotProfile)
+	}
+	gotBashrc, _ := os.ReadFile(bashrc)
+	if strings.Contains(string(gotBashrc), "COPILOT_OTEL_ENABLED") {
+		t.Fatalf("~/.bashrc still contains managed block after rollback:\n%s", gotBashrc)
+	}
+	if !strings.Contains(string(gotBashrc), "export BASHRC_AFTER_INSTALL=1") {
+		t.Fatalf("~/.bashrc lost user edit made after install:\n%s", gotBashrc)
+	}
+}
+
+// A reinstall that fails must leave the Copilot profiles as the previous install left them: a block
+// that was already there stays, and one this install rewrote gets its old text back.
+func TestRollbackKeepsCopilotProfileBlocksAnEarlierInstallWrote(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell profile test")
+	}
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("SHELL", "/bin/bash")
+	t.Setenv("COPILOT_HOME", "")
+
+	for _, name := range []string{".profile", ".bashrc"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte("export MINE=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	earlier := endpointconfig.Config{UserMode: true, Harnesses: []string{"copilot"}, Collector: endpointconfig.Collector{GRPCPort: 54317, HTTPPort: 54318}}
+	if _, _, err := configureHarnesses(earlier, nil); err != nil {
+		t.Fatalf("earlier install: %v", err)
+	}
+	profiles := map[string]string{}
+	for _, name := range []string{".profile", ".bashrc"} {
+		data, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "COPILOT_OTEL_ENABLED") {
+			t.Fatalf("earlier install left no block in ~/%s:\n%s", name, data)
+		}
+		profiles[name] = string(data)
+	}
+
+	for name, port := range map[string]int{"same endpoint": 54318, "new endpoint": 54320} {
+		t.Run(name, func(t *testing.T) {
+			cfg := earlier
+			cfg.Collector.HTTPPort = port
+			tx := &installRollback{snapshots: map[string]fileSnapshot{}}
+			_, copilotProfiles, err := configureHarnesses(cfg, tx)
+			if err != nil {
+				t.Fatalf("reinstall: %v", err)
+			}
+			if len(copilotProfiles) == 0 {
+				t.Fatal("reinstall listed no Copilot profiles for the manifest")
+			}
+
+			tx.Rollback(Manifest{CopilotProfiles: copilotProfiles})
+
+			for file, want := range profiles {
+				got, err := os.ReadFile(filepath.Join(home, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Fatalf("~/%s after rollback =\n%s\nwant the earlier install's\n%s", file, got, want)
+				}
+			}
+		})
 	}
 }
 

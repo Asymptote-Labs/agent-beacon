@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 )
 
 // KiloManagedPluginMarker is the marker stamped into the Beacon-managed Kilo plugin. Exported so
@@ -98,8 +100,8 @@ func kiloDefaultDirPlugin(level Level) string {
 	if err != nil || current == path {
 		return ""
 	}
-	if a, err := os.Stat(filepath.Dir(current)); err == nil {
-		if b, err := os.Stat(filepath.Dir(path)); err == nil && os.SameFile(a, b) {
+	if a, err := userfile.Stat(filepath.Dir(current)); err == nil {
+		if b, err := userfile.Stat(filepath.Dir(path)); err == nil && os.SameFile(a, b) {
 			return ""
 		}
 	}
@@ -132,12 +134,12 @@ func kiloStatusFromRuntime(status runtimeStatus, level Level) KiloStatus {
 		return out
 	}
 	if out.Installed && out.BinaryPath != "" {
-		if _, err := os.Stat(out.BinaryPath); err != nil {
+		if _, err := userfile.Stat(out.BinaryPath); err != nil {
 			out.Installed = false
 			out.Message = fmt.Sprintf("Kilo plugin is installed, but Beacon hook binary is missing at %s", out.BinaryPath)
 			return out
 		}
-		data, err := os.ReadFile(out.PluginPath)
+		data, err := userfile.ReadFile(out.PluginPath)
 		if err != nil || !extensionReferencesBinary(string(data), out.BinaryPath) || strings.Contains(string(data), "__BEACON_") {
 			out.Installed = false
 			out.Message = fmt.Sprintf("Kilo plugin at %s does not reference the active Beacon hook binary", out.PluginPath)
@@ -154,7 +156,7 @@ func kiloStatusFromRuntime(status runtimeStatus, level Level) KiloStatus {
 }
 
 func installKiloPlugin(path, binaryPath, logPath, configPath string) error {
-	if existing, err := os.ReadFile(path); err == nil {
+	if existing, err := userfile.ReadFile(path); err == nil {
 		if !strings.Contains(string(existing), KiloManagedPluginMarker) {
 			return fmt.Errorf("refusing to overwrite unmanaged Kilo plugin at %s", path)
 		}
@@ -165,11 +167,11 @@ func installKiloPlugin(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(plugin), 0644)
+	return userfile.WriteFile(path, []byte(plugin), 0644)
 }
 
 func removeKiloPlugin(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -179,11 +181,11 @@ func removeKiloPlugin(path string) (bool, error) {
 	if !strings.Contains(string(data), KiloManagedPluginMarker) {
 		return false, nil
 	}
-	return true, os.Remove(path)
+	return true, userfile.Remove(path)
 }
 
 func isKiloInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}

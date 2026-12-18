@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -68,8 +69,8 @@ const (
 // rather than the inherited default because 60 seconds is a long time to hold an agent turn for a
 // telemetry hook that finishes in milliseconds -- these are ceilings on a hang, not budgets.
 //
-// The two long ones are long for a reason: prompt submission can wait on the policy seam, and the
-// closing event flushes cloud telemetry, which has a ten-second timeout of its own.
+// The long ones leave room for the closing event, which flushes cloud telemetry with a ten-second
+// timeout of its own.
 //
 // Zero is deliberately never written. On Kiro `0` does not mean "the default", it means *no
 // timeout at all* -- a hook that hung would hang the agent turn with it, indefinitely.
@@ -237,7 +238,7 @@ func installKiroHooks(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	// 0644 rather than the 0600 the settings-file installers use, for the reason the OpenHands
@@ -245,7 +246,7 @@ func installKiroHooks(path, binaryPath, logPath, configPath string) error {
 	// repository, and a mode only its author can read would make the hooks stop working for the
 	// next person to check it out. The same mode is used at user scope so the two scopes do not
 	// differ in a way nobody would think to look for.
-	return os.WriteFile(path, data, 0644)
+	return userfile.WriteFile(path, data, 0644)
 }
 
 // kiroHookFileIsBeacons reports whether Beacon may write the file at path.
@@ -277,7 +278,7 @@ func kiroHookFileIsBeacons(path string) error {
 // readKiroHooks parses a hook file, or returns an empty one when there is none.
 func readKiroHooks(path string) (kiroHooksFile, error) {
 	var file kiroHooksFile
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return file, nil
@@ -302,13 +303,13 @@ func readKiroHooks(path string) (kiroHooksFile, error) {
 // nothing more, and the same check that refuses to overwrite a stranger's file refuses to delete
 // one.
 func removeKiroHooks(path string) (bool, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	if _, err := userfile.Stat(path); os.IsNotExist(err) {
 		return false, nil
 	}
 	if err := kiroHookFileIsBeacons(path); err != nil {
 		return false, err
 	}
-	if err := os.Remove(path); err != nil {
+	if err := userfile.Remove(path); err != nil {
 		return false, err
 	}
 	return true, nil

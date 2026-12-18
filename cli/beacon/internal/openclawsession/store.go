@@ -299,7 +299,7 @@ func normalizeTitle(text string) string {
 	text = strings.TrimPrefix(text, "[[reply_to_current]]")
 	text = strings.TrimSpace(text)
 	if len(text) > 100 {
-		return text[:100]
+		return asymptoteobserve.TruncateUTF8(text, 100)
 	}
 	return text
 }
