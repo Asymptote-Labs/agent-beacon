@@ -1208,6 +1208,16 @@ var removeManagedCodexHooks = func() error {
 	return err
 }
 
+var removeManagedCursorHooks = func() error {
+	_, err := endpointhooks.UninstallCursorManaged()
+	return err
+}
+
+var removeManagedGrokHooks = func() error {
+	_, err := endpointhooks.UninstallGrokManaged()
+	return err
+}
+
 // removeManagedTelemetryFn removes Claude Code's and Codex's administrator settings. Tests point
 // managedtelemetry's paths away (ReplaceDefaultPathsForTests) rather than replace it.
 var removeManagedTelemetryFn = removeManagedTelemetry
@@ -1283,6 +1293,8 @@ func Uninstall(opts UninstallOptions) error {
 	// follows it writes them again.)
 	if !cfg.UserMode && !opts.KeepManagedIngest {
 		fail("remove the managed Codex hooks", removeManagedCodexHooks())
+		fail("remove the managed Cursor hooks", removeManagedCursorHooks())
+		fail("remove the managed Grok Build CLI hooks", removeManagedGrokHooks())
 		// The administrator settings pin every account's Claude Code and Codex to this collector,
 		// so they go with it on the same terms as the managed hooks.
 		fail("remove the managed runtime telemetry settings", removeManagedTelemetryFn())

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	hookconfig "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
 )
 
@@ -274,5 +275,50 @@ func TestParallelClaudeSessionStartLegacyBeforeManagedYields(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Resuming a session created more than staleSessionTTLHours (2h) ago runs CleanupStaleForPlatform
+// inside managed SessionStart right after MarkManagedClaudeSeen. The fresh launch marker must
+// survive CleanupStaleForPlatform so the sibling legacy SessionStart still yields.
+func TestResumedClaudeSessionOverTwoHoursOldSurvivesCleanupStale(t *testing.T) {
+	system, home := fakeHooksBinary(t, "system"), fakeHooksBinary(t, "home")
+	logPath := setupCursorCompatRun(t, "claude", "session-start")
+	cfgPath := filepath.Join(t.TempDir(), "system-config.json")
+	claudeManagedFixture(t, system, logPath, cfgPath)
+	t.Setenv("BEACON_ENDPOINT_MODE", "1")
+	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
+
+	sessionID := "s-old-resumed"
+	// Seed an existing state entry with CreatedAt 5 hours ago (older than the 2h stale sweep).
+	oldStatePath := filepath.Join(hookconfig.GetStateDir("claude"), "state.json")
+	if err := os.MkdirAll(filepath.Dir(oldStatePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldCreated := time.Now().Add(-5 * time.Hour).UTC().Format(time.RFC3339)
+	if err := os.WriteFile(oldStatePath, []byte(fmt.Sprintf(`{%q:{"created_at":%q}}`, sessionID, oldCreated)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := map[string]interface{}{
+		"hook_event_name": "SessionStart",
+		"session_id":      sessionID,
+		"source":          "resume",
+		"cwd":             t.TempDir(),
+	}
+
+	// Managed SessionStart runs (which internally runs state.CleanupStaleForPlatform("claude")).
+	runningAs(t, system)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	runHookWithInput(t, runSessionStart, payload)
+
+	// Sibling legacy SessionStart must still see the managed launch marker and yield.
+	runningAs(t, home)
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+	runHookWithInput(t, runSessionStart, payload)
+	if n := countEndpointEvents(t, logPath); n != 1 {
+		t.Fatalf("resumed >2h-old session wrote %d session.started events, want 1", n)
 	}
 }

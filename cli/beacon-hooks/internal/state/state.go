@@ -263,9 +263,11 @@ func (s *SessionState) MarkManagedClaudeSeen(isSessionStart bool, sessionStartSo
 	}
 	if isSessionStart {
 		startAt := now.UTC().Format(time.RFC3339Nano)
-		if cur.ManagedClaudeStartSource != sessionStartSource || cur.ManagedClaudeStartAt != startAt {
+		createdAt := now.UTC().Format(time.RFC3339)
+		if cur.ManagedClaudeStartSource != sessionStartSource || cur.ManagedClaudeStartAt != startAt || cur.CreatedAt != createdAt {
 			cur.ManagedClaudeStartSource = sessionStartSource
 			cur.ManagedClaudeStartAt = startAt
+			cur.CreatedAt = createdAt
 			changed = true
 		}
 	}
@@ -342,7 +344,7 @@ func CleanupStaleForPlatform(platform string) int {
 	sessionsToRemove := []string{}
 
 	for sessionID, sessionData := range state {
-		if sessionData.hasRecentReplyMarker() || sessionData.hasRecentPromptMarker() {
+		if sessionData.hasRecentReplyMarker() || sessionData.hasRecentPromptMarker() || sessionData.hasRecentManagedClaudeMarker(cutoff) {
 			continue
 		}
 		createdAt, err := time.Parse(time.RFC3339, sessionData.CreatedAt)
@@ -375,6 +377,17 @@ func (d *SessionData) hasRecentReplyMarker() bool {
 	}
 	at, err := time.Parse(time.RFC3339, d.LastReplyAt)
 	return err == nil && time.Since(at) < replyMarkerTTL
+}
+
+// hasRecentManagedClaudeMarker reports whether the session's managed-Claude launch marker was
+// recorded after cutoff so CleanupStaleForPlatform does not sweep a resumed session's fresh
+// launch marker just because the original session started more than staleSessionTTLHours ago.
+func (d *SessionData) hasRecentManagedClaudeMarker(cutoff time.Time) bool {
+	if !d.ManagedClaudeSeen || d.ManagedClaudeStartAt == "" {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, d.ManagedClaudeStartAt)
+	return err == nil && !at.Before(cutoff)
 }
 
 // hasRecentPromptMarker reports whether the session's first-prompt marker was set within

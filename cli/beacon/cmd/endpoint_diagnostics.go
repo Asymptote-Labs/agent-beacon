@@ -1409,9 +1409,6 @@ func consoleUserHarnessConfigured(info consoleUserInfo, cfg endpointconfig.Confi
 	if err != nil {
 		return false, err.Error()
 	}
-	if len(paths) == 0 {
-		return false, "no agent runtime configuration found in " + info.HomeDir
-	}
 	grpc, http := collectorPorts(cfg)
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
@@ -1429,7 +1426,50 @@ func consoleUserHarnessConfigured(info consoleUserInfo, cfg endpointconfig.Confi
 			return true, p
 		}
 	}
+	if managedPath, ok := consoleUserManagedHooksConfigured(info, cfg); ok {
+		return true, managedPath
+	}
+	if len(paths) == 0 {
+		return false, "no agent runtime configuration found in " + info.HomeDir
+	}
 	return false, "found " + strconv.Itoa(len(paths)) + " runtime config file(s), none pointed at this collector"
+}
+
+// consoleUserManagedHooksConfigured reports whether a machine-wide managed hooks file feeding cfg's
+// endpoint log covers a runtime present in info.HomeDir (such as Cursor or Grok Build CLI, whose
+// per-user hook copies are stripped once the managed file is active).
+func consoleUserManagedHooksConfigured(info consoleUserInfo, cfg endpointconfig.Config) (string, bool) {
+	if info.HomeDir == "" || cfg.UserMode {
+		return "", false
+	}
+	expectedLog := cfg.LogPath
+	if expectedLog == "" {
+		expectedLog = endpointconfig.SystemLogPath()
+	}
+	if expectedLog == "" {
+		return "", false
+	}
+	sameLog := func(a, b string) bool {
+		if a == "" || b == "" {
+			return false
+		}
+		ca, cb := filepath.Clean(a), filepath.Clean(b)
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(ca, cb)
+		}
+		return ca == cb
+	}
+	if fi, err := os.Stat(filepath.Join(info.HomeDir, ".cursor")); err == nil && fi.IsDir() {
+		if managed := endpointhooks.CursorManagedHookStatus(); managed.Installed && sameLog(managed.LogPath, expectedLog) {
+			return managed.HooksJSONPath, true
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(info.HomeDir, ".grok")); err == nil && fi.IsDir() {
+		if managed := endpointhooks.GrokManagedHookStatus(); managed.Installed && sameLog(managed.LogPath, expectedLog) {
+			return managed.HooksPath, true
+		}
+	}
+	return "", false
 }
 
 // loopbackEndpointPattern finds loopback addresses and captures the port as a whole number.
