@@ -2298,6 +2298,8 @@ function syncSessionStateTabs() {
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", active ? "true" : "false");
   });
+  const help = $(".session-filter-help");
+  if (help) help.hidden = current !== "recurring";
 }
 
 function syncSinceFromRange({ preserveExisting = false } = {}) {
