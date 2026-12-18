@@ -211,6 +211,245 @@ func TestCodexHooksChangedErrorIsReturned(t *testing.T) {
 	}
 }
 
+func TestCopilotExtraHooksFollowBeaconHooks(t *testing.T) {
+	withoutHookExtensions(t)
+	var changes []hookFileChange
+	enabled := true
+	copilotExtraHooks = func(prefix string) map[string][]copilotHookRef {
+		if !enabled {
+			return map[string][]copilotHookRef{"SessionStart": nil, "UserPromptSubmit": nil, "PreToolUse": nil}
+		}
+		return map[string][]copilotHookRef{
+			"SessionStart":     {{Type: "command", Command: prefix + " extra-session", TimeoutSec: 15}},
+			"UserPromptSubmit": {{Type: "command", Command: prefix + " extra-prompt", TimeoutSec: 10}},
+			"PreToolUse":       {{Type: "command", Matcher: "(.+-.*|^mcp_.*)", Command: prefix + " extra-tool", TimeoutSec: 15}},
+		}
+	}
+	copilotHooksChanged = func(path string, installed bool) error {
+		changes = append(changes, hookFileChange{path, installed})
+		return nil
+	}
+
+	path := filepath.Join(t.TempDir(), "beacon-copilot.json")
+	existing := `{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"echo keep"}]}}`
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := installCopilotHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc, err := readCopilotHooks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := doc.Hooks["PreToolUse"]
+	if len(pre) != 3 || pre[0].Command != "echo keep" || !strings.HasSuffix(pre[1].Command, " pre-tool") || !strings.HasSuffix(pre[2].Command, " extra-tool") || pre[2].Matcher != "(.+-.*|^mcp_.*)" || pre[2].TimeoutSec != 15 {
+		t.Fatalf("PreToolUse = %+v, want user's, Beacon's, and extra entry", pre)
+	}
+	prompt := doc.Hooks["UserPromptSubmit"]
+	if len(prompt) != 2 || !strings.HasSuffix(prompt[0].Command, " prompt-submit") || !strings.HasSuffix(prompt[1].Command, " extra-prompt") {
+		t.Fatalf("UserPromptSubmit = %+v, want Beacon's and extra entry", prompt)
+	}
+	if !isCopilotInstalledAt(path) {
+		t.Fatal("status does not see installed Copilot hooks")
+	}
+
+	enabled = false
+	if err := installCopilotHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	doc, err = readCopilotHooks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Hooks["PreToolUse"]) != 2 || strings.Contains(readFile(t, path), "extra-") {
+		t.Fatalf("reinstall without extra hooks kept them:\n%s", readFile(t, path))
+	}
+
+	if _, err := removeCopilotEndpointHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	text := readFile(t, path)
+	if strings.Contains(text, "beacon-hooks") || !strings.Contains(text, "echo keep") {
+		t.Fatalf("uninstall left Beacon's hooks or dropped user's:\n%s", text)
+	}
+	want := []hookFileChange{{path, true}, {path, true}, {path, true}, {path, false}}
+	if !reflect.DeepEqual(changes, want) {
+		t.Fatalf("hooks-changed calls = %+v, want %+v", changes, want)
+	}
+}
+
+func TestCopilotHooksChangedErrorIsReturned(t *testing.T) {
+	withoutHookExtensions(t)
+	copilotHooksChanged = func(string, bool) error { return os.ErrPermission }
+	path := filepath.Join(t.TempDir(), "beacon-copilot.json")
+	if err := installCopilotHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != os.ErrPermission {
+		t.Fatalf("install error = %v, want the callback's", err)
+	}
+	if _, err := removeCopilotEndpointHooks(path); err != os.ErrPermission {
+		t.Fatalf("uninstall error = %v, want the callback's", err)
+	}
+}
+
+func TestCopilotManagedExtraHooksAndChangedCallback(t *testing.T) {
+	withoutHookExtensions(t)
+	hooksPath, _ := managedCopilotFixture(t)
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adminJSON := `{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"/opt/corp/audit.sh"}]}}`
+	if err := os.WriteFile(hooksPath, []byte(adminJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var changes []hookFileChange
+	enabled := true
+	copilotExtraHooks = func(prefix string) map[string][]copilotHookRef {
+		if !strings.Contains(prefix, "--managed") {
+			t.Errorf("managed prefix missing --managed: %q", prefix)
+		}
+		if !enabled {
+			return map[string][]copilotHookRef{"PreToolUse": nil, "CustomEvent": nil}
+		}
+		return map[string][]copilotHookRef{
+			"PreToolUse":  {{Type: "command", Matcher: "^mcp_.*", Command: prefix + " extra-tool", TimeoutSec: 15}},
+			"CustomEvent": {{Type: "command", Command: prefix + " extra-custom"}},
+		}
+	}
+	copilotHooksChanged = func(path string, installed bool) error {
+		changes = append(changes, hookFileChange{path, installed})
+		return nil
+	}
+
+	if _, err := InstallCopilotManaged(logPath); err != nil {
+		t.Fatalf("InstallCopilotManaged: %v", err)
+	}
+	doc, err := parseCopilotHooks([]byte(readFile(t, hooksPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := doc.Hooks["PreToolUse"]
+	if len(pre) != 3 || pre[0].Command != "/opt/corp/audit.sh" || !strings.HasSuffix(pre[1].Command, " --managed pre-tool") || !strings.HasSuffix(pre[2].Command, " --managed extra-tool") || pre[2].Matcher != "^mcp_.*" || pre[2].TimeoutSec != 15 {
+		t.Fatalf("managed PreToolUse = %+v, want admin's, Beacon's, and extra entry", pre)
+	}
+	if custom := doc.Hooks["CustomEvent"]; len(custom) != 1 || !strings.HasSuffix(custom[0].Command, " --managed extra-custom") {
+		t.Fatalf("managed CustomEvent = %+v, want extra entry", custom)
+	}
+
+	// Disabling extra hooks removes them and drops events that only held Beacon's entries.
+	enabled = false
+	if _, err := InstallCopilotManaged(logPath); err != nil {
+		t.Fatalf("reinstall InstallCopilotManaged: %v", err)
+	}
+	doc, err = parseCopilotHooks([]byte(readFile(t, hooksPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Hooks["PreToolUse"]) != 2 || strings.Contains(readFile(t, hooksPath), "extra-") {
+		t.Fatalf("managed reinstall without extra hooks kept them:\n%s", readFile(t, hooksPath))
+	}
+	if _, ok := doc.Hooks["CustomEvent"]; ok {
+		t.Fatalf("managed reinstall kept empty CustomEvent:\n%s", readFile(t, hooksPath))
+	}
+
+	if _, err := UninstallCopilotManaged(); err != nil {
+		t.Fatalf("UninstallCopilotManaged: %v", err)
+	}
+	text := readFile(t, hooksPath)
+	if strings.Contains(text, "beacon-hooks") || !strings.Contains(text, "/opt/corp/audit.sh") {
+		t.Fatalf("managed uninstall left Beacon hooks or dropped admin hook:\n%s", text)
+	}
+	want := []hookFileChange{{hooksPath, true}, {hooksPath, true}, {hooksPath, false}}
+	if !reflect.DeepEqual(changes, want) {
+		t.Fatalf("managed hooks-changed calls = %+v, want %+v", changes, want)
+	}
+
+	// Callback errors propagate from managed install and uninstall.
+	copilotHooksChanged = func(string, bool) error { return os.ErrPermission }
+	if _, err := InstallCopilotManaged(logPath); err != os.ErrPermission {
+		t.Fatalf("managed install error = %v, want callback error", err)
+	}
+	if _, err := UninstallCopilotManaged(); err != os.ErrPermission {
+		t.Fatalf("managed uninstall error = %v, want callback error", err)
+	}
+}
+
+func TestVSCodeExtraHooksFollowBeaconHooks(t *testing.T) {
+	withoutHookExtensions(t)
+	var changes []hookFileChange
+	enabled := true
+	vscodeExtraHooks = func(prefix string) map[string][]vscodeHookRef {
+		if !enabled {
+			return map[string][]vscodeHookRef{"SessionStart": nil, "UserPromptSubmit": nil, "PreToolUse": nil}
+		}
+		return map[string][]vscodeHookRef{
+			"SessionStart":     {{Type: "command", Command: prefix + " extra-session", TimeoutSec: 15}},
+			"UserPromptSubmit": {{Type: "command", Command: prefix + " extra-prompt", TimeoutSec: 10}},
+			"PreToolUse":       {{Type: "command", Matcher: "(.+-.*|^mcp_.*)", Command: prefix + " extra-tool", TimeoutSec: 15}},
+		}
+	}
+	vscodeHooksChanged = func(path string, installed bool) error {
+		changes = append(changes, hookFileChange{path, installed})
+		return nil
+	}
+
+	path := filepath.Join(t.TempDir(), "beacon.json")
+	existing := `{"hooks":{"PreToolUse":[{"type":"command","command":"echo keep"}]}}`
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := installVSCodeHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc, err := readVSCodeHooks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := doc.Hooks["PreToolUse"]
+	if len(pre) != 3 || pre[0].Command != "echo keep" || !strings.HasSuffix(pre[1].Command, " pre-tool") || !strings.HasSuffix(pre[2].Command, " extra-tool") || pre[2].Matcher != "(.+-.*|^mcp_.*)" || pre[2].TimeoutSec != 15 {
+		t.Fatalf("PreToolUse = %+v, want user's, Beacon's, and extra entry", pre)
+	}
+
+	enabled = false
+	if err := installVSCodeHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(readFile(t, path), "extra-") {
+		t.Fatalf("reinstall without extra hooks kept them:\n%s", readFile(t, path))
+	}
+
+	if _, err := removeVSCodeEndpointHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	text := readFile(t, path)
+	if strings.Contains(text, "beacon-hooks") || !strings.Contains(text, "echo keep") {
+		t.Fatalf("uninstall left Beacon's hooks or dropped user's:\n%s", text)
+	}
+	want := []hookFileChange{{path, true}, {path, true}, {path, true}, {path, false}}
+	if !reflect.DeepEqual(changes, want) {
+		t.Fatalf("hooks-changed calls = %+v, want %+v", changes, want)
+	}
+}
+
+func TestVSCodeHooksChangedErrorIsReturned(t *testing.T) {
+	withoutHookExtensions(t)
+	vscodeHooksChanged = func(string, bool) error { return os.ErrPermission }
+	path := filepath.Join(t.TempDir(), "beacon.json")
+	if err := installVSCodeHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != os.ErrPermission {
+		t.Fatalf("install error = %v, want the callback's", err)
+	}
+	if _, err := removeVSCodeEndpointHooks(path); err != os.ErrPermission {
+		t.Fatalf("uninstall error = %v, want the callback's", err)
+	}
+}
+
 func TestDevinExtraHookGroupsFollowBeaconHooks(t *testing.T) {
 	withoutHookExtensions(t)
 	var changes []hookFileChange
