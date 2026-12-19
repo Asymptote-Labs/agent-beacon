@@ -158,6 +158,26 @@ A system install sets up the agent runtimes of the people signed in when it runs
 
 On Windows the step runs as SYSTEM in each signed-in person's profile, as the package's own per-user step does there. `beacon endpoint user-config repair-installed --system` run from an elevated shell sets up the same people, and run from an ordinary shell sets up only the person running it. Every file it reads or writes in the profile is confined to that profile, so a link the person planted cannot lead it to a file outside it. It looks for runtimes on that person's own `PATH` (from their registry environment, plus the folders npm, scoop, winget, uv, bun and cargo install commands into) but never runs a program it finds there, so their versions are reported as unknown.
 
+## Managed runtime hooks
+
+Hooks in a person's own config are theirs to remove or turn off, and a home created after the last per-person run records nothing until the scheduled job reaches it. So a privileged system install (`--system`) writes the hooks of the runtimes that have an administrator layer into that layer instead, where they run for every local account, need no per-person review, and a person cannot remove or disable them:
+
+| Runtime | Managed file | Platforms | Written when |
+|---|---|---|---|
+| [Codex CLI](/runtimes/codex-cli#managed-hooks) | `/etc/codex/hooks.json`; `%ProgramData%\OpenAI\Codex\hooks.json` on Windows | macOS, Linux, Windows | `--user-hooks` is not `off` and `--codex-hooks` is `managed` (the default) |
+| [GitHub Copilot CLI](/runtimes/github-copilot-cli#install-or-configuration-support) | `/etc/github-copilot/policy.d/beacon-copilot.json`; `%ProgramData%\GitHub\Copilot\policy.d\beacon-copilot.json` on Windows | macOS, Linux, Windows | `--user-hooks` is `auto` or `all`, or a list naming `copilot` |
+| [Cursor](/runtimes/cursor#install-or-configuration-support) (and the Grok Build desktop app) | `/Library/Application Support/Cursor/hooks.json` (macOS), `/etc/cursor/hooks.json` (Linux), `%ProgramData%\Cursor\hooks.json` (Windows) | macOS, Linux, Windows | `--user-hooks` is `auto` or `all`, or a list naming `cursor` |
+| [Grok Build CLI](/runtimes/grok-build#install-or-configuration-support) | `/etc/grok/managed_config.toml`, as `[policy]` hooks | macOS, Linux | `--user-hooks` is `auto` or `all`, or a list naming `grok` |
+| [Claude Code](#pinned-runtime-telemetry) | The `managed-settings.d/beacon-telemetry.json` drop-in, beside the pinned telemetry | macOS, Linux | `--runtime-telemetry managed` and Claude Code is set up for people |
+
+- **Every account, from its first session.** The managed file is written whether or not the runtime is installed yet, so a person who installs it later, or a home created after the install, is recorded at once instead of after the next scheduled refresh.
+- **Your own entries stay.** Beacon merges its entries into Cursor's `hooks.json` and Grok Build's `managed_config.toml`, keeping every other key, table and hook, and writes Copilot CLI's as a file of its own in `policy.d`, beside any others there. The hooks run a root-owned (SYSTEM-owned on Windows) `beacon-hooks` under the system directory.
+- **One record per call.** The runtimes run managed and personal hooks side by side without deduplicating them, so the install takes Beacon's copies out of each local account's `~/.cursor/hooks.json`, `~/.grok/hooks/beacon-endpoint.json` and `~/.copilot/hooks/beacon-copilot.json` when they write to the same system log, running as that account. A copy that is left behind (an account the install could not clean, or one kept for VS Code Copilot Chat) records nothing while the administrator-owned managed file covers the same event and log; the managed run never stands down. Claude Code's personal copy is kept, and written with the same command as the managed one so Claude Code runs it once; see [Pinned runtime telemetry](#pinned-runtime-telemetry).
+- **Repair, upgrades and uninstall.** Repair and package upgrades rewrite the managed files. Taking a runtime out of `--user-hooks` (or `off`) removes its managed hooks on the next install or repair. Every system uninstall removes them, `--keep-config` included; only repair keeps them.
+- **Status.** `beacon endpoint hooks status --system` reports the managed file, and [`beacon endpoint doctor`](/cli/endpoint-doctor#per_person_access) checks that every account can reach the hooks binary each managed file names.
+
+A user-mode install, and `--level project`, write per-person or project hooks as before.
+
 ## Interactive onboarding wizard
 
 On a first interactive install the [onboarding wizard](/cli/endpoint-onboarding)
