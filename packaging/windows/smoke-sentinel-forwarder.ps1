@@ -98,7 +98,21 @@ function Wait-Validation {
             Show-Forwarder
             throw "$found of $Count Sentinel validation events reached the mock in ${Seconds}s"
         }
-        Start-Sleep -Seconds 2
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+# Lower the smoke forwarder's batch timeout from the 30s production default to 1s and restart the
+# service so each smoke phase delivers immediately instead of sitting idle for 30s waiting on a
+# 1-event batch. Called only after install/upgrade already rendered and validated the real config.
+function Set-SmokeBatchTimeout {
+    $cfgPath = Join-Path $forwarderDir 'vector.toml'
+    $raw = Get-Content -LiteralPath $cfgPath -Raw
+    if ($raw -match 'timeout_secs = 30\r?\n') {
+        $updated = $raw -replace 'timeout_secs = 30(\r?\n)', 'timeout_secs = 1$1'
+        Set-Content -LiteralPath $cfgPath -Value $updated -NoNewline -Encoding utf8
+        Restart-Service -Name $service -Force
+        Assert-Running
     }
 }
 
@@ -230,6 +244,7 @@ certificate_password = '$pfxPassword'
         $settings = Get-Content -LiteralPath (Join-Path $forwarderDir 'forwarder.json') -Raw
         if ($settings -match [regex]::Escape($pfxPassword)) { throw "forwarder.json holds the certificate password" }
 
+        Set-SmokeBatchTimeout
         Invoke-Beacon @('endpoint', 'sentinel', 'validate', '--system') | Out-Null
         Wait-Validation -Count 1
         $status = Invoke-Beacon @('endpoint', 'status', '--system', '--json') | ConvertFrom-Json
@@ -240,12 +255,14 @@ certificate_password = '$pfxPassword'
         # The old package's uninstall removed the service so vector.exe could be replaced; the new
         # package's install put it back from the state it kept.
         Assert-Running
+        Set-SmokeBatchTimeout
         Invoke-Beacon @('endpoint', 'sentinel', 'validate', '--system') | Out-Null
         Wait-Validation -Count 2
         Write-Output "ok: the forwarder came back after the upgrade and kept delivering"
     }
     'verify' {
         Assert-Running
+        Set-SmokeBatchTimeout
         Invoke-Beacon @('endpoint', 'sentinel', 'validate', '--system') | Out-Null
         Wait-Validation -Count 3
         $deadline = (Get-Date).AddSeconds(120)
@@ -258,7 +275,7 @@ certificate_password = '$pfxPassword'
                 Show-Forwarder
                 throw "$($missing.Count) of $($logIds.Count) runtime log events never reached the mock, first: $($missing[0])"
             }
-            Start-Sleep -Seconds 3
+            Start-Sleep -Milliseconds 500
         }
         $twice = @($rowIds.Keys | Where-Object { $rowIds[$_] -gt 1 })
         if ($twice.Count -gt 0) { throw "$($twice.Count) events reached the mock more than once, first: $($twice[0])" }

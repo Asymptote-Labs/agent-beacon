@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,8 +97,17 @@ func TestScanEventsMatchesEachCorrelationRule(t *testing.T) {
 	actions := []string{"a", "b", "c", "x", "command.executed"}
 	rng := rand.New(rand.NewPCG(7, 7))
 	base := time.Date(2026, 6, 13, 10, 0, 0, 0, time.UTC)
-	failed, found, clean := 0, 0, 0
-	for iter := 0; iter < 600; iter++ {
+	type workCase struct {
+		iter    int
+		events  []asymptoteobserve.Event
+		scanned []*CompiledRule
+	}
+	iters := 600
+	if testing.Short() {
+		iters = 150
+	}
+	cases := make([]workCase, iters)
+	for iter := range iters {
 		events := make([]asymptoteobserve.Event, rng.IntN(18))
 		at := base
 		for i := range events {
@@ -119,43 +131,82 @@ func TestScanEventsMatchesEachCorrelationRule(t *testing.T) {
 		if rng.IntN(2) == 0 {
 			scanned = append(scanned, single)
 		}
+		cases[iter] = workCase{iter: iter, events: events, scanned: scanned}
+	}
 
-		var all, want []Finding
-		var wantErr error
-		for _, c := range scanned {
-			f, err := ownFindings(c, events)
-			all = append(all, f...)
-			if err != nil && wantErr == nil {
-				wantErr = fmt.Errorf("rule %q: %w", c.rule.ID, err)
+	var failed, found, clean atomic.Int64
+	var next atomic.Int64
+	var firstFail atomic.Pointer[string]
+	workers := min(runtime.GOMAXPROCS(0), len(cases))
+	if workers < 1 {
+		workers = 1
+	}
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if firstFail.Load() != nil {
+					return
+				}
+				idx := int(next.Add(1) - 1)
+				if idx >= len(cases) {
+					return
+				}
+				wc := cases[idx]
+				var all, want []Finding
+				var wantErr error
+				for _, c := range wc.scanned {
+					f, err := ownFindings(c, wc.events)
+					all = append(all, f...)
+					if err != nil && wantErr == nil {
+						wantErr = fmt.Errorf("rule %q: %w", c.rule.ID, err)
+					}
+				}
+				if wantErr == nil {
+					want = all
+				}
+				got, gotErr := ScanEvents(wc.scanned, wc.events)
+				if (gotErr == nil) != (wantErr == nil) || gotErr != nil && gotErr.Error() != wantErr.Error() {
+					msg := fmt.Sprintf("iter %d: ScanEvents error %v, each rule's %v", wc.iter, gotErr, wantErr)
+					firstFail.CompareAndSwap(nil, &msg)
+					return
+				}
+				if !reflect.DeepEqual(got, want) {
+					msg := fmt.Sprintf("iter %d: ScanEvents found %v, each rule found %v", wc.iter, findingKeys(got), findingKeys(want))
+					firstFail.CompareAndSwap(nil, &msg)
+					return
+				}
+				// Scan goes on past a failure, and finds what each rule finds past its own.
+				result := Scan(wc.scanned, wc.events)
+				if !reflect.DeepEqual(result.Findings, all) || (len(result.Failures) > 0) != (wantErr != nil) {
+					msg := fmt.Sprintf("iter %d: Scan found %v with %d failures, each rule found %v (failing: %v)", wc.iter, findingKeys(result.Findings), len(result.Failures), findingKeys(all), wantErr)
+					firstFail.CompareAndSwap(nil, &msg)
+					return
+				}
+				switch {
+				case gotErr != nil:
+					failed.Add(1)
+				case len(got) > 0:
+					found.Add(1)
+				default:
+					clean.Add(1)
+				}
 			}
-		}
-		if wantErr == nil {
-			want = all
-		}
-		got, gotErr := ScanEvents(scanned, events)
-		if (gotErr == nil) != (wantErr == nil) || gotErr != nil && gotErr.Error() != wantErr.Error() {
-			t.Fatalf("iter %d: ScanEvents error %v, each rule's %v", iter, gotErr, wantErr)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("iter %d: ScanEvents found %v, each rule found %v", iter, findingKeys(got), findingKeys(want))
-		}
-		// Scan goes on past a failure, and finds what each rule finds past its own.
-		result := Scan(scanned, events)
-		if !reflect.DeepEqual(result.Findings, all) || (len(result.Failures) > 0) != (wantErr != nil) {
-			t.Fatalf("iter %d: Scan found %v with %d failures, each rule found %v (failing: %v)", iter, findingKeys(result.Findings), len(result.Failures), findingKeys(all), wantErr)
-		}
-		switch {
-		case gotErr != nil:
-			failed++
-		case len(got) > 0:
-			found++
-		default:
-			clean++
-		}
+		}()
+	}
+	wg.Wait()
+	if msg := firstFail.Load(); msg != nil {
+		t.Fatal(*msg)
 	}
 	// The sessions must exercise all three outcomes for the comparison to mean anything.
-	if failed < 20 || found < 20 || clean < 20 {
-		t.Fatalf("%d scans failed, %d found something, %d found nothing; want each to be common", failed, found, clean)
+	minEach := int64(20)
+	if testing.Short() {
+		minEach = 5
+	}
+	if failed.Load() < minEach || found.Load() < minEach || clean.Load() < minEach {
+		t.Fatalf("%d scans failed, %d found something, %d found nothing; want each to be common", failed.Load(), found.Load(), clean.Load())
 	}
 }
 
