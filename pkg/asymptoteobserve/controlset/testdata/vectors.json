@@ -1,0 +1,462 @@
+{
+  "comment": "agent-beacon pkg/asymptoteobserve/controlset golden vectors; regenerate with UPDATE_GOLDEN=1 go test ./controlset and copy to beacon-mdr's asymptote-edge tests unchanged",
+  "domain": "beacon-controls/v1",
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "hashes": [
+    {
+      "target": "mcp_server",
+      "kind": "exact",
+      "name": "github",
+      "hash": "7e55952e0cd7ad589e1771fb84358b700dd76498b9c98ed9a5dacc09f531700b"
+    },
+    {
+      "target": "mcp_server",
+      "kind": "prefix",
+      "name": "linear-",
+      "hash": "3298114d24bbb0e0dba2b4395eb2f4558ab33fcb750e63724b8033710217032a"
+    },
+    {
+      "target": "skill",
+      "kind": "exact",
+      "name": "github",
+      "hash": "f4e7bf621dce11aab21804b61dee957189674e40e2aef67c54d6b64c750b0a0f"
+    },
+    {
+      "target": "model",
+      "kind": "exact",
+      "name": "claude-opus-4-6",
+      "hash": "83f39f85ace61a6ac1cca5abf2e3418dfff508dbfb8f419c810396517039c977"
+    },
+    {
+      "target": "harness",
+      "kind": "exact",
+      "name": "claude_code",
+      "hash": "1467aafe8708f5ec505a29395fbfddfde79aa6aa2f1e3b057ea0ad6eb30e4d26"
+    }
+  ],
+  "tables": [
+    {
+      "target": "mcp_server",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "exact": [
+        "7e55952e0cd7ad589e1771fb84358b700dd76498b9c98ed9a5dacc09f531700b"
+      ],
+      "prefix": [
+        "3298114d24bbb0e0dba2b4395eb2f4558ab33fcb750e63724b8033710217032a"
+      ]
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "linear"
+      ],
+      "exact": [
+        "3ef4879dde02e8826555b4de2a4bf2107230137f8b1846f2a479b6b97935859e"
+      ],
+      "prefix": []
+    },
+    {
+      "target": "model",
+      "entries": [
+        "gpt-4o",
+        "o1"
+      ],
+      "exact": [
+        "691376fe1fe033833c1c8936a74f80067ece30d826ea8016a4b0f6ef0e7cbe9f",
+        "e60832f026153573a7010f0912c525f14130716bca0e7af728f90f275fdeae20"
+      ],
+      "prefix": []
+    },
+    {
+      "target": "model",
+      "entries": [
+        "grok-4.6"
+      ],
+      "exact": [
+        "adafd46cf8608ac505435baaea3d5ec5c169123bd48076acab2e3a3e2cef6d28"
+      ],
+      "prefix": []
+    },
+    {
+      "target": "model",
+      "entries": [],
+      "exact": [],
+      "prefix": []
+    },
+    {
+      "target": "skill",
+      "entries": [
+        "deploy",
+        "internal-*"
+      ],
+      "exact": [
+        "f454ed8030eaa0676c544b6d501cee9e28b7dd8a25c0fa8e3598f1c9d6d9f47f"
+      ],
+      "prefix": [
+        "7677f7e4db23fddcdbaccfac21dd69d02f997c898a91f304e62c426464be5c99"
+      ]
+    },
+    {
+      "target": "skill",
+      "entries": [
+        "deploy"
+      ],
+      "exact": [
+        "f454ed8030eaa0676c544b6d501cee9e28b7dd8a25c0fa8e3598f1c9d6d9f47f"
+      ],
+      "prefix": []
+    },
+    {
+      "target": "skill",
+      "entries": [
+        "plugin:*"
+      ],
+      "exact": [],
+      "prefix": [
+        "d29411fe472d9ff4ed309b4f5bc2b2db4642e7b46e988010b31c2e5d453ebad6"
+      ]
+    },
+    {
+      "target": "harness",
+      "entries": [
+        "claude_code",
+        "cursor"
+      ],
+      "exact": [
+        "1467aafe8708f5ec505a29395fbfddfde79aa6aa2f1e3b057ea0ad6eb30e4d26",
+        "97115f206e255a00085761f784ec04d596491aaffe23d2a24e7172f266980143"
+      ],
+      "prefix": []
+    },
+    {
+      "target": "harness",
+      "entries": [
+        "cursor"
+      ],
+      "exact": [
+        "97115f206e255a00085761f784ec04d596491aaffe23d2a24e7172f266980143"
+      ],
+      "prefix": []
+    }
+  ],
+  "decisions": [
+    {
+      "name": "mcp allow: listed",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "spellings": [
+        "github"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp allow: by prefix",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "spellings": [
+        "linear-prod"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp allow: the prefix's stem is not listed",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "spellings": [
+        "linear"
+      ],
+      "violation": true,
+      "value": "linear"
+    },
+    {
+      "name": "mcp allow: unlisted",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "spellings": [
+        "slack"
+      ],
+      "violation": true,
+      "value": "slack"
+    },
+    {
+      "name": "mcp allow: case matters",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "spellings": [
+        "GitHub"
+      ],
+      "violation": true,
+      "value": "GitHub"
+    },
+    {
+      "name": "mcp allow: no server",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "spellings": null,
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp deny: listed",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "linear"
+      ],
+      "spellings": [
+        "linear"
+      ],
+      "violation": true,
+      "value": "linear"
+    },
+    {
+      "name": "mcp deny: a longer name is another server",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "linear"
+      ],
+      "spellings": [
+        "linear-prod"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "model deny: listed",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "gpt-4o",
+        "o1"
+      ],
+      "spellings": [
+        "o1"
+      ],
+      "violation": true,
+      "value": "o1"
+    },
+    {
+      "name": "model deny: case matters",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "gpt-4o",
+        "o1"
+      ],
+      "spellings": [
+        "O1"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "model deny: Cursor's effort",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "grok-4.6"
+      ],
+      "spellings": [
+        "grok-4.6",
+        "grok-4.6-high"
+      ],
+      "violation": true,
+      "value": "grok-4.6"
+    },
+    {
+      "name": "model allow: any spelling listed",
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "grok-4.6"
+      ],
+      "spellings": [
+        "grok-4.6",
+        "cursor-grok-4.6",
+        "cursor-grok-4.6-medium"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "model allow: no spelling listed",
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "grok-4.6"
+      ],
+      "spellings": [
+        "grok-4.7",
+        "grok-4.7-high"
+      ],
+      "violation": true,
+      "value": "grok-4.7"
+    },
+    {
+      "name": "model allow: an empty allowlist allows nothing",
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [],
+      "spellings": [
+        "claude-sonnet-5"
+      ],
+      "violation": true,
+      "value": "claude-sonnet-5"
+    },
+    {
+      "name": "skill deny: a plugin's skill by its name",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "deploy",
+        "internal-*"
+      ],
+      "spellings": [
+        "plugin:deploy",
+        "deploy"
+      ],
+      "violation": true,
+      "value": "deploy"
+    },
+    {
+      "name": "skill deny: by prefix",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "deploy",
+        "internal-*"
+      ],
+      "spellings": [
+        "internal-release"
+      ],
+      "violation": true,
+      "value": "internal-release"
+    },
+    {
+      "name": "skill deny: another skill",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "deploy",
+        "internal-*"
+      ],
+      "spellings": [
+        "review"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "skill allow: a plugin's copy of a listed skill is another skill",
+      "target": "skill",
+      "list_mode": "allow",
+      "entries": [
+        "deploy"
+      ],
+      "spellings": [
+        "plugin:deploy",
+        "deploy"
+      ],
+      "violation": true,
+      "value": "plugin:deploy"
+    },
+    {
+      "name": "skill allow: listed",
+      "target": "skill",
+      "list_mode": "allow",
+      "entries": [
+        "deploy"
+      ],
+      "spellings": [
+        "deploy"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "skill allow: a plugin's skills by prefix",
+      "target": "skill",
+      "list_mode": "allow",
+      "entries": [
+        "plugin:*"
+      ],
+      "spellings": [
+        "plugin:deploy",
+        "deploy"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "harness allow: listed",
+      "target": "harness",
+      "list_mode": "allow",
+      "entries": [
+        "claude_code",
+        "cursor"
+      ],
+      "spellings": [
+        "cursor"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "harness allow: unlisted",
+      "target": "harness",
+      "list_mode": "allow",
+      "entries": [
+        "claude_code",
+        "cursor"
+      ],
+      "spellings": [
+        "codex_cli"
+      ],
+      "violation": true,
+      "value": "codex_cli"
+    },
+    {
+      "name": "unknown list mode decides nothing",
+      "target": "harness",
+      "list_mode": "block",
+      "entries": [
+        "cursor"
+      ],
+      "spellings": [
+        "cursor"
+      ],
+      "violation": false,
+      "value": ""
+    }
+  ]
+}
