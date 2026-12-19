@@ -611,6 +611,18 @@ func runMemoryRetire(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+func sameTraceEvents(ids []string, events []asymptoteobserve.TraceEventV1) bool {
+	if len(ids) != len(events) {
+		return false
+	}
+	for i, event := range events {
+		if ids[i] != event.ID {
+			return false
+		}
+	}
+	return true
+}
+
 func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 	store := memoryStore()
 	inputs, err := selectedEvaluationInputs()
@@ -644,7 +656,8 @@ func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			if ok && existing.Status == asymptoteobserve.LearningEvaluationStatusCompleted {
+			if ok && existing.Status == asymptoteobserve.LearningEvaluationStatusCompleted &&
+				sameTraceEvents(existing.Trace.EventIDs, input.Trace.Events) {
 				result.Skipped = append(result.Skipped, skippedEvaluation{
 					TraceID:      input.Trace.Trace.ID,
 					Title:        input.Trace.Trace.Title,

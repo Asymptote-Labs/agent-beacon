@@ -140,8 +140,9 @@ fresh sample would otherwise sort above the real sessions and consume the run's
 evaluator calls. `--limit` counts traces before the skip, so a run can select fewer
 sessions than the limit.
 
-Traces that already have a `completed` evaluation for the same project and rubric
-hash are skipped so re-running over a time window does not pay the evaluator twice.
+A trace is skipped when a `completed` evaluation for the same project and rubric
+hash covers the same event IDs in the same order. If the session has new events,
+the next run evaluates it again.
 Skipped traces are reported in text and `--json` (`skipped` and `skipped_count`), and
 `--dry-run` shows which traces would be skipped while estimating calls and cost only
 for the rest. Failed evaluations are not skipped, so re-running retries them. Pass

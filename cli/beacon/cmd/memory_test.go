@@ -2026,6 +2026,25 @@ func TestMemoryEvaluationsRunSkipsCompletedEvaluations(t *testing.T) {
 	if updated.Score < 0.59 || updated.Score > 0.61 {
 		t.Fatalf("rescored evaluation score = %v, want ~0.60", updated.Score)
 	}
+
+	t.Run("only the grown session is scored again", func(t *testing.T) {
+		next := strings.SplitN(string(first), "\n", 2)[0]
+		next = strings.NewReplacer("event-1", "event-3", "01:00:00", "01:10:00").Replace(next)
+		if err := os.WriteFile(logPath, []byte(string(first)+second+next+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		memoryOpts.traceID = ""
+		memoryOpts.rescore = false
+		before := calls.Load()
+		result := runJSON()
+		if calls.Load() != before+1 || len(result.Evaluations) != 1 || len(result.Skipped) != 1 {
+			t.Fatalf("got %d calls, %d evaluated, %d skipped", calls.Load()-before, len(result.Evaluations), len(result.Skipped))
+		}
+		trace := result.Evaluations[0].Trace
+		if trace.ID != "session:cursor:s1" || len(trace.EventIDs) != 2 || trace.EventIDs[1] != "event-3" || result.Skipped[0].TraceID != "session:cursor:s2" {
+			t.Fatalf("evaluated %#v, skipped %#v", trace, result.Skipped)
+		}
+	})
 }
 
 func TestMemoryEvaluationsRunDoesNotSkipFailedDifferentRubricOrDifferentProject(t *testing.T) {
@@ -2061,7 +2080,7 @@ func TestMemoryEvaluationsRunDoesNotSkipFailedDifferentRubricOrDifferentProject(
 		Project:    resolvedA,
 		RubricHash: learning.RubricHash(),
 		Evaluator:  "jev:test",
-		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1"},
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1", EventIDs: []string{"event-1"}},
 		Error:      "transient error",
 	}); err != nil {
 		t.Fatal(err)
@@ -2071,7 +2090,7 @@ func TestMemoryEvaluationsRunDoesNotSkipFailedDifferentRubricOrDifferentProject(
 		Project:    resolvedA,
 		RubricHash: "sha256:old-rubric",
 		Evaluator:  "jev:test",
-		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1"},
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1", EventIDs: []string{"event-1"}},
 		Score:      0.5,
 	}); err != nil {
 		t.Fatal(err)
@@ -2142,16 +2161,16 @@ func TestMemoryEvaluationsRunSkipsTraceCompletedMidBatch(t *testing.T) {
 				} `json:"state"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			other := "session:cursor:s2"
+			other, eventID := "session:cursor:s2", "event-2"
 			if req.State.Trace.TraceID == other {
-				other = "session:cursor:s1"
+				other, eventID = "session:cursor:s1", "event-1"
 			}
 			if err := learning.Open(learning.PathForRuntimeLog(logPath)).PutEvaluation(asymptoteobserve.LearningEvaluationV1{
 				Status:     asymptoteobserve.LearningEvaluationStatusCompleted,
 				Project:    resolved,
 				RubricHash: learning.RubricHash(),
 				Evaluator:  "jev:other",
-				Trace:      asymptoteobserve.LearningTraceRefV1{ID: other},
+				Trace:      asymptoteobserve.LearningTraceRefV1{ID: other, EventIDs: []string{eventID}},
 				Score:      0.8,
 			}); err != nil {
 				t.Errorf("concurrent PutEvaluation: %v", err)
@@ -2228,7 +2247,7 @@ func TestMemoryEvaluationsRunMixedProjectsWithoutProjectFlag(t *testing.T) {
 		Project:    projA,
 		RubricHash: learning.RubricHash(),
 		Evaluator:  "jev:test",
-		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1"},
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1", EventIDs: []string{"event-1"}},
 		Score:      0.8,
 	}); err != nil {
 		t.Fatal(err)
