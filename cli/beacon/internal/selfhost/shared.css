@@ -1,0 +1,61 @@
+/* Shared trace management and the script-free public reader. */
+.share-guide { color: var(--muted); font-size: .86rem; }
+.share-guide summary { color: var(--accent); }
+.share-guide[open] { flex: 1 0 100%; }
+.share-guide p { margin: .5rem 0 0; max-width: 80ch; }
+.share-empty h3, .share-empty p { width: 100%; margin: 0; }
+.share-empty h3 { color: var(--text); }
+.share-list { container-type: inline-size; }
+.share-list .shared-item { position: relative; padding-block: 1rem; }
+.share-overview { display: grid; grid-template-columns: minmax(0, 1fr) 9rem auto; padding-right: 6.25rem; gap: .38rem 1.15rem; align-items: center; }
+.share-overview a { line-height: 1.35; text-decoration: none; font-weight: 600; font-size: .97rem; }
+.share-overview a:hover { text-decoration: underline; }
+.share-meta { display: flex; align-items: baseline; gap: .2rem .5rem; flex-wrap: wrap; margin: 0; color: var(--muted); font-size: .81rem; }
+.share-meta span { min-width: 0; overflow-wrap: anywhere; }
+.share-meta span + span::before { content: "·"; margin-right: .5rem; }
+.share-access { display: grid; justify-items: start; gap: .25rem; grid-area: 1 / 2 / 3; color: var(--muted); font-size: .78rem; }
+.share-access .srv-badge, .trace-subhead .srv-badge { color: var(--text); text-transform: capitalize; }
+.share-overview button { grid-area: 1 / 3 / 3; }
+.share-edit summary { position: absolute; top: 1.42rem; right: 1.25rem; font-size: .84rem; padding: .5rem .15rem; color: var(--muted); }
+.share-edit[open] summary, .share-edit summary:hover { color: var(--accent); }
+.share-options { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; background: var(--panel-soft); margin-top: .85rem; padding: .9rem; border-radius: 9px; }
+.share-options form { display: flex; align-items: flex-end; min-width: 0; gap: .6rem; margin: 0; }
+.share-options label { display: grid; gap: .35rem; font-size: .82rem; color: var(--muted); }
+.share-options select { min-width: 9rem; }
+.share-options p { flex-basis: 100%; font-size: .83rem; color: var(--muted); margin: 0; }
+@container (max-width: 44rem) {
+  .share-overview { grid-template-columns: minmax(0,1fr) auto; padding: 0; gap: .5rem; }
+  .share-overview a, .share-meta { grid-column: 1 / -1; }
+  .share-access { grid-area: auto; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; grid-column: 1 / -1; }
+  .share-overview button { grid-area: 4 / 1; justify-self: start; }
+  .share-edit summary { position: static; margin-top: .5rem; width: max-content; }
+  .shared-item:has(.copy-command:not([hidden])) .share-edit summary { margin-top: -2.45rem; margin-left: auto; min-height: 2.45rem; }
+  .share-options select { min-width: 0; width: 100%; }
+  .share-options form { flex: auto; }
+  .share-options label { flex: auto; }
+}
+.trace-reader { width: min(100%, 52rem); justify-self: center; min-width: 0; font-size: .95rem; }
+.trace-reader > a { display: inline-block; text-decoration: none; font-weight: 600; font-size: .86rem; margin-bottom: 1.15rem; }
+.trace-reader > header { padding-bottom: 1.2rem; border-bottom: 1px solid var(--line); }
+.trace-reader h2 { margin: .7rem 0 .55rem; font-size: clamp(1.4rem, 2.4vw, 1.95rem); line-height: 1.25; letter-spacing: -.035em; }
+.trace-subhead, .trace-message header { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.trace-subhead a, .trace-message time { margin-left: auto; }
+.trace-message { padding: .65rem 1rem; margin: 1rem 0; min-width: 0; }
+.trace-message.user { background: var(--accent-soft); border-radius: var(--radius); padding-block: .95rem; }
+.trace-message.system { border-left: 3px solid var(--line); }
+.trace-message strong { color: var(--text); font-size: .9rem; }
+.trace-message.user strong { color: var(--accent); }
+.trace-text { line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .5rem; }
+.trace-actions, .trace-part { font-size: .86rem; color: var(--muted); }
+.trace-actions { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .15rem 1rem; }
+.trace-actions > summary span { color: var(--danger); }
+.trace-reader summary { line-height: 1.55; padding: .65rem 0; }
+.trace-actions .trace-part { border-top: 1px solid var(--line); }
+.trace-part summary { font-weight: 500; color: var(--text); }
+.trace-part time { display: inline-block; margin-left: .65rem; font-size: .75rem; color: var(--muted); }
+.trace-part pre { color: var(--text); max-height: 25rem; overflow: auto; font-size: .81rem; }
+@media (max-width: 480px) {
+  .trace-message { padding-inline: .4rem; }
+  .trace-message.user, .trace-actions { padding-inline: .8rem; }
+  .trace-message time { margin: 0; }
+}

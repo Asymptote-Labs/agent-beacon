@@ -1,0 +1,318 @@
+package selfhost
+
+import _ "embed"
+
+//go:embed shared.html
+var sharedTemplates string
+
+//go:embed shared.css
+var sharedCSS string
+
+// serverCSS adds to the dashboard's stylesheet only what the server's own pages need. It uses the
+// dashboard's variables, so the pages follow its colors.
+const serverCSS = `
+.srv-narrow { width: 100%; max-width: 34rem; margin: 1.5rem auto; justify-self: center; }
+.srv-stack > * + * { margin-top: 1rem; }
+.srv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: 1rem; }
+.srv-card { border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.1rem; background: var(--panel); }
+.srv-card h3 { margin: 0 0 0.35rem; font-size: 1.05rem; overflow-wrap: anywhere; }
+.srv-card dl { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.75rem; margin: 0.6rem 0; font-size: 0.9rem; }
+.srv-card dt { color: var(--muted); }
+.srv-card dd { margin: 0; overflow-wrap: anywhere; }
+.srv-badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 0.05rem 0.55rem; font-size: 0.78rem; background: var(--panel-soft); }
+.srv-badge.revoked { color: var(--danger); border-color: var(--danger); }
+.srv-badge.medium { color: var(--warn); border-color: var(--warn); }
+.srv-badge.ok, .srv-badge.resolved { color: var(--ok); border-color: var(--ok); }
+.srv-inline { display: inline-flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; margin: 0; }
+.srv-inline input[type=text], .srv-inline input[type=number] { min-width: 0; }
+.srv-generate { flex-shrink: 0; }
+.srv-memory-intro p { margin-top: 0.35rem; }
+@media (max-width: 760px) { .srv-memory-intro { flex-direction: column; } }
+.srv-lesson { display: grid; gap: 0.6rem; margin-top: 0.65rem; }
+.srv-lesson textarea { box-sizing: border-box; width: 100%; min-height: 5.5rem; resize: vertical; field-sizing: content; padding: 0.7rem; font: inherit; color: var(--text); background: var(--panel-soft); border: 1px solid var(--line); border-radius: 8px; }
+.srv-evidence { margin-top: 0.5rem; font-size: 0.88rem; overflow-wrap: anywhere; }
+.srv-evidence summary { cursor: pointer; }
+.srv-evidence li { margin: 0.35rem 0; }
+.srv-form { display: flex; gap: 0.6rem; align-items: end; flex-wrap: wrap; }
+.srv-form label { display: grid; gap: 0.25rem; font-size: 0.85rem; color: var(--muted); }
+.srv-danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+.srv-primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+.srv-code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel-soft); border: 1px solid var(--line); border-radius: 8px; padding: 0.7rem 0.8rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; margin: 0.5rem 0; }
+.srv-flash { border: 1px solid var(--ok); color: var(--ok); border-radius: 8px; padding: 0.6rem 0.8rem; margin-bottom: 1rem; }
+.srv-flash.error { border-color: var(--danger); color: var(--danger); }
+.srv-once { border: 1px solid var(--warn); border-radius: 8px; padding: 0.8rem; margin-bottom: 1rem; }
+.srv-list { list-style: none; padding: 0; margin: 0; }
+.srv-list > li { border-top: 1px solid var(--line); padding: 0.8rem 0; }
+.srv-list > li:first-child { border-top: 0; }
+.srv-row { display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
+.srv-row h3 { margin: 0; font-size: 1rem; }
+.srv-nav-form { margin: 0; }
+.nav-toggle .srv-signout { position: relative; width: 100%; display: flex; align-items: center; gap: 0.6rem; min-height: 1.95rem; padding: 0.42rem 0.58rem; border: 0; border-radius: 9px; background: none; color: #374151; font: inherit; font-size: 0.8rem; font-weight: 600; text-align: left; cursor: pointer; box-shadow: none; }
+.nav-toggle .srv-signout:hover { background: var(--panel-soft); color: var(--text); }
+body.nav-collapsed .nav-toggle .srv-signout { justify-content: center; padding: 0.5rem; }
+body.nav-collapsed .nav-toggle .srv-signout span:not(.nav-icon) { display: none; }
+body.srv-bare { padding-left: 0; }
+body.srv-bare .topbar { display: none; }
+body.srv-bare main { max-width: 60rem; margin: 0 auto; }
+.srv-brand { display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin: 2.5rem 0 0; font-size: 1.15rem; font-weight: 750; letter-spacing: -0.03em; }
+.srv-brand .muted { font-weight: 500; letter-spacing: 0; }
+.srv-empty { color: var(--muted); padding: 1rem 0; }
+`
+
+// pageTemplates are the server's own pages. The shell (topbar, navigation, panels, tables) is the
+// local dashboard's markup, so its stylesheet lays them out; the navigation groups and the page
+// names follow Beacon Cloud's dashboard.
+const pageTemplates = `
+{{define "top"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beacon | {{.Title}}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/_server/server.css">
+<link rel="stylesheet" href="/dashboard.css">
+{{if or .Settings .ManageShares}}<link rel="stylesheet" href="/settings.css">{{end}}
+{{if .ScriptNonce}}<script nonce="{{.ScriptNonce}}" src="/theme.js"></script>{{end}}
+</head>
+<body data-page="server"{{if not .Admin}} class="srv-bare"{{end}}>
+<header class="topbar">
+<div><p class="eyebrow">Self-hosted</p><h1>{{.Title}}</h1></div>
+{{if .Admin}}{{navbar .Page .CSRF}}{{end}}
+</header>
+<main>
+{{if not .Admin}}<p class="srv-brand"><img src="/logo.svg" alt="" width="30" height="30"> Beacon <span class="muted">self-hosted</span></p>{{end}}
+{{if .Notice}}<p class="srv-flash" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="srv-flash error" role="alert">{{.Error}}</p>{{end}}
+{{end}}
+
+{{define "bottom"}}</main>
+{{if and (or .Settings .ManageShares) .ScriptNonce}}{{template "settingsFooter" .}}{{end}}
+</body>
+</html>{{end}}
+
+{{define "status"}}{{template "top" .}}
+<section class="panel srv-narrow"><h2>{{.Title}}</h2><p class="muted">{{.Data}}</p></section>
+{{template "bottom" .}}{{end}}
+
+{{define "login"}}{{template "top" .}}
+<section class="panel srv-narrow srv-stack">
+<h2>Sign in to this Beacon server</h2>
+<p class="muted">Enter the admin secret. It was printed once, when the server first started; <code>beacon server reset-admin-secret</code> on the server makes a new one.</p>
+<form method="post" action="/login" class="srv-stack">
+<input type="hidden" name="next" value="{{.Data.Next}}">
+<label>Admin secret <input type="password" name="secret" autocomplete="current-password" autofocus required></label>
+<button class="srv-primary" type="submit">Sign in</button>
+</form>
+</section>
+{{template "bottom" .}}{{end}}
+
+{{define "approve"}}{{template "top" .}}
+<section class="panel srv-narrow srv-stack">
+{{if .Data.Enroll}}
+<h2>Connect this device?</h2>
+<p class="muted">A machine is asking to forward its agent sessions to this server. Approve only if you just ran <code>beacon endpoint connect</code> on it.</p>
+<div class="srv-card"><h3>{{if .Data.Device.Hostname}}{{.Data.Device.Hostname}}{{else}}Unnamed machine{{end}}</h3>
+<dl>
+<dt>Install ID</dt><dd>{{.Data.Device.InstallID}}</dd>
+<dt>System</dt><dd>{{.Data.Device.OS}} {{.Data.Device.Arch}}</dd>
+<dt>Beacon</dt><dd>{{.Data.Device.BeaconVersion}}</dd>
+<dt>Install</dt><dd>{{.Data.Device.InstallMode}}</dd>
+<dt>Privacy mode</dt><dd>{{if .Data.Device.PrivacyMode}}{{.Data.Device.PrivacyMode}}{{else}}standard{{end}}</dd>
+</dl></div>
+{{else}}
+<h2>Sign in to the Beacon CLI?</h2>
+<p class="muted">{{if .Data.Client}}<strong>{{.Data.Client}}</strong>{{else}}The Beacon CLI{{end}} is asking to sign in as {{.Data.Email}}. Approve only if you just ran <code>beacon login</code>. Signing in alone sends no telemetry.</p>
+{{if .Data.Scopes}}<p>It will be able to:</p><ul>{{range .Data.Scopes}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{end}}
+<form method="post" action="{{.Data.Action}}" class="srv-inline">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="state" value="{{.Data.State}}">
+<input type="hidden" name="port" value="{{.Data.Port}}">
+<button class="srv-primary" type="submit" name="action" value="approve">{{if .Data.Enroll}}Connect device{{else}}Approve{{end}}</button>
+<button type="submit" name="action" value="deny">Cancel</button>
+</form>
+</section>
+{{template "bottom" .}}{{end}}
+
+{{define "oauth"}}{{template "top" .}}
+<section class="panel srv-narrow srv-stack">
+<h2>Connect {{.Data.Client}} to Beacon MCP?</h2>
+<p class="muted">After you approve, you are sent back to <code>{{.Data.Redirect}}</code>.</p>
+<form method="post" action="/oauth/authorize" class="srv-stack">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+{{range $key, $value := .Data.Keep}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}
+<p><strong>Read</strong> is always granted: the agent can search and read your sessions (prompts, responses, tool calls and output, commands and file edits), your findings and your memory.</p>
+{{if .Data.OfferWrite}}<label class="srv-inline"><input type="checkbox" name="write"> <span><strong>Write</strong>: also share sessions, record feedback on findings, and file and review memory candidates.</span></label>{{end}}
+<p class="muted">Neither lets the agent change your sessions, your devices, or anything on your machine.</p>
+<div class="srv-inline">
+<button class="srv-primary" type="submit" name="action" value="approve">Approve</button>
+<button type="submit" name="action" value="deny">Cancel</button>
+</div>
+</form>
+</section>
+{{template "bottom" .}}{{end}}
+
+{{define "reviewPager"}}
+{{if gt .Pages 1}}<nav class="review-pager" aria-label="Results pages">
+{{if .Previous}}<a href="{{.First}}" aria-label="First page">First</a><a href="{{.Previous}}" rel="prev">Previous</a>{{end}}
+<span>Page {{.Page}} of {{.Pages}}</span>
+{{if .Next}}<a href="{{.Next}}" rel="next">Next</a><a href="{{.Last}}" aria-label="Last page">Last</a>{{end}}
+</nav>{{end}}
+{{end}}
+
+{{define "findings"}}{{template "top" .}}
+<section class="dashboard-hero"><div>
+<h2>Findings</h2>
+<p class="muted">{{.Data.Open}} open · {{.Data.Total}} total · {{.Data.Scan.Scanned}} events scanned</p>
+</div></section>
+<section class="panel review-panel">
+<form method="get" action="/dashboard/findings" class="review-filters">
+<label class="review-search"><span>Search findings</span><input type="search" name="q" placeholder="Search rule, agent, device or note" value="{{.Data.Search}}"></label>
+<label><span>Severity</span><select name="severity">
+<option value="">All severities</option>{{range $s := .Data.Severities}}<option value="{{$s}}"{{if eq $s $.Data.Severity}} selected{{end}}>{{$s}}</option>{{end}}
+</select></label>
+<label><span>Status</span><select name="status">
+<option value="">All statuses</option>{{range $s := .Data.Statuses}}<option value="{{$s}}"{{if eq $s $.Data.Status}} selected{{end}}>{{$s}}</option>{{end}}
+</select></label>
+<label><span>Sort by</span><select name="sort">
+<option value="">By priority</option><option value="severity"{{if eq .Data.Sort "severity"}} selected{{end}}>Highest severity</option>
+<option value="newest"{{if eq .Data.Sort "newest"}} selected{{end}}>Newest first</option><option value="oldest"{{if eq .Data.Sort "oldest"}} selected{{end}}>Oldest first</option>
+</select></label>
+<button type="submit">Apply</button>
+</form>
+{{if .Data.Scan.Invalid}}<p class="srv-flash error">Rule files that could not load were left out. {{join .Data.Scan.Invalid ", "}}</p>{{end}}
+<div class="review-toolbar">
+{{if .Data.Findings}}<label id="select-page" hidden><input type="checkbox" id="select-findings"> Select page</label>
+<form id="bulk-review" method="post" action="{{.Data.Pager.Current}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="bulk">
+<span id="selected-count" role="status"></span>
+<select required name="status" aria-label="Change selected status">
+<option value="">Set status…</option><option value="resolved">Resolve</option><option value="dismissed">Dismiss</option><option value="open">Reopen</option>
+</select>
+<button class="srv-primary" type="submit">Update selected</button>
+</form>{{end}}
+{{if or .Data.Severity .Data.Status .Data.Sort .Data.Search}}<a href="/dashboard/findings">Clear filters</a>{{end}}
+{{with .Data.Pager}}<span class="review-count">{{if .Total}}{{.Start}}–{{.End}} of {{.Total}}{{else}}0 results{{end}}</span>{{end}}
+</div>
+{{if .Data.Findings}}<ul class="srv-list review-list">
+{{range $finding := .Data.Findings}}<li class="finding-row">
+<input type="checkbox" name="id" value="{{.ID}}" form="bulk-review" aria-label="Select {{.Title}}">
+<details class="review-item">
+<summary>
+<span class="srv-badge finding-severity {{.Severity}}">{{.Severity}}</span>
+<span class="review-info"><strong>{{.Title}}</strong><span class="muted">{{if .Harness}}{{.Harness}} · {{end}}{{if .Device}}{{.Device}} · {{end}}{{day .At}}</span></span>
+<span class="finding-status {{.Status}}">{{.Status}}</span>
+</summary>
+<div class="review-body">
+<p>{{.Reason}}</p>
+{{if .SessionID}}<a href="/session.html?id={{.SessionID}}">Open session</a>{{end}}
+<details class="srv-evidence"><summary>Evidence ({{.Events}} event{{if ne .Events 1}}s{{end}})</summary>
+<p class="muted">Rule <a href="/detections.html#rule-{{.RuleID}}"><code>{{.RuleID}}</code></a> · finding <code>{{.ID}}</code></p>
+{{if gt .Events (len .Evidence)}}<p>Showing the first {{len .Evidence}} events.</p>{{end}}
+{{range .Evidence}}<code class="srv-code">{{day .Timestamp}}  {{.Action}}{{if .Tool}}  {{.Tool}}{{end}}{{if .File}}  {{.File}}{{end}}{{if .Command}}
+{{.Command}}{{end}}</code>{{end}}
+</details>
+{{if .Note}}<p class="muted">Note · {{.Note}}</p>{{end}}
+<form method="post" action="{{$.Data.Pager.Current}}" class="review-edit">
+<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+<label>Status<select name="status"><option value="">{{.Status}}</option>{{range $s := $.Data.Statuses}}{{if ne $s $finding.Status}}<option value="{{$s}}">{{$s}}</option>{{end}}{{end}}</select></label>
+<label>Helpful<select name="helpful"><option value="">{{.Rating}}</option>{{if ne .Rating "Yes"}}<option value="yes">Yes</option>{{end}}{{if ne .Rating "No"}}<option value="no">No</option>{{end}}</select></label>
+<label class="review-note">Note<input type="text" name="note" maxlength="2000" placeholder="Add or replace a note" aria-label="Review note"></label>
+<button type="submit" class="srv-primary">Save review</button>
+</form>
+</div>
+</details>
+</li>{{end}}
+</ul>{{else}}<p class="srv-empty">{{if .Data.Total}}No findings match these filters.{{else}}No findings recorded.{{end}}</p>{{end}}
+{{template "reviewPager" .Data.Pager}}
+</section>
+{{if .ScriptNonce}}<script nonce="{{.ScriptNonce}}" src="/review.js"></script>{{end}}
+{{template "bottom" .}}{{end}}
+
+{{define "memory"}}{{template "top" .}}
+<section class="dashboard-hero srv-memory-intro"><div>
+<h2>Memory</h2>
+<p class="muted">Review lessons from your sessions before agents can reuse them.</p>
+</div>
+<form class="srv-generate" method="post" action="{{.Data.ReviewURL}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button class="srv-primary" type="submit" name="action" value="generate">Generate candidates</button>
+</form>
+</section>
+<nav class="view-links memory-views" aria-label="Memory views">
+<a href="{{.Data.ReviewURL}}"{{if not .Data.View}} aria-current="page"{{end}}>Awaiting review ({{.Data.Awaiting}})</a>
+<a href="{{.Data.ApprovedURL}}"{{if eq .Data.View "approved"}} aria-current="page"{{end}}>Approved ({{.Data.Approved}})</a>
+<a href="{{.Data.HistoryURL}}"{{if eq .Data.View "history"}} aria-current="page"{{end}}>History</a>
+</nav>
+<section class="panel review-panel memory-panel">
+<form method="get" action="/dashboard/memory" class="review-filters">
+{{if .Data.View}}<input type="hidden" name="view" value="{{.Data.View}}">{{end}}
+<label class="review-search"><span>Search memory</span><input type="search" name="q" value="{{.Data.Search}}" placeholder="Search lesson, tag or review reason"></label>
+<label><span>Project</span><select name="project">
+<option value="">All projects</option>
+{{range .Data.Projects}}<option value="{{.}}"{{if eq . $.Data.Project}} selected{{end}}>{{.}}</option>{{end}}
+</select></label>
+<button type="submit">Apply</button>
+{{if or .Data.Search .Data.Project}}<a href="{{.Data.ClearURL}}">Clear filters</a>{{end}}
+</form>
+{{if gt .Data.Pager.Pages 1}}<div class="review-toolbar"><span class="review-count">{{.Data.Pager.Start}}–{{.Data.Pager.End}} of {{.Data.Pager.Total}}</span></div>{{end}}
+{{if .Data.Entries}}<ul class="srv-list review-list">
+{{range .Data.Entries}}<li>
+<details class="review-item">
+<summary>
+{{if .Action}}<span class="memory-action" data-action="{{.Action}}">{{.Action}}</span>{{end}}
+<span class="review-info"><strong>{{.Title}}</strong>
+<span class="muted">{{.Project}} · {{day .At}}{{if .Evidence}} · {{len .Evidence}} source{{if ne (len .Evidence) 1}}s{{end}}{{end}}</span></span>
+<span class="srv-badge memory-kind">{{kindLabel .Kind}}</span>
+</summary>
+<div class="review-body">
+{{if .Reason}}<p class="review-reason">{{.Reason}}</p>{{end}}
+{{if .Applicability}}<p class="muted">{{.Applicability}}</p>{{end}}
+{{if .Tags}}<p class="muted">Tags · {{join .Tags ", "}}</p>{{end}}
+{{if not $.Data.View}}
+<form method="post" action="{{$.Data.Pager.Current}}" class="srv-lesson">
+<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+<label><span>Lesson · Edit before approving</span>
+<textarea name="body" rows="3" required>{{.Body}}</textarea></label>
+{{template "memoryEvidence" .Evidence}}
+<div class="srv-inline">
+<input type="text" name="reason" maxlength="500" placeholder="Reason (optional)" aria-label="Reason for review">
+<button class="srv-primary" type="submit" name="action" value="approve">Approve</button>
+<button class="srv-danger" type="submit" name="action" value="reject" formnovalidate>Reject</button>
+</div>
+</form>
+{{else}}
+{{if .Body}}<div class="lesson-text">{{.Body}}</div>{{end}}
+{{template "memoryEvidence" .Evidence}}
+{{if eq $.Data.View "approved"}}
+<form method="post" action="{{$.Data.Pager.Current}}" class="srv-inline">
+<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+<input type="text" name="reason" maxlength="500" placeholder="Reason for retirement" aria-label="Reason to retire" required>
+<button class="srv-danger" type="submit" name="action" value="retire">Retire</button>
+</form>
+{{end}}
+{{end}}
+</div></details>
+</li>{{end}}
+</ul>{{else}}<p class="srv-empty">
+{{if or .Data.Search .Data.Project}}No matches in this view. Try another search or clear the filters.
+{{else if eq .Data.View "history"}}No memory activity yet. Proposals and review decisions will appear here.
+{{else if .Data.View}}No approved lessons yet.
+{{else}}No candidates awaiting review. Generate candidates from recorded sessions or ask a connected agent to draft a lesson.{{end}}
+</p>{{end}}
+{{template "reviewPager" .Data.Pager}}
+</section>
+{{template "bottom" .}}{{end}}
+
+{{define "memoryEvidence"}}{{if .}}
+<details class="srv-evidence"><summary>Evidence ({{len .}})</summary><ul>
+{{range .}}<li><a href="/dashboard/memory?evidence={{.TraceID}}" target="_blank" rel="noopener">Open session</a>
+{{.Summary}}
+<details><summary>Source details</summary><code>{{.TraceID}}</code>
+{{if .EventIDs}}<p>Source events · <code>{{join .EventIDs ", "}}</code></p>{{end}}</details>
+</li>{{end}}
+</ul></details>
+{{end}}{{end}}
+`

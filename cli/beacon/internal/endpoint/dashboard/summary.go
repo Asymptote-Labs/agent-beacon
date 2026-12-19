@@ -35,6 +35,8 @@ type Summary struct {
 	HighSeverityEvents       int            `json:"high_severity_events"`
 	CriticalSeverityEvents   int            `json:"critical_severity_events"`
 	NeedsReviewEvents        int            `json:"needs_review_events"`
+	NeedsReviewSessions      int            `json:"needs_review_sessions"`
+	DeniedOrBlockedEvents    int            `json:"denied_or_blocked_events"`
 	FailedToolEvents         int            `json:"failed_tool_events"`
 	DeniedApprovalEvents     int            `json:"denied_approval_events"`
 	PolicyBlockedEvents      int            `json:"policy_blocked_events"`
@@ -59,6 +61,7 @@ func BuildSummary(result EventResult) Summary {
 		CountsByModel:            map[string]int{},
 	}
 	sessions := map[string]bool{}
+	reviewSessions := map[string]bool{}
 	var lastEventAt time.Time
 	for _, record := range result.Events {
 		event := record.Event
@@ -135,11 +138,18 @@ func BuildSummary(result EventResult) Summary {
 		if approvalDenied(event) {
 			summary.DeniedApprovalEvents++
 		}
+		if deniedOrBlocked(event) {
+			summary.DeniedOrBlockedEvents++
+		}
 		if isNeedsReview(record) {
 			summary.NeedsReviewEvents++
+			if event.Session != nil && event.Session.ID != "" {
+				reviewSessions[event.Session.ID] = true
+			}
 		}
 	}
 	summary.ActiveSessions = len(sessions)
+	summary.NeedsReviewSessions = len(reviewSessions)
 	summary.TopActions = topCounts(summary.CountsByAction, 5)
 	summary.TopHarnesses = topCounts(summary.CountsByHarness, 5)
 	summary.TopModels = topCounts(summary.CountsByModel, 5)
@@ -161,6 +171,11 @@ func isNeedsReview(record EventRecord) bool {
 		return true
 	}
 	return approvalDenied(event) || recordOutcome(record) == asymptoteobserve.OutcomeFailed || record.WazuhLevel >= 9
+}
+
+// A policy block can also report a denied approval. Count that event once.
+func deniedOrBlocked(event schema.Event) bool {
+	return event.Event.Action == "policy.blocked" || approvalDenied(event)
 }
 
 // approvalDenied reports an approval that was denied (asymptoteobserve.ApprovalOutcomeOf).

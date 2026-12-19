@@ -5,6 +5,8 @@ import { expect, test } from '@playwright/test';
 const cases = [
   { name: 'reasoning subset', usage: { input_tokens: 100, output_tokens: 50, reasoning_output_tokens: 20 }, total: '150', compact: '150', output: '50', reasoning: '20', width: '33%', note: true },
   { name: 'existing Gemini aggregate', usage: { input_tokens: 9600, output_tokens: 870, cache_read_input_tokens: 8000, reasoning_output_tokens: 420 }, total: '18,470', compact: '18.5K', output: '870', reasoning: '420', width: '5%', note: true },
+  { name: 'billions and whole millions', usage: { input_tokens: 3150000000, output_tokens: 25000000, cache_read_input_tokens: 25000000, reasoning_output_tokens: 1500000 }, total: '3,200,000,000', compact: '3.2B', output: '25M', reasoning: '1.5M', width: '1%', note: true },
+  { name: 'rounding promotes the unit', usage: { input_tokens: 999950000 }, total: '999,950,000', compact: '1B', output: '0', reasoning: '0', width: '0%', note: false },
   { name: 'zero reasoning', usage: { input_tokens: 100, output_tokens: 50, reasoning_output_tokens: 0 }, total: '150', compact: '150', output: '50', reasoning: '0', width: '33%', note: false },
   { name: 'absent reasoning', usage: { input_tokens: 100, output_tokens: 50 }, total: '150', compact: '150', output: '50', reasoning: '0', width: '33%', note: false },
   { name: 'null reasoning', usage: { input_tokens: 100, output_tokens: 50, reasoning_output_tokens: null }, total: '150', compact: '150', output: '50', reasoning: '0', width: '33%', note: false },
@@ -29,7 +31,10 @@ for (const fixture of cases) {
     await page.goto('/tokens.html');
     const cards = page.locator('#token-cards .card');
     const card = (label: string) => cards.filter({ has: page.locator('.muted').filter({ hasText: new RegExp(`^${label}$`) }) }).locator('.value');
-    await expect(card('Total Tokens')).toHaveText(fixture.total);
+    await expect(card('Total Tokens')).toHaveText(fixture.compact);
+    if (fixture.compact !== fixture.total) {
+      await expect(card('Total Tokens').locator('data')).toHaveAttribute('title', fixture.total);
+    }
     await expect(card('Output Tokens')).toHaveText(fixture.output);
     await expect(card('Reasoning')).toHaveText(fixture.reasoning);
     await expect(card('Reported cost \\(USD\\)')).toHaveText('0.1256');
@@ -53,8 +58,10 @@ for (const fixture of cases) {
     } else {
       await expect(page.locator('#token-split .token-split-legend')).not.toContainText('Reasoning');
       await expect(page.locator('#token-split .token-donut strong')).toHaveText(fixture.compact);
-      await expect(page.locator('#token-throughput .throughput-row strong')).toHaveText(fixture.total);
-      await expect(page.locator('#token-throughput .throughput-output')).toHaveAttribute('style', `width: ${fixture.width}`);
+      await expect(page.locator('#token-throughput .throughput-row strong')).toHaveText(fixture.compact);
+      const bar = page.locator('#token-throughput .throughput-output');
+      const width = await bar.evaluate(el => (el as HTMLElement).style.width);
+      expect(`${Math.round(parseFloat(width))}%`).toBe(fixture.width);
     }
   });
 }
