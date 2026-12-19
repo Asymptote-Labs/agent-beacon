@@ -32,13 +32,37 @@ import (
 // claudeManagedSettingsDir is Claude Code's managed settings directory. Tests point it elsewhere.
 var claudeManagedSettingsDir = hookcmd.ClaudeManagedSettingsDir
 
+// secureManagedSettings secures a runtime's administrator settings folder before pinned runtime
+// telemetry writes it. Tests turn it off (ReplaceClaudeManagedForTests).
+var secureManagedSettings = secureManagedFolder
+
 // ReplaceClaudeManagedForTests points the managed Claude settings directory at dir until the
 // returned function runs. An empty dir turns managed Claude detection off in tests so the host
-// machine's managed settings cannot interfere.
+// machine's managed settings cannot interfere. It also turns off the securing of the runtimes'
+// administrator folders, which belong to the machine, not the test.
 func ReplaceClaudeManagedForTests(dir string) (restore func()) {
-	prev := claudeManagedSettingsDir
+	prev, prevSecure := claudeManagedSettingsDir, secureManagedSettings
 	claudeManagedSettingsDir = func() string { return dir }
-	return func() { claudeManagedSettingsDir = prev }
+	secureManagedSettings = func(string, string, string, []string) error { return nil }
+	return func() { claudeManagedSettingsDir, secureManagedSettings = prev, prevSecure }
+}
+
+// SecureManagedSettingsFolder prepares dir, the folder of a runtime's administrator settings that
+// pinned runtime telemetry writes (managedtelemetry: runtime is "claude" or "codex"), for a system
+// endpoint whose log is logPath. On Windows every account may create folders under %ProgramData%,
+// and every account's runtime reads and runs what that folder holds, so it gets the protected DACL
+// of Beacon's system tree and a parent no other account can replace it in is required. Elsewhere it
+// does nothing: root owns the folders and other accounts cannot write them.
+func SecureManagedSettingsFolder(runtime, dir, logPath string) error {
+	if logPath == "" {
+		logPath = defaultLogPath(false)
+	}
+	if runtime == "codex" {
+		return secureManagedSettings("the requirements Codex enforces", dir, logPath, nil)
+	}
+	// managed-settings.d holds an administrator's own drop-ins beside Beacon's: only the folder's
+	// access list and Beacon's file are changed, and a link is refused, never removed.
+	return secureManagedSettings("the settings and hooks Claude Code reads", dir, logPath, []string{hookcmd.ClaudeManagedDropInName})
 }
 
 // ClaudeManagedHooks is the `hooks` object of Claude Code's managed settings for a system endpoint

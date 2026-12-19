@@ -52,7 +52,15 @@ type envSource struct {
 	mdm bool
 	// headersHelper is whether the source sets otelHeadersHelper, which claims the telemetry unit.
 	headersHelper bool
+	// ignoresFiles is whether the source is a policy (mdm) that sets Claude Code settings without
+	// managedSourcesBehavior "merge": Claude Code then takes its managed settings from that policy
+	// alone and ignores the managed settings files, Beacon's drop-in and its hooks included.
+	ignoresFiles bool
 }
+
+// mergeBehavior is the managedSourcesBehavior that has Claude Code read the managed settings files
+// beside a policy (Claude Code 2.1.242 and later).
+const mergeBehavior = "merge"
 
 // telemetryUnit reports whether key is one of the variables Claude Code takes from a single
 // administrator source as a unit: the highest source that sets any of them supplies all of them,
@@ -75,10 +83,30 @@ var plutilExtract = func(plist, key, format string) (out []byte, ok bool, err er
 }
 
 // claudeSources reads the administrator sources whose env merges with Beacon's drop-in:
-// managed-settings.json and every other drop-in, which Claude Code reads with it, and on macOS the
-// managed preferences an MDM profile delivers, whose env ranks above it.
+// managed-settings.json and every other drop-in, which Claude Code reads with it, and the policy
+// that ranks above them: on macOS the managed preferences an MDM profile delivers, on Windows the
+// Settings value of the HKLM policy key.
 func claudeSources(p Paths) ([]envSource, error) {
 	var sources []envSource
+	parse := func(path string, data []byte, mdm bool) error {
+		var doc struct {
+			Env             map[string]any `json:"env"`
+			HeadersHelper   any            `json:"otelHeadersHelper"`
+			SourcesBehavior any            `json:"managedSourcesBehavior"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			return fmt.Errorf("%s is not valid JSON, so Claude Code refuses to start until it is fixed (%v)", path, err)
+		}
+		src := envSource{path: path, env: doc.Env, mdm: mdm, headersHelper: doc.HeadersHelper != nil}
+		if mdm {
+			var keys map[string]json.RawMessage
+			_ = json.Unmarshal(data, &keys)
+			delete(keys, "managedSourcesBehavior")
+			src.ignoresFiles = len(keys) > 0 && doc.SourcesBehavior != mergeBehavior
+		}
+		sources = append(sources, src)
+		return nil
+	}
 	read := func(path string) error {
 		// An administrator's file is read wherever a link leads, as Claude Code reads it. Only
 		// Beacon's own drop-in is never written through one (systemfile).
@@ -89,15 +117,7 @@ func claudeSources(p Paths) ([]envSource, error) {
 		if err != nil {
 			return err
 		}
-		var doc struct {
-			Env           map[string]any `json:"env"`
-			HeadersHelper any            `json:"otelHeadersHelper"`
-		}
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return fmt.Errorf("%s is not valid JSON, so Claude Code refuses to start until it is fixed (%v)", path, err)
-		}
-		sources = append(sources, envSource{path: path, env: doc.Env, headersHelper: doc.HeadersHelper != nil})
-		return nil
+		return parse(path, data, false)
 	}
 	if err := read(filepath.Join(p.ClaudeDir, "managed-settings.json")); err != nil {
 		return nil, err
@@ -132,7 +152,30 @@ func claudeSources(p Paths) ([]envSource, error) {
 			if _, src.headersHelper, err = plutilExtract(p.ClaudeManagedPrefs, "otelHeadersHelper", "raw"); err != nil {
 				return nil, fmt.Errorf("read %s: %w", p.ClaudeManagedPrefs, err)
 			}
+			// macOS keeps a managed preferences plist only for a profile that sets something.
+			behavior, ok, err := plutilExtract(p.ClaudeManagedPrefs, "managedSourcesBehavior", "raw")
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", p.ClaudeManagedPrefs, err)
+			}
+			src.ignoresFiles = !ok || strings.TrimSpace(string(behavior)) != mergeBehavior
 			sources = append(sources, src)
+		}
+	}
+	if p.ClaudePolicyKey != "" {
+		path := policySource(p.ClaudePolicyKey, "Settings")
+		text, ok, err := readPolicyValue(p.ClaudePolicyKey, "Settings")
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		if ok {
+			// Claude Code refuses to start on an empty value or one that is not a JSON object, as
+			// on a file that does not parse.
+			if !strings.HasPrefix(strings.TrimSpace(text), "{") {
+				return nil, fmt.Errorf("%s does not hold a JSON object, so Claude Code refuses to start until it is fixed", path)
+			}
+			if err := parse(path, []byte(text), true); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return sources, nil
@@ -141,10 +184,14 @@ func claudeSources(p Paths) ([]envSource, error) {
 // claudeConflicts names each administrator setting that would decide Claude Code's telemetry instead
 // of Beacon's drop-in: a variable the drop-in sets, set to something else; in a source ranked above
 // the managed settings files, any telemetry-unit variable the drop-in does not set as well, since
-// that source then supplies the whole unit; and an otelHeadersHelper anywhere, which claims it too.
+// that source then supplies the whole unit; an otelHeadersHelper anywhere, which claims it too; and
+// a policy without managedSourcesBehavior "merge", which has Claude Code ignore the drop-in whole.
 func claudeConflicts(sources []envSource, want map[string]string) []string {
 	var conflicts []string
 	for _, src := range sources {
+		if src.ignoresFiles {
+			conflicts = append(conflicts, src.path+`: sets Claude Code settings without managedSourcesBehavior "merge", so Claude Code ignores the managed settings files, Beacon's drop-in and hooks included (set it to "merge", Claude Code 2.1.242 or later)`)
+		}
 		if src.headersHelper {
 			conflicts = append(conflicts, src.path+": otelHeadersHelper")
 		}
@@ -168,6 +215,9 @@ func claudeConflicts(sources []envSource, want map[string]string) []string {
 
 func applyClaude(p Paths, s Settings) Result {
 	path := p.ClaudeDropIn()
+	if err := s.prepare(RuntimeClaude, filepath.Dir(path)); err != nil {
+		return failed(RuntimeClaude, path, err)
+	}
 	sources, err := claudeSources(p)
 	if err != nil {
 		return failed(RuntimeClaude, path, err)

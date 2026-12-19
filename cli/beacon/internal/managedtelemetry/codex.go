@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -199,9 +200,19 @@ func codexMDMHasOTEL(p Paths) (bool, error) {
 	return has, nil
 }
 
-// codexConflicts names the administrator otel requirements that stand in Beacon's way.
+// codexConflicts names the administrator otel requirements that stand in Beacon's way, and on
+// Windows a policy that has Codex read its requirements from another file, which then decides them.
 func codexConflicts(p Paths, d codexDocument) ([]string, error) {
 	var conflicts []string
+	if p.CodexPolicyKey != "" {
+		moved, ok, err := readPolicyValue(p.CodexPolicyKey, "RequirementsPath")
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", policySource(p.CodexPolicyKey, "RequirementsPath"), err)
+		}
+		if ok && strings.TrimSpace(moved) != "" && !samePath(moved, p.CodexRequirements) {
+			conflicts = append(conflicts, policySource(p.CodexPolicyKey, "RequirementsPath")+": Codex reads its requirements from "+strings.TrimSpace(moved))
+		}
+	}
 	if d.others {
 		conflicts = append(conflicts, p.CodexRequirements+": otel requirements Beacon did not write")
 	}
@@ -223,6 +234,9 @@ func codexUnreadable(path string, err error) error {
 
 func applyCodex(p Paths, s Settings) Result {
 	path := p.CodexRequirements
+	if err := s.prepare(RuntimeCodex, filepath.Dir(path)); err != nil {
+		return failed(RuntimeCodex, path, err)
+	}
 	text, _, err := systemfile.Read(path)
 	if err != nil {
 		return failed(RuntimeCodex, path, err)
