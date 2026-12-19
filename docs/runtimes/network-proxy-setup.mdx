@@ -58,7 +58,7 @@ These steps are for one Mac, with someone at it. To turn `beacon-netd` on across
   <Step title="Send a test chat and find it">
     Send a short message in each app you chose. Within a few seconds of each reply, the turn is in the runtime log:
 
-    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web**, **ChatGPT Desktop**, **ChatGPT Web**, **Granola**, **Perplexity Web** and **Gemini Web**. A chat opens on its [conversation](/cli/dashboard#conversation-and-meeting-views), and a Granola session on the meeting and the questions asked about it.
+    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web**, **ChatGPT Desktop**, **ChatGPT Web**, **Granola**, **Perplexity Web**, **Gemini Web** and **Grok**. A chat opens on its [conversation](/cli/dashboard#conversation-and-meeting-views), and a Granola session on the meeting and the questions asked about it.
     - **Command line.** The events of each turn carry `harness.collection_method` `proxy`:
 
       ```bash
@@ -99,7 +99,7 @@ Other differences from a Mac:
 
 ## On Linux
 
-On Linux, `beacon-netd` records the chat sites in a browser: claude.ai, chatgpt.com, and, when named with `--apps`, www.perplexity.ai and gemini.google.com, in Google Chrome or Debian Chromium. It does not record desktop apps, and Granola is refused. It runs on systemd hosts with a system install from the Beacon [`.deb` or `.rpm`](/platforms/linux), which installs `/opt/beacon/bin/beacon-netd` and its systemd units. Installing or upgrading the package leaves it off; turn it on with the same command:
+On Linux, `beacon-netd` records the chat sites in a browser: claude.ai, chatgpt.com, and, when named with `--apps`, www.perplexity.ai, gemini.google.com and grok.com, in Google Chrome or Debian Chromium. It does not record desktop apps, and Granola is refused. It runs on systemd hosts with a system install from the Beacon [`.deb` or `.rpm`](/platforms/linux), which installs `/opt/beacon/bin/beacon-netd` and its systemd units. Installing or upgrading the package leaves it off; turn it on with the same command:
 
 ```bash
 sudo beacon endpoint proxy enable --system
@@ -116,7 +116,7 @@ What `enable` changes on Linux:
 
 Other differences:
 
-- **Which app.** Every turn is recorded as the web app (`claude_web`, `chatgpt_web`, `perplexity_web`, `gemini_web`), with the account that owns the browser's connection as `user`. Linux cannot reliably tell which program opened a connection.
+- **Which app.** Every turn is recorded as the web app (`claude_web`, `chatgpt_web`, `perplexity_web`, `gemini_web`, `grok_web`), with the account that owns the browser's connection as `user`. Linux cannot reliably tell which program opened a connection.
 - **A program that refuses the certificate.** Its connection fails, and nothing is tunneled for it afterwards, because without the program's identity a bypass would cover every program the account runs.
 - **Other browsers.** Firefox and any browser other than the one chosen keep their own proxy settings, connect directly and are not recorded.
 - **Turn it off.** `sudo beacon endpoint proxy disable --system` removes Beacon's policy file and the service. Uninstalling the package does the same.
