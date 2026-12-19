@@ -16,9 +16,22 @@ import (
 // and a variable pointing at a folder of their own would let them pass a forged file off as the
 // managed one. The fallback, C:\ProgramData, is Codex's too.
 func CodexManagedHooksPath() string {
+	return filepath.Join(codexSystemDir(), "hooks.json")
+}
+
+// CodexRequirementsPath is the requirements.toml of Codex's system configuration layer on Windows,
+// %ProgramData%\OpenAI\Codex\requirements.toml, whose requirements a person's config.toml and `-c`
+// overrides cannot change. An administrator may move it with the RequirementsPath value of
+// HKLM\SOFTWARE\Policies\OpenAI\Codex, which Codex reads first.
+func CodexRequirementsPath() string {
+	return filepath.Join(codexSystemDir(), "requirements.toml")
+}
+
+// codexSystemDir is %ProgramData%\OpenAI\Codex, found as CodexManagedHooksPath says.
+func codexSystemDir() string {
 	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
 	if err != nil || programData == "" {
 		programData = `C:\ProgramData`
 	}
-	return filepath.Join(programData, "OpenAI", "Codex", "hooks.json")
+	return filepath.Join(programData, "OpenAI", "Codex")
 }

@@ -15,7 +15,7 @@ import (
 // (managedtelemetry). On a system endpoint, Mode is its runtime_telemetry setting and Runtimes what
 // the file of each runtime it pins holds; Runtimes is empty when the setting is "user", when the
 // endpoint sets up neither runtime for people, and where Beacon does not write those settings
-// (Unsupported: Windows, for now). On a user-mode endpoint, PinnedBySystem names the runtimes a
+// (Unsupported). On a user-mode endpoint, PinnedBySystem names the runtimes a
 // system endpoint on the machine pinned to its own collector, which this endpoint then receives no
 // OTLP from.
 type ManagedTelemetryStatus struct {
@@ -49,6 +49,14 @@ var managedClaudeHooks = func(logPath string, install bool) (json.RawMessage, er
 	return endpointhooks.ClaudeManagedHooks(logPath)
 }
 
+// prepareManagedTelemetryFolder secures a runtime's administrator folder before Beacon writes it
+// (managedtelemetry.Settings.Prepare). A seam: tests must not change the machine's folders.
+var prepareManagedTelemetryFolder = func(logPath string) func(runtime, dir string) error {
+	return func(runtime, dir string) error {
+		return endpointhooks.SecureManagedSettingsFolder(runtime, dir, logPath)
+	}
+}
+
 // managedTelemetrySettings are what cfg pins. When it pins Claude Code, the drop-in carries its
 // hooks too; hooksErr says why they could not be, and the telemetry is pinned without them.
 func managedTelemetrySettings(cfg endpointconfig.Config, install bool) (settings managedtelemetry.Settings, hooksErr error) {
@@ -78,6 +86,7 @@ func ReconcileManagedTelemetry(cfg endpointconfig.Config) []managedtelemetry.Res
 		return managedtelemetry.Remove(paths)
 	}
 	settings, hooksErr := managedTelemetrySettings(cfg, true)
+	settings.Prepare = prepareManagedTelemetryFolder(cfg.LogPath)
 	results := managedtelemetry.Apply(paths, settings)
 	if hooksErr != nil {
 		for i := range results {

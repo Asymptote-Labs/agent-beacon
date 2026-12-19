@@ -75,10 +75,22 @@ var plutilExtract = func(plist, key, format string) (out []byte, ok bool, err er
 }
 
 // claudeSources reads the administrator sources whose env merges with Beacon's drop-in:
-// managed-settings.json and every other drop-in, which Claude Code reads with it, and on macOS the
-// managed preferences an MDM profile delivers, whose env ranks above it.
+// managed-settings.json and every other drop-in, which Claude Code reads with it, and the policy
+// that ranks above them: on macOS the managed preferences an MDM profile delivers, on Windows the
+// Settings value of the HKLM policy key.
 func claudeSources(p Paths) ([]envSource, error) {
 	var sources []envSource
+	parse := func(path string, data []byte, mdm bool) error {
+		var doc struct {
+			Env           map[string]any `json:"env"`
+			HeadersHelper any            `json:"otelHeadersHelper"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			return fmt.Errorf("%s is not valid JSON, so Claude Code refuses to start until it is fixed (%v)", path, err)
+		}
+		sources = append(sources, envSource{path: path, env: doc.Env, mdm: mdm, headersHelper: doc.HeadersHelper != nil})
+		return nil
+	}
 	read := func(path string) error {
 		// An administrator's file is read wherever a link leads, as Claude Code reads it. Only
 		// Beacon's own drop-in is never written through one (systemfile).
@@ -89,15 +101,7 @@ func claudeSources(p Paths) ([]envSource, error) {
 		if err != nil {
 			return err
 		}
-		var doc struct {
-			Env           map[string]any `json:"env"`
-			HeadersHelper any            `json:"otelHeadersHelper"`
-		}
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return fmt.Errorf("%s is not valid JSON, so Claude Code refuses to start until it is fixed (%v)", path, err)
-		}
-		sources = append(sources, envSource{path: path, env: doc.Env, headersHelper: doc.HeadersHelper != nil})
-		return nil
+		return parse(path, data, false)
 	}
 	if err := read(filepath.Join(p.ClaudeDir, "managed-settings.json")); err != nil {
 		return nil, err
@@ -135,6 +139,23 @@ func claudeSources(p Paths) ([]envSource, error) {
 			sources = append(sources, src)
 		}
 	}
+	if p.ClaudePolicyKey != "" {
+		path := policySource(p.ClaudePolicyKey, "Settings")
+		text, ok, err := readPolicyValue(p.ClaudePolicyKey, "Settings")
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		if ok {
+			// Claude Code refuses to start on an empty value or one that is not a JSON object, as
+			// on a file that does not parse.
+			if !strings.HasPrefix(strings.TrimSpace(text), "{") {
+				return nil, fmt.Errorf("%s does not hold a JSON object, so Claude Code refuses to start until it is fixed", path)
+			}
+			if err := parse(path, []byte(text), true); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return sources, nil
 }
 
@@ -168,6 +189,9 @@ func claudeConflicts(sources []envSource, want map[string]string) []string {
 
 func applyClaude(p Paths, s Settings) Result {
 	path := p.ClaudeDropIn()
+	if err := s.prepare(RuntimeClaude, filepath.Dir(path)); err != nil {
+		return failed(RuntimeClaude, path, err)
+	}
 	sources, err := claudeSources(p)
 	if err != nil {
 		return failed(RuntimeClaude, path, err)

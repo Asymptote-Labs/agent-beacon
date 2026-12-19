@@ -151,7 +151,7 @@ To keep per-person hooks instead, install with `--codex-hooks user`, or set `BEA
 
 ### Pinned telemetry
 
-On a system endpoint on macOS or Linux, an administrator can opt in with `--runtime-telemetry managed` to have Beacon also write its OTLP exporters as an `[otel]` table in `/etc/codex/requirements.toml`, which Codex 0.166 and later enforce over a person's own `config.toml` and `codex -c` overrides. An `otel` requirement an administrator already set is left alone, and Beacon removes only its own table. See [Pinned runtime telemetry](/cli/endpoint-install#pinned-runtime-telemetry).
+On a system endpoint, an administrator can opt in with `--runtime-telemetry managed` to have Beacon also write its OTLP exporters as an `[otel]` table in `/etc/codex/requirements.toml` (`%ProgramData%\OpenAI\Codex\requirements.toml` on Windows), which Codex 0.166 and later enforce over a person's own `config.toml` and `codex -c` overrides. An `otel` requirement an administrator already set is left alone, and Beacon removes only its own table. See [Pinned runtime telemetry](/cli/endpoint-install#pinned-runtime-telemetry).
 
 ## Telemetry coverage
 

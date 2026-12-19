@@ -14,6 +14,11 @@
 //     Beacon edits that file as text, owns the table only when it carries Beacon's marker, and
 //     parses the result to prove nothing else changed.
 //
+// On Windows the same files live in %ProgramFiles%\ClaudeCode and %ProgramData%\OpenAI\Codex, and
+// an administrator's registry policy takes the place of the macOS profiles: the Settings value of
+// HKLM\SOFTWARE\Policies\ClaudeCode ranks above Claude Code's files, and the RequirementsPath value
+// of HKLM\SOFTWARE\Policies\OpenAI\Codex moves Codex's requirements.toml elsewhere.
+//
 // It is opt-in: an endpoint writes these only when its administrator chose to (runtime_telemetry
 // managed), and only for the runtimes it sets up for people.
 //
@@ -61,6 +66,14 @@ type Paths struct {
 	ClaudeManagedPrefs string
 	// CodexRequirements is Codex's system requirements.toml.
 	CodexRequirements string
+	// ClaudePolicyKey is the HKLM registry key whose Settings value holds the Claude Code settings
+	// an administrator's Windows policy delivers; empty elsewhere. Like the macOS profile, its env
+	// ranks above Beacon's drop-in.
+	ClaudePolicyKey string
+	// CodexPolicyKey is the HKLM registry key whose RequirementsPath value, when an administrator's
+	// Windows policy sets it, names the requirements file Codex reads instead of CodexRequirements;
+	// empty elsewhere.
+	CodexPolicyKey string
 	// CodexManagedPrefs is the macOS managed preferences plist whose requirements_toml_base64 holds
 	// requirements an MDM profile delivers for Codex, which rank above requirements.toml; empty
 	// elsewhere.
@@ -80,20 +93,27 @@ var defaultPaths = func() (Paths, bool) {
 		return Paths{
 			ClaudeDir:          hookcmd.ClaudeManagedSettingsDir(),
 			ClaudeManagedPrefs: hookcmd.ClaudeManagedPrefsPath(),
-			CodexRequirements:  "/etc/codex/requirements.toml",
+			CodexRequirements:  hookcmd.CodexRequirementsPath(),
 			CodexManagedPrefs:  "/Library/Managed Preferences/com.openai.codex.plist",
 		}, true
 	case "linux":
 		return Paths{
 			ClaudeDir:         hookcmd.ClaudeManagedSettingsDir(),
-			CodexRequirements: "/etc/codex/requirements.toml",
+			CodexRequirements: hookcmd.CodexRequirementsPath(),
+		}, true
+	case "windows":
+		return Paths{
+			ClaudeDir:         hookcmd.ClaudeManagedSettingsDir(),
+			ClaudePolicyKey:   ClaudePolicyKey,
+			CodexRequirements: hookcmd.CodexRequirementsPath(),
+			CodexPolicyKey:    CodexPolicyKey,
 		}, true
 	}
 	return Paths{}, false
 }
 
 // DefaultPaths are the files Claude Code and Codex read on this operating system, and whether
-// Beacon writes them here: macOS and Linux.
+// Beacon writes them here: macOS, Linux and Windows.
 func DefaultPaths() (Paths, bool) { return defaultPaths() }
 
 // ReplaceDefaultPathsForTests makes DefaultPaths answer paths, ok until the returned function runs.
@@ -113,6 +133,17 @@ type Settings struct {
 	Runtimes []string
 	// ClaudeHooks is the `hooks` object Claude Code's drop-in carries beside its env; nil writes none.
 	ClaudeHooks json.RawMessage
+	// Prepare, when set, runs before Apply writes a runtime's file, with the runtime and the folder
+	// the file is in, and an error leaves that runtime's file alone. On Windows it gives the folder
+	// an access list no other account can change files under, since every account runs what is there.
+	Prepare func(runtime, dir string) error
+}
+
+func (s Settings) prepare(rt, dir string) error {
+	if s.Prepare == nil {
+		return nil
+	}
+	return s.Prepare(rt, dir)
 }
 
 func (s Settings) pins(rt string) bool {
