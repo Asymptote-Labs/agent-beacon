@@ -450,6 +450,91 @@ func TestVSCodeHooksChangedErrorIsReturned(t *testing.T) {
 	}
 }
 
+func TestDevinExtraHookGroupsFollowBeaconHooks(t *testing.T) {
+	withoutHookExtensions(t)
+	var changes []hookFileChange
+	enabled := true
+	devinExtraHookGroups = func(prefix string) map[string][]settingsHookGroup {
+		if !enabled {
+			return nil
+		}
+		return map[string][]settingsHookGroup{
+			"SessionStart":     {{Hooks: []settingsHookRef{{Type: "command", Command: prefix + " extra-session", Timeout: 15}}}},
+			"UserPromptSubmit": {{Hooks: []settingsHookRef{{Type: "command", Command: prefix + " extra-prompt", Timeout: 10}}}},
+			"PreToolUse":       {{Matcher: "^mcp__.*", Hooks: []settingsHookRef{{Type: "command", Command: prefix + " extra-tool", Timeout: 15}}}},
+			"ExtraOnlyEvent":   {{Hooks: []settingsHookRef{{Type: "command", Command: prefix + " extra-only"}}}},
+		}
+	}
+	devinHooksChanged = func(path string, installed bool) error {
+		changes = append(changes, hookFileChange{path, installed})
+		return nil
+	}
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	existing := `{"devin":{"org_id":"org-1"},"hooks":{"PreToolUse":[{"matcher":"exec","hooks":[{"type":"command","command":"echo keep"}]}],"EmptyUserEvent":[],"NullUserEvent":null}}`
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := installDevinCLIHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := readDevinConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := cfg.hooks["PreToolUse"]
+	if len(pre) != 3 || pre[0].Hooks[0].Command != "echo keep" || !strings.HasSuffix(pre[1].Hooks[0].Command, " pre-tool") || pre[2].Matcher != "^mcp__.*" || !strings.HasSuffix(pre[2].Hooks[0].Command, " extra-tool") || pre[2].Hooks[0].Timeout != 15 {
+		t.Fatalf("PreToolUse groups = %+v, want user's, Beacon's, and extra group", pre)
+	}
+	if !isDevinCLIInstalledAt(path) {
+		t.Fatal("status does not see installed Devin hooks")
+	}
+
+	enabled = false
+	if err := installDevinCLIHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	text := readFile(t, path)
+	if strings.Contains(text, "extra-") || strings.Contains(text, "ExtraOnlyEvent") {
+		t.Fatalf("reinstall without extra groups kept them:\n%s", text)
+	}
+	if !strings.Contains(text, "echo keep") || !strings.Contains(text, `"org_id"`) {
+		t.Fatalf("reinstall lost user hooks or top-level settings:\n%s", text)
+	}
+	if !strings.Contains(text, `"EmptyUserEvent": []`) || !strings.Contains(text, `"NullUserEvent": null`) {
+		t.Fatalf("reinstall dropped untouched empty or null user events:\n%s", text)
+	}
+
+	if _, err := removeDevinCLIEndpointHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	text = readFile(t, path)
+	if strings.Contains(text, "beacon-hooks") || !strings.Contains(text, "echo keep") {
+		t.Fatalf("uninstall left Beacon's hooks or dropped user's:\n%s", text)
+	}
+	if !strings.Contains(text, `"EmptyUserEvent": []`) || !strings.Contains(text, `"NullUserEvent": null`) {
+		t.Fatalf("uninstall dropped untouched empty or null user events:\n%s", text)
+	}
+	want := []hookFileChange{{path, true}, {path, true}, {path, true}, {path, false}}
+	if !reflect.DeepEqual(changes, want) {
+		t.Fatalf("hooks-changed calls = %+v, want %+v", changes, want)
+	}
+}
+
+func TestDevinHooksChangedErrorIsReturned(t *testing.T) {
+	withoutHookExtensions(t)
+	devinHooksChanged = func(string, bool) error { return os.ErrPermission }
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := installDevinCLIHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != os.ErrPermission {
+		t.Fatalf("install error = %v, want the callback's", err)
+	}
+	if _, err := removeDevinCLIEndpointHooks(path); err != os.ErrPermission {
+		t.Fatalf("uninstall error = %v, want the callback's", err)
+	}
+}
+
 func TestFactoryExtraHookGroupsFollowBeaconHooks(t *testing.T) {
 	withoutHookExtensions(t)
 	var changes []hookFileChange

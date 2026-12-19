@@ -18,12 +18,14 @@ func withoutHookExtensions(t *testing.T) {
 	codexGroups, codexChanged := codexExtraHookGroups, codexHooksChanged
 	copilotExtra, copilotChanged := copilotExtraHooks, copilotHooksChanged
 	vscodeExtra, vscodeChanged := vscodeExtraHooks, vscodeHooksChanged
+	devinGroups, devinChanged := devinExtraHookGroups, devinHooksChanged
 	factoryGroups, factoryChanged := factoryExtraHookGroups, factorySettingsChanged
 	claudeExtraHookGroups, claudeSettingsChanged = nil, nil
 	cursorExtraHooks, cursorHooksChanged = nil, nil
 	codexExtraHookGroups, codexHooksChanged = nil, nil
 	copilotExtraHooks, copilotHooksChanged = nil, nil
 	vscodeExtraHooks, vscodeHooksChanged = nil, nil
+	devinExtraHookGroups, devinHooksChanged = nil, nil
 	factoryExtraHookGroups, factorySettingsChanged = nil, nil
 	t.Cleanup(func() {
 		claudeExtraHookGroups, claudeSettingsChanged = claudeGroups, claudeChanged
@@ -31,6 +33,7 @@ func withoutHookExtensions(t *testing.T) {
 		codexExtraHookGroups, codexHooksChanged = codexGroups, codexChanged
 		copilotExtraHooks, copilotHooksChanged = copilotExtra, copilotChanged
 		vscodeExtraHooks, vscodeHooksChanged = vscodeExtra, vscodeChanged
+		devinExtraHookGroups, devinHooksChanged = devinGroups, devinChanged
 		factoryExtraHookGroups, factorySettingsChanged = factoryGroups, factoryChanged
 	})
 }
@@ -167,6 +170,7 @@ func TestCodexHooksGolden(t *testing.T) {
 // Devin reads. The golden files were captured before the installer moved onto the settings hook
 // types (#1369), and hold that move to writing the same bytes.
 func TestDevinHooksGolden(t *testing.T) {
+	withoutHookExtensions(t)
 	for _, file := range []struct{ name, existing, golden string }{
 		{name: "config.json", existing: `{"theme": "dark"}`, golden: "devin_config_golden.json"},
 		{name: "hooks.v1.json", golden: "devin_hooks_v1_golden.json"},
