@@ -299,7 +299,7 @@ func runsNoTests(words []string) bool {
 	for _, arg := range args {
 		switch name {
 		case "go":
-			if arg == "-args" || arg == "--args" {
+			if arg == "-args" || arg == "--args" || arg == "--" {
 				return false
 			}
 			if !strings.HasPrefix(arg, "-") {
@@ -338,7 +338,8 @@ func runsNoTests(words []string) bool {
 			}
 		case "mvn", "mvnw":
 			flag, value, hasValue := strings.Cut(arg, "=")
-			if (flag == "-DskipTests" || flag == "-Dmaven.test.skip") && (!hasValue || isTrue(value)) {
+			// Maven reads these with Java's Boolean.valueOf: only "true", in any case, is true.
+			if (flag == "-DskipTests" || flag == "-Dmaven.test.skip") && (!hasValue || strings.EqualFold(value, "true")) {
 				return true
 			}
 		}
@@ -512,8 +513,10 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 				continue
 			}
 			// A command that runs no tests can show they are broken (its build failed), never
-			// that they pass, so only its failure counts.
-			if match.runsNoTests && !failed && (event.Command.ExitCode == nil || *event.Command.ExitCode == 0) {
+			// that they pass, so only its failure counts. When it is not the command the line's
+			// exit status belongs to, a later command on the line may run the tests it built, so
+			// it still replaces an earlier result, as one whose exit is not attributable.
+			if match.runsNoTests && match.attributable && !failed && (event.Command.ExitCode == nil || *event.Command.ExitCode == 0) {
 				continue
 			}
 			if commandEventInsideRepo(repo, event, match.cwd, match.dirChanged, sessionCWD) && (result.Test == nil || !at.Before(result.Test.At)) {

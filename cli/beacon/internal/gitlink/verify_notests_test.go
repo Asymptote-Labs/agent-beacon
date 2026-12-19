@@ -44,9 +44,12 @@ func TestVerifySessionDoesNotPassACommandThatRunsNoTests(t *testing.T) {
 		{"dotnet test --list-tests", []schema.Event{write, after(1, "dotnet test --list-tests", &exit0)}, VerifyUnverified, noTest},
 		{"dotnet test -t", []schema.Event{write, after(1, "dotnet test -t", &exit0)}, VerifyUnverified, noTest},
 		{"bash -lc script builds only", []schema.Event{write, after(1, "/bin/bash -lc 'go test -c ./pkg'", &exit0)}, VerifyUnverified, noTest},
+		{"mvn test -DskipTests=TRUE builds only", []schema.Event{write, after(1, "mvn test -DskipTests=TRUE", &exit0)}, VerifyUnverified, noTest},
 		{"and chain builds only", []schema.Event{write, after(1, "cd pkg && go test -c", &exit0)}, VerifyUnverified, noTest},
 		// The last test run failed; a later build of the tests does not make them pass.
 		{"failed run then a build", []schema.Event{write, after(1, "go test ./...", &exit1), after(2, "go test -c ./pkg", &exit0)}, VerifyFail, "last test command failed"},
+		{"failed run then a build that runs the binary", []schema.Event{write, after(1, "go test ./...", &exit1), after(2, "go test -c -o x.test ./pkg && ./x.test", &exit0)}, VerifyUnverified, "not attributable"},
+		{"failed run then cargo --no-run that runs the binary", []schema.Event{write, after(1, "cargo test", &exit1), after(2, "cargo test --no-run && target/debug/deps/app-1", &exit0)}, VerifyUnverified, "not attributable"},
 		{"failed run then a listing", []schema.Event{write, after(1, "pytest", &exit1), after(2, "pytest --collect-only", &exit0)}, VerifyFail, "last test command failed"},
 
 		// Controls: the same on main and here.
@@ -58,10 +61,13 @@ func TestVerifySessionDoesNotPassACommandThatRunsNoTests(t *testing.T) {
 		{"go test flags that only start with c", []schema.Event{write, after(1, "go test -cover -count=1 -coverprofile=c.out -cpu 2 ./...", &exit0)}, VerifyPass, "passed"},
 		{"go test -run with -bench", []schema.Event{write, after(1, "go test -run '^$' -bench . ./...", &exit0)}, VerifyPass, "passed"},
 		{"go test -c after -args belongs to the test binary", []schema.Event{write, after(1, "go test ./pkg -args -c", &exit0)}, VerifyPass, "passed"},
+		{"go test -c after -- belongs to the test binary", []schema.Event{write, after(1, "go test ./pkg -- -c", &exit0)}, VerifyPass, "passed"},
 		{"cargo test --no-run after -- belongs to the test binary", []schema.Event{write, after(1, "cargo test -- --no-run", &exit0)}, VerifyPass, "passed"},
 		{"pytest -k collect", []schema.Event{write, after(1, "pytest -k collect", &exit0)}, VerifyPass, "passed"},
 		{"pytest --co after -- is a path", []schema.Event{write, after(1, "pytest -- --co", &exit0)}, VerifyPass, "passed"},
 		{"mvn test -DskipTests=false runs tests", []schema.Event{write, after(1, "mvn test -DskipTests=false", &exit0)}, VerifyPass, "passed"},
+		{"mvn test -DskipTests=1 runs tests", []schema.Event{write, after(1, "mvn test -DskipTests=1", &exit0)}, VerifyPass, "passed"},
+		{"mvn test -Dmaven.test.skip=t runs tests", []schema.Event{write, after(1, "mvn test -Dmaven.test.skip=t", &exit0)}, VerifyPass, "passed"},
 		{"go vet is still a check", []schema.Event{write, after(1, "go vet ./...", &exit0)}, VerifyPass, "passed"},
 		{"go vet -c is a context flag, not a test build", []schema.Event{write, after(1, "go vet -c 3 ./...", &exit0)}, VerifyPass, "passed"},
 		{"exit code missing", []schema.Event{write, after(1, "go test -c ./pkg", nil)}, VerifyUnverified, noTest},

@@ -260,7 +260,9 @@ success does not count as a passing test run: `go test -c`, `go test -list`, `go
 `-Dmaven.test.skip`) and `dotnet test --list-tests` (or `-t`). Its failure still counts, because a
 test build that fails shows the tests cannot pass. This applies to a command matched by a custom
 glob as well. Words after `go test`'s `-args`, or after `--`, are the test binary's and are not
-read as these flags.
+read as these flags. On a line such as `go test -c -o x.test ./pkg && ./x.test`, the build is not
+the command the exit status belongs to, so the line counts as a test run whose exit code is not
+attributable, not as a skipped one.
 
 Add repository-specific commands with a comma-separated local git config value:
 
