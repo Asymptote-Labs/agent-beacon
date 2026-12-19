@@ -2204,6 +2204,8 @@ const harnessViews = {
   chatgpt_web: "chat",
   gemini_web: "chat",
   perplexity_web: "chat",
+  grok_web: "chat",
+  grok_desktop: "chat",
   granola: "meeting",
 };
 
@@ -2220,6 +2222,8 @@ function harnessAppName(value) {
     chatgpt_web: "ChatGPT",
     gemini_web: "Gemini",
     perplexity_web: "Perplexity",
+    grok_web: "Grok",
+    grok_desktop: "Grok",
     granola: "Granola",
   };
   return names[String(value || "").toLowerCase()] || harnessLabel(value) || "Assistant";

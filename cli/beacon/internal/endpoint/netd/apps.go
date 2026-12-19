@@ -50,6 +50,15 @@ var Apps = []App{
 		Records: "prompts and replies",
 		Hosts:   []string{"gemini.google.com", "geminiweb-pa.clients6.google.com"},
 	},
+	{
+		// grok.com serves consumer chat. A leading-dot entry matches the apex and every host
+		// under it (www.grok.com, …) in the PAC and the proxy host list. Grok Bot.app's agent
+		// traffic uses Cursor hosts (api2.cursor.sh) and is not decrypted here; a program inside
+		// Grok Bot.app that hits grok.com is still labeled grok_desktop.
+		Name: "grok", Title: "Grok: grok.com in a browser",
+		Records: "prompts, reasoning when streamed, and replies",
+		Hosts:   []string{".grok.com"},
+	},
 }
 
 // appNames are the names `--apps` accepts, for messages.
@@ -126,6 +135,24 @@ func HostsFor(apps []string) []string {
 	}
 	return out
 }
+
+// hostDomains are the DNS names a CA for these hosts carries: each entry without its leading
+// dot, once, in order (same as proxy.Hosts.Domains).
+func hostDomains(hosts []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, h := range hosts {
+		d := strings.TrimPrefix(h, ".")
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// caDomains are the DNS names a CA for these apps carries.
+func caDomains(apps []string) []string { return hostDomains(HostsFor(apps)) }
 
 // PlannedApps are the apps an enable given names (nil when `--apps` was not given) would record:
 // those named, or the apps an earlier enable recorded, or DefaultApps. `enable` shows them before

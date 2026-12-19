@@ -48,6 +48,8 @@ func TestLineWriterKeepsBrowserChatAnswersToTheResponseLimit(t *testing.T) {
 		{harness: "chatgpt_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: asymptoteobserve.ChatAnswerStringLimit},
 		{harness: "perplexity_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: asymptoteobserve.ChatAnswerStringLimit},
 		{harness: "gemini_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: asymptoteobserve.ChatAnswerStringLimit},
+		{harness: "grok_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: asymptoteobserve.ChatAnswerStringLimit},
+		{harness: "grok_desktop", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: asymptoteobserve.ChatAnswerStringLimit},
 		{harness: "claude_code", answer: strings.Repeat("Sunny, high of 70. ", 500), limit: asymptoteobserve.DefaultStringLimit, wantRawCopy: true},
 	} {
 		messages := []interface{}{map[string]interface{}{

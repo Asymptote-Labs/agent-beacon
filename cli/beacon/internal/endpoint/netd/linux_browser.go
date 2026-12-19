@@ -164,8 +164,10 @@ func anchorMatches(raw json.RawMessage, s State) bool {
 		return false
 	}
 	der, err := base64.StdEncoding.DecodeString(anchors[0].Certificate)
+	// The CA is built from hosts.Domains(); HostsFor keeps leading dots for PAC/proxy
+	// matching (.grok.com). Compare against caDomains, the same undotted list.
 	return err == nil && fmt.Sprintf("%X", sha1.Sum(der)) == s.CA.SHA1 &&
-		slices.Equal(anchors[0].Constraints.DNS, HostsFor(recordedApps(s)))
+		slices.Equal(anchors[0].Constraints.DNS, caDomains(recordedApps(s)))
 }
 
 func pacMatches(raw json.RawMessage) bool {

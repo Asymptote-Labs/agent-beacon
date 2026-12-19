@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func linuxFixture(t *testing.T) (*fixture, string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(365 * 24 * time.Hour), BasicConstraintsValid: true, IsCA: true, PermittedDNSDomainsCritical: true, PermittedDNSDomains: cfg.Hosts}
+			cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(365 * 24 * time.Hour), BasicConstraintsValid: true, IsCA: true, PermittedDNSDomainsCritical: true, PermittedDNSDomains: hostDomains(cfg.Hosts)}
 			der, err := x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
 			if err != nil {
 				t.Fatal(err)
@@ -225,6 +226,55 @@ func TestLinuxBrowserPrerequisites(t *testing.T) {
 	if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil || len(f.svc.calls) != 0 {
 		t.Fatal("enabled without a browser")
 	}
+}
+
+// Grok's host is .grok.com (leading dot for suffix match). The CA stores grok.com; status,
+// re-enable and disable must still treat the Chrome policy as Beacon's.
+func TestLinuxBrowserGrokLeadingDotHost(t *testing.T) {
+	f, path := linuxFixture(t)
+	apps := []string{"claude", "chatgpt", "grok"}
+	res, err := Enable(EnableOptions{LogPath: f.log, Apps: apps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Apps, apps) || !slices.Equal(settingsHosts(t, f), []string{"claude.ai", "chatgpt.com", ".grok.com"}) {
+		t.Fatalf("apps %v hosts %v", res.Apps, settingsHosts(t, f))
+	}
+	st := ReadStatus()
+	if !st.Enabled || !st.CATrusted || len(st.Services) != 1 || !st.Services[0].Proxy {
+		t.Fatalf("status %+v", st)
+	}
+	wantDNS := []string{"claude.ai", "chatgpt.com", "grok.com"}
+	if got := policyPermittedDNS(t, path); !slices.Equal(got, wantDNS) {
+		t.Fatalf("policy DNS %v, want %v", got, wantDNS)
+	}
+	if _, err := Enable(EnableOptions{LogPath: f.log, Apps: apps}); err != nil {
+		t.Fatalf("re-enable: %v", err)
+	}
+	if st := ReadStatus(); !st.CATrusted {
+		t.Fatalf("CA untrusted after re-enable: %+v", st)
+	}
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("policy after disable: %v", err)
+	}
+}
+
+func policyPermittedDNS(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy struct {
+		Anchors []chromeAnchor `json:"CACertificatesWithConstraints"`
+	}
+	if err := json.Unmarshal(data, &policy); err != nil || len(policy.Anchors) != 1 {
+		t.Fatalf("policy %s: %v", data, err)
+	}
+	return policy.Anchors[0].Constraints.DNS
 }
 
 func TestBrowserMajorSkipsLoggedWarnings(t *testing.T) {
