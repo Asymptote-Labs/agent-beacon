@@ -710,6 +710,15 @@ func (s *Store) Status() (asymptoteobserve.LearningStatusV1, error) {
 }
 
 func (s *Store) PutEvaluation(e asymptoteobserve.LearningEvaluationV1) error {
+	db, err := s.db()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return putEvaluation(db, e)
+}
+
+func putEvaluation(db recordDB, e asymptoteobserve.LearningEvaluationV1) error {
 	if e.SchemaVersion == "" {
 		e.SchemaVersion = asymptoteobserve.LearningSchemaVersion
 	}
@@ -725,11 +734,6 @@ func (s *Store) PutEvaluation(e asymptoteobserve.LearningEvaluationV1) error {
 	if err != nil {
 		return err
 	}
-	db, err := s.db()
-	if err != nil {
-		return err
-	}
-	defer db.Close()
 	// The key is the project, trace and rubric, so a retry replaces the failure it retries. A
 	// failure never replaces a completed evaluation: re-running a batch that fails partway must
 	// not lose results it already had.
@@ -740,6 +744,38 @@ func (s *Store) PutEvaluation(e asymptoteobserve.LearningEvaluationV1) error {
 		e.ID, e.Project.ID, e.Trace.ID, e.Status, e.CreatedAt, e.UpdatedAt, e.RubricHash, e.Evaluator, string(data),
 		asymptoteobserve.LearningEvaluationStatusCompleted, asymptoteobserve.LearningEvaluationStatusCompleted)
 	return err
+}
+
+// PutEvaluationAndCandidate persists an evaluation and, when candidate is non-nil,
+// inserts the generated candidate in one transaction so a candidate write fault cannot
+// leave a completed evaluation behind without its candidate.
+func (s *Store) PutEvaluationAndCandidate(e asymptoteobserve.LearningEvaluationV1, candidate *asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, bool, error) {
+	db, err := s.db()
+	if err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, false, err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, false, err
+	}
+	defer tx.Rollback()
+	if err := putEvaluation(tx, e); err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, false, err
+	}
+	var stored asymptoteobserve.LearningCandidateV1
+	var hasCandidate bool
+	if candidate != nil {
+		stored, err = insertCandidate(tx, *candidate)
+		if err != nil {
+			return asymptoteobserve.LearningCandidateV1{}, false, err
+		}
+		hasCandidate = true
+	}
+	if err := tx.Commit(); err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, false, err
+	}
+	return stored, hasCandidate, nil
 }
 
 func (s *Store) ListEvaluations(query Query) ([]asymptoteobserve.LearningEvaluationV1, error) {
@@ -766,6 +802,31 @@ func (s *Store) GetEvaluation(id string) (asymptoteobserve.LearningEvaluationV1,
 	return value, true, json.Unmarshal([]byte(raw), &value)
 }
 
+// GetEvaluationByTrace returns the persisted evaluation for one project, trace, and rubric hash.
+func (s *Store) GetEvaluationByTrace(projectID, traceID, rubricHash string) (asymptoteobserve.LearningEvaluationV1, bool, error) {
+	db, ok, err := s.readDB()
+	if err != nil || !ok {
+		return asymptoteobserve.LearningEvaluationV1{}, false, err
+	}
+	defer db.Close()
+	var raw string
+	err = db.QueryRow(
+		`SELECT evaluation_json FROM evaluations WHERE project_id = ? AND trace_id = ? AND rubric_hash = ?`,
+		projectID, traceID, rubricHash,
+	).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return asymptoteobserve.LearningEvaluationV1{}, false, nil
+	}
+	if err != nil {
+		return asymptoteobserve.LearningEvaluationV1{}, false, err
+	}
+	var value asymptoteobserve.LearningEvaluationV1
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return asymptoteobserve.LearningEvaluationV1{}, false, err
+	}
+	return value, true, nil
+}
+
 func (s *Store) PutCandidate(c asymptoteobserve.LearningCandidateV1) error {
 	db, err := s.db()
 	if err != nil {
@@ -790,21 +851,25 @@ func putCandidate(db recordDB, c asymptoteobserve.LearningCandidateV1) error {
 // InsertCandidate stores a generated candidate unless its ID already exists and
 // returns the stored record, so regenerating never resets a completed review.
 func (s *Store) InsertCandidate(c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, error) {
-	c, data, err := prepareCandidate(c)
-	if err != nil {
-		return asymptoteobserve.LearningCandidateV1{}, err
-	}
 	db, err := s.db()
 	if err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, err
 	}
 	defer db.Close()
+	return insertCandidate(db, c)
+}
+
+func insertCandidate(db recordDB, c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, error) {
+	c, data, err := prepareCandidate(c)
+	if err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, err
+	}
 	if _, err := db.Exec(`INSERT INTO candidates (id, project_id, state, kind, title, source_evaluation_id, memory_id, created_at, updated_at, candidate_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO NOTHING`, c.ID, c.Project.ID, c.State, c.Kind, c.Title, c.SourceEvaluationID, c.MemoryID, c.CreatedAt, c.UpdatedAt, string(data)); err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, err
 	}
-	stored, _, err := s.GetCandidate(c.ID)
+	stored, _, err := getCandidate(db, c.ID)
 	return stored, err
 }
 

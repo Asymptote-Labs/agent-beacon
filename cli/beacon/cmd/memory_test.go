@@ -987,6 +987,7 @@ func resetMemoryOpts(t *testing.T) {
 		since        string
 		until        string
 		dryRun       bool
+		rescore      bool
 		evaluator    string
 		jevEndpoint  string
 		jevAPIKey    string
@@ -1207,6 +1208,7 @@ func TestMemoryListTreatsZeroByteStoreAsEmpty(t *testing.T) {
 // A failed evaluation is kept, so `evaluations list --status failed` finds the trace to retry. A
 // retry that succeeds replaces it, and a later failure does not replace the completed result.
 func TestMemoryEvaluationsRunKeepsAFailureUntilARetrySucceeds(t *testing.T) {
+	t.Setenv("BEACON_EVALUATOR", "")
 	logPath, project := writeMemoryCommandFixture(t)
 	var evaluatorUp atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1256,8 +1258,9 @@ func TestMemoryEvaluationsRunKeepsAFailureUntilARetrySucceeds(t *testing.T) {
 	}
 
 	evaluatorUp.Store(false)
+	memoryOpts.rescore = true
 	if err := run(); err == nil {
-		t.Fatal("evaluations run succeeded against a failing evaluator")
+		t.Fatal("evaluations run --rescore succeeded against a failing evaluator")
 	}
 	if got := listed("completed"); !strings.Contains(got, "session:cursor:s1") {
 		t.Fatalf("evaluations list --status completed = %q; a later failure replaced the completed result", got)
@@ -1271,6 +1274,7 @@ func TestMemoryEvaluationsRunKeepsAFailureUntilARetrySucceeds(t *testing.T) {
 // trace is stored as failed with the question named, nothing becomes a candidate, a retry answered
 // in full replaces it, and a later reply that skips a question does not replace that.
 func TestMemoryEvaluationsRunFailsAReplyThatSkipsAQuestion(t *testing.T) {
+	t.Setenv("BEACON_EVALUATOR", "")
 	logPath, project := writeMemoryCommandFixture(t)
 	line, err := os.ReadFile(logPath)
 	if err != nil {
@@ -1332,8 +1336,9 @@ func TestMemoryEvaluationsRunFailsAReplyThatSkipsAQuestion(t *testing.T) {
 	}
 
 	reply = skips
+	memoryOpts.rescore = true
 	if err := run(); err == nil {
-		t.Fatal("evaluations run accepted a reply that skips a question")
+		t.Fatal("evaluations run --rescore accepted a reply that skips a question")
 	}
 	if failed, completed := stored("failed"), stored("completed"); len(failed) != 0 || len(completed) != 2 {
 		t.Fatalf("after a later bad reply: %d failed, %d completed, want 0 and 2", len(failed), len(completed))
@@ -1818,5 +1823,444 @@ func TestMemoryCandidatesFlagLikelyUpdatesAndApproveAsUpdate(t *testing.T) {
 	}
 	if memoryCandidatesApproveCmd.Flags().Lookup("updates") == nil {
 		t.Fatal("candidates approve has no --updates flag")
+	}
+}
+
+func TestMemoryEvaluationsRunSkipsCompletedEvaluations(t *testing.T) {
+	t.Setenv("BEACON_EVALUATOR", "")
+	logPath, project := writeMemoryCommandFixture(t)
+	first, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := strings.NewReplacer(`"s1"`, `"s2"`, `"event-1"`, `"event-2"`, `"metric-1"`, `"metric-2"`).Replace(string(first))
+	if err := os.WriteFile(logPath, append(first, second...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	var scoreResp atomic.Value
+	scoreResp.Store(`{"answers":{"task_success":{"type":"noul","noul":0.9},"reusable_correction":{"type":"noul","noul":0.8},"evidence_supported":{"type":"noul","noul":0.7}}}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(scoreResp.Load().(string)))
+	}))
+	defer server.Close()
+
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jevEndpoint = server.URL
+	memoryOpts.jevAPIKey = "test-key"
+	memoryOpts.costPerTrace = 0.01
+
+	runJSON := func() evaluationRunResult {
+		t.Helper()
+		memoryOpts.jsonOutput = true
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryEvaluationsRun(cmd, nil); err != nil {
+			t.Fatalf("runMemoryEvaluationsRun: %v", err)
+		}
+		var result evaluationRunResult
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+			t.Fatalf("decode result: %v\n%s", err, out.String())
+		}
+		return result
+	}
+	runText := func() string {
+		t.Helper()
+		memoryOpts.jsonOutput = false
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryEvaluationsRun(cmd, nil); err != nil {
+			t.Fatalf("runMemoryEvaluationsRun: %v", err)
+		}
+		return out.String()
+	}
+
+	// Score s1 first.
+	memoryOpts.traceID = "session:cursor:s1"
+	firstResult := runJSON()
+	if calls.Load() != 1 || len(firstResult.Evaluations) != 1 || firstResult.SkippedCount != 0 {
+		t.Fatalf("first run: calls=%d result=%#v", calls.Load(), firstResult)
+	}
+	eval1 := firstResult.Evaluations[0]
+
+	// Dry-run over both traces reports s1 as skipped and estimates cost only for s2.
+	memoryOpts.traceID = ""
+	memoryOpts.dryRun = true
+	var rawDry bytes.Buffer
+	rawDryCmd := &cobra.Command{}
+	rawDryCmd.SetOut(&rawDry)
+	memoryOpts.jsonOutput = true
+	if err := runMemoryEvaluationsRun(rawDryCmd, nil); err != nil {
+		t.Fatalf("runMemoryEvaluationsRun dry-run: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("dry-run called evaluator: calls=%d", calls.Load())
+	}
+	var dryMap map[string]any
+	if err := json.Unmarshal(rawDry.Bytes(), &dryMap); err != nil {
+		t.Fatalf("decode raw dry-run JSON: %v\n%s", err, rawDry.String())
+	}
+	for _, key := range []string{"dry_run", "trace_count", "skipped_count", "estimated_calls", "estimated_cost_usd", "previews", "skipped"} {
+		if _, ok := dryMap[key]; !ok {
+			t.Fatalf("dry-run JSON missing key %q: %s", key, rawDry.String())
+		}
+	}
+	var dryJSON evaluationRunResult
+	if err := json.Unmarshal(rawDry.Bytes(), &dryJSON); err != nil {
+		t.Fatalf("decode dry-run result: %v\n%s", err, rawDry.String())
+	}
+	if dryJSON.TraceCount != 2 || dryJSON.SkippedCount != 1 || dryJSON.EstimatedCalls != 1 || dryJSON.EstimatedCostUSD != 0.01 {
+		t.Fatalf("dry-run JSON summary = %#v, want trace_count=2 skipped_count=1 estimated_calls=1 estimated_cost_usd=0.01", dryJSON)
+	}
+	if len(dryJSON.Previews) != 1 || dryJSON.Previews[0].TraceID != "session:cursor:s2" {
+		t.Fatalf("dry-run previews = %#v, want only session:cursor:s2", dryJSON.Previews)
+	}
+	if len(dryJSON.Skipped) != 1 || dryJSON.Skipped[0].TraceID != "session:cursor:s1" || dryJSON.Skipped[0].EvaluationID != eval1.ID || dryJSON.Skipped[0].Reason != "already evaluated" || dryJSON.Skipped[0].Project.ID != eval1.Project.ID {
+		t.Fatalf("dry-run skipped = %#v, want session:cursor:s1 (%s)", dryJSON.Skipped, eval1.ID)
+	}
+
+	dryText := runText()
+	for _, want := range []string{
+		"Selected 2 trace(s) (1 skipped); estimated Jev calls: 1; estimated cost: $0.01000",
+		"session:cursor:s2\t",
+		"Skipped: session:cursor:s1\t",
+		"already evaluated (" + eval1.ID + ")",
+	} {
+		if !strings.Contains(dryText, want) {
+			t.Fatalf("dry-run text missing %q:\n%s", want, dryText)
+		}
+	}
+
+	// Dry-run with --rescore estimates calls and cost for all selected traces.
+	memoryOpts.rescore = true
+	dryRescore := runJSON()
+	if dryRescore.TraceCount != 2 || dryRescore.SkippedCount != 0 || len(dryRescore.Skipped) != 0 || dryRescore.EstimatedCalls != 2 || dryRescore.EstimatedCostUSD != 0.02 || len(dryRescore.Previews) != 2 {
+		t.Fatalf("dry-run --rescore = %#v, want 2 previews and 0 skipped", dryRescore)
+	}
+	memoryOpts.rescore = false
+	memoryOpts.dryRun = false
+
+	// Real run over both traces skips s1 and only scores s2.
+	secondResult := runJSON()
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("evaluator called %d times, want 2 (already-completed trace s1 should be skipped)", got)
+	}
+	if secondResult.TraceCount != 2 || secondResult.SkippedCount != 1 || secondResult.EstimatedCalls != 1 || secondResult.EstimatedCostUSD != 0.01 {
+		t.Fatalf("second run summary = %#v, want trace_count=2 skipped_count=1 estimated_calls=1 estimated_cost_usd=0.01", secondResult)
+	}
+	if len(secondResult.Evaluations) != 1 || secondResult.Evaluations[0].Trace.ID != "session:cursor:s2" {
+		t.Fatalf("second run evaluations = %#v, want only session:cursor:s2", secondResult.Evaluations)
+	}
+	if len(secondResult.Skipped) != 1 || secondResult.Skipped[0].TraceID != "session:cursor:s1" || secondResult.Skipped[0].EvaluationID != eval1.ID {
+		t.Fatalf("second run skipped = %#v, want session:cursor:s1 (%s)", secondResult.Skipped, eval1.ID)
+	}
+
+	// Third run over all traces (both now completed) makes 0 evaluator calls and reports skipped in text.
+	allSkippedText := runText()
+	if calls.Load() != 2 {
+		t.Fatalf("all-skipped run called evaluator: calls=%d", calls.Load())
+	}
+	for _, want := range []string{
+		"Evaluated 0 trace(s) (2 skipped)",
+		"Skipped: session:cursor:s1\talready evaluated (" + eval1.ID + ")",
+		"Skipped: session:cursor:s2\talready evaluated (",
+	} {
+		if !strings.Contains(allSkippedText, want) {
+			t.Fatalf("all-skipped text missing %q:\n%s", want, allSkippedText)
+		}
+	}
+	if strings.Contains(allSkippedText, "wrote results to") {
+		t.Fatalf("all-skipped text should not claim results were written:\n%s", allSkippedText)
+	}
+
+	// Dry-run after both are completed estimates 0 calls and $0.
+	memoryOpts.dryRun = true
+	dryAfter := runJSON()
+	if dryAfter.TraceCount != 2 || dryAfter.SkippedCount != 2 || dryAfter.EstimatedCalls != 0 || dryAfter.EstimatedCostUSD != 0 || len(dryAfter.Previews) != 0 || len(dryAfter.Skipped) != 2 {
+		t.Fatalf("dry-run after completion = %#v, want 2 skipped and 0 previews", dryAfter)
+	}
+	memoryOpts.dryRun = false
+
+	// --rescore forces re-evaluation via the real CLI flag and updates the stored evaluation.
+	scoreResp.Store(`{"answers":{"task_success":{"type":"noul","noul":0.6},"reusable_correction":{"type":"noul","noul":0.6},"evidence_supported":{"type":"noul","noul":0.6}}}`)
+	flags := memoryEvaluationsRunCmd.Flags()
+	t.Cleanup(func() {
+		flags.VisitAll(func(f *pflag.Flag) { f.Changed = false })
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+	})
+	var cliOut, cliErr bytes.Buffer
+	rootCmd.SetOut(&cliOut)
+	rootCmd.SetErr(&cliErr)
+	rootCmd.SetArgs([]string{
+		"memory", "evaluations", "run", "--rescore", "--json",
+		"--log-path", logPath, "--project", project,
+		"--trace", "session:cursor:s1",
+		"--jev-endpoint", server.URL, "--jev-api-key", "test-key",
+	})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("memory evaluations run --rescore: %v\n%s", err, cliErr.String())
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("evaluator calls after --rescore = %d, want 3", calls.Load())
+	}
+	var rescoreResult evaluationRunResult
+	if err := json.Unmarshal(cliOut.Bytes(), &rescoreResult); err != nil {
+		t.Fatalf("decode --rescore result: %v\n%s", err, cliOut.String())
+	}
+	if rescoreResult.SkippedCount != 0 || len(rescoreResult.Skipped) != 0 || len(rescoreResult.Evaluations) != 1 {
+		t.Fatalf("--rescore result = %#v, want 1 evaluation and 0 skipped", rescoreResult)
+	}
+	updated, ok, err := memoryStore().GetEvaluation(eval1.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetEvaluation(%s): ok=%v err=%v", eval1.ID, ok, err)
+	}
+	if updated.Score < 0.59 || updated.Score > 0.61 {
+		t.Fatalf("rescored evaluation score = %v, want ~0.60", updated.Score)
+	}
+}
+
+func TestMemoryEvaluationsRunDoesNotSkipFailedDifferentRubricOrDifferentProject(t *testing.T) {
+	t.Setenv("BEACON_EVALUATOR", "")
+	logPath, projectA := writeMemoryCommandFixture(t)
+	projectB := t.TempDir()
+
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"answers":{"task_success":{"type":"noul","noul":0.9},"reusable_correction":{"type":"noul","noul":0.8},"evidence_supported":{"type":"noul","noul":0.7}}}`))
+	}))
+	defer server.Close()
+
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectA
+	memoryOpts.traceID = "session:cursor:s1"
+	memoryOpts.jsonOutput = true
+	memoryOpts.jevEndpoint = server.URL
+	memoryOpts.jevAPIKey = "test-key"
+
+	resolvedA, err := learning.ResolveProject(projectA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memoryStore()
+
+	// Seed a failed evaluation for the current project + rubric and a completed evaluation for an old rubric.
+	if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+		Status:     asymptoteobserve.LearningEvaluationStatusFailed,
+		Project:    resolvedA,
+		RubricHash: learning.RubricHash(),
+		Evaluator:  "jev:test",
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1"},
+		Error:      "transient error",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+		Status:     asymptoteobserve.LearningEvaluationStatusCompleted,
+		Project:    resolvedA,
+		RubricHash: "sha256:old-rubric",
+		Evaluator:  "jev:test",
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1"},
+		Score:      0.5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func() evaluationRunResult {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryEvaluationsRun(cmd, nil); err != nil {
+			t.Fatalf("runMemoryEvaluationsRun: %v", err)
+		}
+		var result evaluationRunResult
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+			t.Fatalf("decode result: %v\n%s", err, out.String())
+		}
+		return result
+	}
+
+	// Neither the failed current-rubric record nor the completed old-rubric record skips evaluation.
+	memoryOpts.dryRun = true
+	dry := run()
+	if dry.SkippedCount != 0 || dry.EstimatedCalls != 1 || len(dry.Previews) != 1 {
+		t.Fatalf("dry-run with failed + old-rubric records = %#v, want 1 preview and 0 skipped", dry)
+	}
+
+	memoryOpts.dryRun = false
+	resA := run()
+	if calls.Load() != 1 || resA.SkippedCount != 0 || len(resA.Evaluations) != 1 {
+		t.Fatalf("run for projectA = %#v (calls=%d), want 1 evaluation and 0 skipped", resA, calls.Load())
+	}
+
+	// Same trace scoped to a different project must not be skipped.
+	memoryOpts.projectPath = projectB
+	resB := run()
+	if calls.Load() != 2 || resB.SkippedCount != 0 || len(resB.Evaluations) != 1 {
+		t.Fatalf("run for projectB = %#v (calls=%d), want 1 evaluation and 0 skipped", resB, calls.Load())
+	}
+}
+
+func TestMemoryEvaluationsRunSkipsTraceCompletedMidBatch(t *testing.T) {
+	t.Setenv("BEACON_EVALUATOR", "")
+	logPath, project := writeMemoryCommandFixture(t)
+	first, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := strings.NewReplacer(`"s1"`, `"s2"`, `"event-1"`, `"event-2"`, `"metric-1"`, `"metric-2"`).Replace(string(first))
+	if err := os.WriteFile(logPath, append(first, second...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			// Simulate another concurrent run finishing the other trace while the first is in flight.
+			var req struct {
+				State struct {
+					Trace struct {
+						TraceID string `json:"trace_id"`
+					} `json:"trace"`
+				} `json:"state"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			other := "session:cursor:s2"
+			if req.State.Trace.TraceID == other {
+				other = "session:cursor:s1"
+			}
+			if err := learning.Open(learning.PathForRuntimeLog(logPath)).PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+				Status:     asymptoteobserve.LearningEvaluationStatusCompleted,
+				Project:    resolved,
+				RubricHash: learning.RubricHash(),
+				Evaluator:  "jev:other",
+				Trace:      asymptoteobserve.LearningTraceRefV1{ID: other},
+				Score:      0.8,
+			}); err != nil {
+				t.Errorf("concurrent PutEvaluation: %v", err)
+			}
+		}
+		_, _ = w.Write([]byte(`{"answers":{"task_success":{"type":"noul","noul":0.9},"reusable_correction":{"type":"noul","noul":0.8},"evidence_supported":{"type":"noul","noul":0.7}}}`))
+	}))
+	defer server.Close()
+
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jsonOutput = true
+	memoryOpts.jevEndpoint = server.URL
+	memoryOpts.jevAPIKey = "test-key"
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runMemoryEvaluationsRun(cmd, nil); err != nil {
+		t.Fatalf("runMemoryEvaluationsRun: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("evaluator calls = %d, want 1 (trace completed mid-batch should be skipped)", calls.Load())
+	}
+	var result evaluationRunResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatalf("decode result: %v\n%s", err, out.String())
+	}
+	if result.TraceCount != 2 || result.SkippedCount != 1 || result.EstimatedCalls != 1 || len(result.Evaluations) != 1 || len(result.Skipped) != 1 {
+		t.Fatalf("mid-batch result = %#v, want 1 evaluated and 1 skipped", result)
+	}
+}
+
+func TestMemoryEvaluationsRunMixedProjectsWithoutProjectFlag(t *testing.T) {
+	t.Setenv("BEACON_EVALUATOR", "")
+	logPath, repoA := writeMemoryCommandFixture(t)
+	repoB := t.TempDir()
+	first, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondEvent := schema.Event{
+		Timestamp:     "2026-09-21T01:05:00Z",
+		Vendor:        schema.Vendor,
+		Product:       schema.Product,
+		SchemaVersion: schema.SchemaVersion,
+		Event:         schema.EventInfo{ID: "event-2", Kind: "agent_runtime", Action: "agent.message", Category: "agent"},
+		Severity:      schema.SeverityInfo,
+		Endpoint:      schema.EndpointInfo{OS: "darwin"},
+		Harness:       schema.HarnessInfo{Name: "cursor"},
+		Session:       &schema.SessionInfo{ID: "s2", WorkingDirectory: repoB},
+		Message:       "Run package smoke in repoB",
+		Repository:    repoB,
+	}
+	secondLine, err := json.Marshal(secondEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, append(first, append(secondLine, '\n')...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projA, err := learning.ResolveProject(repoA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := learning.ResolveProject(repoB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := learning.Open(learning.PathForRuntimeLog(logPath)).PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+		Status:     asymptoteobserve.LearningEvaluationStatusCompleted,
+		Project:    projA,
+		RubricHash: learning.RubricHash(),
+		Evaluator:  "jev:test",
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1"},
+		Score:      0.8,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.dryRun = true
+	memoryOpts.jsonOutput = true
+	memoryOpts.costPerTrace = 0.01
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runMemoryEvaluationsRun(cmd, nil); err != nil {
+		t.Fatalf("runMemoryEvaluationsRun: %v", err)
+	}
+	var result evaluationRunResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatalf("decode result: %v\n%s", err, out.String())
+	}
+	if result.Project != nil {
+		t.Fatalf("top-level project should be omitted without --project, got %#v", result.Project)
+	}
+	if result.TraceCount != 2 || result.SkippedCount != 1 || result.EstimatedCalls != 1 || result.EstimatedCostUSD != 0.01 {
+		t.Fatalf("mixed-project summary = %#v", result)
+	}
+	if len(result.Skipped) != 1 || result.Skipped[0].TraceID != "session:cursor:s1" || result.Skipped[0].Project.ID != projA.ID {
+		t.Fatalf("skipped = %#v, want s1 in project %s", result.Skipped, projA.ID)
+	}
+	if len(result.Previews) != 1 || result.Previews[0].TraceID != "session:cursor:s2" || result.Previews[0].Project.ID != projB.ID {
+		t.Fatalf("previews = %#v, want s2 in project %s", result.Previews, projB.ID)
 	}
 }
