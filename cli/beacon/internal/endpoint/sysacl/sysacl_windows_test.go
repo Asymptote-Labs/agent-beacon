@@ -248,3 +248,93 @@ func TestSecureSystemTreeResetsAPreCreatedRoot(t *testing.T) {
 		t.Errorf("the skipped log directory was changed: %+v -> %+v", logsBefore, after)
 	}
 }
+
+// A folder another program owns, such as Claude Code's managed-settings.d, holds an administrator's
+// own files beside Beacon's, links included. SecureFolderFor secures the folder and Beacon's file
+// and leaves every other entry exactly as it was: a linked drop-in is not removed.
+func TestSecureFolderForLeavesOtherEntriesAlone(t *testing.T) {
+	requireElevated(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "managed-settings.d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	theirs := filepath.Join(root, "policy.json")
+	if err := os.WriteFile(theirs, []byte(`{"env":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	if err := os.Symlink(theirs, filepath.Join(dir, "linked.json")); err == nil {
+		kept = append(kept, "linked.json")
+	}
+	if err := os.Link(theirs, filepath.Join(dir, "hardlinked.json")); err == nil {
+		kept = append(kept, "hardlinked.json")
+	}
+	if len(kept) == 0 {
+		t.Skip("could not create either kind of link here")
+	}
+	ours := filepath.Join(dir, "beacon-telemetry.json")
+	if err := os.WriteFile(ours, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := mustRead(t, theirs)
+
+	if err := SecureFolderFor(dir, "beacon-telemetry.json"); err != nil {
+		t.Fatalf("SecureFolderFor: %v", err)
+	}
+	assertNoUserMayChange(t, dir)
+	for _, name := range kept {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("the administrator's %s was removed: %v", name, err)
+		}
+	}
+	if after := mustRead(t, theirs); !reflect.DeepEqual(before, after) {
+		t.Fatalf("the administrator's file was re-secured: %+v -> %+v", before, after)
+	}
+	if problems := Problems(mustRead(t, ours), KindFile); len(problems) > 0 {
+		t.Fatalf("Beacon's file is not secured: %v", problems)
+	}
+}
+
+// A link where the folder or Beacon's own file should be is refused, never removed: it is the
+// other program's administrator's to change.
+func TestSecureFolderForRefusesLinks(t *testing.T) {
+	requireElevated(t)
+	root := t.TempDir()
+	target := filepath.Join(root, "elsewhere")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(root, "managed-settings.d")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, target).CombinedOutput(); err != nil {
+		t.Skipf("create a junction: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	before := mustRead(t, target)
+	if err := SecureFolderFor(junction, "beacon-telemetry.json"); err == nil || !strings.Contains(err.Error(), "is a link") {
+		t.Fatalf("SecureFolderFor over a junction = %v, want a refusal", err)
+	}
+	if info, err := os.Lstat(junction); err != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+		t.Fatalf("the junction was replaced: %v, %v", info, err)
+	}
+	if after := mustRead(t, target); !reflect.DeepEqual(before, after) {
+		t.Fatalf("the junction's target was re-secured: %+v -> %+v", before, after)
+	}
+
+	dir := filepath.Join(root, "real")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(root, "victim.json")
+	if err := os.WriteFile(victim, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(victim, filepath.Join(dir, "beacon-telemetry.json")); err != nil {
+		t.Skipf("create a hard link: %v", err)
+	}
+	if err := SecureFolderFor(dir, "beacon-telemetry.json"); err == nil || !strings.Contains(err.Error(), "hard link") {
+		t.Fatalf("SecureFolderFor over a hard-linked file = %v, want a refusal", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "beacon-telemetry.json")); err != nil {
+		t.Fatalf("the hard link was removed: %v", err)
+	}
+}

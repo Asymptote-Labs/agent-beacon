@@ -7,6 +7,8 @@ package sysacl
 
 func SecureSystemTree(root string, skip ...string) error { return nil }
 
+func SecureFolderFor(dir string, own ...string) error { return nil }
+
 func SecureLogDir(dir, base string) error { return nil }
 
 func InspectLogDir(dir, base string) (LogDirState, error) {

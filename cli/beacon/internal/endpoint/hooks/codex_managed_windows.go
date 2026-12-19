@@ -25,21 +25,41 @@ import (
 // own. A standard user who created it before the install keeps Full Control through its CREATOR
 // OWNER entry even after `takeown`, so the error names both fixes.
 func secureManagedCodexPaths(hooksDir, logPath string) error {
-	parent := filepath.Dir(hooksDir)
+	return secureManagedFolder("the hooks Codex runs", hooksDir, logPath, nil)
+}
+
+// secureManagedFolder is secureManagedCodexPaths for any runtime's administrator folder dir, which
+// holds what (in the refusal's words) for every account: dir gets the protected DACL of Beacon's
+// system tree, its parent must be one no other account can replace dir in, and Beacon's own tree,
+// which holds the hooks binary, is secured again. Pinned runtime telemetry
+// (SecureManagedSettingsFolder) uses it for Codex's requirements.toml and Claude Code's
+// managed-settings.d.
+//
+// With own nil, everything in dir is held to Beacon's rules (sysacl.SecureSystemTree, which removes
+// links), as for Codex's system folder, where Beacon has always written. With own set, only dir's
+// own access list and Beacon's files named there are changed (sysacl.SecureFolderFor), and a link
+// is refused rather than removed: Claude Code's managed-settings.d holds an administrator's own
+// drop-ins, which may be links on purpose.
+func secureManagedFolder(what, dir, logPath string, own []string) error {
+	parent := filepath.Dir(dir)
 	obj, err := sysacl.ReadObject(parent)
 	switch {
 	case err == nil:
 		if problems := codexParentProblems(obj); len(problems) > 0 {
-			return fmt.Errorf("%s is not safe to hold the hooks Codex runs for every account: %s, so another account could replace %s. "+
+			return fmt.Errorf("%s is not safe to hold %s for every account: %s, so another account could replace %s. "+
 				"Give it to Administrators and reset its access list, then install again: "+
 				"takeown /a /f %q && icacls %q /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX",
-				parent, strings.Join(problems, "; "), hooksDir, parent, parent)
+				parent, what, strings.Join(problems, "; "), dir, parent, parent)
 		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("read the security of %s: %w", parent, err)
 	}
-	if err := sysacl.SecureSystemTree(hooksDir); err != nil {
-		return fmt.Errorf("secure %s: %w", hooksDir, err)
+	secure := func() error { return sysacl.SecureSystemTree(dir) }
+	if own != nil {
+		secure = func() error { return sysacl.SecureFolderFor(dir, own...) }
+	}
+	if err := secure(); err != nil {
+		return fmt.Errorf("secure %s: %w", dir, err)
 	}
 	// The binary lives in Beacon's own tree, which install secures; a standalone hooks install
 	// secures it again. The log directory has its own ACL (sysacl.SecureLogDir) and is skipped.

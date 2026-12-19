@@ -49,6 +49,9 @@ func TestMain(m *testing.M) {
 	// status reads none and writes none unless a test points them at a directory of its own.
 	managedtelemetry.ReplaceDefaultPathsForTests(managedtelemetry.Paths{}, false)
 	managedClaudeHooks = func(string, bool) (json.RawMessage, error) { return nil, nil }
+	prepareManagedTelemetryFolder = func(string) func(string, string) error {
+		return func(string, string) error { return nil }
+	}
 	// So is who may run the machine's own beacon CLI.
 	cliaccess.ReplaceDefaultPathsForTests(cliaccess.Paths{}, false)
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }

@@ -417,9 +417,9 @@ $sessionSync = (Get-BeaconSetting 'BEACON_SESSION_SYNC' '').Trim()
 # keeps what the endpoint already has. The same variable the Linux and macOS install scripts read.
 $codexHooks = (Get-BeaconSetting 'BEACON_CODEX_HOOKS' '').Trim()
 # user (the default) or managed: whether the install also pins Claude Code's and Codex's telemetry
-# in their administrator settings, which a person's own settings do not override. Beacon writes
-# those on macOS and Linux; on Windows the setting is recorded and has no effect yet. The same
-# variable the Linux and macOS install scripts read.
+# in their administrator settings, which a person's own settings do not override
+# (%ProgramFiles%\ClaudeCode\managed-settings.d and %ProgramData%\OpenAI\Codex\requirements.toml).
+# The same variable the Linux and macOS install scripts read.
 $runtimeTelemetry = (Get-BeaconSetting 'BEACON_RUNTIME_TELEMETRY' '').Trim()
 # shared (the default) or restricted: whether every account may run the beacon CLI, or only
 # administrators. Beacon applies it on macOS and Linux; on Windows the setting is recorded and has no
