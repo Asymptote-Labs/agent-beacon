@@ -35,6 +35,7 @@ var memoryOpts struct {
 	since        string
 	until        string
 	dryRun       bool
+	rescore      bool
 	evaluator    string
 	jevEndpoint  string
 	jevAPIKey    string
@@ -248,17 +249,27 @@ destination, since a skill there is read by every project under it.`,
 	RunE:         runMemorySkillsInstall,
 }
 
+type skippedEvaluation struct {
+	TraceID      string                             `json:"trace_id"`
+	Title        string                             `json:"title,omitempty"`
+	EvaluationID string                             `json:"evaluation_id"`
+	Project      asymptoteobserve.LearningProjectV1 `json:"project"`
+	Reason       string                             `json:"reason"`
+}
+
 // evaluationRunResult reports one `evaluations run`. Project is set only when --project
 // pinned every trace to one project; otherwise each trace is scoped to its own
-// repository, and the project lives on each preview and evaluation instead.
+// repository, and the project lives on each preview, skipped entry, and evaluation instead.
 type evaluationRunResult struct {
 	DryRun           bool                                    `json:"dry_run"`
 	Project          *asymptoteobserve.LearningProjectV1     `json:"project,omitempty"`
 	StorePath        string                                  `json:"store_path"`
 	TraceCount       int                                     `json:"trace_count"`
+	SkippedCount     int                                     `json:"skipped_count"`
 	EstimatedCalls   int                                     `json:"estimated_calls"`
 	EstimatedCostUSD float64                                 `json:"estimated_cost_usd"`
 	Previews         []learning.EvaluationPreview            `json:"previews,omitempty"`
+	Skipped          []skippedEvaluation                     `json:"skipped,omitempty"`
 	Evaluations      []asymptoteobserve.LearningEvaluationV1 `json:"evaluations,omitempty"`
 	Candidates       []asymptoteobserve.LearningCandidateV1  `json:"candidates,omitempty"`
 }
@@ -340,6 +351,7 @@ func init() {
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.since, "since", "", "RFC3339 lower time bound, inclusive")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.until, "until", "", "RFC3339 upper time bound, inclusive")
 	memoryEvaluationsRunCmd.Flags().BoolVar(&memoryOpts.dryRun, "dry-run", false, "Preview selected traces, evaluator calls, and estimated cost without writing evaluations")
+	memoryEvaluationsRunCmd.Flags().BoolVar(&memoryOpts.rescore, "rescore", false, "Re-evaluate traces that already have a completed evaluation for this project and rubric")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.evaluator, "evaluator", "", "Evaluator provider: jev or subq (defaults to BEACON_EVALUATOR, then jev)")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.jevEndpoint, "jev-endpoint", "", "Jev System One endpoint (defaults to BEACON_JEV_ENDPOINT, then "+learning.DefaultJevEndpoint+")")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.jevAPIKey, "jev-api-key", "", "Jev API key (defaults to TYPESAFE_API_KEY, then BEACON_JEV_API_KEY)")
@@ -609,12 +621,15 @@ func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	rubricHash := learning.RubricHash()
+	unitCost := evaluatorOpts.CostPerTrace
+	if unitCost <= 0 {
+		unitCost = learning.DefaultCostPerTrace
+	}
 	result := evaluationRunResult{
-		DryRun:           memoryOpts.dryRun,
-		StorePath:        store.Path(),
-		TraceCount:       len(inputs),
-		EstimatedCalls:   len(inputs),
-		EstimatedCostUSD: float64(len(inputs)) * memoryOpts.costPerTrace,
+		DryRun:     memoryOpts.dryRun,
+		StorePath:  store.Path(),
+		TraceCount: len(inputs),
 	}
 	if strings.TrimSpace(memoryOpts.projectPath) != "" {
 		project, err := learning.ResolveProject(memoryOpts.projectPath)
@@ -624,6 +639,22 @@ func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 		result.Project = &project
 	}
 	for _, input := range inputs {
+		if !memoryOpts.rescore {
+			existing, ok, err := store.GetEvaluationByTrace(input.Project.ID, input.Trace.Trace.ID, rubricHash)
+			if err != nil {
+				return err
+			}
+			if ok && existing.Status == asymptoteobserve.LearningEvaluationStatusCompleted {
+				result.Skipped = append(result.Skipped, skippedEvaluation{
+					TraceID:      input.Trace.Trace.ID,
+					Title:        input.Trace.Trace.Title,
+					EvaluationID: existing.ID,
+					Project:      input.Project,
+					Reason:       "already evaluated",
+				})
+				continue
+			}
+		}
 		input.DryRun = memoryOpts.dryRun
 		if memoryOpts.dryRun {
 			result.Previews = append(result.Previews, learning.Preview(input, evaluatorOpts))
@@ -639,31 +670,53 @@ func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 			// still stops here.
 			return errors.Join(err, store.PutEvaluation(eval))
 		}
-		if err := store.PutEvaluation(eval); err != nil {
+		var candidatePtr *asymptoteobserve.LearningCandidateV1
+		if candidate, ok := learning.CandidateFromEvaluation(eval); ok {
+			candidatePtr = &candidate
+		}
+		stored, hasCandidate, err := store.PutEvaluationAndCandidate(eval, candidatePtr)
+		if err != nil {
 			return err
 		}
 		result.Evaluations = append(result.Evaluations, eval)
-		if candidate, ok := learning.CandidateFromEvaluation(eval); ok {
-			stored, err := store.InsertCandidate(candidate)
-			if err != nil {
-				return err
-			}
+		if hasCandidate {
 			result.Candidates = append(result.Candidates, stored)
 		}
 	}
+	result.SkippedCount = len(result.Skipped)
+	remaining := len(inputs) - result.SkippedCount
+	result.EstimatedCalls = remaining
+	result.EstimatedCostUSD = float64(remaining) * unitCost
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	}
 	if result.DryRun {
-		fmt.Fprintf(cmd.OutOrStdout(), "Selected %d trace(s); estimated %s calls: %d; estimated cost: $%.5f\n", result.TraceCount, evaluatorDisplayName(evaluatorOpts.Provider), result.EstimatedCalls, result.EstimatedCostUSD)
+		if result.SkippedCount > 0 {
+			fmt.Fprintf(cmd.OutOrStdout(), "Selected %d trace(s) (%d skipped); estimated %s calls: %d; estimated cost: $%.5f\n", result.TraceCount, result.SkippedCount, evaluatorDisplayName(evaluatorOpts.Provider), result.EstimatedCalls, result.EstimatedCostUSD)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "Selected %d trace(s); estimated %s calls: %d; estimated cost: $%.5f\n", result.TraceCount, evaluatorDisplayName(evaluatorOpts.Provider), result.EstimatedCalls, result.EstimatedCostUSD)
+		}
 		for _, preview := range result.Previews {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t$%.5f\n", preview.TraceID, preview.Title, asymptoteobserve.FirstNonEmpty(preview.Project.Path, preview.Project.ID), preview.EstimatedCostUSD)
 		}
+		for _, item := range result.Skipped {
+			fmt.Fprintf(cmd.OutOrStdout(), "Skipped: %s\t%s\t%s\t%s (%s)\n", item.TraceID, item.Title, asymptoteobserve.FirstNonEmpty(item.Project.Path, item.Project.ID), item.Reason, item.EvaluationID)
+		}
 		return nil
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Evaluated %d trace(s); wrote results to %s\n", len(result.Evaluations), store.Path())
+	switch {
+	case len(result.Evaluations) == 0 && result.SkippedCount > 0:
+		fmt.Fprintf(cmd.OutOrStdout(), "Evaluated 0 trace(s) (%d skipped)\n", result.SkippedCount)
+	case result.SkippedCount > 0:
+		fmt.Fprintf(cmd.OutOrStdout(), "Evaluated %d trace(s) (%d skipped); wrote results to %s\n", len(result.Evaluations), result.SkippedCount, store.Path())
+	default:
+		fmt.Fprintf(cmd.OutOrStdout(), "Evaluated %d trace(s); wrote results to %s\n", len(result.Evaluations), store.Path())
+	}
 	for _, eval := range result.Evaluations {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%.2f\t%s\n", eval.ID, eval.Trace.ID, eval.Score, eval.Status)
+	}
+	for _, item := range result.Skipped {
+		fmt.Fprintf(cmd.OutOrStdout(), "Skipped: %s\t%s (%s)\n", item.TraceID, item.Reason, item.EvaluationID)
 	}
 	for _, eval := range result.Evaluations {
 		if eval.Status != asymptoteobserve.LearningEvaluationStatusCompleted {
