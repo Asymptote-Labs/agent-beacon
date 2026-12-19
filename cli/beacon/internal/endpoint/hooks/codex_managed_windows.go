@@ -25,7 +25,7 @@ import (
 // own. A standard user who created it before the install keeps Full Control through its CREATOR
 // OWNER entry even after `takeown`, so the error names both fixes.
 func secureManagedCodexPaths(hooksDir, logPath string) error {
-	return secureManagedFolder("the hooks Codex runs", hooksDir, logPath)
+	return secureManagedFolder("the hooks Codex runs", hooksDir, logPath, nil)
 }
 
 // secureManagedFolder is secureManagedCodexPaths for any runtime's administrator folder dir, which
@@ -34,7 +34,13 @@ func secureManagedCodexPaths(hooksDir, logPath string) error {
 // which holds the hooks binary, is secured again. Pinned runtime telemetry
 // (SecureManagedSettingsFolder) uses it for Codex's requirements.toml and Claude Code's
 // managed-settings.d.
-func secureManagedFolder(what, dir, logPath string) error {
+//
+// With own nil, everything in dir is held to Beacon's rules (sysacl.SecureSystemTree, which removes
+// links), as for Codex's system folder, where Beacon has always written. With own set, only dir's
+// own access list and Beacon's files named there are changed (sysacl.SecureFolderFor), and a link
+// is refused rather than removed: Claude Code's managed-settings.d holds an administrator's own
+// drop-ins, which may be links on purpose.
+func secureManagedFolder(what, dir, logPath string, own []string) error {
 	parent := filepath.Dir(dir)
 	obj, err := sysacl.ReadObject(parent)
 	switch {
@@ -48,7 +54,11 @@ func secureManagedFolder(what, dir, logPath string) error {
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("read the security of %s: %w", parent, err)
 	}
-	if err := sysacl.SecureSystemTree(dir); err != nil {
+	secure := func() error { return sysacl.SecureSystemTree(dir) }
+	if own != nil {
+		secure = func() error { return sysacl.SecureFolderFor(dir, own...) }
+	}
+	if err := secure(); err != nil {
 		return fmt.Errorf("secure %s: %w", dir, err)
 	}
 	// The binary lives in Beacon's own tree, which install secures; a standalone hooks install

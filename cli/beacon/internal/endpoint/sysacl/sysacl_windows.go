@@ -47,6 +47,85 @@ func SecureSystemTree(root string, skip ...string) error {
 	})
 }
 
+// SecureFolderFor secures a folder another program owns and Beacon writes files of its own into,
+// such as Claude Code's managed-settings.d, without touching anything else in it.
+//
+// dir is created if missing and refused if it is a link (never removed: a link an administrator
+// made is theirs to change). It is owned by Administrators and given the protected TreeDACL, which
+// sets the folder's own descriptor only and is not propagated to what is already in it. Of its
+// entries, only the files named in own (base names, Beacon's) are looked at: each that exists must
+// be a plain file with one link, or the call fails naming it rather than removing it, and one whose
+// owner or DACL fails Problems gets Administrators ownership and what it would inherit. Every other
+// entry, links included, is the other program's administrator's and is left exactly as it is.
+func SecureFolderFor(dir string, own ...string) error {
+	return withPrivileges(func() error {
+		h, err := ensureRealDirNoReplace(dir)
+		if err != nil {
+			return err
+		}
+		err = setSecurity(h, true, TreeDACL())
+		windows.CloseHandle(h)
+		if err != nil {
+			return fmt.Errorf("secure %s: %w", dir, err)
+		}
+		var errs []error
+		for _, name := range own {
+			child := filepath.Join(dir, name)
+			h, info, err := openNoFollow(child)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("open %s: %w", child, err))
+				continue
+			}
+			isDir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+			switch {
+			case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+				errs = append(errs, fmt.Errorf("%s is a link; Beacon never writes through one, so remove it and install again", child))
+			case isDir:
+				errs = append(errs, fmt.Errorf("%s is a directory, not a file Beacon writes", child))
+			case info.NumberOfLinks > 1:
+				errs = append(errs, fmt.Errorf("%s has another hard link, so a write to it would change another file too; remove it and install again", child))
+			default:
+				obj, err := objectFromHandle(h)
+				if err == nil && len(Problems(obj, KindFile)) > 0 {
+					err = setSecurity(h, false, InheritedDACL(TreeDACL(), false))
+				}
+				if err != nil {
+					errs = append(errs, fmt.Errorf("secure %s: %w", child, err))
+				}
+			}
+			windows.CloseHandle(h)
+		}
+		return errors.Join(errs...)
+	})
+}
+
+// ensureRealDirNoReplace is ensureRealDir for a folder that is not Beacon's: one missing is
+// created, but a link in its place is refused rather than removed.
+func ensureRealDirNoReplace(path string) (windows.Handle, error) {
+	h, info, err := openNoFollow(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return windows.InvalidHandle, fmt.Errorf("create %s: %w", path, err)
+		}
+		h, info, err = openNoFollow(path)
+	}
+	if err != nil {
+		return windows.InvalidHandle, fmt.Errorf("open %s: %w", path, err)
+	}
+	switch {
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+		windows.CloseHandle(h)
+		return windows.InvalidHandle, fmt.Errorf("%s is a link (a junction or symbolic link), so Beacon would secure and write wherever it points; Beacon leaves it alone. Make it a real folder and install again", path)
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0:
+		windows.CloseHandle(h)
+		return windows.InvalidHandle, fmt.Errorf("%s exists and is not a directory", path)
+	}
+	return h, nil
+}
+
 // SecureLogDir gives the system log directory its ACL, and resets the runtime log family in it.
 //
 // dir is created if missing and replaced if it is a link. It is owned by Administrators with the

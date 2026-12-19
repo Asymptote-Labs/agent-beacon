@@ -37,11 +37,16 @@ func TestClaudeReadsTheWindowsPolicy(t *testing.T) {
 		want     State
 	}{
 		{name: "none", want: StateWritten},
-		{name: "unrelated policy", settings: `{"permissions":{"disableBypassPermissionsMode":"disable"}}`, want: StateWritten},
-		{name: "same value", settings: `{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1"}}`, want: StateWritten},
-		{name: "telemetry off", settings: `{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"0"}}`, want: StateConflict},
-		{name: "unit variable Beacon does not set", settings: `{"env":{"OTEL_LOG_USER_PROMPTS":"0"}}`, want: StateConflict},
-		{name: "headers helper", settings: `{"otelHeadersHelper":"C:\\tools\\headers.cmd"}`, want: StateConflict},
+		{name: "empty policy", settings: `{}`, want: StateWritten},
+		// Without managedSourcesBehavior "merge", any setting in the policy has Claude Code
+		// ignore the managed settings files, Beacon's drop-in and hooks included.
+		{name: "unrelated policy without merge", settings: `{"permissions":{"disableBypassPermissionsMode":"disable"}}`, want: StateConflict},
+		{name: "unrelated policy with another behavior", settings: `{"managedSourcesBehavior":"replace","permissions":{}}`, want: StateConflict},
+		{name: "unrelated policy", settings: `{"managedSourcesBehavior":"merge","permissions":{"disableBypassPermissionsMode":"disable"}}`, want: StateWritten},
+		{name: "same value", settings: `{"managedSourcesBehavior":"merge","env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1"}}`, want: StateWritten},
+		{name: "telemetry off", settings: `{"managedSourcesBehavior":"merge","env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"0"}}`, want: StateConflict},
+		{name: "unit variable Beacon does not set", settings: `{"managedSourcesBehavior":"merge","env":{"OTEL_LOG_USER_PROMPTS":"0"}}`, want: StateConflict},
+		{name: "headers helper", settings: `{"managedSourcesBehavior":"merge","otelHeadersHelper":"C:\\tools\\headers.cmd"}`, want: StateConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := windowsPaths(t)

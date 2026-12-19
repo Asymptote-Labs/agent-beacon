@@ -43,7 +43,7 @@ var secureManagedSettings = secureManagedFolder
 func ReplaceClaudeManagedForTests(dir string) (restore func()) {
 	prev, prevSecure := claudeManagedSettingsDir, secureManagedSettings
 	claudeManagedSettingsDir = func() string { return dir }
-	secureManagedSettings = func(string, string, string) error { return nil }
+	secureManagedSettings = func(string, string, string, []string) error { return nil }
 	return func() { claudeManagedSettingsDir, secureManagedSettings = prev, prevSecure }
 }
 
@@ -54,14 +54,15 @@ func ReplaceClaudeManagedForTests(dir string) (restore func()) {
 // of Beacon's system tree and a parent no other account can replace it in is required. Elsewhere it
 // does nothing: root owns the folders and other accounts cannot write them.
 func SecureManagedSettingsFolder(runtime, dir, logPath string) error {
-	what := "the settings and hooks Claude Code reads"
-	if runtime == "codex" {
-		what = "the requirements Codex enforces"
-	}
 	if logPath == "" {
 		logPath = defaultLogPath(false)
 	}
-	return secureManagedSettings(what, dir, logPath)
+	if runtime == "codex" {
+		return secureManagedSettings("the requirements Codex enforces", dir, logPath, nil)
+	}
+	// managed-settings.d holds an administrator's own drop-ins beside Beacon's: only the folder's
+	// access list and Beacon's file are changed, and a link is refused, never removed.
+	return secureManagedSettings("the settings and hooks Claude Code reads", dir, logPath, []string{hookcmd.ClaudeManagedDropInName})
 }
 
 // ClaudeManagedHooks is the `hooks` object of Claude Code's managed settings for a system endpoint

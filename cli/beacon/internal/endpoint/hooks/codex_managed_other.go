@@ -8,4 +8,4 @@ func secureManagedCodexPaths(hooksDir, logPath string) error { return nil }
 
 // secureManagedFolder has nothing to do outside Windows either: root owns the folders systemfile
 // creates, and other accounts cannot write them.
-func secureManagedFolder(what, dir, logPath string) error { return nil }
+func secureManagedFolder(what, dir, logPath string, own []string) error { return nil }

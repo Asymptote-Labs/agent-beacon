@@ -396,7 +396,10 @@ what these folders hold, so the install gives `%ProgramData%\OpenAI\Codex` and
 `C:\Program Files\ClaudeCode\managed-settings.d` the access list of Beacon's own system folders
 (SYSTEM and Administrators full control, Users read and run). It refuses, naming the `takeown` and
 `icacls` fix, when the folder above either one is owned by another account or lets one replace what
-is in it.
+is in it. In `managed-settings.d` only the folder's own access list and Beacon's
+`beacon-telemetry.json` are changed: your own drop-ins there, links included, are left as they are.
+When `managed-settings.d` itself, or `beacon-telemetry.json`, is a junction, symbolic link or hard
+link, the install refuses to pin Claude Code and says so rather than remove it.
 
 The Claude Code drop-in sets the endpoint, protocol and exporters, and clears every per-signal
 endpoint, protocol and header variable, so no signal can go to another collector. The Codex table
@@ -440,6 +443,10 @@ the ones it wrote before (Claude Code's hooks stay), and warns when:
 - `requirements.toml` (or `requirements_toml_base64` in a `com.openai.codex` profile) has `otel`
   requirements Beacon did not write, `[otel.*]` subtables added beside Beacon's table included.
   Beacon removes only its own table and leaves theirs;
+- a `com.anthropic.claudecode` configuration profile, or on Windows the `Settings` value of
+  `HKLM\SOFTWARE\Policies\ClaudeCode`, sets any Claude Code setting without setting
+  `managedSourcesBehavior` to `merge`. Claude Code then ignores the managed settings files, Beacon's
+  drop-in and its hooks included, so Beacon reports Claude Code as not pinned rather than pinned;
 - on Windows, the `RequirementsPath` value of `HKLM\SOFTWARE\Policies\OpenAI\Codex` has Codex read
   its requirements from another file. Beacon does not write that file.
 

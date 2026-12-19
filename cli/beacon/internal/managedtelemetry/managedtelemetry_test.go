@@ -165,6 +165,8 @@ func TestClaudeReadsManagedPreferences(t *testing.T) {
 			return []byte(`{"CLAUDE_CODE_ENABLE_TELEMETRY":"0"}`), true, nil
 		case key == "otelHeadersHelper" && format == "raw":
 			return nil, false, nil
+		case key == "managedSourcesBehavior" && format == "raw":
+			return []byte("merge\n"), true, nil
 		}
 		t.Fatalf("plutil asked for %s %s", key, format)
 		return nil, false, nil
@@ -208,12 +210,53 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 						return []byte(tc.profileEnv), true, nil
 					case key == "otelHeadersHelper" && tc.profileHelper:
 						return []byte("/usr/local/bin/otel-headers"), true, nil
+					case key == "managedSourcesBehavior":
+						return []byte("merge\n"), true, nil
 					}
 					return nil, false, nil
 				}
 			}
 			if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != tc.want {
 				t.Fatalf("apply = %+v, want %s", r, tc.want)
+			}
+		})
+	}
+}
+
+// A configuration profile that sets any Claude Code setting makes Claude Code ignore the managed
+// settings files, Beacon's drop-in included, unless it sets managedSourcesBehavior to "merge". Such
+// a profile decides Claude Code's telemetry and hooks, so Beacon says so rather than report them
+// pinned.
+func TestClaudeProfileWithoutMergeDecides(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		behavior string
+		set      bool
+		want     State
+	}{
+		{name: "no managedSourcesBehavior", want: StateConflict},
+		{name: "another behavior", behavior: "replace", set: true, want: StateConflict},
+		{name: "merge", behavior: "merge", set: true, want: StateWritten},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testPaths(t)
+			p.ClaudeManagedPrefs = filepath.Join(t.TempDir(), "com.anthropic.claudecode.plist")
+			write(t, p.ClaudeManagedPrefs, "plist")
+			plutilExtract = func(_, key, _ string) ([]byte, bool, error) {
+				if key == "managedSourcesBehavior" && tc.set {
+					return []byte(tc.behavior + "\n"), true, nil
+				}
+				return nil, false, nil
+			}
+			r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude)
+			if r.State != tc.want {
+				t.Fatalf("apply = %+v, want %s", r, tc.want)
+			}
+			if tc.want == StateConflict && !strings.Contains(strings.Join(r.Conflicts, " "), "managedSourcesBehavior") {
+				t.Fatalf("conflicts %v do not name managedSourcesBehavior", r.Conflicts)
+			}
+			if s := byRuntime(Status(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); (s.State == StateConflict) != (tc.want == StateConflict) {
+				t.Fatalf("status = %+v", s)
 			}
 		})
 	}
