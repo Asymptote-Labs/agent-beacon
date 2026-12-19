@@ -223,3 +223,41 @@ func TestHandBackOnlyGivesBackWhatRootLeftInTheHome(t *testing.T) {
 		t.Fatalf("the link itself changed owner to %d", uid)
 	}
 }
+
+// When the home's filesystem refuses the hand-over, the call fails and leaves nothing it created:
+// an empty root-owned file is what the hand-over prevents, and a later write would find it there
+// and never hand it over.
+func TestFailedHandOverLeavesNothingBehind(t *testing.T) {
+	home := aliceHome(t)
+	prev := chownFile
+	t.Cleanup(func() { chownFile = prev })
+	chownFile = func(*os.File, int, int) error { return syscall.EPERM }
+
+	codex := filepath.Join(home, ".codex")
+	if err := MkdirAll(filepath.Join(codex, "deep"), 0o755); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("MkdirAll err = %v, want EPERM", err)
+	}
+	if _, err := os.Lstat(codex); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("MkdirAll left %s behind: %v", codex, err)
+	}
+	config := filepath.Join(home, "config.toml")
+	if err := WriteFile(config, []byte("x"), 0o600); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("WriteFile err = %v, want EPERM", err)
+	}
+	backup := filepath.Join(home, "config.toml.beacon.bak")
+	if err := CreateExclusive(backup, []byte("x"), 0o600); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("CreateExclusive err = %v, want EPERM", err)
+	}
+	opened := filepath.Join(home, "hooks.json")
+	if f, err := OpenFile(opened, os.O_WRONLY|os.O_CREATE, 0o600); !errors.Is(err, syscall.EPERM) {
+		if f != nil {
+			_ = f.Close()
+		}
+		t.Fatalf("OpenFile err = %v, want EPERM", err)
+	}
+	for _, path := range []string{config, backup, opened} {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s was left behind: %v", path, err)
+		}
+	}
+}

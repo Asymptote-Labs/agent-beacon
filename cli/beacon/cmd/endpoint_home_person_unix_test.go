@@ -103,33 +103,51 @@ func TestHomePersonIsTheHomesOwner(t *testing.T) {
 }
 
 // What an earlier Beacon install left root's in a person's home is given back to them before a step
-// runs as them: Codex's config, its hooks and backups, and the directory they are in. Nothing
-// else changes hands: a link to a root file, a root file Beacon does not write, the home itself.
+// runs as them: Codex's config, its hooks and backups, and every directory root made on the way to
+// them, Copilot CLI's settings among them. Nothing else changes hands: a link to a root file, a
+// root file Beacon does not write, a runtime config an administrator pinned as root, the home.
 func TestHandBackGivesBackWhatAnEarlierInstallLeftRoots(t *testing.T) {
 	home, nobody := nobodysHome(t)
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("GEMINI_CLI_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	codex := filepath.Join(home, ".codex")
-	if err := os.Mkdir(codex, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	left := []string{
-		filepath.Join(codex, "config.toml"),
-		filepath.Join(codex, "hooks.json"),
-		filepath.Join(codex, "config.toml.beacon.20261212T132850Z.bak"),
-	}
-	for _, path := range left {
-		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+	copilot := filepath.Join(home, ".copilot")
+	amp := filepath.Join(home, ".config", "amp", "plugins")
+	gemini := filepath.Join(home, ".gemini")
+	for _, dir := range []string{codex, copilot, amp, gemini} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// ~/.claude/settings.json is a link (root's, as a planted one could be) to a root-only file.
+	left := map[string]string{
+		filepath.Join(codex, "config.toml"):                             "[otel.exporter.otlp-grpc]\nendpoint = \"http://127.0.0.1:4317\"\n",
+		filepath.Join(codex, "hooks.json"):                              `{"hooks":{"SessionStart":[{"command":"/opt/beacon/bin/beacon-hooks --platform codex"}]}}`,
+		filepath.Join(codex, "config.toml.beacon.20261212T132850Z.bak"): "x",
+		filepath.Join(copilot, "settings.json"):                         `{"telemetry":{"captureContent":true}}`,
+		filepath.Join(amp, "beacon.ts"):                                 "// beacon-managed-amp-plugin:v1\n",
+	}
+	for path, data := range left {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// ~/.gemini/settings.json is root's because an administrator pinned it, and it holds nothing of
+	// Beacon's: it and its directory stay root's.
+	pinned := filepath.Join(gemini, "settings.json")
+	if err := os.WriteFile(pinned, []byte(`{"general":{"disableAutoUpdate":true}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// ~/.claude/settings.json is a link (root's, as a planted one could be) to a root-only file that
+	// names Beacon: nothing is read through the link, so neither it nor ~/.claude changes hands.
 	claude := filepath.Join(home, ".claude")
 	if err := os.Mkdir(claude, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	secret := filepath.Join(filepath.Dir(home), "secret")
-	if err := os.WriteFile(secret, []byte("root only"), 0o600); err != nil {
+	if err := os.WriteFile(secret, []byte("beacon 127.0.0.1:4317"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(secret, filepath.Join(claude, "settings.json")); err != nil {
@@ -143,7 +161,11 @@ func TestHandBackGivesBackWhatAnEarlierInstallLeftRoots(t *testing.T) {
 	given := defaultHandBackRuntimeFiles(consoleUserInfo{Username: nobody.Username, HomeDir: home})
 
 	uid, _ := strconv.Atoi(nobody.Uid)
-	for _, path := range append([]string{codex, claude}, left...) {
+	want := []string{codex, copilot, amp, filepath.Dir(amp), filepath.Join(home, ".config")}
+	for path := range left {
+		want = append(want, path)
+	}
+	for _, path := range want {
 		if got := ownerUID(t, path); int(got) != uid {
 			t.Errorf("%s is still owned by %d", path, got)
 		}
@@ -151,7 +173,7 @@ func TestHandBackGivesBackWhatAnEarlierInstallLeftRoots(t *testing.T) {
 			t.Errorf("%s not reported as given back: %v", path, given)
 		}
 	}
-	for _, path := range []string{secret, unrelated, filepath.Join(claude, "settings.json")} {
+	for _, path := range []string{secret, unrelated, claude, filepath.Join(claude, "settings.json"), gemini, pinned} {
 		if got := ownerUID(t, path); got != 0 {
 			t.Errorf("%s changed hands to %d", path, got)
 		}

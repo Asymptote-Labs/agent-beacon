@@ -296,6 +296,10 @@ type nativeConfigResult struct {
 	// written to: an install records them apart, because uninstall removes Beacon's block from a
 	// profile rather than restoring a backup of it.
 	CopilotProfiles []string `json:"copilot_profiles,omitempty"`
+	// Skipped is each requested target left unconfigured without an error, with why, such as a
+	// Copilot CLI whose person's shell has no profile Beacon writes. A caller that asked for the
+	// target says so, rather than reporting it set up.
+	Skipped map[string]string `json:"skipped,omitempty"`
 }
 
 var (
@@ -376,7 +380,11 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 			// Evaluate shell/profile support in the target user's own environment so a
 			// root-run repair skips fish/tcsh/nu or read-only profiles per user instead
 			// of checking root's SHELL/HOME or failing the repair.
-			if harness.CopilotOTelAutoSkipReason() != "" {
+			if reason := harness.CopilotOTelAutoSkipReason(); reason != "" {
+				if result.Skipped == nil {
+					result.Skipped = map[string]string{}
+				}
+				result.Skipped[target] = reason
 				continue
 			}
 			res, err := harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: true})

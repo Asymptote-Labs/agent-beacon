@@ -3,9 +3,11 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -163,5 +165,99 @@ func TestRootInAPersonsHomeInstallsTheirHooksAsThem(t *testing.T) {
 	installHookTargetsFromEndpointInstall(&report, &out, []string{"cursor"})
 	if !strings.Contains(out.String(), "Warning: cursor hooks were not installed for alice") || !strings.Contains(out.String(), "repair-installed --system --harness cursor") {
 		t.Fatalf("out = %q", out.String())
+	}
+}
+
+// stubManagedHooks makes the targets in managed the ones whose hooks go into a runtime's
+// administrator layer, recording each target it is asked about.
+func stubManagedHooks(t *testing.T, managed ...string) *[]string {
+	t.Helper()
+	prev := installManagedHookTarget
+	t.Cleanup(func() { installManagedHookTarget = prev })
+	var asked []string
+	installManagedHookTarget = func(_ io.Writer, target string, _ endpointconfig.Config) (bool, error) {
+		asked = append(asked, target)
+		return slices.Contains(managed, target), nil
+	}
+	return &asked
+}
+
+// A home whose owner cannot be settled still gets the managed hooks, which sit outside every home
+// and serve every account: only what goes into the home is skipped.
+func TestUnsettledHomeStillGetsManagedHooks(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	stubHomePerson(t, consoleUserInfo{}, false, errors.New("HOME (/home/alice) belongs to alice, but sudo was run by bob"))
+	asked := stubManagedHooks(t, "codex")
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+	endpointOpts.userMode = true
+	endpointOpts.logPath = filepath.Join(home, "runtime.jsonl")
+	var report, out bytes.Buffer
+	installHookTargetsFromEndpointInstall(&report, &out, []string{"codex", "claude"})
+	if !reflect.DeepEqual(*asked, []string{"codex", "claude"}) {
+		t.Fatalf("managed hooks asked for %v", *asked)
+	}
+	if !strings.Contains(out.String(), "not writing runtime configs or hooks into this home as root") {
+		t.Fatalf("no skip note:\n%s", out.String())
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("files were written into the home: %v", entries)
+	}
+}
+
+// In a person's home, every runtime with an administrator layer gets its hooks there from root, and
+// only the rest go to the person's own `endpoint hooks install`.
+func TestRootInAPersonsHomeKeepsManagedHooksRoots(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	stubHomePerson(t, consoleUserInfo{Username: "alice", HomeDir: "/home/alice"}, true, nil)
+	stubManagedHooks(t, "codex", "cursor", "copilot", "grok")
+	old := endpointOpts
+	t.Cleanup(func() { endpointOpts = old })
+	endpointOpts.userMode = true
+	endpointOpts.logPath = filepath.Join(home, "runtime.jsonl")
+	prev := runHookRepairAsUser
+	t.Cleanup(func() { runHookRepairAsUser = prev })
+	var calls [][]string
+	runHookRepairAsUser = func(_ consoleUserInfo, args ...string) error {
+		calls = append(calls, args)
+		return nil
+	}
+	var report, out bytes.Buffer
+	installHookTargetsFromEndpointInstall(&report, &out, []string{"cursor", "codex", "claude", "grok", "copilot"})
+	if len(calls) != 1 || calls[0][4] != "claude" {
+		t.Fatalf("person's hooks install = %v; want claude alone", calls)
+	}
+	// Nothing left for the person: no child at all.
+	calls = nil
+	installHookTargetsFromEndpointInstall(&report, &out, []string{"cursor", "codex"})
+	if len(calls) != 0 {
+		t.Fatalf("person's hooks install ran for managed targets: %v", calls)
+	}
+}
+
+// A runtime the child leaves unconfigured without an error, such as a Copilot CLI whose person's
+// shell has no profile Beacon writes, is named in a warning rather than reported set up.
+func TestRootInAPersonsHomeWarnsOnASkippedRuntime(t *testing.T) {
+	stubHomePerson(t, consoleUserInfo{Username: "alice", HomeDir: "/home/alice"}, true, nil)
+	prev := runNativeConfigAsUser
+	t.Cleanup(func() { runNativeConfigAsUser = prev })
+	runNativeConfigAsUser = func(consoleUserInfo, []string, nativeConfigOptions) (nativeConfigResult, error) {
+		return nativeConfigResult{
+			Targets: []string{"codex"},
+			Paths:   []string{"/home/alice/.codex/config.toml"},
+			Skipped: map[string]string{"copilot": "fish shell profiles are not written"},
+		}, nil
+	}
+	var warn bytes.Buffer
+	if _, _, err := harnessConfigWriterForHome(&warn)(endpointconfig.Config{}, []string{"codex", "copilot"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "alice's copilot was not pointed at the collector: fish shell profiles are not written"; !strings.Contains(warn.String(), want) {
+		t.Fatalf("warning %q does not say %q", warn.String(), want)
+	}
+	if strings.Contains(warn.String(), "codex") {
+		t.Fatalf("configured codex warned about: %s", warn.String())
 	}
 }

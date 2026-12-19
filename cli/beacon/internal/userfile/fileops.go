@@ -135,6 +135,7 @@ func OpenFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
 	if !existed && flag&os.O_CREATE != 0 {
 		if err := c.handOver(f); err != nil {
 			_ = f.Close()
+			_ = c.root.Remove(c.rel)
 			return nil, err
 		}
 	}

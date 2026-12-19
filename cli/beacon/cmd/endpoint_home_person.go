@@ -115,6 +115,11 @@ func harnessConfigWriterForHome(warn io.Writer) lifecycle.HarnessConfigWriter {
 			fmt.Fprintf(warn, "Warning: could not point %s's runtimes (%s) at the collector: %v\nRetry with: beacon endpoint user-config repair-installed --system --harness %s\n",
 				person.Username, strings.Join(targets, ", "), err, strings.Join(targets, ","))
 		}
+		for _, target := range targets {
+			if reason, skipped := result.Skipped[target]; skipped {
+				fmt.Fprintf(warn, "Warning: %s's %s was not pointed at the collector: %s\n", person.Username, target, reason)
+			}
+		}
 		var paths []string
 		for _, path := range result.Paths {
 			if !slices.Contains(result.CopilotProfiles, path) {
@@ -170,10 +175,18 @@ func installHookTargetsAsHomePerson(report, out io.Writer, person consoleUserInf
 // could not read them; every later run as the person then failed on them as well, so the steps
 // that drop to the person call this first.
 //
-// Only what Beacon writes is looked at: each native runtime config, each hook target's user-level
-// file, their .beacon*.bak backups, and the directory each sits in, when that is inside the home
-// and not the home itself. userfile.HandBack decides each one, on an opened handle: only a
-// directory or a single-link regular file that root owns, never a link, changes hands.
+// Only what Beacon can show it wrote changes hands, so a runtime config an administrator made
+// root's to pin it stays root's. Each candidate is a path Beacon writes (a native runtime config,
+// Copilot CLI's settings, a hook target's user-level file):
+//
+//   - its .beacon*.bak backups, named as only Beacon names a file, are given back;
+//   - the file itself is given back only when it carries Beacon's settings (beaconWroteFile);
+//   - when either changed hands, so does every directory between the home and the file, since
+//     root made those on the way to writing it (~/.config and ~/.config/amp as well as
+//     ~/.config/amp/plugins).
+//
+// userfile.HandBack decides each one, on an opened handle: only a directory or a single-link
+// regular file that root owns, never a link, changes hands, and never the home itself.
 var handBackRuntimeFiles = defaultHandBackRuntimeFiles
 
 func defaultHandBackRuntimeFiles(info consoleUserInfo) []string {
@@ -199,25 +212,59 @@ func defaultHandBackRuntimeFiles(info consoleUserInfo) []string {
 	}
 	var given []string
 	seen := map[string]bool{}
+	handBack := func(path string) bool {
+		if seen[path] || !inHome(path) {
+			return false
+		}
+		seen[path] = true
+		ok, err := userfile.HandBack(path)
+		if ok && err == nil {
+			given = append(given, path)
+			return true
+		}
+		return false
+	}
 	for _, path := range paths {
 		path = filepath.Clean(path)
 		if !inHome(path) {
 			continue
 		}
-		candidates := []string{filepath.Dir(path), path}
+		beacons := false
 		backups, _ := filepath.Glob(path + ".beacon*.bak")
-		candidates = append(candidates, backups...)
-		for _, candidate := range candidates {
-			if seen[candidate] || !inHome(candidate) {
-				continue
+		for _, backup := range backups {
+			if handBack(backup) {
+				beacons = true
 			}
-			seen[candidate] = true
-			if ok, err := userfile.HandBack(candidate); ok && err == nil {
-				given = append(given, candidate)
-			}
+		}
+		if !seen[path] && beaconWroteFile(path) && handBack(path) {
+			beacons = true
+		}
+		if !beacons {
+			continue
+		}
+		for dir := filepath.Dir(path); inHome(dir); dir = filepath.Dir(dir) {
+			handBack(dir)
 		}
 	}
 	return given
+}
+
+// beaconWroteFile reports whether path, a runtime config or hook file Beacon writes, carries what
+// Beacon writes there: a hook that runs beacon-hooks or a Beacon plugin, the local collector's
+// address, or Copilot CLI's content capture. A link, or a file too large to be one of these, does
+// not count.
+func beaconWroteFile(path string) bool {
+	data, err := userfile.ReadFileLimit(path, 4<<20)
+	if err != nil {
+		return false
+	}
+	text := strings.ToLower(string(data))
+	for _, mark := range []string{"beacon", "127.0.0.1:", "localhost:", `"capturecontent"`} {
+		if strings.Contains(text, mark) {
+			return true
+		}
+	}
+	return false
 }
 
 // handBackBeforeDropping runs handBackRuntimeFiles for person ahead of a step that runs as them, and

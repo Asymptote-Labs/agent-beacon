@@ -534,8 +534,8 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	return path, userfile.WriteFile(path, []byte(updated), 0600)
 }
 
-// NativeConfigPaths lists the files ConfigureClaude, ConfigureCodex, ConfigureGemini and
-// ConfigureVSCode write, resolved from this process's home and environment alone: nothing is
+// NativeConfigPaths lists the files ConfigureClaude, ConfigureCodex, ConfigureGemini,
+// ConfigureVSCode and ConfigureCopilotCLI (its settings.json, not the shell profiles) write, resolved from this process's home and environment alone: nothing is
 // read or run, so a privileged process may ask it inside another account's home (withUserHome).
 func NativeConfigPaths() []string {
 	home, err := os.UserHomeDir()
@@ -551,6 +551,9 @@ func NativeConfigPaths() []string {
 	paths = append(paths, GeminiSettingsPath(home))
 	if vscode, err := VSCodeUserSettingsPath(); err == nil {
 		paths = append(paths, vscode)
+	}
+	if copilot, err := copilotSettingsPath(); err == nil {
+		paths = append(paths, copilot)
 	}
 	return paths
 }

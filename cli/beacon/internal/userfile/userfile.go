@@ -110,7 +110,10 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 	}
 	if !existed {
 		if err := c.handOver(f); err != nil {
+			// Not left behind: an empty root-owned file is what the hand-over is there to prevent,
+			// and the next write would find it existing and never hand it over.
 			_ = f.Close()
+			_ = c.root.Remove(c.rel)
 			return err
 		}
 	}
@@ -145,6 +148,7 @@ func CreateExclusive(path string, data []byte, perm os.FileMode) error {
 	if c != nil {
 		if err := c.handOver(f); err != nil {
 			_ = f.Close()
+			_ = c.root.Remove(c.rel)
 			return err
 		}
 	}
@@ -171,6 +175,10 @@ func MkdirAll(path string, perm os.FileMode) error {
 	}
 	for _, dir := range missing {
 		if err := c.handOverDir(dir); err != nil {
+			// Remove the directories this call created, deepest first, so none is left root's.
+			for i := len(missing) - 1; i >= 0; i-- {
+				_ = c.root.Remove(missing[i])
+			}
 			return err
 		}
 	}
@@ -457,11 +465,15 @@ func (c *confined) handOver(f *os.File) error {
 	if owner, known := ownerOf(info); !known || int(owner) != os.Geteuid() {
 		return nil
 	}
-	if err := f.Chown(uid, gid); err != nil {
+	if err := chownFile(f, uid, gid); err != nil {
 		return &fs.PathError{Op: "chown", Path: c.path, Err: err}
 	}
 	return nil
 }
+
+// chownFile is (*os.File).Chown. A seam for tests: a filesystem that refuses root's chown (vfat,
+// some NFS and CIFS mounts) is not one a test can count on.
+var chownFile = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 
 // handOverDir hands over a directory MkdirAll created. It is opened through the root, and only a
 // directory is changed: a directory cannot be another name for a file elsewhere, as a hard link

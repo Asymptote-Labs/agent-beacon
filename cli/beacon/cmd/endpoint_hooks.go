@@ -139,8 +139,10 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 // installManagedHookTarget writes target's hooks into its runtime's administrator layer when cfg
 // puts them there (Codex, Copilot CLI, Cursor, Grok Build), and reports whether it did. Those
 // files sit outside every home and serve every account, so they are root's to write whoever's home
-// the run is in. False with no error means the target's hooks go into a home.
-func installManagedHookTarget(report io.Writer, target string, cfg endpointconfig.Config) (bool, error) {
+// the run is in. False with no error means the target's hooks go into a home. A seam for tests.
+var installManagedHookTarget = defaultInstallManagedHookTarget
+
+func defaultInstallManagedHookTarget(report io.Writer, target string, cfg endpointconfig.Config) (bool, error) {
 	switch {
 	case target == "codex" && writesManagedCodexHooks(cfg):
 		return installCodexHooksForSystem(report, cfg)
