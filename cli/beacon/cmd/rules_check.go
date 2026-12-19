@@ -27,7 +27,7 @@ var rulesCheckCmd = &cobra.Command{
 	Long: `Reads {"expressions":[{"id":"r1","expr":"..."}]} on stdin and prints, for each
 expression in order, whether it compiles to a bool against the event schema (bound as e),
 the event fields it reads, the event actions it is limited to and the policy event kinds
-(prompt, tool_call) of those actions, whether it reads an engine-derived field, and the
+(prompt, tool_call, session) of those actions, whether it reads an engine-derived field, and the
 engine's static estimate of its cost on a typical event:
 
   [{"id":"r1","ok":true,"error":null,"fields":["e.file.path"],"actions":["file.read"],

@@ -216,6 +216,9 @@ func classifiedToolEvent(table toolclass.Table, toolName string, toolInput, tool
 		}
 		event.Tool.Path = path
 	}
+	if skill := asymptoteobserve.SkillName(toolName, toolInput); skill != "" {
+		event.Skill = &asymptoteobserve.SkillInfo{Name: skill}
+	}
 	if mcp := mcpToolInfo(class, toolName, toolInput, toolResponse); mcp != nil {
 		event.MCP = mcp
 		event.GenAI = genAIToolInfo(mcp.Tool, toolInput, toolResponse)

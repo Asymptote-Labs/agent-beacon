@@ -1,0 +1,78 @@
+{
+  "description": "Claude Code typed /skill (UserPromptExpansion): a prompt request carrying skill, read as prompt.submitted with skill.name.",
+  "request": {
+    "phase": "prompt",
+    "session_id": "sess-1",
+    "harness": "claude",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "prompt": "/deploy staging",
+    "skill": "deploy"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "prompt.submitted",
+      "category": "prompt"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "skill": {
+      "name": "deploy"
+    },
+    "prompt": {
+      "text": "/deploy staging"
+    },
+    "content": {
+      "retention": "full",
+      "included": true,
+      "hash": "2cd500ad59be433fbed72ccc689c1495824f59128056f1fb100d0d5b8c83584b",
+      "bytes": 15
+    },
+    "gen_ai": {
+      "input": {
+        "messages": [
+          {
+            "parts": [
+              {
+                "content": "/deploy staging",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ]
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "prompt",
+  "live_visible": true
+}

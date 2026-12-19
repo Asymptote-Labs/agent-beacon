@@ -28,9 +28,10 @@ line as the runtime log holds them, and prints for each expression in order:
     "error_count":0}]
 
 An event is named by its event.id, or line:<n> (1-based) when it has none. "event_kind"
-(prompt, tool_call or any) keeps the events a policy rule of that kind applies to; leave it
-out to evaluate every event. --live-visible evaluates what a live policy decides on: each
-prompt and tool call today's enforcement hooks act on, once however many records of it the
+(prompt, tool_call, session or any) keeps the events a policy rule of that kind applies to
+("any" is prompts and tool calls, "session" a session's start); leave it out to evaluate
+every event. --live-visible evaluates what a live policy decides on: each prompt, tool call
+and session start today's enforcement hooks act on, once however many records of it the
 file holds, as the decision saw it before the call ran (no result, output or exit code).
 Evaluated counts the events an expression applied to: each of them
 matched, failed with an error, or did not match. An error is never a match; errors lists

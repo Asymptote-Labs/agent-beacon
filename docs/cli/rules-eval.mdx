@@ -28,7 +28,7 @@ beacon rules eval --json --events FILE.jsonl [--rules DIR] [--live-visible] < re
 | `errors` | The first 100 evaluation errors, each with its `event_id` and `message`. An error is never a match |
 | `error_count` | Every evaluation error |
 
-`event_kind` is `prompt`, `tool_call` or `any` (prompts and tool calls); without it every event is evaluated. `--live-visible` evaluates what a live policy decides on instead: each prompt and tool call today's enforcement hooks act on, once, however many records of it the file holds (a hook records a call before it runs and again when it finishes), and as the decision saw it, before the call ran, so nothing only a finished call has, such as its result, output or exit code, can match.
+`event_kind` is `prompt`, `tool_call`, `session` (a session's start, `session.started`, which a rule on the session's model or harness reads) or `any` (prompts and tool calls); without it every event is evaluated. `--live-visible` evaluates what a live policy decides on instead: each prompt, tool call and session start today's enforcement hooks act on, once, however many records of it the file holds (a hook records a call before it runs and again when it finishes), and as the decision saw it, before the call ran, so nothing only a finished call has, such as its result, output or exit code, can match.
 
 An expression that does not compile, or names an unknown `event_kind`, is evaluated on no event and has one error with an empty `event_id`. Lines that are blank or are not an event are skipped, and their count is printed on stderr.
 

@@ -90,7 +90,7 @@ func TestGoldenPairs(t *testing.T) {
 func TestFromEnforceRequestRejects(t *testing.T) {
 	for name, r := range map[string]EnforceRequest{
 		"local block":   {Phase: PhasePrompt, Harness: "claude", LocalBlock: &LocalBlock{Detector: "aws_key"}},
-		"unknown phase": {Phase: "session", Harness: "claude"},
+		"unknown phase": {Phase: "sessions", Harness: "claude"},
 		"empty phase":   {Harness: "claude"},
 	} {
 		if _, err := FromEnforceRequest(r); err == nil {
@@ -190,14 +190,17 @@ func TestApplies(t *testing.T) {
 	prompt := event("claude_code", obs.CollectionMethodHook, "prompt.submitted")
 	call := event("claude_code", obs.CollectionMethodHook, "command.executed")
 	reply := event("claude_code", obs.CollectionMethodHook, "agent.message")
+	start := event("claude_code", obs.CollectionMethodHook, "session.started")
 	cases := []struct {
 		kind string
 		e    obs.Event
 		want bool
 	}{
-		{"any", prompt, true}, {"any", call, true}, {"any", reply, false},
-		{"prompt", prompt, true}, {"prompt", call, false},
-		{"tool_call", call, true}, {"tool_call", prompt, false},
+		{"any", prompt, true}, {"any", call, true}, {"any", reply, false}, {"any", start, false},
+		{"prompt", prompt, true}, {"prompt", call, false}, {"prompt", start, false},
+		{"tool_call", call, true}, {"tool_call", prompt, false}, {"tool_call", start, false},
+		{"session", start, true}, {"session", prompt, false}, {"session", call, false},
+		{"session", event("claude_code", obs.CollectionMethodHook, "session.ended"), false},
 		{"", prompt, false}, {"bogus", call, false},
 	}
 	for _, c := range cases {
@@ -209,6 +212,10 @@ func TestApplies(t *testing.T) {
 
 func TestLiveVisible(t *testing.T) {
 	mcp := func(e obs.Event) obs.Event { e.MCP = &obs.MCPInfo{Server: "db", Tool: "query"}; return e }
+	skill := func(e obs.Event) obs.Event {
+		e.Tool, e.Skill = &obs.ToolInfo{Name: "Skill"}, &obs.SkillInfo{Name: "deploy"}
+		return e
+	}
 	cases := []struct {
 		name string
 		e    obs.Event
@@ -222,6 +229,11 @@ func TestLiveVisible(t *testing.T) {
 		{"gateway mcp", mcp(event("claude_code", obs.CollectionMethodGateway, "mcp.tool_invoked")), false},
 		{"other harness", event("gemini_cli", obs.CollectionMethodHook, "prompt.submitted"), false},
 		{"mcp result", mcp(event("claude_code", obs.CollectionMethodHook, "tool.completed")), false},
+		{"claude session", event("claude_code", obs.CollectionMethodHook, "session.started"), true},
+		{"cursor session", event("cursor", obs.CollectionMethodHook, "session.started"), true},
+		{"otlp session", event("claude_code", obs.CollectionMethodOTLP, "session.started"), false},
+		{"claude skill", skill(event("claude_code", obs.CollectionMethodHook, "tool.invoked")), true},
+		{"codex skill-shaped call", skill(event("codex_cli", obs.CollectionMethodHook, "tool.invoked")), false},
 	}
 	compat := event("cursor", obs.CollectionMethodHook, "prompt.submitted")
 	compat.Harness.CompatSource = "claude_code"

@@ -2788,6 +2788,10 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 	event.Repository = CleanString(event.Repository, identifier, redact)
 	event.Branch = CleanString(event.Branch, identifier, redact)
 	event.MCP = SanitizeMCP(event.MCP, redact)
+	if event.Skill != nil {
+		// A skill's name comes from a tool's arguments, which the model writes.
+		event.Skill = &SkillInfo{Name: CleanString(event.Skill.Name, identifier, redact)}
+	}
 	sanitizeProtocolBlocks(&event, redact)
 	if event.SystemContext != nil {
 		event.SystemContext = sanitizeSystemContext(event.SystemContext, redact)

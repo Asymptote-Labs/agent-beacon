@@ -1,0 +1,51 @@
+{
+  "description": "Claude Code SessionStart: session.started with the harness, model and session, what an agent control on the model or harness decides.",
+  "request": {
+    "phase": "session",
+    "session_id": "sess-1",
+    "harness": "claude",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "model": "claude-opus-4-5"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "session.started",
+      "category": "session"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "model": "claude-opus-4-5",
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "session",
+  "live_visible": true
+}

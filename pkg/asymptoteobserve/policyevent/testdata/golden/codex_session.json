@@ -1,0 +1,51 @@
+{
+  "description": "Codex SessionStart: session.started with the model the payload names.",
+  "request": {
+    "phase": "session",
+    "session_id": "sess-1",
+    "harness": "codex",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "model": "gpt-5.1-codex"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "session.started",
+      "category": "session"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "codex_cli",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "model": "gpt-5.1-codex",
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "session",
+  "live_visible": true
+}

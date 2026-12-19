@@ -48,8 +48,8 @@ func TestCheckReportsFieldsActionsAndDerived(t *testing.T) {
 
 // The event kinds are those of the pinned actions; an action of neither kind adds none.
 func TestCheckEventKindsOfPinnedActions(t *testing.T) {
-	res := Check(nil, []Expr{{ID: "r", Expr: `e.event.action in ["prompt.submitted", "mcp.tool_invoked", "session.started"]`}})[0]
-	if !slices.Equal(res.EventKinds, []string{"prompt", "tool_call"}) || len(res.Actions) != 3 {
+	res := Check(nil, []Expr{{ID: "r", Expr: `e.event.action in ["prompt.submitted", "mcp.tool_invoked", "session.started", "session.ended"]`}})[0]
+	if !slices.Equal(res.EventKinds, []string{"prompt", "session", "tool_call"}) || len(res.Actions) != 4 {
 		t.Errorf("event_kinds = %v actions = %v", res.EventKinds, res.Actions)
 	}
 }

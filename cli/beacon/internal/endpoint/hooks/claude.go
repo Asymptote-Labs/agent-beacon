@@ -12,8 +12,10 @@ import (
 )
 
 // ClaudePreToolUseMatcher includes PowerShell because Claude Code uses its native PowerShell tool
-// instead of Bash by default on Windows. Sharing it keeps endpoint and web hook setup in step.
-const ClaudePreToolUseMatcher = "Bash|PowerShell|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|mcp__.*"
+// instead of Bash by default on Windows, and Skill so a skill load is recorded with the skill it
+// loads (asymptoteobserve.SkillName) before it runs. Sharing it keeps endpoint and web hook setup
+// in step.
+const ClaudePreToolUseMatcher = "Bash|PowerShell|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|Skill|mcp__.*"
 
 type ClaudeOptions struct {
 	Level    Level

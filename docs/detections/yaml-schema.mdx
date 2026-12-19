@@ -168,6 +168,7 @@ CEL expressions use `e.<field>` paths that match the Beacon event schema. Common
 | `e.system_context.kind`, `e.system_context.skills` | Select a skill index without matching its text: `e.system_context.kind == "skill_listing" && e.system_context.skills.exists(s, s.skill_name == "deploy")`. |
 | `e.session.id` | Correlate activity within one session. |
 | `e.mcp.server` | Match MCP-like server context. |
+| `e.skill.name` | Match the agent skill a tool call loads: Claude Code's `Skill` tool (its `skill` argument) or an Oh My Pi `read` of `skill://<name>`: `e.skill.name.startsWith("internal-")`. Set on the tool events the hooks write; empty on every other event. |
 | `e.approval.decision` | Match approval or policy outcomes. |
 | `e.gen_ai.usage.input_tokens` | Match GenAI usage fields. |
 

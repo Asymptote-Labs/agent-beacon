@@ -90,7 +90,7 @@ func NewTurnEndEvent(event Event) Event {
 		event.Severity = SeverityInfo
 	}
 	event.Message = TurnEndMessage
-	event.Tool, event.Command, event.File, event.MCP = nil, nil, nil, nil
+	event.Tool, event.Command, event.File, event.MCP, event.Skill = nil, nil, nil, nil, nil
 	if event.GenAI != nil && event.GenAI.Tool != nil {
 		genAI := *event.GenAI
 		genAI.Tool = nil

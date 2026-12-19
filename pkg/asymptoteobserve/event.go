@@ -849,6 +849,14 @@ type UserAgentInfo struct {
 	Version string `json:"version,omitempty"`
 }
 
+// SkillInfo is the agent skill a tool call loads (SkillName): Claude Code's Skill tool, or a
+// Pi-family `read skill://<name>`. Name is the skill's name as the runtime gives it. It is
+// metadata rather than content, like a skill index's skill_name, so it survives metadata-only
+// retention and a rule can allow or deny a skill by name (`e.skill.name`).
+type SkillInfo struct {
+	Name string `json:"name,omitempty"`
+}
+
 // VCSInfo is version-control context in the OpenTelemetry VCS semantic convention shape
 // (vcs.ref.head.revision, vcs.ref.head.name, vcs.ref.head.type, vcs.repository.url.full).
 // Attribution is Beacon's own and has no semconv equivalent: on a session.commit_linked event it
@@ -969,6 +977,7 @@ type Event struct {
 	File          *FileInfo              `json:"file,omitempty"`
 	Command       *CommandInfo           `json:"command,omitempty"`
 	MCP           *MCPInfo               `json:"mcp,omitempty"`
+	Skill         *SkillInfo             `json:"skill,omitempty"`
 	Approval      *ApprovalInfo          `json:"approval,omitempty"`
 	Policy        *PolicyInfo            `json:"policy,omitempty"`
 	Prompt        *PromptInfo            `json:"prompt,omitempty"`

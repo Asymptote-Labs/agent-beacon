@@ -82,6 +82,9 @@ var metadataOnlyKept = []string{
 	"file.path", "file.operation", "file.language",
 	"command.command",
 	"mcp.server", "mcp.tool", "mcp.method.name", "mcp.protocol.version", "mcp.resource.uri", "mcp.session.id",
+	// The skill a tool call loads, by name: kept like a skill index's skill_name and an MCP
+	// server's name, because it is what an agent control allows or denies.
+	"skill.name",
 	"approval.decision",
 	"policy.id", "policy.name", "policy.decision", "policy.enforcement",
 	"prompt.id", "prompt.message_id",
