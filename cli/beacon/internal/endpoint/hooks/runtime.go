@@ -2,14 +2,17 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"gopkg.in/yaml.v3"
 )
@@ -49,7 +52,7 @@ func installRuntimeHooks(runtime hookRuntime, opts RuntimeOptions) (runtimeStatu
 	if err != nil {
 		return runtimeStatus{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
 		return runtimeStatus{}, err
 	}
 	binaryPath, err := writeEndpointHookBinary(opts.UserMode)
@@ -209,8 +212,9 @@ func hookCommandQuote(value string) string {
 }
 
 // ConfigHasEndpointHook reports whether a runtime's JSON or YAML hooks config holds a command
-// hookcmd.IsEndpointHook accepts for platform. Every string under a "command" key is checked,
-// wherever the runtime nests it. The error is the document's parse error.
+// hookcmd.IsEndpointHook accepts for platform. Every string under a hook command key ("command",
+// "bash", "powershell", or "windows") is checked, wherever the runtime nests it. The error is the
+// document's parse error.
 func ConfigHasEndpointHook(data []byte, platform string) (bool, error) {
 	var doc any
 	var err error
@@ -225,11 +229,20 @@ func ConfigHasEndpointHook(data []byte, platform string) (bool, error) {
 	return hasEndpointCommand(doc, platform), nil
 }
 
+func isHookCommandKey(key string) bool {
+	switch key {
+	case "command", "bash", "powershell", "windows":
+		return true
+	default:
+		return false
+	}
+}
+
 func hasEndpointCommand(node any, platform string) bool {
 	switch typed := node.(type) {
 	case map[string]any:
 		for key, value := range typed {
-			if command, ok := value.(string); ok && key == "command" && hookcmd.IsEndpointHook(command, platform) {
+			if command, ok := value.(string); ok && isHookCommandKey(key) && hookcmd.IsEndpointHook(command, platform) {
 				return true
 			}
 			if hasEndpointCommand(value, platform) {
@@ -251,11 +264,30 @@ func writeEndpointHookBinary(userMode bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
-	_ = os.Remove(path)
-	return path, os.WriteFile(path, embedded.HooksBinary(), 0755)
+	return path, replaceHookBinary(path)
+}
+
+// replaceHookBinary writes the embedded hooks binary to path, replacing what is there. Windows will
+// not delete or overwrite an executable a hook is running at that moment, which a system install's
+// binary is likely to be (Codex runs the managed hooks for every account), but it will rename one:
+// so a binary that cannot be removed is moved aside under a name of its own, and copies an earlier
+// replace moved aside are removed once nothing runs them.
+func replaceHookBinary(path string) error {
+	if old, _ := filepath.Glob(path + ".old-*"); len(old) > 0 {
+		for _, stale := range old {
+			_ = userfile.Remove(stale)
+		}
+	}
+	if err := userfile.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		aside := fmt.Sprintf("%s.old-%d", path, time.Now().UnixNano())
+		if renameErr := userfile.Rename(path, aside); renameErr != nil {
+			return fmt.Errorf("replace %s: %w", path, renameErr)
+		}
+	}
+	return userfile.WriteFile(path, embedded.HooksBinary(), 0755)
 }
 
 func endpointHookBinaryPath(userMode bool) (string, error) {
@@ -273,21 +305,34 @@ func defaultLogPath(userMode bool) string {
 	return endpointconfig.SystemLogPath()
 }
 
+// loadSystemEndpointConfig reads the system endpoint's config.json. A seam for tests so a test's
+// custom log path does not depend on the host machine's system config.
+var loadSystemEndpointConfig = func() (endpointconfig.Config, error) {
+	return endpointconfig.Load(false)
+}
+
 // endpointConfigPathForHook picks which config a hook should read, from where its log lives.
 //
-// A log under a machine-wide location means the hook is feeding a system-mode endpoint, whatever
-// scope the caller asked for, so it must read the system config. That was decided by matching the
-// POSIX prefixes "/var/log/" and "/Library/" -- which named two of the three platforms' locations
-// and no Windows one, so a Windows system install would have sent its hooks to the *user* config
-// and pointed them at a log the collector never reads.
-//
-// Comparing against the resolved directories instead makes the question platform-independent, and
-// keeps working if either location ever moves.
+// A log under a machine-wide location — or matching the installed system endpoint's configured
+// log_path (e.g. a custom --log-path outside /var/log) — means the hook is feeding the system-mode
+// endpoint, whatever scope the caller asked for, so it must read the system config. That keeps
+// per-person hooks and managed hooks on the same --config flag even for a custom system log path.
 func endpointConfigPathForHook(logPath string, userMode bool) string {
-	if underSystemLocation(logPath) {
+	if underSystemLocation(logPath) || matchesSystemEndpointLog(logPath) {
 		return endpointconfig.ConfigPath(false)
 	}
 	return endpointconfig.ConfigPath(userMode)
+}
+
+func matchesSystemEndpointLog(logPath string) bool {
+	if logPath == "" {
+		return false
+	}
+	cfg, err := loadSystemEndpointConfig()
+	if err != nil {
+		return false
+	}
+	return sameHookPath(cfg.LogPath, logPath)
 }
 
 // underSystemLocation reports whether a path sits beneath a machine-wide Beacon directory.

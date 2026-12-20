@@ -16,13 +16,25 @@ func withoutHookExtensions(t *testing.T) {
 	claudeGroups, claudeChanged := claudeExtraHookGroups, claudeSettingsChanged
 	cursorExtra, cursorChanged := cursorExtraHooks, cursorHooksChanged
 	codexGroups, codexChanged := codexExtraHookGroups, codexHooksChanged
+	copilotExtra, copilotChanged := copilotExtraHooks, copilotHooksChanged
+	vscodeExtra, vscodeChanged := vscodeExtraHooks, vscodeHooksChanged
+	devinGroups, devinChanged := devinExtraHookGroups, devinHooksChanged
+	factoryGroups, factoryChanged := factoryExtraHookGroups, factorySettingsChanged
 	claudeExtraHookGroups, claudeSettingsChanged = nil, nil
 	cursorExtraHooks, cursorHooksChanged = nil, nil
 	codexExtraHookGroups, codexHooksChanged = nil, nil
+	copilotExtraHooks, copilotHooksChanged = nil, nil
+	vscodeExtraHooks, vscodeHooksChanged = nil, nil
+	devinExtraHookGroups, devinHooksChanged = nil, nil
+	factoryExtraHookGroups, factorySettingsChanged = nil, nil
 	t.Cleanup(func() {
 		claudeExtraHookGroups, claudeSettingsChanged = claudeGroups, claudeChanged
 		cursorExtraHooks, cursorHooksChanged = cursorExtra, cursorChanged
 		codexExtraHookGroups, codexHooksChanged = codexGroups, codexChanged
+		copilotExtraHooks, copilotHooksChanged = copilotExtra, copilotChanged
+		vscodeExtraHooks, vscodeHooksChanged = vscodeExtra, vscodeChanged
+		devinExtraHookGroups, devinHooksChanged = devinGroups, devinChanged
+		factoryExtraHookGroups, factorySettingsChanged = factoryGroups, factoryChanged
 	})
 }
 
@@ -118,6 +130,10 @@ const codexGoldenExisting = `{
 
 func TestCodexHooksGolden(t *testing.T) {
 	withoutHookExtensions(t)
+	// The golden file is the POSIX form; TestCodexHooksOnWindowsRunThroughPowerShell covers the other.
+	prevPowerShell := codexHooksRunInPowerShell
+	codexHooksRunInPowerShell = false
+	t.Cleanup(func() { codexHooksRunInPowerShell = prevPowerShell })
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	if err := os.WriteFile(path, []byte(codexGoldenExisting), 0600); err != nil {
 		t.Fatal(err)
@@ -154,6 +170,7 @@ func TestCodexHooksGolden(t *testing.T) {
 // Devin reads. The golden files were captured before the installer moved onto the settings hook
 // types (#1369), and hold that move to writing the same bytes.
 func TestDevinHooksGolden(t *testing.T) {
+	withoutHookExtensions(t)
 	for _, file := range []struct{ name, existing, golden string }{
 		{name: "config.json", existing: `{"theme": "dark"}`, golden: "devin_config_golden.json"},
 		{name: "hooks.v1.json", golden: "devin_hooks_v1_golden.json"},

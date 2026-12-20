@@ -43,7 +43,7 @@ function Get-EnvOrDefault {
 # tests point elsewhere.
 $policyKey = Get-EnvOrDefault 'BEACON_POLICY_KEY' 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
 $realPolicyKey = 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
-$policyTokenRejected = @{ Splunk = $false; Falcon = $false }
+$policyTokenRejected = @{ Splunk = $false; Falcon = $false; OtlpForward = $false }
 
 # Test-BeaconPolicy reports whether the policy key sets a value, even an empty one.
 function Test-BeaconPolicy {
@@ -135,6 +135,166 @@ function Get-BeaconSetting {
     return $Default
 }
 
+# Get-BeaconMultiSetting reads a setting that is a list of lines, the OTLP forward's headers: one
+# name=value per line, so a value may hold commas. The environment wins, as a newline-separated
+# string; then the policy key, as a REG_MULTI_SZ value (one header per string) or a REG_SZ value of
+# lines. Blank lines and lines starting with # are left out. Header values can be credentials, so a
+# policy value is taken only when the key passes the same ACL check as the HEC tokens; otherwise the
+# whole forward is skipped (the endpoint keeps the one it has) and the log names only the key.
+function Get-BeaconMultiSetting {
+    param([string]$Name)
+    $lines = @()
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if (-not [string]::IsNullOrWhiteSpace($value)) {
+        $lines = @($value -split '\r?\n')
+    } elseif (Test-BeaconPolicy $Name) {
+        $policy = (Get-ItemProperty -LiteralPath $policyKey -Name $Name).$Name
+        $policyLines = @($policy | ForEach-Object { [string]$_ -split '\r?\n' })
+        if (@($policyLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+            if (-not (Test-BeaconPolicyTokenAcl)) {
+                $policyTokenRejected['OtlpForward'] = $true
+                if ([string]::IsNullOrWhiteSpace($script:BeaconPolicyAclError)) {
+                    Write-BeaconPackageLog ("skipped the OTLP forward settings because $Name from policy key $policyKey was rejected; " +
+                        'the key owner or an applicable ACL entry is not trusted')
+                } else {
+                    Write-BeaconPackageLog ("skipped the OTLP forward settings because $Name from policy key $policyKey was rejected; " +
+                        "the ACL could not be checked: $script:BeaconPolicyAclError")
+                }
+                return @()
+            }
+            $lines = $policyLines
+        }
+    }
+    # A line that is not name=value (an "Authorization: Bearer <token>" header, say) would fail
+    # beacon.exe, whose error and the command line both reach the package log, so the whole forward
+    # is skipped, as for a rejected key, and the log names the line by its number only. Dropping just
+    # that line would leave a forward that sends without its credential.
+    $headers = @()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = ([string]$lines[$i]).Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -notmatch '^[^=:\s]+\s*=') {
+            $policyTokenRejected['OtlpForward'] = $true
+            Write-BeaconPackageLog ("skipped the OTLP forward settings because line $($i + 1) of $Name is not name=value; " +
+                'the endpoint keeps the OTLP forward it has')
+            return @()
+        }
+        $headers += $line
+    }
+    return $headers
+}
+
+# Get-BeaconHeadersFileProblem says why beacon.exe would refuse Path as its
+# --otlp-forward-headers-file, or returns '' when it would take it, so a bad file skips the forward
+# with a warning instead of failing the install (and rolling back the MSI). beacon.exe checks again
+# (sysacl.ReadPrivateFile); this is the same rule: a regular file, not a link, owned by SYSTEM or
+# Administrators (the install runs as one of them), whose access list lets no other account read,
+# write or re-permission it, every line blank, a # comment, or name=value with no blank or colon in
+# the name. It names lines by number, never by what they hold.
+function Get-BeaconHeadersFileProblem {
+    param([string]$Path)
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    } catch {
+        return 'missing'
+    }
+    if ($item.PSIsContainer) { return 'not a regular file' }
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return 'a link' }
+    try {
+        $trustedSids = @('S-1-5-18', 'S-1-5-32-544', [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $testTrustedSids = [Environment]::GetEnvironmentVariable('BEACON_POLICY_TEST_TRUSTED_SIDS')
+        # The packaging tests' hook, honored only when the policy key is not the real one, as above.
+        if (-not [string]::Equals($policyKey, $realPolicyKey, [StringComparison]::OrdinalIgnoreCase) -and
+            -not [string]::IsNullOrWhiteSpace($testTrustedSids)) {
+            $trustedSids += @($testTrustedSids -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedSids -notcontains $owner) { return 'not owned by Administrators' }
+        # Read data, write data, append, delete, change permissions, take ownership, and the generic
+        # and maximum-allowed bits that can include them.
+        # Decimal, as in Test-BeaconPolicyTokenAcl: PowerShell reads 0x80000000 as a negative Int32,
+        # which [uint32] refuses. 851975 is 0x000D0007; then MAXIMUM_ALLOWED, GENERIC_ALL,
+        # GENERIC_WRITE and GENERIC_READ.
+        $exposeMask = [uint32]851975 -bor [uint32]33554432 -bor [uint32]268435456 -bor [uint32]1073741824 -bor [uint32]2147483648
+        foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+            if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+            $rights = [uint32]([int64][int]$rule.FileSystemRights -band 4294967295)
+            if (($rights -band $exposeMask) -ne 0 -and $trustedSids -notcontains $rule.IdentityReference.Value) {
+                return 'open to other accounts (give only SYSTEM and Administrators access to it)'
+            }
+        }
+        # Decoded as beacon.exe decodes it (otlpForwardHeadersText): UTF-16 by its byte order mark,
+        # which Windows PowerShell 5.1's Out-File and > write, else UTF-8. ReadAllLines would also
+        # take a UTF-32 file beacon.exe cannot read.
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+            $text = [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+        } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+            $text = [System.Text.Encoding]::BigEndianUnicode.GetString($bytes, 2, $bytes.Length - 2)
+        } else {
+            $text = (New-Object System.Text.UTF8Encoding($false)).GetString($bytes).TrimStart([char]0xFEFF)
+        }
+        $lines = @($text -split "`n")
+    } catch {
+        return 'unreadable'
+    }
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i].Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -notmatch '^[^=:\s]+\s*=') { return "not name=value at line $($i + 1)" }
+    }
+    return ''
+}
+
+# Get-BeaconVectorConfigProblem says why beacon.exe would refuse Path as its --vector-config, or
+# returns '' when it would take it, so a bad file skips the custom Vector forwarder with a warning
+# instead of failing the install (and rolling back the MSI). beacon.exe checks again
+# (sysacl.ReadTrustedFile, vectorforwarder.ReadSource); this is the same rule: a regular file, not
+# a link, owned by SYSTEM, Administrators or the running account, whose access list lets no other
+# account write, delete or re-permission it, ending in .toml, .yaml, .yml, or .json.
+function Get-BeaconVectorConfigProblem {
+    param([string]$Path)
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    } catch {
+        return 'missing'
+    }
+    if ($item.PSIsContainer) { return 'not a regular file' }
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return 'a link' }
+    $ext = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
+    if ($ext -notin @('.toml', '.yaml', '.yml', '.json')) {
+        return 'not a .toml, .yaml, .yml, or .json file'
+    }
+    try {
+        $trustedSids = @('S-1-5-18', 'S-1-5-32-544', [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $testTrustedSids = [Environment]::GetEnvironmentVariable('BEACON_POLICY_TEST_TRUSTED_SIDS')
+        if (-not [string]::Equals($policyKey, $realPolicyKey, [StringComparison]::OrdinalIgnoreCase) -and
+            -not [string]::IsNullOrWhiteSpace($testTrustedSids)) {
+            $trustedSids += @($testTrustedSids -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedSids -notcontains $owner) { return 'not owned by Administrators' }
+        # Write data, append, write EA/attributes, delete, change permissions, take ownership,
+        # access system security, maximum allowed, generic all, generic write (fileForbidden =
+        # 0x010D0116 plus MAXIMUM_ALLOWED, GENERIC_ALL, GENERIC_WRITE).
+        $writeMask = [uint32]17629462 -bor [uint32]33554432 -bor [uint32]268435456 -bor [uint32]1073741824
+        foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+            if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+            $rights = [uint32]([int64][int]$rule.FileSystemRights -band 4294967295)
+            if (($rights -band $writeMask) -ne 0 -and $trustedSids -notcontains $rule.IdentityReference.Value) {
+                return 'writable by other accounts (give only SYSTEM and Administrators write access to it)'
+            }
+        }
+    } catch {
+        return 'unreadable'
+    }
+    return ''
+}
+
 # The installed layout, which mirrors /opt/beacon: bin next to scripts, so the collector sits beside
 # the CLI where DiscoverBinary looks for it first.
 $installRoot = Get-EnvOrDefault 'BEACON_INSTALL_ROOT' (Join-Path $env:ProgramFiles 'Beacon')
@@ -145,7 +305,7 @@ if (-not (Test-Path -LiteralPath $beaconBin)) {
     throw "beacon.exe was not found at $beaconBin"
 }
 
-$harnesses = Get-BeaconSetting 'BEACON_ENDPOINT_HARNESSES' 'claude,codex'
+$harnesses = Get-BeaconSetting 'BEACON_ENDPOINT_HARNESSES' ''
 $grpcPort = Get-BeaconSetting 'BEACON_OTLP_GRPC_PORT' '4317'
 $httpPort = Get-BeaconSetting 'BEACON_OTLP_HTTP_PORT' '4318'
 $collector = Get-BeaconSetting 'BEACON_COLLECTOR' ''
@@ -165,6 +325,28 @@ $falconSource = Get-BeaconSetting 'BEACON_FALCON_SOURCE' ''
 $falconSourcetype = Get-BeaconSetting 'BEACON_FALCON_SOURCETYPE' ''
 $falconInsecureSkipVerify = Get-BeaconSetting 'BEACON_FALCON_INSECURE_SKIP_VERIFY' '0'
 $falconCaFile = Get-BeaconSetting 'BEACON_FALCON_CA_FILE' ''
+# The OTLP forward, the same settings the Linux and macOS install scripts read.
+# BEACON_OTLP_FORWARD_ENDPOINT sets it, and every install then sets it again from these settings
+# alone, since --otlp-forward-endpoint replaces the whole forward. BEACON_OTLP_FORWARD=0 removes it.
+# With neither, nothing is passed and the endpoint keeps the forward it already has, headers
+# included, so an upgrade never changes it. Headers come from BEACON_OTLP_FORWARD_HEADERS (Windows
+# only, see Get-BeaconMultiSetting) or BEACON_OTLP_FORWARD_HEADERS_FILE, a file of name=value lines
+# the CLI refuses unless only SYSTEM, Administrators and its owner can open it.
+$otlpForward = (Get-BeaconSetting 'BEACON_OTLP_FORWARD' '').Trim()
+$otlpForwardEndpoint = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_ENDPOINT' '').Trim()
+$otlpForwardProtocol = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_PROTOCOL' '').Trim()
+$otlpForwardHarnesses = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_HARNESSES' '') -replace '\s', ''
+$otlpForwardHeaders = @(Get-BeaconMultiSetting 'BEACON_OTLP_FORWARD_HEADERS')
+$otlpForwardHeadersFile = Get-BeaconSetting 'BEACON_OTLP_FORWARD_HEADERS_FILE' ''
+$otlpForwardInsecure = Get-BeaconSetting 'BEACON_OTLP_FORWARD_INSECURE' '0'
+$otlpForwardInsecureSkipVerify = Get-BeaconSetting 'BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY' '0'
+$otlpForwardCaFile = Get-BeaconSetting 'BEACON_OTLP_FORWARD_CA_FILE' ''
+# Custom Vector forwarder: BEACON_VECTOR_CONFIG points at an administrator-owned Vector config file
+# (.toml, .yaml, .yml, or .json) to validate and run as BeaconVectorForwarder.
+# BEACON_VECTOR_FORWARDER=0 removes it. With neither set, any existing custom Vector forwarder is
+# kept and reconciled across upgrades. The same settings the Linux and macOS install scripts read.
+$vectorForwarder = (Get-BeaconSetting 'BEACON_VECTOR_FORWARDER' '').Trim()
+$vectorConfig = (Get-BeaconSetting 'BEACON_VECTOR_CONFIG' '').Trim()
 # shared or restricted; empty keeps whatever the endpoint already has, so an upgrade never changes
 # the mode. Restricted makes the SYSTEM collector the only writer of the runtime log: hooks send their
 # events to it over a local named pipe, and only SYSTEM, Administrators and the beacon-log group can
@@ -230,6 +412,19 @@ if ([string]::IsNullOrWhiteSpace($dashboard) -and $firstInstall -and $uiLevelVal
 # the endpoint already has, so an upgrade never changes it. The same variable the Linux and macOS
 # install scripts read.
 $sessionSync = (Get-BeaconSetting 'BEACON_SESSION_SYNC' '').Trim()
+# managed (the default) or user: where the install writes Beacon's Codex hooks, in Codex's system
+# hooks file (%ProgramData%\OpenAI\Codex\hooks.json) or in each person's ~/.codex/hooks.json. Empty
+# keeps what the endpoint already has. The same variable the Linux and macOS install scripts read.
+$codexHooks = (Get-BeaconSetting 'BEACON_CODEX_HOOKS' '').Trim()
+# user (the default) or managed: whether the install also pins Claude Code's and Codex's telemetry
+# in their administrator settings, which a person's own settings do not override
+# (%ProgramFiles%\ClaudeCode\managed-settings.d and %ProgramData%\OpenAI\Codex\requirements.toml).
+# The same variable the Linux and macOS install scripts read.
+$runtimeTelemetry = (Get-BeaconSetting 'BEACON_RUNTIME_TELEMETRY' '').Trim()
+# shared (the default) or restricted: whether every account may run the beacon CLI, or only
+# administrators. Beacon applies it on macOS and Linux; on Windows the setting is recorded and has no
+# effect yet. The same variable the Linux and macOS install scripts read.
+$cliAccess = (Get-BeaconSetting 'BEACON_CLI_ACCESS' '').Trim()
 
 # Auto-detected rather than required, so a manual invocation without BEACON_COLLECTOR still works.
 # DiscoverBinary would find this on its own -- it is passed explicitly so that a failure says which
@@ -239,9 +434,18 @@ if ([string]::IsNullOrWhiteSpace($collector)) {
     if (Test-Path -LiteralPath $packaged) { $collector = $packaged }
 }
 
+# BEACON_ENDPOINT_HARNESSES is also what the signed-in person gets (--user-hooks, recorded for the
+# per-user step): auto, the runtimes found in their own profile; off, nobody; or a list. off says
+# nothing about this install's own runtimes, which it then detects as usual. Unset, it is not
+# passed, so an upgrade keeps the endpoint's recorded user_hooks setting (auto when it records none).
+$rootHarnesses = $harnesses
+if ([string]::IsNullOrWhiteSpace($harnesses) -or ($harnesses -replace '\s', '') -ieq 'off') { $rootHarnesses = 'auto' }
 $installArgs = @(
     'endpoint', 'install', '--system',
-    '--harness', $harnesses,
+    '--harness', $rootHarnesses
+)
+if (-not [string]::IsNullOrWhiteSpace($harnesses)) { $installArgs += @('--user-hooks', $harnesses) }
+$installArgs += @(
     '--otlp-grpc-port', $grpcPort,
     '--otlp-http-port', $httpPort
 )
@@ -253,6 +457,9 @@ if ($noStart -in @('1', 'true', 'yes')) { $installArgs += '--no-start' }
 if (-not [string]::IsNullOrWhiteSpace($logAccess)) { $installArgs += @('--log-access', $logAccess) }
 if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-readers', $logReaders.Trim()) }
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
+if (-not [string]::IsNullOrWhiteSpace($codexHooks)) { $installArgs += @('--codex-hooks', $codexHooks) }
+if (-not [string]::IsNullOrWhiteSpace($runtimeTelemetry)) { $installArgs += @('--runtime-telemetry', $runtimeTelemetry) }
+if (-not [string]::IsNullOrWhiteSpace($cliAccess)) { $installArgs += @('--cli-access', $cliAccess) }
 if (-not $policyTokenRejected['Splunk']) {
     if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }
     if (-not [string]::IsNullOrWhiteSpace($splunkHecToken)) { $installArgs += @('--splunk-hec-token', $splunkHecToken) }
@@ -270,6 +477,50 @@ if (-not $policyTokenRejected['Falcon']) {
     if (-not [string]::IsNullOrWhiteSpace($falconSourcetype)) { $installArgs += @('--falcon-sourcetype', $falconSourcetype) }
     if ($falconInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--falcon-insecure-skip-verify' }
     if (-not [string]::IsNullOrWhiteSpace($falconCaFile)) { $installArgs += @('--falcon-ca-file', $falconCaFile) }
+}
+$otlpForwardHeadersProblem = ''
+if (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint) -and -not [string]::IsNullOrWhiteSpace($otlpForwardHeadersFile)) {
+    $otlpForwardHeadersProblem = Get-BeaconHeadersFileProblem $otlpForwardHeadersFile
+}
+if ($otlpForward -in @('0', 'false', 'no')) {
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint)) {
+        Write-BeaconPackageLog 'beacon: BEACON_OTLP_FORWARD is off, so the OTLP forward is removed and BEACON_OTLP_FORWARD_ENDPOINT is ignored'
+    }
+    $installArgs += '--no-otlp-forward'
+} elseif ($policyTokenRejected['OtlpForward']) {
+    # Logged by Get-BeaconMultiSetting; the endpoint keeps the forward it has.
+} elseif ($otlpForwardHeadersProblem) {
+    # A file beacon.exe refuses would fail the install and roll the MSI back.
+    Write-BeaconPackageLog ("beacon: ignoring the BEACON_OTLP_FORWARD_* settings: the file BEACON_OTLP_FORWARD_HEADERS_FILE names is " +
+        "$otlpForwardHeadersProblem, so the endpoint keeps the OTLP forward it has")
+} elseif (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint)) {
+    $installArgs += @('--otlp-forward-endpoint', $otlpForwardEndpoint)
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardProtocol)) { $installArgs += @('--otlp-forward-protocol', $otlpForwardProtocol) }
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardHarnesses)) { $installArgs += @('--otlp-forward-harness', $otlpForwardHarnesses) }
+    foreach ($header in $otlpForwardHeaders) { $installArgs += @('--otlp-forward-header', $header) }
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardHeadersFile)) { $installArgs += @('--otlp-forward-headers-file', $otlpForwardHeadersFile) }
+    if ($otlpForwardInsecure -in @('1', 'true', 'yes')) { $installArgs += '--otlp-forward-insecure' }
+    if ($otlpForwardInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--otlp-forward-insecure-skip-verify' }
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardCaFile)) { $installArgs += @('--otlp-forward-ca-file', $otlpForwardCaFile) }
+} elseif ($otlpForwardHeaders.Count -gt 0 -or
+    -not [string]::IsNullOrWhiteSpace("$otlpForwardProtocol$otlpForwardHarnesses$otlpForwardHeadersFile$otlpForwardCaFile") -or
+    $otlpForwardInsecure -in @('1', 'true', 'yes') -or $otlpForwardInsecureSkipVerify -in @('1', 'true', 'yes')) {
+    # A partial forward would fail the whole install; keeping the forward the endpoint has does not.
+    Write-BeaconPackageLog 'beacon: ignoring the BEACON_OTLP_FORWARD_* settings: BEACON_OTLP_FORWARD_ENDPOINT is not set, so the endpoint keeps the OTLP forward it has'
+}
+if ($vectorForwarder -in @('0', 'false', 'no')) {
+    if (-not [string]::IsNullOrWhiteSpace($vectorConfig)) {
+        Write-BeaconPackageLog 'beacon: BEACON_VECTOR_FORWARDER is off, so the custom Vector forwarder is removed and BEACON_VECTOR_CONFIG is ignored'
+    }
+    $installArgs += '--no-vector-forwarder'
+} elseif (-not [string]::IsNullOrWhiteSpace($vectorConfig)) {
+    $vectorConfigProblem = Get-BeaconVectorConfigProblem $vectorConfig
+    if ($vectorConfigProblem) {
+        Write-BeaconPackageLog ("beacon: ignoring BEACON_VECTOR_CONFIG: the file BEACON_VECTOR_CONFIG names is " +
+            "$vectorConfigProblem, so the endpoint keeps the custom Vector forwarder it has")
+    } else {
+        $installArgs += @('--vector-config', $vectorConfig)
+    }
 }
 if ($sessionSync -in @('1', 'true', 'yes')) { $installArgs += '--session-sync' }
 elseif ($sessionSync -in @('0', 'false', 'no')) { $installArgs += '--no-session-sync' }
@@ -304,7 +555,15 @@ if ($code -ne 0) {
 # Non-fatal, and it says why when it cannot. An unattended install may have no interactive user at
 # all, which is a legitimate outcome rather than a failure.
 Write-BeaconPackageLog "beacon: configuring the interactive user's agent runtime"
-$code = Invoke-BeaconBounded -Beacon $beaconBin -Arguments @('endpoint', 'user-config', 'repair-installed', '--system', '--harness', $harnesses) -TimeoutSeconds $userConfigTimeoutSeconds
+$userConfigArgs = @('endpoint', 'user-config', 'repair-installed', '--system')
+if (-not [string]::IsNullOrWhiteSpace($harnesses)) { $userConfigArgs += @('--harness', $harnesses) }
+# The step sets up every signed-in person in turn, each bounded at a minute by beacon itself, so a
+# machine with several people signed in (a Remote Desktop host) gets a minute more for each of them.
+# A session is counted by its shell: Explorer runs in every signed-in session, disconnected included.
+$signedIn = @(Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty SessionId -Unique | Where-Object { $_ -ne 0 }).Count
+$userConfigTimeoutSeconds += 60 * [Math]::Max(0, $signedIn - 1)
+$code = Invoke-BeaconBounded -Beacon $beaconBin -Arguments $userConfigArgs -TimeoutSeconds $userConfigTimeoutSeconds
 if ($code -ne 0) {
     Write-BeaconPackageLog ("beacon: could not configure the interactive user's agent runtime (exit $code); " +
         "run 'beacon endpoint user-config repair-installed --system' once logged in")

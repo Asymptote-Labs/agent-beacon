@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -41,10 +42,14 @@ type CursorCloudOptions struct {
 }
 
 type CursorStatus struct {
-	Installed     bool   `json:"installed"`
+	Installed bool `json:"installed"`
+	// Managed is true when HooksJSONPath is Cursor's enterprise hooks.json (InstallCursorManaged).
+	Managed       bool   `json:"managed,omitempty"`
 	BinaryPath    string `json:"binary_path,omitempty"`
 	HooksJSONPath string `json:"hooks_json_path,omitempty"`
-	Message       string `json:"message,omitempty"`
+	// LogPath is the log the managed enterprise hooks write to.
+	LogPath string `json:"log_path,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 var cursorRuntime = hookRuntime{
@@ -74,11 +79,30 @@ var (
 )
 
 func InstallCursor(opts CursorOptions) (CursorStatus, error) {
+	if managed, ok := managedCursorHooksCover(opts); ok {
+		return removeUserCursorHooksUnderManaged(opts, managed)
+	}
 	status, err := installRuntimeHooks(cursorRuntime, RuntimeOptions(opts))
 	if err != nil {
 		return CursorStatus{}, err
 	}
 	return cursorStatusFromRuntime(status), nil
+}
+
+func removeUserCursorHooksUnderManaged(opts CursorOptions, managed CursorStatus) (CursorStatus, error) {
+	userPath, err := cursorHooksJSONPath(opts.Level)
+	if err != nil {
+		return CursorStatus{}, err
+	}
+	removed, err := removeCursorEndpointHooks(userPath)
+	if err != nil {
+		return CursorStatus{}, fmt.Errorf("remove Beacon's Cursor hooks from %s, which %s already runs: %w", userPath, managed.HooksJSONPath, err)
+	}
+	managed.Message = fmt.Sprintf("Cursor runs Beacon's hooks from the machine's managed %s, for every account", managed.HooksJSONPath)
+	if removed {
+		managed.Message += fmt.Sprintf("; removed Beacon's copy from %s", userPath)
+	}
+	return managed, nil
 }
 
 func UninstallCursor(opts CursorOptions) (CursorStatus, error) {
@@ -90,11 +114,34 @@ func UninstallCursor(opts CursorOptions) (CursorStatus, error) {
 }
 
 func CursorHookStatus(opts CursorOptions) CursorStatus {
+	if managed, ok := managedCursorHooksCover(opts); ok {
+		return managed
+	}
 	return cursorStatusFromRuntime(runtimeHookStatus(cursorRuntime, RuntimeOptions(opts)))
 }
 
 func IsCursorInstalled(opts CursorOptions) bool {
+	if opts.Level != LevelProject {
+		if _, ok := activeCursorManagedHooks(); ok {
+			return true
+		}
+	}
 	return isRuntimeInstalled(cursorRuntime, RuntimeOptions(opts))
+}
+
+func managedCursorHooksCover(opts CursorOptions) (CursorStatus, bool) {
+	if opts.Level == LevelProject {
+		return CursorStatus{}, false
+	}
+	logPath := opts.LogPath
+	if logPath == "" {
+		logPath = defaultLogPath(opts.UserMode)
+	}
+	managed, ok := activeCursorManagedHooks()
+	if !ok || !sameHookPath(managed.LogPath, logPath) {
+		return CursorStatus{}, false
+	}
+	return managed, true
 }
 
 func cursorStatusFromRuntime(status runtimeStatus) CursorStatus {
@@ -106,12 +153,15 @@ func cursorStatusFromRuntime(status runtimeStatus) CursorStatus {
 	}
 }
 
-func installCursorHooksJSON(path, binaryPath, logPath, configPath string) error {
-	hooksFile, err := readCursorHooksFile(path)
-	if err != nil {
-		return err
-	}
-	commandPrefix := endpointCommandPrefix("cursor", binaryPath, logPath, configPath)
+func applyCursorEndpointHooks(hooksFile *cursorHooksFile, binaryPath, logPath, configPath string) error {
+	return applyCursorEndpointHooksWithPrefix(hooksFile, endpointCommandPrefix("cursor", binaryPath, logPath, configPath))
+}
+
+func applyCursorManagedEndpointHooks(hooksFile *cursorHooksFile, binaryPath, logPath, configPath string) error {
+	return applyCursorEndpointHooksWithPrefix(hooksFile, endpointCommandPrefix("cursor", binaryPath, logPath, configPath)+" --managed")
+}
+
+func applyCursorEndpointHooksWithPrefix(hooksFile *cursorHooksFile, commandPrefix string) error {
 	// The subcommand-to-event wiring is hookcmd.CursorEvents, which the hooks binary also reads to
 	// decide which Cursor entries a Claude Code hook running the same subcommand may defer to.
 	entries := make(map[string][]json.RawMessage)
@@ -157,11 +207,22 @@ func installCursorHooksJSON(path, binaryPath, logPath, configPath string) error 
 		}
 		hooksFile.hooks[hookName] = merged
 	}
+	return nil
+}
+
+func installCursorHooksJSON(path, binaryPath, logPath, configPath string) error {
+	hooksFile, err := readCursorHooksFile(path)
+	if err != nil {
+		return err
+	}
+	if err := applyCursorEndpointHooks(&hooksFile, binaryPath, logPath, configPath); err != nil {
+		return err
+	}
 	data, err := hooksFile.marshal()
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := userfile.WriteFile(path, data, 0644); err != nil {
 		return err
 	}
 	if cursorHooksChanged != nil {
@@ -243,7 +304,7 @@ func readCursorHooksFile(path string) (cursorHooksFile, error) {
 		values: map[string]json.RawMessage{},
 		hooks:  map[string][]json.RawMessage{},
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(data, &file.values); err != nil {
 			return cursorHooksFile{}, err
@@ -335,14 +396,7 @@ func removeCursorEndpointHooks(path string) (bool, error) {
 	return removed, nil
 }
 
-func removeEndpointHooks(path string) (bool, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return false, nil
-	}
-	file, err := readCursorHooksFile(path)
-	if err != nil {
-		return false, err
-	}
+func stripCursorEndpointHooks(file *cursorHooksFile) bool {
 	changed := false
 	for hookName, entries := range file.hooks {
 		filtered := make([]json.RawMessage, 0, len(entries))
@@ -362,17 +416,28 @@ func removeEndpointHooks(path string) (bool, error) {
 			file.hooks[hookName] = filtered
 		}
 	}
-	if !changed {
+	return changed
+}
+
+func removeEndpointHooks(path string) (bool, error) {
+	if _, err := userfile.Stat(path); os.IsNotExist(err) {
+		return false, nil
+	}
+	file, err := readCursorHooksFile(path)
+	if err != nil {
+		return false, err
+	}
+	if !stripCursorEndpointHooks(&file) {
 		return false, nil
 	}
 	if file.onlyHooks() {
-		return true, os.Remove(path)
+		return true, userfile.Remove(path)
 	}
 	out, err := file.marshal()
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0644)
+	return true, userfile.WriteFile(path, out, 0644)
 }
 
 func isEndpointHook(command string) bool {

@@ -89,7 +89,7 @@ The plugin flattens Cline's live hook context before sending it, dropping functi
 ## Known gaps
 
 - **Approval decisions are not recorded.** Cline requires approval for actions by default, but the documented hook context does not carry the approval state, so Beacon does not synthesize an approval decision from a tool call. The forwarded payload is preserved, so approval telemetry can be added later without changing what is already collected.
-- **No enforcement.** Cline's `beforeTool` hook can cancel a tool call, and Beacon's plugin never does. Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is not wired to Cline.
+- **No enforcement.** Cline's `beforeTool` hook can cancel a tool call, and Beacon's plugin never does.
 
 ## Deployment notes
 

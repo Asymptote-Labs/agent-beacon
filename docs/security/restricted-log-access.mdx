@@ -97,7 +97,7 @@ The `.deb` and `.rpm`, the macOS `.pkg` and the Windows MSI follow the same rule
 
 Set `BEACON_LOG_READERS` to an empty value in a fleet's settings so that nobody is ever added implicitly, whatever runs the install. Accounts are only ever added, never removed, and one that cannot be added is reported without failing the install. `--log-readers` does the same on `beacon endpoint install|repair --system`.
 
-**Fleet tooling sets these settings where it already writes settings,** because an MDM or a configuration manager cannot set the environment of a package's install script. The names are the same everywhere: `BEACON_LOG_ACCESS`, `BEACON_LOG_READERS`, `BEACON_ENDPOINT_HARNESSES` and the other documented `BEACON_*` install settings.
+**Fleet tooling sets these settings where it already writes settings,** because an MDM or a configuration manager cannot set the environment of a package's install script. The names are the same everywhere: `BEACON_LOG_ACCESS`, `BEACON_LOG_READERS`, `BEACON_ENDPOINT_HARNESSES` and the other documented `BEACON_*` install settings, including the Splunk and Falcon HEC destinations and the [OTLP forward](/platforms/linux#otlp-forward) (`BEACON_OTLP_FORWARD_*`, whose headers come from a root-only file, or on Windows a protected multi-string policy value, never from a setting every account can read).
 
 | Platform | Where | Written by |
 |---|---|---|
@@ -238,7 +238,7 @@ sudo tail -n 20 /var/log/beacon-agent/runtime.jsonl | jq -c '{action: .event.act
 
 Hook events carry the user's own account name, stamped by the collector.
 
-If doctor reports `ingest_socket_missing` or `ingest_socket_unresponsive`, the collector is not serving the socket and hooks are spooling: restart or repair the collector. The full list of results is under [`runtime_log_access`](/cli/endpoint-doctor#runtime_log_access).
+If doctor reports `ingest_socket_network_signin`, it ran from a remote PowerShell or SSH session, which the Windows pipe refuses by design: run it from a shell on the machine or in a Remote Desktop session. Agents started from such a session are refused too, and their events wait in that account's spool until it records an event from a session at the machine or over Remote Desktop. If doctor reports `ingest_socket_missing` or `ingest_socket_unresponsive`, the collector is not serving the socket and hooks are spooling: restart or repair the collector. The full list of results is under [`runtime_log_access`](/cli/endpoint-doctor#runtime_log_access).
 
 ## Switch back
 

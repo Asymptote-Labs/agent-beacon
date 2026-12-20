@@ -51,7 +51,8 @@ The ID never changes. It comes from the key the package is signed with, and Edge
 Point Edge at the extension ID and the update URL. Edge reads the update file, downloads the signed package, and installs it.
 
 <Warning>
-  `ExtensionSettings` is a single policy. If your fleet already sets it, for example to block every extension that isn't approved, add the Beacon entry to your existing value. Don't replace it. </Warning>
+  `ExtensionSettings` is a single policy. If your fleet already sets it, for example to block every extension that isn't approved, add the Beacon entry to your existing value. Don't replace it.
+</Warning>
 
 Edge does not allow `installation_mode` in the `"*"` scope of `ExtensionSettings`: with `"*"` it would not know which extension to install. To block every other extension, use `ExtensionInstallBlocklist` with `"*"` and add this extension's ID to `ExtensionInstallAllowlist`. Both are single list policies: add to the values your fleet already pushes, and don't push a new value that replaces them, or every extension you had allowed is blocked.
 

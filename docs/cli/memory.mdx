@@ -78,6 +78,8 @@ Useful flags:
   same settings for SubQ.
 - `--cost-per-trace <usd>` changes the dry-run cost estimate, for either evaluator.
   The earlier name `--jev-cost-per-trace` still works but is deprecated.
+- `--rescore` re-evaluates traces that already have a `completed` evaluation for the
+  same project and rubric.
 - `--timeout <duration>` sets the evaluator request timeout.
 - `--json` prints machine-readable output.
 
@@ -138,9 +140,17 @@ fresh sample would otherwise sort above the real sessions and consume the run's
 evaluator calls. `--limit` counts traces before the skip, so a run can select fewer
 sessions than the limit.
 
+A trace is skipped when a `completed` evaluation for the same project and rubric
+hash covers the same event IDs in the same order. If the session has new events,
+the next run evaluates it again.
+Skipped traces are reported in text and `--json` (`skipped` and `skipped_count`), and
+`--dry-run` shows which traces would be skipped while estimating calls and cost only
+for the rest. Failed evaluations are not skipped, so re-running retries them. Pass
+`--rescore` to re-evaluate completed traces.
+
 Because each trace is scoped to its own repository, the `--json` result names a
 top-level `project` only when `--project` pinned every trace to one. Otherwise that
-field is absent, and each entry in `previews` and `evaluations` carries its own
+field is absent, and each entry in `previews`, `skipped`, and `evaluations` carries its own
 `project`.
 
 List and inspect stored evaluations:
@@ -155,6 +165,10 @@ beacon memory evaluations show <evaluation-id>
 score and keeps it as a `failed` evaluation with the error. Retry it with
 `beacon memory evaluations run --trace <trace-id>`: a retry that succeeds replaces the failed
 evaluation, and a failure never replaces a completed one. `--dry-run` stores nothing.
+
+A reply cannot be scored when it skips a rubric question, answers one twice, or gives a probability
+or an overall `score` outside 0 to 1. The error names the question or the score. Beacon does not count a
+skipped question as 0, and does not rescale a percentage such as `90`.
 
 ## Write a candidate yourself
 
@@ -409,7 +423,26 @@ has the command-failure data tracked in issue #1664.
 
 The local MCP memory tools (`search_memory`, `get_memory`, and `get_memory_context`) do not include
 this derived `review` field yet. Adding it consistently to those tool responses is a possible
-follow-up; this change does not modify the MCP server.
+follow-up.
+
+`memory show` also reports how many sessions retrieved the memory through the MCP memory tools and
+when the last one did, as a `Retrieved through MCP in 2 sessions, last <timestamp>` line, or
+`Retrieved through MCP in no sessions`, and in JSON as a derived `retrieval` object with `sessions`
+and `last_retrieved_at`. Beacon counts it from the runtime log and its archives when `memory show`
+reads the memory, decoding only the lines that contain one of the memory's IDs; nothing is stored
+and nothing is written from hooks. A call counts when its recorded result returned the
+memory or an earlier version of it: a `search_memory` or `get_memory_context` result that listed
+it, or a `get_memory` that returned it. The tool is recognized whatever the MCP server is called
+and however the runtime prefixes its name (`mcp__beacon__get_memory`, `mcp_beacon_get_memory`,
+`beacon_get_memory`, `MCP:get_memory`). Only the IDs a result says it returned count, so a memory
+whose body mentions another memory's ID does not count as a read of that one. Search and context
+results start with an `ids` list of every memory they return, ahead of the summaries, because the
+runtime log keeps only the first 4,096 bytes of a tool result and a later summary's own ID can fall
+past that; a result cut short that way is searched for the ID as text. A session that read it
+several times counts once. A failed call (flagged as failed, or whose result is the
+`memory not found` error for that ID, as text or as JSON text), a runtime that records no tool
+result, and a gateway's copy of a result count for nothing. Only MCP reads count: an agent reading
+the memory with `beacon memory show` is not counted. `memory list` and the dashboard do not include it.
 
 ### Edit approved memory
 

@@ -37,6 +37,9 @@ func TestMain(m *testing.M) {
 	// developer's real ~/.cursor/hooks.json must not decide what a test records.
 	cursorHooksPath := filepath.Join(dir, "cursor-hooks.json")
 	cursorUserHooksPath = func() string { return cursorHooksPath }
+	// Nor do the machine's managed Codex hooks in /etc/codex.
+	codexManagedPath := filepath.Join(dir, "codex-managed-hooks.json")
+	codexManagedHooksPath = func() string { return codexManagedPath }
 	// A suite run from inside a Claude Code session must not append to that session's env file.
 	os.Unsetenv("CLAUDE_ENV_FILE")
 	// A suite run inside Orca must not record Orca as every event's user agent.

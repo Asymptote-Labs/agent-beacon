@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
@@ -144,7 +145,7 @@ func installedHookTargetsForUser(homeDir, logPath string) ([]string, error) {
 		statuses := hookStatusesWithConfig(candidates, cfg)
 		targets := []string{}
 		for _, name := range candidates {
-			if status, ok := statuses[name]; ok && status.Installed {
+			if status, ok := statuses[name]; ok && status.Installed && !isManagedOnlyHookStatus(status.Raw) {
 				targets = append(targets, name)
 			}
 		}
@@ -292,10 +293,14 @@ func logindSessionUsers() []string {
 //
 // On Linux that is the installing sudo user, then every account with a live logind session, each
 // once, in activeConsoleUser's order, so the first entry is always what activeConsoleUser returns.
-// macOS and Windows have one console user at a time and keep that single answer. An account that
-// cannot be resolved (root, no home, a directory service that does not answer) is skipped, as
-// activeConsoleUser skips it; an error is returned only when nobody could be resolved.
+// On Windows it is everyone signed in, at the console or in a Remote Desktop session
+// (windowsActiveConsoleUsers). macOS has one console user at a time and keeps that single answer.
+// An account that cannot be resolved (root, no home, a directory service that does not answer) is
+// skipped, as activeConsoleUser skips it; an error is returned only when nobody could be resolved.
 func defaultActiveConsoleUsers() ([]consoleUserInfo, error) {
+	if runtime.GOOS == "windows" {
+		return windowsActiveConsoleUsers()
+	}
 	if runtime.GOOS != "linux" {
 		info, ok, err := activeConsoleUser()
 		if err != nil || !ok {
@@ -446,7 +451,7 @@ func darwinActiveConsoleUser() (consoleUserInfo, bool, error) {
 }
 
 func defaultRunHookRepairAsUser(info consoleUserInfo, args ...string) error {
-	bin, err := os.Executable()
+	bin, err := cliaccess.PerPersonProgram()
 	if err != nil {
 		return err
 	}
@@ -524,6 +529,7 @@ func runHookRepairInProfile(ctx context.Context, bin string, info consoleUserInf
 	}
 	env = append(env, telemetry.OptOutEnv()...)
 	env = append(env, telemetry.InternalChildEnv())
+	env = append(env, "BEACON_INTERNAL_PROFILE_REPAIR=1")
 	// Appended rather than replaced: a later assignment wins in Go's exec, so these override the
 	// inherited values while everything else the child needs -- PATH, SystemRoot -- survives. Dropping
 	// SystemRoot in particular makes Windows networking and crypto calls fail in ways that read as

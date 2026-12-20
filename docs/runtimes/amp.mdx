@@ -112,7 +112,7 @@ The plugin sends nothing over the network. It spawns the local `beacon-hooks` bi
 - **No approval telemetry.** Amp asks the operator before some tool calls, but its plugin API exposes neither the question nor the answer. Beacon records tool activity and writes no approval events rather than synthesize a decision nobody made. Detections in `rules/approval-abuse/` do not fire on Amp activity.
 - **Server-side tools are not observed.** Amp runs some tools on its servers (subagents through `Task`, `code_exec`, skills, and MCP servers connected in Amp's settings), and `tool.call`/`tool.result` do not fire for them. Their effect shows up only in the assistant messages around them.
 - **Remote executors.** A thread whose tools run on a remote executor runs plugins there, not on this machine, so nothing reaches the local log.
-- **No enforcement.** The optional policy provider seam (`BEACON_POLICY_PROVIDER`) is not wired to Amp.
+- **No enforcement.** Beacon's plugin never blocks or changes a tool call.
 - **No session backfill.** Amp keeps threads on its servers, and there is no local session store for a `sync` command to read.
 
 ## Deployment notes

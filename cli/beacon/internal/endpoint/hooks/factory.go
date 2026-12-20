@@ -64,6 +64,21 @@ func factoryStatusFromRuntime(status runtimeStatus) FactoryStatus {
 	}
 }
 
+// Extension points for a build of Beacon that compiles in hook subcommands of its own (see
+// version.Edition). Both are nil in this build, which installs exactly the hooks listed in
+// installFactorySettings.
+var (
+	// factoryExtraHookGroups returns further hook groups to install for Factory (Droid CLI), keyed
+	// by event, given the command prefix Beacon's own hooks use. Their commands carry that prefix,
+	// so repair, status and uninstall treat them as Beacon's hooks: a reinstall replaces them and
+	// an uninstall removes them.
+	factoryExtraHookGroups func(prefix string) map[string][]settingsHookGroup
+
+	// factorySettingsChanged runs after Beacon has written its hooks into a Factory settings file
+	// (installed true) or taken them out (installed false), as whoever ran the install.
+	factorySettingsChanged func(settingsPath string, installed bool) error
+)
+
 func installFactorySettings(path, binaryPath, logPath, configPath string) error {
 	prefix := endpointCommandPrefix("factory", binaryPath, logPath, configPath)
 	endpointHooks := map[string]factoryHookGroup{
@@ -73,7 +88,22 @@ func installFactorySettings(path, binaryPath, logPath, configPath string) error 
 		"Stop":             {Hooks: []factoryHookRef{{Type: "command", Command: prefix + " stop", Timeout: 45}}},
 		"SessionEnd":       {Hooks: []factoryHookRef{{Type: "command", Command: prefix + " session-end"}}},
 	}
-	return installSettingsEndpointHooks(path, "factory", endpointHooks)
+	groups := make(map[string][]settingsHookGroup, len(endpointHooks))
+	for event, group := range endpointHooks {
+		groups[event] = []settingsHookGroup{group}
+	}
+	if factoryExtraHookGroups != nil {
+		for event, extra := range factoryExtraHookGroups(prefix) {
+			groups[event] = append(groups[event], extra...)
+		}
+	}
+	if err := installSettingsEndpointHookGroups(path, "factory", groups); err != nil {
+		return err
+	}
+	if factorySettingsChanged != nil {
+		return factorySettingsChanged(path, true)
+	}
+	return nil
 }
 
 func readFactorySettings(path string) (factorySettings, error) {
@@ -81,7 +111,16 @@ func readFactorySettings(path string) (factorySettings, error) {
 }
 
 func removeFactoryEndpointHooks(path string) (bool, error) {
-	return removeSettingsEndpointHooks(path, "factory")
+	removed, err := removeSettingsEndpointHooks(path, "factory")
+	if err != nil {
+		return removed, err
+	}
+	if factorySettingsChanged != nil {
+		if err := factorySettingsChanged(path, false); err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
 }
 
 func isFactoryInstalledAt(path string) bool {

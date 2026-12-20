@@ -666,7 +666,7 @@ function sessionEventRowHTML(record, index) {
   const type = sessionDisplayEventType(record);
   const action = event.event?.action || "event";
   const eventID = event.event?.id || record.id || "";
-  const value = sessionEventValue(event);
+  const value = sessionEventValue(record);
   const actionDetail = event.tool?.name || event.mcp?.tool || event.model || event.harness?.name || "";
   const paths = reportedPaths(record);
   return `
@@ -682,7 +682,7 @@ function sessionEventRowHTML(record, index) {
       </td>
       <td class="session-event-value">
         <span>${escapeHTML(truncateMiddle(value, 180) || "-")}</span>
-        ${value ? `<button type="button" class="session-value-button" data-session-value-index="${index}">View full ${escapeHTML(sessionValueKind(event))}</button>` : ""}
+        ${value ? `<button type="button" class="session-value-button" data-session-value-index="${index}">View full ${escapeHTML(sessionValueKind(record))}</button>` : ""}
       </td>
       <td>${sessionUsageValue(usage.input_tokens)}</td>
       <td>${sessionUsageValue(usage.output_tokens)}</td>
@@ -727,7 +727,10 @@ function sessionActionLabel(event) {
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-function sessionEventValue(event) {
+function sessionEventValue(record) {
+  const event = record?.event || {};
+  const reply = sessionReplyOverReasoning(record);
+  if (reply) return reply;
   const reasoning = sessionReasoningValue(event);
   if (reasoning) return reasoning;
   if (event.command?.command) return event.command.command;
@@ -740,24 +743,53 @@ function sessionEventValue(event) {
   return event.message || "";
 }
 
-function sessionReasoningValue(event) {
+function sessionGenAIOutput(event) {
   let messages = event.gen_ai?.output?.messages;
   if (typeof messages === "string") {
     try {
       messages = JSON.parse(messages);
     } catch {
-      return "";
+      return [];
     }
   }
-  if (!Array.isArray(messages)) return "";
-  return messages.flatMap((message) => Array.isArray(message?.parts) ? message.parts : [])
-    .filter((part) => part?.type === "reasoning" && typeof part.content === "string")
+  return Array.isArray(messages) ? messages : [];
+}
+
+function sessionOutputParts(event, type) {
+  return sessionGenAIOutput(event)
+    .filter((message) => {
+      const role = typeof message?.role === "string" ? message.role : "";
+      return role === "" || role === "assistant";
+    })
+    .flatMap((message) => Array.isArray(message?.parts) ? message.parts : [])
+    .filter((part) => part?.type === type && typeof part.content === "string" && part.content)
     .map((part) => part.content)
-    .filter(Boolean)
     .join("\n\n");
 }
 
-function sessionValueKind(event) {
+function sessionReasoningValue(event) {
+  return sessionOutputParts(event, "reasoning");
+}
+
+function sessionResponseValue(event) {
+  return sessionOutputParts(event, "text");
+}
+
+// A reply the server called agent_message, when it also carries reasoning, shows the text
+// part of an assistant message, or of a message that names no role. That is what the trace
+// keeps for that kind. Blank text is not a reply. A text-only reply is left to the later
+// fallback, and a reasoning row still shows its reasoning.
+function sessionReplyOverReasoning(record) {
+  if (record?.kind !== "agent_message") return "";
+  const event = record.event || {};
+  const response = sessionResponseValue(event);
+  if (!response.trim() || !sessionReasoningValue(event)) return "";
+  return response;
+}
+
+function sessionValueKind(record) {
+  const event = record?.event || {};
+  if (sessionReplyOverReasoning(record)) return "response";
   if (sessionReasoningValue(event)) return "reasoning";
   if (event.command?.command) return "command";
   if (event.prompt?.text) return "prompt";
@@ -788,11 +820,11 @@ function showRawSessionEvent(index) {
 }
 
 function showSessionEventValue(index) {
-  const event = state.events[index]?.event || {};
-  const value = sessionEventValue(event);
+  const record = state.events[index];
+  const value = sessionEventValue(record);
   const dialog = $("#session-value-dialog");
   if (!value || !dialog) return;
-  const kind = sessionValueKind(event);
+  const kind = sessionValueKind(record);
   setText("#session-value-dialog-title", `Full ${kind}`);
   setText("#session-value-dialog-content", value);
   dialog.showModal();
@@ -2204,6 +2236,8 @@ const harnessViews = {
   chatgpt_web: "chat",
   gemini_web: "chat",
   perplexity_web: "chat",
+  grok_web: "chat",
+  grok_desktop: "chat",
   granola: "meeting",
 };
 
@@ -2220,6 +2254,8 @@ function harnessAppName(value) {
     chatgpt_web: "ChatGPT",
     gemini_web: "Gemini",
     perplexity_web: "Perplexity",
+    grok_web: "Grok",
+    grok_desktop: "Grok",
     granola: "Granola",
   };
   return names[String(value || "").toLowerCase()] || harnessLabel(value) || "Assistant";

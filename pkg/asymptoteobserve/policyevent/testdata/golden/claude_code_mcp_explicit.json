@@ -1,0 +1,81 @@
+{
+  "description": "MCP call whose client sent tool_kind/mcp_server/mcp_tool explicitly; the explicit names win over the name's.",
+  "request": {
+    "phase": "tool",
+    "session_id": "sess-1",
+    "harness": "claude",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "tool_name": "mcp__db__query",
+    "tool_input": {
+      "sql": "select 1"
+    },
+    "tool_use_id": "toolu_02",
+    "tool_kind": "mcp",
+    "mcp_server": "clickhouse",
+    "mcp_tool": "run_query"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "mcp.tool_invoked",
+      "category": "mcp"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "tool": {
+      "name": "mcp__db__query"
+    },
+    "mcp": {
+      "server": "clickhouse",
+      "tool": "run_query",
+      "method": {
+        "name": "tools/call"
+      }
+    },
+    "gen_ai": {
+      "operation": {
+        "name": "execute_tool"
+      },
+      "tool": {
+        "call": {
+          "arguments": {
+            "sql": "select 1"
+          },
+          "id": "toolu_02"
+        },
+        "name": "run_query"
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "tool_call",
+  "live_visible": true
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/jsonc"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/systemfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
 )
 
@@ -256,7 +257,7 @@ func normalizeValue(v any) any {
 
 func applyCodex(opts Options, d Declaration) Result {
 	path := opts.Paths.CodexConfig
-	text, _, err := readSystemFile(path)
+	text, _, err := systemfile.Read(path)
 	if err != nil {
 		return failed(RuntimeCodex, path, err)
 	}
@@ -286,7 +287,7 @@ func applyCodex(opts Options, d Declaration) Result {
 	if opts.DryRun {
 		return res
 	}
-	if err := writeSystemFile(path, updated); err != nil {
+	if err := systemfile.Write(path, updated); err != nil {
 		return failed(RuntimeCodex, path, err)
 	}
 	return res
@@ -294,7 +295,7 @@ func applyCodex(opts Options, d Declaration) Result {
 
 func codexStatus(p Paths) RuntimeStatus {
 	st := RuntimeStatus{Runtime: RuntimeCodex, Path: p.CodexConfig, Servers: []Pushed{}}
-	text, _, err := readSystemFile(p.CodexConfig)
+	text, _, err := systemfile.Read(p.CodexConfig)
 	if err != nil {
 		st.Error = err.Error()
 		return st
@@ -311,7 +312,7 @@ func codexStatus(p Paths) RuntimeStatus {
 		st.Servers = append(st.Servers, Pushed{Name: name, URL: u})
 	}
 	if len(st.Servers) > 0 && p.CodexRequirements != "" {
-		if req, _, err := readSystemFile(p.CodexRequirements); err == nil {
+		if req, _, err := systemfile.Read(p.CodexRequirements); err == nil {
 			if doc, err := parseTOML(req); err == nil {
 				if _, ok := doc[codexTable]; ok {
 					st.Warnings = append(st.Warnings, p.CodexRequirements+" has an [mcp_servers] allowlist; Codex disables every server it does not list, pushed ones included")

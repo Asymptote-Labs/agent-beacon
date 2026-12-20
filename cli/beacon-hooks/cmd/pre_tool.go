@@ -12,7 +12,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 var preToolCmd = &cobra.Command{
@@ -44,16 +43,6 @@ func runPreTool(cmd *cobra.Command, args []string) {
 	logger := newHookLogger("pre-tool", platformFlag, sessionID)
 
 	logger.Debug("Pre-tool observed")
-	if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePreTool); denial != nil {
-		// Upload before emit, because emit exits directly on a runtime that blocks by exit status.
-		maybeUploadDevinCloudTelemetry(logger)
-		// emit does not return on a runtime that blocks by exit status, so nothing after this line
-		// runs there -- which is correct: the telemetry for the denial has already been written by
-		// enforcePolicy, and the observing event below would describe a call that is not going to
-		// happen.
-		denial.emit()
-		return
-	}
 	// A runtime records its pre-tool payload the way its row says (hookPlatform.preTool). One that
 	// names no recorder has no approval gate of its own, so the call is recorded as the approval
 	// Beacon inferred from seeing it. The runtimes whose rows record it as an observed invocation
@@ -68,8 +57,7 @@ func runPreTool(cmd *cobra.Command, args []string) {
 	}
 	// Do not upload synchronously on the normal PreToolUse path: PostToolUse ships both the
 	// invocation and the result in one pass without delaying every tool call for a full-log
-	// gzip+PUT (matching Cursor Cloud). Policy denials above still flush before exiting, because
-	// a denied call never reaches PostToolUse.
+	// gzip+PUT (matching Cursor Cloud).
 	writePreToolResponse()
 }
 
@@ -133,8 +121,7 @@ func emitPreToolDecision(logger *logging.Logger, input map[string]interface{}, s
 //
 // The rule every branch below follows is that a telemetry hook never answers "allow" where the
 // runtime reads that as a pre-approval, because an observing hook that approved would silently
-// disarm the user's own confirmation prompts for every tool call. A provider deny from the policy
-// seam is not this function's business; policyDenyFor answers that in each runtime's deny shape.
+// disarm the user's own confirmation prompts for every tool call.
 //
 // The answer is the platform's row: silence where its no-opinion answer is no output
 // (Antigravity), its own object where the empty one would block or bypass (Cursor, goose), and the

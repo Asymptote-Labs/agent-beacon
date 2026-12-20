@@ -240,3 +240,26 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// A privileged run in another account's home never starts the dsh it finds on that person's PATH.
+func TestDshProbeRunsNothingWithoutProgramRuns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PATH lookup on Windows needs an extension")
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	writeFile(t, filepath.Join(bin, "dsh"), "#!/bin/sh\ntouch "+marker+"\necho 9.9.9\n")
+	if err := os.Chmod(filepath.Join(bin, "dsh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	restore := WithoutProgramRuns()
+	inst := defaultProbeDshInstallation()
+	restore()
+	if inst.err == nil || inst.version != "" {
+		t.Fatalf("installation = %+v, want an error and no version", inst)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("dsh was run: %v", err)
+	}
+}

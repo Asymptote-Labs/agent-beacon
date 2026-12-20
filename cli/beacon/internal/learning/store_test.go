@@ -682,3 +682,112 @@ func TestListsReturnEmptySlicesNotNil(t *testing.T) {
 	query.Q = "no record mentions this"
 	check("existing store, no match")
 }
+
+func TestStoreGetEvaluationByTrace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	store := Open(path)
+
+	if _, ok, err := store.GetEvaluationByTrace("project-1", "trace-1", "sha256:rubric-1"); err != nil || ok {
+		t.Fatalf("missing store: ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("GetEvaluationByTrace created missing store: stat err=%v", err)
+	}
+
+	eval := asymptoteobserve.LearningEvaluationV1{
+		Status:     asymptoteobserve.LearningEvaluationStatusCompleted,
+		Project:    asymptoteobserve.LearningProjectV1{ID: "project-1", Path: "/repo"},
+		RubricHash: "sha256:rubric-1",
+		Evaluator:  "jev",
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "trace-1", Title: "Fixed test flake"},
+		Score:      0.85,
+	}
+	if err := store.PutEvaluation(eval); err != nil {
+		t.Fatalf("PutEvaluation: %v", err)
+	}
+
+	got, ok, err := store.GetEvaluationByTrace("project-1", "trace-1", "sha256:rubric-1")
+	if err != nil || !ok {
+		t.Fatalf("GetEvaluationByTrace exact match: ok=%v err=%v", ok, err)
+	}
+	if got.Status != asymptoteobserve.LearningEvaluationStatusCompleted || got.Trace.ID != "trace-1" || got.Score != 0.85 {
+		t.Fatalf("GetEvaluationByTrace = %#v", got)
+	}
+
+	for _, tc := range []struct {
+		name, projectID, traceID, rubricHash string
+	}{
+		{"other project", "project-2", "trace-1", "sha256:rubric-1"},
+		{"other trace", "project-1", "trace-2", "sha256:rubric-1"},
+		{"other rubric", "project-1", "trace-1", "sha256:rubric-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok, err := store.GetEvaluationByTrace(tc.projectID, tc.traceID, tc.rubricHash); err != nil || ok {
+				t.Fatalf("GetEvaluationByTrace(%s): ok=%v err=%v, want false, nil", tc.name, ok, err)
+			}
+		})
+	}
+}
+
+func TestStorePutEvaluationAndCandidateRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	store := Open(path)
+	project := asymptoteobserve.LearningProjectV1{ID: "project-1", Path: "/repo"}
+
+	// Seed schema so we can attach a candidate-insert fault trigger.
+	if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+		Status:     asymptoteobserve.LearningEvaluationStatusFailed,
+		Project:    project,
+		RubricHash: "sha256:rubric-1",
+		Evaluator:  "jev",
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "trace-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", store.dsn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_candidate_insert BEFORE INSERT ON candidates BEGIN SELECT RAISE(ABORT, 'candidate write fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	eval := asymptoteobserve.LearningEvaluationV1{
+		Status:     asymptoteobserve.LearningEvaluationStatusCompleted,
+		Project:    project,
+		RubricHash: "sha256:rubric-1",
+		Evaluator:  "jev",
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "trace-1", Title: "Fixed test flake"},
+		Score:      0.85,
+	}
+	candidate := asymptoteobserve.LearningCandidateV1{
+		State:   asymptoteobserve.LearningCandidateStateCandidate,
+		Kind:    asymptoteobserve.LearningMemoryKindDebuggingPattern,
+		Title:   "Lesson",
+		Body:    "Body",
+		Project: project,
+	}
+	if _, _, err := store.PutEvaluationAndCandidate(eval, &candidate); err == nil || !strings.Contains(err.Error(), "candidate write fault") {
+		t.Fatalf("PutEvaluationAndCandidate error = %v, want candidate write fault", err)
+	}
+	got, ok, err := store.GetEvaluationByTrace(project.ID, "trace-1", "sha256:rubric-1")
+	if err != nil || !ok {
+		t.Fatalf("GetEvaluationByTrace after rollback: ok=%v err=%v", ok, err)
+	}
+	if got.Status != asymptoteobserve.LearningEvaluationStatusFailed {
+		t.Fatalf("evaluation status after rollback = %q, want failed (completed write should have rolled back)", got.Status)
+	}
+
+	if _, err := db.Exec(`DROP TRIGGER fail_candidate_insert`); err != nil {
+		t.Fatal(err)
+	}
+	stored, hasCandidate, err := store.PutEvaluationAndCandidate(eval, &candidate)
+	if err != nil || !hasCandidate || stored.ID == "" {
+		t.Fatalf("PutEvaluationAndCandidate retry = (%#v, %v, %v)", stored, hasCandidate, err)
+	}
+	got, ok, err = store.GetEvaluationByTrace(project.ID, "trace-1", "sha256:rubric-1")
+	if err != nil || !ok || got.Status != asymptoteobserve.LearningEvaluationStatusCompleted {
+		t.Fatalf("GetEvaluationByTrace after retry: got=%#v ok=%v err=%v", got, ok, err)
+	}
+}

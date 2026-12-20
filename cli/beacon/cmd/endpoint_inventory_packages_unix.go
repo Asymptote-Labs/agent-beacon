@@ -4,11 +4,11 @@ package cmd
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"runtime"
 	"syscall"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/osuser"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
@@ -28,9 +28,10 @@ func packagesAsUser(uid int, home string) (packageResolver, error) {
 	if err != nil {
 		return nil, err
 	}
-	exe, err := os.Executable()
+	// The CLI, or its per-person helper when an administrator restricted the CLI to root.
+	exe, err := cliaccess.PerPersonProgram()
 	if err != nil {
-		return nil, fmt.Errorf("find the beacon executable: %w", err)
+		return nil, err
 	}
 	groups := credentialGroups(gids, runtime.GOOS)
 	return func(env launchpkg.RegistryEnv, queries []launchpkg.Query) ([]launchpkg.Answer, error) {

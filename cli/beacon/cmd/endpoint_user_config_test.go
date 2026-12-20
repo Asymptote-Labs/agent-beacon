@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -13,8 +14,11 @@ import (
 	"testing"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/jsonc"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/osuser"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // As root, native config repair must not write into the console user's home itself: a symlink the
@@ -45,14 +49,15 @@ func TestRepairNativeRuntimeConfigRunsAsConsoleUserWhenRoot(t *testing.T) {
 
 	cfg := endpointconfig.Default(false, "")
 	cfg.Collector.GRPCPort = 4999
+	cfg.Collector.HTTPPort = 54318
 	cfg.ClaudeCaptureModelContext = true
 	info := consoleUserInfo{Username: "alice", HomeDir: home}
 	configured, paths, err := repairNativeRuntimeConfigForUser(info, cfg, []string{"claude", "codex"})
 	if err != nil {
 		t.Fatalf("repairNativeRuntimeConfigForUser: %v", err)
 	}
-	if gotInfo != info || strings.Join(gotTargets, ",") != "claude,codex" || gotOpts != (nativeConfigOptions{GRPCPort: 4999, CaptureModelContext: true}) {
-		t.Fatalf("console-user run = %#v %v %#v, want alice's home, both targets and the config's port and capture setting", gotInfo, gotTargets, gotOpts)
+	if gotInfo != info || strings.Join(gotTargets, ",") != "claude,codex" || gotOpts != (nativeConfigOptions{GRPCPort: 4999, HTTPPort: 54318, CaptureModelContext: true}) {
+		t.Fatalf("console-user run = %#v %v %#v, want alice's home, both targets and the config's ports and capture setting", gotInfo, gotTargets, gotOpts)
 	}
 	if strings.Join(configured, ",") != "claude" || len(paths) != 1 {
 		t.Fatalf("result = %v %v, want what the console-user run reported", configured, paths)
@@ -75,10 +80,13 @@ func TestRepairNativeRuntimeConfigRunsAsConsoleUserWhenRoot(t *testing.T) {
 func TestApplyNativeWritesTheCallersHomeAndReportsPaths(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	old := applyNativeOpts
 	t.Cleanup(func() { applyNativeOpts = old })
-	applyNativeOpts.harnesses = "claude,codex,gemini,claude"
+	applyNativeOpts.harnesses = "claude,codex,gemini,vscode,claude"
 	applyNativeOpts.grpcPort = 4999
+	applyNativeOpts.httpPort = 54318
 
 	var out bytes.Buffer
 	cmd := endpointUserConfigApplyNativeCmd
@@ -91,22 +99,31 @@ func TestApplyNativeWritesTheCallersHomeAndReportsPaths(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatalf("apply-native output %q is not a result: %v", out.String(), err)
 	}
-	if got := strings.Join(result.Targets, ","); got != "claude,codex,gemini" {
+	if got := strings.Join(result.Targets, ","); got != "claude,codex,gemini,vscode" {
 		t.Fatalf("targets = %q, want each once", got)
 	}
-	for _, path := range result.Paths {
+	for i, path := range result.Paths {
 		if !strings.HasPrefix(path, home) {
 			t.Fatalf("path %s is outside the caller's home %s", path, home)
 		}
+		wantPort := "127.0.0.1:4999"
+		if result.Targets[i] == "vscode" {
+			wantPort = "127.0.0.1:54318"
+		}
 		data, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(data), "127.0.0.1:4999") {
-			t.Fatalf("%s = %q, %v; want it pointed at the collector port", path, data, err)
+		if err != nil || !strings.Contains(string(data), wantPort) {
+			t.Fatalf("%s = %q, %v; want it pointed at %s", path, data, err, wantPort)
 		}
 	}
 
 	applyNativeOpts.grpcPort = 0
 	if err := runEndpointUserConfigApplyNative(cmd, nil); err == nil {
-		t.Fatal("apply-native accepted port 0")
+		t.Fatal("apply-native accepted grpc port 0")
+	}
+	applyNativeOpts.grpcPort = 4999
+	applyNativeOpts.httpPort = 0
+	if err := runEndpointUserConfigApplyNative(cmd, nil); err == nil {
+		t.Fatal("apply-native accepted http port 0")
 	}
 }
 
@@ -183,6 +200,7 @@ func TestRepairInstalledEndpointUserConfigConfiguresNamedAccounts(t *testing.T) 
 			endpointOpts = oldOpts
 			endpointOpts.userMode, endpointOpts.systemMode = true, true
 			endpointOpts.logPath, endpointOpts.hookHarnesses, endpointOpts.hookLevel = logPath, "", "user"
+			endpointOpts.userConfigHarnesses = "claude,codex,cursor"
 			endpointOpts.configAccounts = append([]string(nil), tt.accounts...)
 			lookupOSAccount = oldLookupOSAccount
 			if tt.lookupAccount != nil {
@@ -297,5 +315,147 @@ func TestRepairInstalledEndpointUserConfigAccountFlag(t *testing.T) {
 	}
 	if got := userFlag.Value.Type(); got != "bool" {
 		t.Fatalf("--user type = %q, want bool", got)
+	}
+}
+
+func TestRepairEndpointUserConfigContinuesPastBrokenVSCodeSettings(t *testing.T) {
+	writeNativeConfigInProcess(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	vscodePath, err := harness.VSCodeUserSettingsPath()
+	if err != nil {
+		t.Fatalf("VSCodeUserSettingsPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(vscodePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vscodePath, []byte("{not valid json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldOpts, oldRunHooks := endpointOpts, runHookRepairAsUser
+	t.Cleanup(func() { endpointOpts, runHookRepairAsUser = oldOpts, oldRunHooks })
+	endpointOpts.hookLevel = "user"
+
+	var hookCalls int
+	var hookArgs []string
+	var hookErr error
+	runHookRepairAsUser = func(_ consoleUserInfo, args ...string) error {
+		hookCalls++
+		hookArgs = append([]string(nil), args...)
+		return hookErr
+	}
+
+	targets, err := resolveUserConfigTargets([]string{"vscode", "claude"})
+	if err != nil {
+		t.Fatalf("resolveUserConfigTargets: %v", err)
+	}
+	cfg := endpointconfig.Default(false, filepath.Join(t.TempDir(), "runtime.jsonl"))
+	info := consoleUserInfo{Username: "alice", HomeDir: home}
+
+	result, err := repairEndpointUserConfigFor(info, cfg, targets)
+	if err == nil || !strings.Contains(err.Error(), "VS Code settings JSON is invalid") {
+		t.Fatalf("error = %v, want VS Code invalid JSON error", err)
+	}
+	if !slices.Contains(result.NativeConfigTargets, "claude") {
+		t.Fatalf("native targets = %v, want claude configured despite broken VS Code settings", result.NativeConfigTargets)
+	}
+	if _, statErr := os.Stat(filepath.Join(home, ".claude", "settings.json")); statErr != nil {
+		t.Fatalf("Claude settings were not written after VS Code failure: %v", statErr)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("hook repair ran %d times, want 1", hookCalls)
+	}
+	if !slices.Contains(result.HookTargets, "claude") || !slices.Contains(result.HookTargets, "vscode") {
+		t.Fatalf("hook targets = %v, want claude and vscode hooks attempted", result.HookTargets)
+	}
+	if joined := strings.Join(hookArgs, " "); !strings.Contains(joined, "vscode") || !strings.Contains(joined, "claude") {
+		t.Fatalf("hook args = %q, want claude and vscode", joined)
+	}
+
+	// When hook repair also fails, both errors are joined.
+	hookErr = errors.New("hook repair boom")
+	_, err = repairEndpointUserConfigFor(info, cfg, targets)
+	if err == nil || !strings.Contains(err.Error(), "VS Code settings JSON is invalid") || !strings.Contains(err.Error(), "hook repair boom") {
+		t.Fatalf("joined error = %v, want both native and hook errors", err)
+	}
+}
+
+func TestSystemAndAutoRepairPreserveVSCodeCaptureContent(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	vscodePath, err := harness.VSCodeUserSettingsPath()
+	if err != nil {
+		t.Fatalf("VSCodeUserSettingsPath: %v", err)
+	}
+
+	// Absent captureContent defaults to false on native repair.
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	if _, err := applyNativeRuntimeConfig([]string{"vscode"}, opts); err != nil {
+		t.Fatalf("applyNativeRuntimeConfig (absent): %v", err)
+	}
+	data, err := os.ReadFile(vscodePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := jsonc.Decode(string(data))
+	if err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if got, ok := settings["github.copilot.chat.otel.captureContent"].(bool); !ok || got {
+		t.Fatalf("captureContent when absent = %#v, want false", settings["github.copilot.chat.otel.captureContent"])
+	}
+
+	// Opt-in captureContent: true is preserved by native repair.
+	if _, err := harness.ConfigureVSCode(harness.VSCodeConfigOptions{Endpoint: "http://127.0.0.1:4318", CaptureContent: true}); err != nil {
+		t.Fatalf("ConfigureVSCode (opt-in): %v", err)
+	}
+	if _, err := applyNativeRuntimeConfig([]string{"vscode"}, opts); err != nil {
+		t.Fatalf("applyNativeRuntimeConfig (preserve): %v", err)
+	}
+	data, err = os.ReadFile(vscodePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err = jsonc.Decode(string(data))
+	if err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if got, ok := settings["github.copilot.chat.otel.captureContent"].(bool); !ok || !got {
+		t.Fatalf("captureContent after native repair = %#v, want true", settings["github.copilot.chat.otel.captureContent"])
+	}
+	if got := settings["github.copilot.chat.otel.otlpEndpoint"]; got != "http://127.0.0.1:54318" {
+		t.Fatalf("otlpEndpoint = %#v, want http://127.0.0.1:54318", got)
+	}
+
+	// Opt-in captureContent: true is also preserved by auto repair.
+	oldDiscover := discoverUserHarnesses
+	t.Cleanup(func() { discoverUserHarnesses = oldDiscover })
+	discoverUserHarnesses = func() []harness.Harness {
+		return []harness.Harness{{Name: asymptoteobserve.HarnessVSCodeCopilot, DisplayName: "VS Code Copilot", Detected: true}}
+	}
+	autoRes := applyAutoUserConfig(&bytes.Buffer{}, filepath.Join(t.TempDir(), "runtime.jsonl"), nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54319}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
+	if len(autoRes.Failures) > 0 {
+		t.Fatalf("applyAutoUserConfig failures = %v", autoRes.Failures)
+	}
+	data, err = os.ReadFile(vscodePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err = jsonc.Decode(string(data))
+	if err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if got, ok := settings["github.copilot.chat.otel.captureContent"].(bool); !ok || !got {
+		t.Fatalf("captureContent after auto repair = %#v, want true", settings["github.copilot.chat.otel.captureContent"])
+	}
+	if got := settings["github.copilot.chat.otel.otlpEndpoint"]; got != "http://127.0.0.1:54319" {
+		t.Fatalf("otlpEndpoint after auto repair = %#v, want http://127.0.0.1:54319", got)
 	}
 }

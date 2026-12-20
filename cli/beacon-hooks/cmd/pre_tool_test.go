@@ -996,6 +996,16 @@ func TestRunSessionEndRemovesSessionLog(t *testing.T) {
 	}
 }
 
+// setupHookLog points the hook at a fresh runtime log for platform and returns its path.
+func setupHookLog(t *testing.T, platform string) string {
+	t.Helper()
+	setupHookConfigDirs(t)
+	platformFlag = platform
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	return logPath
+}
+
 func setupHookConfigDirs(t testing.TB) {
 	t.Helper()
 	tmp := t.TempDir()

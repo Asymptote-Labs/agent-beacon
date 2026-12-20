@@ -34,7 +34,7 @@ func TestHarnessEventsMatchAcrossNamingSchemes(t *testing.T) {
 		"antigravity discovery vs canonical event": {"antigravity", "antigravity_cli"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			log := writeLog(t, `{"timestamp":"2026-08-12T10:00:00Z","harness":{"name":"`+tc.event+`"}}`)
+			log := writeLog(t, `{"timestamp":"2026-08-12T10:00:00Z","harness":{"name":"`+tc.event+`","collection_method":"hook"}}`)
 			if !HasRecentHarnessEvent(log, tc.discovery) {
 				t.Errorf("an event from %q did not match discovery name %q, so a working runtime "+
 					"reads as never observed", tc.event, tc.discovery)
@@ -46,7 +46,7 @@ func TestHarnessEventsMatchAcrossNamingSchemes(t *testing.T) {
 // Normalizing must not make everything match everything. A runtime that genuinely has no events
 // has to keep reporting that, or the check stops meaning anything.
 func TestUnrelatedHarnessesStillDoNotMatch(t *testing.T) {
-	log := writeLog(t, `{"timestamp":"2026-08-12T10:00:00Z","harness":{"name":"claude_code"}}`)
+	log := writeLog(t, `{"timestamp":"2026-08-12T10:00:00Z","harness":{"name":"claude_code","collection_method":"hook"}}`)
 	for _, other := range []string{"vscode", "codex_cli", "gemini_cli", "cursor", "copilot_cli"} {
 		if HasRecentHarnessEvent(log, other) {
 			t.Errorf("a claude_code event matched %q; the check would report every runtime as observed", other)
@@ -57,11 +57,11 @@ func TestUnrelatedHarnessesStillDoNotMatch(t *testing.T) {
 // VS Code Copilot Chat and the Copilot CLI are different products. Collapsing them would report
 // one as observed because the other ran.
 func TestVSCodeAndCopilotCLIRemainDistinct(t *testing.T) {
-	vscodeLog := writeLog(t, `{"timestamp":"2026-08-12T10:00:00Z","harness":{"name":"vscode_copilot"}}`)
+	vscodeLog := writeLog(t, `{"timestamp":"2026-08-12T10:00:00Z","harness":{"name":"vscode_copilot","collection_method":"otlp"}}`)
 	if HasRecentHarnessEvent(vscodeLog, "copilot_cli") {
 		t.Error("a VS Code event matched the Copilot CLI, which is a different product")
 	}
-	cliLog := writeLog(t, `{"timestamp":"2026-08-12T10:00:00Z","harness":{"name":"copilot_cli"}}`)
+	cliLog := writeLog(t, `{"timestamp":"2026-08-12T10:00:00Z","harness":{"name":"copilot_cli","collection_method":"otlp"}}`)
 	if HasRecentHarnessEvent(cliLog, "vscode") {
 		t.Error("a Copilot CLI event matched VS Code, which is a different product")
 	}

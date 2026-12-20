@@ -25,16 +25,32 @@ Doctor verifies:
 - Runtime JSONL log path
 - Runtime log permissions
 - Service definition: launchd plist on macOS, systemd unit on Linux
-- Configured harness telemetry and recent observed events
+- Configured harness telemetry and recent observed events (`harness_observed`)
 - Whether DeepSeek Harness can load the hook bridge its hooks depend on (`dsh_hook_bridge`)
 - Whether DeepSeek Harness hooks are actually recording live events (`dsh_hook_capture`)
 - Whether Beacon's git hooks ran out of time recently (`git_hook_budget`)
 - Whether a real user's agent runtime points at the collector (system mode only)
 - The system log's access mode, and in the restricted mode whether the collector is serving the ingest socket (`runtime_log_access`)
+- Whether the last scheduled refresh of each person's runtimes could set up every runtime it detected (`user_runtimes_refresh`)
+- Whether every account can reach what a system endpoint has them run: the program its per-person setup runs and the hooks Codex runs for every account (`per_person_access`)
+- Who may run the `beacon` CLI, and whether that is as the endpoint expects (`cli_access`)
+- Whether Claude Code's and Codex's telemetry is pinned as the endpoint asks (`managed_runtime_telemetry`)
+- Whether `BEACON_POLICY_PROVIDER` is still set, though the hooks no longer call a policy provider (`policy_provider_ignored`)
 
 The runtime log itself can be missing before the first event is written. In that case, doctor reports a warning instead of a hard failure.
 
 A path or service this account is not permitted to read is reported as `unknown` (evidence `permission_denied` or `service_state_unknown`), not as missing or failed. Doctor counts it as a warning, plans no repair for it, and the right next step is to run doctor again from an elevated shell.
+
+### `harness_observed`
+
+Reported for each detected harness whose telemetry Beacon configured, when its events are not arriving.
+
+| Evidence | Status | Meaning |
+|---|---|---|
+| `configured_not_observed` | warn | No event from this harness is in the runtime log yet. Run the harness, or `beacon endpoint test-event` |
+| `observed_stale` | warn | The harness's newest event is more than 7 days old, so its telemetry may have stopped. The message gives the age and time of that event. Run the harness once, then check `beacon endpoint hooks status` |
+
+Only events the harness sent through one of Beacon's capture paths count. Beacon's own records that carry its name, such as `beacon endpoint discover` noting it is installed, a commit `beacon git` linked to one of its sessions, or a share of one, do not, and a timestamp more than five minutes ahead of the clock is not used. A harness you simply have not used for a week also reads as `observed_stale`; it clears with its next event. Both are warnings, so doctor still exits zero.
 
 ### `runtime_log_access`
 
@@ -46,6 +62,8 @@ System mode only. Reports whether the system log is shared or [restricted](/cli/
 | `log_access_restricted` | ok | Only the collector writes the log; root and the `beacon-log` group read it |
 | `ingest_socket_missing` | fail | The collector is not serving `/var/run/beacon-agent/ingest.sock`, so hooks are spooling their events instead of recording them. Start or repair the collector |
 | `ingest_socket_unresponsive` | fail | The socket is there but nothing answers on it, usually because the collector was killed and left it behind. Doctor sends an empty batch rather than only checking the file. Restart the collector |
+| `ingest_socket_refused` | fail | The socket, or on Windows the `\\.\pipe\beacon-agent-ingest` pipe, refused the account running doctor, so that account's hooks spool their events. Repair the system endpoint |
+| `ingest_socket_network_signin` | unknown or warn | Windows only. Doctor is running from a network sign-in, such as a remote PowerShell or SSH session, which the ingest pipe refuses by design. This says nothing about the collector or about people signed in at the machine or over Remote Desktop, so run doctor from one of those to check the pipe. Agents started from a network sign-in are refused too and spool their events, so when this account's spool holds events the check is a warning naming how many |
 | `ingest_log_mismatch` | fail | The collector behind the socket writes a different runtime log from the one in `config.json`, so hooks are spooling their events |
 | `ingest_socket_untrusted` | fail | Something is at the socket path that root does not own, so hooks will not send to it |
 | `log_access_marker_missing` | fail | `config.json` says restricted but the log is not marked, so the collector would widen it again. Run `sudo beacon endpoint repair --system` |
@@ -126,6 +144,18 @@ git_hook_budget: warn target=/work/my-repo (2 hook run(s) ran out of time in the
 
 It warns when a run was cut short, because a commit may have been left unlinked; runs that only finished late are reported as ok. The budgets are fixed, so `--fix` lists the check as a manual skip.
 
+### `policy_provider_ignored`
+
+This check appears only when `BEACON_POLICY_PROVIDER` is set in the environment doctor runs in. Beacon's hooks used to ask the executable it named before a tool call and honor a deny; they no longer read the variable, so calls that provider denied now run and are only recorded. Doctor warns because nothing at hook time can say so.
+
+```
+policy_provider_ignored: warn target=BEACON_POLICY_PROVIDER (BEACON_POLICY_PROVIDER is set, but Beacon's hooks
+  no longer call a policy provider: tool calls it would deny now run, and the hooks only record them)
+  action="remove BEACON_POLICY_PROVIDER from the environment, and enforce through the runtime's own permission settings"
+```
+
+Doctor sees only its own environment, not the one a runtime starts its hooks with. `--fix` lists the check as a manual skip.
+
 ### `workspace_spool`
 
 This check appears only when a [workspace spool](/cli/endpoint-spool) holds hook events: a sandboxed hook could not reach the socket or the runtime log, staged its events in the session workspace, and nothing has drained them yet. Capture is working; only the drain is missing.
@@ -141,6 +171,54 @@ workspace_spool: warn target=workspace_spool (2 session(s) have hook events stag
 | `workspace_spool_pending_drain` | warn (low) | Sessions Beacon has recorded, or sessions under `workspace_spool_roots`, have staged events waiting for a drain |
 
 DeepSeek Harness sessions are left out: [`dsh_spool_pending_drain`](#dsh_hook_capture) already reports them.
+
+### `user_runtimes_refresh`
+
+Appears only when the scheduled inventory job's last run of [the per-user step](/cli/endpoint-install#keeping-runtimes-set-up-for-each-person) could not set up a runtime it detected for someone, for example a config file Beacon cannot read. The message names each person and runtime.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `user_runtimes_refresh_failed` | warn (medium) | A detected runtime was not set up. On a system endpoint the action is `sudo beacon endpoint user-config repair-installed --system` (from an elevated shell on Windows); on a user-mode endpoint, `beacon endpoint repair` |
+| `user_runtimes_refresh_not_runnable` | warn (medium) | A person's setup failed with exit status 126: they cannot run the program the setup runs as them, which running it again does not change. Make it runnable by every account first, as [`cli_access`](#cli_access) and [`per_person_access`](#per_person_access) say, then run the setup again |
+
+### `per_person_access`
+
+System mode on macOS and Linux. A system endpoint has every account run a few things: the program its per-person setup runs as each person (the `beacon` CLI, or the [per-person helper](/cli/endpoint-install#restricted-cli-access) when the CLI is restricted), and, with [managed Codex hooks](/runtimes/codex-cli#managed-hooks), the hooks binary Codex runs and the hooks file it reads. A directory on the way that other accounts cannot search, often configuration management making `/etc/beacon` or `/opt/beacon` root's alone, stops all of them for every account but root.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `per_person_access_ok` | ok | Every account can reach all of them |
+| `per_person_access_blocked` | warn (high) | The message names each file and the directory or file in the way with its mode, and the action is the `chmod` that opens it. The program's own mode is reported by `cli_access` |
+| `per_person_access_unreadable` | unknown (low) | A file could not be checked; the message names it and why |
+| `permission_denied` | unknown (low) | The account running doctor could not see far enough to tell, for example into a directory open to every account but its own. Run it with `sudo` |
+
+Any account can run the check. A directory closed to other accounts is in their way whoever runs doctor, so it is reported as blocking. The program checked is the one the scheduled setup runs, the package's `beacon` CLI or its helper, whichever binary doctor itself was started from. Only the permission for every account counts: a group or ACL grant reaches only some accounts.
+
+### `cli_access`
+
+System mode on macOS and Linux. Who may run the `beacon` CLI: every account, as the packages install it, or administrators only with [restricted CLI access](/cli/endpoint-install#restricted-cli-access). Not reported for the default when every account can run the CLI.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `cli_access_restricted` | ok | The CLI runs only for administrators, and the per-person helper is in place and a copy of it |
+| `cli_access_open` | warn (medium) | `cli_access` is `restricted`, but every account can run the CLI. A package upgrade leaves it so until its postinstall finishes; repair restricts it again |
+| `cli_access_helper_missing` | warn (medium) | The per-person helper is missing, so each person's setup fails. Repair writes it |
+| `cli_access_helper_unusable` | warn (medium) | The helper is there, but not every account can run it, or an account other than root could replace it, so each person's setup falls back to the restricted CLI and fails. Repair opens it and its directory again |
+| `cli_access_helper_stale` | warn (medium) | The helper is not a copy of the CLI, so each person's setup runs another version of Beacon. Repair rewrites it. Only root can read the helper, so only doctor run with `sudo` compares it |
+| `permission_denied` | unknown (low) | The account running doctor could not look at the CLI or the helper, so it cannot say whether they are there. Run it with `sudo` |
+| `cli_not_runnable_by_people` | warn (medium) | `cli_access` is `shared`, but something else made the CLI unrunnable by other accounts, so each person's setup fails. Make it runnable again (`chmod 755`), or use `--cli-access restricted` |
+
+### `managed_runtime_telemetry`
+
+On a system endpoint with [pinned runtime telemetry](/cli/endpoint-install#pinned-runtime-telemetry), whether the administrator settings are as the endpoint writes them; on a user-mode endpoint, whether a system endpoint has pinned the runtimes to its own collector.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `managed_telemetry_current` | ok | The pinned runtimes send to this collector |
+| `managed_telemetry_missing` | warn (medium) | A file is missing or written for another port, so a person can send that telemetry elsewhere. Repair rewrites it |
+| `managed_telemetry_conflict` | warn (medium) | An administrator's own settings decide where that runtime's telemetry goes, and Beacon leaves them alone |
+| `managed_telemetry_unreadable` | unknown (low) | The administrator settings could not be read |
+| `managed_telemetry_pinned_by_system` | warn (medium) | User mode: Claude Code's or Codex's telemetry goes to the system endpoint's collector, so this endpoint receives none of it |
 
 ### `rules_store`
 

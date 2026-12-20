@@ -16,8 +16,8 @@
 //
 // Unlike the cli/beacon `detect` adapter that wraps it, this package takes an
 // explicit store directory rather than resolving one from endpoint config, so it
-// can be imported from any module (beacon-hooks, an external policy provider, the
-// public CLI) without depending on cli/beacon internals.
+// can be imported from any module (beacon-hooks, the public CLI) without depending
+// on cli/beacon internals.
 package rulestore
 
 import (
@@ -203,6 +203,17 @@ func Baseline() ([]*threatrules.Rule, error) {
 		return nil, err
 	}
 	return slices.Clone(pack.Rules), nil
+}
+
+// BaselineDefinitions returns the definitions embedded with the baseline (the catalogs and
+// predicates its rules call): what an expression written outside any pack, such as a policy rule,
+// compiles against. It is shared by every caller.
+func BaselineDefinitions() (*threatrules.Library, error) {
+	pack, err := baseline()
+	if err != nil {
+		return nil, err
+	}
+	return pack.Library, nil
 }
 
 // LoadActive resolves the active rule set:

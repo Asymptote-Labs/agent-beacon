@@ -784,15 +784,22 @@ type liveScope struct {
 // folding the two names never merges two sessions. Logs written before the collector and `codex
 // sync` both went by the originator hold one session under both names -- the collector named
 // every app-server session codex_desktop, `codex sync` every rollout codex_cli -- and the fold
-// counts it once.
+// counts it once. VS Code 1.151+'s Agent Host runs the Copilot runtime and attributes live OTLP
+// spans to vscode_copilot while its sessions may be written to the Copilot CLI store that
+// `copilot sync` imports as copilot_cli, so those two names also share a live/poll dedupe scope
+// for matching session ids.
 func liveScopeFor(endpoint, harness, session string) (liveScope, bool) {
 	session = strings.ToLower(strings.TrimSpace(session))
 	if session == "" {
 		return liveScope{}, false
 	}
+	family := asymptoteobserve.HarnessFamily(harness)
+	if family == asymptoteobserve.HarnessVSCodeCopilot {
+		family = asymptoteobserve.HarnessCopilotCLI
+	}
 	return liveScope{
 		endpoint: strings.ToLower(strings.TrimSpace(endpoint)),
-		harness:  asymptoteobserve.HarnessFamily(harness),
+		harness:  family,
 		session:  session,
 	}, true
 }
@@ -1228,8 +1235,11 @@ func sortedBuckets(buckets map[time.Time]*Usage) []TimeBucket {
 }
 
 func buildUtilization(events []*usageEvent, nearLimitRatio float64, windows map[string]int64) []ModelUtilization {
-	type sample struct{ inputTotal int64 }
-	samples := map[string]map[string]*sample{}
+	type sampleKey struct {
+		source usageSource
+		second int64
+	}
+	samples := map[string]map[sampleKey]int64{}
 	for _, ue := range events {
 		if ue.model == "" {
 			continue
@@ -1243,14 +1253,13 @@ func buildUtilization(events []*usageEvent, nearLimitRatio float64, windows map[
 		if inputTotal <= 0 {
 			continue
 		}
-		callKey := strings.Join([]string{ue.harness, ue.session, ue.ts.UTC().Format(time.RFC3339)}, "\x00")
+		// Recombine a source's per-token metrics within a second. Without a
+		// session ID, different endpoints must still count as separate calls.
+		key := sampleKey{source: ue.sourceScope(), second: ue.ts.Unix()}
 		if samples[ue.model] == nil {
-			samples[ue.model] = map[string]*sample{}
+			samples[ue.model] = map[sampleKey]int64{}
 		}
-		if samples[ue.model][callKey] == nil {
-			samples[ue.model][callKey] = &sample{}
-		}
-		samples[ue.model][callKey].inputTotal += inputTotal
+		samples[ue.model][key] += inputTotal
 	}
 	out := make([]ModelUtilization, 0, len(samples))
 	for model, calls := range samples {
@@ -1261,14 +1270,14 @@ func buildUtilization(events []*usageEvent, nearLimitRatio float64, windows map[
 			utilization.ContextWindow = window
 		}
 		ratios := make([]float64, 0, len(calls))
-		for _, call := range calls {
-			if call.inputTotal > utilization.MaxInputTokens {
-				utilization.MaxInputTokens = call.inputTotal
+		for _, inputTotal := range calls {
+			if inputTotal > utilization.MaxInputTokens {
+				utilization.MaxInputTokens = inputTotal
 			}
 			if !known {
 				continue
 			}
-			ratio := float64(call.inputTotal) / float64(window)
+			ratio := float64(inputTotal) / float64(window)
 			ratios = append(ratios, ratio)
 			if ratio >= nearLimitRatio {
 				utilization.NearLimitCalls++

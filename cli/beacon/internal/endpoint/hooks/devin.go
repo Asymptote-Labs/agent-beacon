@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -60,6 +61,20 @@ var devinRuntime = hookRuntime{
 	uninstall:   removeDevinCLIEndpointHooks,
 	isInstalled: isDevinCLIInstalledAt,
 }
+
+// Extension points for a build of Beacon that compiles in hook subcommands of its own (see
+// version.Edition). Both are nil in this build, which installs exactly the telemetry hooks in
+// installDevinHooksForPlatform.
+var (
+	// devinExtraHookGroups returns further hook groups to install for Devin CLI / Devin Local,
+	// keyed by event, given the command prefix Beacon's own hooks use. Their commands carry that
+	// prefix, so repair, status and uninstall treat them as Beacon's hooks.
+	devinExtraHookGroups func(prefix string) map[string][]settingsHookGroup
+
+	// devinHooksChanged runs after Beacon has written its hooks into a Devin CLI config/hooks
+	// file (installed true) or taken them out (installed false), as whoever ran the install.
+	devinHooksChanged func(configPath string, installed bool) error
+)
 
 var devinDesktopRuntime = hookRuntime{
 	displayName: "Devin Desktop via Cascade/Windsurf",
@@ -149,7 +164,7 @@ func installDevinDesktopHooks(path, binaryPath, logPath, configPath string) erro
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return userfile.WriteFile(path, data, 0600)
 }
 
 func installDevinHooks(path, binaryPath, logPath, configPath string) error {
@@ -166,15 +181,34 @@ func installDevinHooksForPlatform(path, binaryPath, logPath, configPath, platfor
 	// binary reads the same map to tell when Beacon's Claude Code hook, which Devin also runs, is a
 	// second recording of an event these hooks record.
 	timeouts := map[string]float64{"prompt-submit": 30, "stop": 45}
+	groupsByEvent := make(map[string][]devinHookGroup, len(hookcmd.DevinEvents))
 	for subcommand, eventName := range hookcmd.DevinEvents {
 		group := devinHookGroup{Hooks: []devinHookRef{{Type: "command", Command: prefix + " " + subcommand, Timeout: timeouts[subcommand]}}}
-		config.hooks[eventName] = mergeDevinEndpointHook(config.hooks[eventName], group, replacePlatforms...)
+		groupsByEvent[eventName] = append(groupsByEvent[eventName], group)
+	}
+	if platform == "devin-cli" && devinExtraHookGroups != nil {
+		for eventName, extra := range devinExtraHookGroups(prefix) {
+			groupsByEvent[eventName] = append(groupsByEvent[eventName], extra...)
+		}
+	}
+	removeDevinEndpointHooksFromLoaded(&config, replacePlatforms...)
+	for eventName, groups := range groupsByEvent {
+		if len(groups) == 0 {
+			continue
+		}
+		config.hooks[eventName] = append(config.hooks[eventName], groups...)
 	}
 	data, err := config.marshal()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	if err := userfile.WriteFile(path, data, 0600); err != nil {
+		return err
+	}
+	if platform == "devin-cli" && devinHooksChanged != nil {
+		return devinHooksChanged(path, true)
+	}
+	return nil
 }
 
 func readDevinConfig(path string) (devinConfig, error) {
@@ -183,7 +217,7 @@ func readDevinConfig(path string) (devinConfig, error) {
 		hooks:      map[string][]devinHookGroup{},
 		standalone: filepath.Base(path) == "hooks.v1.json",
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		if config.standalone {
 			if err := json.Unmarshal(data, &config.hooks); err != nil {
@@ -213,7 +247,7 @@ func readWindsurfHooks(path string) (windsurfHooksFile, error) {
 		values: map[string]json.RawMessage{},
 		hooks:  map[string][]windsurfHookRef{},
 	}
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(data, &config.values); err != nil {
 			return windsurfHooksFile{}, err
@@ -272,18 +306,37 @@ func (config devinConfig) marshal() ([]byte, error) {
 	return json.MarshalIndent(out, "", "  ")
 }
 
-func mergeDevinEndpointHook(existing []devinHookGroup, group devinHookGroup, platforms ...string) []devinHookGroup {
-	out := make([]devinHookGroup, 0, len(existing)+1)
-	for _, item := range existing {
-		filtered, changed := filterDevinEndpointHooks(item, platforms...)
-		if !changed || len(filtered.Hooks) > 0 {
-			out = append(out, item)
-			if changed {
-				out[len(out)-1] = filtered
+func removeDevinEndpointHooksFromLoaded(config *devinConfig, platforms ...string) bool {
+	if config == nil {
+		return false
+	}
+	changed := false
+	for eventName, groups := range config.hooks {
+		eventChanged := false
+		filtered := groups[:0]
+		for _, group := range groups {
+			withoutEndpointHooks, groupChanged := filterDevinEndpointHooks(group, platforms...)
+			if groupChanged {
+				eventChanged = true
 			}
+			// Drop a group only when removing Beacon's hooks emptied it. A group the user left
+			// empty is theirs, and is kept like any other entry Beacon did not write.
+			if groupChanged && len(withoutEndpointHooks.Hooks) == 0 {
+				continue
+			}
+			filtered = append(filtered, withoutEndpointHooks)
+		}
+		if !eventChanged {
+			continue
+		}
+		changed = true
+		if len(filtered) == 0 {
+			delete(config.hooks, eventName)
+		} else {
+			config.hooks[eventName] = filtered
 		}
 	}
-	return append(out, group)
+	return changed
 }
 
 func mergeWindsurfEndpointHook(existing []windsurfHookRef, hook windsurfHookRef, platform string) []windsurfHookRef {
@@ -302,7 +355,16 @@ func removeDevinEndpointHooks(path string) (bool, error) {
 }
 
 func removeDevinCLIEndpointHooks(path string) (bool, error) {
-	return removeDevinEndpointHooksForPlatforms(path, "devin", "devin-cli")
+	removed, err := removeDevinEndpointHooksForPlatforms(path, "devin", "devin-cli")
+	if err != nil {
+		return removed, err
+	}
+	if devinHooksChanged != nil {
+		if err := devinHooksChanged(path, false); err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
 }
 
 func removeDevinDesktopEndpointHooks(path string) (bool, error) {
@@ -336,7 +398,7 @@ func removeDevinDesktopEndpointHooks(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0600)
+	return true, userfile.WriteFile(path, out, 0600)
 }
 
 func removeDevinEndpointHooksForPlatforms(path string, platforms ...string) (bool, error) {
@@ -347,36 +409,17 @@ func removeDevinEndpointHooksForPlatforms(path string, platforms ...string) (boo
 		}
 		return false, err
 	}
-	changed := false
-	for eventName, groups := range config.hooks {
-		filtered := groups[:0]
-		for _, group := range groups {
-			withoutEndpointHooks, groupChanged := filterDevinEndpointHooks(group, platforms...)
-			if groupChanged {
-				changed = true
-			}
-			if len(withoutEndpointHooks.Hooks) == 0 {
-				continue
-			}
-			filtered = append(filtered, withoutEndpointHooks)
-		}
-		if len(filtered) == 0 {
-			delete(config.hooks, eventName)
-		} else {
-			config.hooks[eventName] = filtered
-		}
-	}
-	if !changed {
+	if !removeDevinEndpointHooksFromLoaded(&config, platforms...) {
 		return false, nil
 	}
 	if config.standalone && len(config.hooks) == 0 {
-		return true, os.Remove(path)
+		return true, userfile.Remove(path)
 	}
 	out, err := config.marshal()
 	if err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, out, 0600)
+	return true, userfile.WriteFile(path, out, 0600)
 }
 
 func isDevinEndpointHookGroup(group devinHookGroup, platforms ...string) bool {

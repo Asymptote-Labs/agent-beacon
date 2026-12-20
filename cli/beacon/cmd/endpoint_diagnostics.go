@@ -35,6 +35,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorforwarder"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
@@ -167,10 +168,16 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	if !status.RuntimeLog.EffectiveUserMode {
 		checks = append(checks, consoleUserConfigCheck())
 	}
+	if check, ok := userRuntimesRefreshCheck(status.RuntimeLog.EffectiveUserMode); ok {
+		checks = append(checks, check)
+	}
+	if check, ok := perPersonAccessCheck(status.RuntimeLog.EffectiveUserMode); ok {
+		checks = append(checks, check)
+	}
 	codexDetected := false
 	dshDetected := false
 	for _, h := range status.Harnesses {
-		checks = append(checks, harnessCheck(h, status.LogPath, status.RuntimeLog.EffectiveUserMode))
+		checks = append(checks, harnessCheck(h, status.LogPath, status.RuntimeLog.EffectiveUserMode, generatedAt))
 		if h.Detected && h.Name == asymptoteobserve.HarnessCodexCLI {
 			codexDetected = true
 		}
@@ -203,6 +210,21 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	}
 	if status.Netd != nil {
 		checks = append(checks, netdCheck(*status.Netd))
+	}
+	if check, ok := managedTelemetryCheck(status.ManagedTelemetry); ok {
+		checks = append(checks, check)
+	}
+	if st := status.CLIAccess; st != nil {
+		// Doctor also checks the helper is a copy of the CLI, which status does not read for.
+		if cfg, err := endpointconfig.Load(false); err == nil {
+			st = lifecycle.CLIAccessStatusFor(cfg)
+		}
+		if check, ok := cliAccessCheck(st); ok {
+			checks = append(checks, check)
+		}
+	}
+	if check, ok := policyProviderCheck(os.Getenv); ok {
+		checks = append(checks, check)
 	}
 	var spoolRoots []string
 	if cfg, err := endpointconfig.Load(status.RuntimeLog.EffectiveUserMode); err == nil {
@@ -535,6 +557,9 @@ func runEndpointInventoryHeartbeat(cmd *cobra.Command, args []string) error {
 		// endpoint's live sessions are counted.
 		recordLiveTraces(cfg.LogPath, cfg.UserMode)
 		switchLegacyForwarder(cfg.UserMode)
+		// And where each person's runtimes are kept set up: someone who signed in after the install,
+		// or installed a runtime since, is set up within one interval.
+		scheduledUserRuntimesRefresh(cfg, os.Stderr, time.Now())
 	}
 	if endpointOpts.jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
@@ -936,6 +961,19 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 	case sessionSyncChosen:
 		actions = append(actions, plannedAction{Action: "unload_service", Message: "remove scheduled session sync job if present"})
 	}
+	if endpointOpts.noVectorForwarder {
+		actions = append(actions, plannedAction{Action: "unload_service", Message: "remove custom Vector forwarder if present"})
+	} else if strings.TrimSpace(endpointOpts.vectorConfig) != "" {
+		vectorMgr := service.ForwarderManager{UserMode: cfg.UserMode, Kind: kind, Spec: vectorforwarder.ForwarderSpec()}
+		vectorUnit := plannedAction{Action: "write_unit", Message: "custom Vector forwarder service"}
+		if unitPath, err := vectorMgr.UnitPath(); err == nil {
+			vectorUnit.Target = unitPath
+		}
+		actions = append(actions,
+			plannedAction{Action: "write_file", Target: vectorforwarder.ForwarderDir(cfg.UserMode), Message: "custom Vector forwarder configuration"},
+			vectorUnit,
+		)
+	}
 	for _, h := range otlpTargets {
 		actions = append(actions, plannedAction{Action: "configure_harness", Target: h})
 	}
@@ -949,6 +987,9 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 		}
 		if sessionSyncScheduled {
 			actions = append(actions, plannedAction{Action: "load_service", Message: "start scheduled session sync job"})
+		}
+		if strings.TrimSpace(endpointOpts.vectorConfig) != "" && !endpointOpts.noVectorForwarder {
+			actions = append(actions, plannedAction{Action: "load_service", Message: "start custom Vector forwarder service"})
 		}
 	}
 	return actions
@@ -986,6 +1027,9 @@ func plannedUninstallActions() []plannedAction {
 	}
 	if !endpointOpts.keepConfig {
 		actions = append(actions, plannedAction{Action: "restore_backup", Message: "restore backed up harness configs when available"})
+	}
+	if !cfg.UserMode && systemHooksRemovalSupported() {
+		actions = append(actions, plannedAction{Action: "remove_hook", Target: cfg.LogPath, Message: "remove, as each local account, the Beacon hooks in its runtimes that write to this log"})
 	}
 	actions = append(actions, plannedAction{Action: "remove_file", Target: endpointconfig.ConfigPath(cfg.UserMode), Message: "endpoint config"})
 	if !endpointOpts.keepLogs {
@@ -1184,6 +1228,25 @@ func collectorCheck(status lifecycle.Status) diagnostics.Check {
 	return diagnostics.Check{Name: "collector_reachability", Target: status.ConfigPath, Status: diagnostics.StatusFail, Severity: diagnostics.SeverityHigh, Message: status.Collector.Message, Evidence: "collector_not_ready", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
 }
 
+// policyProviderCheck warns while BEACON_POLICY_PROVIDER is still set. The hooks stopped reading
+// it when the policy seam was removed, so a provider someone wired up is never asked, the calls it
+// denied now run, and nothing at hook time can say so: a hook's stdout and stderr belong to the
+// runtime. Doctor sees its own environment, which is usually the shell the variable was set in.
+func policyProviderCheck(getenv func(string) string) (diagnostics.Check, bool) {
+	if strings.TrimSpace(getenv("BEACON_POLICY_PROVIDER")) == "" {
+		return diagnostics.Check{}, false
+	}
+	return diagnostics.Check{
+		Name:     "policy_provider_ignored",
+		Target:   "BEACON_POLICY_PROVIDER",
+		Status:   diagnostics.StatusWarn,
+		Severity: diagnostics.SeverityMedium,
+		Message:  "BEACON_POLICY_PROVIDER is set, but Beacon's hooks no longer call a policy provider: tool calls it would deny now run, and the hooks only record them",
+		Evidence: "policy_provider_ignored",
+		Action:   "remove BEACON_POLICY_PROVIDER from the environment, and enforce through the runtime's own permission settings",
+	}, true
+}
+
 func serviceCheck(status lifecycle.Status) diagnostics.Check {
 	if status.Service.Unknown {
 		return diagnostics.Check{Name: "service", Status: diagnostics.StatusUnknown, Severity: diagnostics.SeverityLow, Message: status.Service.Message, Evidence: "service_state_unknown"}
@@ -1214,6 +1277,8 @@ func netdCheck(st netd.Status) diagnostics.Check {
 			missing = append(missing, s.Name)
 		}
 	}
+	managed := st.State != nil && st.State.Managed
+	installProfile := "install " + netd.KitProfileFile + " (from `beacon endpoint proxy mdm-kit`) on this Mac through your MDM"
 	switch {
 	case st.Unfinished:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_disable_unfinished"
@@ -1230,6 +1295,23 @@ func netdCheck(st netd.Status) diagnostics.Check {
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
 		check.Message = "beacon-netd is enabled but not answering; the chats it records are not recorded"
 		check.Action = netdCommand("endpoint repair --system")
+	case managed && !st.CATrusted:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
+		check.Message = "the MDM kit's certificate authority is not trusted on this Mac, so apps refuse beacon-netd and their chats are not recorded"
+		check.Action = installProfile
+	case managed && !st.ProxyInEffect:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_proxy_settings_missing"
+		check.Message = "this Mac's proxy configuration does not use beacon-netd, so chats are not recorded"
+		check.Action = installProfile
+	case managed && st.KitSwitchFailure != "":
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_kit_switch_failed"
+		check.Message = st.KitSwitchFailure + "; beacon-netd keeps the earlier kit and tries again, waiting longer each time"
+		check.Action = "see " + netd.KitJobLog() + " for each attempt"
+	case managed && netd.CAExpiring(st.State.CA):
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
+		check.Message = "the MDM kit's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +
+			"; make a new kit and deploy its profile and script"
+		check.Action = "beacon endpoint proxy mdm-kit --apps " + strings.Join(st.State.Apps, ",") + " --out <new directory>"
 	case !st.CATrusted:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
 		check.Message = "beacon-netd's certificate authority is no longer trusted, so apps refuse it and their chats are not recorded"
@@ -1327,9 +1409,6 @@ func consoleUserHarnessConfigured(info consoleUserInfo, cfg endpointconfig.Confi
 	if err != nil {
 		return false, err.Error()
 	}
-	if len(paths) == 0 {
-		return false, "no agent runtime configuration found in " + info.HomeDir
-	}
 	grpc, http := collectorPorts(cfg)
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
@@ -1347,7 +1426,50 @@ func consoleUserHarnessConfigured(info consoleUserInfo, cfg endpointconfig.Confi
 			return true, p
 		}
 	}
+	if managedPath, ok := consoleUserManagedHooksConfigured(info, cfg); ok {
+		return true, managedPath
+	}
+	if len(paths) == 0 {
+		return false, "no agent runtime configuration found in " + info.HomeDir
+	}
 	return false, "found " + strconv.Itoa(len(paths)) + " runtime config file(s), none pointed at this collector"
+}
+
+// consoleUserManagedHooksConfigured reports whether a machine-wide managed hooks file feeding cfg's
+// endpoint log covers a runtime present in info.HomeDir (such as Cursor or Grok Build CLI, whose
+// per-user hook copies are stripped once the managed file is active).
+func consoleUserManagedHooksConfigured(info consoleUserInfo, cfg endpointconfig.Config) (string, bool) {
+	if info.HomeDir == "" || cfg.UserMode {
+		return "", false
+	}
+	expectedLog := cfg.LogPath
+	if expectedLog == "" {
+		expectedLog = endpointconfig.SystemLogPath()
+	}
+	if expectedLog == "" {
+		return "", false
+	}
+	sameLog := func(a, b string) bool {
+		if a == "" || b == "" {
+			return false
+		}
+		ca, cb := filepath.Clean(a), filepath.Clean(b)
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(ca, cb)
+		}
+		return ca == cb
+	}
+	if fi, err := os.Stat(filepath.Join(info.HomeDir, ".cursor")); err == nil && fi.IsDir() {
+		if managed := endpointhooks.CursorManagedHookStatus(); managed.Installed && sameLog(managed.LogPath, expectedLog) {
+			return managed.HooksJSONPath, true
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(info.HomeDir, ".grok")); err == nil && fi.IsDir() {
+		if managed := endpointhooks.GrokManagedHookStatus(); managed.Installed && sameLog(managed.LogPath, expectedLog) {
+			return managed.HooksPath, true
+		}
+	}
+	return "", false
 }
 
 // loopbackEndpointPattern finds loopback addresses and captures the port as a whole number.
@@ -1420,21 +1542,28 @@ func consoleUserConfigPaths(info consoleUserInfo) ([]string, error) {
 	return found, nil
 }
 
-func harnessCheck(h harness.Harness, logPath string, effectiveUserMode bool) diagnostics.Check {
+// harnessStaleAfter is how long a configured harness can go without an event before doctor warns
+// that its telemetry may have stopped.
+const harnessStaleAfter = 7 * 24 * time.Hour
+
+func harnessCheck(h harness.Harness, logPath string, effectiveUserMode bool, now time.Time) diagnostics.Check {
 	if !h.Detected {
 		return diagnostics.Check{Name: "harness", Target: h.Name, Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: "not installed", Evidence: "not_installed"}
 	}
 	if h.TelemetryStatus == harness.TelemetryEnabled {
-		if !harnessEventObserved(logPath, h.Name) {
+		last, observed := endpointintegrations.LastHarnessEvent(logPath, h.Name)
+		if !observed {
 			return diagnostics.Check{Name: "harness_observed", Target: h.Name, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityLow, Message: "telemetry is configured but no matching event has been observed yet", Evidence: "configured_not_observed", Action: "run " + h.DisplayName + " or beacon endpoint test-event"}
+		}
+		// An event without a timestamp proves the harness was observed but not when, so it is not
+		// called stale.
+		if !last.IsZero() && now.Sub(last) > harnessStaleAfter {
+			message := fmt.Sprintf("telemetry is configured but its newest event is %d days old (last %s)", int(now.Sub(last).Hours()/24), last.UTC().Format(time.RFC3339))
+			return diagnostics.Check{Name: "harness_observed", Target: h.Name, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityLow, Message: message, Evidence: "observed_stale", Action: "run " + h.DisplayName + " once, then check beacon endpoint hooks status"}
 		}
 		return diagnostics.Check{Name: "harness", Target: h.Name, Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: h.Message, Evidence: "configured"}
 	}
 	return diagnostics.Check{Name: "harness", Target: h.Name, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium, Message: h.Message, Evidence: string(h.TelemetryStatus), Action: harnessAction(h, effectiveUserMode)}
-}
-
-func harnessEventObserved(logPath, name string) bool {
-	return endpointintegrations.HasRecentHarnessEvent(logPath, name)
 }
 
 func codexTokenAttributionCheck(logPath string, effectiveUserMode bool) diagnostics.Check {
@@ -1675,6 +1804,9 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		// The budget is fixed, so there is nothing to repair; a commit the hook left unlinked is
 		// linked by hand.
 		case "git_hook_budget":
+			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
+		// The variable is in an environment doctor does not own.
+		case "policy_provider_ignored":
 			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
 		}
 	}

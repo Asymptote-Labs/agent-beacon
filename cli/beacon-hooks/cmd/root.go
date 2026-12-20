@@ -29,9 +29,10 @@ var hookCommand string
 // with -- which is also a simplification on POSIX, where the only reason a shell was involved was to
 // carry these three values.
 var (
-	logFlag    string
-	configFlag string
-	cliFlag    string
+	logFlag     string
+	configFlag  string
+	cliFlag     string
+	managedFlag bool
 )
 
 // hookRuntimeNames is the runtimes behind the --platform values this binary answers to
@@ -74,6 +75,8 @@ func init() {
 	// every use, and several runtimes surface hook stderr to the person at the keyboard.
 	rootCmd.PersistentFlags().StringVar(&cliFlag, "cli", "", "Ignored; kept for hook commands written by older versions (mapped to BEACON_ENDPOINT_CLI)")
 	_ = rootCmd.PersistentFlags().MarkHidden("cli")
+	rootCmd.PersistentFlags().BoolVar(&managedFlag, "managed", false, "Hook command runs from an administrator-managed config")
+	_ = rootCmd.PersistentFlags().MarkHidden("managed")
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, _ []string) {
 		hookCommand = cmd.Name()
 		applyEndpointFlagsToEnv()
@@ -88,8 +91,6 @@ func init() {
 // accept a parameter would be a large mechanical change whose only purpose is plumbing, and it would
 // leave two ways to answer the same question during the transition. One source of truth is worth
 // more here than avoiding a Setenv in a process that exists for a few milliseconds and does one job.
-//
-// It also means a child process inherits them, which is what the policy provider subprocess relies on.
 //
 // A flag beats an inherited variable. Both can be present -- an already-installed POSIX hook carries
 // the env prefix, and a repair rewrites the command to use flags -- and when they disagree the flag

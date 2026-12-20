@@ -11,6 +11,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/fxsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/groksession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -1001,6 +1002,74 @@ func TestCopilotStatusMergesProfileWithGenericProcessEndpoint(t *testing.T) {
 	status, msg := copilotStatus(path)
 	if status != TelemetryEnabled {
 		t.Fatalf("copilotStatus = %q (%s), want %q; generic OTEL_EXPORTER_OTLP_ENDPOINT should not suppress profile COPILOT_OTEL_ENABLED", status, msg, TelemetryEnabled)
+	}
+}
+
+func TestDiscoverCopilotCLIRecognizesInstalledHooks(t *testing.T) {
+	clearCopilotEnv(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("SHELL", "/bin/bash")
+	oldProfileD := copilotLinuxProfileDDir
+	copilotLinuxProfileDDir = ""
+	t.Cleanup(func() { copilotLinuxProfileDDir = oldProfileD })
+
+	if err := os.MkdirAll(filepath.Join(home, ".copilot"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".copilot", "config.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := DiscoverCopilotCLI()
+	if !before.Detected || before.TelemetryStatus != TelemetryMissing {
+		t.Fatalf("before hooks: %+v, want detected + missing", before)
+	}
+
+	if _, err := hooks.InstallCopilot(hooks.CopilotOptions{
+		Level:    hooks.LevelUser,
+		LogPath:  filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl"),
+		UserMode: true,
+	}); err != nil {
+		t.Fatalf("InstallCopilot: %v", err)
+	}
+	after := DiscoverCopilotCLI()
+	if !after.Detected || after.TelemetryStatus != TelemetryEnabled {
+		t.Fatalf("after hooks: %+v, want detected + enabled", after)
+	}
+	if !strings.HasSuffix(after.ConfigPath, filepath.Join(".copilot", "hooks", "beacon-copilot.json")) {
+		t.Fatalf("ConfigPath = %q, want beacon-copilot.json", after.ConfigPath)
+	}
+}
+
+func TestDiscoverCopilotCLIChecksBashrc(t *testing.T) {
+	clearCopilotEnv(t)
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("SHELL", "/bin/bash")
+	oldProfileD := copilotLinuxProfileDDir
+	copilotLinuxProfileDDir = ""
+	t.Cleanup(func() { copilotLinuxProfileDDir = oldProfileD })
+
+	if err := os.MkdirAll(filepath.Join(home, ".copilot"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".copilot", "config.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bashrc := filepath.Join(home, ".bashrc")
+	if err := os.WriteFile(bashrc, []byte("export COPILOT_OTEL_ENABLED=true\nexport OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := DiscoverCopilotCLI()
+	if !got.Detected || got.TelemetryStatus != TelemetryEnabled {
+		t.Fatalf("DiscoverCopilotCLI with ~/.bashrc = %+v, want detected + enabled", got)
+	}
+	if got.ConfigPath != bashrc {
+		t.Fatalf("ConfigPath = %q, want %q", got.ConfigPath, bashrc)
 	}
 }
 

@@ -30,6 +30,7 @@ On an endpoint connected to Beacon Cloud, repair leaves the forwarder service, t
 | `--health-port <port>` | Local collector health-check port. Defaults to `13133`, moved by the same amount as `--otlp-http-port` when that is changed (HTTP port `4328` gives `13143`), so a second collector on alternate OTLP ports does not collide with the first |
 | `--collector <path>` | Path to a `beacon-otelcol` binary. Without it, Beacon uses the one beside the `beacon` CLI, then one on `PATH` |
 | `--no-start` | Write files without starting the collector service |
+| `--user-hooks <selection>` | Change which runtimes a system endpoint sets up for each signed-in person: `auto`, `off`, `all` or a list, as for [`endpoint install`](/cli/endpoint-install). Omitted, repair keeps the recorded setting |
 | `--log-access <mode>` | Change the system log's access mode to `shared` or `restricted`. Omitted, repair keeps the current mode. See [Restricted log access](/cli/endpoint-install#restricted-log-access) |
 | `--service <kind>` | Service manager to use: `auto` (default), `launchd`, `systemd`, or `none` for a supervised collector process |
 | `--dry-run` | Print planned actions without changing endpoint files or services |
@@ -54,10 +55,14 @@ On an endpoint connected to Beacon Cloud, repair leaves the forwarder service, t
 | `--otlp-forward-protocol <protocol>` | `grpc` (default) or `http/protobuf` |
 | `--otlp-forward-harness <list>` | Runtimes whose OTLP the forward carries, comma-separated. Default `claude,codex`; any other source, such as the browser extension, stays local |
 | `--otlp-forward-header <name=value>` | Header sent with every forwarded export, usually the backend's API key; repeatable. Values are stored in a root-only `otlp-forward-headers.json` beside `config.json`, which keeps only the names; status and doctor show names only |
+| `--otlp-forward-headers-file <path>` | A file of headers sent with every forwarded export, one `name=value` per line, so a value may hold commas; refused unless the account running the command owns it and no other account can open it. A `--otlp-forward-header` for the same name, in any case, wins |
 | `--otlp-forward-insecure` | Send the forward without TLS (plaintext gRPC) |
 | `--otlp-forward-insecure-skip-verify` | Skip TLS certificate verification for the forward |
 | `--otlp-forward-ca-file <path>` | Optional CA certificate path for the forward's TLS verification |
 | `--no-otlp-forward` | Remove a configured OTLP forward |
+| `--vector-config <path>` | Path to a custom Vector configuration file (`.toml`, `.yaml`, `.yml`, or `.json`) to validate with Vector and run as a Beacon-managed forwarder service; preserved verbatim across repairs and upgrades |
+| `--vector-bin <path>` | Vector binary to run with `--vector-config` (defaults to `BEACON_VECTOR_BIN`, the packaged Vector, Homebrew, then `PATH`) |
+| `--no-vector-forwarder` | Stop and remove a configured custom Vector forwarder |
 | `--session-sync` | Turn on the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync): every 15 minutes, read new records from the agent runtimes' local session stores into the runtime log. Kept by repair and package upgrades |
 | `--no-session-sync` | Turn the scheduled session sync off and remove its job |
 

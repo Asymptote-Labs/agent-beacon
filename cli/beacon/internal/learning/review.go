@@ -29,9 +29,12 @@ type MemoryReview struct {
 }
 
 // ReviewedMemory is the stored memory plus any review signal derived from its current checkout.
+// Retrieval is set only by memory show, which reads the runtime log for one memory; list and the
+// dashboard leave it out rather than scan the log for every memory on every read.
 type ReviewedMemory struct {
 	asymptoteobserve.LearningMemoryV1
-	Review *MemoryReview `json:"review,omitempty"`
+	Review    *MemoryReview    `json:"review,omitempty"`
+	Retrieval *MemoryRetrieval `json:"retrieval,omitempty"`
 }
 
 // ReviewMemories checks path references in memories against the Git index. fallback is an

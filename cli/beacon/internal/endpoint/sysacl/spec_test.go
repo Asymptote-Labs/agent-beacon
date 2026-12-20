@@ -238,3 +238,28 @@ func TestIsLogFamily(t *testing.T) {
 		}
 	}
 }
+
+// A folder an administrator owns can still be swapped out by anyone its DACL lets delete what is in
+// it, rename it, or rewrite its DACL or owner (a user who created it before takeown keeps the Full
+// Control its CREATOR OWNER entry gave them).
+func TestReplaceableBy(t *testing.T) {
+	user := "S-1-5-21-1-2-3-1001"
+	for _, tc := range []struct {
+		name string
+		obj  Object
+		want []string
+	}{
+		{"protected tree", Object{Owner: sidAdministrators, DACL: TreeDACL()}, nil},
+		{"user full control", Object{Owner: sidAdministrators, DACL: append(TreeDACL(), ACE{Type: aceTypeAllowed, Mask: fileAllAccess, SID: user})}, []string{user}},
+		{"users may delete children", Object{Owner: sidAdministrators, DACL: []ACE{{Type: aceTypeAllowed, Mask: readExecute | fileDeleteChild, SID: sidUsers}}}, []string{sidUsers}},
+		{"write DAC", Object{Owner: sidAdministrators, DACL: []ACE{{Type: aceTypeAllowed, Mask: writeDAC, SID: sidAuthenticated}}}, []string{sidAuthenticated}},
+		{"inherit-only is for children", Object{Owner: sidAdministrators, DACL: []ACE{{Type: aceTypeAllowed, Flags: aceInheritOnly | aceContainerInherit, Mask: genericAll, SID: sidCreatorOwner}, {Type: aceTypeAllowed, Flags: aceInheritOnly | aceObjectInherit, Mask: fileAllAccess, SID: user}}}, nil},
+		{"may only add files", Object{Owner: sidAdministrators, DACL: []ACE{{Type: aceTypeAllowed, Mask: readExecute | fileWriteData | fileAppendData, SID: sidUsers}}}, nil},
+		{"deny", Object{Owner: sidAdministrators, DACL: []ACE{{Type: aceTypeDenied, Mask: fileAllAccess, SID: sidEveryone}}}, nil},
+		{"null DACL", Object{Owner: sidAdministrators, NullDACL: true}, []string{sidEveryone}},
+	} {
+		if got := ReplaceableBy(tc.obj); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Fatalf("%s: ReplaceableBy = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

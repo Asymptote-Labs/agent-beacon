@@ -164,10 +164,12 @@ var usageExpectation = map[string]struct {
 	asymptoteobserve.HarnessChatGPTWeb:    {ExpectNone, "the chat stream reports no token counts"},
 	asymptoteobserve.HarnessPerplexityWeb: {ExpectNone, "the answer stream reports no token counts"},
 	asymptoteobserve.HarnessGeminiWeb:     {ExpectNone, "the Gemini web streams report no token counts"},
+	asymptoteobserve.HarnessGrokWeb:       {ExpectNone, "the grok.com chat streams report no token counts"},
 	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
 	asymptoteobserve.HarnessClaudeDesktop:  {ExpectNone, "the claude.ai chat stream carries no token counts"},
 	asymptoteobserve.HarnessChatGPTDesktop: {ExpectNone, "the chat stream reports no token counts"},
 	asymptoteobserve.HarnessGranola:        {ExpectNone, "the answer stream reports no token counts"},
+	asymptoteobserve.HarnessGrokDesktop:    {ExpectNone, "the grok.com chat streams report no token counts"},
 	asymptoteobserve.HarnessOpenHands:      {ExpectNone, "hook payloads carry no token counts"},
 	asymptoteobserve.HarnessKiro:           {ExpectNone, "hook payloads carry no token counts"},
 	// Kimi Code assembles each hook payload from a fixed envelope plus per-event fields, and no

@@ -128,6 +128,27 @@ type Config struct {
 	// the default) or "disabled". Only the system config's value counts, and it applies to every
 	// account on the machine; read it through SystemDashboardDisabled.
 	Dashboard string `json:"dashboard,omitempty"`
+	// CodexHooks is where a system endpoint installs Beacon's Codex hooks: "managed" (empty, the
+	// default), in Codex's system hooks file, where Codex runs them without asking each person to
+	// review them; or "user", in each person's own ~/.codex/hooks.json. Read it through
+	// CodexHooksMode.
+	CodexHooks string `json:"codex_hooks,omitempty"`
+	// RuntimeTelemetry is where a system endpoint points Claude Code's and Codex's telemetry at its
+	// collector: "user" (empty, the default), in each person's own settings only; or "managed", the
+	// administrator's opt-in, in each runtime's administrator settings as well (Claude Code's
+	// managed-settings.d, Codex's requirements.toml; see managedtelemetry), which a person's own
+	// settings do not override. Read it through RuntimeTelemetryMode.
+	RuntimeTelemetry string `json:"runtime_telemetry,omitempty"`
+	// CLIAccess is who may run a system endpoint's beacon CLI: "shared" (empty, the default), every
+	// account, as the package installs it; or "restricted", the administrator's opt-in, root only,
+	// with the per-person steps run through a helper that runs nothing else (see cliaccess). Read
+	// it through CLIAccessMode.
+	CLIAccess string `json:"cli_access,omitempty"`
+	// UserHooks is which agent runtimes a system endpoint sets up in each person's own config, in
+	// the per-user step a package install runs as every signed-in person: "auto" (empty, the
+	// default), the runtimes found in that person's home and on their PATH; "off", none; "all",
+	// every runtime Beacon supports; or a comma-separated list. Read it through UserHooksSelection.
+	UserHooks string `json:"user_hooks,omitempty"`
 	// WorkspaceSpoolRoots are absolute paths, or globs of them, naming workspace directories whose
 	// staged hook spools (<workspace>/.beacon/spool) a sweep drains even for sessions Beacon has
 	// not recorded: the operator configuring a root vouches for what is staged under it. Load drops
@@ -161,6 +182,121 @@ func (c Config) DashboardMode() string {
 	default:
 		return DashboardDisabled
 	}
+}
+
+const (
+	CodexHooksManaged = "managed"
+	CodexHooksUser    = "user"
+)
+
+// ParseCodexHooksMode normalizes a --codex-hooks value. Empty stays empty, which install and repair
+// read as "keep the recorded setting".
+func ParseCodexHooksMode(value string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(value)); mode {
+	case "", CodexHooksManaged, CodexHooksUser:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("--codex-hooks must be managed or user, not %q", value)
+	}
+}
+
+// CodexHooksMode is where this config's endpoint installs Beacon's Codex hooks. A user-mode endpoint
+// can only write its own person's hooks; a system endpoint writes the managed copy unless the
+// administrator chose "user". A value --codex-hooks would refuse reads as the default.
+func (c Config) CodexHooksMode() string {
+	if c.UserMode || strings.EqualFold(strings.TrimSpace(c.CodexHooks), CodexHooksUser) {
+		return CodexHooksUser
+	}
+	return CodexHooksManaged
+}
+
+const (
+	RuntimeTelemetryManaged = "managed"
+	RuntimeTelemetryUser    = "user"
+)
+
+// ParseRuntimeTelemetryMode normalizes a --runtime-telemetry value. Empty stays empty, which install
+// and repair read as "keep the recorded setting".
+func ParseRuntimeTelemetryMode(value string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(value)); mode {
+	case "", RuntimeTelemetryManaged, RuntimeTelemetryUser:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("--runtime-telemetry must be managed or user, not %q", value)
+	}
+}
+
+// RuntimeTelemetryMode is where this config's endpoint points Claude Code's and Codex's telemetry. A
+// user-mode endpoint can write only its own person's settings; a system endpoint writes the
+// administrator settings too only when its administrator chose "managed". Any other value reads as
+// the default, so nothing is pinned that was not asked for.
+func (c Config) RuntimeTelemetryMode() string {
+	if !c.UserMode && strings.EqualFold(strings.TrimSpace(c.RuntimeTelemetry), RuntimeTelemetryManaged) {
+		return RuntimeTelemetryManaged
+	}
+	return RuntimeTelemetryUser
+}
+
+const (
+	CLIAccessShared     = "shared"
+	CLIAccessRestricted = "restricted"
+)
+
+// ParseCLIAccess normalizes a --cli-access value. Empty stays empty, which install and repair read
+// as "keep the recorded setting".
+func ParseCLIAccess(value string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(value)); mode {
+	case "", CLIAccessShared, CLIAccessRestricted:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("--cli-access must be shared or restricted, not %q", value)
+	}
+}
+
+// CLIAccessMode is who may run this config's endpoint's CLI. Only a system endpoint whose
+// administrator chose "restricted" restricts it; any other value reads as the default, so nothing
+// is taken away that was not asked for.
+func (c Config) CLIAccessMode() string {
+	if !c.UserMode && strings.EqualFold(strings.TrimSpace(c.CLIAccess), CLIAccessRestricted) {
+		return CLIAccessRestricted
+	}
+	return CLIAccessShared
+}
+
+const (
+	UserHooksAuto = "auto"
+	UserHooksAll  = "all"
+	UserHooksOff  = "off"
+)
+
+// ParseUserHooks normalizes a --user-hooks value: "auto", "all", "off" or a comma-separated list of
+// runtimes, lowercased with blanks removed. Empty stays empty, which install and repair read as
+// "keep the recorded setting". The runtime names of a list are checked by the command, which knows
+// them.
+func ParseUserHooks(value string) (string, error) {
+	var parts []string
+	for _, part := range strings.Split(strings.ToLower(value), ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) > 1 {
+		for _, part := range parts {
+			switch part {
+			case UserHooksAuto, UserHooksAll, UserHooksOff:
+				return "", fmt.Errorf("--user-hooks %s must be used alone, not in a list (%q)", part, value)
+			}
+		}
+	}
+	return strings.Join(parts, ","), nil
+}
+
+// UserHooksSelection is the setting this config records, "auto" when none is.
+func (c Config) UserHooksSelection() string {
+	if selection, err := ParseUserHooks(c.UserHooks); err == nil && selection != "" {
+		return selection
+	}
+	return UserHooksAuto
 }
 
 // dashboardDisabledMarker is the file, beside the system config, that records a disabled dashboard

@@ -22,8 +22,8 @@ import (
 // and lists it as reserved, so a Grok hook's `env` field cannot set it. But an environment variable
 // alone proves nothing to Claude Code's run of the same hook: a repository's .claude/settings.json
 // `env` block reaches every hook process Claude Code starts, so a project could set GROK_HOOK_EVENT
-// (and GROK_HOME) and have this run read as a duplicate Grok run that records nothing and asks no
-// policy provider. So the payload must agree: Grok sends every hook source camelCase copies of its
+// (and GROK_HOME) and have this run read as a duplicate Grok run that records nothing. So the
+// payload must agree: Grok sends every hook source camelCase copies of its
 // keys, among them hookEventName, the event in the same snake_case spelling as GROK_HOOK_EVENT.
 // Claude Code writes the payload itself and never sends hookEventName (its hook_event_name is
 // PascalCase), so no project setting can make the two match, as the transcript does for Cortex Code
@@ -110,6 +110,9 @@ func grokRecordsThisHook(command string) bool {
 	}
 	if event == "" {
 		return false
+	}
+	if managedGrokRecordsThisHook(command, event) {
+		return true
 	}
 	var dirs []string
 	if home := grokHomeDir(); home != "" {

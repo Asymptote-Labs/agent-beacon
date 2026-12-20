@@ -178,7 +178,7 @@ func TestDashboardSwitchOption(t *testing.T) {
 
 	endpointOpts.systemMode = true
 	endpointOpts.dashboardSwitch = "disabled"
-	if opts := endpointInstallOptions(endpointTargetSelection{}, ""); opts.Dashboard != "disabled" {
+	if opts := endpointInstallOptions(endpointTargetSelection{}, "", nil, nil); opts.Dashboard != "disabled" {
 		t.Errorf("install options carry dashboard %q", opts.Dashboard)
 	}
 }

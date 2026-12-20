@@ -6,7 +6,6 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
@@ -67,11 +66,6 @@ type hookPlatform struct {
 	// preToolSilent says the runtime's no-opinion answer is no output at all (preToolResponse).
 	preToolReply  map[string]interface{}
 	preToolSilent bool
-	// policyDeny is the runtime's denial when it is not only a stdout object (an exit code);
-	// denyObject is the stdout object that denies a call. Both nil: no confirmed deny shape, so
-	// the policy seam allows (policyDenyFor).
-	policyDeny func(reason string, phase policycontract.Phase) *policyDenial
-	denyObject func(reason string, phase policycontract.Phase) map[string]interface{}
 	// stdoutIsAgentContext marks a runtime that pastes a hook's plain stdout into the model's
 	// context, so no response object is written (hookStdoutIsConsumedAsAgentContext).
 	stdoutIsAgentContext bool
@@ -98,7 +92,6 @@ var hookPlatformList = []hookPlatform{
 		tools:      toolclass.Claude,
 		toolResult: claudeToolResult,
 		preTool:    emitPreToolObserved,
-		denyObject: claudePolicyDenyResponse,
 		stopReply:  lastAssistantMessage,
 	},
 	{
@@ -130,7 +123,6 @@ var hookPlatformList = []hookPlatform{
 		// and prints nothing for the calls it lets through for the same reason. Silence is
 		// therefore the only no-opinion answer this runtime has.
 		preToolSilent: true,
-		denyObject:    decisionDenyResponse,
 	},
 	{
 		name: auggiePlatform,
@@ -152,7 +144,6 @@ var hookPlatformList = []hookPlatform{
 		// for a call that succeeded.
 		edits:                parseAuggieEdits,
 		preTool:              emitPreToolObserved,
-		policyDeny:           auggiePolicyDenial,
 		stdoutIsAgentContext: true,
 	},
 	{
@@ -169,13 +160,17 @@ var hookPlatformList = []hookPlatform{
 	{
 		name:             "copilot",
 		envelopeToolCall: true,
+		cwd:              workspaceCwd("COPILOT_PROJECT_DIR"),
 		tools:            toolclass.Copilot,
-		// The transcript filename's UUID is preferred over the VS Code sessionId.
+		preTool:          emitPreToolObserved,
+		// The transcript filename's UUID is preferred over the VS Code sessionId, except for
+		// Copilot CLI's own session-state/<uuid>/events.jsonl journal where the filename is
+		// literally "events.jsonl" and session_id carries the real session UUID.
 		sessionID: func(input map[string]interface{}) string {
-			if id := sessionIDFromTranscriptPath(resolveTranscriptPath(input, "copilot")); id != "" {
+			if id := sessionIDFromTranscriptPath(resolveTranscriptPath(input, "copilot")); id != "" && id != "events" {
 				return id
 			}
-			return getFirstID(input, "sessionId", "session_id")
+			return getFirstID(input, "session_id", "sessionId")
 		},
 		transcriptName:     "copilot",
 		transcriptMessages: extractMessagesFromCopilotTranscript,
@@ -198,9 +193,8 @@ var hookPlatformList = []hookPlatform{
 		// for a write that never landed. Cortex Code sends a failed call as an ordinary
 		// PostToolUse whose result says `status: "error"`, so the failure guard has to be asked
 		// before the diff is built.
-		edits:      oneEdit(parseCortexEdit),
-		preTool:    emitPreToolObserved,
-		policyDeny: cortexPolicyDenial,
+		edits:   oneEdit(parseCortexEdit),
+		preTool: emitPreToolObserved,
 		// Cortex Code sends `last_assistant_message` with Claude Code's meaning on SubagentStop.
 		// Its Stop carries none today; reading the key here records the reply if a release adds
 		// it.
@@ -212,11 +206,9 @@ var hookPlatformList = []hookPlatform{
 		// Crush's `source` (SessionStart), `reason` (SessionEnd), `trigger` (PostCompact), `error`
 		// (PostToolUseFailure, StopFailure) and every tool's arguments have no schema field.
 		rawKey: "crush",
-		// Crush classifies its own calls (crushToolEvent) on its own command, crush-event, and
-		// builds its own policy candidate (crushPolicyCandidate); its row carries only what the
-		// shared seams ask every runtime. Its deny is exit code 2 with the reason on stderr, in
-		// PreToolUse only, and it pastes a hook's plain stdout into the model's context.
-		policyDeny:           crushPolicyDenial,
+		// Crush classifies its own calls (crushToolEvent) on its own command, crush-event; its row
+		// carries only what the shared seams ask every runtime. It pastes a hook's plain stdout into
+		// the model's context.
 		stdoutIsAgentContext: true,
 	},
 	{
@@ -248,10 +240,7 @@ var hookPlatformList = []hookPlatform{
 		// verdicts authoritative, this must be revisited:
 		// TestPreToolResponseAllowsOnlyWhereAllowIsNotAPreApproval exists to make that a one-line
 		// decision.
-		preToolReply: cursorPreToolResponse,
-		denyObject: func(string, policycontract.Phase) map[string]interface{} {
-			return map[string]interface{}{"permission": "deny"}
-		},
+		preToolReply:       cursorPreToolResponse,
 		transcriptName:     "cursor",
 		transcriptMessages: extractMessagesFromCursorTranscript,
 	},
@@ -299,25 +288,6 @@ var hookPlatformList = []hookPlatform{
 		// bridge supports seven events and PermissionRequest is not among them, so there is no
 		// approval decision anywhere on this runtime's hook surface.
 		preTool: emitPreToolObserved,
-		// DeepSeek Harness shares Claude Code's PreToolUse deny shape because its bridge exists to
-		// run Claude Code hooks: the decoder reads `hookSpecificOutput.permissionDecision` as
-		// allow/deny/ask and `permissionDecisionReason` as the reason, and maps a deny onto the
-		// harness's own `tools/pre-execute` rejection with that reason handed to the model.
-		//
-		// `hookEventName` must equal the firing event or the whole hookSpecificOutput block is
-		// discarded -- the bridge passes the point name as expectedEventName precisely to stop a
-		// hook answering for an event that is not running. "PreToolUse" is correct in the only
-		// phase that can reach this on dsh: Beacon registers no permission-request hook there,
-		// because the bridge exposes no such event.
-		denyObject: func(reason string, _ policycontract.Phase) map[string]interface{} {
-			return map[string]interface{}{
-				"hookSpecificOutput": map[string]interface{}{
-					"hookEventName":            "PreToolUse",
-					"permissionDecision":       "deny",
-					"permissionDecisionReason": reason,
-				},
-			}
-		},
 	},
 	{
 		name:               "factory",
@@ -344,22 +314,6 @@ var hookPlatformList = []hookPlatform{
 		// gooseBlockingEventResponse carries why, and carries it once because Stop needs the same
 		// answer for the same reason.
 		preToolReply: gooseBlockingEventResponse,
-		// goose reads `decision` and `reason` with one different value: its classifier accepts the
-		// literal strings "allow" and "block", and nothing else. "deny" -- the word every other
-		// decision runtime uses -- is not a decision goose recognizes, so sending it would be read
-		// as a hook that exited 0 without a verdict, which goose classifies as a *failed* hook and,
-		// on a rule that is not configured to block on failure, waves the tool call straight
-		// through. A seam that meant to deny would have allowed.
-		//
-		// The reason rides along because goose puts it in front of both the operator and the
-		// model, prefixed with "Tool call denied by policy hook" and the instruction not to retry.
-		// Exit code 2 with the reason on stderr is goose's documented alternative, not a
-		// requirement alongside this: classify_output reads stdout first and a parsed
-		// `decision: block` denies whatever the exit code. Beacon exits 0 on every hook path, so
-		// the object is the only shape that works without changing that.
-		denyObject: func(reason string, _ policycontract.Phase) map[string]interface{} {
-			return map[string]interface{}{"decision": "block", "reason": reason}
-		},
 	},
 	{
 		name:             "grok",
@@ -369,7 +323,6 @@ var hookPlatformList = []hookPlatform{
 		rawKey:           "grok",
 		tools:            toolclass.Grok,
 		preTool:          emitPreToolObserved,
-		denyObject:       decisionDenyResponse,
 		// Grok Build's Stop payload carries the turn's final reply as `last_assistant_message`
 		// (measured on grok 2.0.15, beside a camelCase `lastAssistantMessage` copy).
 		stopReply: lastAssistantMessage,
@@ -398,9 +351,8 @@ var hookPlatformList = []hookPlatform{
 		},
 		// Junie's `apply_patch` changes several files in one call and is recorded as one edit per
 		// file.
-		edits:      parseJunieEdits,
-		preTool:    emitPreToolObserved,
-		policyDeny: juniePolicyDenial,
+		edits:   parseJunieEdits,
+		preTool: emitPreToolObserved,
 		// Junie documents `last_assistant_message` on Stop under Claude Code's name for it.
 		stopReply:            lastAssistantMessage,
 		stdoutIsAgentContext: true,
@@ -451,7 +403,6 @@ var hookPlatformList = []hookPlatform{
 		// one of them invented -- and PreToolUse on Kimi Code fires *before* the permission check
 		// runs, so at that moment nobody has been asked anything yet.
 		preTool:              emitPreToolObserved,
-		policyDeny:           kimiPolicyDenial,
 		stdoutIsAgentContext: true,
 	},
 	{
@@ -472,21 +423,15 @@ var hookPlatformList = []hookPlatform{
 		// pre-approved by a rule, waved through by autopilot, or about to stop and wait for a
 		// person, so an approval.allowed derived from it would claim a decision was made in the
 		// very cases where one has not been made yet.
-		preTool: emitPreToolObserved,
-		policyDeny: func(reason string, _ policycontract.Phase) *policyDenial {
-			return &policyDenial{exitCode: kiroBlockExitCode, stderr: reason}
-		},
+		preTool:              emitPreToolObserved,
 		stopReply:            kiroAssistantResponse,
 		stdoutIsAgentContext: true,
 	},
 	{
 		name: vibePlatform,
 		// Mistral Vibe's group-qualified tool names (file_system.edit, `<group>.<tool>` for a
-		// connector) are classified by its own taxonomy, so the policy candidate names the action
-		// the recorded event does.
+		// connector) are classified by its own taxonomy.
 		tools: vibeToolTable,
-		// Vibe reads a stdout `{"decision":"deny"}` with the reason, in pre_tool only.
-		policyDeny: vibePolicyDenial,
 	},
 	{
 		name: "muse",
@@ -497,8 +442,7 @@ var hookPlatformList = []hookPlatform{
 		// subscribes to, so deriving an approval.allowed from PreToolUse as well would record two
 		// approvals for one tool call -- one of them inferred and describing nothing an operator
 		// did.
-		preTool:    emitPreToolObserved,
-		denyObject: musePolicyDenyResponse,
+		preTool: emitPreToolObserved,
 		// Muse Code carries the turn's final reply in `last_assistant_message` on Stop.
 		stopReply: lastAssistantMessage,
 	},
@@ -542,18 +486,6 @@ var hookPlatformList = []hookPlatform{
 		// surfaced to hooks -- so an approval.allowed synthesized from it would put an operator
 		// decision in the log that no operator made.
 		preTool: emitPreToolObserved,
-		// OpenHands reads `decision`, and also a `reason` that antigravity and grok have no field
-		// for. OpenHands surfaces the reason in the conversation as the explanation for the block
-		// and hands it to the agent as the tool's failure, so without it the operator and the model
-		// both see a call refused with no account of why.
-		//
-		// Exit code 2 is the documented alternative to this object, not a requirement alongside
-		// it: the executor parses stdout first and a parsed `decision: deny` sets blocked
-		// regardless of the code. Beacon exits 0 on every hook path, so saying it in the object is
-		// the only shape that works without changing that.
-		denyObject: func(reason string, _ policycontract.Phase) map[string]interface{} {
-			return map[string]interface{}{"decision": "deny", "reason": reason}
-		},
 	},
 	piFamilyPlatform(piRuntime),
 	piFamilyPlatform(primeRuntime),
@@ -565,7 +497,6 @@ var hookPlatformList = []hookPlatform{
 		tools:      toolclass.Qwen,
 		toolFailed: inputFailure(qwenToolFailed),
 		preTool:    emitPreToolObserved,
-		denyObject: claudePolicyDenyResponse,
 	},
 	{
 		name:               "vscode",
@@ -628,11 +559,8 @@ func devinPlatform(name string) hookPlatform {
 		toolResult: func(event *asymptoteobserve.Event, toolName string, _, toolResponse, _ map[string]interface{}) {
 			applyDevinExecResult(event, toolName, toolResponse)
 		},
-		editDiff: devinEditDiff,
-		preTool:  emitPreToolObserved,
-		denyObject: func(string, policycontract.Phase) map[string]interface{} {
-			return map[string]interface{}{"decision": "reject"}
-		},
+		editDiff:       devinEditDiff,
+		preTool:        emitPreToolObserved,
 		transcriptName: "devin",
 	}
 }
@@ -684,12 +612,6 @@ func claudeToolResult(event *asymptoteobserve.Event, toolName string, _, toolRes
 // that never wrote it is a guess about what it would mean there.
 func lastAssistantMessage(input map[string]interface{}) string {
 	return getFirstStr(input, "last_assistant_message")
-}
-
-// decisionDenyResponse is the deny of a runtime that reads a top-level `decision` and has no field
-// for a reason (Antigravity, Grok Build).
-func decisionDenyResponse(string, policycontract.Phase) map[string]interface{} {
-	return map[string]interface{}{"decision": "deny"}
 }
 
 // emitCursorPostToolObserved records a Cursor post-tool payload that made no edit. An afterFileEdit

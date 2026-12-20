@@ -79,7 +79,7 @@ BEACON_ENDPOINT_HARNESSES=claude,codex,gemini /opt/beacon/fleet/scripts/repair.s
 
 | Variable | Used by | Default |
 | --- | --- | --- |
-| `BEACON_ENDPOINT_HARNESSES` | `install.sh`, `repair.sh` | `claude,codex` |
+| `BEACON_ENDPOINT_HARNESSES` | `install.sh`, `repair.sh` | `auto` |
 | `BEACON_OTLP_GRPC_PORT`, `BEACON_OTLP_HTTP_PORT` | `install.sh`, `repair.sh` | `4317`, `4318` |
 | `BEACON_SPLUNK_HEC_ENDPOINT`, `BEACON_SPLUNK_HEC_TOKEN` | `install.sh`, `repair.sh` | none |
 | `BEACON_KEEP_LOGS=1`, `BEACON_KEEP_CONFIG=1` | `uninstall.sh` | off |
@@ -144,6 +144,12 @@ Self-updates are off by default. Turn them on with a Fleet script after the pack
     ```
   </Accordion>
 </AccordionGroup>
+
+## Record AI chat apps
+
+To record chats in Claude, ChatGPT and other AI chat apps on these Macs, roll out `beacon-netd` with an MDM kit: a configuration profile and a script, made by `beacon endpoint proxy mdm-kit`. See [Roll out the network proxy with an MDM](/runtimes/network-proxy-mdm#fleet).
+
+Before uninstalling Beacon from one of these Macs, take it out of the script's scope and remove the profile (see [Turn it off](/runtimes/network-proxy-mdm#turn-it-off)), or the script puts the certificate authority's key back.
 
 ## Related
 

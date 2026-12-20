@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -461,4 +462,34 @@ func mustDecodeCrush(t *testing.T, data []byte) map[string]any {
 		t.Fatal(err)
 	}
 	return doc
+}
+
+// A privileged install never follows a crush.json link out of the person's home: every later step
+// would act on the target, which root or SYSTEM could then rewrite.
+func TestCrushRefusesALinkOutOfTheHomeWhenPrivileged(t *testing.T) {
+	testenv.RequirePOSIXFileModes(t)
+	home := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "system.json")
+	if err := os.WriteFile(outside, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".config", "crush")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "crush.json")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	previous := userfile.Anchor
+	userfile.Anchor = func(string) (string, bool, error) { return home, true, nil }
+	t.Cleanup(func() { userfile.Anchor = previous })
+
+	err := editCrushConfig(link, func([]byte) ([]byte, error) { return []byte(`{"hooks":{}}`), nil })
+	if !errors.Is(err, userfile.ErrOutsideHome) {
+		t.Fatalf("edit = %v, want a refusal naming the home", err)
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "{}\n" {
+		t.Fatalf("the file outside the home was changed: %q", data)
+	}
 }

@@ -17,7 +17,7 @@ service write-unit /opt/beacon/bin/beacon-netd $ROOT/netd/netd.json
 service load
 run networksetup -setautoproxyurl Wi-Fi http://127.0.0.1:8899/proxy.pac
 run networksetup -setautoproxyurl Thunderbolt Bridge http://127.0.0.1:8899/proxy.pac
--> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[]}
+-> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[] Managed:false}
 
 == enable again
 run networksetup -listallnetworkservices
@@ -36,7 +36,7 @@ run /opt/beacon/bin/beacon-netd init --config $ROOT/netd/netd.json
 run security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain $ROOT/netd/ca/ca.pem
 service write-unit /opt/beacon/bin/beacon-netd $ROOT/netd/netd.json
 service restart
--> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[]}
+-> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[] Managed:false}
 
 == reconcile (restart)
 service unit-current
@@ -54,7 +54,7 @@ run networksetup -getsecurewebproxy Thunderbolt Bridge
 run networksetup -getsocksfirewallproxy Thunderbolt Bridge
 run networksetup -getproxyautodiscovery Thunderbolt Bridge
 service restart
--> {Skipped:false Unchanged:false Restarted:true NotStarted:false Warning:}
+-> {Skipped:false Unchanged:false Restarted:true NotStarted:false FromKit:false Warning:}
 
 == reconcile (nothing changed)
 service unit-current
@@ -72,7 +72,7 @@ run networksetup -getsecurewebproxy Thunderbolt Bridge
 run networksetup -getsocksfirewallproxy Thunderbolt Bridge
 run networksetup -getproxyautodiscovery Thunderbolt Bridge
 service status
--> {Skipped:false Unchanged:true Restarted:false NotStarted:false Warning:}
+-> {Skipped:false Unchanged:true Restarted:false NotStarted:false FromKit:false Warning:}
 
 == reconcile (job rewritten, not started)
 service unit-current
@@ -90,7 +90,7 @@ run networksetup -getwebproxy Thunderbolt Bridge
 run networksetup -getsecurewebproxy Thunderbolt Bridge
 run networksetup -getsocksfirewallproxy Thunderbolt Bridge
 run networksetup -getproxyautodiscovery Thunderbolt Bridge
--> {Skipped:false Unchanged:false Restarted:false NotStarted:true Warning:}
+-> {Skipped:false Unchanged:false Restarted:false NotStarted:true FromKit:false Warning:}
 
 == reconcile (after one that did not start)
 service unit-current
@@ -108,7 +108,7 @@ run networksetup -getsecurewebproxy Thunderbolt Bridge
 run networksetup -getsocksfirewallproxy Thunderbolt Bridge
 run networksetup -getproxyautodiscovery Thunderbolt Bridge
 service load
--> {Skipped:false Unchanged:false Restarted:true NotStarted:false Warning:}
+-> {Skipped:false Unchanged:false Restarted:true NotStarted:false FromKit:false Warning:}
 
 == reconcile (a service lost the PAC file)
 service unit-current
@@ -126,7 +126,7 @@ run networksetup -getsecurewebproxy Thunderbolt Bridge
 run networksetup -getsocksfirewallproxy Thunderbolt Bridge
 run networksetup -getproxyautodiscovery Thunderbolt Bridge
 service status
--> {Skipped:false Unchanged:true Restarted:false NotStarted:false Warning:these network services no longer use it: Thunderbolt Bridge; run `sudo beacon endpoint proxy enable --system` to restore}
+-> {Skipped:false Unchanged:true Restarted:false NotStarted:false FromKit:false Warning:these network services no longer use it: Thunderbolt Bridge; run `sudo beacon endpoint proxy enable --system` to restore}
 
 == status
 service status
@@ -167,7 +167,7 @@ run security remove-trusted-cert -d $ROOT/netd/ca/ca.pem
 beacon-netd is off, and its state is kept so that running disable again finishes undoing it
 
 == reconcile (after a half-done disable)
--> {Skipped:true Unchanged:false Restarted:false NotStarted:false Warning:}
+-> {Skipped:true Unchanged:false Restarted:false NotStarted:false FromKit:false Warning:}
 
 == disable (again, finishing)
 run networksetup -getautoproxyurl Thunderbolt Bridge
@@ -215,7 +215,7 @@ service load
 run networksetup -setautoproxyurl Wi-Fi http://127.0.0.1:8899/proxy.pac
 run networksetup -setautoproxyurl Thunderbolt Bridge http://127.0.0.1:8899/proxy.pac
 run networksetup -setautoproxyurl VPN http://127.0.0.1:8899/proxy.pac
--> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[VPN: networksetup -setautoproxyurl "VPN": exit status 4: ** Error: The parameters were not valid.]}
+-> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[VPN: networksetup -setautoproxyurl "VPN": exit status 4: ** Error: The parameters were not valid.] Managed:false}
 
 == enable again (other apps, new CA)
 run networksetup -listallnetworkservices
@@ -242,7 +242,7 @@ service restart
 run networksetup -setautoproxyurl VPN http://127.0.0.1:8899/proxy.pac
 run security remove-trusted-cert -d $ROOT/netd/ca.previous/ca.pem
 run security delete-certificate -Z 0123456789ABCDEF0123456789ABCDEF01234567 /Library/Keychains/System.keychain
--> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:FEDCBA9876543210FEDCBA9876543210FEDCBA98 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude granola] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[VPN: networksetup -setautoproxyurl "VPN": exit status 4: ** Error: The parameters were not valid.]}
+-> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:FEDCBA9876543210FEDCBA9876543210FEDCBA98 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude granola] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[VPN: networksetup -setautoproxyurl "VPN": exit status 4: ** Error: The parameters were not valid.] Managed:false}
 
 == disable
 run networksetup -getautoproxyurl Thunderbolt Bridge
@@ -272,4 +272,4 @@ run security delete-certificate -Z FEDCBA9876543210FEDCBA9876543210FEDCBA98 /Lib
 -> beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`
 
 == reconcile on freebsd
--> {Skipped:true Unchanged:false Restarted:false NotStarted:false Warning:}
+-> {Skipped:true Unchanged:false Restarted:false NotStarted:false FromKit:false Warning:}

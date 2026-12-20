@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -22,10 +23,14 @@ type GrokOptions struct {
 }
 
 type GrokStatus struct {
-	Installed  bool   `json:"installed"`
+	Installed bool `json:"installed"`
+	// Managed is true when HooksPath is Grok Build CLI's /etc/grok/managed_config.toml.
+	Managed    bool   `json:"managed,omitempty"`
 	BinaryPath string `json:"binary_path,omitempty"`
 	HooksPath  string `json:"hooks_path,omitempty"`
-	Message    string `json:"message,omitempty"`
+	// LogPath is the log the managed hooks write to.
+	LogPath string `json:"log_path,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 type grokHooksFile struct {
@@ -55,11 +60,30 @@ var grokRuntime = hookRuntime{
 }
 
 func InstallGrok(opts GrokOptions) (GrokStatus, error) {
+	if managed, ok := managedGrokHooksCover(opts); ok {
+		return removeUserGrokHooksUnderManaged(opts, managed)
+	}
 	status, err := installRuntimeHooks(grokRuntime, RuntimeOptions(opts))
 	if err != nil {
 		return GrokStatus{}, err
 	}
 	return grokProjectTrustMessage(grokStatusFromRuntime(status), opts.Level), nil
+}
+
+func removeUserGrokHooksUnderManaged(opts GrokOptions, managed GrokStatus) (GrokStatus, error) {
+	userPath, err := grokHooksPath(opts.Level)
+	if err != nil {
+		return GrokStatus{}, err
+	}
+	removed, err := removeGrokHooks(userPath)
+	if err != nil {
+		return GrokStatus{}, fmt.Errorf("remove Beacon's Grok hooks from %s, which %s already runs: %w", userPath, managed.HooksPath, err)
+	}
+	managed.Message = fmt.Sprintf("Grok Build CLI runs Beacon's hooks from the machine's managed %s, for every account", managed.HooksPath)
+	if removed {
+		managed.Message += fmt.Sprintf("; removed Beacon's copy from %s", userPath)
+	}
+	return managed, nil
 }
 
 func UninstallGrok(opts GrokOptions) (GrokStatus, error) {
@@ -71,11 +95,34 @@ func UninstallGrok(opts GrokOptions) (GrokStatus, error) {
 }
 
 func GrokHookStatus(opts GrokOptions) GrokStatus {
+	if managed, ok := managedGrokHooksCover(opts); ok {
+		return managed
+	}
 	return grokProjectTrustMessage(grokStatusFromRuntime(runtimeHookStatus(grokRuntime, RuntimeOptions(opts))), opts.Level)
 }
 
 func IsGrokInstalled(opts GrokOptions) bool {
+	if opts.Level != LevelProject {
+		if _, ok := activeGrokManagedHooks(); ok {
+			return true
+		}
+	}
 	return isRuntimeInstalled(grokRuntime, RuntimeOptions(opts))
+}
+
+func managedGrokHooksCover(opts GrokOptions) (GrokStatus, bool) {
+	if opts.Level == LevelProject {
+		return GrokStatus{}, false
+	}
+	logPath := opts.LogPath
+	if logPath == "" {
+		logPath = defaultLogPath(opts.UserMode)
+	}
+	managed, ok := activeGrokManagedHooks()
+	if !ok || !sameHookPath(managed.LogPath, logPath) {
+		return GrokStatus{}, false
+	}
+	return managed, true
 }
 
 func grokStatusFromRuntime(status runtimeStatus) GrokStatus {
@@ -123,11 +170,11 @@ func installGrokHooks(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return userfile.WriteFile(path, data, 0644)
 }
 
 func removeGrokHooks(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -137,11 +184,11 @@ func removeGrokHooks(path string) (bool, error) {
 	if !isGrokManagedHookFile(data) {
 		return false, nil
 	}
-	return true, os.Remove(path)
+	return true, userfile.Remove(path)
 }
 
 func isGrokInstalledAt(path string) bool {
-	data, err := os.ReadFile(path)
+	data, err := userfile.ReadFile(path)
 	if err != nil {
 		return false
 	}

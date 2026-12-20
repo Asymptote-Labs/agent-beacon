@@ -208,6 +208,41 @@ func sddlFlags(flags uint8) string {
 
 // trustedPrincipal reports whether a SID may hold write, delete or ownership rights anywhere in
 // Beacon's machine-wide directories.
+// replaceRights are the rights on a directory that let their holder remove or rename it or what is
+// in it, or give themselves any right on it: DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER,
+// and the generic and maximum rights that can include them.
+const replaceRights = accessDelete | fileDeleteChild | writeDAC | writeOwner | genericAll | genericWrite | maximumAllowed
+
+// ReplaceableBy lists the accounts other than SYSTEM, Administrators and TrustedInstaller that the
+// object's own DACL lets remove or rename it or its contents, or change its DACL or owner: anyone
+// who could swap a secured folder inside it for one of their own. Entries that apply only to
+// children (inherit-only), deny entries and the creator stand-ins do not count; a null DACL lets
+// everyone. The owner is a separate question (OwnedByAdministrators).
+func ReplaceableBy(obj Object) []string {
+	if obj.NullDACL {
+		return []string{sidEveryone}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, ace := range obj.DACL {
+		if ace.Type == aceTypeDenied || ace.Flags&aceInheritOnly != 0 || trustedPrincipal(ace.SID) {
+			continue
+		}
+		if ace.SID == sidCreatorOwner || ace.SID == sidCreatorGroup {
+			continue
+		}
+		if ace.Mask&replaceRights != 0 && !seen[ace.SID] {
+			seen[ace.SID] = true
+			out = append(out, ace.SID)
+		}
+	}
+	return out
+}
+
+// OwnedByAdministrators reports whether SYSTEM, Administrators or TrustedInstaller owns the object.
+// An owner can always rewrite an object's DACL, so anything another account owns is that account's.
+func (o Object) OwnedByAdministrators() bool { return trustedPrincipal(o.Owner) }
+
 func trustedPrincipal(sid string) bool {
 	switch sid {
 	case sidSystem, sidAdministrators, sidTrustedInstaller:
@@ -370,3 +405,62 @@ func IsLogFamily(name, base string) bool {
 // SystemRoot is the directory Beacon owns outright on Windows: the parent of the endpoint base
 // directory, %ProgramData%\Beacon.
 func SystemRoot(baseDir string) string { return filepath.Dir(baseDir) }
+
+// exposeRights are the rights on a file that let their holder read what it holds, change it, or
+// give themselves either: what no account but its owner and the administrators may hold on a file
+// of secrets an administrator wrote by hand.
+const exposeRights = fileReadData | fileWriteData | fileAppendData | accessDelete | writeDAC | writeOwner |
+	genericRead | genericWrite | genericAll | maximumAllowed
+
+// ExposedTo lists the accounts other than SYSTEM, Administrators, TrustedInstaller and those in
+// also that the object's own DACL lets read, change or re-permission it. Deny entries and entries
+// that apply only to children do not count; an entry of a type this package does not model counts
+// as "unrecognized", and a null DACL exposes the object to everyone. The owner is a separate
+// question (OwnedByAdministrators).
+func ExposedTo(obj Object, also ...string) []string {
+	return accountsWithRights(obj, exposeRights, also...)
+}
+
+// WritableBy lists the accounts other than SYSTEM, Administrators, TrustedInstaller and those in
+// also that the object's own DACL lets change, delete or re-permission it (fileForbidden). Used
+// for administrator-supplied config files such as a custom Vector config that may be world-readable
+// (0644) but must never be modifiable by another account.
+func WritableBy(obj Object, also ...string) []string {
+	return accountsWithRights(obj, fileForbidden, also...)
+}
+
+func accountsWithRights(obj Object, mask uint32, also ...string) []string {
+	if obj.NullDACL {
+		return []string{sidEveryone}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, ace := range obj.DACL {
+		if ace.Type == aceTypeDenied || ace.Flags&aceInheritOnly != 0 || trustedPrincipal(ace.SID) {
+			continue
+		}
+		if ace.SID == sidCreatorOwner || ace.SID == sidCreatorGroup || containsSID(also, ace.SID) {
+			continue
+		}
+		sid := ace.SID
+		if ace.Type != aceTypeAllowed || sid == "" {
+			sid = "unrecognized"
+		} else if ace.Mask&mask == 0 {
+			continue
+		}
+		if !seen[sid] {
+			seen[sid] = true
+			out = append(out, sid)
+		}
+	}
+	return out
+}
+
+func containsSID(list []string, sid string) bool {
+	for _, s := range list {
+		if s == sid {
+			return true
+		}
+	}
+	return false
+}
