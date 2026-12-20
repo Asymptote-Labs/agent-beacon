@@ -534,6 +534,30 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	return path, userfile.WriteFile(path, []byte(updated), 0600)
 }
 
+// NativeConfigPaths lists the files ConfigureClaude, ConfigureCodex, ConfigureGemini,
+// ConfigureVSCode and ConfigureCopilotCLI (its settings.json, not the shell profiles) write, resolved from this process's home and environment alone: nothing is
+// read or run, so a privileged process may ask it inside another account's home (withUserHome).
+func NativeConfigPaths() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	claudeDir, _ := claudesession.InstallConfigDir(home)
+	paths = append(paths, filepath.Join(claudeDir, "settings.json"))
+	if codexDir, _, err := codexsession.InstallHomeDir(home); err == nil {
+		paths = append(paths, filepath.Join(codexDir, "config.toml"))
+	}
+	paths = append(paths, GeminiSettingsPath(home))
+	if vscode, err := VSCodeUserSettingsPath(); err == nil {
+		paths = append(paths, vscode)
+	}
+	if copilot, err := copilotSettingsPath(); err == nil {
+		paths = append(paths, copilot)
+	}
+	return paths
+}
+
 // WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex,
 // ConfigureGemini, ConfigureVSCode or ConfigureCopilotCLI writes for target ("claude", "codex",
 // "gemini", "vscode" or "copilot"), which is not always the file discovery reports: a Claude Code

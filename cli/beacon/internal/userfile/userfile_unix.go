@@ -16,6 +16,9 @@ import (
 // nothing for a regular file.
 const extraOpenFlags = syscall.O_NONBLOCK
 
+// noFollowFlag makes an open of a link fail rather than open what it names.
+const noFollowFlag = syscall.O_NOFOLLOW
+
 // anchorFor walks path from the root down. Everything root owns is trusted, links included, since
 // only root can change it. The first component another account owns is where that account's
 // control starts: a directory becomes the anchor, and a link is refused, because its owner can
@@ -131,3 +134,18 @@ func checkOwner(info, anchor os.FileInfo) error {
 }
 
 func privileged() bool { return os.Geteuid() == 0 }
+
+// handOverOwner is the account and group what root creates under anchor is given: the anchor's
+// owner, when that is an account other than root. A directory root owns that others may write
+// (/tmp) is no one's to be handed anything, and a process that is not root could not change an
+// owner anyway.
+func handOverOwner(anchor os.FileInfo) (int, int, bool) {
+	if os.Geteuid() != 0 {
+		return 0, 0, false
+	}
+	st, ok := anchor.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid == 0 {
+		return 0, 0, false
+	}
+	return int(st.Uid), int(st.Gid), true
+}

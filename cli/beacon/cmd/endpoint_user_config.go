@@ -292,6 +292,14 @@ func (o nativeConfigOptions) effectiveHTTPPort() int {
 type nativeConfigResult struct {
 	Targets []string `json:"native_config_targets"`
 	Paths   []string `json:"native_config_paths"`
+	// CopilotProfiles are the shell profiles among Paths that the Copilot CLI's settings were
+	// written to: an install records them apart, because uninstall removes Beacon's block from a
+	// profile rather than restoring a backup of it.
+	CopilotProfiles []string `json:"copilot_profiles,omitempty"`
+	// Skipped is each requested target left unconfigured without an error, with why, such as a
+	// Copilot CLI whose person's shell has no profile Beacon writes. A caller that asked for the
+	// target says so, rather than reporting it set up.
+	Skipped map[string]string `json:"skipped,omitempty"`
 }
 
 var (
@@ -372,7 +380,11 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 			// Evaluate shell/profile support in the target user's own environment so a
 			// root-run repair skips fish/tcsh/nu or read-only profiles per user instead
 			// of checking root's SHELL/HOME or failing the repair.
-			if harness.CopilotOTelAutoSkipReason() != "" {
+			if reason := harness.CopilotOTelAutoSkipReason(); reason != "" {
+				if result.Skipped == nil {
+					result.Skipped = map[string]string{}
+				}
+				result.Skipped[target] = reason
 				continue
 			}
 			res, err := harness.ConfigureCopilotCLI(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: true})
@@ -388,6 +400,7 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 				result.Paths = append(result.Paths, res.SettingsPath)
 			}
 			result.Paths = append(result.Paths, res.ProfilePaths...)
+			result.CopilotProfiles = append(result.CopilotProfiles, res.ProfilePaths...)
 			result.Targets = append(result.Targets, target)
 			continue
 		case "vscode":
@@ -446,6 +459,7 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 }
 
 func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
+	handBackBeforeDropping(info)
 	bin, err := cliaccess.PerPersonProgram()
 	if err != nil {
 		return nativeConfigResult{}, err
