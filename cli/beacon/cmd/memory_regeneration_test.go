@@ -56,6 +56,9 @@ func TestMemoryRegenerationPreservesReviewedCandidates(t *testing.T) {
 						t.Fatalf("read reviewed memory: found=%v err=%v", ok, err)
 					}
 				}
+				if evaluated {
+					memoryOpts.rescore = true
+				}
 				repeated := generateCommandCandidate(t, evaluated)
 				after := commandStoredCandidate(t, store, first.ID)
 				if repeated.ID != first.ID || after.State != state {
@@ -117,8 +120,21 @@ func TestMemoryRegenerationDryRunLeavesReviewUntouched(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if !result.DryRun || len(result.Previews) != 1 || result.EstimatedCalls != 1 || len(result.Candidates) != 0 || len(result.Evaluations) != 0 || calls.Load() != 1 {
-		t.Fatalf("dry-run changed public preview/provider behavior: %#v, fake calls=%d", result, calls.Load())
+	if !result.DryRun || result.SkippedCount != 1 || len(result.Skipped) != 1 || len(result.Previews) != 0 || result.EstimatedCalls != 0 || result.EstimatedCostUSD != 0 || len(result.Candidates) != 0 || len(result.Evaluations) != 0 || calls.Load() != 1 {
+		t.Fatalf("dry-run on completed evaluation: %#v, fake calls=%d", result, calls.Load())
+	}
+
+	memoryOpts.rescore = true
+	out.Reset()
+	if err := runMemoryEvaluationsRun(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	var rescoreResult evaluationRunResult
+	if err := json.Unmarshal(out.Bytes(), &rescoreResult); err != nil {
+		t.Fatal(err)
+	}
+	if !rescoreResult.DryRun || rescoreResult.SkippedCount != 0 || len(rescoreResult.Skipped) != 0 || len(rescoreResult.Previews) != 1 || rescoreResult.EstimatedCalls != 1 || len(rescoreResult.Candidates) != 0 || len(rescoreResult.Evaluations) != 0 || calls.Load() != 1 {
+		t.Fatalf("dry-run --rescore changed public preview/provider behavior: %#v, fake calls=%d", rescoreResult, calls.Load())
 	}
 	if after := commandStoredCandidate(t, store, first.ID); !reflect.DeepEqual(after, before) {
 		t.Fatal("dry-run changed the reviewed candidate")
@@ -143,6 +159,7 @@ func TestMemoryRegenerationTextShowsStoredState(t *testing.T) {
 			cmd.SetOut(&out)
 			var err error
 			if evaluated {
+				memoryOpts.rescore = true
 				err = runMemoryEvaluationsRun(cmd, nil)
 			} else {
 				err = runMemoryCandidatesCreate(cmd, nil)
@@ -225,8 +242,69 @@ func TestMemoryGenerationWriteFailureDoesNotPrintCandidate(t *testing.T) {
 	}
 }
 
+func TestMemoryEvaluationsRunRollsBackOnCandidateWriteFailure(t *testing.T) {
+	_, project, calls := configureMemoryRegeneration(t, true)
+	store := memoryStore()
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed schema with a failed record so the trigger can be attached before the run.
+	if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+		Status:     asymptoteobserve.LearningEvaluationStatusFailed,
+		Project:    resolved,
+		RubricHash: learning.RubricHash(),
+		Evaluator:  "jev:test",
+		Trace:      asymptoteobserve.LearningTraceRefV1{ID: "session:cursor:s1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", sqliteuri.File(store.Path(), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_eval_candidate BEFORE INSERT ON candidates BEGIN SELECT RAISE(ABORT, 'candidate insert fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runMemoryEvaluationsRun(cmd, nil); err == nil || !strings.Contains(err.Error(), "candidate insert fault") {
+		t.Fatalf("run with candidate fault returned err=%v, want candidate insert fault", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("evaluator calls = %d, want 1", calls.Load())
+	}
+	storedEval, ok, err := store.GetEvaluationByTrace(resolved.ID, "session:cursor:s1", learning.RubricHash())
+	if err != nil || !ok || storedEval.Status != asymptoteobserve.LearningEvaluationStatusFailed {
+		t.Fatalf("evaluation after candidate fault = (%#v, ok=%v, err=%v), want failed", storedEval, ok, err)
+	}
+
+	// Clearing the fault lets an ordinary retry (without --rescore) succeed and persist both records.
+	if _, err := db.Exec(`DROP TRIGGER fail_eval_candidate`); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runMemoryEvaluationsRun(cmd, nil); err != nil {
+		t.Fatalf("retry without --rescore after candidate fault: %v", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("evaluator calls after retry = %d, want 2", calls.Load())
+	}
+	var result evaluationRunResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatalf("decode retry result: %v\n%s", err, out.String())
+	}
+	if result.SkippedCount != 0 || len(result.Evaluations) != 1 || len(result.Candidates) != 1 {
+		t.Fatalf("retry result = %#v, want 1 evaluation, 1 candidate, 0 skipped", result)
+	}
+}
+
 func configureMemoryRegeneration(t *testing.T, evaluated bool) (string, string, *atomic.Int32) {
 	t.Helper()
+	t.Setenv("BEACON_EVALUATOR", "")
 	logPath, project := writeMemoryCommandFixture(t)
 	resetMemoryOpts(t)
 	memoryOpts.logPath, memoryOpts.projectPath = logPath, project

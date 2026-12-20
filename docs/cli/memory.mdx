@@ -78,6 +78,8 @@ Useful flags:
   same settings for SubQ.
 - `--cost-per-trace <usd>` changes the dry-run cost estimate, for either evaluator.
   The earlier name `--jev-cost-per-trace` still works but is deprecated.
+- `--rescore` re-evaluates traces that already have a `completed` evaluation for the
+  same project and rubric.
 - `--timeout <duration>` sets the evaluator request timeout.
 - `--json` prints machine-readable output.
 
@@ -138,9 +140,17 @@ fresh sample would otherwise sort above the real sessions and consume the run's
 evaluator calls. `--limit` counts traces before the skip, so a run can select fewer
 sessions than the limit.
 
+A trace is skipped when a `completed` evaluation for the same project and rubric
+hash covers the same event IDs in the same order. If the session has new events,
+the next run evaluates it again.
+Skipped traces are reported in text and `--json` (`skipped` and `skipped_count`), and
+`--dry-run` shows which traces would be skipped while estimating calls and cost only
+for the rest. Failed evaluations are not skipped, so re-running retries them. Pass
+`--rescore` to re-evaluate completed traces.
+
 Because each trace is scoped to its own repository, the `--json` result names a
 top-level `project` only when `--project` pinned every trace to one. Otherwise that
-field is absent, and each entry in `previews` and `evaluations` carries its own
+field is absent, and each entry in `previews`, `skipped`, and `evaluations` carries its own
 `project`.
 
 List and inspect stored evaluations:
