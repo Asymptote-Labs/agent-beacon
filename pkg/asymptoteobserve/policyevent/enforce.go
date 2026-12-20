@@ -49,12 +49,9 @@ type Subject struct {
 	DeviceID string `json:"device_id,omitempty"`
 }
 
-// LocalBlock is a prompt, tool call or session Beacon already blocked or flagged on the machine
-// (enforce.py LocalBlock). RuleID names the policy rule that decided it, for a rule evaluated on
-// the device (an agent control).
+// LocalBlock is a prompt Beacon already blocked on the machine (enforce.py LocalBlock).
 type LocalBlock struct {
 	PolicyID      string `json:"policy_id,omitempty"`
-	RuleID        string `json:"rule_id,omitempty"`
 	PolicyName    string `json:"policy_name,omitempty"`
 	Detector      string `json:"detector,omitempty"`
 	Label         string `json:"label,omitempty"`

@@ -19,8 +19,8 @@ import (
 //     of the Claude Code hooks enforce nothing (an event relabeled from another runtime's hooks,
 //     harness.compat_source, is not).
 //
-// A session is decided on the device against the organization's session rules (agent controls)
-// and reaches the edge only as a local_block; it is still what a live policy acts on.
+// A session reaches the edge when the hook's agent controls table finds its model or harness may
+// break one (controlset); the edge decides it, so it is what a live policy acts on.
 //
 // Only hook-collected events count (harness.collection_method "hook"); a gateway, OTLP or
 // session-sync record never reached /decide.
