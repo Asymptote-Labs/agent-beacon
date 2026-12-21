@@ -238,8 +238,8 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	// that keep Beacon's own pipelines independent of that backend and give it only:
 	//   - the runtimes it is meant to carry (beacon_forward_filter), never the browser extension's
 	//     chats or another runtime's OTLP;
-	//   - with content: metadata, only what each of those runtimes exports with its own content
-	//     switches off (beacon_forward_filter);
+	//   - with content: metadata, none of their text but known names, ids and categories
+	//     (beacon_forward_filter);
 	//   - Claude Code API body events under the same policy as everywhere else (claude_api_body);
 	//   - secrets redacted, as for the HEC exporters (beacon_privacy).
 	forwardPipelines, forwardFilterYAML := "", ""

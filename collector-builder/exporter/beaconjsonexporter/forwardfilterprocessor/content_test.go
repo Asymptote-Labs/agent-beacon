@@ -2,9 +2,12 @@ package forwardfilterprocessor
 
 import (
 	"context"
+	"encoding/base64"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/collector/consumer/consumertest"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -52,54 +55,161 @@ func forwardLogs(t *testing.T, cfg *Config, resource map[string]any, records ...
 	out := map[string]map[string]any{}
 	sent := sink.AllLogs()[0].ResourceLogs().At(0).ScopeLogs().At(0).LogRecords()
 	for i := range sent.Len() {
-		out[logName(sent.At(i))] = sent.At(i).Attributes().AsRaw()
+		name, _ := sent.At(i).Attributes().Get("event.name")
+		out[name.Str()] = sent.At(i).Attributes().AsRaw()
 	}
 	return out
 }
 
-// Claude Code's records reach the forward as Claude Code exports them with its prompt, response,
-// tool detail, tool content and API body switches off: prompts and replies read <REDACTED>, tool
-// parameters, input and error messages are gone, API bodies are not sent, and everything that
-// says what ran -- tool names, durations, decisions, tokens, a survey's answer -- is kept.
-func TestMetadataForwardSendsClaudeCodeLogsAsItsSwitchesOffWould(t *testing.T) {
+// Claude Code's logs reach a metadata forward with everything that says what ran -- tool names,
+// durations, decisions, tokens, error categories -- and every text that could hold content replaced,
+// the attribute it stood in still there: prompts, replies, tool arguments, API bodies, error
+// messages, and what the user typed into a survey.
+func TestMetadataForwardRedactsClaudeCodeLogs(t *testing.T) {
 	const secret = "deploy with the prod key"
 	got := forwardLogs(t, metadataConfig("claude_code"), map[string]any{"service.name": "claude-code"},
-		logRecord{"claude_code.user_prompt", map[string]any{"event.name": "user_prompt", "prompt": secret, "prompt_text": secret, "prompt_length": 24, "session.id": "s"}},
+		logRecord{"claude_code.user_prompt", map[string]any{"event.name": "user_prompt", "prompt": secret, "prompt_text": secret, "prompt_length": "24", "session.id": "6f1e2b4c-0d3a-4e5f", "prompt.id": "p-1"}},
 		logRecord{"claude_code.assistant_response", map[string]any{"event.name": "assistant_response", "response": secret, "response_length": 24}},
-		logRecord{"claude_code.tool_result", map[string]any{"event.name": "tool_result", "tool_name": "Bash", "success": "false", "duration_ms": 12,
+		logRecord{"claude_code.tool_result", map[string]any{"event.name": "tool_result", "tool_name": "mcp__github__get_issue", "success": "false", "duration_ms": "12",
 			"tool_parameters": `{"full_command":"` + secret + `"}`, "tool_input": `{"command":"` + secret + `"}`, "error": secret, "error_type": "ShellError"}},
-		logRecord{"claude_code.tool_decision", map[string]any{"event.name": "tool_decision", "tool_name": "Bash", "decision": "accept", "tool_parameters": secret}},
-		logRecord{"claude_code.api_request_body", map[string]any{"event.name": "api_request_body", "body": secret}},
-		logRecord{"claude_code.api_response_body", map[string]any{"event.name": "api_response_body", "body": secret}},
-		logRecord{"claude_code.api_request", map[string]any{"event.name": "api_request", "model": "claude-sonnet-5", "input_tokens": 10}},
-		logRecord{"claude_code.feedback_survey", map[string]any{"event.name": "feedback_survey", "response": "positive"}},
+		logRecord{"claude_code.tool_decision", map[string]any{"event.name": "tool_decision", "tool_name": "Bash", "decision": "accept", "source": "user_temporary", "tool_parameters": secret}},
+		logRecord{"claude_code.api_request_body", map[string]any{"event.name": "api_request_body", "body": secret, "body_length": 24}},
+		logRecord{"claude_code.api_request", map[string]any{"event.name": "api_request", "model": "claude-sonnet-5", "input_tokens": 10, "cost_usd": 0.02}},
+		logRecord{"claude_code.mcp_server_connection", map[string]any{"event.name": "mcp_server_connection", "status": "failed", "server_name": "github", "error": secret}},
 	)
 	want := map[string]map[string]any{
-		"user_prompt":        {"event.name": "user_prompt", "prompt": "<REDACTED>", "prompt_text": "<REDACTED>", "prompt_length": int64(24), "session.id": "s"},
+		"user_prompt":        {"event.name": "user_prompt", "prompt": "<REDACTED>", "prompt_text": "<REDACTED>", "prompt_length": "24", "session.id": "6f1e2b4c-0d3a-4e5f", "prompt.id": "p-1"},
 		"assistant_response": {"event.name": "assistant_response", "response": "<REDACTED>", "response_length": int64(24)},
-		"tool_result":        {"event.name": "tool_result", "tool_name": "Bash", "success": "false", "duration_ms": int64(12), "error_type": "ShellError"},
-		"tool_decision":      {"event.name": "tool_decision", "tool_name": "Bash", "decision": "accept"},
-		"api_request":        {"event.name": "api_request", "model": "claude-sonnet-5", "input_tokens": int64(10)},
-		"feedback_survey":    {"event.name": "feedback_survey", "response": "positive"},
+		"tool_result": {"event.name": "tool_result", "tool_name": "mcp__github__get_issue", "success": "false", "duration_ms": "12",
+			"tool_parameters": "<REDACTED>", "tool_input": "<REDACTED>", "error": "<REDACTED>", "error_type": "ShellError"},
+		"tool_decision":         {"event.name": "tool_decision", "tool_name": "Bash", "decision": "accept", "source": "user_temporary", "tool_parameters": "<REDACTED>"},
+		"api_request_body":      {"event.name": "api_request_body", "body": "<REDACTED>", "body_length": int64(24)},
+		"api_request":           {"event.name": "api_request", "model": "claude-sonnet-5", "input_tokens": int64(10), "cost_usd": 0.02},
+		"mcp_server_connection": {"event.name": "mcp_server_connection", "status": "failed", "server_name": "github", "error": "<REDACTED>"},
 	}
 	assertRecords(t, got, want)
 }
 
-// Codex's records reach the forward as Codex exports them with log_user_prompt off: the prompt reads
-// [REDACTED], and a tool call's arguments and output are gone, as Codex leaves them out of its spans.
-func TestMetadataForwardSendsCodexLogsAsItsSwitchOffWould(t *testing.T) {
+// Codex's logs keep their usage, which Codex writes as text, and lose the prompt, a tool call's
+// arguments and output, and the reply and review rationale it logs only when asked to.
+func TestMetadataForwardRedactsCodexLogs(t *testing.T) {
 	const secret = "cat ~/.aws/credentials"
 	got := forwardLogs(t, metadataConfig("codex_cli", "codex_desktop"), map[string]any{"service.name": "codex-app-server"},
-		logRecord{"", map[string]any{"event.name": "codex.user_prompt", "prompt": secret, "prompt_length": "22", "conversation.id": "c"}},
-		logRecord{"", map[string]any{"event.name": "codex.tool_result", "tool_name": "shell", "call_id": "call_1", "arguments": secret, "output": secret, "success": "true"}},
-		logRecord{"", map[string]any{"event.name": "codex.tool_decision", "tool_name": "shell", "call_id": "call_1", "decision": "approved"}},
+		logRecord{"", map[string]any{"event.name": "codex.user_prompt", "event.timestamp": "2026-12-21T17:35:28.274Z", "prompt": secret, "prompt_length": "22", "conversation.id": "01a299ac-28ec-7472"}},
+		logRecord{"", map[string]any{"event.name": "codex.tool_result", "tool_name": "shell", "call_id": "call_1", "arguments": secret, "output": secret, "success": "true", "duration_ms": "52"}},
+		logRecord{"", map[string]any{"event.name": "codex.sse_event", "event.kind": "response.completed", "input_token_count": "1200", "model": "gpt-5.5"}},
+		logRecord{"", map[string]any{"event.name": "codex.agent_response", "agent.type": "main", "response": secret, "response_length": 22}},
+		logRecord{"", map[string]any{"event.name": "codex.guardian_assessment", "risk_level": "high", "outcome": "deny", "rationale": secret}},
 	)
 	want := map[string]map[string]any{
-		"codex.user_prompt":   {"event.name": "codex.user_prompt", "prompt": "[REDACTED]", "prompt_length": "22", "conversation.id": "c"},
-		"codex.tool_result":   {"event.name": "codex.tool_result", "tool_name": "shell", "call_id": "call_1", "success": "true"},
-		"codex.tool_decision": {"event.name": "codex.tool_decision", "tool_name": "shell", "call_id": "call_1", "decision": "approved"},
+		"codex.user_prompt":         {"event.name": "codex.user_prompt", "event.timestamp": "2026-12-21T17:35:28.274Z", "prompt": "<REDACTED>", "prompt_length": "22", "conversation.id": "01a299ac-28ec-7472"},
+		"codex.tool_result":         {"event.name": "codex.tool_result", "tool_name": "shell", "call_id": "call_1", "arguments": "<REDACTED>", "output": "<REDACTED>", "success": "true", "duration_ms": "52"},
+		"codex.sse_event":           {"event.name": "codex.sse_event", "event.kind": "response.completed", "input_token_count": "1200", "model": "gpt-5.5"},
+		"codex.agent_response":      {"event.name": "codex.agent_response", "agent.type": "main", "response": "<REDACTED>", "response_length": int64(22)},
+		"codex.guardian_assessment": {"event.name": "codex.guardian_assessment", "risk_level": "high", "outcome": "deny", "rationale": "<REDACTED>"},
 	}
 	assertRecords(t, got, want)
+}
+
+// contentValues are the shapes content takes in an attribute: a sentence, one word, a number, a
+// command, a path, JSON, and the lists, maps and bytes that hold them.
+func contentValues(word string) map[string]any {
+	return map[string]any{
+		"sentence": word + " to prod", "word": word, "path": "/repo/" + word, "json": `{"q":"` + word + `"}`,
+		"list": []any{"ok", word + " now"}, "map": map[string]any{"model": word}, "bytes": []byte(word), "lines": "ok\n" + word,
+	}
+}
+
+// Nothing a person, a model or a tool wrote leaves a metadata forward, whatever record or attribute
+// it is in, whether or not Beacon has heard of either: a new event of a new Codex, an attribute a
+// new Claude Code adds to an event it already had, or an unrelated app whose service.name resolves
+// to a listed runtime. Under a key that names an id or a measurement, content does not look the part.
+func TestMetadataForwardSendsNoContentFromAnyTextPosition(t *testing.T) {
+	const word = "launchcode"
+	cfg := metadataConfig("claude_code", "codex_cli")
+	for _, service := range []string{"claude-code", "codex_exec", "claude-helper"} {
+		for _, event := range []string{"user_prompt", "codex.tool_result", "codex.an_event_from_next_year", ""} {
+			for _, key := range []string{"prompt", "gen_ai.prompt", "error", "error.message", "an_attribute_from_next_year", "duration_ms", "network.policy.reason"} {
+				for shape, value := range contentValues(word) {
+					attrs := pcommon.NewMap()
+					if err := attrs.FromRaw(map[string]any{"event.name": event, key: value}); err != nil {
+						t.Fatal(err)
+					}
+
+					logs := plog.NewLogs()
+					rl := logs.ResourceLogs().AppendEmpty()
+					rl.Resource().Attributes().PutStr("service.name", service)
+					sl := rl.ScopeLogs().AppendEmpty()
+					attrs.CopyTo(sl.Scope().Attributes())
+					record := sl.LogRecords().AppendEmpty()
+					attrs.CopyTo(record.Attributes())
+					if err := record.Body().FromRaw(value); err != nil {
+						t.Fatal(err)
+					}
+					logSink := new(consumertest.LogsSink)
+					logProc, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), cfg, logSink)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := logProc.ConsumeLogs(context.Background(), logs); err != nil {
+						t.Fatal(err)
+					}
+
+					traces := ptrace.NewTraces()
+					rs := traces.ResourceSpans().AppendEmpty()
+					rs.Resource().Attributes().PutStr("service.name", service)
+					ss := rs.ScopeSpans().AppendEmpty()
+					attrs.CopyTo(ss.Scope().Attributes())
+					sp := ss.Spans().AppendEmpty()
+					sp.SetName("claude_code.tool")
+					sp.Status().SetMessage(word)
+					attrs.CopyTo(sp.Attributes())
+					attrs.CopyTo(sp.Events().AppendEmpty().Attributes())
+					attrs.CopyTo(sp.Links().AppendEmpty().Attributes())
+					spanSink := new(consumertest.TracesSink)
+					spanProc, err := NewFactory().CreateTraces(context.Background(), processortest.NewNopSettings(componentType), cfg, spanSink)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := spanProc.ConsumeTraces(context.Background(), traces); err != nil {
+						t.Fatal(err)
+					}
+
+					if len(logSink.AllLogs()) != 1 || len(spanSink.AllTraces()) != 1 {
+						t.Fatalf("%s %s: not forwarded; the test asserts nothing", service, event)
+					}
+					sentLogs, _ := (&plog.JSONMarshaler{}).MarshalLogs(logSink.AllLogs()[0])
+					sentSpans, _ := (&ptrace.JSONMarshaler{}).MarshalTraces(spanSink.AllTraces()[0])
+					for signal, sent := range map[string]string{"logs": string(sentLogs), "spans": string(sentSpans)} {
+						if strings.Contains(sent, word) || strings.Contains(sent, base64.StdEncoding.EncodeToString([]byte(word))) {
+							t.Errorf("%s of %s sent %s in %q of %q:\n%s", signal, service, shape, key, event, sent)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// A body that only names its event says nothing more than event.name does, and is kept; any other
+// text body is redacted, one that merely ends like the event's name included.
+func TestMetadataForwardKeepsABodyThatNamesTheEvent(t *testing.T) {
+	for body, want := range map[string]string{
+		"claude_code.user_prompt":      "claude_code.user_prompt",
+		"user_prompt":                  "user_prompt",
+		"":                             "",
+		"Guardian probe comparison":    "<REDACTED>",
+		"rm -rf /tmp/x.user_prompt":    "<REDACTED>",
+		"please deploy\nx.user_prompt": "<REDACTED>",
+	} {
+		record := plog.NewLogRecord()
+		record.Attributes().PutStr("event.name", "user_prompt")
+		record.Body().SetStr(body)
+		redactLog(record)
+		if got := record.Body().Str(); got != want {
+			t.Errorf("body %q sent as %q, want %q", body, got, want)
+		}
+	}
 }
 
 // A full forward, the default, sends every record whole.
@@ -113,17 +223,15 @@ func TestFullForwardSendsContent(t *testing.T) {
 	}
 }
 
-// A runtime whose content Beacon cannot tell from its metadata sends only its metrics in a metadata
-// forward: its logs and spans could hold anything.
-func TestMetadataForwardSendsOnlyMetricsOfAnUnknownRuntime(t *testing.T) {
+// What is redacted does not depend on whose telemetry it is, so any listed runtime's logs, spans and
+// metrics are forwarded in metadata mode.
+func TestMetadataForwardTakesAnyRuntime(t *testing.T) {
 	cfg := metadataConfig("gemini_cli")
 	resource := map[string]any{"service.name": "gemini-cli"}
-	if got := forwardLogs(t, cfg, resource, logRecord{"gemini_cli.user_prompt", map[string]any{"prompt": "secret"}}); got != nil {
-		t.Fatalf("forwarded Gemini CLI logs in metadata mode: %v", got)
-	}
-	if got := forwardSpans(t, cfg, resource, span{name: "gemini.turn", attrs: map[string]any{"prompt": "secret"}}); got != nil {
-		t.Fatalf("forwarded Gemini CLI spans in metadata mode: %v", got)
-	}
+	assertRecords(t, forwardLogs(t, cfg, resource, logRecord{"User prompt. Length: 6.", map[string]any{"event.name": "gemini_cli.user_prompt", "prompt": "secret", "prompt_length": 6}}),
+		map[string]map[string]any{"gemini_cli.user_prompt": {"event.name": "gemini_cli.user_prompt", "prompt": "<REDACTED>", "prompt_length": int64(6)}})
+	assertRecords(t, forwardSpans(t, cfg, resource, span{name: "llm_call", attrs: map[string]any{"gen_ai.request.model": "gemini-3-pro", "gen_ai.input.messages": "secret"}}),
+		map[string]map[string]any{"llm_call": {"gen_ai.request.model": "gemini-3-pro", "gen_ai.input.messages": "<REDACTED>"}})
 	sink := new(consumertest.MetricsSink)
 	proc, err := NewFactory().CreateMetrics(context.Background(), processortest.NewNopSettings(componentType), cfg, sink)
 	if err != nil {
@@ -193,28 +301,31 @@ func forwardSpans(t *testing.T, cfg *Config, resource map[string]any, spans ...s
 	return out
 }
 
-// Claude Code's spans reach the forward as Claude Code exports them with its switches off: the
-// interaction's prompt reads <REDACTED>, a request's and a tool's content attributes are gone, the
-// tool.output span event is not sent, and the attempt events and counts are kept.
-func TestMetadataForwardSendsClaudeCodeSpansAsItsSwitchesOffWould(t *testing.T) {
+// Claude Code's spans are all forwarded, so a trace stays whole, with their content redacted.
+func TestMetadataForwardRedactsClaudeCodeSpans(t *testing.T) {
 	const secret = "the contents of .env"
 	got := forwardSpans(t, metadataConfig("claude_code"), map[string]any{"service.name": "claude-code"},
 		span{name: "claude_code.interaction", attrs: map[string]any{"user_prompt": secret, "user_prompt_length": 20, "new_context": secret}},
-		span{name: "claude_code.llm_request", attrs: map[string]any{"model": "claude-sonnet-5", "input_tokens": 10, "new_context": secret,
-			"system_reminders": secret, "system_prompt_preview": secret, "user_system_prompt": secret, "response.model_output": secret},
-			events: map[string]map[string]any{"gen_ai.request.attempt": {"attempt": 1}}},
-		span{name: "claude_code.tool", attrs: map[string]any{"tool_name": "Read", "file_path": "/repo/.env", "full_command": secret, "tool_input": secret, "new_context": secret, "skill_name": "release"},
-			events: map[string]map[string]any{"tool.output": {"content": secret, "file_path": "/repo/.env"}}},
+		span{name: "claude_code.llm_request", attrs: map[string]any{"model": "claude-sonnet-5", "input_tokens": 10, "system_prompt_preview": secret, "gen_ai.response.finish_reasons": []any{"tool_use"}},
+			events: map[string]map[string]any{"gen_ai.request.attempt": {"attempt": 1, "client_request_id": "req-1"}}},
+		span{name: "claude_code.tool", attrs: map[string]any{"tool_name": "Read", "file_path": "/repo/.env", "skill_name": "release"},
+			events: map[string]map[string]any{"tool.output": {"content": secret}}},
 		span{name: "claude_code.tool.execution", attrs: map[string]any{"success": false, "error": secret, "error_class": "Error_ENOENT"}},
-		span{name: "claude_code.hook", attrs: map[string]any{"hook_event": "PreToolUse", "hook_definitions": secret}},
+		span{name: "claude_code.hook", attrs: map[string]any{"hook_event": "PreToolUse", "hook_name": "PreToolUse:Write", "hook_definitions": secret}},
 	)
+	finish := got["claude_code.llm_request"]["gen_ai.response.finish_reasons"]
+	delete(got["claude_code.llm_request"], "gen_ai.response.finish_reasons")
+	if list, ok := finish.([]any); !ok || len(list) != 1 || list[0] != "tool_use" {
+		t.Errorf("finish_reasons = %#v, want the list of labels kept", finish)
+	}
 	want := map[string]map[string]any{
-		"claude_code.interaction":                        {"user_prompt": "<REDACTED>", "user_prompt_length": int64(20)},
-		"claude_code.llm_request":                        {"model": "claude-sonnet-5", "input_tokens": int64(10)},
-		"claude_code.llm_request/gen_ai.request.attempt": {"attempt": int64(1)},
-		"claude_code.tool":                               {"tool_name": "Read", "skill_name": "release"},
-		"claude_code.tool.execution":                     {"success": false, "error_class": "Error_ENOENT"},
-		"claude_code.hook":                               {"hook_event": "PreToolUse"},
+		"claude_code.interaction":                        {"user_prompt": "<REDACTED>", "user_prompt_length": int64(20), "new_context": "<REDACTED>"},
+		"claude_code.llm_request":                        {"model": "claude-sonnet-5", "input_tokens": int64(10), "system_prompt_preview": "<REDACTED>"},
+		"claude_code.llm_request/gen_ai.request.attempt": {"attempt": int64(1), "client_request_id": "req-1"},
+		"claude_code.tool":                               {"tool_name": "Read", "file_path": "<REDACTED>", "skill_name": "release"},
+		"claude_code.tool/tool.output":                   {"content": "<REDACTED>"},
+		"claude_code.tool.execution":                     {"success": false, "error": "<REDACTED>", "error_class": "Error_ENOENT"},
+		"claude_code.hook":                               {"hook_event": "PreToolUse", "hook_name": "PreToolUse:Write", "hook_definitions": "<REDACTED>"},
 	}
 	assertRecords(t, got, want)
 }

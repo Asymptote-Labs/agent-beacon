@@ -1,7 +1,7 @@
 // Package forwardcontentextension is a marker (see internal/marker): a collector that lists the
 // beacon_forward_content extension in `beacon-otelcol components` has a beacon_forward_filter
-// processor that takes content, which with "metadata" sends each forwarded runtime's telemetry as
-// that runtime exports it with its content switches off.
+// processor that takes content, which with "metadata" redacts the text of each forwarded runtime's
+// logs and spans but the labels it knows (asymptoteobserve.OTLPLabel).
 //
 // A collector from before the setting refuses a whole config that names it, so the CLI renders it
 // only for a collector that lists this extension. For any other it renders no OTLP forward at all

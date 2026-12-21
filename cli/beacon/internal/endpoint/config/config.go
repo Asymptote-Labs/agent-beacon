@@ -522,11 +522,11 @@ type OTLPForward struct {
 	// the browser extension's chats, stays local.
 	Harnesses []string `json:"harnesses,omitempty"`
 	// Content is what the forward carries of those runtimes' telemetry: "full" (empty, the
-	// default), everything they export; or "metadata", what each exports with its own content
-	// switches off (asymptoteobserve.OTLPContentOf): no prompt or reply text, tool arguments,
-	// commands, file paths or results. It changes only what the forward sends, not what the
-	// runtimes export or what Beacon's own pipelines write to the runtime log. Read it through
-	// MetadataOnly.
+	// default), everything they export; or "metadata", their logs and spans with every text value
+	// redacted but the names, ids and categories Beacon knows to be labels
+	// (asymptoteobserve.OTLPLabel): no prompt or reply text, tool arguments, commands, file paths,
+	// results or error messages. It changes only what the forward sends, not what the runtimes
+	// export or what Beacon's own pipelines write to the runtime log. Read it through MetadataOnly.
 	Content string `json:"content,omitempty"`
 	// Headers are sent with every export, typically an authorization header the backend issued.
 	// Their values are credentials, so they are kept out of config.json (which ordinary accounts
@@ -1005,21 +1005,6 @@ func ValidateDestinations(destinations *Destinations) error {
 			}
 			if _, err := ParseOTLPForwardContent(forward.Content); err != nil {
 				return fmt.Errorf("OTLP forward content: %w", err)
-			}
-			if forward.MetadataOnly() {
-				// The collector can leave out only the content of a runtime whose export it knows
-				// (asymptoteobserve.OTLPContentOf). Anything else it would have to forward with
-				// its content or not at all, so the combination is refused rather than chosen for.
-				var unknown []string
-				for _, name := range forward.Harnesses {
-					if _, ok := asymptoteobserve.OTLPContentOf(name); !ok {
-						unknown = append(unknown, name)
-					}
-				}
-				if len(unknown) > 0 {
-					return fmt.Errorf("--otlp-forward-content %s cannot leave content out of %s: Beacon does not know which parts of its telemetry are content; forward it with full content or leave it out of --otlp-forward-harness",
-						OTLPForwardContentMetadata, strings.Join(unknown, ", "))
-				}
 			}
 			for name, value := range forward.Headers {
 				if strings.TrimSpace(name) == "" || strings.ContainsAny(name, ":\r\n") {

@@ -2,96 +2,101 @@ package asymptoteobserve
 
 import "strings"
 
-// OTLPContent is where one runtime's own OTLP export carries content: the text a person typed, a
-// model wrote, or a tool was given or returned. It is read from the switches the runtime offers
-// for leaving that content out of its export, and says what the runtime itself sends when they are
-// off: an attribute it keeps with a placeholder (Redact, Marker), an attribute it leaves out
-// (Remove), or a record it does not send at all (Drop). Applying it to records the runtime exported
-// with content on gives what it would have exported with content off.
-//
-// The OTLP forward applies it when it sends metadata only (--otlp-forward-content metadata). A
-// runtime OTLPContentOf does not know has no such statement, so the forward cannot send its logs
-// and spans without risking its content, and install refuses the combination.
-type OTLPContent struct {
-	// Prefix is the namespace the runtime puts on its record names ("claude_code."), taken off a
-	// name before Records is read.
-	Prefix string
-	// Marker is what the runtime writes in place of an attribute it redacts.
-	Marker string
-	// Records is what each record holds, by name without Prefix: a log record by its event.name
-	// (or body), a span by its name, a span event by its name. A record not listed holds no
-	// content.
-	Records map[string]OTLPRecordContent
-}
+// OTLPRedacted is what the OTLP forward's metadata mode writes in place of text it does not send,
+// as Claude Code writes it for a prompt with OTEL_LOG_USER_PROMPTS off.
+const OTLPRedacted = "<REDACTED>"
 
-// OTLPRecordContent is the content of one kind of record.
-type OTLPRecordContent struct {
-	// Drop says the record is content as a whole: the runtime does not send it at all.
-	Drop bool
-	// Redact are the attributes the runtime keeps with Marker in place of their value.
-	Redact []string
-	// Remove are the attributes the runtime leaves out.
-	Remove []string
-}
+// maxOTLPLabel is the longest text OTLPLabel takes for a label. Names, ids and categories are
+// short; a longer value under a listed key is something else.
+const maxOTLPLabel = 200
 
-// Record is what the record named name holds, its name compared without Prefix and case.
-func (c OTLPContent) Record(name string) OTLPRecordContent {
-	name = strings.ToLower(strings.TrimSpace(name))
-	return c.Records[strings.TrimPrefix(name, c.Prefix)]
-}
+// otlpLabels are the OTLP attributes whose text says what ran and never what was said: names, ids,
+// categories and versions, the same keys for every runtime and every kind of record. Text under
+// any other key is content as far as the forward knows, so a runtime's new attribute is redacted
+// until it is added here, and never sent by being unknown. Add a key only when every runtime that
+// writes it writes a name or one of a fixed set of values; an error message, a path, a command or
+// a free-form reason does not belong. Ids and measurements need no entry (otlpIDs, otlpMeasures).
+var otlpLabels = otlpKeySet(
+	// The record.
+	"event.name", "event.timestamp", "event.kind", "event_type",
+	// The app and the account.
+	"app.version", "app.entrypoint", "originator", "terminal.type", "client.platform", "auth_mode", "auth_method", "user.email",
+	// The model and how it was asked.
+	"model", "final_model", "slug", "provider_name", "speed", "effort", "reasoning_effort", "model_reasoning_effort", "service_tier",
+	"gen_ai.system", "gen_ai.provider.name", "gen_ai.operation.name", "gen_ai.request.model", "gen_ai.response.model",
+	"gen_ai.response.finish_reasons", "stop_reason", "query_source", "query_source_safe", "llm_request.context",
+	// The tool, server, skill, agent, plugin, workflow or command, by name.
+	"tool_name", "tool_name_safe", "tool_namespace", "tool_source", "tool_origin", "gen_ai.tool.name", "gen_ai.tool.type",
+	"bash_command_class", "bash_argv0", "language",
+	"mcp_server", "mcp_servers", "mcp_server.name", "mcp_server_scope", "mcp_tool.name", "server_name", "server_scope", "transport_type",
+	"skill_name", "skill.name", "skill.source", "skill.kind", "skill.scope", "invocation_trigger",
+	"agent_name", "agent.name", "agent_type", "agent.type", "agent.source", "subagent_type",
+	"plugin.name", "plugin.version", "plugin.scope", "marketplace.name", "workflow.name", "command_name", "command_source",
+	"hook_event", "hook_name", "hook_type", "hook_source",
+	// What was decided and how it ended.
+	"decision", "decision_type", "decision_source", "source", "approval_policy", "sandbox_policy", "permission_mode", "from_mode", "to_mode",
+	"classifier_verdict", "network.policy.decision", "request_status", "startup.phase", "startup.status", "install.trigger", "enabled_via",
+	"trigger", "start_type", "mention_type", "status", "outcome", "risk_level", "delivery.mode",
+	// What went wrong, by category. The message itself ("error", "error.message") is content: it
+	// repeats the command, path or prompt that failed.
+	"error_type", "error.type", "error_class", "error_code", "error_name", "error_category", "exception.type", "category", "refusal_category",
+	"http.request.method",
+	// The repository.
+	"vcs.repository.url.full", "vcs.repository.name", "vcs.owner.name", "vcs.provider.name",
+	"vcs.ref.head.revision", "vcs.ref.head.name", "vcs.ref.head.type",
+)
 
-// OTLPContentOf is the content statement of the runtime harness names (any spelling, any surface of
-// it), and false for a runtime that has none.
-func OTLPContentOf(harness string) (OTLPContent, bool) {
-	switch name := NormalizeHarnessName(harness); {
-	case name == HarnessClaudeCode || name == HarnessClaudeCowork:
-		// Cowork runs Claude Code's agent and exports its records under Claude Code's names.
-		return claudeCodeOTLPContent, true
-	case HarnessFamily(name) == HarnessCodexCLI:
-		return codexOTLPContent, true
+// otlpIDs and otlpMeasures are the last words of the keys that name an id ("session.id", "call_id")
+// and a measurement ("duration_ms", "input_token_count"; "num_hooks" by its first word). They hold for a key no list has, but only
+// when the value looks the part: Codex writes its token counts and durations as text.
+var (
+	otlpIDs      = otlpKeySet("id", "uuid", "hash")
+	otlpMeasures = otlpKeySet("ms", "ns", "seconds", "count", "tokens", "bytes", "chars", "length", "size", "usd", "micros",
+		"sequence", "seq", "attempt", "attempts", "uses", "code", "limit", "window")
+)
+
+func otlpKeySet(keys ...string) map[string]bool {
+	set := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		set[key] = true
 	}
-	return OTLPContent{}, false
+	return set
 }
 
-// claudeCodeOTLPContent is Claude Code's export with OTEL_LOG_USER_PROMPTS,
-// OTEL_LOG_ASSISTANT_RESPONSES, OTEL_LOG_TOOL_DETAILS, OTEL_LOG_TOOL_CONTENT and
-// OTEL_LOG_RAW_API_BODIES off, as its monitoring reference documents each gate
-// (code.claude.com/docs/en/monitoring-usage). Names a gate also hides (skill, agent, workflow and
-// MCP names, which become "custom") are kept: they say what ran, not what was said. Commands, file
-// paths and tool arguments are content, and so is a tool's full error message, which repeats them;
-// error_type and error_class carry the category.
-var claudeCodeOTLPContent = OTLPContent{
-	Prefix: "claude_code.",
-	Marker: "<REDACTED>",
-	Records: map[string]OTLPRecordContent{
-		// Log records.
-		"user_prompt":        {Redact: []string{"prompt", "prompt_text"}},
-		"assistant_response": {Redact: []string{"response"}},
-		"tool_result":        {Remove: []string{"tool_parameters", "tool_input", "error"}},
-		"tool_decision":      {Remove: []string{"tool_parameters", "tool_input"}},
-		"api_request_body":   {Drop: true},
-		"api_response_body":  {Drop: true},
-		"system_prompt":      {Drop: true},
-		// Spans.
-		"interaction":    {Redact: []string{"user_prompt"}, Remove: []string{"new_context"}},
-		"llm_request":    {Remove: []string{"new_context", "system_reminders", "system_prompt_preview", "user_system_prompt", "response.model_output"}},
-		"tool":           {Remove: []string{"file_path", "full_command", "tool_input", "new_context"}},
-		"tool.execution": {Remove: []string{"error"}},
-		"hook":           {Remove: []string{"hook_definitions"}},
-		// Span events: what a tool read, ran or returned.
-		"tool.output": {Drop: true},
-	},
+// OTLPLabel reports whether text, an OTLP attribute's value under key, may be sent by a forward
+// that carries metadata only: it is empty, true or false, a label under a key known to hold one
+// (otlpLabels), an id under a key that names an id, or a number under a key that names a
+// measurement. Anything else may be content. Numbers and booleans OTLP itself types as such are
+// not text and need no answer here.
+func OTLPLabel(key, text string) bool {
+	if text == "" || text == "true" || text == "false" {
+		return true
+	}
+	if len(text) > maxOTLPLabel || strings.ContainsAny(text, "\r\n") {
+		return false
+	}
+	key = strings.ToLower(key)
+	if otlpLabels[key] {
+		return true
+	}
+	last := key[strings.LastIndexAny(key, "._")+1:]
+	return otlpIDs[last] && onlyBytes(text, isIDByte) ||
+		(otlpMeasures[last] || strings.HasPrefix(key, "num_")) && onlyBytes(text, func(c byte) bool { return isDigit(c) || c == '.' || c == '-' })
 }
 
-// codexOTLPContent is Codex's export with log_user_prompt off: codex.user_prompt keeps its prompt
-// attribute as "[REDACTED]". Codex has no switch for a tool call's arguments and output, which
-// codex.tool_result logs whole, and keeps them out of its spans (which carry only their lengths), so
-// they are removed here as its spans leave them out (codex-rs/otel tool_result.rs).
-var codexOTLPContent = OTLPContent{
-	Prefix: "codex.",
-	Marker: "[REDACTED]",
-	Records: map[string]OTLPRecordContent{
-		"user_prompt": {Redact: []string{"prompt"}},
-		"tool_result": {Remove: []string{"arguments", "output"}},
-	},
+func onlyBytes(text string, allowed func(byte) bool) bool {
+	for i := range len(text) {
+		if !allowed(text[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
+
+// isIDByte is a byte an id is written with: no white space, quote or slash, so neither a sentence
+// nor a path is one.
+func isIDByte(c byte) bool {
+	return isDigit(c) || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || strings.IndexByte("-_.:@#=+", c) >= 0
 }

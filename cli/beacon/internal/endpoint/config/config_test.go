@@ -360,9 +360,6 @@ func TestValidateDestinationsRejectsBadOTLPForward(t *testing.T) {
 		"header name colon":  {Endpoint: "otel.example:4317", Headers: map[string]string{"a:b": "c"}},
 		"header value break": {Endpoint: "otel.example:4317", Headers: map[string]string{"a": "b\r\nx: y"}},
 		"unknown content":    {Endpoint: "otel.example:4317", Content: "redacted"},
-		// Beacon cannot tell another runtime's content from its metadata, so a metadata forward of
-		// one would have to send its content or drop its logs and spans; neither is chosen for it.
-		"metadata of a runtime Beacon cannot strip": {Endpoint: "otel.example:4317", Content: OTLPForwardContentMetadata, Harnesses: []string{"claude_code", "gemini_cli"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			forward := forward
@@ -373,10 +370,9 @@ func TestValidateDestinationsRejectsBadOTLPForward(t *testing.T) {
 	}
 }
 
-// A metadata forward of the runtimes whose content Beacon knows is accepted, under any of their
-// names, and the default list is all of them.
-func TestValidateDestinationsAcceptsAMetadataForwardOfKnownRuntimes(t *testing.T) {
-	for _, harnesses := range [][]string{nil, DefaultOTLPForwardHarnesses, {"claude_cowork", "codex_desktop"}} {
+// A metadata forward takes any runtime: what it redacts does not depend on whose telemetry it is.
+func TestValidateDestinationsAcceptsAMetadataForwardOfAnyRuntime(t *testing.T) {
+	for _, harnesses := range [][]string{nil, DefaultOTLPForwardHarnesses, {"claude_cowork", "codex_desktop"}, {"gemini_cli"}} {
 		forward := OTLPForward{Endpoint: "otel.example:4317", Content: OTLPForwardContentMetadata, Harnesses: harnesses}
 		if err := ValidateDestinations(&Destinations{OTLPForward: &forward}); err != nil {
 			t.Fatalf("harnesses %v: %v", harnesses, err)

@@ -1,6 +1,5 @@
 // Package forwardfilterprocessor keeps only the runtimes an OTLP forward is meant to carry, and,
-// when the forward sends metadata only, only what those runtimes export with their content
-// switches off.
+// when the forward sends metadata only, none of the content of their logs and spans.
 //
 // The OTLP forward replaces the export a runtime had to another backend before Beacon pointed it at
 // the local collector. The collector's receiver is shared by every OTLP source Beacon sets up
@@ -8,11 +7,13 @@
 // filter the forward would hand that backend telemetry it never received before. A resource whose
 // harness is not listed, or cannot be named, is dropped from the forward only.
 //
-// With content: metadata, each forwarded runtime's logs and spans go through its content statement
-// (asymptoteobserve.OTLPContentOf): prompts and replies are redacted as the runtime redacts them,
-// tool arguments, commands, file paths and results are removed, and records that are content as a
-// whole (API bodies, a tool's output) are dropped. A runtime with no statement sends only its
-// metrics. Beacon's own pipelines, and so the local runtime log, are unchanged.
+// With content: metadata, every forwarded log record and span is sent with its text replaced by
+// asymptoteobserve.OTLPRedacted, except text known to be a label (asymptoteobserve.OTLPLabel): the
+// names, ids and categories that say what ran. It names what may be sent rather than what may not,
+// so a record or an attribute no Beacon release has seen, from a new version of a runtime or from
+// an app whose service.name resolves to one, is redacted and never sent whole. Attribute names,
+// numbers and booleans are sent, so counts, durations and cost need no list, and what was left out
+// shows. Beacon's own pipelines, and so the local runtime log, are unchanged.
 package forwardfilterprocessor
 
 import (
@@ -80,44 +81,73 @@ func newFilter(cfg component.Config) filter {
 	return f
 }
 
-// harness is the runtime a resource's telemetry is forwarded as, and false when it stays out of the
-// forward. The harness is resolved from the resource attributes the way the beaconjson exporter
+// forwards reports whether a resource's telemetry is forwarded: its harness is listed. The harness is resolved from the resource attributes the way the beaconjson exporter
 // resolves it, so an explicit beacon.harness.name (the browser extension's claude_web/chatgpt_web)
 // wins over service.name; a resource nothing names is dropped rather than taken for the exporter's
 // "otel" fallback.
-func (f filter) harness(resource pcommon.Resource) (string, bool) {
+func (f filter) forwards(resource pcommon.Resource) bool {
 	name, ok := beaconevent.NamedHarness(resource.Attributes().AsRaw())
-	return name, ok && f.allowed[name]
+	return ok && f.allowed[name]
 }
 
-// content is the content statement a forwarded resource's logs and spans go through, and false
-// when they are not forwarded at all: a metadata forward of a runtime that has none.
-func (f filter) content(harness string) (asymptoteobserve.OTLPContent, bool) {
-	if !f.metadata {
-		return asymptoteobserve.OTLPContent{}, true
+// redactValue replaces the text in value, an attribute's under key, unless it is a label. A map, a
+// byte string, and a list holding anything but labels are replaced whole.
+func redactValue(key string, value pcommon.Value) {
+	if !sendable(key, value) {
+		value.SetStr(asymptoteobserve.OTLPRedacted)
 	}
-	return asymptoteobserve.OTLPContentOf(harness)
 }
 
-// strip applies what a record holds to its attributes.
-func strip(attrs pcommon.Map, record asymptoteobserve.OTLPRecordContent, marker string) {
-	for _, key := range record.Redact {
-		if value, ok := attrs.Get(key); ok {
-			value.SetStr(marker)
+func sendable(key string, value pcommon.Value) bool {
+	switch value.Type() {
+	case pcommon.ValueTypeEmpty, pcommon.ValueTypeBool, pcommon.ValueTypeInt, pcommon.ValueTypeDouble:
+		return true
+	case pcommon.ValueTypeStr:
+		return asymptoteobserve.OTLPLabel(key, value.Str())
+	case pcommon.ValueTypeSlice:
+		for i := range value.Slice().Len() {
+			if !sendable(key, value.Slice().At(i)) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func redactAttributes(attrs pcommon.Map) {
+	for key, value := range attrs.All() {
+		redactValue(key, value)
+	}
+}
+
+// redactLog leaves record without content. A body that only names the event, as Claude Code's
+// does ("claude_code.user_prompt" for event.name "user_prompt"), is kept.
+func redactLog(record plog.LogRecord) {
+	redactAttributes(record.Attributes())
+	if name, ok := record.Attributes().Get("event.name"); ok && record.Body().Type() == pcommon.ValueTypeStr {
+		body := record.Body().Str()
+		if asymptoteobserve.OTLPLabel("event.name", body) && !strings.ContainsAny(body, " \t") &&
+			(body == name.Str() || name.Str() != "" && strings.HasSuffix(body, "."+name.Str())) {
+			return
 		}
 	}
-	for _, key := range record.Remove {
-		attrs.Remove(key)
-	}
+	redactValue("", record.Body())
 }
 
-// logName is a log record's name: its event.name, or its body for a runtime that names the event
-// there (Claude Code writes both).
-func logName(record plog.LogRecord) string {
-	if name, ok := record.Attributes().Get("event.name"); ok && name.Str() != "" {
-		return name.Str()
+// redactSpan leaves span, its events and its links without content. A failed span's status message
+// is the error's text.
+func redactSpan(span ptrace.Span) {
+	redactAttributes(span.Attributes())
+	if span.Status().Message() != "" {
+		span.Status().SetMessage(asymptoteobserve.OTLPRedacted)
 	}
-	return record.Body().AsString()
+	for i := range span.Events().Len() {
+		redactAttributes(span.Events().At(i).Attributes())
+	}
+	for i := range span.Links().Len() {
+		redactAttributes(span.Links().At(i).Attributes())
+	}
 }
 
 var mutates = processorhelper.WithCapabilities(consumer.Capabilities{MutatesData: true})
@@ -126,26 +156,18 @@ func createLogs(ctx context.Context, set processor.Settings, cfg component.Confi
 	f := newFilter(cfg)
 	return processorhelper.NewLogs(ctx, set, cfg, next, func(_ context.Context, logs plog.Logs) (plog.Logs, error) {
 		logs.ResourceLogs().RemoveIf(func(r plog.ResourceLogs) bool {
-			harness, ok := f.harness(r.Resource())
-			if !ok {
-				return true
-			}
-			content, ok := f.content(harness)
-			if !ok {
+			if !f.forwards(r.Resource()) {
 				return true
 			}
 			if !f.metadata {
 				return false
 			}
 			for i := range r.ScopeLogs().Len() {
-				r.ScopeLogs().At(i).LogRecords().RemoveIf(func(record plog.LogRecord) bool {
-					held := content.Record(logName(record))
-					if held.Drop {
-						return true
-					}
-					strip(record.Attributes(), held, content.Marker)
-					return false
-				})
+				scope := r.ScopeLogs().At(i)
+				redactAttributes(scope.Scope().Attributes())
+				for j := range scope.LogRecords().Len() {
+					redactLog(scope.LogRecords().At(j))
+				}
 			}
 			return false
 		})
@@ -160,34 +182,18 @@ func createTraces(ctx context.Context, set processor.Settings, cfg component.Con
 	f := newFilter(cfg)
 	return processorhelper.NewTraces(ctx, set, cfg, next, func(_ context.Context, traces ptrace.Traces) (ptrace.Traces, error) {
 		traces.ResourceSpans().RemoveIf(func(r ptrace.ResourceSpans) bool {
-			harness, ok := f.harness(r.Resource())
-			if !ok {
-				return true
-			}
-			content, ok := f.content(harness)
-			if !ok {
+			if !f.forwards(r.Resource()) {
 				return true
 			}
 			if !f.metadata {
 				return false
 			}
 			for i := range r.ScopeSpans().Len() {
-				r.ScopeSpans().At(i).Spans().RemoveIf(func(span ptrace.Span) bool {
-					held := content.Record(span.Name())
-					if held.Drop {
-						return true
-					}
-					strip(span.Attributes(), held, content.Marker)
-					span.Events().RemoveIf(func(event ptrace.SpanEvent) bool {
-						held := content.Record(event.Name())
-						if held.Drop {
-							return true
-						}
-						strip(event.Attributes(), held, content.Marker)
-						return false
-					})
-					return false
-				})
+				scope := r.ScopeSpans().At(i)
+				redactAttributes(scope.Scope().Attributes())
+				for j := range scope.Spans().Len() {
+					redactSpan(scope.Spans().At(j))
+				}
 			}
 			return false
 		})
@@ -204,8 +210,7 @@ func createMetrics(ctx context.Context, set processor.Settings, cfg component.Co
 	f := newFilter(cfg)
 	return processorhelper.NewMetrics(ctx, set, cfg, next, func(_ context.Context, metrics pmetric.Metrics) (pmetric.Metrics, error) {
 		metrics.ResourceMetrics().RemoveIf(func(r pmetric.ResourceMetrics) bool {
-			_, ok := f.harness(r.Resource())
-			return !ok
+			return !f.forwards(r.Resource())
 		})
 		if metrics.ResourceMetrics().Len() == 0 {
 			return metrics, processorhelper.ErrSkipProcessingData

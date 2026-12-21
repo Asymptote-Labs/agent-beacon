@@ -515,18 +515,26 @@ backend gets the same OTLP without it. Use it when the log feeds a security team
 prompts and the forward feeds a backend that should not have them. `--runtime-telemetry-content
 metadata` instead removes content at the runtime, for every destination of its export.
 
-With `metadata`, the forward sends what each runtime would export with its own content switches off:
+With `metadata`, every text value in the forwarded logs and traces reads `<REDACTED>`, unless Beacon
+knows it says what ran rather than what was said:
 
-| Runtime | Left out |
+| Sent as it is | Replaced with `<REDACTED>` |
 | --- | --- |
-| Claude Code and Claude Cowork | Prompt and reply text (`prompt`, `prompt_text`, `response` and the interaction span's `user_prompt` read `<REDACTED>`, as Claude Code writes them with `OTEL_LOG_USER_PROMPTS` off). Tool parameters and input, a tool's full error message, and on spans file paths, commands, tool input, new context, system prompt text, model output and hook definitions are removed. The API body and system prompt events and the `tool.output` span event are not sent |
-| Codex CLI and Desktop | The prompt reads `[REDACTED]`, as Codex writes it with `log_user_prompt = false`. A tool call's `arguments` and `output` are removed from `codex.tool_result`, as Codex already leaves them out of its spans |
+| Numbers and `true`/`false`: token counts, cost, durations, sizes, success | Prompts, replies, reasoning and system prompts |
+| Names: event, model, tool, MCP server, skill, agent, plugin, workflow, hook, command (such as `compact`) | Tool arguments, shell commands, file paths and tool results |
+| IDs, versions, account email and repository identity | Error messages, API bodies and hook definitions |
+| Fixed categories: decision and its source, status, outcome, error type, permission mode | Log bodies that are more than the event's name, span status messages, and any attribute Beacon does not recognize |
 
-Everything that says what ran is kept: event names, tool, skill, agent and MCP names, decisions,
-success, durations, token counts, cost, models and ids. Metrics are forwarded unchanged.
+The attribute itself stays, so the backend shows which values were left out. The rule is the same for
+every runtime and every record, and it lists what may be sent rather than what may not: when a new
+version of Claude Code or Codex adds an attribute, its text is redacted until Beacon recognizes it, so an
+update can hide a harmless label but never send content. If a label you need reads `<REDACTED>`,
+[open an issue](https://github.com/Asymptote-Labs/agent-beacon/issues).
 
-Beacon knows which parts of Claude Code's and Codex's telemetry are content, and no other runtime's,
-so install and repair refuse `metadata` together with any other runtime in `--otlp-forward-harness`.
+Metrics, span names, attribute names and resource attributes (including your own
+`OTEL_RESOURCE_ATTRIBUTES`) are forwarded unchanged, so keep content out of any you set yourself,
+including in an app of your own that exports to the local collector under a similar service name.
+
 Like every `--otlp-forward-*` flag it is part of the forward's definition: pass it with
 `--otlp-forward-endpoint` and the forward's other flags. `beacon endpoint status --json` shows it as
 `destinations.otlp_forward.content`. It needs the collector from the same release: install and
