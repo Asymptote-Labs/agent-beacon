@@ -645,6 +645,9 @@ func (f piFamily) setTool(event *asymptoteobserve.Event, call piToolCall, input 
 	if tool != (asymptoteobserve.ToolInfo{}) {
 		event.Tool = &tool
 	}
+	if skill := asymptoteobserve.SkillName(name, args); skill != "" {
+		event.Skill = &asymptoteobserve.SkillInfo{Name: skill}
+	}
 	if server, tool, ok := asymptoteobserve.PiMCPServerTool(call.name, call.details); ok {
 		applyMCPAttribution(event, server, tool)
 	}

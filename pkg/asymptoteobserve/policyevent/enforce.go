@@ -33,6 +33,13 @@ type EnforceRequest struct {
 	MCPTool        string      `json:"mcp_tool,omitempty"`
 	Capabilities   []string    `json:"capabilities,omitempty"`
 	DryRun         bool        `json:"dry_run,omitempty"`
+	// Model is the model the harness reports for the session or the prompt (SessionStart
+	// `model`, a model switch's `to_model`, Codex's and Cursor's per-prompt `model`).
+	Model string `json:"model,omitempty"`
+	// Skill is the skill the request loads: a `/name` the user typed, on a prompt request, or the
+	// skill a tool call loads, which FromEnforceRequest otherwise reads from the call
+	// (asymptoteobserve.SkillName).
+	Skill string `json:"skill,omitempty"`
 }
 
 // Subject is who the request is from (asymptote-edge decisions.py Subject).
@@ -54,9 +61,14 @@ type LocalBlock struct {
 
 // The phases a decide request names (enforce.py EnforceRequest.phase).
 const (
-	PhasePrompt = "prompt"
-	PhaseTool   = "tool"
+	PhasePrompt  = "prompt"
+	PhaseTool    = "tool"
+	PhaseSession = "session"
 )
+
+// sessionAction is the action a session's start is recorded under, the one event a session
+// request reads as.
+const sessionAction = "session.started"
 
 // toolTables are the toolclass tables the hook adapter classifies each enforcement harness's tool
 // calls by (beacon-hooks cmd/platforms.go hookPlatform.tools): Claude Code's own, Cursor's own,
@@ -79,9 +91,13 @@ var pathKeys = []string{"file_path", "filePath", "path", "Path", "AbsolutePath",
 // hookToolAction names, a command-bearing tool.invoked being command.executed. An MCP call is
 // named by mcp_parts (enforce.py): mcp_server/mcp_tool, else the mcp__<server>__<tool> name.
 //
-// What the request does not carry is left out: prompt.id, the model, the raw payload, the
-// endpoint OS and agent version, and the subject's device id (no Event field). tool_input reaches
-// the edge masked, so arguments, command and path are what the hook sent after masking.
+// A session request reads as the session's start (session.started): its harness, model, session
+// and subject. The model, on every phase, is the one the request names; the skill is the one it
+// names, else, for a tool call, the one the call loads (asymptoteobserve.SkillName).
+//
+// What the request does not carry is left out: prompt.id, the raw payload, the endpoint OS and
+// agent version, and the subject's device id (no Event field). tool_input reaches the edge
+// masked, so arguments, command and path are what the hook sent after masking.
 //
 // A prompt request carrying a local_block (a record of a block already made on the machine, not
 // a prompt to decide) and an unknown phase are errors.
@@ -98,6 +114,10 @@ func FromEnforceRequest(r EnforceRequest) (obs.Event, error) {
 		},
 		Repository: r.Repository,
 		Branch:     r.Branch,
+		Model:      strings.TrimSpace(r.Model),
+	}
+	if skill := strings.TrimSpace(r.Skill); skill != "" {
+		e.Skill = &obs.SkillInfo{Name: skill}
 	}
 	switch o := obs.Origin(r.Origin); o {
 	case obs.OriginLocal, obs.OriginCloud, obs.OriginCI:
@@ -128,6 +148,13 @@ func FromEnforceRequest(r EnforceRequest) (obs.Event, error) {
 		}
 	case PhaseTool:
 		action = toolCall(&e, r, platform)
+		if e.Skill == nil {
+			if skill := obs.SkillName(strings.TrimSpace(r.ToolName), toolInput(r.ToolInput)); skill != "" {
+				e.Skill = &obs.SkillInfo{Name: skill}
+			}
+		}
+	case PhaseSession:
+		action = sessionAction
 	default:
 		return obs.Event{}, fmt.Errorf("policyevent: unknown phase %q", r.Phase)
 	}
@@ -240,7 +267,8 @@ func mcpParts(r EnforceRequest) (server, tool string, ok bool) {
 // from the request the enforcement hook sends for the hook input e was recorded from. A decision
 // is made before a call runs, on its name and arguments, so the view has nothing only a finished
 // call has (its result, output, exit code, duration), and a call's record before it ran and its
-// record after read alike. ok is false for an event that is neither a prompt nor a tool call.
+// record after read alike. A session's start reads as a session request. ok is false for an event
+// that is none of these.
 func DecisionView(e obs.Event) (obs.Event, bool) {
 	r, ok := requestOf(e)
 	if !ok {
@@ -270,7 +298,13 @@ func requestOf(e obs.Event) (EnforceRequest, bool) {
 	if e.Session != nil {
 		r.SessionID, r.Cwd = e.Session.ID, e.Session.WorkingDirectory
 	}
+	r.Model = e.Model
+	if e.Skill != nil {
+		r.Skill = e.Skill.Name
+	}
 	switch KindOf(e) {
+	case KindSession:
+		r.Phase = PhaseSession
 	case KindPrompt:
 		r.Phase = PhasePrompt
 		if e.Prompt != nil {

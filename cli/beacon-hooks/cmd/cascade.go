@@ -75,7 +75,7 @@ func cascadeMetadataEvent(sessionID string, input map[string]interface{}) *asymp
 func cascadeToolEvent(input map[string]interface{}) *asymptoteobserve.Event {
 	event := cascadeMetadataEvent(resolveSessionID(input, platformFlag), input)
 	tool := toolEventWithResponse(cascadeToolName(input), cascadeToolInfo(input), nil)
-	event.Tool, event.Command, event.File, event.MCP = tool.Tool, tool.Command, tool.File, tool.MCP
+	event.Tool, event.Command, event.File, event.MCP, event.Skill = tool.Tool, tool.Command, tool.File, tool.MCP, tool.Skill
 	event.GenAI, event.Content = tool.GenAI, tool.Content
 	rawTool := map[string]interface{}{}
 	if action := cascadeActionName(input); action != "" {

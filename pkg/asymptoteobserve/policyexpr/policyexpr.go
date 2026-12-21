@@ -70,7 +70,7 @@ type CheckResult struct {
 	// true for when it limits them, and Derived whether it reads an engine-derived field.
 	Fields  []string `json:"fields"`
 	Actions []string `json:"actions"`
-	// EventKinds are the policy event kinds ("prompt", "tool_call") of the actions it is limited
+	// EventKinds are the policy event kinds ("prompt", "tool_call", "session") of the actions it is limited
 	// to (policyevent.KindOfAction), sorted; empty when it does not limit the action, or limits
 	// it to actions of neither kind.
 	EventKinds []string `json:"event_kinds"`
@@ -138,7 +138,7 @@ func errorOf(err error) *Error {
 }
 
 // EvalExpr is one expression to evaluate, and the policy event_kind it applies to: "prompt",
-// "tool_call" or "any" (policyevent.Applies), or "" for every event.
+// "tool_call", "session" or "any" (policyevent.Applies), or "" for every event.
 type EvalExpr struct {
 	ID        string `json:"id"`
 	Expr      string `json:"expr"`
@@ -153,7 +153,7 @@ type Event struct {
 
 // EvalOptions are what Eval keeps of the stream besides each expression's event_kind.
 type EvalOptions struct {
-	// LiveVisible evaluates what a live policy decides on: each prompt and tool call today's
+	// LiveVisible evaluates what a live policy decides on: each prompt, tool call and session today's
 	// enforcement hooks act on (policyevent.LiveVisible), once, however many records of it the
 	// stream holds, and as the decision saw it (policyevent.DecisionView), before the call ran.
 	LiveVisible bool
@@ -264,9 +264,8 @@ func (r *EvalResult) fail(eventID string, err error) {
 }
 
 func checkEventKind(kind string) error {
-	switch kind {
-	case "", string(policyevent.KindPrompt), string(policyevent.KindToolCall), policyevent.EventKindAny:
+	if kind == "" || policyevent.ValidEventKind(kind) {
 		return nil
 	}
-	return fmt.Errorf("event_kind %q: want %s, %s or %s", kind, policyevent.KindPrompt, policyevent.KindToolCall, policyevent.EventKindAny)
+	return fmt.Errorf("event_kind %q: want %s, %s, %s or %s", kind, policyevent.KindPrompt, policyevent.KindToolCall, policyevent.KindSession, policyevent.EventKindAny)
 }

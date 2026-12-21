@@ -31,7 +31,7 @@ The output is one result per expression, in order:
 | `error` | Why it does not: `message`, and the 1-based `line` and `column` of the first error, or `null` when the error has no position (an expression that is not a bool) |
 | `fields` | The event fields it reads, including those read by the predicates it calls |
 | `actions` | The `event.action` values it can be true for, when it limits them; empty otherwise |
-| `event_kinds` | The policy event kinds (`prompt`, `tool_call`) of those actions; empty when the actions are not limited |
+| `event_kinds` | The policy event kinds (`prompt`, `tool_call`, `session`) of those actions; empty when the actions are not limited |
 | `derived` | It reads a field the engine derives, such as `e.command.parsed_commands` |
 | `cost` | The engine's static estimate of one evaluation's cost on an event of typical size (strings up to 1 KB, lists up to 16 entries), in the units of the engine's per-evaluation limit of 5,000,000; `null` when no estimate is available. A larger event can cost more |
 

@@ -1,0 +1,68 @@
+{
+  "description": "Claude Code Skill tool call: tool.invoked with skill.name from tool_input.skill (the tool hook matches mcp__.*|Skill).",
+  "request": {
+    "phase": "tool",
+    "session_id": "sess-1",
+    "harness": "claude",
+    "cwd": "/work/repo",
+    "repository": "/work/repo",
+    "branch": "main",
+    "origin": "local",
+    "subject": {
+      "hostname": "dev-mac",
+      "user_name": "alice",
+      "device_id": "6f1c2a9e-0000-4000-8000-000000000001"
+    },
+    "tool_name": "Skill",
+    "tool_input": {
+      "skill": "deploy"
+    },
+    "tool_use_id": "toolu_09",
+    "tool_kind": "builtin"
+  },
+  "event": {
+    "timestamp": "",
+    "vendor": "beacon",
+    "product": "endpoint-agent",
+    "schema_version": "1.0",
+    "event": {
+      "kind": "agent_runtime",
+      "action": "tool.invoked",
+      "category": "tool"
+    },
+    "severity": "info",
+    "endpoint": {
+      "hostname": "dev-mac",
+      "os": ""
+    },
+    "user": {
+      "name": "alice"
+    },
+    "harness": {
+      "name": "claude_code",
+      "collection_method": "hook"
+    },
+    "origin": "local",
+    "session": {
+      "id": "sess-1",
+      "working_directory": "/work/repo"
+    },
+    "tool": {
+      "name": "Skill"
+    },
+    "skill": {
+      "name": "deploy"
+    },
+    "gen_ai": {
+      "tool": {
+        "call": {
+          "id": "toolu_09"
+        }
+      }
+    },
+    "repository": "/work/repo",
+    "branch": "main"
+  },
+  "kind": "tool_call",
+  "live_visible": true
+}

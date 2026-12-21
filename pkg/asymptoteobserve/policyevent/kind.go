@@ -16,10 +16,23 @@ type Kind string
 const (
 	KindPrompt   Kind = "prompt"
 	KindToolCall Kind = "tool_call"
+	// KindSession is a session's start (session.started): what a rule on the session's harness
+	// or model (an agent control) is evaluated on.
+	KindSession Kind = "session"
 )
 
-// EventKindAny is the event_kind of a rule that applies to prompts and tool calls alike.
+// EventKindAny is the event_kind of a rule that applies to prompts and tool calls alike. It does
+// not take in sessions: a session rule names event_kind "session".
 const EventKindAny = "any"
+
+// ValidEventKind reports whether kind is an event_kind a policy rule may name.
+func ValidEventKind(kind string) bool {
+	switch kind {
+	case string(KindPrompt), string(KindToolCall), string(KindSession), EventKindAny:
+		return true
+	}
+	return false
+}
 
 // promptAction is the action every writer records a user prompt under.
 const promptAction = "prompt.submitted"
@@ -48,7 +61,7 @@ var callActions = map[string]bool{
 	"mcp.tool_invoked":       true,
 }
 
-// KindOf classifies e as a prompt, a tool call, or neither ("").
+// KindOf classifies e as a prompt, a tool call, a session's start, or none of these ("").
 func KindOf(e obs.Event) Kind {
 	action := strings.ToLower(strings.TrimSpace(e.Event.Action))
 	kind := KindOfAction(action)
@@ -58,14 +71,16 @@ func KindOf(e obs.Event) Kind {
 	return kind
 }
 
-// KindOfAction returns the kind of event an event action can be: a prompt, a tool call, or
-// neither (""). An event with a tool-call action can still be neither, a gateway's record of a
-// tool result (KindOf).
+// KindOfAction returns the kind of event an event action can be: a prompt, a tool call, a
+// session's start, or none of these (""). An event with a tool-call action can still be neither,
+// a gateway's record of a tool result (KindOf).
 func KindOfAction(action string) Kind {
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch {
 	case action == promptAction:
 		return KindPrompt
+	case action == sessionAction:
+		return KindSession
 	case callActions[action]:
 		return KindToolCall
 	}
@@ -92,15 +107,16 @@ func gatewayResult(e obs.Event, action string) bool {
 	return false
 }
 
-// Applies reports whether a rule with event_kind eventKind ("prompt", "tool_call" or "any")
-// applies to e. An unknown event_kind applies to nothing.
+// Applies reports whether a rule with event_kind eventKind ("prompt", "tool_call", "session" or
+// "any") applies to e. "any" is a prompt or a tool call; "session" only a session's start. An
+// unknown event_kind applies to nothing.
 func Applies(eventKind string, e obs.Event) bool {
 	kind := KindOf(e)
 	if kind == "" {
 		return false
 	}
 	if eventKind == EventKindAny {
-		return true
+		return kind == KindPrompt || kind == KindToolCall
 	}
 	return Kind(eventKind) == kind
 }

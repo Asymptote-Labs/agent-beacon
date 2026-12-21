@@ -560,11 +560,28 @@ func runEndpointInventoryHeartbeat(cmd *cobra.Command, args []string) error {
 		// And where each person's runtimes are kept set up: someone who signed in after the install,
 		// or installed a runtime since, is set up within one interval.
 		scheduledUserRuntimesRefresh(cfg, os.Stderr, time.Now())
+		runScheduledInventoryExtension(cmd)
 	}
 	if endpointOpts.jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 	}
 	return err
+}
+
+// scheduledInventoryExtension is a neutral extension point: a separately distributed build sets it
+// to run one more step at the end of every scheduled inventory run. It is nil here, which leaves
+// the job exactly as it is.
+var scheduledInventoryExtension func(cmd *cobra.Command) error
+
+// runScheduledInventoryExtension runs scheduledInventoryExtension, when set, as the job's other
+// steps run: a failure is a warning and never fails the job.
+func runScheduledInventoryExtension(cmd *cobra.Command) {
+	if scheduledInventoryExtension == nil {
+		return
+	}
+	if err := scheduledInventoryExtension(cmd); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: scheduled inventory step failed: %v\n", err)
+	}
 }
 
 // switchLegacyForwarder finishes, from the scheduled inventory job, an upgrade that left the Beacon
