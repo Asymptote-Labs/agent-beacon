@@ -492,7 +492,8 @@ for user-mode and system installs, and repair and package upgrades keep it; `ful
 back on. People who are not signed in when the setting changes get it from the scheduled refresh,
 in either direction. Going back to `full` rewrites a person's file only where Beacon itself last
 wrote `metadata` (it records this in `~/.beacon/endpoint/state/runtime-telemetry-content.json`), so
-a person who turned prompt logging off on their own keeps it off.
+a person who turned prompt logging off on their own keeps it off. A file that sends to another
+endpoint's collector (a user-mode endpoint beside a system one) keeps that endpoint's setting.
 
 <Warning>
 This changes only what the runtimes put in their own OTLP export, so it is what the

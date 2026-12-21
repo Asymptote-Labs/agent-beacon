@@ -419,3 +419,32 @@ func TestNativeConfigCurrentFollowsTheContentSetting(t *testing.T) {
 		}
 	}
 }
+
+// A user-mode endpoint beside a system one, each with its own content setting: a file one endpoint
+// wrote keeps that endpoint's choice, so neither refresh rewrites what the other wrote, and the
+// full endpoint never reverts metadata the other endpoint recorded.
+func TestNativeConfigCurrentLeavesAnotherEndpointsContentAlone(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	system := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318, OmitContent: true}
+	user := nativeConfigOptions{GRPCPort: 14317, HTTPPort: 14318}
+	for _, target := range []string{"claude", "codex"} {
+		if _, err := applyNativeRuntimeConfig([]string{target}, system); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, user) {
+			t.Fatalf("the full endpoint would rewrite the metadata %s file another endpoint wrote", target)
+		}
+		if _, err := applyNativeRuntimeConfig([]string{target}, user); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, system) {
+			t.Fatalf("the metadata endpoint would rewrite the full %s file another endpoint wrote", target)
+		}
+		if !nativeConfigCurrent(target, user) {
+			t.Fatalf("%s not current for the endpoint that just wrote it", target)
+		}
+	}
+}

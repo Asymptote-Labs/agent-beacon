@@ -324,13 +324,18 @@ func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 // WrittenContentWasMetadata) and the file still holds what that write set (Claude Code's two
 // content toggles both off; Codex's [otel] table, which Beacon writes whole, with prompt logging
 // off): a person's own opt-out on an endpoint that never wrote metadata for them is left as it
-// was. A target with no such values always has them.
+// was. A file that sends to another endpoint's collector keeps that endpoint's choice, as
+// nativeConfigWanted's values do, so a user-mode endpoint beside a system one never takes turns
+// rewriting it. A target with no such values always has them.
 func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
+	if (target == "claude" || target == "codex") && !harness.SameEndpoint(harness.WrittenEndpoint(target), opts.grpcEndpoint()) {
+		return true
+	}
 	switch target {
 	case "claude":
 		env := harness.WrittenClaudeEnv()
 		if !opts.OmitContent {
-			return !(harness.WrittenContentWasMetadata(target) && claudeHoldsMetadataContent(env))
+			return !(harness.WrittenContentWasMetadata(target, opts.grpcEndpoint()) && claudeHoldsMetadataContent(env))
 		}
 		for key, value := range claudeWantedEnv(opts) {
 			if env[key] != value {
@@ -341,7 +346,7 @@ func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
 		otel := harness.WrittenCodexOTEL()
 		logUserPrompt, set := otel["log_user_prompt"].(bool)
 		if !opts.OmitContent {
-			return !(harness.WrittenContentWasMetadata(target) && set && !logUserPrompt)
+			return !(harness.WrittenContentWasMetadata(target, opts.grpcEndpoint()) && set && !logUserPrompt)
 		}
 		return set && !logUserPrompt
 	}
