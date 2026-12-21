@@ -515,14 +515,19 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	// releasing the port.
 	portReserved := prior.PortReserved
 	if goos == "windows" {
-		created, unloaded, err := ensureWindowsPortReservation(svc, true)
+		created, unloaded, err := ensureWindowsPortReservation(svc, bin, configPath, true)
 		if err != nil {
 			return fail(err)
 		}
 		if unloaded {
 			reload = svc.Load
 			if wasEnabled {
-				undo = append(undo, svc.Load)
+				undo = append(undo, func() error {
+					if _, werr := svc.WriteUnit(bin, configPath); werr != nil {
+						return werr
+					}
+					return svc.Load()
+				})
 			}
 		}
 		if created {
@@ -832,7 +837,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	reload := !current || markerErr == nil
 	var reserveWarn string
 	if goos == "windows" {
-		created, unloaded, rerr := ensureWindowsPortReservation(svc, !opts.NoStart)
+		created, unloaded, rerr := ensureWindowsPortReservation(svc, bin, configPath, !opts.NoStart)
 		if rerr != nil {
 			// A port-reservation error during Reconcile (for example transient TIME_WAIT right
 			// after Suspend) must never stop the unit from being written and the service started.
@@ -1028,9 +1033,10 @@ func ReadStatus() Status {
 
 var (
 	// reserveRetryFor and reserveRetryEvery bound how long ensureWindowsPortReservation retries
-	// ERROR_SHARING_VIOLATION while a stopped service's socket or TIME_WAIT entries drain.
-	reserveRetryFor   = 10 * time.Second
-	reserveRetryEvery = 250 * time.Millisecond
+	// ERROR_SHARING_VIOLATION while a stopped service's socket or TIME_WAIT entries drain
+	// (matching listen_windows.go's bindRetryFor for Windows TcpTimedWaitDelay, 120s-240s).
+	reserveRetryFor   = 4*time.Minute + 10*time.Second
+	reserveRetryEvery = time.Second
 )
 
 func reservePortWithRetry(port uint16) (bool, error) {
@@ -1049,9 +1055,10 @@ func reservePortWithRetry(port uint16) (bool, error) {
 // true), the live listener holds Port and causes ERROR_SHARING_VIOLATION; if every TCP listener on
 // Port across all addresses belongs solely to BeaconNetd, we unload our own service briefly, retry
 // creating the persistent reservation, and report unloaded=true so the caller re-writes the unit
-// and starts it. If creating the reservation still fails after unloading, we reload the service
-// before returning the error so neither Enable nor Reconcile leaves a running service stopped.
-func ensureWindowsPortReservation(svc daemonService, allowUnload bool) (created, unloaded bool, err error) {
+// and starts it. If creating the reservation still fails after unloading, we re-register the
+// Windows service (WriteUnit, since Unload deletes the SCM registration) and start it again before
+// returning the error so neither Enable nor Reconcile leaves a running service deleted or stopped.
+func ensureWindowsPortReservation(svc daemonService, bin, configPath string, allowUnload bool) (created, unloaded bool, err error) {
 	created, err = winReservePort(uint16(Port))
 	if err == nil {
 		return created, false, nil
@@ -1072,6 +1079,9 @@ func ensureWindowsPortReservation(svc daemonService, allowUnload bool) (created,
 	created, err = reservePortWithRetry(uint16(Port))
 	if err == nil {
 		return created, true, nil
+	}
+	if _, werr := svc.WriteUnit(bin, configPath); werr != nil {
+		return false, true, errors.Join(err, fmt.Errorf("re-registering service after port reservation failed: %w", werr))
 	}
 	if lerr := svc.Load(); lerr != nil {
 		return false, true, errors.Join(err, fmt.Errorf("reloading service after port reservation failed: %w", lerr))

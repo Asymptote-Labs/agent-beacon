@@ -990,8 +990,9 @@ func TestWindowsDisableKeepsTheRecordWhenTheRegistryCannotBeRead(t *testing.T) {
 	}
 }
 
-// registeredService is a Windows service: removed, it is not there to compare, and Reconcile
-// registers it again.
+// registeredService is a Windows service: Unload deletes its SCM registration (matching
+// service.ForwarderManager / removeService), Load requires a registered unit, and Reconcile
+// registers it again via WriteUnit.
 type registeredService struct{ *fakeService }
 
 func (s registeredService) UnitCurrent(bin, config string) (bool, error) {
@@ -999,6 +1000,17 @@ func (s registeredService) UnitCurrent(bin, config string) (bool, error) {
 		return false, errors.New("The specified service does not exist as an installed service.")
 	}
 	return s.fakeService.UnitCurrent(bin, config)
+}
+func (s registeredService) Unload() error {
+	err := s.fakeService.Unload()
+	s.unit = ""
+	return err
+}
+func (s registeredService) Load() error {
+	if s.unit == "" {
+		return errors.New("open the BeaconNetd service (was it installed?)")
+	}
+	return s.fakeService.Load()
 }
 func (s registeredService) Installed() bool            { return s.unit != "" }
 func (s registeredService) RestoresRegistration() bool { return true }
@@ -1145,27 +1157,28 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("failed retry after unload reloads running service on reconcile and enable", func(t *testing.T) {
+	t.Run("failed retry after unload re-registers and reloads running service on reconcile and enable", func(t *testing.T) {
 		f := newWinFixture(t)
+		newService = func() daemonService { return registeredService{f.svc} }
 		f.enable(t)
 		f.portReserved = false
 		f.svc.calls = nil
 		f.failReserve = fmt.Errorf("reserving TCP port %d persistently: %w", Port, errPortReservationBusy)
 
 		res, err := Reconcile(ReconcileOptions{LogPath: f.log})
-		if err != nil || !f.svc.running {
-			t.Fatalf("Reconcile = %+v, %v; running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
+		if err != nil || !f.svc.running || f.svc.unit == "" {
+			t.Fatalf("Reconcile = %+v, %v; running=%v unit=%q calls=%v", res, err, f.svc.running, f.svc.unit, f.svc.calls)
 		}
-		if !slices.Contains(f.svc.calls, "load") || !strings.Contains(res.Warning, "could not reserve port") {
-			t.Fatalf("Reconcile did not reload service and warn: calls=%v warning=%q", f.svc.calls, res.Warning)
+		if !slices.Equal(f.svc.calls, []string{"unload", "write", "load"}) || !strings.Contains(res.Warning, "could not reserve port") {
+			t.Fatalf("Reconcile did not re-register, reload, and warn: calls=%v warning=%q", f.svc.calls, res.Warning)
 		}
 
 		f.svc.calls = nil
 		if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil {
 			t.Fatal("Enable succeeded despite reservation failure")
 		}
-		if !f.svc.running || !slices.Equal(f.svc.calls, []string{"unload", "load"}) {
-			t.Fatalf("Enable left previously running service stopped: running=%v calls=%v", f.svc.running, f.svc.calls)
+		if !f.svc.running || f.svc.unit == "" || !slices.Equal(f.svc.calls, []string{"unload", "write", "load"}) {
+			t.Fatalf("Enable left previously running service deleted/stopped: running=%v unit=%q calls=%v", f.svc.running, f.svc.unit, f.svc.calls)
 		}
 	})
 
