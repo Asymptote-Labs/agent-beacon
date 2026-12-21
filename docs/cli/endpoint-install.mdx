@@ -488,7 +488,9 @@ Code and `log_user_prompt = false` for Codex, in each person's own settings and,
 the same values then agrees with Beacon's. `metadata` also turns off
 [`--claude-capture-model-context`](#flags), whose API bodies hold the whole conversation. It works
 for user-mode and system installs, and repair and package upgrades keep it; `full` turns content
-back on.
+back on. People who are not signed in when the setting changes get it from the scheduled refresh,
+in either direction. Going back to `full` rewrites a person's file only where it holds exactly what
+Beacon writes for `metadata`, so a person who turned prompt logging off some other way keeps it off.
 
 <Warning>
 This changes only what the runtimes put in their own OTLP export, so it is what the

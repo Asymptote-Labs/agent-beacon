@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -348,9 +349,38 @@ func TestNativeConfigCurrentFollowsTheContentSetting(t *testing.T) {
 		if !nativeConfigCurrent(target, metadata) {
 			t.Fatalf("%s not current for metadata content after a metadata write", target)
 		}
-		// Full content leaves a file that exports less alone, as before the setting existed.
-		if !nativeConfigCurrent(target, full) {
-			t.Fatalf("%s not current for full content after a metadata write", target)
+		// Switching back to full rewrites a file holding what Beacon writes for metadata, so the
+		// refresh turns content back on for people who were not signed in at the repair.
+		if nativeConfigCurrent(target, full) {
+			t.Fatalf("%s counted current for full content while it holds Beacon's metadata values", target)
 		}
+		if _, err := applyNativeRuntimeConfig([]string{target}, full); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, full) {
+			t.Fatalf("%s not current for full content after a full-content write", target)
+		}
+	}
+	// Full content leaves alone a file a person set to log less in another way: here only the
+	// prompt toggle, where Beacon's metadata turns off both.
+	settingsPath := filepath.Join(home, ".claude", "settings.json")
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	settings["env"].(map[string]any)["OTEL_LOG_USER_PROMPTS"] = "0"
+	data, err = json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("claude", full) {
+		t.Fatal("full content rewrote a Claude Code file a person set to log fewer prompts")
 	}
 }

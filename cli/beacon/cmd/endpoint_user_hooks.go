@@ -306,27 +306,44 @@ func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 }
 
 // nativeConfigHasWantedValues reports whether the file Beacon writes for target already holds the
-// values of opts that a person's earlier setup may have written differently, so a scheduled
-// refresh rewrites it after an administrator changes the setting. Only a setting that asks for
-// less than a file holds is compared: with full content a file a person or an older Beacon wrote
-// is left as it was, as before the setting existed. A target with no such values always has them.
+// content setting of opts, so a scheduled refresh rewrites it after an administrator changes the
+// setting, in either direction. With metadata, a file that still logs content is stale. With full,
+// only a file holding exactly what Beacon writes for metadata is stale (Claude Code's two content
+// toggles both off; Codex's [otel] table, which Beacon writes whole, with Beacon's environment and
+// prompt logging off): a file a person set to log less in any other way is left as it was, as
+// before the setting existed. A target with no such values always has them.
 func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
-	if !opts.OmitContent {
-		return true
-	}
 	switch target {
 	case "claude":
 		env := harness.WrittenClaudeEnv()
+		if !opts.OmitContent {
+			return !claudeHoldsMetadataContent(env)
+		}
 		for key, value := range claudeWantedEnv(opts) {
 			if env[key] != value {
 				return false
 			}
 		}
 	case "codex":
-		logUserPrompt, set := harness.WrittenCodexOTEL()["log_user_prompt"].(bool)
+		otel := harness.WrittenCodexOTEL()
+		logUserPrompt, set := otel["log_user_prompt"].(bool)
+		if !opts.OmitContent {
+			return !(set && !logUserPrompt && otel["environment"] == "dev")
+		}
 		return set && !logUserPrompt
 	}
 	return true
+}
+
+// claudeHoldsMetadataContent reports whether env holds every value metadata content writes.
+func claudeHoldsMetadataContent(env map[string]string) bool {
+	metadata := claudeWantedEnv(nativeConfigOptions{OmitContent: true})
+	for key, value := range metadata {
+		if env[key] != value {
+			return false
+		}
+	}
+	return len(metadata) > 0
 }
 
 // claudeWantedEnv is the part of a person's Claude Code env that metadata content sets.
