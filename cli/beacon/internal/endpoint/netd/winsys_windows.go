@@ -49,6 +49,26 @@ var (
 		}
 		return ""
 	}
+	// onlyServiceHoldsPort reports whether every TCP listener on Port across all IPv4 and IPv6
+	// local addresses belongs solely to the running BeaconNetd service. Any lookup error or
+	// listener owned by another PID (including ::1 or a LAN IP) returns false so we never unload a
+	// healthy service when a foreign process would block creating the persistent port reservation.
+	onlyServiceHoldsPort = func() bool {
+		pids, err := allListeningPIDs(Port)
+		if err != nil || len(pids) == 0 {
+			return false
+		}
+		svc, err := servicePID(WindowsService)
+		if err != nil || svc == 0 {
+			return false
+		}
+		for _, pid := range pids {
+			if pid != svc {
+				return false
+			}
+		}
+		return true
+	}
 )
 
 var (
@@ -410,6 +430,27 @@ func listeningPIDs(port int) ([]uint32, error) {
 			pids = append(pids, listeners4(buf, port)...)
 		} else {
 			pids = append(pids, listeners6(buf, port)...)
+		}
+	}
+	return pids, nil
+}
+
+// allListeningPIDs returns the processes listening on port on any IPv4 or IPv6 local address,
+// failing closed on table lookup errors (except when IPv6 is genuinely unsupported).
+func allListeningPIDs(port int) ([]uint32, error) {
+	var pids []uint32
+	for _, family := range []uint32{windows.AF_INET, windows.AF_INET6} {
+		buf, err := listenerTable(family)
+		if err != nil {
+			if family == windows.AF_INET6 && (errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.WSAEAFNOSUPPORT)) {
+				continue
+			}
+			return nil, err
+		}
+		if family == windows.AF_INET {
+			pids = append(pids, allListeners4(buf, port)...)
+		} else {
+			pids = append(pids, allListeners6(buf, port)...)
 		}
 	}
 	return pids, nil

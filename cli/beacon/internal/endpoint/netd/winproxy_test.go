@@ -162,11 +162,15 @@ func newWinFixture(t *testing.T) *winFixture {
 	f.reg.keys[`HKU\S-1-5-18\`+userInternetSettings] = map[string]regValue{"ProxyEnable": {Type: regDWORD, Data: dwordData(1)}}
 	f.reg.keys[`HKU\S-1-5-21-1004336348-1177238915-682003330-1001_Classes\`+userInternetSettings] = map[string]regValue{"ProxyEnable": {Type: regDWORD, Data: dwordData(1)}}
 
-	oldReg, oldCerts, oldNotify, oldHolder, oldReserve, oldRelease := winReg, winCerts, winNotify, portHolder, winReservePort, winReleasePort
+	oldReg, oldCerts, oldNotify, oldHolder, oldOnlySvc, oldReserve, oldRelease := winReg, winCerts, winNotify, portHolder, onlyServiceHoldsPort, winReservePort, winReleasePort
+	oldRetryFor, oldRetryEvery := reserveRetryFor, reserveRetryEvery
 	winReg = func() winRegistry { return f.reg }
 	winCerts = func() winCertStore { return f.certs }
 	winNotify = func() error { f.notified++; return nil }
 	portHolder = func() string { return "" }
+	onlyServiceHoldsPort = func() bool { return f.svc.running }
+	reserveRetryFor = 25 * time.Millisecond
+	reserveRetryEvery = 5 * time.Millisecond
 	winReservePort = func(port uint16) (bool, error) {
 		f.reserveCalls++
 		if f.failReserve != nil {
@@ -201,7 +205,8 @@ func newWinFixture(t *testing.T) *winFixture {
 	}
 	findBinary = func() (string, error) { return `C:\Program Files\Beacon\bin\beacon-netd.exe`, nil }
 	t.Cleanup(func() {
-		winReg, winCerts, winNotify, portHolder, winReservePort, winReleasePort = oldReg, oldCerts, oldNotify, oldHolder, oldReserve, oldRelease
+		winReg, winCerts, winNotify, portHolder, onlyServiceHoldsPort, winReservePort, winReleasePort = oldReg, oldCerts, oldNotify, oldHolder, oldOnlySvc, oldReserve, oldRelease
+		reserveRetryFor, reserveRetryEvery = oldRetryFor, oldRetryEvery
 	})
 	return f
 }
@@ -680,6 +685,9 @@ func TestListenerTables(t *testing.T) {
 	if got := listeners4(table, 8899); !slices.Equal(got, []uint32{100, 200}) {
 		t.Fatalf("listeners4 = %v", got)
 	}
+	if got := allListeners4(table, 8899); !slices.Equal(got, []uint32{100, 200, 300}) {
+		t.Fatalf("allListeners4 = %v", got)
+	}
 	if got := listeners4(table[:30], 8899); got != nil {
 		t.Fatalf("a cut table gave %v", got)
 	}
@@ -697,6 +705,9 @@ func TestListenerTables(t *testing.T) {
 	table6 = append(table6, row6(loop6, 8899, 600)...)
 	if got := listeners6(table6, 8899); !slices.Equal(got, []uint32{500}) {
 		t.Fatalf("listeners6 = %v", got)
+	}
+	if got := allListeners6(table6, 8899); !slices.Equal(got, []uint32{500, 600}) {
+		t.Fatalf("allListeners6 = %v", got)
 	}
 }
 
@@ -1079,12 +1090,25 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		f.enable(t)
 		// Simulate an older install where BeaconNetd is running without a persistent reservation:
 		// the first reserve call hits ERROR_SHARING_VIOLATION while our service holds the port,
-		// and succeeds once Reconcile unloads our service.
+		// and succeeds once Reconcile unloads our service (after one transient busy retry).
+		st, err := ReadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.PortReserved = false
+		if err := writeState(f.dir, st); err != nil {
+			t.Fatal(err)
+		}
 		f.portReserved = false
 		f.svc.calls = nil
+		afterUnloadAttempts := 0
 		winReservePort = func(port uint16) (bool, error) {
 			f.reserveCalls++
 			if f.svc.running {
+				return false, fmt.Errorf("reserving TCP port %d persistently: %w", port, errPortReservationBusy)
+			}
+			afterUnloadAttempts++
+			if afterUnloadAttempts == 1 {
 				return false, fmt.Errorf("reserving TCP port %d persistently: %w", port, errPortReservationBusy)
 			}
 			f.portReserved = true
@@ -1096,6 +1120,105 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		}
 		if !slices.Equal(f.svc.calls, []string{"unload", "write", "load"}) {
 			t.Fatalf("service calls = %v, want [unload write load]", f.svc.calls)
+		}
+		st, err = ReadState()
+		if err != nil || !st.PortReserved {
+			t.Fatalf("Reconcile did not record PortReserved in state: %+v, %v", st, err)
+		}
+	})
+
+	t.Run("reconcile still registers and starts service if reservation fails after suspend", func(t *testing.T) {
+		f := newWinFixture(t)
+		f.enable(t)
+		newService = func() daemonService { return registeredService{f.svc} }
+		if err := Suspend(); err != nil {
+			t.Fatal(err)
+		}
+		f.svc.calls = nil
+		f.failReserve = fmt.Errorf("reserving TCP port %d persistently: %w", Port, errPortReservationBusy)
+		res, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true})
+		if err != nil || !res.Restarted || !f.svc.running || !slices.Equal(f.svc.calls, []string{"write", "load"}) {
+			t.Fatalf("Reconcile = %+v, %v; running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
+		}
+		if !strings.Contains(res.Warning, "could not reserve port") {
+			t.Fatalf("expected reservation warning, got %q", res.Warning)
+		}
+	})
+
+	t.Run("failed retry after unload reloads running service on reconcile and enable", func(t *testing.T) {
+		f := newWinFixture(t)
+		f.enable(t)
+		f.portReserved = false
+		f.svc.calls = nil
+		f.failReserve = fmt.Errorf("reserving TCP port %d persistently: %w", Port, errPortReservationBusy)
+
+		res, err := Reconcile(ReconcileOptions{LogPath: f.log})
+		if err != nil || !f.svc.running {
+			t.Fatalf("Reconcile = %+v, %v; running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
+		}
+		if !slices.Contains(f.svc.calls, "load") || !strings.Contains(res.Warning, "could not reserve port") {
+			t.Fatalf("Reconcile did not reload service and warn: calls=%v warning=%q", f.svc.calls, res.Warning)
+		}
+
+		f.svc.calls = nil
+		if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil {
+			t.Fatal("Enable succeeded despite reservation failure")
+		}
+		if !f.svc.running || !slices.Equal(f.svc.calls, []string{"unload", "load"}) {
+			t.Fatalf("Enable left previously running service stopped: running=%v calls=%v", f.svc.running, f.svc.calls)
+		}
+	})
+
+	t.Run("foreign listener on another address does not unload running service", func(t *testing.T) {
+		f := newWinFixture(t)
+		f.enable(t)
+		f.portReserved = false
+		f.svc.calls = nil
+		onlyServiceHoldsPort = func() bool { return false }
+		f.failReserve = fmt.Errorf("reserving TCP port %d persistently: %w", Port, errPortReservationBusy)
+
+		res, err := Reconcile(ReconcileOptions{LogPath: f.log})
+		if err != nil || !f.svc.running || slices.Contains(f.svc.calls, "unload") {
+			t.Fatalf("Reconcile unloaded healthy service despite foreign listener: res=%+v err=%v running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
+		}
+		if !strings.Contains(res.Warning, "could not reserve port") {
+			t.Fatalf("expected reservation warning, got %q", res.Warning)
+		}
+	})
+
+	t.Run("reconcile with NoStart does not unload running pre-reservation service", func(t *testing.T) {
+		f := newWinFixture(t)
+		f.enable(t)
+		f.portReserved = false
+		f.svc.calls = nil
+		f.failReserve = fmt.Errorf("reserving TCP port %d persistently: %w", Port, errPortReservationBusy)
+
+		res, err := Reconcile(ReconcileOptions{LogPath: f.log, NoStart: true})
+		if err != nil || !res.NotStarted || !f.svc.running || slices.Contains(f.svc.calls, "unload") {
+			t.Fatalf("Reconcile(NoStart) stopped running service: res=%+v err=%v running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
+		}
+	})
+
+	t.Run("disable never deletes a reservation Beacon did not create", func(t *testing.T) {
+		// Case 1: never enabled (system uninstall).
+		f := newWinFixture(t)
+		f.portReserved = true
+		if err := Disable(); !errors.Is(err, ErrNotEnabled) {
+			t.Fatalf("Disable = %v", err)
+		}
+		if !f.portReserved || f.releaseCalls != 0 {
+			t.Fatalf("Disable deleted an unowned reservation when never enabled: reserved=%v releases=%d", f.portReserved, f.releaseCalls)
+		}
+
+		// Case 2: pre-existing administrator reservation before Enable (created=false).
+		f2 := newWinFixture(t)
+		f2.portReserved = true
+		f2.enable(t)
+		if err := Disable(); err != nil {
+			t.Fatalf("Disable = %v", err)
+		}
+		if !f2.portReserved || f2.releaseCalls != 0 {
+			t.Fatalf("Disable deleted a pre-existing administrator reservation: reserved=%v releases=%d", f2.portReserved, f2.releaseCalls)
 		}
 	})
 }

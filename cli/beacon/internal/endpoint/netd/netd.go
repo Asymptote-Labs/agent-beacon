@@ -237,6 +237,9 @@ type State struct {
 	// trust and the proxy settings come from the MDM's configuration profile, not from Enable.
 	// Services is empty and CA.Cert is the public copy of the kit's certificate.
 	Managed bool `json:"managed,omitempty"`
+	// PortReserved records that Beacon itself created the Windows persistent TCP port reservation
+	// for Port, so Disable deletes only a reservation Beacon owns.
+	PortReserved bool `json:"port_reserved,omitempty"`
 }
 
 // PriorProxy is a network service's automatic proxy configuration before Enable changed it.
@@ -510,15 +513,20 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	// pointing WinINet at it so no unprivileged process can claim the port during restarts,
 	// crashes, or upgrades. Added to undo before setPAC so a rollback restores WinINet before
 	// releasing the port.
+	portReserved := prior.PortReserved
 	if goos == "windows" {
-		created, unloaded, err := ensureWindowsPortReservation(svc)
+		created, unloaded, err := ensureWindowsPortReservation(svc, true)
 		if err != nil {
 			return fail(err)
 		}
 		if unloaded {
 			reload = svc.Load
+			if wasEnabled {
+				undo = append(undo, svc.Load)
+			}
 		}
 		if created {
+			portReserved = true
 			undo = append(undo, func() error { return winReleasePort(uint16(Port)) })
 		}
 	}
@@ -578,7 +586,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		name, _, _ := strings.Cut(s, ": ")
 		skipped = append(skipped, name)
 	}
-	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Apps: apps, Services: recorded, Skipped: skipped}); err != nil {
+	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Apps: apps, Services: recorded, Skipped: skipped, PortReserved: portReserved}); err != nil {
 		return fail(err)
 	}
 	if rotate {
@@ -657,9 +665,10 @@ func Disable() error {
 		}
 		svc.RemoveUnits()
 	}
-	// Release the Windows persistent port reservation only once proxy settings are restored so an
-	// unprivileged process cannot claim port 8899 while WinINet still points at it.
-	if goos == "windows" && !unfinished {
+	// Release the Windows persistent port reservation only when Beacon created it and proxy
+	// settings have been restored so an unprivileged process cannot claim port 8899 while WinINet
+	// still points at it, and uninstalling never deletes an administrator's own reservation.
+	if goos == "windows" && enabled && state.PortReserved && !unfinished {
 		if err := winReleasePort(uint16(Port)); err != nil {
 			errs = append(errs, err)
 		}
@@ -821,15 +830,23 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	reloadMarker := filepath.Join(dir, "reload-pending")
 	_, markerErr := os.Stat(reloadMarker)
 	reload := !current || markerErr == nil
+	var reserveWarn string
 	if goos == "windows" {
-		created, unloaded, err := ensureWindowsPortReservation(svc)
-		if err != nil {
-			return ReconcileResult{}, err
+		created, unloaded, rerr := ensureWindowsPortReservation(svc, !opts.NoStart)
+		if rerr != nil {
+			// A port-reservation error during Reconcile (for example transient TIME_WAIT right
+			// after Suspend) must never stop the unit from being written and the service started.
+			if !(opts.NoStart && errors.Is(rerr, errPortReservationBusy) && svc.Status().Running) {
+				reserveWarn = fmt.Sprintf("could not reserve port %d persistently: %v", Port, rerr)
+			}
+		} else if created && !state.PortReserved {
+			state.PortReserved = true
+			_ = writeState(dir, state)
 		}
 		if unloaded {
 			current = false
 			reload = true
-		} else if created && !opts.NoStart {
+		} else if rerr == nil && created && !opts.NoStart {
 			reload = true
 		}
 	}
@@ -838,7 +855,15 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 			return ReconcileResult{}, err
 		}
 	}
-	result := ReconcileResult{Warning: problems(plat, state)}
+	warn := problems(plat, state)
+	if reserveWarn != "" {
+		if warn != "" {
+			warn += "; " + reserveWarn
+		} else {
+			warn = reserveWarn
+		}
+	}
+	result := ReconcileResult{Warning: warn}
 	switch {
 	case opts.NoStart:
 		if !current {
@@ -1001,22 +1026,55 @@ func ReadStatus() Status {
 	return st
 }
 
+var (
+	// reserveRetryFor and reserveRetryEvery bound how long ensureWindowsPortReservation retries
+	// ERROR_SHARING_VIOLATION while a stopped service's socket or TIME_WAIT entries drain.
+	reserveRetryFor   = 10 * time.Second
+	reserveRetryEvery = 250 * time.Millisecond
+)
+
+func reservePortWithRetry(port uint16) (bool, error) {
+	deadline := time.Now().Add(reserveRetryFor)
+	for {
+		created, err := winReservePort(port)
+		if err == nil || !errors.Is(err, errPortReservationBusy) || !time.Now().Before(deadline) {
+			return created, err
+		}
+		time.Sleep(reserveRetryEvery)
+	}
+}
+
 // ensureWindowsPortReservation makes sure the Windows persistent TCP port reservation for Port
-// exists. When upgrading an already-running pre-reservation BeaconNetd service, the live listener
-// holds Port and causes ERROR_SHARING_VIOLATION; if no foreign process holds Port, we unload our
-// own service briefly, create the persistent reservation, and report unloaded=true so the caller
-// re-writes the unit and starts it.
-func ensureWindowsPortReservation(svc daemonService) (created, unloaded bool, err error) {
+// exists. When upgrading an already-running pre-reservation BeaconNetd service (and allowUnload is
+// true), the live listener holds Port and causes ERROR_SHARING_VIOLATION; if every TCP listener on
+// Port across all addresses belongs solely to BeaconNetd, we unload our own service briefly, retry
+// creating the persistent reservation, and report unloaded=true so the caller re-writes the unit
+// and starts it. If creating the reservation still fails after unloading, we reload the service
+// before returning the error so neither Enable nor Reconcile leaves a running service stopped.
+func ensureWindowsPortReservation(svc daemonService, allowUnload bool) (created, unloaded bool, err error) {
 	created, err = winReservePort(uint16(Port))
 	if err == nil {
 		return created, false, nil
 	}
-	if errors.Is(err, errPortReservationBusy) && svc.Status().Running && portHolder() == "" {
-		if uerr := svc.Unload(); uerr != nil {
-			return false, false, uerr
-		}
-		created, err = winReservePort(uint16(Port))
-		return created, true, err
+	if !errors.Is(err, errPortReservationBusy) {
+		return false, false, err
+	}
+	if !svc.Status().Running {
+		created, err = reservePortWithRetry(uint16(Port))
+		return created, false, err
+	}
+	if !allowUnload || !onlyServiceHoldsPort() {
+		return false, false, err
+	}
+	if uerr := svc.Unload(); uerr != nil {
+		return false, false, uerr
+	}
+	created, err = reservePortWithRetry(uint16(Port))
+	if err == nil {
+		return created, true, nil
+	}
+	if lerr := svc.Load(); lerr != nil {
+		return false, true, errors.Join(err, fmt.Errorf("reloading service after port reservation failed: %w", lerr))
 	}
 	return false, false, err
 }

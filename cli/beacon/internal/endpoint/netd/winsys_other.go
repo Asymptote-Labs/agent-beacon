@@ -26,6 +26,8 @@ var (
 	portListener = func() (pid uint32, who string, err error) { return 0, "", nil }
 	// portHolder names a process other than the daemon's service listening on its port.
 	portHolder = func() string { return "" }
+	// onlyServiceHoldsPort reports whether every listener on Port across all addresses is ours.
+	onlyServiceHoldsPort = func() bool { return false }
 )
 
 func probePortFree(port int) error {
