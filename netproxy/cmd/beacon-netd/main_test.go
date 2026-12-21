@@ -161,6 +161,17 @@ func TestInstalledDaemonWritesToTheRuntimeLog(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("daemon: %v", err)
 	}
+	// Linux peer attribution identifies only the socket owner (UID), not the program (Executable),
+	// so certificate refusal must not record a shared persistent bypass.
+	if runtime.GOOS == "linux" {
+		if !strings.Contains(stderr.String(), "not adding a shared bypass") {
+			t.Fatalf("expected unidentified-client bypass refusal warning on Linux, got:\n%s", stderr.String())
+		}
+		if data, err := os.ReadFile(logPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
+			t.Fatalf("Linux bypass refusal wrote unexpected runtime log event: %s", data)
+		}
+		return
+	}
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)

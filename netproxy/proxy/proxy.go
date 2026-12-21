@@ -55,8 +55,9 @@ type Config struct {
 	// Identify names the program at the client end of each connection the proxy accepts, given
 	// the connection's client and local addresses. Its answer reaches the Tap on every Exchange
 	// and keys the bypass list, so an app that refused the certificate is tunneled while other
-	// apps on the same host are still decrypted. Nil names nobody, and a bypass then covers the
-	// host for every app.
+	// apps on the same host are still decrypted. Both Peer.UID and Peer.Executable must be set
+	// for a persistent bypass to be recorded; unidentified or partially identified clients are
+	// never merged into a shared bypass.
 	Identify func(client, local net.Addr) Peer
 	// Dial opens upstream connections. Nil dials directly and refuses loopback, unspecified
 	// and link-local addresses, so the proxy cannot be used to reach services on this machine.
@@ -104,11 +105,12 @@ type Proxy struct {
 	pending       sync.Map // *tls.Conn → *connInfo, until the inner server takes the connection
 	ids           atomic.Uint64
 
-	held      *heldBudget
-	holdIdle  time.Duration
-	accounts  *accountConns
-	heldWarn  throttle
-	connsWarn throttle
+	held             *heldBudget
+	holdIdle         time.Duration
+	accounts         *accountConns
+	heldWarn         throttle
+	connsWarn        throttle
+	unidentifiedWarn throttle
 
 	addr      atomic.Value // string: the listener's address, for the PAC file
 	serveOnce sync.Once
@@ -360,11 +362,14 @@ type connInfo struct {
 	peer   Peer
 }
 
-// bypassKey names what a bypass covers: the host for one program run by one account, or for every
-// program and account the proxy could not name. One account's app refusing the certificate must not
-// stop the proxy reading another account's chats with the same app.
-func (i *connInfo) bypassKey() string {
-	return i.host + "\x00" + i.peer.UID + "\x00" + i.peer.Executable
+// bypassKey names what a bypass covers: the host for one reliably identified program run by one
+// account. It returns ("", false) when either the account or program could not be identified, so
+// failed attribution never creates a shared bypass identity across unrelated clients.
+func (i *connInfo) bypassKey() (string, bool) {
+	if i.peer.UID == "" || i.peer.Executable == "" {
+		return "", false
+	}
+	return i.host + "\x00" + i.peer.UID + "\x00" + i.peer.Executable + "\x00" + i.peer.Package, true
 }
 
 // peerOf names the program at the client end of conn, while conn is open.
@@ -432,7 +437,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		client = &bufferedConn{Conn: conn, r: brw.Reader}
 	}
 	client = &countedConn{Conn: client, done: done}
-	if p.bypass.active(info.bypassKey()) {
+	if key, ok := info.bypassKey(); ok && p.bypass.active(key) {
 		p.tunnel(client, net.JoinHostPort(host, "443"))
 		return
 	}
@@ -460,7 +465,15 @@ func (p *Proxy) intercept(client net.Conn, info *connInfo) {
 			p.log.Warn("client refused the proxy's certificate; check browser trust policy", "host", info.host)
 			return
 		}
-		if p.bypass.add(info.bypassKey()) {
+		key, ok := info.bypassKey()
+		if !ok {
+			if p.unidentifiedWarn.allow(time.Now(), limitWarnEvery) {
+				p.log.Warn("unidentified client refused the proxy's certificate; not adding a shared bypass without account and program attribution",
+					"host", info.host, "client", info.client, "uid", info.peer.UID, "app", info.peer.Executable, "err", err)
+			}
+			return
+		}
+		if p.bypass.add(key) {
 			p.log.Warn("app refused the proxy's certificate; tunneling this host for it without decryption",
 				"host", info.host, "client", info.client, "app", info.peer.Executable, "err", err)
 			if p.tap != nil {

@@ -161,6 +161,8 @@ func TestMisdirectedRequestIsRefused(t *testing.T) {
 // the CA yet) fails once; after that the host is tunneled and the app reaches the real server.
 func TestAppThatRefusesTheCertificateIsTunneledAfterwards(t *testing.T) {
 	e := newEnv(t, "pinned.test")
+	const pinner = "/Applications/Pinner.app/Contents/MacOS/Pinner"
+	e.setApp(pinner)
 	e.upstream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "real server")
 	}), "pinned.test")
@@ -184,7 +186,7 @@ func TestAppThatRefusesTheCertificateIsTunneledAfterwards(t *testing.T) {
 	if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer != e.upCA.Certificate().Subject.CommonName {
 		t.Fatalf("retry saw a certificate issued by %q, want the real server's", issuer)
 	}
-	if got := e.tap.bypasses(); len(got) != 1 || got[0] != "pinned.test" {
+	if got := e.tap.bypasses(); len(got) != 1 || got[0] != "pinned.test:501:"+pinner {
 		t.Fatalf("bypasses reported: %v", got)
 	}
 	if n := e.tap.count(); n != 0 {
@@ -248,10 +250,69 @@ func TestBypassCoversOnlyTheAppThatRefused(t *testing.T) {
 	}
 }
 
+// Regression test for NP-04: failed or partial peer attribution (empty peer, missing UID, missing
+// executable, nil Identify, or panicking Identify) must never create a shared TLS bypass that
+// suppresses decryption for other clients.
+func TestUnidentifiedPeerRefusalDoesNotBypassOtherClients(t *testing.T) {
+	cases := []struct {
+		name     string
+		identify func(net.Addr, net.Addr) proxy.Peer
+	}{
+		{"empty peer", func(net.Addr, net.Addr) proxy.Peer { return proxy.Peer{} }},
+		{"uid without executable", func(net.Addr, net.Addr) proxy.Peer { return proxy.Peer{UID: "501"} }},
+		{"executable without uid", func(net.Addr, net.Addr) proxy.Peer {
+			return proxy.Peer{Executable: "/Applications/Pinner.app/Contents/MacOS/Pinner"}
+		}},
+		{"nil identify", nil},
+		{"panicking identify", func(net.Addr, net.Addr) proxy.Peer { panic("lookup failed") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tap := &recordTap{}
+			e := newEnvWithConfig(t, tap, func(cfg *proxy.Config) {
+				cfg.Identify = tc.identify
+			}, "chat.test")
+			e.upstream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, "secret reply")
+			}), "chat.test")
+
+			// First client refuses the proxy's certificate (unknown_ca).
+			refusing := e.client(true, e.upCA)
+			if _, err := refusing.Get("https://chat.test/"); err == nil {
+				t.Fatal("refusing client unexpectedly trusted proxy CA")
+			}
+
+			// Second client trusting the proxy's CA under the same unidentified condition must
+			// still be decrypted and observed by the tap, never tunneled directly upstream.
+			trusting := e.client(true, e.proxyCA)
+			resp, err := trusting.Get("https://chat.test/hello")
+			if err != nil {
+				t.Fatalf("trusting client failed (was it bypassed?): %v", err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if string(body) != "secret reply" {
+				t.Fatalf("body = %q", body)
+			}
+			if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer != e.proxyCA.Certificate().Subject.CommonName {
+				t.Fatalf("trusting client saw %q, want proxy CA (cross-client bypass occurred)", issuer)
+			}
+			if got := tap.bypasses(); len(got) != 0 {
+				t.Fatalf("unidentified peer recorded bypasses: %v", got)
+			}
+			flows := tap.closedFlows(t, 1)
+			if flows[0].x.Request.URL.Path != "/hello" {
+				t.Fatalf("tap observed path %q, want /hello", flows[0].x.Request.URL.Path)
+			}
+		})
+	}
+}
+
 // A tunnel carries arbitrary bytes both ways, unchanged, and passes on the end of each direction
 // separately.
 func TestTunnelIsByteForByteWithHalfClose(t *testing.T) {
 	e := newEnv(t, "pinned.test")
+	e.setApp("/Applications/Pinner.app/Contents/MacOS/Pinner")
 	echo := echoServer(t)
 	e.route("pinned.test", echo)
 	refuseCertificate(t, e, "pinned.test")
@@ -406,6 +467,7 @@ func (panicFlow) Close(error)             {}
 // PAC answer is "PROXY …; DIRECT" go direct instead of failing; connections it held are closed.
 func TestStoppedProxyRefusesAtOnceAndDropsItsConnections(t *testing.T) {
 	e := newEnv(t, "chat.test")
+	e.setApp("/Applications/Pinner.app/Contents/MacOS/Pinner")
 	echo := echoServer(t)
 	e.route("chat.test", echo)
 	refuseCertificate(t, e, "chat.test")

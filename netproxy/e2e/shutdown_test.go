@@ -39,7 +39,14 @@ func TestServeWaitsForHandlersOnClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	tap := &blockingTap{entered: make(chan struct{}), release: make(chan struct{}), reported: make(chan proxy.Bypass, 1)}
-	p, err := proxy.New(proxy.Config{Hosts: hosts, CA: authority, Tap: tap})
+	p, err := proxy.New(proxy.Config{
+		Hosts: hosts,
+		CA:    authority,
+		Tap:   tap,
+		Identify: func(net.Addr, net.Addr) proxy.Peer {
+			return proxy.Peer{UID: "501", Executable: "/Applications/Pinner.app/Contents/MacOS/Pinner"}
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
