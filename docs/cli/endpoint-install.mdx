@@ -56,6 +56,7 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | `--otlp-forward-endpoint <endpoint>` | Also forward the Claude Code and Codex OTLP the local collector receives, with secrets redacted and raw API bodies dropped, to a second OTLP endpoint: `host:port` or a URL for gRPC, the base URL for HTTP. For runtimes that already exported to another backend before Beacon took over their OTLP settings. See [Kandji, GCS and an existing OTLP backend](/guides/kandji-otlp-forward-mdm). Omitted, install and repair keep the forward the endpoint already has |
 | `--otlp-forward-protocol <protocol>` | `grpc` (default) or `http/protobuf` |
 | `--otlp-forward-harness <list>` | Runtimes whose OTLP the forward carries, comma-separated. Default `claude,codex`; any other source, such as the browser extension, stays local |
+| `--otlp-forward-content <mode>` | `full` (the default) or `metadata`: whether the forward carries prompt and reply text, tool arguments, commands, file paths and tool results. The runtime log keeps them either way. See [OTLP forward content](#otlp-forward-content). Package installs set it from `BEACON_OTLP_FORWARD_CONTENT` |
 | `--otlp-forward-header <name=value>` | Header sent with every forwarded export, usually the backend's API key; repeatable. Values are stored in a root-only `otlp-forward-headers.json` beside `config.json`, which keeps only the names; status and doctor show names only |
 | `--otlp-forward-headers-file <path>` | A file of headers sent with every forwarded export, one `name=value` per line (split at the first `=`, so a value may hold commas; a name has no blanks or `:`; blank lines and `#` comments skipped; UTF-8, or UTF-16 with a byte order mark, as Windows PowerShell's `Out-File` writes). Refused unless the account running the command owns it and no other account can open it (`chmod 600`; on Windows only SYSTEM, Administrators and its owner). A `--otlp-forward-header` for the same name, in any case, wins. Package installs set it from `BEACON_OTLP_FORWARD_HEADERS_FILE`; see [OTLP forward](/platforms/linux#otlp-forward) |
 | `--otlp-forward-insecure` | Send the forward without TLS (plaintext gRPC) |
@@ -501,8 +502,36 @@ This changes only what the runtimes put in their own OTLP export, so it is what 
 prompt text, commands and tool arguments in the runtime log (subject to redaction), and every
 destination that reads the log, such as the Sentinel, Splunk or Elastic packs, receives them. Control
 content for those destinations where they read the log; Beacon Cloud forwarding has its
-Metadata-only mode for this.
+Metadata-only mode for this. To leave content out of the OTLP forward alone, use
+[OTLP forward content](#otlp-forward-content) instead.
 </Warning>
+
+### OTLP forward content
+
+`--otlp-forward-content metadata` (`BEACON_OTLP_FORWARD_CONTENT=metadata` for packages) leaves
+content out of the [OTLP forward](#flags) only. The runtimes keep exporting full content to the local
+collector, so the runtime log and every destination that reads it still have it, while the forward's
+backend gets the same OTLP without it. Use it when the log feeds a security team that needs the
+prompts and the forward feeds a backend that should not have them. `--runtime-telemetry-content
+metadata` instead removes content at the runtime, for every destination of its export.
+
+With `metadata`, the forward sends what each runtime would export with its own content switches off:
+
+| Runtime | Left out |
+| --- | --- |
+| Claude Code and Claude Cowork | Prompt and reply text (`prompt`, `prompt_text`, `response` and the interaction span's `user_prompt` read `<REDACTED>`, as Claude Code writes them with `OTEL_LOG_USER_PROMPTS` off). Tool parameters and input, a tool's full error message, and on spans file paths, commands, tool input, new context, system prompt text, model output and hook definitions are removed. The API body and system prompt events and the `tool.output` span event are not sent |
+| Codex CLI and Desktop | The prompt reads `[REDACTED]`, as Codex writes it with `log_user_prompt = false`. A tool call's `arguments` and `output` are removed from `codex.tool_result`, as Codex already leaves them out of its spans |
+
+Everything that says what ran is kept: event names, tool, skill, agent and MCP names, decisions,
+success, durations, token counts, cost, models and ids. Metrics are forwarded unchanged.
+
+Beacon knows which parts of Claude Code's and Codex's telemetry are content, and no other runtime's,
+so install and repair refuse `metadata` together with any other runtime in `--otlp-forward-harness`.
+Like every `--otlp-forward-*` flag it is part of the forward's definition: pass it with
+`--otlp-forward-endpoint` and the forward's other flags. `beacon endpoint status --json` shows it as
+`destinations.otlp_forward.content`. It needs the collector from the same release: install and
+repair refuse an older `beacon-otelcol` that does not list the `beacon_forward_content` component,
+and a config rendered for one has no forward at all rather than one that sends content.
 
 ## Restricted CLI access
 

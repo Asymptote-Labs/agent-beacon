@@ -33,6 +33,9 @@ type capabilities struct {
 	// PrivacyStringLimit gives splunk_hec pipelines of its own whose beacon_privacy takes
 	// string_limit; see PrivacyStringLimitExtension.
 	PrivacyStringLimit bool
+	// ForwardContent renders content on beacon_forward_filter, which a forward in metadata mode
+	// needs; see ForwardContentExtension.
+	ForwardContent bool
 	// OTLPGRPCExporter and OTLPHTTPExporter render the OTLP forward's exporter under its current
 	// type name, otlp_grpc or otlp_http, for a collector that lists it; see otlpForwardExporters.
 	OTLPGRPCExporter bool
@@ -59,6 +62,13 @@ const CommandOutputPlanExtension = "beacon_command_output_plan"
 // pipelines, where what Splunk gets is redacted but not cut. No config names the marker.
 const PrivacyStringLimitExtension = "beacon_privacy_string_limit"
 
+// ForwardContentExtension is the marker a collector lists in `beacon-otelcol components` when its
+// beacon_forward_filter takes content (collector-builder/.../forwardcontentextension). A collector
+// from before the setting refuses it, and the forward must not send content its configuration
+// leaves out, so the config for such a collector has no OTLP forward at all, and CheckComponents
+// refuses it. No config names the marker.
+const ForwardContentExtension = "beacon_forward_content"
+
 // capabilitiesOf is what a collector that lists listing can take. A collector that cannot list its
 // components has the zero listing, and gets only what needs no marker.
 func capabilitiesOf(listing componentListing) capabilities {
@@ -67,6 +77,7 @@ func capabilitiesOf(listing componentListing) capabilities {
 		ExcerptPlan:        listing.has("extension", ExcerptPlanExtension),
 		CommandOutputPlan:  listing.has("extension", CommandOutputPlanExtension),
 		PrivacyStringLimit: listing.has("extension", PrivacyStringLimitExtension),
+		ForwardContent:     listing.has("extension", ForwardContentExtension),
 		OTLPGRPCExporter:   listing.has("exporter", otlpForwardExporters[endpointconfig.OTLPForwardProtocolGRPC].current),
 		OTLPHTTPExporter:   listing.has("exporter", otlpForwardExporters[endpointconfig.OTLPForwardProtocolHTTP].current),
 	}
@@ -214,7 +225,20 @@ func CheckComponents(binary string, cfg endpointconfig.Config) error {
 		return fmt.Errorf("collector %s is older than this beacon CLI: it has no %s, which the collector config needs; "+
 			"use the %s from the same Beacon release, or pass --collector with one", binary, strings.Join(missing, ", "), BinaryName)
 	}
+	if forwardsMetadataOnly(cfg) && !capabilitiesOf(listing).ForwardContent {
+		return fmt.Errorf("collector %s is older than this beacon CLI: it cannot leave content out of the OTLP forward (--otlp-forward-content metadata), so it would get no forward at all; "+
+			"use the %s from the same Beacon release, or pass --collector with one", binary, BinaryName)
+	}
 	return nil
+}
+
+// forwardsMetadataOnly reports whether cfg has an OTLP forward that leaves content out.
+func forwardsMetadataOnly(cfg endpointconfig.Config) bool {
+	if cfg.Destinations == nil || cfg.Destinations.OTLPForward == nil {
+		return false
+	}
+	forward := cfg.Destinations.OTLPForward
+	return (forward.Enabled || strings.TrimSpace(forward.Endpoint) != "") && forward.MetadataOnly()
 }
 
 // componentsTimeout bounds `beacon-otelcol components`. A variable for tests.

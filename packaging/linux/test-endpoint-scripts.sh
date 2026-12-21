@@ -503,7 +503,7 @@ rm -f "$TMP_DIR/etc/config.json"
 
 # The OTLP forward. Nothing set passes no forward flag, so install and repair keep the forward the
 # endpoint has (buildConfig carries it, headers included) and a package upgrade never changes it.
-OTLP_FORWARD_FLAGS='--otlp-forward-endpoint --otlp-forward-protocol --otlp-forward-harness
+OTLP_FORWARD_FLAGS='--otlp-forward-endpoint --otlp-forward-protocol --otlp-forward-content --otlp-forward-harness
 --otlp-forward-header --otlp-forward-headers-file --otlp-forward-insecure
 --otlp-forward-insecure-skip-verify --otlp-forward-ca-file --no-otlp-forward'
 no_forward_flags() {
@@ -523,6 +523,7 @@ cat >"$DEFAULTS" <<CONF
 # Managed by Salt
 BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com
 BEACON_OTLP_FORWARD_PROTOCOL=http/protobuf
+BEACON_OTLP_FORWARD_CONTENT=" Metadata "
 BEACON_OTLP_FORWARD_HARNESSES="claude, codex"
 BEACON_OTLP_FORWARD_HEADERS_FILE=$HEADERS
 BEACON_OTLP_FORWARD_CA_FILE="/etc/beacon/Backend CA.pem"
@@ -533,6 +534,7 @@ run_install BEACON_DEFAULTS_FILE="$DEFAULTS"
 for check in \
   '--otlp-forward-endpoint|https://otel.example.com' \
   '--otlp-forward-protocol|http/protobuf' \
+  '--otlp-forward-content|metadata' \
   '--otlp-forward-harness|claude,codex' \
   "--otlp-forward-headers-file|$HEADERS" \
   '--otlp-forward-ca-file|/etc/beacon/Backend CA.pem'
@@ -547,15 +549,22 @@ for flag in --otlp-forward-header --otlp-forward-insecure --otlp-forward-insecur
 done
 # The environment wins over the file, booleans take any case, and an endpoint alone is a forward.
 run_install BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_OTLP_FORWARD_ENDPOINT=otel.example.com:4317 \
-  BEACON_OTLP_FORWARD_PROTOCOL=grpc BEACON_OTLP_FORWARD_INSECURE=True
+  BEACON_OTLP_FORWARD_PROTOCOL=grpc BEACON_OTLP_FORWARD_CONTENT=FULL BEACON_OTLP_FORWARD_INSECURE=True
 [ "$(flag_value --otlp-forward-endpoint)" = "otel.example.com:4317" ] || fail "environment over the file: --otlp-forward-endpoint is '$(flag_value --otlp-forward-endpoint)'"
 [ "$(flag_value --otlp-forward-protocol)" = "grpc" ] || fail "environment over the file: --otlp-forward-protocol is '$(flag_value --otlp-forward-protocol)'"
+[ "$(flag_value --otlp-forward-content)" = "full" ] || fail "environment over the file: --otlp-forward-content is '$(flag_value --otlp-forward-content)'"
 has_flag --otlp-forward-insecure || fail "BEACON_OTLP_FORWARD_INSECURE=True did not pass --otlp-forward-insecure"
 run_install BEACON_OTLP_FORWARD_ENDPOINT=otel.example.com:4317
 [ "$(flag_value --otlp-forward-endpoint)" = "otel.example.com:4317" ] || fail "an endpoint alone: --otlp-forward-endpoint is '$(flag_value --otlp-forward-endpoint)'"
-for flag in --otlp-forward-protocol --otlp-forward-harness --otlp-forward-headers-file --otlp-forward-ca-file; do
+for flag in --otlp-forward-protocol --otlp-forward-content --otlp-forward-harness --otlp-forward-headers-file --otlp-forward-ca-file; do
   has_flag "$flag" && fail "an endpoint alone: passed $flag"
 done
+# An empty content setting passes nothing, and content without an endpoint is not a forward.
+run_install BEACON_OTLP_FORWARD_ENDPOINT=otel.example.com:4317 BEACON_OTLP_FORWARD_CONTENT=' '
+has_flag --otlp-forward-content && fail "an empty BEACON_OTLP_FORWARD_CONTENT passed --otlp-forward-content"
+run_install BEACON_OTLP_FORWARD_CONTENT=metadata
+no_forward_flags "content without an endpoint"
+grep -q "BEACON_OTLP_FORWARD_ENDPOINT is not set" "$TMP_DIR/out" || fail "content without an endpoint: no warning"
 # A headers file the CLI would refuse fails the whole install, so the scripts skip the forward with a
 # warning instead, naming the reason and never a line's content, and the endpoint keeps its forward.
 expect_headers_skipped() {

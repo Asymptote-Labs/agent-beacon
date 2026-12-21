@@ -786,10 +786,11 @@ func TestOTLPForwardFlagsRestateTheWholeForward(t *testing.T) {
 		Endpoint:    "https://otel.backend.example",
 		Protocol:    endpointconfig.OTLPForwardProtocolHTTP,
 		Harnesses:   []string{"claude_code"},
+		Content:     endpointconfig.OTLPForwardContentMetadata,
 		CAFile:      "/etc/ssl/backend ca.pem",
 		HeaderNames: []string{"authorization", "x-org"},
 	})
-	want := "--otlp-forward-endpoint https://otel.backend.example --otlp-forward-protocol http/protobuf --otlp-forward-harness claude_code" +
+	want := "--otlp-forward-endpoint https://otel.backend.example --otlp-forward-protocol http/protobuf --otlp-forward-harness claude_code --otlp-forward-content metadata" +
 		" --otlp-forward-ca-file '/etc/ssl/backend ca.pem' --otlp-forward-header 'authorization=<value>' --otlp-forward-header 'x-org=<value>'"
 	if got != want {
 		t.Fatalf("otlpForwardFlags =\n  %s\nwant\n  %s", got, want)

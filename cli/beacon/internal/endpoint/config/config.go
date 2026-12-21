@@ -521,6 +521,13 @@ type OTLPForward struct {
 	// and Codex (DefaultOTLPForwardHarnesses). Every other source the collector receives, such as
 	// the browser extension's chats, stays local.
 	Harnesses []string `json:"harnesses,omitempty"`
+	// Content is what the forward carries of those runtimes' telemetry: "full" (empty, the
+	// default), everything they export; or "metadata", what each exports with its own content
+	// switches off (asymptoteobserve.OTLPContentOf): no prompt or reply text, tool arguments,
+	// commands, file paths or results. It changes only what the forward sends, not what the
+	// runtimes export or what Beacon's own pipelines write to the runtime log. Read it through
+	// MetadataOnly.
+	Content string `json:"content,omitempty"`
 	// Headers are sent with every export, typically an authorization header the backend issued.
 	// Their values are credentials, so they are kept out of config.json (which ordinary accounts
 	// read to find the system log) and stored in the root-only OTLPForwardSecretsPath; config.json
@@ -534,6 +541,28 @@ type OTLPForward struct {
 	Insecure           bool   `json:"insecure,omitempty"`
 	InsecureSkipVerify bool   `json:"insecure_skip_verify,omitempty"`
 	CAFile             string `json:"ca_file,omitempty"`
+}
+
+// MetadataOnly reports whether the forward leaves content out. Any value but "metadata" reads as
+// the default, full.
+func (f *OTLPForward) MetadataOnly() bool {
+	return f != nil && strings.EqualFold(strings.TrimSpace(f.Content), OTLPForwardContentMetadata)
+}
+
+// OTLPForward content values.
+const (
+	OTLPForwardContentFull     = "full"
+	OTLPForwardContentMetadata = "metadata"
+)
+
+// ParseOTLPForwardContent normalizes an --otlp-forward-content value; empty stays empty, the default.
+func ParseOTLPForwardContent(value string) (string, error) {
+	switch content := strings.ToLower(strings.TrimSpace(value)); content {
+	case "", OTLPForwardContentFull, OTLPForwardContentMetadata:
+		return content, nil
+	default:
+		return "", fmt.Errorf("--otlp-forward-content must be %s or %s, not %q", OTLPForwardContentFull, OTLPForwardContentMetadata, value)
+	}
 }
 
 // DefaultOTLPForwardHarnesses are the runtimes a forward carries when none are named: the two
@@ -924,6 +953,10 @@ func NormalizeDestinations(cfg *Config) {
 		if forward.Enabled && len(forward.Harnesses) == 0 {
 			forward.Harnesses = append([]string(nil), DefaultOTLPForwardHarnesses...)
 		}
+		forward.Content = strings.ToLower(strings.TrimSpace(forward.Content))
+		if forward.Content == OTLPForwardContentFull {
+			forward.Content = ""
+		}
 		if forward.Headers != nil {
 			forward.HeaderNames = forward.HeaderNames[:0:0]
 			for name := range forward.Headers {
@@ -969,6 +1002,24 @@ func ValidateDestinations(destinations *Destinations) error {
 			}
 			if forward.Protocol == OTLPForwardProtocolHTTP && !strings.HasPrefix(forward.Endpoint, "https://") && !strings.HasPrefix(forward.Endpoint, "http://") {
 				return fmt.Errorf("OTLP forward endpoint %q must be an http:// or https:// URL for the %s protocol", forward.Endpoint, OTLPForwardProtocolHTTP)
+			}
+			if _, err := ParseOTLPForwardContent(forward.Content); err != nil {
+				return fmt.Errorf("OTLP forward content: %w", err)
+			}
+			if forward.MetadataOnly() {
+				// The collector can leave out only the content of a runtime whose export it knows
+				// (asymptoteobserve.OTLPContentOf). Anything else it would have to forward with
+				// its content or not at all, so the combination is refused rather than chosen for.
+				var unknown []string
+				for _, name := range forward.Harnesses {
+					if _, ok := asymptoteobserve.OTLPContentOf(name); !ok {
+						unknown = append(unknown, name)
+					}
+				}
+				if len(unknown) > 0 {
+					return fmt.Errorf("--otlp-forward-content %s cannot leave content out of %s: Beacon does not know which parts of its telemetry are content; forward it with full content or leave it out of --otlp-forward-harness",
+						OTLPForwardContentMetadata, strings.Join(unknown, ", "))
+				}
 			}
 			for name, value := range forward.Headers {
 				if strings.TrimSpace(name) == "" || strings.ContainsAny(name, ":\r\n") {

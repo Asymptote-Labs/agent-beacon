@@ -221,6 +221,9 @@ func otlpForwardFlags(forward *endpointconfig.OTLPForward) string {
 	if len(forward.Harnesses) > 0 && strings.Join(forward.Harnesses, ",") != strings.Join(endpointconfig.DefaultOTLPForwardHarnesses, ",") {
 		flags = append(flags, "--otlp-forward-harness "+shellQuote(strings.Join(forward.Harnesses, ",")))
 	}
+	if forward.MetadataOnly() {
+		flags = append(flags, "--otlp-forward-content "+endpointconfig.OTLPForwardContentMetadata)
+	}
 	if forward.Insecure {
 		flags = append(flags, "--otlp-forward-insecure")
 	}

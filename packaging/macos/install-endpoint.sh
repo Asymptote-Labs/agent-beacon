@@ -250,6 +250,7 @@ fi
 # Linux package.
 beacon_forward_endpoint="$(printf '%s' "${BEACON_OTLP_FORWARD_ENDPOINT:-}" | tr -d '[:space:]')"
 beacon_forward_protocol="$(printf '%s' "${BEACON_OTLP_FORWARD_PROTOCOL:-}" | tr -d '[:space:]')"
+beacon_forward_content="$(printf '%s' "${BEACON_OTLP_FORWARD_CONTENT:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 beacon_forward_harnesses="$(printf '%s' "${BEACON_OTLP_FORWARD_HARNESSES:-}" | tr -d '[:space:]')"
 beacon_forward_headers_file="${BEACON_OTLP_FORWARD_HEADERS_FILE:-}"
 beacon_forward_ca_file="${BEACON_OTLP_FORWARD_CA_FILE:-}"
@@ -272,6 +273,9 @@ elif [ -n "$beacon_forward_endpoint" ]; then
   if [ -n "$beacon_forward_protocol" ]; then
     set -- "$@" --otlp-forward-protocol "$beacon_forward_protocol"
   fi
+  if [ -n "$beacon_forward_content" ]; then
+    set -- "$@" --otlp-forward-content "$beacon_forward_content"
+  fi
   if [ -n "$beacon_forward_harnesses" ]; then
     set -- "$@" --otlp-forward-harness "$beacon_forward_harnesses"
   fi
@@ -287,7 +291,7 @@ elif [ -n "$beacon_forward_endpoint" ]; then
   if [ -n "$beacon_forward_ca_file" ]; then
     set -- "$@" --otlp-forward-ca-file "$beacon_forward_ca_file"
   fi
-elif [ -n "$beacon_forward_protocol$beacon_forward_harnesses$beacon_forward_headers_file$beacon_forward_ca_file" ] ||
+elif [ -n "$beacon_forward_protocol$beacon_forward_content$beacon_forward_harnesses$beacon_forward_headers_file$beacon_forward_ca_file" ] ||
   beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE:-}" ||
   beacon_setting_is_true "${BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY:-}"; then
   # A partial forward would fail the whole install; keeping the forward the endpoint has does not.
