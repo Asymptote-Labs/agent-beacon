@@ -17,6 +17,9 @@ import (
 // claudeEnv is the env Beacon's drop-in sets.
 func claudeEnv(s Settings) map[string]string {
 	env := claudeotel.PinnedEnv(s.Endpoint)
+	if s.MetricsTemporality != "" {
+		env[claudeotel.MetricsTemporalityKey] = s.MetricsTemporality
+	}
 	// API bodies hold the whole conversation, so leaving content out wins over asking for them.
 	if s.OmitContent {
 		claudeotel.OmitContent(env)
@@ -203,15 +206,17 @@ func claudeConflicts(sources []envSource, want map[string]string) []string {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
-		// A policy that sets any of the telemetry unit supplies all of it, so it agrees with
-		// Beacon's drop-in only when it sets every unit variable Beacon writes, the same way.
-		takesUnit := src.mdm && !unitAsWanted(src.env, want)
+		// A policy that sets any of the telemetry unit supplies all of it, so it agrees with Beacon
+		// only when it sets every unit variable Beacon would write, to the same value, and no unit
+		// variable Beacon does not write: one that sets only a matching value still replaces
+		// Beacon's endpoint and exporters with nothing, and one that adds a variable decides it.
+		takesUnit := src.mdm && !setsWholeUnit(src.env, want)
 		for _, key := range keys {
 			wanted, set := want[key]
 			switch {
-			case set && fmt.Sprint(src.env[key]) != wanted:
+			case src.mdm && telemetryUnit(key) && (takesUnit || !set):
 				conflicts = append(conflicts, src.path+": "+key)
-			case takesUnit && telemetryUnit(key):
+			case set && fmt.Sprint(src.env[key]) != wanted:
 				conflicts = append(conflicts, src.path+": "+key)
 			}
 		}
@@ -219,27 +224,15 @@ func claudeConflicts(sources []envSource, want map[string]string) []string {
 	return conflicts
 }
 
-// unitAsWanted reports whether env sets every telemetry-unit variable of want to its value and no
-// other telemetry-unit variable, or sets none of the unit at all.
-func unitAsWanted(env map[string]any, want map[string]string) bool {
-	setsUnit := false
-	for key, value := range env {
-		if !telemetryUnit(key) {
-			continue
-		}
-		setsUnit = true
-		if wanted, ok := want[key]; !ok || fmt.Sprint(value) != wanted {
-			return false
-		}
-	}
-	if !setsUnit {
-		return true
-	}
+// setsWholeUnit reports whether env sets every telemetry-unit variable of want to want's value.
+// An env that sets none of the unit counts as not taking it, which the caller sees as no unit key.
+func setsWholeUnit(env map[string]any, want map[string]string) bool {
 	for key, wanted := range want {
 		if !telemetryUnit(key) {
 			continue
 		}
-		if value, ok := env[key]; !ok || fmt.Sprint(value) != wanted {
+		value, ok := env[key]
+		if !ok || fmt.Sprint(value) != wanted {
 			return false
 		}
 	}

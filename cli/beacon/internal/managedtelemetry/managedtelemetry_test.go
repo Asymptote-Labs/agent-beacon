@@ -187,15 +187,21 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 		profileEnv    string
 		profileHelper bool
 		file          string
-		omitContent   bool
+		settings      Settings
 		want          State
 	}{
 		{name: "profile sets a content toggle Beacon does not", profileEnv: `{"OTEL_LOG_TOOL_CONTENT":"1"}`, want: StateConflict},
-		// The profile supplies the whole unit, so Beacon's other unit variables would be dropped.
+		// Only Beacon's endpoint: the profile still supplies the rest of the unit (protocol,
+		// exporters, cancels), which it leaves unset.
 		{name: "profile sets only Beacon's endpoint", profileEnv: `{"OTEL_EXPORTER_OTLP_ENDPOINT":"` + endpoint + `"}`, want: StateConflict},
-		{name: "profile sets only Beacon's content toggles", profileEnv: `{"OTEL_LOG_USER_PROMPTS":"0","OTEL_LOG_TOOL_DETAILS":"0"}`, omitContent: true, want: StateConflict},
-		{name: "profile sets the whole unit as Beacon does", profileEnv: unitJSON(t, Settings{Endpoint: endpoint}), want: StateWritten},
-		{name: "profile sets the whole metadata unit as Beacon does", profileEnv: unitJSON(t, Settings{Endpoint: endpoint, OmitContent: true}), omitContent: true, want: StateWritten},
+		{name: "profile sets the whole unit as Beacon does", profileEnv: wholeUnit(t, Settings{Endpoint: endpoint}), want: StateWritten},
+		// The whole unit plus a unit variable Beacon does not write: the profile decides that one.
+		{name: "profile sets the whole unit and a content toggle Beacon does not", profileEnv: strings.TrimSuffix(wholeUnit(t, Settings{Endpoint: endpoint}), "}") + `,"OTEL_LOG_TOOL_CONTENT":"1"}`, want: StateConflict},
+		{name: "profile sets only the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, profileEnv: `{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}`, want: StateConflict},
+		{name: "profile sets the whole unit with the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, profileEnv: wholeUnit(t, Settings{Endpoint: endpoint, MetricsTemporality: "cumulative"}), want: StateWritten},
+		{name: "managed settings file sets only the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, file: `{"env":{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}}`, want: StateWritten},
+		{name: "profile sets only Beacon's content toggles", settings: Settings{OmitContent: true}, profileEnv: `{"OTEL_LOG_USER_PROMPTS":"0","OTEL_LOG_TOOL_DETAILS":"0"}`, want: StateConflict},
+		{name: "profile sets the whole metadata unit as Beacon does", settings: Settings{OmitContent: true}, profileEnv: wholeUnit(t, Settings{Endpoint: endpoint, OmitContent: true}), want: StateWritten},
 		{name: "profile sets a variable outside the unit", profileEnv: `{"HTTPS_PROXY":"http://proxy:3128"}`, want: StateWritten},
 		{name: "profile sets otelHeadersHelper", profileHelper: true, want: StateConflict},
 		{name: "managed settings file sets a content toggle Beacon does not", file: `{"env":{"OTEL_LOG_TOOL_CONTENT":"1"}}`, want: StateWritten},
@@ -221,15 +227,18 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 					return nil, false, nil
 				}
 			}
-			if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint, OmitContent: tc.omitContent}), RuntimeClaude); r.State != tc.want {
+			s := tc.settings
+			s.Runtimes, s.Endpoint = Runtimes, endpoint
+			if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != tc.want {
 				t.Fatalf("apply = %+v, want %s", r, tc.want)
 			}
 		})
 	}
 }
 
-// unitJSON is the telemetry-unit part of the env Beacon's drop-in sets for s, as a profile's env.
-func unitJSON(t *testing.T, s Settings) string {
+// wholeUnit is a profile env that sets every telemetry-unit variable Beacon's drop-in sets for s,
+// to the same values.
+func wholeUnit(t *testing.T, s Settings) string {
 	t.Helper()
 	unit := map[string]string{}
 	for key, value := range claudeEnv(s) {
@@ -701,5 +710,39 @@ func TestWrittenOmitsContent(t *testing.T) {
 				t.Fatalf("WrittenOmitsContent = %v, want %v", got, tc.omit)
 			}
 		})
+	}
+}
+
+// The drop-in asks for the temporality the endpoint was set up with, and a drop-in written for the
+// other one is stale.
+func TestClaudeDropInCarriesTheMetricsTemporality(t *testing.T) {
+	p := testPaths(t)
+	cumulative := Settings{Runtimes: Runtimes, Endpoint: endpoint, MetricsTemporality: "cumulative"}
+	if r := byRuntime(Apply(p, cumulative), RuntimeClaude); r.State != StateWritten {
+		t.Fatalf("apply = %+v", r)
+	}
+	if got := dropInEnv(t, p)["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"]; got != "cumulative" {
+		t.Fatalf("temporality = %q, want cumulative", got)
+	}
+	if r := byRuntime(Status(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != StateStale {
+		t.Fatalf("status for delta = %+v, want stale", r)
+	}
+	if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != StateWritten {
+		t.Fatalf("apply delta = %+v", r)
+	}
+	if got := dropInEnv(t, p)["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"]; got != "delta" {
+		t.Fatalf("temporality = %q, want delta by default", got)
+	}
+}
+
+// An administrator's own temporality differs from Beacon's: their setting decides.
+func TestClaudeTemporalityOfAnAdministratorDecides(t *testing.T) {
+	p := testPaths(t)
+	write(t, filepath.Join(p.ClaudeDir, "managed-settings.json"), `{"env":{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}}`)
+	if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != StateConflict {
+		t.Fatalf("apply delta over an administrator's cumulative = %+v, want conflict", r)
+	}
+	if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint, MetricsTemporality: "cumulative"}), RuntimeClaude); r.State == StateConflict {
+		t.Fatalf("apply cumulative beside an administrator's cumulative = %+v, want no conflict", r)
 	}
 }

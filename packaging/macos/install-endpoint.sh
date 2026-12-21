@@ -113,6 +113,10 @@ BEACON_RUNTIME_TELEMETRY="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY" | tr -d '[:s
 # Codex ask them to export prompt text and tool details. Empty keeps what the endpoint already has.
 BEACON_RUNTIME_TELEMETRY_CONTENT="${BEACON_RUNTIME_TELEMETRY_CONTENT:-}"
 BEACON_RUNTIME_TELEMETRY_CONTENT="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY_CONTENT" | tr -d '[:space:]')"
+# delta (the default) or cumulative: the metrics temporality Beacon asks Claude Code for, cumulative
+# for a backend such as Prometheus or VictoriaMetrics. Empty keeps what the endpoint already has.
+BEACON_CLAUDE_METRICS_TEMPORALITY="${BEACON_CLAUDE_METRICS_TEMPORALITY:-}"
+BEACON_CLAUDE_METRICS_TEMPORALITY="$(printf '%s' "$BEACON_CLAUDE_METRICS_TEMPORALITY" | tr -d '[:space:]')"
 # shared (the default) or restricted: whether every account may run the beacon CLI, or only root,
 # with the setup the install runs as each person done by a helper that runs nothing else. Empty
 # keeps what the endpoint already has.
@@ -178,6 +182,9 @@ if [ -n "$BEACON_RUNTIME_TELEMETRY" ]; then
 fi
 if [ -n "$BEACON_RUNTIME_TELEMETRY_CONTENT" ]; then
   set -- "$@" --runtime-telemetry-content "$BEACON_RUNTIME_TELEMETRY_CONTENT"
+fi
+if [ -n "$BEACON_CLAUDE_METRICS_TEMPORALITY" ]; then
+  set -- "$@" --claude-metrics-temporality "$BEACON_CLAUDE_METRICS_TEMPORALITY"
 fi
 if [ -n "$BEACON_CLI_ACCESS" ]; then
   set -- "$@" --cli-access "$BEACON_CLI_ACCESS"

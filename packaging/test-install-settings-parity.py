@@ -28,6 +28,7 @@ SETTING_FLAGS = {
     "BEACON_CODEX_HOOKS": "--codex-hooks",
     "BEACON_RUNTIME_TELEMETRY": "--runtime-telemetry",
     "BEACON_RUNTIME_TELEMETRY_CONTENT": "--runtime-telemetry-content",
+    "BEACON_CLAUDE_METRICS_TEMPORALITY": "--claude-metrics-temporality",
     "BEACON_CLI_ACCESS": "--cli-access",
     "BEACON_SESSION_SYNC": "--session-sync",
     "BEACON_OTLP_FORWARD": "--no-otlp-forward",

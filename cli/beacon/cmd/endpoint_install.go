@@ -159,6 +159,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 	codexHooks, _ := codexHooksOption()
 	runtimeTelemetry, _ := runtimeTelemetryOption()
 	runtimeTelemetryContent, _ := runtimeTelemetryContentOption()
+	claudeMetricsTemporality, _ := endpointconfig.ParseClaudeMetricsTemporality(endpointOpts.claudeMetricsTemporality)
 	cliAccess, _ := cliAccessOption()
 	userHooks, _ := userHooksOption()
 	return lifecycle.InstallOptions{
@@ -173,6 +174,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		IncludeRuntimeMetrics:     endpointOpts.includeRuntimeMetrics,
 		IncludeCodexSpans:         endpointOpts.includeCodexSpans,
 		ClaudeCaptureModelContext: endpointOpts.claudeCaptureModelContext,
+		ClaudeMetricsTemporality:  claudeMetricsTemporality,
 		SplunkHEC:                 splunkHECOptions(),
 		FalconHEC:                 falconHECOptions(),
 		OTLPForward:               otlpForward,
@@ -272,6 +274,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if _, err := runtimeTelemetryContentOption(); err != nil {
+		return err
+	}
+	if _, err := endpointconfig.ParseClaudeMetricsTemporality(endpointOpts.claudeMetricsTemporality); err != nil {
 		return err
 	}
 	if _, err := cliAccessOption(); err != nil {
@@ -800,6 +805,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if _, err := runtimeTelemetryContentOption(); err != nil {
+		return err
+	}
+	if _, err := endpointconfig.ParseClaudeMetricsTemporality(endpointOpts.claudeMetricsTemporality); err != nil {
 		return err
 	}
 	if _, err := cliAccessOption(); err != nil {

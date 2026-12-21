@@ -123,6 +123,7 @@ var applyAutoOpts struct {
 	httpPort            int
 	captureModelContext bool
 	content             string
+	metricsTemporality  string
 	selection           string
 	onlyMissing         bool
 }
@@ -153,11 +154,16 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	metricsTemporality, err := endpointconfig.ParseClaudeMetricsTemporality(applyAutoOpts.metricsTemporality)
+	if err != nil {
+		return err
+	}
 	result := applyAutoUserConfig(cmd.ErrOrStderr(), applyAutoOpts.logPath, nativeConfigOptions{
 		GRPCPort:            applyAutoOpts.grpcPort,
 		HTTPPort:            applyAutoOpts.httpPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
 		OmitContent:         omitContent,
+		MetricsTemporality:  metricsTemporality,
 	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
 		return err
@@ -299,10 +305,16 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 // reads that file rather than discovery's status, which for Claude Code comes from a managed
 // settings file when one exists and so would never change after a write. Accepting any loopback
 // port (matching claude, codex, and gemini) prevents a user-mode endpoint running beside a system
-// endpoint on an alternate HTTP port from fighting over settings.json on each refresh.
+// endpoint on an alternate HTTP port from fighting over settings.json on each refresh. It also
+// compares the values the endpoint's settings choose (nativeConfigWanted), so changing one reaches
+// people who were not signed in when it changed, but only in a file that sends to this endpoint's
+// collector: a file another loopback endpoint wrote keeps that endpoint's choices; and the content
+// setting (nativeConfigHasWantedValues).
 func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 	status, ok := harness.WrittenTelemetryStatus(target)
-	return ok && status == harness.TelemetryEnabled && nativeConfigHasWantedValues(target, opts)
+	return ok && status == harness.TelemetryEnabled &&
+		harness.WrittenValuesMatch(target, opts.grpcEndpoint(), nativeConfigWanted(target, opts)) &&
+		nativeConfigHasWantedValues(target, opts)
 }
 
 // nativeConfigHasWantedValues reports whether the file Beacon writes for target already holds the
@@ -352,6 +364,19 @@ func claudeWantedEnv(opts nativeConfigOptions) map[string]string {
 	want := map[string]string{}
 	if opts.OmitContent {
 		claudeotel.OmitContent(want)
+	}
+	return want
+}
+
+// nativeConfigWanted is what target's file must hold for the endpoint's chosen settings.
+func nativeConfigWanted(target string, opts nativeConfigOptions) map[string]string {
+	want := map[string]string{}
+	if target == "claude" {
+		temporality := opts.MetricsTemporality
+		if temporality == "" {
+			temporality = "delta"
+		}
+		want[claudeotel.MetricsTemporalityKey] = temporality
 	}
 	return want
 }

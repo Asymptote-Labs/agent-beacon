@@ -28,9 +28,10 @@ read_from = "{{READ_FROM}}"
 
 {{REPORT_ONCE:beacon_runtime}}
 
+{{PRIVACY_TRANSFORMS}}
 [transforms.beacon_raw_record]
 type = "remap"
-inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
+inputs = {{RAW_RECORD_INPUTS}}
 source = '''
 raw = string!(.message)
 parsed, err = parse_json(raw)

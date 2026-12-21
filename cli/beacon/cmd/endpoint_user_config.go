@@ -207,6 +207,7 @@ func repairEndpointUserConfigFor(info consoleUserInfo, cfg endpointconfig.Config
 			HTTPPort:            cfg.Collector.HTTPPort,
 			CaptureModelContext: cfg.ClaudeCaptureModelContext,
 			OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
+			MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
 		}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
 		result.NativeConfigTargets, result.NativeConfigPaths, result.HookTargets = auto.NativeConfigTargets, auto.NativeConfigPaths, auto.HookTargets
 		return result, err
@@ -283,6 +284,8 @@ type nativeConfigOptions struct {
 	// OmitContent is runtime_telemetry_content metadata, passed to the child as
 	// --runtime-telemetry-content metadata.
 	OmitContent bool
+	// MetricsTemporality is the endpoint's claude_metrics_temporality, "delta" or "cumulative".
+	MetricsTemporality string
 }
 
 // childArgs are the flags that carry o's options to an apply-native or apply-auto child.
@@ -294,13 +297,18 @@ func (o nativeConfigOptions) childArgs() []string {
 	if o.OmitContent {
 		args = append(args, "--runtime-telemetry-content", endpointconfig.RuntimeTelemetryContentMetadata)
 	}
-	return args
+	return appendMetricsTemporalityArg(args, o.MetricsTemporality)
 }
 
 // parseChildContent reads a child's --runtime-telemetry-content.
 func parseChildContent(value string) (bool, error) {
 	mode, err := endpointconfig.ParseRuntimeTelemetryContent(value)
 	return mode == endpointconfig.RuntimeTelemetryContentMetadata, err
+}
+
+// grpcEndpoint is the collector address Beacon writes for Claude Code.
+func (o nativeConfigOptions) grpcEndpoint() string {
+	return fmt.Sprintf("http://127.0.0.1:%d", o.GRPCPort)
 }
 
 func (o nativeConfigOptions) effectiveHTTPPort() int {
@@ -355,6 +363,7 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 		HTTPPort:            cfg.Collector.HTTPPort,
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
 		OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
+		MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
 	}
 	var result nativeConfigResult
 	var err error
@@ -371,7 +380,7 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 // applyNativeRuntimeConfig writes the native runtime configs into the home directory of whoever
 // runs it.
 func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
-	grpcEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.GRPCPort)
+	grpcEndpoint := opts.grpcEndpoint()
 	httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.effectiveHTTPPort())
 	seen := map[string]bool{}
 	result := nativeConfigResult{Targets: []string{}, Paths: []string{}}
@@ -386,7 +395,7 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 		var err error
 		switch target {
 		case "claude":
-			path, err = harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, CaptureModelContext: opts.CaptureModelContext, OmitContent: opts.OmitContent})
+			path, err = harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, CaptureModelContext: opts.CaptureModelContext, OmitContent: opts.OmitContent, MetricsTemporality: opts.MetricsTemporality})
 		case "codex":
 			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, OmitContent: opts.OmitContent})
 		case "gemini":
@@ -447,6 +456,7 @@ var applyNativeOpts struct {
 	httpPort            int
 	captureModelContext bool
 	content             string
+	metricsTemporality  string
 }
 
 // runEndpointUserConfigApplyNative is the child side of a root repair: it runs as the console user
@@ -462,11 +472,16 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	metricsTemporality, err := endpointconfig.ParseClaudeMetricsTemporality(applyNativeOpts.metricsTemporality)
+	if err != nil {
+		return err
+	}
 	result, err := applyNativeRuntimeConfig(splitCSV(applyNativeOpts.harnesses), nativeConfigOptions{
 		GRPCPort:            applyNativeOpts.grpcPort,
 		HTTPPort:            applyNativeOpts.httpPort,
 		CaptureModelContext: applyNativeOpts.captureModelContext,
 		OmitContent:         omitContent,
+		MetricsTemporality:  metricsTemporality,
 	})
 	if encodeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); encodeErr != nil && err == nil {
 		return encodeErr
@@ -523,4 +538,13 @@ func collapseUserConfigBackups(path string) error {
 		}
 	}
 	return nil
+}
+
+// appendMetricsTemporalityArg passes a per-person child a temporality other than the default, so
+// the default leaves the child's command line as it was.
+func appendMetricsTemporalityArg(args []string, temporality string) []string {
+	if temporality == "" || temporality == endpointconfig.ClaudeMetricsDelta {
+		return args
+	}
+	return append(args, "--claude-metrics-temporality", temporality)
 }

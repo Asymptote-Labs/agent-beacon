@@ -167,6 +167,10 @@ run_install
 ! has_flag --runtime-telemetry-content || fail "an unset BEACON_RUNTIME_TELEMETRY_CONTENT passed --runtime-telemetry-content"
 run_install BEACON_RUNTIME_TELEMETRY_CONTENT=metadata
 has_flag --runtime-telemetry-content || fail "BEACON_RUNTIME_TELEMETRY_CONTENT=metadata did not pass --runtime-telemetry-content"
+run_install BEACON_CLAUDE_METRICS_TEMPORALITY=cumulative
+has_flag --claude-metrics-temporality || fail "BEACON_CLAUDE_METRICS_TEMPORALITY=cumulative did not pass --claude-metrics-temporality"
+run_install
+! has_flag --claude-metrics-temporality || fail "an unset BEACON_CLAUDE_METRICS_TEMPORALITY passed --claude-metrics-temporality"
 run_install BEACON_NO_START=0
 has_flag --no-start && fail "BEACON_NO_START=0 passed --no-start"
 for value in 0 false FALSE no NO; do

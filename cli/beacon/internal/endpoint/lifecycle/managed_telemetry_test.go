@@ -236,3 +236,20 @@ func TestManagedTelemetryCarriesClaudeHooks(t *testing.T) {
 		}
 	}
 }
+
+// The metrics temporality a backend was set up for survives a package upgrade, and an explicit
+// option replaces it.
+func TestBuildConfigKeepsTheClaudeMetricsTemporality(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	writeInventoryConfig(t, true, `{"user_mode":true,"log_path":"/tmp/runtime.jsonl","claude_metrics_temporality":"cumulative"}`)
+	if cfg := buildConfig(InstallOptions{UserMode: true}); cfg.ClaudeMetricsTemporality != endpointconfig.ClaudeMetricsCumulative {
+		t.Fatalf("ClaudeMetricsTemporality = %q, want the existing setting carried over", cfg.ClaudeMetricsTemporality)
+	}
+	if cfg := buildConfig(InstallOptions{UserMode: true, ClaudeMetricsTemporality: "delta"}); cfg.ClaudeMetricsTemporality != endpointconfig.ClaudeMetricsDelta {
+		t.Fatalf("ClaudeMetricsTemporality = %q, want the explicit option to win", cfg.ClaudeMetricsTemporality)
+	}
+	writeInventoryConfig(t, true, `{"user_mode":true,"log_path":"/tmp/runtime.jsonl","claude_metrics_temporality":"sometimes"}`)
+	if cfg := buildConfig(InstallOptions{UserMode: true}); cfg.ClaudeMetricsTemporality != "" {
+		t.Fatalf("ClaudeMetricsTemporality = %q, want an unrecognized value dropped", cfg.ClaudeMetricsTemporality)
+	}
+}

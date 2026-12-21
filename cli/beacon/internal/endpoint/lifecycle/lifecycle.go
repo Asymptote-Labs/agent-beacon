@@ -419,8 +419,11 @@ type InstallOptions struct {
 	IncludeRuntimeMetrics     bool
 	IncludeCodexSpans         bool
 	ClaudeCaptureModelContext bool
-	SplunkHEC                 *endpointconfig.SplunkHEC
-	FalconHEC                 *endpointconfig.FalconHEC
+	// ClaudeMetricsTemporality is the metrics temporality Claude Code is asked for, "delta" or
+	// "cumulative"; empty keeps the recorded setting.
+	ClaudeMetricsTemporality string
+	SplunkHEC                *endpointconfig.SplunkHEC
+	FalconHEC                *endpointconfig.FalconHEC
 	// OTLPForward replaces the configured OTLP forward; nil keeps what the existing config has,
 	// so repair and package upgrades carry it.
 	OTLPForward *endpointconfig.OTLPForward
@@ -1757,6 +1760,10 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		if mode, err := endpointconfig.ParseRuntimeTelemetryContent(existing.RuntimeTelemetryContent); err == nil {
 			cfg.RuntimeTelemetryContent = mode
 		}
+		// And the metrics temporality a backend was set up for: an upgrade must not switch it back.
+		if mode, err := endpointconfig.ParseClaudeMetricsTemporality(existing.ClaudeMetricsTemporality); err == nil {
+			cfg.ClaudeMetricsTemporality = mode
+		}
 		// And who may run the CLI: an upgrade must not open a CLI an administrator restricted.
 		if mode, err := endpointconfig.ParseCLIAccess(existing.CLIAccess); err == nil {
 			cfg.CLIAccess = mode
@@ -1812,6 +1819,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.RuntimeTelemetryContent != "" {
 		cfg.RuntimeTelemetryContent = opts.RuntimeTelemetryContent
+	}
+	if opts.ClaudeMetricsTemporality != "" {
+		cfg.ClaudeMetricsTemporality = opts.ClaudeMetricsTemporality
 	}
 	if opts.CLIAccess != "" {
 		cfg.CLIAccess = opts.CLIAccess
@@ -2076,7 +2086,7 @@ func configureHarnesses(cfg endpointconfig.Config, tx *installRollback) ([]strin
 	for _, name := range cfg.Harnesses {
 		switch name {
 		case "claude", "claude_code":
-			path, err := harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, CaptureModelContext: cfg.ClaudeCaptureModelContext, OmitContent: cfg.RuntimeTelemetryOmitsContent()})
+			path, err := harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, CaptureModelContext: cfg.ClaudeCaptureModelContext, OmitContent: cfg.RuntimeTelemetryOmitsContent(), MetricsTemporality: cfg.ClaudeMetricsTemporalityMode()})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}

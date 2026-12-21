@@ -71,6 +71,9 @@ type ConfigureOptions struct {
 	// details and Codex no prompt text. It wins over CaptureModelContext, whose API bodies hold the
 	// whole conversation. Off writes them on again.
 	OmitContent bool
+	// MetricsTemporality replaces the delta temporality Claude Code is asked for ("cumulative");
+	// empty keeps delta.
+	MetricsTemporality string
 }
 
 type ValidationResult struct {
@@ -487,6 +490,9 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	for key, value := range want {
 		env[key] = value
 	}
+	if opts.MetricsTemporality != "" {
+		env[claudeotel.MetricsTemporalityKey] = opts.MetricsTemporality
+	}
 	// Inline API bodies carry the page WebFetch sends to its summarizer model and the
 	// MCP tool definitions the model is shown, the only place Claude Code reports
 	// either, and also the system prompt and the whole conversation. The collector's
@@ -831,6 +837,43 @@ func claudeStatus(path string) (TelemetryStatus, string) {
 		}
 	}
 	return TelemetryEnabled, "Claude telemetry is configured for local OTLP"
+}
+
+// WrittenValuesMatch reports whether the settings file Beacon writes for target holds each of want's
+// values, so a change to a setting Beacon chooses (Claude Code's metrics temporality) counts as not
+// yet written. Only Claude Code's env is compared; any other target, or an empty want, matches. A
+// file whose OTLP endpoint is not endpoint was written by another Beacon endpoint on this machine
+// (a user-mode endpoint beside a system one) and matches too, so the two never rewrite each other's
+// choice on every refresh.
+func WrittenValuesMatch(target, endpoint string, want map[string]string) bool {
+	if len(want) == 0 || target != "claude" {
+		return true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	dir, _ := claudesession.InstallConfigDir(home)
+	path := filepath.Join(dir, "settings.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	settings, err := decodeSettings("Claude", path, data)
+	if err != nil {
+		return false
+	}
+	env, _ := settings["env"].(map[string]interface{})
+	if written := fmt.Sprint(env["OTEL_EXPORTER_OTLP_ENDPOINT"]); strings.TrimRight(written, "/") != strings.TrimRight(endpoint, "/") {
+		return true
+	}
+	for key, value := range want {
+		got, ok := env[key]
+		if !ok || fmt.Sprint(got) != value {
+			return false
+		}
+	}
+	return true
 }
 
 func localOTLPEndpoint(value interface{}) bool {

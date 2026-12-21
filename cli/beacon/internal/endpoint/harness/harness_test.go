@@ -116,6 +116,26 @@ func TestMergeCodexOTELKeepsCommentedTablesAfterTheBlock(t *testing.T) {
 	}
 }
 
+func TestConfigureClaudeWritesTheChosenMetricsTemporality(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	path, err := ConfigureClaude(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true, MetricsTemporality: "cumulative"})
+	if err != nil {
+		t.Fatalf("ConfigureClaude returned error: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read claude config: %v", err)
+	}
+	var settings map[string]map[string]string
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatalf("unmarshal claude config: %v", err)
+	}
+	if got := settings["env"]["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"]; got != "cumulative" {
+		t.Fatalf("temporality = %q, want cumulative", got)
+	}
+}
+
 func TestConfigureClaudeWritesTelemetryEnvAndBackup(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)

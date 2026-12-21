@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 )
 
 // Seams so the commands can be tested without a service manager, Vector or root.
@@ -31,6 +32,7 @@ var sentinelForwarderOpts struct {
 	certificate   string
 	authority     string
 	readFrom      string
+	privacyMode   string
 	vectorBin     string
 	secretStdin   bool
 	passwordStdin bool
@@ -59,7 +61,13 @@ password, if it has one, in AZURE_CLIENT_CERTIFICATE_PASSWORD (or --certificate-
 Both are stored where only root, or SYSTEM and Administrators on Windows, can read them.
 
 Vector checks the config before anything changes, so a rejected install leaves a working
-forwarder as it was.`,
+forwarder as it was.
+
+--privacy-mode metadata-only removes prompts, replies, reasoning, tool arguments and results,
+command output, diffs and raw fields on this machine before upload, with the transform Beacon
+Cloud's Metadata-only forwarding runs. It is the way to keep prompts that hooks record out of
+Sentinel: a runtime's own setting (OTEL_LOG_USER_PROMPTS, Codex's log_user_prompt) changes only
+that runtime's OpenTelemetry export. Install again to change the mode; read positions are kept.`,
 		Example: `  printf '%s' "$CLIENT_SECRET" | sudo beacon endpoint sentinel forwarder install --system \
     --endpoint https://beacon-dcr-abcd.eastus-1.ingest.monitor.azure.com \
     --dcr-immutable-id dcr-0123456789abcdef0123456789abcdef \
@@ -81,6 +89,7 @@ forwarder as it was.`,
 	flags.BoolVar(&sentinelForwarderOpts.passwordStdin, "certificate-password-stdin", false, "Read the certificate password from stdin instead of AZURE_CLIENT_CERTIFICATE_PASSWORD")
 	flags.StringVar(&sentinelForwarderOpts.authority, "authority-host", "", "Entra authority for a sovereign cloud, such as https://login.microsoftonline.us")
 	flags.StringVar(&sentinelForwarderOpts.readFrom, "read-from", "beginning", "Where to start in a log not read before: beginning (send the current log once) or end")
+	flags.StringVar(&sentinelForwarderOpts.privacyMode, "privacy-mode", "", "What is sent: standard (every line as written) or metadata-only (content removed before upload); unset keeps the mode the forwarder was installed with, standard for a new one")
 	flags.StringVar(&sentinelForwarderOpts.vectorBin, "vector", "", "Vector binary to run (default: the one Beacon's package installed)")
 	flags.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print output as JSON")
 	for _, name := range []string{"endpoint", "dcr-immutable-id", "tenant-id", "client-id"} {
@@ -144,6 +153,7 @@ func runSentinelForwarderInstall(cmd *cobra.Command, args []string) error {
 		CertificatePath:     sentinelForwarderOpts.certificate,
 		AuthorityHost:       sentinelForwarderOpts.authority,
 		ReadFrom:            sentinelForwarderOpts.readFrom,
+		PrivacyMode:         sentinelForwarderOpts.privacyMode,
 		LogPath:             loadOrDefaultConfig().LogPath,
 		VectorBin:           sentinelForwarderOpts.vectorBin,
 		ClientSecret:        os.Getenv("AZURE_CLIENT_SECRET"),
@@ -176,8 +186,14 @@ func runSentinelForwarderInstall(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(out, "  Service: %s (running=%t)\n", result.Service.Label, result.Service.Running)
 	fmt.Fprintf(out, "  Config:  %s\n", result.Config)
 	fmt.Fprintf(out, "  Vector:  %s\n", result.Vector)
+	fmt.Fprintf(out, "  Privacy: %s\n", managedprivacy.Label(result.PrivacyMode))
 	fmt.Fprintln(out, "Check delivery: write a validation event with `beacon endpoint sentinel validate --system`, then run in Log Analytics:")
-	fmt.Fprintln(out, `  BeaconRuntime_CL | where Message has "Beacon endpoint Sentinel validation event"`)
+	if result.PrivacyMode == managedprivacy.MetadataOnly {
+		// Metadata-only removes the message, so the event is found by what it is.
+		fmt.Fprintln(out, `  BeaconRuntime_CL | where EventCategory == "validation" and tostring(RawData.destination.type) == "sentinel"`)
+	} else {
+		fmt.Fprintln(out, `  BeaconRuntime_CL | where Message has "Beacon endpoint Sentinel validation event"`)
+	}
 	return nil
 }
 
@@ -212,6 +228,7 @@ func runSentinelForwarderStatus(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(out, "  DCR:        %s\n", status.Settings.DCRImmutableID)
 	fmt.Fprintf(out, "  Credential: %s (app %s)\n", status.Settings.Credential, status.Settings.ClientID)
 	fmt.Fprintf(out, "  Log:        %s\n", status.Settings.LogPath)
+	fmt.Fprintf(out, "  Privacy:    %s\n", managedprivacy.Label(status.Settings.PrivacyMode))
 	return nil
 }
 

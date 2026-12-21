@@ -28,8 +28,8 @@ func runSentinelForwarderCmd(t *testing.T, stdin string, args ...string) (string
 	saved := endpointOpts
 	t.Cleanup(func() { endpointOpts = saved })
 	sentinelForwarderOpts = struct {
-		endpoint, dcr, tenant, client, certificate, authority, readFrom, vectorBin string
-		secretStdin, passwordStdin                                                 bool
+		endpoint, dcr, tenant, client, certificate, authority, readFrom, privacyMode, vectorBin string
+		secretStdin, passwordStdin                                                              bool
 	}{}
 	cmd := newSentinelForwarderCommand()
 	var out bytes.Buffer
@@ -47,7 +47,7 @@ func TestSentinelForwarderInstallTakesTheSecretFromStdinOrTheEnvironment(t *test
 	got := stubSentinelForwarder(t, true)
 	t.Setenv("AZURE_CLIENT_SECRET", "from-env")
 	out, err := runSentinelForwarderCmd(t, "", forwarderArgs...)
-	if err != nil || got.ClientSecret != "from-env" || !strings.Contains(out, "Sentinel forwarder installed") {
+	if err != nil || got.ClientSecret != "from-env" || got.PrivacyMode != "" || !strings.Contains(out, "Sentinel forwarder installed") {
 		t.Fatalf("env secret: %v %+v\n%s", err, *got, out)
 	}
 	if _, err := runSentinelForwarderCmd(t, "from-stdin\n", append(forwarderArgs, "--client-secret-stdin")...); err != nil || got.ClientSecret != "from-stdin" {
@@ -57,6 +57,9 @@ func TestSentinelForwarderInstallTakesTheSecretFromStdinOrTheEnvironment(t *test
 	if _, err := runSentinelForwarderCmd(t, "", append(forwarderArgs, "--client-certificate", "app.pfx")...); err != nil ||
 		got.ClientSecret != "" || got.CertificatePath != "app.pfx" {
 		t.Fatalf("certificate: %v %+v", err, *got)
+	}
+	if _, err := runSentinelForwarderCmd(t, "", append(forwarderArgs, "--privacy-mode", "metadata-only")...); err != nil || got.PrivacyMode != "metadata-only" {
+		t.Fatalf("privacy mode: %v %q", err, got.PrivacyMode)
 	}
 }
 

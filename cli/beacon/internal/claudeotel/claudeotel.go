@@ -10,6 +10,10 @@ const protocol = "grpc"
 
 var signals = []string{"LOGS", "METRICS", "TRACES"}
 
+// MetricsTemporalityKey is the variable that chooses delta or cumulative metrics. OTLPEnv sets delta;
+// an endpoint whose administrator chose cumulative replaces it.
+const MetricsTemporalityKey = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"
+
 // OTLPEnv returns the variables that send Claude Code's logs, metrics and traces to endpoint.
 //
 // caller is the environment Claude Code would otherwise run with. Claude Code lets a per-signal
@@ -26,9 +30,9 @@ func OTLPEnv(endpoint string, caller map[string]string) map[string]string {
 		"OTEL_METRICS_EXPORTER":        "otlp",
 		// Delta temporality keeps token usage counters per-interval so downstream
 		// aggregation can sum datapoints without deduping cumulative series.
-		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
-		"OTEL_EXPORTER_OTLP_PROTOCOL":                       protocol,
-		"OTEL_EXPORTER_OTLP_ENDPOINT":                       endpoint,
+		MetricsTemporalityKey:         "delta",
+		"OTEL_EXPORTER_OTLP_PROTOCOL": protocol,
+		"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
 		// Tool details expose the command, file path, URL, search pattern, and MCP
 		// identity/arguments needed to reconstruct agent activity from OTel events.
 		"OTEL_LOG_TOOL_DETAILS": "1",

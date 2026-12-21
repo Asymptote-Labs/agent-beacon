@@ -133,6 +133,9 @@ type Settings struct {
 	// OmitContent is --runtime-telemetry-content metadata: Claude Code exports no prompt text or tool
 	// details, and Codex no prompt text. It wins over CaptureModelContext.
 	OmitContent bool
+	// MetricsTemporality replaces the delta temporality Claude Code is asked for ("cumulative");
+	// empty keeps delta.
+	MetricsTemporality string
 	// Runtimes are the runtimes to pin (of Runtimes). Apply takes Beacon's settings out of the others.
 	Runtimes []string
 	// ClaudeHooks is the `hooks` object Claude Code's drop-in carries beside its env; nil writes none.

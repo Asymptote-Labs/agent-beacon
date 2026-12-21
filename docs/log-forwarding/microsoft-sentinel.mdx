@@ -144,10 +144,12 @@ Paste the contents of `dcr-transform.kql` into the transformation editor and con
 | `TimeGenerated` | `Vendor` | `Product` |
 | `SchemaVersion` | `EventKind` | `EventAction` |
 | `EventCategory` | `Severity` | `HostName` |
-| `UserName` | `HarnessName` | `SessionId` |
-| `ToolName` | `CommandLine` | `Repository` |
-| `Branch` | `Message` | `ContentRetention` |
+| `AgentVersion` | `UserName` | `HarnessName` |
+| `SessionId` | `ToolName` | `CommandLine` |
+| `Repository` | `Branch` | `Message` |
 | `RawData` | | |
+
+`AgentVersion` is the Beacon release that wrote the event (`endpoint.agent_version`). Hook and plugin events carry the version of the hooks binary, and events from runtimes' OpenTelemetry export carry the version of the collector that converted them, so the latest event from a machine names the Beacon it is running. Releases before 1.4.11 wrote it only on the CLI's own install and update events. A table and DCR created from an earlier pack have no `AgentVersion` column: add the column to `BeaconRuntime_CL` and update the DCR's transform from the new `dcr-transform.kql`, or read `tostring(RawData.endpoint.agent_version)`, which every event already carries.
 
 The DCR uses Custom Text Logs because Beacon writes newline-delimited JSON. The transform parses each `RawData` line with `todynamic(RawData)`, drops the lines Beacon marked as another capture path's repeat (`event.repeat`), projects common hunting columns, preserves the original Beacon event in `RawData`, and routes output to `BeaconRuntime_CL`.
 
@@ -218,6 +220,21 @@ The command:
 
 On its first start the forwarder sends the current runtime log once, including the sessions the install backfilled, then only new lines. Pass `--read-from end` to skip what is already in the log, when another shipper has already sent it. With `end`, events written while the forwarder is stopped can be lost if the log fills up and rotates before it starts again.
 
+### Keep content out of Sentinel
+
+By default the forwarder sends every line as Beacon wrote it, including prompts, replies and tool details. Pass `--privacy-mode metadata-only` to remove content on the machine before upload:
+
+```bash
+sudo /opt/beacon/bin/beacon endpoint sentinel forwarder install --system --privacy-mode metadata-only \
+  --endpoint ... --dcr-immutable-id ... --tenant-id ... --client-id ... --client-secret-stdin
+```
+
+Metadata-only runs the same transform as [Beacon Cloud's Metadata-only forwarding](/cli/endpoint-connect). It removes prompt text, replies, reasoning, system instructions, tool arguments and results, tool descriptions and definitions, retrieval queries and documents, command output, diffs, approval and policy reasons, the event `message` and `raw` fields. Event IDs, prompt IDs, harness, user, session, tool names, command lines, file paths, model, token usage, digests and sizes stay. `RawData.raw` goes too, and with it the Claude account a Claude Code export names. Digests, sizes and IDs are sent as written (plain metadata hashes); keyed and omitted hashes are not offered for Sentinel yet. A line that is not JSON is dropped rather than sent. Installing the forwarder again without `--privacy-mode`, to rotate the credential for example, keeps the mode it was installed with; pass `--privacy-mode standard` to send content again.
+
+This is how to keep prompts out of Sentinel. A runtime's own content setting, such as Claude Code's `OTEL_LOG_USER_PROMPTS=0` and `OTEL_LOG_TOOL_DETAILS=0` or Codex's `log_user_prompt = false`, changes only that runtime's OpenTelemetry export. Beacon's hooks record the prompt and tool call themselves, into the same runtime log, so with those settings alone Sentinel receives both the redacted export and the hook's copy with the text.
+
+To switch modes, run `forwarder install` again with the other value. The forwarder keeps its place in the log, so nothing is sent twice or skipped; lines already in Sentinel are not changed. `forwarder status` shows the mode.
+
 The host needs outbound HTTPS to `login.microsoftonline.com` and to the DCR's `*.ingest.monitor.azure.com` hostname. For Azure Government or another sovereign cloud, pass its Entra authority with `--authority-host`, such as `https://login.microsoftonline.us`.
 
 ### Operate the forwarder
@@ -239,7 +256,7 @@ One case is not retried. When Microsoft Entra ID refuses the credential itself, 
 
 ### Run Vector yourself
 
-`vector.toml` in the pack is the same config for running Vector under your own service manager, with the values taken from its environment: `BEACON_SENTINEL_DCE_ENDPOINT` (the logs ingestion URL), `BEACON_SENTINEL_DCR_IMMUTABLE_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. If you already run it that way, stop that service before you install the managed forwarder, or every line is sent twice.
+`vector.toml` in the pack is the same config for running Vector under your own service manager (`vector-metadata-only.toml` is the same with [content removed](#keep-content-out-of-sentinel)), with the values taken from its environment: `BEACON_SENTINEL_DCE_ENDPOINT` (the logs ingestion URL), `BEACON_SENTINEL_DCR_IMMUTABLE_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. If you already run it that way, stop that service before you install the managed forwarder, or every line is sent twice.
 
 ### Who ran each session
 
@@ -258,7 +275,7 @@ BeaconRuntime_CL
 
 Claude Code's events also carry the Anthropic account the person signed in with, in `RawData.raw.attributes["user.email"]` and `["user.account_uuid"]`. That names the Claude account rather than the operating system login.
 
-The generated table schema includes columns such as `Vendor`, `Product`, `EventAction`, `Severity`, `HostName`, `UserName`, `HarnessName`, `SessionId`, `ToolName`, `CommandLine`, `Repository`, `Branch`, `Message`, and `RawData`.
+The generated table schema includes columns such as `Vendor`, `Product`, `EventAction`, `Severity`, `HostName`, `AgentVersion`, `UserName`, `HarnessName`, `SessionId`, `ToolName`, `CommandLine`, `Repository`, `Branch`, `Message`, and `RawData`.
 
 ## Validate forwarding
 
@@ -284,6 +301,8 @@ BeaconRuntime_CL
 | order by TimeGenerated desc
 ```
 
+A forwarder in [Metadata-only mode](#keep-content-out-of-sentinel) removes `Message`, so find the event by its category instead: `BeaconRuntime_CL | where EventCategory == "validation" and tostring(RawData.destination.type) == "sentinel"`.
+
 If the validation query does not return data, check the DCR association, Azure Monitor Agent health state, configured file path, and table schema. On the Vector path, run `beacon endpoint sentinel forwarder status --system`, which shows Vector's last warning, and confirm the app has Monitoring Metrics Publisher on the DCR. Role assignments can take several minutes to apply. The target table must exist before the DCR can route transformed records to it.
 
 ## Hunting content
@@ -300,7 +319,7 @@ Beacon's `config.json` never holds Azure values. The managed forwarder keeps its
 
 ## Content handling
 
-Beacon applies redaction, sanitization, truncation, and event-size limits before events are written to `runtime.jsonl` and forwarded to Microsoft Sentinel. Review workspace access, table retention, analytics rules, and downstream consumers so retained telemetry matches your approved collection policy.
+Beacon applies redaction, sanitization, truncation, and event-size limits before events are written to `runtime.jsonl` and forwarded to Microsoft Sentinel. To send no prompt or tool content at all, use the forwarder's [Metadata-only mode](#keep-content-out-of-sentinel). Review workspace access, table retention, analytics rules, and downstream consumers so retained telemetry matches your approved collection policy.
 
 ## Related
 
