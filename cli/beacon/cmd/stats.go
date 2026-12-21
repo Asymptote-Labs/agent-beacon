@@ -167,7 +167,7 @@ func runStatsCompare(cmd *cobra.Command, args []string) error {
 	}
 	now := statsNow()
 	period, _ := stats.Rolling(now, duration)
-	report := stats.Compare(events, stats.CompareOptions{Repository: repository, Period: period, GeneratedAt: now, Pricer: pricer, TokenContexts: contexts})
+	report := stats.Compare(events, stats.CompareOptions{Repository: repository, Period: period, GeneratedAt: now, Pricer: pricer, TokenContexts: contexts, TestCommands: statsTestCommands(cmd.Context(), repository)})
 	if statsCompareOpts.jsonOutput {
 		encoder := json.NewEncoder(cmd.OutOrStdout())
 		encoder.SetIndent("", "  ")
@@ -179,6 +179,18 @@ func runStatsCompare(cmd *cobra.Command, args []string) error {
 	}
 	stats.RenderCompareText(cmd.OutOrStdout(), report)
 	return nil
+}
+
+// statsTestCommands reads the clone-local beacon.testCommands globs that beacon git verify uses.
+// A repository path outside Git has none.
+func statsTestCommands(parent context.Context, repository string) []string {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	values, _ := gitlink.Git{Dir: repository}.Run(ctx, nil, "config", "--local", "--get-all", "beacon.testCommands")
+	return gitlink.ParseTestCommandGlobs(strings.Split(values, "\n"))
 }
 
 func resolveStatsRepository(parent context.Context, value string) (string, error) {
