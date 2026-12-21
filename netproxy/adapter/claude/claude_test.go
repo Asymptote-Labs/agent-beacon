@@ -539,10 +539,9 @@ func TestTimelineStateIsBounded(t *testing.T) {
 		}
 	})
 
-	t.Run("per-owner byte budget prevents cross-account eviction", func(t *testing.T) {
+	t.Run("per-UID byte budget prevents cross-account eviction even across multiple apps", func(t *testing.T) {
 		s := &sink{}
 		a := newAdapter(s, nil)
-		p502 := proxy.Peer{UID: "502", PID: 1002, Executable: desktop}
 
 		// Account 501 starts a pending turn with some retained content.
 		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
@@ -552,11 +551,12 @@ func TestTimelineStateIsBounded(t *testing.T) {
 			Msg(5, wiretest.Msg{}.Text(1, "b-501").Text(2, "g-501").Text(9, "hello ").Msg(10, wiretest.Msg{}.Varint(1, 2)))))
 		streamPeer(a, claudefake.Stream([][]byte{open501}, false), p501)
 
-		// Account 502 floods up past maxOwnerBytes (and several accounts flood up past maxTotalBytes).
+		// Account 502 floods across multiple distinct executables (must still stay within maxUIDBytes),
+		// and several other accounts flood up past maxTotalBytes.
 		payload := strings.Repeat("y", 3<<20) // 3 MiB per turn (< 4 MiB maxTurnBytes)
 		for acct := 502; acct <= 506; acct++ {
-			peer := proxy.Peer{UID: itoa(acct), PID: acct, Executable: desktop}
 			for i := 0; i < 4; i++ {
+				peer := proxy.Peer{UID: itoa(acct), PID: acct*10 + i, Executable: "/usr/bin/app-" + itoa(i)}
 				turn := weatherTurn
 				turn.PromptID = "p-" + itoa(acct) + "-" + itoa(i)
 				turn.ReplyID = "r-" + itoa(acct) + "-" + itoa(i)
@@ -568,13 +568,13 @@ func TestTimelineStateIsBounded(t *testing.T) {
 				streamPeer(a, claudefake.Stream([][]byte{msg}, false), peer)
 				a.mu.Lock()
 				gotTotal := a.totalBytes
-				gotOwner := a.ownerBytes[ownerOf(&proxy.Exchange{Host: "claude.ai", Peer: peer}, Source("claude.ai", peer))]
+				gotUID := a.uidBytes[peer.UID]
 				a.mu.Unlock()
 				if gotTotal > maxTotalBytes {
 					t.Fatalf("totalBytes=%d exceeded maxTotalBytes=%d", gotTotal, maxTotalBytes)
 				}
-				if gotOwner > maxOwnerBytes {
-					t.Fatalf("ownerBytes=%d exceeded maxOwnerBytes=%d", gotOwner, maxOwnerBytes)
+				if gotUID > maxUIDBytes {
+					t.Fatalf("uidBytes[%s]=%d exceeded maxUIDBytes=%d", peer.UID, gotUID, maxUIDBytes)
 				}
 			}
 		}
@@ -590,7 +590,6 @@ func TestTimelineStateIsBounded(t *testing.T) {
 		if len(s.replies) != 1 || s.replies[0].Text != "hello world" {
 			t.Fatalf("account 501 turn was evicted by other accounts: replies=%+v", s.replies)
 		}
-		_ = p502
 	})
 
 	t.Run("mid-snapshot eviction marks turn done and emits no empty reply", func(t *testing.T) {
@@ -673,7 +672,7 @@ func TestTimelineStateIsBounded(t *testing.T) {
 		a.mu.Lock()
 		tr := a.turns[turnKey{owner, weatherTurn.ReplyID}]
 		a.totalBytes = maxTotalBytes
-		a.ownerBytes[owner] = maxOwnerBytes
+		a.uidBytes[p501.UID] = maxUIDBytes
 		now = now.Add(2 * turnTTL)
 		var unrec []adapter.Source
 		ok := a.charge(tr, 1024, &unrec)

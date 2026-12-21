@@ -56,7 +56,7 @@ const (
 
 	// Bounds on provider-controlled state retained while a StreamTimeline turn is in flight.
 	maxTurnBytes      = 4 << 20
-	maxOwnerBytes     = 8 << 20
+	maxUIDBytes       = 8 << 20
 	maxTotalBytes     = 32 << 20
 	maxTurnGroups     = 256
 	maxTurnBlocks     = 512
@@ -148,7 +148,7 @@ type Adapter struct {
 	models      map[turnKey]string // by owner + conversation id
 	modelIDs    []turnKey          // models' keys, oldest first
 	order       []*turn            // oldest first
-	ownerBytes  map[string]int     // retained bytes per owner
+	uidBytes    map[string]int     // retained bytes per OS account UID
 	totalBytes  int                // aggregate retained bytes across all tracked turns
 	expiryTimer *time.Timer        // fires when the oldest tracked turn reaches ttl
 }
@@ -178,17 +178,17 @@ type block struct {
 // New returns an Adapter.
 func New(cfg Config) *Adapter {
 	a := &Adapter{
-		sink:       cfg.Sink,
-		policy:     cfg.Policy,
-		log:        cfg.Logger,
-		now:        cfg.Now,
-		ttl:        turnTTL,
-		turns:      map[turnKey]*turn{},
-		byPrompt:   map[turnKey]*turn{},
-		groups:     map[turnKey]*turn{},
-		blocks:     map[turnKey]*turn{},
-		models:     map[turnKey]string{},
-		ownerBytes: map[string]int{},
+		sink:     cfg.Sink,
+		policy:   cfg.Policy,
+		log:      cfg.Logger,
+		now:      cfg.Now,
+		ttl:      turnTTL,
+		turns:    map[turnKey]*turn{},
+		byPrompt: map[turnKey]*turn{},
+		groups:   map[turnKey]*turn{},
+		blocks:   map[turnKey]*turn{},
+		models:   map[turnKey]string{},
+		uidBytes: map[string]int{},
 	}
 	if a.policy == nil {
 		a.policy = policy.AllowAll{}
@@ -467,24 +467,26 @@ func (a *Adapter) clearContent(t *turn) {
 		if a.totalBytes < 0 {
 			a.totalBytes = 0
 		}
-		if ob := a.ownerBytes[t.owner] - t.bytes; ob > 0 {
-			a.ownerBytes[t.owner] = ob
+		uid := t.src.Peer.UID
+		if ub := a.uidBytes[uid] - t.bytes; ub > 0 {
+			a.uidBytes[uid] = ub
 		} else {
-			delete(a.ownerBytes, t.owner)
+			delete(a.uidBytes, uid)
 		}
 		t.bytes = 0
 	}
 }
 
-// charge adjusts t's retained byte count by delta, enforcing per-turn, per-owner, and aggregate
-// adapter byte budgets. It never drops t during eviction and never evicts another owner's turns:
-// when a budget is tight, it evicts only older turns belonging to t.owner, and if the budget is
-// still exceeded it overflows t itself, clears t's state, records t in unrecorded, and returns
-// false. Called with a.mu held.
+// charge adjusts t's retained byte count by delta, enforcing per-turn, per-UID, and aggregate
+// adapter byte budgets. It never drops t during eviction and never evicts another OS account's
+// turns: when a budget is tight, it evicts only older turns belonging to the same OS account
+// (preferring the same app owner first), and if the budget is still exceeded it overflows t
+// itself, clears t's state, records t in unrecorded, and returns false. Called with a.mu held.
 func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool {
 	if t.done || t.byID == nil {
 		return false
 	}
+	uid := t.src.Peer.UID
 	if delta <= 0 {
 		if delta == 0 {
 			return true
@@ -498,10 +500,10 @@ func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool 
 		if a.totalBytes < 0 {
 			a.totalBytes = 0
 		}
-		if ob := a.ownerBytes[t.owner] - sub; ob > 0 {
-			a.ownerBytes[t.owner] = ob
+		if ub := a.uidBytes[uid] - sub; ub > 0 {
+			a.uidBytes[uid] = ub
 		} else {
-			delete(a.ownerBytes, t.owner)
+			delete(a.uidBytes, uid)
 		}
 		return true
 	}
@@ -509,12 +511,20 @@ func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool 
 		a.overflowTurn(t, unrecorded)
 		return false
 	}
-	for a.ownerBytes[t.owner]+delta > maxOwnerBytes || a.totalBytes+delta > maxTotalBytes {
+	for a.uidBytes[uid]+delta > maxUIDBytes || a.totalBytes+delta > maxTotalBytes {
 		idx := -1
 		for i, cand := range a.order {
 			if cand != t && cand.owner == t.owner && cand.bytes > 0 {
 				idx = i
 				break
+			}
+		}
+		if idx < 0 {
+			for i, cand := range a.order {
+				if cand != t && cand.src.Peer.UID == uid && cand.bytes > 0 {
+					idx = i
+					break
+				}
 			}
 		}
 		if idx < 0 {
@@ -528,12 +538,12 @@ func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool 
 		a.order = append(a.order[:idx], a.order[idx+1:]...)
 		a.scheduleExpiryLocked(a.now())
 	}
-	if a.ownerBytes[t.owner]+delta > maxOwnerBytes || a.totalBytes+delta > maxTotalBytes {
+	if a.uidBytes[uid]+delta > maxUIDBytes || a.totalBytes+delta > maxTotalBytes {
 		a.overflowTurn(t, unrecorded)
 		return false
 	}
 	t.bytes += delta
-	a.ownerBytes[t.owner] += delta
+	a.uidBytes[uid] += delta
 	a.totalBytes += delta
 	return true
 }
