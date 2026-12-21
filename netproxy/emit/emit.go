@@ -33,12 +33,16 @@ const (
 	// Writer's queue before new events are dropped.
 	DefaultQueueBytes = 8 << 20
 
+	// defaultIntakeBytes bounds raw unprepared event bytes awaiting the background prepare stage
+	// so multi-megabyte payloads cannot pile up before sanitization and truncation.
+	defaultIntakeBytes = 4 << 20
+
 	// minQueuedEventBytes is the minimum byte accounting charge per queued event so even small
 	// events count against the aggregate byte budget.
 	minQueuedEventBytes = 256
 
-	// DefaultLockTimeout bounds how long RuntimeLog waits for the runtime log's exclusive lock
-	// before failing the write explicitly rather than stalling indefinitely on a shared-log lock.
+	// DefaultLockTimeout bounds each runtime-log lock wait attempt before reporting contention
+	// via ErrLockTimeout (and retrying while the Writer is still open).
 	DefaultLockTimeout = 2 * time.Second
 
 	// DefaultCloseTimeout bounds how long Writer.Close waits for queued events to flush before
@@ -46,14 +50,21 @@ const (
 	DefaultCloseTimeout = 5 * time.Second
 )
 
-// ErrCloseTimeout is returned by Writer.Close when the output writer remained stalled past
-// CloseTimeout and unwritten events had to be abandoned.
-var ErrCloseTimeout = errors.New("emit: timed out waiting for output writer to flush")
+var (
+	// ErrCloseTimeout is returned by Writer.Close when the output writer remained stalled past
+	// CloseTimeout and unwritten events had to be abandoned.
+	ErrCloseTimeout = errors.New("emit: timed out waiting for output writer to flush")
+
+	// ErrLockTimeout is returned by RuntimeLog.WriteContext when LockTimeout elapses while
+	// waiting for the runtime log's exclusive lock and the caller's context is still active.
+	ErrLockTimeout = errors.New("emit: timed out waiting for runtime log lock")
+)
 
 // RuntimeLog is an io.Writer that appends each Write, one event line, to the runtime log at Path,
 // as the collector does: under the log's lock, rotated past RotateBytes, with the file modes of
-// the log's access mode. Lock waits are bounded by LockTimeout (DefaultLockTimeout when <= 0) so
-// an unprivileged lock holder on a shared log cannot stall the privileged writer indefinitely.
+// the log's access mode. Each lock wait is bounded by LockTimeout (DefaultLockTimeout when <= 0),
+// returning ErrLockTimeout when the lock stays busy so callers can log contention and retry until
+// shutdown cancels the context.
 type RuntimeLog struct {
 	Path        string
 	RotateBytes int64
@@ -71,12 +82,18 @@ func (l RuntimeLog) Write(p []byte) (int, error) {
 	return l.WriteContext(context.Background(), p)
 }
 
-// WriteContext appends p to the runtime log, failing explicitly if ctx is cancelled or LockTimeout
-// elapses while waiting for the lock.
+// WriteContext appends p to the runtime log, failing with ErrLockTimeout if LockTimeout elapses
+// while waiting for the lock (while ctx is still active), or with ctx's error if ctx is cancelled.
 func (l RuntimeLog) WriteContext(ctx context.Context, p []byte) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	wctx, cancel := context.WithTimeout(ctx, l.lockTimeout())
 	defer cancel()
 	if err := runtimelog.AppendContext(wctx, l.Path, p, l.RotateBytes, runtimelog.DefaultRotateArchives); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return 0, fmt.Errorf("%w: %w", ErrLockTimeout, err)
+		}
 		return 0, err
 	}
 	return len(p), nil
@@ -116,23 +133,28 @@ type queuedEvent struct {
 
 // Writer writes the events for the turns it is given. It is an adapter.Sink.
 type Writer struct {
-	out          io.Writer
-	names        func(string) string
-	log          *slog.Logger
-	excerpts     *obs.Excerpter
-	now          func() time.Time
-	queue        chan queuedEvent
-	maxBytes     int
-	closeTimeout time.Duration
-	writeCtx     context.Context
-	writeCancel  context.CancelFunc
-	done         chan struct{}
-	seq          obs.Sequencer
-	dropped      atomic.Uint64
-	failed       atomic.Uint64
+	out            io.Writer
+	names          func(string) string
+	log            *slog.Logger
+	excerpts       *obs.Excerpter
+	now            func() time.Time
+	prepareFn      func(obs.Event) obs.Event // test hook; defaults to w.prepare
+	intake         chan queuedEvent
+	queue          chan queuedEvent
+	intakeMaxBytes int
+	maxBytes       int
+	closeTimeout   time.Duration
+	writeCtx       context.Context
+	writeCancel    context.CancelFunc
+	prepDone       chan struct{}
+	done           chan struct{}
+	seq            obs.Sequencer
+	dropped        atomic.Uint64
+	failed         atomic.Uint64
 
-	mu          sync.Mutex // guards closed, queuedBytes, and sends/close on queue
+	mu          sync.Mutex // guards closed, intakeBytes, queuedBytes, and sends/close on intake
 	closed      bool
+	intakeBytes int
 	queuedBytes int
 
 	unrecordedMu sync.Mutex
@@ -145,8 +167,9 @@ func New(cfg Config) *Writer {
 	w := &Writer{
 		out: cfg.Out, names: cfg.Names, log: cfg.Logger, excerpts: cfg.Excerpts, now: cfg.Now,
 		writeCtx: writeCtx, writeCancel: writeCancel,
-		done: make(chan struct{}), unrecorded: map[string]time.Time{},
+		prepDone: make(chan struct{}), done: make(chan struct{}), unrecorded: map[string]time.Time{},
 	}
+	w.prepareFn = w.prepare
 	if w.log == nil {
 		w.log = slog.New(slog.DiscardHandler)
 	}
@@ -161,13 +184,20 @@ func New(cfg Config) *Writer {
 	if maxBytes <= 0 {
 		maxBytes = DefaultQueueBytes
 	}
+	intakeMaxBytes := maxBytes
+	if intakeMaxBytes > defaultIntakeBytes {
+		intakeMaxBytes = defaultIntakeBytes
+	}
 	closeTimeout := cfg.CloseTimeout
 	if closeTimeout <= 0 {
 		closeTimeout = DefaultCloseTimeout
 	}
 	w.maxBytes = maxBytes
+	w.intakeMaxBytes = intakeMaxBytes
 	w.closeTimeout = closeTimeout
+	w.intake = make(chan queuedEvent, n)
 	w.queue = make(chan queuedEvent, n)
+	go w.prepareLoop()
 	go w.run()
 	return w
 }
@@ -239,7 +269,7 @@ func (w *Writer) Close() error {
 	w.mu.Lock()
 	if !w.closed {
 		w.closed = true
-		close(w.queue)
+		close(w.intake)
 	}
 	w.mu.Unlock()
 
@@ -258,13 +288,11 @@ func (w *Writer) Close() error {
 	select {
 	case <-w.done:
 	case <-grace.C:
-		// The output writer did not honor cancellation (non-ContextWriter stuck in I/O); drain any
-		// remaining queued items so Dropped accounts for them explicitly and Close never hangs.
-		for {
-			item, ok := <-w.queue
-			if !ok {
-				break
-			}
+		// Wait for prepareLoop (which does not touch w.out) to finish draining w.intake and close
+		// w.queue, then drain any remaining items from w.queue so Dropped accounts for them
+		// explicitly even when a non-context io.Writer is stuck in I/O.
+		<-w.prepDone
+		for item := range w.queue {
 			w.releaseBytes(item.bytes)
 			w.dropped.Add(1)
 		}
@@ -272,18 +300,24 @@ func (w *Writer) Close() error {
 	return fmt.Errorf("%w (%d dropped, %d failed)", ErrCloseTimeout, w.dropped.Load(), w.failed.Load())
 }
 
+// enqueue hands ev to the background prepare stage without running redaction or excerpt scanning
+// on the proxy relay goroutine. It checks queue count and byte budgets upfront so overloaded
+// events are dropped immediately without doing any prepare work.
 func (w *Writer) enqueue(ev obs.Event) {
 	w.mu.Lock()
-	closed := w.closed
-	w.mu.Unlock()
-	if closed {
+	if w.closed {
+		w.mu.Unlock()
 		w.dropped.Add(1)
 		return
 	}
-	// Sanitize, redact, extract excerpts, and truncate before enqueueing so raw multi-megabyte
-	// payloads are never retained in the queue while output is slow or blocked.
-	ev = w.prepare(ev)
-	size := eventBytes(ev)
+	if w.queuedBytes >= w.maxBytes || len(w.intake)+len(w.queue) >= cap(w.queue) {
+		w.mu.Unlock()
+		w.recordDrop()
+		return
+	}
+	w.mu.Unlock()
+
+	rawSize := eventBytes(ev)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -291,13 +325,17 @@ func (w *Writer) enqueue(ev obs.Event) {
 		w.dropped.Add(1)
 		return
 	}
-	if size > w.maxBytes-w.queuedBytes {
+	if w.queuedBytes >= w.maxBytes || len(w.intake)+len(w.queue) >= cap(w.queue) {
+		w.recordDrop()
+		return
+	}
+	if w.intakeBytes > 0 && rawSize > w.intakeMaxBytes-w.intakeBytes {
 		w.recordDrop()
 		return
 	}
 	select {
-	case w.queue <- queuedEvent{ev: ev, bytes: size}:
-		w.queuedBytes += size
+	case w.intake <- queuedEvent{ev: ev, bytes: rawSize}:
+		w.intakeBytes += rawSize
 	default:
 		w.recordDrop()
 	}
@@ -309,6 +347,15 @@ func (w *Writer) recordDrop() {
 	}
 }
 
+func (w *Writer) releaseIntakeBytes(n int) {
+	w.mu.Lock()
+	w.intakeBytes -= n
+	if w.intakeBytes < 0 {
+		w.intakeBytes = 0
+	}
+	w.mu.Unlock()
+}
+
 func (w *Writer) releaseBytes(n int) {
 	w.mu.Lock()
 	w.queuedBytes -= n
@@ -316,6 +363,55 @@ func (w *Writer) releaseBytes(n int) {
 		w.queuedBytes = 0
 	}
 	w.mu.Unlock()
+}
+
+// prepareLoop sanitizes, redacts, extracts excerpts from, and truncates raw events off the proxy
+// relay goroutine before placing them into the byte-bounded output queue, so neither the relay
+// stalls on redaction nor raw multi-megabyte payloads pile up behind a slow or blocked sink.
+func (w *Writer) prepareLoop() {
+	defer close(w.prepDone)
+	defer close(w.queue)
+	for item := range w.intake {
+		if w.writeCtx.Err() != nil {
+			w.releaseIntakeBytes(item.bytes)
+			w.dropped.Add(1)
+			continue
+		}
+		w.mu.Lock()
+		full := w.queuedBytes >= w.maxBytes || len(w.queue) >= cap(w.queue)
+		w.mu.Unlock()
+		if full {
+			w.releaseIntakeBytes(item.bytes)
+			w.recordDrop()
+			continue
+		}
+
+		ev := w.prepareFn(item.ev)
+		size := eventBytes(ev)
+
+		w.mu.Lock()
+		w.intakeBytes -= item.bytes
+		if w.intakeBytes < 0 {
+			w.intakeBytes = 0
+		}
+		if w.writeCtx.Err() != nil {
+			w.mu.Unlock()
+			w.dropped.Add(1)
+			continue
+		}
+		if size > w.maxBytes-w.queuedBytes {
+			w.mu.Unlock()
+			w.recordDrop()
+			continue
+		}
+		select {
+		case w.queue <- queuedEvent{ev: ev, bytes: size}:
+			w.queuedBytes += size
+		default:
+			w.recordDrop()
+		}
+		w.mu.Unlock()
+	}
 }
 
 func (w *Writer) run() {
@@ -335,16 +431,34 @@ func (w *Writer) run() {
 		line, err := w.line(ev)
 		if err == nil {
 			payload := append(line, '\n')
-			if hasCtx {
-				_, err = cw.WriteContext(w.writeCtx, payload)
-			} else {
-				_, err = w.out.Write(payload)
-			}
+			err = w.writePayload(cw, hasCtx, payload, ev.Event.Action)
 		}
 		if err != nil {
 			w.failed.Add(1)
 			w.log.Warn("writing an event failed", "action", ev.Event.Action, "err", err)
 		}
+	}
+}
+
+func (w *Writer) writePayload(cw contextWriter, hasCtx bool, payload []byte, action string) error {
+	if !hasCtx {
+		_, err := w.out.Write(payload)
+		return err
+	}
+	warned := false
+	for {
+		_, err := cw.WriteContext(w.writeCtx, payload)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, ErrLockTimeout) && w.writeCtx.Err() == nil {
+			if !warned {
+				warned = true
+				w.log.Warn("runtime log lock is busy; retrying write", "action", action, "err", err)
+			}
+			continue
+		}
+		return err
 	}
 }
 

@@ -3,13 +3,16 @@ package emit
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,9 +282,15 @@ func TestQueuedEventIsAlreadyTruncatedAndRedacted(t *testing.T) {
 	w := New(Config{Out: out, Queue: 8})
 	// Block the writer goroutine on the first event so the second stays sitting in w.queue.
 	w.Prompt(src, prompt)
-	// Wait briefly until run() pulls the first event and enters out.Write.
+	// Wait until prepareLoop has processed the first prompt and run() has entered out.Write.
 	deadline := time.Now().Add(2 * time.Second)
-	for len(w.queue) > 0 && time.Now().Before(deadline) {
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		empty := len(w.intake) == 0 && len(w.queue) == 0 && w.intakeBytes == 0 && w.queuedBytes == 0
+		w.mu.Unlock()
+		if empty {
+			break
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 
@@ -290,13 +299,21 @@ func TestQueuedEventIsAlreadyTruncatedAndRedacted(t *testing.T) {
 	big.Text = "token AKIAIOSFODNN7EXAMPLE " + strings.Repeat("z", 2<<20)
 	w.Reply(src, big)
 
+	// Wait for the background prepare stage to place the sanitized event in w.queue.
+	deadline = time.Now().Add(2 * time.Second)
+	for len(w.queue) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(w.queue) == 0 {
+		t.Fatal("prepared event did not reach w.queue")
+	}
+
 	w.mu.Lock()
 	qb := w.queuedBytes
 	w.mu.Unlock()
 	if qb > obs.DefaultMaxEventBytes {
 		t.Fatalf("single queued reply retained %d bytes (> %d)", qb, obs.DefaultMaxEventBytes)
 	}
-	// Peek by draining from the writer into a buffer via a fresh check, or release and verify.
 	item := <-w.queue
 	raw, _ := json.Marshal(item.ev)
 	if len(raw) > obs.DefaultMaxEventBytes {
@@ -310,10 +327,100 @@ func TestQueuedEventIsAlreadyTruncatedAndRedacted(t *testing.T) {
 	w.Close()
 }
 
-// Regression test for NP-05: an external holder of the shared runtime-log lock must not stall
-// RuntimeLog writes indefinitely or silently pretend delivery succeeded; failures are explicitly
-// counted, and writing resumes once the lock is released.
-func TestRuntimeLogLockContentionFailsExplicitlyAndRecovers(t *testing.T) {
+// Verify prepare runs off the proxy relay goroutine and that events dropped while the queue is
+// full do not pay any prepare cost.
+func TestPrepareRunsOffRelayAndSkipsFullQueue(t *testing.T) {
+	out := &blockingWriter{release: make(chan struct{})}
+	w := New(Config{Out: out, Queue: 2})
+	var calls atomic.Int32
+	prepRelease := make(chan struct{})
+	prepEntered := make(chan struct{}, 1)
+	w.prepareFn = func(ev obs.Event) obs.Event {
+		calls.Add(1)
+		select {
+		case prepEntered <- struct{}{}:
+		default:
+		}
+		<-prepRelease
+		return w.prepare(ev)
+	}
+
+	// First prompt enters prepareFn and blocks on prepRelease, proving Prompt returned without
+	// waiting on prepareFn.
+	returned := make(chan struct{})
+	go func() {
+		w.Prompt(src, prompt)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Prompt blocked on prepareFn instead of returning from the relay goroutine")
+	}
+	select {
+	case <-prepEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("prepareLoop did not pick up the prompt")
+	}
+
+	// Fill the remaining queue capacity (1 more in intake) plus 20 overflow events.
+	close(prepRelease)
+	// Wait until the first prompt is stuck in out.Write, then fill w.queue to capacity (2).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		empty := len(w.intake) == 0 && len(w.queue) == 0 && w.intakeBytes == 0 && w.queuedBytes == 0
+		w.mu.Unlock()
+		if empty {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	w.Prompt(src, prompt)
+	w.Prompt(src, prompt)
+	// Wait until both are prepared and sitting in w.queue (full at cap 2).
+	deadline = time.Now().Add(2 * time.Second)
+	for len(w.queue) < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	beforeOverflow := calls.Load()
+	for range 20 {
+		w.Prompt(src, prompt)
+	}
+	if after := calls.Load(); after != beforeOverflow {
+		t.Fatalf("prepareFn ran %d extra times on a full queue, want 0", after-beforeOverflow)
+	}
+	if w.Dropped() < 20 {
+		t.Fatalf("Dropped() = %d, want at least 20", w.Dropped())
+	}
+
+	close(out.release)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Regression test for NP-05: RuntimeLog.WriteContext fails explicitly with ErrLockTimeout on a
+// contended lock, while Writer retries across transient lock holds (such as a restricted-access
+// log migration) so legitimate holds longer than LockTimeout do not drop chat events.
+func TestRuntimeLogLockContentionRetriesAndDeliversWithoutLoss(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	lockFile, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o666)
 	if err != nil {
@@ -332,17 +439,28 @@ func TestRuntimeLogLockContentionFailsExplicitlyAndRecovers(t *testing.T) {
 		}
 	}()
 
+	// Direct WriteContext respects LockTimeout and reports ErrLockTimeout rather than blocking.
+	rl := RuntimeLog{Path: path, RotateBytes: 10 << 20, LockTimeout: 40 * time.Millisecond}
+	if _, err := rl.WriteContext(context.Background(), []byte(`{}`+"\n")); !errors.Is(err, ErrLockTimeout) {
+		t.Fatalf("direct WriteContext err = %v, want ErrLockTimeout", err)
+	}
+
+	// Writer logs lock contention and retries the queued event rather than discarding it when a
+	// legitimate lock holder keeps the lock longer than LockTimeout.
+	var logs syncBuffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	w := New(Config{
-		Out:          RuntimeLog{Path: path, RotateBytes: 10 << 20, LockTimeout: 60 * time.Millisecond},
+		Out:          rl,
+		Logger:       logger,
 		CloseTimeout: 2 * time.Second,
 	})
 	w.Prompt(src, prompt)
 	deadline := time.Now().Add(2 * time.Second)
-	for w.Failed() == 0 && time.Now().Before(deadline) {
+	for !strings.Contains(logs.String(), "runtime log lock is busy") && time.Now().Before(deadline) {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if w.Failed() != 1 {
-		t.Fatalf("Failed() = %d, want 1 after lock contention", w.Failed())
+	if !strings.Contains(logs.String(), "runtime log lock is busy") {
+		t.Fatalf("expected lock contention warning in logs, got %q", logs.String())
 	}
 
 	if err := held.Release(); err != nil {
@@ -357,12 +475,15 @@ func TestRuntimeLogLockContentionFailsExplicitlyAndRecovers(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatalf("Close after lock release failed: %v", err)
 	}
+	if w.Failed() != 0 {
+		t.Fatalf("Failed() = %d, want 0 after transient lock contention", w.Failed())
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := bytes.Count(data, []byte("\n")); n != 1 {
-		t.Fatalf("log holds %d lines after recovery, want 1", n)
+	if n := bytes.Count(data, []byte("\n")); n != 2 {
+		t.Fatalf("log holds %d lines after recovery, want 2 (no events lost)", n)
 	}
 }
 
