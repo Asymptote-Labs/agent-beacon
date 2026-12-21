@@ -349,10 +349,10 @@ func TestNativeConfigCurrentFollowsTheContentSetting(t *testing.T) {
 		if !nativeConfigCurrent(target, metadata) {
 			t.Fatalf("%s not current for metadata content after a metadata write", target)
 		}
-		// Switching back to full rewrites a file holding what Beacon writes for metadata, so the
-		// refresh turns content back on for people who were not signed in at the repair.
+		// Switching back to full rewrites a file Beacon turned content off in, so the refresh
+		// turns content back on for people who were not signed in at the repair.
 		if nativeConfigCurrent(target, full) {
-			t.Fatalf("%s counted current for full content while it holds Beacon's metadata values", target)
+			t.Fatalf("%s counted current for full content after Beacon wrote metadata there", target)
 		}
 		if _, err := applyNativeRuntimeConfig([]string{target}, full); err != nil {
 			t.Fatal(err)
@@ -361,10 +361,10 @@ func TestNativeConfigCurrentFollowsTheContentSetting(t *testing.T) {
 			t.Fatalf("%s not current for full content after a full-content write", target)
 		}
 	}
-	// Full content leaves alone a file a person set to log less in another way: here only the
-	// prompt toggle, where Beacon's metadata turns off both.
-	settingsPath := filepath.Join(home, ".claude", "settings.json")
-	data, err := os.ReadFile(settingsPath)
+	// Beacon's last write was full, so a person who now turns content off themselves, with the
+	// very values metadata writes, keeps it off: the refresh does not undo their opt-out.
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	data, err := os.ReadFile(claudePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,15 +372,26 @@ func TestNativeConfigCurrentFollowsTheContentSetting(t *testing.T) {
 	if err := json.Unmarshal(data, &settings); err != nil {
 		t.Fatal(err)
 	}
-	settings["env"].(map[string]any)["OTEL_LOG_USER_PROMPTS"] = "0"
-	data, err = json.Marshal(settings)
+	env := settings["env"].(map[string]any)
+	env["OTEL_LOG_USER_PROMPTS"] = "0"
+	env["OTEL_LOG_TOOL_DETAILS"] = "0"
+	if data, err = json.Marshal(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexPath := filepath.Join(home, ".codex", "config.toml")
+	text, err := os.ReadFile(codexPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(settingsPath, data, 0o600); err != nil {
+	if err := os.WriteFile(codexPath, []byte(strings.Replace(string(text), "log_user_prompt = true", "log_user_prompt = false", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !nativeConfigCurrent("claude", full) {
-		t.Fatal("full content rewrote a Claude Code file a person set to log fewer prompts")
+	for _, target := range []string{"claude", "codex"} {
+		if !nativeConfigCurrent(target, full) {
+			t.Fatalf("full content would undo a person's own %s opt-out", target)
+		}
 	}
 }

@@ -515,7 +515,11 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return path, userfile.WriteFile(path, data, 0600)
+	if err := userfile.WriteFile(path, data, 0600); err != nil {
+		return path, err
+	}
+	recordWrittenContent(home, "claude", opts.OmitContent)
+	return path, nil
 }
 
 func ConfigureCodex(opts ConfigureOptions) (string, error) {
@@ -541,7 +545,63 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
-	return path, userfile.WriteFile(path, []byte(updated), 0600)
+	if err := userfile.WriteFile(path, []byte(updated), 0600); err != nil {
+		return path, err
+	}
+	recordWrittenContent(home, "codex", opts.OmitContent)
+	return path, nil
+}
+
+// writtenContentPath records, per runtime, the content setting Beacon last wrote into this
+// person's own settings, so a later switch back to full content rewrites only files Beacon itself
+// turned content off in, never a person's own opt-out.
+func writtenContentPath(home string) string {
+	return filepath.Join(home, ".beacon", "endpoint", "state", "runtime-telemetry-content.json")
+}
+
+// recordWrittenContent notes the content setting just written for target. A record that cannot be
+// written is left as it was: the cost is that a later switch back to full content does not reach
+// this file until the next install or repair, never that a person's opt-out is undone.
+func recordWrittenContent(home, target string, omitContent bool) {
+	path := writtenContentPath(home)
+	record := map[string]string{}
+	if data, err := userfile.ReadFileLimit(path, 4096); err == nil {
+		_ = json.Unmarshal(data, &record)
+	}
+	mode := "full"
+	if omitContent {
+		mode = "metadata"
+	}
+	if record[target] == mode {
+		return
+	}
+	record[target] = mode
+	data, err := json.Marshal(record)
+	if err != nil {
+		return
+	}
+	if err := userfile.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return
+	}
+	_ = userfile.WriteFile(path, data, 0600)
+}
+
+// WrittenContentWasMetadata reports whether Beacon's last write of target's settings for this
+// person turned content off.
+func WrittenContentWasMetadata(target string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	data, err := userfile.ReadFileLimit(writtenContentPath(home), 4096)
+	if err != nil {
+		return false
+	}
+	record := map[string]string{}
+	if json.Unmarshal(data, &record) != nil {
+		return false
+	}
+	return record[target] == "metadata"
 }
 
 // WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex,

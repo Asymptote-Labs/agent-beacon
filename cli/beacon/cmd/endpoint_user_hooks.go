@@ -308,16 +308,17 @@ func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 // nativeConfigHasWantedValues reports whether the file Beacon writes for target already holds the
 // content setting of opts, so a scheduled refresh rewrites it after an administrator changes the
 // setting, in either direction. With metadata, a file that still logs content is stale. With full,
-// only a file holding exactly what Beacon writes for metadata is stale (Claude Code's two content
-// toggles both off; Codex's [otel] table, which Beacon writes whole, with Beacon's environment and
-// prompt logging off): a file a person set to log less in any other way is left as it was, as
-// before the setting existed. A target with no such values always has them.
+// a file is stale only when Beacon's own last write there was metadata (harness.
+// WrittenContentWasMetadata) and the file still holds what that write set (Claude Code's two
+// content toggles both off; Codex's [otel] table, which Beacon writes whole, with prompt logging
+// off): a person's own opt-out on an endpoint that never wrote metadata for them is left as it
+// was. A target with no such values always has them.
 func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
 	switch target {
 	case "claude":
 		env := harness.WrittenClaudeEnv()
 		if !opts.OmitContent {
-			return !claudeHoldsMetadataContent(env)
+			return !(harness.WrittenContentWasMetadata(target) && claudeHoldsMetadataContent(env))
 		}
 		for key, value := range claudeWantedEnv(opts) {
 			if env[key] != value {
@@ -328,7 +329,7 @@ func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
 		otel := harness.WrittenCodexOTEL()
 		logUserPrompt, set := otel["log_user_prompt"].(bool)
 		if !opts.OmitContent {
-			return !(set && !logUserPrompt && otel["environment"] == "dev")
+			return !(harness.WrittenContentWasMetadata(target) && set && !logUserPrompt)
 		}
 		return set && !logUserPrompt
 	}
