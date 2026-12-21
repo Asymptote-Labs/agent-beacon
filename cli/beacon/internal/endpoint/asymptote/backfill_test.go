@@ -14,6 +14,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func backfillTestLine(ts, method, id string) string {
@@ -172,6 +173,57 @@ func TestStagedHistoryKeepsAMarkOnlyWhenTheReportItRepeatsIsStaged(t *testing.T)
 		if got := staged(stagePlan{ledger: &forwardLedger{Runtime: []ledgerFile{tc.earlier}}}); got != tc.want {
 			t.Errorf("%s: staged\n%s\nwant\n%s", name, got, tc.want)
 		}
+	}
+}
+
+// Two turns of a session end in "Done.". An earlier connection had the first turn's Stop reply
+// confirmed; the second's was written while disconnected and stays local, and the sweep's copy of
+// it is marked. Its text matches the first turn's reply, but a match by text does not say Beacon
+// Cloud has this one, so the copy is staged unmarked: it is the only one Beacon Cloud gets.
+func TestStagedHistoryUnmarksAReplyOnlyAnEarlierTurnsTextMatches(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	appendReply := func(method, request string) string {
+		t.Helper()
+		e := schema.NewEvent(schema.NewEventOptions{Action: "agent.message", Message: "Claude Code replied",
+			Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: method}})
+		e.Session = &schema.SessionInfo{ID: "s1"}
+		e.GenAI = &schema.GenAIInfo{Output: &asymptoteobserve.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages("Done.")}}
+		if request != "" {
+			e.GenAI.Response = &asymptoteobserve.GenAIResponseInfo{ID: request}
+		}
+		if _, err := writer.AppendEvent(e, writer.Options{Path: logPath, UserMode: true}); err != nil {
+			t.Fatal(err)
+		}
+		line, err := writer.LastLine(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(line)
+	}
+	appendReply(schema.CollectionMethodHook, "")
+	files, err := vectorcheckpoint.RetainedFiles(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := int64(0)
+	earlier := ledgerFile{Checksum: files[0].Checksum, Start: &start, Confirmed: files[0].End, End: files[0].End}
+	appendReply(schema.CollectionMethodHook, "")
+	if marked := appendReply(schema.CollectionMethodPoll, "req_2"); !strings.Contains(marked, `"repeat":true`) {
+		t.Fatal("the sweep's reply is not marked; the test asserts nothing")
+	}
+	if files, err = vectorcheckpoint.RetainedFiles(logPath); err != nil {
+		t.Fatal(err)
+	}
+	result, err := stageConnection(logPath, stagePlan{files: files, ledger: &forwardLedger{Runtime: []ledgerFile{earlier}}, history: &BackfillOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(result.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Events != 1 || !strings.Contains(string(data), `"req_2"`) || strings.Contains(string(data), `"repeat":true`) {
+		t.Fatalf("staged %d events, want the second turn's reply unmarked:\n%s", result.Events, data)
 	}
 }
 

@@ -190,7 +190,10 @@ and is the copy those forwarders send. When where a forwarder started cannot be 
 compares with the newest lines alone. A Beacon Cloud connect sends session-store history from
 before the connection without the live reports beside it, so a history line it stages keeps its
 mark only when Beacon Cloud has the report it repeats: an earlier connection to the organization
-had it confirmed, or it is staged too.
+had it confirmed, or it is staged too. That takes an exact match, so a reply matched to a `Stop`
+reply only by its text, and a call of a reused call ID that no `gen_ai.tool.call.uid` names, always
+lose the mark there: after reconnecting to the same organization, Beacon Cloud can receive one of
+those twice.
 The Beacon Cloud forwarder and
 every content pack drop marked lines: the Vector packs in Vector, the Datadog pack with a log processing rule, the
 Elastic pack in Filebeat, Elastic Agent and its ingest pipeline, the Wazuh pack with a level-0 rule,

@@ -73,8 +73,8 @@ type stagePlan struct {
 // recorded while no connection was there stay local, and nothing an earlier connection had
 // confirmed is staged again, however this connection writes event ids. The lines are copied byte
 // for byte, so the forwarder's privacy transforms apply to them exactly as to live lines, except
-// for a history line's event.repeat mark, which stands only when the report it repeats is staged
-// too (stagedHistoryLine).
+// for a history line's event.repeat mark, which stands only when Beacon Cloud is known to get the
+// report it repeats (stagedHistoryLine).
 //
 // What was never confirmed is streamed from the files that hold it; only the history, at most
 // MaxBytes of it, is held in memory. The file is written beside its final name, 0600, and renamed
@@ -300,7 +300,13 @@ func historyLine(raw []byte, since time.Time) (string, bool) {
 // because it sent that report. It did not here: the hook, export and plugin lines from before the
 // connection stay local. So the mark stands only when the report the line repeats is among what
 // Beacon Cloud has or is sent ahead of it (sent); otherwise the line is written as its writer would
-// have written it unmarked (asymptoteobserve.UnmarkRepeat), and is the one copy Beacon Cloud gets.
+// have written it unmarked (asymptoteobserve.UnmarkRepeat).
+//
+// The mark needs an exact match, which is what LogRepeats.Repeats answers. A reply that names its
+// Stop reply only by its text, and a call of a reused id no uid names, have none: an earlier turn's
+// "Done." in sent cannot be told from the Stop reply of this line's own turn, which may have stayed
+// local. Those lines are always unmarked, so Beacon Cloud may get one twice after a reconnect;
+// keeping the mark on such a match would send some of them never.
 func stagedHistoryLine(sent *asymptoteobserve.LogRepeats, line []byte) []byte {
 	if bytes.Contains(line, []byte(`"repeat":true`)) {
 		var event asymptoteobserve.Event
