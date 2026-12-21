@@ -53,6 +53,14 @@ const (
 	// maxModels bounds the conversations whose model is remembered. The app opens and re-syncs
 	// many more conversations than it sends prompts in.
 	maxModels = 1024
+
+	// Bounds on provider-controlled state retained while a StreamTimeline turn is in flight.
+	maxTimelineStream = wire.MaxStream
+	maxTurnBytes      = 4 << 20
+	maxTotalBytes     = 32 << 20
+	maxTurnGroups     = 256
+	maxTurnBlocks     = 512
+	maxBlockReasoning = 256
 )
 
 // Field numbers, as recorded. Each path is relative to the message named beside it.
@@ -130,15 +138,18 @@ type Adapter struct {
 	policy policy.Policy
 	log    *slog.Logger
 	now    func() time.Time
+	ttl    time.Duration
 
-	mu       sync.Mutex
-	turns    map[turnKey]*turn  // by owner + reply message id
-	byPrompt map[turnKey]*turn  // by owner + prompt message id
-	groups   map[turnKey]*turn  // by owner + content group id
-	blocks   map[turnKey]*turn  // by owner + content block id
-	models   map[turnKey]string // by owner + conversation id
-	modelIDs []turnKey          // models' keys, oldest first
-	order    []*turn            // oldest first
+	mu          sync.Mutex
+	turns       map[turnKey]*turn  // by owner + reply message id
+	byPrompt    map[turnKey]*turn  // by owner + prompt message id
+	groups      map[turnKey]*turn  // by owner + content group id
+	blocks      map[turnKey]*turn  // by owner + content block id
+	models      map[turnKey]string // by owner + conversation id
+	modelIDs    []turnKey          // models' keys, oldest first
+	order       []*turn            // oldest first
+	totalBytes  int                // aggregate retained bytes across all tracked turns
+	expiryTimer *time.Timer        // fires when the oldest tracked turn reaches ttl
 }
 
 type turn struct {
@@ -150,14 +161,17 @@ type turn struct {
 	groups  []string
 	blocks  []*block
 	byID    map[string]*block
+	bytes   int
 	done    bool
 }
 
 type block struct {
-	kind      uint64
-	text      string
-	reasoning []string
-	tool      *adapter.ToolCall
+	kind           uint64
+	text           strings.Builder
+	reasoning      []string
+	reasoningBytes int
+	tool           *adapter.ToolCall
+	toolBytes      int
 }
 
 // New returns an Adapter.
@@ -167,6 +181,7 @@ func New(cfg Config) *Adapter {
 		policy:   cfg.Policy,
 		log:      cfg.Logger,
 		now:      cfg.Now,
+		ttl:      turnTTL,
 		turns:    map[turnKey]*turn{},
 		byPrompt: map[turnKey]*turn{},
 		groups:   map[turnKey]*turn{},
@@ -347,7 +362,9 @@ func denied(reason string) *http.Response {
 // track starts a turn for a prompt whose reply will be replyID, scoped to owner. Called with a.mu held.
 func (a *Adapter) track(owner string, src adapter.Source, p adapter.Prompt, replyID string) *turn {
 	p.Text = "" // already reported to the sink; no need to retain prompt text in pending state
-	t := &turn{owner: owner, src: src, prompt: p, replyID: replyID, started: a.now(), byID: map[string]*block{}}
+	now := a.now()
+	a.expireLocked(now)
+	t := &turn{owner: owner, src: src, prompt: p, replyID: replyID, started: now, byID: map[string]*block{}}
 	if replyID != "" {
 		a.turns[turnKey{owner, replyID}] = t
 	}
@@ -355,11 +372,143 @@ func (a *Adapter) track(owner string, src adapter.Source, p adapter.Prompt, repl
 		a.byPrompt[turnKey{owner, p.ID}] = t
 	}
 	a.order = append(a.order, t)
-	for len(a.order) > maxTurns || (len(a.order) > 0 && a.now().Sub(a.order[0].started) > turnTTL) {
+	for len(a.order) > maxTurns {
 		a.forget(a.order[0])
 		a.order = a.order[1:]
 	}
+	a.scheduleExpiryLocked(now)
 	return t
+}
+
+// expireLocked drops tracked turns older than a.ttl. Called with a.mu held.
+func (a *Adapter) expireLocked(now time.Time) {
+	dropped := false
+	for len(a.order) > 0 && now.Sub(a.order[0].started) > a.ttl {
+		a.forget(a.order[0])
+		a.order = a.order[1:]
+		dropped = true
+	}
+	if dropped {
+		a.scheduleExpiryLocked(now)
+	}
+}
+
+// scheduleExpiryLocked ensures a single timer will expire pending turns even if no future prompts
+// or timeline messages arrive. Called with a.mu held.
+func (a *Adapter) scheduleExpiryLocked(now time.Time) {
+	if len(a.order) == 0 {
+		if a.expiryTimer != nil {
+			a.expiryTimer.Stop()
+			a.expiryTimer = nil
+		}
+		return
+	}
+	wait := a.order[0].started.Add(a.ttl).Sub(now)
+	if wait <= 0 {
+		wait = time.Millisecond
+	}
+	if a.expiryTimer != nil {
+		a.expiryTimer.Stop()
+	}
+	a.expiryTimer = time.AfterFunc(wait, a.onExpiryTimer)
+}
+
+func (a *Adapter) onExpiryTimer() {
+	a.mu.Lock()
+	now := a.now()
+	a.expireLocked(now)
+	if len(a.order) > 0 {
+		a.scheduleExpiryLocked(now)
+	} else {
+		a.expiryTimer = nil
+	}
+	a.mu.Unlock()
+}
+
+// clearContent releases accumulated groups, blocks, and text of a turn and returns its bytes to
+// the adapter's aggregate budget. The turn itself stays indexed as a lightweight tombstone so
+// repeated snapshots and continuations still work. Called with a.mu held.
+func (a *Adapter) clearContent(t *turn) {
+	for _, g := range t.groups {
+		if a.groups[turnKey{t.owner, g}] == t {
+			delete(a.groups, turnKey{t.owner, g})
+		}
+	}
+	for id := range t.byID {
+		if a.blocks[turnKey{t.owner, id}] == t {
+			delete(a.blocks, turnKey{t.owner, id})
+		}
+	}
+	t.groups = nil
+	t.blocks = nil
+	t.byID = nil
+	a.totalBytes -= t.bytes
+	if a.totalBytes < 0 {
+		a.totalBytes = 0
+	}
+	t.bytes = 0
+}
+
+// charge adjusts t's retained byte count by delta, enforcing per-turn and aggregate adapter byte
+// budgets. If the aggregate budget is tight, it expires old turns and evicts the oldest other turns
+// first (recording evicted pending turns in unrecorded). If delta still exceeds maxTurnBytes or
+// maxTotalBytes, it overflows t, clears t's state, records t in unrecorded, and returns false.
+// Called with a.mu held.
+func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool {
+	if delta <= 0 {
+		t.bytes += delta
+		a.totalBytes += delta
+		if t.bytes < 0 {
+			t.bytes = 0
+		}
+		if a.totalBytes < 0 {
+			a.totalBytes = 0
+		}
+		return true
+	}
+	if t.bytes+delta > maxTurnBytes {
+		a.overflowTurn(t, unrecorded)
+		return false
+	}
+	if a.totalBytes+delta > maxTotalBytes {
+		a.expireLocked(a.now())
+	}
+	for a.totalBytes+delta > maxTotalBytes {
+		idx := -1
+		for i, cand := range a.order {
+			if cand != t && cand.bytes > 0 {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		evict := a.order[idx]
+		if !evict.done {
+			*unrecorded = append(*unrecorded, evict.src)
+		}
+		a.forget(evict)
+		a.order = append(a.order[:idx], a.order[idx+1:]...)
+		a.scheduleExpiryLocked(a.now())
+	}
+	if a.totalBytes+delta > maxTotalBytes {
+		a.overflowTurn(t, unrecorded)
+		return false
+	}
+	t.bytes += delta
+	a.totalBytes += delta
+	return true
+}
+
+// overflowTurn drops a turn's accumulated state, prevents further accumulation on it, and queues a
+// proxy.chat_unrecorded signal. Called with a.mu held.
+func (a *Adapter) overflowTurn(t *turn, unrecorded *[]adapter.Source) {
+	a.clearContent(t)
+	if !t.done {
+		t.done = true
+		*unrecorded = append(*unrecorded, t.src)
+	}
 }
 
 // setModel remembers a conversation's model for owner, for at most maxModels conversations: past
@@ -393,23 +542,14 @@ func (a *Adapter) waiting(key turnKey) bool {
 	return false
 }
 
-// forget drops what a turn left in the indexes. Called with a.mu held.
+// forget drops what a turn left in the indexes and releases its retained bytes. Called with a.mu held.
 func (a *Adapter) forget(t *turn) {
+	a.clearContent(t)
 	if a.turns[turnKey{t.owner, t.replyID}] == t {
 		delete(a.turns, turnKey{t.owner, t.replyID})
 	}
 	if a.byPrompt[turnKey{t.owner, t.prompt.ID}] == t {
 		delete(a.byPrompt, turnKey{t.owner, t.prompt.ID})
-	}
-	for _, g := range t.groups {
-		if a.groups[turnKey{t.owner, g}] == t {
-			delete(a.groups, turnKey{t.owner, g})
-		}
-	}
-	for id := range t.byID {
-		if a.blocks[turnKey{t.owner, id}] == t {
-			delete(a.blocks, turnKey{t.owner, id})
-		}
 	}
 }
 
@@ -430,7 +570,10 @@ func (f *timelineFlow) Response(resp *http.Response) {
 		f.a.sink.Unrecorded(source(f.x), adapter.WhyUnsupportedEncoding)
 		return
 	}
-	f.stream = &wire.StreamReader{Gzip: resp.Header.Get("Connect-Content-Encoding") == "gzip"}
+	f.stream = &wire.StreamReader{
+		Gzip:     resp.Header.Get("Connect-Content-Encoding") == "gzip",
+		MaxBytes: maxTimelineStream,
+	}
 }
 
 func (f *timelineFlow) ResponseBody(p []byte) {
@@ -457,7 +600,9 @@ func (a *Adapter) timeline(owner string, msg []byte, end bool) {
 		return
 	}
 	var finished []*turn
+	var unrecorded []adapter.Source
 	a.mu.Lock()
+	a.expireLocked(a.now())
 	if snap := ev.Get(eventSnapshot); snap != nil {
 		if c := snap.Get(snapConversation); c != nil {
 			if id, model := c.Text(convID), c.Get(convModel).Text(2); id != "" && model != "" {
@@ -472,10 +617,10 @@ func (a *Adapter) timeline(owner string, msg []byte, end bool) {
 			turns[i] = a.message(owner, m)
 		}
 		for _, g := range snap.All(snapGroup) {
-			a.group(owner, g)
+			a.group(owner, g, &unrecorded)
 		}
 		for _, b := range snap.All(snapBlock) {
-			a.block(owner, b)
+			a.block(owner, b, &unrecorded)
 		}
 		for i, m := range msgs {
 			if t := turns[i]; t != nil && !t.done && m.Uint(msgComplete) == 1 {
@@ -485,7 +630,7 @@ func (a *Adapter) timeline(owner string, msg []byte, end bool) {
 		}
 	}
 	if d := ev.Get(eventDelta); d != nil {
-		a.delta(owner, d)
+		a.delta(owner, d, &unrecorded)
 	}
 	var replies []struct {
 		src adapter.Source
@@ -496,8 +641,12 @@ func (a *Adapter) timeline(owner string, msg []byte, end bool) {
 			src adapter.Source
 			r   adapter.Reply
 		}{t.src, a.reply(t)})
+		a.clearContent(t)
 	}
 	a.mu.Unlock()
+	for _, src := range unrecorded {
+		a.sink.Unrecorded(src, adapter.WhyUnreadable)
+	}
 	for _, r := range replies {
 		a.sink.Reply(r.src, r.r)
 	}
@@ -528,10 +677,17 @@ func (a *Adapter) message(owner string, m wire.Message) *turn {
 }
 
 // group records which turn a content group belongs to within owner. Called with a.mu held.
-func (a *Adapter) group(owner string, g wire.Message) {
+func (a *Adapter) group(owner string, g wire.Message, unrecorded *[]adapter.Source) {
 	t := a.turns[turnKey{owner, g.Text(groupMessage)}]
 	id := g.Text(groupID)
 	if t == nil || t.done || id == "" || a.groups[turnKey{owner, id}] == t {
+		return
+	}
+	if len(t.groups) >= maxTurnGroups {
+		a.overflowTurn(t, unrecorded)
+		return
+	}
+	if !a.charge(t, len(id), unrecorded) {
 		return
 	}
 	a.groups[turnKey{owner, id}] = t
@@ -539,7 +695,7 @@ func (a *Adapter) group(owner string, g wire.Message) {
 }
 
 // block applies a content block of a tracked turn within owner. Called with a.mu held.
-func (a *Adapter) block(owner string, b wire.Message) {
+func (a *Adapter) block(owner string, b wire.Message, unrecorded *[]adapter.Source) {
 	t := a.groups[turnKey{owner, b.Text(blockGroup)}]
 	id := b.Text(blockID)
 	if t == nil || t.done || id == "" {
@@ -547,6 +703,13 @@ func (a *Adapter) block(owner string, b wire.Message) {
 	}
 	blk := t.byID[id]
 	if blk == nil {
+		if len(t.blocks) >= maxTurnBlocks {
+			a.overflowTurn(t, unrecorded)
+			return
+		}
+		if !a.charge(t, len(id), unrecorded) {
+			return
+		}
 		blk = &block{}
 		t.byID[id] = blk
 		t.blocks = append(t.blocks, blk)
@@ -556,36 +719,70 @@ func (a *Adapter) block(owner string, b wire.Message) {
 		blk.kind = kind
 	}
 	if b.Has(blockText) {
-		blk.text = b.Text(blockText)
+		txt := b.Text(blockText)
+		if !a.charge(t, len(txt)-blk.text.Len(), unrecorded) {
+			return
+		}
+		blk.text.Reset()
+		blk.text.WriteString(txt)
 	}
 	if sums := b.All(blockReasoning); len(sums) > 0 {
-		blk.reasoning = blk.reasoning[:0]
+		var next []string
+		nextBytes := 0
 		for _, s := range sums {
 			if text := s.Text(1); text != "" {
-				blk.reasoning = append(blk.reasoning, text)
+				if len(next) >= maxBlockReasoning {
+					a.overflowTurn(t, unrecorded)
+					return
+				}
+				next = append(next, text)
+				nextBytes += len(text)
 			}
 		}
+		if !a.charge(t, nextBytes-blk.reasoningBytes, unrecorded) {
+			return
+		}
+		blk.reasoning = next
+		blk.reasoningBytes = nextBytes
 	}
 	if name := b.Text(blockToolName); name != "" {
 		call := adapter.ToolCall{ID: b.Text(blockToolCall), Name: name, Input: b.Text(blockToolInput)}
 		if full := b.Text(blockToolTitle); strings.HasPrefix(full, "mcp__") {
 			call.Name = full
 		}
+		nextBytes := len(call.ID) + len(call.Name) + len(call.Input)
+		if !a.charge(t, nextBytes-blk.toolBytes, unrecorded) {
+			return
+		}
 		blk.tool = &call
+		blk.toolBytes = nextBytes
 	}
 }
 
 // delta appends streamed text to a block within owner. Called with a.mu held.
-func (a *Adapter) delta(owner string, d wire.Message) {
+func (a *Adapter) delta(owner string, d wire.Message, unrecorded *[]adapter.Source) {
 	id := d.Text(deltaBlock)
 	t := a.blocks[turnKey{owner, id}]
 	if t == nil || t.done {
 		return
 	}
 	blk := t.byID[id]
-	blk.text += d.Text(deltaText)
+	if txt := d.Text(deltaText); txt != "" {
+		if !a.charge(t, len(txt), unrecorded) {
+			return
+		}
+		blk.text.WriteString(txt)
+	}
 	if s := d.Get(deltaReasoning).Text(1); s != "" {
+		if len(blk.reasoning) >= maxBlockReasoning {
+			a.overflowTurn(t, unrecorded)
+			return
+		}
+		if !a.charge(t, len(s), unrecorded) {
+			return
+		}
 		blk.reasoning = append(blk.reasoning, s)
+		blk.reasoningBytes += len(s)
 	}
 }
 
@@ -608,8 +805,8 @@ func (a *Adapter) reply(t *turn) adapter.Reply {
 			r.Tools = append(r.Tools, *b.tool)
 		case b.kind == kindThinking:
 			r.Reasoning = append(r.Reasoning, b.reasoning...)
-		case b.text != "":
-			text = append(text, b.text)
+		case b.text.Len() > 0:
+			text = append(text, b.text.String())
 		}
 	}
 	r.Text = strings.Join(text, "\n\n")

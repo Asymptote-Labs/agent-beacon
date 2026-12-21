@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -456,6 +457,148 @@ func TestTurnsAreScopedByAccountAndApp(t *testing.T) {
 		if len(s.prompts) != 1 || len(s.replies) != 0 {
 			t.Fatalf("unidentified peers merged across requests: prompts=%d replies=%d", len(s.prompts), len(s.replies))
 		}
+	})
+}
+
+// Regression tests for NP-02: cumulative decoded stream bytes, per-turn text/reasoning/tool/group/block
+// state, aggregate adapter byte budget, and prompt-independent turn expiry.
+func TestTimelineStateIsBounded(t *testing.T) {
+	p501 := proxy.Peer{UID: "501", PID: 1001, Executable: desktop}
+
+	t.Run("per-turn delta flood clears state and emits unrecorded", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+
+		open := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+			Msg(3, wiretest.Msg{}.Text(1, weatherTurn.ReplyID).Text(2, weatherTurn.Conversation).Varint(3, 2)).
+			Msg(4, wiretest.Msg{}.Text(1, "grp-1").Text(2, weatherTurn.ReplyID)).
+			Msg(5, wiretest.Msg{}.Text(1, "blk-1").Text(2, "grp-1").Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+		chunk64K := strings.Repeat("x", 64<<10)
+		deltaMsg := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(2, wiretest.Msg{}.Text(1, "blk-1").Text(2, chunk64K)))
+		frames := make([][]byte, 0, 513)
+		frames = append(frames, open)
+		for range 512 { // 32 MiB across individually valid 64 KiB frames
+			frames = append(frames, deltaMsg)
+		}
+		streamPeer(a, claudefake.Stream(frames, false), p501)
+
+		a.mu.Lock()
+		retained := a.totalBytes
+		blocks := len(a.blocks)
+		groups := len(a.groups)
+		a.mu.Unlock()
+		if retained != 0 || blocks != 0 || groups != 0 {
+			t.Fatalf("overflowed turn retained state: bytes=%d blocks=%d groups=%d", retained, blocks, groups)
+		}
+		if len(s.replies) != 0 {
+			t.Fatalf("overflowed turn emitted a reply: %+v", s.replies)
+		}
+		if len(s.unrecorded) != 1 || s.unrecorded[0] != "claude_desktop:unreadable" {
+			t.Fatalf("unrecorded = %v, want [claude_desktop:unreadable]", s.unrecorded)
+		}
+	})
+
+	t.Run("unbounded groups and blocks per turn trigger overflow", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+
+		snap := wiretest.Msg{}.Msg(3, wiretest.Msg{}.Text(1, weatherTurn.ReplyID).Text(2, weatherTurn.Conversation).Varint(3, 2))
+		for i := 0; i <= maxTurnGroups+1; i++ {
+			snap = snap.Msg(4, wiretest.Msg{}.Text(1, "grp-"+itoa(i)).Text(2, weatherTurn.ReplyID))
+		}
+		msg := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, snap))
+		streamPeer(a, claudefake.Stream([][]byte{msg}, false), p501)
+		if len(s.unrecorded) != 1 {
+			t.Fatalf("group overflow unrecorded = %v, want 1", s.unrecorded)
+		}
+		a.mu.Lock()
+		retained := a.totalBytes
+		a.mu.Unlock()
+		if retained != 0 {
+			t.Fatalf("group overflow retained %d bytes", retained)
+		}
+
+		// Now test block count overflow on a fresh turn.
+		s2 := &sink{}
+		a2 := newAdapter(s2, nil)
+		sendPeer(t, a2, claudefake.SendAction(weatherTurn), p501)
+		snap2 := wiretest.Msg{}.
+			Msg(3, wiretest.Msg{}.Text(1, weatherTurn.ReplyID).Text(2, weatherTurn.Conversation).Varint(3, 2)).
+			Msg(4, wiretest.Msg{}.Text(1, "grp-1").Text(2, weatherTurn.ReplyID))
+		for i := 0; i <= maxTurnBlocks+1; i++ {
+			snap2 = snap2.Msg(5, wiretest.Msg{}.Text(1, "blk-"+itoa(i)).Text(2, "grp-1").Text(9, "a"))
+		}
+		streamPeer(a2, claudefake.Stream([][]byte{wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, snap2))}, false), p501)
+		if len(s2.unrecorded) != 1 {
+			t.Fatalf("block overflow unrecorded = %v, want 1", s2.unrecorded)
+		}
+	})
+
+	t.Run("aggregate adapter byte budget evicts oldest turns", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		payload := strings.Repeat("y", 3<<20) // 3 MiB per turn (< 4 MiB maxTurnBytes)
+		// 12 turns × 3 MiB = 36 MiB > 32 MiB maxTotalBytes.
+		for i := 0; i < 12; i++ {
+			turn := weatherTurn
+			turn.PromptID = "p-" + itoa(i)
+			turn.ReplyID = "r-" + itoa(i)
+			sendPeer(t, a, claudefake.SendAction(turn), p501)
+			msg := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+				Msg(3, wiretest.Msg{}.Text(1, turn.ReplyID).Text(2, turn.Conversation).Varint(3, 2)).
+				Msg(4, wiretest.Msg{}.Text(1, "g-"+itoa(i)).Text(2, turn.ReplyID)).
+				Msg(5, wiretest.Msg{}.Text(1, "b-"+itoa(i)).Text(2, "g-"+itoa(i)).Text(9, payload).Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+			streamPeer(a, claudefake.Stream([][]byte{msg}, false), p501)
+			a.mu.Lock()
+			got := a.totalBytes
+			a.mu.Unlock()
+			if got > maxTotalBytes {
+				t.Fatalf("turn %d: totalBytes=%d exceeded maxTotalBytes=%d", i, got, maxTotalBytes)
+			}
+		}
+		if len(s.unrecorded) == 0 {
+			t.Fatal("evicting pending turns under aggregate byte budget did not emit proxy.chat_unrecorded")
+		}
+	})
+
+	t.Run("finished turn releases content bytes immediately", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+		streamPeer(a, claudefake.Stream(claudefake.Timeline(weatherTurn), false), p501)
+		a.mu.Lock()
+		retained := a.totalBytes
+		groups, blocks := len(a.groups), len(a.blocks)
+		a.mu.Unlock()
+		if retained != 0 || groups != 0 || blocks != 0 {
+			t.Fatalf("finished turn retained bytes=%d groups=%d blocks=%d", retained, groups, blocks)
+		}
+	})
+
+	t.Run("pending turn expires automatically without future prompt traffic", func(t *testing.T) {
+		s := &sink{}
+		a := New(Config{Sink: s})
+		a.ttl = 40 * time.Millisecond
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+		open := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+			Msg(3, wiretest.Msg{}.Text(1, weatherTurn.ReplyID).Text(2, weatherTurn.Conversation).Varint(3, 2)).
+			Msg(4, wiretest.Msg{}.Text(1, "grp-exp").Text(2, weatherTurn.ReplyID)).
+			Msg(5, wiretest.Msg{}.Text(1, "blk-exp").Text(2, "grp-exp").Text(9, strings.Repeat("z", 8192)))))
+		streamPeer(a, claudefake.Stream([][]byte{open}, false), p501)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a.mu.Lock()
+			n, b := len(a.order), a.totalBytes
+			a.mu.Unlock()
+			if n == 0 && b == 0 {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatal("incomplete turn was not automatically expired without future prompt traffic")
 	})
 }
 

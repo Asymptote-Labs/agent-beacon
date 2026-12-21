@@ -127,6 +127,10 @@ func (f *completionFlow) missed(reason string) {
 		return
 	}
 	f.done = true
+	f.text.Reset()
+	f.tools = nil
+	f.reply.Reasoning = nil
+	f.reply.Tools = nil
 	f.sendPrompt()
 	f.a.sink.Unrecorded(f.src, reason)
 }
