@@ -638,6 +638,10 @@ func TestUnwrapped(t *testing.T) {
 		{"/usr/bin/time -p -o t.txt git mv a b", "git", true, []string{"git", "mv"}},
 		{"setsid -f nohup git mv a b", "git", true, []string{"git", "mv"}},
 		{"caffeinate -i -t 600 git mv a b", "git", true, []string{"git", "mv"}},
+		{"sfw npm install --save left-pad@1.3.0", "npm", true, []string{"npm", "install"}},
+		{"sfw --silent uv pip install flask", "uv", true, []string{"uv", "pip"}},
+		{"/usr/local/bin/sfw npx create-thing", "npx", true, []string{"npx", "create-thing"}},
+		{"sfw --help", "", false, nil},
 		// A runner that starts a command in a project's environment.
 		{"uv run pytest -q", "pytest", true, []string{"pytest", "-q"}},
 		{"uv run --no-project --with requests --python 3.12 python x.py", "python", true, []string{"python", "x.py"}},

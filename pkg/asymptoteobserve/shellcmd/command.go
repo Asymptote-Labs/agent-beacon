@@ -10,9 +10,9 @@ import (
 // Unwrapped returns the command's words after the wrappers that run the real command in the same
 // directory, with the same standard input: command, builtin, exec, nohup, time, setsid and
 // chronic; sudo and env with their options and NAME=value words; timeout, nice, ionice, stdbuf,
-// doas, torsocks, proxychains and caffeinate with their options (and timeout's duration); and
-// the runners that start a command in a project's environment: `uv run`, `poetry run`,
-// `pipenv run`, `bundle exec` and `mise exec ... --`. A wrapper is recognized by its base name,
+// doas, torsocks, proxychains, caffeinate and sfw (Socket Firewall) with their options (and
+// timeout's duration); and the runners that start a command in a project's environment:
+// `uv run`, `poetry run`, `pipenv run`, `bundle exec` and `mise exec ... --`. A wrapper is recognized by its base name,
 // so /usr/bin/env, ~/bin/sudo and $PREFIX/bin/timeout unwrap like env, sudo and timeout. ok is
 // false, with no words, when a wrapper option runs the command somewhere else (sudo -i/-D/-R,
 // env -C, uv run --directory: Carried reads it), runs none (sudo -l/-v, command -v), or makes
@@ -148,6 +148,8 @@ func wrapperOf(words []Word) (spec *wrapperSpec, skip int) {
 		return &wrapperProxychains, 1
 	case "caffeinate":
 		return &wrapperCaffeinate, 1
+	case "sfw":
+		return &wrapperSfw, 1
 	case "uv":
 		if sub("run") {
 			return &wrapperUvRun, 2
@@ -386,6 +388,9 @@ var (
 	wrapperExec       = wrapperSpec{optionSpec: optionSpec{short: "a"}}
 	wrapperTime       = wrapperSpec{optionSpec: optionSpec{short: "of", long: []string{"--output", "--format"}}}
 	wrapperCaffeinate = wrapperSpec{optionSpec: optionSpec{short: "tw"}}
+	// sfw (Socket Firewall) runs a package manager behind a proxy that refuses known malware;
+	// its own options (--silent) take no value, and --help runs nothing.
+	wrapperSfw = wrapperSpec{runsNothing: optionSpec{long: []string{"--help"}}}
 	// uv run starts the command in the project's environment. --directory runs it somewhere
 	// else, and --module runs a Python module, not the word after it.
 	wrapperUvRun = wrapperSpec{

@@ -259,8 +259,8 @@ the steps in both orders still fires once. A single event never satisfies two st
   since v2.0, `timeout`, `nice`, `ionice`, `stdbuf`, `doas`, `torsocks`, `proxychains`,
   `proxychains4`, `caffeinate`, `setsid` and `chronic` with their options and `timeout`'s
   duration, and the runners `uv run`, `poetry run`, `pipenv run`, `bundle exec`,
-  `mise exec ... --` and, since v2.3, `beacon packages run ... --`, which start the command in a
-  project's environment or after a check; each is recognized
+  `mise exec ... --` and, since v2.3, `beacon packages run ... --` and `sfw` (Socket Firewall),
+  which start the command in a project's environment or after a check; each is recognized
   by its base name so `/usr/bin/env` is `env`; since v2.0 a word whose value is unknown
   still names a program when what follows its last `/` is written out in letters, digits and
   `._+-@`, so `~/bin/tool`, `$HOME/go/bin/tool` and `"$dir"/tool` are `tool`, and a lone `[`
@@ -995,7 +995,8 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
   command asks npm, pnpm, yarn, bun, pip, uv, poetry, pipx, cargo or go to install by name
   ([CEL contract](#cel-contract)). A rule that selects it declares v2.3; every v2.2 rule keeps
   its meaning. `name` and every other fact of an entry find the command behind
-  `beacon packages run [options] --`, which runs an install only after checking it.
+  `beacon packages run [options] --`, which runs an install only after checking it, and behind
+  `sfw` (Socket Firewall), which runs it behind a proxy that refuses known malware.
   The script of a here-document whose delimiter is not quoted is read after the shell's
   backslash removal (`\$`, `` \` ``, `\\` and a backslash-newline), with the backslashes
   right before a substitution kept, and a delimiter quoted with `$'..'` or `$".."`, in all or
