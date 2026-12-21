@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -19,7 +20,11 @@ import (
 // A forwarder drops a marked line because it sent the report the line repeats, which holds only for
 // a report it read. One that started reading the log partway (Beacon Cloud from its connection,
 // the Sentinel forwarder from its install) never sent what came before, so Sent says where each
-// forwarder's lines begin, and a report before that is not one a line can repeat.
+// forwarder's lines begin, and a report before that is not one a line can repeat. Forwarders Beacon
+// does not run (a pack from install-pack, an agent reading the file) record no start, and most read
+// from where the log ended when they started, so the check also counts only reports made in the
+// last RepeatsWindow: a forwarder started within it is the one that can lose a line, as with the
+// tail check every append makes. A sync of older history is written unmarked, and both copies sent.
 type Repeats struct {
 	// Sent, when set, is where in each file of the log at path (by file path) the lines that every
 	// forwarder sends begin; a file it does not list is read whole. ok is false when where some
@@ -31,12 +36,16 @@ type Repeats struct {
 	log  *asymptoteobserve.LogRepeats
 }
 
+// RepeatsWindow is how far back a sweep's repeat check counts reports. It is well past the
+// scheduled session sync's 15-minute interval, whose reports of live prompts and calls it is for.
+const RepeatsWindow = time.Hour
+
 // mark sets event.repeat on event, prepared for writing to the log at path, when it repeats
 // another path's report. The local view is read the first time, oldest line first, from where Sent
 // says; a file that cannot be read holds no reports, and the tail check still runs.
 func (r *Repeats) mark(path string, event *schema.Event) {
 	if r.log == nil || r.path != path {
-		r.path, r.log = path, asymptoteobserve.NewLogRepeats()
+		r.path, r.log = path, asymptoteobserve.NewLogRepeatsSince(time.Now().Add(-RepeatsWindow))
 		from, ok := map[string]int64(nil), true
 		if r.Sent != nil {
 			from, ok = r.Sent(path)

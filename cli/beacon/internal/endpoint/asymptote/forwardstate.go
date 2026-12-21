@@ -464,7 +464,11 @@ type forwardLedger struct {
 }
 
 type ledgerFile struct {
-	Checksum  uint64 `json:"checksum"`
+	Checksum uint64 `json:"checksum"`
+	// Start is where the connection started in the file, so Beacon Cloud has the lines from Start
+	// to Confirmed. A ledger an older Beacon wrote has none: which lines before Confirmed were sent
+	// is unknown.
+	Start     *int64 `json:"start,omitempty"`
 	Confirmed int64  `json:"confirmed"`
 	End       int64  `json:"end"`
 }
@@ -517,7 +521,10 @@ func ledgerConnection(dataDir, logPath, org string, rec *connection) error {
 	}
 	ledger := &forwardLedger{Runtime: make([]ledgerFile, 0, len(plan.Files))}
 	for i, file := range plan.Files {
-		ledger.Runtime = append(ledger.Runtime, ledgerFile{Checksum: file.Checksum, Confirmed: plan.Positions[i], End: file.End})
+		// A file the origin does not list was written after the connection started: all of it was
+		// the connection's.
+		start := min(plan.Origin.Starts[file.Checksum], plan.Positions[i])
+		ledger.Runtime = append(ledger.Runtime, ledgerFile{Checksum: file.Checksum, Start: &start, Confirmed: plan.Positions[i], End: file.End})
 	}
 	if ledger.Inventory, err = vectorcheckpoint.Read(dataDir, inventorySourceID); err != nil {
 		return err

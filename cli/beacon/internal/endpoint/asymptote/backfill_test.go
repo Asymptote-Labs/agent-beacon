@@ -103,8 +103,10 @@ func TestStageBackfillKeepsTheNewestLinesThatFit(t *testing.T) {
 // A connect's sweep marks its report of a prompt the export reported earlier, and the forwarder
 // drops marked lines. The export's report from before the connection stays local, so the staged
 // copy goes unmarked, exactly the line its writer writes for it unmarked, and is the one Beacon Cloud
-// gets. When the report it repeats is staged ahead of it (an earlier connection's unconfirmed
-// lines), Beacon Cloud gets that one, and the mark stands.
+// gets. When Beacon Cloud has the report it repeats, because an earlier connection to the
+// organization had it confirmed or it is staged ahead of it (that connection's unconfirmed lines),
+// the mark stands. A ledger an older Beacon wrote does not say where its connection started, so
+// what it confirmed is not known to be in Beacon Cloud, and the copy is sent.
 func TestStagedHistoryKeepsAMarkOnlyWhenTheReportItRepeatsIsStaged(t *testing.T) {
 	prompt := func(method string) schema.Event {
 		e := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Message: "Codex prompt submitted",
@@ -158,9 +160,18 @@ func TestStagedHistoryKeepsAMarkOnlyWhenTheReportItRepeatsIsStaged(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	earlier := &forwardLedger{Runtime: []ledgerFile{{Checksum: files[0].Checksum, End: int64(len(exported) + 1)}}}
-	if got, want := staged(stagePlan{ledger: earlier}), exported+"\n"+marked; got != want {
-		t.Fatalf("staged after an earlier connection's unconfirmed export\n%s\nwant\n%s", got, want)
+	exportEnd, start := int64(len(exported)+1), int64(0)
+	for name, tc := range map[string]struct {
+		earlier ledgerFile
+		want    string
+	}{
+		"unconfirmed export":       {ledgerFile{Checksum: files[0].Checksum, Start: &start, End: exportEnd}, exported + "\n" + marked},
+		"confirmed export":         {ledgerFile{Checksum: files[0].Checksum, Start: &start, Confirmed: exportEnd, End: exportEnd}, marked},
+		"an older Beacon's ledger": {ledgerFile{Checksum: files[0].Checksum, Confirmed: exportEnd, End: exportEnd}, unmarked},
+	} {
+		if got := staged(stagePlan{ledger: &forwardLedger{Runtime: []ledgerFile{tc.earlier}}}); got != tc.want {
+			t.Errorf("%s: staged\n%s\nwant\n%s", name, got, tc.want)
+		}
 	}
 }
 

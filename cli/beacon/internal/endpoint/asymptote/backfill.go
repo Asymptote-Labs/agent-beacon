@@ -100,8 +100,14 @@ func stageConnection(logPath string, plan stagePlan) (*BackfillResult, error) {
 		return nil, err
 	}
 	out := &stagedWriter{w: bufio.NewWriterSize(tmp, 1<<20), sessions: map[string]bool{}}
-	// sent is what this file stages ahead of the history, which a history line's mark may name.
+	// sent is what Beacon Cloud has or is sent ahead of the history -- what an earlier connection to
+	// the organization had confirmed and what this file stages first -- which a history line's mark
+	// may name.
 	sent := asymptoteobserve.NewLogRepeats()
+	confirmed := func(line []byte) error {
+		sent.Read(line)
+		return nil
+	}
 	keep := func(line []byte) error {
 		sent.Read(line)
 		return out.write(line, lineSession(line))
@@ -128,6 +134,11 @@ func stageConnection(logPath string, plan stagePlan) (*BackfillResult, error) {
 	for _, file := range plan.files {
 		historyFrom := int64(0)
 		if earlier, ok := handled[file.Checksum]; ok {
+			if confirmedEnd := min(earlier.Confirmed, file.End); earlier.Start != nil && *earlier.Start < confirmedEnd {
+				if err := scanLines(logPath, file, *earlier.Start, confirmedEnd, confirmed); err != nil {
+					return nil, err
+				}
+			}
 			if unconfirmedEnd := min(earlier.End, file.End); earlier.Confirmed < unconfirmedEnd {
 				if err := scanLines(logPath, file, earlier.Confirmed, unconfirmedEnd, keep); err != nil {
 					return nil, err
@@ -287,9 +298,9 @@ func historyLine(raw []byte, since time.Time) (string, bool) {
 // forwarder is to read it. A sweep marks a line event.repeat when another capture path reported the
 // same prompt or call phase before it (writer.Repeats), and the forwarder drops a marked line
 // because it sent that report. It did not here: the hook, export and plugin lines from before the
-// connection stay local. So the mark stands only when the report the line repeats is among what is
-// staged ahead of it (sent); otherwise the line is written as its writer would have written it
-// unmarked (asymptoteobserve.UnmarkRepeat), and is the one copy Beacon Cloud gets.
+// connection stay local. So the mark stands only when the report the line repeats is among what
+// Beacon Cloud has or is sent ahead of it (sent); otherwise the line is written as its writer would
+// have written it unmarked (asymptoteobserve.UnmarkRepeat), and is the one copy Beacon Cloud gets.
 func stagedHistoryLine(sent *asymptoteobserve.LogRepeats, line []byte) []byte {
 	if bytes.Contains(line, []byte(`"repeat":true`)) {
 		var event asymptoteobserve.Event

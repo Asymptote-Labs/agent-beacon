@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // repeatFilter is how a PhaseProjector tells which reports repeat one it has already placed:
@@ -288,6 +289,7 @@ func repeatLine(line []byte) (Event, bool) {
 // Those are left to ScreenEndpointLine's tail, as before.
 type LogRepeats struct {
 	filter *repeatFilter
+	since  time.Time
 }
 
 // NewLogRepeats is a check that has read no log.
@@ -295,12 +297,22 @@ func NewLogRepeats() *LogRepeats {
 	return &LogRepeats{filter: newRepeatFilter(newMemoryPhaseState())}
 }
 
+// NewLogRepeatsSince is a check that has read no log and counts only reports made at or after
+// since: Read passes over an earlier one, and one that names no time. A writer that cannot tell
+// where every consumer of the log started reading it bounds the check this way, so a report it
+// marks repeats one written a short while before, as the tail check's do.
+func NewLogRepeatsSince(since time.Time) *LogRepeats {
+	return &LogRepeats{filter: newRepeatFilter(newMemoryPhaseState()), since: since}
+}
+
 // Read gives the check one line the log holds. Marked lines are read too: as repeatsTail reads them,
 // each is another report of its phase.
 func (r *LogRepeats) Read(line []byte) {
-	if event, ok := repeatLine(line); ok {
-		r.filter.check(event)
+	event, ok := repeatLine(line)
+	if !ok || !r.since.IsZero() && reportTime(event).Before(r.since) {
+		return
 	}
+	r.filter.check(event)
 }
 
 // Repeats reports whether event, the next line its writer appends, repeats another capture path's
