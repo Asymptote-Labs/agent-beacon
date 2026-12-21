@@ -457,6 +457,9 @@ func TestTurnsAreScopedByAccountAndApp(t *testing.T) {
 		if len(s.prompts) != 1 || len(s.replies) != 0 {
 			t.Fatalf("unidentified peers merged across requests: prompts=%d replies=%d", len(s.prompts), len(s.replies))
 		}
+		if len(s.unrecorded) == 0 {
+			t.Fatal("unidentified peer traffic was silently dropped without proxy.chat_unrecorded")
+		}
 	})
 }
 
@@ -536,30 +539,153 @@ func TestTimelineStateIsBounded(t *testing.T) {
 		}
 	})
 
-	t.Run("aggregate adapter byte budget evicts oldest turns", func(t *testing.T) {
+	t.Run("per-owner byte budget prevents cross-account eviction", func(t *testing.T) {
 		s := &sink{}
 		a := newAdapter(s, nil)
+		p502 := proxy.Peer{UID: "502", PID: 1002, Executable: desktop}
+
+		// Account 501 starts a pending turn with some retained content.
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+		open501 := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+			Msg(3, wiretest.Msg{}.Text(1, weatherTurn.ReplyID).Text(2, weatherTurn.Conversation).Varint(3, 2)).
+			Msg(4, wiretest.Msg{}.Text(1, "g-501").Text(2, weatherTurn.ReplyID)).
+			Msg(5, wiretest.Msg{}.Text(1, "b-501").Text(2, "g-501").Text(9, "hello ").Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+		streamPeer(a, claudefake.Stream([][]byte{open501}, false), p501)
+
+		// Account 502 floods up past maxOwnerBytes (and several accounts flood up past maxTotalBytes).
 		payload := strings.Repeat("y", 3<<20) // 3 MiB per turn (< 4 MiB maxTurnBytes)
-		// 12 turns × 3 MiB = 36 MiB > 32 MiB maxTotalBytes.
-		for i := 0; i < 12; i++ {
-			turn := weatherTurn
-			turn.PromptID = "p-" + itoa(i)
-			turn.ReplyID = "r-" + itoa(i)
-			sendPeer(t, a, claudefake.SendAction(turn), p501)
-			msg := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
-				Msg(3, wiretest.Msg{}.Text(1, turn.ReplyID).Text(2, turn.Conversation).Varint(3, 2)).
-				Msg(4, wiretest.Msg{}.Text(1, "g-"+itoa(i)).Text(2, turn.ReplyID)).
-				Msg(5, wiretest.Msg{}.Text(1, "b-"+itoa(i)).Text(2, "g-"+itoa(i)).Text(9, payload).Msg(10, wiretest.Msg{}.Varint(1, 2)))))
-			streamPeer(a, claudefake.Stream([][]byte{msg}, false), p501)
-			a.mu.Lock()
-			got := a.totalBytes
-			a.mu.Unlock()
-			if got > maxTotalBytes {
-				t.Fatalf("turn %d: totalBytes=%d exceeded maxTotalBytes=%d", i, got, maxTotalBytes)
+		for acct := 502; acct <= 506; acct++ {
+			peer := proxy.Peer{UID: itoa(acct), PID: acct, Executable: desktop}
+			for i := 0; i < 4; i++ {
+				turn := weatherTurn
+				turn.PromptID = "p-" + itoa(acct) + "-" + itoa(i)
+				turn.ReplyID = "r-" + itoa(acct) + "-" + itoa(i)
+				sendPeer(t, a, claudefake.SendAction(turn), peer)
+				msg := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+					Msg(3, wiretest.Msg{}.Text(1, turn.ReplyID).Text(2, turn.Conversation).Varint(3, 2)).
+					Msg(4, wiretest.Msg{}.Text(1, "g-"+turn.ReplyID).Text(2, turn.ReplyID)).
+					Msg(5, wiretest.Msg{}.Text(1, "b-"+turn.ReplyID).Text(2, "g-"+turn.ReplyID).Text(9, payload).Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+				streamPeer(a, claudefake.Stream([][]byte{msg}, false), peer)
+				a.mu.Lock()
+				gotTotal := a.totalBytes
+				gotOwner := a.ownerBytes[ownerOf(&proxy.Exchange{Host: "claude.ai", Peer: peer}, Source("claude.ai", peer))]
+				a.mu.Unlock()
+				if gotTotal > maxTotalBytes {
+					t.Fatalf("totalBytes=%d exceeded maxTotalBytes=%d", gotTotal, maxTotalBytes)
+				}
+				if gotOwner > maxOwnerBytes {
+					t.Fatalf("ownerBytes=%d exceeded maxOwnerBytes=%d", gotOwner, maxOwnerBytes)
+				}
 			}
 		}
 		if len(s.unrecorded) == 0 {
-			t.Fatal("evicting pending turns under aggregate byte budget did not emit proxy.chat_unrecorded")
+			t.Fatal("evicting/overflowing turns under byte budget did not emit proxy.chat_unrecorded")
+		}
+
+		// Account 501's pending turn must still be intact and complete cleanly.
+		done501 := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+			Msg(3, wiretest.Msg{}.Text(1, weatherTurn.ReplyID).Text(2, weatherTurn.Conversation).Varint(3, 2).Varint(7, 1)).
+			Msg(5, wiretest.Msg{}.Text(1, "b-501").Text(2, "g-501").Text(9, "hello world").Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+		streamPeer(a, claudefake.Stream([][]byte{done501}, false), p501)
+		if len(s.replies) != 1 || s.replies[0].Text != "hello world" {
+			t.Fatalf("account 501 turn was evicted by other accounts: replies=%+v", s.replies)
+		}
+		_ = p502
+	})
+
+	t.Run("mid-snapshot eviction marks turn done and emits no empty reply", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		// Fill p501's owner budget with 3 turns × 3 MiB (maxOwnerBytes = 8 MiB): turn 0 (3 MiB),
+		// turn 1 (3 MiB), then a single snapshot carrying turn 0 marked complete AND turn 2 (3 MiB)
+		// whose block evicts turn 0 mid-snapshot.
+		t0, t1, t2 := weatherTurn, weatherTurn, weatherTurn
+		t0.PromptID, t0.ReplyID = "p0", "r0"
+		t1.PromptID, t1.ReplyID = "p1", "r1"
+		t2.PromptID, t2.ReplyID = "p2", "r2"
+		sendPeer(t, a, claudefake.SendAction(t0), p501)
+		sendPeer(t, a, claudefake.SendAction(t1), p501)
+		sendPeer(t, a, claudefake.SendAction(t2), p501)
+
+		payload := strings.Repeat("a", 3<<20)
+		fill := func(rID, gID, bID string) []byte {
+			return wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+				Msg(3, wiretest.Msg{}.Text(1, rID).Text(2, weatherTurn.Conversation).Varint(3, 2)).
+				Msg(4, wiretest.Msg{}.Text(1, gID).Text(2, rID)).
+				Msg(5, wiretest.Msg{}.Text(1, bID).Text(2, gID).Text(9, payload).Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+		}
+		streamPeer(a, claudefake.Stream([][]byte{fill("r0", "g0", "b0"), fill("r1", "g1", "b1")}, false), p501)
+
+		// Snapshot contains r0 (complete=1) and r2 (new 3 MiB block -> evicts r0 before completion check).
+		snap := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+			Msg(3, wiretest.Msg{}.Text(1, "r0").Text(2, weatherTurn.Conversation).Varint(3, 2).Varint(7, 1)).
+			Msg(3, wiretest.Msg{}.Text(1, "r2").Text(2, weatherTurn.Conversation).Varint(3, 2)).
+			Msg(4, wiretest.Msg{}.Text(1, "g2").Text(2, "r2")).
+			Msg(5, wiretest.Msg{}.Text(1, "b2").Text(2, "g2").Text(9, payload).Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+		streamPeer(a, claudefake.Stream([][]byte{snap}, false), p501)
+
+		if len(s.replies) != 0 {
+			t.Fatalf("evicted turn emitted an empty reply mid-snapshot: %+v", s.replies)
+		}
+		if len(s.unrecorded) == 0 {
+			t.Fatal("evicted turn did not emit proxy.chat_unrecorded")
+		}
+	})
+
+	t.Run("long-lived StreamTimeline records turns past 64 MiB cumulative traffic", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		x := exchange(StreamTimelinePath, http.Header{"Content-Type": {"application/connect+proto"}}, p501.Executable)
+		x.Peer = p501
+		f := a.Open(x)
+		f.Response(&http.Response{StatusCode: http.StatusOK, Header: http.Header{}})
+
+		// Stream 22 completed turns of 3 MiB each (66 MiB > 64 MiB) over ONE open StreamTimeline.
+		body := strings.Repeat("m", 3<<20)
+		for i := 0; i < 22; i++ {
+			turn := weatherTurn
+			turn.PromptID = "lp-" + itoa(i)
+			turn.ReplyID = "lr-" + itoa(i)
+			sendPeer(t, a, claudefake.SendAction(turn), p501)
+			snap := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+				Msg(3, wiretest.Msg{}.Text(1, turn.ReplyID).Text(2, turn.Conversation).Varint(3, 2).Varint(7, 1)).
+				Msg(4, wiretest.Msg{}.Text(1, "lg-"+itoa(i)).Text(2, turn.ReplyID)).
+				Msg(5, wiretest.Msg{}.Text(1, "lb-"+itoa(i)).Text(2, "lg-"+itoa(i)).Text(9, body).Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+			f.ResponseBody(wiretest.Envelope(snap, false, false))
+		}
+		f.Close(nil)
+		if len(s.replies) != 22 {
+			t.Fatalf("long-lived StreamTimeline recorded %d replies, want 22", len(s.replies))
+		}
+		if len(s.unrecorded) != 0 {
+			t.Fatalf("unexpected unrecorded events on long-lived stream: %v", s.unrecorded)
+		}
+	})
+
+	t.Run("charge does not panic or deadlock when clock passes ttl mid-message", func(t *testing.T) {
+		s := &sink{}
+		now := clock
+		a := New(Config{Sink: s, Now: func() time.Time { return now }})
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+		// Advance clock past TTL after timeline's initial expire check would have seen it: simulate
+		// a turn right at the boundary that gets charged when the budget is full.
+		owner := ownerOf(&proxy.Exchange{Host: "claude.ai", Peer: p501}, Source("claude.ai", p501))
+		a.mu.Lock()
+		tr := a.turns[turnKey{owner, weatherTurn.ReplyID}]
+		a.totalBytes = maxTotalBytes
+		a.ownerBytes[owner] = maxOwnerBytes
+		now = now.Add(2 * turnTTL)
+		var unrec []adapter.Source
+		ok := a.charge(tr, 1024, &unrec)
+		a.mu.Unlock()
+		if ok {
+			t.Fatal("charge should have overflowed when budget was already full")
+		}
+		// Ensure adapter mutex is not deadlocked and subsequent sends still work.
+		next := weatherTurn
+		next.PromptID, next.ReplyID = "p-after", "r-after"
+		if ans := sendPeer(t, a, claudefake.SendAction(next), p501); ans != nil {
+			t.Fatalf("subsequent send failed: %v", ans)
 		}
 	})
 

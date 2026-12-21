@@ -34,8 +34,9 @@ type StreamReader struct {
 	// Gzip says messages flagged compressed are gzip (Connect-Content-Encoding: gzip). Without
 	// it a compressed message is an error.
 	Gzip bool
-	// MaxBytes bounds cumulative decoded message bytes read from this stream. Zero defaults to
-	// MaxStream.
+	// MaxBytes optionally bounds cumulative decoded message bytes read from this stream when > 0.
+	// Zero imposes no cumulative limit (each individual message is still bounded by MaxMessage),
+	// which is appropriate for long-lived streams whose adapter bounds retained state directly.
 	MaxBytes int
 
 	framing int // 0 until the first byte, then binaryFraming or sseFraming
@@ -87,10 +88,7 @@ func (r *StreamReader) Feed(p []byte, fn func(msg []byte, end bool)) error {
 }
 
 func (r *StreamReader) limit() int {
-	if r.MaxBytes > 0 {
-		return r.MaxBytes
-	}
-	return MaxStream
+	return r.MaxBytes
 }
 
 // events splits server-sent event lines and decodes each data line's envelope.
@@ -159,11 +157,12 @@ func (r *StreamReader) envelopes(fn func([]byte, bool)) error {
 				return err
 			}
 		}
-		limit := r.limit()
-		if len(msg) > limit-r.decoded {
-			return fmt.Errorf("%w (%d bytes)", ErrOverflow, limit)
+		if limit := r.limit(); limit > 0 {
+			if len(msg) > limit-r.decoded {
+				return fmt.Errorf("%w (%d bytes)", ErrOverflow, limit)
+			}
+			r.decoded += len(msg)
 		}
-		r.decoded += len(msg)
 		fn(msg, flags&flagEndStream != 0)
 	}
 	// Keep what is left at the front of the buffer, so it does not grow with the stream.

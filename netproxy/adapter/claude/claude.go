@@ -55,8 +55,8 @@ const (
 	maxModels = 1024
 
 	// Bounds on provider-controlled state retained while a StreamTimeline turn is in flight.
-	maxTimelineStream = wire.MaxStream
 	maxTurnBytes      = 4 << 20
+	maxOwnerBytes     = 8 << 20
 	maxTotalBytes     = 32 << 20
 	maxTurnGroups     = 256
 	maxTurnBlocks     = 512
@@ -148,6 +148,7 @@ type Adapter struct {
 	models      map[turnKey]string // by owner + conversation id
 	modelIDs    []turnKey          // models' keys, oldest first
 	order       []*turn            // oldest first
+	ownerBytes  map[string]int     // retained bytes per owner
 	totalBytes  int                // aggregate retained bytes across all tracked turns
 	expiryTimer *time.Timer        // fires when the oldest tracked turn reaches ttl
 }
@@ -177,16 +178,17 @@ type block struct {
 // New returns an Adapter.
 func New(cfg Config) *Adapter {
 	a := &Adapter{
-		sink:     cfg.Sink,
-		policy:   cfg.Policy,
-		log:      cfg.Logger,
-		now:      cfg.Now,
-		ttl:      turnTTL,
-		turns:    map[turnKey]*turn{},
-		byPrompt: map[turnKey]*turn{},
-		groups:   map[turnKey]*turn{},
-		blocks:   map[turnKey]*turn{},
-		models:   map[turnKey]string{},
+		sink:       cfg.Sink,
+		policy:     cfg.Policy,
+		log:        cfg.Logger,
+		now:        cfg.Now,
+		ttl:        turnTTL,
+		turns:      map[turnKey]*turn{},
+		byPrompt:   map[turnKey]*turn{},
+		groups:     map[turnKey]*turn{},
+		blocks:     map[turnKey]*turn{},
+		models:     map[turnKey]string{},
+		ownerBytes: map[string]int{},
 	}
 	if a.policy == nil {
 		a.policy = policy.AllowAll{}
@@ -340,11 +342,13 @@ func (a *Adapter) action(x *proxy.Exchange, msg wire.Message) *http.Response {
 		// keeps it from overwriting or cancelling any in-flight turn that reuses the same IDs.
 		return denied(d.Reason)
 	}
-	if owner != "" {
-		a.mu.Lock()
-		a.track(owner, src, p, send.Text(sendReplyID))
-		a.mu.Unlock()
+	if owner == "" {
+		a.sink.Unrecorded(src, adapter.WhyUnreadable)
+		return nil
 	}
+	a.mu.Lock()
+	a.track(owner, src, p, send.Text(sendReplyID))
+	a.mu.Unlock()
 	return nil
 }
 
@@ -373,11 +377,27 @@ func (a *Adapter) track(owner string, src adapter.Source, p adapter.Prompt, repl
 	}
 	a.order = append(a.order, t)
 	for len(a.order) > maxTurns {
-		a.forget(a.order[0])
-		a.order = a.order[1:]
+		// Prefer evicting the charging owner's own older turns, then finished tombstones, before
+		// falling back to the oldest tracked turn.
+		if !a.evictOldest(func(cand *turn) bool { return cand != t && cand.owner == owner }) &&
+			!a.evictOldest(func(cand *turn) bool { return cand != t && cand.done }) &&
+			!a.evictOldest(func(cand *turn) bool { return cand != t }) {
+			break
+		}
 	}
 	a.scheduleExpiryLocked(now)
 	return t
+}
+
+func (a *Adapter) evictOldest(match func(*turn) bool) bool {
+	for i, cand := range a.order {
+		if match(cand) {
+			a.forget(cand)
+			a.order = append(a.order[:i], a.order[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // expireLocked drops tracked turns older than a.ttl. Called with a.mu held.
@@ -442,27 +462,46 @@ func (a *Adapter) clearContent(t *turn) {
 	t.groups = nil
 	t.blocks = nil
 	t.byID = nil
-	a.totalBytes -= t.bytes
-	if a.totalBytes < 0 {
-		a.totalBytes = 0
-	}
-	t.bytes = 0
-}
-
-// charge adjusts t's retained byte count by delta, enforcing per-turn and aggregate adapter byte
-// budgets. If the aggregate budget is tight, it expires old turns and evicts the oldest other turns
-// first (recording evicted pending turns in unrecorded). If delta still exceeds maxTurnBytes or
-// maxTotalBytes, it overflows t, clears t's state, records t in unrecorded, and returns false.
-// Called with a.mu held.
-func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool {
-	if delta <= 0 {
-		t.bytes += delta
-		a.totalBytes += delta
-		if t.bytes < 0 {
-			t.bytes = 0
-		}
+	if t.bytes > 0 {
+		a.totalBytes -= t.bytes
 		if a.totalBytes < 0 {
 			a.totalBytes = 0
+		}
+		if ob := a.ownerBytes[t.owner] - t.bytes; ob > 0 {
+			a.ownerBytes[t.owner] = ob
+		} else {
+			delete(a.ownerBytes, t.owner)
+		}
+		t.bytes = 0
+	}
+}
+
+// charge adjusts t's retained byte count by delta, enforcing per-turn, per-owner, and aggregate
+// adapter byte budgets. It never drops t during eviction and never evicts another owner's turns:
+// when a budget is tight, it evicts only older turns belonging to t.owner, and if the budget is
+// still exceeded it overflows t itself, clears t's state, records t in unrecorded, and returns
+// false. Called with a.mu held.
+func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool {
+	if t.done || t.byID == nil {
+		return false
+	}
+	if delta <= 0 {
+		if delta == 0 {
+			return true
+		}
+		sub := -delta
+		if sub > t.bytes {
+			sub = t.bytes
+		}
+		t.bytes -= sub
+		a.totalBytes -= sub
+		if a.totalBytes < 0 {
+			a.totalBytes = 0
+		}
+		if ob := a.ownerBytes[t.owner] - sub; ob > 0 {
+			a.ownerBytes[t.owner] = ob
+		} else {
+			delete(a.ownerBytes, t.owner)
 		}
 		return true
 	}
@@ -470,13 +509,10 @@ func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool 
 		a.overflowTurn(t, unrecorded)
 		return false
 	}
-	if a.totalBytes+delta > maxTotalBytes {
-		a.expireLocked(a.now())
-	}
-	for a.totalBytes+delta > maxTotalBytes {
+	for a.ownerBytes[t.owner]+delta > maxOwnerBytes || a.totalBytes+delta > maxTotalBytes {
 		idx := -1
 		for i, cand := range a.order {
-			if cand != t && cand.bytes > 0 {
+			if cand != t && cand.owner == t.owner && cand.bytes > 0 {
 				idx = i
 				break
 			}
@@ -492,11 +528,12 @@ func (a *Adapter) charge(t *turn, delta int, unrecorded *[]adapter.Source) bool 
 		a.order = append(a.order[:idx], a.order[idx+1:]...)
 		a.scheduleExpiryLocked(a.now())
 	}
-	if a.totalBytes+delta > maxTotalBytes {
+	if a.ownerBytes[t.owner]+delta > maxOwnerBytes || a.totalBytes+delta > maxTotalBytes {
 		a.overflowTurn(t, unrecorded)
 		return false
 	}
 	t.bytes += delta
+	a.ownerBytes[t.owner] += delta
 	a.totalBytes += delta
 	return true
 }
@@ -542,8 +579,10 @@ func (a *Adapter) waiting(key turnKey) bool {
 	return false
 }
 
-// forget drops what a turn left in the indexes and releases its retained bytes. Called with a.mu held.
+// forget drops what a turn left in the indexes, marks it done so no in-flight snapshot can emit
+// an empty reply for it, and releases its retained bytes. Called with a.mu held.
 func (a *Adapter) forget(t *turn) {
+	t.done = true
 	a.clearContent(t)
 	if a.turns[turnKey{t.owner, t.replyID}] == t {
 		delete(a.turns, turnKey{t.owner, t.replyID})
@@ -565,15 +604,20 @@ func (f *timelineFlow) Response(resp *http.Response) {
 	if resp.StatusCode != http.StatusOK {
 		return
 	}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
-		f.a.log.Debug("claude: StreamTimeline not read", "exchange", f.x.ID, "content_encoding", enc)
-		f.a.sink.Unrecorded(source(f.x), adapter.WhyUnsupportedEncoding)
+	src := source(f.x)
+	if ownerOf(f.x, src) == "" {
+		f.a.sink.Unrecorded(src, adapter.WhyUnreadable)
 		return
 	}
-	f.stream = &wire.StreamReader{
-		Gzip:     resp.Header.Get("Connect-Content-Encoding") == "gzip",
-		MaxBytes: maxTimelineStream,
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+		f.a.log.Debug("claude: StreamTimeline not read", "exchange", f.x.ID, "content_encoding", enc)
+		f.a.sink.Unrecorded(src, adapter.WhyUnsupportedEncoding)
+		return
 	}
+	// StreamTimeline stays open for the lifetime of a conversation; each message is already capped
+	// by wire.MaxMessage and all retained turn state is bounded by maxTurnBytes/maxOwnerBytes/
+	// maxTotalBytes, so we do not cap cumulative bytes over the stream's life.
+	f.stream = &wire.StreamReader{Gzip: resp.Header.Get("Connect-Content-Encoding") == "gzip"}
 }
 
 func (f *timelineFlow) ResponseBody(p []byte) {
@@ -599,51 +643,51 @@ func (a *Adapter) timeline(owner string, msg []byte, end bool) {
 	if ev == nil {
 		return
 	}
-	var finished []*turn
-	var unrecorded []adapter.Source
-	a.mu.Lock()
-	a.expireLocked(a.now())
-	if snap := ev.Get(eventSnapshot); snap != nil {
-		if c := snap.Get(snapConversation); c != nil {
-			if id, model := c.Text(convID), c.Get(convModel).Text(2); id != "" && model != "" {
-				a.setModel(owner, id, model)
-			}
-		}
-		// A message first, so a reply first seen here can own the groups that come with it, and
-		// its completion last, since a snapshot that marks it complete carries its final blocks.
-		msgs := snap.All(snapMessage)
-		turns := make([]*turn, len(msgs))
-		for i, m := range msgs {
-			turns[i] = a.message(owner, m)
-		}
-		for _, g := range snap.All(snapGroup) {
-			a.group(owner, g, &unrecorded)
-		}
-		for _, b := range snap.All(snapBlock) {
-			a.block(owner, b, &unrecorded)
-		}
-		for i, m := range msgs {
-			if t := turns[i]; t != nil && !t.done && m.Uint(msgComplete) == 1 {
-				t.done = true
-				finished = append(finished, t)
-			}
-		}
-	}
-	if d := ev.Get(eventDelta); d != nil {
-		a.delta(owner, d, &unrecorded)
-	}
-	var replies []struct {
+	type finishedReply struct {
 		src adapter.Source
 		r   adapter.Reply
 	}
-	for _, t := range finished {
-		replies = append(replies, struct {
-			src adapter.Source
-			r   adapter.Reply
-		}{t.src, a.reply(t)})
-		a.clearContent(t)
-	}
-	a.mu.Unlock()
+	var replies []finishedReply
+	var unrecorded []adapter.Source
+	func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.expireLocked(a.now())
+		var finished []*turn
+		if snap := ev.Get(eventSnapshot); snap != nil {
+			if c := snap.Get(snapConversation); c != nil {
+				if id, model := c.Text(convID), c.Get(convModel).Text(2); id != "" && model != "" {
+					a.setModel(owner, id, model)
+				}
+			}
+			// A message first, so a reply first seen here can own the groups that come with it, and
+			// its completion last, since a snapshot that marks it complete carries its final blocks.
+			msgs := snap.All(snapMessage)
+			turns := make([]*turn, len(msgs))
+			for i, m := range msgs {
+				turns[i] = a.message(owner, m)
+			}
+			for _, g := range snap.All(snapGroup) {
+				a.group(owner, g, &unrecorded)
+			}
+			for _, b := range snap.All(snapBlock) {
+				a.block(owner, b, &unrecorded)
+			}
+			for i, m := range msgs {
+				if t := turns[i]; t != nil && !t.done && m.Uint(msgComplete) == 1 {
+					t.done = true
+					finished = append(finished, t)
+				}
+			}
+		}
+		if d := ev.Get(eventDelta); d != nil {
+			a.delta(owner, d, &unrecorded)
+		}
+		for _, t := range finished {
+			replies = append(replies, finishedReply{t.src, a.reply(t)})
+			a.clearContent(t)
+		}
+	}()
 	for _, src := range unrecorded {
 		a.sink.Unrecorded(src, adapter.WhyUnreadable)
 	}

@@ -287,6 +287,7 @@ func (f *streamFlow) read(body []byte) bool {
 	conv := strings.ToLower(str(req["conversation_id"]))
 	if f.resume {
 		if t.account == "" {
+			a.sink.Unrecorded(t.src, adapter.WhyUnreadable)
 			return false
 		}
 		offset, _ := req["offset"].(float64)
@@ -459,10 +460,12 @@ func (a *Adapter) typed(t *turn, typ string, obj map[string]any) pending {
 		}
 		if t.conv != "" {
 			t.handedOff = true
-			if t.account != "" {
-				a.park(a.handoffs, t)
-				return a.wake(a.handoffs, t)
+			if t.account == "" {
+				src := t.src
+				return pending{func() { a.sink.Unrecorded(src, adapter.WhyUnreadable) }}
 			}
+			a.park(a.handoffs, t)
+			return a.wake(a.handoffs, t)
 		}
 	case "resume_conversation_token", "input_message", "conversation_detail_metadata":
 		if t.conv == "" {
