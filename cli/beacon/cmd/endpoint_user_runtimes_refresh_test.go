@@ -235,6 +235,17 @@ func TestNativeConfigCurrentReadsTheWrittenFile(t *testing.T) {
 	if !nativeConfigCurrent("claude", cumulative) || nativeConfigCurrent("claude", opts) {
 		t.Fatal("Claude Code settings not judged by the temporality they hold")
 	}
+	// A file another loopback endpoint wrote (a user-mode endpoint beside a system one, on its own
+	// port) keeps that endpoint's temporality: the refresh must not rewrite it on every run.
+	other := cumulative
+	other.GRPCPort = 54317
+	if !nativeConfigCurrent("claude", other) {
+		t.Fatal("Claude Code settings another endpoint wrote counted as stale for this endpoint's temporality")
+	}
+	other.MetricsTemporality = "delta"
+	if !nativeConfigCurrent("claude", other) {
+		t.Fatal("refresh would rewrite another endpoint's temporality choice")
+	}
 	if nativeConfigCurrent("vscode", opts) {
 		t.Fatal("VS Code counted as set up with no settings file")
 	}

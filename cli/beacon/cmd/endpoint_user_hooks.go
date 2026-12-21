@@ -301,10 +301,11 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 // port (matching claude, codex, and gemini) prevents a user-mode endpoint running beside a system
 // endpoint on an alternate HTTP port from fighting over settings.json on each refresh. It also
 // compares the values the endpoint's settings choose (nativeConfigWanted), so changing one reaches
-// people who were not signed in when it changed.
+// people who were not signed in when it changed, but only in a file that sends to this endpoint's
+// collector: a file another loopback endpoint wrote keeps that endpoint's choices.
 func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 	status, ok := harness.WrittenTelemetryStatus(target)
-	return ok && status == harness.TelemetryEnabled && harness.WrittenValuesMatch(target, nativeConfigWanted(target, opts))
+	return ok && status == harness.TelemetryEnabled && harness.WrittenValuesMatch(target, opts.grpcEndpoint(), nativeConfigWanted(target, opts))
 }
 
 // nativeConfigWanted is what target's file must hold for the endpoint's chosen settings.

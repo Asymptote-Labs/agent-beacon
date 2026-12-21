@@ -284,6 +284,11 @@ type nativeConfigOptions struct {
 	MetricsTemporality string
 }
 
+// grpcEndpoint is the collector address Beacon writes for Claude Code.
+func (o nativeConfigOptions) grpcEndpoint() string {
+	return fmt.Sprintf("http://127.0.0.1:%d", o.GRPCPort)
+}
+
 func (o nativeConfigOptions) effectiveHTTPPort() int {
 	if o.HTTPPort > 0 {
 		return o.HTTPPort
@@ -352,7 +357,7 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 // applyNativeRuntimeConfig writes the native runtime configs into the home directory of whoever
 // runs it.
 func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
-	grpcEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.GRPCPort)
+	grpcEndpoint := opts.grpcEndpoint()
 	httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.effectiveHTTPPort())
 	seen := map[string]bool{}
 	result := nativeConfigResult{Targets: []string{}, Paths: []string{}}

@@ -204,13 +204,14 @@ func claudeConflicts(sources []envSource, want map[string]string) []string {
 		}
 		sort.Strings(keys)
 		// A policy that sets any of the telemetry unit supplies all of it, so it agrees with Beacon
-		// only when it sets every unit variable Beacon would write, to the same value: one that sets
-		// only a matching value still replaces Beacon's endpoint and exporters with nothing.
+		// only when it sets every unit variable Beacon would write, to the same value, and no unit
+		// variable Beacon does not write: one that sets only a matching value still replaces
+		// Beacon's endpoint and exporters with nothing, and one that adds a variable decides it.
 		takesUnit := src.mdm && !setsWholeUnit(src.env, want)
 		for _, key := range keys {
 			wanted, set := want[key]
 			switch {
-			case takesUnit && telemetryUnit(key):
+			case src.mdm && telemetryUnit(key) && (takesUnit || !set):
 				conflicts = append(conflicts, src.path+": "+key)
 			case set && fmt.Sprint(src.env[key]) != wanted:
 				conflicts = append(conflicts, src.path+": "+key)

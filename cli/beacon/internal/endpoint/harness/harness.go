@@ -707,8 +707,11 @@ func claudeStatus(path string) (TelemetryStatus, string) {
 
 // WrittenValuesMatch reports whether the settings file Beacon writes for target holds each of want's
 // values, so a change to a setting Beacon chooses (Claude Code's metrics temporality) counts as not
-// yet written. Only Claude Code's env is compared; any other target, or an empty want, matches.
-func WrittenValuesMatch(target string, want map[string]string) bool {
+// yet written. Only Claude Code's env is compared; any other target, or an empty want, matches. A
+// file whose OTLP endpoint is not endpoint was written by another Beacon endpoint on this machine
+// (a user-mode endpoint beside a system one) and matches too, so the two never rewrite each other's
+// choice on every refresh.
+func WrittenValuesMatch(target, endpoint string, want map[string]string) bool {
 	if len(want) == 0 || target != "claude" {
 		return true
 	}
@@ -727,6 +730,9 @@ func WrittenValuesMatch(target string, want map[string]string) bool {
 		return false
 	}
 	env, _ := settings["env"].(map[string]interface{})
+	if written := fmt.Sprint(env["OTEL_EXPORTER_OTLP_ENDPOINT"]); strings.TrimRight(written, "/") != strings.TrimRight(endpoint, "/") {
+		return true
+	}
 	for key, value := range want {
 		got, ok := env[key]
 		if !ok || fmt.Sprint(got) != value {

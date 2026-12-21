@@ -195,6 +195,8 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 		// exporters, cancels), which it leaves unset.
 		{name: "profile sets only Beacon's endpoint", profileEnv: `{"OTEL_EXPORTER_OTLP_ENDPOINT":"` + endpoint + `"}`, want: StateConflict},
 		{name: "profile sets the whole unit as Beacon does", profileEnv: wholeUnit(t, Settings{Endpoint: endpoint}), want: StateWritten},
+		// The whole unit plus a unit variable Beacon does not write: the profile decides that one.
+		{name: "profile sets the whole unit and a content toggle Beacon does not", profileEnv: strings.TrimSuffix(wholeUnit(t, Settings{Endpoint: endpoint}), "}") + `,"OTEL_LOG_TOOL_CONTENT":"1"}`, want: StateConflict},
 		{name: "profile sets only the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, profileEnv: `{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}`, want: StateConflict},
 		{name: "profile sets the whole unit with the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, profileEnv: wholeUnit(t, Settings{Endpoint: endpoint, MetricsTemporality: "cumulative"}), want: StateWritten},
 		{name: "managed settings file sets only the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, file: `{"env":{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}}`, want: StateWritten},
