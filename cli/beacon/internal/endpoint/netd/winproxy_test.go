@@ -121,14 +121,14 @@ func (s *fakeCertStore) contains(sha []byte) (bool, error) {
 
 type winFixture struct {
 	*fixture
-	reg            *fakeRegistry
-	certs          *fakeCertStore
-	notified       int
-	portReserved   bool
-	failReserve    error
-	failRelease    error
-	reserveCalls   int
-	releaseCalls   int
+	reg          *fakeRegistry
+	certs        *fakeCertStore
+	notified     int
+	portReserved bool
+	failReserve  error
+	failRelease  error
+	reserveCalls int
+	releaseCalls int
 	// ca names the certificate beacon-netd init writes; changing it makes a new CA.
 	ca string
 }

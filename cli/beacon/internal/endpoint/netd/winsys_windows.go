@@ -52,12 +52,12 @@ var (
 )
 
 var (
-	advapi32                          = windows.NewLazySystemDLL("advapi32.dll")
-	procRegSetValueExW                = advapi32.NewProc("RegSetValueExW")
-	crypt32                           = windows.NewLazySystemDLL("crypt32.dll")
-	procCertAddEncodedCertificateToSt = crypt32.NewProc("CertAddEncodedCertificateToStore")
-	wininet                           = windows.NewLazySystemDLL("wininet.dll")
-	procInternetSetOptionW            = wininet.NewProc("InternetSetOptionW")
+	advapi32                               = windows.NewLazySystemDLL("advapi32.dll")
+	procRegSetValueExW                     = advapi32.NewProc("RegSetValueExW")
+	crypt32                                = windows.NewLazySystemDLL("crypt32.dll")
+	procCertAddEncodedCertificateToSt      = crypt32.NewProc("CertAddEncodedCertificateToStore")
+	wininet                                = windows.NewLazySystemDLL("wininet.dll")
+	procInternetSetOptionW                 = wininet.NewProc("InternetSetOptionW")
 	iphlpapi                               = windows.NewLazySystemDLL("iphlpapi.dll")
 	procGetExtendedTcpTable                = iphlpapi.NewProc("GetExtendedTcpTable")
 	procCreatePersistentTcpPortReservation = iphlpapi.NewProc("CreatePersistentTcpPortReservation")
@@ -65,7 +65,7 @@ var (
 	procDeletePersistentTcpPortReservation = iphlpapi.NewProc("DeletePersistentTcpPortReservation")
 )
 
-const sioAssociatePortReservation uint32 = 0x98800066
+const sioAssociatePortReservation uint32 = 0x98000066
 
 func htons(port uint16) uint16 { return (port << 8) | (port >> 8) }
 

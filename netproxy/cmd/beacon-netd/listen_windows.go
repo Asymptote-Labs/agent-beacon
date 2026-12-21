@@ -119,5 +119,5 @@ const (
 	// x/sys/windows does not name.
 	soExclusiveAddrUse = ^windows.SO_REUSEADDR
 	// sioAssociatePortReservation is SIO_ASSOCIATE_PORT_RESERVATION (_WSAIOW(IOC_VENDOR, 102)).
-	sioAssociatePortReservation uint32 = 0x98800066
+	sioAssociatePortReservation uint32 = 0x98000066
 )
