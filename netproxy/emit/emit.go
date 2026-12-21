@@ -127,8 +127,9 @@ type Config struct {
 }
 
 type queuedEvent struct {
-	ev    obs.Event
-	bytes int
+	ev        obs.Event
+	bytes     int
+	oversized bool
 }
 
 // Writer writes the events for the turns it is given. It is an adapter.Sink.
@@ -152,10 +153,11 @@ type Writer struct {
 	dropped        atomic.Uint64
 	failed         atomic.Uint64
 
-	mu          sync.Mutex // guards closed, intakeBytes, queuedBytes, and sends/close on intake
-	closed      bool
-	intakeBytes int
-	queuedBytes int
+	mu              sync.Mutex // guards closed, intakeBytes, oversizedIntake, queuedBytes, and sends/close on intake
+	closed          bool
+	intakeBytes     int
+	oversizedIntake int
+	queuedBytes     int
 
 	unrecordedMu sync.Mutex
 	unrecorded   map[string]time.Time // when each app and reason was last reported
@@ -329,13 +331,24 @@ func (w *Writer) enqueue(ev obs.Event) {
 		w.recordDrop()
 		return
 	}
-	if w.intakeBytes > 0 && rawSize > w.intakeMaxBytes-w.intakeBytes {
-		w.recordDrop()
-		return
+	oversized := false
+	if rawSize > w.intakeMaxBytes-w.intakeBytes {
+		// Allow at most one over-budget raw event in intake at a time so a large prompt or answer
+		// arriving behind a pending small event (e.g. reasoning) is truncated and recorded rather
+		// than silently dropped, while preventing unbounded raw-payload buildup.
+		if w.oversizedIntake > 0 {
+			w.recordDrop()
+			return
+		}
+		oversized = true
 	}
 	select {
-	case w.intake <- queuedEvent{ev: ev, bytes: rawSize}:
-		w.intakeBytes += rawSize
+	case w.intake <- queuedEvent{ev: ev, bytes: rawSize, oversized: oversized}:
+		if oversized {
+			w.oversizedIntake++
+		} else {
+			w.intakeBytes += rawSize
+		}
 	default:
 		w.recordDrop()
 	}
@@ -347,12 +360,22 @@ func (w *Writer) recordDrop() {
 	}
 }
 
-func (w *Writer) releaseIntakeBytes(n int) {
-	w.mu.Lock()
-	w.intakeBytes -= n
+func (w *Writer) releaseIntakeLocked(item queuedEvent) {
+	if item.oversized {
+		if w.oversizedIntake > 0 {
+			w.oversizedIntake--
+		}
+		return
+	}
+	w.intakeBytes -= item.bytes
 	if w.intakeBytes < 0 {
 		w.intakeBytes = 0
 	}
+}
+
+func (w *Writer) releaseIntake(item queuedEvent) {
+	w.mu.Lock()
+	w.releaseIntakeLocked(item)
 	w.mu.Unlock()
 }
 
@@ -373,7 +396,7 @@ func (w *Writer) prepareLoop() {
 	defer close(w.queue)
 	for item := range w.intake {
 		if w.writeCtx.Err() != nil {
-			w.releaseIntakeBytes(item.bytes)
+			w.releaseIntake(item)
 			w.dropped.Add(1)
 			continue
 		}
@@ -381,7 +404,7 @@ func (w *Writer) prepareLoop() {
 		full := w.queuedBytes >= w.maxBytes || len(w.queue) >= cap(w.queue)
 		w.mu.Unlock()
 		if full {
-			w.releaseIntakeBytes(item.bytes)
+			w.releaseIntake(item)
 			w.recordDrop()
 			continue
 		}
@@ -390,10 +413,7 @@ func (w *Writer) prepareLoop() {
 		size := eventBytes(ev)
 
 		w.mu.Lock()
-		w.intakeBytes -= item.bytes
-		if w.intakeBytes < 0 {
-			w.intakeBytes = 0
-		}
+		w.releaseIntakeLocked(item)
 		if w.writeCtx.Err() != nil {
 			w.mu.Unlock()
 			w.dropped.Add(1)
@@ -498,8 +518,10 @@ func eventBytes(ev obs.Event) int {
 	if ev.Session != nil {
 		n += len(ev.Session.ID)
 	}
+	promptTextBytes := 0
 	if ev.Prompt != nil {
-		n += len(ev.Prompt.ID) + len(ev.Prompt.Text) + len(ev.Prompt.MessageID)
+		n += len(ev.Prompt.ID) + len(ev.Prompt.MessageID)
+		promptTextBytes = len(ev.Prompt.Text)
 	}
 	if ev.Content != nil {
 		n += len(ev.Content.Hash) + len(ev.Content.Retention)
@@ -522,6 +544,7 @@ func eventBytes(ev obs.Event) int {
 			n += len(p)
 		}
 	}
+	inputBytes := 0
 	if ev.GenAI != nil {
 		if ev.GenAI.Conversation != nil {
 			n += len(ev.GenAI.Conversation.ID)
@@ -536,7 +559,7 @@ func eventBytes(ev obs.Event) int {
 			n += len(ev.GenAI.Response.ID) + len(ev.GenAI.Response.Model)
 		}
 		if ev.GenAI.Input != nil {
-			n += anyBytes(ev.GenAI.Input.Messages)
+			inputBytes = anyBytes(ev.GenAI.Input.Messages)
 		}
 		if ev.GenAI.Output != nil {
 			n += anyBytes(ev.GenAI.Output.Messages)
@@ -548,6 +571,8 @@ func eventBytes(ev obs.Event) int {
 			}
 		}
 	}
+	// Prompt.Text and GenAI.Input.Messages share the same underlying prompt string; count once.
+	n += max(promptTextBytes, inputBytes)
 	n += anyBytes(ev.Raw)
 	if n < minQueuedEventBytes {
 		return minQueuedEventBytes

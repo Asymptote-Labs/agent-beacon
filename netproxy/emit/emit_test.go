@@ -400,6 +400,70 @@ func TestPrepareRunsOffRelayAndSkipsFullQueue(t *testing.T) {
 	}
 }
 
+// Verify a large (>4 MiB) answer arriving immediately after a pending reasoning event and a >2 MiB
+// prompt are both admitted, truncated, and recorded (not silently dropped due to a small pending
+// event in intake), while a second concurrent oversized raw event is still bounded.
+func TestLargeTurnBehindPendingSmallEventIsRecorded(t *testing.T) {
+	// Prompt text must be counted once in eventBytes, not double-counted across Prompt.Text and
+	// GenAI.Input.Messages.
+	p25 := prompt
+	p25.Text = strings.Repeat("p", 2500<<10)
+	if got := eventBytes(PromptEvent(src, p25)); got > 3<<20 {
+		t.Fatalf("eventBytes double-counted 2.5 MiB prompt as %d bytes", got)
+	}
+
+	var buf bytes.Buffer
+	w := New(Config{Out: &buf})
+	prepEntered := make(chan struct{}, 1)
+	prepRelease := make(chan struct{})
+	var first atomic.Bool
+	w.prepareFn = func(ev obs.Event) obs.Event {
+		if first.CompareAndSwap(false, true) {
+			prepEntered <- struct{}{}
+			<-prepRelease
+		}
+		return w.prepare(ev)
+	}
+
+	// Enqueue a reply with reasoning + a 5 MiB answer. Reasoning enters prepareFn and pauses while
+	// the 5 MiB answer arrives in intake right behind it.
+	r := reply
+	r.Tools = nil
+	r.Reasoning = []string{"short reasoning"}
+	r.Text = strings.Repeat("a", 5<<20)
+	go func() {
+		w.Reply(src, r)
+	}()
+	<-prepEntered
+	// Wait briefly until the 5 MiB answer is queued in intake behind the paused reasoning event.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		ov := w.oversizedIntake
+		w.mu.Unlock()
+		if ov == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// While one oversized raw event is already waiting in intake, a second oversized event is
+	// dropped rather than accumulating unbounded raw bytes.
+	r2 := r
+	r2.Reasoning = nil
+	w.Reply(src, r2)
+	if w.Dropped() != 1 {
+		t.Fatalf("expected second concurrent oversized raw event to drop, Dropped() = %d", w.Dropped())
+	}
+
+	close(prepRelease)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(buf.Bytes(), []byte("\n")); n != 2 {
+		t.Fatalf("expected reasoning + truncated 5 MiB answer (2 lines), got %d", n)
+	}
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
