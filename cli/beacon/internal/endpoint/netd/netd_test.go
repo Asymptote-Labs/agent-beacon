@@ -309,6 +309,11 @@ func (s *fakeService) Restart() error {
 	s.running = true
 	return nil
 }
+func (s *fakeService) Stop() error {
+	s.calls = append(s.calls, "stop")
+	s.running = false
+	return nil
+}
 func (s *fakeService) Unload() error {
 	s.calls = append(s.calls, "unload")
 	s.loaded, s.running = false, false

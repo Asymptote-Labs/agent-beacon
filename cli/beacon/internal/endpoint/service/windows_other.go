@@ -32,6 +32,8 @@ func waitForServiceRunning(string, time.Duration) error { return errNotWindows("
 
 func serviceCurrent(scmService) (bool, error) { return false, errNotWindows("inspect") }
 
+func stopService(string, time.Duration, bool) error { return nil }
+
 // removeService is the one exception, and deliberately so: uninstall and repair call unload
 // speculatively on every backend, and failing there would block removing an endpoint that was
 // never a Windows service to begin with.

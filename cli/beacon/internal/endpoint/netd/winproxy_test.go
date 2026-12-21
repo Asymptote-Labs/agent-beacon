@@ -1131,8 +1131,8 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		if err != nil || !res.Restarted || !f.portReserved || !f.svc.running {
 			t.Fatalf("Reconcile = %+v, %v; reserved=%v running=%v calls=%v", res, err, f.portReserved, f.svc.running, f.svc.calls)
 		}
-		if !slices.Equal(f.svc.calls, []string{"unload", "write", "load"}) {
-			t.Fatalf("service calls = %v, want [unload write load]", f.svc.calls)
+		if !slices.Equal(f.svc.calls, []string{"stop", "load"}) {
+			t.Fatalf("service calls = %v, want [stop load]", f.svc.calls)
 		}
 		st, err = ReadState()
 		if err != nil || !st.PortReserved {
@@ -1140,7 +1140,7 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("service stays registered in SCM during reservation retry wait", func(t *testing.T) {
+	t.Run("service stays registered without deleting SCM entry during reservation retry wait", func(t *testing.T) {
 		f := newWinFixture(t)
 		newService = func() daemonService { return registeredService{f.svc} }
 		f.enable(t)
@@ -1152,8 +1152,8 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 			if f.svc.running {
 				return false, fmt.Errorf("reserving TCP port %d persistently: %w", port, errPortReservationBusy)
 			}
-			// During the retry after Unload, the service must already be re-registered in SCM
-			// so an interrupted wait or reboot never leaves BeaconNetd deleted.
+			// Stop must never delete the SCM registration, so unit remains present throughout the
+			// wait without any delete-then-recreate cycle.
 			if f.svc.unit != "" {
 				sawRegisteredDuringWait = true
 			}
@@ -1161,7 +1161,7 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 			return true, nil
 		}
 		res, err := Reconcile(ReconcileOptions{LogPath: f.log})
-		if err != nil || !res.Restarted || !sawRegisteredDuringWait {
+		if err != nil || !res.Restarted || !sawRegisteredDuringWait || slices.Contains(f.svc.calls, "unload") {
 			t.Fatalf("Reconcile = %+v, %v; sawRegisteredDuringWait=%v calls=%v", res, err, sawRegisteredDuringWait, f.svc.calls)
 		}
 	})
@@ -1210,7 +1210,7 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("failed retry after unload re-registers and reloads running service on reconcile and enable", func(t *testing.T) {
+	t.Run("failed retry after stop restarts running service on reconcile and enable without deleting SCM entry", func(t *testing.T) {
 		f := newWinFixture(t)
 		newService = func() daemonService { return registeredService{f.svc} }
 		f.enable(t)
@@ -1222,20 +1222,20 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		if err != nil || !f.svc.running || f.svc.unit == "" {
 			t.Fatalf("Reconcile = %+v, %v; running=%v unit=%q calls=%v", res, err, f.svc.running, f.svc.unit, f.svc.calls)
 		}
-		if !slices.Equal(f.svc.calls, []string{"unload", "write", "load"}) || !strings.Contains(res.Warning, "could not reserve port") {
-			t.Fatalf("Reconcile did not re-register, reload, and warn: calls=%v warning=%q", f.svc.calls, res.Warning)
+		if !slices.Equal(f.svc.calls, []string{"stop", "load"}) || !strings.Contains(res.Warning, "could not reserve port") {
+			t.Fatalf("Reconcile did not stop, restart, and warn: calls=%v warning=%q", f.svc.calls, res.Warning)
 		}
 
 		f.svc.calls = nil
 		if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil {
 			t.Fatal("Enable succeeded despite reservation failure")
 		}
-		if !f.svc.running || f.svc.unit == "" || !slices.Equal(f.svc.calls, []string{"unload", "write", "load"}) {
+		if !f.svc.running || f.svc.unit == "" || !slices.Equal(f.svc.calls, []string{"stop", "load"}) {
 			t.Fatalf("Enable left previously running service deleted/stopped: running=%v unit=%q calls=%v", f.svc.running, f.svc.unit, f.svc.calls)
 		}
 	})
 
-	t.Run("foreign listener on another address does not unload running service", func(t *testing.T) {
+	t.Run("foreign listener on another address does not stop running service", func(t *testing.T) {
 		f := newWinFixture(t)
 		f.enable(t)
 		f.portReserved = false
@@ -1244,15 +1244,15 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		f.failReserve = fmt.Errorf("reserving TCP port %d persistently: %w", Port, errPortReservationBusy)
 
 		res, err := Reconcile(ReconcileOptions{LogPath: f.log})
-		if err != nil || !f.svc.running || slices.Contains(f.svc.calls, "unload") {
-			t.Fatalf("Reconcile unloaded healthy service despite foreign listener: res=%+v err=%v running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
+		if err != nil || !f.svc.running || slices.Contains(f.svc.calls, "stop") || slices.Contains(f.svc.calls, "unload") {
+			t.Fatalf("Reconcile stopped healthy service despite foreign listener: res=%+v err=%v running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
 		}
 		if !strings.Contains(res.Warning, "could not reserve port") {
 			t.Fatalf("expected reservation warning, got %q", res.Warning)
 		}
 	})
 
-	t.Run("reconcile with NoStart does not unload running pre-reservation service", func(t *testing.T) {
+	t.Run("reconcile with NoStart does not stop running pre-reservation service", func(t *testing.T) {
 		f := newWinFixture(t)
 		f.enable(t)
 		f.portReserved = false
@@ -1260,7 +1260,7 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		f.failReserve = fmt.Errorf("reserving TCP port %d persistently: %w", Port, errPortReservationBusy)
 
 		res, err := Reconcile(ReconcileOptions{LogPath: f.log, NoStart: true})
-		if err != nil || !res.NotStarted || !f.svc.running || slices.Contains(f.svc.calls, "unload") {
+		if err != nil || !res.NotStarted || !f.svc.running || slices.Contains(f.svc.calls, "stop") || slices.Contains(f.svc.calls, "unload") {
 			t.Fatalf("Reconcile(NoStart) stopped running service: res=%+v err=%v running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
 		}
 	})

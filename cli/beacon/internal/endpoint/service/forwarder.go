@@ -450,6 +450,19 @@ func (m ForwarderManager) Restart() error {
 	return nil
 }
 
+// Stop stops a running Windows service without deleting its SCM registration, so it remains
+// registered and startable (avoiding ERROR_SERVICE_MARKED_FOR_DELETE when another process holds a
+// handle to the service). On other backends it falls back to Unload.
+func (m ForwarderManager) Stop() error {
+	if m.resolvedKind() == KindWindowsService && !m.windowsUserSupervised() {
+		if !m.Supported() {
+			return nil
+		}
+		return stopService(m.spec().WindowsService, m.stopTimeout(), true)
+	}
+	return m.Unload()
+}
+
 // Unload stops and deregisters the forwarder. A missing unit is not an error.
 func (m ForwarderManager) Unload() error {
 	spec := m.spec()

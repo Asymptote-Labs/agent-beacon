@@ -119,6 +119,7 @@ type daemonService interface {
 	UnitCurrent(bin, configPath string) (bool, error)
 	Load() error
 	Restart() error
+	Stop() error
 	Unload() error
 	RemoveUnits()
 	Status() service.Status
@@ -515,20 +516,15 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	// releasing the port.
 	portReserved := prior.PortReserved
 	if goos == "windows" {
-		created, unloaded, err := ensureWindowsPortReservation(svc, bin, configPath, true)
+		created, stopped, err := ensureWindowsPortReservation(svc, true)
+		if stopped && wasEnabled {
+			undo = append(undo, svc.Load)
+		}
 		if err != nil {
 			return fail(err)
 		}
-		if unloaded {
+		if stopped {
 			reload = svc.Load
-			if wasEnabled {
-				undo = append(undo, func() error {
-					if _, werr := svc.WriteUnit(bin, configPath); werr != nil {
-						return werr
-					}
-					return svc.Load()
-				})
-			}
 		}
 		if created {
 			portReserved = true
@@ -837,7 +833,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	reload := !current || markerErr == nil
 	var reserveWarn string
 	if goos == "windows" {
-		created, unloaded, rerr := ensureWindowsPortReservation(svc, bin, configPath, !opts.NoStart)
+		created, stopped, rerr := ensureWindowsPortReservation(svc, !opts.NoStart)
 		if rerr != nil {
 			// A port-reservation error during Reconcile (for example transient TIME_WAIT right
 			// after Suspend) must never stop the unit from being written and the service started.
@@ -848,8 +844,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 			state.PortReserved = true
 			_ = writeState(dir, state)
 		}
-		if unloaded {
-			current = rerr == nil
+		if stopped {
 			reload = true
 		} else if rerr == nil && created && !opts.NoStart {
 			reload = true
@@ -1057,14 +1052,14 @@ func reservePortWithRetry(port uint16) (bool, error) {
 }
 
 // ensureWindowsPortReservation makes sure the Windows persistent TCP port reservation for Port
-// exists. When upgrading an already-running pre-reservation BeaconNetd service (and allowUnload is
+// exists. When upgrading an already-running pre-reservation BeaconNetd service (and allowStop is
 // true), the live listener holds Port and causes ERROR_SHARING_VIOLATION; if every TCP listener on
-// Port across all addresses belongs solely to BeaconNetd, we unload our own service, immediately
-// re-register the SCM unit via WriteUnit (so the service stays registered and startable even if
-// the wait is interrupted or the machine reboots), and then retry creating the persistent
+// Port across all addresses belongs solely to BeaconNetd, we stop the service in place via Stop
+// (keeping its SCM registration intact so an interrupted wait, reboot, or open services.msc handle
+// never leaves the service deleted or marked for deletion), and retry creating the persistent
 // reservation while TIME_WAIT drains. If creating the reservation still fails, we start the
-// already-registered service again before returning the error.
-func ensureWindowsPortReservation(svc daemonService, bin, configPath string, allowUnload bool) (created, unloaded bool, err error) {
+// service again before returning the error.
+func ensureWindowsPortReservation(svc daemonService, allowStop bool) (created, stopped bool, err error) {
 	created, err = winReservePort(uint16(Port))
 	if err == nil {
 		return created, false, nil
@@ -1072,7 +1067,7 @@ func ensureWindowsPortReservation(svc daemonService, bin, configPath string, all
 	if !errors.Is(err, errPortReservationBusy) {
 		return false, false, err
 	}
-	if !allowUnload {
+	if !allowStop {
 		return false, false, err
 	}
 	if !svc.Status().Running {
@@ -1085,20 +1080,15 @@ func ensureWindowsPortReservation(svc daemonService, bin, configPath string, all
 	if !onlyServiceHoldsPort() {
 		return false, false, err
 	}
-	if uerr := svc.Unload(); uerr != nil {
-		return false, false, uerr
-	}
-	// Re-register the Windows service before waiting on TIME_WAIT so a cancelled install,
-	// interrupted CLI, or reboot never leaves BeaconNetd deleted from SCM.
-	if _, werr := svc.WriteUnit(bin, configPath); werr != nil {
-		return false, true, fmt.Errorf("re-registering service after unload: %w", werr)
+	if serr := svc.Stop(); serr != nil {
+		return false, false, serr
 	}
 	created, err = reservePortWithRetry(uint16(Port))
 	if err == nil {
 		return created, true, nil
 	}
 	if lerr := svc.Load(); lerr != nil {
-		return false, true, errors.Join(err, fmt.Errorf("reloading service after port reservation failed: %w", lerr))
+		return false, true, errors.Join(err, fmt.Errorf("restarting service after port reservation failed: %w", lerr))
 	}
 	return false, false, err
 }
