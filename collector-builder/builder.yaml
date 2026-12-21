@@ -1,6 +1,10 @@
 dist:
   name: beacon-otelcol
   description: Beacon Endpoint Agent OpenTelemetry Collector
+  # The Beacon release the collector is built from: its build info, which the beaconjson exporter
+  # writes as endpoint.agent_version on every event. build-release-collectors.sh replaces it with
+  # the release's version; a build from this file as written says dev, like the hooks binary.
+  version: dev
   output_path: ./dist/beacon-otelcol
 
 receivers:

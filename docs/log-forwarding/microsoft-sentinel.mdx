@@ -144,10 +144,12 @@ Paste the contents of `dcr-transform.kql` into the transformation editor and con
 | `TimeGenerated` | `Vendor` | `Product` |
 | `SchemaVersion` | `EventKind` | `EventAction` |
 | `EventCategory` | `Severity` | `HostName` |
-| `UserName` | `HarnessName` | `SessionId` |
-| `ToolName` | `CommandLine` | `Repository` |
-| `Branch` | `Message` | `ContentRetention` |
+| `AgentVersion` | `UserName` | `HarnessName` |
+| `SessionId` | `ToolName` | `CommandLine` |
+| `Repository` | `Branch` | `Message` |
 | `RawData` | | |
+
+`AgentVersion` is the Beacon release that wrote the event (`endpoint.agent_version`). Hook and plugin events carry the version of the hooks binary, and events from runtimes' OpenTelemetry export carry the version of the collector that converted them, so the latest event from a machine names the Beacon it is running. Releases before 1.4.11 wrote it only on the CLI's own install and update events. A table and DCR created from an earlier pack have no `AgentVersion` column: add the column to `BeaconRuntime_CL` and update the DCR's transform from the new `dcr-transform.kql`, or read `tostring(RawData.endpoint.agent_version)`, which every event already carries.
 
 The DCR uses Custom Text Logs because Beacon writes newline-delimited JSON. The transform parses each `RawData` line with `todynamic(RawData)`, drops the lines Beacon marked as another capture path's repeat (`event.repeat`), projects common hunting columns, preserves the original Beacon event in `RawData`, and routes output to `BeaconRuntime_CL`.
 
@@ -258,7 +260,7 @@ BeaconRuntime_CL
 
 Claude Code's events also carry the Anthropic account the person signed in with, in `RawData.raw.attributes["user.email"]` and `["user.account_uuid"]`. That names the Claude account rather than the operating system login.
 
-The generated table schema includes columns such as `Vendor`, `Product`, `EventAction`, `Severity`, `HostName`, `UserName`, `HarnessName`, `SessionId`, `ToolName`, `CommandLine`, `Repository`, `Branch`, `Message`, and `RawData`.
+The generated table schema includes columns such as `Vendor`, `Product`, `EventAction`, `Severity`, `HostName`, `AgentVersion`, `UserName`, `HarnessName`, `SessionId`, `ToolName`, `CommandLine`, `Repository`, `Branch`, `Message`, and `RawData`.
 
 ## Validate forwarding
 

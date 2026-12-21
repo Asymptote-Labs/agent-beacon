@@ -15,6 +15,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/runenv"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
@@ -559,6 +560,12 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 	if event.Endpoint == (asymptoteobserve.EndpointInfo{}) {
 		hostname, _ := os.Hostname()
 		event.Endpoint = asymptoteobserve.EndpointInfo{Hostname: hostname, OS: runtime.GOOS}
+	}
+	// The Beacon release that wrote the event. Without it a destination that shows an endpoint's
+	// version (a Sentinel workbook, a SIEM dashboard) could only read it from the CLI's own install
+	// and update events, and showed the last of those rather than what is running.
+	if event.Endpoint.AgentVersion == "" {
+		event.Endpoint.AgentVersion = version.Version
 	}
 	if event.User == (asymptoteobserve.UserInfo{}) {
 		event.User = endpointUser()
