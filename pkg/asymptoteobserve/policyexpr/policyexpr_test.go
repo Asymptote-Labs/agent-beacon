@@ -227,12 +227,41 @@ func TestEvalLiveVisible(t *testing.T) {
 		// Today's tool hook sees only MCP calls.
 		ev("hook-read", "file.read", hook),
 	)
-	exprs := []EvalExpr{{ID: "session", Expr: "true", EventKind: "session"}}
-	if r := Eval(nil, exprs, stream, EvalOptions{LiveVisible: true})[0]; r.Evaluated != 1 || !slices.Equal(r.Matched, []string{"live-prompt"}) {
+	exprs := []EvalExpr{{ID: "all", Expr: "true"}, {ID: "session", Expr: "true", EventKind: "session"}}
+	live := Eval(nil, exprs, stream, EvalOptions{LiveVisible: true})
+	if r := live[0]; r.Evaluated != 1 || !slices.Equal(r.Matched, []string{"live-prompt"}) {
 		t.Errorf("live visible: %+v", r)
 	}
-	if r := Eval(nil, exprs, stream, EvalOptions{})[0]; r.Evaluated != 3 {
-		t.Errorf("all: %+v", r)
+	// A session rule is checked after the fact: nothing it matches was a live decision.
+	if r := live[1]; r.Evaluated != 0 || len(r.Matched) != 0 || r.ErrorCount != 0 {
+		t.Errorf("live visible session rule: %+v", r)
+	}
+	for _, r := range Eval(nil, exprs, stream, EvalOptions{}) {
+		if r.Evaluated != 3 {
+			t.Errorf("%s: %+v", r.ID, r)
+		}
+	}
+}
+
+// A prompt or tool call is evaluated with its session's model in force, the model the enforcement
+// request for it names: Claude Code names the model only at SessionStart.
+func TestEvalReadsEachEventWithItsSessionsModel(t *testing.T) {
+	inSession := func(id, model string) func(*asymptoteobserve.Event) {
+		return func(e *asymptoteobserve.Event) {
+			e.Harness = asymptoteobserve.HarnessInfo{Name: asymptoteobserve.HarnessClaudeCode, CollectionMethod: asymptoteobserve.CollectionMethodHook}
+			e.Session, e.Model = &asymptoteobserve.SessionInfo{ID: id}, model
+		}
+	}
+	stream := events(
+		ev("start", "session.started", inSession("s1", "o1")),
+		ev("prompt", "prompt.submitted", inSession("s1", "")),
+		ev("other", "prompt.submitted", inSession("s2", "")),
+	)
+	exprs := []EvalExpr{{ID: "model", Expr: `e.model == "o1"`, EventKind: "prompt"}}
+	for _, opts := range []EvalOptions{{}, {LiveVisible: true}} {
+		if r := Eval(nil, exprs, stream, opts)[0]; r.Evaluated != 2 || !slices.Equal(r.Matched, []string{"prompt"}) {
+			t.Errorf("live visible %v: %+v", opts.LiveVisible, r)
+		}
 	}
 }
 

@@ -30,9 +30,13 @@ line as the runtime log holds them, and prints for each expression in order:
 An event is named by its event.id, or line:<n> (1-based) when it has none. "event_kind"
 (prompt, tool_call or session) keeps the events a policy rule of that kind applies to
 (a session rule looks at the whole session, every event of it); leave it out to evaluate
-every event. --live-visible evaluates what a live policy decides on: each prompt, tool call
+every event. A prompt or tool call that names no model is evaluated with its session's model,
+as an enforcement request names it: the model its session started with, or the one its last
+prompt named (Claude Code names the model only when a session starts). Events are read in file
+order. --live-visible evaluates what a live policy decides on: each prompt, tool call
 and session start today's enforcement hooks act on, once however many records of it the
-file holds, as the decision saw it before the call ran (no result, output or exit code).
+file holds, as the decision saw it before the call ran (no result, output or exit code). A
+session rule is checked after the fact, so under --live-visible it is evaluated on no event.
 Evaluated counts the events an expression applied to: each of them
 matched, failed with an error, or did not match. An error is never a match; errors lists
 the first 100 and error_count counts them all. An expression that does not compile, or has

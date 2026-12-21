@@ -216,7 +216,11 @@ func Eval(lib *threatrules.Library, exprs []EvalExpr, events iter.Seq[Event], op
 	// for: a hook writes a call before it runs and again when it finishes, and one decision
 	// covered both.
 	decided := map[string]bool{}
+	// Every event is read with the model its session's enforcement request names, before anything
+	// is left out, so a session's start is seen even when only its prompts are evaluated.
+	var models policyevent.SessionModels
 	for ev := range events {
+		ev.Event = models.Read(ev.Event)
 		if opts.LiveVisible {
 			if !policyevent.LiveVisible(ev.Event) {
 				continue
@@ -236,7 +240,10 @@ func Eval(lib *threatrules.Library, exprs []EvalExpr, events iter.Seq[Event], op
 		wanted := false
 		for j, i := range at {
 			kind := exprs[i].EventKind
-			applies[j] = kind == "" || policyevent.Applies(kind, ev.Event)
+			// A session rule is checked after the fact and never decides live: what a live
+			// policy decides on holds nothing for it.
+			applies[j] = !(opts.LiveVisible && kind == string(policyevent.KindSession)) &&
+				(kind == "" || policyevent.Applies(kind, ev.Event))
 			if applies[j] {
 				results[i].Evaluated++
 				wanted = true
