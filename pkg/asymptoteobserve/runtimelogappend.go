@@ -1,6 +1,8 @@
 package asymptoteobserve
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -35,20 +37,33 @@ type RuntimeLogAppendHooks struct {
 // holding the log open without delete sharing blocks the rename for everyone until it lets go.
 // RotateRuntimeLog moves nothing in either case; returning its error would drop the line.
 func AppendRuntimeLogLine(path string, line []byte, rotateBytes int64, rotateArchives int, hooks RuntimeLogAppendHooks) error {
+	return AppendRuntimeLogLineContext(nil, path, line, rotateBytes, rotateArchives, hooks)
+}
+
+// AppendRuntimeLogLineContext is AppendRuntimeLogLine with a cancellable lock wait when ctx is
+// non-nil. If ctx expires or is cancelled while waiting for the log's exclusive lock, it returns an
+// error without writing the line rather than stalling indefinitely or pretending delivery succeeded.
+func AppendRuntimeLogLineContext(ctx context.Context, path string, line []byte, rotateBytes int64, rotateArchives int, hooks RuntimeLogAppendHooks) error {
 	if RuntimeLogDirCreatable(path) {
 		_, dirMode, _ := RuntimeLogModes(path)
 		if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
 			return err
 		}
 	}
-	lock, err := OpenRuntimeLogFile(path+".lock", path, os.O_CREATE|os.O_RDWR)
+	lockPath := path + ".lock"
+	lock, err := OpenRuntimeLogFile(lockPath, path, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return err
 	}
-	held, err := filelock.Exclusive(lock)
+	var held *filelock.Lock
+	if ctx != nil {
+		held, err = filelock.ExclusiveContext(ctx, lock)
+	} else {
+		held, err = filelock.Exclusive(lock)
+	}
 	if err != nil {
 		_ = lock.Close()
-		return err
+		return fmt.Errorf("acquiring runtime log lock %s: %w", lockPath, err)
 	}
 	// Unlock before closing: LIFO defer ordering means the close listed first runs last.
 	defer lock.Close()

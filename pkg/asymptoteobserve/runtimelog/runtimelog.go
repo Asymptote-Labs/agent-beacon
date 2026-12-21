@@ -4,6 +4,8 @@
 package runtimelog
 
 import (
+	"context"
+
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -18,4 +20,9 @@ const (
 // the append every Beacon writer shares; the collector has no decisions of its own to add.
 func Append(path string, line []byte, rotateBytes int64, rotateArchives int) error {
 	return asymptoteobserve.AppendRuntimeLogLine(path, line, rotateBytes, rotateArchives, asymptoteobserve.RuntimeLogAppendHooks{})
+}
+
+// AppendContext writes one line to the runtime log at path with a cancellable lock wait.
+func AppendContext(ctx context.Context, path string, line []byte, rotateBytes int64, rotateArchives int) error {
+	return asymptoteobserve.AppendRuntimeLogLineContext(ctx, path, line, rotateBytes, rotateArchives, asymptoteobserve.RuntimeLogAppendHooks{})
 }
