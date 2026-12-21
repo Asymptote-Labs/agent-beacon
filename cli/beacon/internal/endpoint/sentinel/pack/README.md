@@ -119,6 +119,12 @@ needs no Arc and no agent extension.
    `BEACON_SENTINEL_DCE_ENDPOINT`, `BEACON_SENTINEL_DCR_IMMUTABLE_ID`,
    `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`.
 
+   Add `--privacy-mode metadata-only` to remove prompts, replies, reasoning,
+   tool arguments and results, command output, diffs and raw fields before
+   upload, with the transform Beacon Cloud's Metadata-only forwarding runs.
+   `vector-metadata-only.toml` in this pack is that config for running Vector
+   yourself.
+
 The host needs outbound HTTPS to `login.microsoftonline.com` and the
 `*.ingest.monitor.azure.com` hostname of the logs ingestion URL.
 

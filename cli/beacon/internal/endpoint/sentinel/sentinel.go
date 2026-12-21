@@ -7,6 +7,7 @@ import (
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 )
 
 //go:embed pack/*
@@ -28,7 +29,9 @@ func Files() []siempack.File {
 		{Name: "dcr-template.json", Content: renderDCRTemplate("pack/dcr-template.json"), TemplateLogPath: true},
 		// The Logs Ingestion API path, for hosts without Azure Monitor Agent: Vector sends each line
 		// as RawData to a DCR that runs the same transform, so both paths fill the same table.
-		{Name: "vector.toml", Content: manualVectorConfig(), TemplateLogPath: true},
+		{Name: "vector.toml", Content: manualVectorConfig(managedprivacy.Standard), TemplateLogPath: true},
+		// The same, with Beacon Cloud's Metadata-only transform removing content before upload.
+		{Name: "vector-metadata-only.toml", Content: manualVectorConfig(managedprivacy.MetadataOnly), TemplateLogPath: true},
 		{Name: "dcr-logs-ingestion-template.json", Content: renderDCRTemplate("pack/dcr-logs-ingestion-template.json")},
 		{Name: "queries.kql", Content: mustRead("pack/queries.kql")},
 		{Name: "detections.kql", Content: mustRead("pack/detections.kql")},

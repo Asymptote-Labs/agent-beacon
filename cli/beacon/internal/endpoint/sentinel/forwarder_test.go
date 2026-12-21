@@ -13,6 +13,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -408,7 +409,7 @@ func TestLastVectorProblemReadsTheNewestDailyLog(t *testing.T) {
 
 // The manual pack's config is still for running Vector by hand with the values in its environment.
 func TestManualVectorConfigKeepsItsEnvironmentContract(t *testing.T) {
-	manual := manualVectorConfig()
+	manual := manualVectorConfig(managedprivacy.Standard)
 	for _, want := range []string{
 		`endpoint = "${BEACON_SENTINEL_DCE_ENDPOINT}"`,
 		`azure_client_secret = "${AZURE_CLIENT_SECRET}"`,

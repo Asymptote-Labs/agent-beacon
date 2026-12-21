@@ -28,8 +28,8 @@ func runSentinelForwarderCmd(t *testing.T, stdin string, args ...string) (string
 	saved := endpointOpts
 	t.Cleanup(func() { endpointOpts = saved })
 	sentinelForwarderOpts = struct {
-		endpoint, dcr, tenant, client, certificate, authority, readFrom, vectorBin string
-		secretStdin, passwordStdin                                                 bool
+		endpoint, dcr, tenant, client, certificate, authority, readFrom, privacyMode, vectorBin string
+		secretStdin, passwordStdin                                                              bool
 	}{}
 	cmd := newSentinelForwarderCommand()
 	var out bytes.Buffer
@@ -57,6 +57,9 @@ func TestSentinelForwarderInstallTakesTheSecretFromStdinOrTheEnvironment(t *test
 	if _, err := runSentinelForwarderCmd(t, "", append(forwarderArgs, "--client-certificate", "app.pfx")...); err != nil ||
 		got.ClientSecret != "" || got.CertificatePath != "app.pfx" {
 		t.Fatalf("certificate: %v %+v", err, *got)
+	}
+	if _, err := runSentinelForwarderCmd(t, "", append(forwarderArgs, "--privacy-mode", "metadata-only")...); err != nil || got.PrivacyMode != "metadata-only" {
+		t.Fatalf("privacy mode: %v %q", err, got.PrivacyMode)
 	}
 }
 

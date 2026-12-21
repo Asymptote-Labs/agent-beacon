@@ -20,6 +20,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 )
 
 // The managed forwarder: Vector running the Logs Ingestion config as a system service, set up by
@@ -87,6 +88,10 @@ type Settings struct {
 	AuthorityHost  string `json:"authority_host,omitempty"`
 	ReadFrom       string `json:"read_from"`
 	LogPath        string `json:"log_path"`
+	// PrivacyMode is managedprivacy.Standard (every line as written) or MetadataOnly (Beacon Cloud's
+	// Metadata-only transform first). Empty, from a forwarder set up before the setting existed, is
+	// standard.
+	PrivacyMode string `json:"privacy_mode,omitempty"`
 	// VectorBin is the Vector binary install was told to run, so reconcile keeps running it; empty
 	// means the one Beacon's package installed, found again each time.
 	VectorBin   string `json:"vector_bin,omitempty"`
@@ -109,6 +114,8 @@ type InstallOptions struct {
 	// sends the current log once, "end" only what is written from now on.
 	ReadFrom string
 	LogPath  string
+	// PrivacyMode is standard (the default) or metadata-only (managedprivacy.Normalize).
+	PrivacyMode string
 	// VectorBin names a Vector binary ahead of the usual search.
 	VectorBin string
 }
@@ -185,6 +192,11 @@ func (o InstallOptions) settings() (Settings, error) {
 			return s, err
 		}
 	}
+	privacyMode, err := managedprivacy.Normalize(o.PrivacyMode)
+	if err != nil {
+		return s, fmt.Errorf("--privacy-mode: %w", err)
+	}
+	s.PrivacyMode = privacyMode
 	switch s.ReadFrom {
 	case "":
 		s.ReadFrom = "beginning"
@@ -290,7 +302,8 @@ codec = "json"
 `, q(filepath.Join(o.LogDir, "vector-%Y-%m-%d.log")))
 	note := "# Written by `beacon endpoint sentinel forwarder install`, which also runs it as a service.\n" +
 		"# Run that again to change a setting: install, repair and upgrades replace edits made here."
-	return fillTemplate(mustRead("pack/vector.toml.tmpl"), map[string]string{
+	values := privacyValues(forwarderPrivacyMode(s.PrivacyMode))
+	for key, value := range map[string]string{
 		"{{SETTINGS_NOTE}}":    note,
 		"{{DATA_DIR}}":         siempack.TOMLEscape(o.DataDir),
 		"{{SECRET_BACKEND}}":   secrets,
@@ -299,7 +312,44 @@ codec = "json"
 		"{{DCR_IMMUTABLE_ID}}": siempack.TOMLEscape(s.DCRImmutableID),
 		"{{AUTH}}":             auth.String(),
 		"{{VECTOR_LOG}}":       vectorLog,
-	}, s.LogPath)
+	} {
+		values[key] = value
+	}
+	return fillTemplate(mustRead("pack/vector.toml.tmpl"), values, s.LogPath)
+}
+
+// forwarderPrivacyMode is the mode recorded in forwarder.json. A value Beacon did not write (an
+// edited file) is taken as Metadata-only, which sends less, rather than as standard.
+func forwarderPrivacyMode(recorded string) string {
+	mode, err := managedprivacy.Normalize(recorded)
+	if err != nil {
+		return managedprivacy.MetadataOnly
+	}
+	return mode
+}
+
+// privacyValues fills the template's privacy tokens. Metadata-only puts Beacon Cloud's runtime
+// transform (asymptote.RuntimeMetadataTransform) between the log and the RawData record, so prompts,
+// replies, reasoning, tool arguments and results, command output, diffs and raw fields are removed
+// on this machine before anything is sent. The file source and its checkpoints are the same in
+// both modes, so changing the mode neither resends nor skips a line.
+func privacyValues(mode string) map[string]string {
+	if mode != managedprivacy.MetadataOnly {
+		return map[string]string{
+			"{{PRIVACY_TRANSFORMS}}": "# Privacy mode: standard. Each line is sent as written.\n",
+			"{{RAW_RECORD_INPUTS}}":  `["beacon_report_once", "beacon_report_compared._unmatched"]`,
+		}
+	}
+	transform, err := asymptote.RuntimeMetadataTransform()
+	if err != nil {
+		panic(fmt.Sprintf("sentinel: the embedded Metadata-only transform: %v", err)) // an embedded asset, as mustRead
+	}
+	return map[string]string{
+		"{{PRIVACY_TRANSFORMS}}": "# Privacy mode: metadata only. Content is removed before upload by the same transform\n" +
+			"# Beacon Cloud's Metadata-only forwarding runs; digests, sizes and ids are kept as written.\n" +
+			transform + "\n",
+		"{{RAW_RECORD_INPUTS}}": `["` + asymptote.RuntimeMetadataTransformName + `"]`,
+	}
 }
 
 // secretRef is a reference Vector replaces with the secret's value. Vector pastes the value into the
@@ -320,7 +370,7 @@ func validCredential(name, value string) error {
 
 // manualVectorConfig is the pack's vector.toml for running Vector by hand: values come from the
 // Vector service environment, and the log path tokens are left for the pack installer.
-func manualVectorConfig() string {
+func manualVectorConfig(privacyMode string) string {
 	note := `# Set in the Vector service environment, not in Beacon config:
 #   BEACON_SENTINEL_DCE_ENDPOINT      https://<dcr>.<region>-1.ingest.monitor.azure.com (the DCR's
 #                                     logs ingestion URL, or a Data Collection Endpoint's)
@@ -333,7 +383,8 @@ azure_tenant_id = "${AZURE_TENANT_ID}"
 azure_client_id = "${AZURE_CLIENT_ID}"
 azure_client_secret = "${AZURE_CLIENT_SECRET}"
 `
-	return fillTemplate(mustRead("pack/vector.toml.tmpl"), map[string]string{
+	values := privacyValues(privacyMode)
+	for key, value := range map[string]string{
 		"{{SETTINGS_NOTE}}":    note,
 		"{{DATA_DIR}}":         "/var/lib/vector/beacon-sentinel",
 		"{{SECRET_BACKEND}}":   "",
@@ -342,7 +393,10 @@ azure_client_secret = "${AZURE_CLIENT_SECRET}"
 		"{{DCR_IMMUTABLE_ID}}": "${BEACON_SENTINEL_DCR_IMMUTABLE_ID}",
 		"{{AUTH}}":             auth,
 		"{{VECTOR_LOG}}":       "",
-	}, "")
+	} {
+		values[key] = value
+	}
+	return fillTemplate(mustRead("pack/vector.toml.tmpl"), values, "")
 }
 
 func fillTemplate(tmpl string, values map[string]string, logPath string) string {
