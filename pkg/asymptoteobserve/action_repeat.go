@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -71,7 +72,7 @@ func (f *repeatFilter) check(event Event) (key, also string, name actionName, re
 	case ActionKindToolCall, ActionKindPrompt, ActionKindApproval:
 		key = repeatKey(name, event)
 	case "":
-		key = promptTextKey(&event)
+		key = f.promptTextOccurrence(event)
 	}
 	if key == "" {
 		return "", "", actionName{}, false
@@ -169,13 +170,34 @@ func replyTextKey(event *Event) string {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(text))
-	return "reply-text\x00" + jsonFieldString(event.User.UID) + "\x00" + jsonFieldString(event.Session.ID) + "\x00" + hex.EncodeToString(sum[:16])
+	return replyTextPrefix + jsonFieldString(event.User.UID) + "\x00" + jsonFieldString(event.Session.ID) + "\x00" + hex.EncodeToString(sum[:16])
 }
 
-// promptTextKey is the key a prompt is compared under when its runtime names its prompts by what was
-// typed (actionContract.promptTexts): its session and the hash of its text with all white space
-// taken out, since each path trims and joins the typed blocks its own way. "" for any other line,
-// and for a prompt whose line keeps no text, as a log written without content retention does.
+// replyTextPrefix begins every replyTextKey.
+const replyTextPrefix = "reply-text\x00"
+
+// promptTextOccurrence is the key a prompt its runtime names by its text is compared under: its text
+// key (promptTextKey) and which report of that text its path is making, counted per path as the
+// grouper counts a reused call id's calls. A path's n-th report of a text in a session is another
+// path's n-th, so when one path missed a prompt the session repeated ("yes", "continue"), the
+// other's extra report is a phase of its own rather than a repeat. "" for any other line.
+func (f *repeatFilter) promptTextOccurrence(event Event) string {
+	text := promptTextKey(&event)
+	if text == "" {
+		return ""
+	}
+	counts, _ := f.state.Calls(text)
+	counts.ensure()
+	n := counts.open(event.Harness.CollectionMethod)
+	f.state.SetCalls(text, counts)
+	return text + "#" + strconv.Itoa(n)
+}
+
+// promptTextKey is the key every report of one text is counted under when its runtime names its
+// prompts by what was typed (actionContract.promptTexts): its session and the hash of its text with
+// all white space taken out, since each path trims and joins the typed blocks its own way. "" for
+// any other line, and for a prompt whose line keeps no text, as a log written without content
+// retention does.
 func promptTextKey(event *Event) string {
 	if !contractOf(event).promptTexts || event.Session == nil {
 		return ""
@@ -270,6 +292,14 @@ func repeatLine(line []byte) (Event, bool) {
 // given the log's lines once, oldest first (Read), then each event its writer appends, in order
 // (Repeats). A line it misses -- one another writer appends meanwhile -- is left to
 // ScreenEndpointLine, which still compares each line with the tail.
+//
+// It marks only a report the other path's report names alike: by an id both paths give the prompt,
+// call, approval or reply, or by a prompt's text and its count (promptTextOccurrence). Two joins
+// rest on counting or on text across turns, where one report a path missed would make the whole
+// log pair the wrong reports and a forwarder drop a report nothing else sent: a call or approval of
+// a reused call id that no uid names (callNeedsOccurrence), and a reply joined to a Stop reply by
+// its text (replyTextKey), which an earlier turn's Stop reply can share with an intermediate reply.
+// Those are left to ScreenEndpointLine's tail, as before.
 type LogRepeats struct {
 	filter *repeatFilter
 }
@@ -291,8 +321,8 @@ func (r *LogRepeats) Read(line []byte) {
 // report the log holds or an earlier event it was given. event is the event as it is written
 // (PrepareEventForWrite), and is counted as written whatever the answer.
 func (r *LogRepeats) Repeats(event Event) bool {
-	_, _, _, repeat := r.filter.check(event)
-	return repeat
+	key, _, _, repeat := r.filter.check(event)
+	return repeat && !callNeedsOccurrence(&event) && !strings.HasPrefix(key, replyTextPrefix)
 }
 
 // repeatsTail reports whether event repeats another capture path's report in the log's tail: what

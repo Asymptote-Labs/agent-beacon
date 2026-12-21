@@ -14,7 +14,8 @@ type PhaseState interface {
 	// RepeatFirst is the capture path that reported key first, and whether any did.
 	RepeatFirst(key string) (method string, ok bool)
 	SetRepeatFirst(key, method string)
-	// Calls is the call counts of an action of a runtime whose call ids repeat.
+	// Calls is the call counts of an action of a runtime whose call ids repeat, and the counts of
+	// each path's reports of a prompt its runtime names by its text (promptTextOccurrence).
 	Calls(actionID string) (CallCounts, bool)
 	SetCalls(actionID string, counts CallCounts)
 	// Deliveries is the reports seen under the event.id of reports that name no action.

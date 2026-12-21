@@ -359,6 +359,59 @@ func TestRepeatFilterComparesCodexPromptsByText(t *testing.T) {
 	}
 }
 
+// A session can repeat a prompt ("yes"). Each path's reports of one text are counted, and the n-th
+// repeats only the other path's n-th, so when the export missed one of two, the sync's other report
+// is kept rather than taken for a repeat of the one the export sent.
+func TestRepeatFilterCountsCodexPromptsWithTheSameText(t *testing.T) {
+	yes := func(method string) Event {
+		e := actionEvent("codex_cli", method, "prompt.submitted", "s1")
+		e.Prompt = &PromptInfo{Text: "yes"}
+		return e
+	}
+	for name, tc := range map[string]struct {
+		log  []Event
+		want []bool
+	}{
+		"export missed one": {[]Event{yes(CollectionMethodOTLP), yes(CollectionMethodPoll), yes(CollectionMethodPoll)}, []bool{false, true, false}},
+		"both sent both":    {[]Event{yes(CollectionMethodOTLP), yes(CollectionMethodOTLP), yes(CollectionMethodPoll), yes(CollectionMethodPoll)}, []bool{false, false, true, true}},
+	} {
+		if got := repeatsOf(tc.log); !sameRepeats(got, tc.want) {
+			t.Errorf("%s: repeats = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// The whole log pairs a reused call id's calls by their count on each path, and a reply with a
+// Stop reply by its text, which an earlier turn's Stop reply can share. One report a path missed
+// makes either pair the wrong reports, and a forwarder would drop a report nothing else sent, so
+// LogRepeats leaves both to the tail check, as before; the filter itself still joins them.
+func TestLogRepeatsLeavesCountedCallsAndTextRepliesToTheTail(t *testing.T) {
+	read := func(method string) Event {
+		e := withActionCall(actionEvent("devin-cli", method, "file.read", "s1"), "read_12")
+		e.File = &FileInfo{Path: "/repo/main.go"}
+		return e
+	}
+	stop := turnReply(CollectionMethodHook, "", "Done.")
+	intermediate := turnReply(CollectionMethodPoll, "req_9", "Done.")
+	if got := repeatsOf([]Event{read(CollectionMethodHook), read(CollectionMethodPoll)}); !got[1] {
+		t.Fatal("the filter does not join the two reads; the test asserts nothing")
+	}
+	if got := repeatsOf([]Event{stop, intermediate}); !got[1] {
+		t.Fatal("the filter does not join the replies; the test asserts nothing")
+	}
+
+	repeats := NewLogRepeats()
+	for _, e := range []Event{read(CollectionMethodHook), stop} {
+		repeats.Read(screenedLine(t, e))
+	}
+	if repeats.Repeats(read(CollectionMethodPoll)) {
+		t.Error("marked a sync's call of a reused call id by its count across the whole log")
+	}
+	if repeats.Repeats(intermediate) {
+		t.Error("marked a sync's reply by an earlier Stop reply's text across the whole log")
+	}
+}
+
 // A session sync writes its runtime's store long after the live paths reported the same prompts,
 // past the tail ScreenEndpointLine reads. LogRepeats reads the whole log first, so the sync's report
 // of a prompt the export reported in an older part of the log is still a repeat, and its report of

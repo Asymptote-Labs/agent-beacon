@@ -22,10 +22,10 @@ type actionContract struct {
 	promptMessageIDs bool
 	// promptTexts says a prompt.submitted names its prompt by what was typed: every path that reports
 	// the prompt reports its text whole, and no id they share names it. The repeat filter then
-	// compares the runtime's prompts by their text within a session (promptTextKey), as it compares
-	// a turn's Stop reply. Two prompts of one session with the same text are one prompt to it, so
-	// when a path missed the second, the other path's report of it is still taken for a repeat; a
-	// prompt a path redacted has other text, and both reports are kept.
+	// compares the runtime's prompts by their text within a session, as it compares a turn's Stop
+	// reply, and counts them: a path's n-th report of a text is another path's n-th
+	// (promptTextOccurrence), so a prompt the session repeated that one path missed is kept. A prompt
+	// a path redacted has other text, and both reports are kept.
 	promptTexts bool
 	// calls says how far gen_ai.tool.call.id can be trusted.
 	calls callIDTrust
