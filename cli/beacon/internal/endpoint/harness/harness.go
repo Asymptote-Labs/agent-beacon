@@ -28,6 +28,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
+	toml "github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -66,6 +67,10 @@ type ConfigureOptions struct {
 	// MCP tool descriptions the model is shown.
 	// Off removes an inline setting a previous install wrote.
 	CaptureModelContext bool
+	// OmitContent is --runtime-telemetry-content metadata: Claude Code exports no prompt text or tool
+	// details and Codex no prompt text. It wins over CaptureModelContext, whose API bodies hold the
+	// whole conversation. Off writes them on again.
+	OmitContent bool
 	// MetricsTemporality replaces the delta temporality Claude Code is asked for ("cumulative");
 	// empty keeps delta.
 	MetricsTemporality string
@@ -477,7 +482,12 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	for key, value := range env {
 		caller[key] = fmt.Sprint(value)
 	}
-	for key, value := range claudeotel.OTLPEnv(opts.Endpoint, caller) {
+	want := claudeotel.OTLPEnv(opts.Endpoint, caller)
+	if opts.OmitContent {
+		claudeotel.OmitContent(want)
+		opts.CaptureModelContext = false
+	}
+	for key, value := range want {
 		env[key] = value
 	}
 	if opts.MetricsTemporality != "" {
@@ -511,7 +521,11 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return path, userfile.WriteFile(path, data, 0600)
+	if err := userfile.WriteFile(path, data, 0600); err != nil {
+		return path, err
+	}
+	recordWrittenContent(home, "claude", opts.Endpoint, opts.OmitContent)
+	return path, nil
 }
 
 func ConfigureCodex(opts ConfigureOptions) (string, error) {
@@ -533,11 +547,100 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, true)
+	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, !opts.OmitContent)
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
-	return path, userfile.WriteFile(path, []byte(updated), 0600)
+	if err := userfile.WriteFile(path, []byte(updated), 0600); err != nil {
+		return path, err
+	}
+	recordWrittenContent(home, "codex", opts.Endpoint, opts.OmitContent)
+	return path, nil
+}
+
+// writtenContentPath records, per runtime and per collector endpoint, the content setting Beacon
+// last wrote into this person's own settings, so a later switch back to full content rewrites only
+// files that endpoint itself turned content off in, never a person's own opt-out or another
+// endpoint's choice (a user-mode endpoint beside a system one).
+func writtenContentPath(home string) string {
+	return filepath.Join(home, ".beacon", "endpoint", "state", "runtime-telemetry-content.json")
+}
+
+// recordWrittenContent notes the content setting just written for target through endpoint. A record
+// that cannot be written is left as it was: the cost is that a later switch back to full content
+// does not reach this file until the next install or repair, never that a person's opt-out is
+// undone. Root on macOS and Linux writes none: userfile keeps the owner of nothing it creates, so
+// the record and any missing ~/.beacon folders would be root's, closed to the person. The
+// per-person setup runs as each person and records there.
+func recordWrittenContent(home, target, endpoint string, omitContent bool) {
+	if userfile.Privileged() && runtime.GOOS != "windows" {
+		return
+	}
+	key := writtenContentKey(target, endpoint)
+	path := writtenContentPath(home)
+	record := map[string]string{}
+	if data, err := userfile.ReadFileLimit(path, 4096); err == nil {
+		_ = json.Unmarshal(data, &record)
+	}
+	mode := "full"
+	if omitContent {
+		mode = "metadata"
+	}
+	if record[key] == mode {
+		return
+	}
+	record[key] = mode
+	data, err := json.Marshal(record)
+	if err != nil {
+		return
+	}
+	if err := userfile.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return
+	}
+	_ = userfile.WriteFile(path, data, 0600)
+}
+
+// writtenContentKey names target's record for the collector at endpoint.
+func writtenContentKey(target, endpoint string) string {
+	return target + " " + strings.TrimRight(strings.TrimSpace(endpoint), "/")
+}
+
+// WrittenContentWasMetadata reports whether Beacon's last write of target's settings for this
+// person, through the collector at endpoint, turned content off.
+func WrittenContentWasMetadata(target, endpoint string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	data, err := userfile.ReadFileLimit(writtenContentPath(home), 4096)
+	if err != nil {
+		return false
+	}
+	record := map[string]string{}
+	if json.Unmarshal(data, &record) != nil {
+		return false
+	}
+	return record[writtenContentKey(target, endpoint)] == "metadata"
+}
+
+// WrittenEndpoint is the collector endpoint the file Beacon writes for target ("claude" or "codex")
+// sends to, or "" when it names none.
+func WrittenEndpoint(target string) string {
+	switch target {
+	case "claude":
+		return WrittenClaudeEnv()["OTEL_EXPORTER_OTLP_ENDPOINT"]
+	case "codex":
+		exporter, _ := WrittenCodexOTEL()["exporter"].(map[string]any)
+		grpc, _ := exporter["otlp-grpc"].(map[string]any)
+		endpoint, _ := grpc["endpoint"].(string)
+		return endpoint
+	}
+	return ""
+}
+
+// SameEndpoint reports whether two collector endpoints are the same, ignoring a trailing slash.
+func SameEndpoint(a, b string) bool {
+	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
 // WrittenTelemetryStatus is the telemetry status of the file ConfigureClaude, ConfigureCodex,
@@ -604,6 +707,70 @@ func WrittenTelemetryStatus(target string, expectedEndpoint ...string) (Telemetr
 	}
 	got, _ := status(path)
 	return got, true
+}
+
+// writtenSettingsPath is the file ConfigureClaude ("claude") or ConfigureCodex ("codex") writes,
+// the same file WrittenTelemetryStatus reads; "" when it cannot be named.
+func writtenSettingsPath(target string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	switch target {
+	case "claude":
+		dir, _ := claudesession.InstallConfigDir(home)
+		return filepath.Join(dir, "settings.json")
+	case "codex":
+		dir, _, err := codexsession.InstallHomeDir(home)
+		if err != nil {
+			return ""
+		}
+		return filepath.Join(dir, "config.toml")
+	}
+	return ""
+}
+
+// WrittenClaudeEnv is the env object of the settings file ConfigureClaude writes, each value as
+// text; nil when the file is missing or unreadable. A caller deciding whether a write is still
+// needed compares the values it would write with these.
+func WrittenClaudeEnv() map[string]string {
+	path := writtenSettingsPath("claude")
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	settings, err := decodeSettings("Claude", path, data)
+	if err != nil {
+		return nil
+	}
+	env, _ := settings["env"].(map[string]interface{})
+	out := make(map[string]string, len(env))
+	for key, value := range env {
+		out[key] = fmt.Sprint(value)
+	}
+	return out
+}
+
+// WrittenCodexOTEL is the [otel] table of the config.toml ConfigureCodex writes, as decoded; nil
+// when the file is missing, does not parse, or has no such table.
+func WrittenCodexOTEL() map[string]any {
+	path := writtenSettingsPath("codex")
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	otel, _ := doc["otel"].(map[string]any)
+	return otel
 }
 
 func ValidateConfigured(endpoint string) []ValidationResult {

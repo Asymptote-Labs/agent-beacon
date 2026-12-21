@@ -122,6 +122,7 @@ var applyAutoOpts struct {
 	grpcPort            int
 	httpPort            int
 	captureModelContext bool
+	content             string
 	metricsTemporality  string
 	selection           string
 	onlyMissing         bool
@@ -149,6 +150,10 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	if strings.TrimSpace(applyAutoOpts.logPath) == "" {
 		return fmt.Errorf("--log-path is required")
 	}
+	omitContent, err := parseChildContent(applyAutoOpts.content)
+	if err != nil {
+		return err
+	}
 	metricsTemporality, err := endpointconfig.ParseClaudeMetricsTemporality(applyAutoOpts.metricsTemporality)
 	if err != nil {
 		return err
@@ -157,6 +162,7 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 		GRPCPort:            applyAutoOpts.grpcPort,
 		HTTPPort:            applyAutoOpts.httpPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
+		OmitContent:         omitContent,
 		MetricsTemporality:  metricsTemporality,
 	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
@@ -302,10 +308,69 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 // endpoint on an alternate HTTP port from fighting over settings.json on each refresh. It also
 // compares the values the endpoint's settings choose (nativeConfigWanted), so changing one reaches
 // people who were not signed in when it changed, but only in a file that sends to this endpoint's
-// collector: a file another loopback endpoint wrote keeps that endpoint's choices.
+// collector: a file another loopback endpoint wrote keeps that endpoint's choices; and the content
+// setting (nativeConfigHasWantedValues).
 func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 	status, ok := harness.WrittenTelemetryStatus(target)
-	return ok && status == harness.TelemetryEnabled && harness.WrittenValuesMatch(target, opts.grpcEndpoint(), nativeConfigWanted(target, opts))
+	return ok && status == harness.TelemetryEnabled &&
+		harness.WrittenValuesMatch(target, opts.grpcEndpoint(), nativeConfigWanted(target, opts)) &&
+		nativeConfigHasWantedValues(target, opts)
+}
+
+// nativeConfigHasWantedValues reports whether the file Beacon writes for target already holds the
+// content setting of opts, so a scheduled refresh rewrites it after an administrator changes the
+// setting, in either direction. With metadata, a file that still logs content is stale. With full,
+// a file is stale only when Beacon's own last write there was metadata (harness.
+// WrittenContentWasMetadata) and the file still holds what that write set (Claude Code's two
+// content toggles both off; Codex's [otel] table, which Beacon writes whole, with prompt logging
+// off): a person's own opt-out on an endpoint that never wrote metadata for them is left as it
+// was. A file that sends to another endpoint's collector keeps that endpoint's choice, as
+// nativeConfigWanted's values do, so a user-mode endpoint beside a system one never takes turns
+// rewriting it. A target with no such values always has them.
+func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
+	if (target == "claude" || target == "codex") && !harness.SameEndpoint(harness.WrittenEndpoint(target), opts.grpcEndpoint()) {
+		return true
+	}
+	switch target {
+	case "claude":
+		env := harness.WrittenClaudeEnv()
+		if !opts.OmitContent {
+			return !(harness.WrittenContentWasMetadata(target, opts.grpcEndpoint()) && claudeHoldsMetadataContent(env))
+		}
+		for key, value := range claudeWantedEnv(opts) {
+			if env[key] != value {
+				return false
+			}
+		}
+	case "codex":
+		otel := harness.WrittenCodexOTEL()
+		logUserPrompt, set := otel["log_user_prompt"].(bool)
+		if !opts.OmitContent {
+			return !(harness.WrittenContentWasMetadata(target, opts.grpcEndpoint()) && set && !logUserPrompt)
+		}
+		return set && !logUserPrompt
+	}
+	return true
+}
+
+// claudeHoldsMetadataContent reports whether env holds every value metadata content writes.
+func claudeHoldsMetadataContent(env map[string]string) bool {
+	metadata := claudeWantedEnv(nativeConfigOptions{OmitContent: true})
+	for key, value := range metadata {
+		if env[key] != value {
+			return false
+		}
+	}
+	return len(metadata) > 0
+}
+
+// claudeWantedEnv is the part of a person's Claude Code env that metadata content sets.
+func claudeWantedEnv(opts nativeConfigOptions) map[string]string {
+	want := map[string]string{}
+	if opts.OmitContent {
+		claudeotel.OmitContent(want)
+	}
+	return want
 }
 
 // nativeConfigWanted is what target's file must hold for the endpoint's chosen settings.
@@ -539,10 +604,7 @@ func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeC
 		"--log-path", logPath,
 		"--grpc-port", strconv.Itoa(opts.GRPCPort),
 		"--http-port", strconv.Itoa(opts.effectiveHTTPPort())}
-	if opts.CaptureModelContext {
-		args = append(args, "--claude-capture-model-context")
-	}
-	args = appendMetricsTemporalityArg(args, opts.MetricsTemporality)
+	args = append(args, opts.childArgs()...)
 	if run.Selection != "" {
 		args = append(args, "--harness", run.Selection)
 	}

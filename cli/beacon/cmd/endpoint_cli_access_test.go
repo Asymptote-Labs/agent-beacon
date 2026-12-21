@@ -39,6 +39,8 @@ func TestHelperGateAllowsEveryPerPersonStepAndNothingElse(t *testing.T) {
 	allowed := [][]string{
 		{"endpoint", "user-config", "apply-auto", "--log-path", "/var/log/beacon-agent/runtime.jsonl", "--grpc-port", "4317", "--harness", "auto", "--only-missing"},
 		{"endpoint", "user-config", "apply-native", "--harness", "claude,codex", "--grpc-port", "4317", "--claude-capture-model-context"},
+		{"endpoint", "user-config", "apply-native", "--harness", "claude,codex", "--grpc-port", "4317", "--runtime-telemetry-content", "metadata"},
+		{"endpoint", "user-config", "apply-auto", "--log-path", "/var/log/beacon-agent/runtime.jsonl", "--grpc-port", "4317", "--runtime-telemetry-content", "metadata", "--harness", "auto"},
 		{"endpoint", "user-config", "apply-native", "--harness", "claude", "--grpc-port", "4317", "--claude-metrics-temporality", "cumulative"},
 		{"endpoint", "user-config", "apply-auto", "--log-path", "/var/log/beacon-agent/runtime.jsonl", "--grpc-port", "4317", "--claude-metrics-temporality", "cumulative"},
 		{"endpoint", "hooks", "install", "--harness", "claude,cursor", "--level", "user", "--log-path", "/var/log/beacon-agent/runtime.jsonl"},

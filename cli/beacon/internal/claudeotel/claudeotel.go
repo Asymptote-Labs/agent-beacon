@@ -73,6 +73,14 @@ func PinnedEnv(endpoint string) map[string]string {
 	return OTLPEnv(endpoint, everything)
 }
 
+// OmitContent turns off the prompt text and tool details OTLPEnv and PinnedEnv ask Claude Code to
+// export (Beacon's --runtime-telemetry-content metadata). Claude Code then logs a prompt's length
+// in place of its text and leaves out tool parameters; the rest of the export is unchanged.
+func OmitContent(env map[string]string) {
+	env["OTEL_LOG_USER_PROMPTS"] = "0"
+	env["OTEL_LOG_TOOL_DETAILS"] = "0"
+}
+
 // ModelContextContentLimit is the inline content limit Beacon sets for Claude Code with
 // --claude-capture-model-context. A request body lists the conversation and system prompt before
 // the tools array, and Claude Code puts MCP tools after its built-in ones, so at its default limit

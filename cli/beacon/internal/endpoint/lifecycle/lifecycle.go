@@ -451,6 +451,10 @@ type InstallOptions struct {
 	// or "managed" (see endpointconfig.Config.RuntimeTelemetry); empty keeps the recorded setting.
 	// The command applies it once the install succeeded (ReconcileManagedTelemetry).
 	RuntimeTelemetry string
+	// RuntimeTelemetryContent is what Beacon's runtime telemetry settings ask Claude Code and Codex
+	// to export, "full" or "metadata" (see endpointconfig.Config.RuntimeTelemetryContent); empty
+	// keeps the recorded setting.
+	RuntimeTelemetryContent string
 	// CLIAccess is who may run a system install's CLI, "shared" or "restricted" (see
 	// endpointconfig.Config.CLIAccess); empty keeps the recorded setting.
 	CLIAccess string
@@ -1751,6 +1755,11 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		if mode, err := endpointconfig.ParseRuntimeTelemetryMode(existing.RuntimeTelemetry); err == nil {
 			cfg.RuntimeTelemetry = mode
 		}
+		// And what that telemetry carries: an upgrade must not turn prompt export back on for an
+		// endpoint whose administrator turned it off.
+		if mode, err := endpointconfig.ParseRuntimeTelemetryContent(existing.RuntimeTelemetryContent); err == nil {
+			cfg.RuntimeTelemetryContent = mode
+		}
 		// And the metrics temporality a backend was set up for: an upgrade must not switch it back.
 		if mode, err := endpointconfig.ParseClaudeMetricsTemporality(existing.ClaudeMetricsTemporality); err == nil {
 			cfg.ClaudeMetricsTemporality = mode
@@ -1787,6 +1796,11 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 			// administrator chose them: defaulting to user here would take the pin away.
 			cfg.RuntimeTelemetry = endpointconfig.RuntimeTelemetryManaged
 		}
+		if managedTelemetryOmitsContent() {
+			// And when those settings export no prompt text, the administrator chose metadata:
+			// defaulting to full here would turn prompt export back on.
+			cfg.RuntimeTelemetryContent = endpointconfig.RuntimeTelemetryContentMetadata
+		}
 	}
 	if opts.LogAccess != "" {
 		cfg.LogAccess = opts.LogAccess
@@ -1802,6 +1816,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.RuntimeTelemetry != "" {
 		cfg.RuntimeTelemetry = opts.RuntimeTelemetry
+	}
+	if opts.RuntimeTelemetryContent != "" {
+		cfg.RuntimeTelemetryContent = opts.RuntimeTelemetryContent
 	}
 	if opts.ClaudeMetricsTemporality != "" {
 		cfg.ClaudeMetricsTemporality = opts.ClaudeMetricsTemporality
@@ -2069,13 +2086,13 @@ func configureHarnesses(cfg endpointconfig.Config, tx *installRollback) ([]strin
 	for _, name := range cfg.Harnesses {
 		switch name {
 		case "claude", "claude_code":
-			path, err := harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, CaptureModelContext: cfg.ClaudeCaptureModelContext, MetricsTemporality: cfg.ClaudeMetricsTemporalityMode()})
+			path, err := harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, CaptureModelContext: cfg.ClaudeCaptureModelContext, OmitContent: cfg.RuntimeTelemetryOmitsContent(), MetricsTemporality: cfg.ClaudeMetricsTemporalityMode()})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
 		case "codex", "codex_cli":
-			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode})
+			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, OmitContent: cfg.RuntimeTelemetryOmitsContent()})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}

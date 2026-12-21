@@ -63,6 +63,7 @@ func managedTelemetrySettings(cfg endpointconfig.Config, install bool) (settings
 	settings = managedtelemetry.Settings{
 		Endpoint:            fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.GRPCPort),
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
+		OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
 		MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
 		Runtimes:            ManagedTelemetryRuntimes(cfg),
 	}
@@ -105,6 +106,13 @@ func ReconcileManagedTelemetry(cfg endpointconfig.Config) []managedtelemetry.Res
 func managedTelemetryMarked() bool {
 	paths, ok := managedtelemetry.DefaultPaths()
 	return ok && len(managedtelemetry.Written(paths)) > 0
+}
+
+// managedTelemetryOmitsContent reports whether Beacon's own administrator telemetry settings, as
+// written, export no prompt text, which they do only for runtime_telemetry_content metadata.
+func managedTelemetryOmitsContent() bool {
+	paths, ok := managedtelemetry.DefaultPaths()
+	return ok && managedtelemetry.WrittenOmitsContent(paths)
 }
 
 // removeManagedTelemetry takes Beacon's settings out of the runtimes' administrator files.

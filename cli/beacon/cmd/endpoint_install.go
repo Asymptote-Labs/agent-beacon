@@ -158,6 +158,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 	dashboardSwitch, _ := dashboardSwitchOption()
 	codexHooks, _ := codexHooksOption()
 	runtimeTelemetry, _ := runtimeTelemetryOption()
+	runtimeTelemetryContent, _ := runtimeTelemetryContentOption()
 	claudeMetricsTemporality, _ := endpointconfig.ParseClaudeMetricsTemporality(endpointOpts.claudeMetricsTemporality)
 	cliAccess, _ := cliAccessOption()
 	userHooks, _ := userHooksOption()
@@ -185,6 +186,7 @@ func endpointInstallOptions(selection endpointTargetSelection, serviceKind servi
 		Dashboard:                 dashboardSwitch,
 		CodexHooks:                codexHooks,
 		RuntimeTelemetry:          runtimeTelemetry,
+		RuntimeTelemetryContent:   runtimeTelemetryContent,
 		CLIAccess:                 cliAccess,
 		UserHooks:                 userHooks,
 	}
@@ -269,6 +271,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if _, err := runtimeTelemetryOption(); err != nil {
+		return err
+	}
+	if _, err := runtimeTelemetryContentOption(); err != nil {
 		return err
 	}
 	if _, err := endpointconfig.ParseClaudeMetricsTemporality(endpointOpts.claudeMetricsTemporality); err != nil {
@@ -797,6 +802,9 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if _, err := runtimeTelemetryOption(); err != nil {
+		return err
+	}
+	if _, err := runtimeTelemetryContentOption(); err != nil {
 		return err
 	}
 	if _, err := endpointconfig.ParseClaudeMetricsTemporality(endpointOpts.claudeMetricsTemporality); err != nil {

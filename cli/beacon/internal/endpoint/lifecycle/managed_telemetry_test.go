@@ -30,6 +30,35 @@ func TestBuildConfigKeepsTheRuntimeTelemetrySetting(t *testing.T) {
 	}
 }
 
+// Leaving prompts out of the runtimes' export is an administrator's choice too: an upgrade that
+// dropped it would turn prompt export back on.
+func TestBuildConfigKeepsTheRuntimeTelemetryContentSetting(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	writeInventoryConfig(t, true, `{"user_mode":true,"log_path":"/tmp/runtime.jsonl","runtime_telemetry_content":"metadata"}`)
+	if cfg := buildConfig(InstallOptions{UserMode: true}); !cfg.RuntimeTelemetryOmitsContent() {
+		t.Fatalf("RuntimeTelemetryContent = %q, want the existing setting carried over", cfg.RuntimeTelemetryContent)
+	}
+	if cfg := buildConfig(InstallOptions{UserMode: true, RuntimeTelemetryContent: "full"}); cfg.RuntimeTelemetryOmitsContent() {
+		t.Fatalf("RuntimeTelemetryContent = %q, want the explicit option to win", cfg.RuntimeTelemetryContent)
+	}
+	writeInventoryConfig(t, true, `{"user_mode":true,"log_path":"/tmp/runtime.jsonl","runtime_telemetry_content":"none"}`)
+	if cfg := buildConfig(InstallOptions{UserMode: true}); cfg.RuntimeTelemetryContent != "" {
+		t.Fatalf("RuntimeTelemetryContent = %q, want an unrecognized value dropped", cfg.RuntimeTelemetryContent)
+	}
+}
+
+// The administrator settings follow the content setting.
+func TestManagedTelemetrySettingsCarryTheContentSetting(t *testing.T) {
+	cfg := endpointconfig.Config{RuntimeTelemetry: endpointconfig.RuntimeTelemetryManaged, RuntimeTelemetryContent: " Metadata "}
+	if settings, _ := managedTelemetrySettings(cfg, false); !settings.OmitContent {
+		t.Fatalf("settings = %+v, want OmitContent", settings)
+	}
+	cfg.RuntimeTelemetryContent = ""
+	if settings, _ := managedTelemetrySettings(cfg, false); settings.OmitContent {
+		t.Fatalf("settings = %+v, want content by default", settings)
+	}
+}
+
 func TestRuntimeTelemetryMode(t *testing.T) {
 	for _, tc := range []struct {
 		cfg  endpointconfig.Config

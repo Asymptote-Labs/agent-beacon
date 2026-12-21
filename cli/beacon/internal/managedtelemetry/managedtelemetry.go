@@ -35,6 +35,7 @@ package managedtelemetry
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -129,6 +130,9 @@ type Settings struct {
 	Endpoint string
 	// CaptureModelContext is the --claude-capture-model-context opt-in.
 	CaptureModelContext bool
+	// OmitContent is --runtime-telemetry-content metadata: Claude Code exports no prompt text or tool
+	// details, and Codex no prompt text. It wins over CaptureModelContext.
+	OmitContent bool
 	// MetricsTemporality replaces the delta temporality Claude Code is asked for ("cumulative");
 	// empty keeps delta.
 	MetricsTemporality string
@@ -223,6 +227,29 @@ func Written(p Paths) []string {
 		}
 	}
 	return written
+}
+
+// WrittenOmitsContent reports whether Beacon's own administrator settings, as written, export no
+// prompt text: its Claude Code drop-in sets OTEL_LOG_USER_PROMPTS to "0", or its marked Codex
+// [otel] table sets log_user_prompt to false. A repair whose config no longer loads reads the
+// setting from them, so it does not turn prompt export back on.
+func WrittenOmitsContent(p Paths) bool {
+	if data, exists, err := systemfile.Read(p.ClaudeDropIn()); err == nil && exists {
+		var doc struct {
+			Env map[string]any `json:"env"`
+		}
+		if json.Unmarshal([]byte(data), &doc) == nil && fmt.Sprint(doc.Env["OTEL_LOG_USER_PROMPTS"]) == "0" {
+			return true
+		}
+	}
+	if text, exists, err := systemfile.Read(p.CodexRequirements); err == nil && exists {
+		if _, keys, ours, err := withoutBeaconTable(text); err == nil && ours {
+			if logUserPrompt, set := keys["log_user_prompt"].(bool); set && !logUserPrompt {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Remove takes Beacon's settings out of both runtimes' administrator files.

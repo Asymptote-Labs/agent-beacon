@@ -200,6 +200,8 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 		{name: "profile sets only the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, profileEnv: `{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}`, want: StateConflict},
 		{name: "profile sets the whole unit with the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, profileEnv: wholeUnit(t, Settings{Endpoint: endpoint, MetricsTemporality: "cumulative"}), want: StateWritten},
 		{name: "managed settings file sets only the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, file: `{"env":{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}}`, want: StateWritten},
+		{name: "profile sets only Beacon's content toggles", settings: Settings{OmitContent: true}, profileEnv: `{"OTEL_LOG_USER_PROMPTS":"0","OTEL_LOG_TOOL_DETAILS":"0"}`, want: StateConflict},
+		{name: "profile sets the whole metadata unit as Beacon does", settings: Settings{OmitContent: true}, profileEnv: wholeUnit(t, Settings{Endpoint: endpoint, OmitContent: true}), want: StateWritten},
 		{name: "profile sets a variable outside the unit", profileEnv: `{"HTTPS_PROXY":"http://proxy:3128"}`, want: StateWritten},
 		{name: "profile sets otelHeadersHelper", profileHelper: true, want: StateConflict},
 		{name: "managed settings file sets a content toggle Beacon does not", file: `{"env":{"OTEL_LOG_TOOL_CONTENT":"1"}}`, want: StateWritten},
@@ -315,6 +317,59 @@ func TestClaudeModelContextOptIn(t *testing.T) {
 	env := dropInEnv(t, p)
 	if env["OTEL_LOG_RAW_API_BODIES"] != "1" || env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] == "" {
 		t.Fatalf("env = %v, want raw bodies and the content limit", env)
+	}
+}
+
+// With OmitContent the drop-in turns prompt text and tool details off, wins over the model-context
+// opt-in, and an administrator's own drop-in that turns prompts off agrees with it rather than
+// conflicting, so the telemetry and hooks stay pinned.
+func TestClaudeOmitContent(t *testing.T) {
+	p := testPaths(t)
+	s := Settings{Runtimes: Runtimes, Endpoint: endpoint, OmitContent: true, CaptureModelContext: true}
+	if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != StateWritten {
+		t.Fatalf("apply = %+v", r)
+	}
+	env := dropInEnv(t, p)
+	if env["OTEL_LOG_USER_PROMPTS"] != "0" || env["OTEL_LOG_TOOL_DETAILS"] != "0" {
+		t.Fatalf("env = %v, want prompts and tool details off", env)
+	}
+	if _, ok := env["OTEL_LOG_RAW_API_BODIES"]; ok {
+		t.Fatalf("env = %v, raw API bodies requested with content left out", env)
+	}
+	write(t, filepath.Join(p.ClaudeDir, "managed-settings.d", "20-privacy.json"), `{"env":{"OTEL_LOG_USER_PROMPTS":"0","OTEL_LOG_TOOL_DETAILS":"0"}}`)
+	if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != StateUnchanged {
+		t.Fatalf("apply beside an administrator's matching privacy setting = %+v, want unchanged", r)
+	}
+	if r := byRuntime(Status(p, s), RuntimeClaude); r.State != StateCurrent {
+		t.Fatalf("status = %+v, want current", r)
+	}
+	if r := byRuntime(Status(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != StateConflict {
+		t.Fatalf("status with content on beside that setting = %+v, want conflict", r)
+	}
+}
+
+// With OmitContent Codex's table turns prompt logging off, and switching it is a rewrite in place.
+func TestCodexOmitContent(t *testing.T) {
+	p := testPaths(t)
+	s := Settings{Runtimes: Runtimes, Endpoint: endpoint, OmitContent: true}
+	if r := byRuntime(Apply(p, s), RuntimeCodex); r.State != StateWritten {
+		t.Fatalf("apply = %+v", r)
+	}
+	otel, _ := codexDoc(t, read(t, p.CodexRequirements))["otel"].(map[string]any)
+	if otel["log_user_prompt"] != false {
+		t.Fatalf("otel = %v, want log_user_prompt false", otel)
+	}
+	if r := byRuntime(Status(p, s), RuntimeCodex); r.State != StateCurrent {
+		t.Fatalf("status = %+v, want current", r)
+	}
+	if r := byRuntime(Status(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeCodex); r.State != StateStale {
+		t.Fatalf("status with content on = %+v, want stale", r)
+	}
+	if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeCodex); r.State != StateWritten {
+		t.Fatalf("apply with content on = %+v", r)
+	}
+	if text := read(t, p.CodexRequirements); strings.Count(text, "[otel]") != 1 || !strings.Contains(text, "log_user_prompt = true") {
+		t.Fatalf("switching content did not replace the table in place:\n%s", text)
 	}
 }
 
@@ -629,6 +684,32 @@ func TestClaudeHooksStayWhenAnAdministratorDecidesTheTelemetry(t *testing.T) {
 	}
 	if got := Written(p); len(got) == 0 || got[0] != RuntimeClaude {
 		t.Fatalf("Written = %v, want claude, so a repair still reads the setting as managed", got)
+	}
+}
+
+// What Beacon wrote says whether it was asked for metadata content, so a repair whose config no
+// longer loads can keep it.
+func TestWrittenOmitsContent(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		runtime string
+		omit    bool
+	}{
+		{"claude full", RuntimeClaude, false},
+		{"claude metadata", RuntimeClaude, true},
+		{"codex full", RuntimeCodex, false},
+		{"codex metadata", RuntimeCodex, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testPaths(t)
+			if WrittenOmitsContent(p) {
+				t.Fatal("nothing written, yet reported as omitting content")
+			}
+			Apply(p, Settings{Runtimes: []string{tc.runtime}, Endpoint: endpoint, OmitContent: tc.omit})
+			if got := WrittenOmitsContent(p); got != tc.omit {
+				t.Fatalf("WrittenOmitsContent = %v, want %v", got, tc.omit)
+			}
+		})
 	}
 }
 

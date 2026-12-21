@@ -164,6 +164,9 @@ run_install BEACON_CODEX_HOOKS=user
 has_flag --codex-hooks || fail "BEACON_CODEX_HOOKS=user did not pass --codex-hooks"
 run_install
 ! has_flag --codex-hooks || fail "an unset BEACON_CODEX_HOOKS passed --codex-hooks"
+! has_flag --runtime-telemetry-content || fail "an unset BEACON_RUNTIME_TELEMETRY_CONTENT passed --runtime-telemetry-content"
+run_install BEACON_RUNTIME_TELEMETRY_CONTENT=metadata
+has_flag --runtime-telemetry-content || fail "BEACON_RUNTIME_TELEMETRY_CONTENT=metadata did not pass --runtime-telemetry-content"
 run_install BEACON_CLAUDE_METRICS_TEMPORALITY=cumulative
 has_flag --claude-metrics-temporality || fail "BEACON_CLAUDE_METRICS_TEMPORALITY=cumulative did not pass --claude-metrics-temporality"
 run_install

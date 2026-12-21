@@ -31,6 +31,53 @@ func TestRuntimeTelemetryOption(t *testing.T) {
 	}
 }
 
+// --runtime-telemetry-content applies in either mode, since a user-mode endpoint writes its person's
+// own settings, and reaches the lifecycle from install and repair alike.
+func TestRuntimeTelemetryContentOption(t *testing.T) {
+	prev := endpointOpts
+	t.Cleanup(func() { endpointOpts = prev })
+
+	for _, userMode := range []bool{false, true} {
+		for value, want := range map[string]string{"": "", "full": "full", " Metadata ": "metadata"} {
+			endpointOpts.runtimeTelemetryContent, endpointOpts.userMode, endpointOpts.systemMode = value, userMode, !userMode
+			got, err := runtimeTelemetryContentOption()
+			if err != nil || got != want {
+				t.Fatalf("user mode %t: --runtime-telemetry-content %q = %q, %v; want %q", userMode, value, got, err, want)
+			}
+		}
+	}
+	endpointOpts.runtimeTelemetryContent = "none"
+	if _, err := runtimeTelemetryContentOption(); err == nil {
+		t.Fatal("--runtime-telemetry-content none was accepted")
+	}
+	for _, repair := range []bool{false, true} {
+		endpointOpts.runtimeTelemetryContent = "metadata"
+		if opts := runRecordedEndpointCommand(t, repair, "claude"); opts.RuntimeTelemetryContent != "metadata" {
+			t.Fatalf("repair=%t: RuntimeTelemetryContent = %q, want metadata", repair, opts.RuntimeTelemetryContent)
+		}
+	}
+}
+
+// The child that writes a person's settings is told to leave content out exactly when the endpoint
+// does, and reads it back the same way.
+func TestNativeConfigChildArgsCarryTheContentSetting(t *testing.T) {
+	args := nativeConfigOptions{OmitContent: true, CaptureModelContext: true}.childArgs()
+	if got := strings.Join(args, " "); got != "--claude-capture-model-context --runtime-telemetry-content metadata" {
+		t.Fatalf("childArgs = %q", got)
+	}
+	if args := (nativeConfigOptions{}).childArgs(); len(args) != 0 {
+		t.Fatalf("childArgs = %q, want none by default", args)
+	}
+	for value, want := range map[string]bool{"": false, "full": false, "metadata": true} {
+		if got, err := parseChildContent(value); err != nil || got != want {
+			t.Fatalf("parseChildContent(%q) = %t, %v; want %t", value, got, err, want)
+		}
+	}
+	if _, err := parseChildContent("none"); err == nil {
+		t.Fatal("parseChildContent accepted none")
+	}
+}
+
 // The runtimes a system endpoint pins are those its user_hooks setting sets up for people, however a
 // list spells them: a runtime the administrator left out is not monitored through its administrator
 // settings.

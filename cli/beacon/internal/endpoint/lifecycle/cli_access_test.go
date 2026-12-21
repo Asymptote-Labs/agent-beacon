@@ -78,6 +78,18 @@ func TestBuildConfigKeepsRestrictionsWhenTheSystemConfigDoesNotLoad(t *testing.T
 	if cfg := buildConfig(InstallOptions{CLIAccess: endpointconfig.CLIAccessShared, RuntimeTelemetry: endpointconfig.RuntimeTelemetryUser}); cfg.CLIAccess != endpointconfig.CLIAccessShared || cfg.RuntimeTelemetry != endpointconfig.RuntimeTelemetryUser {
 		t.Fatalf("explicit options: cli_access %q, runtime_telemetry %q; want them to win", cfg.CLIAccess, cfg.RuntimeTelemetry)
 	}
+	if cfg.RuntimeTelemetryContent != "" {
+		t.Fatalf("full-content settings: runtime_telemetry_content %q, want the default", cfg.RuntimeTelemetryContent)
+	}
+	// Settings that export no prompt text were written for metadata: a config that no longer loads
+	// must not turn prompt export back on.
+	ReconcileManagedTelemetry(endpointconfig.Config{RuntimeTelemetry: endpointconfig.RuntimeTelemetryManaged, RuntimeTelemetryContent: endpointconfig.RuntimeTelemetryContentMetadata, Collector: endpointconfig.Collector{GRPCPort: 4317}})
+	if cfg := buildConfig(InstallOptions{}); !cfg.RuntimeTelemetryOmitsContent() {
+		t.Fatalf("from the settings: runtime_telemetry_content %q, want metadata", cfg.RuntimeTelemetryContent)
+	}
+	if cfg := buildConfig(InstallOptions{RuntimeTelemetryContent: endpointconfig.RuntimeTelemetryContentFull}); cfg.RuntimeTelemetryOmitsContent() {
+		t.Fatalf("explicit option: runtime_telemetry_content %q, want full to win", cfg.RuntimeTelemetryContent)
+	}
 }
 
 // A system install restricts the CLI when asked and reports it, opens it again when the setting goes

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -343,5 +344,107 @@ func TestOnlyMissingRefreshClearsVSCodeOutfileWithoutLooping(t *testing.T) {
 	}
 	if !slices.Equal(afterBackups, beforeBackups) {
 		t.Fatalf("backups changed from %v to %v on second --only-missing refresh", beforeBackups, afterBackups)
+	}
+}
+
+// Once an administrator asks for metadata content, a person whose settings Beacon wrote with full
+// content is no longer current, so the scheduled refresh rewrites them.
+func TestNativeConfigCurrentFollowsTheContentSetting(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	full := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318}
+	metadata := full
+	metadata.OmitContent = true
+	for _, target := range []string{"claude", "codex"} {
+		if _, err := applyNativeRuntimeConfig([]string{target}, full); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, full) {
+			t.Fatalf("%s not current for full content after a full-content write", target)
+		}
+		if nativeConfigCurrent(target, metadata) {
+			t.Fatalf("%s counted current for metadata content while its file exports prompts", target)
+		}
+		if _, err := applyNativeRuntimeConfig([]string{target}, metadata); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, metadata) {
+			t.Fatalf("%s not current for metadata content after a metadata write", target)
+		}
+		// Switching back to full rewrites a file Beacon turned content off in, so the refresh
+		// turns content back on for people who were not signed in at the repair.
+		if nativeConfigCurrent(target, full) {
+			t.Fatalf("%s counted current for full content after Beacon wrote metadata there", target)
+		}
+		if _, err := applyNativeRuntimeConfig([]string{target}, full); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, full) {
+			t.Fatalf("%s not current for full content after a full-content write", target)
+		}
+	}
+	// Beacon's last write was full, so a person who now turns content off themselves, with the
+	// very values metadata writes, keeps it off: the refresh does not undo their opt-out.
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	data, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	env := settings["env"].(map[string]any)
+	env["OTEL_LOG_USER_PROMPTS"] = "0"
+	env["OTEL_LOG_TOOL_DETAILS"] = "0"
+	if data, err = json.Marshal(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexPath := filepath.Join(home, ".codex", "config.toml")
+	text, err := os.ReadFile(codexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codexPath, []byte(strings.Replace(string(text), "log_user_prompt = true", "log_user_prompt = false", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"claude", "codex"} {
+		if !nativeConfigCurrent(target, full) {
+			t.Fatalf("full content would undo a person's own %s opt-out", target)
+		}
+	}
+}
+
+// A user-mode endpoint beside a system one, each with its own content setting: a file one endpoint
+// wrote keeps that endpoint's choice, so neither refresh rewrites what the other wrote, and the
+// full endpoint never reverts metadata the other endpoint recorded.
+func TestNativeConfigCurrentLeavesAnotherEndpointsContentAlone(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	system := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318, OmitContent: true}
+	user := nativeConfigOptions{GRPCPort: 14317, HTTPPort: 14318}
+	for _, target := range []string{"claude", "codex"} {
+		if _, err := applyNativeRuntimeConfig([]string{target}, system); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, user) {
+			t.Fatalf("the full endpoint would rewrite the metadata %s file another endpoint wrote", target)
+		}
+		if _, err := applyNativeRuntimeConfig([]string{target}, user); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, system) {
+			t.Fatalf("the metadata endpoint would rewrite the full %s file another endpoint wrote", target)
+		}
+		if !nativeConfigCurrent(target, user) {
+			t.Fatalf("%s not current for the endpoint that just wrote it", target)
+		}
 	}
 }
