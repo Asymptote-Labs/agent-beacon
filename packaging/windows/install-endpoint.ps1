@@ -421,6 +421,9 @@ $codexHooks = (Get-BeaconSetting 'BEACON_CODEX_HOOKS' '').Trim()
 # (%ProgramFiles%\ClaudeCode\managed-settings.d and %ProgramData%\OpenAI\Codex\requirements.toml).
 # The same variable the Linux and macOS install scripts read.
 $runtimeTelemetry = (Get-BeaconSetting 'BEACON_RUNTIME_TELEMETRY' '').Trim()
+# delta (the default) or cumulative: the metrics temporality Beacon asks Claude Code for. The same
+# variable the Linux and macOS install scripts read.
+$claudeMetricsTemporality = (Get-BeaconSetting 'BEACON_CLAUDE_METRICS_TEMPORALITY' '').Trim()
 # shared (the default) or restricted: whether every account may run the beacon CLI, or only
 # administrators. Beacon applies it on macOS and Linux; on Windows the setting is recorded and has no
 # effect yet. The same variable the Linux and macOS install scripts read.
@@ -459,6 +462,7 @@ if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-r
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
 if (-not [string]::IsNullOrWhiteSpace($codexHooks)) { $installArgs += @('--codex-hooks', $codexHooks) }
 if (-not [string]::IsNullOrWhiteSpace($runtimeTelemetry)) { $installArgs += @('--runtime-telemetry', $runtimeTelemetry) }
+if (-not [string]::IsNullOrWhiteSpace($claudeMetricsTemporality)) { $installArgs += @('--claude-metrics-temporality', $claudeMetricsTemporality) }
 if (-not [string]::IsNullOrWhiteSpace($cliAccess)) { $installArgs += @('--cli-access', $cliAccess) }
 if (-not $policyTokenRejected['Splunk']) {
     if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }

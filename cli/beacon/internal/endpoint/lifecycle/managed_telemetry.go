@@ -63,6 +63,7 @@ func managedTelemetrySettings(cfg endpointconfig.Config, install bool) (settings
 	settings = managedtelemetry.Settings{
 		Endpoint:            fmt.Sprintf("http://127.0.0.1:%d", cfg.Collector.GRPCPort),
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
+		MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
 		Runtimes:            ManagedTelemetryRuntimes(cfg),
 	}
 	if slices.Contains(settings.Runtimes, managedtelemetry.RuntimeClaude) {

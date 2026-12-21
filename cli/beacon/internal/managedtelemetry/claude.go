@@ -17,6 +17,9 @@ import (
 // claudeEnv is the env Beacon's drop-in sets.
 func claudeEnv(s Settings) map[string]string {
 	env := claudeotel.PinnedEnv(s.Endpoint)
+	if s.MetricsTemporality != "" {
+		env[claudeotel.MetricsTemporalityKey] = s.MetricsTemporality
+	}
 	if s.CaptureModelContext {
 		env["OTEL_LOG_RAW_API_BODIES"] = "1"
 		env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] = claudeotel.ModelContextContentLimit

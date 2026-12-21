@@ -66,6 +66,9 @@ type ConfigureOptions struct {
 	// MCP tool descriptions the model is shown.
 	// Off removes an inline setting a previous install wrote.
 	CaptureModelContext bool
+	// MetricsTemporality replaces the delta temporality Claude Code is asked for ("cumulative");
+	// empty keeps delta.
+	MetricsTemporality string
 }
 
 type ValidationResult struct {
@@ -476,6 +479,9 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	}
 	for key, value := range claudeotel.OTLPEnv(opts.Endpoint, caller) {
 		env[key] = value
+	}
+	if opts.MetricsTemporality != "" {
+		env[claudeotel.MetricsTemporalityKey] = opts.MetricsTemporality
 	}
 	// Inline API bodies carry the page WebFetch sends to its summarizer model and the
 	// MCP tool definitions the model is shown, the only place Claude Code reports

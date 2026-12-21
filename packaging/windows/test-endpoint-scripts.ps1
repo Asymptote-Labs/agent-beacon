@@ -124,6 +124,9 @@ if ($wxs -notmatch [regex]::Escape('-UiLevel &quot;[UILevel]&quot;')) {
 if ($install -notmatch "BEACON_CODEX_HOOKS" -or $install -notmatch [regex]::Escape("'--codex-hooks'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_CODEX_HOOKS on as --codex-hooks"
 }
+if ($install -notmatch "BEACON_CLAUDE_METRICS_TEMPORALITY" -or $install -notmatch [regex]::Escape("'--claude-metrics-temporality'")) {
+    Fail "install-endpoint.ps1 no longer passes BEACON_CLAUDE_METRICS_TEMPORALITY on as --claude-metrics-temporality"
+}
 # The OTLP forward settings have the same names and flags as on Linux and macOS, read through
 # Get-BeaconSetting so the environment wins over the policy key; the headers are a list read through
 # Get-BeaconMultiSetting, which holds policy values to the same ACL check as the HEC tokens.

@@ -121,6 +121,7 @@ var applyAutoOpts struct {
 	grpcPort            int
 	httpPort            int
 	captureModelContext bool
+	metricsTemporality  string
 	selection           string
 	onlyMissing         bool
 }
@@ -147,10 +148,15 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	if strings.TrimSpace(applyAutoOpts.logPath) == "" {
 		return fmt.Errorf("--log-path is required")
 	}
+	metricsTemporality, err := endpointconfig.ParseClaudeMetricsTemporality(applyAutoOpts.metricsTemporality)
+	if err != nil {
+		return err
+	}
 	result := applyAutoUserConfig(cmd.ErrOrStderr(), applyAutoOpts.logPath, nativeConfigOptions{
 		GRPCPort:            applyAutoOpts.grpcPort,
 		HTTPPort:            applyAutoOpts.httpPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
+		MetricsTemporality:  metricsTemporality,
 	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
 		return err
@@ -519,6 +525,7 @@ func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeC
 	if opts.CaptureModelContext {
 		args = append(args, "--claude-capture-model-context")
 	}
+	args = appendMetricsTemporalityArg(args, opts.MetricsTemporality)
 	if run.Selection != "" {
 		args = append(args, "--harness", run.Selection)
 	}

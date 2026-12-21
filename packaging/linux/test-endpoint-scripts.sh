@@ -164,6 +164,10 @@ run_install BEACON_CODEX_HOOKS=user
 has_flag --codex-hooks || fail "BEACON_CODEX_HOOKS=user did not pass --codex-hooks"
 run_install
 ! has_flag --codex-hooks || fail "an unset BEACON_CODEX_HOOKS passed --codex-hooks"
+run_install BEACON_CLAUDE_METRICS_TEMPORALITY=cumulative
+has_flag --claude-metrics-temporality || fail "BEACON_CLAUDE_METRICS_TEMPORALITY=cumulative did not pass --claude-metrics-temporality"
+run_install
+! has_flag --claude-metrics-temporality || fail "an unset BEACON_CLAUDE_METRICS_TEMPORALITY passed --claude-metrics-temporality"
 run_install BEACON_NO_START=0
 has_flag --no-start && fail "BEACON_NO_START=0 passed --no-start"
 for value in 0 false FALSE no NO; do
