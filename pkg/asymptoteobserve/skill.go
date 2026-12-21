@@ -8,8 +8,14 @@ const skillNameLimit = 256
 
 // SkillName returns the agent skill a tool call loads, or "" when the call loads none. It is the
 // one reader of a skill's name, shared by the hook adapter (Event.Skill on a tool event) and the
-// enforcement event (policyevent.FromEnforceRequest), so a rule on e.skill.name reads the same
-// live and in history.
+// enforcement event (policyevent.FromEnforceRequest), so a rule on e.skill.name reads a tool call
+// the same live and in history.
+//
+// A skill the user types (Claude Code's /name, which runs no tool) is read only live: the
+// enforcement hook names it from Claude Code's UserPromptExpansion, which the telemetry hooks do
+// not receive, and the prompt they record is the line as typed, which does not tell a skill from a
+// built-in command. So no recorded event names it, and a backtest or `beacon rules eval` of a
+// skill rule sees tool calls only.
 //
 //   - Claude Code's `Skill` tool names the skill in its `skill` argument. A plugin's skill is
 //     `<plugin>:<skill>`, kept as written.

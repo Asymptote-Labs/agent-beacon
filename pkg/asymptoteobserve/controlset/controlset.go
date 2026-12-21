@@ -9,6 +9,10 @@
 // answer may be a violation; it decides from the Table alone only when the platform does not
 // answer. Violation is the one rule both sides apply to the spellings.
 //
+// A control is also a policy rule (Expression), which a backtest and `beacon rules eval` run on
+// recorded events. It holds of an event exactly when Violation holds of the spellings of the
+// event's value (Spellings), so a control means the same in history as live.
+//
 // The hashes keep the cached table from being a readable copy of the lists. They are not secret
 // from the person at the machine, who has the key and can try likely names.
 package controlset
@@ -41,6 +45,20 @@ const (
 // MaxEntryLength is the longest entry a control holds (the platform refuses longer ones), so a
 // lookup never hashes a longer prefix of a name.
 const MaxEntryLength = 200
+
+// MaxEntries is the most names a control lists.
+const MaxEntries = 500
+
+// MaxEntryChars is the most characters a control's names may add up to. It keeps the control's
+// rule (Expression) well under the rule engine's 100,000 code points with every character
+// escaped. A model control's rule writes its names twice, once for Cursor's reasoning effort, so
+// it holds half as much.
+func MaxEntryChars(target string) int {
+	if target == TargetModel {
+		return 16000
+	}
+	return 32000
+}
 
 // domain separates these hashes from any other use of an organization's key.
 const domain = "beacon-controls/v1"
@@ -120,7 +138,8 @@ func (t Table) Matcher(key []byte) *Matcher {
 	return m
 }
 
-// Lists is true when name is listed: an exact entry, or a prefix entry it starts with.
+// Lists is true when name is listed: an exact entry, or a prefix entry it starts with. Every
+// prefix an entry can have is looked up, the empty one (a bare "*") included.
 func (m *Matcher) Lists(name string) bool {
 	if name == "" {
 		return false
@@ -131,7 +150,7 @@ func (m *Matcher) Lists(name string) bool {
 	if len(m.prefix) == 0 {
 		return false
 	}
-	for i := 1; i <= min(len(name), MaxEntryLength); i++ {
+	for i := range min(len(name), MaxEntryLength) + 1 {
 		if _, ok := m.prefix[Hash(m.key, m.target, KindPrefix, name[:i])]; ok {
 			return true
 		}
@@ -174,11 +193,27 @@ func Violation(target, listMode string, spellings []string, lists func(string) b
 // part of another model's id (gpt-5.1-codex-max, claude-4.5-sonnet-thinking).
 var cursorEfforts = []string{"-minimal", "-low", "-medium", "-high", "-xhigh"}
 
+// Spellings are the spellings of an event's value of target, as the control's rule reads them
+// (Expression): a model's with no model_id (ModelSpellings; cursor is the event's harness being
+// Cursor), a skill's (SkillSpellings), or the one name of an MCP server or a harness.
+func Spellings(target, value string, cursor bool) []string {
+	switch target {
+	case TargetModel:
+		return ModelSpellings("", value, cursor)
+	case TargetSkill:
+		return SkillSpellings(value)
+	case TargetMCPServer, TargetHarness:
+		return NameSpellings(value)
+	}
+	return nil
+}
+
 // ModelSpellings are the distinct names one model goes by, model_id first: modelID and model as a
 // harness gave them, each without a trailing [...] context marker (claude-opus-4-6[1m] is
 // claude-opus-4-6). Cursor adds the reasoning effort to a model's id (grok-4.7-high at
 // sessionStart, which carries no model_id; cursor-grok-4.6-medium beside model_id grok-4.6 on a
 // prompt), so with cursor true model is also spelled without its effort, before model itself.
+// Nothing else is changed, white space included: a value is read as it was recorded.
 func ModelSpellings(modelID, model string, cursor bool) []string {
 	var out []string
 	add := func(v string) {
@@ -196,16 +231,16 @@ func ModelSpellings(modelID, model string, cursor bool) []string {
 }
 
 // SkillSpellings are a skill's name and, for a nested or plugin skill (apps/web:deploy,
-// plugin:deploy), the name after the last ":", which only a denylist reads (Violation).
+// plugin:deploy, plugin:group:deploy), each name after a ":", longest first, which only a
+// denylist reads (Violation).
 func SkillSpellings(name string) []string {
-	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil
 	}
 	out := []string{name}
-	if i := strings.LastIndex(name, ":"); i >= 0 {
-		if short := strings.TrimSpace(name[i+1:]); short != "" && short != name {
-			out = append(out, short)
+	for i := range len(name) - 1 {
+		if name[i] == ':' {
+			out = append(out, name[i+1:])
 		}
 	}
 	return out
@@ -213,17 +248,16 @@ func SkillSpellings(name string) []string {
 
 // NameSpellings is the one spelling of an MCP server's or a harness's name.
 func NameSpellings(name string) []string {
-	if name = strings.TrimSpace(name); name == "" {
+	if name == "" {
 		return nil
 	}
 	return []string{name}
 }
 
 func withoutContextMarker(v string) string {
-	v = strings.TrimSpace(v)
 	if strings.HasSuffix(v, "]") {
 		if i := strings.LastIndex(v, "["); i > 0 {
-			v = strings.TrimSpace(v[:i])
+			return v[:i]
 		}
 	}
 	return v

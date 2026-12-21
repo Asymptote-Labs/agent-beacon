@@ -13,7 +13,7 @@ Stay up to date with the latest changes to the Agent Beacon CLI.
 
 ### Unreleased
 
-- **Skill loads name the skill** · Claude Code's `Skill` tool calls and Oh My Pi's `read skill://<name>` are now recorded with the skill they load in a new event field, `skill.name`, which threat rules and policy expressions read as `e.skill.name`. Beacon's Claude Code `PreToolUse` hook now also matches `Skill`, so a skill load is recorded before it runs; `beacon endpoint install` and `repair` update the hook. Metadata-only forwarding keeps `skill.name`, as it keeps MCP server names and a skill index's skill names. See [Field paths](/detections/yaml-schema#field-paths).
+- **Skill loads name the skill** · Claude Code's `Skill` tool calls and Oh My Pi's `read skill://<name>` are now recorded with the skill they load in a new event field, `skill.name`, which threat rules and policy expressions read as `e.skill.name`. Beacon's Claude Code `PreToolUse` hook now also matches `Skill`, so a skill load is recorded before it runs; `beacon endpoint install` and `repair` update the hook. Metadata-only forwarding keeps `skill.name`, as it keeps MCP server names and a skill index's skill names. A skill typed as `/name` in Claude Code is not recorded with its name, so in recorded sessions a rule on `e.skill.name` sees `Skill` tool calls only. See [Field paths](/detections/yaml-schema#field-paths).
 - **Policy expressions can apply to a session's start** · `beacon rules eval` accepts `event_kind` `session`, which applies to `session.started` events only (a rule on the session's model or harness), and `beacon rules check` reports `session` among an expression's `event_kinds`. `any` still means prompts and tool calls.
 
 ### v1.4.11 · December 21, 2026

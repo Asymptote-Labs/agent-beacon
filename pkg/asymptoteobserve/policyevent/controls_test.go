@@ -1,26 +1,59 @@
 package policyevent
 
 import (
+	"strings"
 	"testing"
 
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/controlset"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
-// The five golden expressions of an agent control (an allow or deny list of MCP servers, skills,
-// models or harnesses), byte for byte as beacon-mdr's SQL generator writes them. The enterprise
-// hooks compile what the edge serves with threatrules.CompileMatch and evaluate it on the event
-// FromEnforceRequest builds from the hook's own request, so each must compile and decide here.
+// Five agent controls (allow or deny lists of MCP servers, skills, models or harnesses), each as
+// the policy rule controlset.Expression writes for it, which beacon-mdr stores byte for byte. A
+// backtest and `beacon rules eval --live-visible` run that rule on the event FromEnforceRequest
+// builds from an enforcement request, so on it the rule must decide as the hooks and the edge
+// decide live: controlset.Violation on the spellings of the value the request names.
 var controlRules = []struct {
-	name      string
-	eventKind string
-	expr      string
+	target, listMode string
+	entries          []string
 }{
-	{"mcp_server allow [github, linear-*]", "tool_call", `e.mcp.server != "" && !(e.mcp.server in ["github"] || e.mcp.server.startsWith("linear-"))`},
-	{"model deny [gpt-4o, o1]", "session", `e.model != "" && (e.model in ["gpt-4o", "o1"])`},
-	{"harness allow [claude_code, cursor]", "session", `e.harness.name != "" && !(e.harness.name in ["claude_code", "cursor"])`},
-	{"skill deny [deploy, internal-*]", "any", `e.skill.name != "" && (e.skill.name in ["deploy"] || e.skill.name.startsWith("internal-"))`},
-	{"model allow []", "session", `e.model != ""`},
+	{controlset.TargetMCPServer, controlset.ListAllow, []string{"github", "linear-*"}},
+	{controlset.TargetModel, controlset.ListDeny, []string{"gpt-4o", "o1"}},
+	{controlset.TargetHarness, controlset.ListAllow, []string{"claude_code", "cursor"}},
+	{controlset.TargetSkill, controlset.ListDeny, []string{"deploy", "internal-*"}},
+	{controlset.TargetModel, controlset.ListAllow, []string{}},
+}
+
+// controlValue is e's value of a control's target.
+func controlValue(e obs.Event, target string) string {
+	switch target {
+	case controlset.TargetMCPServer:
+		if e.MCP != nil {
+			return e.MCP.Server
+		}
+	case controlset.TargetSkill:
+		if e.Skill != nil {
+			return e.Skill.Name
+		}
+	case controlset.TargetModel:
+		return e.Model
+	case controlset.TargetHarness:
+		return e.Harness.Name
+	}
+	return ""
+}
+
+// listOf is a control's list as the platform matches it: an exact name, or a prefix.
+func listOf(entries []string) func(string) bool {
+	return func(name string) bool {
+		for _, entry := range entries {
+			if p, ok := strings.CutSuffix(entry, "*"); ok && strings.HasPrefix(name, p) || entry == name {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func TestControlRulesDecideOnEnforceRequests(t *testing.T) {
@@ -58,28 +91,49 @@ func TestControlRulesDecideOnEnforceRequests(t *testing.T) {
 		{"other model on an allowed harness", session("cursor", "claude-sonnet-4-5"), [5]bool{4: true}},
 		{"unlisted harness", session("codex", "o3"), [5]bool{2: true, 4: true}},
 		{"session without a model", session("claude", ""), [5]bool{}},
+		{"Claude Code's context marker on a denied model", session("claude", "o1[1m]"), [5]bool{1: true, 4: true}},
+		{"Cursor's effort on a denied model", session("cursor", "gpt-4o-high"), [5]bool{1: true, 4: true}},
+		{"Cursor's effort and context marker", session("cursor", "gpt-4o-xhigh[1m]"), [5]bool{1: true, 4: true}},
+		{"another harness's effort is part of the name", session("claude", "gpt-4o-high"), [5]bool{4: true}},
+		{"a plugin's copy of a denied skill tool", skillCall("plugin:deploy"), [5]bool{3: true}},
+		{"a nested skill denied by prefix", skillCall("apps/web:internal-release"), [5]bool{3: true}},
+		{"a typed plugin skill", typedSkill("plugin:deploy"), [5]bool{3: true}},
+		{"the part before a colon is not the skill", skillCall("deploy:notes"), [5]bool{}},
 	}
-	evals := make([]func(obs.Event) (bool, error), len(controlRules))
-	for i, rule := range controlRules {
-		prog, err := threatrules.CompileMatch(rule.expr)
+	type rule struct {
+		name, eventKind string
+		eval            func(obs.Event) (bool, error)
+	}
+	rules := make([]rule, len(controlRules))
+	for i, c := range controlRules {
+		expr, err := controlset.Expression(c.target, c.listMode, c.entries)
 		if err != nil {
-			t.Fatalf("%s: CompileMatch: %v", rule.name, err)
+			t.Fatal(err)
 		}
-		evals[i] = func(e obs.Event) (bool, error) { return threatrules.EvalMatch(prog, e) }
+		prog, err := threatrules.CompileMatch(expr)
+		if err != nil {
+			t.Fatalf("%s: CompileMatch: %v", expr, err)
+		}
+		rules[i] = rule{name: expr, eventKind: controlset.EventKind(c.target), eval: func(e obs.Event) (bool, error) { return threatrules.EvalMatch(prog, e) }}
 	}
 	for _, c := range cases {
 		e, err := FromEnforceRequest(c.r)
 		if err != nil {
 			t.Fatalf("%s: FromEnforceRequest: %v", c.name, err)
 		}
-		for i, rule := range controlRules {
+		for i, rule := range rules {
 			got := false
 			if Applies(rule.eventKind, e) {
-				matched, err := evals[i](e)
+				matched, err := rule.eval(e)
 				if err != nil {
 					t.Fatalf("%s / %s: EvalMatch: %v", c.name, rule.name, err)
 				}
 				got = matched
+				control := controlRules[i]
+				spellings := controlset.Spellings(control.target, controlValue(e, control.target), e.Harness.Name == "cursor")
+				if live, _ := controlset.Violation(control.target, control.listMode, spellings, listOf(control.entries)); live != got {
+					t.Errorf("%s / %s: the rule says %v, the list on %q says %v", c.name, rule.name, got, spellings, live)
+				}
 			}
 			if got != c.want[i] {
 				t.Errorf("%s / %s: verdict = %v, want %v", c.name, rule.name, got, c.want[i])

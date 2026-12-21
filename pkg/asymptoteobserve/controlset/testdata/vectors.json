@@ -59,6 +59,16 @@
       "prefix": []
     },
     {
+      "target": "mcp_server",
+      "entries": [
+        "*"
+      ],
+      "exact": [],
+      "prefix": [
+        "ead2bb9ed15a8faec3acb46d095566373285fd44ef25aa35de3c2e9c791bdb23"
+      ]
+    },
+    {
       "target": "model",
       "entries": [
         "gpt-4o",
@@ -82,6 +92,19 @@
     },
     {
       "target": "model",
+      "entries": [
+        "claude-opus-4-6",
+        "gpt-5*"
+      ],
+      "exact": [
+        "83f39f85ace61a6ac1cca5abf2e3418dfff508dbfb8f419c810396517039c977"
+      ],
+      "prefix": [
+        "10f03aaee3504dd2ed287488a7b3851b2fc7c71ef8fb2066f95d50b36188a87e"
+      ]
+    },
+    {
+      "target": "model",
       "entries": [],
       "exact": [],
       "prefix": []
@@ -98,6 +121,16 @@
       "prefix": [
         "7677f7e4db23fddcdbaccfac21dd69d02f997c898a91f304e62c426464be5c99"
       ]
+    },
+    {
+      "target": "skill",
+      "entries": [
+        "web:deploy"
+      ],
+      "exact": [
+        "9d3cc4abc359340fc6ccfac45c12ed6429d6ff875ce6c416d94673958c7365e1"
+      ],
+      "prefix": []
     },
     {
       "target": "skill",
@@ -151,6 +184,7 @@
         "github",
         "linear-*"
       ],
+      "field": "github",
       "spellings": [
         "github"
       ],
@@ -165,6 +199,7 @@
         "github",
         "linear-*"
       ],
+      "field": "linear-prod",
       "spellings": [
         "linear-prod"
       ],
@@ -179,6 +214,7 @@
         "github",
         "linear-*"
       ],
+      "field": "linear",
       "spellings": [
         "linear"
       ],
@@ -193,6 +229,7 @@
         "github",
         "linear-*"
       ],
+      "field": "slack",
       "spellings": [
         "slack"
       ],
@@ -207,6 +244,7 @@
         "github",
         "linear-*"
       ],
+      "field": "GitHub",
       "spellings": [
         "GitHub"
       ],
@@ -221,9 +259,25 @@
         "github",
         "linear-*"
       ],
+      "field": "",
       "spellings": null,
       "violation": false,
       "value": ""
+    },
+    {
+      "name": "mcp allow: a name is read as it was recorded",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "field": " github",
+      "spellings": [
+        " github"
+      ],
+      "violation": true,
+      "value": " github"
     },
     {
       "name": "mcp deny: listed",
@@ -232,6 +286,7 @@
       "entries": [
         "linear"
       ],
+      "field": "linear",
       "spellings": [
         "linear"
       ],
@@ -245,8 +300,37 @@
       "entries": [
         "linear"
       ],
+      "field": "linear-prod",
       "spellings": [
         "linear-prod"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp deny: a bare * lists every name",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "*"
+      ],
+      "field": "notion",
+      "spellings": [
+        "notion"
+      ],
+      "violation": true,
+      "value": "notion"
+    },
+    {
+      "name": "mcp allow: a bare * allows every name",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "*"
+      ],
+      "field": "notion",
+      "spellings": [
+        "notion"
       ],
       "violation": false,
       "value": ""
@@ -259,6 +343,7 @@
         "gpt-4o",
         "o1"
       ],
+      "field": "o1",
       "spellings": [
         "o1"
       ],
@@ -273,11 +358,27 @@
         "gpt-4o",
         "o1"
       ],
+      "field": "O1",
       "spellings": [
         "O1"
       ],
       "violation": false,
       "value": ""
+    },
+    {
+      "name": "model deny: a context marker is not part of the name",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "gpt-4o",
+        "o1"
+      ],
+      "field": "o1[1m]",
+      "spellings": [
+        "o1"
+      ],
+      "violation": true,
+      "value": "o1"
     },
     {
       "name": "model deny: Cursor's effort",
@@ -286,12 +387,58 @@
       "entries": [
         "grok-4.6"
       ],
+      "field": "grok-4.6-high",
+      "cursor": true,
       "spellings": [
         "grok-4.6",
         "grok-4.6-high"
       ],
       "violation": true,
       "value": "grok-4.6"
+    },
+    {
+      "name": "model deny: Cursor's effort before a marker",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "grok-4.6"
+      ],
+      "field": "grok-4.6-xhigh[1m]",
+      "cursor": true,
+      "spellings": [
+        "grok-4.6",
+        "grok-4.6-xhigh"
+      ],
+      "violation": true,
+      "value": "grok-4.6"
+    },
+    {
+      "name": "model deny: another harness's effort is part of the name",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "grok-4.6"
+      ],
+      "field": "grok-4.6-high",
+      "spellings": [
+        "grok-4.6-high"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "model deny: a dot is a dot",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "grok-4.6"
+      ],
+      "field": "grok-406",
+      "spellings": [
+        "grok-406"
+      ],
+      "violation": false,
+      "value": ""
     },
     {
       "name": "model allow: any spelling listed",
@@ -315,6 +462,8 @@
       "entries": [
         "grok-4.6"
       ],
+      "field": "grok-4.7-high",
+      "cursor": true,
       "spellings": [
         "grok-4.7",
         "grok-4.7-high"
@@ -323,10 +472,56 @@
       "value": "grok-4.7"
     },
     {
+      "name": "model allow: a context marker is not part of the name",
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "claude-opus-4-6",
+        "gpt-5*"
+      ],
+      "field": "claude-opus-4-6[1m]",
+      "spellings": [
+        "claude-opus-4-6"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "model allow: a dated id is a name of its own",
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "claude-opus-4-6",
+        "gpt-5*"
+      ],
+      "field": "claude-opus-4-6-20260101",
+      "spellings": [
+        "claude-opus-4-6-20260101"
+      ],
+      "violation": true,
+      "value": "claude-opus-4-6-20260101"
+    },
+    {
+      "name": "model allow: by prefix with a marker",
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "claude-opus-4-6",
+        "gpt-5*"
+      ],
+      "field": "gpt-5.2[400k]",
+      "spellings": [
+        "gpt-5.2"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
       "name": "model allow: an empty allowlist allows nothing",
       "target": "model",
       "list_mode": "allow",
       "entries": [],
+      "field": "claude-sonnet-5",
       "spellings": [
         "claude-sonnet-5"
       ],
@@ -341,12 +536,46 @@
         "deploy",
         "internal-*"
       ],
+      "field": "plugin:deploy",
       "spellings": [
         "plugin:deploy",
         "deploy"
       ],
       "violation": true,
       "value": "deploy"
+    },
+    {
+      "name": "skill deny: each name after a colon",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "deploy",
+        "internal-*"
+      ],
+      "field": "plugin:group:deploy",
+      "spellings": [
+        "plugin:group:deploy",
+        "group:deploy",
+        "deploy"
+      ],
+      "violation": true,
+      "value": "deploy"
+    },
+    {
+      "name": "skill deny: a nested skill by prefix",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "deploy",
+        "internal-*"
+      ],
+      "field": "apps/web:internal-release",
+      "spellings": [
+        "apps/web:internal-release",
+        "internal-release"
+      ],
+      "violation": true,
+      "value": "internal-release"
     },
     {
       "name": "skill deny: by prefix",
@@ -356,11 +585,28 @@
         "deploy",
         "internal-*"
       ],
+      "field": "internal-release",
       "spellings": [
         "internal-release"
       ],
       "violation": true,
       "value": "internal-release"
+    },
+    {
+      "name": "skill deny: the part before a colon is not the skill",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "deploy",
+        "internal-*"
+      ],
+      "field": "deploy:notes",
+      "spellings": [
+        "deploy:notes",
+        "notes"
+      ],
+      "violation": false,
+      "value": ""
     },
     {
       "name": "skill deny: another skill",
@@ -370,11 +616,28 @@
         "deploy",
         "internal-*"
       ],
+      "field": "review",
       "spellings": [
         "review"
       ],
       "violation": false,
       "value": ""
+    },
+    {
+      "name": "skill deny: an entry with a colon names a skill in a plugin",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "web:deploy"
+      ],
+      "field": "apps:web:deploy",
+      "spellings": [
+        "apps:web:deploy",
+        "web:deploy",
+        "deploy"
+      ],
+      "violation": true,
+      "value": "web:deploy"
     },
     {
       "name": "skill allow: a plugin's copy of a listed skill is another skill",
@@ -383,6 +646,7 @@
       "entries": [
         "deploy"
       ],
+      "field": "plugin:deploy",
       "spellings": [
         "plugin:deploy",
         "deploy"
@@ -397,6 +661,7 @@
       "entries": [
         "deploy"
       ],
+      "field": "deploy",
       "spellings": [
         "deploy"
       ],
@@ -410,6 +675,7 @@
       "entries": [
         "plugin:*"
       ],
+      "field": "plugin:deploy",
       "spellings": [
         "plugin:deploy",
         "deploy"
@@ -425,6 +691,7 @@
         "claude_code",
         "cursor"
       ],
+      "field": "cursor",
       "spellings": [
         "cursor"
       ],
@@ -439,6 +706,7 @@
         "claude_code",
         "cursor"
       ],
+      "field": "codex_cli",
       "spellings": [
         "codex_cli"
       ],
@@ -457,6 +725,279 @@
       ],
       "violation": false,
       "value": ""
+    }
+  ],
+  "expressions": [
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "github",
+        "linear-*"
+      ],
+      "event_kind": "tool_call",
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server in [\"github\"] || e.mcp.server.startsWith(\"linear-\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "linear"
+      ],
+      "event_kind": "tool_call",
+      "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server in [\"linear\"])"
+    },
+    {
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "gpt-4o",
+        "o1"
+      ],
+      "event_kind": "session",
+      "expression": "e.model != \"\" \u0026\u0026 (e.model.matches(r\"^(?:gpt-4o|o1)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:gpt-4o|o1)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")))"
+    },
+    {
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "grok-4.6"
+      ],
+      "event_kind": "session",
+      "expression": "e.model != \"\" \u0026\u0026 (e.model.matches(r\"^(?:grok-4\\.6)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:grok-4\\.6)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")))"
+    },
+    {
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "grok-4.6"
+      ],
+      "event_kind": "session",
+      "expression": "e.model != \"\" \u0026\u0026 !(e.model.matches(r\"^(?:grok-4\\.6)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:grok-4\\.6)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")))"
+    },
+    {
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "claude-opus-4-6",
+        "gpt-5*"
+      ],
+      "event_kind": "session",
+      "expression": "e.model != \"\" \u0026\u0026 !(e.model.matches(r\"^(?:claude-opus-4-6)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:claude-opus-4-6)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")) || e.model.startsWith(\"gpt-5\"))"
+    },
+    {
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [],
+      "event_kind": "session",
+      "expression": "e.model != \"\""
+    },
+    {
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "deploy",
+        "internal-*"
+      ],
+      "event_kind": "any",
+      "expression": "e.skill.name != \"\" \u0026\u0026 (e.skill.name.matches(r\"(?:^|:)(?:deploy$|internal-)\"))"
+    },
+    {
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "web:deploy"
+      ],
+      "event_kind": "any",
+      "expression": "e.skill.name != \"\" \u0026\u0026 (e.skill.name.matches(r\"(?:^|:)(?:web:deploy$)\"))"
+    },
+    {
+      "target": "skill",
+      "list_mode": "allow",
+      "entries": [
+        "deploy"
+      ],
+      "event_kind": "any",
+      "expression": "e.skill.name != \"\" \u0026\u0026 !(e.skill.name in [\"deploy\"])"
+    },
+    {
+      "target": "skill",
+      "list_mode": "allow",
+      "entries": [
+        "plugin:*"
+      ],
+      "event_kind": "any",
+      "expression": "e.skill.name != \"\" \u0026\u0026 !(e.skill.name.startsWith(\"plugin:\"))"
+    },
+    {
+      "target": "harness",
+      "list_mode": "allow",
+      "entries": [
+        "claude_code",
+        "cursor"
+      ],
+      "event_kind": "session",
+      "expression": "e.harness.name != \"\" \u0026\u0026 !(e.harness.name in [\"claude_code\", \"cursor\"])"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "b-*",
+        "z",
+        "a-*",
+        "y",
+        "z",
+        "b-*"
+      ],
+      "event_kind": "tool_call",
+      "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server in [\"z\", \"y\"] || e.mcp.server.startsWith(\"b-\") || e.mcp.server.startsWith(\"a-\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "linear-*"
+      ],
+      "event_kind": "tool_call",
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server.startsWith(\"linear-\"))"
+    },
+    {
+      "target": "harness",
+      "list_mode": "deny",
+      "entries": [
+        "devin-cli",
+        "factory",
+        "vscode_copilot"
+      ],
+      "event_kind": "session",
+      "expression": "e.harness.name != \"\" \u0026\u0026 (e.harness.name in [\"devin-cli\", \"factory\", \"vscode_copilot\"])"
+    },
+    {
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "a.b+c",
+        "x.*",
+        "web:deploy"
+      ],
+      "event_kind": "any",
+      "expression": "e.skill.name != \"\" \u0026\u0026 (e.skill.name.matches(r\"(?:^|:)(?:a\\.b\\+c$|web:deploy$|x\\.)\"))"
+    },
+    {
+      "target": "skill",
+      "list_mode": "allow",
+      "entries": [],
+      "event_kind": "any",
+      "expression": "e.skill.name != \"\""
+    },
+    {
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "gpt-4.1",
+        "o1+preview",
+        "claude-*"
+      ],
+      "event_kind": "session",
+      "expression": "e.model != \"\" \u0026\u0026 (e.model.matches(r\"^(?:gpt-4\\.1|o1\\+preview)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:gpt-4\\.1|o1\\+preview)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")) || e.model.startsWith(\"claude-\"))"
+    },
+    {
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "us.anthropic.*"
+      ],
+      "event_kind": "session",
+      "expression": "e.model != \"\" \u0026\u0026 !(e.model.startsWith(\"us.anthropic.\"))"
+    }
+  ],
+  "refused": [
+    {
+      "name": "an empty denylist",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": []
+    },
+    {
+      "name": "a bare *",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "*"
+      ]
+    },
+    {
+      "name": "a quote",
+      "target": "model",
+      "list_mode": "deny",
+      "entries": [
+        "a\"b"
+      ]
+    },
+    {
+      "name": "a backslash",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "a\\b"
+      ]
+    },
+    {
+      "name": "a bracket",
+      "target": "model",
+      "list_mode": "allow",
+      "entries": [
+        "o1[1m]"
+      ]
+    },
+    {
+      "name": "a space",
+      "target": "skill",
+      "list_mode": "allow",
+      "entries": [
+        "my skill"
+      ]
+    },
+    {
+      "name": "not starting with a letter or digit",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "-github"
+      ]
+    },
+    {
+      "name": "a * inside",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "a*b"
+      ]
+    },
+    {
+      "name": "too long an entry",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    },
+    {
+      "name": "an unknown target",
+      "target": "network",
+      "list_mode": "deny",
+      "entries": [
+        "a"
+      ]
+    },
+    {
+      "name": "an unknown list mode",
+      "target": "harness",
+      "list_mode": "block",
+      "entries": [
+        "cursor"
+      ]
     }
   ]
 }
