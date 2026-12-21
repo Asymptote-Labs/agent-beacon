@@ -14,6 +14,9 @@ import (
 // reading rather than growing a buffer the size of whatever the stream claims.
 const MaxMessage = 4 << 20
 
+// MaxStream is the default cumulative decoded-message byte limit for one Connect stream.
+const MaxStream = 64 << 20
+
 // Connect envelope flags (connectrpc.com protocol, "Streaming").
 const (
 	flagCompressed = 0x01
@@ -31,8 +34,13 @@ type StreamReader struct {
 	// Gzip says messages flagged compressed are gzip (Connect-Content-Encoding: gzip). Without
 	// it a compressed message is an error.
 	Gzip bool
+	// MaxBytes optionally bounds cumulative decoded message bytes read from this stream when > 0.
+	// Zero imposes no cumulative limit (each individual message is still bounded by MaxMessage),
+	// which is appropriate for long-lived streams whose adapter bounds retained state directly.
+	MaxBytes int
 
 	framing int // 0 until the first byte, then binaryFraming or sseFraming
+	decoded int
 	env     []byte
 	line    []byte
 	err     error
@@ -43,9 +51,13 @@ const (
 	sseFraming    = 2
 )
 
-// ErrUnsupported is returned for a stream that uses something this reader cannot decode, such as
-// a compression other than gzip.
-var ErrUnsupported = errors.New("wire: unsupported Connect stream")
+var (
+	// ErrUnsupported is returned for a stream that uses something this reader cannot decode, such as
+	// a compression other than gzip.
+	ErrUnsupported = errors.New("wire: unsupported Connect stream")
+	// ErrOverflow is returned when a stream's cumulative decoded bytes exceed its limit.
+	ErrOverflow = errors.New("wire: Connect stream exceeds size limit")
+)
 
 // Feed reads p and calls fn with each complete message: the message, decompressed, and whether it
 // is the end-of-stream message (JSON metadata and any error). It returns the first error met, and
@@ -68,19 +80,31 @@ func (r *StreamReader) Feed(p []byte, fn func(msg []byte, end bool)) error {
 	case sseFraming:
 		r.err = r.events(p, fn)
 	}
+	if r.err != nil {
+		r.env = nil
+		r.line = nil
+	}
 	return r.err
+}
+
+func (r *StreamReader) limit() int {
+	return r.MaxBytes
 }
 
 // events splits server-sent event lines and decodes each data line's envelope.
 func (r *StreamReader) events(p []byte, fn func([]byte, bool)) error {
+	maxLine := base64.StdEncoding.EncodedLen(MaxMessage+5) + 16
 	for len(p) > 0 {
 		i := bytes.IndexByte(p, '\n')
 		if i < 0 {
-			if len(r.line)+len(p) > base64.StdEncoding.EncodedLen(MaxMessage+5)+16 {
+			if len(r.line)+len(p) > maxLine {
 				return fmt.Errorf("wire: event line over %d bytes", MaxMessage)
 			}
 			r.line = append(r.line, p...)
 			return nil
+		}
+		if len(r.line)+i > maxLine {
+			return fmt.Errorf("wire: event line over %d bytes", MaxMessage)
 		}
 		line := p[:i]
 		if len(r.line) > 0 {
@@ -132,6 +156,12 @@ func (r *StreamReader) envelopes(fn func([]byte, bool)) error {
 			if msg, err = Gunzip(msg); err != nil {
 				return err
 			}
+		}
+		if limit := r.limit(); limit > 0 {
+			if len(msg) > limit-r.decoded {
+				return fmt.Errorf("%w (%d bytes)", ErrOverflow, limit)
+			}
+			r.decoded += len(msg)
 		}
 		fn(msg, flags&flagEndStream != 0)
 	}

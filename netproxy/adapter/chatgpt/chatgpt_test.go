@@ -523,3 +523,27 @@ func TestARequestTooLargeForTheGateIsReadFromItsPieces(t *testing.T) {
 		t.Fatalf("prompts %+v replies %+v", prompts, replies)
 	}
 }
+
+func TestUnidentifiedPeersDoNotShareHandoffOrSnapshot(t *testing.T) {
+	f := newFixture(nil)
+	sendBody, resumeBody := chatgptfake.Handoff(basic, 3)
+	// Unidentified send hands off; another unidentified resume or snapshot must not adopt it, and
+	// both the unparked handoff and unidentified resume report proxy.chat_unrecorded.
+	f.stream(t, sendURL, "", chatgptfake.SendRequest(basic), "gzip", chatgptfake.Gzip(sendBody), nil)
+	f.stream(t, resumeURL, "", chatgptfake.ResumeRequest(basic, 3), "gzip", chatgptfake.Gzip(resumeBody), nil)
+	f.snapshotGet(t, "", basic)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, _, un := f.sink.snapshot(); len(un) >= 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	prompts, replies, un := f.sink.snapshot()
+	if len(prompts) != 1 || len(replies) != 0 {
+		t.Fatalf("unidentified peers shared handoff/snapshot state: prompts=%d replies=%d", len(prompts), len(replies))
+	}
+	if len(un) < 2 {
+		t.Fatalf("unidentified handoff/resume should emit proxy.chat_unrecorded, got %v", un)
+	}
+}

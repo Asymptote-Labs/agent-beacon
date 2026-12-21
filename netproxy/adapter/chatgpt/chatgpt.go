@@ -282,10 +282,14 @@ func (f *streamFlow) read(body []byte) bool {
 		return false
 	}
 	a := f.a
-	t := &turn{src: source(f.x), account: f.x.Peer.UID, exch: f.x.ID, started: a.now(), doc: newDoc(), resume: f.resume}
+	t := &turn{src: source(f.x), account: attribution.Scope(f.x.Peer, Source(f.x.Host, f.x.Peer).Harness), exch: f.x.ID, started: a.now(), doc: newDoc(), resume: f.resume}
 	f.t = t
 	conv := strings.ToLower(str(req["conversation_id"]))
 	if f.resume {
+		if t.account == "" {
+			a.sink.Unrecorded(t.src, adapter.WhyUnreadable)
+			return false
+		}
 		offset, _ := req["offset"].(float64)
 		a.locked(func() pending {
 			t.conv = conv
@@ -456,6 +460,10 @@ func (a *Adapter) typed(t *turn, typ string, obj map[string]any) pending {
 		}
 		if t.conv != "" {
 			t.handedOff = true
+			if t.account == "" {
+				src := t.src
+				return pending{func() { a.sink.Unrecorded(src, adapter.WhyUnreadable) }}
+			}
 			a.park(a.handoffs, t)
 			return a.wake(a.handoffs, t)
 		}
@@ -506,7 +514,7 @@ func (a *Adapter) finish(t *turn) pending {
 		return append(out, a.report(t)...)
 	case t.handedOff:
 		t.held = true // parked already, for its resume
-	case !t.resume && t.conv != "":
+	case !t.resume && t.conv != "" && t.account != "":
 		// Cut off (most often a background tab returning): a resume or a snapshot may finish it.
 		t.held = true
 		a.park(a.cutoffs, t)
@@ -609,14 +617,16 @@ func (a *Adapter) report(t *turn) pending {
 		last = answer[len(answer)-1]
 	}
 	replyID := str(last["id"])
-	turnKey := t.key() + "\x00" + replyID
-	if replyID == "" {
-		turnKey = t.key() + "\x00e" + strconv.FormatUint(t.exch, 10)
+	if t.account != "" {
+		turnKey := t.key() + "\x00" + replyID
+		if replyID == "" {
+			turnKey = t.key() + "\x00e" + strconv.FormatUint(t.exch, 10)
+		}
+		if r, ok := a.recorded[turnKey]; ok && r.by != t && a.now().Sub(r.at) <= parkedTTL {
+			return nil
+		}
+		a.markRecorded(turnKey, t)
 	}
-	if r, ok := a.recorded[turnKey]; ok && r.by != t && a.now().Sub(r.at) <= parkedTTL {
-		return nil
-	}
-	a.markRecorded(turnKey, t)
 	t.reported = true
 	model := str(dig(last, "metadata", "model_slug"))
 	if model == "" {
@@ -645,7 +655,7 @@ func (a *Adapter) report(t *turn) pending {
 // conversation is kept under its account's empty conversation until its id is read. Called with
 // a.mu held.
 func (a *Adapter) own(t *turn) {
-	if t.owning || (t.resume && !t.adopted) {
+	if t.owning || t.account == "" || (t.resume && !t.adopted) {
 		return
 	}
 	t.owning = true
@@ -780,7 +790,11 @@ func (f *snapshotFlow) ended(err error) {
 		return
 	}
 	a := f.a
-	key := f.x.Peer.UID + "\x00" + f.conv
+	owner := attribution.Scope(f.x.Peer, Source(f.x.Host, f.x.Peer).Harness)
+	if owner == "" {
+		return
+	}
+	key := owner + "\x00" + f.conv
 	created := a.now()
 	if ct, ok := newest["create_time"].(float64); ok {
 		created = time.Unix(0, int64(ct*float64(time.Second)))

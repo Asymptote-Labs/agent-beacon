@@ -340,7 +340,8 @@ func TestUnreadableTrafficIsReported(t *testing.T) {
 }
 
 func TestOnlyTheChatCallsAreRead(t *testing.T) {
-	a := New(Config{Sink: &sink{}})
+	s := &sink{}
+	a := New(Config{Sink: s})
 	for _, c := range []struct{ method, host, path string }{
 		{http.MethodPost, ChannelHost, ChannelPath + "?VER=8&RID=1"}, // the handshake
 		{http.MethodGet, Host, GeneratePath},
@@ -353,6 +354,20 @@ func TestOnlyTheChatCallsAreRead(t *testing.T) {
 	}
 	if a.Open(exchange(1, http.MethodPost, Host, "/u/1"+GeneratePath, "501")) == nil {
 		t.Error("a second account's StreamGenerate is not read")
+	}
+	if len(s.unrecorded) != 0 {
+		t.Fatalf("handshake or non-chat calls should not emit unrecorded: %v", s.unrecorded)
+	}
+	// Unidentified peers (empty UID) must not be merged onto a shared WebChannel, and must report
+	// proxy.chat_unrecorded rather than silently dropping turns.
+	if a.Open(exchange(1, http.MethodPost, ChannelHost, ChannelPath+session, "")) != nil {
+		t.Error("unidentified peer uplink opened a shared WebChannel")
+	}
+	if a.Open(exchange(1, http.MethodGet, ChannelHost, ChannelPath+session, "")) != nil {
+		t.Error("unidentified peer downlink opened a shared WebChannel")
+	}
+	if len(s.unrecorded) != 2 || s.unrecorded[0] != adapter.WhyUnreadable || s.unrecorded[1] != adapter.WhyUnreadable {
+		t.Fatalf("unidentified peer unrecorded = %v, want [%s %s]", s.unrecorded, adapter.WhyUnreadable, adapter.WhyUnreadable)
 	}
 }
 

@@ -40,6 +40,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/stream"
+	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/policy"
 	"github.com/asymptote-labs/agent-beacon/netproxy/proxy"
 	"github.com/asymptote-labs/agent-beacon/netproxy/wire"
@@ -122,32 +123,35 @@ func (a *Adapter) Open(x *proxy.Exchange) proxy.Flow {
 	case x.Host == Host && x.Request.Method == http.MethodPost && strings.HasSuffix(path, GeneratePath):
 		return &generateFlow{a: a, x: x, src: Source(x.Host, x.Peer)}
 	case x.Host == ChannelHost && path == ChannelPath:
-		key := channelKey(x)
-		if key == "" {
+		id := channelSessionID(x)
+		if id == "" {
 			return nil // the handshake that creates a channel carries nothing to read
 		}
+		src := Source(x.Host, x.Peer)
+		owner := attribution.Scope(x.Peer, src.Harness)
+		if owner == "" {
+			a.sink.Unrecorded(src, adapter.WhyUnreadable)
+			return nil
+		}
+		key := owner + "\x00" + id
 		switch x.Request.Method {
 		case http.MethodPost:
-			return &uplinkFlow{a: a, x: x, src: Source(x.Host, x.Peer), key: key}
+			return &uplinkFlow{a: a, x: x, src: src, key: key}
 		case http.MethodGet:
-			return &downlinkFlow{a: a, x: x, src: Source(x.Host, x.Peer), key: key}
+			return &downlinkFlow{a: a, x: x, src: src, key: key}
 		}
 	}
 	return nil
 }
 
-// channelKey keeps one account's channels apart from another's: an uplink is paired only with a
-// downlink of the same account.
-func channelKey(x *proxy.Exchange) string {
+// channelSessionID extracts the WebChannel session identifier, or "" for handshakes that do not
+// carry one.
+func channelSessionID(x *proxy.Exchange) string {
 	q := x.Request.URL.Query()
-	id := q.Get("gsessionid")
-	if id == "" {
-		id = q.Get("SID")
+	if id := q.Get("gsessionid"); id != "" {
+		return id
 	}
-	if id == "" {
-		return ""
-	}
-	return x.Peer.UID + "\x00" + id
+	return q.Get("SID")
 }
 
 // nopFlow ignores what a flow does not need.

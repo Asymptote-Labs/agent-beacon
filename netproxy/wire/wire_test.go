@@ -159,6 +159,41 @@ func TestGunzipRefusesABomb(t *testing.T) {
 	}
 }
 
+// Regression test for NP-02: cumulative decoded bytes across individually bounded Connect envelopes
+// are capped in both binary and SSE framings, and buffered state is cleared on overflow.
+func TestStreamReaderEnforcesCumulativeByteLimit(t *testing.T) {
+	const limit = 16 << 10
+	chunk := bytes.Repeat([]byte("a"), 4<<10)
+	env := wiretest.Envelope(chunk, true, false)
+	var binaryStream, sseStream []byte
+	for range 6 { // 24 KiB > 16 KiB limit
+		binaryStream = append(binaryStream, env...)
+		sseStream = append(sseStream, wiretest.Event(env)...)
+	}
+	for name, stream := range map[string][]byte{"binary": binaryStream, "sse": sseStream} {
+		r := &StreamReader{Gzip: true, MaxBytes: limit}
+		seen := 0
+		err := r.Feed(stream, func(msg []byte, _ bool) { seen += len(msg) })
+		if !errors.Is(err, ErrOverflow) {
+			t.Fatalf("%s: Feed err = %v, want ErrOverflow", name, err)
+		}
+		if seen > limit {
+			t.Fatalf("%s: delivered %d bytes past limit %d", name, seen, limit)
+		}
+		if len(r.env) != 0 || len(r.line) != 0 {
+			t.Fatalf("%s: retained buffered bytes after overflow (env=%d line=%d)", name, len(r.env), len(r.line))
+		}
+	}
+}
+
+func TestStreamReaderRejectsOversizedSingleChunkSSELine(t *testing.T) {
+	r := &StreamReader{}
+	huge := append(bytes.Repeat([]byte("A"), 8<<20), '\n')
+	if err := r.Feed(huge, func([]byte, bool) { t.Fatal("should not emit message") }); err == nil {
+		t.Fatal("oversized SSE line in a single chunk was accepted")
+	}
+}
+
 func FuzzMessage(f *testing.F) {
 	f.Add([]byte(wiretest.Msg{}.Msg(1, wiretest.Msg{}.Text(2, "x").Varint(3, 1))))
 	f.Add([]byte{0x0a, 0x05, 'a'})
