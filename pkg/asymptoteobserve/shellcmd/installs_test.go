@@ -263,3 +263,15 @@ func TestInstallsBehindBeaconPackagesRun(t *testing.T) {
 		t.Fatalf("installs = %+v, want the pip install from git", read.Installs)
 	}
 }
+
+// An install run through Socket Firewall (sfw) is the package manager's install for every rule.
+func TestInstallsBehindSocketFirewall(t *testing.T) {
+	read := Read("sfw pip install git+https://github.com/o/r.git")
+	if len(read.Installs) == 0 || len(read.Installs[0]) != 1 || read.Installs[0][0].Source != SourceGit {
+		t.Fatalf("installs = %+v, want the pip install from git", read.Installs)
+	}
+	read = Read("sfw npm install --save left-pad@1.3.0")
+	if len(read.Installs) == 0 || len(read.Installs[0]) != 1 || read.Installs[0][0].Name != "left-pad" || read.Installs[0][0].Version != "1.3.0" {
+		t.Fatalf("installs = %+v, want left-pad@1.3.0", read.Installs)
+	}
+}
