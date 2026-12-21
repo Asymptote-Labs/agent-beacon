@@ -32,6 +32,28 @@ inputs:
       ref, so a dispatch on main cannot write into the other job's entries.
     required: false
     default: ""
+  save-build-cache:
+    description: >
+      Whether a push to main should save GOCACHE. Defaults to true. Set to false
+      on jobs whose build cache is small/cheap or that already borrow another
+      job's cache so the repository stays well below GitHub's 10 GB cache cap.
+    required: false
+    default: "true"
+  build-cache:
+    description: >
+      Whether to restore/save GOCACHE at all. Defaults to true. Set to false on
+      jobs that pass -count=1 (never reading Go's test cache) or where restoring
+      a 1.5-2 GB cache costs more than compiling warm from GOMODCACHE.
+    required: false
+    default: "true"
+  collector-builder:
+    description: >
+      OpenTelemetry Collector Builder version (such as v0.165.0) for jobs that
+      build collector-builder/builder.yaml. When set, the builder is installed
+      into GOPATH/bin and the collector's modules are downloaded, both with
+      retries.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -42,8 +64,11 @@ runs:
     # source change since is recompiled and every test re-run, on every job.
     # Two caches replace it:
     #
-    #   modules  keyed on the go.sum files, like before. Downloaded modules
-    #            only change when go.sum does.
+    #   modules  one shared GOMODCACHE per OS/arch/Go-version, keyed on ALL repo
+    #            go.sum files. Sharing one module cache per OS avoids keeping
+    #            4-5 duplicate 400 MB mod caches for different module subsets,
+    #            which previously pushed the repo past GitHub's 10 GB cache cap
+    #            and evicted Windows/macOS caches on every merge to main.
     #   build    keyed on the commit, restored from the newest earlier entry
     #            for the same job, so it tracks main and `go test` can reuse
     #            results for packages a change did not touch.
@@ -63,28 +88,42 @@ runs:
         JOB: ${{ inputs.cache-job || github.job }}${{ inputs.cache-key && format('-{0}', inputs.cache-key) || '' }}
       run: |
         set -euo pipefail
-        sums=()
+        # Key the OS-wide module cache on every Go module's go.sum in the repository so every job
+        # on the same OS shares one GOMODCACHE entry instead of storing separate 400 MB copies per
+        # module subset.
+        all_sums=()
+        for s in \
+          pkg/asymptoteobserve/go.sum \
+          cli/beacon/go.sum \
+          cli/beacon-hooks/go.sum \
+          collector-builder/exporter/beaconjsonexporter/go.sum \
+          netproxy/go.sum \
+          beacon-sandbox/go.sum \
+          gateway/go.sum; do
+          [ -f "$s" ] && all_sums+=("$s")
+        done
+        # Also verify every requested module has a go.sum.
         while read -r dir; do
           dir="${dir%/}"
           [ -n "$dir" ] || continue
           test -f "$dir/go.sum" || { echo "no go.sum in $dir" >&2; exit 1; }
-          sums+=("$dir/go.sum")
         done <<< "$MODULES"
         # git is on every runner image; sha256sum and shasum are not both everywhere.
-        sum_hash=$(cat "${sums[@]}" | git hash-object --stdin)
+        sum_hash=$(cat "${all_sums[@]}" | git hash-object --stdin)
         # ImageOS (ubuntu24, macos15, win25) because a new runner image can ship a different C
         # toolchain, and cgo objects built against the old one must not be reused.
         base="go-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-unknown}-$(go env GOVERSION)"
         {
           echo "gomodcache=$(go env GOMODCACHE)"
           echo "gocache=$(go env GOCACHE)"
-          echo "mod-key=${base}-mod-${sum_hash}"
-          echo "mod-prefix=${base}-mod-"
+          echo "mod-key=${base}-mod-all-${sum_hash}"
+          echo "mod-prefix=${base}-mod-all-"
           echo "build-key=${base}-build-${JOB}-${GITHUB_SHA}"
           echo "build-prefix=${base}-build-${JOB}-"
         } >> "$GITHUB_OUTPUT"
 
     - if: github.ref == 'refs/heads/main'
+      id: mod-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.keys.outputs.gomodcache }}
@@ -99,18 +138,37 @@ runs:
 
     # A borrowed build cache (cache-job) is only ever restored, on any ref: a manual dispatch on main
     # would otherwise save this job's build under the other job's key and could take its entry.
-    - if: github.ref == 'refs/heads/main' && inputs.cache-job == ''
+    - if: inputs.build-cache == 'true' && github.ref == 'refs/heads/main' && inputs.cache-job == '' && inputs.save-build-cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.keys.outputs.gocache }}
         key: ${{ steps.keys.outputs.build-key }}
         restore-keys: ${{ steps.keys.outputs.build-prefix }}
-    - if: github.ref != 'refs/heads/main' || inputs.cache-job != ''
+    - if: inputs.build-cache == 'true' && (github.ref != 'refs/heads/main' || inputs.cache-job != '' || inputs.save-build-cache != 'true')
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.keys.outputs.gocache }}
         key: ${{ steps.keys.outputs.build-key }}
         restore-keys: ${{ steps.keys.outputs.build-prefix }}
+
+    # Prevent GOCACHE from growing past ~2 GB across merges on main: Go trims cache entries by
+    # age (5 days), and actions/cache restores stale entries with fresh mtimes, so GOCACHE grew
+    # monotonically until 3 jobs alone consumed 5.9 GB of the 10 GB repo limit. On main pushes,
+    # prune entries if the restored build cache exceeds 900 MB so each job rebuilds only a clean
+    # working set for this commit.
+    - if: inputs.build-cache == 'true' && github.ref == 'refs/heads/main' && inputs.cache-job == '' && inputs.save-build-cache == 'true'
+      name: Cap restored Go build cache size
+      shell: bash
+      env:
+        GOCACHE_DIR: ${{ steps.keys.outputs.gocache }}
+      run: |
+        if [ -d "$GOCACHE_DIR" ]; then
+          kb=$(du -sk "$GOCACHE_DIR" 2>/dev/null | awk '{print $1}' || echo 0)
+          if [ "${kb:-0}" -gt 921600 ]; then
+            echo "GOCACHE is $((kb / 1024)) MB (>900 MB); cleaning before main build so saved cache stays bounded"
+            go clean -cache
+          fi
+        fi
 
     # A cache hit makes this a no-op. On a miss it is where the download
     # happens, and it retries: `go test` and `go build` fetch modules inline
@@ -120,11 +178,28 @@ runs:
       shell: bash
       env:
         MODULES: ${{ inputs.modules }}
+        SAVE_ALL_MODS: ${{ github.ref == 'refs/heads/main' && steps.mod-cache.outputs.cache-hit != 'true' && 'true' || 'false' }}
       run: |
         set -uo pipefail
+        dirs=()
         while read -r dir; do
           dir="${dir%/}"
-          [ -n "$dir" ] || continue
+          [ -n "$dir" ] && dirs+=("$dir")
+        done <<< "$MODULES"
+        # When main is about to save the shared OS-wide GOMODCACHE on a miss (a go.sum changed),
+        # prefetch every repository module so whichever job finishes first saves a complete cache
+        # for every other job on the same OS.
+        if [ "$SAVE_ALL_MODS" = "true" ]; then
+          for d in pkg/asymptoteobserve cli/beacon cli/beacon-hooks collector-builder/exporter/beaconjsonexporter netproxy beacon-sandbox gateway; do
+            [ -f "$d/go.mod" ] || continue
+            seen=0
+            for existing in "${dirs[@]}"; do
+              [ "$existing" = "$d" ] && { seen=1; break; }
+            done
+            [ "$seen" -eq 0 ] && dirs+=("$d")
+          done
+        fi
+        for dir in "${dirs[@]}"; do
           attempt=1
           until (cd "$dir" && go mod download); do
             if [ "$attempt" -ge 4 ]; then
@@ -136,4 +211,39 @@ runs:
             sleep "$delay"
             attempt=$((attempt + 1))
           done
-        done <<< "$MODULES"
+        done
+
+    # The collector's module tree (the builder itself and the contrib components builder.yaml
+    # lists) is in no repository go.sum, so the shared module cache does not reliably hold it, and
+    # the builder's own `go mod tidy` gives up on the first network error. Both are fetched here
+    # with the same retries as above, so the job's builder run finds every module in GOMODCACHE.
+    # --skip-compilation stops after generate, tidy and download, the parts that use the network,
+    # so a compile error is never retried.
+    - if: inputs.collector-builder != ''
+      name: Install the collector builder and download its modules
+      shell: bash
+      env:
+        BUILDER_VERSION: ${{ inputs.collector-builder }}
+      run: |
+        set -euo pipefail
+        retry() {
+          attempt=1
+          until "$@"; do
+            if [ "$attempt" -ge 4 ]; then
+              echo "::error::$* failed after $attempt attempts"
+              exit 1
+            fi
+            delay=$((attempt * attempt * 2))
+            echo "$* failed; retrying in ${delay}s" >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
+        }
+        retry go install "go.opentelemetry.io/collector/cmd/builder@${BUILDER_VERSION}"
+        gopath=$(go env GOPATH)
+        # Git Bash on Windows runs a POSIX path more reliably than GOPATH's C:\ form.
+        if command -v cygpath >/dev/null; then gopath=$(cygpath -u "$gopath"); fi
+        cd collector-builder
+        # builder mkdirs its output path without -p, so the parent has to exist.
+        mkdir -p dist
+        retry "$gopath/bin/builder" --config builder.yaml --skip-compilation

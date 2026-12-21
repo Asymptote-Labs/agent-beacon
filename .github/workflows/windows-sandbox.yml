@@ -65,6 +65,7 @@ jobs:
             beacon-sandbox
             cli/beacon
             cli/beacon-hooks
+          collector-builder: v0.165.0
 
       # Runs the generated-PowerShell parse test, which is skipped on a maintainer's machine
       # without pwsh. The generated scripts are assembled in Go, so a syntax error in one is
@@ -95,7 +96,6 @@ jobs:
       - name: Build the collector for Windows
         id: collector
         run: |
-          go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
           Set-Location collector-builder
           # builder mkdirs its output path without -p, so the parent has to exist. A fresh
           # checkout has no dist/ at all, which is why this only ever failed in CI.

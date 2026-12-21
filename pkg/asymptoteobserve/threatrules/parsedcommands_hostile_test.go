@@ -181,6 +181,9 @@ func TestCommandsInTheirOwnPipelinesCostInProportion(t *testing.T) {
 // substitutions inside one another took a rule past the cost limit, which fails the whole
 // scan, and a printf that reuses its format held one event for more than three minutes.
 func TestNoCommandLineFailsAScan(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping hostile command-line full-corpus scan in -short mode")
+	}
 	var compiled []*CompiledRule
 	for _, r := range corpusRules(t) {
 		c, err := Compile(r)

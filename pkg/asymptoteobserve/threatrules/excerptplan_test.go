@@ -211,6 +211,9 @@ func plainFiller(n int, seed uint64) string {
 // is on the whole text, for every corpus fixture's text placed past a writer's cut, whenever the
 // search was complete; and a fixture that matches is always found.
 func TestExcerptsPreserveTheCorpusVerdicts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping full corpus excerpt sweep in -short mode")
+	}
 	plan, _ := corpusPlan()
 	finder, err := textscan.NewFinder(plan)
 	if err != nil {
