@@ -712,12 +712,18 @@ async function* finishAsyncIterable(iterable: AsyncIterable<unknown>, span: Span
 }
 
 function endSpanWithError(span: Span, error: unknown): void {
-  if (error instanceof Error) {
-    span.recordException(error);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
-  } else {
-    span.setStatus({ code: SpanStatusCode.ERROR, message: String(error) });
+  let message: string | undefined;
+  try {
+    if (error instanceof Error) {
+      message = error.message;
+      span.recordException(error);
+    } else {
+      message = String(error);
+    }
+  } catch {
+    // Reading exception details or coercing a thrown value can itself throw.
   }
+  span.setStatus({ code: SpanStatusCode.ERROR, message });
   span.end();
 }
 
