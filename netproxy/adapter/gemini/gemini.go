@@ -40,6 +40,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/stream"
+	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/policy"
 	"github.com/asymptote-labs/agent-beacon/netproxy/proxy"
 	"github.com/asymptote-labs/agent-beacon/netproxy/wire"
@@ -136,9 +137,14 @@ func (a *Adapter) Open(x *proxy.Exchange) proxy.Flow {
 	return nil
 }
 
-// channelKey keeps one account's channels apart from another's: an uplink is paired only with a
-// downlink of the same account.
+// channelKey keeps one account's and application's channels apart from another's: an uplink is
+// paired only with a downlink of the same authenticated owner and app context. Unidentified peers
+// return "" so they are never merged into one shared channel.
 func channelKey(x *proxy.Exchange) string {
+	owner := attribution.Scope(x.Peer, Source(x.Host, x.Peer).Harness)
+	if owner == "" {
+		return ""
+	}
 	q := x.Request.URL.Query()
 	id := q.Get("gsessionid")
 	if id == "" {
@@ -147,7 +153,7 @@ func channelKey(x *proxy.Exchange) string {
 	if id == "" {
 		return ""
 	}
-	return x.Peer.UID + "\x00" + id
+	return owner + "\x00" + id
 }
 
 // nopFlow ignores what a flow does not need.

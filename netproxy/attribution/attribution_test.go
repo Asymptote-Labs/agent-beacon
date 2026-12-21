@@ -139,3 +139,38 @@ func sameProgram(got, want string) bool {
 	b, err := os.Stat(want)
 	return err == nil && os.SameFile(a, b)
 }
+
+func TestScopePartitionsByOwnerAndAppAndNeverMergesUnidentified(t *testing.T) {
+	const (
+		claudeMain   = "/Applications/Claude.app/Contents/MacOS/Claude"
+		claudeHelper = "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"
+		chrome       = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+		webkit       = "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.Networking"
+	)
+	if got := Scope(proxy.Peer{Executable: claudeMain}, "claude_desktop"); got != "" {
+		t.Fatalf("unidentified peer got scope %q, want empty", got)
+	}
+	if got := Scope(proxy.Peer{}, "claude_web"); got != "" {
+		t.Fatalf("empty peer got scope %q, want empty", got)
+	}
+	sMain := Scope(proxy.Peer{UID: "501", Executable: claudeMain}, "claude_desktop")
+	sHelper := Scope(proxy.Peer{UID: "501", Executable: claudeHelper}, "claude_desktop")
+	if sMain == "" || sMain != sHelper {
+		t.Fatalf("main and helper of same app/account should share scope: %q vs %q", sMain, sHelper)
+	}
+	sOtherUID := Scope(proxy.Peer{UID: "502", Executable: claudeMain}, "claude_desktop")
+	if sMain == sOtherUID {
+		t.Fatalf("different OS accounts must not share scope: %q", sMain)
+	}
+	sChrome := Scope(proxy.Peer{UID: "501", Executable: chrome}, "claude_web")
+	sWebKit := Scope(proxy.Peer{UID: "501", Executable: webkit}, "claude_web")
+	if sMain == sChrome || sChrome == sWebKit {
+		t.Fatalf("different apps for same account must not share scope: desktop=%q chrome=%q webkit=%q", sMain, sChrome, sWebKit)
+	}
+	// Linux has UID without executable: still distinct per account and harness.
+	sLinux1 := Scope(proxy.Peer{UID: "1000"}, "claude_web")
+	sLinux2 := Scope(proxy.Peer{UID: "1001"}, "claude_web")
+	if sLinux1 == "" || sLinux1 == sLinux2 {
+		t.Fatalf("linux peers: %q vs %q", sLinux1, sLinux2)
+	}
+}

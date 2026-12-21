@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter"
+	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/internal/claudefake"
 	"github.com/asymptote-labs/agent-beacon/netproxy/internal/wiretest"
 	"github.com/asymptote-labs/agent-beacon/netproxy/policy"
@@ -304,10 +305,11 @@ func TestRememberedModelsAreBounded(t *testing.T) {
 	if len(a.models) != maxModels || len(a.modelIDs) != maxModels {
 		t.Fatalf("remembered %d models (%d ids), want %d", len(a.models), len(a.modelIDs), maxModels)
 	}
-	if a.models["other-"+itoa(0)] != "" {
+	desktopOwner := attribution.Scope(proxy.Peer{UID: "501", PID: 4242, Executable: desktop}, "claude_desktop")
+	if a.models[turnKey{desktopOwner, "other-" + itoa(0)}] != "" {
 		t.Fatal("kept the oldest conversation past the bound")
 	}
-	if a.models["conv-1"] != "claude-sonnet-5-5" {
+	if a.models[turnKey{desktopOwner, "conv-1"}] != "claude-sonnet-5-5" {
 		t.Fatal("dropped the model of a conversation whose prompt still waits")
 	}
 	stream(a, claudefake.Stream(claudefake.Timeline(waiting), false), 4096, streamHeader())
@@ -324,10 +326,136 @@ func FuzzTimeline(f *testing.F) {
 	for _, m := range claudefake.Timeline(weatherTurn) {
 		f.Add(m)
 	}
+	desktopOwner := attribution.Scope(proxy.Peer{UID: "501", PID: 4242, Executable: desktop}, "claude_desktop")
 	f.Fuzz(func(t *testing.T, msg []byte) {
 		a := newAdapter(&sink{}, nil)
 		send(t, a, claudefake.SendAction(weatherTurn), desktop)
-		a.timeline(msg, false)
+		a.timeline(desktopOwner, msg, false)
+	})
+}
+
+func exchangePeer(path string, h http.Header, peer proxy.Peer) *proxy.Exchange {
+	u, _ := url.Parse("https://claude.ai" + path)
+	return &proxy.Exchange{
+		Host:    "claude.ai",
+		Peer:    peer,
+		Request: (&http.Request{Method: http.MethodPost, URL: u, Header: h}).WithContext(context.Background()),
+	}
+}
+
+func sendPeer(t *testing.T, a *Adapter, body []byte, peer proxy.Peer) *http.Response {
+	t.Helper()
+	f := a.Open(exchangePeer(PerformActionPath, protoHeader(), peer))
+	return f.(proxy.Gate).Check(body)
+}
+
+func streamPeer(a *Adapter, body []byte, peer proxy.Peer) {
+	f := a.Open(exchangePeer(StreamTimelinePath, http.Header{"Content-Type": {"application/connect+proto"}}, peer))
+	f.Response(&http.Response{StatusCode: http.StatusOK, Header: streamHeader()})
+	f.ResponseBody(body)
+	f.Close(nil)
+}
+
+type denyPeer struct{ uid string }
+
+func (d denyPeer) Decide(_ context.Context, req policy.Request) policy.Decision {
+	if req.Source.Peer.UID == d.uid {
+		return policy.Decision{Deny: true, Reason: "blocked for " + d.uid}
+	}
+	return policy.Decision{}
+}
+
+// Regression test for NP-01: turns, continuations, groups/blocks/deltas, models, and denials are
+// strictly partitioned by OS account and application context, and unidentified peers are never merged.
+func TestTurnsAreScopedByAccountAndApp(t *testing.T) {
+	p501 := proxy.Peer{UID: "501", PID: 1001, Executable: desktop}
+	p502 := proxy.Peer{UID: "502", PID: 1002, Executable: desktop}
+	p501Web := proxy.Peer{UID: "501", PID: 1003, Executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+
+	t.Run("cross-account colliding IDs keep separate attribution", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p502)
+		streamPeer(a, claudefake.Stream(claudefake.Timeline(weatherTurn), false), p501)
+
+		if len(s.replies) != 1 {
+			t.Fatalf("got %d replies, want 1", len(s.replies))
+		}
+		// Sources: prompt(501), prompt(502), reply(501).
+		if got := s.sources[2].Peer; got.UID != "501" || got.PID != 1001 {
+			t.Fatalf("reply attributed to %+v, want UID 501 PID 1001", got)
+		}
+		streamPeer(a, claudefake.Stream(claudefake.Timeline(weatherTurn), false), p502)
+		if len(s.replies) != 2 {
+			t.Fatalf("got %d replies after 502 stream, want 2", len(s.replies))
+		}
+		if got := s.sources[3].Peer; got.UID != "502" || got.PID != 1002 {
+			t.Fatalf("502 reply attributed to %+v, want UID 502 PID 1002", got)
+		}
+	})
+
+	t.Run("same-account different app contexts do not collide", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501Web)
+		streamPeer(a, claudefake.Stream(claudefake.Timeline(weatherTurn), false), p501)
+		if len(s.replies) != 1 || s.sources[2].Harness != "claude_desktop" || s.sources[2].Peer.PID != 1001 {
+			t.Fatalf("desktop reply misattributed: %+v", s.sources)
+		}
+	})
+
+	t.Run("cross-account continuation and group/block takeover are rejected", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), p501)
+		// Account 502 tries to continue account 501's prompt/reply and inject a block into it.
+		cont := wiretest.Msg{}.Msg(1, wiretest.Msg{}.Msg(1, wiretest.Msg{}.
+			Msg(3, wiretest.Msg{}.Text(1, "reply-hijack").Text(2, "conv-1").Varint(3, 2).Text(11, "prompt-1").Varint(7, 1)).
+			Msg(4, wiretest.Msg{}.Text(1, "dgrp_hijack").Text(2, "reply-hijack")).
+			Msg(5, wiretest.Msg{}.Text(1, "cblk_hijack").Text(2, "dgrp_hijack").Text(9, "stolen").Msg(10, wiretest.Msg{}.Varint(1, 2)))))
+		streamPeer(a, claudefake.Stream([][]byte{cont}, false), p502)
+		streamPeer(a, claudefake.Stream(claudefake.Timeline(weatherTurn), false), p502)
+		if len(s.replies) != 0 {
+			t.Fatalf("account 502 claimed account 501's turn: %+v", s.replies)
+		}
+		// Account 501's legitimate timeline still completes cleanly.
+		streamPeer(a, claudefake.Stream(claudefake.Timeline(weatherTurn), false), p501)
+		if len(s.replies) != 1 || s.sources[1].Peer.UID != "501" {
+			t.Fatalf("account 501 lost its turn: replies=%+v sources=%+v", s.replies, s.sources)
+		}
+	})
+
+	t.Run("cross-account model metadata and denial do not interfere", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, denyPeer{uid: "502"})
+		turn := weatherTurn
+		turn.Model = ""
+		sendPeer(t, a, claudefake.SettingsAction("conv-1", "claude-501-model"), p501)
+		sendPeer(t, a, claudefake.SettingsAction("conv-1", "claude-502-model"), p502)
+		if ans := sendPeer(t, a, claudefake.SendAction(turn), p501); ans != nil {
+			t.Fatalf("501 denied unexpectedly: %v", ans)
+		}
+		if ans := sendPeer(t, a, claudefake.SendAction(turn), p502); ans == nil || ans.StatusCode != http.StatusForbidden {
+			t.Fatalf("502 should have been denied: %v", ans)
+		}
+		streamPeer(a, claudefake.Stream(claudefake.Timeline(turn), false), p501)
+		if len(s.replies) != 1 || s.replies[0].Model != "claude-501-model" {
+			t.Fatalf("501 reply lost or got wrong model: %+v", s.replies)
+		}
+	})
+
+	t.Run("unidentified peers are never merged", func(t *testing.T) {
+		s := &sink{}
+		a := newAdapter(s, nil)
+		anon1 := proxy.Peer{PID: 2001, Executable: desktop}
+		anon2 := proxy.Peer{PID: 2002, Executable: desktop}
+		sendPeer(t, a, claudefake.SendAction(weatherTurn), anon1)
+		streamPeer(a, claudefake.Stream(claudefake.Timeline(weatherTurn), false), anon2)
+		if len(s.prompts) != 1 || len(s.replies) != 0 {
+			t.Fatalf("unidentified peers merged across requests: prompts=%d replies=%d", len(s.prompts), len(s.replies))
+		}
 	})
 }
 

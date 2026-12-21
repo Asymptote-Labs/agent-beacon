@@ -62,6 +62,19 @@ func App(peer proxy.Peer) string {
 	return bundleApp(peer.Executable)
 }
 
+// Scope names the authenticated local owner and application context of a connection, for
+// partitioning cross-request adapter state. It returns "" when the peer's OS account is unknown,
+// so unidentified peers are never merged into one shared identity.
+func Scope(peer proxy.Peer, harness string) string {
+	if peer.UID == "" {
+		return ""
+	}
+	if app := App(peer); app != "" {
+		return "app\x00" + peer.UID + "\x00" + harness + "\x00" + app
+	}
+	return "exe\x00" + peer.UID + "\x00" + harness + "\x00" + peer.Executable + "\x00" + peer.Package
+}
+
 // bundleApp is the macOS rule: the outermost application bundle in a program's path.
 func bundleApp(program string) string {
 	for _, part := range strings.Split(program, "/") {

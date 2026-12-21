@@ -117,6 +117,13 @@ type Config struct {
 	Now func() time.Time
 }
 
+// turnKey scopes a vendor-supplied identifier (message, prompt, content group, content block, or
+// conversation) to the authenticated local owner and application context that originated it.
+type turnKey struct {
+	owner string
+	id    string
+}
+
 // Adapter reads Claude turns from the exchanges it is given through Open.
 type Adapter struct {
 	sink   adapter.Sink
@@ -125,16 +132,17 @@ type Adapter struct {
 	now    func() time.Time
 
 	mu       sync.Mutex
-	turns    map[string]*turn  // by reply message id
-	byPrompt map[string]*turn  // by prompt message id
-	groups   map[string]*turn  // by content group id
-	blocks   map[string]*turn  // by content block id
-	models   map[string]string // by conversation id
-	modelIDs []string          // models' keys, oldest first
-	order    []*turn           // oldest first
+	turns    map[turnKey]*turn  // by owner + reply message id
+	byPrompt map[turnKey]*turn  // by owner + prompt message id
+	groups   map[turnKey]*turn  // by owner + content group id
+	blocks   map[turnKey]*turn  // by owner + content block id
+	models   map[turnKey]string // by owner + conversation id
+	modelIDs []turnKey          // models' keys, oldest first
+	order    []*turn            // oldest first
 }
 
 type turn struct {
+	owner   string
 	src     adapter.Source
 	prompt  adapter.Prompt
 	replyID string
@@ -159,11 +167,11 @@ func New(cfg Config) *Adapter {
 		policy:   cfg.Policy,
 		log:      cfg.Logger,
 		now:      cfg.Now,
-		turns:    map[string]*turn{},
-		byPrompt: map[string]*turn{},
-		groups:   map[string]*turn{},
-		blocks:   map[string]*turn{},
-		models:   map[string]string{},
+		turns:    map[turnKey]*turn{},
+		byPrompt: map[turnKey]*turn{},
+		groups:   map[turnKey]*turn{},
+		blocks:   map[turnKey]*turn{},
+		models:   map[turnKey]string{},
 	}
 	if a.policy == nil {
 		a.policy = policy.AllowAll{}
@@ -198,6 +206,10 @@ func source(x *proxy.Exchange) adapter.Source {
 	src := Source(x.Host, x.Peer)
 	src.ClientVersion = x.Request.Header.Get("Anthropic-Client-Version")
 	return src
+}
+
+func ownerOf(x *proxy.Exchange, src adapter.Source) string {
+	return attribution.Scope(x.Peer, src.Harness)
 }
 
 // Source names the app behind a connection to claude.ai: the Claude desktop app when the program
@@ -274,16 +286,18 @@ type errEncoding string
 
 func (e errEncoding) Error() string { return "claude: content encoding " + string(e) }
 
-// action reads a PerformAction request and, for a message being sent, starts its turn and asks the
-// policy about it.
+// action reads a PerformAction request and, for a message being sent, asks the policy about it
+// and starts its turn if allowed.
 func (a *Adapter) action(x *proxy.Exchange, msg wire.Message) *http.Response {
 	conv := msg.Get(actionContext).Text(contextConversation)
 	if conv == "" {
 		return nil
 	}
-	if model := msg.Path(actionSettings, 1, 7).Text(2); model != "" {
+	src := source(x)
+	owner := ownerOf(x, src)
+	if model := msg.Path(actionSettings, 1, 7).Text(2); model != "" && owner != "" {
 		a.mu.Lock()
-		a.setModel(conv, model)
+		a.setModel(owner, conv, model)
 		a.mu.Unlock()
 	}
 	send := msg.Get(actionSend)
@@ -298,25 +312,25 @@ func (a *Adapter) action(x *proxy.Exchange, msg wire.Message) *http.Response {
 		Model:        send.Get(sendModel).Text(2),
 		Time:         a.now(),
 	}
-	src := source(x)
-	a.mu.Lock()
-	if p.Model == "" {
-		p.Model = a.models[conv]
+	if p.Model == "" && owner != "" {
+		a.mu.Lock()
+		p.Model = a.models[turnKey{owner, conv}]
+		a.mu.Unlock()
 	}
-	a.track(src, p, send.Text(sendReplyID))
-	a.mu.Unlock()
 	a.sink.Prompt(src, p)
 
 	d := a.policy.Decide(x.Request.Context(), policy.Request{Source: src, Prompt: p})
-	if !d.Deny {
-		return nil
+	if d.Deny {
+		// Decide runs before the request is forwarded upstream, so never tracking a denied prompt
+		// keeps it from overwriting or cancelling any in-flight turn that reuses the same IDs.
+		return denied(d.Reason)
 	}
-	a.mu.Lock()
-	if t := a.byPrompt[p.ID]; t != nil {
-		t.done = true // its reply will never come
+	if owner != "" {
+		a.mu.Lock()
+		a.track(owner, src, p, send.Text(sendReplyID))
+		a.mu.Unlock()
 	}
-	a.mu.Unlock()
-	return denied(d.Reason)
+	return nil
 }
 
 // denied is a Connect error answer, which the app shows as a failed send.
@@ -330,14 +344,15 @@ func denied(reason string) *http.Response {
 	}
 }
 
-// track starts a turn for a prompt whose reply will be replyID. Called with a.mu held.
-func (a *Adapter) track(src adapter.Source, p adapter.Prompt, replyID string) *turn {
-	t := &turn{src: src, prompt: p, replyID: replyID, started: a.now(), byID: map[string]*block{}}
+// track starts a turn for a prompt whose reply will be replyID, scoped to owner. Called with a.mu held.
+func (a *Adapter) track(owner string, src adapter.Source, p adapter.Prompt, replyID string) *turn {
+	p.Text = "" // already reported to the sink; no need to retain prompt text in pending state
+	t := &turn{owner: owner, src: src, prompt: p, replyID: replyID, started: a.now(), byID: map[string]*block{}}
 	if replyID != "" {
-		a.turns[replyID] = t
+		a.turns[turnKey{owner, replyID}] = t
 	}
 	if p.ID != "" {
-		a.byPrompt[p.ID] = t
+		a.byPrompt[turnKey{owner, p.ID}] = t
 	}
 	a.order = append(a.order, t)
 	for len(a.order) > maxTurns || (len(a.order) > 0 && a.now().Sub(a.order[0].started) > turnTTL) {
@@ -347,14 +362,15 @@ func (a *Adapter) track(src adapter.Source, p adapter.Prompt, replyID string) *t
 	return t
 }
 
-// setModel remembers a conversation's model, for at most maxModels conversations: past that the one
-// first remembered goes, unless a prompt in it still waits for its reply, which reads the model.
-// Called with a.mu held.
-func (a *Adapter) setModel(conv, model string) {
-	if _, ok := a.models[conv]; !ok {
-		a.modelIDs = append(a.modelIDs, conv)
+// setModel remembers a conversation's model for owner, for at most maxModels conversations: past
+// that the one first remembered goes, unless a prompt in it still waits for its reply, which reads
+// the model. Called with a.mu held.
+func (a *Adapter) setModel(owner, conv, model string) {
+	key := turnKey{owner, conv}
+	if _, ok := a.models[key]; !ok {
+		a.modelIDs = append(a.modelIDs, key)
 	}
-	a.models[conv] = model
+	a.models[key] = model
 	for i := 0; len(a.models) > maxModels && i < len(a.modelIDs); {
 		id := a.modelIDs[i]
 		if a.waiting(id) {
@@ -366,10 +382,11 @@ func (a *Adapter) setModel(conv, model string) {
 	}
 }
 
-// waiting reports whether a prompt in conv still waits for its reply. Called with a.mu held.
-func (a *Adapter) waiting(conv string) bool {
+// waiting reports whether a prompt in key's owner and conversation still waits for its reply.
+// Called with a.mu held.
+func (a *Adapter) waiting(key turnKey) bool {
 	for _, t := range a.order {
-		if !t.done && t.prompt.Conversation == conv {
+		if !t.done && t.owner == key.owner && t.prompt.Conversation == key.id {
 			return true
 		}
 	}
@@ -378,20 +395,20 @@ func (a *Adapter) waiting(conv string) bool {
 
 // forget drops what a turn left in the indexes. Called with a.mu held.
 func (a *Adapter) forget(t *turn) {
-	if a.turns[t.replyID] == t {
-		delete(a.turns, t.replyID)
+	if a.turns[turnKey{t.owner, t.replyID}] == t {
+		delete(a.turns, turnKey{t.owner, t.replyID})
 	}
-	if a.byPrompt[t.prompt.ID] == t {
-		delete(a.byPrompt, t.prompt.ID)
+	if a.byPrompt[turnKey{t.owner, t.prompt.ID}] == t {
+		delete(a.byPrompt, turnKey{t.owner, t.prompt.ID})
 	}
 	for _, g := range t.groups {
-		if a.groups[g] == t {
-			delete(a.groups, g)
+		if a.groups[turnKey{t.owner, g}] == t {
+			delete(a.groups, turnKey{t.owner, g})
 		}
 	}
 	for id := range t.byID {
-		if a.blocks[id] == t {
-			delete(a.blocks, id)
+		if a.blocks[turnKey{t.owner, id}] == t {
+			delete(a.blocks, turnKey{t.owner, id})
 		}
 	}
 }
@@ -420,16 +437,19 @@ func (f *timelineFlow) ResponseBody(p []byte) {
 	if f.stream == nil {
 		return
 	}
-	if err := f.stream.Feed(p, f.a.timeline); err != nil {
+	owner := ownerOf(f.x, source(f.x))
+	if err := f.stream.Feed(p, func(msg []byte, end bool) {
+		f.a.timeline(owner, msg, end)
+	}); err != nil {
 		f.a.log.Debug("claude: StreamTimeline no longer read", "exchange", f.x.ID, "err", err)
 		f.a.sink.Unrecorded(source(f.x), why(err))
 		f.stream = nil
 	}
 }
 
-// timeline applies one StreamTimeline message and reports the replies it finishes.
-func (a *Adapter) timeline(msg []byte, end bool) {
-	if end {
+// timeline applies one StreamTimeline message for owner and reports the replies it finishes.
+func (a *Adapter) timeline(owner string, msg []byte, end bool) {
+	if end || owner == "" {
 		return
 	}
 	ev := wire.Message(msg).Get(streamEvent)
@@ -441,7 +461,7 @@ func (a *Adapter) timeline(msg []byte, end bool) {
 	if snap := ev.Get(eventSnapshot); snap != nil {
 		if c := snap.Get(snapConversation); c != nil {
 			if id, model := c.Text(convID), c.Get(convModel).Text(2); id != "" && model != "" {
-				a.setModel(id, model)
+				a.setModel(owner, id, model)
 			}
 		}
 		// A message first, so a reply first seen here can own the groups that come with it, and
@@ -449,13 +469,13 @@ func (a *Adapter) timeline(msg []byte, end bool) {
 		msgs := snap.All(snapMessage)
 		turns := make([]*turn, len(msgs))
 		for i, m := range msgs {
-			turns[i] = a.message(m)
+			turns[i] = a.message(owner, m)
 		}
 		for _, g := range snap.All(snapGroup) {
-			a.group(g)
+			a.group(owner, g)
 		}
 		for _, b := range snap.All(snapBlock) {
-			a.block(b)
+			a.block(owner, b)
 		}
 		for i, m := range msgs {
 			if t := turns[i]; t != nil && !t.done && m.Uint(msgComplete) == 1 {
@@ -465,7 +485,7 @@ func (a *Adapter) timeline(msg []byte, end bool) {
 		}
 	}
 	if d := ev.Get(eventDelta); d != nil {
-		a.delta(d)
+		a.delta(owner, d)
 	}
 	var replies []struct {
 		src adapter.Source
@@ -483,43 +503,44 @@ func (a *Adapter) timeline(msg []byte, end bool) {
 	}
 }
 
-// message returns the turn an assistant message is the reply of, or nil for any other message.
-// Called with a.mu held.
-func (a *Adapter) message(m wire.Message) *turn {
+// message returns the turn an assistant message is the reply of within owner, or nil for any
+// other message. Called with a.mu held.
+func (a *Adapter) message(owner string, m wire.Message) *turn {
 	if m.Uint(msgSender) != senderAssistant {
 		return nil
 	}
 	id := m.Text(msgID)
-	t := a.turns[id]
+	t := a.turns[turnKey{owner, id}]
 	if t == nil {
-		// A reply the prompt did not name: one that continues a reply being tracked, or one the
-		// app did not give an id ahead.
-		parent := a.turns[m.Text(msgParent)]
+		// A reply the prompt did not name: one that continues a reply being tracked for the same
+		// owner, or one the app did not give an id ahead.
+		parentID := m.Text(msgParent)
+		parent := a.turns[turnKey{owner, parentID}]
 		if parent == nil {
-			parent = a.byPrompt[m.Text(msgParent)]
+			parent = a.byPrompt[turnKey{owner, parentID}]
 		}
 		if parent == nil || id == "" {
 			return nil
 		}
-		t = a.track(parent.src, parent.prompt, id)
+		t = a.track(owner, parent.src, parent.prompt, id)
 	}
 	return t
 }
 
-// group records which turn a content group belongs to. Called with a.mu held.
-func (a *Adapter) group(g wire.Message) {
-	t := a.turns[g.Text(groupMessage)]
+// group records which turn a content group belongs to within owner. Called with a.mu held.
+func (a *Adapter) group(owner string, g wire.Message) {
+	t := a.turns[turnKey{owner, g.Text(groupMessage)}]
 	id := g.Text(groupID)
-	if t == nil || t.done || id == "" || a.groups[id] == t {
+	if t == nil || t.done || id == "" || a.groups[turnKey{owner, id}] == t {
 		return
 	}
-	a.groups[id] = t
+	a.groups[turnKey{owner, id}] = t
 	t.groups = append(t.groups, id)
 }
 
-// block applies a content block of a tracked turn. Called with a.mu held.
-func (a *Adapter) block(b wire.Message) {
-	t := a.groups[b.Text(blockGroup)]
+// block applies a content block of a tracked turn within owner. Called with a.mu held.
+func (a *Adapter) block(owner string, b wire.Message) {
+	t := a.groups[turnKey{owner, b.Text(blockGroup)}]
 	id := b.Text(blockID)
 	if t == nil || t.done || id == "" {
 		return
@@ -529,7 +550,7 @@ func (a *Adapter) block(b wire.Message) {
 		blk = &block{}
 		t.byID[id] = blk
 		t.blocks = append(t.blocks, blk)
-		a.blocks[id] = t
+		a.blocks[turnKey{owner, id}] = t
 	}
 	if kind := b.Get(blockKind).Uint(1); kind != 0 {
 		blk.kind = kind
@@ -554,10 +575,10 @@ func (a *Adapter) block(b wire.Message) {
 	}
 }
 
-// delta appends streamed text to a block. Called with a.mu held.
-func (a *Adapter) delta(d wire.Message) {
+// delta appends streamed text to a block within owner. Called with a.mu held.
+func (a *Adapter) delta(owner string, d wire.Message) {
 	id := d.Text(deltaBlock)
-	t := a.blocks[id]
+	t := a.blocks[turnKey{owner, id}]
 	if t == nil || t.done {
 		return
 	}
@@ -578,7 +599,7 @@ func (a *Adapter) reply(t *turn) adapter.Reply {
 		Time:         a.now(),
 	}
 	if r.Model == "" {
-		r.Model = a.models[r.Conversation]
+		r.Model = a.models[turnKey{t.owner, r.Conversation}]
 	}
 	var text []string
 	for _, b := range t.blocks {

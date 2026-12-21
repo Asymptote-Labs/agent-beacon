@@ -354,6 +354,13 @@ func TestOnlyTheChatCallsAreRead(t *testing.T) {
 	if a.Open(exchange(1, http.MethodPost, Host, "/u/1"+GeneratePath, "501")) == nil {
 		t.Error("a second account's StreamGenerate is not read")
 	}
+	// Unidentified peers (empty UID) must not be merged onto a shared WebChannel.
+	if a.Open(exchange(1, http.MethodPost, ChannelHost, ChannelPath+session, "")) != nil {
+		t.Error("unidentified peer uplink opened a shared WebChannel")
+	}
+	if a.Open(exchange(1, http.MethodGet, ChannelHost, ChannelPath+session, "")) != nil {
+		t.Error("unidentified peer downlink opened a shared WebChannel")
+	}
 }
 
 // generate runs one StreamGenerate exchange.
