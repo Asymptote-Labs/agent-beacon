@@ -9,7 +9,8 @@
 //
 // With content: metadata, every forwarded log record and span is sent with its text replaced by
 // asymptoteobserve.OTLPRedacted, except text known to be a label (asymptoteobserve.OTLPLabel): the
-// names, ids and categories that say what ran. It names what may be sent rather than what may not,
+// names, ids and categories that say what ran. The names a record carries outside its attributes
+// (span, span event, scope) are sent when they are written as names (redactName). It names what may be sent rather than what may not,
 // so a record or an attribute no Beacon release has seen, from a new version of a runtime or from
 // an app whose service.name resolves to one, is redacted and never sent whole. Attribute names,
 // numbers and booleans are sent, so counts, durations and cost need no list, and what was left out
@@ -121,29 +122,52 @@ func redactAttributes(attrs pcommon.Map) {
 	}
 }
 
-// redactLog leaves record without content. A body that only names the event, as Claude Code's
-// does ("claude_code.user_prompt" for event.name "user_prompt"), is kept.
+// redactName is what is sent for a name a record carries outside its attributes: the name itself
+// when it is written as one, a single short word ("claude_code.tool", "tool.output"), and
+// otherwise OTLPRedacted. A tracing library can put a message there: Rust's OpenTelemetry bridge
+// names a span event by its message, and an app can name a span or an event anything.
+func redactName(name string) string {
+	if asymptoteobserve.OTLPLabel("event.name", name) && !strings.ContainsAny(name, " \t") {
+		return name
+	}
+	return asymptoteobserve.OTLPRedacted
+}
+
+func redactScope(scope pcommon.InstrumentationScope) {
+	scope.SetName(redactName(scope.Name()))
+	scope.SetVersion(redactName(scope.Version()))
+	redactAttributes(scope.Attributes())
+}
+
+// redactLog leaves record without content in any text it has: attributes, event name, severity and
+// body. A body that only names the event, as Claude Code's does ("claude_code.user_prompt" for
+// event.name "user_prompt"), is kept.
 func redactLog(record plog.LogRecord) {
 	redactAttributes(record.Attributes())
+	record.SetEventName(redactName(record.EventName()))
+	record.SetSeverityText(redactName(record.SeverityText()))
 	if name, ok := record.Attributes().Get("event.name"); ok && record.Body().Type() == pcommon.ValueTypeStr {
 		body := record.Body().Str()
-		if asymptoteobserve.OTLPLabel("event.name", body) && !strings.ContainsAny(body, " \t") &&
-			(body == name.Str() || name.Str() != "" && strings.HasSuffix(body, "."+name.Str())) {
+		if redactName(body) == body && (body == name.Str() || name.Str() != "" && strings.HasSuffix(body, "."+name.Str())) {
 			return
 		}
 	}
 	redactValue("", record.Body())
 }
 
-// redactSpan leaves span, its events and its links without content. A failed span's status message
-// is the error's text.
+// redactSpan leaves span without content in any text it has: name, status message (a failed span's
+// is the error's text), attributes, events and links. Trace state is left as it is: it is the
+// tracing systems' own routing data, and a backend reads it to join traces.
 func redactSpan(span ptrace.Span) {
+	span.SetName(redactName(span.Name()))
 	redactAttributes(span.Attributes())
 	if span.Status().Message() != "" {
 		span.Status().SetMessage(asymptoteobserve.OTLPRedacted)
 	}
 	for i := range span.Events().Len() {
-		redactAttributes(span.Events().At(i).Attributes())
+		event := span.Events().At(i)
+		event.SetName(redactName(event.Name()))
+		redactAttributes(event.Attributes())
 	}
 	for i := range span.Links().Len() {
 		redactAttributes(span.Links().At(i).Attributes())
@@ -164,7 +188,7 @@ func createLogs(ctx context.Context, set processor.Settings, cfg component.Confi
 			}
 			for i := range r.ScopeLogs().Len() {
 				scope := r.ScopeLogs().At(i)
-				redactAttributes(scope.Scope().Attributes())
+				redactScope(scope.Scope())
 				for j := range scope.LogRecords().Len() {
 					redactLog(scope.LogRecords().At(j))
 				}
@@ -190,7 +214,7 @@ func createTraces(ctx context.Context, set processor.Settings, cfg component.Con
 			}
 			for i := range r.ScopeSpans().Len() {
 				scope := r.ScopeSpans().At(i)
-				redactAttributes(scope.Scope().Attributes())
+				redactScope(scope.Scope())
 				for j := range scope.Spans().Len() {
 					redactSpan(scope.Spans().At(j))
 				}

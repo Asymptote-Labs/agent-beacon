@@ -126,6 +126,7 @@ func contentValues(word string) map[string]any {
 // to a listed runtime. Under a key that names an id or a measurement, content does not look the part.
 func TestMetadataForwardSendsNoContentFromAnyTextPosition(t *testing.T) {
 	const word = "launchcode"
+	const sentence = "use the " + word + " now"
 	cfg := metadataConfig("claude_code", "codex_cli")
 	for _, service := range []string{"claude-code", "codex_exec", "claude-helper"} {
 		for _, event := range []string{"user_prompt", "codex.tool_result", "codex.an_event_from_next_year", ""} {
@@ -141,8 +142,12 @@ func TestMetadataForwardSendsNoContentFromAnyTextPosition(t *testing.T) {
 					rl.Resource().Attributes().PutStr("service.name", service)
 					sl := rl.ScopeLogs().AppendEmpty()
 					attrs.CopyTo(sl.Scope().Attributes())
+					sl.Scope().SetName(sentence)
+					sl.Scope().SetVersion(sentence)
 					record := sl.LogRecords().AppendEmpty()
 					attrs.CopyTo(record.Attributes())
+					record.SetEventName(sentence)
+					record.SetSeverityText(sentence)
 					if err := record.Body().FromRaw(value); err != nil {
 						t.Fatal(err)
 					}
@@ -160,11 +165,15 @@ func TestMetadataForwardSendsNoContentFromAnyTextPosition(t *testing.T) {
 					rs.Resource().Attributes().PutStr("service.name", service)
 					ss := rs.ScopeSpans().AppendEmpty()
 					attrs.CopyTo(ss.Scope().Attributes())
+					ss.Scope().SetName(sentence)
+					ss.Scope().SetVersion(sentence)
 					sp := ss.Spans().AppendEmpty()
-					sp.SetName("claude_code.tool")
+					sp.SetName(sentence)
 					sp.Status().SetMessage(word)
 					attrs.CopyTo(sp.Attributes())
-					attrs.CopyTo(sp.Events().AppendEmpty().Attributes())
+					spanEvent := sp.Events().AppendEmpty()
+					spanEvent.SetName(sentence)
+					attrs.CopyTo(spanEvent.Attributes())
 					attrs.CopyTo(sp.Links().AppendEmpty().Attributes())
 					spanSink := new(consumertest.TracesSink)
 					spanProc, err := NewFactory().CreateTraces(context.Background(), processortest.NewNopSettings(componentType), cfg, spanSink)
@@ -187,6 +196,24 @@ func TestMetadataForwardSendsNoContentFromAnyTextPosition(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// A name is sent when it is written as one, wherever a record carries it, and a trace made of such
+// names is sent as it is.
+func TestMetadataForwardKeepsNames(t *testing.T) {
+	span := ptrace.NewSpan()
+	span.SetName("claude_code.llm_request")
+	span.Events().AppendEmpty().SetName("gen_ai.request.attempt")
+	span.Events().AppendEmpty().SetName("reading the file launch.md")
+	redactSpan(span)
+	if span.Name() != "claude_code.llm_request" || span.Events().At(0).Name() != "gen_ai.request.attempt" || span.Events().At(1).Name() != "<REDACTED>" {
+		t.Fatalf("span %q, events %q and %q", span.Name(), span.Events().At(0).Name(), span.Events().At(1).Name())
+	}
+	for _, name := range []string{"", "com.anthropic.claude_code.events", "@opentelemetry/instrumentation-http", "INFO", "2.1.340"} {
+		if got := redactName(name); got != name {
+			t.Errorf("name %q sent as %q", name, got)
 		}
 	}
 }
