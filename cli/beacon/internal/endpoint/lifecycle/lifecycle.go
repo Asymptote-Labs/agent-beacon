@@ -448,6 +448,10 @@ type InstallOptions struct {
 	// or "managed" (see endpointconfig.Config.RuntimeTelemetry); empty keeps the recorded setting.
 	// The command applies it once the install succeeded (ReconcileManagedTelemetry).
 	RuntimeTelemetry string
+	// RuntimeTelemetryContent is what Beacon's runtime telemetry settings ask Claude Code and Codex
+	// to export, "full" or "metadata" (see endpointconfig.Config.RuntimeTelemetryContent); empty
+	// keeps the recorded setting.
+	RuntimeTelemetryContent string
 	// CLIAccess is who may run a system install's CLI, "shared" or "restricted" (see
 	// endpointconfig.Config.CLIAccess); empty keeps the recorded setting.
 	CLIAccess string
@@ -1748,6 +1752,11 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		if mode, err := endpointconfig.ParseRuntimeTelemetryMode(existing.RuntimeTelemetry); err == nil {
 			cfg.RuntimeTelemetry = mode
 		}
+		// And what that telemetry carries: an upgrade must not turn prompt export back on for an
+		// endpoint whose administrator turned it off.
+		if mode, err := endpointconfig.ParseRuntimeTelemetryContent(existing.RuntimeTelemetryContent); err == nil {
+			cfg.RuntimeTelemetryContent = mode
+		}
 		// And who may run the CLI: an upgrade must not open a CLI an administrator restricted.
 		if mode, err := endpointconfig.ParseCLIAccess(existing.CLIAccess); err == nil {
 			cfg.CLIAccess = mode
@@ -1795,6 +1804,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.RuntimeTelemetry != "" {
 		cfg.RuntimeTelemetry = opts.RuntimeTelemetry
+	}
+	if opts.RuntimeTelemetryContent != "" {
+		cfg.RuntimeTelemetryContent = opts.RuntimeTelemetryContent
 	}
 	if opts.CLIAccess != "" {
 		cfg.CLIAccess = opts.CLIAccess
@@ -2059,13 +2071,13 @@ func configureHarnesses(cfg endpointconfig.Config, tx *installRollback) ([]strin
 	for _, name := range cfg.Harnesses {
 		switch name {
 		case "claude", "claude_code":
-			path, err := harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, CaptureModelContext: cfg.ClaudeCaptureModelContext})
+			path, err := harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, CaptureModelContext: cfg.ClaudeCaptureModelContext, OmitContent: cfg.RuntimeTelemetryOmitsContent()})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}
 			paths = append(paths, path)
 		case "codex", "codex_cli":
-			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode})
+			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, OmitContent: cfg.RuntimeTelemetryOmitsContent()})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}

@@ -73,6 +73,7 @@ The `claude` harness writes both Claude Code's OpenTelemetry settings and its us
 | `--codex-hooks <mode>` | `managed` (the default) or `user`: where a system install writes Beacon's Codex CLI hooks, in Codex's system hooks file, which Codex runs for every account without asking each person to review them, or in each person's `~/.codex/hooks.json`. See [Codex CLI: managed hooks](/runtimes/codex-cli#managed-hooks). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_CODEX_HOOKS`. System installs only |
 | `--cli-access <mode>` | `shared` (the default) or `restricted`: whether every account may run a system install's `beacon` CLI, or administrators only, with the setup the install runs as each person done by a helper that runs nothing else. See [Restricted CLI access](#restricted-cli-access). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_CLI_ACCESS`. System installs only |
 | `--runtime-telemetry <mode>` | `user` (the default) or `managed`: whether a system install also pins Claude Code's and Codex's telemetry to its collector in each runtime's administrator settings, which a person's own settings do not override. See [Pinned runtime telemetry](#pinned-runtime-telemetry). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_RUNTIME_TELEMETRY`. System installs only |
+| `--runtime-telemetry-content <mode>` | `full` (the default) or `metadata`: whether the telemetry settings Beacon writes ask Claude Code and Codex to export prompt text and tool details. It changes only the runtimes' own OTLP export, not what Beacon's hooks record. See [Leaving prompts out of runtime telemetry](#leaving-prompts-out-of-runtime-telemetry). Omitted, an install keeps the recorded setting. Package installs set it from `BEACON_RUNTIME_TELEMETRY_CONTENT` |
 | `--no-backfill` | Skip the [session backfill](#session-backfill). `BEACON_BACKFILL=0` does the same |
 | `--connect` | After a successful install, attempt to connect this endpoint to Beacon Cloud ingest. User mode uses the signed-in CLI account; system mode opens browser approval. A connection failure does not roll back or fail the completed local install; verify with `beacon endpoint status --json` and retry with [`beacon endpoint connect`](/cli/endpoint-connect) |
 | `--metadata-hash <mode>` | With `--connect` or the wizard's Beacon Cloud choice: what Metadata-only forwarding writes for content hashes, byte counts and event ids, `plain` (default; SHA-256, exact sizes), `keyed` (HMACs under a key that stays on this machine, sizes rounded up to a power of two) or `omit` (no hashes or sizes, keyed ids). Ignored, with a note, when the install does not connect. See [Metadata hashes](/cli/endpoint-connect#metadata-hashes) |
@@ -471,6 +472,31 @@ On a system endpoint, `beacon endpoint status` prints `Runtime telemetry pinned 
 settings: Claude Code current, Codex current` (`managed_telemetry` in `--json`), and
 [`beacon endpoint doctor`](/cli/endpoint-doctor) warns (`managed_runtime_telemetry`) when a file is
 missing, written for another port, or replaced by an administrator's own settings.
+
+### Leaving prompts out of runtime telemetry
+
+By default the settings Beacon writes ask Claude Code to export prompt text and tool details
+(`OTEL_LOG_USER_PROMPTS=1`, `OTEL_LOG_TOOL_DETAILS=1`) and Codex to export prompt text
+(`log_user_prompt = true`). To turn them off, set `--runtime-telemetry-content metadata`
+(`BEACON_RUNTIME_TELEMETRY_CONTENT=metadata` for packages) rather than setting those variables in
+an administrator source of your own: with pinned runtime telemetry, a different value there is an
+[administrator's own setting](#pinned-runtime-telemetry), so Beacon would stop pinning that runtime.
+With `metadata`, Beacon writes `OTEL_LOG_USER_PROMPTS=0` and `OTEL_LOG_TOOL_DETAILS=0` for Claude
+Code and `log_user_prompt = false` for Codex, in each person's own settings and, with
+`--runtime-telemetry managed`, in the administrator settings too. An administrator source that sets
+the same values then agrees with Beacon's. `metadata` also turns off
+[`--claude-capture-model-context`](#flags), whose API bodies hold the whole conversation. It works
+for user-mode and system installs, and repair and package upgrades keep it; `full` turns content
+back on.
+
+<Warning>
+This changes only what the runtimes put in their own OTLP export, so it is what the
+[OTLP forward](#flags) and anything else fed by that export see. Beacon's own hooks still record
+prompt text, commands and tool arguments in the runtime log (subject to redaction), and every
+destination that reads the log, such as the Sentinel, Splunk or Elastic packs, receives them. Control
+content for those destinations where they read the log; Beacon Cloud forwarding has its
+Metadata-only mode for this.
+</Warning>
 
 ## Restricted CLI access
 

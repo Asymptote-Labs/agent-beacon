@@ -206,6 +206,7 @@ func repairEndpointUserConfigFor(info consoleUserInfo, cfg endpointconfig.Config
 			GRPCPort:            cfg.Collector.GRPCPort,
 			HTTPPort:            cfg.Collector.HTTPPort,
 			CaptureModelContext: cfg.ClaudeCaptureModelContext,
+			OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
 		}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
 		result.NativeConfigTargets, result.NativeConfigPaths, result.HookTargets = auto.NativeConfigTargets, auto.NativeConfigPaths, auto.HookTargets
 		return result, err
@@ -279,6 +280,27 @@ type nativeConfigOptions struct {
 	GRPCPort            int
 	HTTPPort            int
 	CaptureModelContext bool
+	// OmitContent is runtime_telemetry_content metadata, passed to the child as
+	// --runtime-telemetry-content metadata.
+	OmitContent bool
+}
+
+// childArgs are the flags that carry o's options to an apply-native or apply-auto child.
+func (o nativeConfigOptions) childArgs() []string {
+	var args []string
+	if o.CaptureModelContext {
+		args = append(args, "--claude-capture-model-context")
+	}
+	if o.OmitContent {
+		args = append(args, "--runtime-telemetry-content", endpointconfig.RuntimeTelemetryContentMetadata)
+	}
+	return args
+}
+
+// parseChildContent reads a child's --runtime-telemetry-content.
+func parseChildContent(value string) (bool, error) {
+	mode, err := endpointconfig.ParseRuntimeTelemetryContent(value)
+	return mode == endpointconfig.RuntimeTelemetryContentMetadata, err
 }
 
 func (o nativeConfigOptions) effectiveHTTPPort() int {
@@ -332,6 +354,7 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 		GRPCPort:            cfg.Collector.GRPCPort,
 		HTTPPort:            cfg.Collector.HTTPPort,
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
+		OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
 	}
 	var result nativeConfigResult
 	var err error
@@ -363,9 +386,9 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 		var err error
 		switch target {
 		case "claude":
-			path, err = harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, CaptureModelContext: opts.CaptureModelContext})
+			path, err = harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, CaptureModelContext: opts.CaptureModelContext, OmitContent: opts.OmitContent})
 		case "codex":
-			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
+			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, OmitContent: opts.OmitContent})
 		case "gemini":
 			path, err = harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
 		case "copilot":
@@ -423,6 +446,7 @@ var applyNativeOpts struct {
 	grpcPort            int
 	httpPort            int
 	captureModelContext bool
+	content             string
 }
 
 // runEndpointUserConfigApplyNative is the child side of a root repair: it runs as the console user
@@ -434,10 +458,15 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 	if applyNativeOpts.httpPort <= 0 || applyNativeOpts.httpPort > 65535 {
 		return fmt.Errorf("--http-port must be a TCP port, got %d", applyNativeOpts.httpPort)
 	}
+	omitContent, err := parseChildContent(applyNativeOpts.content)
+	if err != nil {
+		return err
+	}
 	result, err := applyNativeRuntimeConfig(splitCSV(applyNativeOpts.harnesses), nativeConfigOptions{
 		GRPCPort:            applyNativeOpts.grpcPort,
 		HTTPPort:            applyNativeOpts.httpPort,
 		CaptureModelContext: applyNativeOpts.captureModelContext,
+		OmitContent:         omitContent,
 	})
 	if encodeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); encodeErr != nil && err == nil {
 		return encodeErr
@@ -454,9 +483,7 @@ func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts n
 		"--harness", strings.Join(targets, ","),
 		"--grpc-port", strconv.Itoa(opts.GRPCPort),
 		"--http-port", strconv.Itoa(opts.effectiveHTTPPort())}
-	if opts.CaptureModelContext {
-		args = append(args, "--claude-capture-model-context")
-	}
+	args = append(args, opts.childArgs()...)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := consoleUserCommand(ctx, info, bin, args...)

@@ -66,6 +66,10 @@ type ConfigureOptions struct {
 	// MCP tool descriptions the model is shown.
 	// Off removes an inline setting a previous install wrote.
 	CaptureModelContext bool
+	// OmitContent is --runtime-telemetry-content metadata: Claude Code exports no prompt text or tool
+	// details and Codex no prompt text. It wins over CaptureModelContext, whose API bodies hold the
+	// whole conversation. Off writes them on again.
+	OmitContent bool
 }
 
 type ValidationResult struct {
@@ -474,7 +478,12 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	for key, value := range env {
 		caller[key] = fmt.Sprint(value)
 	}
-	for key, value := range claudeotel.OTLPEnv(opts.Endpoint, caller) {
+	want := claudeotel.OTLPEnv(opts.Endpoint, caller)
+	if opts.OmitContent {
+		claudeotel.OmitContent(want)
+		opts.CaptureModelContext = false
+	}
+	for key, value := range want {
 		env[key] = value
 	}
 	// Inline API bodies carry the page WebFetch sends to its summarizer model and the
@@ -527,7 +536,7 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, true)
+	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, !opts.OmitContent)
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}

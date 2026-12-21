@@ -31,7 +31,7 @@ func codexOTEL(s Settings) map[string]any {
 	}
 	return map[string]any{
 		"environment":     "dev",
-		"log_user_prompt": true,
+		"log_user_prompt": !s.OmitContent,
 		"exporter":        exporter(),
 		"trace_exporter":  exporter(),
 	}
@@ -43,7 +43,7 @@ func codexBlock(s Settings, eol string) string {
 		"[otel]",
 		codexMarker,
 		`environment = "dev"`,
-		"log_user_prompt = true",
+		"log_user_prompt = " + strconv.FormatBool(!s.OmitContent),
 		"exporter = { otlp-grpc = { endpoint = " + endpoint + " } }",
 		"trace_exporter = { otlp-grpc = { endpoint = " + endpoint + " } }",
 	}, eol) + eol

@@ -139,6 +139,13 @@ type Config struct {
 	// managed-settings.d, Codex's requirements.toml; see managedtelemetry), which a person's own
 	// settings do not override. Read it through RuntimeTelemetryMode.
 	RuntimeTelemetry string `json:"runtime_telemetry,omitempty"`
+	// RuntimeTelemetryContent is what the telemetry settings Beacon writes for Claude Code and Codex
+	// ask them to export: "full" (empty, the default), prompt text and tool details included; or
+	// "metadata", without either (OTEL_LOG_USER_PROMPTS and OTEL_LOG_TOOL_DETAILS 0, log_user_prompt
+	// false). It applies to each person's settings and to the administrator settings alike, and it
+	// changes only the runtimes' own OTLP export: Beacon's hooks still record prompt text into the
+	// runtime log. Read it through RuntimeTelemetryOmitsContent.
+	RuntimeTelemetryContent string `json:"runtime_telemetry_content,omitempty"`
 	// CLIAccess is who may run a system endpoint's beacon CLI: "shared" (empty, the default), every
 	// account, as the package installs it; or "restricted", the administrator's opt-in, root only,
 	// with the per-person steps run through a helper that runs nothing else (see cliaccess). Read
@@ -208,6 +215,28 @@ func (c Config) CodexHooksMode() string {
 		return CodexHooksUser
 	}
 	return CodexHooksManaged
+}
+
+const (
+	RuntimeTelemetryContentFull     = "full"
+	RuntimeTelemetryContentMetadata = "metadata"
+)
+
+// ParseRuntimeTelemetryContent normalizes a --runtime-telemetry-content value. Empty stays empty,
+// which install and repair read as "keep the recorded setting".
+func ParseRuntimeTelemetryContent(value string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(value)); mode {
+	case "", RuntimeTelemetryContentFull, RuntimeTelemetryContentMetadata:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("--runtime-telemetry-content must be full or metadata, not %q", value)
+	}
+}
+
+// RuntimeTelemetryOmitsContent reports whether the runtime telemetry settings Beacon writes leave
+// out prompt text and tool details. Any value but "metadata" reads as the default, full.
+func (c Config) RuntimeTelemetryOmitsContent() bool {
+	return strings.EqualFold(strings.TrimSpace(c.RuntimeTelemetryContent), RuntimeTelemetryContentMetadata)
 }
 
 const (

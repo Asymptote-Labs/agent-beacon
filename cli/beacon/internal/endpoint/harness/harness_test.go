@@ -416,6 +416,69 @@ func TestClaudeStatusVariants(t *testing.T) {
 	}
 }
 
+// --runtime-telemetry-content metadata turns prompt text and tool details off in each person's own
+// settings, takes out the model-context opt-in's inline bodies, and switching back turns them on.
+func TestConfigureOmitsContent(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	claudeEnv := func() map[string]string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings map[string]map[string]string
+		if err := json.Unmarshal(data, &settings); err != nil {
+			t.Fatal(err)
+		}
+		return settings["env"]
+	}
+	codexText := func() string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	endpoint := "http://127.0.0.1:4317"
+	if _, err := ConfigureClaude(ConfigureOptions{Endpoint: endpoint, UserMode: true, CaptureModelContext: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfigureClaude(ConfigureOptions{Endpoint: endpoint, UserMode: true, CaptureModelContext: true, OmitContent: true}); err != nil {
+		t.Fatal(err)
+	}
+	env := claudeEnv()
+	if env["OTEL_LOG_USER_PROMPTS"] != "0" || env["OTEL_LOG_TOOL_DETAILS"] != "0" {
+		t.Fatalf("env = %v, want prompts and tool details off", env)
+	}
+	if _, set := env["OTEL_LOG_RAW_API_BODIES"]; set {
+		t.Fatalf("env = %v, raw API bodies kept with content left out", env)
+	}
+	if _, err := ConfigureClaude(ConfigureOptions{Endpoint: endpoint, UserMode: true}); err != nil {
+		t.Fatal(err)
+	}
+	if env := claudeEnv(); env["OTEL_LOG_USER_PROMPTS"] != "1" || env["OTEL_LOG_TOOL_DETAILS"] != "1" {
+		t.Fatalf("env = %v, want content back on", env)
+	}
+
+	if _, err := ConfigureCodex(ConfigureOptions{Endpoint: endpoint, UserMode: true, OmitContent: true}); err != nil {
+		t.Fatal(err)
+	}
+	if text := codexText(); !strings.Contains(text, "log_user_prompt = false") || strings.Contains(text, "log_user_prompt = true") {
+		t.Fatalf("codex config:\n%s", text)
+	}
+	if status, _ := codexStatus(filepath.Join(home, ".codex", "config.toml")); status != TelemetryEnabled {
+		t.Fatalf("codexStatus = %q, want enabled", status)
+	}
+	if _, err := ConfigureCodex(ConfigureOptions{Endpoint: endpoint, UserMode: true}); err != nil {
+		t.Fatal(err)
+	}
+	if text := codexText(); strings.Count(text, "log_user_prompt") != 1 || !strings.Contains(text, "log_user_prompt = true") {
+		t.Fatalf("codex config after switching back:\n%s", text)
+	}
+}
+
 func TestConfigureCodexWritesTelemetryBlockAndBackup(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)

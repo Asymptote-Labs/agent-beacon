@@ -603,6 +603,25 @@ for script in "$INSTALL_SCRIPT" "$ROOT_DIR/packaging/linux/install-endpoint.sh";
   esac
 done
 
+# BEACON_RUNTIME_TELEMETRY_CONTENT passes straight through as --runtime-telemetry-content, on macOS
+# and Linux alike; unset passes nothing and keeps the endpoint's own setting.
+for script in "$INSTALL_SCRIPT" "$ROOT_DIR/packaging/linux/install-endpoint.sh"; do
+  BEACON_BIN="$STUB_BIN" \
+  BEACON_COLLECTOR="/tmp/beacon-otelcol" \
+  BEACON_RUNTIME_TELEMETRY_CONTENT=" metadata " \
+  STUB_LOG="$STUB_LOG" \
+  sh "$script"
+
+  INSTALL_ARGS="$(cat "$STUB_LOG")"
+  case "$INSTALL_ARGS" in
+    "endpoint install --system --harness auto --otlp-grpc-port 4317 --otlp-http-port 4318 --collector /tmp/beacon-otelcol --runtime-telemetry-content metadata"*) ;;
+    *)
+      echo "unexpected runtime telemetry content install args from $script: $INSTALL_ARGS" >&2
+      exit 1
+      ;;
+  esac
+done
+
 # The Linux package script follows the same contract.
 LINUX_INSTALL_SCRIPT="$ROOT_DIR/packaging/linux/install-endpoint.sh"
 BEACON_BIN="$STUB_BIN" \

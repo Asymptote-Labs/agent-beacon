@@ -17,7 +17,10 @@ import (
 // claudeEnv is the env Beacon's drop-in sets.
 func claudeEnv(s Settings) map[string]string {
 	env := claudeotel.PinnedEnv(s.Endpoint)
-	if s.CaptureModelContext {
+	// API bodies hold the whole conversation, so leaving content out wins over asking for them.
+	if s.OmitContent {
+		claudeotel.OmitContent(env)
+	} else if s.CaptureModelContext {
 		env["OTEL_LOG_RAW_API_BODIES"] = "1"
 		env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] = claudeotel.ModelContextContentLimit
 	}

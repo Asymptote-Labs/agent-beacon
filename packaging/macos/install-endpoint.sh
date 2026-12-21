@@ -109,6 +109,10 @@ BEACON_CODEX_HOOKS="$(printf '%s' "$BEACON_CODEX_HOOKS" | tr -d '[:space:]')"
 # override. Empty keeps what the endpoint already has.
 BEACON_RUNTIME_TELEMETRY="${BEACON_RUNTIME_TELEMETRY:-}"
 BEACON_RUNTIME_TELEMETRY="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY" | tr -d '[:space:]')"
+# full (the default) or metadata: whether the telemetry settings Beacon writes for Claude Code and
+# Codex ask them to export prompt text and tool details. Empty keeps what the endpoint already has.
+BEACON_RUNTIME_TELEMETRY_CONTENT="${BEACON_RUNTIME_TELEMETRY_CONTENT:-}"
+BEACON_RUNTIME_TELEMETRY_CONTENT="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY_CONTENT" | tr -d '[:space:]')"
 # shared (the default) or restricted: whether every account may run the beacon CLI, or only root,
 # with the setup the install runs as each person done by a helper that runs nothing else. Empty
 # keeps what the endpoint already has.
@@ -171,6 +175,9 @@ if [ -n "$BEACON_CODEX_HOOKS" ]; then
 fi
 if [ -n "$BEACON_RUNTIME_TELEMETRY" ]; then
   set -- "$@" --runtime-telemetry "$BEACON_RUNTIME_TELEMETRY"
+fi
+if [ -n "$BEACON_RUNTIME_TELEMETRY_CONTENT" ]; then
+  set -- "$@" --runtime-telemetry-content "$BEACON_RUNTIME_TELEMETRY_CONTENT"
 fi
 if [ -n "$BEACON_CLI_ACCESS" ]; then
   set -- "$@" --cli-access "$BEACON_CLI_ACCESS"

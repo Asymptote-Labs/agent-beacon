@@ -121,6 +121,7 @@ var applyAutoOpts struct {
 	grpcPort            int
 	httpPort            int
 	captureModelContext bool
+	content             string
 	selection           string
 	onlyMissing         bool
 }
@@ -147,10 +148,15 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	if strings.TrimSpace(applyAutoOpts.logPath) == "" {
 		return fmt.Errorf("--log-path is required")
 	}
+	omitContent, err := parseChildContent(applyAutoOpts.content)
+	if err != nil {
+		return err
+	}
 	result := applyAutoUserConfig(cmd.ErrOrStderr(), applyAutoOpts.logPath, nativeConfigOptions{
 		GRPCPort:            applyAutoOpts.grpcPort,
 		HTTPPort:            applyAutoOpts.httpPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
+		OmitContent:         omitContent,
 	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
 		return err
@@ -516,9 +522,7 @@ func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeC
 		"--log-path", logPath,
 		"--grpc-port", strconv.Itoa(opts.GRPCPort),
 		"--http-port", strconv.Itoa(opts.effectiveHTTPPort())}
-	if opts.CaptureModelContext {
-		args = append(args, "--claude-capture-model-context")
-	}
+	args = append(args, opts.childArgs()...)
 	if run.Selection != "" {
 		args = append(args, "--harness", run.Selection)
 	}

@@ -124,6 +124,10 @@ if ($wxs -notmatch [regex]::Escape('-UiLevel &quot;[UILevel]&quot;')) {
 if ($install -notmatch "BEACON_CODEX_HOOKS" -or $install -notmatch [regex]::Escape("'--codex-hooks'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_CODEX_HOOKS on as --codex-hooks"
 }
+# BEACON_RUNTIME_TELEMETRY_CONTENT says whether Beacon's runtime telemetry settings export prompts.
+if ($install -notmatch "Get-BeaconSetting 'BEACON_RUNTIME_TELEMETRY_CONTENT'" -or $install -notmatch [regex]::Escape("'--runtime-telemetry-content'")) {
+    Fail "install-endpoint.ps1 no longer passes BEACON_RUNTIME_TELEMETRY_CONTENT on as --runtime-telemetry-content"
+}
 # The OTLP forward settings have the same names and flags as on Linux and macOS, read through
 # Get-BeaconSetting so the environment wins over the policy key; the headers are a list read through
 # Get-BeaconMultiSetting, which holds policy values to the same ACL check as the HEC tokens.

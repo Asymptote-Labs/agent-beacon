@@ -72,6 +72,7 @@ var endpointOpts struct {
 	hooksOnlyLog              string
 	codexHooks                string
 	runtimeTelemetry          string
+	runtimeTelemetryContent   string
 	cliAccess                 string
 	userHooks                 string
 	logAccess                 string
@@ -652,6 +653,7 @@ func init() {
 	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
 	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.httpPort, "http-port", 4318, "Local collector OTLP HTTP port")
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
+	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.content, "runtime-telemetry-content", "", "full or metadata: whether Claude Code and Codex export prompt text and tool details")
 	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.selection, "harness", endpointconfig.UserHooksAuto, "Runtimes to set up: auto (detected here), all, or a comma-separated list")
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.onlyMissing, "only-missing", false, "Leave alone what is already set up")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
@@ -661,6 +663,7 @@ func init() {
 	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
 	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.httpPort, "http-port", 4318, "Local collector OTLP HTTP port")
 	endpointUserConfigApplyNativeCmd.Flags().BoolVar(&applyNativeOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
+	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.content, "runtime-telemetry-content", "", "full or metadata: whether Claude Code and Codex export prompt text and tool details")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned hook actions without changing files")
 	endpointHooksUninstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")

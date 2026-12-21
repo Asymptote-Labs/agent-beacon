@@ -290,6 +290,59 @@ func TestClaudeModelContextOptIn(t *testing.T) {
 	}
 }
 
+// With OmitContent the drop-in turns prompt text and tool details off, wins over the model-context
+// opt-in, and an administrator's own drop-in that turns prompts off agrees with it rather than
+// conflicting, so the telemetry and hooks stay pinned.
+func TestClaudeOmitContent(t *testing.T) {
+	p := testPaths(t)
+	s := Settings{Runtimes: Runtimes, Endpoint: endpoint, OmitContent: true, CaptureModelContext: true}
+	if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != StateWritten {
+		t.Fatalf("apply = %+v", r)
+	}
+	env := dropInEnv(t, p)
+	if env["OTEL_LOG_USER_PROMPTS"] != "0" || env["OTEL_LOG_TOOL_DETAILS"] != "0" {
+		t.Fatalf("env = %v, want prompts and tool details off", env)
+	}
+	if _, ok := env["OTEL_LOG_RAW_API_BODIES"]; ok {
+		t.Fatalf("env = %v, raw API bodies requested with content left out", env)
+	}
+	write(t, filepath.Join(p.ClaudeDir, "managed-settings.d", "20-privacy.json"), `{"env":{"OTEL_LOG_USER_PROMPTS":"0","OTEL_LOG_TOOL_DETAILS":"0"}}`)
+	if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != StateUnchanged {
+		t.Fatalf("apply beside an administrator's matching privacy setting = %+v, want unchanged", r)
+	}
+	if r := byRuntime(Status(p, s), RuntimeClaude); r.State != StateCurrent {
+		t.Fatalf("status = %+v, want current", r)
+	}
+	if r := byRuntime(Status(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != StateConflict {
+		t.Fatalf("status with content on beside that setting = %+v, want conflict", r)
+	}
+}
+
+// With OmitContent Codex's table turns prompt logging off, and switching it is a rewrite in place.
+func TestCodexOmitContent(t *testing.T) {
+	p := testPaths(t)
+	s := Settings{Runtimes: Runtimes, Endpoint: endpoint, OmitContent: true}
+	if r := byRuntime(Apply(p, s), RuntimeCodex); r.State != StateWritten {
+		t.Fatalf("apply = %+v", r)
+	}
+	otel, _ := codexDoc(t, read(t, p.CodexRequirements))["otel"].(map[string]any)
+	if otel["log_user_prompt"] != false {
+		t.Fatalf("otel = %v, want log_user_prompt false", otel)
+	}
+	if r := byRuntime(Status(p, s), RuntimeCodex); r.State != StateCurrent {
+		t.Fatalf("status = %+v, want current", r)
+	}
+	if r := byRuntime(Status(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeCodex); r.State != StateStale {
+		t.Fatalf("status with content on = %+v, want stale", r)
+	}
+	if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeCodex); r.State != StateWritten {
+		t.Fatalf("apply with content on = %+v", r)
+	}
+	if text := read(t, p.CodexRequirements); strings.Count(text, "[otel]") != 1 || !strings.Contains(text, "log_user_prompt = true") {
+		t.Fatalf("switching content did not replace the table in place:\n%s", text)
+	}
+}
+
 func codexDoc(t *testing.T, text string) map[string]any {
 	t.Helper()
 	doc := map[string]any{}

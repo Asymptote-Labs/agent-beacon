@@ -18,8 +18,21 @@ const runtimeTelemetryUsage = "Where a system install (--system) points Claude C
 	"user (the default), in each person's own settings only, or managed, in each runtime's administrator settings as well, " +
 	"which a person's own settings do not override; empty keeps the recorded setting"
 
+const runtimeTelemetryContentUsage = "What the telemetry settings Beacon writes ask Claude Code and Codex to export: " +
+	"full (the default), prompt text and tool details included, or metadata, without them " +
+	"(OTEL_LOG_USER_PROMPTS and OTEL_LOG_TOOL_DETAILS 0, log_user_prompt false). It changes only the runtimes' own OTLP export; " +
+	"Beacon's hooks still record prompt text in the runtime log. Empty keeps the recorded setting"
+
 func registerRuntimeTelemetryFlag(c *cobra.Command) {
 	c.Flags().StringVar(&endpointOpts.runtimeTelemetry, "runtime-telemetry", "", runtimeTelemetryUsage)
+	c.Flags().StringVar(&endpointOpts.runtimeTelemetryContent, "runtime-telemetry-content", "", runtimeTelemetryContentUsage)
+}
+
+// runtimeTelemetryContentOption turns --runtime-telemetry-content into the install option: "" when
+// not given, so repair and package upgrades keep the recorded setting. Unlike --runtime-telemetry
+// it applies to a user-mode endpoint too, which writes its person's own settings.
+func runtimeTelemetryContentOption() (string, error) {
+	return endpointconfig.ParseRuntimeTelemetryContent(endpointOpts.runtimeTelemetryContent)
 }
 
 func init() {
