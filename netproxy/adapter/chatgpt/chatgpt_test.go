@@ -532,6 +532,13 @@ func TestUnidentifiedPeersDoNotShareHandoffOrSnapshot(t *testing.T) {
 	f.stream(t, sendURL, "", chatgptfake.SendRequest(basic), "gzip", chatgptfake.Gzip(sendBody), nil)
 	f.stream(t, resumeURL, "", chatgptfake.ResumeRequest(basic, 3), "gzip", chatgptfake.Gzip(resumeBody), nil)
 	f.snapshotGet(t, "", basic)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, _, un := f.sink.snapshot(); len(un) >= 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	prompts, replies, un := f.sink.snapshot()
 	if len(prompts) != 1 || len(replies) != 0 {
 		t.Fatalf("unidentified peers shared handoff/snapshot state: prompts=%d replies=%d", len(prompts), len(replies))
