@@ -180,7 +180,13 @@ runtime's store minutes or days after its live paths reported the same prompts a
 each line with every file of the log's local view. That wider comparison marks only reports named
 alike on both paths, by an id or a Codex prompt's text and time: a call of a reused call ID that no
 `gen_ai.tool.call.uid` names, and a reply that matches a `Stop` reply only by its text, are still
-compared with the newest lines alone.
+compared with the newest lines alone. It also compares only with lines every forwarder Beacon runs
+has sent: Beacon Cloud reads the log from where its connection started and the Sentinel forwarder
+from its install, so a sync's report of a prompt whose live report came before that is not marked,
+and is the copy those forwarders send. When where a forwarder started cannot be read, the sync
+compares with the newest lines alone. A Beacon Cloud connect sends session-store history from
+before the connection without the live reports beside it, so a history line it stages keeps its
+mark only when the report it repeats is staged too.
 The Beacon Cloud forwarder and
 every content pack drop marked lines: the Vector packs in Vector, the Datadog pack with a log processing rule, the
 Elastic pack in Filebeat, Elastic Agent and its ingest pipeline, the Wazuh pack with a level-0 rule,

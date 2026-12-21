@@ -364,21 +364,10 @@ func markRepeat(line []byte) ([]byte, bool) {
 	}
 	block := body[start:end]
 	// rest is the block without its id member, which goes back in at idAt.
-	rest, idAt, idLast := block, -1, false
+	rest, value, idAt, idLast, hasID := withoutMember(block, "id")
 	var id string
-	if keyStart, valueStart, valueEnd, ok := objectMember(block, "id"); ok {
-		if json.Unmarshal(block[valueStart:valueEnd], &id) != nil {
-			return nil, false
-		}
-		cutStart, cutEnd := keyStart, valueEnd
-		if block[cutEnd] == ',' {
-			cutEnd++
-		} else if block[cutStart-1] == ',' {
-			cutStart--
-			idLast = true
-		}
-		rest = append(append([]byte(nil), block[:cutStart]...), block[cutEnd:]...)
-		idAt = cutStart
+	if hasID && json.Unmarshal(value, &id) != nil {
+		return nil, false
 	}
 	marked := append([]byte(nil), rest[:len(rest)-1]...)
 	if len(rest) > 2 {
@@ -412,6 +401,68 @@ func markRepeat(line []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return append(out, line[len(body):]...), true
+}
+
+// UnmarkRepeat is line, one its writer marked event.repeat, as the writer would have written it
+// unmarked: event.repeat taken out, and an event.id derived from the line's content derived again
+// without it and put back where it was, as markRepeat derives it with the mark. false when line
+// carries no mark. A reader that sends a line without the report it repeats -- Beacon Cloud's
+// connect backfill, which stages session-store history without the live reports before it --
+// unmarks it, so the forwarder does not drop the only copy it sends.
+func UnmarkRepeat(line []byte) ([]byte, bool) {
+	body := bytes.TrimRight(line, "\n")
+	_, start, end, ok := objectMember(body, "event")
+	if !ok || body[start] != '{' {
+		return nil, false
+	}
+	block := body[start:end]
+	unmarked, value, _, _, marked := withoutMember(block, "repeat")
+	if !marked || string(value) != "true" {
+		return nil, false
+	}
+	splice := func(block []byte) []byte {
+		out := append([]byte(nil), body[:start]...)
+		out = append(out, block...)
+		return append(out, body[end:]...)
+	}
+	out := splice(unmarked)
+	if rest, value, idAt, idLast, hasID := withoutMember(unmarked, "id"); hasID {
+		var id string
+		if json.Unmarshal(value, &id) != nil {
+			return nil, false
+		}
+		if markedRest, _, _, _, _ := withoutMember(block, "id"); EventIDForLine(splice(markedRest)) == id {
+			id = EventIDForLine(splice(rest))
+		}
+		quoted, err := json.Marshal(id)
+		if err != nil {
+			return nil, false
+		}
+		member := append(append([]byte(`"id":`), quoted...), ',')
+		if idLast {
+			member = append([]byte(`,"id":`), quoted...)
+		}
+		out = splice(append(append(append([]byte(nil), rest[:idAt]...), member...), rest[idAt:]...))
+	}
+	return append(out, line[len(body):]...), true
+}
+
+// withoutMember is object, a compact JSON object, without its member key: what is left, the
+// member's value, where it was in what is left (at the comma before it when it was the last
+// member, last), and whether object has it. Without it, rest is object and at is -1.
+func withoutMember(object []byte, key string) (rest, value []byte, at int, last, ok bool) {
+	keyStart, valueStart, valueEnd, ok := objectMember(object, key)
+	if !ok {
+		return object, nil, -1, false, false
+	}
+	cutStart, cutEnd := keyStart, valueEnd
+	if object[cutEnd] == ',' {
+		cutEnd++
+	} else if object[cutStart-1] == ',' {
+		cutStart--
+		last = true
+	}
+	return append(append([]byte(nil), object[:cutStart]...), object[cutEnd:]...), object[valueStart:valueEnd], cutStart, last, true
 }
 
 // objectMember is where the member key of object, a compact JSON object, starts, and where its

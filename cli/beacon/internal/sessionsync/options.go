@@ -7,6 +7,12 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
+// ForwardedFrom is where in each file of the runtime log every forwarder Beacon runs begins sending
+// (forwardorigin.Sent), which a sweep's repeat check reads from (writer.Repeats.Sent). The command
+// tree sets it: the forwarders' packages import the collectors, which import this one. Nil reads
+// the whole log.
+var ForwardedFrom func(logPath string, userMode bool) (from map[string]int64, ok bool)
+
 // Options is what every session-store collector's sweep takes besides where its runtime keeps its
 // store. Each collector's CollectOptions embeds it, so the sync commands and the install-time
 // backfill build one value the same way for every runtime.
@@ -45,7 +51,8 @@ type Options struct {
 // one retention guard, so it stops with writer.ErrRetentionWindowFull rather than rotate its own
 // output out of the local view of the log, and one repeat check (writer.Repeats), so an event that
 // repeats a live path's report of the same prompt or call phase is marked event.repeat however long
-// ago that report was written. Every sink built from the options afterwards shares both; a
+// ago that report was written, as long as every forwarder sent that report (ForwardedFrom).
+// Every sink built from the options afterwards shares both; a
 // collector calls it once at the start of a sweep, since the guard tracks every file the sweep's
 // appends landed in and the check every event they wrote.
 func (o *Options) StartSweep() {
@@ -53,6 +60,10 @@ func (o *Options) StartSweep() {
 	if o.Write && !o.Print {
 		o.guard = &writer.RetentionGuard{}
 		o.repeats = &writer.Repeats{}
+		if from := ForwardedFrom; from != nil {
+			userMode := o.UserMode
+			o.repeats.Sent = func(path string) (map[string]int64, bool) { return from(path, userMode) }
+		}
 	}
 }
 

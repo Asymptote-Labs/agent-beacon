@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -95,6 +97,70 @@ func TestStageBackfillKeepsTheNewestLinesThatFit(t *testing.T) {
 	}
 	if got := stagedIDs(t, result.Path); strings.Join(got, ",") != "newer" {
 		t.Fatalf("staged %v, want [newer]", got)
+	}
+}
+
+// A connect's sweep marks its report of a prompt the export reported earlier, and the forwarder
+// drops marked lines. The export's report from before the connection stays local, so the staged
+// copy goes unmarked, exactly the line its writer writes for it unmarked, and is the one Beacon Cloud
+// gets. When the report it repeats is staged ahead of it (an earlier connection's unconfirmed
+// lines), Beacon Cloud gets that one, and the mark stands.
+func TestStagedHistoryKeepsAMarkOnlyWhenTheReportItRepeatsIsStaged(t *testing.T) {
+	prompt := func(method string) schema.Event {
+		e := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Message: "Codex prompt submitted",
+			Harness: schema.HarnessInfo{Name: "codex_cli", CollectionMethod: method}})
+		e.Session = &schema.SessionInfo{ID: "019a17e0-efe2-7ae3-b558-d333b8e7ce96"}
+		e.Prompt = &schema.PromptInfo{Text: "list the files"}
+		e.Timestamp = "2026-09-21T17:35:28.274Z"
+		return e
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	appendLine := func(path string, e schema.Event, repeats *writer.Repeats) string {
+		t.Helper()
+		if _, err := writer.AppendEvent(e, writer.Options{Path: path, UserMode: true, Repeats: repeats}); err != nil {
+			t.Fatal(err)
+		}
+		line, err := writer.LastLine(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(line)
+	}
+	exported := appendLine(logPath, prompt(schema.CollectionMethodOTLP), nil)
+	marked := appendLine(logPath, prompt(schema.CollectionMethodPoll), &writer.Repeats{})
+	if !strings.Contains(marked, `"repeat":true`) {
+		t.Fatal("the sweep did not mark its report; the test asserts nothing")
+	}
+	unmarked := appendLine(filepath.Join(dir, "unmarked", "runtime.jsonl"), prompt(schema.CollectionMethodPoll), nil)
+	staged := func(plan stagePlan) string {
+		t.Helper()
+		files, err := vectorcheckpoint.RetainedFiles(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.files, plan.history = files, &BackfillOptions{}
+		result, err := stageConnection(logPath, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(result.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(data))
+	}
+
+	if got := staged(stagePlan{}); got != unmarked {
+		t.Fatalf("first connection staged\n%s\nwant the line written unmarked\n%s", got, unmarked)
+	}
+	files, err := vectorcheckpoint.RetainedFiles(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := &forwardLedger{Runtime: []ledgerFile{{Checksum: files[0].Checksum, End: int64(len(exported) + 1)}}}
+	if got, want := staged(stagePlan{ledger: earlier}), exported+"\n"+marked; got != want {
+		t.Fatalf("staged after an earlier connection's unconfirmed export\n%s\nwant\n%s", got, want)
 	}
 }
 

@@ -491,6 +491,33 @@ func TestLogRepeatsComparesWithTheWholeLog(t *testing.T) {
 	}
 }
 
+// A reader that sends a marked line without the report it repeats unmarks it, and gets back the
+// line its writer would have written unmarked, its content-keyed event.id included, whether the
+// line was written whole or cut to fit (sorted keys), and whatever member of the event block its id
+// was. A line without the mark is left alone.
+func TestUnmarkRepeatGivesBackTheUnmarkedLine(t *testing.T) {
+	prompt := codexPrompt(CollectionMethodPoll, "list the files", 28.274)
+	long := codexPrompt(CollectionMethodPoll, strings.Repeat("list the files ", 12000), 28.274)
+	idLast := []byte(`{"timestamp":"2026-12-21T17:35:28.274Z","event":{"action":"prompt.submitted","id":"x"},"harness":{"name":"codex_cli","collection_method":"poll"}}` + "\n")
+	for name, line := range map[string][]byte{
+		"whole":       screenedLine(t, prompt),
+		"cut to fit":  screenedLine(t, long),
+		"id the last": idLast,
+	} {
+		marked, ok := markRepeat(line)
+		if !ok {
+			t.Fatalf("%s: cannot mark the line", name)
+		}
+		unmarked, ok := UnmarkRepeat(marked)
+		if !ok || !bytes.Equal(unmarked, line) {
+			t.Fatalf("%s: unmarked line\n%s\nwant\n%s", name, unmarked, line)
+		}
+		if _, ok := UnmarkRepeat(line); ok {
+			t.Fatalf("%s: unmarked a line with no mark", name)
+		}
+	}
+}
+
 // screenedLine is event as a writer encodes it: its action stamped (PrepareEventForWrite) and
 // event.id stamped by FitEventLine.
 func screenedLine(t *testing.T, event Event) []byte {

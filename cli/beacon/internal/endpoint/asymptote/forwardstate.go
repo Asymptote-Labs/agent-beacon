@@ -122,6 +122,33 @@ func ConnectionRecorded(userMode bool) bool {
 	return rec != nil
 }
 
+// RecordedOrigin is where the Beacon Cloud connection of the mode started in the runtime log (see
+// connection): connected is false when there is no connection, and origin is nil for one whose
+// start was never recorded (an older Beacon's, until reconcile records it). An error is a data
+// directory this account cannot read, where whether there is a connection is unknown.
+func RecordedOrigin(userMode bool) (origin *vectorcheckpoint.Origin, connected bool, err error) {
+	dir := DataDir(userMode)
+	data, err := os.ReadFile(filepath.Join(dir, connectionFileName))
+	if err == nil {
+		var c connection
+		if json.Unmarshal(data, &c) != nil || c.OrganizationID == "" {
+			return nil, true, nil
+		}
+		return c.Origin, true, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return nil, len(entries) > 0, nil
+}
+
 // connectionPlan plans the runtime source of the connection rec records in dataDir (nil: one an
 // older Beacon kept) for the runtime log at logPath. A file the origin does not cover starts at its
 // end: it existed before the connection started reading this log, or an older forwarder, which
