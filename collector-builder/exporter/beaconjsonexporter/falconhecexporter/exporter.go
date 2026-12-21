@@ -80,7 +80,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 			PeerUser:              cfg.PeerUser,
 			CodexSurfaces:         codexSurfaces,
 		}),
-		lines:                newLineWriter(),
+		lines:                newLineWriter(set.BuildInfo.Version),
 		listings:             &beaconevent.ContextListings{},
 		releaseCodexSurfaces: release,
 	}, nil
@@ -90,10 +90,11 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 // redacted. It leaves Sequence nil rather than stamping a per-call counter: exporterhelper retries
 // a failed batch by calling consume* again, and a fresh counter per attempt would give unkeyed
 // events (prompts, replies, session events) a new event.id on every retry.
-func newLineWriter() beaconevent.LineWriter {
+func newLineWriter(agentVersion string) beaconevent.LineWriter {
 	return beaconevent.LineWriter{
 		MaxEventBytes: asymptoteobserve.DefaultMaxEventBytes,
 		RedactSecrets: true,
+		AgentVersion:  agentVersion,
 	}
 }
 

@@ -22,6 +22,10 @@ type LineWriter struct {
 	// batch of datapoints that all carry the same collection instant; the counter is what recovers
 	// their emission order without falling back to where the lines landed.
 	Sequence *asymptoteobserve.Sequencer
+	// AgentVersion is the Beacon release the collector was built from (its build info), written as
+	// endpoint.agent_version on every event that does not carry one, so a destination that shows an
+	// endpoint's version reads what is running. Empty writes none.
+	AgentVersion string
 }
 
 // Line is event as written: numbered, prepared (Prepare), fitted within MaxEventBytes and given
@@ -33,6 +37,9 @@ func (w LineWriter) Line(event Event) ([]byte, error) {
 	// keep the same event.id.
 	if event.Sequence == 0 && w.Sequence != nil {
 		event.Sequence = w.Sequence.Next()
+	}
+	if event.Endpoint.AgentVersion == "" {
+		event.Endpoint.AgentVersion = w.AgentVersion
 	}
 	event = w.Prepare(event)
 	data, err := json.Marshal(event)

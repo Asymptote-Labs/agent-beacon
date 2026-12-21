@@ -12,6 +12,7 @@ source
     EventCategory = tostring(RawEvent.event.category),
     Severity = tostring(RawEvent.severity),
     HostName = tostring(RawEvent.endpoint.hostname),
+    AgentVersion = tostring(RawEvent.endpoint.agent_version),
     UserName = tostring(RawEvent.user.name),
     HarnessName = tostring(RawEvent.harness.name),
     SessionId = tostring(RawEvent.session.id),

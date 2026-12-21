@@ -13,6 +13,7 @@
         { "name": "EventCategory", "type": "string" },
         { "name": "Severity", "type": "string" },
         { "name": "HostName", "type": "string" },
+        { "name": "AgentVersion", "type": "string" },
         { "name": "UserName", "type": "string" },
         { "name": "HarnessName", "type": "string" },
         { "name": "SessionId", "type": "string" },

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -163,6 +164,35 @@ func TestEndpointEventNamesOrcaAsUserAgent(t *testing.T) {
 	}
 	if name, _ := nestedString(t, decodeSingleEndpointEvent(t, logPath), "user_agent", "name"); name != "Brave" {
 		t.Fatalf("user_agent.name = %q, want the caller's Brave", name)
+	}
+}
+
+// Every hook event names the Beacon release that wrote it, so a destination shows what is running
+// rather than the version of the last install or update event. A version the caller set wins.
+func TestEndpointEventCarriesAgentVersion(t *testing.T) {
+	previous := version.Version
+	version.Version = "1.2.3"
+	t.Cleanup(func() { version.Version = previous })
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+
+	logger := NewLoggerForPlatform("session-start", "claude")
+	if err := logger.EndpointEvent("session.started", "info", "Session started", nil); err != nil {
+		t.Fatalf("EndpointEvent returned error: %v", err)
+	}
+	if got, _ := nestedString(t, decodeSingleEndpointEvent(t, logPath), "endpoint", "agent_version"); got != "1.2.3" {
+		t.Fatalf("endpoint.agent_version = %q, want 1.2.3", got)
+	}
+
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	fields := &asymptoteobserve.Event{Endpoint: asymptoteobserve.EndpointInfo{Hostname: "h", AgentVersion: "9.9.9"}}
+	if err := logger.EndpointEvent("session.started", "info", "Session started", fields); err != nil {
+		t.Fatalf("EndpointEvent returned error: %v", err)
+	}
+	if got, _ := nestedString(t, decodeSingleEndpointEvent(t, logPath), "endpoint", "agent_version"); got != "9.9.9" {
+		t.Fatalf("endpoint.agent_version = %q, want the caller's 9.9.9", got)
 	}
 }
 

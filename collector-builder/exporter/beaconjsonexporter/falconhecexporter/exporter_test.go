@@ -165,7 +165,7 @@ func TestConsumeLogsSendsBearerHECPayload(t *testing.T) {
 }
 
 func TestHECPayloadUsesObservedAtForSubsecondTimestamp(t *testing.T) {
-	exp := &falconExporter{cfg: createDefaultConfig(), lines: newLineWriter()}
+	exp := &falconExporter{cfg: createDefaultConfig(), lines: newLineWriter("")}
 	ts := time.Date(2024, 11, 18, 12, 31, 40, 251000000, time.UTC)
 	event := testEvent(ts.Format(time.RFC3339))
 	event.ObservedAt = ts
@@ -205,7 +205,7 @@ func TestConsumeLogsReturnsErrorForNonSuccess(t *testing.T) {
 }
 
 func TestHECPayloadDoesNotMutateCanonicalEvent(t *testing.T) {
-	exp := &falconExporter{cfg: createDefaultConfig(), lines: newLineWriter()}
+	exp := &falconExporter{cfg: createDefaultConfig(), lines: newLineWriter("")}
 	event := testEvent("2024-11-18T12:31:40.251Z")
 	payload, err := exp.hecPayload(event)
 	if err != nil {

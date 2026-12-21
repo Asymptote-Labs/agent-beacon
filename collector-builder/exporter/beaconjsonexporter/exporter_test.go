@@ -46,6 +46,35 @@ func newTestExporter(t *testing.T, configure ...func(*Config)) (*beaconExporter,
 	return exp, cfg.Path
 }
 
+// Every event the exporter writes names the Beacon release the collector was built from, so a
+// destination that shows an endpoint's version reads what is running.
+func TestExporterStampsCollectorVersion(t *testing.T) {
+	cfg := &Config{
+		Path:          filepath.Join(t.TempDir(), "runtime.jsonl"),
+		MaxEventBytes: asymptoteobserve.DefaultMaxEventBytes,
+		RotateBytes:   defaultRotateBytes,
+		RedactSecrets: true,
+	}
+	set := exporter.Settings{}
+	set.BuildInfo.Version = "1.4.11"
+	exp, err := newExporter(cfg, set)
+	if err != nil {
+		t.Fatalf("newExporter returned error: %v", err)
+	}
+	logs := plog.NewLogs()
+	resource := logs.ResourceLogs().AppendEmpty()
+	resource.Resource().Attributes().PutStr("service.name", "claude-code")
+	record := resource.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	record.Attributes().PutStr("event.name", "claude_code.user_prompt")
+	record.Attributes().PutStr("session.id", "s1")
+	if err := exp.consumeLogs(context.Background(), logs); err != nil {
+		t.Fatalf("consumeLogs: %v", err)
+	}
+	if got := readEvent(t, cfg.Path).Endpoint.AgentVersion; got != "1.4.11" {
+		t.Fatalf("endpoint.agent_version = %q, want 1.4.11", got)
+	}
+}
+
 // testWriter writes path as the rendered collector config does: the default event limit and
 // rotation, with secrets redacted.
 func testWriter(path string) jsonlWriter {
