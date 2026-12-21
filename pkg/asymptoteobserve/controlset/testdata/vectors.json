@@ -735,7 +735,9 @@
         "github",
         "linear-*"
       ],
-      "event_kind": "tool_call",
+      "event_kinds": [
+        "tool_call"
+      ],
       "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server in [\"github\"] || e.mcp.server.startsWith(\"linear-\"))"
     },
     {
@@ -744,7 +746,9 @@
       "entries": [
         "linear"
       ],
-      "event_kind": "tool_call",
+      "event_kinds": [
+        "tool_call"
+      ],
       "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server in [\"linear\"])"
     },
     {
@@ -754,7 +758,10 @@
         "gpt-4o",
         "o1"
       ],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.model != \"\" \u0026\u0026 (e.model.matches(r\"^(?:gpt-4o|o1)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:gpt-4o|o1)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")))"
     },
     {
@@ -763,7 +770,10 @@
       "entries": [
         "grok-4.6"
       ],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.model != \"\" \u0026\u0026 (e.model.matches(r\"^(?:grok-4\\.6)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:grok-4\\.6)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")))"
     },
     {
@@ -772,7 +782,10 @@
       "entries": [
         "grok-4.6"
       ],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.model != \"\" \u0026\u0026 !(e.model.matches(r\"^(?:grok-4\\.6)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:grok-4\\.6)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")))"
     },
     {
@@ -782,14 +795,20 @@
         "claude-opus-4-6",
         "gpt-5*"
       ],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.model != \"\" \u0026\u0026 !(e.model.matches(r\"^(?:claude-opus-4-6)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:claude-opus-4-6)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")) || e.model.startsWith(\"gpt-5\"))"
     },
     {
       "target": "model",
       "list_mode": "allow",
       "entries": [],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.model != \"\""
     },
     {
@@ -799,7 +818,10 @@
         "deploy",
         "internal-*"
       ],
-      "event_kind": "any",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.skill.name != \"\" \u0026\u0026 (e.skill.name.matches(r\"(?:^|:)(?:deploy$|internal-)\"))"
     },
     {
@@ -808,7 +830,10 @@
       "entries": [
         "web:deploy"
       ],
-      "event_kind": "any",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.skill.name != \"\" \u0026\u0026 (e.skill.name.matches(r\"(?:^|:)(?:web:deploy$)\"))"
     },
     {
@@ -817,7 +842,10 @@
       "entries": [
         "deploy"
       ],
-      "event_kind": "any",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.skill.name != \"\" \u0026\u0026 !(e.skill.name in [\"deploy\"])"
     },
     {
@@ -826,7 +854,10 @@
       "entries": [
         "plugin:*"
       ],
-      "event_kind": "any",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.skill.name != \"\" \u0026\u0026 !(e.skill.name.startsWith(\"plugin:\"))"
     },
     {
@@ -836,7 +867,10 @@
         "claude_code",
         "cursor"
       ],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.harness.name != \"\" \u0026\u0026 !(e.harness.name in [\"claude_code\", \"cursor\"])"
     },
     {
@@ -850,7 +884,9 @@
         "z",
         "b-*"
       ],
-      "event_kind": "tool_call",
+      "event_kinds": [
+        "tool_call"
+      ],
       "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server in [\"z\", \"y\"] || e.mcp.server.startsWith(\"b-\") || e.mcp.server.startsWith(\"a-\"))"
     },
     {
@@ -859,7 +895,9 @@
       "entries": [
         "linear-*"
       ],
-      "event_kind": "tool_call",
+      "event_kinds": [
+        "tool_call"
+      ],
       "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server.startsWith(\"linear-\"))"
     },
     {
@@ -870,7 +908,10 @@
         "factory",
         "vscode_copilot"
       ],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.harness.name != \"\" \u0026\u0026 (e.harness.name in [\"devin-cli\", \"factory\", \"vscode_copilot\"])"
     },
     {
@@ -881,14 +922,20 @@
         "x.*",
         "web:deploy"
       ],
-      "event_kind": "any",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.skill.name != \"\" \u0026\u0026 (e.skill.name.matches(r\"(?:^|:)(?:a\\.b\\+c$|web:deploy$|x\\.)\"))"
     },
     {
       "target": "skill",
       "list_mode": "allow",
       "entries": [],
-      "event_kind": "any",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.skill.name != \"\""
     },
     {
@@ -899,7 +946,10 @@
         "o1+preview",
         "claude-*"
       ],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.model != \"\" \u0026\u0026 (e.model.matches(r\"^(?:gpt-4\\.1|o1\\+preview)(?:\\[[^\\[]*\\])?$\") || (e.harness.name == \"cursor\" \u0026\u0026 e.model.matches(r\"^(?:gpt-4\\.1|o1\\+preview)-(?:minimal|low|medium|high|xhigh)(?:\\[[^\\[]*\\])?$\")) || e.model.startsWith(\"claude-\"))"
     },
     {
@@ -908,7 +958,10 @@
       "entries": [
         "us.anthropic.*"
       ],
-      "event_kind": "session",
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
       "expression": "e.model != \"\" \u0026\u0026 !(e.model.startsWith(\"us.anthropic.\"))"
     }
   ],

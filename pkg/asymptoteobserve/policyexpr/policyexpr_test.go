@@ -188,9 +188,11 @@ func TestEvalThreeWayAndEventKind(t *testing.T) {
 		// where the rest of the expression holds.
 		{ID: "conv", Expr: `int(e.file.path) > 0 && e.event.action == "file.read"`, EventKind: "tool_call"},
 		{ID: "all", Expr: `e.event.action != ""`},
-		{ID: "any", Expr: `true`, EventKind: "any"},
+		// A session rule looks at the whole session: every event of it.
+		{ID: "session", Expr: `e.event.action != "prompt.submitted"`, EventKind: "session"},
 		{ID: "bad", Expr: `e.fil.path == ""`},
 		{ID: "kind", Expr: `true`, EventKind: "bogus"},
+		{ID: "any", Expr: `true`, EventKind: "any"},
 	}, stream, EvalOptions{})
 	byID := map[string]EvalResult{}
 	for _, r := range results {
@@ -205,10 +207,10 @@ func TestEvalThreeWayAndEventKind(t *testing.T) {
 	if r := byID["all"]; r.Evaluated != 4 || len(r.Matched) != 4 {
 		t.Errorf("all (no event_kind evaluates every event): %+v", r)
 	}
-	if r := byID["any"]; r.Evaluated != 3 || !slices.Equal(r.Matched, []string{"env", "readme", "prompt"}) {
-		t.Errorf("any: %+v", r)
+	if r := byID["session"]; r.Evaluated != 4 || !slices.Equal(r.Matched, []string{"env", "readme", "other"}) {
+		t.Errorf("session: %+v", r)
 	}
-	for _, id := range []string{"bad", "kind"} {
+	for _, id := range []string{"bad", "kind", "any"} {
 		if r := byID[id]; r.Evaluated != 0 || r.ErrorCount != 1 || r.Errors[0].EventID != "" || len(r.Matched) != 0 {
 			t.Errorf("%s: %+v", id, r)
 		}
@@ -225,12 +227,41 @@ func TestEvalLiveVisible(t *testing.T) {
 		// Today's tool hook sees only MCP calls.
 		ev("hook-read", "file.read", hook),
 	)
-	exprs := []EvalExpr{{ID: "any", Expr: "true", EventKind: "any"}}
-	if r := Eval(nil, exprs, stream, EvalOptions{LiveVisible: true})[0]; r.Evaluated != 1 || !slices.Equal(r.Matched, []string{"live-prompt"}) {
+	exprs := []EvalExpr{{ID: "all", Expr: "true"}, {ID: "session", Expr: "true", EventKind: "session"}}
+	live := Eval(nil, exprs, stream, EvalOptions{LiveVisible: true})
+	if r := live[0]; r.Evaluated != 1 || !slices.Equal(r.Matched, []string{"live-prompt"}) {
 		t.Errorf("live visible: %+v", r)
 	}
-	if r := Eval(nil, exprs, stream, EvalOptions{})[0]; r.Evaluated != 3 {
-		t.Errorf("all: %+v", r)
+	// A session rule is checked after the fact: nothing it matches was a live decision.
+	if r := live[1]; r.Evaluated != 0 || len(r.Matched) != 0 || r.ErrorCount != 0 {
+		t.Errorf("live visible session rule: %+v", r)
+	}
+	for _, r := range Eval(nil, exprs, stream, EvalOptions{}) {
+		if r.Evaluated != 3 {
+			t.Errorf("%s: %+v", r.ID, r)
+		}
+	}
+}
+
+// A prompt or tool call is evaluated with its session's model in force, the model the enforcement
+// request for it names: Claude Code names the model only at SessionStart.
+func TestEvalReadsEachEventWithItsSessionsModel(t *testing.T) {
+	inSession := func(id, model string) func(*asymptoteobserve.Event) {
+		return func(e *asymptoteobserve.Event) {
+			e.Harness = asymptoteobserve.HarnessInfo{Name: asymptoteobserve.HarnessClaudeCode, CollectionMethod: asymptoteobserve.CollectionMethodHook}
+			e.Session, e.Model = &asymptoteobserve.SessionInfo{ID: id}, model
+		}
+	}
+	stream := events(
+		ev("start", "session.started", inSession("s1", "o1")),
+		ev("prompt", "prompt.submitted", inSession("s1", "")),
+		ev("other", "prompt.submitted", inSession("s2", "")),
+	)
+	exprs := []EvalExpr{{ID: "model", Expr: `e.model == "o1"`, EventKind: "prompt"}}
+	for _, opts := range []EvalOptions{{}, {LiveVisible: true}} {
+		if r := Eval(nil, exprs, stream, opts)[0]; r.Evaluated != 2 || !slices.Equal(r.Matched, []string{"prompt"}) {
+			t.Errorf("live visible %v: %+v", opts.LiveVisible, r)
+		}
 	}
 }
 

@@ -10,25 +10,23 @@ import (
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-// Kind is a policy rule's event_kind (beacon-mdr policy_rules.event_kind), less "any".
+// Kind is a policy rule's event_kind: what the rule looks at, one prompt, one tool call, or the
+// whole session after the fact.
 type Kind string
 
 const (
 	KindPrompt   Kind = "prompt"
 	KindToolCall Kind = "tool_call"
-	// KindSession is a session's start (session.started): what a rule on the session's harness
-	// or model (an agent control) is evaluated on.
+	// KindSession is a rule on the whole session, checked after the fact and never live: it
+	// applies to every event of the session (Applies). KindOf also names a session's start
+	// (session.started) KindSession, since no prompt or tool-call rule looks at one.
 	KindSession Kind = "session"
 )
-
-// EventKindAny is the event_kind of a rule that applies to prompts and tool calls alike. It does
-// not take in sessions: a session rule names event_kind "session".
-const EventKindAny = "any"
 
 // ValidEventKind reports whether kind is an event_kind a policy rule may name.
 func ValidEventKind(kind string) bool {
 	switch kind {
-	case string(KindPrompt), string(KindToolCall), string(KindSession), EventKindAny:
+	case string(KindPrompt), string(KindToolCall), string(KindSession):
 		return true
 	}
 	return false
@@ -107,16 +105,16 @@ func gatewayResult(e obs.Event, action string) bool {
 	return false
 }
 
-// Applies reports whether a rule with event_kind eventKind ("prompt", "tool_call", "session" or
-// "any") applies to e. "any" is a prompt or a tool call; "session" only a session's start. An
-// unknown event_kind applies to nothing.
+// Applies reports whether a rule with event_kind eventKind ("prompt", "tool_call" or "session")
+// applies to e. A prompt rule applies to prompts and a tool-call rule to tool calls; a session
+// rule looks at the whole session, so it applies to every event of it. An unknown event_kind
+// applies to nothing.
 func Applies(eventKind string, e obs.Event) bool {
-	kind := KindOf(e)
-	if kind == "" {
-		return false
+	switch Kind(eventKind) {
+	case KindSession:
+		return true
+	case KindPrompt, KindToolCall:
+		return KindOf(e) == Kind(eventKind)
 	}
-	if eventKind == EventKindAny {
-		return kind == KindPrompt || kind == KindToolCall
-	}
-	return Kind(eventKind) == kind
+	return false
 }

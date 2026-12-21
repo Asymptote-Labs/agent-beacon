@@ -66,19 +66,20 @@ func Field(target string) string {
 	return ""
 }
 
-// EventKind is the policy event_kind of a target's rule: a tool call for an MCP server, a prompt
-// or a tool call for a skill (a typed /skill or the Skill tool), a session's start for a model or
-// a harness. "" for an unknown target.
-func EventKind(target string) string {
+// EventKinds are the policy event_kinds of a target's rules, one rule each with the same
+// Expression: where the hooks stop the agent for it. An MCP server is stopped at its tool calls;
+// a skill at the Skill tool's call and at a typed /skill, a prompt. A model or a harness is
+// decided at a session's start and on a model switch, and stopped at every prompt and tool call
+// of the session after that. A "session" rule looks at the whole session after the fact and
+// cannot block, so it is never a control's. nil for an unknown target.
+func EventKinds(target string) []string {
 	switch target {
 	case TargetMCPServer:
-		return "tool_call"
-	case TargetSkill:
-		return "any"
-	case TargetModel, TargetHarness:
-		return "session"
+		return []string{"tool_call"}
+	case TargetSkill, TargetModel, TargetHarness:
+		return []string{"prompt", "tool_call"}
 	}
-	return ""
+	return nil
 }
 
 // cursorHarness is the harness.name of the events Cursor's hooks write, whose model carries the
