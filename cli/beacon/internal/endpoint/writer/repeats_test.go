@@ -20,6 +20,7 @@ func TestRepeatsMarksAReportOfAnArchivedOne(t *testing.T) {
 			Harness: schema.HarnessInfo{Name: "codex_cli", CollectionMethod: method}})
 		e.Session = &schema.SessionInfo{ID: "019a17e0-efe2-7ae3-b558-d333b8e7ce96"}
 		e.Prompt = &schema.PromptInfo{Text: text}
+		e.Timestamp = "2026-12-21T17:35:28.274Z"
 		return e
 	}
 	if _, err := AppendEvent(prompt(schema.CollectionMethodOTLP, "list the files"), Options{Path: path, UserMode: true}); err != nil {

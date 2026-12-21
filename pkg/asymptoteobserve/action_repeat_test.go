@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func repeatReport(harness, method, action, id, callID string) Event {
@@ -336,48 +338,92 @@ func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
 	}
 }
 
+// codexPrompt is a Codex prompt.submitted of text in session s1 as a path reports it, submitted at
+// second of a fixed minute: Codex's export (event.timestamp) and its session file stamp a prompt
+// with the same millisecond.
+func codexPrompt(method, text string, second float64) Event {
+	e := actionEvent("codex_cli", method, "prompt.submitted", "s1")
+	e.Prompt = &PromptInfo{Text: text}
+	e.Timestamp = time.Date(2026, 12, 21, 17, 35, 0, 0, time.UTC).Add(time.Duration(math.Round(second*1000)) * time.Millisecond).Format(time.RFC3339Nano)
+	return e
+}
+
 // Codex names a prompt by nothing its paths share: its export carries no turn id, and a turn id is
-// not one prompt's. What they share is the text the person typed, so a session sync's report of a
-// prompt repeats the export's of the same text in the session, white space aside, whichever surface
-// of Codex reported it. A prompt the export redacted, another prompt and another session's prompt
-// are reports of their own.
-func TestRepeatFilterComparesCodexPromptsByText(t *testing.T) {
-	prompt := func(harness, method, session, id, text string) Event {
-		e := actionEvent(harness, method, "prompt.submitted", session)
-		e.Prompt = &PromptInfo{ID: id, Text: text}
-		return e
-	}
+// not one prompt's. What they share is the text the person typed and the millisecond Codex accepted
+// it, so a session sync's report of a prompt repeats the export's of the same text and time in the
+// session, white space aside, whichever surface of Codex reported it, however the two spell the
+// time. A prompt the export redacted, another prompt, another session's prompt, and the same text at
+// another time are reports of their own.
+func TestRepeatFilterComparesCodexPromptsByTextAndTime(t *testing.T) {
+	desktop := codexPrompt(CollectionMethodPoll, "  list the\nfiles ", 28.274)
+	desktop.Harness.Name = "codex_desktop"
+	desktop.Prompt.ID = "turn-1"
+	desktop.Timestamp = "2026-12-21T17:35:28.274000000Z"
+	otherSession := codexPrompt(CollectionMethodPoll, "list the files", 28.274)
+	otherSession.Session.ID = "s2"
 	log := []Event{
-		prompt("codex_cli", CollectionMethodOTLP, "s1", "", "list the files"),
-		prompt("codex_desktop", CollectionMethodPoll, "s1", "turn-1", "  list the\nfiles "),
-		prompt("codex_cli", CollectionMethodOTLP, "s1", "", "[REDACTED]"),
-		prompt("codex_cli", CollectionMethodPoll, "s1", "turn-2", "delete the build directory"),
-		prompt("codex_cli", CollectionMethodPoll, "s2", "turn-1", "list the files"),
+		codexPrompt(CollectionMethodOTLP, "list the files", 28.274),
+		desktop,
+		codexPrompt(CollectionMethodOTLP, "[REDACTED]", 32.688),
+		codexPrompt(CollectionMethodPoll, "delete the build directory", 32.688),
+		otherSession,
+		codexPrompt(CollectionMethodPoll, "list the files", 41.669),
 	}
-	if got, want := repeatsOf(log), []bool{false, true, false, false, false}; !sameRepeats(got, want) {
+	if got, want := repeatsOf(log), []bool{false, true, false, false, false, false}; !sameRepeats(got, want) {
 		t.Fatalf("repeats = %v, want %v", got, want)
 	}
 }
 
-// A session can repeat a prompt ("yes"). Each path's reports of one text are counted, and the n-th
-// repeats only the other path's n-th, so when the export missed one of two, the sync's other report
-// is kept rather than taken for a repeat of the one the export sent.
-func TestRepeatFilterCountsCodexPromptsWithTheSameText(t *testing.T) {
-	yes := func(method string) Event {
-		e := actionEvent("codex_cli", method, "prompt.submitted", "s1")
-		e.Prompt = &PromptInfo{Text: "yes"}
-		return e
-	}
+// A session can repeat a prompt ("yes"). Each report repeats only the other path's report of the
+// same moment, so when the export missed one of two, the sync's report of that one is kept, in
+// whichever order the reports reach the log.
+func TestRepeatFilterTellsCodexPromptsWithTheSameTextApartByTime(t *testing.T) {
+	yes := func(method string, second float64) Event { return codexPrompt(method, "yes", second) }
 	for name, tc := range map[string]struct {
 		log  []Event
 		want []bool
 	}{
-		"export missed one": {[]Event{yes(CollectionMethodOTLP), yes(CollectionMethodPoll), yes(CollectionMethodPoll)}, []bool{false, true, false}},
-		"both sent both":    {[]Event{yes(CollectionMethodOTLP), yes(CollectionMethodOTLP), yes(CollectionMethodPoll), yes(CollectionMethodPoll)}, []bool{false, false, true, true}},
+		"export missed the first":  {[]Event{yes(CollectionMethodOTLP, 37.616), yes(CollectionMethodPoll, 32.688), yes(CollectionMethodPoll, 37.616)}, []bool{false, false, true}},
+		"export missed the second": {[]Event{yes(CollectionMethodOTLP, 32.688), yes(CollectionMethodPoll, 32.688), yes(CollectionMethodPoll, 37.616)}, []bool{false, true, false}},
+		"both sent both":           {[]Event{yes(CollectionMethodOTLP, 32.688), yes(CollectionMethodOTLP, 37.616), yes(CollectionMethodPoll, 32.688), yes(CollectionMethodPoll, 37.616)}, []bool{false, false, true, true}},
+		"sync first":               {[]Event{yes(CollectionMethodPoll, 32.688), yes(CollectionMethodPoll, 37.616), yes(CollectionMethodOTLP, 37.616)}, []bool{false, false, true}},
 	} {
 		if got := repeatsOf(tc.log); !sameRepeats(got, tc.want) {
 			t.Errorf("%s: repeats = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// The tail a writer compares a line with starts mid-session. A prompt repeated after the export's
+// first report of it fell out of the tail, while the sync's copy of that first one is still in it,
+// is no repeat of that copy: the two were submitted at different times. Its own copy, which a
+// later sync writes, is.
+func TestScreenEndpointLineKeepsACodexPromptWhoseTwinLeftTheTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	var log bytes.Buffer
+	log.Write(screenedLine(t, codexPrompt(CollectionMethodOTLP, "continue", 10)))
+	filler := screenedLine(t, actionEvent("codex_cli", CollectionMethodOTLP, "session.status", "s1"))
+	for log.Len() <= 2*endpointDedupeTailBytes {
+		log.Write(filler)
+	}
+	log.Write(screenedLine(t, codexPrompt(CollectionMethodPoll, "continue", 10)))
+	if err := os.WriteFile(path, log.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := ScreenEndpointLine(path, screenedLine(t, codexPrompt(CollectionMethodOTLP, "continue", 50)), EndpointDuplicateWindow)
+	if bytes.Contains(second, []byte(`"repeat":true`)) {
+		t.Fatal("marked the export's second prompt a repeat of the sync's copy of the first")
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(second); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if line, _ := ScreenEndpointLine(path, screenedLine(t, codexPrompt(CollectionMethodPoll, "continue", 50)), EndpointDuplicateWindow); !bytes.Contains(line, []byte(`"repeat":true`)) {
+		t.Fatal("the sync's copy of the second prompt is not a repeat of the export's")
 	}
 }
 
@@ -417,11 +463,7 @@ func TestLogRepeatsLeavesCountedCallsAndTextRepliesToTheTail(t *testing.T) {
 // of a prompt the export reported in an older part of the log is still a repeat, and its report of
 // a prompt nothing else reported is not.
 func TestLogRepeatsComparesWithTheWholeLog(t *testing.T) {
-	prompt := func(method, text string) Event {
-		e := actionEvent("codex_cli", method, "prompt.submitted", "s1")
-		e.Prompt = &PromptInfo{Text: text}
-		return e
-	}
+	prompt := func(method, text string) Event { return codexPrompt(method, text, 28.274) }
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	var log bytes.Buffer
 	log.Write(screenedLine(t, prompt(CollectionMethodOTLP, "list the files")))

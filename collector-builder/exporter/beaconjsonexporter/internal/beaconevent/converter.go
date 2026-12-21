@@ -418,7 +418,7 @@ func (c Converter) eventFromLog(resourceAttrs map[string]interface{}, record plo
 	attrs := mergeSignalAttrs(resourceAttrs, AttrsToMap(record.Attributes()))
 	body := record.Body().AsString()
 	kept, isAPIBody := takeClaudeAPIBody(attrs, ClaudeLogEventName(attrs, body), c.opts.CaptureModelContext, c.opts.Excerpts)
-	ts := Timestamp(record.Timestamp().AsTime())
+	ts := LogRecordTime(record, attrs)
 	// An action the record states outright is observed by definition; only the fallback has to
 	// account for how it got there.
 	action := statedAction(attrs)
@@ -2134,6 +2134,21 @@ func IsZeroJSON(value interface{}) bool {
 		return false
 	}
 	return string(data) == "{}"
+}
+
+// LogRecordTime is when a log record's event happened: its Timestamp, else the event.timestamp
+// attribute its sender wrote, else when the SDK observed it, else now. Codex from 0.179 sends every
+// record with timeUnixNano 0 and the time only in event.timestamp; reading neither stamped its
+// events with the collector's arrival time, seconds after the session file's record of the same
+// prompt.
+func LogRecordTime(record plog.LogRecord, attrs map[string]interface{}) time.Time {
+	if ts := record.Timestamp().AsTime(); ts.UnixNano() != 0 {
+		return ts
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, FirstString(attrs, "event.timestamp")); err == nil && ts.UnixNano() > 0 {
+		return ts.UTC()
+	}
+	return Timestamp(record.ObservedTimestamp().AsTime())
 }
 
 func Timestamp(ts time.Time) time.Time {

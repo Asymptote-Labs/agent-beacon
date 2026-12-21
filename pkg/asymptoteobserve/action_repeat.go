@@ -27,8 +27,8 @@ import (
 // an approval, and per phase and per file a call touched. It repeats when a line from another capture
 // path had its key first. A second line from the same path is a report of its own (a runtime's
 // next call under a reused id is told apart by its uid or by the grouper; a prompt or call its
-// runtime names no action for has no key, unless its runtime names its prompts by their text
-// (promptTextKey), and neither does an approval under a reused call id that no uid names, which the
+// runtime names no action for has no key, unless its runtime names its prompts by their text and
+// submit time (promptTextKey), and neither does an approval under a reused call id that no uid names, which the
 // grouper cannot tell apart).
 //
 // Writers apply the same filter to the log's tail when they append a line, and mark a repeat
@@ -72,7 +72,7 @@ func (f *repeatFilter) check(event Event) (key, also string, name actionName, re
 	case ActionKindToolCall, ActionKindPrompt, ActionKindApproval:
 		key = repeatKey(name, event)
 	case "":
-		key = f.promptTextOccurrence(event)
+		key = promptTextKey(&event)
 	}
 	if key == "" {
 		return "", "", actionName{}, false
@@ -176,39 +176,25 @@ func replyTextKey(event *Event) string {
 // replyTextPrefix begins every replyTextKey.
 const replyTextPrefix = "reply-text\x00"
 
-// promptTextOccurrence is the key a prompt its runtime names by its text is compared under: its text
-// key (promptTextKey) and which report of that text its path is making, counted per path as the
-// grouper counts a reused call id's calls. A path's n-th report of a text in a session is another
-// path's n-th, so when one path missed a prompt the session repeated ("yes", "continue"), the
-// other's extra report is a phase of its own rather than a repeat. "" for any other line.
-func (f *repeatFilter) promptTextOccurrence(event Event) string {
-	text := promptTextKey(&event)
-	if text == "" {
-		return ""
-	}
-	counts, _ := f.state.Calls(text)
-	counts.ensure()
-	n := counts.open(event.Harness.CollectionMethod)
-	f.state.SetCalls(text, counts)
-	return text + "#" + strconv.Itoa(n)
-}
-
-// promptTextKey is the key every report of one text is counted under when its runtime names its
-// prompts by what was typed (actionContract.promptTexts): its session and the hash of its text with
-// all white space taken out, since each path trims and joins the typed blocks its own way. "" for
-// any other line, and for a prompt whose line keeps no text, as a log written without content
-// retention does.
+// promptTextKey is the key a prompt is compared under when its runtime names its prompts by what was
+// typed and when (actionContract.promptTexts): its session, the millisecond it was submitted, and
+// the hash of its text with all white space taken out, since each path trims and joins the typed
+// blocks its own way. The time is what tells apart two prompts of one text ("yes", "continue"), so
+// each report matches only another path's report of the same prompt, however much of the session
+// the check can see: one whose counterpart it cannot see is kept. "" for any other line, and for a
+// prompt whose line keeps no text or no time, as a log written without content retention does.
 func promptTextKey(event *Event) string {
 	if !contractOf(event).promptTexts || event.Session == nil {
 		return ""
 	}
 	session := jsonFieldString(event.Session.ID)
 	text := strings.Join(strings.Fields(PromptText(*event)), "")
-	if session == "" || text == "" {
+	submitted := reportTime(*event)
+	if session == "" || text == "" || submitted.IsZero() {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(text))
-	return "prompt-text\x00" + session + "\x00" + hex.EncodeToString(sum[:16])
+	return "prompt-text\x00" + session + "\x00" + strconv.FormatInt(submitted.UnixMilli(), 10) + "\x00" + hex.EncodeToString(sum[:16])
 }
 
 // repeatScope is the partition a repeatFilter compares event's line within, and false for a line it
@@ -294,7 +280,7 @@ func repeatLine(line []byte) (Event, bool) {
 // ScreenEndpointLine, which still compares each line with the tail.
 //
 // It marks only a report the other path's report names alike: by an id both paths give the prompt,
-// call, approval or reply, or by a prompt's text and its count (promptTextOccurrence). Two joins
+// call, approval or reply, or by a prompt's text and submit time (promptTextKey). Two joins
 // rest on counting or on text across turns, where one report a path missed would make the whole
 // log pair the wrong reports and a forwarder drop a report nothing else sent: a call or approval of
 // a reused call id that no uid names (callNeedsOccurrence), and a reply joined to a Stop reply by

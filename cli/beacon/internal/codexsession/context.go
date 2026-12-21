@@ -107,6 +107,9 @@ func splitUserMessage(item *ResponseItem) (typed interface{}, injected []context
 	}
 	kept := make([]interface{}, 0, len(raw))
 	for _, block := range blocks {
+		if mediaLabel(raw, block.index) {
+			continue
+		}
 		codex := injectedContext(block.text)
 		if block.codexKind != "" {
 			codex = block.codexKind != "user.text"
@@ -118,6 +121,39 @@ func splitUserMessage(item *ResponseItem) (typed interface{}, injected []context
 		}
 	}
 	return kept, injected
+}
+
+// mediaLabel reports a text block Codex wrapped around an attached image or audio part: the
+// `<image name=[Image #1] path="...">` (or `<image>`) just before the part and the `</image>` just
+// after it, by Codex's own test (is_opening_media_label, is_closing_media_label in
+// codex-rs/protocol/src/models.rs). Codex 0.172 kinds them user.text, so the kinds cannot say so,
+// and they are neither typed nor context: its export's prompt leaves them out, and so does
+// prompt.submitted, whose text is then the export's.
+func mediaLabel(raw []interface{}, index int) bool {
+	partType := func(i int) string {
+		if i < 0 || i >= len(raw) {
+			return ""
+		}
+		block, _ := raw[i].(map[string]interface{})
+		return jsonmap.String(block["type"])
+	}
+	if partType(index) != "input_text" {
+		return false
+	}
+	block, _ := raw[index].(map[string]interface{})
+	text := jsonmap.String(block["text"])
+	for _, media := range []struct{ part, open, prefix, close string }{
+		{"input_image", "<image>", "<image name=", "</image>"},
+		{"input_audio", "<audio>", "<audio name=", "</audio>"},
+	} {
+		if partType(index+1) == media.part && (text == media.open || strings.HasPrefix(text, media.prefix) && strings.HasSuffix(text, ">")) {
+			return true
+		}
+		if partType(index-1) == media.part && text == media.close {
+			return true
+		}
+	}
+	return false
 }
 
 // emitContextBlocks records the blocks Codex wrote itself into a message, never anything the person

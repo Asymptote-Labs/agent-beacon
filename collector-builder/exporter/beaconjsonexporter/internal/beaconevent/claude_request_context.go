@@ -429,7 +429,7 @@ func markCutContext(content *asymptoteobserve.ContentInfo, contents []*asymptote
 // claudeRequestBodyEvent is an event recording context a request body carried, with the request's
 // session, trace and provenance. attrs is the record's with its body already removed.
 func (c Converter) claudeRequestBodyEvent(attrs map[string]interface{}, record plog.LogRecord, action, category, message string) Event {
-	event := NewEvent(action, category, "info", HarnessName(attrs, ClaudeAPIRequestBody), Timestamp(record.Timestamp().AsTime()))
+	event := NewEvent(action, category, "info", HarnessName(attrs, ClaudeAPIRequestBody), LogRecordTime(record, attrs))
 	event.Message = message
 	c.PopulateCommon(&event, attrs)
 	event.Raw = map[string]interface{}{
