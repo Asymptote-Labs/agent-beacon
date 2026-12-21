@@ -2,6 +2,9 @@
 type = "remap"
 inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 drop_on_abort = true
+# A line that is not a JSON object fails parse_json!, and a failed remap passes the event on
+# unchanged: drop it instead, so content never leaves in a line this transform could not read.
+drop_on_error = true
 source = '''
 event = parse_json!(string!(.message))
 # prompt.id names the turn an event belongs to and is kept; the prompt's text is content.
@@ -84,6 +87,9 @@ if is_object(event.content) {
 type = "remap"
 inputs = ["beacon_inventory"]
 drop_on_abort = true
+# A line that is not a JSON object fails parse_json!, and a failed remap passes the event on
+# unchanged: drop it instead, so content never leaves in a line this transform could not read.
+drop_on_error = true
 source = '''
 event = parse_json!(string!(.message))
 if is_array(event.raw.inventory.configs) {

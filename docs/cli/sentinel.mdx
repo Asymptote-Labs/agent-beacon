@@ -188,7 +188,9 @@ sudo /opt/beacon/bin/beacon endpoint sentinel forwarder status --system
 sudo /opt/beacon/bin/beacon endpoint sentinel forwarder remove --system
 ```
 
-`status` shows the settings, the service state and Vector's latest warning. `remove` stops the service and deletes the settings and credential. Repair and package upgrades keep the forwarder; uninstall removes the service, and keeps the settings with `--keep-config`.
+With `--privacy-mode metadata-only` the forwarder removes prompts, replies, reasoning, tool arguments and results, command output, diffs and raw fields before upload, with the transform Beacon Cloud's Metadata-only forwarding runs. It is the way to keep prompts that Beacon's hooks record out of Sentinel: `OTEL_LOG_USER_PROMPTS` or Codex's `log_user_prompt` change only the runtime's own OpenTelemetry export. See [Keep content out of Sentinel](/log-forwarding/microsoft-sentinel#keep-content-out-of-sentinel).
+
+`status` shows the settings, the privacy mode, the service state and Vector's latest warning. `remove` stops the service and deletes the settings and credential. Repair and package upgrades keep the forwarder; uninstall removes the service, and keeps the settings with `--keep-config`.
 
 ### Flags
 
@@ -203,6 +205,7 @@ sudo /opt/beacon/bin/beacon endpoint sentinel forwarder remove --system
 | `--client-secret-stdin` | Read the client secret from stdin. Without it the secret comes from `AZURE_CLIENT_SECRET` |
 | `--authority-host <url>` | Entra authority for a sovereign cloud, such as `https://login.microsoftonline.us` |
 | `--read-from beginning\|end` | Where to start in a log not read before. `beginning`, the default, sends the current log and its newest archive (`runtime.jsonl.1`) once. Older archives already on disk at install are never sent; from then on the forwarder reads every archive the log keeps, so lines written while it was stopped or could not upload are still sent after the log rotated past them. This applies to the first log the forwarder reads: moved to another log (`--log-path`), it starts every file that log already holds at its end, so nothing written there before the move is sent. Read positions that were lost are put back from where the forwarder started, with Vector stopped |
+| `--privacy-mode standard\|metadata-only` | What is sent. `standard`, the default, sends every line as written; `metadata-only` removes content on the machine first, with plain metadata hashes. Left out, a forwarder installed again keeps the mode it had (so rotating the credential never turns content back on); a new one is `standard`. Changing it keeps the forwarder's place in the log |
 | `--vector <path>` | Vector binary to run. Defaults to the one Beacon's package installed |
 | `--json` | Print the result as JSON |
 

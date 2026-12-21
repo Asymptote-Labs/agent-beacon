@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/concepts"
 )
 
@@ -147,7 +148,7 @@ func parseDCR(t *testing.T, path string) dcrRule {
 // columns the shared transform reads, and the DCR writes to the same table as the Azure Monitor
 // Agent path. Nothing in Azure checks any of that until the first record is rejected.
 func TestLogsIngestionPathMatchesTheDCRAndTheAgentPath(t *testing.T) {
-	vector := manualVectorConfig()
+	vector := manualVectorConfig(managedprivacy.Standard)
 	ingest := parseDCR(t, "pack/dcr-logs-ingestion-template.json").Resources[0].Properties
 	agent := parseDCR(t, "pack/dcr-template.json").Resources[0].Properties
 
@@ -187,7 +188,7 @@ func TestLogsIngestionPathMatchesTheDCRAndTheAgentPath(t *testing.T) {
 
 // Credentials come from the Vector service environment, never from the pack.
 func TestVectorConfigTakesAzureCredentialsFromTheEnvironment(t *testing.T) {
-	vector := manualVectorConfig()
+	vector := manualVectorConfig(managedprivacy.Standard)
 	for _, key := range []string{"azure_tenant_id", "azure_client_id", "azure_client_secret", "endpoint", "dcr_immutable_id"} {
 		found := false
 		for _, line := range strings.Split(vector, "\n") {
@@ -309,7 +310,7 @@ func TestCredentialFileFilterIsTheCatalog(t *testing.T) {
 // The Logs Ingestion API rejects requests over 1 MB, and the azure_logs_ingestion sink batches up to
 // 10 MB by default, so a busy flush would lose a whole batch to 413s.
 func TestVectorBatchesFitTheLogsIngestionLimit(t *testing.T) {
-	vector := manualVectorConfig()
+	vector := manualVectorConfig(managedprivacy.Standard)
 	match := regexp.MustCompile(`(?m)^max_bytes = (\d+)$`).FindStringSubmatch(vector)
 	if match == nil {
 		t.Fatal("vector.toml does not cap batch.max_bytes, so the sink batches up to 10 MB")

@@ -240,6 +240,26 @@ func metadataTransforms(metadataHash, keyFile string) (string, error) {
 	return backend + content, nil
 }
 
+// RuntimeMetadataTransformName is the component RuntimeMetadataTransform defines.
+const RuntimeMetadataTransformName = "beacon_runtime_metadata"
+
+// RuntimeMetadataTransform is the Metadata-only transform of runtime lines alone, with plain
+// metadata hashes, for another pack that forwards the runtime log (the Sentinel forwarder). It is
+// the same text Beacon Cloud runs, so metadata_fields_test.go classifies what both remove. Its
+// inputs are the report-once fragment's (siempack's {{REPORT_ONCE:...}}), which the other pack
+// must use too, and it leaves each kept line's JSON in .message.
+func RuntimeMetadataTransform() (string, error) {
+	transforms, err := metadataTransforms(asymptoteobserve.MetadataHashPlain, "")
+	if err != nil {
+		return "", err
+	}
+	runtime, _, found := strings.Cut(transforms, "[transforms.beacon_inventory_metadata]")
+	if !found || !strings.HasPrefix(runtime, "[transforms."+RuntimeMetadataTransformName+"]") {
+		return "", ErrIncompleteRender
+	}
+	return strings.TrimSpace(runtime) + "\n", nil
+}
+
 // secretName is what Vector reads as the key in SECRET[backend.key].
 var secretName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
