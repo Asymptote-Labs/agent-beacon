@@ -16,10 +16,12 @@ import (
 )
 
 // An agent control is decided live by the hooks and the edge (controlset.Violation on the
-// spellings of the value an enforcement request names), and backtested by its rule
-// (controlset.Expression) on the event this hook writes for the same call or session start. The
-// rule must give the hook's record, its decision view and the live request's event the verdict
-// the list gives, so a control means the same live and in history.
+// spellings of the value an enforcement request names), and backtested by its rules
+// (controlset.Expression, on each of controlset.EventKinds) on the event this hook writes for the
+// same call or prompt. The rule must give the hook's record, its decision view and the live
+// request's event the verdict the list gives, so a control means the same live and in history.
+// A model's rules look at the prompts that name it: Codex's and Cursor's prompt hooks do, Claude
+// Code's do not, and a session's start, where the hooks decide, is no prompt or tool call.
 func TestHookEventsDecideControlRulesAsTheEnforcementEventDoes(t *testing.T) {
 	skillDeny := []string{"deploy", "internal-*"}
 	mcpAllow := []string{"github", "linear-*"}
@@ -34,8 +36,11 @@ func TestHookEventsDecideControlRulesAsTheEnforcementEventDoes(t *testing.T) {
 	claudeStart := func(model string) map[string]interface{} {
 		return map[string]interface{}{"session_id": "s-1", "transcript_path": "/tmp/s-1.jsonl", "cwd": "/repo", "hook_event_name": "SessionStart", "source": "startup", "model": model}
 	}
-	cursorStart := func(model string) map[string]interface{} {
-		return map[string]interface{}{"conversation_id": "s-1", "hook_event_name": "sessionStart", "cursor_version": "3.33.23", "workspace_roots": []interface{}{"/repo"}, "model": model}
+	codexPrompt := func(model string) map[string]interface{} {
+		return map[string]interface{}{"session_id": "s-1", "transcript_path": "/tmp/s-1.jsonl", "cwd": "/repo", "hook_event_name": "UserPromptSubmit", "prompt": "hi", "model": model, "turn_id": "t-1"}
+	}
+	cursorPrompt := func(model string) map[string]interface{} {
+		return map[string]interface{}{"conversation_id": "s-1", "generation_id": "g-1", "hook_event_name": "beforeSubmitPrompt", "prompt": "hi", "cursor_version": "3.33.23", "workspace_roots": []interface{}{"/repo"}, "model": model}
 	}
 	cases := []struct {
 		name     string
@@ -69,18 +74,21 @@ func TestHookEventsDecideControlRulesAsTheEnforcementEventDoes(t *testing.T) {
 		{"prefix-listed MCP server", "claude", runPreTool, tool("mcp__linear-eu__list", map[string]interface{}{}),
 			policyevent.EnforceRequest{Phase: policyevent.PhaseTool, ToolName: "mcp__linear-eu__list", ToolInput: map[string]interface{}{}},
 			controlset.TargetMCPServer, controlset.ListAllow, mcpAllow, false},
-		{"Claude Code's context marker on a denied model", "claude", runSessionStart, claudeStart("o1[1m]"),
-			policyevent.EnforceRequest{Phase: policyevent.PhaseSession, Model: "o1[1m]"},
+		{"a context marker on a denied model", "codex", runPromptSubmit, codexPrompt("o1[1m]"),
+			policyevent.EnforceRequest{Phase: policyevent.PhasePrompt, Prompt: "hi", Model: "o1[1m]"},
 			controlset.TargetModel, controlset.ListDeny, modelDeny, true},
-		{"Claude Code's context marker on an allowed model", "claude", runSessionStart, claudeStart("claude-opus-4-6[1m]"),
-			policyevent.EnforceRequest{Phase: policyevent.PhaseSession, Model: "claude-opus-4-6[1m]"},
+		{"a context marker on an allowed model", "codex", runPromptSubmit, codexPrompt("claude-opus-4-6[1m]"),
+			policyevent.EnforceRequest{Phase: policyevent.PhasePrompt, Prompt: "hi", Model: "claude-opus-4-6[1m]"},
 			controlset.TargetModel, controlset.ListAllow, modelAllow, false},
-		{"Cursor's effort on an allowed model", "cursor", runSessionStart, cursorStart("grok-4.7-high"),
-			policyevent.EnforceRequest{Phase: policyevent.PhaseSession, Model: "grok-4.7-high"},
+		{"Cursor's effort on an allowed model", "cursor", runPromptSubmit, cursorPrompt("grok-4.7-high"),
+			policyevent.EnforceRequest{Phase: policyevent.PhasePrompt, Prompt: "hi", Model: "grok-4.7-high"},
 			controlset.TargetModel, controlset.ListAllow, modelAllow, false},
-		{"Cursor's effort on an unlisted model", "cursor", runSessionStart, cursorStart("grok-4.6-high"),
-			policyevent.EnforceRequest{Phase: policyevent.PhaseSession, Model: "grok-4.6-high"},
+		{"Cursor's effort on an unlisted model", "cursor", runPromptSubmit, cursorPrompt("grok-4.6-high"),
+			policyevent.EnforceRequest{Phase: policyevent.PhasePrompt, Prompt: "hi", Model: "grok-4.6-high"},
 			controlset.TargetModel, controlset.ListAllow, modelAllow, true},
+		{"a session's start is not a model rule's event", "claude", runSessionStart, claudeStart("o1"),
+			policyevent.EnforceRequest{Phase: policyevent.PhaseSession, Model: "o1"},
+			controlset.TargetModel, controlset.ListDeny, modelDeny, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -112,10 +120,14 @@ func TestHookEventsDecideControlRulesAsTheEnforcementEventDoes(t *testing.T) {
 			}
 			for name, e := range map[string]asymptoteobserve.Event{"written": written, "decision view": view, "live": live} {
 				got := false
-				if policyevent.Applies(controlset.EventKind(c.target), e) {
+				for _, kind := range controlset.EventKinds(c.target) {
+					if !policyevent.Applies(kind, e) {
+						continue
+					}
 					if got, err = threatrules.EvalMatch(prog, e); err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
+					break
 				}
 				if got != c.want {
 					t.Errorf("%s event (%s, model %q, skill %v, harness %q): %s = %v, want %v", name, e.Event.Action, e.Model, e.Skill, e.Harness.Name, expr, got, c.want)

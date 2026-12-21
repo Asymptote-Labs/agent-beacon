@@ -196,12 +196,12 @@ func TestApplies(t *testing.T) {
 		e    obs.Event
 		want bool
 	}{
-		{"any", prompt, true}, {"any", call, true}, {"any", reply, false}, {"any", start, false},
-		{"prompt", prompt, true}, {"prompt", call, false}, {"prompt", start, false},
+		{"prompt", prompt, true}, {"prompt", call, false}, {"prompt", start, false}, {"prompt", reply, false},
 		{"tool_call", call, true}, {"tool_call", prompt, false}, {"tool_call", start, false},
-		{"session", start, true}, {"session", prompt, false}, {"session", call, false},
-		{"session", event("claude_code", obs.CollectionMethodHook, "session.ended"), false},
-		{"", prompt, false}, {"bogus", call, false},
+		// A session rule looks at the whole session: every event of it.
+		{"session", start, true}, {"session", prompt, true}, {"session", call, true}, {"session", reply, true},
+		{"session", event("claude_code", obs.CollectionMethodHook, "session.ended"), true},
+		{"any", prompt, false}, {"", prompt, false}, {"bogus", call, false},
 	}
 	for _, c := range cases {
 		if got := Applies(c.kind, c.e); got != c.want {

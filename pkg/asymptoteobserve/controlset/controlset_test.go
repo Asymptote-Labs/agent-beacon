@@ -63,7 +63,7 @@ type expressionVector struct {
 	Target     string   `json:"target"`
 	ListMode   string   `json:"list_mode"`
 	Entries    []string `json:"entries"`
-	EventKind  string   `json:"event_kind"`
+	EventKinds []string `json:"event_kinds"`
 	Expression string   `json:"expression"`
 }
 
@@ -192,7 +192,7 @@ func buildVectors() vectors {
 		if err != nil {
 			return
 		}
-		v.Expressions = append(v.Expressions, expressionVector{Target: target, ListMode: listMode, Entries: nonNil(entries), EventKind: EventKind(target), Expression: expr})
+		v.Expressions = append(v.Expressions, expressionVector{Target: target, ListMode: listMode, Entries: nonNil(entries), EventKinds: EventKinds(target), Expression: expr})
 	}
 	for _, d := range decisionCases {
 		pin(d.Target, d.ListMode, d.Entries)

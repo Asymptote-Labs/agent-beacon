@@ -138,7 +138,8 @@ func errorOf(err error) *Error {
 }
 
 // EvalExpr is one expression to evaluate, and the policy event_kind it applies to: "prompt",
-// "tool_call", "session" or "any" (policyevent.Applies), or "" for every event.
+// "tool_call" or "session" (every event of the session; policyevent.Applies), or "" for every
+// event.
 type EvalExpr struct {
 	ID        string `json:"id"`
 	Expr      string `json:"expr"`
@@ -267,5 +268,5 @@ func checkEventKind(kind string) error {
 	if kind == "" || policyevent.ValidEventKind(kind) {
 		return nil
 	}
-	return fmt.Errorf("event_kind %q: want %s, %s, %s or %s", kind, policyevent.KindPrompt, policyevent.KindToolCall, policyevent.KindSession, policyevent.EventKindAny)
+	return fmt.Errorf("event_kind %q: want %s, %s or %s", kind, policyevent.KindPrompt, policyevent.KindToolCall, policyevent.KindSession)
 }

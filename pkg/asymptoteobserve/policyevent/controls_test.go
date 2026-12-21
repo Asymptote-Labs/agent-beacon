@@ -66,8 +66,10 @@ func TestControlRulesDecideOnEnforceRequests(t *testing.T) {
 	typedSkill := func(skill string) EnforceRequest {
 		return EnforceRequest{Phase: PhasePrompt, Harness: "claude", SessionID: "s1", Prompt: "/" + skill + " now", Skill: skill}
 	}
-	session := func(harness, model string) EnforceRequest {
-		return EnforceRequest{Phase: PhaseSession, Harness: harness, SessionID: "s1", Model: model}
+	// A model or harness control's rules look at the prompts (and tool calls) of a session, which
+	// carry its model, as the hooks stop a session on a blocked model at its next prompt.
+	prompt := func(harness, model string) EnforceRequest {
+		return EnforceRequest{Phase: PhasePrompt, Harness: harness, SessionID: "s1", Prompt: "hi", Model: model}
 	}
 	cursorMCP := EnforceRequest{Phase: PhaseTool, Harness: "cursor", ToolName: "query", ToolKind: "mcp", MCPServer: "linear-eu", MCPTool: "query"}
 
@@ -78,7 +80,7 @@ func TestControlRulesDecideOnEnforceRequests(t *testing.T) {
 		want [5]bool
 	}{
 		{"listed MCP server", mcpCall("claude", "mcp__github__create_issue"), [5]bool{}},
-		{"prefix-listed MCP server", mcpCall("codex", "mcp__linear-us__list"), [5]bool{}},
+		{"prefix-listed MCP server on an unlisted harness", mcpCall("codex", "mcp__linear-us__list"), [5]bool{2: true}},
 		{"Cursor MCP server named by the request", cursorMCP, [5]bool{}},
 		{"unlisted MCP server", mcpCall("claude", "mcp__slack__post"), [5]bool{0: true}},
 		{"denied skill tool", skillCall("deploy"), [5]bool{3: true}},
@@ -87,22 +89,35 @@ func TestControlRulesDecideOnEnforceRequests(t *testing.T) {
 		{"typed denied skill", typedSkill("deploy"), [5]bool{3: true}},
 		{"typed other skill", typedSkill("review"), [5]bool{}},
 		{"plain prompt", EnforceRequest{Phase: PhasePrompt, Harness: "claude", Prompt: "deploy it"}, [5]bool{}},
-		{"denied model on an allowed harness", session("claude", "gpt-4o"), [5]bool{1: true, 4: true}},
-		{"other model on an allowed harness", session("cursor", "claude-sonnet-4-5"), [5]bool{4: true}},
-		{"unlisted harness", session("codex", "o3"), [5]bool{2: true, 4: true}},
-		{"session without a model", session("claude", ""), [5]bool{}},
-		{"Claude Code's context marker on a denied model", session("claude", "o1[1m]"), [5]bool{1: true, 4: true}},
-		{"Cursor's effort on a denied model", session("cursor", "gpt-4o-high"), [5]bool{1: true, 4: true}},
-		{"Cursor's effort and context marker", session("cursor", "gpt-4o-xhigh[1m]"), [5]bool{1: true, 4: true}},
-		{"another harness's effort is part of the name", session("claude", "gpt-4o-high"), [5]bool{4: true}},
+		{"denied model on an allowed harness", prompt("claude", "gpt-4o"), [5]bool{1: true, 4: true}},
+		{"other model on an allowed harness", prompt("cursor", "claude-sonnet-4-5"), [5]bool{4: true}},
+		{"unlisted harness", prompt("codex", "o3"), [5]bool{2: true, 4: true}},
+		{"prompt without a model", prompt("claude", ""), [5]bool{}},
+		{"Claude Code's context marker on a denied model", prompt("claude", "o1[1m]"), [5]bool{1: true, 4: true}},
+		{"Cursor's effort on a denied model", prompt("cursor", "gpt-4o-high"), [5]bool{1: true, 4: true}},
+		{"Cursor's effort and context marker", prompt("cursor", "gpt-4o-xhigh[1m]"), [5]bool{1: true, 4: true}},
+		{"another harness's effort is part of the name", prompt("claude", "gpt-4o-high"), [5]bool{4: true}},
+		{"a denied model's tool call", EnforceRequest{Phase: PhaseTool, Harness: "claude", SessionID: "s1", ToolName: "mcp__github__x", Model: "o1"}, [5]bool{1: true, 4: true}},
+		// A session's start is where the hooks decide a model or harness, but only a session rule,
+		// which looks at the whole session after the fact, sees one: no control's rule applies.
+		{"a session's start", EnforceRequest{Phase: PhaseSession, Harness: "codex", SessionID: "s1", Model: "o1"}, [5]bool{}},
 		{"a plugin's copy of a denied skill tool", skillCall("plugin:deploy"), [5]bool{3: true}},
 		{"a nested skill denied by prefix", skillCall("apps/web:internal-release"), [5]bool{3: true}},
 		{"a typed plugin skill", typedSkill("plugin:deploy"), [5]bool{3: true}},
 		{"the part before a colon is not the skill", skillCall("deploy:notes"), [5]bool{}},
 	}
 	type rule struct {
-		name, eventKind string
-		eval            func(obs.Event) (bool, error)
+		name       string
+		eventKinds []string
+		eval       func(obs.Event) (bool, error)
+	}
+	applies := func(kinds []string, e obs.Event) bool {
+		for _, kind := range kinds {
+			if Applies(kind, e) {
+				return true
+			}
+		}
+		return false
 	}
 	rules := make([]rule, len(controlRules))
 	for i, c := range controlRules {
@@ -114,7 +129,7 @@ func TestControlRulesDecideOnEnforceRequests(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: CompileMatch: %v", expr, err)
 		}
-		rules[i] = rule{name: expr, eventKind: controlset.EventKind(c.target), eval: func(e obs.Event) (bool, error) { return threatrules.EvalMatch(prog, e) }}
+		rules[i] = rule{name: expr, eventKinds: controlset.EventKinds(c.target), eval: func(e obs.Event) (bool, error) { return threatrules.EvalMatch(prog, e) }}
 	}
 	for _, c := range cases {
 		e, err := FromEnforceRequest(c.r)
@@ -123,7 +138,7 @@ func TestControlRulesDecideOnEnforceRequests(t *testing.T) {
 		}
 		for i, rule := range rules {
 			got := false
-			if Applies(rule.eventKind, e) {
+			if applies(rule.eventKinds, e) {
 				matched, err := rule.eval(e)
 				if err != nil {
 					t.Fatalf("%s / %s: EvalMatch: %v", c.name, rule.name, err)
@@ -142,8 +157,8 @@ func TestControlRulesDecideOnEnforceRequests(t *testing.T) {
 	}
 }
 
-// A session rule applies to a session's start only, and "any" (prompts and tool calls) not to it,
-// so a harness or model rule never fires on every prompt of a session.
+// A session request reads as the session's start, which only a session rule (the whole session,
+// every event of it) sees: no prompt or tool-call rule decides it.
 func TestSessionRequestsAreSessions(t *testing.T) {
 	e, err := FromEnforceRequest(EnforceRequest{Phase: PhaseSession, Harness: "codex", SessionID: "s1", Cwd: "/repo", Model: "gpt-5", Subject: &Subject{Hostname: "h", UserName: "u"}})
 	if err != nil {
@@ -155,17 +170,17 @@ func TestSessionRequestsAreSessions(t *testing.T) {
 	if e.Model != "gpt-5" || e.Harness.Name != obs.HarnessCodexCLI || e.Session == nil || e.Session.ID != "s1" || e.User.Name != "u" || e.Endpoint.Hostname != "h" {
 		t.Fatalf("session event %+v", e)
 	}
-	if !Applies("session", e) || Applies("any", e) || Applies("prompt", e) || Applies("tool_call", e) {
+	if !Applies("session", e) || Applies("prompt", e) || Applies("tool_call", e) {
 		t.Error("a session start must be decided by session rules alone")
 	}
 	prompt, _ := FromEnforceRequest(EnforceRequest{Phase: PhasePrompt, Harness: "codex", Prompt: "hi", Model: "gpt-5"})
-	if Applies("session", prompt) {
-		t.Error("a session rule applies to a prompt")
+	if !Applies("session", prompt) {
+		t.Error("a session rule, on the whole session, does not apply to its prompt")
 	}
 	if prompt.Model != "gpt-5" {
 		t.Errorf("prompt model = %q, want the request's", prompt.Model)
 	}
-	for kind, want := range map[string]bool{"prompt": true, "tool_call": true, "session": true, "any": true, "": false, "sessions": false} {
+	for kind, want := range map[string]bool{"prompt": true, "tool_call": true, "session": true, "any": false, "": false, "sessions": false} {
 		if ValidEventKind(kind) != want {
 			t.Errorf("ValidEventKind(%q) = %v", kind, !want)
 		}
