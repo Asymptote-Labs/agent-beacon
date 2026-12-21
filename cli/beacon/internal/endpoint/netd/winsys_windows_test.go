@@ -129,3 +129,42 @@ func TestRootStoreAddsAndRemoves(t *testing.T) {
 		t.Fatalf("removing a missing certificate: %v", err)
 	}
 }
+
+func TestPersistentTCPPortReservationLifecycle(t *testing.T) {
+	requireSystemTests(t)
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint16(probe.Addr().(*net.TCPAddr).Port)
+	addr := probe.Addr().String()
+	probe.Close()
+
+	t.Cleanup(func() { _ = releasePersistentTCPPort(port) })
+	created, err := reservePersistentTCPPort(port)
+	if err != nil || !created {
+		t.Fatalf("first reservePersistentTCPPort(%d) = %v, %v; want true, nil", port, created, err)
+	}
+	createdAgain, err := reservePersistentTCPPort(port)
+	if err != nil || createdAgain {
+		t.Fatalf("second reservePersistentTCPPort(%d) = %v, %v; want false, nil", port, createdAgain, err)
+	}
+	if stolen, err := net.Listen("tcp", addr); err == nil {
+		stolen.Close()
+		t.Fatalf("unassociated net.Listen bound reserved port %s", addr)
+	}
+	if err := probePortFree(int(port)); err != nil {
+		t.Fatalf("probePortFree on our own reserved port failed: %v", err)
+	}
+	if err := releasePersistentTCPPort(port); err != nil {
+		t.Fatalf("releasePersistentTCPPort(%d): %v", port, err)
+	}
+	if err := releasePersistentTCPPort(port); err != nil {
+		t.Fatalf("releasing missing reservation: %v", err)
+	}
+	rebound, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("net.Listen after release failed: %v", err)
+	}
+	rebound.Close()
+}

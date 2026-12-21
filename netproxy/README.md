@@ -17,8 +17,10 @@ stdout.
   `127.0.0.1:<port>` and everything else direct. Its answer for a listed host is
   `PROXY 127.0.0.1:<port>; DIRECT`, so when nothing listens on the port, apps connect directly. The
   PAC file is itself fetched from the port, so whatever listens there decides where every site
-  goes: on Windows, where nothing holds the port while the service is stopped, another account's
-  program could take it (doctor reports a port held by anything but `BeaconNetd`).
+  goes: on macOS and Linux the service manager holds the socket across restarts, and on Windows
+  `enable` creates a persistent TCP port reservation (`CreatePersistentTcpPortReservation`) so
+  unprivileged processes cannot claim the port while `BeaconNetd` is stopped or upgrading (doctor
+  also reports a port held by anything but `BeaconNetd`).
 - **CONNECT.** An app asks the proxy to connect it to `host:443`. Hosts that are not on the list,
   and any other port, are refused, so the proxy cannot be used to reach anything else, including
   services on this machine.
@@ -84,9 +86,11 @@ stdout.
 - **Its port.** Installed, launchd binds the port as root and holds it for as long as the job is
   loaded; beacon-netd takes the socket over when it starts (`launchd/`). The proxy settings of
   every account point at that port, so it is never free for another account to take, not even
-  while beacon-netd restarts or is upgraded. On Windows beacon-netd binds the port itself with
-  `SO_EXCLUSIVEADDRUSE`, so no other socket can bind it while beacon-netd holds it, and runs as a
-  Windows service: stopping the service closes the proxy as SIGTERM does elsewhere.
+  while beacon-netd restarts or is upgraded. On Windows `enable` creates a persistent TCP port
+  reservation (`CreatePersistentTcpPortReservation`) that stays in place across stops, crashes,
+  and MSI upgrades, and beacon-netd binds the port with `SIO_ASSOCIATE_PORT_RESERVATION` and
+  `SO_EXCLUSIVEADDRUSE` under the `BeaconNetd` Windows service: stopping the service closes the
+  proxy as SIGTERM does elsewhere.
 - **Unread traffic is recorded too.** An app refusing the certificate is a `proxy.bypassed` event,
   and chat traffic an adapter cannot read is a `proxy.chat_unrecorded` event (at most one an hour
   per app and reason), so a gap in what is recorded shows in the log.

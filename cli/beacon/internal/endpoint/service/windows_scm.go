@@ -274,6 +274,22 @@ func serviceRegistered(name string) bool {
 	return registered
 }
 
+// stopService stops the service and waits for its process to exit without deleting its SCM
+// registration, treating an absent service as success.
+func stopService(name string, stopTimeout time.Duration, terminateHung bool) error {
+	return withManager(func(m *mgr.Mgr) error {
+		s, err := m.OpenService(name)
+		if err != nil {
+			if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+				return nil
+			}
+			return fmt.Errorf("open the %s service: %w", name, err)
+		}
+		defer s.Close()
+		return stopAndWait(s, name, stopTimeout, terminateHung)
+	})
+}
+
 // removeService stops and deletes the registration, treating an absent service as success.
 //
 // terminateHung ends the service's process when it will not stop, and deletes the registration

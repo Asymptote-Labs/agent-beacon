@@ -65,9 +65,10 @@ type ForwarderSpec struct {
 	// Sockets are listening sockets launchd binds as root when it loads the job and holds for as
 	// long as the job stays loaded, handing them to the program when it starts
 	// (launch_activate_socket). Only the launchd plist renders them: systemd and the Windows
-	// service ignore them. On Windows the program binds its own port, exclusively, so no other
-	// account can share it; unlike launchd's socket, the port is not held while the service
-	// restarts.
+	// service ignore them. On Windows `enable` creates a persistent TCP port reservation
+	// (CreatePersistentTcpPortReservation) that blocks unprivileged processes from claiming the
+	// port across service downtime and upgrades, and beacon-netd binds it with
+	// SIO_ASSOCIATE_PORT_RESERVATION and SO_EXCLUSIVEADDRUSE.
 	Sockets []LaunchdSocket
 	// NoDelayedStart registers the Windows service to start automatically at boot without the
 	// delay every other Beacon service takes. beacon-netd needs it: the machine's proxy settings
@@ -447,6 +448,19 @@ func (m ForwarderManager) Restart() error {
 		return fmt.Errorf("%s was restarted but is not running within %s; check `launchctl print %s`", label, launchdStartTimeout, target)
 	}
 	return nil
+}
+
+// Stop stops a running Windows service without deleting its SCM registration, so it remains
+// registered and startable (avoiding ERROR_SERVICE_MARKED_FOR_DELETE when another process holds a
+// handle to the service). On other backends it falls back to Unload.
+func (m ForwarderManager) Stop() error {
+	if m.resolvedKind() == KindWindowsService && !m.windowsUserSupervised() {
+		if !m.Supported() {
+			return nil
+		}
+		return stopService(m.spec().WindowsService, m.stopTimeout(), true)
+	}
+	return m.Unload()
 }
 
 // Unload stops and deregisters the forwarder. A missing unit is not an error.

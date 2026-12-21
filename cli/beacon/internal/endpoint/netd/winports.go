@@ -44,6 +44,22 @@ func listeners6(buf []byte, port int) []uint32 {
 	})
 }
 
+// allListeners4 returns the owners of IPv4 listeners on port on any local address, since a Windows
+// persistent TCP port reservation covers the port across every address.
+func allListeners4(buf []byte, port int) []uint32 {
+	return listenerRows(buf, 24, func(row []byte) (bool, uint32) {
+		return int(binary.BigEndian.Uint16(row[8:])) == port, binary.LittleEndian.Uint32(row[20:])
+	})
+}
+
+// allListeners6 returns the owners of IPv6 listeners on port on any local address (including ::1
+// and interface-specific addresses).
+func allListeners6(buf []byte, port int) []uint32 {
+	return listenerRows(buf, 56, func(row []byte) (bool, uint32) {
+		return int(binary.BigEndian.Uint16(row[20:])) == port, binary.LittleEndian.Uint32(row[52:])
+	})
+}
+
 func listenerRows(buf []byte, size int, match func([]byte) (bool, uint32)) []uint32 {
 	if len(buf) < 4 {
 		return nil

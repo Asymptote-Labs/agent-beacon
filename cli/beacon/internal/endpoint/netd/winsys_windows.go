@@ -3,10 +3,13 @@
 package netd
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -14,9 +17,11 @@ import (
 )
 
 var (
-	winReg    = func() winRegistry { return systemRegistry{} }
-	winCerts  = func() winCertStore { return rootStore{} }
-	winNotify = notifyProxyChange
+	winReg         = func() winRegistry { return systemRegistry{} }
+	winCerts       = func() winCertStore { return rootStore{} }
+	winNotify      = notifyProxyChange
+	winReservePort = reservePersistentTCPPort
+	winReleasePort = releasePersistentTCPPort
 	// portListener names the process listening on the daemon's port on 127.0.0.1 or every
 	// address, or is 0 when none is.
 	portListener = func() (uint32, string, error) {
@@ -44,18 +49,152 @@ var (
 		}
 		return ""
 	}
+	// onlyServiceHoldsPort reports whether every TCP listener on Port across all IPv4 and IPv6
+	// local addresses belongs solely to the running BeaconNetd service. Any lookup error or
+	// listener owned by another PID (including ::1 or a LAN IP) returns false so we never unload a
+	// healthy service when a foreign process would block creating the persistent port reservation.
+	onlyServiceHoldsPort = func() bool {
+		pids, err := allListeningPIDs(Port)
+		if err != nil || len(pids) == 0 {
+			return false
+		}
+		svc, err := servicePID(WindowsService)
+		if err != nil || svc == 0 {
+			return false
+		}
+		for _, pid := range pids {
+			if pid != svc {
+				return false
+			}
+		}
+		return true
+	}
+	// noPortListeners reports whether zero TCP listeners hold Port across all IPv4 and IPv6 local
+	// addresses. Any lookup error returns false so retries fail fast instead of waiting out a
+	// live foreign listener as if it were transient TIME_WAIT.
+	noPortListeners = func() bool {
+		pids, err := allListeningPIDs(Port)
+		return err == nil && len(pids) == 0
+	}
 )
 
 var (
-	advapi32                          = windows.NewLazySystemDLL("advapi32.dll")
-	procRegSetValueExW                = advapi32.NewProc("RegSetValueExW")
-	crypt32                           = windows.NewLazySystemDLL("crypt32.dll")
-	procCertAddEncodedCertificateToSt = crypt32.NewProc("CertAddEncodedCertificateToStore")
-	wininet                           = windows.NewLazySystemDLL("wininet.dll")
-	procInternetSetOptionW            = wininet.NewProc("InternetSetOptionW")
-	iphlpapi                          = windows.NewLazySystemDLL("iphlpapi.dll")
-	procGetExtendedTcpTable           = iphlpapi.NewProc("GetExtendedTcpTable")
+	advapi32                               = windows.NewLazySystemDLL("advapi32.dll")
+	procRegSetValueExW                     = advapi32.NewProc("RegSetValueExW")
+	crypt32                                = windows.NewLazySystemDLL("crypt32.dll")
+	procCertAddEncodedCertificateToSt      = crypt32.NewProc("CertAddEncodedCertificateToStore")
+	wininet                                = windows.NewLazySystemDLL("wininet.dll")
+	procInternetSetOptionW                 = wininet.NewProc("InternetSetOptionW")
+	iphlpapi                               = windows.NewLazySystemDLL("iphlpapi.dll")
+	procGetExtendedTcpTable                = iphlpapi.NewProc("GetExtendedTcpTable")
+	procCreatePersistentTcpPortReservation = iphlpapi.NewProc("CreatePersistentTcpPortReservation")
+	procLookupPersistentTcpPortReservation = iphlpapi.NewProc("LookupPersistentTcpPortReservation")
+	procDeletePersistentTcpPortReservation = iphlpapi.NewProc("DeletePersistentTcpPortReservation")
 )
+
+const sioAssociatePortReservation uint32 = 0x98000066
+
+func htons(port uint16) uint16 { return (port << 8) | (port >> 8) }
+
+// lookupPersistentTCPPort looks up a single-port persistent TCP reservation created for port.
+func lookupPersistentTCPPort(port uint16) (uint64, bool, error) {
+	if err := procLookupPersistentTcpPortReservation.Find(); err != nil {
+		return 0, false, err
+	}
+	var token uint64
+	r, _, _ := procLookupPersistentTcpPortReservation.Call(
+		uintptr(htons(port)),
+		1,
+		uintptr(unsafe.Pointer(&token)),
+	)
+	switch windows.Errno(r) {
+	case 0:
+		return token, true, nil
+	case windows.ERROR_NOT_FOUND:
+		return 0, false, nil
+	default:
+		return 0, false, windows.Errno(r)
+	}
+}
+
+// reservePersistentTCPPort creates a persistent single-port TCP reservation for port so no
+// unprivileged process can bind it while BeaconNetd is stopped, crashed, restarting, or upgrading.
+// It returns created=true when this call created the reservation, and created=false when an exact
+// single-port reservation for port already existed.
+func reservePersistentTCPPort(port uint16) (bool, error) {
+	if _, ok, err := lookupPersistentTCPPort(port); err == nil && ok {
+		return false, nil
+	}
+	if err := procCreatePersistentTcpPortReservation.Find(); err != nil {
+		return false, err
+	}
+	var token uint64
+	r, _, _ := procCreatePersistentTcpPortReservation.Call(
+		uintptr(htons(port)),
+		1,
+		uintptr(unsafe.Pointer(&token)),
+	)
+	switch windows.Errno(r) {
+	case 0:
+		return true, nil
+	case windows.ERROR_SHARING_VIOLATION:
+		if _, ok, err := lookupPersistentTCPPort(port); err == nil && ok {
+			return false, nil
+		}
+		return false, fmt.Errorf("reserving TCP port %d persistently: %w", port, errPortReservationBusy)
+	default:
+		return false, fmt.Errorf("reserving TCP port %d persistently: %w", port, windows.Errno(r))
+	}
+}
+
+// releasePersistentTCPPort removes the persistent single-port TCP reservation for port.
+// A missing reservation is not an error.
+func releasePersistentTCPPort(port uint16) error {
+	if err := procDeletePersistentTcpPortReservation.Find(); err != nil {
+		return err
+	}
+	r, _, _ := procDeletePersistentTcpPortReservation.Call(uintptr(htons(port)), 1)
+	switch windows.Errno(r) {
+	case 0, windows.ERROR_NOT_FOUND:
+		return nil
+	default:
+		return fmt.Errorf("removing persistent TCP port reservation for %d: %w", port, windows.Errno(r))
+	}
+}
+
+// probePortFree checks whether 127.0.0.1:port can be bound. If a persistent TCP port reservation
+// already exists for port (for instance after an unfinished disable), it associates that token so
+// re-enabling does not misread our own reservation as a foreign port conflict.
+func probePortFree(port int) error {
+	var token uint64
+	var hasToken bool
+	if port > 0 && port <= 65535 {
+		if t, ok, err := lookupPersistentTCPPort(uint16(port)); err == nil && ok {
+			token, hasToken = t, true
+		}
+	}
+	lc := net.ListenConfig{}
+	if hasToken {
+		lc.Control = func(_, _ string, c syscall.RawConn) error {
+			var serr error
+			if err := c.Control(func(fd uintptr) {
+				t := token
+				var returned uint32
+				serr = windows.WSAIoctl(windows.Handle(fd), sioAssociatePortReservation,
+					(*byte)(unsafe.Pointer(&t)), uint32(unsafe.Sizeof(t)),
+					nil, 0, &returned, nil, 0)
+			}); err != nil {
+				return err
+			}
+			return serr
+		}
+	}
+	l, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return err
+	}
+	return l.Close()
+}
 
 // systemRegistry is the registry, in its 64-bit view, which is where WinINet keeps the machine's
 // settings.
@@ -298,6 +437,27 @@ func listeningPIDs(port int) ([]uint32, error) {
 			pids = append(pids, listeners4(buf, port)...)
 		} else {
 			pids = append(pids, listeners6(buf, port)...)
+		}
+	}
+	return pids, nil
+}
+
+// allListeningPIDs returns the processes listening on port on any IPv4 or IPv6 local address,
+// failing closed on table lookup errors (except when IPv6 is genuinely unsupported).
+func allListeningPIDs(port int) ([]uint32, error) {
+	var pids []uint32
+	for _, family := range []uint32{windows.AF_INET, windows.AF_INET6} {
+		buf, err := listenerTable(family)
+		if err != nil {
+			if family == windows.AF_INET6 && (errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.WSAEAFNOSUPPORT)) {
+				continue
+			}
+			return nil, err
+		}
+		if family == windows.AF_INET {
+			pids = append(pids, allListeners4(buf, port)...)
+		} else {
+			pids = append(pids, allListeners6(buf, port)...)
 		}
 	}
 	return pids, nil

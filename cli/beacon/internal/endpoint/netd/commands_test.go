@@ -60,6 +60,7 @@ func (s loggedService) UnitCurrent(bin, config string) (bool, error) {
 }
 func (s loggedService) Load() error    { s.r.add("service load"); return s.daemonService.Load() }
 func (s loggedService) Restart() error { s.r.add("service restart"); return s.daemonService.Restart() }
+func (s loggedService) Stop() error    { s.r.add("service stop"); return s.daemonService.Stop() }
 func (s loggedService) Unload() error  { s.r.add("service unload"); return s.daemonService.Unload() }
 func (s loggedService) RemoveUnits()   { s.r.add("service remove-units"); s.daemonService.RemoveUnits() }
 func (s loggedService) Status() service.Status {
