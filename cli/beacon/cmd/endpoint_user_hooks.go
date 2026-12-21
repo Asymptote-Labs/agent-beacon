@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudeotel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
@@ -299,9 +300,42 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 // settings file when one exists and so would never change after a write. Accepting any loopback
 // port (matching claude, codex, and gemini) prevents a user-mode endpoint running beside a system
 // endpoint on an alternate HTTP port from fighting over settings.json on each refresh.
-func nativeConfigCurrent(target string, _ nativeConfigOptions) bool {
+func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 	status, ok := harness.WrittenTelemetryStatus(target)
-	return ok && status == harness.TelemetryEnabled
+	return ok && status == harness.TelemetryEnabled && nativeConfigHasWantedValues(target, opts)
+}
+
+// nativeConfigHasWantedValues reports whether the file Beacon writes for target already holds the
+// values of opts that a person's earlier setup may have written differently, so a scheduled
+// refresh rewrites it after an administrator changes the setting. Only a setting that asks for
+// less than a file holds is compared: with full content a file a person or an older Beacon wrote
+// is left as it was, as before the setting existed. A target with no such values always has them.
+func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
+	if !opts.OmitContent {
+		return true
+	}
+	switch target {
+	case "claude":
+		env := harness.WrittenClaudeEnv()
+		for key, value := range claudeWantedEnv(opts) {
+			if env[key] != value {
+				return false
+			}
+		}
+	case "codex":
+		logUserPrompt, set := harness.WrittenCodexOTEL()["log_user_prompt"].(bool)
+		return set && !logUserPrompt
+	}
+	return true
+}
+
+// claudeWantedEnv is the part of a person's Claude Code env that metadata content sets.
+func claudeWantedEnv(opts nativeConfigOptions) map[string]string {
+	want := map[string]string{}
+	if opts.OmitContent {
+		claudeotel.OmitContent(want)
+	}
+	return want
 }
 
 // hookTargetNeedsWrite reports whether a target's hooks are missing or written in a form the

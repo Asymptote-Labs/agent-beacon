@@ -321,3 +321,36 @@ func TestOnlyMissingRefreshClearsVSCodeOutfileWithoutLooping(t *testing.T) {
 		t.Fatalf("backups changed from %v to %v on second --only-missing refresh", beforeBackups, afterBackups)
 	}
 }
+
+// Once an administrator asks for metadata content, a person whose settings Beacon wrote with full
+// content is no longer current, so the scheduled refresh rewrites them.
+func TestNativeConfigCurrentFollowsTheContentSetting(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	full := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318}
+	metadata := full
+	metadata.OmitContent = true
+	for _, target := range []string{"claude", "codex"} {
+		if _, err := applyNativeRuntimeConfig([]string{target}, full); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, full) {
+			t.Fatalf("%s not current for full content after a full-content write", target)
+		}
+		if nativeConfigCurrent(target, metadata) {
+			t.Fatalf("%s counted current for metadata content while its file exports prompts", target)
+		}
+		if _, err := applyNativeRuntimeConfig([]string{target}, metadata); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent(target, metadata) {
+			t.Fatalf("%s not current for metadata content after a metadata write", target)
+		}
+		// Full content leaves a file that exports less alone, as before the setting existed.
+		if !nativeConfigCurrent(target, full) {
+			t.Fatalf("%s not current for full content after a metadata write", target)
+		}
+	}
+}

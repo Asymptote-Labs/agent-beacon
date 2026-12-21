@@ -107,6 +107,13 @@ func managedTelemetryMarked() bool {
 	return ok && len(managedtelemetry.Written(paths)) > 0
 }
 
+// managedTelemetryOmitsContent reports whether Beacon's own administrator telemetry settings, as
+// written, export no prompt text, which they do only for runtime_telemetry_content metadata.
+func managedTelemetryOmitsContent() bool {
+	paths, ok := managedtelemetry.DefaultPaths()
+	return ok && managedtelemetry.WrittenOmitsContent(paths)
+}
+
 // removeManagedTelemetry takes Beacon's settings out of the runtimes' administrator files.
 func removeManagedTelemetry() error {
 	paths, ok := managedtelemetry.DefaultPaths()

@@ -187,10 +187,15 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 		profileEnv    string
 		profileHelper bool
 		file          string
+		omitContent   bool
 		want          State
 	}{
 		{name: "profile sets a content toggle Beacon does not", profileEnv: `{"OTEL_LOG_TOOL_CONTENT":"1"}`, want: StateConflict},
-		{name: "profile sets Beacon's endpoint", profileEnv: `{"OTEL_EXPORTER_OTLP_ENDPOINT":"` + endpoint + `"}`, want: StateWritten},
+		// The profile supplies the whole unit, so Beacon's other unit variables would be dropped.
+		{name: "profile sets only Beacon's endpoint", profileEnv: `{"OTEL_EXPORTER_OTLP_ENDPOINT":"` + endpoint + `"}`, want: StateConflict},
+		{name: "profile sets only Beacon's content toggles", profileEnv: `{"OTEL_LOG_USER_PROMPTS":"0","OTEL_LOG_TOOL_DETAILS":"0"}`, omitContent: true, want: StateConflict},
+		{name: "profile sets the whole unit as Beacon does", profileEnv: unitJSON(t, Settings{Endpoint: endpoint}), want: StateWritten},
+		{name: "profile sets the whole metadata unit as Beacon does", profileEnv: unitJSON(t, Settings{Endpoint: endpoint, OmitContent: true}), omitContent: true, want: StateWritten},
 		{name: "profile sets a variable outside the unit", profileEnv: `{"HTTPS_PROXY":"http://proxy:3128"}`, want: StateWritten},
 		{name: "profile sets otelHeadersHelper", profileHelper: true, want: StateConflict},
 		{name: "managed settings file sets a content toggle Beacon does not", file: `{"env":{"OTEL_LOG_TOOL_CONTENT":"1"}}`, want: StateWritten},
@@ -216,11 +221,27 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 					return nil, false, nil
 				}
 			}
-			if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != tc.want {
+			if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint, OmitContent: tc.omitContent}), RuntimeClaude); r.State != tc.want {
 				t.Fatalf("apply = %+v, want %s", r, tc.want)
 			}
 		})
 	}
+}
+
+// unitJSON is the telemetry-unit part of the env Beacon's drop-in sets for s, as a profile's env.
+func unitJSON(t *testing.T, s Settings) string {
+	t.Helper()
+	unit := map[string]string{}
+	for key, value := range claudeEnv(s) {
+		if telemetryUnit(key) {
+			unit[key] = value
+		}
+	}
+	data, err := json.Marshal(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 // A configuration profile that sets any Claude Code setting makes Claude Code ignore the managed
@@ -654,5 +675,31 @@ func TestClaudeHooksStayWhenAnAdministratorDecidesTheTelemetry(t *testing.T) {
 	}
 	if got := Written(p); len(got) == 0 || got[0] != RuntimeClaude {
 		t.Fatalf("Written = %v, want claude, so a repair still reads the setting as managed", got)
+	}
+}
+
+// What Beacon wrote says whether it was asked for metadata content, so a repair whose config no
+// longer loads can keep it.
+func TestWrittenOmitsContent(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		runtime string
+		omit    bool
+	}{
+		{"claude full", RuntimeClaude, false},
+		{"claude metadata", RuntimeClaude, true},
+		{"codex full", RuntimeCodex, false},
+		{"codex metadata", RuntimeCodex, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testPaths(t)
+			if WrittenOmitsContent(p) {
+				t.Fatal("nothing written, yet reported as omitting content")
+			}
+			Apply(p, Settings{Runtimes: []string{tc.runtime}, Endpoint: endpoint, OmitContent: tc.omit})
+			if got := WrittenOmitsContent(p); got != tc.omit {
+				t.Fatalf("WrittenOmitsContent = %v, want %v", got, tc.omit)
+			}
+		})
 	}
 }

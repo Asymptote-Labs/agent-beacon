@@ -1789,6 +1789,11 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 			// administrator chose them: defaulting to user here would take the pin away.
 			cfg.RuntimeTelemetry = endpointconfig.RuntimeTelemetryManaged
 		}
+		if managedTelemetryOmitsContent() {
+			// And when those settings export no prompt text, the administrator chose metadata:
+			// defaulting to full here would turn prompt export back on.
+			cfg.RuntimeTelemetryContent = endpointconfig.RuntimeTelemetryContentMetadata
+		}
 	}
 	if opts.LogAccess != "" {
 		cfg.LogAccess = opts.LogAccess

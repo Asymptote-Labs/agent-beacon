@@ -28,6 +28,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
+	toml "github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -607,6 +608,70 @@ func WrittenTelemetryStatus(target string, expectedEndpoint ...string) (Telemetr
 	}
 	got, _ := status(path)
 	return got, true
+}
+
+// writtenSettingsPath is the file ConfigureClaude ("claude") or ConfigureCodex ("codex") writes,
+// the same file WrittenTelemetryStatus reads; "" when it cannot be named.
+func writtenSettingsPath(target string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	switch target {
+	case "claude":
+		dir, _ := claudesession.InstallConfigDir(home)
+		return filepath.Join(dir, "settings.json")
+	case "codex":
+		dir, _, err := codexsession.InstallHomeDir(home)
+		if err != nil {
+			return ""
+		}
+		return filepath.Join(dir, "config.toml")
+	}
+	return ""
+}
+
+// WrittenClaudeEnv is the env object of the settings file ConfigureClaude writes, each value as
+// text; nil when the file is missing or unreadable. A caller deciding whether a write is still
+// needed compares the values it would write with these.
+func WrittenClaudeEnv() map[string]string {
+	path := writtenSettingsPath("claude")
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	settings, err := decodeSettings("Claude", path, data)
+	if err != nil {
+		return nil
+	}
+	env, _ := settings["env"].(map[string]interface{})
+	out := make(map[string]string, len(env))
+	for key, value := range env {
+		out[key] = fmt.Sprint(value)
+	}
+	return out
+}
+
+// WrittenCodexOTEL is the [otel] table of the config.toml ConfigureCodex writes, as decoded; nil
+// when the file is missing, does not parse, or has no such table.
+func WrittenCodexOTEL() map[string]any {
+	path := writtenSettingsPath("codex")
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	otel, _ := doc["otel"].(map[string]any)
+	return otel
 }
 
 func ValidateConfigured(endpoint string) []ValidationResult {

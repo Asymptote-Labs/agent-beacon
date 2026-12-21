@@ -438,9 +438,10 @@ the ones it wrote before (Claude Code's hooks stay), and warns when:
   else, or sets `otelHeadersHelper`;
 - a `com.anthropic.claudecode` configuration profile, or on Windows the `Settings` value of
   `HKLM\SOFTWARE\Policies\ClaudeCode`, sets any of Claude Code's telemetry exporter variables (`OTEL_EXPORTER_OTLP_*`, `OTEL_LOG_*`, `OTEL_LOGS_EXPORTER`, the beta tracing variables)
-  that Beacon would not set the same way, or `otelHeadersHelper`. Claude Code takes all of those from
-  the highest administrator source that sets any of them, so one of them in a profile or that
-  policy replaces every one Beacon writes;
+  unless it sets every one Beacon writes, the same way, and no other; or it sets `otelHeadersHelper`.
+  Claude Code takes all of those from the highest administrator source that sets any of them, so
+  one of them in a profile or that policy replaces every one Beacon writes, even one set to
+  Beacon's own value;
 - `requirements.toml` (or `requirements_toml_base64` in a `com.openai.codex` profile) has `otel`
   requirements Beacon did not write, `[otel.*]` subtables added beside Beacon's table included.
   Beacon removes only its own table and leaves theirs;
