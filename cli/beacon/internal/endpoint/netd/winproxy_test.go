@@ -162,13 +162,14 @@ func newWinFixture(t *testing.T) *winFixture {
 	f.reg.keys[`HKU\S-1-5-18\`+userInternetSettings] = map[string]regValue{"ProxyEnable": {Type: regDWORD, Data: dwordData(1)}}
 	f.reg.keys[`HKU\S-1-5-21-1004336348-1177238915-682003330-1001_Classes\`+userInternetSettings] = map[string]regValue{"ProxyEnable": {Type: regDWORD, Data: dwordData(1)}}
 
-	oldReg, oldCerts, oldNotify, oldHolder, oldOnlySvc, oldReserve, oldRelease := winReg, winCerts, winNotify, portHolder, onlyServiceHoldsPort, winReservePort, winReleasePort
+	oldReg, oldCerts, oldNotify, oldHolder, oldOnlySvc, oldNoListeners, oldReserve, oldRelease := winReg, winCerts, winNotify, portHolder, onlyServiceHoldsPort, noPortListeners, winReservePort, winReleasePort
 	oldRetryFor, oldRetryEvery := reserveRetryFor, reserveRetryEvery
 	winReg = func() winRegistry { return f.reg }
 	winCerts = func() winCertStore { return f.certs }
 	winNotify = func() error { f.notified++; return nil }
 	portHolder = func() string { return "" }
 	onlyServiceHoldsPort = func() bool { return f.svc.running }
+	noPortListeners = func() bool { return !f.svc.running }
 	reserveRetryFor = 25 * time.Millisecond
 	reserveRetryEvery = 5 * time.Millisecond
 	winReservePort = func(port uint16) (bool, error) {
@@ -205,7 +206,7 @@ func newWinFixture(t *testing.T) *winFixture {
 	}
 	findBinary = func() (string, error) { return `C:\Program Files\Beacon\bin\beacon-netd.exe`, nil }
 	t.Cleanup(func() {
-		winReg, winCerts, winNotify, portHolder, onlyServiceHoldsPort, winReservePort, winReleasePort = oldReg, oldCerts, oldNotify, oldHolder, oldOnlySvc, oldReserve, oldRelease
+		winReg, winCerts, winNotify, portHolder, onlyServiceHoldsPort, noPortListeners, winReservePort, winReleasePort = oldReg, oldCerts, oldNotify, oldHolder, oldOnlySvc, oldNoListeners, oldReserve, oldRelease
 		reserveRetryFor, reserveRetryEvery = oldRetryFor, oldRetryEvery
 	})
 	return f
@@ -1136,6 +1137,58 @@ func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
 		st, err = ReadState()
 		if err != nil || !st.PortReserved {
 			t.Fatalf("Reconcile did not record PortReserved in state: %+v, %v", st, err)
+		}
+	})
+
+	t.Run("service stays registered in SCM during reservation retry wait", func(t *testing.T) {
+		f := newWinFixture(t)
+		newService = func() daemonService { return registeredService{f.svc} }
+		f.enable(t)
+		f.portReserved = false
+		f.svc.calls = nil
+		sawRegisteredDuringWait := false
+		winReservePort = func(port uint16) (bool, error) {
+			f.reserveCalls++
+			if f.svc.running {
+				return false, fmt.Errorf("reserving TCP port %d persistently: %w", port, errPortReservationBusy)
+			}
+			// During the retry after Unload, the service must already be re-registered in SCM
+			// so an interrupted wait or reboot never leaves BeaconNetd deleted.
+			if f.svc.unit != "" {
+				sawRegisteredDuringWait = true
+			}
+			f.portReserved = true
+			return true, nil
+		}
+		res, err := Reconcile(ReconcileOptions{LogPath: f.log})
+		if err != nil || !res.Restarted || !sawRegisteredDuringWait {
+			t.Fatalf("Reconcile = %+v, %v; sawRegisteredDuringWait=%v calls=%v", res, err, sawRegisteredDuringWait, f.svc.calls)
+		}
+	})
+
+	t.Run("stopped service with foreign listener fails fast without waiting reserveRetryFor", func(t *testing.T) {
+		f := newWinFixture(t)
+		newService = func() daemonService { return registeredService{f.svc} }
+		f.enable(t)
+		if err := Suspend(); err != nil {
+			t.Fatal(err)
+		}
+		f.portReserved = false
+		f.reserveCalls = 0
+		f.svc.calls = nil
+		noPortListeners = func() bool { return false }
+		reserveRetryFor = 5 * time.Second
+		reserveRetryEvery = 200 * time.Millisecond
+		f.failReserve = fmt.Errorf("reserving TCP port %d persistently: %w", Port, errPortReservationBusy)
+
+		start := time.Now()
+		res, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true})
+		elapsed := time.Since(start)
+		if err != nil || !res.Restarted || !f.svc.running {
+			t.Fatalf("Reconcile = %+v, %v; running=%v calls=%v", res, err, f.svc.running, f.svc.calls)
+		}
+		if elapsed > time.Second || f.reserveCalls != 1 {
+			t.Fatalf("Reconcile waited %v (%d reserve calls) on a live foreign listener, want immediate return", elapsed, f.reserveCalls)
 		}
 	})
 

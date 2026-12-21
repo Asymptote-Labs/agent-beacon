@@ -849,7 +849,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 			_ = writeState(dir, state)
 		}
 		if unloaded {
-			current = false
+			current = rerr == nil
 			reload = true
 		} else if rerr == nil && created && !opts.NoStart {
 			reload = true
@@ -1046,6 +1046,12 @@ func reservePortWithRetry(port uint16) (bool, error) {
 		if err == nil || !errors.Is(err, errPortReservationBusy) || !time.Now().Before(deadline) {
 			return created, err
 		}
+		// Only wait out TIME_WAIT when zero live listeners hold Port across all addresses; if a
+		// foreign process listens on Port (or lookup fails), return at once rather than waiting
+		// minutes for a live listener that will not drain.
+		if !noPortListeners() {
+			return false, err
+		}
 		time.Sleep(reserveRetryEvery)
 	}
 }
@@ -1053,11 +1059,11 @@ func reservePortWithRetry(port uint16) (bool, error) {
 // ensureWindowsPortReservation makes sure the Windows persistent TCP port reservation for Port
 // exists. When upgrading an already-running pre-reservation BeaconNetd service (and allowUnload is
 // true), the live listener holds Port and causes ERROR_SHARING_VIOLATION; if every TCP listener on
-// Port across all addresses belongs solely to BeaconNetd, we unload our own service briefly, retry
-// creating the persistent reservation, and report unloaded=true so the caller re-writes the unit
-// and starts it. If creating the reservation still fails after unloading, we re-register the
-// Windows service (WriteUnit, since Unload deletes the SCM registration) and start it again before
-// returning the error so neither Enable nor Reconcile leaves a running service deleted or stopped.
+// Port across all addresses belongs solely to BeaconNetd, we unload our own service, immediately
+// re-register the SCM unit via WriteUnit (so the service stays registered and startable even if
+// the wait is interrupted or the machine reboots), and then retry creating the persistent
+// reservation while TIME_WAIT drains. If creating the reservation still fails, we start the
+// already-registered service again before returning the error.
 func ensureWindowsPortReservation(svc daemonService, bin, configPath string, allowUnload bool) (created, unloaded bool, err error) {
 	created, err = winReservePort(uint16(Port))
 	if err == nil {
@@ -1066,22 +1072,30 @@ func ensureWindowsPortReservation(svc daemonService, bin, configPath string, all
 	if !errors.Is(err, errPortReservationBusy) {
 		return false, false, err
 	}
+	if !allowUnload {
+		return false, false, err
+	}
 	if !svc.Status().Running {
+		if !noPortListeners() {
+			return false, false, err
+		}
 		created, err = reservePortWithRetry(uint16(Port))
 		return created, false, err
 	}
-	if !allowUnload || !onlyServiceHoldsPort() {
+	if !onlyServiceHoldsPort() {
 		return false, false, err
 	}
 	if uerr := svc.Unload(); uerr != nil {
 		return false, false, uerr
 	}
+	// Re-register the Windows service before waiting on TIME_WAIT so a cancelled install,
+	// interrupted CLI, or reboot never leaves BeaconNetd deleted from SCM.
+	if _, werr := svc.WriteUnit(bin, configPath); werr != nil {
+		return false, true, fmt.Errorf("re-registering service after unload: %w", werr)
+	}
 	created, err = reservePortWithRetry(uint16(Port))
 	if err == nil {
 		return created, true, nil
-	}
-	if _, werr := svc.WriteUnit(bin, configPath); werr != nil {
-		return false, true, errors.Join(err, fmt.Errorf("re-registering service after port reservation failed: %w", werr))
 	}
 	if lerr := svc.Load(); lerr != nil {
 		return false, true, errors.Join(err, fmt.Errorf("reloading service after port reservation failed: %w", lerr))

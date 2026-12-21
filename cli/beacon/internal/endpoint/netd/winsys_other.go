@@ -28,6 +28,8 @@ var (
 	portHolder = func() string { return "" }
 	// onlyServiceHoldsPort reports whether every listener on Port across all addresses is ours.
 	onlyServiceHoldsPort = func() bool { return false }
+	// noPortListeners reports whether zero listeners hold Port across all addresses.
+	noPortListeners = func() bool { return false }
 )
 
 func probePortFree(port int) error {

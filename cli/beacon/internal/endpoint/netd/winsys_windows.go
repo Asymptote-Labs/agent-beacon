@@ -69,6 +69,13 @@ var (
 		}
 		return true
 	}
+	// noPortListeners reports whether zero TCP listeners hold Port across all IPv4 and IPv6 local
+	// addresses. Any lookup error returns false so retries fail fast instead of waiting out a
+	// live foreign listener as if it were transient TIME_WAIT.
+	noPortListeners = func() bool {
+		pids, err := allListeningPIDs(Port)
+		return err == nil && len(pids) == 0
+	}
 )
 
 var (
