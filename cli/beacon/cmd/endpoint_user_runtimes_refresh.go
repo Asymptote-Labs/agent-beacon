@@ -129,6 +129,7 @@ func refreshOwnRuntimes(cfg endpointconfig.Config, notes io.Writer) userRuntimes
 		GRPCPort:            cfg.Collector.GRPCPort,
 		HTTPPort:            cfg.Collector.HTTPPort,
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
+		MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
 	}, userConfigRun{Selection: cfg.UserHooksSelection(), OnlyMissing: true})
 	return refreshedUser(name, result)
 }
@@ -149,6 +150,7 @@ func refreshConsoleUsersRuntimes(cfg endpointconfig.Config, notes io.Writer) ([]
 			GRPCPort:            cfg.Collector.GRPCPort,
 			HTTPPort:            cfg.Collector.HTTPPort,
 			CaptureModelContext: cfg.ClaudeCaptureModelContext,
+			MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
 		}, userConfigRun{Selection: cfg.UserHooksSelection(), OnlyMissing: true})
 		user := refreshedUser(info.Username, result)
 		if err != nil && len(result.Failures) == 0 {

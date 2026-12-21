@@ -113,8 +113,12 @@ type Config struct {
 	EventCategories []string  `json:"event_categories,omitempty"`
 	// ClaudeCaptureModelContext is the --claude-capture-model-context opt-in, recorded so the per-user
 	// config repair writes Claude Code's settings the way the install did.
-	ClaudeCaptureModelContext bool       `json:"claude_capture_model_context,omitempty"`
-	Inventory                 *Inventory `json:"inventory_heartbeat,omitempty"`
+	ClaudeCaptureModelContext bool `json:"claude_capture_model_context,omitempty"`
+	// ClaudeMetricsTemporality is the OTLP metrics temporality Beacon asks Claude Code for:
+	// "delta" (empty, the default) or "cumulative", for a backend such as Prometheus or
+	// VictoriaMetrics that takes cumulative counters. Read it through ClaudeMetricsTemporalityMode.
+	ClaudeMetricsTemporality string     `json:"claude_metrics_temporality,omitempty"`
+	Inventory                *Inventory `json:"inventory_heartbeat,omitempty"`
 	// SessionSync turns on the scheduled job that reads the agent runtimes' own session stores
 	// into the runtime log. Off unless set: see SessionSync.
 	SessionSync   *SessionSync   `json:"session_sync,omitempty"`
@@ -208,6 +212,31 @@ func (c Config) CodexHooksMode() string {
 		return CodexHooksUser
 	}
 	return CodexHooksManaged
+}
+
+const (
+	ClaudeMetricsDelta      = "delta"
+	ClaudeMetricsCumulative = "cumulative"
+)
+
+// ParseClaudeMetricsTemporality normalizes a --claude-metrics-temporality value. Empty stays empty,
+// which install and repair read as "keep the recorded setting".
+func ParseClaudeMetricsTemporality(value string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(value)); mode {
+	case "", ClaudeMetricsDelta, ClaudeMetricsCumulative:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("--claude-metrics-temporality must be delta or cumulative, not %q", value)
+	}
+}
+
+// ClaudeMetricsTemporalityMode is the temporality Beacon writes into Claude Code's settings. Any
+// value but "cumulative" reads as the default, delta.
+func (c Config) ClaudeMetricsTemporalityMode() string {
+	if strings.EqualFold(strings.TrimSpace(c.ClaudeMetricsTemporality), ClaudeMetricsCumulative) {
+		return ClaudeMetricsCumulative
+	}
+	return ClaudeMetricsDelta
 }
 
 const (

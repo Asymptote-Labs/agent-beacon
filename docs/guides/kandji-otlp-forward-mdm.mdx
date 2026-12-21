@@ -59,7 +59,7 @@ What the runtimes send is set by Beacon's runtime settings, which can differ fro
 | Runtime | Beacon setting | Effect on the existing backend |
 | --- | --- | --- |
 | Claude Code | `OTEL_LOG_USER_PROMPTS=1`, `OTEL_LOG_TOOL_DETAILS=1` | The backend now receives prompt text and tool details (commands, file paths, MCP arguments) if it did not before. |
-| Claude Code | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` | Metrics such as `claude_code.token.usage` and `claude_code.cost.usage` arrive as per-interval deltas. A backend that expects cumulative counters must accept delta temporality. |
+| Claude Code | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` | Metrics such as `claude_code.token.usage` and `claude_code.cost.usage` arrive as per-interval deltas. For a backend that expects cumulative counters, such as Prometheus or VictoriaMetrics, install with `--claude-metrics-temporality cumulative` (`BEACON_CLAUDE_METRICS_TEMPORALITY=cumulative` for packages). Cumulative costs more volume: Claude Code then exports every series it has recorded at each interval, an idle session included, and Beacon writes each datapoint to the runtime log and any HEC destination, where delta writes only what changed. |
 | Claude Code | Logs, metrics and traces all go to the collector over gRPC | Per-signal endpoints and headers from your earlier rollout are overridden, so every signal reaches the backend through the forward. |
 | Codex CLI | `[otel]` with a log exporter and a trace exporter, and no metrics exporter | The backend receives Codex logs and the turn traces that carry token usage, and no Codex metrics. |
 

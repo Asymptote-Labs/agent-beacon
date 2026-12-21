@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudeotel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
@@ -121,6 +122,7 @@ var applyAutoOpts struct {
 	grpcPort            int
 	httpPort            int
 	captureModelContext bool
+	metricsTemporality  string
 	selection           string
 	onlyMissing         bool
 }
@@ -147,10 +149,15 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	if strings.TrimSpace(applyAutoOpts.logPath) == "" {
 		return fmt.Errorf("--log-path is required")
 	}
+	metricsTemporality, err := endpointconfig.ParseClaudeMetricsTemporality(applyAutoOpts.metricsTemporality)
+	if err != nil {
+		return err
+	}
 	result := applyAutoUserConfig(cmd.ErrOrStderr(), applyAutoOpts.logPath, nativeConfigOptions{
 		GRPCPort:            applyAutoOpts.grpcPort,
 		HTTPPort:            applyAutoOpts.httpPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
+		MetricsTemporality:  metricsTemporality,
 	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
 		return err
@@ -292,10 +299,26 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 // reads that file rather than discovery's status, which for Claude Code comes from a managed
 // settings file when one exists and so would never change after a write. Accepting any loopback
 // port (matching claude, codex, and gemini) prevents a user-mode endpoint running beside a system
-// endpoint on an alternate HTTP port from fighting over settings.json on each refresh.
-func nativeConfigCurrent(target string, _ nativeConfigOptions) bool {
+// endpoint on an alternate HTTP port from fighting over settings.json on each refresh. It also
+// compares the values the endpoint's settings choose (nativeConfigWanted), so changing one reaches
+// people who were not signed in when it changed, but only in a file that sends to this endpoint's
+// collector: a file another loopback endpoint wrote keeps that endpoint's choices.
+func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 	status, ok := harness.WrittenTelemetryStatus(target)
-	return ok && status == harness.TelemetryEnabled
+	return ok && status == harness.TelemetryEnabled && harness.WrittenValuesMatch(target, opts.grpcEndpoint(), nativeConfigWanted(target, opts))
+}
+
+// nativeConfigWanted is what target's file must hold for the endpoint's chosen settings.
+func nativeConfigWanted(target string, opts nativeConfigOptions) map[string]string {
+	want := map[string]string{}
+	if target == "claude" {
+		temporality := opts.MetricsTemporality
+		if temporality == "" {
+			temporality = "delta"
+		}
+		want[claudeotel.MetricsTemporalityKey] = temporality
+	}
+	return want
 }
 
 // hookTargetNeedsWrite reports whether a target's hooks are missing or written in a form the
@@ -519,6 +542,7 @@ func defaultRunAutoUserConfig(info consoleUserInfo, logPath string, opts nativeC
 	if opts.CaptureModelContext {
 		args = append(args, "--claude-capture-model-context")
 	}
+	args = appendMetricsTemporalityArg(args, opts.MetricsTemporality)
 	if run.Selection != "" {
 		args = append(args, "--harness", run.Selection)
 	}

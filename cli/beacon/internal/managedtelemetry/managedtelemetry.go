@@ -129,6 +129,9 @@ type Settings struct {
 	Endpoint string
 	// CaptureModelContext is the --claude-capture-model-context opt-in.
 	CaptureModelContext bool
+	// MetricsTemporality replaces the delta temporality Claude Code is asked for ("cumulative");
+	// empty keeps delta.
+	MetricsTemporality string
 	// Runtimes are the runtimes to pin (of Runtimes). Apply takes Beacon's settings out of the others.
 	Runtimes []string
 	// ClaudeHooks is the `hooks` object Claude Code's drop-in carries beside its env; nil writes none.

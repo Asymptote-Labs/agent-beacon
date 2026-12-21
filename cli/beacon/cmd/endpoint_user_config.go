@@ -206,6 +206,7 @@ func repairEndpointUserConfigFor(info consoleUserInfo, cfg endpointconfig.Config
 			GRPCPort:            cfg.Collector.GRPCPort,
 			HTTPPort:            cfg.Collector.HTTPPort,
 			CaptureModelContext: cfg.ClaudeCaptureModelContext,
+			MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
 		}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
 		result.NativeConfigTargets, result.NativeConfigPaths, result.HookTargets = auto.NativeConfigTargets, auto.NativeConfigPaths, auto.HookTargets
 		return result, err
@@ -279,6 +280,13 @@ type nativeConfigOptions struct {
 	GRPCPort            int
 	HTTPPort            int
 	CaptureModelContext bool
+	// MetricsTemporality is the endpoint's claude_metrics_temporality, "delta" or "cumulative".
+	MetricsTemporality string
+}
+
+// grpcEndpoint is the collector address Beacon writes for Claude Code.
+func (o nativeConfigOptions) grpcEndpoint() string {
+	return fmt.Sprintf("http://127.0.0.1:%d", o.GRPCPort)
 }
 
 func (o nativeConfigOptions) effectiveHTTPPort() int {
@@ -332,6 +340,7 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 		GRPCPort:            cfg.Collector.GRPCPort,
 		HTTPPort:            cfg.Collector.HTTPPort,
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
+		MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
 	}
 	var result nativeConfigResult
 	var err error
@@ -348,7 +357,7 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 // applyNativeRuntimeConfig writes the native runtime configs into the home directory of whoever
 // runs it.
 func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativeConfigResult, error) {
-	grpcEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.GRPCPort)
+	grpcEndpoint := opts.grpcEndpoint()
 	httpEndpoint := fmt.Sprintf("http://127.0.0.1:%d", opts.effectiveHTTPPort())
 	seen := map[string]bool{}
 	result := nativeConfigResult{Targets: []string{}, Paths: []string{}}
@@ -363,7 +372,7 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 		var err error
 		switch target {
 		case "claude":
-			path, err = harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, CaptureModelContext: opts.CaptureModelContext})
+			path, err = harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, CaptureModelContext: opts.CaptureModelContext, MetricsTemporality: opts.MetricsTemporality})
 		case "codex":
 			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
 		case "gemini":
@@ -423,6 +432,7 @@ var applyNativeOpts struct {
 	grpcPort            int
 	httpPort            int
 	captureModelContext bool
+	metricsTemporality  string
 }
 
 // runEndpointUserConfigApplyNative is the child side of a root repair: it runs as the console user
@@ -434,10 +444,15 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 	if applyNativeOpts.httpPort <= 0 || applyNativeOpts.httpPort > 65535 {
 		return fmt.Errorf("--http-port must be a TCP port, got %d", applyNativeOpts.httpPort)
 	}
+	metricsTemporality, err := endpointconfig.ParseClaudeMetricsTemporality(applyNativeOpts.metricsTemporality)
+	if err != nil {
+		return err
+	}
 	result, err := applyNativeRuntimeConfig(splitCSV(applyNativeOpts.harnesses), nativeConfigOptions{
 		GRPCPort:            applyNativeOpts.grpcPort,
 		HTTPPort:            applyNativeOpts.httpPort,
 		CaptureModelContext: applyNativeOpts.captureModelContext,
+		MetricsTemporality:  metricsTemporality,
 	})
 	if encodeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); encodeErr != nil && err == nil {
 		return encodeErr
@@ -457,6 +472,7 @@ func defaultRunNativeConfigAsUser(info consoleUserInfo, targets []string, opts n
 	if opts.CaptureModelContext {
 		args = append(args, "--claude-capture-model-context")
 	}
+	args = appendMetricsTemporalityArg(args, opts.MetricsTemporality)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := consoleUserCommand(ctx, info, bin, args...)
@@ -496,4 +512,13 @@ func collapseUserConfigBackups(path string) error {
 		}
 	}
 	return nil
+}
+
+// appendMetricsTemporalityArg passes a per-person child a temporality other than the default, so
+// the default leaves the child's command line as it was.
+func appendMetricsTemporalityArg(args []string, temporality string) []string {
+	if temporality == "" || temporality == endpointconfig.ClaudeMetricsDelta {
+		return args
+	}
+	return append(args, "--claude-metrics-temporality", temporality)
 }

@@ -40,6 +40,7 @@ var endpointOpts struct {
 	includeRuntimeMetrics     bool
 	includeCodexSpans         bool
 	claudeCaptureModelContext bool
+	claudeMetricsTemporality  string
 	keepLogs                  bool
 	keepConfig                bool
 	noStart                   bool
@@ -120,6 +121,8 @@ var endpointOpts struct {
 	inventoryTrigger          string
 	inventoryTriggerHarness   string
 }
+
+const claudeMetricsTemporalityUsage = "Metrics temporality Beacon asks Claude Code for: delta (the default) or cumulative, for a backend such as Prometheus or VictoriaMetrics; empty keeps the recorded setting"
 
 const claudeCaptureModelContextUsage = "Record context Claude Code gives the model that no other event reports: the pages its WebFetch tool fetches and the MCP tool descriptions it shows the model. " +
 	"Turns on Claude Code's API body logs; the collector keeps only that context and drops every body"
@@ -466,6 +469,7 @@ func init() {
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.includeRuntimeMetrics, "include-runtime-metrics", false, "Include generic process/runtime OTLP metrics and harness operational metrics (OpenClaw, Copilot CLI) in the runtime JSONL log")
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.includeCodexSpans, "include-codex-spans", false, "Include high-volume Codex OTLP spans for troubleshooting")
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.claudeCaptureModelContext, "claude-capture-model-context", false, claudeCaptureModelContextUsage)
+	endpointInstallCmd.Flags().StringVar(&endpointOpts.claudeMetricsTemporality, "claude-metrics-temporality", "", claudeMetricsTemporalityUsage)
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.noStart, "no-start", false, "Write files without starting the collector service")
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.noBrowser, "no-browser", false, "During interactive setup, print the sign-in and dashboard URLs instead of opening a browser")
 	endpointInstallCmd.Flags().StringVar(&endpointOpts.serviceKind, "service", "", "Service manager to use: auto (default), launchd, systemd, or none for a supervised collector process")
@@ -502,6 +506,7 @@ func init() {
 	endpointRepairCmd.Flags().BoolVar(&endpointOpts.includeRuntimeMetrics, "include-runtime-metrics", false, "Include generic process/runtime OTLP metrics and harness operational metrics (OpenClaw, Copilot CLI) in the runtime JSONL log")
 	endpointRepairCmd.Flags().BoolVar(&endpointOpts.includeCodexSpans, "include-codex-spans", false, "Include high-volume Codex OTLP spans for troubleshooting")
 	endpointRepairCmd.Flags().BoolVar(&endpointOpts.claudeCaptureModelContext, "claude-capture-model-context", false, claudeCaptureModelContextUsage)
+	endpointRepairCmd.Flags().StringVar(&endpointOpts.claudeMetricsTemporality, "claude-metrics-temporality", "", claudeMetricsTemporalityUsage)
 	endpointRepairCmd.Flags().BoolVar(&endpointOpts.noStart, "no-start", false, "Write files without starting the collector service")
 	endpointRepairCmd.Flags().StringVar(&endpointOpts.serviceKind, "service", "", "Service manager to use: auto (default), launchd, systemd, or none for a supervised collector process")
 	endpointRepairCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned actions without changing endpoint files or services")
@@ -652,6 +657,7 @@ func init() {
 	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
 	endpointUserConfigApplyAutoCmd.Flags().IntVar(&applyAutoOpts.httpPort, "http-port", 4318, "Local collector OTLP HTTP port")
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
+	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.metricsTemporality, "claude-metrics-temporality", "", "Metrics temporality to ask Claude Code for: delta or cumulative")
 	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.selection, "harness", endpointconfig.UserHooksAuto, "Runtimes to set up: auto (detected here), all, or a comma-separated list")
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.onlyMissing, "only-missing", false, "Leave alone what is already set up")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
@@ -661,6 +667,7 @@ func init() {
 	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.grpcPort, "grpc-port", 4317, "Local collector OTLP gRPC port")
 	endpointUserConfigApplyNativeCmd.Flags().IntVar(&applyNativeOpts.httpPort, "http-port", 4318, "Local collector OTLP HTTP port")
 	endpointUserConfigApplyNativeCmd.Flags().BoolVar(&applyNativeOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
+	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.metricsTemporality, "claude-metrics-temporality", "", "Metrics temporality to ask Claude Code for: delta or cumulative")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned hook actions without changing files")
 	endpointHooksUninstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")

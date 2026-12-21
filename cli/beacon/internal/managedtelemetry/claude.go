@@ -17,6 +17,9 @@ import (
 // claudeEnv is the env Beacon's drop-in sets.
 func claudeEnv(s Settings) map[string]string {
 	env := claudeotel.PinnedEnv(s.Endpoint)
+	if s.MetricsTemporality != "" {
+		env[claudeotel.MetricsTemporalityKey] = s.MetricsTemporality
+	}
 	if s.CaptureModelContext {
 		env["OTEL_LOG_RAW_API_BODIES"] = "1"
 		env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] = claudeotel.ModelContextContentLimit
@@ -200,17 +203,37 @@ func claudeConflicts(sources []envSource, want map[string]string) []string {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
+		// A policy that sets any of the telemetry unit supplies all of it, so it agrees with Beacon
+		// only when it sets every unit variable Beacon would write, to the same value, and no unit
+		// variable Beacon does not write: one that sets only a matching value still replaces
+		// Beacon's endpoint and exporters with nothing, and one that adds a variable decides it.
+		takesUnit := src.mdm && !setsWholeUnit(src.env, want)
 		for _, key := range keys {
 			wanted, set := want[key]
 			switch {
-			case set && fmt.Sprint(src.env[key]) != wanted:
+			case src.mdm && telemetryUnit(key) && (takesUnit || !set):
 				conflicts = append(conflicts, src.path+": "+key)
-			case !set && src.mdm && telemetryUnit(key):
+			case set && fmt.Sprint(src.env[key]) != wanted:
 				conflicts = append(conflicts, src.path+": "+key)
 			}
 		}
 	}
 	return conflicts
+}
+
+// setsWholeUnit reports whether env sets every telemetry-unit variable of want to want's value.
+// An env that sets none of the unit counts as not taking it, which the caller sees as no unit key.
+func setsWholeUnit(env map[string]any, want map[string]string) bool {
+	for key, wanted := range want {
+		if !telemetryUnit(key) {
+			continue
+		}
+		value, ok := env[key]
+		if !ok || fmt.Sprint(value) != wanted {
+			return false
+		}
+	}
+	return true
 }
 
 func applyClaude(p Paths, s Settings) Result {
