@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter"
 	"github.com/asymptote-labs/agent-beacon/netproxy/proxy"
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 )
 
 var (
@@ -306,4 +308,121 @@ func TestQueuedEventIsAlreadyTruncatedAndRedacted(t *testing.T) {
 	w.queue <- item
 	close(out.release)
 	w.Close()
+}
+
+// Regression test for NP-05: an external holder of the shared runtime-log lock must not stall
+// RuntimeLog writes indefinitely or silently pretend delivery succeeded; failures are explicitly
+// counted, and writing resumes once the lock is released.
+func TestRuntimeLogLockContentionFailsExplicitlyAndRecovers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	lockFile, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := filelock.Exclusive(lockFile)
+	if err != nil {
+		lockFile.Close()
+		t.Fatal(err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			_ = held.Release()
+			_ = lockFile.Close()
+		}
+	}()
+
+	w := New(Config{
+		Out:          RuntimeLog{Path: path, RotateBytes: 10 << 20, LockTimeout: 60 * time.Millisecond},
+		CloseTimeout: 2 * time.Second,
+	})
+	w.Prompt(src, prompt)
+	deadline := time.Now().Add(2 * time.Second)
+	for w.Failed() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if w.Failed() != 1 {
+		t.Fatalf("Failed() = %d, want 1 after lock contention", w.Failed())
+	}
+
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	released = true
+
+	w.Prompt(src, prompt)
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close after lock release failed: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(data, []byte("\n")); n != 1 {
+		t.Fatalf("log holds %d lines after recovery, want 1", n)
+	}
+}
+
+// Regression test for NP-05: Close cancels in-flight runtime-log lock waits and returns
+// ErrCloseTimeout promptly with explicit accounting rather than hanging daemon shutdown.
+func TestCloseDoesNotHangOnStalledRuntimeLogLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	lockFile, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := filelock.Exclusive(lockFile)
+	if err != nil {
+		lockFile.Close()
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = held.Release()
+		_ = lockFile.Close()
+	}()
+
+	w := New(Config{
+		Out:          RuntimeLog{Path: path, RotateBytes: 10 << 20, LockTimeout: 10 * time.Second},
+		CloseTimeout: 80 * time.Millisecond,
+	})
+	for range 5 {
+		w.Prompt(src, prompt)
+	}
+	start := time.Now()
+	err = w.Close()
+	elapsed := time.Since(start)
+	if !errors.Is(err, ErrCloseTimeout) {
+		t.Fatalf("Close err = %v, want ErrCloseTimeout", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("Close took %v on stalled runtime-log lock, want bounded shutdown", elapsed)
+	}
+	if got := w.Dropped() + w.Failed(); got != 5 {
+		t.Fatalf("Dropped(%d) + Failed(%d) = %d, want 5 accounted unwritten events", w.Dropped(), w.Failed(), got)
+	}
+}
+
+// Regression test for NP-05: even a non-context io.Writer stuck forever cannot hang Close.
+func TestCloseDoesNotHangOnBlockingWriter(t *testing.T) {
+	out := &blockingWriter{release: make(chan struct{})}
+	defer close(out.release)
+	w := New(Config{Out: out, Queue: 8, CloseTimeout: 60 * time.Millisecond})
+	for range 4 {
+		w.Prompt(src, prompt)
+	}
+	start := time.Now()
+	err := w.Close()
+	elapsed := time.Since(start)
+	if !errors.Is(err, ErrCloseTimeout) {
+		t.Fatalf("Close err = %v, want ErrCloseTimeout", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("Close took %v on non-cancellable blocking writer", elapsed)
+	}
+	if w.Dropped() == 0 {
+		t.Fatal("expected unwritten queued events to be counted as Dropped")
+	}
 }

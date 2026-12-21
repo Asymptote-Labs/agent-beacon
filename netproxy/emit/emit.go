@@ -8,7 +8,10 @@
 package emit
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -33,21 +36,54 @@ const (
 	// minQueuedEventBytes is the minimum byte accounting charge per queued event so even small
 	// events count against the aggregate byte budget.
 	minQueuedEventBytes = 256
+
+	// DefaultLockTimeout bounds how long RuntimeLog waits for the runtime log's exclusive lock
+	// before failing the write explicitly rather than stalling indefinitely on a shared-log lock.
+	DefaultLockTimeout = 2 * time.Second
+
+	// DefaultCloseTimeout bounds how long Writer.Close waits for queued events to flush before
+	// cancelling stalled writes and returning ErrCloseTimeout.
+	DefaultCloseTimeout = 5 * time.Second
 )
+
+// ErrCloseTimeout is returned by Writer.Close when the output writer remained stalled past
+// CloseTimeout and unwritten events had to be abandoned.
+var ErrCloseTimeout = errors.New("emit: timed out waiting for output writer to flush")
 
 // RuntimeLog is an io.Writer that appends each Write, one event line, to the runtime log at Path,
 // as the collector does: under the log's lock, rotated past RotateBytes, with the file modes of
-// the log's access mode.
+// the log's access mode. Lock waits are bounded by LockTimeout (DefaultLockTimeout when <= 0) so
+// an unprivileged lock holder on a shared log cannot stall the privileged writer indefinitely.
 type RuntimeLog struct {
 	Path        string
 	RotateBytes int64
+	LockTimeout time.Duration
+}
+
+func (l RuntimeLog) lockTimeout() time.Duration {
+	if l.LockTimeout > 0 {
+		return l.LockTimeout
+	}
+	return DefaultLockTimeout
 }
 
 func (l RuntimeLog) Write(p []byte) (int, error) {
-	if err := runtimelog.Append(l.Path, p, l.RotateBytes, runtimelog.DefaultRotateArchives); err != nil {
+	return l.WriteContext(context.Background(), p)
+}
+
+// WriteContext appends p to the runtime log, failing explicitly if ctx is cancelled or LockTimeout
+// elapses while waiting for the lock.
+func (l RuntimeLog) WriteContext(ctx context.Context, p []byte) (int, error) {
+	wctx, cancel := context.WithTimeout(ctx, l.lockTimeout())
+	defer cancel()
+	if err := runtimelog.AppendContext(wctx, l.Path, p, l.RotateBytes, runtimelog.DefaultRotateArchives); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+type contextWriter interface {
+	WriteContext(context.Context, []byte) (int, error)
 }
 
 // Config configures a Writer.
@@ -63,6 +99,9 @@ type Config struct {
 	// QueueBytes bounds the aggregate retained bytes of queued events before new ones are dropped.
 	// Zero is DefaultQueueBytes.
 	QueueBytes int
+	// CloseTimeout bounds how long Close waits for queued events to flush before cancelling stalled
+	// writes and returning ErrCloseTimeout. Zero is DefaultCloseTimeout.
+	CloseTimeout time.Duration
 	// Excerpts keeps, for each text the log cuts, the excerpts the active rules would match on.
 	// Nil keeps none.
 	Excerpts *obs.Excerpter
@@ -77,16 +116,20 @@ type queuedEvent struct {
 
 // Writer writes the events for the turns it is given. It is an adapter.Sink.
 type Writer struct {
-	out      io.Writer
-	names    func(string) string
-	log      *slog.Logger
-	excerpts *obs.Excerpter
-	now      func() time.Time
-	queue    chan queuedEvent
-	maxBytes int
-	done     chan struct{}
-	seq      obs.Sequencer
-	dropped  atomic.Uint64
+	out          io.Writer
+	names        func(string) string
+	log          *slog.Logger
+	excerpts     *obs.Excerpter
+	now          func() time.Time
+	queue        chan queuedEvent
+	maxBytes     int
+	closeTimeout time.Duration
+	writeCtx     context.Context
+	writeCancel  context.CancelFunc
+	done         chan struct{}
+	seq          obs.Sequencer
+	dropped      atomic.Uint64
+	failed       atomic.Uint64
 
 	mu          sync.Mutex // guards closed, queuedBytes, and sends/close on queue
 	closed      bool
@@ -98,8 +141,10 @@ type Writer struct {
 
 // New starts a Writer. Close stops it.
 func New(cfg Config) *Writer {
+	writeCtx, writeCancel := context.WithCancel(context.Background())
 	w := &Writer{
 		out: cfg.Out, names: cfg.Names, log: cfg.Logger, excerpts: cfg.Excerpts, now: cfg.Now,
+		writeCtx: writeCtx, writeCancel: writeCancel,
 		done: make(chan struct{}), unrecorded: map[string]time.Time{},
 	}
 	if w.log == nil {
@@ -116,7 +161,12 @@ func New(cfg Config) *Writer {
 	if maxBytes <= 0 {
 		maxBytes = DefaultQueueBytes
 	}
+	closeTimeout := cfg.CloseTimeout
+	if closeTimeout <= 0 {
+		closeTimeout = DefaultCloseTimeout
+	}
 	w.maxBytes = maxBytes
+	w.closeTimeout = closeTimeout
 	w.queue = make(chan queuedEvent, n)
 	go w.run()
 	return w
@@ -175,10 +225,16 @@ func (w *Writer) Bypassed(src adapter.Source, until time.Duration) {
 	w.enqueue(ev)
 }
 
-// Dropped is how many events were dropped because the queue was full.
+// Dropped is how many events were dropped because the queue was full, closed, or abandoned on a
+// timed-out shutdown.
 func (w *Writer) Dropped() uint64 { return w.dropped.Load() }
 
-// Close writes what is queued and stops the Writer. Events given after Close are dropped.
+// Failed is how many events failed to write to the output (including runtime-log lock timeouts).
+func (w *Writer) Failed() uint64 { return w.failed.Load() }
+
+// Close writes what is queued (up to CloseTimeout) and stops the Writer. Events given after Close
+// are dropped. If the output writer remains stalled past CloseTimeout, Close cancels in-flight
+// context-aware writes, counts abandoned queued events in Dropped, and returns ErrCloseTimeout.
 func (w *Writer) Close() error {
 	w.mu.Lock()
 	if !w.closed {
@@ -186,8 +242,34 @@ func (w *Writer) Close() error {
 		close(w.queue)
 	}
 	w.mu.Unlock()
-	<-w.done
-	return nil
+
+	timer := time.NewTimer(w.closeTimeout)
+	defer timer.Stop()
+	select {
+	case <-w.done:
+		w.writeCancel()
+		return nil
+	case <-timer.C:
+	}
+
+	w.writeCancel()
+	grace := time.NewTimer(500 * time.Millisecond)
+	defer grace.Stop()
+	select {
+	case <-w.done:
+	case <-grace.C:
+		// The output writer did not honor cancellation (non-ContextWriter stuck in I/O); drain any
+		// remaining queued items so Dropped accounts for them explicitly and Close never hangs.
+		for {
+			item, ok := <-w.queue
+			if !ok {
+				break
+			}
+			w.releaseBytes(item.bytes)
+			w.dropped.Add(1)
+		}
+	}
+	return fmt.Errorf("%w (%d dropped, %d failed)", ErrCloseTimeout, w.dropped.Load(), w.failed.Load())
 }
 
 func (w *Writer) enqueue(ev obs.Event) {
@@ -227,15 +309,24 @@ func (w *Writer) recordDrop() {
 	}
 }
 
+func (w *Writer) releaseBytes(n int) {
+	w.mu.Lock()
+	w.queuedBytes -= n
+	if w.queuedBytes < 0 {
+		w.queuedBytes = 0
+	}
+	w.mu.Unlock()
+}
+
 func (w *Writer) run() {
 	defer close(w.done)
+	cw, hasCtx := w.out.(contextWriter)
 	for item := range w.queue {
-		w.mu.Lock()
-		w.queuedBytes -= item.bytes
-		if w.queuedBytes < 0 {
-			w.queuedBytes = 0
+		w.releaseBytes(item.bytes)
+		if w.writeCtx.Err() != nil {
+			w.dropped.Add(1)
+			continue
 		}
-		w.mu.Unlock()
 
 		ev := item.ev
 		if w.names != nil && ev.User.UID != "" {
@@ -243,9 +334,15 @@ func (w *Writer) run() {
 		}
 		line, err := w.line(ev)
 		if err == nil {
-			_, err = w.out.Write(append(line, '\n'))
+			payload := append(line, '\n')
+			if hasCtx {
+				_, err = cw.WriteContext(w.writeCtx, payload)
+			} else {
+				_, err = w.out.Write(payload)
+			}
 		}
 		if err != nil {
+			w.failed.Add(1)
 			w.log.Warn("writing an event failed", "action", ev.Event.Action, "err", err)
 		}
 	}

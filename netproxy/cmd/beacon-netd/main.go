@@ -161,6 +161,10 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		name = caName
 		out = emit.RuntimeLog{Path: cfg.LogPath, RotateBytes: cfg.RotateBytes}
+		if !obs.RuntimeLogAccessRestricted(cfg.LogPath) && !obs.RuntimeLogIsPrivate(cfg.LogPath) {
+			log.Warn("runtime log is in shared-access mode; switch to restricted log access so unprivileged accounts cannot hold the log lock",
+				"log_path", cfg.LogPath)
+		}
 		// An empty plan path is the built-in rules' plan, as it is for the collector.
 		excerpts = obs.ExcerptsFor(cfg.ExcerptPlan, obs.BackgroundExcerptBudget)
 	} else {
@@ -239,9 +243,14 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}()
 	err = p.Serve(l)
-	events.Close()
+	if cerr := events.Close(); cerr != nil {
+		log.Warn("event writer closed with unwritten events", "err", cerr)
+	}
 	if n := events.Dropped(); n > 0 {
-		log.Warn("events dropped because they arrived faster than they could be written", "count", n)
+		log.Warn("events dropped because they could not be queued or flushed", "count", n)
+	}
+	if n := events.Failed(); n > 0 {
+		log.Warn("events failed to write to the runtime log", "count", n)
 	}
 	if err != nil && !errors.Is(err, net.ErrClosed) {
 		return err
