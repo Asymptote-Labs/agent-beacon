@@ -65,9 +65,10 @@ type ForwarderSpec struct {
 	// Sockets are listening sockets launchd binds as root when it loads the job and holds for as
 	// long as the job stays loaded, handing them to the program when it starts
 	// (launch_activate_socket). Only the launchd plist renders them: systemd and the Windows
-	// service ignore them. On Windows the program binds its own port, exclusively, so no other
-	// account can share it; unlike launchd's socket, the port is not held while the service
-	// restarts.
+	// service ignore them. On Windows `enable` creates a persistent TCP port reservation
+	// (CreatePersistentTcpPortReservation) that blocks unprivileged processes from claiming the
+	// port across service downtime and upgrades, and beacon-netd binds it with
+	// SIO_ASSOCIATE_PORT_RESERVATION and SO_EXCLUSIVEADDRUSE.
 	Sockets []LaunchdSocket
 	// NoDelayedStart registers the Windows service to start automatically at boot without the
 	// delay every other Beacon service takes. beacon-netd needs it: the machine's proxy settings

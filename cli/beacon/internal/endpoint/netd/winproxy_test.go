@@ -121,9 +121,14 @@ func (s *fakeCertStore) contains(sha []byte) (bool, error) {
 
 type winFixture struct {
 	*fixture
-	reg      *fakeRegistry
-	certs    *fakeCertStore
-	notified int
+	reg            *fakeRegistry
+	certs          *fakeCertStore
+	notified       int
+	portReserved   bool
+	failReserve    error
+	failRelease    error
+	reserveCalls   int
+	releaseCalls   int
 	// ca names the certificate beacon-netd init writes; changing it makes a new CA.
 	ca string
 }
@@ -157,11 +162,30 @@ func newWinFixture(t *testing.T) *winFixture {
 	f.reg.keys[`HKU\S-1-5-18\`+userInternetSettings] = map[string]regValue{"ProxyEnable": {Type: regDWORD, Data: dwordData(1)}}
 	f.reg.keys[`HKU\S-1-5-21-1004336348-1177238915-682003330-1001_Classes\`+userInternetSettings] = map[string]regValue{"ProxyEnable": {Type: regDWORD, Data: dwordData(1)}}
 
-	oldReg, oldCerts, oldNotify, oldHolder := winReg, winCerts, winNotify, portHolder
+	oldReg, oldCerts, oldNotify, oldHolder, oldReserve, oldRelease := winReg, winCerts, winNotify, portHolder, winReservePort, winReleasePort
 	winReg = func() winRegistry { return f.reg }
 	winCerts = func() winCertStore { return f.certs }
 	winNotify = func() error { f.notified++; return nil }
 	portHolder = func() string { return "" }
+	winReservePort = func(port uint16) (bool, error) {
+		f.reserveCalls++
+		if f.failReserve != nil {
+			return false, f.failReserve
+		}
+		if f.portReserved {
+			return false, nil
+		}
+		f.portReserved = true
+		return true, nil
+	}
+	winReleasePort = func(port uint16) error {
+		f.releaseCalls++
+		if f.failRelease != nil {
+			return f.failRelease
+		}
+		f.portReserved = false
+		return nil
+	}
 	goos = "windows"
 	run = func(name string, args ...string) (string, error) {
 		if len(args) != 3 || args[0] != "init" {
@@ -176,7 +200,9 @@ func newWinFixture(t *testing.T) *winFixture {
 		return fmt.Sprintf(`{"cert":%q,"sha1":%q,"sha256":"AB","not_after":"2028-12-08T00:00:00Z"}`, cert, caSHA(f.ca)), nil
 	}
 	findBinary = func() (string, error) { return `C:\Program Files\Beacon\bin\beacon-netd.exe`, nil }
-	t.Cleanup(func() { winReg, winCerts, winNotify, portHolder = oldReg, oldCerts, oldNotify, oldHolder })
+	t.Cleanup(func() {
+		winReg, winCerts, winNotify, portHolder, winReservePort, winReleasePort = oldReg, oldCerts, oldNotify, oldHolder, oldReserve, oldRelease
+	})
 	return f
 }
 
@@ -989,4 +1015,87 @@ func TestWindowsUpgradeSuspendsAndReconcileRestores(t *testing.T) {
 	if err != nil || !res.Restarted || !slices.Equal(f.svc.calls, []string{"write", "load"}) || !f.svc.running {
 		t.Fatalf("Reconcile = %+v, %v; service calls %v", res, err, f.svc.calls)
 	}
+	if !f.portReserved {
+		t.Fatal("port reservation was not kept across Suspend and Reconcile")
+	}
+}
+
+// Regression tests for NP-06: Windows persistent TCP port reservation lifecycle across Enable,
+// rollback, Suspend, Reconcile (including upgrading a pre-reservation install), unfinished
+// Disable, and completed Disable.
+func TestWindowsPersistentPortReservationLifecycle(t *testing.T) {
+	t.Run("enable reserves, suspend keeps, disable releases", func(t *testing.T) {
+		f := newWinFixture(t)
+		f.enable(t)
+		if !f.portReserved || f.reserveCalls != 1 {
+			t.Fatalf("after Enable: reserved=%v calls=%d", f.portReserved, f.reserveCalls)
+		}
+		if err := Suspend(); err != nil {
+			t.Fatal(err)
+		}
+		if !f.portReserved || f.releaseCalls != 0 {
+			t.Fatalf("Suspend must keep the port reserved across MSI upgrade: reserved=%v releases=%d", f.portReserved, f.releaseCalls)
+		}
+		if err := Disable(); err != nil {
+			t.Fatal(err)
+		}
+		if f.portReserved || f.releaseCalls != 1 {
+			t.Fatalf("after Disable: reserved=%v releases=%d", f.portReserved, f.releaseCalls)
+		}
+	})
+
+	t.Run("enable rollback releases reservation it created", func(t *testing.T) {
+		f := newWinFixture(t)
+		f.reg.failSet[perUserValue] = true
+		if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil {
+			t.Fatal("Enable succeeded despite policy write failure")
+		}
+		if f.portReserved || f.releaseCalls != 1 {
+			t.Fatalf("Enable rollback did not release port reservation: reserved=%v releases=%d", f.portReserved, f.releaseCalls)
+		}
+	})
+
+	t.Run("unfinished disable keeps reservation until proxy settings are restored", func(t *testing.T) {
+		f := newWinFixture(t)
+		f.enable(t)
+		f.reg.failDelete[perUserValue] = true
+		if err := Disable(); err == nil {
+			t.Fatal("Disable succeeded despite registry delete failure")
+		}
+		if !f.portReserved || f.releaseCalls != 0 {
+			t.Fatalf("unfinished Disable released port while proxy settings remain: reserved=%v releases=%d", f.portReserved, f.releaseCalls)
+		}
+		f.reg.failDelete[perUserValue] = false
+		if err := Disable(); err != nil {
+			t.Fatalf("second Disable failed: %v", err)
+		}
+		if f.portReserved || f.releaseCalls != 1 {
+			t.Fatalf("completed Disable did not release port reservation: reserved=%v releases=%d", f.portReserved, f.releaseCalls)
+		}
+	})
+
+	t.Run("reconcile upgrades a pre-reservation running service", func(t *testing.T) {
+		f := newWinFixture(t)
+		f.enable(t)
+		// Simulate an older install where BeaconNetd is running without a persistent reservation:
+		// the first reserve call hits ERROR_SHARING_VIOLATION while our service holds the port,
+		// and succeeds once Reconcile unloads our service.
+		f.portReserved = false
+		f.svc.calls = nil
+		winReservePort = func(port uint16) (bool, error) {
+			f.reserveCalls++
+			if f.svc.running {
+				return false, fmt.Errorf("reserving TCP port %d persistently: %w", port, errPortReservationBusy)
+			}
+			f.portReserved = true
+			return true, nil
+		}
+		res, err := Reconcile(ReconcileOptions{LogPath: f.log})
+		if err != nil || !res.Restarted || !f.portReserved || !f.svc.running {
+			t.Fatalf("Reconcile = %+v, %v; reserved=%v running=%v calls=%v", res, err, f.portReserved, f.svc.running, f.svc.calls)
+		}
+		if !slices.Equal(f.svc.calls, []string{"unload", "write", "load"}) {
+			t.Fatalf("service calls = %v, want [unload write load]", f.svc.calls)
+		}
+	})
 }

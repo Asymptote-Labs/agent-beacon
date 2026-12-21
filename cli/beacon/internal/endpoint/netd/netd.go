@@ -35,7 +35,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -72,6 +71,10 @@ func PACURL() string { return fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", Port)
 
 // ErrNotEnabled is returned when beacon-netd is not enabled.
 var ErrNotEnabled error = notEnabledError{}
+
+// errPortReservationBusy reports that a Windows persistent TCP port reservation could not be
+// created because the port is currently held open or overlaps another reservation.
+var errPortReservationBusy = errors.New("port is in use or overlaps another reservation")
 
 // notEnabledError words itself for the platform when printed (goos, which tests set), so one
 // sentinel serves errors.Is on every platform.
@@ -173,11 +176,7 @@ var (
 		if pid, who, err := portListener(); err == nil && pid != 0 {
 			return fmt.Errorf("%s listens on it", who)
 		}
-		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", Port))
-		if err != nil {
-			return err
-		}
-		return l.Close()
+		return probePortFree(Port)
 	}
 	healthy = func(timeout time.Duration) error {
 		client := &http.Client{Timeout: time.Second}
@@ -507,6 +506,22 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		// Undone while the new certificate is still in place, so its trust can be named by it.
 		undo = append(undo, func() error { return plat.untrustCA(ca) })
 	}
+	// On Windows, persistently reserve the proxy/PAC port before writing/starting the service and
+	// pointing WinINet at it so no unprivileged process can claim the port during restarts,
+	// crashes, or upgrades. Added to undo before setPAC so a rollback restores WinINet before
+	// releasing the port.
+	if goos == "windows" {
+		created, unloaded, err := ensureWindowsPortReservation(svc)
+		if err != nil {
+			return fail(err)
+		}
+		if unloaded {
+			reload = svc.Load
+		}
+		if created {
+			undo = append(undo, func() error { return winReleasePort(uint16(Port)) })
+		}
+	}
 	if _, err := svc.WriteUnit(bin, configPath); err != nil {
 		return fail(err)
 	}
@@ -641,6 +656,13 @@ func Disable() error {
 			errs = append(errs, err)
 		}
 		svc.RemoveUnits()
+	}
+	// Release the Windows persistent port reservation only once proxy settings are restored so an
+	// unprivileged process cannot claim port 8899 while WinINet still points at it.
+	if goos == "windows" && !unfinished {
+		if err := winReleasePort(uint16(Port)); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	// A staged MDM kit goes too, so the next package upgrade does not turn beacon-netd back on, and
 	// the job waiting to apply one.
@@ -799,6 +821,18 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	reloadMarker := filepath.Join(dir, "reload-pending")
 	_, markerErr := os.Stat(reloadMarker)
 	reload := !current || markerErr == nil
+	if goos == "windows" {
+		created, unloaded, err := ensureWindowsPortReservation(svc)
+		if err != nil {
+			return ReconcileResult{}, err
+		}
+		if unloaded {
+			current = false
+			reload = true
+		} else if created && !opts.NoStart {
+			reload = true
+		}
+	}
 	if !current {
 		if _, err := svc.WriteUnit(bin, configPath); err != nil {
 			return ReconcileResult{}, err
@@ -965,6 +999,26 @@ func ReadStatus() Status {
 		st.PortHolder = portHolder()
 	}
 	return st
+}
+
+// ensureWindowsPortReservation makes sure the Windows persistent TCP port reservation for Port
+// exists. When upgrading an already-running pre-reservation BeaconNetd service, the live listener
+// holds Port and causes ERROR_SHARING_VIOLATION; if no foreign process holds Port, we unload our
+// own service briefly, create the persistent reservation, and report unloaded=true so the caller
+// re-writes the unit and starts it.
+func ensureWindowsPortReservation(svc daemonService) (created, unloaded bool, err error) {
+	created, err = winReservePort(uint16(Port))
+	if err == nil {
+		return created, false, nil
+	}
+	if errors.Is(err, errPortReservationBusy) && svc.Status().Running && portHolder() == "" {
+		if uerr := svc.Unload(); uerr != nil {
+			return false, false, uerr
+		}
+		created, err = winReservePort(uint16(Port))
+		return created, true, err
+	}
+	return false, false, err
 }
 
 // initCA runs `beacon-netd init`, which creates the CA for the settings or loads it.

@@ -157,6 +157,32 @@ function Assert-Enabled {
     Write-Output "${When}: beacon-netd enabled, running, answering, CA trusted, registry set"
 }
 
+# Regression check for NP-06: stopping BeaconNetd must leave port 8899 persistently reserved in the
+# Windows TCP stack so an unassociated socket cannot bind it during downtime, and starting the
+# service again must succeed using the reservation token.
+function Assert-PortReservedDuringDowntime {
+    param([string]$When)
+    Stop-Service -Name $service -Force
+    (Get-Service -Name $service).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    $claimed = $false
+    $listener = $null
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 8899)
+        $listener.Start()
+        $claimed = $true
+    } catch {
+        Write-Output "${When}: unassociated bind on 127.0.0.1:8899 while stopped was rejected as expected: $($_.Exception.Message)"
+    } finally {
+        if ($null -ne $listener) { try { $listener.Stop() } catch {} }
+    }
+    if ($claimed) {
+        throw "${When}: port 8899 was claimable without the reservation token while $service was stopped (NP-06)"
+    }
+    Start-Service -Name $service
+    (Get-Service -Name $service).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+    Assert-Enabled "${When} (after restart)"
+}
+
 function Assert-Restored {
     param([string]$When)
     $snap = Get-Content -Raw -LiteralPath $snapshotFile | ConvertFrom-Json
@@ -198,7 +224,14 @@ function Assert-Restored {
         if ($cert.Subject -match 'O=Beacon\b') { throw "${When}: a Beacon certificate is still trusted: $($cert.Subject) ($thumb)" }
         Write-Output "note: Windows added a root on its own while the job ran: $($cert.Subject) ($thumb)"
     }
-    Write-Output "${When}: Root store and registry are as before enable; no service, no state"
+    # Verify the persistent TCP port reservation was removed so plain sockets can bind 8899 again.
+    $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 8899)
+    try {
+        $probe.Start()
+    } finally {
+        $probe.Stop()
+    }
+    Write-Output "${When}: Root store, registry, and port reservation are as before enable; no service, no state"
 }
 
 # The CAs this run trusted, so after-uninstall can tell they are gone however often enable ran.
@@ -226,9 +259,11 @@ switch ($Phase) {
         Invoke-Beacon @('endpoint', 'proxy', 'enable', '--system', '--yes') | Write-Output
         Add-CA
         Assert-Enabled 'after enable'
+        Assert-PortReservedDuringDowntime 'after enable'
     }
     'after-upgrade' {
         Assert-Enabled 'after the upgrade'
+        Assert-PortReservedDuringDowntime 'after the upgrade'
         Add-CA
     }
     'disable' {

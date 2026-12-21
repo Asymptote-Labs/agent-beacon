@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -145,4 +146,61 @@ func TestATestIsNotAService(t *testing.T) {
 	if service, err := runService(func(context.Context) error { ran = true; return nil }); service || err != nil || ran {
 		t.Fatalf("runService = %v, %v (ran %v)", service, err, ran)
 	}
+}
+
+// Regression test for NP-06: when a persistent TCP port reservation holds the daemon's port, an
+// unassociated socket cannot bind it even while the daemon is stopped, while listen() looks up and
+// associates the reservation token and binds it cleanly.
+func TestPersistentPortReservationBlocksUnassociatedBind(t *testing.T) {
+	// Pick a free ephemeral port, then release it to create a 1-port persistent reservation.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint16(probe.Addr().(*net.TCPAddr).Port)
+	addr := probe.Addr().String()
+	probe.Close()
+
+	createProc := iphlpapi.NewProc("CreatePersistentTcpPortReservation")
+	deleteProc := iphlpapi.NewProc("DeletePersistentTcpPortReservation")
+	var token uint64
+	r, _, _ := createProc.Call(uintptr(htons(port)), 1, uintptr(unsafe.Pointer(&token)))
+	if windows.Errno(r) == windows.ERROR_ACCESS_DENIED {
+		t.Skip("CreatePersistentTcpPortReservation requires an elevated shell")
+	}
+	if r != 0 {
+		t.Fatalf("CreatePersistentTcpPortReservation(%d) = %v", port, windows.Errno(r))
+	}
+	t.Cleanup(func() {
+		_, _, _ = deleteProc.Call(uintptr(htons(port)), 1)
+	})
+
+	// While the daemon is stopped, a plain bind without the reservation token must be rejected.
+	if stolen, err := net.Listen("tcp", addr); err == nil {
+		stolen.Close()
+		t.Fatalf("plain net.Listen bound persistently reserved port %s while daemon was stopped", addr)
+	}
+
+	// The daemon's listener looks up the persistent reservation, associates the token, and binds.
+	l, err := listen(context.Background(), addr)
+	if err != nil {
+		t.Fatalf("listen on persistently reserved port %s failed: %v", addr, err)
+	}
+	l.Close()
+
+	// After the daemon stops again, the port remains unclaimable without the reservation token.
+	if stolen, err := net.Listen("tcp", addr); err == nil {
+		stolen.Close()
+		t.Fatalf("plain net.Listen bound persistently reserved port %s after daemon stopped", addr)
+	}
+
+	// Once the reservation is removed (as Disable does), plain binds work again.
+	if dr, _, _ := deleteProc.Call(uintptr(htons(port)), 1); dr != 0 {
+		t.Fatalf("DeletePersistentTcpPortReservation(%d) = %v", port, windows.Errno(dr))
+	}
+	rebound, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("plain net.Listen after deleting reservation failed: %v", err)
+	}
+	rebound.Close()
 }
