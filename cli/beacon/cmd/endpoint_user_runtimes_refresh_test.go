@@ -222,6 +222,19 @@ func TestNativeConfigCurrentReadsTheWrittenFile(t *testing.T) {
 	if !nativeConfigCurrent("claude", opts) {
 		t.Fatal("Claude Code not counted as set up after Beacon wrote its settings")
 	}
+	// A temporality chosen after the file was written makes it stale, so the scheduled refresh
+	// reaches people who were not signed in when the administrator changed it.
+	cumulative := opts
+	cumulative.MetricsTemporality = "cumulative"
+	if nativeConfigCurrent("claude", cumulative) {
+		t.Fatal("Claude Code settings written with delta counted as current for cumulative")
+	}
+	if _, err := applyNativeRuntimeConfig([]string{"claude"}, cumulative); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("claude", cumulative) || nativeConfigCurrent("claude", opts) {
+		t.Fatal("Claude Code settings not judged by the temporality they hold")
+	}
 	if nativeConfigCurrent("vscode", opts) {
 		t.Fatal("VS Code counted as set up with no settings file")
 	}

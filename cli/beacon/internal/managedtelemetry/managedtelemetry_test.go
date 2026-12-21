@@ -187,10 +187,17 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 		profileEnv    string
 		profileHelper bool
 		file          string
+		settings      Settings
 		want          State
 	}{
 		{name: "profile sets a content toggle Beacon does not", profileEnv: `{"OTEL_LOG_TOOL_CONTENT":"1"}`, want: StateConflict},
-		{name: "profile sets Beacon's endpoint", profileEnv: `{"OTEL_EXPORTER_OTLP_ENDPOINT":"` + endpoint + `"}`, want: StateWritten},
+		// Only Beacon's endpoint: the profile still supplies the rest of the unit (protocol,
+		// exporters, cancels), which it leaves unset.
+		{name: "profile sets only Beacon's endpoint", profileEnv: `{"OTEL_EXPORTER_OTLP_ENDPOINT":"` + endpoint + `"}`, want: StateConflict},
+		{name: "profile sets the whole unit as Beacon does", profileEnv: wholeUnit(t, Settings{Endpoint: endpoint}), want: StateWritten},
+		{name: "profile sets only the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, profileEnv: `{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}`, want: StateConflict},
+		{name: "profile sets the whole unit with the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, profileEnv: wholeUnit(t, Settings{Endpoint: endpoint, MetricsTemporality: "cumulative"}), want: StateWritten},
+		{name: "managed settings file sets only the temporality Beacon chose", settings: Settings{MetricsTemporality: "cumulative"}, file: `{"env":{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE":"cumulative"}}`, want: StateWritten},
 		{name: "profile sets a variable outside the unit", profileEnv: `{"HTTPS_PROXY":"http://proxy:3128"}`, want: StateWritten},
 		{name: "profile sets otelHeadersHelper", profileHelper: true, want: StateConflict},
 		{name: "managed settings file sets a content toggle Beacon does not", file: `{"env":{"OTEL_LOG_TOOL_CONTENT":"1"}}`, want: StateWritten},
@@ -216,11 +223,30 @@ func TestClaudeTelemetryUnit(t *testing.T) {
 					return nil, false, nil
 				}
 			}
-			if r := byRuntime(Apply(p, Settings{Runtimes: Runtimes, Endpoint: endpoint}), RuntimeClaude); r.State != tc.want {
+			s := tc.settings
+			s.Runtimes, s.Endpoint = Runtimes, endpoint
+			if r := byRuntime(Apply(p, s), RuntimeClaude); r.State != tc.want {
 				t.Fatalf("apply = %+v, want %s", r, tc.want)
 			}
 		})
 	}
+}
+
+// wholeUnit is a profile env that sets every telemetry-unit variable Beacon's drop-in sets for s,
+// to the same values.
+func wholeUnit(t *testing.T, s Settings) string {
+	t.Helper()
+	unit := map[string]string{}
+	for key, value := range claudeEnv(s) {
+		if telemetryUnit(key) {
+			unit[key] = value
+		}
+	}
+	data, err := json.Marshal(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 // A configuration profile that sets any Claude Code setting makes Claude Code ignore the managed

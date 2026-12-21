@@ -705,6 +705,37 @@ func claudeStatus(path string) (TelemetryStatus, string) {
 	return TelemetryEnabled, "Claude telemetry is configured for local OTLP"
 }
 
+// WrittenValuesMatch reports whether the settings file Beacon writes for target holds each of want's
+// values, so a change to a setting Beacon chooses (Claude Code's metrics temporality) counts as not
+// yet written. Only Claude Code's env is compared; any other target, or an empty want, matches.
+func WrittenValuesMatch(target string, want map[string]string) bool {
+	if len(want) == 0 || target != "claude" {
+		return true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	dir, _ := claudesession.InstallConfigDir(home)
+	path := filepath.Join(dir, "settings.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	settings, err := decodeSettings("Claude", path, data)
+	if err != nil {
+		return false
+	}
+	env, _ := settings["env"].(map[string]interface{})
+	for key, value := range want {
+		got, ok := env[key]
+		if !ok || fmt.Sprint(got) != value {
+			return false
+		}
+	}
+	return true
+}
+
 func localOTLPEndpoint(value interface{}) bool {
 	endpoint := fmt.Sprint(value)
 	return strings.Contains(endpoint, "127.0.0.1") || strings.Contains(endpoint, "localhost")
