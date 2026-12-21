@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func repeatReport(harness, method, action, id, callID string) Event {
@@ -312,8 +314,8 @@ func TestRepeatFilterKeepsAResultUnderTheInvocationsAction(t *testing.T) {
 }
 
 // A Claude Code prompt reaches the log from its hook, its export and its transcript under one
-// prompt id: readers list it once. A fork's copy is listed in the fork, and a runtime whose prompt
-// ids name nothing (Codex turn ids) has every report listed.
+// prompt id: readers list it once. A fork's copy is listed in the fork. Codex's turn ids name no
+// prompt, so its reports are compared by their text instead (TestRepeatFilterComparesCodexPromptsByText).
 func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
 	prompt := func(harness, method, session, id string) Event {
 		e := actionEvent(harness, method, "prompt.submitted", session)
@@ -331,8 +333,188 @@ func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
 		prompt("codex_cli", CollectionMethodHook, "s1", "turn-1"),
 		prompt("codex_cli", CollectionMethodOTLP, "s1", "turn-1"),
 	}
-	if got, want := repeatsOf(log), []bool{false, true, true, false, false, false, false}; !sameRepeats(got, want) {
+	if got, want := repeatsOf(log), []bool{false, true, true, false, false, false, true}; !sameRepeats(got, want) {
 		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// codexPrompt is a Codex prompt.submitted of text in session s1 as a path reports it, submitted at
+// second of a fixed minute: Codex's export (event.timestamp) and its session file stamp a prompt
+// with the same millisecond.
+func codexPrompt(method, text string, second float64) Event {
+	e := actionEvent("codex_cli", method, "prompt.submitted", "s1")
+	e.Prompt = &PromptInfo{Text: text}
+	e.Timestamp = time.Date(2026, 12, 21, 17, 35, 0, 0, time.UTC).Add(time.Duration(math.Round(second*1000)) * time.Millisecond).Format(time.RFC3339Nano)
+	return e
+}
+
+// Codex names a prompt by nothing its paths share: its export carries no turn id, and a turn id is
+// not one prompt's. What they share is the text the person typed and the millisecond Codex accepted
+// it, so a session sync's report of a prompt repeats the export's of the same text and time in the
+// session, white space aside, whichever surface of Codex reported it, however the two spell the
+// time. A prompt the export redacted, another prompt, another session's prompt, and the same text at
+// another time are reports of their own.
+func TestRepeatFilterComparesCodexPromptsByTextAndTime(t *testing.T) {
+	desktop := codexPrompt(CollectionMethodPoll, "  list the\nfiles ", 28.274)
+	desktop.Harness.Name = "codex_desktop"
+	desktop.Prompt.ID = "turn-1"
+	desktop.Timestamp = "2026-12-21T17:35:28.274000000Z"
+	otherSession := codexPrompt(CollectionMethodPoll, "list the files", 28.274)
+	otherSession.Session.ID = "s2"
+	log := []Event{
+		codexPrompt(CollectionMethodOTLP, "list the files", 28.274),
+		desktop,
+		codexPrompt(CollectionMethodOTLP, "[REDACTED]", 32.688),
+		codexPrompt(CollectionMethodPoll, "delete the build directory", 32.688),
+		otherSession,
+		codexPrompt(CollectionMethodPoll, "list the files", 41.669),
+	}
+	if got, want := repeatsOf(log), []bool{false, true, false, false, false, false}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// A session can repeat a prompt ("yes"). Each report repeats only the other path's report of the
+// same moment, so when the export missed one of two, the sync's report of that one is kept, in
+// whichever order the reports reach the log.
+func TestRepeatFilterTellsCodexPromptsWithTheSameTextApartByTime(t *testing.T) {
+	yes := func(method string, second float64) Event { return codexPrompt(method, "yes", second) }
+	for name, tc := range map[string]struct {
+		log  []Event
+		want []bool
+	}{
+		"export missed the first":  {[]Event{yes(CollectionMethodOTLP, 37.616), yes(CollectionMethodPoll, 32.688), yes(CollectionMethodPoll, 37.616)}, []bool{false, false, true}},
+		"export missed the second": {[]Event{yes(CollectionMethodOTLP, 32.688), yes(CollectionMethodPoll, 32.688), yes(CollectionMethodPoll, 37.616)}, []bool{false, true, false}},
+		"both sent both":           {[]Event{yes(CollectionMethodOTLP, 32.688), yes(CollectionMethodOTLP, 37.616), yes(CollectionMethodPoll, 32.688), yes(CollectionMethodPoll, 37.616)}, []bool{false, false, true, true}},
+		"sync first":               {[]Event{yes(CollectionMethodPoll, 32.688), yes(CollectionMethodPoll, 37.616), yes(CollectionMethodOTLP, 37.616)}, []bool{false, false, true}},
+	} {
+		if got := repeatsOf(tc.log); !sameRepeats(got, tc.want) {
+			t.Errorf("%s: repeats = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// The tail a writer compares a line with starts mid-session. A prompt repeated after the export's
+// first report of it fell out of the tail, while the sync's copy of that first one is still in it,
+// is no repeat of that copy: the two were submitted at different times. Its own copy, which a
+// later sync writes, is.
+func TestScreenEndpointLineKeepsACodexPromptWhoseTwinLeftTheTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	var log bytes.Buffer
+	log.Write(screenedLine(t, codexPrompt(CollectionMethodOTLP, "continue", 10)))
+	filler := screenedLine(t, actionEvent("codex_cli", CollectionMethodOTLP, "session.status", "s1"))
+	for log.Len() <= 2*endpointDedupeTailBytes {
+		log.Write(filler)
+	}
+	log.Write(screenedLine(t, codexPrompt(CollectionMethodPoll, "continue", 10)))
+	if err := os.WriteFile(path, log.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := ScreenEndpointLine(path, screenedLine(t, codexPrompt(CollectionMethodOTLP, "continue", 50)), EndpointDuplicateWindow)
+	if bytes.Contains(second, []byte(`"repeat":true`)) {
+		t.Fatal("marked the export's second prompt a repeat of the sync's copy of the first")
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(second); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if line, _ := ScreenEndpointLine(path, screenedLine(t, codexPrompt(CollectionMethodPoll, "continue", 50)), EndpointDuplicateWindow); !bytes.Contains(line, []byte(`"repeat":true`)) {
+		t.Fatal("the sync's copy of the second prompt is not a repeat of the export's")
+	}
+}
+
+// The whole log pairs a reused call id's calls by their count on each path, and a reply with a
+// Stop reply by its text, which an earlier turn's Stop reply can share. One report a path missed
+// makes either pair the wrong reports, and a forwarder would drop a report nothing else sent, so
+// LogRepeats leaves both to the tail check, as before; the filter itself still joins them.
+func TestLogRepeatsLeavesCountedCallsAndTextRepliesToTheTail(t *testing.T) {
+	read := func(method string) Event {
+		e := withActionCall(actionEvent("devin-cli", method, "file.read", "s1"), "read_12")
+		e.File = &FileInfo{Path: "/repo/main.go"}
+		return e
+	}
+	stop := turnReply(CollectionMethodHook, "", "Done.")
+	intermediate := turnReply(CollectionMethodPoll, "req_9", "Done.")
+	if got := repeatsOf([]Event{read(CollectionMethodHook), read(CollectionMethodPoll)}); !got[1] {
+		t.Fatal("the filter does not join the two reads; the test asserts nothing")
+	}
+	if got := repeatsOf([]Event{stop, intermediate}); !got[1] {
+		t.Fatal("the filter does not join the replies; the test asserts nothing")
+	}
+
+	repeats := NewLogRepeats()
+	for _, e := range []Event{read(CollectionMethodHook), stop} {
+		repeats.Read(screenedLine(t, e))
+	}
+	if repeats.Repeats(read(CollectionMethodPoll)) {
+		t.Error("marked a sync's call of a reused call id by its count across the whole log")
+	}
+	if repeats.Repeats(intermediate) {
+		t.Error("marked a sync's reply by an earlier Stop reply's text across the whole log")
+	}
+}
+
+// A session sync writes its runtime's store long after the live paths reported the same prompts,
+// past the tail ScreenEndpointLine reads. LogRepeats reads the whole log first, so the sync's report
+// of a prompt the export reported in an older part of the log is still a repeat, and its report of
+// a prompt nothing else reported is not.
+func TestLogRepeatsComparesWithTheWholeLog(t *testing.T) {
+	prompt := func(method, text string) Event { return codexPrompt(method, text, 28.274) }
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	var log bytes.Buffer
+	log.Write(screenedLine(t, prompt(CollectionMethodOTLP, "list the files")))
+	filler := screenedLine(t, actionEvent("codex_cli", CollectionMethodOTLP, "session.status", "s1"))
+	for log.Len() <= 2*endpointDedupeTailBytes {
+		log.Write(filler)
+	}
+	if err := os.WriteFile(path, log.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synced := screenedLine(t, prompt(CollectionMethodPoll, "list the files"))
+	if line, _ := ScreenEndpointLine(path, synced, EndpointDuplicateWindow); bytes.Contains(line, []byte(`"repeat":true`)) {
+		t.Fatal("the tail check already marks the sync's report; the export's lies too close to the end to test the whole log")
+	}
+
+	repeats := NewLogRepeats()
+	for _, line := range bytes.Split(log.Bytes(), []byte{'\n'}) {
+		repeats.Read(line)
+	}
+	if !repeats.Repeats(prompt(CollectionMethodPoll, "list the files")) {
+		t.Fatal("the sync's report of the exported prompt is not a repeat")
+	}
+	if repeats.Repeats(prompt(CollectionMethodPoll, "a prompt only the sync saw")) {
+		t.Fatal("the sync's report of a prompt nothing else reported is a repeat")
+	}
+}
+
+// A reader that sends a marked line without the report it repeats unmarks it, and gets back the
+// line its writer would have written unmarked, its content-keyed event.id included, whether the
+// line was written whole or cut to fit (sorted keys), and whatever member of the event block its id
+// was. A line without the mark is left alone.
+func TestUnmarkRepeatGivesBackTheUnmarkedLine(t *testing.T) {
+	prompt := codexPrompt(CollectionMethodPoll, "list the files", 28.274)
+	long := codexPrompt(CollectionMethodPoll, strings.Repeat("list the files ", 12000), 28.274)
+	idLast := []byte(`{"timestamp":"2026-12-21T17:35:28.274Z","event":{"action":"prompt.submitted","id":"x"},"harness":{"name":"codex_cli","collection_method":"poll"}}` + "\n")
+	for name, line := range map[string][]byte{
+		"whole":       screenedLine(t, prompt),
+		"cut to fit":  screenedLine(t, long),
+		"id the last": idLast,
+	} {
+		marked, ok := markRepeat(line)
+		if !ok {
+			t.Fatalf("%s: cannot mark the line", name)
+		}
+		unmarked, ok := UnmarkRepeat(marked)
+		if !ok || !bytes.Equal(unmarked, line) {
+			t.Fatalf("%s: unmarked line\n%s\nwant\n%s", name, unmarked, line)
+		}
+		if _, ok := UnmarkRepeat(line); ok {
+			t.Fatalf("%s: unmarked a line with no mark", name)
+		}
 	}
 }
 

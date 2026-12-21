@@ -365,6 +365,6 @@ func emit(event schema.Event, opts CollectOptions, sink sessionsync.Sink) error 
 // own output out of the local view of the runtime log.
 func (o CollectOptions) sink() sessionsync.Sink {
 	opts := sessionsync.Options{Print: o.Print, Out: o.Out, Write: o.Write, LogPath: o.LogPath, UserMode: o.UserMode}
-	opts.GuardRetention()
+	opts.StartSweep()
 	return opts.Sink()
 }

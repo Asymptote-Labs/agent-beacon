@@ -253,7 +253,7 @@ func processSession(ctx context.Context, client *Client, s Session, ss *SessionS
 // view of the runtime log.
 func (o PullOptions) sink() sessionsync.Sink {
 	opts := sessionsync.Options{Print: o.Print, Out: o.Out, Write: o.Write, LogPath: o.LogPath, UserMode: o.UserMode, RotateBytes: o.RotateBytes}
-	opts.GuardRetention()
+	opts.StartSweep()
 	return opts.Sink()
 }
 

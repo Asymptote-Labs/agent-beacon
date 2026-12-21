@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,8 +25,10 @@ import (
 	"time"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -138,6 +141,74 @@ func TestConnectAfterDisconnectSendsExactlyWhatWasNeverConfirmed(t *testing.T) {
 		t.Fatalf("staged %v, want %v", got, want)
 	}
 	assertNoLedger(t, opts.LogPath)
+}
+
+// The review's case: a sweep marks its copies of prompts the export reported, the endpoint
+// disconnects, and connects to the same organization again. Beacon Cloud got the export of the
+// prompt made while connected, so its copy stays marked; it never got the one made before the
+// first connection, so that copy goes unmarked and is sent. Disconnect records where the
+// connection started, which is what tells the two apart.
+func TestReconnectSendsTheCopyOfAReportBeaconCloudNeverGot(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	isolateVectorDiscovery(t)
+	fd := newFakeDashboard(t)
+	fwd := &fakeForwarder{supported: true}
+	vector := fakeVector(t, "0.56.0", 0)
+	submitted := time.Now().UTC().Add(-10 * time.Minute)
+	opts := connectOptions(t, fd, fwd, vector)
+	appendPrompt := func(method, text string, repeats *writer.Repeats) {
+		t.Helper()
+		e := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Message: "Codex prompt submitted",
+			Harness: schema.HarnessInfo{Name: "codex_cli", CollectionMethod: method}})
+		e.Session = &schema.SessionInfo{ID: "019a17e0-efe2-7ae3-b558-d333b8e7ce96"}
+		e.Prompt = &schema.PromptInfo{Text: text}
+		e.Timestamp = submitted.Format(time.RFC3339Nano)
+		if _, err := writer.AppendEvent(e, writer.Options{Path: opts.LogPath, UserMode: true, Repeats: repeats}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	appendPrompt(schema.CollectionMethodOTLP, "before the connection", nil)
+	if _, err := Connect(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	appendPrompt(schema.CollectionMethodOTLP, "while connected", nil)
+	log, ok, err := vectorcheckpoint.ReadFile(opts.LogPath)
+	if err != nil || !ok {
+		t.Fatalf("read the log: %v", err)
+	}
+	if err := vectorcheckpoint.Write(DataDir(true), runtimeSourceID, []vectorcheckpoint.Checkpoint{vectorcheckpoint.AtChecksum(log.Checksum, log.End, time.Now())}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Disconnect(DisconnectOptions{UserMode: true, LogPath: opts.LogPath, Forwarder: fwd}); err != nil {
+		t.Fatal(err)
+	}
+	sweep := &writer.Repeats{}
+	appendPrompt(schema.CollectionMethodPoll, "before the connection", sweep)
+	appendPrompt(schema.CollectionMethodPoll, "while connected", sweep)
+
+	again := connectOptions(t, fd, fwd, vector)
+	again.LogPath = opts.LogPath
+	again.Backfill = &ConnectBackfill{Options: BackfillOptions{Since: submitted.Add(-time.Hour)}}
+	result, err := Connect(context.Background(), again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(result.Backfill.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var e schema.Event
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		marked[e.Prompt.Text] = e.Event.Repeat
+	}
+	if want := map[string]bool{"before the connection": false, "while connected": true}; !maps.Equal(marked, want) {
+		t.Fatalf("staged copies marked %v, want %v", marked, want)
+	}
 }
 
 // Each organization keeps its own ledger: disconnecting from a second organization does not

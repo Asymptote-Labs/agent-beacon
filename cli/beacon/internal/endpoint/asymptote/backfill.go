@@ -72,7 +72,9 @@ type stagePlan struct {
 // Beacon Cloud dashboard useful the moment an endpoint connects. Hook, OTLP and plugin events
 // recorded while no connection was there stay local, and nothing an earlier connection had
 // confirmed is staged again, however this connection writes event ids. The lines are copied byte
-// for byte, so the forwarder's privacy transforms apply to them exactly as to live lines.
+// for byte, so the forwarder's privacy transforms apply to them exactly as to live lines, except
+// for a history line's event.repeat mark, which stands only when Beacon Cloud is known to get the
+// report it repeats (stagedHistoryLine).
 //
 // What was never confirmed is streamed from the files that hold it; only the history, at most
 // MaxBytes of it, is held in memory. The file is written beside its final name, 0600, and renamed
@@ -98,7 +100,18 @@ func stageConnection(logPath string, plan stagePlan) (*BackfillResult, error) {
 		return nil, err
 	}
 	out := &stagedWriter{w: bufio.NewWriterSize(tmp, 1<<20), sessions: map[string]bool{}}
-	keep := func(line []byte) error { return out.write(line, lineSession(line)) }
+	// sent is what Beacon Cloud has or is sent ahead of the history -- what an earlier connection to
+	// the organization had confirmed and what this file stages first -- which a history line's mark
+	// may name.
+	sent := asymptoteobserve.NewLogRepeats()
+	confirmed := func(line []byte) error {
+		sent.Read(line)
+		return nil
+	}
+	keep := func(line []byte) error {
+		sent.Read(line)
+		return out.write(line, lineSession(line))
+	}
 
 	if plan.ledgerLines != "" {
 		f, err := os.Open(plan.ledgerLines)
@@ -121,6 +134,11 @@ func stageConnection(logPath string, plan stagePlan) (*BackfillResult, error) {
 	for _, file := range plan.files {
 		historyFrom := int64(0)
 		if earlier, ok := handled[file.Checksum]; ok {
+			if confirmedEnd := min(earlier.Confirmed, file.End); earlier.Start != nil && *earlier.Start < confirmedEnd {
+				if err := scanLines(logPath, file, *earlier.Start, confirmedEnd, confirmed); err != nil {
+					return nil, err
+				}
+			}
 			if unconfirmedEnd := min(earlier.End, file.End); earlier.Confirmed < unconfirmedEnd {
 				if err := scanLines(logPath, file, earlier.Confirmed, unconfirmedEnd, keep); err != nil {
 					return nil, err
@@ -133,7 +151,7 @@ func stageConnection(logPath string, plan stagePlan) (*BackfillResult, error) {
 		}
 		if err := scanLines(logPath, file, historyFrom, file.End, func(line []byte) error {
 			if session, ok := historyLine(line, plan.history.Since); ok {
-				history.add(append([]byte(nil), line...), session, plan.history.MaxBytes)
+				history.add(stagedHistoryLine(sent, line), session, plan.history.MaxBytes)
 			}
 			return nil
 		}); err != nil {
@@ -274,6 +292,34 @@ func historyLine(raw []byte, since time.Time) (string, bool) {
 		}
 	}
 	return line.session(), true
+}
+
+// stagedHistoryLine is line, a session-store line the connection stages as history, as the
+// forwarder is to read it. A sweep marks a line event.repeat when another capture path reported the
+// same prompt or call phase before it (writer.Repeats), and the forwarder drops a marked line
+// because it sent that report. It did not here: the hook, export and plugin lines from before the
+// connection stay local. So the mark stands only when the report the line repeats is among what
+// Beacon Cloud has or is sent ahead of it (sent); otherwise the line is written as its writer would
+// have written it unmarked (asymptoteobserve.UnmarkRepeat).
+//
+// The mark needs an exact match, which is what LogRepeats.Repeats answers. A reply that names its
+// Stop reply only by its text, and a call of a reused id no uid names, have none: an earlier turn's
+// "Done." in sent cannot be told from the Stop reply of this line's own turn, which may have stayed
+// local. Those lines are always unmarked, so Beacon Cloud may get one twice after a reconnect;
+// keeping the mark on such a match would send some of them never.
+func stagedHistoryLine(sent *asymptoteobserve.LogRepeats, line []byte) []byte {
+	if bytes.Contains(line, []byte(`"repeat":true`)) {
+		var event asymptoteobserve.Event
+		if json.Unmarshal(line, &event) == nil && event.Event.Repeat {
+			event.Event.Repeat = false
+			if !sent.Repeats(event) {
+				if unmarked, ok := asymptoteobserve.UnmarkRepeat(line); ok {
+					return unmarked
+				}
+			}
+		}
+	}
+	return append([]byte(nil), line...)
 }
 
 // scanLines passes keep each line of file between the byte offsets from and to, which fall on line

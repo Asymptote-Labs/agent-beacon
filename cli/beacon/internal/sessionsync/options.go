@@ -7,6 +7,12 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
+// ForwardedFrom is where in each file of the runtime log every forwarder Beacon runs begins sending
+// (forwardorigin.Sent), which a sweep's repeat check reads from (writer.Repeats.Sent). The command
+// tree sets it: the forwarders' packages import the collectors, which import this one. Nil reads
+// the whole log.
+var ForwardedFrom func(logPath string, userMode bool) (from map[string]int64, ok bool)
+
 // Options is what every session-store collector's sweep takes besides where its runtime keeps its
 // store. Each collector's CollectOptions embeds it, so the sync commands and the install-time
 // backfill build one value the same way for every runtime.
@@ -35,19 +41,29 @@ type Options struct {
 	// that far, so a sweep that kept more would lose them anyway.
 	RotateBytes int64
 
-	// guard keeps the sweep from rotating its own output out of the log; GuardRetention sets it.
-	guard *writer.RetentionGuard
+	// guard keeps the sweep from rotating its own output out of the log, and repeats marks what it
+	// writes that another capture path already reported; StartSweep sets both.
+	guard   *writer.RetentionGuard
+	repeats *writer.Repeats
 }
 
-// GuardRetention gives the sweep these options run one retention guard when it writes without
-// printing, so it stops with writer.ErrRetentionWindowFull rather than rotate its own output out of
-// the local view of the log. Every sink built from the options afterwards shares the guard; a
+// StartSweep gives the sweep these options run its writer state when it writes without printing:
+// one retention guard, so it stops with writer.ErrRetentionWindowFull rather than rotate its own
+// output out of the local view of the log, and one repeat check (writer.Repeats), so an event that
+// repeats a live path's report of the same prompt or call phase is marked event.repeat however long
+// ago that report was written, as long as every forwarder sent that report (ForwardedFrom).
+// Every sink built from the options afterwards shares both; a
 // collector calls it once at the start of a sweep, since the guard tracks every file the sweep's
-// appends landed in.
-func (o *Options) GuardRetention() {
-	o.guard = nil
+// appends landed in and the check every event they wrote.
+func (o *Options) StartSweep() {
+	o.guard, o.repeats = nil, nil
 	if o.Write && !o.Print {
 		o.guard = &writer.RetentionGuard{}
+		o.repeats = &writer.Repeats{}
+		if from := ForwardedFrom; from != nil {
+			userMode := o.UserMode
+			o.repeats.Sent = func(path string) (map[string]int64, bool) { return from(path, userMode) }
+		}
 	}
 }
 
@@ -59,5 +75,6 @@ func (o Options) Sink() Sink {
 		RotateSize: o.RotateBytes,
 		Budget:     o.Budget,
 		Guard:      o.guard,
+		Repeats:    o.repeats,
 	}}
 }

@@ -216,7 +216,7 @@ func TestSinkPrintOnly(t *testing.T) {
 func TestSinkStopsOnBudgetAndRetention(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	opts := Options{Write: true, LogPath: logPath, UserMode: true, Budget: writer.NewBudget(1)}
-	opts.GuardRetention()
+	opts.StartSweep()
 	sink := opts.Sink()
 	if sink.Log.Guard == nil {
 		t.Fatal("a writing sink has no retention guard")
@@ -229,7 +229,7 @@ func TestSinkStopsOnBudgetAndRetention(t *testing.T) {
 	}
 
 	printingOpts := Options{Print: true, Write: true}
-	printingOpts.GuardRetention()
+	printingOpts.StartSweep()
 	printing := printingOpts.Sink()
 	if printing.Log.Guard != nil {
 		t.Fatal("a printing sink got a retention guard")
@@ -247,7 +247,7 @@ func TestStoppedAndRetentionFinish(t *testing.T) {
 		t.Fatal("an ordinary error stops the sweep")
 	}
 	for _, o := range []Options{{Print: true, Write: true}, {}, {Write: true}} {
-		o.GuardRetention()
+		o.StartSweep()
 		if guarded := o.Sink().Log.Guard != nil; guarded != (o.Write && !o.Print) {
 			t.Fatalf("%+v guarded = %v; only a sweep that writes without printing is guarded", o, guarded)
 		}
@@ -257,7 +257,7 @@ func TestStoppedAndRetentionFinish(t *testing.T) {
 	// sweep's first event and reports everything it wrote as retained.
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	opts := Options{Write: true, LogPath: logPath, UserMode: true, RotateBytes: 512}
-	opts.GuardRetention()
+	opts.StartSweep()
 	sink := func() Sink {
 		s := opts.Sink()
 		s.Log.RotateArchives = 1

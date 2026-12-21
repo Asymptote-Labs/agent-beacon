@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func backfillTestLine(ts, method, id string) string {
@@ -95,6 +98,132 @@ func TestStageBackfillKeepsTheNewestLinesThatFit(t *testing.T) {
 	}
 	if got := stagedIDs(t, result.Path); strings.Join(got, ",") != "newer" {
 		t.Fatalf("staged %v, want [newer]", got)
+	}
+}
+
+// A connect's sweep marks its report of a prompt the export reported earlier, and the forwarder
+// drops marked lines. The export's report from before the connection stays local, so the staged
+// copy goes unmarked, exactly the line its writer writes for it unmarked, and is the one Beacon Cloud
+// gets. When Beacon Cloud has the report it repeats, because an earlier connection to the
+// organization had it confirmed or it is staged ahead of it (that connection's unconfirmed lines),
+// the mark stands. A ledger an older Beacon wrote does not say where its connection started, so
+// what it confirmed is not known to be in Beacon Cloud, and the copy is sent.
+func TestStagedHistoryKeepsAMarkOnlyWhenTheReportItRepeatsIsStaged(t *testing.T) {
+	prompt := func(method string) schema.Event {
+		e := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Message: "Codex prompt submitted",
+			Harness: schema.HarnessInfo{Name: "codex_cli", CollectionMethod: method}})
+		e.Session = &schema.SessionInfo{ID: "019a17e0-efe2-7ae3-b558-d333b8e7ce96"}
+		e.Prompt = &schema.PromptInfo{Text: "list the files"}
+		e.Timestamp = "2026-09-21T17:35:28.274Z"
+		return e
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	appendLine := func(path string, e schema.Event, repeats *writer.Repeats) string {
+		t.Helper()
+		if _, err := writer.AppendEvent(e, writer.Options{Path: path, UserMode: true, Repeats: repeats}); err != nil {
+			t.Fatal(err)
+		}
+		line, err := writer.LastLine(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(line)
+	}
+	exported := appendLine(logPath, prompt(schema.CollectionMethodOTLP), nil)
+	marked := appendLine(logPath, prompt(schema.CollectionMethodPoll), &writer.Repeats{})
+	if !strings.Contains(marked, `"repeat":true`) {
+		t.Fatal("the sweep did not mark its report; the test asserts nothing")
+	}
+	unmarked := appendLine(filepath.Join(dir, "unmarked", "runtime.jsonl"), prompt(schema.CollectionMethodPoll), nil)
+	staged := func(plan stagePlan) string {
+		t.Helper()
+		files, err := vectorcheckpoint.RetainedFiles(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.files, plan.history = files, &BackfillOptions{}
+		result, err := stageConnection(logPath, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(result.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(data))
+	}
+
+	if got := staged(stagePlan{}); got != unmarked {
+		t.Fatalf("first connection staged\n%s\nwant the line written unmarked\n%s", got, unmarked)
+	}
+	files, err := vectorcheckpoint.RetainedFiles(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exportEnd, start := int64(len(exported)+1), int64(0)
+	for name, tc := range map[string]struct {
+		earlier ledgerFile
+		want    string
+	}{
+		"unconfirmed export":       {ledgerFile{Checksum: files[0].Checksum, Start: &start, End: exportEnd}, exported + "\n" + marked},
+		"confirmed export":         {ledgerFile{Checksum: files[0].Checksum, Start: &start, Confirmed: exportEnd, End: exportEnd}, marked},
+		"an older Beacon's ledger": {ledgerFile{Checksum: files[0].Checksum, Confirmed: exportEnd, End: exportEnd}, unmarked},
+	} {
+		if got := staged(stagePlan{ledger: &forwardLedger{Runtime: []ledgerFile{tc.earlier}}}); got != tc.want {
+			t.Errorf("%s: staged\n%s\nwant\n%s", name, got, tc.want)
+		}
+	}
+}
+
+// Two turns of a session end in "Done.". An earlier connection had the first turn's Stop reply
+// confirmed; the second's was written while disconnected and stays local, and the sweep's copy of
+// it is marked. Its text matches the first turn's reply, but a match by text does not say Beacon
+// Cloud has this one, so the copy is staged unmarked: it is the only one Beacon Cloud gets.
+func TestStagedHistoryUnmarksAReplyOnlyAnEarlierTurnsTextMatches(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	appendReply := func(method, request string) string {
+		t.Helper()
+		e := schema.NewEvent(schema.NewEventOptions{Action: "agent.message", Message: "Claude Code replied",
+			Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: method}})
+		e.Session = &schema.SessionInfo{ID: "s1"}
+		e.GenAI = &schema.GenAIInfo{Output: &asymptoteobserve.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages("Done.")}}
+		if request != "" {
+			e.GenAI.Response = &asymptoteobserve.GenAIResponseInfo{ID: request}
+		}
+		if _, err := writer.AppendEvent(e, writer.Options{Path: logPath, UserMode: true}); err != nil {
+			t.Fatal(err)
+		}
+		line, err := writer.LastLine(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(line)
+	}
+	appendReply(schema.CollectionMethodHook, "")
+	files, err := vectorcheckpoint.RetainedFiles(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := int64(0)
+	earlier := ledgerFile{Checksum: files[0].Checksum, Start: &start, Confirmed: files[0].End, End: files[0].End}
+	appendReply(schema.CollectionMethodHook, "")
+	if marked := appendReply(schema.CollectionMethodPoll, "req_2"); !strings.Contains(marked, `"repeat":true`) {
+		t.Fatal("the sweep's reply is not marked; the test asserts nothing")
+	}
+	if files, err = vectorcheckpoint.RetainedFiles(logPath); err != nil {
+		t.Fatal(err)
+	}
+	result, err := stageConnection(logPath, stagePlan{files: files, ledger: &forwardLedger{Runtime: []ledgerFile{earlier}}, history: &BackfillOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(result.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Events != 1 || !strings.Contains(string(data), `"req_2"`) || strings.Contains(string(data), `"repeat":true`) {
+		t.Fatalf("staged %d events, want the second turn's reply unmarked:\n%s", result.Events, data)
 	}
 }
 

@@ -877,6 +877,31 @@ func settleOrigin(manager forwarderService, dataDir, logPath, readFrom string, n
 	return stopped, atomicfile.Write(filepath.Join(dataDir, originFileName), data, 0o600)
 }
 
+// RecordedOrigin is where the Sentinel forwarder started in the runtime log (settleOrigin):
+// installed is false when it is not set up, and origin is nil for one that has not recorded its
+// start yet. An error is a forwarder directory this account cannot read (it is root's alone), where
+// whether one is set up is unknown.
+func RecordedOrigin() (origin *vectorcheckpoint.Origin, installed bool, err error) {
+	settings, _, _, _, data, _ := paths(ForwarderDir())
+	if _, err := os.Stat(settings); errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	raw, err := os.ReadFile(filepath.Join(data, originFileName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	var recorded vectorcheckpoint.Origin
+	if json.Unmarshal(raw, &recorded) != nil || recorded.LogPath == "" {
+		return nil, true, nil
+	}
+	return &recorded, true, nil
+}
+
 // readOrigin is the origin recorded in dataDir, nil when there is none.
 func readOrigin(dataDir string) *vectorcheckpoint.Origin {
 	data, err := os.ReadFile(filepath.Join(dataDir, originFileName))

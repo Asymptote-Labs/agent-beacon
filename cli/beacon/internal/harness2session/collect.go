@@ -168,7 +168,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if len(opts.RunsDirs) > 0 {
 		state.remember(roots)
 	}
-	opts.GuardRetention()
+	opts.StartSweep()
 	res, err := sessionsync.Sweep[TrajectoryRef, State]{
 		State:     CursorFile,
 		StatePath: opts.StatePath,

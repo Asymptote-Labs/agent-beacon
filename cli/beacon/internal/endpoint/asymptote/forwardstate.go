@@ -122,6 +122,33 @@ func ConnectionRecorded(userMode bool) bool {
 	return rec != nil
 }
 
+// RecordedOrigin is where the Beacon Cloud connection of the mode started in the runtime log (see
+// connection): connected is false when there is no connection, and origin is nil for one whose
+// start was never recorded (an older Beacon's, until reconcile records it). An error is a data
+// directory this account cannot read, where whether there is a connection is unknown.
+func RecordedOrigin(userMode bool) (origin *vectorcheckpoint.Origin, connected bool, err error) {
+	dir := DataDir(userMode)
+	data, err := os.ReadFile(filepath.Join(dir, connectionFileName))
+	if err == nil {
+		var c connection
+		if json.Unmarshal(data, &c) != nil || c.OrganizationID == "" {
+			return nil, true, nil
+		}
+		return c.Origin, true, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return nil, len(entries) > 0, nil
+}
+
 // connectionPlan plans the runtime source of the connection rec records in dataDir (nil: one an
 // older Beacon kept) for the runtime log at logPath. A file the origin does not cover starts at its
 // end: it existed before the connection started reading this log, or an older forwarder, which
@@ -437,7 +464,11 @@ type forwardLedger struct {
 }
 
 type ledgerFile struct {
-	Checksum  uint64 `json:"checksum"`
+	Checksum uint64 `json:"checksum"`
+	// Start is where the connection started in the file, so Beacon Cloud has the lines from Start
+	// to Confirmed. A ledger an older Beacon wrote has none: which lines before Confirmed were sent
+	// is unknown.
+	Start     *int64 `json:"start,omitempty"`
 	Confirmed int64  `json:"confirmed"`
 	End       int64  `json:"end"`
 }
@@ -490,7 +521,10 @@ func ledgerConnection(dataDir, logPath, org string, rec *connection) error {
 	}
 	ledger := &forwardLedger{Runtime: make([]ledgerFile, 0, len(plan.Files))}
 	for i, file := range plan.Files {
-		ledger.Runtime = append(ledger.Runtime, ledgerFile{Checksum: file.Checksum, Confirmed: plan.Positions[i], End: file.End})
+		// A file the origin does not list was written after the connection started: all of it was
+		// the connection's.
+		start := min(plan.Origin.Starts[file.Checksum], plan.Positions[i])
+		ledger.Runtime = append(ledger.Runtime, ledgerFile{Checksum: file.Checksum, Start: &start, Confirmed: plan.Positions[i], End: file.End})
 	}
 	if ledger.Inventory, err = vectorcheckpoint.Read(dataDir, inventorySourceID); err != nil {
 		return err

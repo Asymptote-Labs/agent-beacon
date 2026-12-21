@@ -20,6 +20,13 @@ type actionContract struct {
 	// promptMessageIDs says prompt.message_id, on a message queued into a running prompt, names
 	// that message among the messages its prompt id covers, the same on every path that reports it.
 	promptMessageIDs bool
+	// promptTexts says a prompt.submitted names its prompt by what was typed and when: every path
+	// that reports the prompt reports its text whole and the same submit time, to the millisecond,
+	// and no id they share names it. The repeat filter then compares the runtime's prompts by their
+	// session, submit time and text (promptTextKey). A prompt a path redacted has other text, and a
+	// report whose time its writer did not read from the runtime has another time; both reports of
+	// either are kept.
+	promptTexts bool
 	// calls says how far gen_ai.tool.call.id can be trusted.
 	calls callIDTrust
 	// excludeCall, when set, rejects a call id that names no one call: a constant the runtime
@@ -102,6 +109,16 @@ var claudeCodeContract = actionContract{
 	requestIDs:       true,
 	replies:          true,
 }
+
+// codexContract is the key contract of Codex CLI and of Codex Desktop, its surface.
+//
+// Codex call ids are unique per thread. turn_id is not a prompt id: steering adds prompts to a
+// running turn, and its OTLP codex.user_prompt carries no turn id at all. That record's `prompt` is
+// the text the person typed and its event.timestamp the millisecond Codex accepted it; the rollout's
+// user message carries the same text and timestamp, written by the same function right after the
+// telemetry (Session::record_user_prompt_and_emit_turn_item), which is all the two paths share for a
+// prompt (promptTexts). The rollout's response id is on no OTLP record.
+var codexContract = actionContract{calls: callIDsUnique, promptTexts: true}
 
 func claudeConstantCallID(callID string) bool {
 	return callID == "toolu_plugin_check" || callID == "toolu_01AAAAAAAAAAAAAAAAAAAAAA"

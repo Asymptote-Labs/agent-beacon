@@ -80,7 +80,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	opts.GuardRetention()
+	opts.StartSweep()
 	sink := opts.Sink()
 	responses := responseLedger{}
 	res, err := sessionsync.Sweep[SessionRef, State]{

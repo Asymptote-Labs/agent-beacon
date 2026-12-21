@@ -22,6 +22,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/dshsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/forwardorigin"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/factorysession"
@@ -57,6 +58,9 @@ const (
 	// endpointBackfillEnv set to 0 turns the backfill off for install and connect.
 	endpointBackfillEnv = "BEACON_BACKFILL"
 )
+
+// Every sweep compares what it writes only with reports every forwarder sent.
+func init() { sessionsync.ForwardedFrom = forwardorigin.Sent }
 
 // The byte limits are variables only so tests can make them small.
 var (
@@ -705,7 +709,7 @@ func drainWorkspaceSpools(logPath string, total *writer.Budget) (endpointBackfil
 	sessions, err := workspacespool.Discover(logPath, roots, nil)
 	share := total.Sub(endpointBackfillShareBytes)
 	opts := sessionsync.Options{Write: true, LogPath: logPath, UserMode: true, Budget: share}
-	opts.GuardRetention()
+	opts.StartSweep()
 	sink := opts.Sink()
 	var summary workspacespool.Summary
 	err = errors.Join(err, workspacespool.Drain(sessions, sink.Emit, &summary))

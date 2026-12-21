@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // repeatFilter is how a PhaseProjector tells which reports repeat one it has already placed:
@@ -26,13 +28,15 @@ import (
 // an approval, and per phase and per file a call touched. It repeats when a line from another capture
 // path had its key first. A second line from the same path is a report of its own (a runtime's
 // next call under a reused id is told apart by its uid or by the grouper; a prompt or call its
-// runtime names no action for has no key, and neither does an approval under a reused call id that
-// no uid names, which the grouper cannot tell apart).
+// runtime names no action for has no key, unless its runtime names its prompts by their text and
+// submit time (promptTextKey), and neither does an approval under a reused call id that no uid names, which the
+// grouper cannot tell apart).
 //
 // Writers apply the same filter to the log's tail when they append a line, and mark a repeat
 // event.repeat (ScreenEndpointLine), so a consumer that cannot follow the log in order -- the packs
 // that forward it off-device, Beacon Cloud's forwarder -- drops marked lines instead of keeping
-// state of its own.
+// state of its own. A session sync writes reports of what its runtime's live paths reported long
+// before, past any tail, so it applies the filter to the whole log first (LogRepeats).
 type repeatFilter struct {
 	grouper *ActionGrouper
 	// state holds, per repeat key, the capture path that reported it first.
@@ -65,10 +69,15 @@ func (f *repeatFilter) check(event Event) (key, also string, name actionName, re
 		}
 		return key, "", name, seen && first != method
 	}
-	if name.kind != ActionKindToolCall && name.kind != ActionKindPrompt && name.kind != ActionKindApproval {
+	switch name.kind {
+	case ActionKindToolCall, ActionKindPrompt, ActionKindApproval:
+		key = repeatKey(name, event)
+	case "":
+		key = promptTextKey(&event)
+	}
+	if key == "" {
 		return "", "", actionName{}, false
 	}
-	key = repeatKey(name, event)
 	first, seen := f.state.RepeatFirst(key)
 	if !seen {
 		f.state.SetRepeatFirst(key, method)
@@ -162,7 +171,31 @@ func replyTextKey(event *Event) string {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(text))
-	return "reply-text\x00" + jsonFieldString(event.User.UID) + "\x00" + jsonFieldString(event.Session.ID) + "\x00" + hex.EncodeToString(sum[:16])
+	return replyTextPrefix + jsonFieldString(event.User.UID) + "\x00" + jsonFieldString(event.Session.ID) + "\x00" + hex.EncodeToString(sum[:16])
+}
+
+// replyTextPrefix begins every replyTextKey.
+const replyTextPrefix = "reply-text\x00"
+
+// promptTextKey is the key a prompt is compared under when its runtime names its prompts by what was
+// typed and when (actionContract.promptTexts): its session, the millisecond it was submitted, and
+// the hash of its text with all white space taken out, since each path trims and joins the typed
+// blocks its own way. The time is what tells apart two prompts of one text ("yes", "continue"), so
+// each report matches only another path's report of the same prompt, however much of the session
+// the check can see: one whose counterpart it cannot see is kept. "" for any other line, and for a
+// prompt whose line keeps no text or no time, as a log written without content retention does.
+func promptTextKey(event *Event) string {
+	if !contractOf(event).promptTexts || event.Session == nil {
+		return ""
+	}
+	session := jsonFieldString(event.Session.ID)
+	text := strings.Join(strings.Fields(PromptText(*event)), "")
+	submitted := reportTime(*event)
+	if session == "" || text == "" || submitted.IsZero() {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(text))
+	return "prompt-text\x00" + session + "\x00" + strconv.FormatInt(submitted.UnixMilli(), 10) + "\x00" + hex.EncodeToString(sum[:16])
 }
 
 // repeatScope is the partition a repeatFilter compares event's line within, and false for a line it
@@ -170,10 +203,17 @@ func replyTextKey(event *Event) string {
 // approval, names no id for it, or is an approval under a call id its runtime reuses that no uid
 // names (callNeedsOccurrence). The filter compares a line only with lines of the same prompt id,
 // session's replies or call id -- every action a key names is named by one, and a turn's Stop reply
-// joins a reply of its session.
+// joins a reply of its session -- or, for a runtime that names its prompts by their text, with the
+// prompts of its session.
 func repeatScope(event Event) (string, bool) {
 	action := jsonFieldString(event.Event.Action)
 	if strings.EqualFold(action, "prompt.submitted") {
+		if contractOf(&event).promptTexts {
+			if event.Session == nil {
+				return "", false
+			}
+			return "prompt-text\x00" + jsonFieldString(event.Session.ID), promptTextKey(&event) != ""
+		}
 		if event.Prompt == nil {
 			return "", false
 		}
@@ -211,20 +251,76 @@ func reportsResult(r toolReport) bool {
 	return r.dualPhase() && r.evidence()
 }
 
-// repeatCandidate is line decoded, and true, when a repeatFilter would compare it: it reports a
-// prompt, a reply, a model request, an approval or a phase of a tool call under an id
-// (repeatScope), and no writer marked it a repeat already. A line that holds none of those ids is
-// not decoded.
+// repeatCandidate is line decoded, and true, when a repeatFilter would compare it (repeatLine) and
+// no writer marked it a repeat already.
 func repeatCandidate(line []byte) (Event, bool) {
+	event, compared := repeatLine(line)
+	return event, compared && !event.Event.Repeat
+}
+
+// repeatLine is line decoded, and true, when a repeatFilter would compare it: it reports a prompt, a
+// reply, a model request, an approval or a phase of a tool call under an id (repeatScope). A line
+// that holds none of those ids is not decoded.
+func repeatLine(line []byte) (Event, bool) {
 	if !containsFold(line, "prompt.submitted") && !containsFold(line, "agent.message") && !bytes.Contains(line, []byte(`"response":{`)) && !bytes.Contains(line, []byte(`"call":{`)) {
 		return Event{}, false
 	}
 	var event Event
-	if json.Unmarshal(line, &event) != nil || event.Event.Repeat {
+	if json.Unmarshal(line, &event) != nil {
 		return Event{}, false
 	}
 	_, compared := repeatScope(event)
 	return event, compared
+}
+
+// LogRepeats is the repeat check ScreenEndpointLine makes, over a whole log rather than its tail,
+// for a writer whose lines repeat reports far older than the tail holds: a session sync, which reads
+// a runtime's store minutes or days after its live paths reported the same prompts and calls. It is
+// given the log's lines once, oldest first (Read), then each event its writer appends, in order
+// (Repeats). A line it misses -- one another writer appends meanwhile -- is left to
+// ScreenEndpointLine, which still compares each line with the tail.
+//
+// It marks only a report the other path's report names alike: by an id both paths give the prompt,
+// call, approval or reply, or by a prompt's text and submit time (promptTextKey). Two joins
+// rest on counting or on text across turns, where one report a path missed would make the whole
+// log pair the wrong reports and a forwarder drop a report nothing else sent: a call or approval of
+// a reused call id that no uid names (callNeedsOccurrence), and a reply joined to a Stop reply by
+// its text (replyTextKey), which an earlier turn's Stop reply can share with an intermediate reply.
+// Those are left to ScreenEndpointLine's tail, as before.
+type LogRepeats struct {
+	filter *repeatFilter
+	since  time.Time
+}
+
+// NewLogRepeats is a check that has read no log.
+func NewLogRepeats() *LogRepeats {
+	return &LogRepeats{filter: newRepeatFilter(newMemoryPhaseState())}
+}
+
+// NewLogRepeatsSince is a check that has read no log and counts only reports made at or after
+// since: Read passes over an earlier one, and one that names no time. A writer that cannot tell
+// where every consumer of the log started reading it bounds the check this way, so a report it
+// marks repeats one written a short while before, as the tail check's do.
+func NewLogRepeatsSince(since time.Time) *LogRepeats {
+	return &LogRepeats{filter: newRepeatFilter(newMemoryPhaseState()), since: since}
+}
+
+// Read gives the check one line the log holds. Marked lines are read too: as repeatsTail reads them,
+// each is another report of its phase.
+func (r *LogRepeats) Read(line []byte) {
+	event, ok := repeatLine(line)
+	if !ok || !r.since.IsZero() && reportTime(event).Before(r.since) {
+		return
+	}
+	r.filter.check(event)
+}
+
+// Repeats reports whether event, the next line its writer appends, repeats another capture path's
+// report the log holds or an earlier event it was given. event is the event as it is written
+// (PrepareEventForWrite), and is counted as written whatever the answer.
+func (r *LogRepeats) Repeats(event Event) bool {
+	key, _, _, repeat := r.filter.check(event)
+	return repeat && !callNeedsOccurrence(&event) && !strings.HasPrefix(key, replyTextPrefix)
 }
 
 // repeatsTail reports whether event repeats another capture path's report in the log's tail: what
@@ -280,21 +376,10 @@ func markRepeat(line []byte) ([]byte, bool) {
 	}
 	block := body[start:end]
 	// rest is the block without its id member, which goes back in at idAt.
-	rest, idAt, idLast := block, -1, false
+	rest, value, idAt, idLast, hasID := withoutMember(block, "id")
 	var id string
-	if keyStart, valueStart, valueEnd, ok := objectMember(block, "id"); ok {
-		if json.Unmarshal(block[valueStart:valueEnd], &id) != nil {
-			return nil, false
-		}
-		cutStart, cutEnd := keyStart, valueEnd
-		if block[cutEnd] == ',' {
-			cutEnd++
-		} else if block[cutStart-1] == ',' {
-			cutStart--
-			idLast = true
-		}
-		rest = append(append([]byte(nil), block[:cutStart]...), block[cutEnd:]...)
-		idAt = cutStart
+	if hasID && json.Unmarshal(value, &id) != nil {
+		return nil, false
 	}
 	marked := append([]byte(nil), rest[:len(rest)-1]...)
 	if len(rest) > 2 {
@@ -328,6 +413,68 @@ func markRepeat(line []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return append(out, line[len(body):]...), true
+}
+
+// UnmarkRepeat is line, one its writer marked event.repeat, as the writer would have written it
+// unmarked: event.repeat taken out, and an event.id derived from the line's content derived again
+// without it and put back where it was, as markRepeat derives it with the mark. false when line
+// carries no mark. A reader that sends a line without the report it repeats -- Beacon Cloud's
+// connect backfill, which stages session-store history without the live reports before it --
+// unmarks it, so the forwarder does not drop the only copy it sends.
+func UnmarkRepeat(line []byte) ([]byte, bool) {
+	body := bytes.TrimRight(line, "\n")
+	_, start, end, ok := objectMember(body, "event")
+	if !ok || body[start] != '{' {
+		return nil, false
+	}
+	block := body[start:end]
+	unmarked, value, _, _, marked := withoutMember(block, "repeat")
+	if !marked || string(value) != "true" {
+		return nil, false
+	}
+	splice := func(block []byte) []byte {
+		out := append([]byte(nil), body[:start]...)
+		out = append(out, block...)
+		return append(out, body[end:]...)
+	}
+	out := splice(unmarked)
+	if rest, value, idAt, idLast, hasID := withoutMember(unmarked, "id"); hasID {
+		var id string
+		if json.Unmarshal(value, &id) != nil {
+			return nil, false
+		}
+		if markedRest, _, _, _, _ := withoutMember(block, "id"); EventIDForLine(splice(markedRest)) == id {
+			id = EventIDForLine(splice(rest))
+		}
+		quoted, err := json.Marshal(id)
+		if err != nil {
+			return nil, false
+		}
+		member := append(append([]byte(`"id":`), quoted...), ',')
+		if idLast {
+			member = append([]byte(`,"id":`), quoted...)
+		}
+		out = splice(append(append(append([]byte(nil), rest[:idAt]...), member...), rest[idAt:]...))
+	}
+	return append(out, line[len(body):]...), true
+}
+
+// withoutMember is object, a compact JSON object, without its member key: what is left, the
+// member's value, where it was in what is left (at the comma before it when it was the last
+// member, last), and whether object has it. Without it, rest is object and at is -1.
+func withoutMember(object []byte, key string) (rest, value []byte, at int, last, ok bool) {
+	keyStart, valueStart, valueEnd, ok := objectMember(object, key)
+	if !ok {
+		return object, nil, -1, false, false
+	}
+	cutStart, cutEnd := keyStart, valueEnd
+	if object[cutEnd] == ',' {
+		cutEnd++
+	} else if object[cutStart-1] == ',' {
+		cutStart--
+		last = true
+	}
+	return append(append([]byte(nil), object[:cutStart]...), object[cutEnd:]...), object[valueStart:valueEnd], cutStart, last, true
 }
 
 // objectMember is where the member key of object, a compact JSON object, starts, and where its
