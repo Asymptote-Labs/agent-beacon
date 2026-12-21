@@ -114,7 +114,9 @@ type InstallOptions struct {
 	// sends the current log once, "end" only what is written from now on.
 	ReadFrom string
 	LogPath  string
-	// PrivacyMode is standard (the default) or metadata-only (managedprivacy.Normalize).
+	// PrivacyMode is standard or metadata-only (managedprivacy.Normalize). Empty keeps the mode an
+	// earlier install recorded, standard when there is none, so installing again to rotate the
+	// credential never sends content a metadata-only forwarder was set up to leave out.
 	PrivacyMode string
 	// VectorBin names a Vector binary ahead of the usual search.
 	VectorBin string
@@ -127,6 +129,8 @@ type InstallResult struct {
 	Unit    string         `json:"unit"`
 	Vector  string         `json:"vector"`
 	Service service.Status `json:"service"`
+	// PrivacyMode is the mode installed: the one asked for, or the one kept from the last install.
+	PrivacyMode string `json:"privacy_mode"`
 }
 
 // forwarderService is what the forwarder needs from service.ForwarderManager.
@@ -426,6 +430,15 @@ func paths(dir string) (settings, secrets, certificate, config, data, logs strin
 // manager changes until Vector has accepted the new config, so a rejected install leaves a working
 // forwarder as it was. The caller has checked for system privileges.
 func Install(o InstallOptions) (InstallResult, error) {
+	if strings.TrimSpace(o.PrivacyMode) == "" {
+		saved, err := ReadSettings()
+		switch {
+		case err == nil:
+			o.PrivacyMode = forwarderPrivacyMode(saved.PrivacyMode)
+		case !errors.Is(err, ErrNotInstalled):
+			return InstallResult{}, fmt.Errorf("reading the privacy mode the forwarder was installed with (pass --privacy-mode to choose it again): %w", err)
+		}
+	}
 	settings, err := o.settings()
 	if err != nil {
 		return InstallResult{}, err
@@ -535,7 +548,7 @@ func Install(o InstallOptions) (InstallResult, error) {
 		_ = manager.Unload()
 		return InstallResult{}, fmt.Errorf("%w; the service was removed, and Vector's own log is in %s", err, logDir)
 	}
-	return InstallResult{Dir: dir, Config: configPath, Unit: unit, Vector: vector.Path, Service: manager.Status()}, nil
+	return InstallResult{Dir: dir, Config: configPath, Unit: unit, Vector: vector.Path, Service: manager.Status(), PrivacyMode: settings.PrivacyMode}, nil
 }
 
 // validateConfig has Vector check a rendered config. `vector validate` does not read secret

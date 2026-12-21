@@ -336,6 +336,10 @@ func TestRenderVectorConfigSelectsMetadataOnlyTransforms(t *testing.T) {
 	if strings.Count(got, "drop_on_abort = true") != 2 {
 		t.Fatalf("both metadata transforms must set drop_on_abort = true:\n%s", got)
 	}
+	// A line parse_json! cannot read would otherwise pass through with its content.
+	if strings.Count(got, "drop_on_error = true") != 2 {
+		t.Fatalf("both metadata transforms must set drop_on_error = true:\n%s", got)
+	}
 	if strings.Contains(got, "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime\"]") {
 		t.Fatal("runtime sink bypasses metadata transform")
 	}

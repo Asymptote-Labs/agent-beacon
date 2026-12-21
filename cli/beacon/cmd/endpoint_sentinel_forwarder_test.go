@@ -47,7 +47,7 @@ func TestSentinelForwarderInstallTakesTheSecretFromStdinOrTheEnvironment(t *test
 	got := stubSentinelForwarder(t, true)
 	t.Setenv("AZURE_CLIENT_SECRET", "from-env")
 	out, err := runSentinelForwarderCmd(t, "", forwarderArgs...)
-	if err != nil || got.ClientSecret != "from-env" || !strings.Contains(out, "Sentinel forwarder installed") {
+	if err != nil || got.ClientSecret != "from-env" || got.PrivacyMode != "" || !strings.Contains(out, "Sentinel forwarder installed") {
 		t.Fatalf("env secret: %v %+v\n%s", err, *got, out)
 	}
 	if _, err := runSentinelForwarderCmd(t, "from-stdin\n", append(forwarderArgs, "--client-secret-stdin")...); err != nil || got.ClientSecret != "from-stdin" {

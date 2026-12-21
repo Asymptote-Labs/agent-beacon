@@ -89,7 +89,7 @@ that runtime's OpenTelemetry export. Install again to change the mode; read posi
 	flags.BoolVar(&sentinelForwarderOpts.passwordStdin, "certificate-password-stdin", false, "Read the certificate password from stdin instead of AZURE_CLIENT_CERTIFICATE_PASSWORD")
 	flags.StringVar(&sentinelForwarderOpts.authority, "authority-host", "", "Entra authority for a sovereign cloud, such as https://login.microsoftonline.us")
 	flags.StringVar(&sentinelForwarderOpts.readFrom, "read-from", "beginning", "Where to start in a log not read before: beginning (send the current log once) or end")
-	flags.StringVar(&sentinelForwarderOpts.privacyMode, "privacy-mode", "standard", "What is sent: standard (every line as written) or metadata-only (content removed before upload)")
+	flags.StringVar(&sentinelForwarderOpts.privacyMode, "privacy-mode", "", "What is sent: standard (every line as written) or metadata-only (content removed before upload); unset keeps the mode the forwarder was installed with, standard for a new one")
 	flags.StringVar(&sentinelForwarderOpts.vectorBin, "vector", "", "Vector binary to run (default: the one Beacon's package installed)")
 	flags.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print output as JSON")
 	for _, name := range []string{"endpoint", "dcr-immutable-id", "tenant-id", "client-id"} {
@@ -186,8 +186,9 @@ func runSentinelForwarderInstall(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(out, "  Service: %s (running=%t)\n", result.Service.Label, result.Service.Running)
 	fmt.Fprintf(out, "  Config:  %s\n", result.Config)
 	fmt.Fprintf(out, "  Vector:  %s\n", result.Vector)
+	fmt.Fprintf(out, "  Privacy: %s\n", managedprivacy.Label(result.PrivacyMode))
 	fmt.Fprintln(out, "Check delivery: write a validation event with `beacon endpoint sentinel validate --system`, then run in Log Analytics:")
-	if mode, _ := managedprivacy.Normalize(opts.PrivacyMode); mode == managedprivacy.MetadataOnly {
+	if result.PrivacyMode == managedprivacy.MetadataOnly {
 		// Metadata-only removes the message, so the event is found by what it is.
 		fmt.Fprintln(out, `  BeaconRuntime_CL | where EventCategory == "validation" and tostring(RawData.destination.type) == "sentinel"`)
 	} else {

@@ -88,12 +88,24 @@ func TestForwarderPrivacyModeIsRecordedAndKeptByReconcile(t *testing.T) {
 	if status := ReadStatus(); status.Settings == nil || status.Settings.PrivacyMode != managedprivacy.MetadataOnly {
 		t.Fatalf("status = %+v", status)
 	}
-	// Installing again without it is standard: install replaces every setting.
-	if _, err := Install(validInstall()); err != nil {
+	// Installing again without it (rotating the credential) keeps metadata-only.
+	result, err := Install(validInstall())
+	if err != nil {
 		t.Fatal(err)
+	}
+	if result.PrivacyMode != managedprivacy.MetadataOnly || !strings.Contains(readFile(t, configPath), `inputs = ["beacon_runtime_metadata"]`) {
+		t.Fatalf("an install without --privacy-mode dropped metadata-only: %+v", result)
+	}
+	// Only an explicit mode changes it.
+	opts.PrivacyMode = "standard"
+	if result, err = Install(opts); err != nil || result.PrivacyMode != managedprivacy.Standard {
+		t.Fatalf("explicit standard: %+v %v", result, err)
 	}
 	if strings.Contains(readFile(t, configPath), "beacon_runtime_metadata") {
 		t.Fatal("a standard install kept the metadata transform")
+	}
+	if result, err = Install(validInstall()); err != nil || result.PrivacyMode != managedprivacy.Standard {
+		t.Fatalf("install after standard: %+v %v", result, err)
 	}
 	opts.PrivacyMode = "none"
 	if _, err := Install(opts); err == nil || !strings.Contains(err.Error(), "--privacy-mode") {
@@ -183,5 +195,46 @@ source = '''` + tc.condition + `'''
 				t.Fatalf("vector test: %v\n%s", err, out)
 			}
 		})
+	}
+}
+
+// A line that is not JSON cannot be stripped of its content, so metadata-only drops it rather than
+// sending it whole.
+func TestForwarderMetadataOnlyDropsALineItCannotReadWithVector(t *testing.T) {
+	vectorBin := os.Getenv("BEACON_TEST_VECTOR_BIN")
+	if vectorBin == "" {
+		t.Skip("set BEACON_TEST_VECTOR_BIN to run the metadata-only config with Vector")
+	}
+	dir := t.TempDir()
+	s, err := validInstall().settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.PrivacyMode = managedprivacy.MetadataOnly
+	s.LogPath = filepath.Join(dir, "runtime.jsonl")
+	config := renderForwarderConfig(renderOptions{
+		Settings: s, DataDir: filepath.Join(dir, "data"), SecretsPath: filepath.Join(dir, "secrets.json"), LogDir: filepath.Join(dir, "logs"),
+	})
+	config += `
+[[tests]]
+name = "unreadable line"
+no_outputs_from = ["beacon_raw_record"]
+
+[[tests.inputs]]
+insert_at = "beacon_runtime_metadata"
+type = "log"
+
+[tests.inputs.log_fields]
+message = '{"prompt": {"text": "please read ~/.aws/credentials"'
+`
+	path := filepath.Join(dir, "vector.toml")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "secrets.json"), []byte(`{"client_secret":"s3cret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(vectorBin, "test", path).CombinedOutput(); err != nil {
+		t.Fatalf("vector test: %v\n%s", err, out)
 	}
 }
