@@ -20,6 +20,13 @@ type actionContract struct {
 	// promptMessageIDs says prompt.message_id, on a message queued into a running prompt, names
 	// that message among the messages its prompt id covers, the same on every path that reports it.
 	promptMessageIDs bool
+	// promptTexts says a prompt.submitted names its prompt by what was typed: every path that reports
+	// the prompt reports its text whole, and no id they share names it. The repeat filter then
+	// compares the runtime's prompts by their text within a session (promptTextKey), as it compares
+	// a turn's Stop reply. Two prompts of one session with the same text are one prompt to it, so
+	// when a path missed the second, the other path's report of it is still taken for a repeat; a
+	// prompt a path redacted has other text, and both reports are kept.
+	promptTexts bool
 	// calls says how far gen_ai.tool.call.id can be trusted.
 	calls callIDTrust
 	// excludeCall, when set, rejects a call id that names no one call: a constant the runtime
@@ -102,6 +109,14 @@ var claudeCodeContract = actionContract{
 	requestIDs:       true,
 	replies:          true,
 }
+
+// codexContract is the key contract of Codex CLI and of Codex Desktop, its surface.
+//
+// Codex call ids are unique per thread. turn_id is not a prompt id: steering adds prompts to a
+// running turn, and its OTLP codex.user_prompt carries no turn id at all. That record's `prompt` is
+// the text the person typed, and the rollout's user message carries the same text, which is all
+// the two paths share for a prompt (promptTexts). The rollout's response id is on no OTLP record.
+var codexContract = actionContract{calls: callIDsUnique, promptTexts: true}
 
 func claudeConstantCallID(callID string) bool {
 	return callID == "toolu_plugin_check" || callID == "toolu_01AAAAAAAAAAAAAAAAAAAAAA"

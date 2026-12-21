@@ -312,8 +312,8 @@ func TestRepeatFilterKeepsAResultUnderTheInvocationsAction(t *testing.T) {
 }
 
 // A Claude Code prompt reaches the log from its hook, its export and its transcript under one
-// prompt id: readers list it once. A fork's copy is listed in the fork, and a runtime whose prompt
-// ids name nothing (Codex turn ids) has every report listed.
+// prompt id: readers list it once. A fork's copy is listed in the fork. Codex's turn ids name no
+// prompt, so its reports are compared by their text instead (TestRepeatFilterComparesCodexPromptsByText).
 func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
 	prompt := func(harness, method, session, id string) Event {
 		e := actionEvent(harness, method, "prompt.submitted", session)
@@ -331,8 +331,68 @@ func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
 		prompt("codex_cli", CollectionMethodHook, "s1", "turn-1"),
 		prompt("codex_cli", CollectionMethodOTLP, "s1", "turn-1"),
 	}
-	if got, want := repeatsOf(log), []bool{false, true, true, false, false, false, false}; !sameRepeats(got, want) {
+	if got, want := repeatsOf(log), []bool{false, true, true, false, false, false, true}; !sameRepeats(got, want) {
 		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// Codex names a prompt by nothing its paths share: its export carries no turn id, and a turn id is
+// not one prompt's. What they share is the text the person typed, so a session sync's report of a
+// prompt repeats the export's of the same text in the session, white space aside, whichever surface
+// of Codex reported it. A prompt the export redacted, another prompt and another session's prompt
+// are reports of their own.
+func TestRepeatFilterComparesCodexPromptsByText(t *testing.T) {
+	prompt := func(harness, method, session, id, text string) Event {
+		e := actionEvent(harness, method, "prompt.submitted", session)
+		e.Prompt = &PromptInfo{ID: id, Text: text}
+		return e
+	}
+	log := []Event{
+		prompt("codex_cli", CollectionMethodOTLP, "s1", "", "list the files"),
+		prompt("codex_desktop", CollectionMethodPoll, "s1", "turn-1", "  list the\nfiles "),
+		prompt("codex_cli", CollectionMethodOTLP, "s1", "", "[REDACTED]"),
+		prompt("codex_cli", CollectionMethodPoll, "s1", "turn-2", "delete the build directory"),
+		prompt("codex_cli", CollectionMethodPoll, "s2", "turn-1", "list the files"),
+	}
+	if got, want := repeatsOf(log), []bool{false, true, false, false, false}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// A session sync writes its runtime's store long after the live paths reported the same prompts,
+// past the tail ScreenEndpointLine reads. LogRepeats reads the whole log first, so the sync's report
+// of a prompt the export reported in an older part of the log is still a repeat, and its report of
+// a prompt nothing else reported is not.
+func TestLogRepeatsComparesWithTheWholeLog(t *testing.T) {
+	prompt := func(method, text string) Event {
+		e := actionEvent("codex_cli", method, "prompt.submitted", "s1")
+		e.Prompt = &PromptInfo{Text: text}
+		return e
+	}
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	var log bytes.Buffer
+	log.Write(screenedLine(t, prompt(CollectionMethodOTLP, "list the files")))
+	filler := screenedLine(t, actionEvent("codex_cli", CollectionMethodOTLP, "session.status", "s1"))
+	for log.Len() <= 2*endpointDedupeTailBytes {
+		log.Write(filler)
+	}
+	if err := os.WriteFile(path, log.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synced := screenedLine(t, prompt(CollectionMethodPoll, "list the files"))
+	if line, _ := ScreenEndpointLine(path, synced, EndpointDuplicateWindow); bytes.Contains(line, []byte(`"repeat":true`)) {
+		t.Fatal("the tail check already marks the sync's report; the export's lies too close to the end to test the whole log")
+	}
+
+	repeats := NewLogRepeats()
+	for _, line := range bytes.Split(log.Bytes(), []byte{'\n'}) {
+		repeats.Read(line)
+	}
+	if !repeats.Repeats(prompt(CollectionMethodPoll, "list the files")) {
+		t.Fatal("the sync's report of the exported prompt is not a repeat")
+	}
+	if repeats.Repeats(prompt(CollectionMethodPoll, "a prompt only the sync saw")) {
+		t.Fatal("the sync's report of a prompt nothing else reported is a repeat")
 	}
 }
 

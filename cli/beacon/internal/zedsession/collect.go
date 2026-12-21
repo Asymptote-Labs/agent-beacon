@@ -118,7 +118,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 		summary.Errors++
 		errs = append(errs, listErr)
 	}
-	opts.GuardRetention()
+	opts.StartSweep()
 	var stopErr error
 	for _, ref := range refs {
 		changed, collectErr := collectSession(store, ref, state, opts, &summary)

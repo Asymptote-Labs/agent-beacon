@@ -167,9 +167,18 @@ written `false`). Lines written by earlier Beacon versions never carry it; those
 repeats rather than writing them. A consumer that drops marked lines sends one report per prompt,
 per reply, per approval and per call phase, including the tool calls of the runtimes whose call IDs are reused. The
 reply Claude Code's `Stop` hook reports names no request; it repeats the reply of its session with the
-same text (white space aside), whichever of the two reached the log first.
+same text (white space aside), whichever of the two reached the log first. Codex names a prompt by
+nothing its capture paths share (its export carries no turn ID, and a turn ID is not one prompt's), so
+a Codex prompt repeats the prompt of its session with the same text, white space aside. A prompt one
+path redacted, as Codex's export does with `log_user_prompt = false`, has other text, and both lines
+are kept. Two prompts of one session with the same text count as one prompt, so when one path missed
+the second, the other path's report of it is still marked.
+Each line is compared with the log's newest lines as it is written, and a session sync (`beacon
+endpoint <runtime> sync`, the install backfill and the scheduled session sync), which reads a
+runtime's store minutes or days after its live paths reported the same prompts and calls, compares
+each line with every file of the log's local view.
 The Beacon Cloud forwarder and
-every content pack do: the Vector packs in Vector, the Datadog pack with a log processing rule, the
+every content pack drop marked lines: the Vector packs in Vector, the Datadog pack with a log processing rule, the
 Elastic pack in Filebeat, Elastic Agent and its ingest pipeline, the Wazuh pack with a level-0 rule,
 and the Microsoft Sentinel pack in the DCR transform both of its paths run. A cloud agent's upload
 to S3 or GCS carries every line, marks included. See

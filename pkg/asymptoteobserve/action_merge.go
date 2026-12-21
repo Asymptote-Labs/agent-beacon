@@ -68,8 +68,8 @@ func MergeReports(id string, reports []Event) Event {
 // stamped action stands only where today's contract names it too, or its identifiers were damaged
 // on the way to the log (LineAction). 5: a message queued into a running prompt is a prompt of its
 // own (PromptInfo.MessageID). 6: a reply is named by its request where every path reports it whole
-// (ActionKindReply). 7: a line its writer cut to fit keeps its stamped action, a reply is named only on a line whose writer stamped one, another path's report of a reply repeats it, a turn's Stop reply joins the reply its text repeats, model request reports repeat each other, and phase ids count actions within a session.
-const ActionReducerVersion = 7
+// (ActionKindReply). 7: a line its writer cut to fit keeps its stamped action, a reply is named only on a line whose writer stamped one, another path's report of a reply repeats it, a turn's Stop reply joins the reply its text repeats, model request reports repeat each other, and phase ids count actions within a session. 8: a prompt its runtime names by its text alone (Codex) repeats another path's report of the same text in its session.
+const ActionReducerVersion = 8
 
 // mergeReports is MergeReports, and which of reports each field of the merged event came from
 // (Provenance.Sources): nil when reports hold one distinct report, which supplied every field.

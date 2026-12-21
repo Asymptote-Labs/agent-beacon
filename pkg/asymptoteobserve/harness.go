@@ -215,14 +215,12 @@ var harnessRegistry = []Harness{
 		// for each conversation; CodexSurface maps it.
 		Name: HarnessCodexDesktop, DisplayName: "Codex Desktop", Family: HarnessCodexCLI,
 		exact:    []string{"codex-desktop", "codex desktop"},
-		contract: &actionContract{calls: callIDsUnique},
+		contract: &codexContract,
 	},
 	{
 		Name: HarnessCodexCLI, DisplayName: "Codex CLI",
 		contains: []string{"codex"},
-		// Codex call ids are unique per thread. turn_id is not a prompt id (steering adds prompts to
-		// a running turn), and the rollout's response id is on no OTLP record.
-		contract: &actionContract{calls: callIDsUnique},
+		contract: &codexContract,
 	},
 	{
 		Name: HarnessGeminiCLI, DisplayName: "Gemini CLI",

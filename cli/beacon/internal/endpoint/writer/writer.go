@@ -52,6 +52,9 @@ type Options struct {
 	// Budget, when set, caps what this append may add to the log; an event that does not fit
 	// is refused with ErrBudgetSpent. See Budget.
 	Budget *Budget
+	// Repeats, when set, marks this append a repeat when it repeats another capture path's report
+	// anywhere in the local view of the log, not only in its tail. See Repeats.
+	Repeats *Repeats
 	// RequireWritten makes a line that could only be spooled an error (ErrSpooled) rather than a
 	// success. A caller whose job is to prove the log takes events, such as a destination
 	// validation, sets it; telemetry writers leave it unset, because a spooled line is late, not
@@ -100,6 +103,9 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 	})
 	if err := event.Validate(); err != nil {
 		return "", err
+	}
+	if opts.Repeats != nil {
+		opts.Repeats.mark(opts.Path, &event)
 	}
 	data, err := json.Marshal(event)
 	if err != nil {

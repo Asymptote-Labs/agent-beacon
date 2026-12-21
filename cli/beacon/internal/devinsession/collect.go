@@ -206,7 +206,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	opts.GuardRetention()
+	opts.StartSweep()
 	sink := opts.Sink()
 	res, err := sessionsync.Sweep[Session, State]{
 		State:     CursorFile,

@@ -35,19 +35,24 @@ type Options struct {
 	// that far, so a sweep that kept more would lose them anyway.
 	RotateBytes int64
 
-	// guard keeps the sweep from rotating its own output out of the log; GuardRetention sets it.
-	guard *writer.RetentionGuard
+	// guard keeps the sweep from rotating its own output out of the log, and repeats marks what it
+	// writes that another capture path already reported; StartSweep sets both.
+	guard   *writer.RetentionGuard
+	repeats *writer.Repeats
 }
 
-// GuardRetention gives the sweep these options run one retention guard when it writes without
-// printing, so it stops with writer.ErrRetentionWindowFull rather than rotate its own output out of
-// the local view of the log. Every sink built from the options afterwards shares the guard; a
+// StartSweep gives the sweep these options run its writer state when it writes without printing:
+// one retention guard, so it stops with writer.ErrRetentionWindowFull rather than rotate its own
+// output out of the local view of the log, and one repeat check (writer.Repeats), so an event that
+// repeats a live path's report of the same prompt or call phase is marked event.repeat however long
+// ago that report was written. Every sink built from the options afterwards shares both; a
 // collector calls it once at the start of a sweep, since the guard tracks every file the sweep's
-// appends landed in.
-func (o *Options) GuardRetention() {
-	o.guard = nil
+// appends landed in and the check every event they wrote.
+func (o *Options) StartSweep() {
+	o.guard, o.repeats = nil, nil
 	if o.Write && !o.Print {
 		o.guard = &writer.RetentionGuard{}
+		o.repeats = &writer.Repeats{}
 	}
 }
 
@@ -59,5 +64,6 @@ func (o Options) Sink() Sink {
 		RotateSize: o.RotateBytes,
 		Budget:     o.Budget,
 		Guard:      o.guard,
+		Repeats:    o.repeats,
 	}}
 }

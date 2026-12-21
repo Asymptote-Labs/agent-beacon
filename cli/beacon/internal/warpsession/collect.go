@@ -135,7 +135,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 		errs = append(errs, listErr)
 	}
 	saved := time.Now()
-	opts.GuardRetention()
+	opts.StartSweep()
 	var stopErr error
 	for _, ref := range refs {
 		if time.Since(saved) >= stateCheckpointInterval {

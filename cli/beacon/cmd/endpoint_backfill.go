@@ -705,7 +705,7 @@ func drainWorkspaceSpools(logPath string, total *writer.Budget) (endpointBackfil
 	sessions, err := workspacespool.Discover(logPath, roots, nil)
 	share := total.Sub(endpointBackfillShareBytes)
 	opts := sessionsync.Options{Write: true, LogPath: logPath, UserMode: true, Budget: share}
-	opts.GuardRetention()
+	opts.StartSweep()
 	sink := opts.Sink()
 	var summary workspacespool.Summary
 	err = errors.Join(err, workspacespool.Drain(sessions, sink.Emit, &summary))

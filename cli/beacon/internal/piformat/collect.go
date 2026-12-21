@@ -40,7 +40,7 @@ func (r Runtime) CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	for _, ref := range all {
 		paths[ref.ID] = ref.Path
 	}
-	opts.GuardRetention()
+	opts.StartSweep()
 	res, err := sessionsync.Sweep[SessionRef, State]{
 		State:     r.CursorFile(),
 		StatePath: opts.StatePath,

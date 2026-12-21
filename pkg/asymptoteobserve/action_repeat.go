@@ -26,13 +26,15 @@ import (
 // an approval, and per phase and per file a call touched. It repeats when a line from another capture
 // path had its key first. A second line from the same path is a report of its own (a runtime's
 // next call under a reused id is told apart by its uid or by the grouper; a prompt or call its
-// runtime names no action for has no key, and neither does an approval under a reused call id that
-// no uid names, which the grouper cannot tell apart).
+// runtime names no action for has no key, unless its runtime names its prompts by their text
+// (promptTextKey), and neither does an approval under a reused call id that no uid names, which the
+// grouper cannot tell apart).
 //
 // Writers apply the same filter to the log's tail when they append a line, and mark a repeat
 // event.repeat (ScreenEndpointLine), so a consumer that cannot follow the log in order -- the packs
 // that forward it off-device, Beacon Cloud's forwarder -- drops marked lines instead of keeping
-// state of its own.
+// state of its own. A session sync writes reports of what its runtime's live paths reported long
+// before, past any tail, so it applies the filter to the whole log first (LogRepeats).
 type repeatFilter struct {
 	grouper *ActionGrouper
 	// state holds, per repeat key, the capture path that reported it first.
@@ -65,10 +67,15 @@ func (f *repeatFilter) check(event Event) (key, also string, name actionName, re
 		}
 		return key, "", name, seen && first != method
 	}
-	if name.kind != ActionKindToolCall && name.kind != ActionKindPrompt && name.kind != ActionKindApproval {
+	switch name.kind {
+	case ActionKindToolCall, ActionKindPrompt, ActionKindApproval:
+		key = repeatKey(name, event)
+	case "":
+		key = promptTextKey(&event)
+	}
+	if key == "" {
 		return "", "", actionName{}, false
 	}
-	key = repeatKey(name, event)
 	first, seen := f.state.RepeatFirst(key)
 	if !seen {
 		f.state.SetRepeatFirst(key, method)
@@ -165,15 +172,39 @@ func replyTextKey(event *Event) string {
 	return "reply-text\x00" + jsonFieldString(event.User.UID) + "\x00" + jsonFieldString(event.Session.ID) + "\x00" + hex.EncodeToString(sum[:16])
 }
 
+// promptTextKey is the key a prompt is compared under when its runtime names its prompts by what was
+// typed (actionContract.promptTexts): its session and the hash of its text with all white space
+// taken out, since each path trims and joins the typed blocks its own way. "" for any other line,
+// and for a prompt whose line keeps no text, as a log written without content retention does.
+func promptTextKey(event *Event) string {
+	if !contractOf(event).promptTexts || event.Session == nil {
+		return ""
+	}
+	session := jsonFieldString(event.Session.ID)
+	text := strings.Join(strings.Fields(PromptText(*event)), "")
+	if session == "" || text == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(text))
+	return "prompt-text\x00" + session + "\x00" + hex.EncodeToString(sum[:16])
+}
+
 // repeatScope is the partition a repeatFilter compares event's line within, and false for a line it
 // never compares: one that reports neither a prompt, a reply nor a phase of a tool call or an
 // approval, names no id for it, or is an approval under a call id its runtime reuses that no uid
 // names (callNeedsOccurrence). The filter compares a line only with lines of the same prompt id,
 // session's replies or call id -- every action a key names is named by one, and a turn's Stop reply
-// joins a reply of its session.
+// joins a reply of its session -- or, for a runtime that names its prompts by their text, with the
+// prompts of its session.
 func repeatScope(event Event) (string, bool) {
 	action := jsonFieldString(event.Event.Action)
 	if strings.EqualFold(action, "prompt.submitted") {
+		if contractOf(&event).promptTexts {
+			if event.Session == nil {
+				return "", false
+			}
+			return "prompt-text\x00" + jsonFieldString(event.Session.ID), promptTextKey(&event) != ""
+		}
 		if event.Prompt == nil {
 			return "", false
 		}
@@ -211,20 +242,57 @@ func reportsResult(r toolReport) bool {
 	return r.dualPhase() && r.evidence()
 }
 
-// repeatCandidate is line decoded, and true, when a repeatFilter would compare it: it reports a
-// prompt, a reply, a model request, an approval or a phase of a tool call under an id
-// (repeatScope), and no writer marked it a repeat already. A line that holds none of those ids is
-// not decoded.
+// repeatCandidate is line decoded, and true, when a repeatFilter would compare it (repeatLine) and
+// no writer marked it a repeat already.
 func repeatCandidate(line []byte) (Event, bool) {
+	event, compared := repeatLine(line)
+	return event, compared && !event.Event.Repeat
+}
+
+// repeatLine is line decoded, and true, when a repeatFilter would compare it: it reports a prompt, a
+// reply, a model request, an approval or a phase of a tool call under an id (repeatScope). A line
+// that holds none of those ids is not decoded.
+func repeatLine(line []byte) (Event, bool) {
 	if !containsFold(line, "prompt.submitted") && !containsFold(line, "agent.message") && !bytes.Contains(line, []byte(`"response":{`)) && !bytes.Contains(line, []byte(`"call":{`)) {
 		return Event{}, false
 	}
 	var event Event
-	if json.Unmarshal(line, &event) != nil || event.Event.Repeat {
+	if json.Unmarshal(line, &event) != nil {
 		return Event{}, false
 	}
 	_, compared := repeatScope(event)
 	return event, compared
+}
+
+// LogRepeats is the repeat check ScreenEndpointLine makes, over a whole log rather than its tail,
+// for a writer whose lines repeat reports far older than the tail holds: a session sync, which reads
+// a runtime's store minutes or days after its live paths reported the same prompts and calls. It is
+// given the log's lines once, oldest first (Read), then each event its writer appends, in order
+// (Repeats). A line it misses -- one another writer appends meanwhile -- is left to
+// ScreenEndpointLine, which still compares each line with the tail.
+type LogRepeats struct {
+	filter *repeatFilter
+}
+
+// NewLogRepeats is a check that has read no log.
+func NewLogRepeats() *LogRepeats {
+	return &LogRepeats{filter: newRepeatFilter(newMemoryPhaseState())}
+}
+
+// Read gives the check one line the log holds. Marked lines are read too: as repeatsTail reads them,
+// each is another report of its phase.
+func (r *LogRepeats) Read(line []byte) {
+	if event, ok := repeatLine(line); ok {
+		r.filter.check(event)
+	}
+}
+
+// Repeats reports whether event, the next line its writer appends, repeats another capture path's
+// report the log holds or an earlier event it was given. event is the event as it is written
+// (PrepareEventForWrite), and is counted as written whatever the answer.
+func (r *LogRepeats) Repeats(event Event) bool {
+	_, _, _, repeat := r.filter.check(event)
+	return repeat
 }
 
 // repeatsTail reports whether event repeats another capture path's report in the log's tail: what
