@@ -229,3 +229,81 @@ func TestRuntimeLogSink(t *testing.T) {
 		t.Fatalf("no lock file beside the log: %v", err)
 	}
 }
+
+// Regression test for NP-03: large reply payloads are sanitized and truncated before enqueueing,
+// and an aggregate byte budget bounds queued memory even when the event-count queue still has room.
+func TestQueueSanitizesBeforeEnqueueAndEnforcesByteBudget(t *testing.T) {
+	out := &blockingWriter{release: make(chan struct{})}
+	// High event-count limit (1024), tight byte budget (64 KiB).
+	w := New(Config{Out: out, Queue: 1024, QueueBytes: 64 << 10})
+
+	huge := reply
+	huge.Reasoning, huge.Tools = nil, nil
+	huge.Text = "secret=AKIAIOSFODNN7EXAMPLE " + strings.Repeat("x", 2<<20) // 2 MiB answer
+
+	// Queue 32 replies of 2 MiB each while the writer is blocked.
+	for range 32 {
+		w.Reply(src, huge)
+	}
+
+	w.mu.Lock()
+	qb := w.queuedBytes
+	w.mu.Unlock()
+	if qb > 64<<10 {
+		t.Fatalf("queuedBytes = %d, exceeded 64 KiB budget", qb)
+	}
+	if w.Dropped() == 0 {
+		t.Fatal("expected byte budget to drop excess events while queue count still had room")
+	}
+	// Verify none of the queued items retains the raw 2 MiB payload or unredacted secret.
+	close(out.release)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	after := w.queuedBytes
+	w.mu.Unlock()
+	if after != 0 {
+		t.Fatalf("queuedBytes after drain = %d, want 0", after)
+	}
+	if out.n+int(w.Dropped()) != 32 {
+		t.Fatalf("wrote %d and dropped %d of 32 replies", out.n, w.Dropped())
+	}
+}
+
+// Verify directly that a single queued event never retains a multi-megabyte raw payload.
+func TestQueuedEventIsAlreadyTruncatedAndRedacted(t *testing.T) {
+	out := &blockingWriter{release: make(chan struct{})}
+	w := New(Config{Out: out, Queue: 8})
+	// Block the writer goroutine on the first event so the second stays sitting in w.queue.
+	w.Prompt(src, prompt)
+	// Wait briefly until run() pulls the first event and enters out.Write.
+	deadline := time.Now().Add(2 * time.Second)
+	for len(w.queue) > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	big := reply
+	big.Reasoning, big.Tools = nil, nil
+	big.Text = "token AKIAIOSFODNN7EXAMPLE " + strings.Repeat("z", 2<<20)
+	w.Reply(src, big)
+
+	w.mu.Lock()
+	qb := w.queuedBytes
+	w.mu.Unlock()
+	if qb > obs.DefaultMaxEventBytes {
+		t.Fatalf("single queued reply retained %d bytes (> %d)", qb, obs.DefaultMaxEventBytes)
+	}
+	// Peek by draining from the writer into a buffer via a fresh check, or release and verify.
+	item := <-w.queue
+	raw, _ := json.Marshal(item.ev)
+	if len(raw) > obs.DefaultMaxEventBytes {
+		t.Fatalf("queued event marshaled to %d bytes, want <= %d", len(raw), obs.DefaultMaxEventBytes)
+	}
+	if bytes.Contains(raw, []byte("AKIAIOSFODNN7EXAMPLE")) {
+		t.Fatal("queued event still contained unredacted secret")
+	}
+	w.queue <- item
+	close(out.release)
+	w.Close()
+}

@@ -23,7 +23,17 @@ import (
 
 // unrecordedEvery is how often a proxy.chat_unrecorded event is written for one app and reason:
 // once a vendor changes its format, every turn fails to read, and one event an hour says so.
-const unrecordedEvery = time.Hour
+const (
+	unrecordedEvery = time.Hour
+
+	// DefaultQueueBytes bounds the aggregate retained bytes of sanitized events waiting in a
+	// Writer's queue before new events are dropped.
+	DefaultQueueBytes = 8 << 20
+
+	// minQueuedEventBytes is the minimum byte accounting charge per queued event so even small
+	// events count against the aggregate byte budget.
+	minQueuedEventBytes = 256
+)
 
 // RuntimeLog is an io.Writer that appends each Write, one event line, to the runtime log at Path,
 // as the collector does: under the log's lock, rotated past RotateBytes, with the file modes of
@@ -50,11 +60,19 @@ type Config struct {
 	Logger *slog.Logger
 	// Queue is how many events may wait to be written before new ones are dropped. Zero is 1024.
 	Queue int
+	// QueueBytes bounds the aggregate retained bytes of queued events before new ones are dropped.
+	// Zero is DefaultQueueBytes.
+	QueueBytes int
 	// Excerpts keeps, for each text the log cuts, the excerpts the active rules would match on.
 	// Nil keeps none.
 	Excerpts *obs.Excerpter
 	// Now is the clock for Beacon's own events; nil is time.Now.
 	Now func() time.Time
+}
+
+type queuedEvent struct {
+	ev    obs.Event
+	bytes int
 }
 
 // Writer writes the events for the turns it is given. It is an adapter.Sink.
@@ -64,13 +82,15 @@ type Writer struct {
 	log      *slog.Logger
 	excerpts *obs.Excerpter
 	now      func() time.Time
-	queue    chan obs.Event
+	queue    chan queuedEvent
+	maxBytes int
 	done     chan struct{}
 	seq      obs.Sequencer
 	dropped  atomic.Uint64
 
-	mu     sync.RWMutex // held to send on queue, and to close it
-	closed bool
+	mu          sync.Mutex // guards closed, queuedBytes, and sends/close on queue
+	closed      bool
+	queuedBytes int
 
 	unrecordedMu sync.Mutex
 	unrecorded   map[string]time.Time // when each app and reason was last reported
@@ -92,7 +112,12 @@ func New(cfg Config) *Writer {
 	if n <= 0 {
 		n = 1024
 	}
-	w.queue = make(chan obs.Event, n)
+	maxBytes := cfg.QueueBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultQueueBytes
+	}
+	w.maxBytes = maxBytes
+	w.queue = make(chan queuedEvent, n)
 	go w.run()
 	return w
 }
@@ -100,11 +125,16 @@ func New(cfg Config) *Writer {
 // Prompt queues the event for a prompt.
 func (w *Writer) Prompt(src adapter.Source, p adapter.Prompt) { w.enqueue(PromptEvent(src, p)) }
 
-// Reply queues the events for a reply.
+// Reply queues the events for a reply, preparing and enqueueing each one as it is built so
+// raw reply content is never held in duplicate across the queue.
 func (w *Writer) Reply(src adapter.Source, r adapter.Reply) {
-	for _, ev := range ReplyEvents(src, r) {
-		w.enqueue(ev)
+	if len(r.Reasoning) > 0 {
+		w.enqueue(replyReasoningEvent(src, r))
 	}
+	for _, call := range r.Tools {
+		w.enqueue(replyToolEvent(src, r, call))
+	}
+	w.enqueue(replyAnswerEvent(src, r))
 }
 
 // Unrecorded queues a proxy.chat_unrecorded event for a chat request or reply an adapter could not
@@ -161,26 +191,55 @@ func (w *Writer) Close() error {
 }
 
 func (w *Writer) enqueue(ev obs.Event) {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
+	w.mu.Lock()
+	closed := w.closed
+	w.mu.Unlock()
+	if closed {
+		w.dropped.Add(1)
+		return
+	}
+	// Sanitize, redact, extract excerpts, and truncate before enqueueing so raw multi-megabyte
+	// payloads are never retained in the queue while output is slow or blocked.
+	ev = w.prepare(ev)
+	size := eventBytes(ev)
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
 		w.dropped.Add(1)
 		return
 	}
+	if size > w.maxBytes-w.queuedBytes {
+		w.recordDrop()
+		return
+	}
 	select {
-	case w.queue <- ev:
+	case w.queue <- queuedEvent{ev: ev, bytes: size}:
+		w.queuedBytes += size
 	default:
-		if w.dropped.Add(1) == 1 {
-			w.log.Warn("events are arriving faster than they can be written; dropping some")
-		}
+		w.recordDrop()
+	}
+}
+
+func (w *Writer) recordDrop() {
+	if w.dropped.Add(1) == 1 {
+		w.log.Warn("events are arriving faster than they can be written; dropping some")
 	}
 }
 
 func (w *Writer) run() {
 	defer close(w.done)
-	for ev := range w.queue {
+	for item := range w.queue {
+		w.mu.Lock()
+		w.queuedBytes -= item.bytes
+		if w.queuedBytes < 0 {
+			w.queuedBytes = 0
+		}
+		w.mu.Unlock()
+
+		ev := item.ev
 		if w.names != nil && ev.User.UID != "" {
-			ev.User.Name = w.names(ev.User.UID)
+			ev.User.Name = obs.TruncateString(w.names(ev.User.UID), obs.DefaultStringLimit)
 		}
 		line, err := w.line(ev)
 		if err == nil {
@@ -192,16 +251,19 @@ func (w *Writer) run() {
 	}
 }
 
-// line is an event as the runtime log holds it: sequenced, redacted and cut to the limits, checked,
-// and named by the id derived from its content. A chat app's answer keeps
-// asymptoteobserve.ChatAnswerStringLimit of its text, as the collector keeps a browser chat's.
-func (w *Writer) line(ev obs.Event) ([]byte, error) {
-	ev.Sequence = w.seq.Next()
+// prepare stamps, redacts, extracts excerpts from, and truncates ev to the runtime log limits.
+func (w *Writer) prepare(ev obs.Event) obs.Event {
 	opts := obs.EventSanitizeOptions{RedactSecrets: true, Excerpts: w.excerpts}
 	if obs.HarnessIsChatApp(ev.Harness.Name) {
 		opts.GenAIOutputLimit = obs.ChatAnswerStringLimit
 	}
-	ev = obs.PrepareEventForWrite(ev, obs.DefaultMaxEventBytes, opts)
+	return obs.PrepareEventForWrite(ev, obs.DefaultMaxEventBytes, opts)
+}
+
+// line finishes an already-prepared event for the runtime log: sequenced, checked, marshaled, and
+// named by the id derived from its content.
+func (w *Writer) line(ev obs.Event) ([]byte, error) {
+	ev.Sequence = w.seq.Next()
 	if err := ev.Validate(); err != nil {
 		return nil, err
 	}
@@ -213,6 +275,104 @@ func (w *Writer) line(ev obs.Event) ([]byte, error) {
 		ev.Event.ID = id
 		return json.Marshal(ev)
 	})
+}
+
+// eventBytes estimates the retained in-memory byte footprint of a prepared event for queue
+// budgeting.
+func eventBytes(ev obs.Event) int {
+	n := len(ev.Timestamp) + len(ev.Message) + len(ev.Event.Action) + len(ev.Event.Category) +
+		len(ev.Event.Kind) + len(ev.Event.ID) + len(ev.User.UID) + len(ev.User.Name) +
+		len(ev.Harness.Name) + len(ev.Harness.Version) + len(ev.Harness.ExecutablePath) +
+		len(ev.Harness.CollectionMethod) + len(ev.Model)
+	if ev.Session != nil {
+		n += len(ev.Session.ID)
+	}
+	if ev.Prompt != nil {
+		n += len(ev.Prompt.ID) + len(ev.Prompt.Text) + len(ev.Prompt.MessageID)
+	}
+	if ev.Content != nil {
+		n += len(ev.Content.Hash) + len(ev.Content.Retention)
+		for _, ex := range ev.Content.Excerpts {
+			n += len(ex.Field) + len(ex.Text)
+		}
+	}
+	if ev.Tool != nil {
+		n += len(ev.Tool.Name) + len(ev.Tool.Command) + len(ev.Tool.Path) + len(ev.Tool.Argument)
+	}
+	if ev.MCP != nil {
+		n += len(ev.MCP.Server) + len(ev.MCP.Tool)
+	}
+	if ev.Error != nil {
+		n += len(ev.Error.Type)
+	}
+	if ev.Meeting != nil {
+		n += len(ev.Meeting.ID) + len(ev.Meeting.Title) + len(ev.Meeting.Start)
+		for _, p := range ev.Meeting.Participants {
+			n += len(p)
+		}
+	}
+	if ev.GenAI != nil {
+		if ev.GenAI.Conversation != nil {
+			n += len(ev.GenAI.Conversation.ID)
+		}
+		if ev.GenAI.Provider != nil {
+			n += len(ev.GenAI.Provider.Name)
+		}
+		if ev.GenAI.Request != nil {
+			n += len(ev.GenAI.Request.Model)
+		}
+		if ev.GenAI.Response != nil {
+			n += len(ev.GenAI.Response.ID) + len(ev.GenAI.Response.Model)
+		}
+		if ev.GenAI.Input != nil {
+			n += anyBytes(ev.GenAI.Input.Messages)
+		}
+		if ev.GenAI.Output != nil {
+			n += anyBytes(ev.GenAI.Output.Messages)
+		}
+		if ev.GenAI.Tool != nil {
+			n += len(ev.GenAI.Tool.Name)
+			if ev.GenAI.Tool.Call != nil {
+				n += len(ev.GenAI.Tool.Call.ID) + anyBytes(ev.GenAI.Tool.Call.Arguments)
+			}
+		}
+	}
+	n += anyBytes(ev.Raw)
+	if n < minQueuedEventBytes {
+		return minQueuedEventBytes
+	}
+	return n
+}
+
+func anyBytes(v any) int {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case string:
+		return len(x)
+	case []byte:
+		return len(x)
+	case []string:
+		n := 0
+		for _, s := range x {
+			n += len(s)
+		}
+		return n
+	case []any:
+		n := 0
+		for _, item := range x {
+			n += anyBytes(item)
+		}
+		return n
+	case map[string]any:
+		n := 0
+		for k, val := range x {
+			n += len(k) + anyBytes(val)
+		}
+		return n
+	default:
+		return 16
+	}
 }
 
 // PromptEvent is the prompt.submitted event for a prompt.
@@ -245,34 +405,46 @@ func meetingInfo(m *adapter.Meeting) *obs.MeetingInfo {
 func ReplyEvents(src adapter.Source, r adapter.Reply) []obs.Event {
 	var out []obs.Event
 	if len(r.Reasoning) > 0 {
-		ev := base(src, "agent.reasoning", r.Conversation, r.Prompt, r.Model, r.Time)
-		ev.GenAI.Output = &obs.GenAIOutputInfo{Messages: obs.ReasoningOutputMessages(strings.Join(r.Reasoning, "\n"))}
-		out = append(out, ev)
+		out = append(out, replyReasoningEvent(src, r))
 	}
 	for _, call := range r.Tools {
-		action, mcp, ok := obs.MCPToolCall(src.Harness, call.Name)
-		if !ok {
-			action = "tool.invoked"
-		}
-		ev := base(src, action, r.Conversation, r.Prompt, r.Model, r.Time)
-		ev.Message += " " + call.Name
-		ev.Tool = &obs.ToolInfo{Name: call.Name}
-		ev.MCP = mcp
-		ev.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: call.ID}}
-		if call.Input != "" {
-			ev.GenAI.Tool.Call.Arguments = call.Input
-		}
-		out = append(out, ev)
+		out = append(out, replyToolEvent(src, r, call))
 	}
+	out = append(out, replyAnswerEvent(src, r))
+	return out
+}
+
+func replyReasoningEvent(src adapter.Source, r adapter.Reply) obs.Event {
+	ev := base(src, "agent.reasoning", r.Conversation, r.Prompt, r.Model, r.Time)
+	ev.GenAI.Output = &obs.GenAIOutputInfo{Messages: obs.ReasoningOutputMessages(strings.Join(r.Reasoning, "\n"))}
+	ev.Meeting = meetingInfo(r.Meeting)
+	return ev
+}
+
+func replyToolEvent(src adapter.Source, r adapter.Reply, call adapter.ToolCall) obs.Event {
+	action, mcp, ok := obs.MCPToolCall(src.Harness, call.Name)
+	if !ok {
+		action = "tool.invoked"
+	}
+	ev := base(src, action, r.Conversation, r.Prompt, r.Model, r.Time)
+	ev.Message += " " + call.Name
+	ev.Tool = &obs.ToolInfo{Name: call.Name}
+	ev.MCP = mcp
+	ev.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: call.ID}}
+	if call.Input != "" {
+		ev.GenAI.Tool.Call.Arguments = call.Input
+	}
+	ev.Meeting = meetingInfo(r.Meeting)
+	return ev
+}
+
+func replyAnswerEvent(src adapter.Source, r adapter.Reply) obs.Event {
 	ev := base(src, "agent.message", r.Conversation, r.Prompt, r.Model, r.Time)
 	ev.Content = obs.AnswerMarker(src.Harness, r.Text)
 	ev.GenAI.Output = &obs.GenAIOutputInfo{Messages: obs.TextOutputMessages(r.Text)}
 	ev.GenAI.Response = &obs.GenAIResponseInfo{ID: r.ID, Model: r.Model}
-	out = append(out, ev)
-	for i := range out {
-		out[i].Meeting = meetingInfo(r.Meeting)
-	}
-	return out
+	ev.Meeting = meetingInfo(r.Meeting)
+	return ev
 }
 
 // systemEvent is the base of Beacon's own events about the proxy: about an app's connection rather
