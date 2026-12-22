@@ -373,7 +373,7 @@ func TestCopilotCompatDeduplicatesMixedUserAndProjectHooks(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(vscodeUserFile, []byte(strings.ReplaceAll(string(data), `"command":"`+binPath, `"bash":"`+binPath)), 0o600); err != nil {
+				if err := os.WriteFile(vscodeUserFile, []byte(strings.ReplaceAll(string(data), `"command":"`, `"bash":"`)), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				// User beacon.json runs with COPILOT_HOOK_DIR = user dir and records as copilot_cli.
