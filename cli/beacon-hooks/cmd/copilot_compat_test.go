@@ -359,24 +359,36 @@ func TestCopilotCompatDeduplicatesMixedUserAndProjectHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("user vscode + project copilot in trusted copilot cli repo deduplicates project hook", func(t *testing.T) {
-		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
-		project := t.TempDir()
-		writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
-		writeCopilotStyleHooksFile(t, vscodeUserFile, binPath, logPath, "vscode")
+	t.Run("user vscode + project copilot in trusted copilot cli repo", func(t *testing.T) {
+		for _, namesShell := range []bool{true, false} {
+			logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
+			project := t.TempDir()
+			writeProjectCopilotHooksFile(t, project, "beacon-copilot.json", binPath, logPath, "copilot")
+			writeCopilotStyleHooksFile(t, vscodeUserFile, binPath, logPath, "vscode")
 
-		t.Setenv("COPILOT_CLI", "1")
-		payload := makePreToolPayload(t, "trusted-mix-cli", project)
-		// User beacon.json runs with COPILOT_HOOK_DIR = user dir and records as copilot_cli.
-		t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(vscodeUserFile))
-		runPreToolWithInput(t, "vscode", payload)
-		// Project beacon-copilot.json runs with COPILOT_HOOK_DIR = <project>/.github/hooks and is suppressed.
-		t.Setenv("COPILOT_HOOK_DIR", filepath.Join(project, ".github", "hooks"))
-		runPreToolWithInput(t, "copilot", payload)
+			t.Setenv("COPILOT_CLI", "1")
+			payload := makePreToolPayload(t, "trusted-mix-cli", project)
+			if namesShell {
+				data, err := os.ReadFile(vscodeUserFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(vscodeUserFile, []byte(strings.ReplaceAll(string(data), `"command":"`+binPath, `"bash":"`+binPath)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				// User beacon.json runs with COPILOT_HOOK_DIR = user dir and records as copilot_cli.
+				t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(vscodeUserFile))
+				runPreToolWithInput(t, "vscode", payload)
+			}
+			// Without a shell field Copilot CLI refuses the user hook, so only the project hook runs,
+			// and it must record.
+			t.Setenv("COPILOT_HOOK_DIR", filepath.Join(project, ".github", "hooks"))
+			runPreToolWithInput(t, "copilot", payload)
 
-		got := readEventHarnesses(t, logPath)
-		if len(got) != 1 || got[0] != "copilot_cli" {
-			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
+			got := readEventHarnesses(t, logPath)
+			if len(got) != 1 || got[0] != "copilot_cli" {
+				t.Fatalf("names shell %t: recorded harnesses = %v, want single [copilot_cli]", namesShell, got)
+			}
 		}
 	})
 
@@ -533,10 +545,8 @@ func TestCopilotCompatWindowsPowerShellDedup(t *testing.T) {
 				t.Fatal(err)
 			}
 			hook := func(platform string) map[string]interface{} {
-				return map[string]interface{}{
-					"type":    "command",
-					"command": "& '" + binPath + "' --platform " + platform + " --log '" + logPath + "' pre-tool; exit $LASTEXITCODE",
-				}
+				command := "& '" + binPath + "' --platform " + platform + " --log '" + logPath + "' pre-tool; exit $LASTEXITCODE"
+				return map[string]interface{}{"type": "command", "command": command, "powershell": command}
 			}
 			payload := makePreToolPayload(t, "win-mixed-"+tc.user, project)
 			if tc.user == "copilot" {
@@ -557,6 +567,22 @@ func TestCopilotCompatWindowsPowerShellDedup(t *testing.T) {
 			if got := readEventHarnesses(t, logPath); len(got) != 1 || got[0] != tc.harness {
 				t.Fatalf("user %s + project %s recorded %v, want one %s", tc.user, tc.project, got, tc.harness)
 			}
+		}
+	})
+
+	t.Run("windows user vscode hook copilot cli refuses does not hide the project copilot hook", func(t *testing.T) {
+		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
+		copilotCompatRunsOnWindows = true
+		// As hooks/vscode.go writes it: no `powershell`, so Copilot CLI refuses it.
+		writeRawHooks(t, vscodeUserFile, map[string]interface{}{
+			"type":    "command",
+			"command": "& '" + binPath + "' --platform vscode --log '" + logPath + "' pre-tool; exit $LASTEXITCODE",
+		})
+		t.Setenv("COPILOT_CLI", "1")
+		t.Setenv("COPILOT_HOOK_DIR", filepath.Join(t.TempDir(), ".github", "hooks"))
+		runPreToolWithInput(t, "copilot", makePreToolPayload(t, "win-refused", ""))
+		if got := readEventHarnesses(t, logPath); len(got) != 1 || got[0] != "copilot_cli" {
+			t.Fatalf("recorded harnesses = %v, want single [copilot_cli]", got)
 		}
 	})
 
