@@ -146,6 +146,36 @@ func TestCheckComponentsAcceptsTheReleaseCollectorWithAnOTLPForward(t *testing.T
 	}
 }
 
+// A forward that leaves content out needs a collector whose forward filter can: given the release
+// collector from before the setting, install is refused, and a config rendered for that collector
+// anyway has no forward rather than one that sends content. The collector that lists the marker
+// gets the forward with content: metadata.
+func TestAMetadataForwardNeedsACollectorThatCanLeaveContentOut(t *testing.T) {
+	listing, err := os.ReadFile("testdata/release-components-v1.4.6.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(t)
+	cfg.Destinations = &endpointconfig.Destinations{OTLPForward: &endpointconfig.OTLPForward{Endpoint: "otel.example:4317", Content: endpointconfig.OTLPForwardContentMetadata}}
+
+	stubComponents(t, string(listing), nil)
+	if err := CheckComponents("beacon-otelcol", cfg); err == nil || !strings.Contains(err.Error(), "--otlp-forward-content metadata") {
+		t.Fatalf("CheckComponents = %v, want the collector refused for the metadata forward", err)
+	}
+	if rendered := renderConfig(cfg, capabilitiesFor("beacon-otelcol")); strings.Contains(rendered, "/forward") {
+		t.Fatalf("config for a collector that cannot leave content out still forwards:\n%s", rendered)
+	}
+
+	stubComponents(t, withComponent(string(listing), "extensions", ForwardContentExtension), nil)
+	if err := CheckComponents("beacon-otelcol", cfg); err != nil {
+		t.Fatalf("CheckComponents = %v, want the collector with the marker accepted", err)
+	}
+	rendered := renderConfig(cfg, capabilitiesFor("beacon-otelcol"))
+	if !strings.Contains(rendered, "    content: metadata\n") || !strings.Contains(rendered, "exporters: [otlp_grpc/forward]") {
+		t.Fatalf("config does not forward metadata only:\n%s", rendered)
+	}
+}
+
 // A stand-in that cannot list its components is not judged on them.
 func TestCheckComponentsAcceptsABinaryThatCannotListComponents(t *testing.T) {
 	for name, stub := range map[string]struct {

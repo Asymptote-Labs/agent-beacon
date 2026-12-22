@@ -138,6 +138,7 @@ foreach ($contract in @(
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD'; Flag = '--no-otlp-forward'; Default = '' }
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_ENDPOINT'; Flag = '--otlp-forward-endpoint'; Default = '' }
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_PROTOCOL'; Flag = '--otlp-forward-protocol'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_CONTENT'; Flag = '--otlp-forward-content'; Default = '' }
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_HARNESSES'; Flag = '--otlp-forward-harness'; Default = '' }
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_HEADERS_FILE'; Flag = '--otlp-forward-headers-file'; Default = '' }
     [pscustomobject]@{ Setting = 'BEACON_OTLP_FORWARD_INSECURE'; Flag = '--otlp-forward-insecure'; Default = '0' }
@@ -647,6 +648,11 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
             @{ Name = 'trusted policy'; Policy = $true; Trusted = $true; Env = @{}
                Want = @('--otlp-forward-endpoint', 'https://policy.example.com', '--otlp-forward-protocol', 'http/protobuf', '--otlp-forward-header', 'x-tenant=devtools', '--otlp-forward-header', "VL-Stream-Fields=$headersSecret"); Warn = $false },
             @{ Name = 'untrusted policy'; Policy = $true; Trusted = $false; Env = @{}; Want = @(); Warn = $true },
+            @{ Name = 'content'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_ENDPOINT = 'https://env.example.com'; BEACON_OTLP_FORWARD_CONTENT = ' Metadata ' }
+               Want = @('--otlp-forward-endpoint', 'https://env.example.com', '--otlp-forward-protocol', 'http/protobuf', '--otlp-forward-content', 'metadata'); Warn = $false },
+            @{ Name = 'content without an endpoint'; Policy = $false; Trusted = $false
+               Env = @{ BEACON_OTLP_FORWARD_CONTENT = 'metadata' }; Want = @(); Warn = $false },
             @{ Name = 'off'; Policy = $true; Trusted = $true; Env = @{ BEACON_OTLP_FORWARD = '0' }; Want = @('--no-otlp-forward'); Warn = $false },
             # A header written as "Authorization: Bearer <token>" has no =; beacon.exe would refuse it
             # and quote it into the log, so the forward is skipped and the line named by its number.
@@ -696,7 +702,7 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
             }
             Set-Acl -Path $testPolicy -AclObject $acl
             if ($case.Trusted) { $env:BEACON_POLICY_TEST_TRUSTED_SIDS = $currentSid } else { Remove-Item Env:BEACON_POLICY_TEST_TRUSTED_SIDS -ErrorAction SilentlyContinue }
-            foreach ($name in @('BEACON_OTLP_FORWARD', 'BEACON_OTLP_FORWARD_ENDPOINT', 'BEACON_OTLP_FORWARD_HEADERS', 'BEACON_OTLP_FORWARD_HEADERS_FILE')) {
+            foreach ($name in @('BEACON_OTLP_FORWARD', 'BEACON_OTLP_FORWARD_ENDPOINT', 'BEACON_OTLP_FORWARD_CONTENT', 'BEACON_OTLP_FORWARD_HEADERS', 'BEACON_OTLP_FORWARD_HEADERS_FILE')) {
                 [Environment]::SetEnvironmentVariable($name, $case.Env[$name])
             }
 

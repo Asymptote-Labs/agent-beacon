@@ -291,6 +291,7 @@ The [OTLP forward](/guides/kandji-otlp-forward-mdm) sends the Claude Code and Co
 |---|---|
 | `BEACON_OTLP_FORWARD_ENDPOINT` | The backend: `host:port` or a URL for gRPC, the base URL for HTTP. Setting it sets up the forward |
 | `BEACON_OTLP_FORWARD_PROTOCOL` | `grpc` (default) or `http/protobuf` |
+| `BEACON_OTLP_FORWARD_CONTENT` | `full` (default) or `metadata`: what the forward carries; `metadata` leaves out prompt text, model responses, tool arguments, commands, file paths and tool results ([`--otlp-forward-content`](/cli/endpoint-install#otlp-forward-content)) |
 | `BEACON_OTLP_FORWARD_HARNESSES` | Runtimes whose OTLP is forwarded, comma-separated (default `claude,codex`) |
 | `BEACON_OTLP_FORWARD_HEADERS_FILE` | A file of headers sent with every export, one `name=value` per line |
 | `BEACON_OTLP_FORWARD_INSECURE` | accepts `1`, `true`, or `yes`: send without TLS (plaintext gRPC) |

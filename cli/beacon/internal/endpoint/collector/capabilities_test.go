@@ -106,6 +106,9 @@ var capabilitySettings = map[string]map[string]bool{
 	"PrivacyStringLimit": setOf(
 		"processors.beacon_privacy/splunk_hec.string_limit",
 	),
+	"ForwardContent": setOf(
+		"processors.beacon_forward_filter.content",
+	),
 	"OTLPGRPCExporter": setOf(forwardExporterSettings("otlp_grpc")...),
 	"OTLPHTTPExporter": setOf(forwardExporterSettings("otlp_http")...),
 }

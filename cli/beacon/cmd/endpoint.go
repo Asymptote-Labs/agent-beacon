@@ -102,6 +102,7 @@ var endpointOpts struct {
 	otlpForwardInsecure       bool
 	otlpForwardSkipVerify     bool
 	otlpForwardCAFile         string
+	otlpForwardContent        string
 	noOTLPForward             bool
 	vectorConfig              string
 	vectorBin                 string
@@ -886,6 +887,7 @@ func registerOTLPForwardFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&endpointOpts.otlpForwardInsecure, "otlp-forward-insecure", false, "Send the OTLP forward without TLS (gRPC plaintext)")
 	cmd.Flags().BoolVar(&endpointOpts.otlpForwardSkipVerify, "otlp-forward-insecure-skip-verify", false, "Skip TLS certificate verification for the OTLP forward")
 	cmd.Flags().StringVar(&endpointOpts.otlpForwardCAFile, "otlp-forward-ca-file", "", "Optional CA certificate path for OTLP forward TLS verification")
+	cmd.Flags().StringVar(&endpointOpts.otlpForwardContent, "otlp-forward-content", "", "What the OTLP forward carries: full (the default) or metadata, which leaves out prompt and reply text, tool arguments, commands, file paths and tool results; the runtime log is unchanged")
 	cmd.Flags().BoolVar(&endpointOpts.noOTLPForward, "no-otlp-forward", false, "Remove a configured OTLP forward")
 }
 
@@ -905,7 +907,8 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 		(endpointOpts.otlpForwardProtocol == "" || endpointOpts.otlpForwardProtocol == endpointconfig.OTLPForwardProtocolGRPC) &&
 		!endpointOpts.otlpForwardInsecure &&
 		!endpointOpts.otlpForwardSkipVerify &&
-		endpointOpts.otlpForwardCAFile == "" {
+		endpointOpts.otlpForwardCAFile == "" &&
+		endpointOpts.otlpForwardContent == "" {
 		return nil, nil
 	}
 	if strings.TrimSpace(endpointOpts.otlpForwardEndpoint) == "" {
@@ -936,8 +939,13 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 	if err != nil {
 		return nil, err
 	}
+	content, err := endpointconfig.ParseOTLPForwardContent(endpointOpts.otlpForwardContent)
+	if err != nil {
+		return nil, err
+	}
 	return &endpointconfig.OTLPForward{
 		Harnesses:          harnesses,
+		Content:            content,
 		Endpoint:           endpointOpts.otlpForwardEndpoint,
 		Protocol:           endpointOpts.otlpForwardProtocol,
 		Headers:            headers,

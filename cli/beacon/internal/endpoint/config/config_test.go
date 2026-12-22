@@ -359,6 +359,7 @@ func TestValidateDestinationsRejectsBadOTLPForward(t *testing.T) {
 		"http without a URL": {Endpoint: "otel.example:4318", Protocol: OTLPForwardProtocolHTTP},
 		"header name colon":  {Endpoint: "otel.example:4317", Headers: map[string]string{"a:b": "c"}},
 		"header value break": {Endpoint: "otel.example:4317", Headers: map[string]string{"a": "b\r\nx: y"}},
+		"unknown content":    {Endpoint: "otel.example:4317", Content: "redacted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			forward := forward
@@ -366,6 +367,16 @@ func TestValidateDestinationsRejectsBadOTLPForward(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+// A metadata forward takes any runtime: what it redacts does not depend on whose telemetry it is.
+func TestValidateDestinationsAcceptsAMetadataForwardOfAnyRuntime(t *testing.T) {
+	for _, harnesses := range [][]string{nil, DefaultOTLPForwardHarnesses, {"claude_cowork", "codex_desktop"}, {"gemini_cli"}} {
+		forward := OTLPForward{Endpoint: "otel.example:4317", Content: OTLPForwardContentMetadata, Harnesses: harnesses}
+		if err := ValidateDestinations(&Destinations{OTLPForward: &forward}); err != nil {
+			t.Fatalf("harnesses %v: %v", harnesses, err)
+		}
 	}
 }
 

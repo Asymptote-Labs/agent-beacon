@@ -247,7 +247,7 @@ rm -f "$MANAGED.plist"
 # The OTLP forward from managed preferences, as Jamf would push it: the headers come from a file the
 # CLI refuses unless root owns it and no one else can open it, never from the command line.
 run_install
-for flag in --otlp-forward-endpoint --otlp-forward-protocol --otlp-forward-harness --otlp-forward-header \
+for flag in --otlp-forward-endpoint --otlp-forward-protocol --otlp-forward-content --otlp-forward-harness --otlp-forward-header \
   --otlp-forward-headers-file --otlp-forward-insecure --otlp-forward-insecure-skip-verify \
   --otlp-forward-ca-file --no-otlp-forward; do
   has_flag "$flag" && fail "no forward settings passed $flag; the endpoint must keep its forward"
@@ -258,6 +258,7 @@ chmod 600 "$HEADERS"
 cat >"$MANAGED.plist" <<PREFS
 BEACON_OTLP_FORWARD_ENDPOINT=https://otel.example.com
 BEACON_OTLP_FORWARD_PROTOCOL=http/protobuf
+BEACON_OTLP_FORWARD_CONTENT=Metadata
 BEACON_OTLP_FORWARD_HARNESSES=claude,codex
 BEACON_OTLP_FORWARD_HEADERS_FILE=$HEADERS
 BEACON_OTLP_FORWARD_INSECURE_SKIP_VERIFY=YES
@@ -267,6 +268,7 @@ chmod 644 "$MANAGED.plist"
 run_install
 expect --otlp-forward-endpoint https://otel.example.com "managed forward endpoint"
 expect --otlp-forward-protocol http/protobuf "managed forward protocol"
+expect --otlp-forward-content metadata "managed forward content"
 expect --otlp-forward-harness claude,codex "managed forward harnesses"
 expect --otlp-forward-headers-file "$HEADERS" "managed forward headers file"
 expect --otlp-forward-ca-file "/Library/Application Support/Beacon/backend-ca.pem" "managed forward CA file"

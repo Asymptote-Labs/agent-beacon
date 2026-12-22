@@ -521,6 +521,13 @@ type OTLPForward struct {
 	// and Codex (DefaultOTLPForwardHarnesses). Every other source the collector receives, such as
 	// the browser extension's chats, stays local.
 	Harnesses []string `json:"harnesses,omitempty"`
+	// Content is what the forward carries of those runtimes' telemetry: "full" (empty, the
+	// default), everything they export; or "metadata", their logs and spans with every text value
+	// redacted but the names, ids and categories Beacon knows to be labels
+	// (asymptoteobserve.OTLPLabel): no prompt or reply text, tool arguments, commands, file paths,
+	// results or error messages. It changes only what the forward sends, not what the runtimes
+	// export or what Beacon's own pipelines write to the runtime log. Read it through MetadataOnly.
+	Content string `json:"content,omitempty"`
 	// Headers are sent with every export, typically an authorization header the backend issued.
 	// Their values are credentials, so they are kept out of config.json (which ordinary accounts
 	// read to find the system log) and stored in the root-only OTLPForwardSecretsPath; config.json
@@ -534,6 +541,28 @@ type OTLPForward struct {
 	Insecure           bool   `json:"insecure,omitempty"`
 	InsecureSkipVerify bool   `json:"insecure_skip_verify,omitempty"`
 	CAFile             string `json:"ca_file,omitempty"`
+}
+
+// MetadataOnly reports whether the forward leaves content out. Any value but "metadata" reads as
+// the default, full.
+func (f *OTLPForward) MetadataOnly() bool {
+	return f != nil && strings.EqualFold(strings.TrimSpace(f.Content), OTLPForwardContentMetadata)
+}
+
+// OTLPForward content values.
+const (
+	OTLPForwardContentFull     = "full"
+	OTLPForwardContentMetadata = "metadata"
+)
+
+// ParseOTLPForwardContent normalizes an --otlp-forward-content value; empty stays empty, the default.
+func ParseOTLPForwardContent(value string) (string, error) {
+	switch content := strings.ToLower(strings.TrimSpace(value)); content {
+	case "", OTLPForwardContentFull, OTLPForwardContentMetadata:
+		return content, nil
+	default:
+		return "", fmt.Errorf("--otlp-forward-content must be %s or %s, not %q", OTLPForwardContentFull, OTLPForwardContentMetadata, value)
+	}
 }
 
 // DefaultOTLPForwardHarnesses are the runtimes a forward carries when none are named: the two
@@ -924,6 +953,10 @@ func NormalizeDestinations(cfg *Config) {
 		if forward.Enabled && len(forward.Harnesses) == 0 {
 			forward.Harnesses = append([]string(nil), DefaultOTLPForwardHarnesses...)
 		}
+		forward.Content = strings.ToLower(strings.TrimSpace(forward.Content))
+		if forward.Content == OTLPForwardContentFull {
+			forward.Content = ""
+		}
 		if forward.Headers != nil {
 			forward.HeaderNames = forward.HeaderNames[:0:0]
 			for name := range forward.Headers {
@@ -969,6 +1002,9 @@ func ValidateDestinations(destinations *Destinations) error {
 			}
 			if forward.Protocol == OTLPForwardProtocolHTTP && !strings.HasPrefix(forward.Endpoint, "https://") && !strings.HasPrefix(forward.Endpoint, "http://") {
 				return fmt.Errorf("OTLP forward endpoint %q must be an http:// or https:// URL for the %s protocol", forward.Endpoint, OTLPForwardProtocolHTTP)
+			}
+			if _, err := ParseOTLPForwardContent(forward.Content); err != nil {
+				return fmt.Errorf("OTLP forward content: %w", err)
 			}
 			for name, value := range forward.Headers {
 				if strings.TrimSpace(name) == "" || strings.ContainsAny(name, ":\r\n") {

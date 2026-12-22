@@ -227,11 +227,19 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	}
 	exporters := "[" + strings.Join(exporterNames, ", ") + "]"
 	forwardExporter, forwardName := otlpForwardYAML(cfg, caps)
+	if forwardsMetadataOnly(cfg) && !caps.ForwardContent {
+		// A collector that cannot leave content out would forward all of it. No forward is the
+		// only config for it that keeps to what was configured; CheckComponents refuses it at
+		// install and repair, so this is a config rendered for it some other way.
+		forwardExporter, forwardName = "", ""
+	}
 	// The OTLP forward stands in for the export a runtime had to another backend before Beacon's
 	// settings pointed it at this collector. It has pipelines of its own, fed by the same receiver,
 	// that keep Beacon's own pipelines independent of that backend and give it only:
 	//   - the runtimes it is meant to carry (beacon_forward_filter), never the browser extension's
 	//     chats or another runtime's OTLP;
+	//   - with content: metadata, none of their text but known names, ids and categories
+	//     (beacon_forward_filter);
 	//   - Claude Code API body events under the same policy as everywhere else (claude_api_body);
 	//   - secrets redacted, as for the HEC exporters (beacon_privacy).
 	forwardPipelines, forwardFilterYAML := "", ""
@@ -244,6 +252,9 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 			quoted = append(quoted, fmt.Sprintf("%q", name))
 		}
 		forwardFilterYAML = "  " + ForwardFilterProcessor + ":\n    harnesses: [" + strings.Join(quoted, ", ") + "]\n"
+		if cfg.Destinations.OTLPForward.MetadataOnly() {
+			forwardFilterYAML += "    content: " + endpointconfig.OTLPForwardContentMetadata + "\n"
+		}
 		for _, signal := range []string{"logs", "traces", "metrics"} {
 			apiBody := ""
 			if signal == "logs" {

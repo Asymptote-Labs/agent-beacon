@@ -335,6 +335,7 @@ $falconCaFile = Get-BeaconSetting 'BEACON_FALCON_CA_FILE' ''
 $otlpForward = (Get-BeaconSetting 'BEACON_OTLP_FORWARD' '').Trim()
 $otlpForwardEndpoint = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_ENDPOINT' '').Trim()
 $otlpForwardProtocol = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_PROTOCOL' '').Trim()
+$otlpForwardContent = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_CONTENT' '').Trim().ToLowerInvariant()
 $otlpForwardHarnesses = (Get-BeaconSetting 'BEACON_OTLP_FORWARD_HARNESSES' '') -replace '\s', ''
 $otlpForwardHeaders = @(Get-BeaconMultiSetting 'BEACON_OTLP_FORWARD_HEADERS')
 $otlpForwardHeadersFile = Get-BeaconSetting 'BEACON_OTLP_FORWARD_HEADERS_FILE' ''
@@ -505,6 +506,7 @@ if ($otlpForward -in @('0', 'false', 'no')) {
 } elseif (-not [string]::IsNullOrWhiteSpace($otlpForwardEndpoint)) {
     $installArgs += @('--otlp-forward-endpoint', $otlpForwardEndpoint)
     if (-not [string]::IsNullOrWhiteSpace($otlpForwardProtocol)) { $installArgs += @('--otlp-forward-protocol', $otlpForwardProtocol) }
+    if (-not [string]::IsNullOrWhiteSpace($otlpForwardContent)) { $installArgs += @('--otlp-forward-content', $otlpForwardContent) }
     if (-not [string]::IsNullOrWhiteSpace($otlpForwardHarnesses)) { $installArgs += @('--otlp-forward-harness', $otlpForwardHarnesses) }
     foreach ($header in $otlpForwardHeaders) { $installArgs += @('--otlp-forward-header', $header) }
     if (-not [string]::IsNullOrWhiteSpace($otlpForwardHeadersFile)) { $installArgs += @('--otlp-forward-headers-file', $otlpForwardHeadersFile) }
@@ -512,7 +514,7 @@ if ($otlpForward -in @('0', 'false', 'no')) {
     if ($otlpForwardInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--otlp-forward-insecure-skip-verify' }
     if (-not [string]::IsNullOrWhiteSpace($otlpForwardCaFile)) { $installArgs += @('--otlp-forward-ca-file', $otlpForwardCaFile) }
 } elseif ($otlpForwardHeaders.Count -gt 0 -or
-    -not [string]::IsNullOrWhiteSpace("$otlpForwardProtocol$otlpForwardHarnesses$otlpForwardHeadersFile$otlpForwardCaFile") -or
+    -not [string]::IsNullOrWhiteSpace("$otlpForwardProtocol$otlpForwardContent$otlpForwardHarnesses$otlpForwardHeadersFile$otlpForwardCaFile") -or
     $otlpForwardInsecure -in @('1', 'true', 'yes') -or $otlpForwardInsecureSkipVerify -in @('1', 'true', 'yes')) {
     # A partial forward would fail the whole install; keeping the forward the endpoint has does not.
     Write-BeaconPackageLog 'beacon: ignoring the BEACON_OTLP_FORWARD_* settings: BEACON_OTLP_FORWARD_ENDPOINT is not set, so the endpoint keeps the OTLP forward it has'
