@@ -221,6 +221,13 @@ func TestTargetStatusReportsHooksQuotedForBash(t *testing.T) {
 		if got := target.Status(RuntimeOptions{}); got.NeedsReinstall != want {
 			t.Errorf("%s: NeedsReinstall = %t, want %t", command, got.NeedsReinstall, want)
 		}
+		// The same hooks under a name an older version gave the platform.
+		target = checksWindowsShell(Target{Name: "renamed", Status: func(RuntimeOptions) TargetStatus {
+			return TargetStatus{Installed: true, Path: path}
+		}}, "kiro")
+		if got := target.Status(RuntimeOptions{}); got.NeedsReinstall != want {
+			t.Errorf("%s as a legacy platform: NeedsReinstall = %t, want %t", command, got.NeedsReinstall, want)
+		}
 	}
 	for name := range windowsShellRuntimes {
 		if _, ok := LookupTarget(name); !ok {

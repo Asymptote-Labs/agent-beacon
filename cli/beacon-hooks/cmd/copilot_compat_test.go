@@ -494,7 +494,7 @@ func TestCopilotCompatWindowsPowerShellDedup(t *testing.T) {
 		logPath, binPath, _, vscodeUserFile := setupCopilotCompatTest(t)
 		copilotCompatRunsOnWindows = true
 		project := t.TempDir()
-		// User beacon.json uses endpointCommandPrefix (not executable in PowerShell).
+		// User beacon.json was written by an older Beacon, quoted for bash (not executable in PowerShell).
 		writeRawHooks(t, vscodeUserFile, map[string]interface{}{
 			"type":    "command",
 			"command": "'" + binPath + "' --platform vscode --log '" + logPath + "' pre-tool",
@@ -520,29 +520,60 @@ func TestCopilotCompatWindowsPowerShellDedup(t *testing.T) {
 		}
 	})
 
-	t.Run("windows mixed user copilot + project vscode does not suppress working project vscode hook", func(t *testing.T) {
-		logPath, binPath, copilotUserFile, _ := setupCopilotCompatTest(t)
+	t.Run("windows user hooks of one runtime + project hooks of the other record once", func(t *testing.T) {
+		for _, tc := range []struct{ user, project, harness string }{
+			{"copilot", "vscode", "vscode_copilot"},
+			{"vscode", "copilot", "copilot_cli"},
+		} {
+			logPath, binPath, copilotUserFile, vscodeUserFile := setupCopilotCompatTest(t)
+			copilotCompatRunsOnWindows = true
+			project := t.TempDir()
+			projectHooksDir := filepath.Join(project, ".github", "hooks")
+			if err := os.MkdirAll(projectHooksDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			hook := func(platform string) map[string]interface{} {
+				return map[string]interface{}{
+					"type":    "command",
+					"command": "& '" + binPath + "' --platform " + platform + " --log '" + logPath + "' pre-tool; exit $LASTEXITCODE",
+				}
+			}
+			payload := makePreToolPayload(t, "win-mixed-"+tc.user, project)
+			if tc.user == "copilot" {
+				writeRawHooks(t, copilotUserFile, hook("copilot"))
+				writeRawHooks(t, filepath.Join(projectHooksDir, "beacon.json"), hook("vscode"))
+				t.Setenv("VSCODE_PID", "9999")
+				runPreToolWithInput(t, "copilot", payload)
+				runPreToolWithInput(t, "vscode", payload)
+			} else {
+				writeRawHooks(t, vscodeUserFile, hook("vscode"))
+				writeRawHooks(t, filepath.Join(projectHooksDir, "beacon-copilot.json"), hook("copilot"))
+				t.Setenv("COPILOT_CLI", "1")
+				t.Setenv("COPILOT_HOOK_DIR", filepath.Dir(vscodeUserFile))
+				runPreToolWithInput(t, "vscode", payload)
+				t.Setenv("COPILOT_HOOK_DIR", projectHooksDir)
+				runPreToolWithInput(t, "copilot", payload)
+			}
+			if got := readEventHarnesses(t, logPath); len(got) != 1 || got[0] != tc.harness {
+				t.Fatalf("user %s + project %s recorded %v, want one %s", tc.user, tc.project, got, tc.harness)
+			}
+		}
+	})
+
+	t.Run("windows bash-quoted user vscode hook does not hide the copilot hook", func(t *testing.T) {
+		logPath, binPath, copilotUserFile, vscodeUserFile := setupCopilotCompatTest(t)
 		copilotCompatRunsOnWindows = true
-		project := t.TempDir()
+		writeRawHooks(t, vscodeUserFile, map[string]interface{}{
+			"type":    "command",
+			"command": "'" + binPath + "' --platform vscode --log '" + logPath + "' pre-tool",
+		})
 		writeRawHooks(t, copilotUserFile, map[string]interface{}{
 			"type":    "command",
 			"command": "& '" + binPath + "' --platform copilot --log '" + logPath + "' pre-tool",
 		})
-		projectHooksDir := filepath.Join(project, ".github", "hooks")
-		if err := os.MkdirAll(projectHooksDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		writeRawHooks(t, filepath.Join(projectHooksDir, "beacon.json"), map[string]interface{}{
-			"type":    "command",
-			"command": "'" + binPath + "' --platform vscode --log '" + logPath + "' pre-tool",
-		})
-
 		t.Setenv("VSCODE_PID", "9999")
-		payload := makePreToolPayload(t, "win-mixed-vs", project)
-		runPreToolWithInput(t, "vscode", payload)
-
-		got := readEventHarnesses(t, logPath)
-		if len(got) != 1 || got[0] != "vscode_copilot" {
+		runPreToolWithInput(t, "copilot", makePreToolPayload(t, "win-stale-vs", ""))
+		if got := readEventHarnesses(t, logPath); len(got) != 1 || got[0] != "vscode_copilot" {
 			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
 		}
 	})

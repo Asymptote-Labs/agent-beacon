@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
@@ -137,9 +138,11 @@ func hasBashQuotedHook(value any, platform string) bool {
 
 // checksWindowsShell makes a target's status report hooks quotedForBash finds as needing a
 // reinstall, so status names them and the scheduled refresh rewrites them.
-func checksWindowsShell(t Target) Target {
+// legacy are platforms older versions wrote the target's hooks for, besides its name.
+func checksWindowsShell(t Target, legacy ...string) Target {
 	check := func(out TargetStatus) TargetStatus {
-		if out.Installed && quotedForBash(out.Path, t.Name) {
+		stale := func(platform string) bool { return quotedForBash(out.Path, platform) }
+		if out.Installed && (stale(t.Name) || slices.ContainsFunc(legacy, stale)) {
 			out.NeedsReinstall = true
 			out.Message = "Beacon's " + t.Label + " are quoted for a shell this runtime does not use on Windows; rerun beacon endpoint hooks install --harness " + t.Name + " to rewrite them"
 		}

@@ -191,7 +191,7 @@ var targets = []Target{
 	userScopeOnly(target("hermes", "Hermes Agent hooks", hermesRuntime.configPath, InstallHermes, UninstallHermes, HermesHookStatus, func(s HermesStatus) TargetStatus {
 		return found(s.Installed, s.ConfigPath, s.BinaryPath, s.Message)
 	})),
-	checksWindowsShell(target("devin-cli", "Devin CLI hooks", devinRuntime.configPath, InstallDevin, UninstallDevin, DevinHookStatus, devinTargetStatus)),
+	checksWindowsShell(target("devin-cli", "Devin CLI hooks", devinRuntime.configPath, InstallDevin, UninstallDevin, DevinHookStatus, devinTargetStatus), "devin"),
 	checksWindowsShell(target("devin-desktop", "Devin Desktop hooks", devinDesktopRuntime.configPath, InstallDevinDesktop, UninstallDevinDesktop, DevinDesktopHookStatus, devinTargetStatus)),
 	target("antigravity", "Antigravity hooks", antigravityRuntime.configPath, InstallAntigravity, UninstallAntigravity, AntigravityHookStatus, func(s AntigravityStatus) TargetStatus {
 		return TargetStatus{Installed: s.Installed, NeedsReinstall: s.NeedsReinstall, Path: s.ConfigPath, BinaryPath: s.BinaryPath, Message: s.Message}

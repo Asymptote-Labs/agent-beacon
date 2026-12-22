@@ -169,6 +169,20 @@ func TestClaudeStatusLineOnWindows(t *testing.T) {
 	}
 }
 
+// Both shells expand `$` inside double quotes, so such a path keeps the form Git Bash runs.
+func TestClaudeStatusLineOnWindowsKeepsADollarPathLiteral(t *testing.T) {
+	setHooksOnWindows(t, true)
+	path, exe := filepath.Join(t.TempDir(), "settings.json"), `C:\a$b\beacon.exe`
+	if got, want := beaconStatuslineCommand(exe), `'C:\a$b\beacon.exe' statusline`; got != want {
+		t.Fatalf("command = %q, want %q", got, want)
+	}
+	for i, want := range []bool{true, false} {
+		if result, err := InstallClaudeStatusLine(path, exe); err != nil || result.Changed != want {
+			t.Fatalf("install %d = %+v, %v; want changed %t", i, result, err, want)
+		}
+	}
+}
+
 func TestClaudeStatusLineRunsInBothWindowsShells(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("needs Windows' own shells")

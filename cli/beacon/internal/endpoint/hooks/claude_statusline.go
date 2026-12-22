@@ -35,7 +35,7 @@ func InstallClaudeStatusLine(settingsPath, executable string) (StatusLineResult,
 		existing, set := statusLineCommand(raw)
 		if set {
 			switch {
-			case hooksOnWindows && strings.HasPrefix(existing, "'") && isBeaconStatusline(existing, executable):
+			case strings.HasPrefix(existing, "'") && existing != beaconStatuslineCommand(executable) && hooksOnWindows && isBeaconStatusline(existing, executable):
 				// Written by a version that quoted it for bash alone; rewritten below.
 			case isBeaconStatusline(existing, executable):
 				return StatusLineResult{Message: "Claude Code's status bar is already running Beacon. Nothing changed."}, nil
@@ -90,9 +90,10 @@ const statusLinePowerShell = `powershell -NoProfile -Command "& `
 
 // beaconStatuslineCommand is the statusLine command that runs executable. On Windows Claude Code
 // runs it as it runs hooks, through Git Bash or PowerShell, but statusLine has no `shell` field, so
-// a path that needs quoting is run by a PowerShell that either shell can start.
+// a path that needs quoting is run by a PowerShell that either shell can start. Both shells expand `$`
+// and a backtick inside its double quotes, so a path with one keeps the form only Git Bash runs.
 func beaconStatuslineCommand(executable string) string {
-	if !hooksOnWindows {
+	if !hooksOnWindows || strings.ContainsAny(executable, "$`") {
 		return hookCommandQuote(executable) + " statusline"
 	}
 	slashed := strings.ReplaceAll(executable, `\`, "/")
