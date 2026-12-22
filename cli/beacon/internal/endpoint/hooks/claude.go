@@ -25,8 +25,9 @@ type ClaudeOptions struct {
 
 type ClaudeStatus struct {
 	Installed bool `json:"installed"`
-	// NeedsReinstall reports that Beacon's pre-tool hook uses an older matcher. Installed stays
-	// true so repair still rewrites the hook group with the current matcher.
+	// NeedsReinstall reports that Beacon's hooks are not what it writes now: an older pre-tool
+	// matcher, a Windows command PowerShell cannot run, or another binary or config than the
+	// managed drop-in's. Installed stays true so repair still rewrites them.
 	NeedsReinstall bool   `json:"needs_reinstall,omitempty"`
 	BinaryPath     string `json:"binary_path,omitempty"`
 	SettingsPath   string `json:"settings_path,omitempty"`
@@ -88,6 +89,11 @@ func ClaudeHookStatus(opts ClaudeOptions) ClaudeStatus {
 		status.Message = ClaudeOutdatedHooksMessage(opts.Level)
 		return status
 	}
+	if status.Installed && claudeShellNeedsReinstall(status.SettingsPath) {
+		status.NeedsReinstall = true
+		status.Message = "Beacon's Claude Code hooks fail where Claude Code runs hooks through PowerShell (no Git Bash); rerun " + claudeReinstallCommand(opts.Level) + " to rewrite them"
+		return status
+	}
 	if status.Installed && (opts.Level == "" || opts.Level == LevelUser) {
 		logPath := opts.LogPath
 		if logPath == "" {
@@ -104,11 +110,15 @@ func ClaudeHookStatus(opts ClaudeOptions) ClaudeStatus {
 // ClaudeOutdatedHooksMessage explains an installed Beacon pre-tool hook whose matcher is older
 // than the one Beacon currently writes and names the command that rewrites it at level.
 func ClaudeOutdatedHooksMessage(level Level) string {
+	return "Beacon's Claude Code pre-tool hook uses an older matcher; rerun " + claudeReinstallCommand(level) + " to rewrite it"
+}
+
+func claudeReinstallCommand(level Level) string {
 	command := "beacon endpoint hooks install --harness claude"
 	if level == LevelProject {
 		command += " --level project"
 	}
-	return "Beacon's Claude Code pre-tool hook uses an older matcher; rerun " + command + " to rewrite it"
+	return command
 }
 
 func claudePreToolMatcherNeedsReinstall(path string) bool {
@@ -146,7 +156,7 @@ var (
 	// claudeExtraHookGroups returns further hook groups to install for Claude Code, keyed by
 	// event, given the command prefix Beacon's own hooks use. Their commands carry that prefix,
 	// so repair, status and uninstall treat them as Beacon's hooks: a reinstall replaces them and
-	// an uninstall removes them.
+	// an uninstall removes them. On Windows they are completed like Beacon's own (claudeHookShell).
 	claudeExtraHookGroups func(prefix string) map[string][]settingsHookGroup
 
 	// claudeSettingsChanged runs after Beacon has written its hooks into a Claude Code settings
@@ -157,7 +167,7 @@ var (
 )
 
 func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
-	groups := claudeHookGroups(endpointCommandPrefix("claude", binaryPath, logPath, configPath))
+	groups := claudeHookGroups(claudeHookShellFor(binaryPath, logPath, configPath))
 	if err := installSettingsEndpointHookGroups(path, "claude", groups); err != nil {
 		return err
 	}
@@ -167,10 +177,10 @@ func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
 	return nil
 }
 
-// claudeHookGroups are Beacon's Claude Code hooks, by event, for hooks whose command starts with
-// prefix: what a person's settings file gets, and what Claude Code's managed settings get
+// claudeHookGroups are Beacon's Claude Code hooks, by event, with commands written for shell: what a person's settings file gets, and what Claude Code's managed settings get
 // (ClaudeManagedHooks).
-func claudeHookGroups(prefix string) map[string][]settingsHookGroup {
+func claudeHookGroups(shell claudeHookShell) map[string][]settingsHookGroup {
+	prefix := shell.prefix
 	endpointHooks := map[string]settingsHookGroup{
 		"SessionStart":       {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " session-start"}}},
 		"UserPromptSubmit":   {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " prompt-submit", Timeout: 30}}},
@@ -192,6 +202,7 @@ func claudeHookGroups(prefix string) map[string][]settingsHookGroup {
 			groups[event] = append(groups[event], extra...)
 		}
 	}
+	shell.finish(groups)
 	return groups
 }
 

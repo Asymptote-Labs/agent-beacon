@@ -6,12 +6,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
 // The extension points are nil in this build, and with them nil the settings Beacon writes must
 // not change by a byte. The golden file was captured from the installer before they existed.
 func TestInstallClaudeSettingsUnchangedWithoutExtensions(t *testing.T) {
 	withoutHookExtensions(t)
+	setClaudeHooksOnWindows(t, false) // the golden file holds the POSIX commands
 	path := filepath.Join(t.TempDir(), "settings.json")
 	existing := `{"env":{"EXISTING":"1"},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo keep"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"http","url":"https://guard.example/check","headers":{"X":"1"}}]}]}}`
 	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
@@ -72,7 +75,7 @@ func TestClaudeExtraHookGroupsFollowBeaconHooks(t *testing.T) {
 	if len(pre) != 3 {
 		t.Fatalf("PreToolUse groups = %d, want the user's, Beacon's and the extra one: %+v", len(pre), pre)
 	}
-	if pre[0].Hooks[0].Command != "echo keep" || !strings.HasSuffix(pre[1].Hooks[0].Command, " pre-tool") || pre[2].Matcher != "mcp__.*" || !strings.HasSuffix(pre[2].Hooks[0].Command, " extra-tool") {
+	if pre[0].Hooks[0].Command != "echo keep" || !hookcmd.Runs(pre[1].Hooks[0].Command, "claude", "pre-tool") || pre[2].Matcher != "mcp__.*" || !hookcmd.Runs(pre[2].Hooks[0].Command, "claude", "extra-tool") {
 		t.Fatalf("PreToolUse groups out of order: %+v", pre)
 	}
 	expansion := settings.hooks["UserPromptExpansion"]

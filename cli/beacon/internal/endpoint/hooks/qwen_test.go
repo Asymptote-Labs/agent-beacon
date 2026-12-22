@@ -263,9 +263,10 @@ func TestQwenHooksDeclareTheShellTheirQuotingRequires(t *testing.T) {
 }
 
 // Declaring a shell must not leak into the runtimes that share this settings writer and do not
-// expose the field. Claude Code has no `shell` key in its hook schema, and emitting one there
-// would put an unrecognized field into a file Beacon does not own.
-func TestOnlyQwenDeclaresAHookShell(t *testing.T) {
+// need the field. Claude Code's hooks name a shell only on Windows, and only when the command runs
+// in no other (TestClaudeWindowsHookCommands).
+func TestPOSIXClaudeHooksDeclareNoShell(t *testing.T) {
+	setClaudeHooksOnWindows(t, false)
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := installClaudeSettings(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
 		t.Fatalf("installClaudeSettings returned error: %v", err)

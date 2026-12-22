@@ -261,9 +261,11 @@ func hasPlatform(fields []string, platform string) bool {
 //
 // A command that starts with PowerShell's call operator `&` (Cortex Code on Windows) is read with
 // PowerShell's rules where they differ. Inside single quotes two quotes in a row are one literal
-// quote, which is how powershellQuote writes a path such as C:\Users\o'brien. An unquoted `;` ends
-// the command, so the `; exit $LASTEXITCODE` that passes the hook's exit code on is not taken for
-// its arguments.
+// quote, which is how powershellQuote writes a path such as C:\Users\o'brien.
+//
+// An unquoted `;` ends the command in either shell, so the `; exit $LASTEXITCODE` that passes the
+// hook's exit code on (Cortex Code, and Claude Code on Windows, whose command has no `&` when it is
+// written for both shells) is not taken for its arguments.
 func Fields(command string) []string {
 	var (
 		fields  []string
@@ -286,7 +288,7 @@ func Fields(command string) []string {
 		case powershell && quote == '\'' && r == '\'' && i+1 < len(runes) && runes[i+1] == '\'':
 			current.WriteRune('\'')
 			i++
-		case powershell && quote == 0 && r == ';':
+		case quote == 0 && r == ';':
 			flush()
 			return fields
 		case quote != 0:

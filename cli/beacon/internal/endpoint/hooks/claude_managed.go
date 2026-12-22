@@ -76,7 +76,7 @@ func ClaudeManagedHooks(logPath string) (json.RawMessage, error) {
 	if logPath == "" {
 		logPath = defaultLogPath(false)
 	}
-	return json.Marshal(claudeHookGroups(endpointCommandPrefix("claude", binaryPath, logPath, endpointconfig.ConfigPath(false))))
+	return json.Marshal(claudeHookGroups(claudeHookShellFor(binaryPath, logPath, endpointconfig.ConfigPath(false))))
 }
 
 // WriteManagedHookBinary installs the root-owned hooks binary that managed hooks run, readable and
@@ -133,7 +133,8 @@ func activeClaudeManagedDropIn(logPath string) (binaryPath, configPath string, o
 			if cfg == "" {
 				cfg = endpointconfig.ConfigPath(false)
 			}
-			return program, cfg, true
+			// On Windows the command may name the program with forward slashes.
+			return filepath.FromSlash(program), cfg, true
 		}
 	}
 	return "", "", false

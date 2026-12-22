@@ -37,7 +37,7 @@ func TestWriteManagedHookBinaryInstallsWhatTheHooksRun(t *testing.T) {
 	if err := json.Unmarshal(managed, &got); err != nil {
 		t.Fatal(err)
 	}
-	if want := endpointCommandPrefix("claude", binaryPath, endpointconfig.SystemLogPath(), endpointconfig.ConfigPath(false)) + " session-start"; got["SessionStart"][0].Hooks[0].Command != want {
+	if want := claudeHookGroups(claudeHookShellFor(binaryPath, endpointconfig.SystemLogPath(), endpointconfig.ConfigPath(false)))["SessionStart"][0].Hooks[0].Command; got["SessionStart"][0].Hooks[0].Command != want {
 		t.Fatalf("SessionStart = %q, want %q", got["SessionStart"][0].Hooks[0].Command, want)
 	}
 }

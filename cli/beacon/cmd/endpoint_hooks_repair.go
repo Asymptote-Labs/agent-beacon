@@ -197,7 +197,7 @@ func profileEnvironment(homeDir string) [][2]string {
 	}
 	return [][2]string{
 		// HOME is still set: it is what Git and other POSIX-shaped tools on Windows read, and the
-		// hook commands Beacon writes are executed by Git Bash there.
+		// hook commands Beacon writes are executed by Git Bash there when it is installed.
 		{"HOME", homeDir},
 		{"USERPROFILE", homeDir},
 		{"APPDATA", filepath.Join(homeDir, "AppData", "Roaming")},
