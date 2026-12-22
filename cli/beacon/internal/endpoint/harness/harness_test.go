@@ -116,6 +116,19 @@ func TestMergeCodexOTELKeepsCommentedTablesAfterTheBlock(t *testing.T) {
 	}
 }
 
+func TestMergeCodexOTELKeepsCommentsAfterTheBlock(t *testing.T) {
+	first := mergeCodexOTEL("model = \"gpt-5\"\n", "http://127.0.0.1:4317")
+	mine := "# my server, token rotates monthly\n[mcp_servers.x]\ncommand = \"npx\"\n"
+	got := mergeCodexOTEL(first+"\n"+mine, "http://127.0.0.1:4318")
+	parseCodexConfig(t, got)
+	if !strings.Contains(got, mine) {
+		t.Fatalf("the comment above the next table was dropped:\n%s", got)
+	}
+	if again := mergeCodexOTEL(got, "http://127.0.0.1:4318"); again != got {
+		t.Fatalf("a repeat install changed the file:\n%s\nwant\n%s", again, got)
+	}
+}
+
 func TestConfigureClaudeWritesTheChosenMetricsTemporality(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)

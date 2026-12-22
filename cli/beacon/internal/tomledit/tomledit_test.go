@@ -70,3 +70,33 @@ func TestRemoveTableKeepsCRLFAndTrimsTrailingBlock(t *testing.T) {
 		t.Fatal("[otelx] removed as [otel]")
 	}
 }
+
+// Beacon appends its table, so what the person adds later follows it. The comments above their next
+// table, or at the end of the file, sit inside the lines the block runs over, but are not Beacon's.
+func TestRemoveTableKeepsCommentsAfterTheBlock(t *testing.T) {
+	for name, tc := range map[string]struct{ doc, want string }{
+		"above the next table": {
+			doc:  "a = 1\n\n[otel]\nenvironment = \"dev\"\n\n# my CI profile\n# keep in sync\n[profiles.ci]\nmodel = \"o3\"\n",
+			want: "a = 1\n\n# my CI profile\n# keep in sync\n[profiles.ci]\nmodel = \"o3\"\n",
+		},
+		"above the next table with blank lines": {
+			doc:  "[otel]\nenvironment = \"dev\"\n\n# notes\n\n# my CI profile\n\n[profiles.ci]\n",
+			want: "# notes\n\n# my CI profile\n\n[profiles.ci]\n",
+		},
+		"at the end of the document": {
+			doc:  "a = 1\r\n\r\n[otel]\r\nenvironment = \"dev\"\r\n\r\n# [profiles.ci]\r\n# model = \"o3\"\r\n",
+			want: "a = 1\r\n\r\n# [profiles.ci]\r\n# model = \"o3\"\r\n",
+		},
+		"after the last subtable": {
+			doc:  "[otel]\n# inside\nenvironment = \"dev\"\n\n# exporter\n[otel.exporter]\nendpoint = \"x\"\n\n# mine\n[b]\n",
+			want: "# mine\n[b]\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, found := RemoveTable(tc.doc, "otel")
+			if !found || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, found, tc.want)
+			}
+		})
+	}
+}
