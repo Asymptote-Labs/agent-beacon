@@ -93,12 +93,18 @@ func hookFileWritesTo(path string, size int64, logPath string) bool {
 // textNamesLog reports whether text has a --log flag whose value is logPath: the flag, then only
 // quotes, spaces, commas or a colon (how a shell word, an argv array and a JSON string separate
 // them), then the path, ending at a quote, a space, a comma, a bracket or the end. The path is
-// matched as written and as a JSON string escapes it.
+// matched as written, as a JSON string escapes it, and with a Windows path's forward slashes
+// (anyWindowsHookShell).
 func textNamesLog(text, logPath string) bool {
 	spellings := []string{logPath}
 	if encoded, err := json.Marshal(logPath); err == nil {
 		if escaped := string(encoded[1 : len(encoded)-1]); escaped != logPath {
 			spellings = append(spellings, escaped)
+		}
+	}
+	if hooksOnWindows {
+		if slashed := strings.ReplaceAll(logPath, `\`, "/"); slashed != logPath {
+			spellings = append(spellings, slashed)
 		}
 	}
 	const flag = "--log"

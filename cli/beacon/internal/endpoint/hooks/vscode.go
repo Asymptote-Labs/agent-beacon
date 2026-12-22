@@ -117,26 +117,30 @@ func installVSCodeHooks(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	prefix := endpointCommandPrefix("vscode", binaryPath, logPath, configPath)
+	// VS Code runs hook commands through PowerShell on Windows.
+	shell := powershellHookShell("vscode", binaryPath, logPath, configPath)
 	endpointHooks := map[string]vscodeHookRef{
-		"SessionStart":     {Type: "command", Command: prefix + " session-start"},
-		"UserPromptSubmit": {Type: "command", Command: prefix + " prompt-submit", Timeout: 30},
-		"PreToolUse":       {Type: "command", Command: prefix + " pre-tool"},
-		"PostToolUse":      {Type: "command", Command: prefix + " post-tool"},
-		"SubagentStart":    {Type: "command", Command: prefix + " subagent-start"},
-		"SubagentStop":     {Type: "command", Command: prefix + " subagent-stop"},
-		"Stop":             {Type: "command", Command: prefix + " stop", Timeout: 45},
+		"SessionStart":     {Type: "command", Command: shell.prefix + " session-start"},
+		"UserPromptSubmit": {Type: "command", Command: shell.prefix + " prompt-submit", Timeout: 30},
+		"PreToolUse":       {Type: "command", Command: shell.prefix + " pre-tool"},
+		"PostToolUse":      {Type: "command", Command: shell.prefix + " post-tool"},
+		"SubagentStart":    {Type: "command", Command: shell.prefix + " subagent-start"},
+		"SubagentStop":     {Type: "command", Command: shell.prefix + " subagent-stop"},
+		"Stop":             {Type: "command", Command: shell.prefix + " stop", Timeout: 45},
 	}
 	entries := make(map[string][]vscodeHookRef, len(endpointHooks))
 	for eventName, ref := range endpointHooks {
 		entries[eventName] = []vscodeHookRef{ref}
 	}
 	if vscodeExtraHooks != nil {
-		for eventName, refs := range vscodeExtraHooks(prefix) {
+		for eventName, refs := range vscodeExtraHooks(shell.prefix) {
 			entries[eventName] = append(entries[eventName], refs...)
 		}
 	}
 	for eventName, refs := range entries {
+		for i := range refs {
+			refs[i].Command += shell.suffix
+		}
 		existing := hooksFile.Hooks[eventName]
 		merged := mergeVSCodeEndpointHooks(existing, refs)
 		if len(merged) == 0 {

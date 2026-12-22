@@ -12,6 +12,7 @@ import (
 )
 
 func TestInstallFactorySettingsPreservesNonBeaconHooks(t *testing.T) {
+	setHooksOnWindows(t, false) // checks the POSIX commands
 	path := filepath.Join(t.TempDir(), "settings.json")
 	existing := `{"enabledPlugins":{"core@factory-plugins":true},"logoAnimation":"off","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo keep"}]}]}}`
 	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
@@ -195,6 +196,7 @@ func jsonFragment(t *testing.T, value string) string {
 }
 
 func TestInstallFactoryUsesSystemConfigForSystemLog(t *testing.T) {
+	setHooksOnWindows(t, false) // checks the POSIX commands
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 

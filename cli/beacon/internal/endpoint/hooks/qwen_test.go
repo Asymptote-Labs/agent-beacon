@@ -102,6 +102,7 @@ func TestQwenTimeoutsAreMillisecondsNotSeconds(t *testing.T) {
 // matcher Qwen recognizes as "all tools" -- `""` or `"*"`; anything else is a regex that would
 // silently filter events out.
 func TestInstallQwenRegistersEveryCollectedEvent(t *testing.T) {
+	setHooksOnWindows(t, false) // checks the POSIX commands
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := installQwenSettings(path, "/tmp/beacon hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
 		t.Fatalf("installQwenSettings returned error: %v", err)
@@ -224,17 +225,11 @@ func readFileString(t *testing.T, path string) string {
 
 // The second way this installer can look correct and collect nothing.
 //
-// Beacon builds its hook command with hookCommandQuote, which single-quotes every path on every
-// platform. That is POSIX quoting: literal in bash, and *not* valid in cmd.exe, where the quotes
-// are ordinary characters and the command never resolves to an executable. Qwen picks the shell it
-// runs a command hook with, and a Node-hosted runtime left to the Windows default lands on cmd.exe
-// -- so without this field every hook on a Windows host fails to start while `endpoint hooks
-// install` still prints success and the settings file still reads correctly.
-//
-// Same silent-failure shape as a seconds-valued timeout, and it gets the same tripwire. `bash` is
-// the only one of Qwen's two documented values that can parse what Beacon writes; `powershell`
-// would treat a quoted string in command position as an expression.
+// Qwen runs a hook with the shell its entry names, so the name has to match the quoting. This is
+// the POSIX pair; TestWindowsHookCommands holds the PowerShell one Windows gets.
 func TestQwenHooksDeclareTheShellTheirQuotingRequires(t *testing.T) {
+	setHooksOnWindows(t, false)
+	const wantShell = "bash"
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := installQwenSettings(path, `C:\Program Files\Beacon\beacon-hooks.exe`, "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
 		t.Fatalf("installQwenSettings returned error: %v", err)
@@ -247,15 +242,15 @@ func TestQwenHooksDeclareTheShellTheirQuotingRequires(t *testing.T) {
 	for event, groups := range hooks {
 		for _, group := range groups {
 			for _, hook := range group.Hooks {
-				if hook.Shell != qwenHookShell {
+				if hook.Shell != wantShell {
 					t.Errorf("%s shell = %q, want %q; Beacon's command is POSIX-quoted and will not "+
-						"run under the Windows default shell", event, hook.Shell, qwenHookShell)
+						"run under the Windows default shell", event, hook.Shell, wantShell)
 				}
 				// The pairing this test is really about: the declared shell has to match the
 				// quoting actually emitted. If hookCommandQuote ever stops single-quoting, this
 				// declaration becomes a lie rather than a fix.
 				if !strings.Contains(hook.Command, `'C:\Program Files\Beacon\beacon-hooks.exe'`) {
-					t.Errorf("%s command = %q, want the binary single-quoted for %s", event, hook.Command, qwenHookShell)
+					t.Errorf("%s command = %q, want the binary single-quoted for %s", event, hook.Command, wantShell)
 				}
 			}
 		}
@@ -266,7 +261,7 @@ func TestQwenHooksDeclareTheShellTheirQuotingRequires(t *testing.T) {
 // need the field. Claude Code's hooks name a shell only on Windows, and only when the command runs
 // in no other (TestClaudeWindowsHookCommands).
 func TestPOSIXClaudeHooksDeclareNoShell(t *testing.T) {
-	setClaudeHooksOnWindows(t, false)
+	setHooksOnWindows(t, false)
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := installClaudeSettings(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
 		t.Fatalf("installClaudeSettings returned error: %v", err)

@@ -220,7 +220,7 @@ func installKiroHooks(path, binaryPath, logPath, configPath string) error {
 	if err := kiroHookFileIsBeacons(path); err != nil {
 		return err
 	}
-	prefix := endpointCommandPrefix("kiro", binaryPath, logPath, configPath)
+	prefix := cmdExeCommandPrefix("kiro", binaryPath, logPath, configPath)
 	file := kiroHooksFile{Version: kiroSchemaVersion}
 	for _, event := range kiroEvents {
 		file.Hooks = append(file.Hooks, kiroHookSpec{

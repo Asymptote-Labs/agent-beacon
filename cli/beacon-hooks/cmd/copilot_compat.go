@@ -125,14 +125,15 @@ func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]in
 		}
 		// declaredPlatform == "copilot": suppress a project-level beacon-copilot.json run when
 		// user-level beacon.json is provably loaded in Copilot CLI's user hooks directory (and
-		// relabelled to copilot_cli) while user-level beacon-copilot.json is absent. Skip on
-		// Windows because hooks/vscode.go writes POSIX single-quoted commands that PowerShell does
-		// not execute, so user beacon.json cannot be assumed to record the event.
-		if !copilotCompatRunsOnWindows && !userCopilotRuns && userCopilotPath != "" {
+		// relabelled to copilot_cli) while user-level beacon-copilot.json is absent.
+		// Copilot CLI refuses a hook that names no shell, which is how hooks/vscode.go writes them, so
+		// only an entry that names one counts: older releases that ran the others record twice, which
+		// beats losing the event on newer ones.
+		if !userCopilotRuns && userCopilotPath != "" {
 			if hookDir := strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")); hookDir != "" &&
 				filepath.Clean(hookDir) != filepath.Clean(filepath.Dir(userCopilotPath)) {
 				userVSCodeSibling := filepath.Join(filepath.Dir(userCopilotPath), "beacon.json")
-				if copilotHooksFileRunsHook(userVSCodeSibling, event, command, "vscode") {
+				if copilotHooksFileHasHook(userVSCodeSibling, event, command, "vscode", true) {
 					return true
 				}
 			}
@@ -167,9 +168,8 @@ func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]in
 	}
 	// declaredPlatform == "vscode": suppress a project-level beacon.json run when user-level
 	// beacon-copilot.json is provably loaded by VS Code (and relabelled to vscode_copilot via
-	// runsUnderVSCodeHook) while user-level beacon.json is absent. Skip on Windows because the
-	// two installers target different Windows shells.
-	return !copilotCompatRunsOnWindows && runsUnderVSCodeHook() && !userVSCodeRuns && userCopilotRuns
+	// runsUnderVSCodeHook) while user-level beacon.json is absent.
+	return runsUnderVSCodeHook() && !userVSCodeRuns && userCopilotRuns
 }
 
 // copilotInputWorkspaceDirs returns the deduplicated exact workspace/cwd directories explicitly
@@ -217,8 +217,15 @@ func copilotHookEventFor(command string, input map[string]interface{}) string {
 
 // copilotHooksFileRunsHook reports whether a flat Copilot/VS Code hooks file
 // (`{"hooks": {"Event": [{"type": "command", "command": "..."}]}}`) has an entry for platform
-// running command under event, started by this very binary.
+// running command under event, started by this very binary. On Windows an entry an older Beacon
+// quoted for bash does not count: PowerShell cannot run it, so it must not hide the copy that records.
 func copilotHooksFileRunsHook(path, event, command, platform string) bool {
+	return copilotHooksFileHasHook(path, event, command, platform, false)
+}
+
+// copilotHooksFileHasHook is copilotHooksFileRunsHook, counting with namesShell only entries that
+// carry the field for this platform's shell (`powershell` on Windows, `bash` elsewhere).
+func copilotHooksFileHasHook(path, event, command, platform string, namesShell bool) bool {
 	if path == "" || event == "" || command == "" {
 		return false
 	}
@@ -242,7 +249,17 @@ func copilotHooksFileRunsHook(path, event, command, platform string) bool {
 		if matcher := strings.TrimSpace(ref.Matcher); matcher != "" && matcher != "*" {
 			continue
 		}
+		shellCommand := ref.Bash
+		if copilotCompatRunsOnWindows {
+			shellCommand = ref.PowerShell
+		}
+		if namesShell && strings.TrimSpace(shellCommand) == "" {
+			continue
+		}
 		cmdText := copilotHookEntryCommand(platform, ref.Command, ref.Bash, ref.PowerShell, ref.Windows)
+		if copilotCompatRunsOnWindows && strings.HasPrefix(cmdText, "'") {
+			continue
+		}
 		if !entryRunsThisBinary(cmdText) {
 			continue
 		}

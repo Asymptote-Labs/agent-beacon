@@ -195,7 +195,7 @@ func installOpenHandsHooks(path, binaryPath, logPath, configPath string) error {
 	if err != nil {
 		return err
 	}
-	prefix := endpointCommandPrefix("openhands", binaryPath, logPath, configPath)
+	prefix := cmdExeCommandPrefix("openhands", binaryPath, logPath, configPath)
 	for _, event := range openHandsEvents {
 		key := file.keyForEvent(event)
 		ref, err := json.Marshal(openHandsHookRef{

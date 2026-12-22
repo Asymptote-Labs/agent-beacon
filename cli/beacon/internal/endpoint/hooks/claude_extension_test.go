@@ -14,7 +14,7 @@ import (
 // not change by a byte. The golden file was captured from the installer before they existed.
 func TestInstallClaudeSettingsUnchangedWithoutExtensions(t *testing.T) {
 	withoutHookExtensions(t)
-	setClaudeHooksOnWindows(t, false) // the golden file holds the POSIX commands
+	setHooksOnWindows(t, false) // the golden file holds the POSIX commands
 	path := filepath.Join(t.TempDir(), "settings.json")
 	existing := `{"env":{"EXISTING":"1"},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo keep"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"http","url":"https://guard.example/check","headers":{"X":"1"}}]}]}}`
 	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {

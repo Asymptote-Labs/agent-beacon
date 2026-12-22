@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -39,8 +40,39 @@ type devinHookGroup = settingsHookGroup
 type devinHookRef = settingsHookRef
 
 type windsurfHookRef struct {
-	Command    string `json:"command"`
+	Command string `json:"command"`
+	// PowerShell is the command Devin Desktop runs on Windows in place of Command.
+	PowerShell string `json:"powershell,omitempty"`
 	ShowOutput *bool  `json:"show_output,omitempty"`
+
+	raw json.RawMessage
+}
+
+// windsurfHookRefFields is windsurfHookRef without its JSON methods.
+type windsurfHookRefFields windsurfHookRef
+
+func (hook *windsurfHookRef) UnmarshalJSON(data []byte) error {
+	var fields windsurfHookRefFields
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*hook = windsurfHookRef(fields)
+	hook.raw = bytes.Clone(data)
+	return nil
+}
+
+// MarshalJSON writes an entry read from disk with the keys Beacon does not model
+// (working_directory and others) still in it.
+func (hook windsurfHookRef) MarshalJSON() ([]byte, error) {
+	current := windsurfHookRefFields(hook)
+	if hook.raw == nil {
+		return json.Marshal(current)
+	}
+	var original windsurfHookRefFields
+	if err := json.Unmarshal(hook.raw, &original); err != nil {
+		return nil, err
+	}
+	return preserveUnmodelledJSON(hook.raw, original, current)
 }
 
 type windsurfHooksFile struct {
@@ -146,16 +178,25 @@ func installDevinDesktopHooks(path, binaryPath, logPath, configPath string) erro
 	if err != nil {
 		return err
 	}
-	prefix := endpointCommandPrefix("devin-desktop", binaryPath, logPath, configPath)
-	hideOutput := false
+	shell := anyWindowsHookShell("devin-desktop", binaryPath, logPath, configPath)
+	entry := func(subcommand string) windsurfHookRef {
+		hideOutput := false
+		hook := windsurfHookRef{Command: shell.command(subcommand), ShowOutput: &hideOutput}
+		if shell.shell == "powershell" {
+			// The entry has no `shell` field but a command of its own for PowerShell.
+			hook.PowerShell = hook.Command
+			hook.Command = endpointCommandPrefix("devin-desktop", binaryPath, logPath, configPath) + " " + subcommand
+		}
+		return hook
+	}
 	endpointHooks := map[string]windsurfHookRef{
-		"pre_user_prompt":   {Command: prefix + " prompt-submit", ShowOutput: &hideOutput},
-		"post_write_code":   {Command: prefix + " post-tool", ShowOutput: &hideOutput},
-		"post_run_command":  {Command: prefix + " post-tool", ShowOutput: &hideOutput},
-		"post_mcp_tool_use": {Command: prefix + " post-tool", ShowOutput: &hideOutput},
-		"post_read_code":    {Command: prefix + " post-tool", ShowOutput: &hideOutput},
+		"pre_user_prompt":   entry("prompt-submit"),
+		"post_write_code":   entry("post-tool"),
+		"post_run_command":  entry("post-tool"),
+		"post_mcp_tool_use": entry("post-tool"),
+		"post_read_code":    entry("post-tool"),
 		// The only Cascade hook that carries the agent's reply.
-		"post_cascade_response": {Command: prefix + " cascade-response", ShowOutput: &hideOutput},
+		"post_cascade_response": entry("cascade-response"),
 	}
 	for eventName, hook := range endpointHooks {
 		config.hooks[eventName] = mergeWindsurfEndpointHook(config.hooks[eventName], hook, "devin-desktop")
@@ -176,21 +217,22 @@ func installDevinHooksForPlatform(path, binaryPath, logPath, configPath, platfor
 	if err != nil {
 		return err
 	}
-	prefix := endpointCommandPrefix(platform, binaryPath, logPath, configPath)
+	shell := anyWindowsHookShell(platform, binaryPath, logPath, configPath)
 	// One matcher-less group per event in hookcmd.DevinEvents, so every tool is selected. The hooks
 	// binary reads the same map to tell when Beacon's Claude Code hook, which Devin also runs, is a
 	// second recording of an event these hooks record.
 	timeouts := map[string]float64{"prompt-submit": 30, "stop": 45}
 	groupsByEvent := make(map[string][]devinHookGroup, len(hookcmd.DevinEvents))
 	for subcommand, eventName := range hookcmd.DevinEvents {
-		group := devinHookGroup{Hooks: []devinHookRef{{Type: "command", Command: prefix + " " + subcommand, Timeout: timeouts[subcommand]}}}
+		group := devinHookGroup{Hooks: []devinHookRef{{Type: "command", Command: shell.prefix + " " + subcommand, Timeout: timeouts[subcommand]}}}
 		groupsByEvent[eventName] = append(groupsByEvent[eventName], group)
 	}
 	if platform == "devin-cli" && devinExtraHookGroups != nil {
-		for eventName, extra := range devinExtraHookGroups(prefix) {
+		for eventName, extra := range devinExtraHookGroups(shell.prefix) {
 			groupsByEvent[eventName] = append(groupsByEvent[eventName], extra...)
 		}
 	}
+	shell.finish(groupsByEvent)
 	removeDevinEndpointHooksFromLoaded(&config, replacePlatforms...)
 	for eventName, groups := range groupsByEvent {
 		if len(groups) == 0 {

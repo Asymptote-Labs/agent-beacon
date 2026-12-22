@@ -170,6 +170,7 @@ func TestCodexHooksGolden(t *testing.T) {
 // Devin reads. The golden files were captured before the installer moved onto the settings hook
 // types (#1369), and hold that move to writing the same bytes.
 func TestDevinHooksGolden(t *testing.T) {
+	setHooksOnWindows(t, false) // checks the POSIX commands
 	withoutHookExtensions(t)
 	for _, file := range []struct{ name, existing, golden string }{
 		{name: "config.json", existing: `{"theme": "dark"}`, golden: "devin_config_golden.json"},
