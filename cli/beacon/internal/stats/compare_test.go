@@ -146,6 +146,26 @@ func TestCompareTestsPassedAfterLastEdit(t *testing.T) {
 	}
 }
 
+func TestCompareTestOutputRedirectIsNotAnEdit(t *testing.T) {
+	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
+	repo := t.TempDir()
+	exit0 := 0
+	write := fixtureEvent("2026-12-01T01:00:00Z", "s", "claude_code", "", "file.modified", "file", nil, nil)
+	write.Session.WorkingDirectory = repo
+	write.File = &schema.FileInfo{Path: filepath.Join(repo, "main.go"), Operation: "modify"}
+	test := fixtureEvent("2026-12-01T01:01:00Z", "s", "claude_code", "", "command.executed", "command", nil, nil)
+	test.Session.WorkingDirectory = repo
+	test.Command = &schema.CommandInfo{Command: "go test ./... > test.log", ExitCode: &exit0}
+
+	report := Compare([]schema.Event{write, test}, CompareOptions{Repository: repo, Period: period})
+	if len(report.Harnesses) != 1 {
+		t.Fatalf("harnesses = %#v", report.Harnesses)
+	}
+	if row := report.Harnesses[0]; row.TestsPassedAfterLastEditRate == nil || *row.TestsPassedAfterLastEditRate != 1 || row.TestsSamples != 1 {
+		t.Fatalf("test output redirect counted as an edit = %#v", row)
+	}
+}
+
 func TestCompareSessionIdentityIncludesHarness(t *testing.T) {
 	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
 	events := []schema.Event{

@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -330,7 +331,8 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 }
 
 // sessionTestVerdict judges a session as beacon git verify judges a commit, with every repository
-// file the session wrote standing in for the commit's changed files.
+// file the session wrote standing in for the commit's changed files. A test command's own output
+// redirection is left out: a commit would not contain the log of its test run.
 func sessionTestVerdict(repo gitlink.Repo, events []schema.Event, custom []string) gitlink.SessionVerification {
 	sessionCWD := ""
 	for _, event := range events {
@@ -345,7 +347,17 @@ func sessionTestVerdict(repo gitlink.Repo, events []schema.Event, custom []strin
 		if event.Session != nil && event.Session.WorkingDirectory != "" {
 			cwd = event.Session.WorkingDirectory
 		}
+		line := ""
+		if event.Command != nil && event.Command.Command != "" {
+			line = event.Command.Command
+		} else if event.Tool != nil {
+			line = event.Tool.Command
+		}
+		output := gitlink.TestOutputPaths(line, custom)
 		for _, path := range gitlink.WrittenPaths(event) {
+			if slices.Contains(output, path) {
+				continue
+			}
 			if rel, ok := repo.RelPath(path, cwd); ok {
 				written = append(written, rel)
 			}

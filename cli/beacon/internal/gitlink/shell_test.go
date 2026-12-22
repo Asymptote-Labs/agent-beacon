@@ -137,6 +137,24 @@ func TestShellWrittenPaths(t *testing.T) {
 	}
 }
 
+func TestTestOutputPaths(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    []string
+	}{
+		{"go test ./... > test.log", []string{"test.log"}},
+		{"go test ./... >test.log 2>&1", []string{"test.log"}},
+		{"cat > main.go <<'EOF'\npackage main\nEOF\ngo test ./... &>> out/test.log", []string{"out/test.log"}},
+		{"just verify > verify.log", []string{"verify.log"}},
+		{"echo hi > notes.txt && go test ./...", nil},
+		{"cd sub && go test ./... > test.log", nil},
+	} {
+		if got := TestOutputPaths(tc.command, []string{"just verify"}); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("TestOutputPaths(%q) = %q, want %q", tc.command, got, tc.want)
+		}
+	}
+}
+
 func TestPatchPaths(t *testing.T) {
 	patch := `*** Begin Patch
 *** Update File: cli/main.go
