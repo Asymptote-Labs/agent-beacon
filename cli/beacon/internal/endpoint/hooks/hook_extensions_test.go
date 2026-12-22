@@ -336,6 +336,16 @@ func TestCopilotManagedExtraHooksAndChangedCallback(t *testing.T) {
 	if len(pre) != 3 || pre[0].Command != "/opt/corp/audit.sh" || !strings.HasSuffix(pre[1].Command, " --managed pre-tool") || !strings.HasSuffix(pre[2].Command, " --managed extra-tool") || pre[2].Matcher != "^mcp_.*" || pre[2].TimeoutSec != 15 {
 		t.Fatalf("managed PreToolUse = %+v, want admin's, Beacon's, and extra entry", pre)
 	}
+	// The policy.d drop-in is where Copilot CLI blocks a call whose hook names no shell: Beacon's
+	// entries and the extension's carry one, and the administrator's own entry is left as written.
+	if pre[0].Bash != "" || pre[0].PowerShell != "" {
+		t.Fatalf("managed PreToolUse[0] = %+v, want the administrator's entry unchanged", pre[0])
+	}
+	for _, ref := range pre[1:] {
+		if shell := ref.Bash + ref.PowerShell; shell != ref.Command {
+			t.Fatalf("managed hook %+v names no shell for its command", ref)
+		}
+	}
 	if custom := doc.Hooks["CustomEvent"]; len(custom) != 1 || !strings.HasSuffix(custom[0].Command, " --managed extra-custom") {
 		t.Fatalf("managed CustomEvent = %+v, want extra entry", custom)
 	}

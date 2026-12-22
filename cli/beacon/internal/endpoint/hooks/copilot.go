@@ -264,6 +264,9 @@ func applyCopilotEndpointHooksWithPrefix(hooksFile *copilotHooksFile, prefix str
 		}
 	}
 	for eventName, refs := range entries {
+		for i := range refs {
+			refs[i] = withCopilotShellCommand(refs[i])
+		}
 		existing := hooksFile.Hooks[eventName]
 		merged := mergeCopilotEndpointHooks(existing, refs)
 		if len(merged) == 0 {
@@ -274,6 +277,23 @@ func applyCopilotEndpointHooksWithPrefix(hooksFile *copilotHooksFile, prefix str
 		}
 		hooksFile.Hooks[eventName] = merged
 	}
+}
+
+// withCopilotShellCommand names the shell a hook's command runs in. GitHub Copilot CLI refuses a
+// hook that names neither `bash` nor `powershell` ("Neither 'bash' nor 'powershell' specified in
+// hook command configuration"; 1.0.129 does, and in the policy.d drop-in a refused hook blocks the
+// call), so each entry carries the field for the shell Copilot runs it with on this platform. The
+// command stays in `command` too, for VS Code, which reads the same hook files and runs `command`.
+func withCopilotShellCommand(ref copilotHookRef) copilotHookRef {
+	if ref.Command == "" || ref.Bash != "" || ref.PowerShell != "" {
+		return ref
+	}
+	if copilotHooksRunInPowerShell {
+		ref.PowerShell = ref.Command
+	} else {
+		ref.Bash = ref.Command
+	}
+	return ref
 }
 
 func copilotEndpointHooksWithPrefix(prefix string) map[string]copilotHookRef {
