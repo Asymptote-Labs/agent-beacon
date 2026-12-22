@@ -26,15 +26,8 @@ func init() {
 	os.Exit(2)
 }
 
-func setClaudeHooksOnWindows(t *testing.T, value bool) {
-	t.Helper()
-	prev := claudeHooksOnWindows
-	claudeHooksOnWindows = value
-	t.Cleanup(func() { claudeHooksOnWindows = prev })
-}
-
 func TestClaudeWindowsHookCommands(t *testing.T) {
-	setClaudeHooksOnWindows(t, true)
+	setHooksOnWindows(t, true)
 	for name, tc := range map[string]struct{ binary, log, want, shell string }{
 		"runs in both shells": {
 			binary: `C:\Users\dev\.beacon\endpoint\hooks\beacon-hooks.exe`,
@@ -78,21 +71,21 @@ func TestClaudeHooksQuotedForBashNeedReinstallOnWindows(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	const binary, log = `C:\Users\dev\beacon-hooks.exe`, `C:\Users\dev\runtime.jsonl`
 
-	setClaudeHooksOnWindows(t, false)
+	setHooksOnWindows(t, false)
 	if err := installClaudeSettings(path, binary, log, ""); err != nil {
 		t.Fatal(err)
 	}
-	if claudeShellNeedsReinstall(path) {
+	if quotedForBash(path, "claude") {
 		t.Fatal("reported a POSIX hook outside Windows")
 	}
-	claudeHooksOnWindows = true
-	if !claudeShellNeedsReinstall(path) {
+	hooksOnWindows = true
+	if !quotedForBash(path, "claude") {
 		t.Fatal("did not report hooks PowerShell cannot run")
 	}
 	if err := installClaudeSettings(path, binary, log, ""); err != nil {
 		t.Fatal(err)
 	}
-	if claudeShellNeedsReinstall(path) {
+	if quotedForBash(path, "claude") {
 		t.Fatal("still reported after a reinstall")
 	}
 	settings, err := readSettingsHooks(path)

@@ -34,15 +34,19 @@ func InstallClaudeStatusLine(settingsPath, executable string) (StatusLineResult,
 	if raw, ok := settings.values["statusLine"]; ok {
 		existing, set := statusLineCommand(raw)
 		if set {
-			if isBeaconStatusline(existing, executable) {
+			switch {
+			case hooksOnWindows && strings.HasPrefix(existing, "'") && isBeaconStatusline(existing, executable):
+				// Written by a version that quoted it for bash alone; rewritten below.
+			case isBeaconStatusline(existing, executable):
 				return StatusLineResult{Message: "Claude Code's status bar is already running Beacon. Nothing changed."}, nil
+			default:
+				return StatusLineResult{Message: statusLineChainMessage()}, nil
 			}
-			return StatusLineResult{Message: statusLineChainMessage()}, nil
 		}
 	}
 	encoded, err := json.Marshal(map[string]string{
 		"type":    "command",
-		"command": hookCommandQuote(executable) + " statusline",
+		"command": beaconStatuslineCommand(executable),
 	})
 	if err != nil {
 		return StatusLineResult{}, err
@@ -79,6 +83,23 @@ func UninstallClaudeStatusLine(settingsPath, executable string) (StatusLineResul
 		return StatusLineResult{}, err
 	}
 	return StatusLineResult{Changed: true, Message: "Removed Beacon from Claude Code's status bar."}, nil
+}
+
+// statusLinePowerShell opens a status line command whose program needs quoting on Windows.
+const statusLinePowerShell = `powershell -NoProfile -Command "& `
+
+// beaconStatuslineCommand is the statusLine command that runs executable. On Windows Claude Code
+// runs it as it runs hooks, through Git Bash or PowerShell, but statusLine has no `shell` field, so
+// a path that needs quoting is run by a PowerShell that either shell can start.
+func beaconStatuslineCommand(executable string) string {
+	if !hooksOnWindows {
+		return hookCommandQuote(executable) + " statusline"
+	}
+	slashed := strings.ReplaceAll(executable, `\`, "/")
+	if barePath.MatchString(executable) {
+		return slashed + " statusline"
+	}
+	return statusLinePowerShell + powershellQuote(slashed) + ` statusline"`
 }
 
 func statusLineChainMessage() string {
@@ -122,6 +143,9 @@ func statusLineCommand(raw json.RawMessage) (string, bool) {
 // isBeaconStatusline reports whether command is Beacon's status line and nothing
 // else. A user's own script, including one that calls Beacon, is not this.
 func isBeaconStatusline(command, executable string) bool {
+	if inner, ok := strings.CutPrefix(command, statusLinePowerShell); ok {
+		command = strings.TrimSuffix(inner, `"`)
+	}
 	args := splitShellWords(command)
 	if len(args) != 2 || args[1] != "statusline" {
 		return false

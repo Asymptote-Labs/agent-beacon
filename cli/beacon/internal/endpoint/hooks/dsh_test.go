@@ -102,6 +102,7 @@ func TestDshProjectScopeIsRefused(t *testing.T) {
 // and registers nothing at all if it cannot -- with a warning in a log, not an error an operator
 // sees.
 func TestDshHooksFileShape(t *testing.T) {
+	setHooksOnWindows(t, false) // checks the POSIX commands
 	hooksPath, _ := dshUserPaths(t)
 	installDshFixture(t, hooksPath)
 

@@ -89,7 +89,7 @@ func ClaudeHookStatus(opts ClaudeOptions) ClaudeStatus {
 		status.Message = ClaudeOutdatedHooksMessage(opts.Level)
 		return status
 	}
-	if status.Installed && claudeShellNeedsReinstall(status.SettingsPath) {
+	if status.Installed && quotedForBash(status.SettingsPath, "claude") {
 		status.NeedsReinstall = true
 		status.Message = "Beacon's Claude Code hooks fail where Claude Code runs hooks through PowerShell (no Git Bash); rerun " + claudeReinstallCommand(opts.Level) + " to rewrite them"
 		return status
@@ -156,7 +156,7 @@ var (
 	// claudeExtraHookGroups returns further hook groups to install for Claude Code, keyed by
 	// event, given the command prefix Beacon's own hooks use. Their commands carry that prefix,
 	// so repair, status and uninstall treat them as Beacon's hooks: a reinstall replaces them and
-	// an uninstall removes them. On Windows they are completed like Beacon's own (claudeHookShell).
+	// an uninstall removes them. On Windows they are completed like Beacon's own (hookShell).
 	claudeExtraHookGroups func(prefix string) map[string][]settingsHookGroup
 
 	// claudeSettingsChanged runs after Beacon has written its hooks into a Claude Code settings
@@ -179,7 +179,7 @@ func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
 
 // claudeHookGroups are Beacon's Claude Code hooks, by event, with commands written for shell: what a person's settings file gets, and what Claude Code's managed settings get
 // (ClaudeManagedHooks).
-func claudeHookGroups(shell claudeHookShell) map[string][]settingsHookGroup {
+func claudeHookGroups(shell hookShell) map[string][]settingsHookGroup {
 	prefix := shell.prefix
 	endpointHooks := map[string]settingsHookGroup{
 		"SessionStart":       {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " session-start"}}},

@@ -94,15 +94,15 @@ var targets = []Target{
 	target("cursor", "Cursor hooks", cursorRuntime.configPath, InstallCursor, UninstallCursor, CursorHookStatus, func(s CursorStatus) TargetStatus {
 		return found(s.Installed, s.HooksJSONPath, s.BinaryPath, s.Message)
 	}),
-	target("vscode", "VS Code hooks", vscodeRuntime.configPath, InstallVSCode, UninstallVSCode, VSCodeHookStatus, func(s VSCodeStatus) TargetStatus {
+	checksWindowsShell(target("vscode", "VS Code hooks", vscodeRuntime.configPath, InstallVSCode, UninstallVSCode, VSCodeHookStatus, func(s VSCodeStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
-	}),
+	})),
 	target("copilot", "GitHub Copilot CLI hooks", copilotRuntime.configPath, InstallCopilot, UninstallCopilot, CopilotHookStatus, func(s CopilotStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
-	target("factory", "Factory hooks", factoryRuntime.configPath, InstallFactory, UninstallFactory, FactoryHookStatus, func(s FactoryStatus) TargetStatus {
+	checksWindowsShell(target("factory", "Factory hooks", factoryRuntime.configPath, InstallFactory, UninstallFactory, FactoryHookStatus, func(s FactoryStatus) TargetStatus {
 		return found(s.Installed, s.SettingsPath, s.BinaryPath, s.Message)
-	}),
+	})),
 	target("opencode", "opencode plugin", opencodeRuntime.configPath, InstallOpenCode, UninstallOpenCode, OpenCodeHookStatus, func(s OpenCodeStatus) TargetStatus {
 		return found(s.Installed, s.PluginPath, s.BinaryPath, s.Message)
 	}),
@@ -110,12 +110,12 @@ var targets = []Target{
 	target("kilo", "Kilo Code plugin", kiloRuntime.configPath, InstallKilo, UninstallKilo, KiloHookStatus, func(s KiloStatus) TargetStatus {
 		return found(s.Installed, s.PluginPath, s.BinaryPath, s.Message)
 	}),
-	target("openhands", "OpenHands hooks", openHandsRuntime.configPath, InstallOpenHands, UninstallOpenHands, OpenHandsHookStatus, func(s OpenHandsStatus) TargetStatus {
+	checksWindowsShell(target("openhands", "OpenHands hooks", openHandsRuntime.configPath, InstallOpenHands, UninstallOpenHands, OpenHandsHookStatus, func(s OpenHandsStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
-	}),
-	target("kiro", "Kiro hooks", kiroRuntime.configPath, InstallKiro, UninstallKiro, KiroHookStatus, func(s KiroStatus) TargetStatus {
+	})),
+	checksWindowsShell(target("kiro", "Kiro hooks", kiroRuntime.configPath, InstallKiro, UninstallKiro, KiroHookStatus, func(s KiroStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
-	}),
+	})),
 	// One row covers the goose CLI and desktop app: both discover plugins from the same
 	// .agents/plugins directory.
 	target("goose", "goose hooks", gooseRuntime.configPath, InstallGoose, UninstallGoose, GooseHookStatus, func(s GooseStatus) TargetStatus {
@@ -152,9 +152,9 @@ var targets = []Target{
 	// DeepSeek Harness composes its plugin tree from the Harness home, so there is nowhere in a
 	// repository to mount a hook bridge from. Path is the hooks file, the one a person would open;
 	// the patch file that mounts the bridge at it rides along in Raw.
-	userScopeOnly(target("dsh", "DeepSeek Harness hooks", dshRuntime.configPath, InstallDsh, UninstallDsh, DshHookStatus, func(s DshStatus) TargetStatus {
+	checksWindowsShell(userScopeOnly(target("dsh", "DeepSeek Harness hooks", dshRuntime.configPath, InstallDsh, UninstallDsh, DshHookStatus, func(s DshStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
-	})),
+	}))),
 	target("cline", "Cline plugin", clineRuntime.configPath, InstallCline, UninstallCline, ClineHookStatus, func(s ClineStatus) TargetStatus {
 		return found(s.Installed, s.PluginPath, s.BinaryPath, s.Message)
 	}),
@@ -179,9 +179,9 @@ var targets = []Target{
 	target("grok", "Grok hooks", grokRuntime.configPath, InstallGrok, UninstallGrok, GrokHookStatus, func(s GrokStatus) TargetStatus {
 		return found(s.Installed, s.HooksPath, s.BinaryPath, s.Message)
 	}),
-	target("qwen", "Qwen Code hooks", qwenRuntime.configPath, InstallQwen, UninstallQwen, QwenHookStatus, func(s QwenStatus) TargetStatus {
+	checksWindowsShell(target("qwen", "Qwen Code hooks", qwenRuntime.configPath, InstallQwen, UninstallQwen, QwenHookStatus, func(s QwenStatus) TargetStatus {
 		return found(s.Installed, s.SettingsPath, s.BinaryPath, s.Message)
-	}),
+	})),
 	// Muse's project .muse/hooks.json is ignored by the shipping build. Path is the hooks file
 	// Beacon owns; the settings.json key that makes Muse read it rides along in Raw.
 	userScopeOnly(target("muse", "Muse Code hooks", museRuntime.configPath, InstallMuse, UninstallMuse, MuseHookStatus, func(s MuseStatus) TargetStatus {
@@ -191,8 +191,8 @@ var targets = []Target{
 	userScopeOnly(target("hermes", "Hermes Agent hooks", hermesRuntime.configPath, InstallHermes, UninstallHermes, HermesHookStatus, func(s HermesStatus) TargetStatus {
 		return found(s.Installed, s.ConfigPath, s.BinaryPath, s.Message)
 	})),
-	target("devin-cli", "Devin CLI hooks", devinRuntime.configPath, InstallDevin, UninstallDevin, DevinHookStatus, devinTargetStatus),
-	target("devin-desktop", "Devin Desktop hooks", devinDesktopRuntime.configPath, InstallDevinDesktop, UninstallDevinDesktop, DevinDesktopHookStatus, devinTargetStatus),
+	checksWindowsShell(target("devin-cli", "Devin CLI hooks", devinRuntime.configPath, InstallDevin, UninstallDevin, DevinHookStatus, devinTargetStatus)),
+	checksWindowsShell(target("devin-desktop", "Devin Desktop hooks", devinDesktopRuntime.configPath, InstallDevinDesktop, UninstallDevinDesktop, DevinDesktopHookStatus, devinTargetStatus)),
 	target("antigravity", "Antigravity hooks", antigravityRuntime.configPath, InstallAntigravity, UninstallAntigravity, AntigravityHookStatus, func(s AntigravityStatus) TargetStatus {
 		return TargetStatus{Installed: s.Installed, NeedsReinstall: s.NeedsReinstall, Path: s.ConfigPath, BinaryPath: s.BinaryPath, Message: s.Message}
 	}),

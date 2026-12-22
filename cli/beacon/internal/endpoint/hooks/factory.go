@@ -80,7 +80,8 @@ var (
 )
 
 func installFactorySettings(path, binaryPath, logPath, configPath string) error {
-	prefix := endpointCommandPrefix("factory", binaryPath, logPath, configPath)
+	// Droid runs hook commands through cmd.exe on Windows.
+	prefix := cmdExeCommandPrefix("factory", binaryPath, logPath, configPath)
 	endpointHooks := map[string]factoryHookGroup{
 		"SessionStart":     {Hooks: []factoryHookRef{{Type: "command", Command: prefix + " session-start"}}},
 		"UserPromptSubmit": {Hooks: []factoryHookRef{{Type: "command", Command: prefix + " prompt-submit", Timeout: 30}}},

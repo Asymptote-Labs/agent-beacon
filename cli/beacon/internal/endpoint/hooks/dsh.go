@@ -329,12 +329,13 @@ func writeDshHooksFile(path, binaryPath, logPath, configPath string) error {
 	if err := dshHookFileIsBeacons(path); err != nil {
 		return err
 	}
-	prefix := endpointCommandPrefix("dsh", binaryPath, logPath, configPath)
+	// dsh runs hooks with its own shell service: bash, or on Windows PowerShell.
+	shell := powershellHookShell("dsh", binaryPath, logPath, configPath)
 	file := dshHooksFile{}
 	for _, event := range dshEvents {
 		file[event.name] = []dshHookGroup{{Hooks: []dshHookRef{{
 			Type:    "command",
-			Command: prefix + " " + event.subcommand,
+			Command: shell.command(event.subcommand),
 			Timeout: event.timeout,
 		}}}}
 	}

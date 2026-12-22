@@ -173,7 +173,7 @@ func endpointCommandPrefix(platform, binaryPath, logPath, configPath string) str
 // There is no command-line escape for it, and the alternative -- leaving the path unquoted --
 // fails on the far more common space.
 func cmdExeCommandPrefix(platform, binaryPath, logPath, configPath string) string {
-	if runtime.GOOS != "windows" {
+	if !hooksOnWindows {
 		return endpointCommandPrefix(platform, binaryPath, logPath, configPath)
 	}
 	return windowsCmdCommandPrefix(platform, binaryPath, logPath, configPath)
@@ -206,7 +206,8 @@ func windowsCmdQuote(value string) string {
 // The cost is stated rather than hidden: this is not valid quoting in cmd.exe, and in PowerShell a
 // quoted string in command position is an expression rather than a command. Runtimes that invoke
 // hooks through cmd.exe use cmdExeCommandPrefix instead, and those that use PowerShell
-// powershellCommandPrefix (Claude Code, which may use either bash or PowerShell, claudeHookShellFor); the detection side accepts both spellings.
+// powershellCommandPrefix; hook_shell.go says which runtime uses which. The detection side accepts
+// every spelling.
 func hookCommandQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

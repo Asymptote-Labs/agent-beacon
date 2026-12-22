@@ -36,6 +36,8 @@ line="$(printf '%s' "$input" | beacon statusline --no-color)"
 printf '%s\n' "$line"
 ```
 
+On Windows, Beacon v1.4.11 and earlier wrote a command that only Git Bash can run, so the line stayed empty without it. Run `beacon statusline install` again to rewrite it.
+
 ```bash
 beacon statusline uninstall
 ```

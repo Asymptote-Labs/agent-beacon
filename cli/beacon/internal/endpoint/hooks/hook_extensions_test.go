@@ -389,6 +389,7 @@ func TestCopilotManagedExtraHooksAndChangedCallback(t *testing.T) {
 }
 
 func TestVSCodeExtraHooksFollowBeaconHooks(t *testing.T) {
+	setHooksOnWindows(t, false) // checks the POSIX commands
 	withoutHookExtensions(t)
 	var changes []hookFileChange
 	enabled := true
@@ -461,6 +462,7 @@ func TestVSCodeHooksChangedErrorIsReturned(t *testing.T) {
 }
 
 func TestDevinExtraHookGroupsFollowBeaconHooks(t *testing.T) {
+	setHooksOnWindows(t, false) // checks the POSIX commands
 	withoutHookExtensions(t)
 	var changes []hookFileChange
 	enabled := true
