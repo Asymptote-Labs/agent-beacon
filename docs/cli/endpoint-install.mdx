@@ -531,8 +531,9 @@ version of Claude Code or Codex adds an attribute, its text is redacted until Be
 update can hide a harmless label but never send content. If a label you need reads `<REDACTED>`,
 [open an issue](https://github.com/Asymptote-Labs/agent-beacon/issues).
 
-The names of spans, span events and scopes are sent when they are a single word, such as
-`claude_code.tool`, and read `<REDACTED>` otherwise. Metrics, attribute names and resource attributes
+The names of spans, span events and scopes are sent when they are written as names, such as
+`claude_code.tool` (unaccented letters, digits and marks like `.`, `_`, `-` and `:`), and read
+`<REDACTED>` otherwise. Metrics, attribute names and resource attributes
 (including your own `OTEL_RESOURCE_ATTRIBUTES`) are forwarded unchanged, so keep content out of any you
 set yourself, including in an app of your own that exports to the local collector under a similar
 service name.

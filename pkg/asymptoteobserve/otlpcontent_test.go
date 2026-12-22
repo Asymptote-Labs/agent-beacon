@@ -48,3 +48,18 @@ func TestOTLPLabel(t *testing.T) {
 		}
 	}
 }
+
+// A name is written with identifier bytes alone. Text without a space is not a name for that: a
+// sentence in a language that writes none, a path, a URL and JSON are all redacted.
+func TestOTLPName(t *testing.T) {
+	for text, want := range map[string]bool{
+		"": true, "claude_code.tool": true, "tool.output": true, "PreToolUse:Write": true, "2.1.340": true, "INFO": true,
+		"use the key": false, "部署到生产环境": false, "déployer": false, "/home/u/.aws/credentials": false,
+		"https://example.com/?q=x": false, `{"prompt":"x"}`: false, "a\u00a0b": false, "a\nb": false,
+		strings.Repeat("a", maxOTLPLabel+1): false,
+	} {
+		if got := OTLPName(text); got != want {
+			t.Errorf("OTLPName(%.40q) = %v, want %v", text, got, want)
+		}
+	}
+}
