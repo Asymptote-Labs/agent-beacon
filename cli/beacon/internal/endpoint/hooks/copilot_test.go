@@ -48,6 +48,14 @@ func TestCopilotHooksInstallStatusUninstall(t *testing.T) {
 		if len(refs) != 1 || !strings.Contains(refs[0].Command, "--platform copilot") {
 			t.Fatalf("hooks[%s] = %+v, want single copilot hook", ev, refs)
 		}
+		// Copilot CLI refuses a hook that names neither bash nor powershell.
+		shell := refs[0].Bash
+		if copilotHooksRunInPowerShell {
+			shell = refs[0].PowerShell
+		}
+		if shell != refs[0].Command {
+			t.Fatalf("hooks[%s] = %+v, want the command in the field for Copilot's shell too", ev, refs)
+		}
 	}
 
 	if got := CopilotHookStatus(opts); !got.Installed {
@@ -145,6 +153,9 @@ func TestCopilotHooksOnWindowsRunThroughPowerShell(t *testing.T) {
 		for _, ref := range refs {
 			if hookcmd.IsEndpointHook(ref.Command, "copilot") {
 				beaconCmd = ref.Command
+				if ref.PowerShell != ref.Command || ref.Bash != "" {
+					t.Fatalf("%s hook = %+v, want the command in powershell only", event, ref)
+				}
 			}
 		}
 		if beaconCmd == "" {
