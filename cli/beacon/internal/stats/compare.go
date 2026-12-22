@@ -84,11 +84,12 @@ type compareAccumulator struct {
 	unpriced bool
 	partial  bool
 	// testsPassed and testsJudged count sessions whose last test after the last edit passed or
-	// failed. untested and unattributed note sessions that edited but could not be judged.
+	// failed. untested, unattributed and failuresOnly note sessions that edited but could not be judged.
 	testsPassed  int
 	testsJudged  int
 	untested     bool
 	unattributed bool
+	failuresOnly bool
 }
 
 // Compare aggregates sessions in one repository and reporting period. Repository membership is
@@ -105,8 +106,14 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 	byHarness := map[string]*compareAccumulator{}
 	window := make([]schema.Event, 0, len(events))
 	matcher := newRepositoryMatcher(opts.Repository, runtime.GOOS, filepath.EvalSymlinks)
+	// Some harnesses, such as Claude Code, report an exit code only when a command fails. Counting
+	// those failures without the passes would always give 0%.
+	reportsSuccess := map[string]bool{}
 	for _, event := range events {
 		key, ok := compareSessionKey(event)
+		if ok && event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode == 0 {
+			reportsSuccess[key.harness] = true
+		}
 		if ok && eventMatchesRepository(event, matcher) {
 			matchedSessions[key] = struct{}{}
 		}
@@ -188,8 +195,10 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 		case verification.Status == gitlink.VerifyPass:
 			acc.testsPassed++
 			acc.testsJudged++
-		case verification.Status == gitlink.VerifyFail:
+		case verification.Status == gitlink.VerifyFail && reportsSuccess[key.harness]:
 			acc.testsJudged++
+		case verification.Status == gitlink.VerifyFail:
+			acc.failuresOnly = true
 		case verification.Test != nil:
 			acc.unattributed = true
 		case !verification.LastWriteAt.IsZero():
@@ -304,6 +313,8 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 		row.TestsLowConfidence = acc.testsJudged > 0 && acc.testsJudged < 5
 		switch {
 		case row.TestsPassedAfterLastEditRate != nil:
+		case acc.failuresOnly:
+			row.TestsUnavailableReason = "runtime recorded no exit code 0, so passing tests cannot be counted"
 		case acc.unattributed:
 			row.TestsUnavailableReason = "runtime recorded no exit code attributable to a test run after the last edit"
 		case acc.untested:
