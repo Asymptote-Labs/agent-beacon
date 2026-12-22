@@ -212,20 +212,29 @@ func insertItem(text string, n *jsonNode, items []span, rendered string, style j
 	return text[:open] + style.eol + style.indent(n.depth+1) + rendered + text[open:]
 }
 
-// removeItem deletes item i of container n, with the separator that belongs to it.
+// removeItem deletes item i of container n, with the separator that belongs to it. Comments
+// between it and its neighbors, or above the only item, are the person's and stay.
 func removeItem(text string, n *jsonNode, items []span, i int) string {
 	var from, to int
 	switch {
 	case i > 0:
+		if hasComment(text[items[i-1].end:items[i].start]) {
+			return removeItemBelowComment(text, n, items, i)
+		}
 		from, to = items[i-1].end, items[i].end
 	case len(items) > 1:
 		from, to = items[0].start, items[1].start
+		if comma := commaAfter(text, items[0].end); hasComment(text[comma:to]) {
+			to = skipSpace(text, comma+1)
+		}
 	default:
+		if hasComment(text[n.start+1 : items[0].start]) {
+			return removeItemBelowComment(text, n, items, i)
+		}
 		from, to = n.start+1, items[0].end
 		// A trailing comma after the only item has to go with it.
-		p := &jsonParser{text: text, pos: to}
-		if p.skip() == nil && p.pos < n.end-1 && text[p.pos] == ',' {
-			to = p.pos + 1
+		if comma := commaAfter(text, to); comma >= 0 {
+			to = comma + 1
 		}
 		// When nothing but whitespace is left, close the container up to {} or [], which is
 		// what insertItem expanded it from.
@@ -234,6 +243,53 @@ func removeItem(text string, n *jsonNode, items []span, i int) string {
 		}
 	}
 	return text[:from] + text[to:]
+}
+
+// removeItemBelowComment deletes item i when a comment stands between it and what precedes it in
+// container n, keeping that comment.
+func removeItemBelowComment(text string, n *jsonNode, items []span, i int) string {
+	head, to := text[:items[i].start], items[i].end
+	if comma := commaAfter(text, to); comma >= 0 {
+		to = comma + 1
+	} else if i > 0 {
+		// The last item has no comma of its own, so the one before it separates nothing now.
+		comma = commaAfter(text, items[i-1].end)
+		head = head[:comma] + head[comma+1:]
+	}
+	if i+1 < len(items) {
+		return head + text[skipSpace(text, to):]
+	}
+	// The item ended the container. Its line goes too, unless something else follows on it: a line
+	// comment above would swallow that.
+	if rest := strings.TrimLeft(text[to:], " \t\r"); strings.HasPrefix(rest, "\n") {
+		head = strings.TrimRight(head, " \t\r\n")
+	}
+	return head + text[to:]
+}
+
+// hasComment reports whether the text between two items, which holds only whitespace, a separator
+// and comments, has a comment.
+func hasComment(between string) bool {
+	return strings.Contains(between, "/")
+}
+
+// onlyItem reports whether container n holds one item and no comment beside it.
+func onlyItem(text string, n *jsonNode, items []span) bool {
+	return len(items) == 1 && !hasComment(text[n.start:items[0].start]) && !hasComment(text[items[0].end:n.end])
+}
+
+// commaAfter returns the offset of the comma that follows the item ending at end, or -1.
+func commaAfter(text string, end int) int {
+	p := &jsonParser{text: text, pos: end}
+	if p.skip() != nil || p.pos >= len(text) || text[p.pos] != ',' {
+		return -1
+	}
+	return p.pos
+}
+
+// skipSpace returns the offset of the first byte at or after pos that is not whitespace.
+func skipSpace(text string, pos int) int {
+	return len(text) - len(strings.TrimLeft(text[pos:], " \t\r\n"))
 }
 
 // jsonPathError reports a config shape Beacon will not edit around.
@@ -391,7 +447,7 @@ func RemoveMember(text string, path []string, key string, prune int) (string, er
 	}
 	// Climb while the object being emptied is one Beacon created and holds nothing else.
 	level := len(path)
-	for level > 0 && len(path)-level < prune && len(target.members) == 1 {
+	for level > 0 && len(path)-level < prune && onlyItem(text, target, memberSpans(target)) {
 		level--
 		target = chain[level]
 		index, _ = target.member(path[level])
@@ -471,7 +527,7 @@ func RemoveElements(text string, path []string, key string, match func(any) bool
 		if found < 0 {
 			return text, nil
 		}
-		if prune && len(arr.elems) == 1 {
+		if prune && onlyItem(text, arr, elemSpans(arr)) {
 			return removeItem(text, parent, memberSpans(parent), index), nil
 		}
 		text = removeItem(text, arr, elemSpans(arr), found)
