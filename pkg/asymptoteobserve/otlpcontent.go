@@ -84,6 +84,15 @@ func OTLPLabel(key, text string) bool {
 		(otlpMeasures[last] || strings.HasPrefix(key, "num_")) && onlyBytes(text, func(c byte) bool { return isDigit(c) || c == '.' || c == '-' })
 }
 
+// OTLPName reports whether text, a name a record carries outside its attributes (a span's, a span
+// event's, a scope's), is written as one: short, and only of the bytes an identifier is written
+// with. A tracing library or an app can put a message, a path or JSON there instead, in any
+// language. Nothing vouches for these names the way otlpLabels does for a key, so this says what a
+// name may hold, never what it may not.
+func OTLPName(text string) bool {
+	return len(text) <= maxOTLPLabel && onlyBytes(text, isIDByte)
+}
+
 func onlyBytes(text string, allowed func(byte) bool) bool {
 	for i := range len(text) {
 		if !allowed(text[i]) {
@@ -95,8 +104,9 @@ func onlyBytes(text string, allowed func(byte) bool) bool {
 
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
-// isIDByte is a byte an id is written with: no white space, quote or slash, so neither a sentence
-// nor a path is one.
+// isIDByte is a byte an id or a name is written with: an ASCII letter, a digit or one of a few marks.
+// White space, quotes, braces, slashes and every other script are not, so neither a sentence, a
+// path nor JSON is one.
 func isIDByte(c byte) bool {
 	return isDigit(c) || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || strings.IndexByte("-_.:@#=+", c) >= 0
 }

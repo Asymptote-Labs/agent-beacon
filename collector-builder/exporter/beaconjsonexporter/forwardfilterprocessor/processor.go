@@ -123,11 +123,11 @@ func redactAttributes(attrs pcommon.Map) {
 }
 
 // redactName is what is sent for a name a record carries outside its attributes: the name itself
-// when it is written as one, a single short word ("claude_code.tool", "tool.output"), and
+// when it is written as one ("claude_code.tool", "tool.output"; asymptoteobserve.OTLPName), and
 // otherwise OTLPRedacted. A tracing library can put a message there: Rust's OpenTelemetry bridge
 // names a span event by its message, and an app can name a span or an event anything.
 func redactName(name string) string {
-	if asymptoteobserve.OTLPLabel("event.name", name) && !strings.ContainsAny(name, " \t") {
+	if asymptoteobserve.OTLPName(name) {
 		return name
 	}
 	return asymptoteobserve.OTLPRedacted
@@ -148,7 +148,7 @@ func redactLog(record plog.LogRecord) {
 	record.SetSeverityText(redactName(record.SeverityText()))
 	if name, ok := record.Attributes().Get("event.name"); ok && record.Body().Type() == pcommon.ValueTypeStr {
 		body := record.Body().Str()
-		if redactName(body) == body && (body == name.Str() || name.Str() != "" && strings.HasSuffix(body, "."+name.Str())) {
+		if asymptoteobserve.OTLPName(body) && (body == name.Str() || name.Str() != "" && strings.HasSuffix(body, "."+name.Str())) {
 			return
 		}
 	}

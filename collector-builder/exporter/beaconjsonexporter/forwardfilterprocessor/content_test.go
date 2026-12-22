@@ -126,12 +126,17 @@ func contentValues(word string) map[string]any {
 // to a listed runtime. Under a key that names an id or a measurement, content does not look the part.
 func TestMetadataForwardSendsNoContentFromAnyTextPosition(t *testing.T) {
 	const word = "launchcode"
-	const sentence = "use the " + word + " now"
+	// names are the shapes content takes in a name, which no attribute key vouches for.
+	names := map[string]string{
+		"sentence": "use the " + word + " now", "word": "部署" + word, "path": "/repo/" + word, "json": `{"q":"` + word + `"}`,
+		"list": "[" + word + "]", "map": word + "?", "bytes": word + "\u00a0now", "lines": "ok\n" + word,
+	}
 	cfg := metadataConfig("claude_code", "codex_cli")
 	for _, service := range []string{"claude-code", "codex_exec", "claude-helper"} {
 		for _, event := range []string{"user_prompt", "codex.tool_result", "codex.an_event_from_next_year", ""} {
 			for _, key := range []string{"prompt", "gen_ai.prompt", "error", "error.message", "an_attribute_from_next_year", "duration_ms", "network.policy.reason"} {
 				for shape, value := range contentValues(word) {
+					sentence := names[shape]
 					attrs := pcommon.NewMap()
 					if err := attrs.FromRaw(map[string]any{"event.name": event, key: value}); err != nil {
 						t.Fatal(err)
@@ -211,7 +216,7 @@ func TestMetadataForwardKeepsNames(t *testing.T) {
 	if span.Name() != "claude_code.llm_request" || span.Events().At(0).Name() != "gen_ai.request.attempt" || span.Events().At(1).Name() != "<REDACTED>" {
 		t.Fatalf("span %q, events %q and %q", span.Name(), span.Events().At(0).Name(), span.Events().At(1).Name())
 	}
-	for _, name := range []string{"", "com.anthropic.claude_code.events", "@opentelemetry/instrumentation-http", "INFO", "2.1.340"} {
+	for _, name := range []string{"", "com.anthropic.claude_code.events", "opentelemetry.instrumentation.http", "INFO", "2.1.340"} {
 		if got := redactName(name); got != name {
 			t.Errorf("name %q sent as %q", name, got)
 		}
@@ -226,6 +231,7 @@ func TestMetadataForwardKeepsABodyThatNamesTheEvent(t *testing.T) {
 		"user_prompt":                  "user_prompt",
 		"":                             "",
 		"Guardian probe comparison":    "<REDACTED>",
+		"/repo/secret.user_prompt":     "<REDACTED>",
 		"rm -rf /tmp/x.user_prompt":    "<REDACTED>",
 		"please deploy\nx.user_prompt": "<REDACTED>",
 	} {
