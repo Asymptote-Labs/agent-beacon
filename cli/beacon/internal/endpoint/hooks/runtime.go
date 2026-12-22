@@ -126,9 +126,9 @@ func isRuntimeInstalled(runtime hookRuntime, opts RuntimeOptions) bool {
 //
 // What a runtime actually does with this string was measured rather than assumed, because it decides
 // the quoting and there is no form that works everywhere. Claude Code on Windows runs hook commands
-// through Git Bash -- $BASH_VERSION expands, %COMSPEC% does not -- so the string is parsed by a POSIX
-// shell on all three platforms for that runtime. Two results from the same measurement shape the code
-// below: a quoted executable path followed by flags runs correctly, and an *unquoted* Windows path
+// through Git Bash when it is installed -- $BASH_VERSION expands, %COMSPEC% does not -- and through
+// PowerShell when it is not, so its Windows commands are written by claudeHookShellFor instead. Two
+// results from the Git Bash measurement shape the code below: a quoted executable path followed by flags runs correctly, and an *unquoted* Windows path
 // does not run at all, because bash consumes the backslashes as escapes.
 // endpointCommandArgs builds the same invocation as endpointCommandPrefix, as argv rather than as a
 // command line.
@@ -201,12 +201,12 @@ func windowsCmdQuote(value string) string {
 // Single quotes, on every platform. In a POSIX shell they are fully literal, which is what a Windows
 // path needs: inside double quotes bash still processes `$`, a backtick, and a doubled backslash, so
 // a profile directory containing a `$` would be expanded away and a UNC path would lose a separator.
-// Single quotes have no such cases, and the measurement that showed Claude Code uses bash on Windows
-// is what makes them the right choice there too.
+// Single quotes have no such cases.
 //
 // The cost is stated rather than hidden: this is not valid quoting in cmd.exe, and in PowerShell a
 // quoted string in command position is an expression rather than a command. Runtimes that invoke
-// hooks through cmd.exe use cmdExeCommandPrefix instead; the detection side accepts both spellings.
+// hooks through cmd.exe use cmdExeCommandPrefix instead, and those that use PowerShell
+// powershellCommandPrefix (Claude Code, which may use either bash or PowerShell, claudeHookShellFor); the detection side accepts both spellings.
 func hookCommandQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

@@ -253,6 +253,19 @@ func TestFieldsReadsAPowerShellCommand(t *testing.T) {
 	}
 }
 
+// Claude Code's hook on Windows runs in both Git Bash and PowerShell: no call operator, but the
+// same tail, which is not the command's arguments.
+func TestFieldsStopsAtTheEndOfTheCommand(t *testing.T) {
+	command := `C:/Users/dev/beacon-hooks.exe --platform claude --log 'C:\Users\dev;x\runtime.jsonl' pre-tool; exit $LASTEXITCODE`
+	want := []string{"C:/Users/dev/beacon-hooks.exe", "--platform", "claude", "--log", `C:\Users\dev;x\runtime.jsonl`, "pre-tool"}
+	if got := Fields(command); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Fields =\n  %q\nwant\n  %q", got, want)
+	}
+	if !Runs(command, "claude", "pre-tool") {
+		t.Fatalf("Runs(%q) = false", command)
+	}
+}
+
 func TestFlagValue(t *testing.T) {
 	command := `'/opt/beacon hooks/beacon-hooks' --platform codex --log '/var/log/beacon-agent/runtime.jsonl' --config=/etc/beacon/config.json codex-session-context`
 	for flag, want := range map[string]string{
