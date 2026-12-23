@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,8 +52,11 @@ type decisionVector struct {
 	// Field is the event's value of the target the spellings are read from (Spellings), when they
 	// are one recorded value's; Cursor is the event's harness being Cursor. A decision with a field
 	// is also one the control's rule (Expression) makes on that event.
-	Field     *string  `json:"field,omitempty"`
-	Cursor    bool     `json:"cursor,omitempty"`
+	Field  *string `json:"field,omitempty"`
+	Cursor bool    `json:"cursor,omitempty"`
+	// Pinned are the entries that count only when the spellings don't say what the server runs
+	// (Table.Pinned).
+	Pinned    []string `json:"pinned,omitempty"`
 	Spellings []string `json:"spellings"`
 	Violation bool     `json:"violation"`
 	Value     string   `json:"value"`
@@ -75,15 +79,70 @@ type refusedVector struct {
 	Entries  []string `json:"entries"`
 }
 
+// identityVector is an MCP server's entry or spelling, and whether it names what the server runs
+// (IsServerIdentity).
+type identityVector struct {
+	Entry    string `json:"entry"`
+	Identity bool   `json:"identity"`
+}
+
+// addressVector is a remote MCP server's URL and its identity, "" when it has none (ServerAddress).
+type addressVector struct {
+	URL     string `json:"url"`
+	Address string `json:"address"`
+}
+
+// toolNameVector is a server's configured name and the one agents report (ToolServerName).
+type toolNameVector struct {
+	Name     string `json:"name"`
+	ToolName string `json:"tool_name"`
+}
+
 type vectors struct {
-	Comment     string             `json:"comment"`
-	Domain      string             `json:"domain"`
-	Key         string             `json:"key"`
-	Hashes      []hashVector       `json:"hashes"`
-	Tables      []tableVector      `json:"tables"`
-	Decisions   []decisionVector   `json:"decisions"`
-	Expressions []expressionVector `json:"expressions"`
-	Refused     []refusedVector    `json:"refused"`
+	Comment          string             `json:"comment"`
+	Domain           string             `json:"domain"`
+	Key              string             `json:"key"`
+	Hashes           []hashVector       `json:"hashes"`
+	Tables           []tableVector      `json:"tables"`
+	Decisions        []decisionVector   `json:"decisions"`
+	ServerIdentities []identityVector   `json:"server_identities"`
+	ServerAddresses  []addressVector    `json:"server_addresses"`
+	ServerToolNames  []toolNameVector   `json:"server_tool_names"`
+	Expressions      []expressionVector `json:"expressions"`
+	Refused          []refusedVector    `json:"refused"`
+}
+
+var identityCases = []identityVector{
+	{"npm:@playwright/mcp", true}, {"npm:@acme/*", true}, {"pypi:mcp-server-fetch", true},
+	{"https://mcp.example.com", true}, {"http://mcp.internal:8080", true},
+	{"github", false}, {"npm", false}, {"my-npm:x", false}, {"NPM:x", false}, {"docker:mcp/github", false},
+	{"https", false}, {"plugin:tools:db", false}, {"", false},
+}
+
+var addressCases = []addressVector{
+	{"https://MCP.Example.com:443/sse/s3cret?key=1#x", "https://mcp.example.com"},
+	{"https://user:pass@mcp.example.com.:8443/", "https://mcp.example.com:8443"},
+	{"https://mcp.example.com./x", "https://mcp.example.com"},
+	{"wss://mcp.example.com/socket", "https://mcp.example.com"},
+	{"ws://mcp.internal:9000", "http://mcp.internal:9000"},
+	{"http://mcp.internal:80", "http://mcp.internal"},
+	{"http://[2001:db8::1]/", "http://[2001:db8::1]"},
+	{"https://xn--bcher-kva.example/mcp", "https://xn--bcher-kva.example"},
+	{"https://bücher.example/mcp", ""},
+	{"http://localhost:3000/mcp", ""},
+	{"http://127.0.0.1:3000/mcp", ""},
+	{"http://[::1]:3000", ""},
+	{"http://0.0.0.0:3000", ""},
+	{"http://app.localhost", ""},
+	{"file:///etc/passwd", ""},
+	{"mcp.example.com", ""},
+	{"${URL}", ""},
+	{"", ""},
+}
+
+var toolNameCases = []toolNameVector{
+	{"github", "github"}, {"my.server", "my_server"}, {"a b", "a_b"}, {"browser-tools_2", "browser-tools_2"},
+	{"npm:@playwright/mcp", "npm__playwright_mcp"}, {"claude.ai Slack", "claude_ai_Slack"},
 }
 
 var decisionCases = []decisionVector{
@@ -124,6 +183,18 @@ var decisionCases = []decisionVector{
 	{Name: "harness allow: listed", Target: TargetHarness, ListMode: ListAllow, Entries: []string{"claude_code", "cursor"}, Field: new("cursor"), Spellings: []string{"cursor"}},
 	{Name: "harness allow: unlisted", Target: TargetHarness, ListMode: ListAllow, Entries: []string{"claude_code", "cursor"}, Field: new("codex_cli"), Spellings: []string{"codex_cli"}, Violation: true, Value: "codex_cli"},
 	{Name: "unknown list mode decides nothing", Target: TargetHarness, ListMode: "block", Entries: []string{"cursor"}, Spellings: []string{"cursor"}},
+	{Name: "mcp deny: a package under any name", Target: TargetMCPServer, ListMode: ListDeny, Entries: []string{"playwright", "npm:@playwright/mcp"}, Spellings: []string{"web", "npm:@playwright/mcp"}, Violation: true, Value: "npm:@playwright/mcp"},
+	{Name: "mcp deny: the name when nothing says what runs", Target: TargetMCPServer, ListMode: ListDeny, Entries: []string{"playwright", "npm:@playwright/mcp"}, Spellings: []string{"playwright"}, Violation: true, Value: "playwright"},
+	{Name: "mcp deny: the name whatever runs", Target: TargetMCPServer, ListMode: ListDeny, Entries: []string{"playwright", "npm:@playwright/mcp"}, Spellings: []string{"playwright", "npm:another"}, Violation: true, Value: "playwright"},
+	{Name: "mcp deny: another name and package", Target: TargetMCPServer, ListMode: ListDeny, Entries: []string{"playwright", "npm:@playwright/mcp"}, Spellings: []string{"web", "npm:@playwright/mcp-extra"}},
+	{Name: "mcp deny: a scope's packages by prefix", Target: TargetMCPServer, ListMode: ListDeny, Entries: []string{"npm:@acme/*"}, Spellings: []string{"tools", "npm:@acme/tools"}, Violation: true, Value: "npm:@acme/tools"},
+	{Name: "mcp deny: a remote server by its address", Target: TargetMCPServer, ListMode: ListDeny, Entries: []string{"https://mcp.example.com"}, Spellings: []string{"notes", "https://mcp.example.com"}, Violation: true, Value: "https://mcp.example.com"},
+	{Name: "mcp allow: a listed package under any name", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"playwright", "npm:@playwright/mcp"}, Pinned: []string{"playwright"}, Spellings: []string{"web", "npm:@playwright/mcp"}},
+	{Name: "mcp allow: a pinned name when nothing says what runs", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"playwright", "npm:@playwright/mcp"}, Pinned: []string{"playwright"}, Spellings: []string{"playwright"}},
+	{Name: "mcp allow: a pinned name that runs another package", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"playwright", "npm:@playwright/mcp"}, Pinned: []string{"playwright"}, Spellings: []string{"playwright", "npm:another"}, Violation: true, Value: "playwright"},
+	{Name: "mcp allow: a pinned name at a remote address", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"playwright", "npm:@playwright/mcp"}, Pinned: []string{"playwright"}, Spellings: []string{"playwright", "https://mcp.example.com"}, Violation: true, Value: "playwright"},
+	{Name: "mcp allow: a name that is not pinned allows whatever runs", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"internal", "npm:@playwright/mcp"}, Spellings: []string{"internal", "npm:another"}},
+	{Name: "mcp allow: a pinned name a prefix also allows", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"playwright", "play*", "npm:@playwright/mcp"}, Pinned: []string{"playwright"}, Spellings: []string{"playwright", "npm:another"}},
 }
 
 // expressionLists are more lists whose rules the vectors pin, beside those of decisionCases:
@@ -181,6 +252,9 @@ func buildVectors() vectors {
 		v.Tables = append(v.Tables, tableVector{Target: d.Target, Entries: d.Entries, Exact: nonNil(exact), Prefix: nonNil(prefix)})
 	}
 	v.Decisions = decisionCases
+	v.ServerIdentities = identityCases
+	v.ServerAddresses = addressCases
+	v.ServerToolNames = toolNameCases
 	pinned := map[string]bool{}
 	pin := func(target, listMode string, entries []string) {
 		id := target + "\x00" + listMode + "\x00" + strings.Join(entries, "\x00")
@@ -231,6 +305,14 @@ func TestTheGoldenVectorsAreCurrent(t *testing.T) {
 	}
 }
 
+// plainListsFor is plainLists for an event of these spellings (Matcher.For).
+func plainListsFor(entries, pinned, spellings []string) func(string) bool {
+	if slices.ContainsFunc(spellings, IsServerIdentity) {
+		entries = slices.DeleteFunc(slices.Clone(entries), func(e string) bool { return slices.Contains(pinned, e) })
+	}
+	return plainLists(entries)
+}
+
 // plainLists is the list itself: what the platform checks, by the entries it stores.
 func plainLists(entries []string) func(string) bool {
 	return func(name string) bool {
@@ -251,9 +333,10 @@ func TestATableDecidesExactlyAsItsListDoes(t *testing.T) {
 	for _, d := range decisionCases {
 		t.Run(d.Name, func(t *testing.T) {
 			exact, prefix := Compile(vectorKey, d.Target, d.Entries)
-			m := Table{Target: d.Target, ListMode: d.ListMode, Exact: exact, Prefix: prefix}.Matcher(vectorKey)
-			hashed, hashedValue := Violation(d.Target, d.ListMode, d.Spellings, m.Lists)
-			plain, plainValue := Violation(d.Target, d.ListMode, d.Spellings, plainLists(d.Entries))
+			pinned, _ := Compile(vectorKey, d.Target, d.Pinned)
+			m := Table{Target: d.Target, ListMode: d.ListMode, Exact: exact, Prefix: prefix, Pinned: pinned}.Matcher(vectorKey)
+			hashed, hashedValue := Violation(d.Target, d.ListMode, d.Spellings, m.For(d.Spellings))
+			plain, plainValue := Violation(d.Target, d.ListMode, d.Spellings, plainListsFor(d.Entries, d.Pinned, d.Spellings))
 			if hashed != d.Violation || hashedValue != d.Value {
 				t.Errorf("by the table: %v %q, want %v %q", hashed, hashedValue, d.Violation, d.Value)
 			}
@@ -550,6 +633,51 @@ func TestSkillAndNameSpellings(t *testing.T) {
 	}
 	if got := NameSpellings(" github "); !reflect.DeepEqual(got, []string{" github "}) || NameSpellings("") != nil {
 		t.Errorf("NameSpellings: %v", got)
+	}
+}
+
+func TestIsServerIdentity(t *testing.T) {
+	for _, c := range identityCases {
+		if got := IsServerIdentity(c.Entry); got != c.Identity {
+			t.Errorf("IsServerIdentity(%q) = %v", c.Entry, got)
+		}
+	}
+}
+
+func TestServerAddressAndToolName(t *testing.T) {
+	for _, c := range addressCases {
+		if got := ServerAddress(c.URL); got != c.Address {
+			t.Errorf("ServerAddress(%q) = %q, want %q", c.URL, got, c.Address)
+		}
+		if c.Address != "" && (ServerAddress(c.Address) != c.Address || !IsServerIdentity(c.Address)) {
+			t.Errorf("%q is not its own identity", c.Address)
+		}
+	}
+	for _, c := range toolNameCases {
+		if got := ToolServerName(c.Name); got != c.ToolName {
+			t.Errorf("ToolServerName(%q) = %q, want %q", c.Name, got, c.ToolName)
+		}
+	}
+}
+
+func TestMCPServerSpellings(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		identities []string
+		want       []string
+	}{
+		{"playwright", []string{"npm:@playwright/mcp"}, []string{"playwright", "npm:@playwright/mcp"}},
+		{"notes", []string{"npm:mcp-remote", "https://mcp.example.com"}, []string{"notes", "npm:mcp-remote", "https://mcp.example.com"}},
+		{"playwright", nil, []string{"playwright"}},
+		{"playwright", []string{"", "playwright", "docker:x"}, []string{"playwright"}},
+		// A server cannot pass for a listed package by being called it.
+		{"npm:@playwright/mcp", nil, []string{"npm__playwright_mcp"}},
+		{"npm:@playwright/mcp", []string{"npm:another", "npm:another"}, []string{"npm__playwright_mcp", "npm:another"}},
+		{"", []string{"npm:another"}, nil},
+	} {
+		if got := MCPServerSpellings(c.name, c.identities...); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("MCPServerSpellings(%q, %q) = %q, want %q", c.name, c.identities, got, c.want)
+		}
 	}
 }
 

@@ -9,9 +9,14 @@
 // answer may be a violation; it decides from the Table alone only when the platform does not
 // answer. Violation is the one rule both sides apply to the spellings.
 //
+// An MCP server's name is whatever its user called it, so a list can also name what a server runs
+// (IsServerIdentity): a public package or a remote address. A hook that can tell sends it as one
+// more spelling (MCPServerSpellings), and a hook that can't, or that predates it, decides by name.
+//
 // A control is also a policy rule (Expression), which a backtest and `beacon rules eval` run on
 // recorded events. It holds of an event exactly when Violation holds of the spellings of the
-// event's value (Spellings), so a control means the same in history as live.
+// event's value (Spellings), so a control means the same in history as live, by name: an event
+// does not record what a server runs.
 //
 // The hashes keep the cached table from being a readable copy of the lists. They are not secret
 // from the person at the machine, who has the key and can try likely names.
@@ -21,8 +26,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
+	"net/url"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // The targets a control lists, and its two list modes.
@@ -106,6 +118,10 @@ type Table struct {
 	Reason string   `json:"reason"`
 	Exact  []string `json:"exact"`
 	Prefix []string `json:"prefix"`
+	// Pinned are those of Exact that name an MCP server the list also names by what it runs. On an
+	// allowlist such a name counts only when the hook can't tell what the server runs, so another
+	// server given the name is not allowed by it (Matcher.For).
+	Pinned []string `json:"pinned,omitempty"`
 }
 
 // Valid is false for a table no hook can decide by: an unknown target or list mode.
@@ -124,6 +140,7 @@ type Matcher struct {
 	target string
 	exact  map[string]struct{}
 	prefix map[string]struct{}
+	pinned map[string]struct{}
 }
 
 // Matcher reads t's hashes under key.
@@ -135,17 +152,38 @@ func (t Table) Matcher(key []byte) *Matcher {
 	for _, h := range t.Prefix {
 		m.prefix[strings.ToLower(h)] = struct{}{}
 	}
+	if len(t.Pinned) > 0 {
+		m.pinned = make(map[string]struct{}, len(t.Pinned))
+		for _, h := range t.Pinned {
+			m.pinned[strings.ToLower(h)] = struct{}{}
+		}
+	}
 	return m
+}
+
+// For is the lists Violation takes to decide one event of these spellings: Lists, except that
+// when they say what an MCP server runs, a pinned name is not listed by its own entry.
+func (m *Matcher) For(spellings []string) func(name string) bool {
+	if len(m.pinned) == 0 || m.target != TargetMCPServer || !slices.ContainsFunc(spellings, IsServerIdentity) {
+		return m.Lists
+	}
+	return func(name string) bool { return m.lists(name, m.pinned) }
 }
 
 // Lists is true when name is listed: an exact entry, or a prefix entry it starts with. Every
 // prefix an entry can have is looked up, the empty one (a bare "*") included.
-func (m *Matcher) Lists(name string) bool {
+func (m *Matcher) Lists(name string) bool { return m.lists(name, nil) }
+
+// lists is Lists without the exact entries in except.
+func (m *Matcher) lists(name string, except map[string]struct{}) bool {
 	if name == "" {
 		return false
 	}
-	if _, ok := m.exact[Hash(m.key, m.target, KindExact, name)]; ok {
-		return true
+	hash := Hash(m.key, m.target, KindExact, name)
+	if _, ok := m.exact[hash]; ok {
+		if _, left := except[hash]; !left {
+			return true
+		}
 	}
 	if len(m.prefix) == 0 {
 		return false
@@ -162,7 +200,8 @@ func (m *Matcher) Lists(name string) bool {
 // first. A denylist is broken when any spelling is listed; an allowlist when none is, except that
 // a skill is read by its full name alone on an allowlist, so allowing deploy does not let any
 // plugin's deploy through. value is the spelling that decided. No spellings (the event names no
-// value of the target) break nothing, and neither does an unknown list mode.
+// value of the target) break nothing, and neither does an unknown list mode. lists is
+// Matcher.For(spellings), or the platform's own reading of the list.
 func Violation(target, listMode string, spellings []string, lists func(string) bool) (violates bool, value string) {
 	if len(spellings) == 0 {
 		return false, ""
@@ -244,6 +283,79 @@ func SkillSpellings(name string) []string {
 		}
 	}
 	return out
+}
+
+// serverIdentities start what names an MCP server by what it runs, as Beacon Intel looks a
+// package up (npm:<name>, pypi:<name>), or by where it is (ServerAddress).
+var serverIdentities = []string{"npm:", "pypi:", "https://", "http://"}
+
+// ServerAddress is a remote MCP server's identity: its scheme, host and any port that is not the
+// scheme's own, https://<host>[:<port>] or http://…, in lower case. Never the path, the query or the
+// user, which can hold a secret. It is "" for what is not a web address, for one on this machine,
+// which says nothing of what answers there, and for a host written with letters an entry cannot
+// have.
+func ServerAddress(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	scheme, port := u.Scheme, u.Port()
+	switch scheme {
+	case "ws":
+		scheme = "http"
+	case "wss":
+		scheme = "https"
+	case "http", "https":
+	default:
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip := net.ParseIP(host); host == "" || asymptoteobserve.IsLoopbackHost(host) || strings.HasSuffix(host, ".localhost") ||
+		(ip != nil && ip.IsUnspecified()) || strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return ""
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host
+}
+
+var notInToolName = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// ToolServerName is an MCP server's name as most agents write it in a tool's, and so report it:
+// my.server is my_server.
+func ToolServerName(name string) string { return notInToolName.ReplaceAllString(name, "_") }
+
+// IsServerIdentity tells an MCP server entry or spelling that names what the server runs from one
+// that is its name.
+func IsServerIdentity(s string) bool {
+	return slices.ContainsFunc(serverIdentities, func(p string) bool { return strings.HasPrefix(s, p) })
+}
+
+// MCPServerSpellings are the name an MCP server is configured under and what the server runs, when
+// that is known: its package, its address, or both for a package that bridges to a remote server.
+// A name written like an identity says nothing of what runs, so it is read as most agents write it
+// (ToolServerName).
+func MCPServerSpellings(name string, identities ...string) []string {
+	if name == "" {
+		return nil
+	}
+	if IsServerIdentity(name) {
+		name = ToolServerName(name)
+	}
+	spellings := []string{name}
+	for _, identity := range identities {
+		if IsServerIdentity(identity) && !contains(spellings, identity) {
+			spellings = append(spellings, identity)
+		}
+	}
+	return spellings
 }
 
 // NameSpellings is the one spelling of an MCP server's or a harness's name.
