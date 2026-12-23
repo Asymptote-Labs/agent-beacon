@@ -128,9 +128,9 @@ controls:
     not_covered: Not observable
 `
 	fsys := fstest.MapFS{
-		"test-cat/alpha-rule.rule.yaml":     {Data: []byte(ruleYAML)},
-		"test-cat/beta-rule.rule.yaml":      {Data: []byte(unmappedYAML)},
-		"frameworks/sample.framework.yaml":  {Data: []byte(fwYAML)},
+		"test-cat/alpha-rule.rule.yaml":    {Data: []byte(ruleYAML)},
+		"test-cat/beta-rule.rule.yaml":     {Data: []byte(unmappedYAML)},
+		"frameworks/sample.framework.yaml": {Data: []byte(fwYAML)},
 	}
 
 	// Runtime LoadPackFS succeeds even though ghost-rule is not in the pack.
