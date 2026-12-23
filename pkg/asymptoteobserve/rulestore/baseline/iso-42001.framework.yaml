@@ -59,6 +59,14 @@ controls:
         rationale: Detects leaking credential references or tokens across an agent handoff
       - id: database-drop-or-flush
         rationale: Detects destructive commands dropping, truncating, or flushing database data resources
+      - id: regulated-data-file-read
+        rationale: Detects unauthorized agent reads of regulated HR, clinical, or financial data resources
+      - id: agent-auth-config-read
+        rationale: Detects unauthorized reads of AI runtime authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens)
+      - id: ml-dataset-or-model-artifact-modified
+        rationale: Detects unauthorized edits to ML datasets, benchmarks, or model weight files
+      - id: vector-db-direct-modification-or-dump
+        rationale: Detects dropping, resetting, or dumping vector database data resources
 
   - id: A.4.4
     title: Tooling resources
@@ -79,6 +87,8 @@ controls:
         rationale: Detects single model calls consuming anomalous compute spend (above 10 USD)
       - id: fork-bomb-pattern
         rationale: Detects fork-bomb patterns exhausting host CPU and process resources
+      - id: excessive-single-call-tokens
+        rationale: Detects single model calls exceeding 200k input or 32k output tokens
 
   - id: A.4.6
     title: Human resources
@@ -115,6 +125,10 @@ controls:
         rationale: Detects installing executable Git hooks in a development repository
       - id: git-local-work-discarded
         rationale: Detects destructive Git commands discarding uncommitted development work
+      - id: prompt-injection-written-to-file
+        rationale: Detects agents writing prompt-injection payloads or invisible bidi characters into source files
+      - id: license-header-removed-in-diff
+        rationale: Detects agents stripping SPDX or copyright license headers during development edits
 
   - id: A.6.2.2
     title: AI system requirements and specification
@@ -243,6 +257,18 @@ controls:
         rationale: Monitors for edits to shell rc or login dotfiles
       - id: ssh-authorized-keys-modified
         rationale: Monitors for edits to SSH authorized_keys or sshd_config
+      - id: structured-pii-in-prompt
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers sent in a submitted prompt
+      - id: structured-pii-in-mcp-arguments
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers passed in MCP tool arguments
+      - id: regulated-data-read-then-egress
+        rationale: Monitors for regulated data file reads correlated with outbound egress or external MCP calls
+      - id: agent-memory-store-tampered
+        rationale: Monitors for unauthorized writes to persistent agent memory stores or local vector databases
+      - id: credential-pattern-in-rag-query
+        rationale: Monitors for RAG retrieval queries hunting for credentials, API keys, or private keys
+      - id: workspace-boundary-write
+        rationale: Monitors for agent file writes outside the session working directory
 
   - id: A.6.2.7
     title: AI system technical documentation
@@ -255,10 +281,14 @@ controls:
         rationale: Detects LLM gateway model calls that bypassed event log recording
       - id: telemetry-or-history-tampering
         rationale: Detects attempts to disable Beacon telemetry or clear shell history logs
+      - id: unmonitored-direct-llm-api-call
+        rationale: Detects direct shell or script calls to external LLM provider APIs bypassing managed gateway logs
 
   - id: A.7.2
     title: Data for development and enhancement of AI system
-    not_covered: Offline training and enhancement dataset management
+    rules:
+      - id: ml-dataset-or-model-artifact-modified
+        rationale: Detects unauthorized edits to training, fine-tuning, and benchmark evaluation datasets
 
   - id: A.7.3
     title: Acquisition of data
@@ -290,7 +320,9 @@ controls:
 
   - id: A.8.5
     title: Information for interested parties
-    not_covered: Stakeholder transparency disclosures
+    rules:
+      - id: public-session-share
+        rationale: Detects non-private sharing of agent session traces that could expose internal data externally
 
   - id: A.9.2
     title: Processes for responsible use of AI systems
@@ -335,6 +367,8 @@ controls:
         rationale: Detects credential reads followed by outbound calls to an external MCP supplier
       - id: secret-read-then-mcp-tool-handoff
         rationale: Detects credential reads followed by handoff to an external MCP tool
+      - id: untrusted-model-artifact-download
+        rationale: Detects downloading unvetted serialized ML weights or pickle artifacts from external suppliers
 
   - id: A.10.4
     title: Customers

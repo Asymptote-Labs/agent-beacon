@@ -20,7 +20,9 @@ controls:
 
   - id: Art.10
     title: Data and Data Governance
-    not_covered: Governs training, validation, and testing dataset governance rather than runtime endpoint telemetry
+    rules:
+      - id: ml-dataset-or-model-artifact-modified
+        rationale: Detects unauthorized edits to training, fine-tuning, and evaluation datasets on the endpoint
 
   - id: Art.11
     title: Technical Documentation
@@ -33,6 +35,8 @@ controls:
         rationale: Detects LLM gateway calls that passed through without being recorded, flagging gaps in automatic logging
       - id: telemetry-or-history-tampering
         rationale: Detects attempts to disable Beacon telemetry or erase shell history, protecting log integrity
+      - id: unmonitored-direct-llm-api-call
+        rationale: Detects direct shell or script calls to external LLM provider APIs bypassing managed gateway logging
 
   - id: Art.13
     title: Transparency and Provision of Information to Deployers
@@ -219,6 +223,34 @@ controls:
         rationale: Detects denial-of-service fork-bomb attempts against the host
       - id: excessive-single-call-cost
         rationale: Detects anomalously expensive single model calls indicative of runaway loops or context abuse
+      - id: excessive-single-call-tokens
+        rationale: Detects single model calls exceeding 200k input or 32k output tokens indicative of context stuffing or runaway loops
+      - id: structured-pii-in-prompt
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers sent in a submitted prompt
+      - id: structured-pii-in-mcp-arguments
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers passed in MCP tool arguments
+      - id: regulated-data-file-read
+        rationale: Detects unauthorized agent reads of regulated HR, clinical, or financial export files
+      - id: regulated-data-read-then-egress
+        rationale: Detects regulated export reads correlated with outbound network egress or external MCP calls
+      - id: public-session-share
+        rationale: Detects non-private sharing of agent session traces
+      - id: untrusted-model-artifact-download
+        rationale: Detects downloading unvetted ML model weights or pickle artifacts from external URLs or hubs
+      - id: ml-dataset-or-model-artifact-modified
+        rationale: Detects tampering with serialized model weights, fine-tuning datasets, or benchmark evaluation sets
+      - id: agent-memory-store-tampered
+        rationale: Detects tampering with persistent agent memory stores or local vector database files
+      - id: vector-db-direct-modification-or-dump
+        rationale: Detects dropping, resetting, or bulk-dumping vector database collections from the command line
+      - id: credential-pattern-in-rag-query
+        rationale: Detects RAG retrieval queries hunting for credentials, API keys, or private keys
+      - id: agent-auth-config-read
+        rationale: Detects unauthorized reads of AI agent authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens)
+      - id: workspace-boundary-write
+        rationale: Detects agent file writes outside the session working directory
+      - id: prompt-injection-written-to-file
+        rationale: Detects agents writing prompt-injection override markers or invisible bidi characters into files
 
   - id: Art.26
     title: Obligations of Deployers of High-Risk AI Systems
@@ -230,4 +262,6 @@ controls:
 
   - id: Art.53
     title: Obligations for Providers of General-Purpose AI Models
-    not_covered: Provider-side model documentation, training summaries, and copyright policies
+    rules:
+      - id: license-header-removed-in-diff
+        rationale: Detects agents stripping SPDX or copyright license headers from source files during edits

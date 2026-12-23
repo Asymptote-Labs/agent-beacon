@@ -509,6 +509,7 @@ func (m *mapper) consumeTokenUsageRecord(record Record, emit bool) {
 	if !emit {
 		return
 	}
+	isTurnTotal := usageFromCodex(usageRecord.TurnTokenUsage) != nil
 	usage := usageFromCodex(firstUsage(usageRecord.TurnTokenUsage, usageRecord.Usage))
 	if usage == nil {
 		return
@@ -519,8 +520,13 @@ func (m *mapper) consumeTokenUsageRecord(record Record, emit bool) {
 		ev.GenAI = &schema.GenAIInfo{}
 	}
 	ev.GenAI.Conversation = &schema.GenAIConversationInfo{ID: m.sessionID}
-	if usageRecord.ResponseID != "" {
+	// Only per-response usage names a single completion's response id; turn_token_usage
+	// sums the whole turn, so attaching response_id would make a multi-completion turn
+	// look like a single model call to per-call cost/token threat rules.
+	if usageRecord.ResponseID != "" && !isTurnTotal {
 		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: usageRecord.ResponseID, Model: m.model}
+	} else if m.model != "" {
+		ev.GenAI.Response = &schema.GenAIResponseInfo{Model: m.model}
 	}
 	ev.Raw = map[string]interface{}{
 		"codex_session": map[string]interface{}{

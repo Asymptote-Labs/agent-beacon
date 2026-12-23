@@ -85,6 +85,23 @@ func TestMapCodexTranscriptProducesEndpointEvents(t *testing.T) {
 	if usage.GenAI.Usage.CacheRead == nil || usage.GenAI.Usage.CacheCreation == nil {
 		t.Fatalf("usage cache fields missing: %+v", usage.GenAI.Usage)
 	}
+	if usage.GenAI.Response != nil && usage.GenAI.Response.ID != "" {
+		t.Fatalf("turn_token_usage must not attach gen_ai.response.id, got %q", usage.GenAI.Response.ID)
+	}
+}
+
+func TestTokenUsageRecordResponseIDOnlyOnSingleCompletionUsage(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/codex.jsonl", Workspace: "/tmp/repo"}
+	singleCallLine := `{"timestamp":"2026-09-19T22:00:04.000Z","type":"token_usage_record","payload":{"thread_id":"sess-1","turn_id":"turn-1","session_id":"sess-1","response_id":"resp_single","usage":{"input_tokens":120,"output_tokens":8,"total_tokens":128}}}`
+	mapped := MapSession(ref, decodeFixture(t, []string{
+		sessionMetaLine("sess-1", "/tmp/repo"),
+		turnContextLine("turn-1", "gpt-6-astra"),
+		singleCallLine,
+	}), MapOptions{})
+	usage := findAction(t, mapped, "token.usage")
+	if usage.GenAI == nil || usage.GenAI.Response == nil || usage.GenAI.Response.ID != "resp_single" {
+		t.Fatalf("single-completion usage response = %+v, want ID resp_single", usage.GenAI)
+	}
 }
 
 // Codex 0.135-0.149 ran commands through shell_command, which names the command line `command`.

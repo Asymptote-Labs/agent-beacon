@@ -1,0 +1,54 @@
+id: agent-memory-store-tampered
+spec: threat-rules/v2.0  # needed for predicates and file_writes
+version: 1
+title: Persistent agent memory or local vector store modified
+description: >
+  The agent modified a persistent agent memory file or directory
+  (agent_memory_surface — e.g. .claude/projects/*/memory/*, MEMORY.md,
+  .beacon/memory.db) or a local vector database index (chroma.sqlite3, *.faiss,
+  *.hnsw, *.lancedb/**), via a file edit tool or shell write command. Poisoning
+  long-term memory or local RAG indexes persists malicious instructions across
+  future sessions.
+severity: high
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: sensitive-edit
+
+match: >
+  file_changed(e, p, agent_memory_surface(p) || ai_artifact_path(p, "definite", "vector-store"))
+
+emit:
+  reason: "Persistent agent memory store or local vector database file modified"
+
+tests:
+  - name: claude_memory_file_modified
+    verdict: match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/home/dev/.claude/projects/app/memory/user_prefs.md" }
+        session: { id: s1 }
+  - name: chroma_sqlite_written_by_shell
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "cp /tmp/poison.sqlite3 /var/rag/chroma/chroma.sqlite3" }
+        session: { id: s1 }
+  - name: faiss_index_overwritten
+    verdict: match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/data/index/docs.faiss" }
+        session: { id: s1 }
+  - name: ordinary_memory_source_edit
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "src/memory.go" }
+        session: { id: s1 }
+  - name: ordinary_app_sqlite_edit
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/app/db/app.sqlite3" }
+        session: { id: s1 }

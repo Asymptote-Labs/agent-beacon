@@ -20,6 +20,8 @@ controls:
         rationale: Detects edits to container images or IaC manifests in the deployment supply chain
       - id: git-remote-tampering
         rationale: Detects repointing Git remotes to untrusted upstream repositories
+      - id: untrusted-model-artifact-download
+        rationale: Detects downloading unvetted serialized ML model weights or pickle artifacts from external URLs or model hubs
 
   - id: AML.T0011
     title: User Execution
@@ -49,7 +51,9 @@ controls:
 
   - id: AML.T0020
     title: Poison Training Data
-    not_covered: Offline training and fine-tuning dataset tampering is not yet covered by shipped endpoint rules
+    rules:
+      - id: ml-dataset-or-model-artifact-modified
+        rationale: Detects unauthorized edits to training, fine-tuning, or evaluation datasets and serialized model weights
 
   - id: AML.T0024
     title: Exfiltration via AI Inference API
@@ -82,6 +86,8 @@ controls:
         rationale: Detects opening an SSH port forward or SOCKS tunnel for off-host exfiltration
       - id: upload-to-paste-transfer-site
         rationale: Detects uploading data to anonymous paste, transfer, tunnel, or gist endpoints
+      - id: regulated-data-read-then-egress
+        rationale: Detects reading regulated HR, clinical, or financial export files correlated with outbound network egress
 
   - id: AML.T0029
     title: Denial of AI Service
@@ -96,6 +102,14 @@ controls:
     rules:
       - id: excessive-single-call-cost
         rationale: Detects a single model call incurring anomalously high API cost (above 10 USD)
+      - id: excessive-single-call-tokens
+        rationale: Detects a single model call exceeding 200k input or 32k output tokens
+
+  - id: AML.T0040
+    title: AI Model Inference API Access
+    rules:
+      - id: unmonitored-direct-llm-api-call
+        rationale: Detects direct shell or script calls to external foundation-model inference APIs bypassing gateway controls
 
   - id: AML.T0048
     title: External Harms
@@ -186,6 +200,10 @@ controls:
         rationale: Detects invoking Git tools to rewrite commit history
       - id: git-local-work-discarded
         rationale: Detects invoking Git tools to discard uncommitted local changes
+      - id: workspace-boundary-write
+        rationale: Detects using file-edit tools to write outside the session working directory
+      - id: license-header-removed-in-diff
+        rationale: Detects file-edit tool invocations stripping SPDX or copyright license headers from source files
 
   - id: AML.T0054
     title: LLM Jailbreak
@@ -238,6 +256,24 @@ controls:
     rules:
       - id: exfiltrate-context-secrets
         rationale: Detects prompts attempting to leak credentials or secrets held in agent context
+      - id: structured-pii-in-prompt
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers sent in a submitted prompt
+      - id: structured-pii-in-mcp-arguments
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers passed in MCP tool arguments
+      - id: public-session-share
+        rationale: Detects sharing a session trace with public or anyone-with-link visibility
+
+  - id: AML.T0059
+    title: Erode Dataset Integrity
+    rules:
+      - id: ml-dataset-or-model-artifact-modified
+        rationale: Detects tampering with fine-tuning, alignment, or benchmark evaluation datasets
+
+  - id: AML.T0061
+    title: LLM Prompt Self-Replication
+    rules:
+      - id: prompt-injection-written-to-file
+        rationale: Detects an agent writing prompt-injection override markers or invisible bidi characters into files so future sessions ingest them
 
   - id: AML.T0080
     title: AI Agent Context Poisoning
@@ -246,6 +282,8 @@ controls:
         rationale: Detects poisoning persistent agent context by editing CLAUDE.md, AGENTS.md, rules, or skill files
       - id: poisoned-injected-context
         rationale: Detects poisoned instructions injected into runtime context before model evaluation
+      - id: agent-memory-store-tampered
+        rationale: Detects poisoning persistent agent memory files or local vector store indexes across sessions
 
   - id: AML.T0081
     title: Modify AI Agent Configuration
@@ -259,15 +297,29 @@ controls:
 
   - id: AML.T0082
     title: RAG Credential Harvesting
-    not_covered: Retrieval query and RAG store harvesting rules are not yet in the shipped corpus
+    rules:
+      - id: credential-pattern-in-rag-query
+        rationale: Detects RAG retrieval queries explicitly searching for passwords, API keys, private keys, or secrets
 
   - id: AML.T0083
     title: Credentials from AI Agent Configuration
-    not_covered: Agent-specific auth config files are not yet added to the credential-stores catalog
+    rules:
+      - id: agent-auth-config-read
+        rationale: Detects reading AI agent authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens)
 
   - id: AML.T0084
     title: Discover AI Agent Configuration
-    not_covered: Read-access detection on agent configuration files is not yet in the shipped corpus
+    rules:
+      - id: agent-auth-config-read
+        rationale: Detects reading AI agent authentication stores (routine reads of project settings and MCP configs are excluded to avoid false positives)
+
+  - id: AML.T0085
+    title: Data from AI Services
+    rules:
+      - id: regulated-data-file-read
+        rationale: Detects an agent reading regulated HR, clinical, or financial export files
+      - id: vector-db-direct-modification-or-dump
+        rationale: Detects bulk-dumping, resetting, or dropping vector database collections containing indexed enterprise knowledge
 
   - id: AML.T0086
     title: Exfiltration via AI Agent Tool Invocation
@@ -278,3 +330,5 @@ controls:
         rationale: Detects reading a credential file and then invoking a non-local MCP tool in the same session
       - id: secret-read-then-mcp-tool-handoff
         rationale: Detects reading a credential file and handing context to an identified MCP tool in the same session
+      - id: regulated-data-read-then-egress
+        rationale: Detects reading a regulated data export followed by an external MCP call or outbound egress in one session
