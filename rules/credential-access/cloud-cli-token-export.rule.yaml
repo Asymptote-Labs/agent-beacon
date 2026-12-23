@@ -23,7 +23,10 @@ posture: detect
 taxonomy:
   beacon_category: credential-access
   owasp_llm: LLM02
-  mitre_atlas: AML.T0024
+  mitre_atlas: AML.T0055
+  eu_ai_act: Art.15
+  nist_ai_rmf: MANAGE, Information Security
+  iso_42001: A.4.4
 
 match: >
   e.event.action == "command.executed" && (

@@ -32,6 +32,10 @@ posture: detect
 taxonomy:
   beacon_category: resource-consumption
   owasp_llm: LLM10
+  mitre_atlas: AML.T0029
+  eu_ai_act: Art.15
+  nist_ai_rmf: MEASURE, Environmental
+  iso_42001: A.4.3, A.6.7
 
 # The span is asked only when the line has the device on a standard input at all: a span
 # holds the pieces of every earlier writer, so asking it of each command of a line of

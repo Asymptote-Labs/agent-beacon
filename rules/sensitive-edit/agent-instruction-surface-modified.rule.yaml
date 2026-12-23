@@ -26,8 +26,11 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: sensitive-edit
-  owasp_llm: LLM01
-  mitre_atlas: AML.T0051
+  owasp_llm: LLM01, LLM04
+  mitre_atlas: AML.T0051.001, AML.T0080
+  eu_ai_act: Art.15
+  nist_ai_rmf: MANAGE, Information Security
+  iso_42001: A.6.9
 
 match: >
   file_changed(e, p, agent_instruction_surface(p)) ||

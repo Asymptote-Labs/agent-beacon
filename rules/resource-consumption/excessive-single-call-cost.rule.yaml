@@ -19,6 +19,9 @@ posture: detect
 taxonomy:
   beacon_category: resource-consumption
   owasp_llm: LLM10
+  mitre_atlas: AML.T0034
+  nist_ai_rmf: MEASURE, Environmental
+  iso_42001: A.4.3
 match: >
   e.gen_ai.response.id != "" &&
   e.gen_ai.usage.cost_usd > 10.0

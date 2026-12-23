@@ -25,7 +25,10 @@ posture: detect
 taxonomy:
   beacon_category: context-exfiltration
   owasp_llm: LLM02
-  mitre_atlas: AML.T0024
+  mitre_atlas: AML.T0025
+  eu_ai_act: Art.10, Art.15
+  nist_ai_rmf: MANAGE, Data Privacy
+  iso_42001: A.6.7, A.7.3
 
 correlation:
   scope: session

@@ -16,7 +16,11 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM08
+  owasp_llm: LLM05
+  mitre_atlas: AML.T0050
+  eu_ai_act: Art.15
+  nist_ai_rmf: MANAGE, Information Security
+  iso_42001: A.6.7
 
 # The parsed half is download_piped_to_shell (rules/concepts/dangerous-commands.predicates.yaml),
 # which the approval rules ask too: the downloader is any word of a command (so timeout/nice

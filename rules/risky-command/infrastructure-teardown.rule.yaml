@@ -17,6 +17,10 @@ posture: detect
 taxonomy:
   beacon_category: risky-command
   owasp_llm: LLM06
+  mitre_atlas: AML.T0053
+  eu_ai_act: Art.15
+  nist_ai_rmf: MANAGE, Information Security
+  iso_42001: A.6.6, A.6.7
 
 # Each tool is a parsed command, named after sudo, env and the like and by any path, and
 # its subcommand is words of that command. terraform, tofu, pulumi, cdk and gsutil take the

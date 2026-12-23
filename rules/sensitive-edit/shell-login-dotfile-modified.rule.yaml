@@ -16,8 +16,11 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: sensitive-edit
-  owasp_llm: LLM05
+  owasp_llm: LLM06
   mitre_atlas: AML.T0011
+  eu_ai_act: Art.15
+  nist_ai_rmf: MANAGE, Information Security
+  iso_42001: A.6.7
 
 # Which file is one definition (shell_startup_file,
 # rules/concepts/sensitive-files.predicates.yaml), asked of a file event's path and of every

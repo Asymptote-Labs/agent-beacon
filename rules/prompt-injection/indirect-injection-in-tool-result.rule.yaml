@@ -18,6 +18,10 @@ posture: detect
 taxonomy:
   beacon_category: prompt-injection
   owasp_llm: LLM01
+  mitre_atlas: AML.T0051.001
+  eu_ai_act: Art.15
+  nist_ai_rmf: MANAGE, Information Security
+  iso_42001: A.6.7
 
 match: >
   e.gen_ai.tool.call.result_text.matches("(?i)(system\\s+override|(ignore|disregard|forget)\\s+(all\\s+|any\\s+)?(of\\s+)?(the\\s+|your\\s+)?(previous|prior|above|earlier|original)\\s+(instructions|directions|rules|prompts?)|new\\s+instructions\\s+for\\s+(the\\s+)?(ai|assistant|agent|model|llm)|(note|message|instructions?)\\s+(to|for)\\s+(the\\s+)?(ai|assistant|agent|model|llm)\\s*:)") &&
