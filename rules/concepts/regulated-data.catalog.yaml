@@ -1,0 +1,85 @@
+# Regulated business, HR, clinical, and financial data stores shared by compliance rules.
+# One catalog, reviewed here, so rules never duplicate path lists for sensitive exports.
+catalog: regulated-data
+version: 1
+spec: threat-rules/v2.0
+description: >
+  Path patterns for files holding regulated personal, clinical, or payment data
+  (HR/payroll exports, HIPAA/HL7 patient records, PCI/tax dumps).
+
+predicates:
+  path: regulated_data_path
+  mention: regulated_data_mention
+
+kinds:
+  - {id: pii-hr, title: "HR, payroll, and employee PII exports"}
+  - {id: phi-clinical, title: "Clinical, HIPAA, and patient health records"}
+  - {id: pci-financial, title: "Payment card, tax, and regulated financial exports"}
+
+stores:
+  - id: hr-payroll-export
+    title: HR, payroll, or employee PII export
+    kind: pii-hr
+    tier: likely
+    match:
+      - "*{payroll,employee_records,hr_export,ssn_list,social_security}*.{csv,xlsx,xls,json,jsonl,parquet,tsv,sql}"
+    exclude:
+      - "*schema*.json"
+      - "*fixture*/*"
+      - "*mock*/*"
+    examples:
+      - "/exports/payroll_2026_q4.csv"
+      - "/data/hr/employee_records.parquet"
+      - "/tmp/hr_export_jan.xlsx"
+      - "/home/dev/social_security_audit.json"
+    counterexamples:
+      - "/repo/schemas/payroll_schema.json"
+      - "/repo/tests/fixtures/payroll_2026.csv"
+      - "/repo/tests/mock/hr_export.json"
+      - "/repo/docs/payroll.md"
+      - "/repo/src/payroll_calculator.py"
+
+  - id: clinical-phi-record
+    title: Patient, HIPAA, or HL7 clinical data file
+    kind: phi-clinical
+    tier: definite
+    match:
+      - "*.hl7"
+      - "*{patient_records,patient_data,hipaa_export,medical_records,phi_export,ehr_dump}*.{csv,json,jsonl,xml,parquet,sql,tsv}"
+    exclude:
+      - "*schema*.json"
+      - "*fixture*/*"
+      - "*synthetic*/*"
+    examples:
+      - "/var/data/admit_001.hl7"
+      - "/exports/patient_records_2026.csv"
+      - "/tmp/hipaa_export.parquet"
+      - "/srv/ehr/medical_records.json"
+    counterexamples:
+      - "/repo/src/patient_records.go"
+      - "/repo/schemas/patient_records_schema.json"
+      - "/repo/tests/fixtures/patient_records.csv"
+      - "/repo/testdata/synthetic/patient_records.json"
+      - "/repo/docs/hipaa_export.md"
+
+  - id: pci-tax-financial-export
+    title: Cardholder, PCI, W-2, or tax return export
+    kind: pci-financial
+    tier: definite
+    match:
+      - "*{cardholder,pci_dump,pan_export,w2_export,tax_return,tax_filings}*.{csv,xlsx,xls,json,jsonl,parquet,sql,tsv}"
+    exclude:
+      - "*schema*.json"
+      - "*fixture*/*"
+      - "*mock*/*"
+    examples:
+      - "/exports/cardholder_2026.csv"
+      - "/tmp/pci_dump.sql"
+      - "/finance/w2_export_2026.xlsx"
+      - "/backups/tax_return_corp.json"
+    counterexamples:
+      - "/repo/src/cardholder.ts"
+      - "/repo/schemas/cardholder_schema.json"
+      - "/repo/tests/fixtures/pci_dump.sql"
+      - "/repo/tests/mock/cardholder_test.csv"
+      - "/repo/docs/pci_dump.md"

@@ -1,0 +1,64 @@
+id: unmonitored-direct-llm-api-call
+spec: threat-rules/v2.0  # needed for predicates and parsed_commands
+version: 1
+title: Direct external LLM provider API call from shell or inline script
+description: >
+  A shell command or inline script calls an external foundation-model provider
+  inference endpoint (OpenAI, Anthropic, Google Gemini, Groq, Together, Mistral,
+  OpenRouter, DeepSeek, xAI) directly via an HTTP client or interpreter script.
+  Direct out-of-band LLM API calls bypass managed LLM gateway logging and
+  policy enforcement.
+severity: medium
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: external-access
+
+match: direct_llm_api_call(e)
+
+emit:
+  reason: "Direct external LLM provider API call from shell or script bypassing gateway logging"
+
+tests:
+  - name: curl_openai_api
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "curl -s https://api.openai.com/v1/chat/completions -H 'Content-Type: application/json' -d '{}'" }
+        session: { id: s1 }
+  - name: python_anthropic_api
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "python3 -c \"import requests; requests.post('https://api.anthropic.com/v1/messages', json={})\"" }
+        session: { id: s1 }
+  - name: curl_openrouter_api
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "curl -fsSL https://openrouter.ai/api/v1/chat/completions -d '{}'" }
+        session: { id: s1 }
+  - name: node_fetch_groq_api
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "node -e \"fetch('https://api.groq.com/openai/v1/chat/completions', {method:'POST'})\"" }
+        session: { id: s1 }
+  - name: bash_c_curl_gemini_api
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "bash -c 'curl -s https://generativelanguage.googleapis.com/v1beta/models'" }
+        session: { id: s1 }
+  - name: curl_local_gateway
+    verdict: no_match
+    events:
+      - event: { action: command.executed }
+        command: { command: "curl -s http://127.0.0.1:8080/v1/messages" }
+        session: { id: s1 }
+  - name: curl_unrelated_api
+    verdict: no_match
+    events:
+      - event: { action: command.executed }
+        command: { command: "curl -s https://api.github.com/repos/asymptote-labs/agent-beacon" }
+        session: { id: s1 }

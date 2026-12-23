@@ -1,0 +1,78 @@
+# AI model weight artifacts, training/eval datasets, and local vector stores,
+# defined once for supply-chain, data-poisoning, and RAG-integrity rules.
+catalog: ai-artifacts
+version: 1
+spec: threat-rules/v2.0
+description: >
+  Path patterns for machine-learning model weights, fine-tuning/evaluation datasets,
+  and local vector database stores.
+
+predicates:
+  path: ai_artifact_path
+  mention: ai_artifact_mention
+
+kinds:
+  - {id: model-weights, title: "Serialized ML model weights and checkpoints"}
+  - {id: dataset, title: "Training, fine-tuning, and evaluation datasets"}
+  - {id: vector-store, title: "Local vector database and embedding index files"}
+
+stores:
+  - id: model-weight-files
+    title: ML model weights, checkpoints, and pickle artifacts
+    kind: model-weights
+    tier: definite
+    match:
+      - "*.{safetensors,gguf,ggml,onnx,ckpt,pt,pth,pkl,joblib}"
+    exclude:
+      - "*test*/*.{pkl,pt}"
+      - "*fixture*/*"
+    examples:
+      - "/models/llama-3-8b.gguf"
+      - "/weights/adapter_model.safetensors"
+      - "/checkpoints/epoch_12.pt"
+      - "/ml/classifier.pkl"
+      - "/models/embedder.onnx"
+    counterexamples:
+      - "/repo/src/model.py"
+      - "/repo/README.md"
+      - "/repo/tests/sample.pkl"
+      - "/repo/fixtures/dummy.safetensors"
+
+  - id: ml-training-eval-datasets
+    title: Fine-tuning, alignment, and benchmark evaluation datasets
+    kind: dataset
+    tier: likely
+    match:
+      - "{train,training,finetune,fine_tune,sft,dpo,rlhf,eval,evals,benchmark,benchmarks}*.{jsonl,parquet}"
+      - "datasets/*.{jsonl,parquet}"
+    exclude:
+      - "*fixture*/*"
+      - "*mock*/*"
+    examples:
+      - "/ml/data/fine_tune_v2.jsonl"
+      - "/repo/datasets/customer_qa.parquet"
+      - "/work/evals/benchmark_gold.jsonl"
+      - "/data/sft_instructions.jsonl"
+    counterexamples:
+      - "/repo/src/train.py"
+      - "/repo/eval_test.go"
+      - "/repo/package.json"
+      - "/repo/fixtures/train_tiny.jsonl"
+      - "/repo/mocks/eval_sample.jsonl"
+
+  - id: local-vector-db-files
+    title: Local vector database and embedding index files
+    kind: vector-store
+    tier: definite
+    match:
+      - "chroma.sqlite3"
+      - "*.{faiss,hnsw}"
+      - "*.lancedb/**"
+    examples:
+      - "/var/rag/chroma/chroma.sqlite3"
+      - "/data/index/docs.faiss"
+      - "/data/vectors/kb.hnsw"
+      - "/app/store.lancedb/documents.lance"
+    counterexamples:
+      - "/app/db/app.sqlite3"
+      - "/repo/src/chroma.py"

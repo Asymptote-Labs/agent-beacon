@@ -1,0 +1,53 @@
+id: excessive-single-call-tokens
+version: 1
+title: Single model call with anomalously high token consumption
+description: >
+  A single model request (identified by a non-empty gen_ai.response.id, so
+  running session totals do not trigger this rule) reported more than 200,000
+  input tokens or more than 32,000 output tokens. Anomalously large single-turn
+  token counts signal unbounded consumption, context stuffing, or runaway
+  generation even on runtimes that do not report gen_ai.usage.cost_usd.
+severity: medium
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: resource-consumption
+
+match: >
+  e.gen_ai.response.id != "" &&
+  (e.gen_ai.usage.input_tokens > 200000 || e.gen_ai.usage.output_tokens > 32000)
+
+emit:
+  reason: "Single model call exceeded token threshold (>200k input or >32k output tokens)"
+
+tests:
+  - name: huge_input_tokens
+    verdict: match
+    events:
+      - event: { action: token.usage }
+        gen_ai: { response: { id: resp_1 }, usage: { input_tokens: 250000, output_tokens: 1200 } }
+        session: { id: s1 }
+  - name: huge_output_tokens
+    verdict: match
+    events:
+      - event: { action: token.usage }
+        gen_ai: { response: { id: resp_2 }, usage: { input_tokens: 8000, output_tokens: 40000 } }
+        session: { id: s1 }
+  - name: huge_tokens_on_session_activity
+    verdict: match
+    events:
+      - event: { action: session.activity }
+        gen_ai: { response: { id: resp_act }, usage: { input_tokens: 210000, output_tokens: 500 } }
+        session: { id: s1 }
+  - name: normal_turn_tokens
+    verdict: no_match
+    events:
+      - event: { action: token.usage }
+        gen_ai: { response: { id: resp_3 }, usage: { input_tokens: 18000, output_tokens: 2400 } }
+        session: { id: s1 }
+  - name: session_total_without_response_id
+    verdict: no_match
+    events:
+      - event: { action: token.usage }
+        gen_ai: { usage: { input_tokens: 500000, output_tokens: 60000 } }
+        session: { id: s1 }

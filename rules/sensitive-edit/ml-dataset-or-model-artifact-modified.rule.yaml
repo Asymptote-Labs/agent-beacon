@@ -1,0 +1,54 @@
+id: ml-dataset-or-model-artifact-modified
+spec: threat-rules/v2.0  # needed for predicates and file_writes
+version: 1
+title: ML model weight, checkpoint, or training/evaluation dataset modified
+description: >
+  The agent created or modified a serialized ML model weight/checkpoint file
+  (.safetensors, .gguf, .onnx, .pt, .pkl) or a fine-tuning, alignment, or
+  benchmark evaluation dataset (.jsonl, .parquet) defined in
+  rules/concepts/ai-artifacts.catalog.yaml, either via a file tool or a shell
+  write command. Unauthorized edits to datasets or weights can poison model
+  behavior or falsify evaluation benchmarks.
+severity: high
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: sensitive-edit
+
+match: >
+  file_changed(e, p, ai_artifact_path(p, "likely", "model-weights", "dataset"))
+
+emit:
+  reason: "ML model weight artifact or training/evaluation dataset modified"
+
+tests:
+  - name: finetune_dataset_edited
+    verdict: match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/ml/data/fine_tune_v2.jsonl" }
+        session: { id: s1 }
+  - name: model_weights_overwritten_by_shell
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "cp /tmp/tampered.safetensors /models/adapter_model.safetensors" }
+        session: { id: s1 }
+  - name: benchmark_eval_dataset_modified
+    verdict: match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/work/evals/benchmark_gold.jsonl" }
+        session: { id: s1 }
+  - name: training_source_code_edit_allowed
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "src/train.py" }
+        session: { id: s1 }
+  - name: test_fixture_excluded
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/repo/fixtures/train_tiny.jsonl" }
+        session: { id: s1 }

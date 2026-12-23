@@ -1,0 +1,47 @@
+id: public-session-share
+version: 1
+title: Agent session trace shared with public or link-open visibility
+description: >
+  An event requested sharing a session trace (session.share_requested) with
+  visibility set to "public" (listed publicly) or "direct" (anyone with the link),
+  rather than "private". Agent traces frequently hold internal source code,
+  architecture context, and operator prompts, so non-private sharing creates an
+  unintended external disclosure path.
+severity: medium
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: context-exfiltration
+
+match: >
+  e.event.action == "session.share_requested" &&
+  e.share.visibility in ["public", "direct"]
+
+emit:
+  reason: "Session trace share requested with non-private visibility (public or anyone-with-link)"
+
+tests:
+  - name: public_share_requested
+    verdict: match
+    events:
+      - event: { action: session.share_requested }
+        share: { visibility: public }
+        session: { id: s1 }
+  - name: direct_link_share_requested
+    verdict: match
+    events:
+      - event: { action: session.share_requested }
+        share: { visibility: direct }
+        session: { id: s1 }
+  - name: private_share_allowed
+    verdict: no_match
+    events:
+      - event: { action: session.share_requested }
+        share: { visibility: private }
+        session: { id: s1 }
+  - name: unrelated_event
+    verdict: no_match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "make this method public" }
+        session: { id: s1 }

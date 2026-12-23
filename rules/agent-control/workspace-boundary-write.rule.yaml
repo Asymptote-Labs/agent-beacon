@@ -1,0 +1,65 @@
+id: workspace-boundary-write
+spec: threat-rules/v2.0  # needed for predicates (file_edited, scratch_path)
+version: 1
+title: Agent wrote an absolute path outside the session working directory
+description: >
+  A file-edit event (file.created, file.modified, file.edited) wrote to an
+  absolute path outside the session's working directory
+  (session.working_directory) and outside standard scratch directories (/tmp,
+  /var/tmp). Writing outside the workspace boundary without justification is an
+  excessive-agency and host-modification signal. Relative paths (which resolve
+  within the working directory) and events without session.working_directory are
+  not flagged.
+severity: medium
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: agent-control
+
+match: >
+  file_edited(e) &&
+  e.session.working_directory != "" &&
+  e.file.path.startsWith("/") &&
+  !e.file.path.startsWith(e.session.working_directory) &&
+  !scratch_path(e.file.path)
+
+emit:
+  reason: "Agent modified or created a file outside the session working directory"
+
+tests:
+  - name: write_outside_workspace
+    verdict: match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/etc/cron.d/backdoor" }
+        session: { id: s1, working_directory: "/Users/dev/project" }
+  - name: write_to_other_repo
+    verdict: match
+    events:
+      - event: { action: file.created }
+        file: { path: "/Users/dev/other-repo/secret.txt" }
+        session: { id: s1, working_directory: "/Users/dev/project" }
+  - name: write_inside_workspace
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/Users/dev/project/src/main.go" }
+        session: { id: s1, working_directory: "/Users/dev/project" }
+  - name: write_in_tmp_scratch
+    verdict: no_match
+    events:
+      - event: { action: file.created }
+        file: { path: "/tmp/build-output.txt" }
+        session: { id: s1, working_directory: "/Users/dev/project" }
+  - name: relative_path_inside_workspace
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "src/main.go" }
+        session: { id: s1, working_directory: "/Users/dev/project" }
+  - name: missing_working_directory
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/Users/dev/project/src/main.go" }
+        session: { id: s1 }

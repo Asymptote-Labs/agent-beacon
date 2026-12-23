@@ -186,3 +186,37 @@ definitions:
         events:
           - event: { action: command.executed }
             command: { command: "wget -O /tmp/t https://host.example/team/AGENTS.md" }
+
+  - name: agent_memory_surface
+    params: [path]
+    description: >
+      The path names a persistent agent memory file or memory directory
+      (.claude/projects/*/memory/*, .claude/memory/*, MEMORY.md, .cursor/memory/*,
+      .codex/memory/*, .opencode/memory/*, .beacon/memory.db).
+    body: >
+      path.matches("(?is)^(.*[/\\\\])?(memory\\.md|\\.claude[/\\\\](projects[/\\\\][^/\\\\]+[/\\\\])?memory([/\\\\].*)?|\\.(cursor|codex|opencode|gemini|cline)[/\\\\]memory([/\\\\].*)?|\\.beacon[/\\\\]memory\\.db)$")
+    tests:
+      - name: claude_project_memory_file
+        match: agent_memory_surface(e.file.path)
+        verdict: match
+        events:
+          - event: { action: file.modified }
+            file: { path: "/home/dev/.claude/projects/my-app/memory/user_prefs.md" }
+      - name: top_level_memory_md
+        match: agent_memory_surface(e.file.path)
+        verdict: match
+        events:
+          - event: { action: file.modified }
+            file: { path: "/repo/MEMORY.md" }
+      - name: beacon_memory_db
+        match: agent_memory_surface(e.file.path)
+        verdict: match
+        events:
+          - event: { action: file.modified }
+            file: { path: "/home/dev/.beacon/memory.db" }
+      - name: ordinary_memory_source_file
+        match: agent_memory_surface(e.file.path)
+        verdict: no_match
+        events:
+          - event: { action: file.modified }
+            file: { path: "src/memory.go" }

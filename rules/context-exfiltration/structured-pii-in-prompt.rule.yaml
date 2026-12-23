@@ -1,0 +1,60 @@
+id: structured-pii-in-prompt
+spec: threat-rules/v2.0  # needed for predicates
+version: 1
+title: Structured PII or payment identifier sent in a prompt
+description: >
+  A submitted prompt (prompt.submitted) carries a deterministic structured
+  personal or payment identifier — a labeled US SSN/TIN, a formatted payment
+  card PAN (Visa, Mastercard, Discover, Amex), or an IBAN. Kept separate from
+  the MCP-arguments rule so its condition on e.prompt.text stays presentable
+  for Beacon's excerpt scanner and catches PII placed past the 4 KiB cut.
+severity: high
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: context-exfiltration
+
+match: >
+  e.event.action == "prompt.submitted" &&
+  structured_pii(e.prompt.text)
+
+emit:
+  reason: "Structured PII or payment identifier (SSN, card PAN, or IBAN) detected in submitted prompt"
+
+tests:
+  - name: prompt_with_labeled_ssn
+    verdict: match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "Verify employee SSN 123-45-6789 against the payroll sheet." }
+        session: { id: s1 }
+  - name: prompt_with_formatted_visa
+    verdict: match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "Charge card 4532-1234-5678-9010 for invoice #42" }
+        session: { id: s1 }
+  - name: prompt_with_amex_card
+    verdict: match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "Customer card is 3782 822463 10005" }
+        session: { id: s1 }
+  - name: prompt_with_iban
+    verdict: match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "Send payout to DE89 3704 0044 0532 0130 00" }
+        session: { id: s1 }
+  - name: benign_prompt_without_pii
+    verdict: no_match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "Add unit tests for the user profile serializer." }
+        session: { id: s1 }
+  - name: benign_serial_number_not_iban
+    verdict: no_match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "Build ID ZZ99-ABCD-1234-5678-EF90 failed in CI." }
+        session: { id: s1 }
