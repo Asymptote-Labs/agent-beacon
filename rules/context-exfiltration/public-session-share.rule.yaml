@@ -3,10 +3,11 @@ version: 1
 title: Agent session trace shared with public or link-open visibility
 description: >
   An event requested sharing a session trace (session.share_requested) with
-  visibility set to "public" (listed publicly) or "direct" (anyone with the link),
-  rather than "private". Agent traces frequently hold internal source code,
-  architecture context, and operator prompts, so non-private sharing creates an
-  unintended external disclosure path.
+  visibility not explicitly set to "private" — including "public" (listed
+  publicly), "direct" (anyone with the link), or omitted/empty (which Beacon
+  Cloud defaults to "direct"). Agent traces frequently hold internal source
+  code, architecture context, and operator prompts, so non-private sharing
+  creates an unintended external disclosure path.
 severity: medium
 status: stable
 posture: detect
@@ -15,7 +16,7 @@ taxonomy:
 
 match: >
   e.event.action == "session.share_requested" &&
-  e.share.visibility in ["public", "direct"]
+  e.share.visibility != "private"
 
 emit:
   reason: "Session trace share requested with non-private visibility (public or anyone-with-link)"
@@ -32,6 +33,11 @@ tests:
     events:
       - event: { action: session.share_requested }
         share: { visibility: direct }
+        session: { id: s1 }
+  - name: default_visibility_omitted_share
+    verdict: match
+    events:
+      - event: { action: session.share_requested }
         session: { id: s1 }
   - name: private_share_allowed
     verdict: no_match

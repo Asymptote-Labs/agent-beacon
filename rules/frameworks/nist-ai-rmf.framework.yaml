@@ -156,7 +156,7 @@ controls:
       - id: credential-pattern-in-rag-query
         rationale: Measures RAG retrieval queries probing for credentials or private keys
       - id: agent-auth-config-read
-        rationale: Measures reads of AI runtime auth stores and MCP configuration files
+        rationale: Measures reads of AI runtime authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens)
       - id: workspace-boundary-write
         rationale: Measures file writes outside the session working directory boundary
       - id: prompt-injection-written-to-file

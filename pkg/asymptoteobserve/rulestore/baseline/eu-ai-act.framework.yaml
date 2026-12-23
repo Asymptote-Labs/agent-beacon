@@ -246,7 +246,7 @@ controls:
       - id: credential-pattern-in-rag-query
         rationale: Detects RAG retrieval queries hunting for credentials, API keys, or private keys
       - id: agent-auth-config-read
-        rationale: Detects unauthorized reads of AI agent authentication stores and MCP configuration files
+        rationale: Detects unauthorized reads of AI agent authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens)
       - id: workspace-boundary-write
         rationale: Detects agent file writes outside the session working directory
       - id: prompt-injection-written-to-file

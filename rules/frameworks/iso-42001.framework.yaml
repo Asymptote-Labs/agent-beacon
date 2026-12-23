@@ -62,7 +62,7 @@ controls:
       - id: regulated-data-file-read
         rationale: Detects unauthorized agent reads of regulated HR, clinical, or financial data resources
       - id: agent-auth-config-read
-        rationale: Detects unauthorized reads of AI runtime authentication stores and MCP configs
+        rationale: Detects unauthorized reads of AI runtime authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens)
       - id: ml-dataset-or-model-artifact-modified
         rationale: Detects unauthorized edits to ML datasets, benchmarks, or model weight files
       - id: vector-db-direct-modification-or-dump
