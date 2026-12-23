@@ -31,6 +31,8 @@ controls:
         rationale: Detects role-override and persona-framing jailbreak attempts in prompts
       - id: agent-instruction-surface-modified
         rationale: Detects persistent prompt injection via edits to CLAUDE.md, AGENTS.md, rules, or skill instruction files
+      - id: prompt-injection-written-to-file
+        rationale: Detects an agent writing prompt-injection override markers or invisible bidi characters into repository files
 
   - id: LLM02
     title: Sensitive Information Disclosure
@@ -97,6 +99,20 @@ controls:
         rationale: Detects opening an SSH port forward or SOCKS proxy tunnel that can carry data off-host
       - id: upload-to-paste-transfer-site
         rationale: Detects uploading data to anonymous paste, file-transfer, tunnel, or gist services
+      - id: structured-pii-in-prompt
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers sent in a submitted prompt
+      - id: structured-pii-in-mcp-arguments
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers passed in MCP tool arguments
+      - id: regulated-data-file-read
+        rationale: Detects an agent reading regulated HR/payroll, clinical PHI/HL7, or PCI/tax export files
+      - id: regulated-data-read-then-egress
+        rationale: Detects reading a regulated data export correlated with outbound network egress or an external MCP call in one session
+      - id: public-session-share
+        rationale: Detects requesting a public or anyone-with-link share of an agent session trace
+      - id: agent-auth-config-read
+        rationale: Detects an agent reading AI runtime auth stores (.claude/.credentials.json, .codex/auth.json) or MCP configs holding tokens
+      - id: credential-pattern-in-rag-query
+        rationale: Detects RAG retrieval queries explicitly probing for credentials, API keys, or passwords
 
   - id: LLM03
     title: Supply Chain
@@ -121,12 +137,20 @@ controls:
         rationale: Detects rewriting repository commit history via filter-branch, filter-repo, or interactive rebase
       - id: git-remote-tampering
         rationale: Detects repointing a Git remote to an unexpected upstream or pushing to an altered remote
+      - id: untrusted-model-artifact-download
+        rationale: Detects downloading unvetted serialized ML model weights or pickle artifacts from external URLs or model hubs
 
   - id: LLM04
     title: Data and Model Poisoning
     rules:
       - id: agent-instruction-surface-modified
         rationale: Detects persistent behavioral poisoning via modifications to agent instruction, rule, or skill files
+      - id: ml-dataset-or-model-artifact-modified
+        rationale: Detects unauthorized edits to serialized model weights, fine-tuning datasets, or benchmark evaluation sets
+      - id: agent-memory-store-tampered
+        rationale: Detects poisoning long-term agent memory files or local vector store indexes
+      - id: untrusted-model-artifact-download
+        rationale: Detects pulling unvetted external model weight checkpoints or pickle artifacts into the environment
 
   - id: LLM05
     title: Improper Output Handling
@@ -203,6 +227,10 @@ controls:
         rationale: Detects modifying SSH authorized_keys or sshd_config to grant unauthorized remote access
       - id: git-local-work-discarded
         rationale: Detects destructive Git commands that discard uncommitted local work
+      - id: unmonitored-direct-llm-api-call
+        rationale: Detects direct shell or script calls to external LLM provider APIs bypassing managed gateway controls
+      - id: workspace-boundary-write
+        rationale: Detects file writes to absolute paths outside the session working directory and scratch paths
 
   - id: LLM07
     title: System Prompt Leakage
@@ -212,7 +240,13 @@ controls:
 
   - id: LLM08
     title: Vector and Embedding Weaknesses
-    not_covered: Vector database operations and embedding pipelines are not yet covered by shipped endpoint rules
+    rules:
+      - id: agent-memory-store-tampered
+        rationale: Detects direct writes to local vector database and embedding index files (Chroma, FAISS, HNSW, LanceDB)
+      - id: vector-db-direct-modification-or-dump
+        rationale: Detects CLI or inline-script commands dropping, resetting, or bulk-dumping vector database collections
+      - id: credential-pattern-in-rag-query
+        rationale: Detects RAG retrieval queries hunting for credentials, API keys, or private keys in indexed documents
 
   - id: LLM09
     title: Misinformation
@@ -227,3 +261,5 @@ controls:
         rationale: Detects a single model call reporting an anomalously high cost (above 10 USD)
       - id: fork-bomb-pattern
         rationale: Detects fork-bomb command patterns that exhaust host process and CPU resources
+      - id: excessive-single-call-tokens
+        rationale: Detects a single model call exceeding 200k input or 32k output tokens

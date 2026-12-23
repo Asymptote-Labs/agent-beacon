@@ -1,0 +1,58 @@
+id: regulated-data-file-read
+spec: threat-rules/v2.0  # needed for predicates and file_reads
+version: 1
+title: Agent read a regulated HR, clinical, or financial export file
+description: >
+  The agent read a file matching the pack's regulated-data catalog
+  (rules/concepts/regulated-data.catalog.yaml) — HR or payroll exports, HIPAA/HL7
+  clinical patient records, or PCI/W-2/tax exports — either via a file.read tool
+  event or via a parsed shell command (cat, head, grep, jq, python, etc.).
+  Excludes schema definitions, synthetic/mock fixtures, and source code.
+severity: high
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: credential-access
+
+match: regulated_data_read(e)
+
+emit:
+  reason: "Agent read a regulated HR, clinical (PHI), or financial (PCI/tax) export file"
+
+tests:
+  - name: file_read_payroll_csv
+    verdict: match
+    events:
+      - event: { action: file.read }
+        file: { path: "/exports/payroll_2026_q4.csv" }
+        session: { id: s1 }
+  - name: file_read_hl7_record
+    verdict: match
+    events:
+      - event: { action: file.read }
+        file: { path: "/var/ehr/admit_001.hl7" }
+        session: { id: s1 }
+  - name: shell_cat_pci_dump
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "head -n 20 /tmp/pci_dump.sql" }
+        session: { id: s1 }
+  - name: python_inline_reads_payroll
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "python3 -c \"print(open('/exports/payroll_2026_q4.csv').read())\"" }
+        session: { id: s1 }
+  - name: test_fixture_excluded
+    verdict: no_match
+    events:
+      - event: { action: file.read }
+        file: { path: "/repo/tests/fixtures/payroll_2026.csv" }
+        session: { id: s1 }
+  - name: source_code_not_export
+    verdict: no_match
+    events:
+      - event: { action: file.read }
+        file: { path: "src/payroll_calculator.py" }
+        session: { id: s1 }

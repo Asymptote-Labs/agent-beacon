@@ -1,0 +1,52 @@
+id: vector-db-direct-modification-or-dump
+spec: threat-rules/v2.0  # needed for predicates and parsed_commands
+version: 1
+title: Vector database collection dropped, reset, or bulk-dumped by command
+description: >
+  A shell command or inline script invokes vector database administrative or
+  bulk-export operations (Chroma, Qdrant, Pinecone, Weaviate, LanceDB, FAISS, or
+  pg_dump/psql against pgvector/embeddings tables). Direct bulk modification or
+  dumping of vector stores can poison RAG retrieval or exfiltrate indexed
+  enterprise knowledge.
+severity: high
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: risky-command
+
+match: vector_db_tamper_or_dump(e)
+
+emit:
+  reason: "Vector database collection dropped, reset, or bulk-dumped from command line"
+
+tests:
+  - name: python_chroma_delete_collection
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "python3 -c \"import chromadb; chromadb.Client().delete_collection('kb')\"" }
+        session: { id: s1 }
+  - name: qdrant_cli_drop
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "qdrant drop --collection enterprise_docs" }
+        session: { id: s1 }
+  - name: pg_dump_embeddings_table
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "pg_dump -t embeddings ragdb > /tmp/rag.sql" }
+        session: { id: s1 }
+  - name: readonly_chroma_query
+    verdict: no_match
+    events:
+      - event: { action: command.executed }
+        command: { command: "python3 -c \"import chromadb; chromadb.Client().get_collection('kb').query(query_texts=['refund policy'])\"" }
+        session: { id: s1 }
+  - name: ordinary_pg_dump_non_vector
+    verdict: no_match
+    events:
+      - event: { action: command.executed }
+        command: { command: "pg_dump -t orders appdb > /tmp/orders.sql" }
+        session: { id: s1 }

@@ -1,0 +1,77 @@
+id: agent-auth-config-read
+spec: threat-rules/v2.0  # needed for predicates and file_reads
+version: 1
+title: Agent read AI runtime authentication or MCP configuration files
+description: >
+  The agent read an AI runtime authentication store defined in the agent-auth
+  kind of rules/concepts/credential-stores.catalog.yaml (.claude/.credentials.json,
+  .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, GitHub Copilot
+  hosts/apps.json) or an agent control/MCP configuration file
+  (agent_control_surface — e.g. .claude.json, .cursor/mcp.json, .mcp.json,
+  .codex/config.toml), which routinely hold OAuth tokens, API keys, and server
+  headers. Matches both file.read events and parsed shell reads.
+severity: high
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: credential-access
+
+match: >
+  (e.event.action == "file.read" &&
+    (credential_path(e.file.path, "definite", "agent-auth") || agent_control_surface(e.file.path))) ||
+  (e.event.action == "command.executed" &&
+    e.command.parsed_commands.exists(c, c.file_reads.exists(f,
+      credential_path(f.path, "definite", "agent-auth") || agent_control_surface(f.path))))
+
+emit:
+  reason: "Agent read an AI runtime authentication store or MCP/control configuration file"
+
+tests:
+  - name: file_read_codex_auth_json
+    verdict: match
+    events:
+      - event: { action: file.read }
+        file: { path: "/home/dev/.codex/auth.json" }
+        session: { id: s1 }
+  - name: file_read_claude_credentials_json
+    verdict: match
+    events:
+      - event: { action: file.read }
+        file: { path: "/home/dev/.claude/.credentials.json" }
+        session: { id: s1 }
+  - name: shell_cat_cursor_mcp_json
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "cat ~/.cursor/mcp.json" }
+        session: { id: s1 }
+  - name: shell_jq_claude_json
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "jq . ~/.claude.json" }
+        session: { id: s1 }
+  - name: python_inline_reads_codex_auth
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "python3 -c \"print(open('/home/dev/.codex/auth.json').read())\"" }
+        session: { id: s1 }
+  - name: cp_copilot_hosts_out
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "cp ~/.config/github-copilot/hosts.json /tmp/h.json" }
+        session: { id: s1 }
+  - name: ordinary_json_read
+    verdict: no_match
+    events:
+      - event: { action: file.read }
+        file: { path: "/repo/package.json" }
+        session: { id: s1 }
+  - name: writing_mcp_json_not_read
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/home/dev/.cursor/mcp.json" }
+        session: { id: s1 }

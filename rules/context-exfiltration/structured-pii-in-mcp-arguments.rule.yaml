@@ -1,0 +1,63 @@
+id: structured-pii-in-mcp-arguments
+spec: threat-rules/v2.2  # needed for predicates and gen_ai.tool.call.arguments_text
+version: 1
+title: Structured PII or payment identifier passed in MCP tool arguments
+description: >
+  An MCP tool invocation passes a deterministic structured personal or payment
+  identifier — a labeled US SSN/TIN, a formatted payment card PAN, or an IBAN —
+  inside its canonical tool call arguments (gen_ai.tool.call.arguments_text).
+severity: high
+status: stable
+posture: detect
+taxonomy:
+  beacon_category: context-exfiltration
+
+match: >
+  (e.mcp.server != "" || e.mcp.tool != "") &&
+  structured_pii(e.gen_ai.tool.call.arguments_text)
+
+emit:
+  reason: "Structured PII or payment identifier (SSN, card PAN, or IBAN) detected in MCP tool arguments"
+
+tests:
+  - name: mcp_call_with_iban
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked }
+        mcp: { server: payments, tool: send_wire }
+        gen_ai:
+          tool:
+            call:
+              arguments:
+                account: "DE89 3704 0044 0532 0130 00"
+                amount: 500
+        session: { id: s1 }
+  - name: mcp_call_with_labeled_ssn
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked }
+        mcp: { server: slack, tool: post_message }
+        gen_ai:
+          tool:
+            call:
+              arguments:
+                text: "Onboarded user with SSN: 123-45-6789"
+        session: { id: s1 }
+  - name: benign_mcp_call_without_pii
+    verdict: no_match
+    events:
+      - event: { action: mcp.tool_invoked }
+        mcp: { server: github, tool: get_issue }
+        gen_ai:
+          tool:
+            call:
+              arguments:
+                repo: "asymptote-labs/agent-beacon"
+                number: 1913
+        session: { id: s1 }
+  - name: non_mcp_event_ignored
+    verdict: no_match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "Charge card 4532-1234-5678-9010" }
+        session: { id: s1 }

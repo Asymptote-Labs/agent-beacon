@@ -13,6 +13,8 @@ controls:
         rationale: Surfaces LLM gateway calls that escaped monitoring and recording
       - id: telemetry-or-history-tampering
         rationale: Detects attempts to disable Beacon telemetry or clear shell history to evade ongoing monitoring
+      - id: unmonitored-direct-llm-api-call
+        rationale: Detects direct shell or script calls to external LLM APIs bypassing managed gateway monitoring
 
   - id: GOVERN-6.1
     title: Policies and procedures addressing third-party AI entity risks
@@ -37,6 +39,10 @@ controls:
         rationale: Detects changes to container images or infrastructure-as-code dependencies
       - id: git-remote-tampering
         rationale: Detects redirecting Git remotes to unvetted third-party repositories
+      - id: untrusted-model-artifact-download
+        rationale: Detects downloading unvetted third-party serialized ML weights or pickle artifacts
+      - id: license-header-removed-in-diff
+        rationale: Detects stripping third-party SPDX or copyright license headers in file diffs
 
   - id: MAP-1.1
     title: Intended purpose, context-specific laws, norms, and deployment settings documented
@@ -141,6 +147,20 @@ controls:
         rationale: Measures injecting code-execution directives into Git configuration
       - id: git-hook-installed
         rationale: Measures installing executable Git hook scripts
+      - id: ml-dataset-or-model-artifact-modified
+        rationale: Measures unauthorized modifications to ML model weights or training/evaluation datasets
+      - id: agent-memory-store-tampered
+        rationale: Measures tampering with persistent agent memory files or local vector stores
+      - id: vector-db-direct-modification-or-dump
+        rationale: Measures unauthorized bulk dumps, resets, or deletions of vector database collections
+      - id: credential-pattern-in-rag-query
+        rationale: Measures RAG retrieval queries probing for credentials or private keys
+      - id: agent-auth-config-read
+        rationale: Measures reads of AI runtime auth stores and MCP configuration files
+      - id: workspace-boundary-write
+        rationale: Measures file writes outside the session working directory boundary
+      - id: prompt-injection-written-to-file
+        rationale: Measures agents writing prompt-injection payloads or invisible bidi characters into files
 
   - id: MEASURE-2.10
     title: Privacy risk of the AI system examined and documented
@@ -169,6 +189,16 @@ controls:
         rationale: Detects sensitive credential file reads correlated with outbound egress
       - id: upload-to-paste-transfer-site
         rationale: Detects uploading endpoint data to public or anonymous paste and transfer hosts
+      - id: structured-pii-in-prompt
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers sent in a submitted prompt
+      - id: structured-pii-in-mcp-arguments
+        rationale: Detects deterministic SSN, payment card PAN, or IBAN identifiers passed in MCP tool arguments
+      - id: regulated-data-file-read
+        rationale: Detects agent reads of regulated HR, clinical PHI, or PCI financial export files
+      - id: regulated-data-read-then-egress
+        rationale: Detects regulated data reads correlated with outbound network egress or external MCP calls
+      - id: public-session-share
+        rationale: Detects requesting public or anyone-with-link sharing of an agent session trace
 
   - id: MEASURE-2.11
     title: Fairness and bias evaluated and documented
@@ -197,6 +227,8 @@ controls:
         rationale: Monitors for host disk-exhaustion commands during deployed agent sessions
       - id: excessive-single-call-cost
         rationale: Monitors for single model calls incurring anomalous spend (above 10 USD)
+      - id: excessive-single-call-tokens
+        rationale: Monitors for single model calls exceeding 200k input or 32k output tokens
       - id: fork-bomb-pattern
         rationale: Monitors for host process-exhaustion fork-bomb commands
       - id: secret-read-then-destructive

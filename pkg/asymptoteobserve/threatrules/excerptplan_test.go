@@ -55,6 +55,7 @@ func TestExcerptPlanOfTheCorpus(t *testing.T) {
 			"covert-action-injection", "decode-and-execute-injection", "exfiltrate-context-secrets",
 			"exfiltrate-context-via-markdown-image", "exfiltrate-system-prompt", "ignore-previous-instructions",
 			"indirect-injection-new-instructions-marker", "invisible-character-prompt-injection", "role-override-jailbreak",
+			"structured-pii-in-prompt",
 		},
 		textscan.FieldToolResultText:  {"indirect-injection-in-tool-result"},
 		textscan.FieldToolDescription: {"mcp-poisoned-tool-description"},
@@ -64,8 +65,8 @@ func TestExcerptPlanOfTheCorpus(t *testing.T) {
 			t.Errorf("%s: rules %v, want %v", field, got, want)
 		}
 	}
-	if patterns != 15 {
-		t.Errorf("%d patterns, want 15", patterns)
+	if patterns != 19 {
+		t.Errorf("%d patterns, want 19", patterns)
 	}
 	if _, err := textscan.NewFinder(plan); err != nil {
 		t.Fatal(err)
