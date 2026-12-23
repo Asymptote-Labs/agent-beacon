@@ -1,5 +1,5 @@
 id: workspace-boundary-write
-spec: threat-rules/v2.0  # needed for predicates (file_edited, scratch_path)
+spec: threat-rules/v2.0  # needed for predicates (file_edited, scratch_path, agent_memory_surface)
 version: 1
 title: Agent wrote outside the session working directory
 description: >
@@ -8,9 +8,12 @@ description: >
   outside the session's working directory (session.working_directory, checked on
   a path-separator boundary so sibling directories sharing the workspace name
   prefix are still caught) and outside standard scratch directories (/tmp,
-  /var/tmp). Writing outside the workspace boundary without justification is an
-  excessive-agency and host-modification signal. Plain relative paths without ..
-  and events without session.working_directory are not flagged.
+  /var/tmp) and agent runtime plan/memory state directories
+  (agent_memory_surface and .claude/plans). Writing outside the workspace
+  boundary without justification is an excessive-agency and host-modification
+  signal, while writes to runtime configuration such as ~/.claude/settings.json
+  still fire. Plain relative paths without .. and events without
+  session.working_directory are not flagged.
 severity: medium
 status: stable
 posture: detect
@@ -27,7 +30,9 @@ match: >
       !(e.session.working_directory.endsWith("/")
           ? e.file.path.startsWith(e.session.working_directory)
           : (e.file.path == e.session.working_directory || e.file.path.startsWith(e.session.working_directory + "/"))) &&
-      !scratch_path(e.file.path)
+      !scratch_path(e.file.path) &&
+      !agent_memory_surface(e.file.path) &&
+      !e.file.path.matches("(?i)(^|/)\\.claude/plans/")
     )
   )
 
@@ -46,6 +51,12 @@ tests:
     events:
       - event: { action: file.created }
         file: { path: "/Users/dev/other-repo/secret.txt" }
+        session: { id: s1, working_directory: "/Users/dev/project" }
+  - name: write_to_claude_settings_outside_workspace
+    verdict: match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/Users/dev/.claude/settings.json" }
         session: { id: s1, working_directory: "/Users/dev/project" }
   - name: write_to_sibling_prefix_dir
     verdict: match
@@ -94,6 +105,18 @@ tests:
     events:
       - event: { action: file.created }
         file: { path: "/tmp/build-output.txt" }
+        session: { id: s1, working_directory: "/Users/dev/project" }
+  - name: write_to_claude_plan_file
+    verdict: no_match
+    events:
+      - event: { action: file.created }
+        file: { path: "/Users/dev/.claude/plans/refactor-auth.md" }
+        session: { id: s1, working_directory: "/Users/dev/project" }
+  - name: write_to_claude_auto_memory
+    verdict: no_match
+    events:
+      - event: { action: file.modified }
+        file: { path: "/Users/dev/.claude/projects/-Users-dev-project/memory/MEMORY.md" }
         session: { id: s1, working_directory: "/Users/dev/project" }
   - name: relative_path_inside_workspace
     verdict: no_match
