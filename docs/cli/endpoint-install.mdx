@@ -91,6 +91,9 @@ runs (`beacon endpoint claude sync`, `codex sync`, `cursor sync`, `opencode sync
 `fx sync`, `grok sync`, `antigravity sync`, `harness2 sync`, `warp sync`, and `integrations openclaw sessions sync`), and its events carry
 `harness.collection_method=poll` like theirs. It is local only and never touches the network.
 
+In system mode the sweep runs as root and reads the signed-in person's session stores, and its events
+name that person as `user` (the same uid, or SID on Windows, as their own hooks record), not root.
+
 The backfill is bounded so a machine with a lot of history cannot crowd live telemetry out of the
 runtime log's rotation window:
 
