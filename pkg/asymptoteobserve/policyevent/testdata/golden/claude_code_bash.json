@@ -1,5 +1,5 @@
 {
-  "description": "Claude Code Bash call: command.executed with command.command (background only today: the tool hook matches MCP only).",
+  "description": "Claude Code Bash call: command.executed with command.command.",
   "request": {
     "phase": "tool",
     "session_id": "sess-1",
@@ -66,5 +66,5 @@
     "branch": "main"
   },
   "kind": "tool_call",
-  "live_visible": false
+  "live_visible": true
 }

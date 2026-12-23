@@ -1,5 +1,5 @@
 {
-  "description": "Claude Code Read call: file.read with file.path (background only today).",
+  "description": "Claude Code Read call: file.read with file.path.",
   "request": {
     "phase": "tool",
     "session_id": "sess-1",
@@ -67,5 +67,5 @@
     "branch": "main"
   },
   "kind": "tool_call",
-  "live_visible": false
+  "live_visible": true
 }

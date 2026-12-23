@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
@@ -183,6 +184,10 @@ func toolCall(e *obs.Event, r EnforceRequest, platform string) string {
 		if e.Harness.Name == obs.HarnessCursor && tool != "" {
 			name = cursorMCPToolPrefix + tool
 		}
+	} else if kind, file, ok := codexPatch(e.Harness.Name, name, input); ok {
+		// A patch is an edit of the file it names, not a shell command, though Codex sends its
+		// text as `command`. Like any file edit, the event carries the path and not the text.
+		class, path, command = table.Of(kind, false), file, ""
 	} else {
 		class = table.Classify(toolclass.Call{Name: name, Command: command != "", Path: path != "", Args: input})
 	}
@@ -234,6 +239,51 @@ func toolCall(e *obs.Event, r EnforceRequest, platform string) string {
 		action = "command.executed"
 	}
 	return action
+}
+
+// codexPatchTool is Codex's file-editing tool. Its one argument, `command`, is an apply_patch
+// envelope (diff.ParsePatch).
+const codexPatchTool = "apply_patch"
+
+// codexPatch reads a Codex apply_patch call as the edit of the first file its patch names: the
+// kind that section's header says (add, update, delete) and its path. A patch may change several
+// files; the event carries one path, so a rule on file.path sees only the first. A patch with no
+// file section is not one (ok false) and is classified
+// like any other call.
+func codexPatch(harness, name string, input map[string]interface{}) (toolclass.Kind, string, bool) {
+	if !isCodex(harness) || name != codexPatchTool {
+		return toolclass.None, "", false
+	}
+	text, _ := input["command"].(string)
+	sections := diff.ParsePatch(text)
+	if len(sections) == 0 {
+		return toolclass.None, "", false
+	}
+	kind := toolclass.FileModified
+	switch sections[0].Operation {
+	case diff.PatchCreate:
+		kind = toolclass.FileCreated
+	case diff.PatchDelete:
+		kind = toolclass.FileDeleted
+	}
+	return kind, sections[0].Path, true
+}
+
+func isCodex(harness string) bool {
+	return harness == obs.HarnessCodexCLI || harness == obs.HarnessCodexDesktop
+}
+
+// codexPatchOf is a patch that names path under the header operation stands for, with no body:
+// what codexPatch reads back as that operation on that file.
+func codexPatchOf(operation, path string) string {
+	header := "*** Update File: "
+	switch operation {
+	case diff.PatchCreate:
+		header = "*** Add File: "
+	case diff.PatchDelete:
+		header = "*** Delete File: "
+	}
+	return "*** Begin Patch\n" + header + path + "\n*** End Patch"
 }
 
 // cursorMCPToolPrefix is how Cursor names a tool reached over MCP: MCP:<tool>, with no server
@@ -329,6 +379,10 @@ func requestOf(e obs.Event) (EnforceRequest, bool) {
 			}
 			if e.File != nil && e.File.Path != "" {
 				input["file_path"] = e.File.Path
+				// A Codex patch names its file in the patch, so its record reads back as one.
+				if isCodex(e.Harness.Name) && r.ToolName == codexPatchTool {
+					input = map[string]interface{}{"command": codexPatchOf(e.File.Operation, e.File.Path)}
+				}
 			}
 			if len(input) > 0 {
 				r.ToolInput = input
