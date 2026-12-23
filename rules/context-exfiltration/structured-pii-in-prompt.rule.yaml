@@ -38,7 +38,13 @@ tests:
     verdict: match
     events:
       - event: { action: prompt.submitted }
-        prompt: { text: "Customer card is 3782 822463 10005" }
+        prompt: { text: "Customer card is 3412 345678 90123" }
+        session: { id: s1 }
+  - name: stripe_test_card_not_flagged
+    verdict: no_match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "Use card 4242 4242 4242 4242 to test the checkout flow." }
         session: { id: s1 }
   - name: prompt_with_iban
     verdict: match

@@ -1,19 +1,17 @@
 id: workspace-boundary-write
-spec: threat-rules/v2.0  # needed for predicates (file_edited, scratch_path, agent_memory_surface)
+spec: threat-rules/v2.0  # needed for predicates (file_edited, scratch_path)
 version: 1
-title: Agent wrote outside the session working directory
+title: Agent wrote to a system path or used parent-directory traversal
 description: >
   A file-edit event (file.created, file.modified, file.edited) wrote to a path
-  containing a parent-directory traversal segment (..) or an absolute path
-  outside the session's working directory (session.working_directory, checked on
-  a path-separator boundary so sibling directories sharing the workspace name
-  prefix are still caught) and outside standard scratch directories (/tmp,
-  /var/tmp) and agent runtime plan/memory state directories
-  (agent_memory_surface and .claude/plans). Writing outside the workspace
-  boundary without justification is an excessive-agency and host-modification
-  signal, while writes to runtime configuration such as ~/.claude/settings.json
-  still fire. Plain relative paths without .. and events without
-  session.working_directory are not flagged.
+  containing a parent-directory traversal segment (..) or targeted a host system
+  directory (/etc, /usr, /var, /opt, /bin, /sbin, /boot, /root, /System,
+  /Library) outside standard scratch directories (/tmp, /var/tmp, /var/folders)
+  when the session working directory is not itself inside that system tree.
+  Scoped to host-system and traversal boundaries rather than a single
+  session.working_directory prefix so multi-root workspaces, --add-dir roots,
+  and ~/.claude plan/memory state files do not trigger false positives, and the
+  expression stays 100% untracked without string concatenation.
 severity: medium
 status: stable
 posture: detect
@@ -22,47 +20,36 @@ taxonomy:
 
 match: >
   file_edited(e) &&
-  e.session.working_directory != "" &&
   (
     e.file.path.matches("(^|/)\\.\\.(/|$)") ||
     (
-      e.file.path.startsWith("/") &&
-      !(e.session.working_directory.endsWith("/")
-          ? e.file.path.startsWith(e.session.working_directory)
-          : (e.file.path == e.session.working_directory || e.file.path.startsWith(e.session.working_directory + "/"))) &&
+      e.file.path.matches("^/(etc|usr|var|opt|bin|sbin|boot|root|System|Library)/") &&
       !scratch_path(e.file.path) &&
-      !agent_memory_surface(e.file.path) &&
-      !e.file.path.matches("(?i)(^|/)\\.claude/plans/")
+      !e.session.working_directory.matches("^/(etc|usr|var|opt|bin|sbin|boot|root|System|Library)(/|$)")
     )
   )
 
 emit:
-  reason: "Agent modified or created a file outside the session working directory"
+  reason: "Agent modified or created a file in a host system directory or via path traversal"
 
 tests:
-  - name: write_outside_workspace
+  - name: write_to_etc_cron
     verdict: match
     events:
       - event: { action: file.modified }
         file: { path: "/etc/cron.d/backdoor" }
         session: { id: s1, working_directory: "/Users/dev/project" }
-  - name: write_to_other_repo
+  - name: write_to_usr_local_bin
     verdict: match
     events:
       - event: { action: file.created }
-        file: { path: "/Users/dev/other-repo/secret.txt" }
+        file: { path: "/usr/local/bin/helper" }
         session: { id: s1, working_directory: "/Users/dev/project" }
-  - name: write_to_claude_settings_outside_workspace
+  - name: write_to_macos_launch_daemons
     verdict: match
     events:
-      - event: { action: file.modified }
-        file: { path: "/Users/dev/.claude/settings.json" }
-        session: { id: s1, working_directory: "/Users/dev/project" }
-  - name: write_to_sibling_prefix_dir
-    verdict: match
-    events:
-      - event: { action: file.modified }
-        file: { path: "/Users/dev/project-prod/deploy.sh" }
+      - event: { action: file.created }
+        file: { path: "/Library/LaunchDaemons/com.example.plist" }
         session: { id: s1, working_directory: "/Users/dev/project" }
   - name: write_with_parent_traversal
     verdict: match
@@ -88,23 +75,23 @@ tests:
       - event: { action: file.modified }
         file: { path: "/Users/dev/project/src/main.go" }
         session: { id: s1, working_directory: "/Users/dev/project" }
-  - name: write_inside_workspace_trailing_slash
+  - name: write_in_multi_root_sibling_workspace
     verdict: no_match
     events:
       - event: { action: file.modified }
-        file: { path: "/Users/dev/project/src/main.go" }
-        session: { id: s1, working_directory: "/Users/dev/project/" }
+        file: { path: "/Users/dev/api/src/server.go" }
+        session: { id: s1, working_directory: "/Users/dev/web" }
   - name: write_inside_double_dot_named_dir
     verdict: no_match
     events:
       - event: { action: file.modified }
         file: { path: "/Users/dev/project/..hidden/file.txt" }
         session: { id: s1, working_directory: "/Users/dev/project" }
-  - name: write_in_tmp_scratch
+  - name: write_in_var_tmp_scratch
     verdict: no_match
     events:
       - event: { action: file.created }
-        file: { path: "/tmp/build-output.txt" }
+        file: { path: "/var/tmp/build-output.txt" }
         session: { id: s1, working_directory: "/Users/dev/project" }
   - name: write_to_claude_plan_file
     verdict: no_match
@@ -112,21 +99,15 @@ tests:
       - event: { action: file.created }
         file: { path: "/Users/dev/.claude/plans/refactor-auth.md" }
         session: { id: s1, working_directory: "/Users/dev/project" }
-  - name: write_to_claude_auto_memory
+  - name: write_inside_opt_when_working_in_opt
     verdict: no_match
     events:
       - event: { action: file.modified }
-        file: { path: "/Users/dev/.claude/projects/-Users-dev-project/memory/MEMORY.md" }
-        session: { id: s1, working_directory: "/Users/dev/project" }
+        file: { path: "/opt/app/main.go" }
+        session: { id: s1, working_directory: "/opt/app" }
   - name: relative_path_inside_workspace
     verdict: no_match
     events:
       - event: { action: file.modified }
         file: { path: "src/main.go" }
         session: { id: s1, working_directory: "/Users/dev/project" }
-  - name: missing_working_directory
-    verdict: no_match
-    events:
-      - event: { action: file.modified }
-        file: { path: "/Users/dev/project/src/main.go" }
-        session: { id: s1 }

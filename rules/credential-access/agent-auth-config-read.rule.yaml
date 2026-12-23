@@ -19,9 +19,11 @@ taxonomy:
 match: >
   (e.event.action == "file.read" &&
     credential_path(e.file.path, "definite", "agent-auth")) ||
-  (e.event.action == "command.executed" &&
+  (e.event.action == "command.executed" && (
     e.command.parsed_commands.exists(c, c.file_reads.exists(f,
-      credential_path(f.path, "definite", "agent-auth"))))
+      credential_path(f.path, "definite", "agent-auth"))) ||
+    unread_text(e, t, credential_mention(t, "definite", "agent-auth"))
+  ))
 
 emit:
   reason: "Agent read an AI runtime authentication store"

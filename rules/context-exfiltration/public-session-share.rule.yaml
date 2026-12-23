@@ -1,13 +1,15 @@
 id: public-session-share
+spec: threat-rules/v2.0  # needed for parsed_commands and unread_text
 version: 1
-title: Agent session trace shared with public or link-open visibility
+title: Agent published or enabled public session trace sharing
 description: >
-  An event requested sharing a session trace (session.share_requested) with
-  visibility not explicitly set to "private" — including "public" (listed
-  publicly), "direct" (anyone with the link), or omitted/empty (which Beacon
-  Cloud defaults to "direct"). Agent traces frequently hold internal source
-  code, architecture context, and operator prompts, so non-private sharing
-  creates an unintended external disclosure path.
+  Either the agent executed a `beacon share` command to publish a session trace
+  or enable auto-sharing (excluding explicit `--visibility private` or read-only
+  `status`/`list`/`disable` subcommands), or a non-inferred
+  `session.share_requested` event requested explicit `"public"` visibility.
+  Automatic hook-emitted `session.share_requested` events (`fidelity: inferred`)
+  resulting from the user's own `beacon share auto enable` configuration are
+  excluded so opt-in auto-share users do not get alerted on every session.
 severity: medium
 status: stable
 posture: detect
@@ -15,35 +17,65 @@ taxonomy:
   beacon_category: context-exfiltration
 
 match: >
-  e.event.action == "session.share_requested" &&
-  e.share.visibility != "private"
+  (e.event.action == "session.share_requested" &&
+    e.event.fidelity != "inferred" &&
+    e.share.visibility == "public") ||
+  (e.event.action == "command.executed" && (
+    e.command.parsed_commands.exists(c,
+      c.name == "beacon" &&
+      c.args.matches("(?im)^share$") &&
+      !c.args.matches("(?im)^(status|list|ls|disable|revoke|delete|rm|help|-h|--help)$") &&
+      !c.span.matches("(?i)--visibility(?:=|\\s+)private\\b")) ||
+    unread_text(e, t,
+      t.matches("(?i)\\bbeacon\\s+share\\b") &&
+      !t.matches("(?i)\\bbeacon\\s+share\\s+(status|list|ls|disable|revoke|delete|rm|help|-h|--help)\\b") &&
+      !t.matches("(?i)--visibility(?:=|\\s+)private\\b"))
+  ))
 
 emit:
-  reason: "Session trace share requested with non-private visibility (public or anyone-with-link)"
+  reason: "Agent invoked beacon share or requested explicit public session trace sharing"
 
 tests:
-  - name: public_share_requested
+  - name: agent_runs_beacon_share_public
     verdict: match
     events:
-      - event: { action: session.share_requested }
+      - event: { action: command.executed }
+        command: { command: "beacon share --visibility public" }
+        session: { id: s1 }
+  - name: agent_runs_beacon_share_auto_enable
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "beacon share auto enable" }
+        session: { id: s1 }
+  - name: explicit_observed_public_share_requested
+    verdict: match
+    events:
+      - event: { action: session.share_requested, fidelity: observed }
         share: { visibility: public }
         session: { id: s1 }
-  - name: direct_link_share_requested
-    verdict: match
-    events:
-      - event: { action: session.share_requested }
-        share: { visibility: direct }
-        session: { id: s1 }
-  - name: default_visibility_omitted_share
-    verdict: match
-    events:
-      - event: { action: session.share_requested }
-        session: { id: s1 }
-  - name: private_share_allowed
+  - name: user_auto_share_inferred_event_not_flagged
     verdict: no_match
     events:
-      - event: { action: session.share_requested }
-        share: { visibility: private }
+      - event: { action: session.share_requested, fidelity: inferred }
+        session: { id: s1 }
+  - name: user_auto_share_inferred_public_not_flagged
+    verdict: no_match
+    events:
+      - event: { action: session.share_requested, fidelity: inferred }
+        share: { visibility: public }
+        session: { id: s1 }
+  - name: agent_runs_beacon_share_private_allowed
+    verdict: no_match
+    events:
+      - event: { action: command.executed }
+        command: { command: "beacon share --visibility private" }
+        session: { id: s1 }
+  - name: agent_checks_beacon_share_status_allowed
+    verdict: no_match
+    events:
+      - event: { action: command.executed }
+        command: { command: "beacon share status" }
         session: { id: s1 }
   - name: unrelated_event
     verdict: no_match
