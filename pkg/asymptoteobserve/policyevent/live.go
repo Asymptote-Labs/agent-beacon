@@ -1,6 +1,7 @@
 package policyevent
 
 import (
+	"regexp"
 	"strings"
 
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -45,17 +46,18 @@ type liveHook struct {
 	tools func(obs.Event) bool
 }
 
-// claudeTools are the built-in tools Claude Code's tool hook matches, lower-cased: those of the
-// telemetry pre-tool hook's matcher (cli/beacon hooks.ClaudePreToolUseMatcher), which also
-// matches every MCP tool.
-var claudeTools = map[string]bool{
-	"bash": true, "powershell": true, "edit": true, "write": true, "multiedit": true, "read": true,
-	"glob": true, "grep": true, "webfetch": true, "websearch": true, "agent": true, "skill": true,
-}
+// ClaudeToolMatcher is the matcher of Claude Code's tool hooks: the telemetry pre-tool hook's
+// (cli/beacon hooks.ClaudePreToolUseMatcher, which a test there holds this copy to). Claude Code
+// reads a matcher with a character outside names and `|` as an unanchored regular expression,
+// so with `mcp__.*` in it `Write` also matches TodoWrite, and `Edit` NotebookEdit.
+const ClaudeToolMatcher = "Bash|PowerShell|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|Skill|mcp__.*"
 
-// claudeTool is Claude Code's tool hook matcher: an MCP tool, or one of claudeTools.
+var claudeToolPattern = regexp.MustCompile(ClaudeToolMatcher)
+
+// claudeTool is Claude Code's tool hook matcher: an MCP tool, or a tool ClaudeToolMatcher
+// matches as Claude Code applies it.
 func claudeTool(e obs.Event) bool {
-	return mcpTool(e) || e.Tool != nil && claudeTools[strings.ToLower(e.Tool.Name)]
+	return mcpTool(e) || e.Tool != nil && claudeToolPattern.MatchString(e.Tool.Name)
 }
 
 // codexTool is Codex's tool hook matcher: an MCP tool, its shell tool (Bash) or apply_patch.
