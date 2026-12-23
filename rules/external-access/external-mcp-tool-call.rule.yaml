@@ -12,7 +12,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: external-access
-  owasp_llm: LLM03
 
 match: >
   e.event.action == "mcp.tool_invoked" &&

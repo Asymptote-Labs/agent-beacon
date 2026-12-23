@@ -11,6 +11,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
 type LensDataV1 = asymptoteobserve.LensDataV1
@@ -279,7 +280,7 @@ func lensFindings(records []EventRecord, opts LensDataOptions) (*asymptoteobserv
 
 	taxonomy := make(map[string]map[string]string, len(report.Rules))
 	for _, rule := range report.Rules {
-		taxonomy[rule.Rule().ID] = rule.Rule().Taxonomy
+		taxonomy[rule.Rule().ID] = threatrules.MergeTaxonomy(rule.Rule().Taxonomy, report.Frameworks, rule.Rule().ID)
 	}
 	items := make([]asymptoteobserve.LensFindingV1, 0, len(report.Findings))
 	for _, f := range report.Findings {

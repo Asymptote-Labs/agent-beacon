@@ -18,8 +18,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: external-access
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
 
 # The target is looked for in the words as written (argv_raw): a word with a variable
 # ("http://169.254.169.254/latest/meta-data/$ROLE") has no known value. Where the words of

@@ -18,8 +18,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: external-access
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
 
 # The target is looked for in the words as written (argv_raw): a word with brackets or a
 # variable has no known value. Where the words of the client do not show what it fetches

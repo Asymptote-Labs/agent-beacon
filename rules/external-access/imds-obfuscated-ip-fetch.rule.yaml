@@ -22,8 +22,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: external-access
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
 
 # A URL given to a client is content, and the client may be anything (curl, git clone, a
 # program the parser has never heard of), so no list of clients is asked for. What tells a

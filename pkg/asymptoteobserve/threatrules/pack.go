@@ -26,6 +26,7 @@ const (
 	RuleFile FileKind = iota + 1
 	CatalogFile
 	PredicatesFile
+	FrameworkFile
 )
 
 // The suffixes of the pack files' names, one for each kind.
@@ -33,6 +34,7 @@ const (
 	RuleFileSuffix       = ".rule.yaml"
 	CatalogFileSuffix    = ".catalog.yaml"
 	PredicatesFileSuffix = ".predicates.yaml"
+	FrameworkFileSuffix  = ".framework.yaml"
 )
 
 // Suffix is the suffix of the names of files of the kind.
@@ -44,6 +46,8 @@ func (k FileKind) Suffix() string {
 		return CatalogFileSuffix
 	case PredicatesFile:
 		return PredicatesFileSuffix
+	case FrameworkFile:
+		return FrameworkFileSuffix
 	}
 	return ""
 }
@@ -53,7 +57,7 @@ func (k FileKind) Definitions() bool { return k == CatalogFile || k == Predicate
 
 // kindOf tells a file's kind by the suffix of its name alone.
 func kindOf(name string) (FileKind, bool) {
-	for _, k := range []FileKind{RuleFile, CatalogFile, PredicatesFile} {
+	for _, k := range []FileKind{RuleFile, CatalogFile, PredicatesFile, FrameworkFile} {
 		if strings.HasSuffix(name, k.Suffix()) {
 			return k, true
 		}
@@ -86,17 +90,18 @@ type Head struct {
 func ReadHead(name string, data []byte) (Head, error) {
 	kind, ok := kindOf(name)
 	if !ok {
-		return Head{}, fmt.Errorf("%s: not a pack file (want %s, %s or %s)", name, RuleFileSuffix, CatalogFileSuffix, PredicatesFileSuffix)
+		return Head{}, fmt.Errorf("%s: not a pack file (want %s, %s, %s or %s)", name, RuleFileSuffix, CatalogFileSuffix, PredicatesFileSuffix, FrameworkFileSuffix)
 	}
 	return readHead(kind, data)
 }
 
 func readHead(kind FileKind, data []byte) (Head, error) {
 	var head struct {
-		ID      string `yaml:"id"`
-		Catalog string `yaml:"catalog"`
-		Library string `yaml:"library"`
-		Spec    string `yaml:"spec"`
+		ID        string `yaml:"id"`
+		Catalog   string `yaml:"catalog"`
+		Library   string `yaml:"library"`
+		Framework string `yaml:"framework"`
+		Spec      string `yaml:"spec"`
 	}
 	err := yaml.Unmarshal(data, &head)
 	h := Head{Kind: kind, Spec: head.Spec}
@@ -107,6 +112,8 @@ func readHead(kind FileKind, data []byte) (Head, error) {
 		h.Name = head.Catalog
 	case PredicatesFile:
 		h.Name = head.Library
+	case FrameworkFile:
+		h.Name = head.Framework
 	}
 	return h, err
 }
@@ -124,9 +131,9 @@ func (h Head) Unsupported() *UnsupportedSpecError {
 	return &UnsupportedSpecError{Definitions: h.String(), Required: h.Spec}
 }
 
-// String names what the file declares: rule x, catalog x, library x.
+// String names what the file declares: rule x, catalog x, library x, framework x.
 func (h Head) String() string {
-	what := map[FileKind]string{RuleFile: "rule", CatalogFile: "catalog", PredicatesFile: "library"}[h.Kind]
+	what := map[FileKind]string{RuleFile: "rule", CatalogFile: "catalog", PredicatesFile: "library", FrameworkFile: "framework"}[h.Kind]
 	return what + " " + cmp.Or(h.Name, "(no name)")
 }
 
@@ -194,7 +201,11 @@ type Pack struct {
 	Rules []*Rule
 	// Library is the pack's definitions; nil for a pack that has none.
 	Library *Library
-	Skipped []SkippedRule
+	// Frameworks are the pack's compliance/security framework mappings, sorted by
+	// framework id. Unknown rule ids are ignored at load time (so a baseline-only
+	// install loads cleanly); CheckFrameworks enforces them during lint.
+	Frameworks []*Framework
+	Skipped    []SkippedRule
 	// Invalid is set only by LoadStoreDir.
 	Invalid []InvalidRule
 }
@@ -301,6 +312,32 @@ func loadPack(files []PackFile, root string, setAside bool) (*Pack, error) {
 		seen[rule.ID] = path
 		pack.Rules = append(pack.Rules, rule)
 	}
+	seenFrameworks := map[string]string{} // framework id -> path
+	for _, f := range files {
+		if f.Kind != FrameworkFile {
+			continue
+		}
+		path := at(f.Path)
+		fw, err := DecodeFramework(f.Data)
+		if err != nil {
+			if setAside {
+				pack.Invalid = append(pack.Invalid, InvalidRule{Path: path, Err: fmt.Errorf("%s: %w", path, err)})
+				continue
+			}
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if prev, dup := seenFrameworks[fw.Framework]; dup {
+			dupErr := fmt.Errorf("duplicate framework %q in %s and %s", fw.Framework, prev, path)
+			if setAside {
+				pack.Invalid = append(pack.Invalid, InvalidRule{Path: path, Err: dupErr})
+				continue
+			}
+			return nil, dupErr
+		}
+		seenFrameworks[fw.Framework] = path
+		pack.Frameworks = append(pack.Frameworks, fw)
+	}
+	sort.Slice(pack.Frameworks, func(i, j int) bool { return pack.Frameworks[i].Framework < pack.Frameworks[j].Framework })
 	return pack, nil
 }
 

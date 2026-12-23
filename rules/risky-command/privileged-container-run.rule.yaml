@@ -18,8 +18,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0050
 
 # The option is a whole word after `run` or `exec`, and one that takes a value has it either
 # attached with `=` or as the next word. A docker socket path counts inside any word (-v, --mount, -e).

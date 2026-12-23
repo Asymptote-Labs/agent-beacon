@@ -27,8 +27,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0050
 
 # The mode is the first word of chmod that is not an option (an unknown word, such as a
 # variable, is skipped), so a file named 2024 is not a mode. A shell to type into is

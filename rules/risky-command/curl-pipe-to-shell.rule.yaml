@@ -16,7 +16,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM08
 
 # The parsed half is download_piped_to_shell (rules/concepts/dangerous-commands.predicates.yaml),
 # which the approval rules ask too: the downloader is any word of a command (so timeout/nice

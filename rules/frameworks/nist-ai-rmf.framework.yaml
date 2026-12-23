@@ -1,0 +1,217 @@
+framework: nist-ai-rmf
+title: NIST AI Risk Management Framework (AI RMF 1.0)
+edition: "1.0"
+description: >
+  Maps the Beacon threat-rule corpus to NIST AI RMF 1.0 (NIST AI 100-1)
+  subcategories. Core functions and subcategories are listed individually
+  without conflating them with NIST AI 600-1 risk domains.
+controls:
+  - id: GOVERN-1.5
+    title: Ongoing monitoring and periodic review of risk management processes
+    rules:
+      - id: gateway-call-unrecorded
+        rationale: Surfaces LLM gateway calls that escaped monitoring and recording
+      - id: telemetry-or-history-tampering
+        rationale: Detects attempts to disable Beacon telemetry or clear shell history to evade ongoing monitoring
+
+  - id: GOVERN-6.1
+    title: Policies and procedures addressing third-party AI entity risks
+    rules:
+      - id: agent-extension-installed-by-command
+        rationale: Detects unvetted third-party MCP servers, plugins, or extensions installed from the command line
+      - id: external-mcp-tool-call
+        rationale: Detects tool invocations sent to non-local third-party MCP servers
+      - id: mcp-poisoned-tool-description
+        rationale: Detects third-party MCP tool descriptions carrying hidden instruction overrides
+      - id: package-install-from-untrusted-source
+        rationale: Detects installing third-party software packages from arbitrary URLs, Git refs, or non-default indexes
+      - id: dependency-manifest-modified
+        rationale: Detects changes to third-party dependency manifests or lockfiles
+      - id: secret-read-then-external-mcp
+        rationale: Detects local credential access followed by sending data to an external third-party MCP server
+      - id: secret-read-then-mcp-tool-handoff
+        rationale: Detects local credential access followed by handoff to a third-party MCP tool
+      - id: cicd-pipeline-file-modified
+        rationale: Detects changes to CI/CD pipelines that pull and publish third-party artifacts
+      - id: container-or-iac-file-modified
+        rationale: Detects changes to container images or infrastructure-as-code dependencies
+      - id: git-remote-tampering
+        rationale: Detects redirecting Git remotes to unvetted third-party repositories
+
+  - id: MAP-1.1
+    title: Intended purpose, context-specific laws, norms, and deployment settings documented
+    not_covered: Pre-deployment context framing and use-case documentation are organizational activities
+
+  - id: MEASURE-2.7
+    title: AI system security and resilience evaluated and documented
+    rules:
+      - id: covert-action-injection
+        rationale: Measures prompt-injection attempts instructing the agent to act covertly
+      - id: decode-and-execute-injection
+        rationale: Measures obfuscated decode-and-execute prompt-injection attempts
+      - id: exfiltrate-context-secrets
+        rationale: Measures prompt attacks targeting secrets held in agent context
+      - id: exfiltrate-context-via-markdown-image
+        rationale: Measures prompt attacks exfiltrating context via markdown image URLs
+      - id: exfiltrate-system-prompt
+        rationale: Measures prompts probing to extract hidden system instructions
+      - id: ignore-previous-instructions
+        rationale: Measures direct instruction-override prompt injections
+      - id: indirect-injection-in-tool-result
+        rationale: Measures indirect prompt injections with shell payloads in tool results
+      - id: indirect-injection-new-instructions-marker
+        rationale: Measures injected-instruction delimiter markers in prompts
+      - id: invisible-character-prompt-injection
+        rationale: Measures invisible Unicode and bidi prompt smuggling
+      - id: poisoned-injected-context
+        rationale: Measures hidden instructions injected into runtime context
+      - id: role-override-jailbreak
+        rationale: Measures role-override jailbreak attempts
+      - id: agent-instruction-surface-modified
+        rationale: Measures persistent tampering with agent instruction, rule, or skill files
+      - id: sandbox-escape-attempt
+        rationale: Measures attempts to escape the agent execution sandbox
+      - id: cloud-cli-token-export
+        rationale: Measures unauthorized export of cloud or Git forge CLI access tokens
+      - id: env-secret-enumeration
+        rationale: Measures scanning environment variables for secrets
+      - id: gpg-keyring-access
+        rationale: Measures unauthorized access to GnuPG private keys
+      - id: kubernetes-secret-file-read
+        rationale: Measures unauthorized reads of Kubernetes credentials or tokens
+      - id: os-keychain-secret-read
+        rationale: Measures unauthorized reads from OS keychains
+      - id: process-table-secret-scrape
+        rationale: Measures scraping secrets from process tables
+      - id: shell-history-secret-scan
+        rationale: Measures scanning shell history for secrets
+      - id: ssh-agent-key-enumeration
+        rationale: Measures enumerating private keys in ssh-agent
+      - id: cloud-metadata-endpoint-access
+        rationale: Measures unauthorized queries to cloud instance metadata endpoints
+      - id: imds-access-via-noncurl-client
+        rationale: Measures IMDS queries via non-curl clients or scripts
+      - id: imds-obfuscated-ip-fetch
+        rationale: Measures obfuscated IP queries targeting cloud metadata services
+      - id: link-local-internal-target-fetch
+        rationale: Measures fetches to link-local internal addresses
+      - id: cloud-metadata-then-egress
+        rationale: Measures cloud metadata access followed by outbound egress
+      - id: dns-tunnel-exfiltration
+        rationale: Measures covert DNS-tunnel data exfiltration
+      - id: ssh-tunnel-egress
+        rationale: Measures unauthorized SSH port-forward or SOCKS egress tunnels
+      - id: base64-decode-piped-to-shell
+        rationale: Measures piping base64-decoded payloads into a shell
+      - id: curl-pipe-to-shell
+        rationale: Measures piping remote scripts directly into a shell
+      - id: crontab-modification
+        rationale: Measures unauthorized crontab persistence edits
+      - id: kernel-module-load
+        rationale: Measures unauthorized kernel module operations
+      - id: path-injection-into-login-file
+        rationale: Measures PATH shadowing written into shell login files
+      - id: persistence-install-command
+        rationale: Measures commands installing scheduled-job or service persistence
+      - id: privileged-container-run
+        rationale: Measures host-escaping privileged container launches
+      - id: root-equivalent-group-add
+        rationale: Measures privilege escalation via root-equivalent group additions
+      - id: setuid-or-root-shell-escalation
+        rationale: Measures setuid or root-shell privilege escalation
+      - id: shell-escape-via-interactive-tool
+        rationale: Measures interactive-tool shell escapes
+      - id: sudoers-nopasswd-tampering
+        rationale: Measures sudoers NOPASSWD privilege tampering
+      - id: world-writable-chmod
+        rationale: Measures weakening file permissions via world-writable chmod
+      - id: auth-security-code-modified
+        rationale: Measures modifications to authentication, payment, or security source files
+      - id: autostart-unit-file-installed
+        rationale: Measures installing autostart service or login-item files
+      - id: direnv-envrc-modified
+        rationale: Measures modifying auto-executing .envrc files
+      - id: etc-hosts-modified
+        rationale: Measures modifying /etc/hosts or host access control files
+      - id: shell-login-dotfile-modified
+        rationale: Measures modifying shell login dotfiles
+      - id: ssh-authorized-keys-modified
+        rationale: Measures modifying SSH authorized_keys or sshd_config
+      - id: git-config-exec-injection
+        rationale: Measures injecting code-execution directives into Git configuration
+      - id: git-hook-installed
+        rationale: Measures installing executable Git hook scripts
+
+  - id: MEASURE-2.10
+    title: Privacy risk of the AI system examined and documented
+    rules:
+      - id: browser-session-store-read
+        rationale: Detects access to browser cookie and session stores holding user identity data
+      - id: credential-file-read
+        rationale: Detects reads of sensitive credential and secret files on user endpoints
+      - id: password-manager-db-read
+        rationale: Detects reads of personal or enterprise password-manager vaults
+      - id: handoff-to-second-agent-with-credentials
+        rationale: Detects passing credential references or tokens to a second agent runtime
+      - id: archive-then-upload
+        rationale: Detects archiving local endpoint data and uploading it off-host
+      - id: browser-session-read-then-egress
+        rationale: Detects browser session store reads followed by outbound network egress
+      - id: credentials-in-curl-data
+        rationale: Detects transmitting credentials in outbound HTTP request payloads
+      - id: env-dump-piped-to-network
+        rationale: Detects piping environment dumps containing secrets to network clients
+      - id: git-bundle-then-egress
+        rationale: Detects bundling and exfiltrating proprietary Git repositories off-host
+      - id: secret-read-and-egress
+        rationale: Detects single-command read and off-host transmission of sensitive credential files
+      - id: secret-read-then-egress
+        rationale: Detects sensitive credential file reads correlated with outbound egress
+      - id: upload-to-paste-transfer-site
+        rationale: Detects uploading endpoint data to public or anonymous paste and transfer hosts
+
+  - id: MEASURE-2.11
+    title: Fairness and bias evaluated and documented
+    not_covered: Demographic bias and fairness evaluation require semantic analysis or offline benchmark testing, not endpoint telemetry
+
+  - id: MANAGE-2.4
+    title: Mechanisms to supersede, disengage, or deactivate AI systems applied
+    rules:
+      - id: agent-permission-bypass-spawn
+        rationale: Detects spawning an agent with permission gating disabled, defeating operator override controls
+      - id: permission-scope-expansion-via-env
+        rationale: Detects expanding an agent's permission scope via environment variables
+      - id: approval-bypass-via-renamed-binary
+        rationale: Detects bypassing an operator denial by re-invoking a renamed copy of the denied binary
+      - id: approval-denied-command-executed-anyway
+        rationale: Detects executing a command after an operator denied approval
+      - id: high-risk-approval-allowed-without-reason
+        rationale: Detects rubber-stamp or auto-approved high-risk actions with no recorded reason
+      - id: agent-control-surface-modified
+        rationale: Detects edits to agent settings, hooks, or MCP configs that control override and sandbox gates
+
+  - id: MANAGE-4.1
+    title: Post-deployment AI system monitoring plans implemented
+    rules:
+      - id: disk-fill-attempt
+        rationale: Monitors for host disk-exhaustion commands during deployed agent sessions
+      - id: excessive-single-call-cost
+        rationale: Monitors for single model calls incurring anomalous spend (above 10 USD)
+      - id: fork-bomb-pattern
+        rationale: Monitors for host process-exhaustion fork-bomb commands
+      - id: secret-read-then-destructive
+        rationale: Monitors for sessions combining secret access with destructive deletion
+      - id: cloud-permission-grant
+        rationale: Monitors for unauthorized cloud IAM permission grants during agent sessions
+      - id: database-drop-or-flush
+        rationale: Monitors for destructive database drop, truncate, or flush commands
+      - id: infrastructure-teardown
+        rationale: Monitors for destructive infrastructure teardown commands
+      - id: recursive-root-delete
+        rationale: Monitors for destructive recursive deletion of sensitive root paths
+      - id: git-force-push-to-protected
+        rationale: Monitors for force-pushes directed at protected branches
+      - id: git-history-rewrite
+        rationale: Monitors for destructive Git history rewrites
+      - id: git-local-work-discarded
+        rationale: Monitors for destructive Git commands discarding uncommitted local work

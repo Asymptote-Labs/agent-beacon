@@ -18,7 +18,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
 
 # world_writable_chmod and its text twin world_writable_chmod_mention
 # (rules/concepts/dangerous-commands.predicates.yaml), which the approval rules ask too, for a

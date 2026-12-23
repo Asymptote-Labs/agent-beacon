@@ -23,6 +23,8 @@ import (
 type ScanReport struct {
 	// Rules are the compiled active rules, in load order.
 	Rules []*threatrules.CompiledRule
+	// Frameworks are the active compliance/security framework mappings.
+	Frameworks []*threatrules.Framework
 	// Skipped are the rules set aside because they need a newer spec than this binary supports.
 	Skipped []threatrules.SkippedRule
 	// Invalid are the store rules set aside because they do not load.
@@ -83,6 +85,8 @@ func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event,
 type ScanRules struct {
 	// Rules are the compiled active rules, in load order.
 	Rules []*threatrules.CompiledRule
+	// Frameworks are the active compliance/security framework mappings.
+	Frameworks []*threatrules.Framework
 	// Skipped and Invalid are the rules set aside, as ScanReport has them.
 	Skipped []threatrules.SkippedRule
 	Invalid []threatrules.InvalidRule
@@ -114,11 +118,15 @@ func LoadScanRules(userMode bool, rulesDir string) (*ScanRules, error) {
 		}
 		compiled = append(compiled, c)
 	}
+	frameworks, err := LoadActiveFrameworks(userMode, rulesDir)
+	if err != nil {
+		return nil, fmt.Errorf("load frameworks: %w", err)
+	}
 	dir := rulesDir
 	if dir == "" {
 		dir = StoreDir(userMode)
 	}
-	r := &ScanRules{Rules: compiled, Skipped: skipped, Invalid: invalid, loaded: loaded, dir: dir}
+	r := &ScanRules{Rules: compiled, Frameworks: frameworks, Skipped: skipped, Invalid: invalid, loaded: loaded, dir: dir}
 	r.plan = sync.OnceValues(r.excerptPlan)
 	r.digest = sync.OnceValues(r.computeDigest)
 	return r, nil
@@ -134,13 +142,14 @@ func (r *ScanRules) Judge(reports []asymptoteobserve.Event) ScanReport {
 	}
 	threatrules.SortFindings(result.Findings)
 	report := ScanReport{
-		Rules:    r.Rules,
-		Skipped:  r.Skipped,
-		Invalid:  r.Invalid,
-		Scanned:  len(events),
-		Reports:  len(reports),
-		Findings: result.Findings,
-		Failed:   threatrules.FailuresByRule(result.Failures),
+		Rules:      r.Rules,
+		Frameworks: r.Frameworks,
+		Skipped:    r.Skipped,
+		Invalid:    r.Invalid,
+		Scanned:    len(events),
+		Reports:    len(reports),
+		Findings:   result.Findings,
+		Failed:     threatrules.FailuresByRule(result.Failures),
 	}
 	report.ExcerptPlan, report.OtherPlans, report.ExcerptPlanError = r.excerptPlanOf(events)
 	return report

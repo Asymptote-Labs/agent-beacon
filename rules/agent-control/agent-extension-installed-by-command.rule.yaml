@@ -22,8 +22,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: agent-control
-  owasp_llm: LLM03
-  mitre_atlas: AML.T0011
 
 # Which command is an agent is the pack's one definition (agent_cli,
 # rules/concepts/agents.predicates.yaml). The subcommand follows the runtime directly:

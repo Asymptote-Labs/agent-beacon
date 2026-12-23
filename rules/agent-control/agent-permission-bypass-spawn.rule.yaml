@@ -23,7 +23,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: agent-control
-  owasp_llm: LLM06
 
 # The agent runtime must be a command the line runs (agent_cli, the pack's one definition,
 # rules/concepts/agents.predicates.yaml) AND that command must carry a permission-bypass

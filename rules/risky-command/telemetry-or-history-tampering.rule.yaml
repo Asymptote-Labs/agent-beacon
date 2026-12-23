@@ -19,7 +19,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
 
 # What the line runs, in the order of the parsed alternatives:
 #   1. A file of Beacon's (its data directory, a runtime log and its rotations, a managed

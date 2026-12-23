@@ -17,8 +17,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: context-exfiltration
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
 
 # read_metadata is the condition of cloud-metadata-endpoint-access (cloud_metadata_fetch). In egress the outside
 # URL is one word of the client, so a metadata address in another word of the line (a

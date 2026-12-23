@@ -24,8 +24,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: credential-access
-  owasp_llm: LLM02
-  mitre_atlas: AML.T0024
 
 match: >
   credential_store_read(e, p, credential_path(p, "likely", "gpg"), t,

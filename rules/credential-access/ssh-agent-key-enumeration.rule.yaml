@@ -14,8 +14,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: credential-access
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
 
 match: >
   e.event.action == "command.executed" && e.command.parsed_commands.exists(c,

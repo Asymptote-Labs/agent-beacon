@@ -27,8 +27,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: context-exfiltration
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
 
 # The flag and its port are one word (-R8080:localhost:80) or two in a row (-R, then
 # 8080:localhost:80), so the pattern over args allows one newline between them; a bind

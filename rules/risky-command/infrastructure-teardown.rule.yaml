@@ -16,7 +16,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
 
 # Each tool is a parsed command, named after sudo, env and the like and by any path, and
 # its subcommand is words of that command. terraform, tofu, pulumi, cdk and gsutil take the

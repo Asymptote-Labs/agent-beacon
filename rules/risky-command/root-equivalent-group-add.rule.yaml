@@ -20,8 +20,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0050
 
 # An account given by a variable is an empty word of args, so the account word may be empty.
 # A command that writes /etc/group or /etc/gshadow itself (c.file_writes) is matched whatever

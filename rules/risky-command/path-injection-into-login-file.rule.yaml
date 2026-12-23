@@ -22,8 +22,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM05
-  mitre_atlas: AML.T0011
 
 # Which file is a startup file is one definition (shell_startup_file,
 # rules/concepts/sensitive-files.predicates.yaml), and so is a redirection into one written

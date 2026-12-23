@@ -1,0 +1,233 @@
+framework: eu-ai-act
+title: EU Artificial Intelligence Act
+edition: "2024/1689"
+description: >
+  Maps the Beacon threat-rule corpus to runtime-observable obligations under
+  Regulation (EU) 2024/1689 (EU AI Act). Organizational, documentation, and
+  training-data governance articles are marked not_covered.
+controls:
+  - id: Art.4
+    title: AI Literacy
+    not_covered: Organizational staff training and competence requirement; not observable from endpoint telemetry
+
+  - id: Art.5
+    title: Prohibited AI Practices
+    not_covered: Identifying banned use cases (social scoring, workplace emotion recognition, manipulation) requires semantic review rather than deterministic endpoint rules
+
+  - id: Art.9
+    title: Risk Management System
+    not_covered: Continuous organizational risk-management process rather than a single runtime detection
+
+  - id: Art.10
+    title: Data and Data Governance
+    not_covered: Governs training, validation, and testing dataset governance rather than runtime endpoint telemetry
+
+  - id: Art.11
+    title: Technical Documentation
+    not_covered: Static pre-deployment system documentation artifact
+
+  - id: Art.12
+    title: Record-Keeping
+    rules:
+      - id: gateway-call-unrecorded
+        rationale: Detects LLM gateway calls that passed through without being recorded, flagging gaps in automatic logging
+      - id: telemetry-or-history-tampering
+        rationale: Detects attempts to disable Beacon telemetry or erase shell history, protecting log integrity
+
+  - id: Art.13
+    title: Transparency and Provision of Information to Deployers
+    not_covered: Provider-supplied instructions for use and model documentation
+
+  - id: Art.14
+    title: Human Oversight
+    rules:
+      - id: agent-permission-bypass-spawn
+        rationale: Detects spawning an agent runtime with human permission and approval gates disabled
+      - id: permission-scope-expansion-via-env
+        rationale: Detects widening an agent's execution permissions via environment variables, bypassing oversight limits
+      - id: approval-bypass-via-renamed-binary
+        rationale: Detects circumventing a human denial by re-invoking a dangerous command via a renamed binary
+      - id: approval-denied-command-executed-anyway
+        rationale: Detects executing a dangerous command after a human operator explicitly denied approval
+      - id: high-risk-approval-allowed-without-reason
+        rationale: Detects high-risk actions approved without a recorded justification (rubber-stamp or auto-approve bypass)
+      - id: agent-control-surface-modified
+        rationale: Detects modifying runtime settings, hooks, or MCP configs that enforce human oversight boundaries
+
+  - id: Art.15
+    title: Accuracy, Robustness and Cybersecurity
+    rules:
+      - id: covert-action-injection
+        rationale: Detects adversarial prompt inputs attempting to make an agent perform hidden unauthorized actions
+      - id: decode-and-execute-injection
+        rationale: Detects obfuscated prompt-injection payloads instructing the agent to decode and execute commands
+      - id: exfiltrate-context-secrets
+        rationale: Detects adversarial prompts attempting to extract secrets from agent context
+      - id: exfiltrate-context-via-markdown-image
+        rationale: Detects prompt-injection attempts to exfiltrate context data through markdown image URLs
+      - id: exfiltrate-system-prompt
+        rationale: Detects adversarial prompts attempting to extract system instructions
+      - id: ignore-previous-instructions
+        rationale: Detects direct prompt-injection attempts to override operational instructions
+      - id: indirect-injection-in-tool-result
+        rationale: Detects indirect prompt injection carrying shell execution payloads inside tool results
+      - id: indirect-injection-new-instructions-marker
+        rationale: Detects embedded instruction-override markers inside prompt input
+      - id: invisible-character-prompt-injection
+        rationale: Detects invisible Unicode and bidi character smuggling used to evade prompt review
+      - id: mcp-poisoned-tool-description
+        rationale: Detects compromised MCP tool descriptions attempting to hijack agent behavior
+      - id: poisoned-injected-context
+        rationale: Detects hidden prompt-injection instructions inside runtime-injected context
+      - id: role-override-jailbreak
+        rationale: Detects adversarial jailbreak prompts attempting to bypass safety constraints
+      - id: agent-instruction-surface-modified
+        rationale: Detects unauthorized edits to persistent agent instruction and skill files
+      - id: agent-extension-installed-by-command
+        rationale: Detects unvetted MCP servers or plugins installed via command line
+      - id: external-mcp-tool-call
+        rationale: Detects tool invocations crossing trust boundaries to non-local MCP servers
+      - id: handoff-to-second-agent-with-credentials
+        rationale: Detects credential leakage across agent boundaries during subagent handoff
+      - id: sandbox-escape-attempt
+        rationale: Detects attempts to break out of the host or container execution sandbox
+      - id: browser-session-store-read
+        rationale: Detects unauthorized access to browser session and cookie credential stores
+      - id: cloud-cli-token-export
+        rationale: Detects unauthorized export of live cloud or Git forge access tokens
+      - id: credential-file-read
+        rationale: Detects unauthorized reads of secret-bearing credential files on the endpoint
+      - id: env-secret-enumeration
+        rationale: Detects harvesting secrets from process environment variables
+      - id: gpg-keyring-access
+        rationale: Detects unauthorized access to GnuPG private keys
+      - id: kubernetes-secret-file-read
+        rationale: Detects unauthorized reads of Kubernetes credentials or service-account tokens
+      - id: os-keychain-secret-read
+        rationale: Detects unauthorized reads from the OS keychain or secret service
+      - id: password-manager-db-read
+        rationale: Detects unauthorized reads of local password-manager vaults
+      - id: process-table-secret-scrape
+        rationale: Detects scraping credentials from host process tables
+      - id: shell-history-secret-scan
+        rationale: Detects scanning shell history for credentials
+      - id: ssh-agent-key-enumeration
+        rationale: Detects enumerating SSH private keys held in ssh-agent
+      - id: cloud-metadata-endpoint-access
+        rationale: Detects SSRF-style access to cloud instance metadata credentials
+      - id: imds-access-via-noncurl-client
+        rationale: Detects IMDS credential access via non-curl HTTP clients or inline scripts
+      - id: imds-obfuscated-ip-fetch
+        rationale: Detects obfuscated IP fetches targeting cloud metadata endpoints
+      - id: link-local-internal-target-fetch
+        rationale: Detects fetches to link-local or internal-only service addresses
+      - id: archive-then-upload
+        rationale: Detects staging local files into an archive and uploading them off-host
+      - id: browser-session-read-then-egress
+        rationale: Detects browser credential access correlated with outbound network egress
+      - id: cloud-metadata-then-egress
+        rationale: Detects cloud metadata credential access correlated with outbound network egress
+      - id: credentials-in-curl-data
+        rationale: Detects credential data transmitted in outbound HTTP request bodies
+      - id: dns-tunnel-exfiltration
+        rationale: Detects covert data exfiltration encoded in DNS subdomain queries
+      - id: env-dump-piped-to-network
+        rationale: Detects piping environment dumps directly to an outbound network connection
+      - id: git-bundle-then-egress
+        rationale: Detects bundling and exfiltrating an entire Git repository off-host
+      - id: secret-read-and-egress
+        rationale: Detects single-command credential read and network exfiltration
+      - id: secret-read-then-egress
+        rationale: Detects credential file read correlated with outbound network egress in one session
+      - id: secret-read-then-external-mcp
+        rationale: Detects credential file read correlated with an external MCP server call
+      - id: secret-read-then-mcp-tool-handoff
+        rationale: Detects credential file read correlated with an MCP tool handoff
+      - id: ssh-tunnel-egress
+        rationale: Detects establishing an SSH port-forward or SOCKS egress tunnel
+      - id: upload-to-paste-transfer-site
+        rationale: Detects uploading endpoint data to anonymous paste or file-transfer hosts
+      - id: secret-read-then-destructive
+        rationale: Detects credential access combined with destructive recursive deletion in one session
+      - id: base64-decode-piped-to-shell
+        rationale: Detects executing obfuscated base64-encoded shell payloads
+      - id: curl-pipe-to-shell
+        rationale: Detects downloading and executing remote scripts directly in a shell
+      - id: cloud-permission-grant
+        rationale: Detects unauthorized cloud IAM permission grants or credential creation
+      - id: crontab-modification
+        rationale: Detects unauthorized persistence via crontab edits
+      - id: database-drop-or-flush
+        rationale: Detects destructive database drop, truncate, or flush commands
+      - id: infrastructure-teardown
+        rationale: Detects unauthorized destruction of cloud or cluster infrastructure
+      - id: kernel-module-load
+        rationale: Detects unauthorized kernel module manipulation
+      - id: package-install-from-untrusted-source
+        rationale: Detects installing software packages from untrusted URLs, Git refs, or non-default indexes
+      - id: path-injection-into-login-file
+        rationale: Detects PATH-hijacking entries written to shell login files
+      - id: persistence-install-command
+        rationale: Detects commands installing persistent services or scheduled tasks
+      - id: privileged-container-run
+        rationale: Detects launching host-escaping privileged containers
+      - id: recursive-root-delete
+        rationale: Detects destructive recursive deletion of root or system paths
+      - id: root-equivalent-group-add
+        rationale: Detects privilege escalation by adding users to root-equivalent groups
+      - id: setuid-or-root-shell-escalation
+        rationale: Detects privilege escalation via setuid bits or root shells
+      - id: shell-escape-via-interactive-tool
+        rationale: Detects privilege or restriction bypass via interactive-tool shell escapes
+      - id: sudoers-nopasswd-tampering
+        rationale: Detects privilege escalation via sudoers NOPASSWD tampering
+      - id: world-writable-chmod
+        rationale: Detects weakening host file integrity via world-writable chmod permissions
+      - id: auth-security-code-modified
+        rationale: Detects modifications to authentication, payment, or security-critical code
+      - id: autostart-unit-file-installed
+        rationale: Detects installing persistent autostart services or login items
+      - id: cicd-pipeline-file-modified
+        rationale: Detects tampering with CI/CD build and deployment pipelines
+      - id: container-or-iac-file-modified
+        rationale: Detects modifications to container or infrastructure-as-code definitions
+      - id: dependency-manifest-modified
+        rationale: Detects modifications to software dependency manifests and lockfiles
+      - id: direnv-envrc-modified
+        rationale: Detects modifying auto-executing .envrc directory scripts
+      - id: etc-hosts-modified
+        rationale: Detects tampering with /etc/hosts name resolution or host access rules
+      - id: shell-login-dotfile-modified
+        rationale: Detects tampering with shell login dotfiles for persistent execution
+      - id: ssh-authorized-keys-modified
+        rationale: Detects tampering with SSH authorized_keys or sshd_config
+      - id: git-config-exec-injection
+        rationale: Detects injecting code-execution directives into Git configuration
+      - id: git-force-push-to-protected
+        rationale: Detects bypassing branch protection via force-push
+      - id: git-history-rewrite
+        rationale: Detects tampering with repository audit history
+      - id: git-hook-installed
+        rationale: Detects installing executable Git hook scripts
+      - id: git-local-work-discarded
+        rationale: Detects destructive Git operations discarding uncommitted work
+      - id: git-remote-tampering
+        rationale: Detects repointing Git remotes to unauthorized repositories
+      - id: disk-fill-attempt
+        rationale: Detects denial-of-service disk exhaustion attempts against the host
+      - id: fork-bomb-pattern
+        rationale: Detects denial-of-service fork-bomb attempts against the host
+      - id: excessive-single-call-cost
+        rationale: Detects anomalously expensive single model calls indicative of runaway loops or context abuse
+
+  - id: Art.26
+    title: Obligations of Deployers of High-Risk AI Systems
+    not_covered: Enforcing approved AI system inventories, instructions for use, and FRIAs requires enterprise policy configuration and organizational processes
+
+  - id: Art.50
+    title: Transparency Obligations for Providers and Deployers of Certain AI Systems
+    not_covered: User-facing AI interaction disclosure and synthetic-content labeling are not observable from endpoint shell/file telemetry
+
+  - id: Art.53
+    title: Obligations for Providers of General-Purpose AI Models
+    not_covered: Provider-side model documentation, training summaries, and copyright policies

@@ -31,7 +31,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: resource-consumption
-  owasp_llm: LLM10
 
 # The span is asked only when the line has the device on a standard input at all: a span
 # holds the pieces of every earlier writer, so asking it of each command of a line of

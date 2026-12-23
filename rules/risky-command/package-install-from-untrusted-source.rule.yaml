@@ -22,8 +22,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM03
-  mitre_atlas: AML.T0011
 
 # The packages are read from the parsed command (package_installs): a git or URL source, a
 # PyPI file:// direct reference, or a registry the install names whose host is not the

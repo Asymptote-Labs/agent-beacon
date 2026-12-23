@@ -44,7 +44,7 @@ tests:
 | `severity` | Yes | One of `info`, `low`, `medium`, `high`, or `critical`. |
 | `status` | Yes | One of `experimental`, `stable`, or `deprecated`. |
 | `posture` | Yes | `detect` for observe-only rules or `enforce-capable` for rules designed to support enforcement. |
-| `taxonomy` | No | External references such as OWASP, MITRE ATLAS, or CVEs. |
+| `taxonomy` | No | Rule-level metadata such as `beacon_category`. External compliance framework mappings (OWASP LLM, MITRE ATLAS, EU AI Act, NIST AI RMF, ISO 42001) belong in `*.framework.yaml` files (see [Taxonomy and Frameworks](/detections/standard#taxonomy-and-frameworks)). |
 | `spec` | No | Minimum spec version the rule needs, such as `threat-rules/v1.1`. Omit it unless the rule uses a newer feature: `correlation.order` (v1.1), a call to a [predicate](#predicates) (v2.0), or a field added after v1, whose row under [Field paths](#field-paths) names the version it requires. |
 | `match` | One of `match` or `correlation` | CEL boolean expression for a single event. |
 | `correlation` | One of `match` or `correlation` | Ordered multi-event sequence definition. |

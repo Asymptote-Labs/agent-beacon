@@ -13,8 +13,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: source-control
-  owasp_llm: LLM05
-  mitre_atlas: AML.T0011
 
 # Which file is one definition (git_hook_file, rules/concepts/sensitive-files.predicates.yaml),
 # asked of a file event's path and of every path a shell command writes (c.file_writes: a

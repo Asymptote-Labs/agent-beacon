@@ -122,21 +122,33 @@ pack's directory rather than one of its rule files, unless the store already has
 	},
 }
 
-// printInstalled reports what an install wrote: each rule and each definitions file, then the
-// counts.
+// printInstalled reports what an install wrote: each rule, definitions file, and framework file,
+// then the counts.
 func printInstalled(out io.Writer, installed []detect.Installed) {
-	rules, definitions := 0, 0
+	rules, definitions, frameworks := 0, 0, 0
 	for _, in := range installed {
 		if in.Definitions {
 			definitions++
 			fmt.Fprintf(out, "installed definitions %s -> %s\n", in.ID, in.Path)
 			continue
 		}
+		if in.Framework {
+			frameworks++
+			fmt.Fprintf(out, "installed framework %s -> %s\n", in.ID, in.Path)
+			continue
+		}
 		rules++
 		fmt.Fprintf(out, "installed %s -> %s\n", in.ID, in.Path)
 	}
+	var extras []string
 	if definitions > 0 {
-		fmt.Fprintf(out, "%d rule(s) installed, with %d definitions file(s).\n", rules, definitions)
+		extras = append(extras, fmt.Sprintf("%d definitions file(s)", definitions))
+	}
+	if frameworks > 0 {
+		extras = append(extras, fmt.Sprintf("%d framework file(s)", frameworks))
+	}
+	if len(extras) > 0 {
+		fmt.Fprintf(out, "%d rule(s) installed, with %s.\n", rules, strings.Join(extras, " and "))
 		return
 	}
 	fmt.Fprintf(out, "%d rule(s) installed.\n", rules)
@@ -270,8 +282,8 @@ func runRulesPull(cmd *cobra.Command, args []string) error {
 	isTarball := strings.HasSuffix(urlPath, ".tar.gz") || strings.HasSuffix(urlPath, ".tgz")
 	kind, isPackFile := threatrules.PackFileKind(path.Base(urlPath))
 	if !isTarball && !isPackFile {
-		return fmt.Errorf("unsupported url: expected a .tar.gz/.tgz pack, or one file of a pack (%s, %s or %s)",
-			threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix)
+		return fmt.Errorf("unsupported url: expected a .tar.gz/.tgz pack, or one file of a pack (%s, %s, %s or %s)",
+			threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix, threatrules.FrameworkFileSuffix)
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Fetching %s (network)…\n", rawURL)
@@ -444,17 +456,22 @@ func extractRuleTarball(r io.Reader, dir string) error {
 		count++
 	}
 	if count == 0 {
-		return fmt.Errorf("tarball contained no rule or definitions files (%s, %s, %s)", threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix)
+		return fmt.Errorf("tarball contained no rule, definitions or framework files (%s, %s, %s, %s)",
+			threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix, threatrules.FrameworkFileSuffix)
 	}
 	return nil
 }
 
-// packFileWhat names a pack file's kind in a message: a rule, or a definitions file.
+// packFileWhat names a pack file's kind in a message: a rule, a definitions file, or a framework file.
 func packFileWhat(kind threatrules.FileKind) string {
-	if kind == threatrules.RuleFile {
+	switch kind {
+	case threatrules.RuleFile:
 		return "rule"
+	case threatrules.FrameworkFile:
+		return "framework file"
+	default:
+		return "definitions file"
 	}
-	return "definitions file"
 }
 
 func writeReaderToFile(r io.Reader, dest string) error {
@@ -548,9 +565,9 @@ func lintRulesPath(cmd *cobra.Command, path string) error {
 	if err != nil {
 		return fmt.Errorf("load rules: %w", err)
 	}
-	rules, skipped, lib := pack.Rules, pack.Skipped, pack.Library
+	rules, skipped, lib, frameworks := pack.Rules, pack.Skipped, pack.Library, pack.Frameworks
 	predicates := lib.Predicates()
-	if len(rules) == 0 && len(skipped) == 0 && lib == nil {
+	if len(rules) == 0 && len(skipped) == 0 && lib == nil && len(frameworks) == 0 {
 		return fmt.Errorf("no *.rule.yaml files found under %s", filepath.Clean(path))
 	}
 	// Lint cannot vouch for a rule it cannot evaluate, so a skip fails the run, but the
@@ -642,9 +659,36 @@ func lintRulesPath(cmd *cobra.Command, path string) error {
 			fmt.Fprintf(out, "ok   %s (%d fixtures)\n", rule.ID, len(results))
 		}
 	}
+	fwErrs, fwWarnings := threatrules.CheckFrameworks(rules, frameworks)
+	fwFailed := map[string]bool{}
+	for _, fwErr := range fwErrs {
+		failures++
+		fmt.Fprintf(out, "FAIL %v\n", fwErr)
+		for _, fw := range frameworks {
+			if strings.Contains(fwErr.Error(), fmt.Sprintf("framework %q ", fw.Framework)) {
+				fwFailed[fw.Framework] = true
+			}
+		}
+	}
+	for _, fw := range frameworks {
+		if fwFailed[fw.Framework] {
+			continue
+		}
+		refs := 0
+		for _, c := range fw.Controls {
+			refs += len(c.Rules)
+		}
+		fmt.Fprintf(out, "ok   framework %s (%d controls, %d rule mappings)\n", fw.Framework, len(fw.Controls), refs)
+	}
+	for _, warning := range fwWarnings {
+		fmt.Fprintf(out, "WARN %s\n", warning)
+	}
 	counted := fmt.Sprintf("%d rule(s)", len(rules))
 	if len(predicates) > 0 {
 		counted += fmt.Sprintf(", %d predicate(s)", len(predicates))
+	}
+	if len(frameworks) > 0 {
+		counted += fmt.Sprintf(", %d framework(s)", len(frameworks))
 	}
 	if len(skipped) > 0 {
 		fmt.Fprintf(out, "\n%s, %d fixture(s), %d failure(s), %d skipped (need a newer Beacon)\n", counted, fixtures, failures, len(skipped))

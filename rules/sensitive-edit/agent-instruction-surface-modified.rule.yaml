@@ -26,8 +26,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: sensitive-edit
-  owasp_llm: LLM01
-  mitre_atlas: AML.T0051
 
 match: >
   file_changed(e, p, agent_instruction_surface(p)) ||

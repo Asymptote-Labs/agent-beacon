@@ -16,7 +16,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM08
 
 # rm is any word of a command (sudo, timeout and xargs wrappers still count). The operands
 # are read as written (argv_raw), since ~, $HOME and /* are words whose value the parse

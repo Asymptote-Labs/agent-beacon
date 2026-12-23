@@ -517,6 +517,20 @@ func TestDetectionsEndpointListsBaselineRules(t *testing.T) {
 		if rule.ID == "" || rule.Severity == "" || rule.Kind == "" {
 			t.Fatalf("rule missing fields: %#v", rule)
 		}
+		if rule.ID == "secret-read-then-egress" {
+			for k, want := range map[string]string{
+				"beacon_category": "context-exfiltration",
+				"owasp-llm":       "LLM02",
+				"mitre-atlas":     "AML.T0025",
+				"eu-ai-act":       "Art.15",
+				"nist-ai-rmf":     "MEASURE-2.10",
+				"iso-42001":       "A.6.2.6",
+			} {
+				if got := rule.Taxonomy[k]; got != want {
+					t.Errorf("secret-read-then-egress taxonomy[%q] = %q, want %q", k, got, want)
+				}
+			}
+		}
 	}
 }
 

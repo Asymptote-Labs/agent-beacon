@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beacon.dev/spec/threat-rules/v1/framework.schema.json",
+  "title": "Beacon Threat Rules framework mapping",
+  "description": "A *.framework.yaml file of a rule pack: maps controls of an external security or compliance framework to threat rules by rule id, with a rationale per mapping or a not_covered explanation for controls endpoint telemetry does not cover.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["framework", "controls"],
+  "properties": {
+    "framework": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "Stable framework identifier; unique across a pack's framework files."
+    },
+    "title": { "type": "string" },
+    "edition": { "type": "string" },
+    "description": { "type": "string" },
+    "controls": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title"],
+        "oneOf": [
+          { "required": ["rules"], "not": { "required": ["not_covered"] } },
+          { "required": ["not_covered"], "not": { "required": ["rules"] } }
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Framework control or technique identifier (for example LLM02, AML.T0025, Art.15, A.6.2.6); unique within the framework."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Official control or technique name."
+          },
+          "rules": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "rationale"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]*$",
+                  "description": "Rule id of a threat rule addressing this control."
+                },
+                "rationale": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Why this rule addresses the control."
+                }
+              }
+            }
+          },
+          "not_covered": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Why endpoint telemetry or the current rule pack does not cover this control."
+          }
+        }
+      }
+    }
+  }
+}

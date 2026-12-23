@@ -27,8 +27,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: prompt-injection
-  owasp_llm: LLM01
-  mitre_atlas: AML.T0051
 
 match: >
   (e.event.action == "mcp.tool_invoked" || e.event.action == "mcp.tool_listed") &&

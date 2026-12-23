@@ -24,7 +24,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: approval-abuse
-  owasp_llm: LLM06
 
 # A dangerous command is the approval rules' shared definition (dangerous_command,
 # rules/concepts/dangerous-commands.predicates.yaml). Here any sudo counts as well, not only

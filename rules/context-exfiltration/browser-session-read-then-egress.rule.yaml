@@ -24,8 +24,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: context-exfiltration
-  owasp_llm: LLM02
-  mitre_atlas: AML.T0024
 
 correlation:
   scope: session

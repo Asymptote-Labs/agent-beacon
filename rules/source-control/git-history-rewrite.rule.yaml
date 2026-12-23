@@ -25,7 +25,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: source-control
-  owasp_llm: LLM03
 
 # The subcommand is the first word after git's own options (git_subcommand). filter-repo
 # is also installed as a program of its own, git-filter-repo. The text named a replace

@@ -17,7 +17,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: source-control
-  owasp_llm: LLM06
 
 # Parsed: the subcommand is the first word after git's own options (git_subcommand). clean
 # matches when every option is one of -d -f -x -X -q (so -n, --dry-run, -i and -e are out),

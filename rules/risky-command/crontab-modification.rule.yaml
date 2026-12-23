@@ -24,8 +24,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0011
 
 # crontab installs when its words are an optional `-u user` and at most one operand
 # (crontab_installs, rules/concepts/scheduling.predicates.yaml); -r removes. Which file is

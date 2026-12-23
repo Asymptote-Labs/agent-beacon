@@ -28,7 +28,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: source-control
-  owasp_llm: LLM03
 
 # The subcommand is the first word after git's own options (git_subcommand). The
 # destination is a whole word after push: the branch, or a refspec that ends in it

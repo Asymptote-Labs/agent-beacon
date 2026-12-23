@@ -23,8 +23,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: context-exfiltration
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
 
 # Who sends is the egress rules' shared predicate (rules/concepts/egress.predicates.yaml). A
 # redirection to /dev/tcp or /dev/udp is the command's socket_redirects.

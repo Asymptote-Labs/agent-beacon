@@ -15,7 +15,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: sensitive-edit
-  owasp_llm: LLM06
 
 # Which file is one definition (auth_security_code_file,
 # rules/concepts/sensitive-files.predicates.yaml), asked of a file event's path and of every
