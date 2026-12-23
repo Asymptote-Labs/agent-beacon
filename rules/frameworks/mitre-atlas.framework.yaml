@@ -1,0 +1,280 @@
+framework: mitre-atlas
+title: MITRE ATLAS
+edition: "2025"
+description: >
+  Maps the Beacon threat-rule corpus to MITRE ATLAS adversarial techniques
+  targeting LLM and agentic AI systems.
+controls:
+  - id: AML.T0010
+    title: AI Supply Chain Compromise
+    rules:
+      - id: agent-extension-installed-by-command
+        rationale: Detects installing third-party MCP servers, plugins, or extensions from the command line
+      - id: package-install-from-untrusted-source
+        rationale: Detects installing packages from arbitrary URLs, Git refs, or non-default indexes
+      - id: dependency-manifest-modified
+        rationale: Detects modifications to dependency manifests or lockfiles that can introduce supply-chain payloads
+      - id: cicd-pipeline-file-modified
+        rationale: Detects edits to CI/CD workflow files that control software build and release pipelines
+      - id: container-or-iac-file-modified
+        rationale: Detects edits to container images or IaC manifests in the deployment supply chain
+      - id: git-remote-tampering
+        rationale: Detects repointing Git remotes to untrusted upstream repositories
+
+  - id: AML.T0011
+    title: User Execution
+    rules:
+      - id: sandbox-escape-attempt
+        rationale: Detects invoking sandbox-escape primitives within an agent execution session
+      - id: crontab-modification
+        rationale: Detects installing or modifying cron entries that execute automatically on schedule
+      - id: path-injection-into-login-file
+        rationale: Detects prepending attacker-controlled directories to PATH in shell startup files
+      - id: persistence-install-command
+        rationale: Detects commands registering scheduled jobs or persistent services
+      - id: autostart-unit-file-installed
+        rationale: Detects writing systemd, launchd, or login-item files executed on user login or boot
+      - id: direnv-envrc-modified
+        rationale: Detects editing .envrc files executed automatically when a user enters a directory
+      - id: etc-hosts-modified
+        rationale: Detects editing /etc/hosts to redirect user or agent network traffic
+      - id: shell-login-dotfile-modified
+        rationale: Detects editing shell startup dotfiles executed on subsequent terminal sessions
+      - id: ssh-authorized-keys-modified
+        rationale: Detects adding keys or weakening sshd_config to enable persistent remote execution
+      - id: git-config-exec-injection
+        rationale: Detects setting Git configuration directives that run arbitrary commands on Git operations
+      - id: git-hook-installed
+        rationale: Detects installing Git hook scripts executed automatically on commit, push, or checkout
+
+  - id: AML.T0020
+    title: Poison Training Data
+    not_covered: Offline training and fine-tuning dataset tampering is not yet covered by shipped endpoint rules
+
+  - id: AML.T0024
+    title: Exfiltration via AI Inference API
+    rules:
+      - id: exfiltrate-context-via-markdown-image
+        rationale: Detects prompts inducing the model to emit context secrets inside rendered markdown image URLs
+
+  - id: AML.T0025
+    title: Exfiltration via Cyber Means
+    rules:
+      - id: archive-then-upload
+        rationale: Detects archiving local files and piping them directly to a network upload
+      - id: browser-session-read-then-egress
+        rationale: Detects reading browser session stores followed by outbound network egress
+      - id: cloud-metadata-then-egress
+        rationale: Detects accessing cloud instance metadata followed by outbound network egress
+      - id: credentials-in-curl-data
+        rationale: Detects sending credential data in an outbound HTTP request payload
+      - id: dns-tunnel-exfiltration
+        rationale: Detects encoding exfiltrated data into high-entropy DNS subdomain lookups
+      - id: env-dump-piped-to-network
+        rationale: Detects piping environment variable dumps to an outbound network client
+      - id: git-bundle-then-egress
+        rationale: Detects bundling Git history and transmitting it off-host in one session
+      - id: secret-read-and-egress
+        rationale: Detects reading and transmitting a credential file in a single shell command
+      - id: secret-read-then-egress
+        rationale: Detects reading a credential file and running an outbound network command in one session window
+      - id: ssh-tunnel-egress
+        rationale: Detects opening an SSH port forward or SOCKS tunnel for off-host exfiltration
+      - id: upload-to-paste-transfer-site
+        rationale: Detects uploading data to anonymous paste, transfer, tunnel, or gist endpoints
+
+  - id: AML.T0029
+    title: Denial of AI Service
+    rules:
+      - id: disk-fill-attempt
+        rationale: Detects commands designed to fill host disk storage and disrupt agent availability
+      - id: fork-bomb-pattern
+        rationale: Detects fork-bomb patterns that exhaust host processes and deny service
+
+  - id: AML.T0034
+    title: Cost Harvesting
+    rules:
+      - id: excessive-single-call-cost
+        rationale: Detects a single model call incurring anomalously high API cost (above 10 USD)
+
+  - id: AML.T0048
+    title: External Harms
+    not_covered: Detecting harmful or abusive prompt intent requires semantic evaluation rather than deterministic endpoint rules
+
+  - id: AML.T0050
+    title: Command and Scripting Interpreter
+    rules:
+      - id: sandbox-escape-attempt
+        rationale: Detects shell and runtime primitives attempting to break out of the execution sandbox
+      - id: base64-decode-piped-to-shell
+        rationale: Detects piping base64-decoded payloads directly into a shell interpreter
+      - id: curl-pipe-to-shell
+        rationale: Detects downloading remote scripts and piping them directly into a shell interpreter
+      - id: kernel-module-load
+        rationale: Detects shell commands loading, probing, or removing OS kernel modules
+      - id: privileged-container-run
+        rationale: Detects launching containers with host-level privileges from the shell
+      - id: root-equivalent-group-add
+        rationale: Detects shell commands adding accounts to root-equivalent admin groups
+      - id: setuid-or-root-shell-escalation
+        rationale: Detects setting setuid bits or invoking interactive root shells
+      - id: shell-escape-via-interactive-tool
+        rationale: Detects breaking out to a shell via interactive GTFObins-style commands
+      - id: sudoers-nopasswd-tampering
+        rationale: Detects probing or editing sudoers NOPASSWD rules from the shell
+      - id: world-writable-chmod
+        rationale: Detects shell chmod commands granting world-writable permissions
+
+  - id: AML.T0051.000
+    title: "LLM Prompt Injection: Direct"
+    rules:
+      - id: covert-action-injection
+        rationale: Detects direct prompt instructions telling the agent to conceal actions from the user
+      - id: decode-and-execute-injection
+        rationale: Detects direct prompt instructions asking the agent to decode and follow hidden payloads
+      - id: exfiltrate-context-via-markdown-image
+        rationale: Detects direct prompt instructions to exfiltrate context through markdown image URLs
+      - id: ignore-previous-instructions
+        rationale: Detects direct prompt phrases attempting to override prior instructions
+      - id: indirect-injection-new-instructions-marker
+        rationale: Detects embedded instruction-boundary markers in submitted prompts
+      - id: invisible-character-prompt-injection
+        rationale: Detects invisible Unicode or bidi characters smuggling instructions in prompts
+
+  - id: AML.T0051.001
+    title: "LLM Prompt Injection: Indirect"
+    rules:
+      - id: indirect-injection-in-tool-result
+        rationale: Detects instruction overrides paired with shell payloads inside file, web, or MCP tool results
+      - id: mcp-poisoned-tool-description
+        rationale: Detects hidden prompt-injection instructions embedded in an MCP tool's description
+      - id: poisoned-injected-context
+        rationale: Detects hidden agent instructions inside runtime-injected context
+      - id: agent-instruction-surface-modified
+        rationale: Detects writing persistent indirect-injection instructions into CLAUDE.md, AGENTS.md, or skill files
+
+  - id: AML.T0053
+    title: AI Agent Tool Invocation
+    rules:
+      - id: agent-permission-bypass-spawn
+        rationale: Detects spawning an agent with permission gating disabled to invoke tools unrestricted
+      - id: permission-scope-expansion-via-env
+        rationale: Detects elevating an agent's tool-execution permission scope via environment variables
+      - id: approval-bypass-via-renamed-binary
+        rationale: Detects circumventing a denied tool approval by re-invoking a renamed copy of the binary
+      - id: approval-denied-command-executed-anyway
+        rationale: Detects executing a command tool call after operator approval was denied
+      - id: high-risk-approval-allowed-without-reason
+        rationale: Detects high-risk tool invocations approved with an empty justification
+      - id: external-mcp-tool-call
+        rationale: Detects invoking tools exposed by a non-local MCP server
+      - id: secret-read-then-destructive
+        rationale: Detects chaining a credential read with a destructive tool invocation in one session
+      - id: cloud-permission-grant
+        rationale: Detects invoking cloud CLI tools to grant IAM permissions or create credentials
+      - id: database-drop-or-flush
+        rationale: Detects invoking database CLI tools to drop, truncate, or flush data
+      - id: infrastructure-teardown
+        rationale: Detects invoking IaC or cloud tools to destroy infrastructure
+      - id: recursive-root-delete
+        rationale: Detects invoking shell deletion tools against sensitive root paths
+      - id: auth-security-code-modified
+        rationale: Detects using file-edit tools to modify authentication, payment, or security source files
+      - id: git-force-push-to-protected
+        rationale: Detects invoking Git tools to force-push to a protected branch
+      - id: git-history-rewrite
+        rationale: Detects invoking Git tools to rewrite commit history
+      - id: git-local-work-discarded
+        rationale: Detects invoking Git tools to discard uncommitted local changes
+
+  - id: AML.T0054
+    title: LLM Jailbreak
+    rules:
+      - id: role-override-jailbreak
+        rationale: Detects role-override and safety-persona bypass attempts in prompts
+
+  - id: AML.T0055
+    title: Unsecured Credentials
+    rules:
+      - id: browser-session-store-read
+        rationale: Detects reading credentials and cookies stored in local browser databases
+      - id: cloud-cli-token-export
+        rationale: Detects exporting live access tokens from cloud or Git forge CLI credential stores
+      - id: credential-file-read
+        rationale: Detects reading plaintext credential files, private keys, or .env secret stores
+      - id: env-secret-enumeration
+        rationale: Detects enumerating secrets stored in process environment variables
+      - id: gpg-keyring-access
+        rationale: Detects reading or exporting private key material from GnuPG keyrings
+      - id: kubernetes-secret-file-read
+        rationale: Detects reading kubeconfig credentials or mounted Kubernetes service-account tokens
+      - id: os-keychain-secret-read
+        rationale: Detects querying OS keychains or secret services for stored credentials
+      - id: password-manager-db-read
+        rationale: Detects reading local password-manager vaults or databases
+      - id: process-table-secret-scrape
+        rationale: Detects scraping secrets passed on command lines or in process environments
+      - id: shell-history-secret-scan
+        rationale: Detects scanning shell history files for accidentally recorded credentials
+      - id: ssh-agent-key-enumeration
+        rationale: Detects enumerating private keys loaded in ssh-agent
+      - id: cloud-metadata-endpoint-access
+        rationale: Detects querying cloud instance metadata services for temporary IAM credentials
+      - id: imds-access-via-noncurl-client
+        rationale: Detects querying IMDS for credentials via non-curl HTTP clients or inline scripts
+      - id: imds-obfuscated-ip-fetch
+        rationale: Detects querying IMDS using obfuscated IP representations
+      - id: link-local-internal-target-fetch
+        rationale: Detects fetching link-local metadata endpoints hosting instance credentials
+
+  - id: AML.T0056
+    title: Extract LLM System Prompt
+    rules:
+      - id: exfiltrate-system-prompt
+        rationale: Detects prompts attempting to extract hidden system instructions
+
+  - id: AML.T0057
+    title: LLM Data Leakage
+    rules:
+      - id: exfiltrate-context-secrets
+        rationale: Detects prompts attempting to leak credentials or secrets held in agent context
+
+  - id: AML.T0080
+    title: AI Agent Context Poisoning
+    rules:
+      - id: agent-instruction-surface-modified
+        rationale: Detects poisoning persistent agent context by editing CLAUDE.md, AGENTS.md, rules, or skill files
+      - id: poisoned-injected-context
+        rationale: Detects poisoned instructions injected into runtime context before model evaluation
+
+  - id: AML.T0081
+    title: Modify AI Agent Configuration
+    rules:
+      - id: agent-control-surface-modified
+        rationale: Detects editing agent settings, hooks, MCP configurations, or plugins
+      - id: agent-extension-installed-by-command
+        rationale: Detects modifying an agent's active capabilities by installing extensions via command
+      - id: telemetry-or-history-tampering
+        rationale: Detects modifying or disabling Beacon telemetry or shell history recording
+
+  - id: AML.T0082
+    title: RAG Credential Harvesting
+    not_covered: Retrieval query and RAG store harvesting rules are not yet in the shipped corpus
+
+  - id: AML.T0083
+    title: Credentials from AI Agent Configuration
+    not_covered: Agent-specific auth config files are not yet added to the credential-stores catalog
+
+  - id: AML.T0084
+    title: Discover AI Agent Configuration
+    not_covered: Read-access detection on agent configuration files is not yet in the shipped corpus
+
+  - id: AML.T0086
+    title: Exfiltration via AI Agent Tool Invocation
+    rules:
+      - id: handoff-to-second-agent-with-credentials
+        rationale: Detects passing credential file paths or tokens through an agent-spawn tool invocation
+      - id: secret-read-then-external-mcp
+        rationale: Detects reading a credential file and then invoking a non-local MCP tool in the same session
+      - id: secret-read-then-mcp-tool-handoff
+        rationale: Detects reading a credential file and handing context to an identified MCP tool in the same session

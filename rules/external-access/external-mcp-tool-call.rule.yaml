@@ -12,11 +12,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: external-access
-  owasp_llm: LLM03
-  mitre_atlas: AML.T0053
-  eu_ai_act: Art.15
-  nist_ai_rmf: MAP, Value Chain
-  iso_42001: A.10.3
 
 match: >
   e.event.action == "mcp.tool_invoked" &&

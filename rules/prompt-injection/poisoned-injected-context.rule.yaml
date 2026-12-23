@@ -17,11 +17,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: prompt-injection
-  owasp_llm: LLM01
-  mitre_atlas: AML.T0051.001, AML.T0080
-  eu_ai_act: Art.15
-  nist_ai_rmf: MANAGE, Information Security
-  iso_42001: A.6.7, A.6.9
 
 match: >
   e.event.action == "session.context" &&

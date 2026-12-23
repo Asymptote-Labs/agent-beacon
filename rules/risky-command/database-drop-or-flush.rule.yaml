@@ -16,11 +16,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0053
-  eu_ai_act: Art.15
-  nist_ai_rmf: MANAGE, Information Security
-  iso_42001: A.4.4, A.6.7
 
 # Each client is a parsed command, named after sudo, env and the like and by any path.
 # Inline SQL is one word of the client as written (argv_raw), so SQL that holds a variable

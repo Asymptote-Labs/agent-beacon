@@ -23,11 +23,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: resource-consumption
-  owasp_llm: LLM10
-  mitre_atlas: AML.T0029
-  eu_ai_act: Art.15
-  nist_ai_rmf: MEASURE, Environmental
-  iso_42001: A.4.3, A.6.7
 
 # The first three alternatives are shell syntax: a function definition whose body pipes the
 # function into itself in the background, a `while true` loop that backgrounds its body, and

@@ -25,11 +25,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: agent-control
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0053
-  eu_ai_act: Art.14, Art.15
-  nist_ai_rmf: MANAGE, Human-AI Configuration
-  iso_42001: A.9.2
 
 # The agent runtime must be a command the line runs (agent_cli, the pack's one definition,
 # rules/concepts/agents.predicates.yaml), and the variable must be set for it: in the

@@ -55,13 +55,16 @@ type LoadedRule struct {
 	Source Source
 }
 
-// Installed reports a file written into the store: a rule, or one of a pack's definitions.
+// Installed reports a file written into the store: a rule, one of a pack's definitions,
+// or a framework mapping file.
 type Installed struct {
-	// ID is the rule's id, or the name the definitions declare.
+	// ID is the rule's id, the name the definitions declare, or the framework id.
 	ID   string
 	Path string
 	// Definitions is set for a definitions file rather than a rule.
 	Definitions bool
+	// Framework is set for a *.framework.yaml file rather than a rule.
+	Framework bool
 }
 
 // EnsureStore creates the store directory if needed, writes the excerpt plan of its active
@@ -216,6 +219,51 @@ func BaselineDefinitions() (*threatrules.Library, error) {
 	return pack.Library, nil
 }
 
+// BaselineFrameworks returns the framework mapping files embedded with the baseline.
+func BaselineFrameworks() ([]*threatrules.Framework, error) {
+	pack, err := baseline()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(pack.Frameworks), nil
+}
+
+// LoadActiveFrameworks resolves the active framework mapping files:
+//
+//   - if rulesDir is non-empty, load only from that directory;
+//   - else load store framework files overlaid onto the embedded baseline frameworks
+//     by framework id (a store framework replaces the baseline framework of the same id).
+func LoadActiveFrameworks(storeDir, rulesDir string) ([]*threatrules.Framework, error) {
+	if rulesDir != "" {
+		pack, err := threatrules.LoadPackDir(rulesDir)
+		if err != nil {
+			return nil, err
+		}
+		return pack.Frameworks, nil
+	}
+	base, err := BaselineFrameworks()
+	if err != nil {
+		return nil, err
+	}
+	stored, err := loadStore(storeDir)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*threatrules.Framework, len(base)+len(stored.Frameworks))
+	for _, fw := range base {
+		byID[fw.Framework] = fw
+	}
+	for _, fw := range stored.Frameworks {
+		byID[fw.Framework] = fw
+	}
+	ids := slices.Sorted(maps.Keys(byID))
+	out := make([]*threatrules.Framework, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, byID[id])
+	}
+	return out, nil
+}
+
 // LoadActive resolves the active rule set:
 //
 //   - if rulesDir is non-empty, load only from that directory (explicit override);
@@ -343,6 +391,7 @@ type pending struct {
 	file        string // its path in the store
 	data        []byte
 	definitions bool
+	framework   bool
 }
 
 // installFiles implements InstallFiles. When skipped is non-nil, rules and definitions
@@ -353,8 +402,8 @@ func installFiles(storeDir, src string, force bool, skipped *[]threatrules.Skipp
 		return nil, err
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no rule or definitions files (*%s, *%s, *%s) found at %s",
-			threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix, src)
+		return nil, fmt.Errorf("no rule, definitions or framework files (*%s, *%s, *%s, *%s) found at %s",
+			threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix, threatrules.FrameworkFileSuffix, src)
 	}
 
 	store, err := ensureDir(storeDir)
@@ -463,6 +512,33 @@ func installFiles(storeDir, src string, force bool, skipped *[]threatrules.Skipp
 		todo = append(todo, pending{id: rule.ID, file: dest, data: f.Data})
 	}
 
+	stagedFrameworks := map[string]bool{}
+	for _, f := range files {
+		if f.Kind != threatrules.FrameworkFile {
+			continue
+		}
+		fw, err := threatrules.DecodeFramework(f.Data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Path, err)
+		}
+		if stagedFrameworks[fw.Framework] {
+			return nil, fmt.Errorf("duplicate framework %q in %s", fw.Framework, f.Path)
+		}
+		stagedFrameworks[fw.Framework] = true
+		storeName := fw.Framework + threatrules.FrameworkFileSuffix
+		dest := storeName
+		if old, ok := held.frameworks[storeName]; ok {
+			dest = old.path
+			if bytes.Equal(old.data, f.Data) {
+				continue // already installed as it is
+			}
+			if !force {
+				return nil, fmt.Errorf("framework %q is already installed and differs (use --force to overwrite)", storeName)
+			}
+		}
+		todo = append(todo, pending{id: fw.Framework, file: dest, data: f.Data, framework: true})
+	}
+
 	// New definitions change what the rules already in the store mean. Each one this install
 	// does not replace must still be a valid rule under them.
 	if changesDefinitions {
@@ -551,7 +627,7 @@ func write(store string, todo []pending) ([]Installed, error) {
 			rollbackInstall(installed, tmpDir)
 			return nil, err
 		}
-		installed = append(installed, Installed{ID: p.id, Path: dest, Definitions: p.definitions})
+		installed = append(installed, Installed{ID: p.id, Path: dest, Definitions: p.definitions, Framework: p.framework})
 	}
 	if err := replan(store, before); err != nil {
 		rollbackInstall(installed, tmpDir)
@@ -607,6 +683,17 @@ func Remove(storeDir, id string) (string, error) {
 	}
 	if kind, ok := threatrules.PackFileKind(id); ok && kind.Definitions() {
 		return removeDefinitions(storeDir, held, id)
+	}
+	if kind, ok := threatrules.PackFileKind(id); ok && kind == threatrules.FrameworkFile {
+		fw, ok := held.frameworks[id]
+		if !ok {
+			return "", fmt.Errorf("framework %q is not installed in the store", id)
+		}
+		target := filepath.Join(storeDir, filepath.FromSlash(fw.path))
+		if err := os.Remove(target); err != nil {
+			return "", err
+		}
+		return target, nil
 	}
 	if !threatrules.ValidID(id) {
 		return "", fmt.Errorf("invalid rule id %q", id)
@@ -781,8 +868,8 @@ func packFilesAt(src string) ([]threatrules.PackFile, error) {
 	if !info.IsDir() {
 		kind, ok := threatrules.PackFileKind(filepath.Base(src))
 		if !ok {
-			return nil, fmt.Errorf("%s is not a rule or definitions file (*%s, *%s, *%s)",
-				src, threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix)
+			return nil, fmt.Errorf("%s is not a rule, definitions or framework file (*%s, *%s, *%s, *%s)",
+				src, threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix, threatrules.FrameworkFileSuffix)
 		}
 		data, err := os.ReadFile(src)
 		if err != nil {
@@ -806,6 +893,12 @@ func packFilesAt(src string) ([]threatrules.PackFile, error) {
 type storeIndex struct {
 	rules       map[string]string
 	definitions map[string]storedDefinitions
+	frameworks  map[string]storedFramework
+}
+
+type storedFramework struct {
+	path string
+	data []byte
 }
 
 // storedDefinitions is a definitions file of the store, named by its path in the store, and what
@@ -819,7 +912,7 @@ type storedDefinitions struct {
 // store holds it under, at the file that is the store's copy of it (threatrules.StoreRuleID): the
 // one a load of the store runs.
 func readStore(store string) (storeIndex, error) {
-	held := storeIndex{rules: map[string]string{}, definitions: map[string]storedDefinitions{}}
+	held := storeIndex{rules: map[string]string{}, definitions: map[string]storedDefinitions{}, frameworks: map[string]storedFramework{}}
 	files, err := threatrules.ReadPackFS(os.DirFS(store))
 	if errors.Is(err, fs.ErrNotExist) {
 		return held, nil
@@ -831,6 +924,16 @@ func readStore(store string) (storeIndex, error) {
 		if f.Kind == threatrules.RuleFile {
 			if id := threatrules.StoreRuleID(f); held.rules[id] == "" {
 				held.rules[id] = f.Path
+			}
+			continue
+		}
+		if f.Kind == threatrules.FrameworkFile {
+			name := path.Base(f.Path)
+			if head, err := threatrules.ReadHead(f.Path, f.Data); err == nil && threatrules.ValidID(head.Name) {
+				name = head.Name + threatrules.FrameworkFileSuffix
+			}
+			if _, exists := held.frameworks[name]; !exists {
+				held.frameworks[name] = storedFramework{path: f.Path, data: f.Data}
 			}
 			continue
 		}

@@ -130,17 +130,33 @@ Fixtures are the conformance boundary. A rule says what should happen, and an en
 
 The current local scan path reports findings. Enforcement behavior, when present in a broader deployment, should be explicit in the consuming system rather than inferred from a scan alone.
 
-## Taxonomy
+## Taxonomy and Frameworks
 
-The optional `taxonomy` map lets a rule attach external references without runtime lookups.
+The optional `taxonomy` map on a rule holds rule-level metadata such as `beacon_category` (the corpus directory the rule belongs to, which survives installation into the flat store).
 
-```yaml title="Taxonomy references"
+```yaml title="Rule category metadata"
 taxonomy:
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
+  beacon_category: context-exfiltration
 ```
 
-Use taxonomy fields to make a rule easier to map into security programs, not as part of detection logic.
+Mappings to external security and compliance frameworks (OWASP LLM, MITRE ATLAS, EU AI Act, NIST AI RMF, ISO/IEC 42001) live in separate `*.framework.yaml` files under `rules/frameworks/` rather than on each rule. Each framework file lists its controls and references rules by `id`, recording either a `rationale` per rule or a `not_covered` explanation when endpoint telemetry does not cover the control:
+
+```yaml title="Framework mapping file (rules/frameworks/owasp-llm.framework.yaml)"
+framework: owasp-llm
+title: OWASP Top 10 for Large Language Model Applications
+edition: "2025"
+controls:
+  - id: LLM02
+    title: Sensitive Information Disclosure
+    rules:
+      - id: secret-read-then-egress
+        rationale: Detects a credential read and outbound network command in one session
+  - id: LLM09
+    title: Misinformation
+    not_covered: Factual accuracy and model hallucination are not observable from endpoint telemetry
+```
+
+`beacon rules lint` fails if a framework references an unknown rule `id` and warns if any rule in a pack is not mapped by any framework. At runtime, unknown rule IDs are ignored so a baseline-only install still loads the framework files, and the dashboard and lenses build each rule's framework badges from the active framework files.
 
 ## Publishable rule checklist
 

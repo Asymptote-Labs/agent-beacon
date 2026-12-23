@@ -483,3 +483,27 @@ func TestPackDefinitionsConformance(t *testing.T) {
 		t.Error("the pack defines no predicate")
 	}
 }
+
+// TestPackFrameworksConformance verifies that all corpus framework files are valid,
+// reference only real rule IDs, cover every rule in the corpus, and that individual
+// rules do not carry leaked framework tags in their taxonomy map.
+func TestPackFrameworksConformance(t *testing.T) {
+	pack := corpusPack(t)
+	if len(pack.Frameworks) == 0 {
+		t.Fatal("the pack defines no framework files")
+	}
+	errs, warnings := CheckFrameworks(pack.Rules, pack.Frameworks)
+	for _, err := range errs {
+		t.Error(err)
+	}
+	for _, w := range warnings {
+		t.Errorf("unmapped corpus rule: %s", w)
+	}
+	for _, r := range pack.Rules {
+		for k := range r.Taxonomy {
+			if k != "beacon_category" {
+				t.Errorf("rule %q carries taxonomy key %q; framework mappings belong in rules/frameworks/*.framework.yaml", r.ID, k)
+			}
+		}
+	}
+}

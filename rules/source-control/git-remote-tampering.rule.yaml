@@ -19,11 +19,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: source-control
-  owasp_llm: LLM03
-  mitre_atlas: AML.T0010
-  eu_ai_act: Art.15
-  nist_ai_rmf: MANAGE, Value Chain
-  iso_42001: A.6.6
 
 # The subcommand is the first word after git's own options (git_subcommand). A config key
 # and a force option are read as written (argv_raw) where a variable may be part of the word

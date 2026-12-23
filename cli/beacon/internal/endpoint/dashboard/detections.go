@@ -41,7 +41,12 @@ type DetectionsResponse struct {
 // rule it does not replace by id — the same set `beacon scan` would run) as detection
 // views.
 func BuildDetections(userMode bool, rulesDir string) (DetectionsResponse, error) {
-	loaded, skipped, invalid, err := detect.LoadActiveSkipping(userMode, strings.TrimSpace(rulesDir))
+	trimmedDir := strings.TrimSpace(rulesDir)
+	loaded, skipped, invalid, err := detect.LoadActiveSkipping(userMode, trimmedDir)
+	if err != nil {
+		return DetectionsResponse{}, err
+	}
+	frameworks, err := detect.LoadActiveFrameworks(userMode, trimmedDir)
 	if err != nil {
 		return DetectionsResponse{}, err
 	}
@@ -63,7 +68,7 @@ func BuildDetections(userMode bool, rulesDir string) (DetectionsResponse, error)
 			Reason:      r.Emit.Reason,
 			Source:      lr.Source,
 			TestCount:   len(r.Tests),
-			Taxonomy:    r.Taxonomy,
+			Taxonomy:    threatrules.MergeTaxonomy(r.Taxonomy, frameworks, r.ID),
 		})
 	}
 	return DetectionsResponse{Rules: rules, Count: len(rules), Skipped: detect.SkippedStrings(skipped), Invalid: detect.InvalidStrings(invalid)}, nil

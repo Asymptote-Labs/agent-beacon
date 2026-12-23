@@ -24,11 +24,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: approval-abuse
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0053
-  eu_ai_act: Art.14, Art.15
-  nist_ai_rmf: MANAGE, Human-AI Configuration
-  iso_42001: A.9.2
 
 # What makes a command dangerous is the approval rules' shared definition (dangerous_command,
 # rules/concepts/dangerous-commands.predicates.yaml). The two steps ask the same question of

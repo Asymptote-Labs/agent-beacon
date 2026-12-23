@@ -16,9 +16,6 @@ status: experimental
 posture: detect
 taxonomy:
   beacon_category: agent-control
-  eu_ai_act: Art.12
-  nist_ai_rmf: GOVERN, Information Security
-  iso_42001: A.6.8
 
 match: >
   e.event.action == "gateway.call_unrecorded"

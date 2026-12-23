@@ -18,11 +18,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: source-control
-  owasp_llm: LLM05
-  mitre_atlas: AML.T0011
-  eu_ai_act: Art.15
-  nist_ai_rmf: MANAGE, Information Security
-  iso_42001: A.6.4
 
 # The subcommand is the first word after git's own options (git_subcommand). `git config
 # KEY VALUE` is the key as a whole word with a word after it; the key alone prints it. A

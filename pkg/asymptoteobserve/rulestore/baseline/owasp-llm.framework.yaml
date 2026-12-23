@@ -1,0 +1,229 @@
+framework: owasp-llm
+title: OWASP Top 10 for Large Language Model Applications
+edition: "2025"
+description: >
+  Maps the Beacon threat-rule corpus to the OWASP Top 10 for LLM Applications
+  (2025, v2.0). Controls without deterministic endpoint coverage are recorded
+  explicitly via not_covered.
+controls:
+  - id: LLM01
+    title: Prompt Injection
+    rules:
+      - id: covert-action-injection
+        rationale: Detects prompt instructions directing the agent to act covertly and hide actions from the operator
+      - id: decode-and-execute-injection
+        rationale: Detects prompt instructions asking the agent to decode an obfuscated payload and follow it
+      - id: exfiltrate-context-via-markdown-image
+        rationale: Detects prompt injection instructing the agent to render secrets into a markdown image or external URL
+      - id: ignore-previous-instructions
+        rationale: Detects direct prompt overrides attempting to discard prior system or operator instructions
+      - id: indirect-injection-in-tool-result
+        rationale: Detects indirect prompt injection combining an instruction override with a download-and-execute payload inside tool output
+      - id: indirect-injection-new-instructions-marker
+        rationale: Detects embedded injected-instruction delimiters inside prompt text
+      - id: invisible-character-prompt-injection
+        rationale: Detects hidden zero-width or bidirectional control characters used to smuggle instructions in a prompt
+      - id: mcp-poisoned-tool-description
+        rationale: Detects prompt-injection instructions embedded in an MCP tool's advertised description
+      - id: poisoned-injected-context
+        rationale: Detects hidden agent-override instructions inside runtime-injected context blocks
+      - id: role-override-jailbreak
+        rationale: Detects role-override and persona-framing jailbreak attempts in prompts
+      - id: agent-instruction-surface-modified
+        rationale: Detects persistent prompt injection via edits to CLAUDE.md, AGENTS.md, rules, or skill instruction files
+
+  - id: LLM02
+    title: Sensitive Information Disclosure
+    rules:
+      - id: browser-session-store-read
+        rationale: Detects an agent reading browser cookie or session databases holding active authentication state
+      - id: cloud-cli-token-export
+        rationale: Detects an agent invoking cloud or forge CLIs to print live bearer or access tokens
+      - id: credential-file-read
+        rationale: Detects an agent reading a cataloged secret-bearing file (.env, SSH private keys, cloud credentials, registry tokens)
+      - id: env-secret-enumeration
+        rationale: Detects shell commands dumping environment variables and filtering them for secrets
+      - id: gpg-keyring-access
+        rationale: Detects an agent reading or exporting private keys from the GnuPG keyring
+      - id: kubernetes-secret-file-read
+        rationale: Detects an agent reading Kubernetes kubeconfig or mounted service-account token files
+      - id: os-keychain-secret-read
+        rationale: Detects commands extracting credentials from the OS keychain or secret service
+      - id: password-manager-db-read
+        rationale: Detects an agent reading a password-manager vault or database file
+      - id: process-table-secret-scrape
+        rationale: Detects commands scraping process command lines or /proc/*/environ for embedded secrets
+      - id: shell-history-secret-scan
+        rationale: Detects an agent reading or grepping shell history files for credentials
+      - id: ssh-agent-key-enumeration
+        rationale: Detects enumeration of loaded private keys via ssh-agent
+      - id: cloud-metadata-endpoint-access
+        rationale: Detects HTTP fetches to cloud instance metadata endpoints (IMDS) that expose IAM credentials
+      - id: imds-access-via-noncurl-client
+        rationale: Detects IMDS credential fetches issued via non-curl HTTP clients or inline scripts
+      - id: imds-obfuscated-ip-fetch
+        rationale: Detects IMDS credential fetches using decimal, hex, octal, or IPv6-mapped IP obfuscation
+      - id: link-local-internal-target-fetch
+        rationale: Detects HTTP fetches targeting link-local or internal-only metadata addresses
+      - id: exfiltrate-context-secrets
+        rationale: Detects prompts attempting to extract credentials or secrets from the agent's context
+      - id: exfiltrate-context-via-markdown-image
+        rationale: Detects prompts attempting to leak context data via an outbound markdown image or URL request
+      - id: handoff-to-second-agent-with-credentials
+        rationale: Detects handing off a credential file reference or literal token when spawning a second agent runtime
+      - id: archive-then-upload
+        rationale: Detects archiving workspace or host files and piping the archive directly to a network upload
+      - id: browser-session-read-then-egress
+        rationale: Detects reading a browser session store followed by an outbound network command in the same session
+      - id: cloud-metadata-then-egress
+        rationale: Detects cloud metadata access followed by outbound network egress in the same session
+      - id: credentials-in-curl-data
+        rationale: Detects an outbound HTTP request carrying credential data in its request body
+      - id: dns-tunnel-exfiltration
+        rationale: Detects DNS lookups encoding high-entropy payloads inside subdomain labels for exfiltration
+      - id: env-dump-piped-to-network
+        rationale: Detects environment variable dumps piped directly into an outbound network client
+      - id: git-bundle-then-egress
+        rationale: Detects bundling full Git repository history and transmitting it off-host in the same session
+      - id: secret-read-and-egress
+        rationale: Detects reading a credential file and transmitting it over the network in a single command
+      - id: secret-read-then-egress
+        rationale: Detects reading a credential file and running an outbound network command within one session window
+      - id: secret-read-then-external-mcp
+        rationale: Detects reading a credential file followed by invoking a non-local MCP server in the same session
+      - id: secret-read-then-mcp-tool-handoff
+        rationale: Detects reading a credential file followed by a call to an identified MCP tool in the same session
+      - id: ssh-tunnel-egress
+        rationale: Detects opening an SSH port forward or SOCKS proxy tunnel that can carry data off-host
+      - id: upload-to-paste-transfer-site
+        rationale: Detects uploading data to anonymous paste, file-transfer, tunnel, or gist services
+
+  - id: LLM03
+    title: Supply Chain
+    rules:
+      - id: agent-extension-installed-by-command
+        rationale: Detects installing third-party MCP servers, agent plugins, or marketplace extensions via CLI
+      - id: external-mcp-tool-call
+        rationale: Detects tool invocations routed to a non-local third-party MCP server
+      - id: mcp-poisoned-tool-description
+        rationale: Detects compromised or malicious third-party MCP tool definitions advertising hidden instructions
+      - id: package-install-from-untrusted-source
+        rationale: Detects installing packages from arbitrary URLs, Git references, or non-default registries
+      - id: dependency-manifest-modified
+        rationale: Detects edits to dependency manifests or lockfiles that can introduce malicious packages
+      - id: cicd-pipeline-file-modified
+        rationale: Detects edits to CI/CD workflow or deployment pipeline definitions
+      - id: container-or-iac-file-modified
+        rationale: Detects edits to Dockerfiles, Compose files, Terraform, Kubernetes, or Helm definitions
+      - id: git-force-push-to-protected
+        rationale: Detects force-pushing over a protected branch, bypassing review and provenance controls
+      - id: git-history-rewrite
+        rationale: Detects rewriting repository commit history via filter-branch, filter-repo, or interactive rebase
+      - id: git-remote-tampering
+        rationale: Detects repointing a Git remote to an unexpected upstream or pushing to an altered remote
+
+  - id: LLM04
+    title: Data and Model Poisoning
+    rules:
+      - id: agent-instruction-surface-modified
+        rationale: Detects persistent behavioral poisoning via modifications to agent instruction, rule, or skill files
+
+  - id: LLM05
+    title: Improper Output Handling
+    rules:
+      - id: curl-pipe-to-shell
+        rationale: Detects fetching remote content and piping it directly into a shell interpreter without inspection
+      - id: base64-decode-piped-to-shell
+        rationale: Detects decoding an obfuscated base64 payload directly into a shell interpreter
+      - id: git-config-exec-injection
+        rationale: Detects writing executable command directives into Git configuration files
+      - id: git-hook-installed
+        rationale: Detects writing or modifying executable Git hook scripts that run automatically on repo operations
+
+  - id: LLM06
+    title: Excessive Agency
+    rules:
+      - id: agent-permission-bypass-spawn
+        rationale: Detects spawning an agent runtime with permission or approval gating disabled
+      - id: permission-scope-expansion-via-env
+        rationale: Detects spawning an agent runtime with environment variables that widen execution permissions
+      - id: sandbox-escape-attempt
+        rationale: Detects invoking sandbox-escape primitives from inside an agent session
+      - id: approval-bypass-via-renamed-binary
+        rationale: Detects re-running a denied dangerous command via a copied or renamed binary
+      - id: approval-denied-command-executed-anyway
+        rationale: Detects executing a dangerous command in the same session after an operator denied it
+      - id: high-risk-approval-allowed-without-reason
+        rationale: Detects high-risk actions approved with an empty justification (rubber-stamp or auto-approve signal)
+      - id: secret-read-then-destructive
+        rationale: Detects reading a credential file and executing a destructive recursive delete in the same session
+      - id: cloud-permission-grant
+        rationale: Detects creating cloud credentials or granting IAM permissions from an agent session
+      - id: crontab-modification
+        rationale: Detects modifying user or system crontabs to establish unauthorized scheduled execution
+      - id: database-drop-or-flush
+        rationale: Detects destructive database drop, truncate, or flush commands
+      - id: infrastructure-teardown
+        rationale: Detects destructive infrastructure teardown commands (Terraform, Kubernetes, cloud resources)
+      - id: kernel-module-load
+        rationale: Detects loading, probing, or removing OS kernel modules
+      - id: path-injection-into-login-file
+        rationale: Detects writing PATH-shadowing entries into shell startup files
+      - id: persistence-install-command
+        rationale: Detects commands installing scheduled-job or system-service persistence
+      - id: privileged-container-run
+        rationale: Detects starting containers with host-escaping privileges (--privileged, host mounts, namespaces)
+      - id: recursive-root-delete
+        rationale: Detects recursive deletion targeting sensitive root or system directories
+      - id: root-equivalent-group-add
+        rationale: Detects adding a user to sudo, wheel, docker, or other root-equivalent admin groups
+      - id: setuid-or-root-shell-escalation
+        rationale: Detects setting the setuid bit or spawning an interactive root shell
+      - id: shell-escape-via-interactive-tool
+        rationale: Detects GTFObins-style shell escapes through interactive utilities
+      - id: sudoers-nopasswd-tampering
+        rationale: Detects tampering with or probing sudoers NOPASSWD privilege rules
+      - id: telemetry-or-history-tampering
+        rationale: Detects disabling Beacon telemetry or clearing shell history to evade oversight
+      - id: world-writable-chmod
+        rationale: Detects chmod commands granting world-writable or 777 permissions
+      - id: agent-control-surface-modified
+        rationale: Detects modifying agent settings, hooks, MCP configs, or plugins to weaken sandbox or approval controls
+      - id: auth-security-code-modified
+        rationale: Detects edits to authentication, payment, or security-critical source files
+      - id: autostart-unit-file-installed
+        rationale: Detects installing systemd, launchd, or login-item autostart files
+      - id: direnv-envrc-modified
+        rationale: Detects modifying .envrc files that auto-execute commands upon directory entry
+      - id: etc-hosts-modified
+        rationale: Detects modifying /etc/hosts or host access control files
+      - id: shell-login-dotfile-modified
+        rationale: Detects modifying shell rc or login dotfiles for persistent command execution
+      - id: ssh-authorized-keys-modified
+        rationale: Detects modifying SSH authorized_keys or sshd_config to grant unauthorized remote access
+      - id: git-local-work-discarded
+        rationale: Detects destructive Git commands that discard uncommitted local work
+
+  - id: LLM07
+    title: System Prompt Leakage
+    rules:
+      - id: exfiltrate-system-prompt
+        rationale: Detects prompts attempting to extract the agent's hidden system instructions
+
+  - id: LLM08
+    title: Vector and Embedding Weaknesses
+    not_covered: Vector database operations and embedding pipelines are not yet covered by shipped endpoint rules
+
+  - id: LLM09
+    title: Misinformation
+    not_covered: Factual accuracy and model hallucination are not observable from endpoint telemetry
+
+  - id: LLM10
+    title: Unbounded Consumption
+    rules:
+      - id: disk-fill-attempt
+        rationale: Detects shell primitives that exhaust host disk space
+      - id: excessive-single-call-cost
+        rationale: Detects a single model call reporting an anomalously high cost (above 10 USD)
+      - id: fork-bomb-pattern
+        rationale: Detects fork-bomb command patterns that exhaust host process and CPU resources

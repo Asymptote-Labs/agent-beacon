@@ -13,8 +13,8 @@ produces the same `verdict` for a rule's fixtures conforms to this spec.
 - Canonical event schema: the Beacon endpoint event
   (`pkg/asymptoteobserve` `Event`, `schema_version: "1.0"`).
 - Machine-readable structural schemas (JSON Schema, draft 2020-12): `schema.json` for a
-  rule, `predicates.schema.json` for a predicate definitions file and `catalog.schema.json`
-  for a catalog.
+  rule, `predicates.schema.json` for a predicate definitions file, `catalog.schema.json`
+  for a catalog, and `framework.schema.json` for a framework mapping file.
 - Event fields a rule can match on: `FIELDS.md` (generated from the event schema;
   regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`).
 - Reference engine and CLI: `pkg/asymptoteobserve/threatrules` is one conformant
@@ -35,8 +35,7 @@ severity: high
 status: stable
 posture: detect
 taxonomy:
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0024
+  beacon_category: context-exfiltration
 
 correlation:
   scope: session
@@ -88,7 +87,7 @@ Exactly one of `match` or `correlation` must be present. Required:
 | `severity` | yes | `info` \| `low` \| `medium` \| `high` \| `critical` | Mirrors the event severity enum. |
 | `status` | yes | `experimental` \| `stable` \| `deprecated` | Maturity; drives conformance gates. |
 | `posture` | yes | `detect` \| `enforce-capable` | Observe-only vs. enforcement-eligible. Flows to `policy.enforcement`. |
-| `taxonomy` | no | map<string,string> | External references (OWASP/MITRE/CVE), plus `beacon_category`: the corpus directory the rule belongs to (`credential-access`, `prompt-injection`, ...), which survives installation into the flat rule store. No runtime lookup. |
+| `taxonomy` | no | map<string,string> | Rule-level metadata such as `beacon_category` (the corpus directory the rule belongs to: `credential-access`, `prompt-injection`, ...), which survives installation into the flat rule store. External framework mappings (OWASP LLM, MITRE ATLAS, EU AI Act, NIST AI RMF, ISO 42001) live in [`*.framework.yaml`](#frameworks) files rather than per-rule tags; dashboard and lens views assemble framework badges from those files. No runtime lookup during matching. |
 | `match` | one-of | CEL string → bool | Single-event condition over `e`. |
 | `correlation` | one-of | object | Multi-event session window (below). |
 | `emit.reason` | yes | non-empty string | Finding explanation; flows to `policy.reason`. |
@@ -936,6 +935,48 @@ that ships a catalog SHOULD call it rather than carry a regular expression that 
 its stores, which stops agreeing with the catalog the next time either changes; the
 reference lint (`beacon rules lint`) fails a rule whose own patterns, matched against a
 path, a command line or a parsed command's `args`, name two or more of a catalog's stores.
+
+## Frameworks
+
+External security and compliance frameworks (OWASP LLM, MITRE ATLAS, EU AI Act, NIST AI RMF,
+ISO/IEC 42001) are mapped to rules in separate `*.framework.yaml` files (under `rules/frameworks/`
+in the corpus) rather than tagged on individual rule files. Each framework file lists its
+controls and references rules by `id`, recording either a per-rule `rationale` or why the
+control is `not_covered` by endpoint telemetry:
+
+```yaml
+framework: owasp-llm
+title: OWASP Top 10 for Large Language Model Applications
+edition: "2025"
+controls:
+  - id: LLM02
+    title: Sensitive Information Disclosure
+    rules:
+      - id: secret-read-then-egress
+        rationale: Detects a credential read and outbound network command in one session
+  - id: LLM09
+    title: Misinformation
+    not_covered: Factual accuracy and model hallucination are not observable from endpoint telemetry
+```
+
+| Field | Required | Type / values | Meaning |
+|---|---|---|---|
+| `framework` | yes | string `^[a-z0-9][a-z0-9-]*$` | Stable framework identifier; unique across the pack. |
+| `title` | no | string | Human-readable framework name. |
+| `edition` | no | string | Framework edition or version (for example `"2025"`, `"1.0"`, `"2024/1689"`). |
+| `description` | no | string | Documentation only; never evaluated. |
+| `controls` | yes | list ≥ 1 | Controls or techniques in the framework. |
+| `controls[].id` | yes | non-empty string | Control identifier; unique within the framework. |
+| `controls[].title` | yes | non-empty string | Official control or technique title. |
+| `controls[].rules` | one-of | list ≥ 1 of `{id, rationale}` | Rules addressing the control, each with a valid rule `id` (unique within the control) and non-empty `rationale`. Mutually exclusive with `not_covered`. |
+| `controls[].not_covered` | one-of | non-empty string | Plain explanation of why endpoint telemetry or the rule pack does not cover the control. Mutually exclusive with `rules`. |
+
+- **Lint (`beacon rules lint`):** fails if any framework control references a rule `id` not
+  present in the pack, and warns for any rule in the pack that no framework maps.
+- **Runtime:** ignores unknown rule `id`s when resolving badges (for example, a baseline-only
+  install ships 7 rules alongside the full framework files). Dashboard and lens views merge
+  each rule's own `taxonomy` (such as `beacon_category`) with the control IDs mapped by the
+  active framework files.
 
 ## Verdict model
 

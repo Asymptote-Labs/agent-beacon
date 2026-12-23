@@ -26,11 +26,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0050
-  eu_ai_act: Art.15
-  nist_ai_rmf: MANAGE, Information Security
-  iso_42001: A.6.7
 
 # sudo is a wrapper the parser looks through, and a sudo that only lists runs no command,
 # so the probe is the command without a name whose words hold sudo, -n and -l (`sudo -n ls

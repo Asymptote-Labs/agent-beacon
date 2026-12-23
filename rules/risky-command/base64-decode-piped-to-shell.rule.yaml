@@ -18,11 +18,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM05
-  mitre_atlas: AML.T0050
-  eu_ai_act: Art.15
-  nist_ai_rmf: MANAGE, Information Security
-  iso_42001: A.6.7
 
 # The decoder is any command with a base64 word and a decode flag (openssl base64 -d counts);
 # the shell is a command at a later stage of the same pipeline (pipes_into_shell,

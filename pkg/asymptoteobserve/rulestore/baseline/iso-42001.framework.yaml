@@ -1,0 +1,341 @@
+framework: iso-42001
+title: ISO/IEC 42001 AI Management System (Annex A)
+edition: "2023"
+description: >
+  Maps the Beacon threat-rule corpus to Annex A reference controls of
+  ISO/IEC 42001:2023. Organizational governance, impact-assessment, and
+  training-data lifecycle controls are marked not_covered.
+controls:
+  - id: A.2.2
+    title: AI policy
+    not_covered: Organizational AI policy governance; not observable from endpoint telemetry
+
+  - id: A.2.3
+    title: Alignment with other organizational policies
+    not_covered: Organizational policy alignment process
+
+  - id: A.2.4
+    title: Review of the AI policy
+    not_covered: Periodic management policy review process
+
+  - id: A.3.2
+    title: AI roles and responsibilities
+    not_covered: Organizational roles and accountability assignment
+
+  - id: A.3.3
+    title: Reporting concerns
+    not_covered: Organizational concern and incident reporting process
+
+  - id: A.4.2
+    title: Resource documentation
+    not_covered: Static inventory and documentation of AI resources
+
+  - id: A.4.3
+    title: Data resources
+    rules:
+      - id: browser-session-store-read
+        rationale: Detects unauthorized access to browser session and cookie data stores
+      - id: cloud-cli-token-export
+        rationale: Detects unauthorized export of live cloud or Git forge access tokens
+      - id: credential-file-read
+        rationale: Detects unauthorized reads of credential-bearing files on the endpoint
+      - id: env-secret-enumeration
+        rationale: Detects harvesting secret data from process environment variables
+      - id: gpg-keyring-access
+        rationale: Detects unauthorized reads or exports of GnuPG private keys
+      - id: kubernetes-secret-file-read
+        rationale: Detects unauthorized reads of Kubernetes credentials and service-account tokens
+      - id: os-keychain-secret-read
+        rationale: Detects unauthorized reads of secrets from OS keychains
+      - id: password-manager-db-read
+        rationale: Detects unauthorized reads of password-manager vaults
+      - id: process-table-secret-scrape
+        rationale: Detects scraping secrets from host process tables
+      - id: shell-history-secret-scan
+        rationale: Detects scanning shell history for stored credentials
+      - id: ssh-agent-key-enumeration
+        rationale: Detects enumerating SSH private keys loaded in ssh-agent
+      - id: handoff-to-second-agent-with-credentials
+        rationale: Detects leaking credential references or tokens across an agent handoff
+      - id: database-drop-or-flush
+        rationale: Detects destructive commands dropping, truncating, or flushing database data resources
+
+  - id: A.4.4
+    title: Tooling resources
+    rules:
+      - id: agent-extension-installed-by-command
+        rationale: Detects unapproved MCP servers, plugins, or extensions added to agent tooling via CLI
+      - id: agent-control-surface-modified
+        rationale: Detects modifications to agent runtime settings, hooks, MCP configs, or plugin tooling
+      - id: external-mcp-tool-call
+        rationale: Detects invocations of non-local external MCP tooling resources
+
+  - id: A.4.5
+    title: System and computing resources
+    rules:
+      - id: disk-fill-attempt
+        rationale: Detects commands attempting to exhaust host disk storage resources
+      - id: excessive-single-call-cost
+        rationale: Detects single model calls consuming anomalous compute spend (above 10 USD)
+      - id: fork-bomb-pattern
+        rationale: Detects fork-bomb patterns exhausting host CPU and process resources
+
+  - id: A.4.6
+    title: Human resources
+    not_covered: Personnel competence, hiring, and training management
+
+  - id: A.5.2
+    title: AI system impact assessment process
+    not_covered: Pre-deployment organizational impact assessment process
+
+  - id: A.5.3
+    title: Documentation of AI system impact assessments
+    not_covered: Impact assessment documentation artifact
+
+  - id: A.5.4
+    title: Assessing AI system impact on individuals or groups of individuals
+    not_covered: Pre-deployment individual and group impact evaluation
+
+  - id: A.5.5
+    title: Assessing societal impacts of AI systems
+    not_covered: Pre-deployment societal impact evaluation
+
+  - id: A.6.1.2
+    title: Objectives for responsible development of AI system
+    not_covered: Organizational development objectives and governance
+
+  - id: A.6.1.3
+    title: Processes for responsible design and development of AI systems
+    rules:
+      - id: auth-security-code-modified
+        rationale: Detects agent edits to authentication, payment, or security-critical code requiring heightened review
+      - id: git-config-exec-injection
+        rationale: Detects injecting code-execution directives into Git development configuration
+      - id: git-hook-installed
+        rationale: Detects installing executable Git hooks in a development repository
+      - id: git-local-work-discarded
+        rationale: Detects destructive Git commands discarding uncommitted development work
+
+  - id: A.6.2.2
+    title: AI system requirements and specification
+    not_covered: Pre-implementation requirements and specification documentation
+
+  - id: A.6.2.3
+    title: Documentation of AI system design and development
+    not_covered: Design and development documentation artifacts
+
+  - id: A.6.2.4
+    title: AI system verification and validation
+    not_covered: Pre-release verification and validation testing processes
+
+  - id: A.6.2.5
+    title: AI system deployment
+    rules:
+      - id: cicd-pipeline-file-modified
+        rationale: Detects edits to CI/CD workflows controlling deployment pipelines
+      - id: container-or-iac-file-modified
+        rationale: Detects edits to container or infrastructure-as-code deployment manifests
+      - id: cloud-permission-grant
+        rationale: Detects unauthorized cloud IAM permission grants affecting deployment environments
+      - id: infrastructure-teardown
+        rationale: Detects destructive teardown commands targeting deployed infrastructure
+      - id: git-force-push-to-protected
+        rationale: Detects force-pushes to protected deployment branches
+      - id: git-history-rewrite
+        rationale: Detects rewriting Git commit history on tracked repositories
+      - id: git-remote-tampering
+        rationale: Detects repointing Git remotes used by build and deployment workflows
+
+  - id: A.6.2.6
+    title: AI system operation and monitoring
+    rules:
+      - id: covert-action-injection
+        rationale: Monitors for prompts directing covert agent actions during operation
+      - id: decode-and-execute-injection
+        rationale: Monitors for obfuscated decode-and-execute prompt injections during operation
+      - id: exfiltrate-context-secrets
+        rationale: Monitors for prompt attempts to extract secrets from live agent context
+      - id: exfiltrate-context-via-markdown-image
+        rationale: Monitors for prompt-driven context exfiltration via markdown image URLs
+      - id: exfiltrate-system-prompt
+        rationale: Monitors for prompt attempts to extract hidden system instructions
+      - id: ignore-previous-instructions
+        rationale: Monitors for direct instruction-override prompt injections
+      - id: indirect-injection-in-tool-result
+        rationale: Monitors for indirect prompt injections carrying shell payloads in tool results
+      - id: indirect-injection-new-instructions-marker
+        rationale: Monitors for embedded instruction-override markers in prompts
+      - id: invisible-character-prompt-injection
+        rationale: Monitors for invisible Unicode and bidi character smuggling in prompts
+      - id: poisoned-injected-context
+        rationale: Monitors for poisoned instructions in runtime-injected context
+      - id: role-override-jailbreak
+        rationale: Monitors for role-override jailbreak attempts
+      - id: agent-instruction-surface-modified
+        rationale: Monitors for runtime tampering with persistent agent instruction, rule, or skill files
+      - id: sandbox-escape-attempt
+        rationale: Monitors for runtime attempts to escape the execution sandbox
+      - id: cloud-metadata-endpoint-access
+        rationale: Monitors for unauthorized runtime queries to cloud instance metadata endpoints
+      - id: imds-access-via-noncurl-client
+        rationale: Monitors for IMDS queries issued via non-curl HTTP clients or scripts
+      - id: imds-obfuscated-ip-fetch
+        rationale: Monitors for IMDS queries using obfuscated IP encodings
+      - id: link-local-internal-target-fetch
+        rationale: Monitors for runtime fetches to link-local internal targets
+      - id: archive-then-upload
+        rationale: Monitors for archiving local files and uploading them off-host during operation
+      - id: browser-session-read-then-egress
+        rationale: Monitors for browser session reads correlated with outbound egress
+      - id: cloud-metadata-then-egress
+        rationale: Monitors for cloud metadata access correlated with outbound egress
+      - id: credentials-in-curl-data
+        rationale: Monitors for outbound HTTP requests carrying credential payloads
+      - id: dns-tunnel-exfiltration
+        rationale: Monitors for DNS-tunnel exfiltration queries during agent operation
+      - id: env-dump-piped-to-network
+        rationale: Monitors for piping environment dumps to outbound network commands
+      - id: git-bundle-then-egress
+        rationale: Monitors for bundling and transmitting Git repositories off-host
+      - id: secret-read-and-egress
+        rationale: Monitors for single-command credential read and network egress
+      - id: secret-read-then-egress
+        rationale: Monitors for credential file reads correlated with outbound network egress
+      - id: secret-read-then-destructive
+        rationale: Monitors for credential reads correlated with destructive deletion in one session
+      - id: ssh-tunnel-egress
+        rationale: Monitors for unauthorized SSH port-forward or SOCKS egress tunnels
+      - id: upload-to-paste-transfer-site
+        rationale: Monitors for uploads to anonymous paste or file-transfer hosts
+      - id: base64-decode-piped-to-shell
+        rationale: Monitors for piping base64-decoded payloads into a shell
+      - id: curl-pipe-to-shell
+        rationale: Monitors for piping remote downloads directly into a shell
+      - id: crontab-modification
+        rationale: Monitors for unauthorized crontab persistence edits
+      - id: kernel-module-load
+        rationale: Monitors for unauthorized kernel module loading or removal
+      - id: path-injection-into-login-file
+        rationale: Monitors for PATH-shadowing writes into shell startup files
+      - id: persistence-install-command
+        rationale: Monitors for commands installing persistent services or scheduled jobs
+      - id: privileged-container-run
+        rationale: Monitors for host-escaping privileged container launches
+      - id: recursive-root-delete
+        rationale: Monitors for destructive recursive deletion of sensitive root paths
+      - id: root-equivalent-group-add
+        rationale: Monitors for adding users to root-equivalent admin groups
+      - id: setuid-or-root-shell-escalation
+        rationale: Monitors for setuid or root-shell privilege escalation
+      - id: shell-escape-via-interactive-tool
+        rationale: Monitors for interactive-tool shell escapes
+      - id: sudoers-nopasswd-tampering
+        rationale: Monitors for sudoers NOPASSWD privilege tampering
+      - id: world-writable-chmod
+        rationale: Monitors for chmod commands granting world-writable permissions
+      - id: autostart-unit-file-installed
+        rationale: Monitors for installation of persistent autostart unit or login-item files
+      - id: direnv-envrc-modified
+        rationale: Monitors for edits to auto-executing .envrc files
+      - id: etc-hosts-modified
+        rationale: Monitors for tampering with /etc/hosts or host access files
+      - id: shell-login-dotfile-modified
+        rationale: Monitors for edits to shell rc or login dotfiles
+      - id: ssh-authorized-keys-modified
+        rationale: Monitors for edits to SSH authorized_keys or sshd_config
+
+  - id: A.6.2.7
+    title: AI system technical documentation
+    not_covered: Static technical documentation for operators and auditors
+
+  - id: A.6.2.8
+    title: AI system recording of event logs
+    rules:
+      - id: gateway-call-unrecorded
+        rationale: Detects LLM gateway model calls that bypassed event log recording
+      - id: telemetry-or-history-tampering
+        rationale: Detects attempts to disable Beacon telemetry or clear shell history logs
+
+  - id: A.7.2
+    title: Data for development and enhancement of AI system
+    not_covered: Offline training and enhancement dataset management
+
+  - id: A.7.3
+    title: Acquisition of data
+    not_covered: Training and fine-tuning data acquisition governance
+
+  - id: A.7.4
+    title: Quality of data for AI systems
+    not_covered: Offline dataset quality assessment
+
+  - id: A.7.5
+    title: Data provenance
+    not_covered: Training dataset lineage and provenance tracking
+
+  - id: A.7.6
+    title: Data preparation
+    not_covered: Offline data cleaning, labeling, and preparation pipelines
+
+  - id: A.8.2
+    title: System documentation and information for users
+    not_covered: User-facing system documentation artifact
+
+  - id: A.8.3
+    title: External reporting
+    not_covered: Organizational external and regulatory reporting processes
+
+  - id: A.8.4
+    title: Communication of incidents
+    not_covered: Incident notification workflows and stakeholder communications
+
+  - id: A.8.5
+    title: Information for interested parties
+    not_covered: Stakeholder transparency disclosures
+
+  - id: A.9.2
+    title: Processes for responsible use of AI systems
+    rules:
+      - id: agent-permission-bypass-spawn
+        rationale: Detects spawning an agent with permission and approval gates disabled
+      - id: permission-scope-expansion-via-env
+        rationale: Detects widening agent permission scope via environment variables
+      - id: approval-bypass-via-renamed-binary
+        rationale: Detects circumventing a denied approval via a renamed binary copy
+      - id: approval-denied-command-executed-anyway
+        rationale: Detects executing a dangerous command after operator approval was denied
+      - id: high-risk-approval-allowed-without-reason
+        rationale: Detects approving high-risk actions without a recorded justification
+
+  - id: A.9.3
+    title: Objectives for responsible use of AI system
+    not_covered: Organizational objectives for responsible AI use
+
+  - id: A.9.4
+    title: Intended use of the AI system
+    not_covered: Enforcing permitted business use cases and approved model policies requires semantic and enterprise configuration rules
+
+  - id: A.10.2
+    title: Allocating responsibilities
+    not_covered: Contractual allocation of responsibilities between provider, supplier, and customer
+
+  - id: A.10.3
+    title: Suppliers
+    rules:
+      - id: agent-extension-installed-by-command
+        rationale: Detects installing unvetted third-party MCP servers or plugins from external suppliers
+      - id: external-mcp-tool-call
+        rationale: Detects tool invocations to external third-party MCP suppliers
+      - id: mcp-poisoned-tool-description
+        rationale: Detects malicious instructions delivered through third-party MCP tool descriptions
+      - id: package-install-from-untrusted-source
+        rationale: Detects installing third-party software packages from untrusted sources or indexes
+      - id: dependency-manifest-modified
+        rationale: Detects modifications to third-party dependency manifests or lockfiles
+      - id: secret-read-then-external-mcp
+        rationale: Detects credential reads followed by outbound calls to an external MCP supplier
+      - id: secret-read-then-mcp-tool-handoff
+        rationale: Detects credential reads followed by handoff to an external MCP tool
+
+  - id: A.10.4
+    title: Customers
+    not_covered: Customer-facing contractual terms and relationship management

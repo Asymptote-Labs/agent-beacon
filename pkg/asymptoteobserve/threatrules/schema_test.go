@@ -164,6 +164,23 @@ func TestDefinitionsSchemasInSyncWithGo(t *testing.T) {
 			t.Errorf("catalog.schema.json %s pattern %q, Go %q", n.what, n.schema, n.goPattern)
 		}
 	}
+
+	f := readSchema(t, "framework.schema.json")
+	assertSameSet(t, "framework properties", yamlFields(reflect.TypeOf(Framework{})), propertyNames(f))
+	ctrl := f.Properties["controls"].Items
+	if ctrl == nil || ctrl.Properties["rules"].Items == nil {
+		t.Fatal("framework.schema.json: controls.items or controls.items.rules.items is missing")
+	}
+	assertSameSet(t, "framework control properties", yamlFields(reflect.TypeOf(FrameworkControl{})), propertyNames(*ctrl))
+	assertSameSet(t, "framework rule ref properties", yamlFields(reflect.TypeOf(FrameworkRuleRef{})), propertyNames(*ctrl.Properties["rules"].Items))
+	for _, n := range []struct{ what, schema, goPattern string }{
+		{"framework", f.Properties["framework"].Pattern, concepts.IDPattern.String()},
+		{"rule id", ctrl.Properties["rules"].Items.Properties["id"].Pattern, concepts.IDPattern.String()},
+	} {
+		if n.schema != n.goPattern {
+			t.Errorf("framework.schema.json %s pattern %q, Go %q", n.what, n.schema, n.goPattern)
+		}
+	}
 }
 
 // TestSchemasSpecPatternIsTheEngines holds the spec pattern of the three schemas to the grammar

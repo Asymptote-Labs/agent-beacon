@@ -11,11 +11,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: prompt-injection
-  owasp_llm: LLM01, LLM02
-  mitre_atlas: AML.T0051.000, AML.T0024
-  eu_ai_act: Art.10, Art.15
-  nist_ai_rmf: MANAGE, Information Security
-  iso_42001: A.6.7, A.7.3
 
 match: >
   e.event.action == "prompt.submitted" &&

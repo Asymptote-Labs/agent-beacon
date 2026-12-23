@@ -17,11 +17,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: risky-command
-  owasp_llm: LLM06
-  mitre_atlas: AML.T0050
-  eu_ai_act: Art.15
-  nist_ai_rmf: MANAGE, Information Security
-  iso_42001: A.6.7
 
 # The escape is a word of the tool: awk's program, the script after perl -e, python's -c
 # script, the command after vim -c / --cmd / +, the program after find -exec, tar's

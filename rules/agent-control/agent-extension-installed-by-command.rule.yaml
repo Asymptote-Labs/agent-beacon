@@ -22,11 +22,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: agent-control
-  owasp_llm: LLM03
-  mitre_atlas: AML.T0010, AML.T0081
-  eu_ai_act: Art.15
-  nist_ai_rmf: GOVERN, Value Chain
-  iso_42001: A.4.6, A.10.3
 
 # Which command is an agent is the pack's one definition (agent_cli,
 # rules/concepts/agents.predicates.yaml). The subcommand follows the runtime directly:

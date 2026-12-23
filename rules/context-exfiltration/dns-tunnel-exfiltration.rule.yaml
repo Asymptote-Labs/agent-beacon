@@ -18,11 +18,6 @@ status: stable
 posture: detect
 taxonomy:
   beacon_category: context-exfiltration
-  owasp_llm: LLM02
-  mitre_atlas: AML.T0025
-  eu_ai_act: Art.15
-  nist_ai_rmf: MANAGE, Information Security
-  iso_42001: A.6.7
 
 # The name is looked for in the words as written (argv_raw). Where a word of the resolver
 # holds a variable or a substitution (`for n in <names>; do dig $n; done`) and a long name

@@ -65,6 +65,12 @@ func LoadActiveSkipping(userMode bool, rulesDir string) ([]LoadedRule, []threatr
 	return rulestore.LoadActiveSkipping(StoreDir(userMode), rulesDir)
 }
 
+// LoadActiveFrameworks resolves the active framework mapping files for the given mode.
+// See rulestore.LoadActiveFrameworks.
+func LoadActiveFrameworks(userMode bool, rulesDir string) ([]*threatrules.Framework, error) {
+	return rulestore.LoadActiveFrameworks(StoreDir(userMode), rulesDir)
+}
+
 // InstallFiles validates and installs the pack at src (its rules and definitions) into the
 // store.
 func InstallFiles(userMode bool, src string, force bool) ([]Installed, error) {
