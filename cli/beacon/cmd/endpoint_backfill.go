@@ -8,7 +8,9 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -629,6 +631,9 @@ func runEndpointBackfillUnlocked(logPath string, userMode bool, sweep endpointSw
 		return endpointBackfillResult{Skipped: err.Error()}
 	}
 	defer confined.Release()
+	// The sweep runs as root, and every session it reads is the console user's: record them under
+	// that account, as the person's own hooks do, not under root's.
+	defer asymptoteobserve.RecordAs(sweptAccount(info, uid))()
 	result, _ := withUserHome(info.HomeDir, func() (endpointBackfillResult, error) {
 		return sweepEndpointBackfill(logPath, false, sweep), nil
 	})
@@ -829,3 +834,23 @@ func reportEndpointBackfillRefusals(out io.Writer, result endpointBackfillResult
 		fmt.Fprintf(out, "    %s\n", example)
 	}
 }
+
+// sweptAccount is the account a system sweep records the console user's sessions under: the name
+// and id os/user gives that account, which is what the person's own hooks record (a uid on POSIX,
+// a SID on Windows), else the owner of the home it reads.
+func sweptAccount(info consoleUserInfo, homeOwner int) asymptoteobserve.UserInfo {
+	account := asymptoteobserve.UserInfo{Name: strings.TrimSpace(info.Username)}
+	if account.Name != "" {
+		if found, err := lookupSweptAccount(account.Name); err == nil && found.Uid != "" {
+			account.UID = found.Uid
+			return account
+		}
+	}
+	if homeOwner >= 0 {
+		account.UID = strconv.Itoa(homeOwner)
+	}
+	return account
+}
+
+// lookupSweptAccount is user.Lookup, a seam for tests.
+var lookupSweptAccount = user.Lookup
