@@ -101,7 +101,12 @@ func TestOutOfTimeAsks(t *testing.T) {
 		expressions[i] = fmt.Sprintf(`e.command.command.matches("never-%d-[a-z]+$")`, i)
 	}
 	set := Compile(nil, "v", expressions)
-	if ask, reason := set.Ask(shell("ls"), time.Nanosecond); !ask || reason != OutOfTime {
+	// A clock that moves a millisecond each time it is read: the list is out of a
+	// two-millisecond budget after its second expression, whatever the machine's own clock does.
+	tick := time.Unix(0, 0)
+	now = func() time.Time { tick = tick.Add(time.Millisecond); return tick }
+	t.Cleanup(func() { now = time.Now })
+	if ask, reason := set.Ask(shell("ls"), 2*time.Millisecond); !ask || reason != OutOfTime {
 		t.Errorf("ask=%v reason=%s", ask, reason)
 	}
 	if ask, reason := set.Ask(shell("ls"), 0); ask || reason != NoMatch {

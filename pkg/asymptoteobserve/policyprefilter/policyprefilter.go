@@ -75,6 +75,10 @@ func (s *Set) NotCompiled() int { return s.notCompiled }
 // Len is how many expressions the list holds.
 func (s *Set) Len() int { return len(s.programs) + s.notCompiled }
 
+// now is the clock Ask reads. A test steps it, since a real clock may not tick within the
+// time a short list takes to run.
+var now = time.Now
+
 // Ask reports whether to ask the server about a tool call, and why. request is the call as the
 // hook would send it. budget, when positive, is how long evaluating may take: past it the
 // answer is to ask (OutOfTime), so a slow list costs a round trip and never holds the agent up
@@ -92,13 +96,13 @@ func (s *Set) Ask(request policyevent.EnforceRequest, budget time.Duration) (boo
 	if len(s.programs) == 0 {
 		return false, NoMatch
 	}
-	started := time.Now()
+	started := now()
 	event, err := policyevent.FromEnforceRequest(request)
 	if err != nil {
 		return true, NoEvent
 	}
 	for _, program := range s.programs {
-		if budget > 0 && time.Since(started) > budget {
+		if budget > 0 && now().Sub(started) > budget {
 			return true, OutOfTime
 		}
 		matched, err := threatrules.EvalMatch(program, event)
