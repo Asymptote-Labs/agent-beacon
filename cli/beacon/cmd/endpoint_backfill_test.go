@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -307,5 +309,61 @@ func TestConnectShipsTheBackfill(t *testing.T) {
 	staged = 0
 	if connect(false); captured.Backfill != nil {
 		t.Fatalf("BEACON_BACKFILL=0 still shipped a backfill: %+v", captured.Backfill)
+	}
+}
+
+// A system backfill runs as root but reads the console user's sessions, so it records them under
+// that user, as the person's own hooks do.
+func TestSystemEndpointBackfillRecordsTheConsoleUser(t *testing.T) {
+	home := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	stubBackfill(t, 1<<20, 1<<20, writingRunner("Codex", 2, nil))
+	stubConsoleUser(t, consoleUserInfo{Username: "rsarkar", HomeDir: home}, true, nil)
+	oldLookup := lookupSweptAccount
+	t.Cleanup(func() { lookupSweptAccount = oldLookup })
+	lookupSweptAccount = func(name string) (*user.User, error) {
+		if name != "rsarkar" {
+			t.Fatalf("looked up %q, want the console user", name)
+		}
+		return &user.User{Username: name, Uid: "1001"}, nil
+	}
+	own := asymptoteobserve.ProcessUser()
+
+	runEndpointBackfill(logPath, false)
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("wrote %d lines, want 2: %s", len(lines), data)
+	}
+	for _, line := range lines {
+		var event struct {
+			User asymptoteobserve.UserInfo `json:"user"`
+		}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.User.Name != "rsarkar" || event.User.UID != "1001" {
+			t.Fatalf("event user = %+v, want rsarkar/1001: %s", event.User, line)
+		}
+	}
+	if got := asymptoteobserve.ProcessUser(); got != own {
+		t.Fatalf("after the sweep ProcessUser = %+v, want the process's own %+v", got, own)
+	}
+}
+
+// An account os/user cannot find is still named, with the home's owner as its id.
+func TestSweptAccountFallsBackToTheHomeOwner(t *testing.T) {
+	oldLookup := lookupSweptAccount
+	t.Cleanup(func() { lookupSweptAccount = oldLookup })
+	lookupSweptAccount = func(string) (*user.User, error) { return nil, user.UnknownUserError("rsarkar") }
+	got := sweptAccount(consoleUserInfo{Username: "rsarkar"}, 1001)
+	if got.Name != "rsarkar" || got.UID != "1001" {
+		t.Fatalf("sweptAccount = %+v, want rsarkar/1001", got)
+	}
+	if got := sweptAccount(consoleUserInfo{Username: "rsarkar"}, -1); got.UID != "" {
+		t.Fatalf("with no home owner sweptAccount = %+v, want no uid", got)
 	}
 }
