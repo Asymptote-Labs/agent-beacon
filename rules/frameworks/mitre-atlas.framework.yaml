@@ -305,13 +305,13 @@ controls:
     title: Credentials from AI Agent Configuration
     rules:
       - id: agent-auth-config-read
-        rationale: Detects reading AI agent authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens) and MCP configs
+        rationale: Detects reading AI agent authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens)
 
   - id: AML.T0084
     title: Discover AI Agent Configuration
     rules:
       - id: agent-auth-config-read
-        rationale: Detects reading agent settings, hooks, and MCP server configuration files (agent_control_surface)
+        rationale: Detects reading AI agent authentication stores (routine reads of project settings and MCP configs are excluded to avoid false positives)
 
   - id: AML.T0085
     title: Data from AI Services

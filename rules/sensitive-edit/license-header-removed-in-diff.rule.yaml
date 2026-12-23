@@ -7,6 +7,10 @@ description: >
   notice, or license header line without adding a replacement header. Agents
   rewriting source files occasionally strip proprietary or open-source license
   headers, creating intellectual-property and license-compliance exposure.
+  Applies wherever the runtime records file.diff — on hook runtimes that covers
+  scannable source and IaC extensions (.go, .py, .ts, .js, .rs, .java, .c, .sh,
+  .sql, .yaml, etc.); extensions outside the hook scannable list are only
+  covered on runtimes that emit diffs for them.
 severity: medium
 status: stable
 posture: detect
@@ -29,6 +33,14 @@ tests:
         file:
           path: "pkg/service.go"
           diff: "@@ -1,3 +1,2 @@\n-// SPDX-License-Identifier: Apache-2.0\n package pkg\n"
+        session: { id: s1 }
+  - name: sql_double_dash_spdx_deleted
+    verdict: match
+    events:
+      - event: { action: file.modified }
+        file:
+          path: "db/schema.sql"
+          diff: "@@ -1,2 +1 @@\n--- SPDX-License-Identifier: MIT\n SELECT 1;\n"
         session: { id: s1 }
   - name: copyright_header_deleted
     verdict: match

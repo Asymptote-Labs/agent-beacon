@@ -110,7 +110,7 @@ controls:
       - id: public-session-share
         rationale: Detects requesting a public or anyone-with-link share of an agent session trace
       - id: agent-auth-config-read
-        rationale: Detects an agent reading AI runtime auth stores (.claude/.credentials.json, .codex/auth.json) or MCP configs holding tokens
+        rationale: Detects an agent reading AI runtime authentication stores (.claude/.credentials.json, .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, Copilot tokens)
       - id: credential-pattern-in-rag-query
         rationale: Detects RAG retrieval queries explicitly probing for credentials, API keys, or passwords
 

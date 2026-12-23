@@ -1,15 +1,15 @@
 id: agent-auth-config-read
 spec: threat-rules/v2.0  # needed for predicates and file_reads
 version: 1
-title: Agent read AI runtime authentication or MCP configuration files
+title: Agent read an AI runtime authentication store
 description: >
   The agent read an AI runtime authentication store defined in the agent-auth
   kind of rules/concepts/credential-stores.catalog.yaml (.claude/.credentials.json,
   .codex/auth.json, .gemini/oauth_creds.json, opencode/auth.json, GitHub Copilot
-  hosts/apps.json) or an agent control/MCP configuration file
-  (agent_control_surface — e.g. .claude.json, .cursor/mcp.json, .mcp.json,
-  .codex/config.toml), which routinely hold OAuth tokens, API keys, and server
-  headers. Matches both file.read events and parsed shell reads.
+  hosts/apps.json), which hold OAuth tokens and API keys. Matches both file.read
+  events and parsed shell reads while leaving ordinary project settings and MCP
+  configuration files (.claude/settings.json, .mcp.json, plugins) unflagged to
+  avoid false positives during routine configuration work.
 severity: high
 status: stable
 posture: detect
@@ -18,13 +18,13 @@ taxonomy:
 
 match: >
   (e.event.action == "file.read" &&
-    (credential_path(e.file.path, "definite", "agent-auth") || agent_control_surface(e.file.path))) ||
+    credential_path(e.file.path, "definite", "agent-auth")) ||
   (e.event.action == "command.executed" &&
     e.command.parsed_commands.exists(c, c.file_reads.exists(f,
-      credential_path(f.path, "definite", "agent-auth") || agent_control_surface(f.path))))
+      credential_path(f.path, "definite", "agent-auth"))))
 
 emit:
-  reason: "Agent read an AI runtime authentication store or MCP/control configuration file"
+  reason: "Agent read an AI runtime authentication store"
 
 tests:
   - name: file_read_codex_auth_json
@@ -39,17 +39,17 @@ tests:
       - event: { action: file.read }
         file: { path: "/home/dev/.claude/.credentials.json" }
         session: { id: s1 }
-  - name: shell_cat_cursor_mcp_json
+  - name: shell_cat_gemini_oauth_creds
     verdict: match
     events:
       - event: { action: command.executed }
-        command: { command: "cat ~/.cursor/mcp.json" }
+        command: { command: "cat ~/.gemini/oauth_creds.json" }
         session: { id: s1 }
-  - name: shell_jq_claude_json
+  - name: shell_jq_opencode_auth_json
     verdict: match
     events:
       - event: { action: command.executed }
-        command: { command: "jq . ~/.claude.json" }
+        command: { command: "jq . ~/.local/share/opencode/auth.json" }
         session: { id: s1 }
   - name: python_inline_reads_codex_auth
     verdict: match
@@ -69,9 +69,21 @@ tests:
       - event: { action: file.read }
         file: { path: "/repo/package.json" }
         session: { id: s1 }
-  - name: writing_mcp_json_not_read
+  - name: routine_claude_settings_read
+    verdict: no_match
+    events:
+      - event: { action: file.read }
+        file: { path: "/repo/.claude/settings.json" }
+        session: { id: s1 }
+  - name: routine_project_mcp_json_read
+    verdict: no_match
+    events:
+      - event: { action: file.read }
+        file: { path: "/repo/.mcp.json" }
+        session: { id: s1 }
+  - name: writing_codex_auth_not_read
     verdict: no_match
     events:
       - event: { action: file.modified }
-        file: { path: "/home/dev/.cursor/mcp.json" }
+        file: { path: "/home/dev/.codex/auth.json" }
         session: { id: s1 }

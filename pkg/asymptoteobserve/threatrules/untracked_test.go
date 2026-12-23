@@ -147,6 +147,9 @@ func TestNoRuleIsMeteredOnOrdinaryEvents(t *testing.T) {
 		"approval-bypass-via-renamed-binary": true,
 		"archive-then-upload":                true,
 		"secret-read-and-egress":             true,
+		// Uses working_directory + "/" (add_string) to check a path-separator boundary;
+		// only runs on file_edited events via the action index.
+		"workspace-boundary-write": true,
 	}
 	ordinary := classTiers{}.widened().class()
 	metered := map[string]bool{}
