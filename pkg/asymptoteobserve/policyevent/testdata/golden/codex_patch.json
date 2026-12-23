@@ -49,10 +49,10 @@
     },
     "tool": {
       "name": "apply_patch",
-      "path": "notes.txt"
+      "path": "/work/repo/notes.txt"
     },
     "file": {
-      "path": "notes.txt",
+      "path": "/work/repo/notes.txt",
       "operation": "modify",
       "language": "txt"
     },

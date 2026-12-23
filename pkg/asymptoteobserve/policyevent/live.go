@@ -35,7 +35,7 @@ var liveHooks = map[string]liveHook{
 	obs.HarnessClaudeCode:   {sessions: true, prompts: true, tools: claudeTool},
 	obs.HarnessCodexCLI:     {sessions: true, prompts: true, tools: codexTool},
 	obs.HarnessCodexDesktop: {sessions: true, prompts: true, tools: codexTool},
-	obs.HarnessCursor:       {sessions: true, prompts: true, tools: anyTool},
+	obs.HarnessCursor:       {sessions: true, prompts: true, tools: cursorTool},
 }
 
 type liveHook struct {
@@ -67,8 +67,12 @@ func codexTool(e obs.Event) bool {
 	return name == "bash" || name == codexPatchTool
 }
 
-// anyTool is a tool hook with no matcher: every tool call.
-func anyTool(obs.Event) bool { return true }
+// cursorTool is Cursor's tool hook, which has no matcher: every tool call. Cursor's telemetry
+// also records an edit a second time, from afterFileEdit, under that name and with no call id;
+// that record repeats a call already counted, so it is not one.
+func cursorTool(e obs.Event) bool {
+	return e.Tool == nil || e.Tool.Name != "afterFileEdit"
+}
 
 // mcpTool reports a call to a tool reached over MCP. The telemetry hooks
 // record one with an mcp block naming the tool, and the server where the runtime's name says it

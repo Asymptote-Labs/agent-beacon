@@ -231,6 +231,7 @@ func TestLiveVisible(t *testing.T) {
 		{"codex bash", tool("Bash", event("codex_cli", obs.CollectionMethodHook, "command.executed")), true},
 		{"codex patch", tool("apply_patch", event("codex_cli", obs.CollectionMethodHook, "file.modified")), true},
 		{"cursor shell", tool("Shell", event("cursor", obs.CollectionMethodHook, "command.executed")), true},
+		{"cursor edit's second record", tool("afterFileEdit", event("cursor", obs.CollectionMethodHook, "file.modified")), false},
 		{"otlp prompt", event("claude_code", obs.CollectionMethodOTLP, "prompt.submitted"), false},
 		{"gateway mcp", mcp(event("claude_code", obs.CollectionMethodGateway, "mcp.tool_invoked")), false},
 		{"other harness", event("gemini_cli", obs.CollectionMethodHook, "prompt.submitted"), false},

@@ -49,10 +49,10 @@
     },
     "tool": {
       "name": "apply_patch",
-      "path": "third.txt"
+      "path": "/work/repo/third.txt"
     },
     "file": {
-      "path": "third.txt",
+      "path": "/work/repo/third.txt",
       "operation": "create",
       "language": "txt"
     },

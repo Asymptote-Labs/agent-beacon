@@ -184,7 +184,7 @@ func toolCall(e *obs.Event, r EnforceRequest, platform string) string {
 		if e.Harness.Name == obs.HarnessCursor && tool != "" {
 			name = cursorMCPToolPrefix + tool
 		}
-	} else if kind, file, ok := codexPatch(e.Harness.Name, name, input); ok {
+	} else if kind, file, ok := codexPatch(e.Harness.Name, name, input, r.Cwd); ok {
 		// A patch is an edit of the file it names, not a shell command, though Codex sends its
 		// text as `command`. Like any file edit, the event carries the path and not the text.
 		class, path, command = table.Of(kind, false), file, ""
@@ -247,10 +247,11 @@ const codexPatchTool = "apply_patch"
 
 // codexPatch reads a Codex apply_patch call as the edit of the first file its patch names: the
 // kind that section's header says (add, update, delete) and its path. A patch may change several
-// files; the event carries one path, so a rule on file.path sees only the first. A patch with no
-// file section is not one (ok false) and is classified
+// files, and may move one; the event carries one path, so the enforcement hook sends a patch of
+// several files as one request per file (a move's destination among them) and this reads each. A
+// patch with no file section is not one (ok false) and is classified
 // like any other call.
-func codexPatch(harness, name string, input map[string]interface{}) (toolclass.Kind, string, bool) {
+func codexPatch(harness, name string, input map[string]interface{}, cwd string) (toolclass.Kind, string, bool) {
 	if !isCodex(harness) || name != codexPatchTool {
 		return toolclass.None, "", false
 	}
@@ -266,7 +267,13 @@ func codexPatch(harness, name string, input map[string]interface{}) (toolclass.K
 	case diff.PatchDelete:
 		kind = toolclass.FileDeleted
 	}
-	return kind, sections[0].Path, true
+	// A patch names its files relative to the session's working directory; the other file
+	// tools send absolute paths, so a rule on a path's start reads both alike.
+	path := sections[0].Path
+	if cwd != "" && !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	return kind, path, true
 }
 
 func isCodex(harness string) bool {
