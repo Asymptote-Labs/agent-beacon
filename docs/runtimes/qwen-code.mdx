@@ -64,7 +64,7 @@ A failed tool is a separate event in Qwen, so `PostToolUseFailure` is registered
 
 ### Hook shell
 
-Qwen runs each hook with the shell its entry names, `bash` or `powershell`. Beacon writes `shell: bash` on macOS and Linux, and `shell: powershell` with a PowerShell command on Windows, where `bash` is often not on `PATH`. Without the field, Qwen on Windows uses `cmd.exe`, which cannot run either form. Beacon v1.4.11 and earlier wrote `shell: bash` on Windows too; rerun `beacon endpoint hooks install --harness qwen` to rewrite those hooks.
+Qwen runs each hook with the shell its entry names, `bash` or `powershell`. Beacon writes `shell: bash` on macOS and Linux, and `shell: powershell` with a PowerShell command on Windows, where `bash` is often not on `PATH`. Without the field, Qwen on Windows uses `cmd.exe`, which cannot run either form. Beacon v1.4.13 and earlier wrote `shell: bash` on Windows too; rerun `beacon endpoint hooks install --harness qwen` to rewrite those hooks.
 
 ### Events that are not collected
 
