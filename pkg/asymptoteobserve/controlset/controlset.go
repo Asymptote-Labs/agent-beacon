@@ -188,7 +188,13 @@ func (m *Matcher) lists(name string, except map[string]struct{}) bool {
 	if len(m.prefix) == 0 {
 		return false
 	}
-	for i := range min(len(name), MaxEntryLength) + 1 {
+	// A prefix lists what a server runs only when it names the kind itself: p* is for names, and says
+	// nothing of pypi:<name>.
+	shortest := 0
+	if m.target == TargetMCPServer {
+		shortest = len(identityScheme(name))
+	}
+	for i := shortest; i <= min(len(name), MaxEntryLength); i++ {
 		if _, ok := m.prefix[Hash(m.key, m.target, KindPrefix, name[:i])]; ok {
 			return true
 		}
@@ -332,11 +338,24 @@ var notInToolName = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 // my.server is my_server.
 func ToolServerName(name string) string { return notInToolName.ReplaceAllString(name, "_") }
 
+// identityScheme is what a server identity starts with, or "" for a name.
+func identityScheme(s string) string {
+	for _, scheme := range serverIdentities {
+		if strings.HasPrefix(s, scheme) {
+			return scheme
+		}
+	}
+	return ""
+}
+
 // IsServerIdentity tells an MCP server entry or spelling that names what the server runs from one
 // that is its name.
-func IsServerIdentity(s string) bool {
-	return slices.ContainsFunc(serverIdentities, func(p string) bool { return strings.HasPrefix(s, p) })
-}
+func IsServerIdentity(s string) bool { return identityScheme(s) != "" }
+
+// WithheldIdentity stands for a server identity that must not be named, as a private package's: it
+// says that the server runs something of this kind, and not what. No entry can be written so, which
+// leaves only a prefix for the whole kind (npm:*) to list it.
+func WithheldIdentity(identity string) string { return identityScheme(identity) + "?" }
 
 // MCPServerSpellings are the name an MCP server is configured under and what the server runs, when
 // that is known: its package, its address, or both for a package that bridges to a remote server.
