@@ -1,0 +1,112 @@
+---
+title: "beacon notify"
+description: "Local desktop notifications for waiting approvals, finished tasks, and high-severity findings"
+---
+
+## Command overview
+
+`beacon notify` follows the local Beacon runtime log and displays native desktop notifications when an agent needs your attention. Notifications run strictly in **user mode**, stay 100% local with no network calls, and never include prompt text.
+
+```bash title="Command syntax"
+beacon notify enable
+beacon notify disable
+beacon notify status
+beacon notify watch [flags]
+```
+
+Notifications are **off by default**. System-mode installs never enable desktop notifications.
+
+## Enable and disable
+
+Turn desktop notifications on for your user-mode endpoint:
+
+```bash
+beacon notify enable
+```
+
+This records `notify.enabled: true` in `~/.beacon/endpoint/config.json` (preserving all other settings, including any custom `notify.events` toggles) and installs and starts the user-mode watcher service.
+
+To stop the watcher and remove its service unit:
+
+```bash
+beacon notify disable
+```
+
+Check the current notification configuration and watcher status:
+
+```bash
+beacon notify status
+```
+
+You can also run the watcher in the foreground for testing or on hosts without a user service manager:
+
+```bash
+beacon notify watch
+```
+
+## Triggers and configuration
+
+Each notification identifies the agent harness and project, and for approvals includes the tool name and a truncated command. Prompt text is never included.
+
+| Trigger | Event | Default | Config key (`notify.events`) |
+|---------|-------|---------|------------------------------|
+| Approval waiting | `approval.requested` with no matching decision within 30 s | On | `approval` |
+| Long task finished | `agent.response.completed` for a turn longer than 2 min | On | `long_task` |
+| Session idle | `session.idle` where the runtime reports it | Off | `session_idle` |
+| Security finding | Baseline or store threat rule of severity `high` or `critical` | On | `finding` |
+
+Customize individual triggers or set a dashboard URL in `~/.beacon/endpoint/config.json`:
+
+```json title="~/.beacon/endpoint/config.json"
+{
+  "notify": {
+    "enabled": true,
+    "dashboard_url": "http://127.0.0.1:8787",
+    "events": {
+      "approval": true,
+      "long_task": true,
+      "session_idle": false,
+      "finding": true
+    }
+  }
+}
+```
+
+Beacon keeps the `notify` block across `beacon endpoint repair` and package upgrades.
+
+## Rate limiting
+
+Beacon sends at most **one notification per session per trigger per minute**. Additional alerts of the same trigger in the same session during that window are collapsed into a single summary notification once the minute elapses (for example, `3 approvals waiting`).
+
+## Platform notes
+
+`beacon notify` uses each operating system's built-in notification tool with zero third-party dependencies. If a platform tool is missing, Beacon logs a warning once and keeps running.
+
+### macOS
+
+- **Service**: User LaunchAgent (`~/Library/LaunchAgents/com.beacon.endpoint.notify.plist`) with `KeepAlive` and `RunAtLoad`.
+- **Delivery**: Invokes `osascript` using `on run argv` so notification text is passed strictly as command arguments and never interpolated into AppleScript source.
+- **First-use permission prompt**: macOS displays a notification permission prompt the first time `osascript` posts a notification. Allow notifications for **Script Editor** (or `osascript`) in **System Settings → Notifications** so alerts appear as banners.
+
+### Linux
+
+- **Service**: `systemd --user` unit (`~/.config/systemd/user/beacon-notify.service`) with `Restart=always`.
+- **Delivery**: Invokes `notify-send` (provided by `libnotify` / `libnotify-bin`). Security findings use `--urgency critical`.
+
+### Windows
+
+- **Service**: User-mode Task Scheduler task (`BeaconNotify.<account>`) triggered at logon and launched under `conhost.exe --headless` so no console window flashes.
+- **Delivery**: Uses native WinRT `ToastNotificationManager` XML through PowerShell (no `BurntToast` module required), with fields passed via environment variables and XML-escaped. When `dashboard_url` is set, clicking the toast opens the session in the dashboard.
+
+## Flags
+
+| Flag | Commands | Description |
+|------|----------|-------------|
+| `--user` | all | Use per-user endpoint paths (enabled by default; `--system` is rejected) |
+| `--log-path <path>` | all | Override the runtime JSONL log path |
+| `--rules <dir>` | `watch` | Evaluate findings with rules from an explicit directory instead of store + baseline |
+| `--dashboard-url <url>` | `watch` | Base URL used for click-to-open session links (overrides `notify.dashboard_url` and `BEACON_DASHBOARD_URL`) |
+| `--approval-wait <duration>` | `watch` | Wait time before notifying on an unresolved approval (default `30s`) |
+| `--long-task <duration>` | `watch` | Minimum turn duration before notifying on completion (default `2m`) |
+| `--rate-limit <duration>` | `watch` | Minimum interval between notifications per session and trigger (default `1m`) |
+| `--json` | `status` | Print notification status as JSON |

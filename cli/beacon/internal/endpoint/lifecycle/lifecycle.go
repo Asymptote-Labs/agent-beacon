@@ -976,6 +976,20 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		sessionSyncResult.Skipped = "scheduled session sync job: " + sessionSyncErr.Error()
 	}
 
+	if cfg.UserMode {
+		notifyJob := newNotifyJob(opts.ServiceKind)
+		for _, path := range notifyJob.UnitPaths() {
+			tx.Track(path)
+		}
+		_, _ = reconcileNotifyJobWith(notifyJob, NotifyJobOptions{
+			UserMode: true,
+			Kind:     opts.ServiceKind,
+			Program:  DefaultInventoryJobProgram(true),
+			LogPath:  cfg.LogPath,
+			Load:     opts.StartService,
+		})
+	}
+
 	harnessPaths, copilotProfiles, err := configureHarnesses(cfg, tx)
 	allHarnessConfigs := make([]string, 0, len(harnessPaths)+len(copilotProfiles))
 	allHarnessConfigs = append(allHarnessConfigs, harnessPaths...)
@@ -1268,6 +1282,9 @@ func Uninstall(opts UninstallOptions) error {
 	}
 	removeInventoryJob(cfg.UserMode)
 	removeSessionSyncJob(cfg.UserMode)
+	if cfg.UserMode {
+		removeNotifyJob()
+	}
 	if !opts.KeepForwarders {
 		fail("remove the custom Vector forwarder", removeVectorForwarder(cfg.UserMode, opts.KeepConfig))
 	}
@@ -1731,6 +1748,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		}
 		if existing.SessionSync != nil {
 			cfg.SessionSync = existing.SessionSync
+		}
+		if opts.UserMode && existing.Notify != nil {
+			cfg.Notify = existing.Notify
 		}
 		// Spool roots are an operator's vouching for where hooks may stage; a repair that dropped
 		// them would leave those sessions' events staged for good.
