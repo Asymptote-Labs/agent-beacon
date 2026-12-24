@@ -59,12 +59,13 @@ func (w *wsTap) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Write reads the client's bytes before it forwards them, as Read reads the server's before the
+// client sees them. The server can answer the instant it has the bytes, and that answer is read on
+// the other direction's goroutine: were the request read after the forward, the answer could be
+// delivered to the Flow first, ahead of the request it answers.
 func (w *wsTap) Write(p []byte) (int, error) {
-	n, err := w.ReadWriteCloser.Write(p)
-	if n > 0 {
-		w.fromClient.feed(p[:n])
-	}
-	return n, err
+	w.fromClient.feed(p)
+	return w.ReadWriteCloser.Write(p)
 }
 
 func (w *wsTap) Close() error {

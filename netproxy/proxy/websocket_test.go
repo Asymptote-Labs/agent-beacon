@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/binary"
+	"io"
+	"log/slog"
 	"net/http"
 	"testing"
 )
@@ -174,4 +176,47 @@ func FuzzFrameReader(f *testing.F) {
 			}
 		}
 	})
+}
+
+// echoConn is a backend that answers a client frame the moment its Write receives it, as a fast
+// server does: the answer is readable before Write returns.
+type echoConn struct {
+	onWrite func()
+	reply   bytes.Buffer
+}
+
+func (c *echoConn) Read(p []byte) (int, error)  { return c.reply.Read(p) }
+func (c *echoConn) Write(p []byte) (int, error) { c.onWrite(); return len(p), nil }
+func (c *echoConn) Close() error                { return nil }
+
+type orderFlow struct{ got []WSMessage }
+
+func (f *orderFlow) RequestBody([]byte)      {}
+func (f *orderFlow) Response(*http.Response) {}
+func (f *orderFlow) ResponseBody([]byte)     {}
+func (f *orderFlow) Message(m WSMessage)     { f.got = append(f.got, m) }
+func (f *orderFlow) Close(error)             {}
+
+// A message the client sent is delivered to the Flow before the backend has it, so no answer to it
+// can be delivered first.
+func TestWSTapDeliversTheClientMessageBeforeForwardingIt(t *testing.T) {
+	flow := &orderFlow{}
+	g := &guardedFlow{f: flow, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	var atForward int
+	c := &echoConn{}
+	c.onWrite = func() { atForward = len(flow.got) }
+	tap := newWSTap(c, http.Header{}, g)
+	if _, err := tap.Write(wsFrame(true, false, 0x1, []byte("ask"), true)); err != nil {
+		t.Fatal(err)
+	}
+	if atForward != 1 {
+		t.Fatalf("%d messages were delivered when the backend got the client's frame, want 1", atForward)
+	}
+	c.reply.Write(wsFrame(true, false, 0x1, []byte("answer"), false))
+	if _, err := tap.Read(make([]byte, 64)); err != nil {
+		t.Fatal(err)
+	}
+	if len(flow.got) != 2 || !flow.got[0].FromClient || flow.got[1].FromClient {
+		t.Fatalf("messages %+v, want the client's and then the server's", flow.got)
+	}
 }
