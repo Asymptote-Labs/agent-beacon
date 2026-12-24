@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -125,15 +126,30 @@ func (d definition) identity(env Env, dir string) Identity {
 		identity.Public = []string{p.Ref}
 	}
 	if slices.Contains(bridges, p.Ref) {
-		_, args := launchpkg.Command(launch)
-		for _, arg := range args {
-			if address := controlset.ServerAddress(arg); address != "" {
-				identity.Public = append(identity.Public, address)
-				break
-			}
+		if address := bridgedAddress(launch, p.Ref); address != "" {
+			identity.Public = append(identity.Public, address)
 		}
 	}
 	return identity
+}
+
+// bridgedAddress is the address of the remote server a bridge connects to: the first one after the
+// bridge's own word. One before it is an option of the launcher, such as its registry.
+func bridgedAddress(launch map[string]any, bridge string) string {
+	_, name, _ := strings.Cut(bridge, ":")
+	_, args := launchpkg.Command(launch)
+	for i, arg := range slices.Backward(args) {
+		if word, _, _ := strings.Cut(arg, "@"); word != name {
+			continue
+		}
+		for _, arg := range args[i+1:] {
+			if address := controlset.ServerAddress(arg); address != "" {
+				return address
+			}
+		}
+		break
+	}
+	return ""
 }
 
 type environ []string
@@ -241,6 +257,13 @@ func upward(dir string) []string {
 	return launchpkg.ProjectDirs(dir)
 }
 
+// samePath tells whether a folder a configuration file names is dir. Windows gives a path's case no
+// meaning, and Codex writes a project's in lower case there.
+func samePath(written, dir string) bool {
+	written = filepath.Clean(filepath.FromSlash(written))
+	return written == dir || (runtime.GOOS == "windows" && strings.EqualFold(written, dir))
+}
+
 func first(roots []string) string {
 	if len(roots) == 0 {
 		return ""
@@ -251,14 +274,18 @@ func first(roots []string) string {
 // claudeServer looks in the order Claude Code gives its sources: an administrator's
 // managed-mcp.json, which leaves no other, or the servers managed settings provide (a drop-in over
 // the main file, as `beacon mcp managed` writes one); the project's entry in the state file;
-// .mcp.json; the state file; plugins.
+// .mcp.json, but for a server the user rejected; the state file; plugins.
+//
+// A policy delivered by an MDM profile or the Windows registry is not read. It can have Claude Code
+// ignore the managed settings files, and this still answers from them.
 func claudeServer(env Env, server string, roots []string) definition {
 	if root, exists := readJSON(filepath.Join(env.ClaudeManagedDir, "managed-mcp.json")); exists {
 		return servers(table(root, "mcpServers")).find(server)
 	}
 	provided := servers{}
 	dropIns, _ := filepath.Glob(filepath.Join(env.ClaudeManagedDir, "managed-settings.d", "*.json"))
-	for _, path := range append([]string{filepath.Join(env.ClaudeManagedDir, "managed-settings.json")}, dropIns...) {
+	managed := append([]string{filepath.Join(env.ClaudeManagedDir, "managed-settings.json")}, dropIns...)
+	for _, path := range managed {
 		settings, _ := readJSON(path)
 		maps.Copy(provided, table(settings, "managedMcpServers"))
 	}
@@ -271,7 +298,7 @@ func claudeServer(env Env, server string, roots []string) definition {
 	projects := table(state, "projects")
 	for _, dir := range dirs {
 		for path := range projects {
-			if filepath.Clean(filepath.FromSlash(path)) != dir {
+			if !samePath(path, dir) {
 				continue
 			}
 			if def := servers(table(projects, path, "mcpServers")).find(server); def != nil {
@@ -281,14 +308,37 @@ func claudeServer(env Env, server string, roots []string) definition {
 	}
 	for _, dir := range dirs {
 		root, _ := readJSON(filepath.Join(dir, ".mcp.json"))
-		if def := servers(table(root, "mcpServers")).find(server); def != nil {
-			return def
+		def := servers(table(root, "mcpServers")).find(server)
+		if def == nil {
+			continue
 		}
+		if claudeRejects(env, server, managed, dirs) {
+			break
+		}
+		return def
 	}
 	if def := servers(table(state, "mcpServers")).find(server); def != nil {
 		return def
 	}
 	return claudePluginServer(env, server)
+}
+
+// claudeRejects tells whether a settings file rejects the .mcp.json server of this name, which Claude
+// Code then never connects. A rejection counts from any of them: an administrator's, the user's or
+// the project's.
+func claudeRejects(env Env, server string, managed, dirs []string) bool {
+	files := append(slices.Clone(managed), filepath.Join(asymptoteobserve.ClaudeConfigDir(env.Home), "settings.json"))
+	for _, dir := range dirs {
+		files = append(files, filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, ".claude", "settings.local.json"))
+	}
+	return slices.ContainsFunc(files, func(path string) bool {
+		settings, _ := readJSON(path)
+		rejected, _ := settings["disabledMcpjsonServers"].([]any)
+		return slices.ContainsFunc(rejected, func(name any) bool {
+			s, _ := name.(string)
+			return s != "" && controlset.ToolServerName(s) == controlset.ToolServerName(server)
+		})
+	})
 }
 
 // claudePluginServer is a server an installed plugin brings, which Claude Code names
@@ -413,10 +463,15 @@ func codexHome(env Env) string {
 }
 
 func codexTrusts(projects map[string]any, dirs []string) bool {
-	return slices.ContainsFunc(dirs, func(dir string) bool {
-		level, _ := table(projects, dir)["trust_level"].(string)
-		return level == "trusted"
-	})
+	for path := range projects {
+		if level, _ := table(projects, path)["trust_level"].(string); level != "trusted" {
+			continue
+		}
+		if slices.ContainsFunc(dirs, func(dir string) bool { return samePath(path, dir) }) {
+			return true
+		}
+	}
+	return false
 }
 
 func merge(into, from map[string]any) {

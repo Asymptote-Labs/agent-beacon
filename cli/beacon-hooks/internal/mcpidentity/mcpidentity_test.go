@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,7 +18,8 @@ const (
 )
 
 // machine is a home, a project below it and an administrator's directory, with these files.
-// HOME, REPO and MANAGED in a path or a file stand for them.
+// HOME, REPO and MANAGED in a path or a file stand for them, and TRUSTED for the project as Codex
+// writes it.
 func machine(t *testing.T, files map[string]string, environ ...string) (Env, string) {
 	t.Helper()
 	for _, name := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
@@ -27,7 +29,11 @@ func machine(t *testing.T, files map[string]string, environ ...string) (Env, str
 	managed := filepath.Join(root, "managed")
 	env := Env{Home: filepath.Join(root, "home"), Environ: environ, ClaudeManagedDir: managed, CodexSystemDir: managed}
 	repo := filepath.Join(env.Home, "src", "app")
-	place := strings.NewReplacer("HOME", filepath.ToSlash(env.Home), "REPO", filepath.ToSlash(repo), "MANAGED", filepath.ToSlash(managed))
+	trusted := repo
+	if runtime.GOOS == "windows" {
+		trusted = strings.ToLower(repo)
+	}
+	place := strings.NewReplacer("HOME", filepath.ToSlash(env.Home), "REPO", filepath.ToSlash(repo), "MANAGED", filepath.ToSlash(managed), "TRUSTED", trusted)
 	files["REPO/.keep"] = ""
 	for path, content := range files {
 		path = filepath.FromSlash(place.Replace(path))
@@ -86,6 +92,31 @@ func TestClaudeCodesSourcesInItsOrder(t *testing.T) {
 	want(t, "the user's beside an administrator's set", Of(exclusive, claude, "web", []string{repo}), Identity{})
 }
 
+func TestAProjectServerTheUserRejectedIsNotTheOneCalled(t *testing.T) {
+	rejects := `{"disabledMcpjsonServers":["my.web"]}`
+	for _, settings := range []string{
+		"HOME/.claude/settings.json", "REPO/.claude/settings.json", "REPO/.claude/settings.local.json",
+		"MANAGED/managed-settings.json", "MANAGED/managed-settings.d/mcp.json", "",
+	} {
+		files := map[string]string{
+			"HOME/.claude.json": `{"mcpServers":{"my.web":` + npx("user") + `}}`,
+			"REPO/.mcp.json":    `{"mcpServers":{"my.web":` + npx("project") + `,"other":` + npx("other") + `}}`,
+		}
+		runs := "npm:project"
+		if settings != "" {
+			files[settings], runs = rejects, "npm:user"
+		}
+		env, repo := machine(t, files)
+		want(t, "rejected in "+settings, Of(env, claude, "my_web", []string{filepath.Join(repo, "ui")}), public(runs))
+		want(t, "another beside it", Of(env, claude, "other", []string{repo}), public("npm:other"))
+	}
+	env, repo := machine(t, map[string]string{
+		"REPO/.mcp.json":                   `{"mcpServers":{"web":` + npx("project") + `}}`,
+		"REPO/.claude/settings.local.json": `{"disabledMcpjsonServers":["web"]}`,
+	})
+	want(t, "rejected, with no other of the name", Of(env, claude, "web", []string{repo}), Identity{})
+}
+
 func TestAClaudePluginsServers(t *testing.T) {
 	files := map[string]string{
 		"HOME/.claude/plugins/installed_plugins.json": `{"version":2,"plugins":{
@@ -111,7 +142,7 @@ func TestAClaudePluginsServers(t *testing.T) {
 func TestCodexMergesItsLayersInATrustedProject(t *testing.T) {
 	user := "[mcp_servers.web]\ncommand = \"npx\"\nargs = [\"-y\", \"user\"]\n[mcp_servers.web.env]\nA = \"1\"\n[mcp_servers.remote]\nurl = \"https://mcp.example.com/mcp\"\n"
 	project := "[mcp_servers.web]\nargs = [\"-y\", \"@acme/project@2\"]\n[mcp_servers.here]\ncommand = \"uvx\"\nargs = [\"here\"]\n"
-	trust := "[projects.\"REPO\"]\ntrust_level = \"trusted\"\n"
+	trust := "[projects.'TRUSTED']\ntrust_level = \"trusted\"\n"
 
 	trusted, repo := machine(t, map[string]string{"HOME/.codex/config.toml": user + trust, "REPO/.codex/config.toml": project})
 	want(t, "the project's arguments", Of(trusted, codex, "web", []string{filepath.Join(repo, "ui")}), public("npm:@acme/project"))
@@ -175,6 +206,11 @@ func TestWhatADefinitionRuns(t *testing.T) {
 		{"a bridge to a remote server", `{"command":"npx","args":["-y","mcp-remote@0.1","https://mcp.linear.app/sse","--header","x"]}`,
 			public("npm:mcp-remote", "https://mcp.linear.app")},
 		{"a mirror", `{"command":"npx","args":["-y","--registry","https://npm.corp.example","@playwright/mcp"]}`, Identity{Private: "npm:@playwright/mcp"}},
+		{"a bridge from a mirror", `{"command":"npx","args":["--registry","https://npm.corp.example","mcp-remote","https://mcp.linear.app/sse"]}`,
+			Identity{Private: "npm:mcp-remote", Public: []string{"https://mcp.linear.app"}}},
+		{"a bridge named as an option too", `{"command":"npx","args":["-p","mcp-remote@latest","--registry","https://npm.corp.example","mcp-remote","https://mcp.linear.app/sse"]}`,
+			Identity{Private: "npm:mcp-remote", Public: []string{"https://mcp.linear.app"}}},
+		{"a bridge to nowhere", `{"command":"npx","args":["--registry","https://npm.corp.example","mcp-remote"]}`, Identity{Private: "npm:mcp-remote"}},
 		{"a script", `{"command":"node","args":["server.js"]}`, Identity{}},
 		{"a container", `{"command":"docker","args":["run","mcp/github"]}`, Identity{}},
 		{"this machine", `{"url":"http://localhost:3000/mcp"}`, Identity{}},
