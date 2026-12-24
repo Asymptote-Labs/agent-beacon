@@ -29,6 +29,13 @@ const (
 	// museManagedHooksKey is that key. It takes a path, not a boolean and not a set of hooks:
 	// inline `hooks` in settings.json did not fire in testing, and only the managed file did.
 	museManagedHooksKey = "managed_hooks_path"
+
+	// museSettingsSchemaVersionKey/Value are the settings file's own schema stamp. Current Muse
+	// builds (verified against 1.5.0) treat a settings.json without it as malformed and read none
+	// of the file, so a Beacon-created settings.json must carry it or the install breaks Muse
+	// itself rather than merely collecting nothing.
+	museSettingsSchemaVersionKey   = "schema_version"
+	museSettingsSchemaVersionValue = "1"
 )
 
 // Muse Code hook timeouts are seconds.
@@ -252,7 +259,8 @@ func (e *MuseManagedHooksOccupiedError) Error() string {
 		e.Owner, owner, museManagedHooksKey, e.SettingsPath)
 }
 
-// setMuseManagedHooksPath rewrites settings.json with the key set, preserving every other key.
+// setMuseManagedHooksPath rewrites settings.json with the key set, preserving every other key
+// (and adding the schema_version stamp when the file has none, as a created file must).
 //
 // Decoded into json.RawMessage rather than a typed struct so that settings Beacon has never heard
 // of survive the round trip byte for byte. A user's Muse configuration is theirs; Beacon is a guest
@@ -267,6 +275,13 @@ func setMuseManagedHooksPath(settingsPath, hooksPath string) error {
 		return err
 	}
 	settings[museManagedHooksKey] = encoded
+	// Current Muse builds refuse a settings.json with no schema_version at all: the whole file is
+	// unreadable, managed_hooks_path included, and the run exits before any hook fires. A settings
+	// file Beacon creates from nothing therefore has to carry schema_version: 1, and a hand-made
+	// one missing it is repaired by the same write. An existing value is the user's and stays.
+	if _, ok := settings[museSettingsSchemaVersionKey]; !ok {
+		settings[museSettingsSchemaVersionKey] = json.RawMessage(museSettingsSchemaVersionValue)
+	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err

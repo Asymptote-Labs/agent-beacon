@@ -220,6 +220,56 @@ func TestInstallMuseHooksPreservesOtherSettings(t *testing.T) {
 	}
 }
 
+// Current Muse builds refuse a settings.json with no schema_version: the whole file reads as
+// malformed, managed_hooks_path included, and the run exits before any hook fires. A settings file
+// Beacon creates from nothing must therefore carry the stamp, and a hand-made one missing it is
+// repaired by the install write. An existing stamp is the user's and is not overwritten.
+func TestInstallMuseHooksStampsSettingsSchemaVersion(t *testing.T) {
+	t.Run("created settings carry the stamp", func(t *testing.T) {
+		path := museInstallDir(t)
+		if err := installMuseHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+			t.Fatalf("installMuseHooks returned error: %v", err)
+		}
+		settings := readMuseSettingsForTest(t, museSettingsPathForHooks(path))
+		if got := string(settings[museSettingsSchemaVersionKey]); got != museSettingsSchemaVersionValue {
+			t.Fatalf("schema_version = %q, want %q", got, museSettingsSchemaVersionValue)
+		}
+	})
+
+	t.Run("stamp repaired on a file that lacks one", func(t *testing.T) {
+		path := museInstallDir(t)
+		settingsPath := museSettingsPathForHooks(path)
+		if err := os.WriteFile(settingsPath, []byte(`{"model":"muse-spark-1.3"}`), 0600); err != nil {
+			t.Fatalf("seed settings: %v", err)
+		}
+		if err := installMuseHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+			t.Fatalf("installMuseHooks returned error: %v", err)
+		}
+		settings := readMuseSettingsForTest(t, settingsPath)
+		if got := string(settings[museSettingsSchemaVersionKey]); got != museSettingsSchemaVersionValue {
+			t.Fatalf("schema_version = %q, want %q", got, museSettingsSchemaVersionValue)
+		}
+		if got := string(settings["model"]); got != `"muse-spark-1.3"` {
+			t.Fatalf("model = %q, want the user's setting preserved", got)
+		}
+	})
+
+	t.Run("an existing stamp survives", func(t *testing.T) {
+		path := museInstallDir(t)
+		settingsPath := museSettingsPathForHooks(path)
+		if err := os.WriteFile(settingsPath, []byte(`{"schema_version":1,"model":"muse-spark-1.3"}`), 0600); err != nil {
+			t.Fatalf("seed settings: %v", err)
+		}
+		if err := installMuseHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+			t.Fatalf("installMuseHooks returned error: %v", err)
+		}
+		settings := readMuseSettingsForTest(t, settingsPath)
+		if got := string(settings[museSettingsSchemaVersionKey]); got != "1" {
+			t.Fatalf("schema_version = %q, want the existing 1 preserved", got)
+		}
+	})
+}
+
 // Muse reads exactly one managed hooks file, so claiming the key when somebody else already holds
 // it would disable their registration -- and disable it the way Muse does everything, without a
 // word. Refusing is the only answer that cannot silently take someone's hooks away.
