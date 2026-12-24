@@ -195,6 +195,12 @@ var decisionCases = []decisionVector{
 	{Name: "mcp allow: a pinned name at a remote address", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"playwright", "npm:@playwright/mcp"}, Pinned: []string{"playwright"}, Spellings: []string{"playwright", "https://mcp.example.com"}, Violation: true, Value: "playwright"},
 	{Name: "mcp allow: a name that is not pinned allows whatever runs", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"internal", "npm:@playwright/mcp"}, Spellings: []string{"internal", "npm:another"}},
 	{Name: "mcp allow: a pinned name a prefix also allows", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"playwright", "play*", "npm:@playwright/mcp"}, Pinned: []string{"playwright"}, Spellings: []string{"playwright", "npm:another"}},
+	{Name: "mcp allow: a pinned name whose package is withheld", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"playwright", "npm:@playwright/mcp"}, Pinned: []string{"playwright"}, Spellings: []string{"playwright", "npm:?"}, Violation: true, Value: "playwright"},
+	{Name: "mcp allow: a prefix of names is not one of packages", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"p*"}, Spellings: []string{"evil", "pypi:evil"}, Violation: true, Value: "evil"},
+	{Name: "mcp allow: a prefix of names allows whatever runs", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"p*"}, Spellings: []string{"postgres", "npm:another"}},
+	{Name: "mcp allow: every package of a registry by prefix", Target: TargetMCPServer, ListMode: ListAllow, Entries: []string{"npm:*"}, Spellings: []string{"web", "npm:another"}},
+	{Name: "mcp deny: a prefix of names is not one of addresses", Target: TargetMCPServer, ListMode: ListDeny, Entries: []string{"h*", "https*"}, Spellings: []string{"notes", "https://mcp.example.com"}},
+	{Name: "skill deny: a prefix of a plugin named like a registry", Target: TargetSkill, ListMode: ListDeny, Entries: []string{"n*"}, Spellings: []string{"npm:deploy", "deploy"}, Violation: true, Value: "npm:deploy"},
 }
 
 // expressionLists are more lists whose rules the vectors pin, beside those of decisionCases:
@@ -306,19 +312,19 @@ func TestTheGoldenVectorsAreCurrent(t *testing.T) {
 }
 
 // plainListsFor is plainLists for an event of these spellings (Matcher.For).
-func plainListsFor(entries, pinned, spellings []string) func(string) bool {
+func plainListsFor(target string, entries, pinned, spellings []string) func(string) bool {
 	if slices.ContainsFunc(spellings, IsServerIdentity) {
 		entries = slices.DeleteFunc(slices.Clone(entries), func(e string) bool { return slices.Contains(pinned, e) })
 	}
-	return plainLists(entries)
+	return plainLists(target, entries)
 }
 
 // plainLists is the list itself: what the platform checks, by the entries it stores.
-func plainLists(entries []string) func(string) bool {
+func plainLists(target string, entries []string) func(string) bool {
 	return func(name string) bool {
 		for _, e := range entries {
 			if p, ok := strings.CutSuffix(e, "*"); ok {
-				if strings.HasPrefix(name, p) {
+				if strings.HasPrefix(name, p) && (target != TargetMCPServer || !IsServerIdentity(name) || IsServerIdentity(p)) {
 					return true
 				}
 			} else if name == e {
@@ -336,7 +342,7 @@ func TestATableDecidesExactlyAsItsListDoes(t *testing.T) {
 			pinned, _ := Compile(vectorKey, d.Target, d.Pinned)
 			m := Table{Target: d.Target, ListMode: d.ListMode, Exact: exact, Prefix: prefix, Pinned: pinned}.Matcher(vectorKey)
 			hashed, hashedValue := Violation(d.Target, d.ListMode, d.Spellings, m.For(d.Spellings))
-			plain, plainValue := Violation(d.Target, d.ListMode, d.Spellings, plainListsFor(d.Entries, d.Pinned, d.Spellings))
+			plain, plainValue := Violation(d.Target, d.ListMode, d.Spellings, plainListsFor(d.Target, d.Entries, d.Pinned, d.Spellings))
 			if hashed != d.Violation || hashedValue != d.Value {
 				t.Errorf("by the table: %v %q, want %v %q", hashed, hashedValue, d.Violation, d.Value)
 			}
@@ -454,7 +460,7 @@ func TestTheRuleDecidesEveryValueAsTheListDoes(t *testing.T) {
 						if cursor && target == TargetHarness {
 							continue
 						}
-						want, _ := Violation(target, listMode, Spellings(target, v, cursor), plainLists(entries))
+						want, _ := Violation(target, listMode, Spellings(target, v, cursor), plainLists(target, entries))
 						got, err := threatrules.EvalMatch(prog, eventWith(target, v, cursor))
 						if err != nil {
 							t.Fatalf("EvalMatch(%s) on %q: %v", expr, v, err)
@@ -656,6 +662,15 @@ func TestServerAddressAndToolName(t *testing.T) {
 	for _, c := range toolNameCases {
 		if got := ToolServerName(c.Name); got != c.ToolName {
 			t.Errorf("ToolServerName(%q) = %q, want %q", c.Name, got, c.ToolName)
+		}
+	}
+}
+
+func TestAWithheldIdentityIsOneNoEntryCanBe(t *testing.T) {
+	for identity, want := range map[string]string{"npm:@acme/secret": "npm:?", "pypi:secret": "pypi:?"} {
+		got := WithheldIdentity(identity)
+		if got != want || !IsServerIdentity(got) || ValidEntry(got) {
+			t.Errorf("WithheldIdentity(%q) = %q, identity %v, entry %v", identity, got, IsServerIdentity(got), ValidEntry(got))
 		}
 	}
 }

@@ -232,6 +232,48 @@
       "prefix": [
         "5ad1292d2074d6f98dc8c6261ab7cfb5b191b5cb1d2c8e9d2f42e41ffb85f5f8"
       ]
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "p*"
+      ],
+      "exact": [],
+      "prefix": [
+        "6d2477bbbaf90a3b07fb049c4ad4bc2e6e0e209ece5974ab49be452e294c75db"
+      ]
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "npm:*"
+      ],
+      "exact": [],
+      "prefix": [
+        "e196987ddcba3b2387129da788015335f511af85006a8bacd8f6701009436670"
+      ]
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "h*",
+        "https*"
+      ],
+      "exact": [],
+      "prefix": [
+        "7d38dc22734dfb313d4593f37272d520959ba4c33eaedf066dd707d5da363d57",
+        "a3d2053e2f9fea42f35a396a17987e8edc4668a41a5177dd49e0e9e74b8a14f5"
+      ]
+    },
+    {
+      "target": "skill",
+      "entries": [
+        "n*"
+      ],
+      "exact": [],
+      "prefix": [
+        "b46778a3e26f4e5acead9e9020291999e5deff793eec0643bb188271587c2372"
+      ]
     }
   ],
   "decisions": [
@@ -976,6 +1018,95 @@
       ],
       "violation": false,
       "value": ""
+    },
+    {
+      "name": "mcp allow: a pinned name whose package is withheld",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "pinned": [
+        "playwright"
+      ],
+      "spellings": [
+        "playwright",
+        "npm:?"
+      ],
+      "violation": true,
+      "value": "playwright"
+    },
+    {
+      "name": "mcp allow: a prefix of names is not one of packages",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "p*"
+      ],
+      "spellings": [
+        "evil",
+        "pypi:evil"
+      ],
+      "violation": true,
+      "value": "evil"
+    },
+    {
+      "name": "mcp allow: a prefix of names allows whatever runs",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "p*"
+      ],
+      "spellings": [
+        "postgres",
+        "npm:another"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp allow: every package of a registry by prefix",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "npm:*"
+      ],
+      "spellings": [
+        "web",
+        "npm:another"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp deny: a prefix of names is not one of addresses",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "h*",
+        "https*"
+      ],
+      "spellings": [
+        "notes",
+        "https://mcp.example.com"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "skill deny: a prefix of a plugin named like a registry",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "n*"
+      ],
+      "spellings": [
+        "npm:deploy",
+        "deploy"
+      ],
+      "violation": true,
+      "value": "npm:deploy"
     }
   ],
   "server_identities": [
@@ -1348,6 +1479,52 @@
         "tool_call"
       ],
       "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server in [\"playwright\", \"npm:@playwright/mcp\"] || e.mcp.server.startsWith(\"play\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "p*"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server.startsWith(\"p\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "npm:*"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server.startsWith(\"npm:\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "h*",
+        "https*"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server.startsWith(\"h\") || e.mcp.server.startsWith(\"https\"))"
+    },
+    {
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "n*"
+      ],
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
+      "expression": "e.skill.name != \"\" \u0026\u0026 (e.skill.name.matches(r\"(?:^|:)(?:n)\"))"
     },
     {
       "target": "mcp_server",
