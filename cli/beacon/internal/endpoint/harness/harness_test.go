@@ -1537,3 +1537,21 @@ func TestConfigureCodexWritesGRPCWhenAsked(t *testing.T) {
 		t.Fatalf("codexExporterEndpoint = %q", got)
 	}
 }
+
+// The digest is of the decoded [otel] table: formatting and the rest of the file do not change it,
+// a value in the table does.
+func TestCodexOTELDigestIsOfTheDecodedTable(t *testing.T) {
+	base := codexOTELDigest("[otel]\nenvironment = \"dev\"\n")
+	if base == "" {
+		t.Fatal("no digest for an [otel] table")
+	}
+	if got := codexOTELDigest("model = \"o3\"\n\n[otel] # Beacon\nenvironment   =   \"dev\"\n"); got != base {
+		t.Fatal("formatting or another table changed the digest")
+	}
+	if codexOTELDigest("[otel]\nenvironment = \"prod\"\n") == base {
+		t.Fatal("a changed value kept the digest")
+	}
+	if codexOTELDigest("model = \"o3\"\n") != "" || codexOTELDigest("[otel\n") != "" {
+		t.Fatal("want no digest without a parsed [otel] table")
+	}
+}

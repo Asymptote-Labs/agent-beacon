@@ -335,17 +335,21 @@ func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 // rewriting it. A target with no such values always has them.
 func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
 	// A Codex config of the other exporter kind than codex_otlp_protocol names, sent to this
-	// endpoint's collector, is still this endpoint's file (an earlier Beacon wrote gRPC, and an
-	// administrator may have switched the setting since), so its content setting is judged, under
-	// the endpoint it was recorded for. It is not rewritten for the transport alone: an
-	// administrator's own block (the MDM guides once gave the gRPC one) would otherwise be
-	// rewritten on every refresh. Install and repair, which apply the setting, and upgrades
-	// rewrite it.
+	// endpoint's collector, is still this endpoint's file. When its [otel] table is exactly what
+	// Beacon last wrote there, the setting changed since, so it is rewritten: a person who was not
+	// signed in when an administrator switched the kind gets it at the next refresh. Otherwise
+	// (an earlier release wrote it, which recorded nothing, or an administrator's own block, such
+	// as the gRPC one the MDM guides once gave) it is not rewritten for the transport alone, which
+	// would fight an MDM policy on every run; its content setting is still judged, under the
+	// endpoint it was recorded for. Install, repair and upgrades rewrite it.
 	written := harness.WrittenEndpoint(target)
 	contentKey := opts.endpointFor(target)
 	switch {
 	case harness.SameEndpoint(written, contentKey):
 	case target == "codex" && (harness.SameEndpoint(written, opts.grpcEndpoint()) || harness.SameEndpoint(written, opts.httpEndpoint())):
+		if harness.WrittenCodexOTELIsBeacons() {
+			return false
+		}
 		contentKey = written
 	case target == "claude" || target == "codex":
 		return true

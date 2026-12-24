@@ -3,6 +3,8 @@ package harness
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -558,7 +560,82 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 		return path, err
 	}
 	recordWrittenContent(home, "codex", opts.Endpoint, opts.OmitContent)
+	recordWrittenCodexOTEL(home, updated)
 	return path, nil
+}
+
+// writtenCodexOTELPath records the digest of the [otel] table Beacon last wrote into this person's
+// config.toml, so a refresh can tell its own table from one an administrator pushed.
+func writtenCodexOTELPath(home string) string {
+	return filepath.Join(home, ".beacon", "endpoint", "state", "codex-otel-written.json")
+}
+
+// codexOTELDigest is the digest of a config.toml's decoded [otel] table, "" when the text does not
+// parse or has none. It is taken over the decoded table, so formatting does not change it.
+func codexOTELDigest(text string) string {
+	var doc map[string]any
+	if err := toml.Unmarshal([]byte(text), &doc); err != nil {
+		return ""
+	}
+	otel, ok := doc["otel"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	data, err := json.Marshal(otel)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// recordWrittenCodexOTEL notes the [otel] table just written into config.toml. Like
+// recordWrittenContent it writes nothing as root on macOS and Linux, and a record that cannot be
+// written costs only that the refresh leaves the file to the next install or repair.
+func recordWrittenCodexOTEL(home, text string) {
+	if userfile.Privileged() && runtime.GOOS != "windows" {
+		return
+	}
+	digest := codexOTELDigest(text)
+	if digest == "" {
+		return
+	}
+	data, err := json.Marshal(map[string]string{"sha256": digest})
+	if err != nil {
+		return
+	}
+	path := writtenCodexOTELPath(home)
+	if err := userfile.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return
+	}
+	_ = userfile.WriteFile(path, data, 0600)
+}
+
+// WrittenCodexOTELIsBeacons reports whether the [otel] table in this person's config.toml is the
+// one Beacon last wrote there, as recorded by ConfigureCodex. False when there is no record (an
+// earlier release wrote none) or the table has changed since, whoever changed it.
+func WrittenCodexOTELIsBeacons() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	recordData, err := userfile.ReadFileLimit(writtenCodexOTELPath(home), 4096)
+	if err != nil {
+		return false
+	}
+	var record map[string]string
+	if json.Unmarshal(recordData, &record) != nil || record["sha256"] == "" {
+		return false
+	}
+	path := writtenSettingsPath("codex")
+	if path == "" {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return codexOTELDigest(string(data)) == record["sha256"]
 }
 
 // writtenContentPath records, per runtime and per collector endpoint, the content setting Beacon
