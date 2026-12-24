@@ -449,9 +449,11 @@ func TestNativeConfigCurrentLeavesAnotherEndpointsContentAlone(t *testing.T) {
 	}
 }
 
-// A Codex config an earlier Beacon wrote, sending over gRPC to this endpoint's collector, is not
-// current: the refresh rewrites it as OTLP/HTTP, after which it is.
-func TestNativeConfigCurrentRewritesCodexOverGRPC(t *testing.T) {
+// A Codex config sending over gRPC to this endpoint's collector (what an earlier Beacon wrote,
+// and what the MDM guides once told administrators to push) is not rewritten by the refresh for
+// the transport alone, which would fight an MDM policy on every run, and a person's own prompt
+// opt-out in it is kept. It is still this endpoint's file: switching to metadata rewrites it.
+func TestNativeConfigCurrentLeavesCodexOverGRPC(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	t.Setenv("CODEX_HOME", "")
@@ -460,12 +462,19 @@ func TestNativeConfigCurrentRewritesCodexOverGRPC(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := "[otel]\nenvironment = \"dev\"\nlog_user_prompt = true\n\n[otel.exporter.\"otlp-grpc\"]\nendpoint = \"http://127.0.0.1:4317\"\n"
-	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if nativeConfigCurrent("codex", opts) {
-		t.Fatal("a gRPC config pointed at this endpoint's collector counts as current; want it rewritten")
+	for _, prompt := range []string{"true", "false"} {
+		old := "[otel]\nenvironment = \"dev\"\nlog_user_prompt = " + prompt + "\n\n[otel.exporter.\"otlp-grpc\"]\nendpoint = \"http://127.0.0.1:4317\"\n"
+		if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent("codex", opts) {
+			t.Fatalf("a gRPC config with log_user_prompt = %s is rewritten by the refresh; want it left alone", prompt)
+		}
+		metadata := opts
+		metadata.OmitContent = true
+		if got, want := nativeConfigCurrent("codex", metadata), prompt == "false"; got != want {
+			t.Fatalf("with metadata content, gRPC config with log_user_prompt = %s current = %v, want %v", prompt, got, want)
+		}
 	}
 	if _, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: opts.endpointFor("codex"), UserMode: true}); err != nil {
 		t.Fatal(err)

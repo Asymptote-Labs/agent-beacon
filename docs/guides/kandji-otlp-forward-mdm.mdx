@@ -7,7 +7,7 @@ description: "Deploy Beacon with Kandji, send all endpoint telemetry to Google C
 
 Use this runbook when you deploy Beacon with Kandji, want all Beacon telemetry in a Google Cloud Storage (GCS) bucket, and your Macs already send Claude Code and Codex CLI OpenTelemetry (OTLP) to another backend, such as a token-usage or cost platform, that must keep receiving it.
 
-Claude Code and Codex each export OTLP to one endpoint. Beacon needs that export to arrive at its local collector, so installing Beacon points both runtimes at `127.0.0.1:4317`, and the runtimes stop sending to the backend you already had. This setup keeps both destinations fed:
+Claude Code and Codex each export OTLP to one endpoint. Beacon needs that export to arrive at its local collector, so installing Beacon points both runtimes at its collector (Claude Code at `127.0.0.1:4317`, Codex at `127.0.0.1:4318`), and the runtimes stop sending to the backend you already had. This setup keeps both destinations fed:
 
 ```mermaid
 flowchart LR
@@ -255,7 +255,7 @@ if [ -d "$home/.claude" ]; then
   /usr/bin/grep -q '127.0.0.1:4317' "$home/.claude/settings.json" 2>/dev/null || exit 1
 fi
 if [ -d "$home/.codex" ]; then
-  /usr/bin/grep -q '127.0.0.1:4317' "$home/.codex/config.toml" 2>/dev/null || exit 1
+  /usr/bin/grep -q '127.0.0.1:4318' "$home/.codex/config.toml" 2>/dev/null || exit 1
 fi
 exit 0
 ```

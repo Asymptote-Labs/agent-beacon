@@ -311,11 +311,6 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 // collector: a file another loopback endpoint wrote keeps that endpoint's choices; and the content
 // setting (nativeConfigHasWantedValues).
 func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
-	// A Codex config that still sends over gRPC to this endpoint's collector is what an earlier
-	// Beacon wrote; rewrite it as OTLP/HTTP.
-	if target == "codex" && harness.SameEndpoint(harness.WrittenEndpoint(target), opts.grpcEndpoint()) {
-		return false
-	}
 	status, ok := harness.WrittenTelemetryStatus(target)
 	return ok && status == harness.TelemetryEnabled &&
 		harness.WrittenValuesMatch(target, opts.grpcEndpoint(), nativeConfigWanted(target, opts)) &&
@@ -333,7 +328,18 @@ func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 // nativeConfigWanted's values do, so a user-mode endpoint beside a system one never takes turns
 // rewriting it. A target with no such values always has them.
 func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
-	if (target == "claude" || target == "codex") && !harness.SameEndpoint(harness.WrittenEndpoint(target), opts.endpointFor(target)) {
+	// A Codex config Beacon wrote before it switched to OTLP/HTTP sends over gRPC to this
+	// endpoint's collector. It is still this endpoint's file, so its content setting is judged,
+	// under the endpoint it was recorded for, but it is not rewritten for the transport alone:
+	// an administrator's own block (the MDM guides once gave exactly this one) would otherwise
+	// be rewritten on every refresh. Install, repair and upgrades move it to OTLP/HTTP.
+	written := harness.WrittenEndpoint(target)
+	contentKey := opts.endpointFor(target)
+	switch {
+	case harness.SameEndpoint(written, contentKey):
+	case target == "codex" && harness.SameEndpoint(written, opts.grpcEndpoint()):
+		contentKey = opts.grpcEndpoint()
+	case target == "claude" || target == "codex":
 		return true
 	}
 	switch target {
@@ -351,7 +357,7 @@ func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
 		otel := harness.WrittenCodexOTEL()
 		logUserPrompt, set := otel["log_user_prompt"].(bool)
 		if !opts.OmitContent {
-			return !(harness.WrittenContentWasMetadata(target, opts.endpointFor(target)) && set && !logUserPrompt)
+			return !(harness.WrittenContentWasMetadata(target, contentKey) && set && !logUserPrompt)
 		}
 		return set && !logUserPrompt
 	}

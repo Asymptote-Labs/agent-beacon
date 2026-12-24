@@ -360,7 +360,7 @@ set -euo pipefail
 
 Run it while someone is logged in. The helper repairs the system endpoint for Claude Code and Codex, then installs Claude Code hooks for that person, writing events to `/var/log/beacon-agent/runtime.jsonl`.
 
-Codex sends prompts, tools, and token usage over OTLP to `127.0.0.1:4317`. Its SessionStart hook adds the OS user, which the OTLP spans do not carry, and its Stop hook records the assistant's reply, which OTLP does not carry either. Both hooks are written once, for every account, to Codex's system hooks file `/etc/codex/hooks.json`, so Codex runs them without asking each person to review them (see [managed hooks](/runtimes/codex-cli#managed-hooks)). Claude Code sends prompts, tools, approvals, and token usage over the same OTLP endpoint. Its hooks add session start and end, file activity, command output, and subagent lifecycle, which Claude Code's OTLP export does not carry.
+Codex sends prompts, tools, and token usage over OTLP/HTTP to `127.0.0.1:4318`. Its SessionStart hook adds the OS user, which the OTLP spans do not carry, and its Stop hook records the assistant's reply, which OTLP does not carry either. Both hooks are written once, for every account, to Codex's system hooks file `/etc/codex/hooks.json`, so Codex runs them without asking each person to review them (see [managed hooks](/runtimes/codex-cli#managed-hooks)). Claude Code sends prompts, tools, approvals, and token usage over OTLP to `127.0.0.1:4317`. Its hooks add session start and end, file activity, command output, and subagent lifecycle, which Claude Code's OTLP export does not carry.
 
 After the policy, that person quits Claude Code and Codex completely, reopens them, and starts a new session. A session that was already open keeps the old settings.
 
