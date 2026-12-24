@@ -538,6 +538,10 @@ func (m *mapper) base(record Record, action string, severity schema.Severity, fi
 	if strings.EqualFold(strings.TrimSpace(entry.Entrypoint), "orca") {
 		ev.UserAgent = &asymptoteobserve.UserAgentInfo{Name: asymptoteobserve.OrcaUserAgentName}
 	}
+	// The transcript says the extension ran the session, not in which editor.
+	if asymptoteobserve.IsClaudeExtensionEntrypoint(entry.Entrypoint) {
+		ev.Harness.LaunchSurface = asymptoteobserve.LaunchSurfaceIDEExtension
+	}
 	asymptoteobserve.SetPromptID(&ev, m.promptID)
 	return ev
 }

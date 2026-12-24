@@ -55,11 +55,19 @@ type heldCodexEvent struct {
 }
 
 type codexConversation struct {
-	id      string
+	id string
+	codexOrigin
+}
+
+// codexOrigin is what a conversation's originator says of it. The zero value is an unknown one.
+type codexOrigin struct {
 	surface string
 	// orca is whether Orca's native Codex chat runs the conversation, which its records name as
 	// their user agent.
 	orca bool
+	// extension is whether Codex's editor extension runs it, which its records name as their
+	// launch surface.
+	extension bool
 }
 
 // The collector builds a separate exporter for each pipeline (logs, traces, metrics) from one
@@ -120,14 +128,19 @@ func (s *CodexSurfaces) settle(event *Event, attrs map[string]interface{}) {
 	if conversation == "" {
 		conversation = FirstString(attrs, asymptoteobserve.SessionIDKeys...)
 	}
-	surface, orca := "", false
+	var origin codexOrigin
 	if originator := strings.TrimSpace(FirstString(attrs, "originator")); originator != "" {
-		surface, orca = asymptoteobserve.CodexSurface(originator), asymptoteobserve.IsOrcaCodexOriginator(originator)
-		s.remember(conversation, surface, orca)
+		origin = codexOrigin{
+			surface:   asymptoteobserve.CodexSurface(originator),
+			orca:      asymptoteobserve.IsOrcaCodexOriginator(originator),
+			extension: asymptoteobserve.IsCodexExtensionOriginator(originator),
+		}
+		s.remember(conversation, origin)
 	} else {
-		surface, orca = s.recall(conversation)
+		origin = s.recall(conversation)
 	}
-	markOrca(event, orca)
+	origin.mark(event)
+	surface := origin.surface
 	if surface == "" {
 		surface = asymptoteobserve.HarnessCodexCLI
 		if s != nil {
@@ -197,15 +210,19 @@ func (s *CodexSurfaces) nameLocked(event *Event) bool {
 	s.recent.MoveToFront(element)
 	named := element.Value.(*codexConversation)
 	event.Harness.Name = named.surface
-	markOrca(event, named.orca)
+	named.mark(event)
 	event.codexConversation = ""
 	return true
 }
 
-// markOrca names Orca as the user agent of a record of an Orca conversation that names none.
-func markOrca(event *Event, orca bool) {
-	if orca && event.UserAgent == nil {
+// mark names Orca as the user agent of a record of an Orca conversation that names none, and the
+// launch surface of a record of an extension's conversation.
+func (o codexOrigin) mark(event *Event) {
+	if o.orca && event.UserAgent == nil {
 		event.UserAgent = &UserAgentInfo{Name: asymptoteobserve.OrcaUserAgentName}
+	}
+	if o.extension {
+		event.Harness.LaunchSurface = asymptoteobserve.LaunchSurfaceIDEExtension
 	}
 }
 
@@ -217,22 +234,21 @@ func (s *CodexSurfaces) release(i int) Event {
 	return event
 }
 
-func (s *CodexSurfaces) remember(conversation, surface string, orca bool) {
+func (s *CodexSurfaces) remember(conversation string, origin codexOrigin) {
 	if s == nil || conversation == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if element, known := s.byID[conversation]; known {
-		named := element.Value.(*codexConversation)
-		named.surface, named.orca = surface, orca
+		element.Value.(*codexConversation).codexOrigin = origin
 		s.recent.MoveToFront(element)
 		return
 	}
 	if s.byID == nil {
 		s.byID = make(map[string]*list.Element)
 	}
-	s.byID[conversation] = s.recent.PushFront(&codexConversation{id: conversation, surface: surface, orca: orca})
+	s.byID[conversation] = s.recent.PushFront(&codexConversation{id: conversation, codexOrigin: origin})
 	for s.recent.Len() > maxCodexConversations {
 		oldest := s.recent.Back()
 		s.recent.Remove(oldest)
@@ -240,18 +256,17 @@ func (s *CodexSurfaces) remember(conversation, surface string, orca bool) {
 	}
 }
 
-// recall returns the surface remembered for a conversation and whether Orca runs it.
-func (s *CodexSurfaces) recall(conversation string) (string, bool) {
+// recall returns what is remembered of a conversation's origin.
+func (s *CodexSurfaces) recall(conversation string) codexOrigin {
 	if s == nil || conversation == "" {
-		return "", false
+		return codexOrigin{}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	element, known := s.byID[conversation]
 	if !known {
-		return "", false
+		return codexOrigin{}
 	}
 	s.recent.MoveToFront(element)
-	named := element.Value.(*codexConversation)
-	return named.surface, named.orca
+	return element.Value.(*codexConversation).codexOrigin
 }

@@ -167,6 +167,42 @@ func TestEndpointEventNamesOrcaAsUserAgent(t *testing.T) {
 	}
 }
 
+// Claude Code and Codex events carry where the agent was started, the IDE and the agent's own
+// program. A runtime that is its own surface carries none of them.
+func TestEndpointEventCarriesLaunch(t *testing.T) {
+	previous := AgentExecutable
+	t.Cleanup(func() { AgentExecutable = previous })
+	executable := "/home/a/.cursor/extensions/openai.chatgpt-26.1.0/bin/linux-x86_64/codex"
+	AgentExecutable = func(harness string) string {
+		if harness == asymptoteobserve.HarnessCodexCLI {
+			return executable
+		}
+		return ""
+	}
+	t.Setenv("TERM_PROGRAM", "iTerm.app")
+	for platform, want := range map[string][3]string{
+		"codex":  {"ide_extension", executable, "Cursor"},
+		"claude": {"terminal", "", ""},
+		"cursor": {"", "", ""},
+	} {
+		logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+		t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+		if err := NewLoggerForPlatform("session-start", platform).EndpointEvent("session.started", "info", "Session started", nil); err != nil {
+			t.Fatalf("EndpointEvent returned error: %v", err)
+		}
+		event := decodeSingleEndpointEvent(t, logPath)
+		surface, _ := nestedString(t, event, "harness", "launch_surface")
+		path, _ := nestedString(t, event, "harness", "executable_path")
+		ide := ""
+		if event["user_agent"] != nil {
+			ide, _ = nestedString(t, event, "user_agent", "name")
+		}
+		if got := [3]string{surface, path, ide}; got != want {
+			t.Errorf("%s: launch surface, executable, IDE = %q, want %q", platform, got, want)
+		}
+	}
+}
+
 // Every hook event names the Beacon release that wrote it, so a destination shows what is running
 // rather than the version of the last install or update event. A version the caller set wins.
 func TestEndpointEventCarriesAgentVersion(t *testing.T) {

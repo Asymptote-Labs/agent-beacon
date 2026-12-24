@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/agentproc"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/runenv"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/version"
@@ -599,11 +600,29 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 	if event.Session == nil && l.sessionID != "" {
 		event.Session = &asymptoteobserve.SessionInfo{ID: l.sessionID}
 	}
-	// The IDE the agent runs in, when Orca launched it. A user_agent the caller's fields carry wins.
+	// How the agent was launched: its own program, where it was started, and the IDE that ran it.
+	// What the caller's fields carry wins.
+	if event.Harness.ExecutablePath == "" {
+		event.Harness.ExecutablePath = AgentExecutable(event.Harness.Name)
+	}
+	launch := asymptoteobserve.LaunchFor(event.Harness.Name, event.Harness.ExecutablePath, os.Getenv)
+	if event.Harness.LaunchSurface == "" {
+		event.Harness.LaunchSurface = launch.Surface
+	}
 	if event.UserAgent == nil {
-		event.UserAgent = asymptoteobserve.OrcaUserAgent(os.Getenv)
+		event.UserAgent = launch.UserAgent
 	}
 	return event
+}
+
+// AgentExecutable is the path of the agent's program for the runtimes whose install path events
+// carry. A variable because a test suite run by one of them has it as an ancestor.
+var AgentExecutable = func(harness string) string {
+	switch harness {
+	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCodexCLI:
+		return agentproc.Executable(harness)
+	}
+	return ""
 }
 
 // endpointUser is the account the hook runs as: a cloud run's hashed user id where one is
