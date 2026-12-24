@@ -269,11 +269,9 @@ func codexPatch(harness, name string, input map[string]interface{}, cwd string) 
 	}
 	// A patch names its files relative to the session's working directory; the other file
 	// tools send absolute paths, so a rule on a path's start reads both alike.
-	path := sections[0].Path
-	if cwd != "" && !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
-	}
-	return kind, path, true
+	// WorkspacePath joins by the path's own convention, not this machine's, so a Windows
+	// device and the edge read one path.
+	return kind, obs.WorkspacePath(sections[0].Path, cwd), true
 }
 
 func isCodex(harness string) bool {

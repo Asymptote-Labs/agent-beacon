@@ -257,3 +257,17 @@ func TestLiveVisible(t *testing.T) {
 		}
 	}
 }
+
+func TestACodexPatchPathIsJoinedByItsOwnConvention(t *testing.T) {
+	// The same request reads alike on a Windows device and a Linux edge.
+	e, err := FromEnforceRequest(EnforceRequest{
+		Phase: PhaseTool, SessionID: "s", Harness: "codex", Cwd: `C:\work\repo`, ToolName: "apply_patch",
+		ToolInput: map[string]interface{}{"command": "*** Begin Patch\n*** Update File: src\\main.rs\n@@\n-a\n+b\n*** End Patch"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.File == nil || e.File.Path != `C:\work\repo\src\main.rs` {
+		t.Fatalf("file = %+v", e.File)
+	}
+}
