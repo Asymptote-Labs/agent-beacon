@@ -74,6 +74,9 @@ type ConfigureOptions struct {
 	// MetricsTemporality replaces the delta temporality Claude Code is asked for ("cumulative");
 	// empty keeps delta.
 	MetricsTemporality string
+	// CodexGRPC has ConfigureCodex write otlp-grpc exporters, Endpoint then being the collector's
+	// gRPC address, instead of otlp-http to its HTTP one (endpointconfig.CodexOTLPGRPC).
+	CodexGRPC bool
 }
 
 type ValidationResult struct {
@@ -547,7 +550,7 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, !opts.OmitContent)
+	updated := mergeCodexOTELBlock(existing, codexOTELBlock(opts.Endpoint, !opts.OmitContent, opts.CodexGRPC))
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
@@ -812,26 +815,39 @@ func ValidateConfigured(endpoint string) []ValidationResult {
 }
 
 func mergeCodexOTEL(existing, endpoint string) string {
-	return mergeCodexOTELWithPrompt(existing, endpoint, true)
+	return mergeCodexOTELBlock(existing, codexOTELBlock(endpoint, true, false))
 }
 
-// mergeCodexOTELWithPrompt replaces every [otel] and [otel.*] table with Beacon's, appended at
-// the end of the document.
-func mergeCodexOTELWithPrompt(existing, endpoint string, logUserPrompt bool) string {
+// mergeCodexOTELBlock replaces every [otel] and [otel.*] table with block's lines, appended at the
+// end of the document.
+func mergeCodexOTELBlock(existing string, block []string) string {
 	eol := tomledit.LineEnding(existing, "\n")
 	stripped, _ := tomledit.RemoveTable(existing, "otel")
-	block := strings.Join(codexOTELBlock(endpoint, logUserPrompt), eol) + eol
-	return tomledit.Append(stripped, block, eol)
+	return tomledit.Append(stripped, strings.Join(block, eol)+eol, eol)
 }
 
-// codexOTELBlock is Beacon's [otel] table for a person's config.toml, sending to the collector's
-// OTLP/HTTP receiver at endpoint (scheme, host and port). It is OTLP/HTTP rather than gRPC because
-// Codex deep-merges `-c` overrides into config.toml table by table: over an `otlp-grpc` table, a
+// codexOTELBlock is Beacon's [otel] table for a person's config.toml, sending to the collector at
+// endpoint (scheme, host and port). By default it is OTLP/HTTP, to the HTTP receiver, because Codex
+// deep-merges `-c` overrides into config.toml table by table: over an `otlp-grpc` table, a
 // wrapper's `-c otel.exporter.otlp-http...` leaves both exporter kinds and Codex refuses the
-// config, while over `otlp-http` the same override replaces Beacon's values. Codex does not derive
-// a trace URL from a /v1/logs one, so each exporter names its own path.
-func codexOTELBlock(endpoint string, logUserPrompt bool) []string {
+// config, while over `otlp-http` the same override replaces Beacon's values. grpc writes otlp-grpc
+// to the gRPC receiver instead, for wrappers that override that kind. Codex does not derive a
+// trace URL from a /v1/logs one, so each HTTP exporter names its own path.
+func codexOTELBlock(endpoint string, logUserPrompt, grpc bool) []string {
 	base := strings.TrimRight(endpoint, "/")
+	if grpc {
+		return []string{
+			"[otel]",
+			"environment = \"dev\"",
+			fmt.Sprintf("log_user_prompt = %t", logUserPrompt),
+			"",
+			"[otel.exporter.\"otlp-grpc\"]",
+			fmt.Sprintf("endpoint = %q", base),
+			"",
+			"[otel.trace_exporter.\"otlp-grpc\"]",
+			fmt.Sprintf("endpoint = %q", base),
+		}
+	}
 	return []string{
 		"[otel]",
 		"environment = \"dev\"",

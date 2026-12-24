@@ -165,6 +165,9 @@ has_flag --codex-hooks || fail "BEACON_CODEX_HOOKS=user did not pass --codex-hoo
 run_install
 ! has_flag --codex-hooks || fail "an unset BEACON_CODEX_HOOKS passed --codex-hooks"
 ! has_flag --runtime-telemetry-content || fail "an unset BEACON_RUNTIME_TELEMETRY_CONTENT passed --runtime-telemetry-content"
+! has_flag --codex-otlp-protocol || fail "an unset BEACON_CODEX_OTLP_PROTOCOL passed --codex-otlp-protocol"
+run_install BEACON_CODEX_OTLP_PROTOCOL=grpc
+has_flag --codex-otlp-protocol || fail "BEACON_CODEX_OTLP_PROTOCOL=grpc did not pass --codex-otlp-protocol"
 run_install BEACON_RUNTIME_TELEMETRY_CONTENT=metadata
 has_flag --runtime-telemetry-content || fail "BEACON_RUNTIME_TELEMETRY_CONTENT=metadata did not pass --runtime-telemetry-content"
 run_install BEACON_CLAUDE_METRICS_TEMPORALITY=cumulative

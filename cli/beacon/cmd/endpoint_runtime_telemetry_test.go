@@ -150,3 +150,21 @@ func TestManagedTelemetryCheck(t *testing.T) {
 		}
 	}
 }
+
+// codex_otlp_protocol grpc reaches the per-person child as a flag, and the child writes Codex's
+// gRPC exporters to the gRPC port; the default passes nothing and writes OTLP/HTTP.
+func TestNativeConfigChildArgsCarryTheCodexOTLPProtocol(t *testing.T) {
+	grpc := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318, CodexOTLPProtocol: "grpc"}
+	if got := strings.Join(grpc.childArgs(), " "); got != "--codex-otlp-protocol grpc" {
+		t.Fatalf("childArgs = %q", got)
+	}
+	if got := strings.Join((nativeConfigOptions{CodexOTLPProtocol: "http"}).childArgs(), " "); got != "" {
+		t.Fatalf("childArgs = %q, want none for http", got)
+	}
+	if got := grpc.endpointFor("codex"); got != "http://127.0.0.1:4317" {
+		t.Fatalf("endpointFor(codex) = %q, want the gRPC port", got)
+	}
+	if got := (nativeConfigOptions{GRPCPort: 4317, HTTPPort: 4318}).endpointFor("codex"); got != "http://127.0.0.1:4318" {
+		t.Fatalf("endpointFor(codex) = %q, want the HTTP port by default", got)
+	}
+}

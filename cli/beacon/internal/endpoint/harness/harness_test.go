@@ -1506,3 +1506,34 @@ func TestCodexExporterEndpointReadsBothShapes(t *testing.T) {
 		})
 	}
 }
+
+// CodexGRPC writes both exporters as otlp-grpc to the gRPC address, for wrappers that override
+// that kind, and nothing of the OTLP/HTTP block.
+func TestConfigureCodexWritesGRPCWhenAsked(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CODEX_HOME", "")
+	path, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true, CodexGRPC: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("config.toml does not parse: %v\n%s", err, data)
+	}
+	otel, _ := doc["otel"].(map[string]any)
+	for _, key := range []string{"exporter", "trace_exporter"} {
+		exporter, _ := otel[key].(map[string]any)
+		grpc, _ := exporter["otlp-grpc"].(map[string]any)
+		if len(exporter) != 1 || grpc["endpoint"] != "http://127.0.0.1:4317" {
+			t.Fatalf("%s = %v, want only otlp-grpc to the gRPC address", key, exporter)
+		}
+	}
+	if got := codexExporterEndpoint(otel); got != "http://127.0.0.1:4317" {
+		t.Fatalf("codexExporterEndpoint = %q", got)
+	}
+}

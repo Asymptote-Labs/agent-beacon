@@ -56,7 +56,7 @@ func TestRepairNativeRuntimeConfigRunsAsConsoleUserWhenRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repairNativeRuntimeConfigForUser: %v", err)
 	}
-	if gotInfo != info || strings.Join(gotTargets, ",") != "claude,codex" || gotOpts != (nativeConfigOptions{GRPCPort: 4999, HTTPPort: 54318, CaptureModelContext: true, MetricsTemporality: "delta"}) {
+	if gotInfo != info || strings.Join(gotTargets, ",") != "claude,codex" || gotOpts != (nativeConfigOptions{GRPCPort: 4999, HTTPPort: 54318, CaptureModelContext: true, MetricsTemporality: "delta", CodexOTLPProtocol: "http"}) {
 		t.Fatalf("console-user run = %#v %v %#v, want alice's home, both targets and the config's ports and capture setting", gotInfo, gotTargets, gotOpts)
 	}
 	if strings.Join(configured, ",") != "claude" || len(paths) != 1 {

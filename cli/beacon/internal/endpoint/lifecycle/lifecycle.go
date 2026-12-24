@@ -447,6 +447,9 @@ type InstallOptions struct {
 	// CodexHooks is where a system install writes Beacon's Codex hooks, "managed" or "user"; empty
 	// keeps the recorded setting.
 	CodexHooks string
+	// CodexOTLPProtocol is the exporter kind Beacon writes into each person's Codex config.toml,
+	// "http" or "grpc"; empty keeps the recorded setting.
+	CodexOTLPProtocol string
 	// RuntimeTelemetry is where a system install points Claude Code's and Codex's telemetry, "user"
 	// or "managed" (see endpointconfig.Config.RuntimeTelemetry); empty keeps the recorded setting.
 	// The command applies it once the install succeeded (ReconcileManagedTelemetry).
@@ -1752,6 +1755,11 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		if mode, err := endpointconfig.ParseCodexHooksMode(existing.CodexHooks); err == nil {
 			cfg.CodexHooks = mode
 		}
+		// And which exporter kind Codex is given: fleets whose wrappers override otlp-grpc chose
+		// it, and an upgrade that switched back to otlp-http would stop Codex starting for them.
+		if mode, err := endpointconfig.ParseCodexOTLPProtocol(existing.CodexOTLPProtocol); err == nil {
+			cfg.CodexOTLPProtocol = mode
+		}
 		// And whether each runtime's telemetry is pinned in its administrator settings: an upgrade
 		// must not pin what an administrator chose to leave to each person.
 		if mode, err := endpointconfig.ParseRuntimeTelemetryMode(existing.RuntimeTelemetry); err == nil {
@@ -1815,6 +1823,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 	}
 	if opts.CodexHooks != "" {
 		cfg.CodexHooks = opts.CodexHooks
+	}
+	if opts.CodexOTLPProtocol != "" {
+		cfg.CodexOTLPProtocol = opts.CodexOTLPProtocol
 	}
 	if opts.RuntimeTelemetry != "" {
 		cfg.RuntimeTelemetry = opts.RuntimeTelemetry
@@ -2094,7 +2105,12 @@ func configureHarnesses(cfg endpointconfig.Config, tx *installRollback) ([]strin
 			}
 			paths = append(paths, path)
 		case "codex", "codex_cli":
-			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: cfg.UserMode, OmitContent: cfg.RuntimeTelemetryOmitsContent()})
+			codexGRPC := cfg.CodexOTLPProtocolMode() == endpointconfig.CodexOTLPGRPC
+			codexEndpoint := httpEndpoint
+			if codexGRPC {
+				codexEndpoint = grpcEndpoint
+			}
+			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: codexEndpoint, UserMode: cfg.UserMode, OmitContent: cfg.RuntimeTelemetryOmitsContent(), CodexGRPC: codexGRPC})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}

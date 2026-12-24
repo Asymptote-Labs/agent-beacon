@@ -484,3 +484,22 @@ func TestNativeConfigCurrentLeavesCodexOverGRPC(t *testing.T) {
 		t.Fatalf("the OTLP/HTTP config Beacon just wrote is not current:\n%s", data)
 	}
 }
+
+// Under codex_otlp_protocol grpc, the gRPC config Beacon writes is current, and an OTLP/HTTP one
+// aimed at this endpoint's collector is left to install and repair as well, so the refresh never
+// rewrites a file for its transport alone in either direction.
+func TestNativeConfigCurrentUnderCodexGRPC(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CODEX_HOME", "")
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318, CodexOTLPProtocol: "grpc"}
+	for _, protocol := range []nativeConfigOptions{opts, {GRPCPort: 4317, HTTPPort: 54318}} {
+		if _, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: protocol.endpointFor("codex"), UserMode: true, CodexGRPC: protocol.codexGRPC()}); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent("codex", opts) {
+			data, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+			t.Fatalf("config is not current under codex_otlp_protocol grpc:\n%s", data)
+		}
+	}
+}

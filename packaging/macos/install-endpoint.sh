@@ -113,6 +113,8 @@ BEACON_RUNTIME_TELEMETRY="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY" | tr -d '[:s
 # Codex ask them to export prompt text and tool details. Empty keeps what the endpoint already has.
 BEACON_RUNTIME_TELEMETRY_CONTENT="${BEACON_RUNTIME_TELEMETRY_CONTENT:-}"
 BEACON_RUNTIME_TELEMETRY_CONTENT="$(printf '%s' "$BEACON_RUNTIME_TELEMETRY_CONTENT" | tr -d '[:space:]')"
+BEACON_CODEX_OTLP_PROTOCOL="${BEACON_CODEX_OTLP_PROTOCOL:-}"
+BEACON_CODEX_OTLP_PROTOCOL="$(printf '%s' "$BEACON_CODEX_OTLP_PROTOCOL" | tr -d '[:space:]')"
 # delta (the default) or cumulative: the metrics temporality Beacon asks Claude Code for, cumulative
 # for a backend such as Prometheus or VictoriaMetrics. Empty keeps what the endpoint already has.
 BEACON_CLAUDE_METRICS_TEMPORALITY="${BEACON_CLAUDE_METRICS_TEMPORALITY:-}"
@@ -179,6 +181,9 @@ if [ -n "$BEACON_CODEX_HOOKS" ]; then
 fi
 if [ -n "$BEACON_RUNTIME_TELEMETRY" ]; then
   set -- "$@" --runtime-telemetry "$BEACON_RUNTIME_TELEMETRY"
+fi
+if [ -n "$BEACON_CODEX_OTLP_PROTOCOL" ]; then
+  set -- "$@" --codex-otlp-protocol "$BEACON_CODEX_OTLP_PROTOCOL"
 fi
 if [ -n "$BEACON_RUNTIME_TELEMETRY_CONTENT" ]; then
   set -- "$@" --runtime-telemetry-content "$BEACON_RUNTIME_TELEMETRY_CONTENT"

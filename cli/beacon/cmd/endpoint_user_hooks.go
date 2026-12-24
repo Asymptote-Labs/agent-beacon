@@ -124,6 +124,7 @@ var applyAutoOpts struct {
 	captureModelContext bool
 	content             string
 	metricsTemporality  string
+	codexOTLPProtocol   string
 	selection           string
 	onlyMissing         bool
 }
@@ -158,12 +159,17 @@ func runEndpointUserConfigApplyAuto(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	codexProtocol, err := endpointconfig.ParseCodexOTLPProtocol(applyAutoOpts.codexOTLPProtocol)
+	if err != nil {
+		return err
+	}
 	result := applyAutoUserConfig(cmd.ErrOrStderr(), applyAutoOpts.logPath, nativeConfigOptions{
 		GRPCPort:            applyAutoOpts.grpcPort,
 		HTTPPort:            applyAutoOpts.httpPort,
 		CaptureModelContext: applyAutoOpts.captureModelContext,
 		OmitContent:         omitContent,
 		MetricsTemporality:  metricsTemporality,
+		CodexOTLPProtocol:   codexProtocol,
 	}, userConfigRun{Selection: applyAutoOpts.selection, OnlyMissing: applyAutoOpts.onlyMissing})
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
 		return err
@@ -328,17 +334,19 @@ func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 // nativeConfigWanted's values do, so a user-mode endpoint beside a system one never takes turns
 // rewriting it. A target with no such values always has them.
 func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
-	// A Codex config Beacon wrote before it switched to OTLP/HTTP sends over gRPC to this
-	// endpoint's collector. It is still this endpoint's file, so its content setting is judged,
-	// under the endpoint it was recorded for, but it is not rewritten for the transport alone:
-	// an administrator's own block (the MDM guides once gave exactly this one) would otherwise
-	// be rewritten on every refresh. Install, repair and upgrades move it to OTLP/HTTP.
+	// A Codex config of the other exporter kind than codex_otlp_protocol names, sent to this
+	// endpoint's collector, is still this endpoint's file (an earlier Beacon wrote gRPC, and an
+	// administrator may have switched the setting since), so its content setting is judged, under
+	// the endpoint it was recorded for. It is not rewritten for the transport alone: an
+	// administrator's own block (the MDM guides once gave the gRPC one) would otherwise be
+	// rewritten on every refresh. Install and repair, which apply the setting, and upgrades
+	// rewrite it.
 	written := harness.WrittenEndpoint(target)
 	contentKey := opts.endpointFor(target)
 	switch {
 	case harness.SameEndpoint(written, contentKey):
-	case target == "codex" && harness.SameEndpoint(written, opts.grpcEndpoint()):
-		contentKey = opts.grpcEndpoint()
+	case target == "codex" && (harness.SameEndpoint(written, opts.grpcEndpoint()) || harness.SameEndpoint(written, opts.httpEndpoint())):
+		contentKey = written
 	case target == "claude" || target == "codex":
 		return true
 	}
