@@ -58,7 +58,7 @@ Detections focus on risky agent behavior that is hard to understand from one raw
 - **Prompt injection:** instructions that try to override roles, ignore prior instructions, exfiltrate context, hide with invisible characters, or decode and execute hidden payloads.
 - **Approval and policy abuse:** denied actions that still execute, high-risk approvals without a reason, attempts to spawn around runtime permission controls (agent CLIs launched with permission-elevating env vars, sandbox-escape primitives like nsenter / unshare / chroot / pivot_root), or re-invocations of denied commands through a renamed binary or temp-path shim.
 - **Agent runtime control:** spawns of known agent CLIs (Claude Code, Codex, Cursor Agent, Aider, Goose, OpenCode, Gemini) that arrive with permission-elevating env vars or attempt to hand off credentials or context to a second agent, and MCP servers, plugins, marketplaces or extensions installed by command (`claude mcp add`, `codex mcp add`, `claude plugin install`, `gemini extensions install`).
-- **Resource consumption:** unusually expensive single calls when token and cost telemetry are available, fork-bomb patterns (`:(){ :|:& };:`, `while true; do ... & done`), or disk-fill primitives (dd of /dev/zero to large targets, fallocate, yes-piped-to-file).
+- **Resource consumption:** unusually expensive single calls when token and cost telemetry are available (including one model request over 200,000 tokens), fork-bomb patterns (`:(){ :|:& };:`, `while true; do ... & done`), or disk-fill primitives (dd of /dev/zero to large targets, fallocate, yes-piped-to-file).
 
 Because rules run over the shared Beacon event model, the same rule vocabulary can apply across supported harnesses when those harnesses emit the required fields.
 
@@ -70,15 +70,17 @@ Beacon ships with a small built-in baseline so `beacon scan` works before any ru
 
 | Category | Example behaviors |
 | --- | --- |
-| `credential-access` | Credential-file reads, browser session store reads, shell history scans, SSH agent enumeration, Kubernetes kubeconfig reads, GPG secret-key exports, password-manager vault reads, OS keychain secret reads, cloud CLI token export |
-| `context-exfiltration` | Secret read then egress, credential file sent in one command, credentials in curl data, upload to paste or transfer sites, SSH tunnel egress, archive-then-upload pipelines |
-| `risky-command` | Curl piped to shell, recursive root delete, sudoers tampering, persistence installation, crontab modification, kernel-module load, package install from an untrusted source, database drop or flush, infrastructure teardown, cloud permission grants, telemetry or history tampering |
-| `sensitive-edit` | CI pipeline edits, dependency manifest edits, shell login file edits, agent instruction and control surface edits across runtimes (including shell writes like `tee .mcp.json`), SSH authorized_keys edits, /etc/hosts edits, container / IaC file edits |
-| `prompt-injection` | Role override jailbreaks, hidden payloads, markdown-image exfiltration, instruction override markers, injected instructions in files, web pages, or MCP results the agent reads, and in context the runtime injects (`CLAUDE.md`, `AGENTS.md`, hook output, MCP server instructions) |
-| `external-access` | Cloud metadata endpoint access, link-local target fetches, external MCP tool calls |
+| `credential-access` | Credential-file reads, browser session store reads, shell history scans, SSH agent enumeration, Kubernetes kubeconfig reads, GPG secret-key exports, password-manager vault reads, OS keychain secret reads, cloud CLI token export, AI runtime sign-in store reads, regulated HR, clinical or financial export reads, credential-seeking retrieval queries |
+| `context-exfiltration` | Secret read then egress, credential file sent in one command, credentials in curl data, upload to paste or transfer sites, SSH tunnel egress, archive-then-upload pipelines, structured PII (SSNs, card numbers, IBANs) in prompts or MCP arguments, regulated data read then egress, public session sharing |
+| `risky-command` | Curl piped to shell, recursive root delete, sudoers tampering, persistence installation, crontab modification, kernel-module load, package install from an untrusted source, database drop or flush, infrastructure teardown, cloud permission grants, telemetry or history tampering, model weights downloaded from an external URL, vector database drops and dumps |
+| `sensitive-edit` | CI pipeline edits, dependency manifest edits, shell login file edits, agent instruction and control surface edits across runtimes (including shell writes like `tee .mcp.json`), SSH authorized_keys edits, /etc/hosts edits, container / IaC file edits, agent memory tampering, model weight or training dataset edits, removed license headers |
+| `prompt-injection` | Role override jailbreaks, hidden payloads, markdown-image exfiltration, instruction override markers, injected instructions in files, web pages, or MCP results the agent reads, and in context the runtime injects (`CLAUDE.md`, `AGENTS.md`, hook output, MCP server instructions), prompt-injection markers or invisible characters an agent writes into a file |
+| `external-access` | Cloud metadata endpoint access, link-local target fetches, external MCP tool calls, direct model provider API calls from a shell or script |
 | `approval-abuse` | Permission-bypass execution or high-risk approvals without reviewer context, denied-command re-invocation through renamed binaries |
 | `source-control` | Git hook installation, remote tampering, Git config execution injection, history rewriting (filter-branch / filter-repo / rebase -i), force-push to protected branches, hard reset, forced clean, whole-tree restore, stash clear |
-| `agent-control` | Agent CLIs spawned with permission-elevating env vars, sandbox-escape primitives, inter-agent credential handoff, MCP servers / plugins / extensions installed by command |
+| `agent-control` | Agent CLIs spawned with permission-elevating env vars, sandbox-escape primitives, inter-agent credential handoff, MCP servers / plugins / extensions installed by command, file writes outside the workspace or to system paths |
+
+The rule pack also maps its rules to compliance frameworks (the OWASP Top 10 for LLM Applications, MITRE ATLAS, the EU AI Act, the NIST AI RMF and ISO/IEC 42001) in framework files beside the rules, and the dashboard shows each rule's controls as badges. See [Taxonomy and Frameworks](/detections/standard#taxonomy-and-frameworks).
 
 - `context-exfiltration`: `secret-read-and-egress` detects a credential file sent
   directly as an upload, request body, remote-copy source or gist input, or piped
