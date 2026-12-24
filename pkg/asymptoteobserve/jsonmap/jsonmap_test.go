@@ -86,3 +86,30 @@ func TestInt64KeepsOnlyAWholeNumberThatFits(t *testing.T) {
 		t.Fatalf("Count(10.5) = %d, true; want absent", got)
 	}
 }
+
+// A duration can be a fraction. DurationMS floors a finite in-range value; Int64 still refuses it.
+func TestDurationMSFloorsAFiniteFraction(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  int64
+		ok    bool
+	}{
+		{float64(812.4), 812, true},
+		{float64(812), 812, true},
+		{json.Number("812.4"), 812, true},
+		{"812.4", 812, true},
+		{"812", 812, true},
+		{int64(812), 812, true},
+		{math.NaN(), 0, false},
+		{math.Inf(1), 0, false},
+		{1e19, 0, false},
+		{nil, 0, false},
+	} {
+		if got, ok := DurationMS(tc.value); got != tc.want || ok != tc.ok {
+			t.Errorf("DurationMS(%#v) = %d, %t; want %d, %t", tc.value, got, ok, tc.want, tc.ok)
+		}
+	}
+	if _, ok := Int64(float64(812.4)); ok {
+		t.Fatal("Int64 accepted a fractional duration")
+	}
+}

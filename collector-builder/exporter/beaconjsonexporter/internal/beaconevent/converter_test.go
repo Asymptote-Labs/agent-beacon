@@ -1969,6 +1969,21 @@ func TestClaudeShellToolsPopulateTheCommandDetectionSurface(t *testing.T) {
 	}
 }
 
+// A producer that timed with a fractional clock can send duration_ms as 812.4. That is a
+// measurement, not a count, so the command keeps the whole milliseconds rather than dropping
+// the duration.
+func TestFractionalDurationMSIsRecordedAsWholeMilliseconds(t *testing.T) {
+	event := &Event{}
+	NormalizeClaudeToolResult(event, map[string]interface{}{
+		"tool_name":   "Bash",
+		"tool_input":  `{"command":"go test ./..."}`,
+		"duration_ms": 812.4,
+	})
+	if event.Command == nil || event.Command.DurationMS != 812 {
+		t.Fatalf("duration_ms = %#v, want 812", event.Command)
+	}
+}
+
 // --- provenance: harness.collection_method and event.fidelity ---
 
 // Everything this exporter emits arrived as OpenTelemetry, so the method is the same on all three

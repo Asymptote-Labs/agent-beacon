@@ -668,7 +668,7 @@ func NormalizeCodexToolResult(event *Event, attrs map[string]interface{}) {
 	output, _ := attrs["output"].(string)
 	truncated, _ := BoolAttr(attrs, "output_truncated")
 	success, reported := BoolAttr(attrs, "success")
-	duration, durationReported := Int64Attr(attrs, "duration_ms")
+	duration, durationReported := DurationMSAttr(attrs, "duration_ms")
 	var args interface{}
 	if text := FirstString(attrs, "arguments", "function_args"); text != "" {
 		args = text
@@ -870,7 +870,7 @@ func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
 	switch {
 	case class.Kind == toolclass.Command:
 		event.Command = &CommandInfo{Command: command}
-		if duration, ok := Int64Attr(attrs, "duration_ms"); ok {
+		if duration, ok := DurationMSAttr(attrs, "duration_ms"); ok {
 			event.Command.DurationMS = duration
 		}
 		event.Tool.Command = command
@@ -1330,7 +1330,7 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 		if exitCode, ok := IntAttr(attrs, "exit_code", "process.exit_code", "command.exit_code"); ok {
 			event.Command.ExitCode = &exitCode
 		}
-		if duration, ok := Int64Attr(attrs, "duration_ms", "command.duration_ms"); ok {
+		if duration, ok := DurationMSAttr(attrs, "duration_ms", "command.duration_ms"); ok {
 			event.Command.DurationMS = duration
 		}
 	}
@@ -1695,7 +1695,7 @@ func mcpOutcomeFromAttrs(mcp *MCPInfo, attrs map[string]interface{}) {
 	if success, ok := BoolAttr(attrs, "success"); ok && mcp.Success == nil {
 		mcp.Success = &success
 	}
-	if duration, ok := Int64Attr(attrs, "duration_ms"); ok && duration >= 0 && mcp.DurationMS == nil {
+	if duration, ok := DurationMSAttr(attrs, "duration_ms"); ok && duration >= 0 && mcp.DurationMS == nil {
 		mcp.DurationMS = &duration
 	}
 }
@@ -1927,6 +1927,17 @@ func FitsInInt(value int64) bool {
 func Int64Attr(attrs map[string]interface{}, keys ...string) (int64, bool) {
 	for _, key := range keys {
 		if value, ok := jsonmap.Int64(attrs[key]); ok {
+			return value, true
+		}
+	}
+	return 0, false
+}
+
+// DurationMSAttr is the first of keys whose value reads as a duration in milliseconds.
+// A fractional duration is floored; a count still goes through Int64Attr.
+func DurationMSAttr(attrs map[string]interface{}, keys ...string) (int64, bool) {
+	for _, key := range keys {
+		if value, ok := jsonmap.DurationMS(attrs[key]); ok {
 			return value, true
 		}
 	}
