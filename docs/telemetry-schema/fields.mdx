@@ -13,7 +13,7 @@ Beacon models each event as an action plus a set of typed entities. The [`event`
 |--------|---------|---------------|
 | `endpoint` | Device and agent context for the machine where telemetry was collected | `hostname`, `os`, `agent_version` |
 | `user` | Local operating system user context | `name`, `uid` |
-| `harness` | Agent harness that produced the signal | `name`, `version`, `executable_path`, `config_path`, `profile` |
+| `harness` | Agent harness that produced the signal | `name`, `version`, `executable_path`, `launch_surface` ([launch surface and install path](#launch-surface-and-install-path)), `config_path`, `profile` |
 | `origin` | Event origin for local endpoint, cloud, or CI telemetry | `local`, `cloud`, `ci` |
 | `run` | CI or ephemeral run context | `provider`, `run_id`, `run_attempt`, `workflow`, `job`, `event_name`, `commit`, `repository`, `branch`, `pr`, `pr_number`, `actor`, `ephemeral` |
 | `session` | Conversation or runtime session context | `id`, `working_directory` |
@@ -39,7 +39,7 @@ Beacon models each event as an action plus a set of typed entities. The [`event`
 | `gen_ai` | OpenTelemetry GenAI semantic convention context | `agent`, `conversation`, `input`, `output`, `provider`, `request`, `response`, `retrieval`, `system_instructions`, `tool`, `usage`, `workflow` |
 | `destination` | Output or validation destination state | `type`, `mode`, `status` |
 | `health` | Endpoint or component health state | `component`, `status`, `reason` |
-| `user_agent` | The application that ran the agent: the browser of a browser chat event, as the browser names itself, or `Orca` for an agent session [Orca](/runtimes/orca) launched | `name`, `version` |
+| `user_agent` | The application that ran the agent: the browser of a browser chat event, as the browser names itself, or the IDE that ran an agent, such as `VS Code`, `Cursor` or [`Orca`](/runtimes/orca) | `name`, `version` |
 | `vcs` | On a `session.commit_linked` event, the commit a session was [linked to](/cli/git), in the OpenTelemetry VCS shape. On a `git.hook_budget_exceeded` event, the [git hook run that ran out of time](/cli/git#hook-runs-that-run-out-of-time) | `ref.head.revision`, `ref.head.name`, `ref.head.type`, `repository.url.full`, `attribution.method`, `attribution.changed_files`, `attribution.matched_files`, `hook.name`, `hook.phase`, `hook.budget_ms`, `hook.elapsed_ms`, `hook.phase_elapsed_ms`, `hook.git_spawns`, `hook.cut_short` |
 
 Top-level `sequence`, `model`, `repository`, `branch`, `message`, `raw`, and `field_truncated` fields add shared context that can apply across multiple entities. For example, a command event can include both `tool` and `command`; a file edit can include `file`, `session`, `repository`, and `branch`; a CI event can include `origin` and `run`; and a GenAI tool call can include both `tool` and nested `gen_ai.tool` metadata.
@@ -88,9 +88,57 @@ Optional context fields add detail when available:
 | `gen_ai` | OpenTelemetry GenAI request, response, usage, message, tool, retrieval, evaluation, provider, and workflow metadata |
 | `destination` | Output destination state, such as Wazuh localfile validation |
 | `health` | Component health status |
-| `user_agent` | Browser name and major version for browser extension events, such as `Microsoft Edge` or `Brave`, or `Orca` and Orca's version, when known, for an agent the Orca IDE launched. See [Chromium browsers](/runtimes/browser-extension-chromium#which-browser-an-event-came-from) and [Orca](/runtimes/orca#how-orca-sessions-are-marked) |
+| `user_agent` | Browser name and major version for browser extension events, such as `Microsoft Edge` or `Brave`, or `Orca` and Orca's version, when known, for an agent the Orca IDE launched, or the IDE that ran Claude Code or Codex. See [Launch surface and install path](#launch-surface-and-install-path), [Chromium browsers](/runtimes/browser-extension-chromium#which-browser-an-event-came-from) and [Orca](/runtimes/orca#how-orca-sessions-are-marked) |
 | `vcs` | Commit id, branch, and remote URL (credentials removed) of a commit linked to the session, with how many of its files the session wrote. See [`beacon git`](/cli/git#runtime-log-events) |
 | `model`, `repository`, `branch`, `message`, `raw`, `field_truncated` | Additional runtime context and truncation metadata |
+
+## Launch surface and install path
+
+Claude Code and Codex run in a terminal and in an editor under one `harness.name` (`claude_code`, `codex_cli`). Three fields say where a session was started and which copy of the tool ran:
+
+| Field | Detail |
+|-------|--------|
+| `harness.launch_surface` | `ide_extension` (the editor's Claude Code or Codex panel), `ide_terminal` (the CLI in an editor's own terminal) or `terminal` (the CLI in any other terminal, tmux and SSH included) |
+| `user_agent.name`, `user_agent.version` | The IDE: `VS Code`, `VS Code Insiders`, `VSCodium`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains` or `Orca`. The version is known only in an IDE's terminal |
+| `harness.executable_path` | The agent's own program, with symbolic links resolved |
+
+`harness.executable_path` shows how the tool was installed:
+
+| Path contains | Installed by |
+|---------------|--------------|
+| `/node_modules/@openai/codex`, `/node_modules/@anthropic-ai/claude-code` | npm. The directory before `node_modules` says which Node.js, one inside a conda or Micromamba environment included |
+| `/envs/<name>/bin/` | A conda, Mamba or Micromamba environment |
+| `/.vscode/extensions/`, `/.cursor/extensions/` | The editor's extension, which carries its own copy |
+| `/claude/versions/` | Claude Code's native installer |
+| `/Caskroom/` | Homebrew |
+
+Which events carry them depends on what the source says:
+
+| Collection path | `launch_surface` | IDE | `executable_path` |
+|-----------------|------------------|-----|-------------------|
+| Claude Code and Codex hooks | Yes | Yes | Yes |
+| Claude Code session sync | `ide_extension` only (transcript `entrypoint` `claude-vscode`) | Orca only | No |
+| Codex OTLP and session sync | `ide_extension` only (originator `codex_vscode`) | Orca only | No |
+| Claude Code OTLP | No | No | No |
+
+Events without a field carry the same `session.id` as the session's hook events, so join on it. This lists each install and surface in the runtime log (`/var/log/beacon-agent/runtime.jsonl` on a system install):
+
+```bash title="Launch surfaces and installs in use"
+jq -r 'select(.harness.executable_path or .harness.launch_surface)
+  | [.endpoint.hostname, .harness.name, .harness.launch_surface // "-", .user_agent.name // "-", .harness.executable_path // "-"] | @tsv' \
+  ~/.beacon/endpoint/logs/runtime.jsonl | sort | uniq -c
+```
+
+A [threat rule](/detections/yaml-schema) reads them as `e.harness.launch_surface`, `e.user_agent.name` and `e.harness.executable_path`.
+
+A field is left out when nothing says, never guessed:
+
+- Every editor built on VS Code sets `TERM_PROGRAM=vscode`, so that alone gives `ide_terminal` with no `user_agent`. The IDE is named from the path the editor's git extension puts in its terminals (`VSCODE_GIT_ASKPASS_NODE`, `VSCODE_GIT_ASKPASS_MAIN`), Cursor's `CURSOR_TRACE_ID`, or the macOS bundle identifier.
+- An extension's editor is named from the directory it is installed in, so a portable editor's may be missing.
+- A session with no terminal, such as a cron job or a program on the Claude Agent SDK, and one a desktop app runs, has no `launch_surface`.
+- A release that runs on a separate Node.js interpreter (older npm releases of Claude Code) has no `executable_path`, because its program is `node`.
+
+These are observations from the agent's environment and process, not a verified identity: any process can set `TERM_PROGRAM`. Beacon reads only the variables that identify a terminal or IDE. All of the fields are metadata, so [Metadata-only forwarding](/cli/endpoint-connect) keeps them, and `executable_path` can include the account's home directory.
 
 ## Related
 

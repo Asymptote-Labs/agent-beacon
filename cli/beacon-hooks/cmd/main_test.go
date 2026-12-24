@@ -42,8 +42,12 @@ func TestMain(m *testing.M) {
 	codexManagedHooksPath = func() string { return codexManagedPath }
 	// A suite run from inside a Claude Code session must not append to that session's env file.
 	os.Unsetenv("CLAUDE_ENV_FILE")
-	// A suite run inside Orca must not record Orca as every event's user agent.
-	for _, key := range []string{"TERM_PROGRAM", "TERM_PROGRAM_VERSION", "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_PANE", "ORCA_PANE_KEY", "ORCA_APP_VERSION", "CLAUDE_CODE_ENTRYPOINT"} {
+	// The terminal or IDE a suite runs in must not become every event's launch surface or user agent.
+	// Nor must the agent that runs it.
+	logging.AgentExecutable = func(string) string { return "" }
+	for _, key := range []string{"TERM_PROGRAM", "TERM_PROGRAM_VERSION", "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_PANE", "ORCA_PANE_KEY", "ORCA_APP_VERSION", "CLAUDE_CODE_ENTRYPOINT",
+		"VSCODE_GIT_ASKPASS_NODE", "VSCODE_GIT_ASKPASS_MAIN", "CURSOR_TRACE_ID", "__CFBundleIdentifier", "TERMINAL_EMULATOR",
+		"WT_SESSION", "VTE_VERSION", "KONSOLE_VERSION", "KITTY_WINDOW_ID", "ALACRITTY_WINDOW_ID", "SSH_TTY"} {
 		os.Unsetenv(key)
 	}
 	code := m.Run()

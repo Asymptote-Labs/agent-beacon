@@ -162,6 +162,23 @@ func TestMapCodexDesktopRolloutIsCodexDesktop(t *testing.T) {
 	}
 }
 
+// The editor extension's rollout has the originator "codex_vscode" in every VS Code based editor.
+func TestMapExtensionRolloutCarriesLaunchSurface(t *testing.T) {
+	ref := SessionRef{ID: "sess-x", Path: "/tmp/codex.jsonl", Workspace: "/tmp/repo"}
+	for originator, want := range map[string]string{"codex_vscode": "ide_extension", "codex-tui": ""} {
+		meta := strings.Replace(sessionMetaLine("sess-x", "/tmp/repo"), `"originator":"codex-tui"`, `"originator":"`+originator+`"`, 1)
+		mapped := MapSession(ref, decodeFixture(t, []string{meta, messageLine("user", "msg-user", "hi")}), MapOptions{})
+		if len(mapped) == 0 {
+			t.Fatal("nothing mapped")
+		}
+		for _, item := range mapped {
+			if got := item.Event.Harness; got.LaunchSurface != want || got.Name != "codex_cli" || item.Event.UserAgent != nil {
+				t.Errorf("%s %s: harness = %+v, user_agent = %#v, want codex_cli with launch surface %q", originator, item.Event.Event.Action, got, item.Event.UserAgent, want)
+			}
+		}
+	}
+}
+
 // Orca's native Codex chat names itself "orca_desktop" to codex app-server. It is not OpenAI's
 // desktop app: its events are codex_cli, with Orca as the user agent.
 func TestMapOrcaRolloutIsCodexCLIInOrca(t *testing.T) {

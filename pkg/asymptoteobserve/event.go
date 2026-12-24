@@ -107,7 +107,11 @@ type HarnessInfo struct {
 	Name           string `json:"name"`
 	Version        string `json:"version,omitempty"`
 	ExecutablePath string `json:"executable_path,omitempty"`
-	ConfigPath     string `json:"config_path,omitempty"`
+	// LaunchSurface is where the agent was started: a LaunchSurface* constant (launch.go). It is
+	// set for the runtimes that run both in a terminal and in an editor under one name, and only
+	// when the source says; user_agent names the IDE.
+	LaunchSurface string `json:"launch_surface,omitempty"`
+	ConfigPath    string `json:"config_path,omitempty"`
 	// Profile names the runtime profile the event came from, for runtimes that keep separate
 	// configuration and state per profile on one host.
 	Profile string `json:"profile,omitempty"`
@@ -839,7 +843,7 @@ type DestinationInfo struct {
 }
 
 // UserAgentInfo identifies the user agent (for browser-sourced events, the browser; for
-// an agent an IDE ran, the IDE, such as OrcaUserAgentName) that produced an event, in the
+// an agent an IDE ran, the IDE, such as "Cursor" or OrcaUserAgentName) that produced an event, in the
 // OpenTelemetry and ECS `user_agent.*` shape. Name is what the agent claims to be, e.g.
 // "Microsoft Edge", "Brave", or "Chromium", and Version is its version as reported (the
 // browser extension sends the major version).

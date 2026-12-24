@@ -157,6 +157,7 @@ On a system endpoint, an administrator can opt in with `--runtime-telemetry mana
 
 | Area | Support |
 |------|---------|
+| Launch surface and install path | Supported on hook events: extension, IDE terminal or terminal, the IDE, and the path of the `codex` program that ran. OTLP and session sync mark sessions of the extension. See [Launch surface and install path](/telemetry-schema/fields#launch-surface-and-install-path) |
 | Prompt telemetry | Supported when emitted through Codex semantic logs |
 | Agent responses | Supported live through the Stop hook (`last_assistant_message`, recorded as `agent.message`); Codex's OTLP export carries no response text. `beacon endpoint codex sync` also recovers every committed assistant message |
 | Turn identity | Supported. Codex's `turn_id` from hooks, `turn.id` from OTLP, and the turn bracket in `beacon endpoint codex sync` are promoted to `prompt.id` |

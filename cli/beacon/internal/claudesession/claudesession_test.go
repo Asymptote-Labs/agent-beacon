@@ -399,6 +399,24 @@ func TestMapOrcaTranscriptNamesOrcaAsUserAgent(t *testing.T) {
 	}
 }
 
+// The editor extension's transcript records entrypoint "claude-vscode" in every VS Code based
+// editor, so its events say the extension ran them and name no editor.
+func TestMapExtensionTranscriptCarriesLaunchSurface(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
+	for entrypoint, want := range map[string]string{"claude-vscode": "ide_extension", "cli": ""} {
+		line := strings.Replace(userLine("sess-1", "u1", "hi"), `{"parentUuid"`, `{"entrypoint":"`+entrypoint+`","parentUuid"`, 1)
+		mapped := MapSession(ref, decodeFixture(t, []string{line}), MapOptions{})
+		if len(mapped) == 0 {
+			t.Fatal("no events mapped")
+		}
+		for _, item := range mapped {
+			if got := item.Event.Harness.LaunchSurface; got != want || item.Event.UserAgent != nil {
+				t.Errorf("%s %s: launch surface = %q, user_agent = %#v, want %q and none", entrypoint, item.Event.Event.Action, got, item.Event.UserAgent, want)
+			}
+		}
+	}
+}
+
 // Orca sets CLAUDE_CONFIG_DIR in its panes to a profile it rebuilds from the user's own config
 // directory, so what Beacon's install writes goes to the user's, and the user's own
 // CLAUDE_CONFIG_DIR is never mistaken for Orca's.
