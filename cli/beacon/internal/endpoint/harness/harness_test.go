@@ -510,7 +510,7 @@ func TestConfigureCodexWritesTelemetryBlockAndBackup(t *testing.T) {
 		t.Fatalf("write existing codex config: %v", err)
 	}
 
-	written, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true})
+	written, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true})
 	if err != nil {
 		t.Fatalf("ConfigureCodex returned error: %v", err)
 	}
@@ -527,11 +527,15 @@ func TestConfigureCodexWritesTelemetryBlockAndBackup(t *testing.T) {
 		"[otel]",
 		"environment = \"dev\"",
 		"log_user_prompt = true",
-		"[otel.exporter.\"otlp-grpc\"]",
-		"endpoint = \"http://127.0.0.1:4317\"",
+		// OTLP/HTTP, so a wrapper's `codex -c otel.exporter.otlp-http...` replaces these values
+		// instead of leaving two exporter kinds Codex refuses.
+		"[otel.exporter.\"otlp-http\"]",
+		"endpoint = \"http://127.0.0.1:4318/v1/logs\"",
+		"protocol = \"binary\"",
 		// Turn traces carry token counts together with thread, turn, and model
 		// identity, unlike the aggregate metric.
-		"[otel.trace_exporter.\"otlp-grpc\"]",
+		"[otel.trace_exporter.\"otlp-http\"]",
+		"endpoint = \"http://127.0.0.1:4318/v1/traces\"",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("codex config missing %q:\n%s", want, text)
@@ -540,10 +544,11 @@ func TestConfigureCodexWritesTelemetryBlockAndBackup(t *testing.T) {
 	// Metrics stay disabled so one turn is not counted through both the
 	// attributable trace and the anonymous histogram.
 	for _, duplicate := range []string{
-		"[otel.metrics_exporter.\"otlp-grpc\"]",
+		"otlp-grpc",
+		"[otel.metrics_exporter.",
 	} {
 		if strings.Contains(text, duplicate) {
-			t.Fatalf("codex config should not enable duplicate usage exporter %q:\n%s", duplicate, text)
+			t.Fatalf("codex config should not contain %q:\n%s", duplicate, text)
 		}
 	}
 	backups, err := filepath.Glob(path + ".beacon.*.bak")
@@ -569,7 +574,7 @@ func TestCodexConfigFollowsCodexHome(t *testing.T) {
 	}
 	want := filepath.Join(resolved, "config.toml")
 
-	written, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true})
+	written, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true})
 	if err != nil {
 		t.Fatalf("ConfigureCodex returned error: %v", err)
 	}
@@ -602,7 +607,7 @@ func TestConfigurePassesOverOrcasHomes(t *testing.T) {
 	if err != nil || claude != filepath.Join(home, ".claude", "settings.json") {
 		t.Fatalf("ConfigureClaude = %q, %v; want ~/.claude/settings.json", claude, err)
 	}
-	codex, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true})
+	codex, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true})
 	if err != nil || codex != filepath.Join(home, ".codex", "config.toml") {
 		t.Fatalf("ConfigureCodex = %q, %v; want ~/.codex/config.toml", codex, err)
 	}
@@ -627,7 +632,7 @@ func TestCodexConfigRefusesMissingCodexHome(t *testing.T) {
 	missing := filepath.Join(home, "missing")
 	t.Setenv("CODEX_HOME", missing)
 
-	if _, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true}); err == nil {
+	if _, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4318", UserMode: true}); err == nil {
 		t.Fatal("ConfigureCodex accepted a CODEX_HOME that does not exist")
 	}
 	for _, dir := range []string{missing, filepath.Join(home, ".codex")} {
@@ -1474,5 +1479,79 @@ func TestBackupsAtOneTimeAreCounted(t *testing.T) {
 	matches, err := filepath.Glob(path + ".beacon.*.bak")
 	if err != nil || len(matches) != 3 {
 		t.Fatalf("backups = %v, %v; want 3", matches, err)
+	}
+}
+
+// WrittenEndpoint names the collector of an OTLP/HTTP table without its /v1/logs path, and of the
+// gRPC table earlier releases wrote as written, so a refresh can tell an old config apart.
+func TestCodexExporterEndpointReadsBothShapes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		otel string
+		want string
+	}{
+		"http":      {`exporter = { otlp-http = { endpoint = "http://127.0.0.1:4318/v1/logs", protocol = "binary" } }`, "http://127.0.0.1:4318"},
+		"grpc":      {`exporter = { otlp-grpc = { endpoint = "http://127.0.0.1:4317" } }`, "http://127.0.0.1:4317"},
+		"none":      {`environment = "dev"`, ""},
+		"http-none": {`exporter = "none"`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var doc map[string]any
+			if err := toml.Unmarshal([]byte("[otel]\n"+tc.otel+"\n"), &doc); err != nil {
+				t.Fatal(err)
+			}
+			otel, _ := doc["otel"].(map[string]any)
+			if got := codexExporterEndpoint(otel); got != tc.want {
+				t.Fatalf("codexExporterEndpoint = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// CodexGRPC writes both exporters as otlp-grpc to the gRPC address, for wrappers that override
+// that kind, and nothing of the OTLP/HTTP block.
+func TestConfigureCodexWritesGRPCWhenAsked(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CODEX_HOME", "")
+	path, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true, CodexGRPC: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("config.toml does not parse: %v\n%s", err, data)
+	}
+	otel, _ := doc["otel"].(map[string]any)
+	for _, key := range []string{"exporter", "trace_exporter"} {
+		exporter, _ := otel[key].(map[string]any)
+		grpc, _ := exporter["otlp-grpc"].(map[string]any)
+		if len(exporter) != 1 || grpc["endpoint"] != "http://127.0.0.1:4317" {
+			t.Fatalf("%s = %v, want only otlp-grpc to the gRPC address", key, exporter)
+		}
+	}
+	if got := codexExporterEndpoint(otel); got != "http://127.0.0.1:4317" {
+		t.Fatalf("codexExporterEndpoint = %q", got)
+	}
+}
+
+// The digest is of the decoded [otel] table: formatting and the rest of the file do not change it,
+// a value in the table does.
+func TestCodexOTELDigestIsOfTheDecodedTable(t *testing.T) {
+	base := codexOTELDigest("[otel]\nenvironment = \"dev\"\n")
+	if base == "" {
+		t.Fatal("no digest for an [otel] table")
+	}
+	if got := codexOTELDigest("model = \"o3\"\n\n[otel] # Beacon\nenvironment   =   \"dev\"\n"); got != base {
+		t.Fatal("formatting or another table changed the digest")
+	}
+	if codexOTELDigest("[otel]\nenvironment = \"prod\"\n") == base {
+		t.Fatal("a changed value kept the digest")
+	}
+	if codexOTELDigest("model = \"o3\"\n") != "" || codexOTELDigest("[otel\n") != "" {
+		t.Fatal("want no digest without a parsed [otel] table")
 	}
 }

@@ -498,8 +498,8 @@ func TestRepairInstalledEndpointUserConfigConfiguresNativeAndHooks(t *testing.T)
 	}
 	for _, want := range []string{
 		"[otel]",
-		`endpoint = "http://127.0.0.1:4317"`,
-		"[otel.trace_exporter.\"otlp-grpc\"]",
+		`endpoint = "http://127.0.0.1:4318/v1/logs"`,
+		"[otel.trace_exporter.\"otlp-http\"]",
 	} {
 		if !strings.Contains(string(codexConfig), want) {
 			t.Fatalf("Codex config missing %q:\n%s", want, codexConfig)

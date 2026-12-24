@@ -208,6 +208,7 @@ func repairEndpointUserConfigFor(info consoleUserInfo, cfg endpointconfig.Config
 			CaptureModelContext: cfg.ClaudeCaptureModelContext,
 			OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
 			MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
+			CodexOTLPProtocol:   cfg.CodexOTLPProtocolMode(),
 		}, userConfigRun{Selection: endpointconfig.UserHooksAuto})
 		result.NativeConfigTargets, result.NativeConfigPaths, result.HookTargets = auto.NativeConfigTargets, auto.NativeConfigPaths, auto.HookTargets
 		return result, err
@@ -286,6 +287,9 @@ type nativeConfigOptions struct {
 	OmitContent bool
 	// MetricsTemporality is the endpoint's claude_metrics_temporality, "delta" or "cumulative".
 	MetricsTemporality string
+	// CodexOTLPProtocol is the endpoint's codex_otlp_protocol, "http" (or empty) or "grpc", passed
+	// to the child as --codex-otlp-protocol grpc.
+	CodexOTLPProtocol string
 }
 
 // childArgs are the flags that carry o's options to an apply-native or apply-auto child.
@@ -297,7 +301,14 @@ func (o nativeConfigOptions) childArgs() []string {
 	if o.OmitContent {
 		args = append(args, "--runtime-telemetry-content", endpointconfig.RuntimeTelemetryContentMetadata)
 	}
+	if o.codexGRPC() {
+		args = append(args, "--codex-otlp-protocol", endpointconfig.CodexOTLPGRPC)
+	}
 	return appendMetricsTemporalityArg(args, o.MetricsTemporality)
+}
+
+func (o nativeConfigOptions) codexGRPC() bool {
+	return o.CodexOTLPProtocol == endpointconfig.CodexOTLPGRPC
 }
 
 // parseChildContent reads a child's --runtime-telemetry-content.
@@ -309,6 +320,20 @@ func parseChildContent(value string) (bool, error) {
 // grpcEndpoint is the collector address Beacon writes for Claude Code.
 func (o nativeConfigOptions) grpcEndpoint() string {
 	return fmt.Sprintf("http://127.0.0.1:%d", o.GRPCPort)
+}
+
+// endpointFor is the collector address Beacon writes for target: Codex sends to the OTLP/HTTP
+// receiver (codexOTELBlock says why) unless codex_otlp_protocol is grpc, Claude Code to the gRPC
+// one.
+func (o nativeConfigOptions) endpointFor(target string) string {
+	if target == "codex" && !o.codexGRPC() {
+		return o.httpEndpoint()
+	}
+	return o.grpcEndpoint()
+}
+
+func (o nativeConfigOptions) httpEndpoint() string {
+	return fmt.Sprintf("http://127.0.0.1:%d", o.effectiveHTTPPort())
 }
 
 func (o nativeConfigOptions) effectiveHTTPPort() int {
@@ -364,6 +389,7 @@ func repairNativeRuntimeConfigForUser(info consoleUserInfo, cfg endpointconfig.C
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
 		OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
 		MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
+		CodexOTLPProtocol:   cfg.CodexOTLPProtocolMode(),
 	}
 	var result nativeConfigResult
 	var err error
@@ -397,7 +423,7 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 		case "claude":
 			path, err = harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, CaptureModelContext: opts.CaptureModelContext, OmitContent: opts.OmitContent, MetricsTemporality: opts.MetricsTemporality})
 		case "codex":
-			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, OmitContent: opts.OmitContent})
+			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: opts.endpointFor("codex"), UserMode: true, OmitContent: opts.OmitContent, CodexGRPC: opts.codexGRPC()})
 		case "gemini":
 			path, err = harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
 		case "copilot":
@@ -457,6 +483,7 @@ var applyNativeOpts struct {
 	captureModelContext bool
 	content             string
 	metricsTemporality  string
+	codexOTLPProtocol   string
 }
 
 // runEndpointUserConfigApplyNative is the child side of a root repair: it runs as the console user
@@ -476,12 +503,17 @@ func runEndpointUserConfigApplyNative(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	codexProtocol, err := endpointconfig.ParseCodexOTLPProtocol(applyNativeOpts.codexOTLPProtocol)
+	if err != nil {
+		return err
+	}
 	result, err := applyNativeRuntimeConfig(splitCSV(applyNativeOpts.harnesses), nativeConfigOptions{
 		GRPCPort:            applyNativeOpts.grpcPort,
 		HTTPPort:            applyNativeOpts.httpPort,
 		CaptureModelContext: applyNativeOpts.captureModelContext,
 		OmitContent:         omitContent,
 		MetricsTemporality:  metricsTemporality,
+		CodexOTLPProtocol:   codexProtocol,
 	})
 	if encodeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); encodeErr != nil && err == nil {
 		return encodeErr

@@ -131,6 +131,7 @@ func refreshOwnRuntimes(cfg endpointconfig.Config, notes io.Writer) userRuntimes
 		CaptureModelContext: cfg.ClaudeCaptureModelContext,
 		OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
 		MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
+		CodexOTLPProtocol:   cfg.CodexOTLPProtocolMode(),
 	}, userConfigRun{Selection: cfg.UserHooksSelection(), OnlyMissing: true})
 	return refreshedUser(name, result)
 }
@@ -153,6 +154,7 @@ func refreshConsoleUsersRuntimes(cfg endpointconfig.Config, notes io.Writer) ([]
 			CaptureModelContext: cfg.ClaudeCaptureModelContext,
 			OmitContent:         cfg.RuntimeTelemetryOmitsContent(),
 			MetricsTemporality:  cfg.ClaudeMetricsTemporalityMode(),
+			CodexOTLPProtocol:   cfg.CodexOTLPProtocolMode(),
 		}, userConfigRun{Selection: cfg.UserHooksSelection(), OnlyMissing: true})
 		user := refreshedUser(info.Username, result)
 		if err != nil && len(result.Failures) == 0 {

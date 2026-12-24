@@ -37,6 +37,22 @@ func codexHooksOption() (string, error) {
 	return mode, nil
 }
 
+const codexOTLPProtocolUsage = "The OTLP exporter Beacon writes into each person's Codex config.toml: " +
+	"http (the default), otlp-http to the collector's HTTP port, or grpc, otlp-grpc to its gRPC port. " +
+	"Codex merges codex -c overrides into config.toml, so a wrapper can override only the kind Beacon writes; " +
+	"choose grpc when your wrappers override otel.exporter.otlp-grpc. Empty keeps the recorded setting"
+
+func registerCodexOTLPProtocolFlag(c *cobra.Command) {
+	c.Flags().StringVar(&endpointOpts.codexOTLPProtocol, "codex-otlp-protocol", "", codexOTLPProtocolUsage)
+}
+
+// codexOTLPProtocolOption turns --codex-otlp-protocol into the install option: "" when not given,
+// so repair and package upgrades keep the recorded setting. It applies to a user-mode endpoint too,
+// which writes its person's own config.toml.
+func codexOTLPProtocolOption() (string, error) {
+	return endpointconfig.ParseCodexOTLPProtocol(endpointOpts.codexOTLPProtocol)
+}
+
 // codexHooksPrivileged is whether this process may write Codex's system hooks file. A seam for tests.
 var codexHooksPrivileged = lifecycle.HasSystemPrivileges
 

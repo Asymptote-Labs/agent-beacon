@@ -56,7 +56,7 @@ func TestRepairNativeRuntimeConfigRunsAsConsoleUserWhenRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repairNativeRuntimeConfigForUser: %v", err)
 	}
-	if gotInfo != info || strings.Join(gotTargets, ",") != "claude,codex" || gotOpts != (nativeConfigOptions{GRPCPort: 4999, HTTPPort: 54318, CaptureModelContext: true, MetricsTemporality: "delta"}) {
+	if gotInfo != info || strings.Join(gotTargets, ",") != "claude,codex" || gotOpts != (nativeConfigOptions{GRPCPort: 4999, HTTPPort: 54318, CaptureModelContext: true, MetricsTemporality: "delta", CodexOTLPProtocol: "http"}) {
 		t.Fatalf("console-user run = %#v %v %#v, want alice's home, both targets and the config's ports and capture setting", gotInfo, gotTargets, gotOpts)
 	}
 	if strings.Join(configured, ",") != "claude" || len(paths) != 1 {
@@ -107,7 +107,7 @@ func TestApplyNativeWritesTheCallersHomeAndReportsPaths(t *testing.T) {
 			t.Fatalf("path %s is outside the caller's home %s", path, home)
 		}
 		wantPort := "127.0.0.1:4999"
-		if result.Targets[i] == "vscode" {
+		if result.Targets[i] == "vscode" || result.Targets[i] == "codex" {
 			wantPort = "127.0.0.1:54318"
 		}
 		data, err := os.ReadFile(path)

@@ -26,6 +26,7 @@ SETTING_FLAGS = {
     "BEACON_LOG_READERS": "--log-readers",
     "BEACON_DASHBOARD": "--dashboard",
     "BEACON_CODEX_HOOKS": "--codex-hooks",
+    "BEACON_CODEX_OTLP_PROTOCOL": "--codex-otlp-protocol",
     "BEACON_RUNTIME_TELEMETRY": "--runtime-telemetry",
     "BEACON_RUNTIME_TELEMETRY_CONTENT": "--runtime-telemetry-content",
     "BEACON_CLAUDE_METRICS_TEMPORALITY": "--claude-metrics-temporality",

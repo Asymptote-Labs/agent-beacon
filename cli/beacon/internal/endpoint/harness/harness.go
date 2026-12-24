@@ -3,6 +3,8 @@ package harness
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,6 +76,9 @@ type ConfigureOptions struct {
 	// MetricsTemporality replaces the delta temporality Claude Code is asked for ("cumulative");
 	// empty keeps delta.
 	MetricsTemporality string
+	// CodexGRPC has ConfigureCodex write otlp-grpc exporters, Endpoint then being the collector's
+	// gRPC address, instead of otlp-http to its HTTP one (endpointconfig.CodexOTLPGRPC).
+	CodexGRPC bool
 }
 
 type ValidationResult struct {
@@ -547,7 +552,7 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	updated := mergeCodexOTELWithPrompt(existing, opts.Endpoint, !opts.OmitContent)
+	updated := mergeCodexOTELBlock(existing, codexOTELBlock(opts.Endpoint, !opts.OmitContent, opts.CodexGRPC))
 	if err := userfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
@@ -555,7 +560,82 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 		return path, err
 	}
 	recordWrittenContent(home, "codex", opts.Endpoint, opts.OmitContent)
+	recordWrittenCodexOTEL(home, updated)
 	return path, nil
+}
+
+// writtenCodexOTELPath records the digest of the [otel] table Beacon last wrote into this person's
+// config.toml, so a refresh can tell its own table from one an administrator pushed.
+func writtenCodexOTELPath(home string) string {
+	return filepath.Join(home, ".beacon", "endpoint", "state", "codex-otel-written.json")
+}
+
+// codexOTELDigest is the digest of a config.toml's decoded [otel] table, "" when the text does not
+// parse or has none. It is taken over the decoded table, so formatting does not change it.
+func codexOTELDigest(text string) string {
+	var doc map[string]any
+	if err := toml.Unmarshal([]byte(text), &doc); err != nil {
+		return ""
+	}
+	otel, ok := doc["otel"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	data, err := json.Marshal(otel)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// recordWrittenCodexOTEL notes the [otel] table just written into config.toml. Like
+// recordWrittenContent it writes nothing as root on macOS and Linux, and a record that cannot be
+// written costs only that the refresh leaves the file to the next install or repair.
+func recordWrittenCodexOTEL(home, text string) {
+	if userfile.Privileged() && runtime.GOOS != "windows" {
+		return
+	}
+	digest := codexOTELDigest(text)
+	if digest == "" {
+		return
+	}
+	data, err := json.Marshal(map[string]string{"sha256": digest})
+	if err != nil {
+		return
+	}
+	path := writtenCodexOTELPath(home)
+	if err := userfile.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return
+	}
+	_ = userfile.WriteFile(path, data, 0600)
+}
+
+// WrittenCodexOTELIsBeacons reports whether the [otel] table in this person's config.toml is the
+// one Beacon last wrote there, as recorded by ConfigureCodex. False when there is no record (an
+// earlier release wrote none) or the table has changed since, whoever changed it.
+func WrittenCodexOTELIsBeacons() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	recordData, err := userfile.ReadFileLimit(writtenCodexOTELPath(home), 4096)
+	if err != nil {
+		return false
+	}
+	var record map[string]string
+	if json.Unmarshal(recordData, &record) != nil || record["sha256"] == "" {
+		return false
+	}
+	path := writtenSettingsPath("codex")
+	if path == "" {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return codexOTELDigest(string(data)) == record["sha256"]
 }
 
 // writtenContentPath records, per runtime and per collector endpoint, the content setting Beacon
@@ -630,10 +710,7 @@ func WrittenEndpoint(target string) string {
 	case "claude":
 		return WrittenClaudeEnv()["OTEL_EXPORTER_OTLP_ENDPOINT"]
 	case "codex":
-		exporter, _ := WrittenCodexOTEL()["exporter"].(map[string]any)
-		grpc, _ := exporter["otlp-grpc"].(map[string]any)
-		endpoint, _ := grpc["endpoint"].(string)
-		return endpoint
+		return codexExporterEndpoint(WrittenCodexOTEL())
 	}
 	return ""
 }
@@ -815,34 +892,75 @@ func ValidateConfigured(endpoint string) []ValidationResult {
 }
 
 func mergeCodexOTEL(existing, endpoint string) string {
-	return mergeCodexOTELWithPrompt(existing, endpoint, true)
+	return mergeCodexOTELBlock(existing, codexOTELBlock(endpoint, true, false))
 }
 
-// mergeCodexOTELWithPrompt replaces every [otel] and [otel.*] table with Beacon's, appended at
-// the end of the document.
-func mergeCodexOTELWithPrompt(existing, endpoint string, logUserPrompt bool) string {
+// mergeCodexOTELBlock replaces every [otel] and [otel.*] table with block's lines, appended at the
+// end of the document.
+func mergeCodexOTELBlock(existing string, block []string) string {
 	eol := tomledit.LineEnding(existing, "\n")
 	stripped, _ := tomledit.RemoveTable(existing, "otel")
-	block := strings.Join(codexOTELBlock(endpoint, logUserPrompt), eol) + eol
-	return tomledit.Append(stripped, block, eol)
+	return tomledit.Append(stripped, strings.Join(block, eol)+eol, eol)
 }
 
-func codexOTELBlock(endpoint string, logUserPrompt bool) []string {
+// codexOTELBlock is Beacon's [otel] table for a person's config.toml, sending to the collector at
+// endpoint (scheme, host and port). By default it is OTLP/HTTP, to the HTTP receiver, because Codex
+// deep-merges `-c` overrides into config.toml table by table: over an `otlp-grpc` table, a
+// wrapper's `-c otel.exporter.otlp-http...` leaves both exporter kinds and Codex refuses the
+// config, while over `otlp-http` the same override replaces Beacon's values. grpc writes otlp-grpc
+// to the gRPC receiver instead, for wrappers that override that kind. Codex does not derive a
+// trace URL from a /v1/logs one, so each HTTP exporter names its own path.
+func codexOTELBlock(endpoint string, logUserPrompt, grpc bool) []string {
+	base := strings.TrimRight(endpoint, "/")
+	if grpc {
+		return []string{
+			"[otel]",
+			"environment = \"dev\"",
+			fmt.Sprintf("log_user_prompt = %t", logUserPrompt),
+			"",
+			"[otel.exporter.\"otlp-grpc\"]",
+			fmt.Sprintf("endpoint = %q", base),
+			"",
+			"[otel.trace_exporter.\"otlp-grpc\"]",
+			fmt.Sprintf("endpoint = %q", base),
+		}
+	}
 	return []string{
 		"[otel]",
 		"environment = \"dev\"",
 		fmt.Sprintf("log_user_prompt = %t", logUserPrompt),
 		"",
-		"[otel.exporter.\"otlp-grpc\"]",
-		fmt.Sprintf("endpoint = %q", endpoint),
+		"[otel.exporter.\"otlp-http\"]",
+		fmt.Sprintf("endpoint = %q", base+codexLogsPath),
+		"protocol = \"binary\"",
 		"",
 		// Codex's completed-turn trace carries thread, turn, model, and token
 		// fields together. The histogram exporter omits thread identity, so
 		// Beacon uses traces as the one live source and avoids double-counting
 		// the same turn through both channels.
-		"[otel.trace_exporter.\"otlp-grpc\"]",
-		fmt.Sprintf("endpoint = %q", endpoint),
+		"[otel.trace_exporter.\"otlp-http\"]",
+		fmt.Sprintf("endpoint = %q", base+codexTracesPath),
+		"protocol = \"binary\"",
 	}
+}
+
+const (
+	codexLogsPath   = "/v1/logs"
+	codexTracesPath = "/v1/traces"
+)
+
+// codexExporterEndpoint is the collector endpoint an [otel] table's log exporter sends to: an
+// `otlp-http` endpoint without its /v1/logs path, or an `otlp-grpc` one (what Beacon wrote before
+// it switched to OTLP/HTTP) as written; "" when it names neither.
+func codexExporterEndpoint(otel map[string]any) string {
+	exporter, _ := otel["exporter"].(map[string]any)
+	if http, ok := exporter["otlp-http"].(map[string]any); ok {
+		endpoint, _ := http["endpoint"].(string)
+		return strings.TrimSuffix(strings.TrimRight(endpoint, "/"), codexLogsPath)
+	}
+	grpc, _ := exporter["otlp-grpc"].(map[string]any)
+	endpoint, _ := grpc["endpoint"].(string)
+	return endpoint
 }
 
 func claudeStatus(path string) (TelemetryStatus, string) {

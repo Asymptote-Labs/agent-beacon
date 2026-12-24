@@ -120,7 +120,7 @@ otel_exporter_otlp_timeout: 10000
 ```
 
 <Warning>
-**goose exports OTLP over HTTP only.** Its build includes the HTTP transport and not gRPC, so it takes the collector's **HTTP** port where [Claude Code](/runtimes/claude-code), [Codex CLI](/runtimes/codex-cli) and [Gemini CLI](/runtimes/gemini-cli) take gRPC. Pointing goose at `4317` fails **silently**: the exporter builds successfully and the telemetry never arrives.
+**goose exports OTLP over HTTP only.** Its build includes the HTTP transport and not gRPC, so it takes the collector's **HTTP** port, as [Codex CLI](/runtimes/codex-cli) does, where [Claude Code](/runtimes/claude-code) and [Gemini CLI](/runtimes/gemini-cli) take gRPC. Pointing goose at `4317` fails **silently**: the exporter builds successfully and the telemetry never arrives.
 </Warning>
 
 This path is what carries `gen_ai.usage.*` — including cache reads and writes — along with `gen_ai.request.model`, `gen_ai.provider.name`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` and the agent's reasoning, on `chat` and `execute_tool` spans. None of that appears on any hook.

@@ -448,3 +448,80 @@ func TestNativeConfigCurrentLeavesAnotherEndpointsContentAlone(t *testing.T) {
 		}
 	}
 }
+
+// A Codex config sending over gRPC to this endpoint's collector (what an earlier Beacon wrote,
+// and what the MDM guides once told administrators to push) is not rewritten by the refresh for
+// the transport alone, which would fight an MDM policy on every run, and a person's own prompt
+// opt-out in it is kept. It is still this endpoint's file: switching to metadata rewrites it.
+func TestNativeConfigCurrentLeavesCodexOverGRPC(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CODEX_HOME", "")
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	path := filepath.Join(home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, prompt := range []string{"true", "false"} {
+		old := "[otel]\nenvironment = \"dev\"\nlog_user_prompt = " + prompt + "\n\n[otel.exporter.\"otlp-grpc\"]\nendpoint = \"http://127.0.0.1:4317\"\n"
+		if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent("codex", opts) {
+			t.Fatalf("a gRPC config with log_user_prompt = %s is rewritten by the refresh; want it left alone", prompt)
+		}
+		metadata := opts
+		metadata.OmitContent = true
+		if got, want := nativeConfigCurrent("codex", metadata), prompt == "false"; got != want {
+			t.Fatalf("with metadata content, gRPC config with log_user_prompt = %s current = %v, want %v", prompt, got, want)
+		}
+	}
+	if _, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: opts.endpointFor("codex"), UserMode: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("codex", opts) {
+		data, _ := os.ReadFile(path)
+		t.Fatalf("the OTLP/HTTP config Beacon just wrote is not current:\n%s", data)
+	}
+}
+
+// When an administrator switches codex_otlp_protocol, a config of the other kind that Beacon
+// itself last wrote is stale, so the refresh reaches people who were not signed in at the install.
+// The same table pushed by someone else (an MDM policy) is left alone, so the refresh never fights
+// a policy.
+func TestNativeConfigCurrentSwitchesOnlyBeaconsOwnCodexTable(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CODEX_HOME", "")
+	path := filepath.Join(home, ".codex", "config.toml")
+	grpc := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318, CodexOTLPProtocol: "grpc"}
+	http := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	write := func(opts nativeConfigOptions) {
+		t.Helper()
+		if _, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: opts.endpointFor("codex"), UserMode: true, CodexGRPC: opts.codexGRPC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ wrote, want nativeConfigOptions }{{http, grpc}, {grpc, http}} {
+		write(tc.wrote)
+		if !nativeConfigCurrent("codex", tc.wrote) {
+			t.Fatalf("the %q config Beacon just wrote is not current", tc.wrote.CodexOTLPProtocol)
+		}
+		if nativeConfigCurrent("codex", tc.want) {
+			t.Fatalf("Beacon's own %q config is current under %q; want it rewritten", tc.wrote.CodexOTLPProtocol, tc.want.CodexOTLPProtocol)
+		}
+		// The same exporter, written by someone else: a comment and a reordered key change the
+		// text, and an extra key the decoded table.
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pushed := strings.Replace(string(data), "environment = \"dev\"", "environment = \"prod\" # pushed by MDM", 1)
+		if err := os.WriteFile(path, []byte(pushed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeConfigCurrent("codex", tc.want) {
+			t.Fatalf("a pushed %q table is rewritten by the refresh under %q; want it left alone", tc.wrote.CodexOTLPProtocol, tc.want.CodexOTLPProtocol)
+		}
+	}
+}

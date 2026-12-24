@@ -137,6 +137,12 @@ type Config struct {
 	// review them; or "user", in each person's own ~/.codex/hooks.json. Read it through
 	// CodexHooksMode.
 	CodexHooks string `json:"codex_hooks,omitempty"`
+	// CodexOTLPProtocol is the exporter kind Beacon writes into each person's Codex config.toml:
+	// "http" (empty, the default), otlp-http to the collector's HTTP receiver, or "grpc",
+	// otlp-grpc to its gRPC one. Codex deep-merges `codex -c` overrides into config.toml, so a
+	// wrapper can override only the kind Beacon wrote; this is for fleets whose wrappers override
+	// otlp-grpc. Read it through CodexOTLPProtocolMode.
+	CodexOTLPProtocol string `json:"codex_otlp_protocol,omitempty"`
 	// RuntimeTelemetry is where a system endpoint points Claude Code's and Codex's telemetry at its
 	// collector: "user" (empty, the default), in each person's own settings only; or "managed", the
 	// administrator's opt-in, in each runtime's administrator settings as well (Claude Code's
@@ -219,6 +225,31 @@ func (c Config) CodexHooksMode() string {
 		return CodexHooksUser
 	}
 	return CodexHooksManaged
+}
+
+const (
+	CodexOTLPHTTP = "http"
+	CodexOTLPGRPC = "grpc"
+)
+
+// ParseCodexOTLPProtocol normalizes a --codex-otlp-protocol value. Empty stays empty, which install
+// and repair read as "keep the recorded setting".
+func ParseCodexOTLPProtocol(value string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(value)); mode {
+	case "", CodexOTLPHTTP, CodexOTLPGRPC:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("--codex-otlp-protocol must be http or grpc, not %q", value)
+	}
+}
+
+// CodexOTLPProtocolMode is the exporter kind Beacon writes for Codex. Any value but "grpc" reads as
+// the default, http.
+func (c Config) CodexOTLPProtocolMode() string {
+	if strings.EqualFold(strings.TrimSpace(c.CodexOTLPProtocol), CodexOTLPGRPC) {
+		return CodexOTLPGRPC
+	}
+	return CodexOTLPHTTP
 }
 
 const (

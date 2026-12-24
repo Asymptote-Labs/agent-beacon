@@ -426,6 +426,7 @@ $runtimeTelemetry = (Get-BeaconSetting 'BEACON_RUNTIME_TELEMETRY' '').Trim()
 # Codex ask them to export prompt text and tool details. The same variable the Linux and macOS
 # install scripts read.
 $runtimeTelemetryContent = (Get-BeaconSetting 'BEACON_RUNTIME_TELEMETRY_CONTENT' '').Trim()
+$codexOtlpProtocol = (Get-BeaconSetting 'BEACON_CODEX_OTLP_PROTOCOL' '').Trim()
 # delta (the default) or cumulative: the metrics temporality Beacon asks Claude Code for. The same
 # variable the Linux and macOS install scripts read.
 $claudeMetricsTemporality = (Get-BeaconSetting 'BEACON_CLAUDE_METRICS_TEMPORALITY' '').Trim()
@@ -468,6 +469,7 @@ if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashbo
 if (-not [string]::IsNullOrWhiteSpace($codexHooks)) { $installArgs += @('--codex-hooks', $codexHooks) }
 if (-not [string]::IsNullOrWhiteSpace($runtimeTelemetry)) { $installArgs += @('--runtime-telemetry', $runtimeTelemetry) }
 if (-not [string]::IsNullOrWhiteSpace($runtimeTelemetryContent)) { $installArgs += @('--runtime-telemetry-content', $runtimeTelemetryContent) }
+if (-not [string]::IsNullOrWhiteSpace($codexOtlpProtocol)) { $installArgs += @('--codex-otlp-protocol', $codexOtlpProtocol) }
 if (-not [string]::IsNullOrWhiteSpace($claudeMetricsTemporality)) { $installArgs += @('--claude-metrics-temporality', $claudeMetricsTemporality) }
 if (-not [string]::IsNullOrWhiteSpace($cliAccess)) { $installArgs += @('--cli-access', $cliAccess) }
 if (-not $policyTokenRejected['Splunk']) {

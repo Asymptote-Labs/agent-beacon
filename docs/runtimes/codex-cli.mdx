@@ -115,7 +115,23 @@ Beacon detects Codex CLI through the `codex` executable and `$CODEX_HOME/config.
 
 ## Install or configuration support
 
-`beacon endpoint install` writes Codex OTLP exporter tables to `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`).
+`beacon endpoint install` writes Codex OTLP exporter tables to `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). They send OTLP/HTTP to the collector's HTTP port (`4318` by default), logs to `/v1/logs` and the turn trace to `/v1/traces`:
+
+```toml
+[otel]
+environment = "dev"
+log_user_prompt = true
+
+[otel.exporter."otlp-http"]
+endpoint = "http://127.0.0.1:4318/v1/logs"
+protocol = "binary"
+
+[otel.trace_exporter."otlp-http"]
+endpoint = "http://127.0.0.1:4318/v1/traces"
+protocol = "binary"
+```
+
+Codex merges `codex -c` overrides into this file table by table. Because Beacon's exporters are `otlp-http`, a wrapper that points Codex somewhere else with `-c 'otel.exporter.otlp-http.endpoint="…"'` (and the same for `trace_exporter`) replaces Beacon's values. An `otlp-grpc` override would sit beside Beacon's `otlp-http` table, and Codex refuses a config with two exporter kinds, so a wrapper written for an earlier release's config, which overrode `otel.exporter.otlp-grpc`, must override `otlp-http` instead, or keep Beacon writing gRPC with `--codex-otlp-protocol grpc` (`BEACON_CODEX_OTLP_PROTOCOL=grpc` for a package install), which writes the same tables as `otlp-grpc` to the collector's gRPC port (`4317` by default). Earlier releases wrote `otlp-grpc` to port `4317`. Install, repair and package upgrades rewrite such a config as OTLP/HTTP, unless the endpoint is set to `grpc`. The scheduled per-user refresh leaves it alone, since it still reaches the collector, so a block an MDM policy pushes is not rewritten on every run. Update such a policy to the block above. When you change `--codex-otlp-protocol`, the refresh does switch a config whose `[otel]` table is exactly the one Beacon last wrote there, so people who were not signed in at the install are switched too. The administrator-pinned table in `requirements.toml` (below) is unchanged and still overrides `-c`.
 
 `beacon endpoint install --harness codex` installs the required user-level
 session context and assistant response hooks with the OTLP configuration. To refresh

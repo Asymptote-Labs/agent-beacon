@@ -72,6 +72,7 @@ var endpointOpts struct {
 	hookLevel                 string
 	hooksOnlyLog              string
 	codexHooks                string
+	codexOTLPProtocol         string
 	runtimeTelemetry          string
 	runtimeTelemetryContent   string
 	cliAccess                 string
@@ -492,6 +493,7 @@ func init() {
 	endpointInstallCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointInstallCmd)
 	registerCodexHooksFlag(endpointInstallCmd)
+	registerCodexOTLPProtocolFlag(endpointInstallCmd)
 	registerRuntimeTelemetryFlag(endpointInstallCmd)
 	registerCLIAccessFlag(endpointInstallCmd)
 	registerUserHooksFlag(endpointInstallCmd)
@@ -519,6 +521,7 @@ func init() {
 	endpointRepairCmd.Flags().StringSliceVar(&endpointOpts.logReaders, "log-readers", nil, logReadersUsage)
 	registerDashboardSwitchFlag(endpointRepairCmd)
 	registerCodexHooksFlag(endpointRepairCmd)
+	registerCodexOTLPProtocolFlag(endpointRepairCmd)
 	registerRuntimeTelemetryFlag(endpointRepairCmd)
 	registerCLIAccessFlag(endpointRepairCmd)
 	registerUserHooksFlag(endpointRepairCmd)
@@ -661,6 +664,7 @@ func init() {
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
 	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.content, "runtime-telemetry-content", "", "full or metadata: whether Claude Code and Codex export prompt text and tool details")
 	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.metricsTemporality, "claude-metrics-temporality", "", "Metrics temporality to ask Claude Code for: delta or cumulative")
+	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.codexOTLPProtocol, "codex-otlp-protocol", "", "Exporter kind to write into Codex's config.toml: http (the default) or grpc")
 	endpointUserConfigApplyAutoCmd.Flags().StringVar(&applyAutoOpts.selection, "harness", endpointconfig.UserHooksAuto, "Runtimes to set up: auto (detected here), all, or a comma-separated list")
 	endpointUserConfigApplyAutoCmd.Flags().BoolVar(&applyAutoOpts.onlyMissing, "only-missing", false, "Leave alone what is already set up")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
@@ -672,6 +676,7 @@ func init() {
 	endpointUserConfigApplyNativeCmd.Flags().BoolVar(&applyNativeOpts.captureModelContext, "claude-capture-model-context", false, "Ask Claude Code for inline API bodies")
 	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.content, "runtime-telemetry-content", "", "full or metadata: whether Claude Code and Codex export prompt text and tool details")
 	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.metricsTemporality, "claude-metrics-temporality", "", "Metrics temporality to ask Claude Code for: delta or cumulative")
+	endpointUserConfigApplyNativeCmd.Flags().StringVar(&applyNativeOpts.codexOTLPProtocol, "codex-otlp-protocol", "", "Exporter kind to write into Codex's config.toml: http (the default) or grpc")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")
 	endpointHooksInstallCmd.Flags().BoolVar(&endpointOpts.dryRun, "dry-run", false, "Print planned hook actions without changing files")
 	endpointHooksUninstallCmd.Flags().BoolVar(&endpointOpts.allTargets, "all", false, "Target all supported hook harnesses")
