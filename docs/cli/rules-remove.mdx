@@ -5,10 +5,10 @@ description: "Remove a Beacon threat-detection rule, or a definitions file, from
 
 ## Command overview
 
-`beacon rules remove` removes one installed threat-detection rule from the local store by rule id, or one definitions file by the name the store keeps it under.
+`beacon rules remove` removes one installed threat-detection rule from the local store by rule id, or one definitions or framework file by the name the store keeps it under.
 
 ```bash title="Command syntax"
-beacon rules remove <id | definitions file> [flags]
+beacon rules remove <id | definitions file | framework file> [flags]
 ```
 
 Use [`beacon rules list`](/cli/rules-list) first when you need to confirm the active rule ids or the names of the store's definitions files.
@@ -16,6 +16,8 @@ Use [`beacon rules list`](/cli/rules-list) first when you need to confirm the ac
 Built-in baseline rules are not in the store and cannot be removed. When the removed store rule shares its id with a baseline rule, the baseline copy becomes active again and the command says so.
 
 A definitions file (`*.catalog.yaml` or `*.predicates.yaml`) is installed with the rules that call its predicates, and stays in the store when those rules are removed. Remove it by the name `beacon rules list` shows, such as `tokens.catalog.yaml`. Beacon refuses while a rule in the store still calls one of its predicates, directly or through another predicate, and names each rule and predicate; it also refuses while a predicate left in the store calls one of them. Remove those rules, or those definitions, first.
+
+A framework file (`*.framework.yaml`) is removed by its file name, such as `owasp-llm.framework.yaml`. The built-in baseline carries its own copy of each of the rule pack's frameworks, so removing one from the store makes the baseline's copy active again.
 
 Removing a rule or definitions file rewrites the store's excerpt plan (`.excerpt-plan-2.json`, and `.excerpt-plan.json` for an earlier release's writers). When the plan cannot be written, the command fails with the reason and removes nothing. Rules in the store that no longer load are left out of the plan and do not stop a removal, so a store with several of them is mended one at a time.
 
@@ -31,6 +33,12 @@ Remove a catalog once no rule in the store calls it:
 
 ```bash title="Remove a definitions file"
 beacon rules remove tokens.catalog.yaml
+```
+
+Remove a framework file from the store:
+
+```bash title="Remove a framework file"
+beacon rules remove owasp-llm.framework.yaml
 ```
 
 Remove one rule from the system-mode store:

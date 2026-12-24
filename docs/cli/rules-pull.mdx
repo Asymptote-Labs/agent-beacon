@@ -22,8 +22,9 @@ This is the only `beacon rules` command that reaches the network, and only when 
 | `.rule.yaml` | One rule file |
 | `.tar.gz` | Gzipped tarball containing `.rule.yaml` files and their definitions |
 | `.tgz` | Gzipped tarball containing `.rule.yaml` files and their definitions |
+| `.catalog.yaml`, `.predicates.yaml`, `.framework.yaml` | One definitions or framework file |
 
-Downloaded tarballs only install `.rule.yaml` entries and the definitions beside them (`*.catalog.yaml` and `*.predicates.yaml`, which say what the [predicates](/detections/yaml-schema#predicates) the rules call mean). Archive entries containing path traversal elements are rejected before install.
+Downloaded tarballs only install `.rule.yaml` entries, the definitions beside them (`*.catalog.yaml` and `*.predicates.yaml`, which say what the [predicates](/detections/yaml-schema#predicates) the rules call mean) and framework files (`*.framework.yaml`, which map the rules to compliance frameworks; see [Taxonomy and Frameworks](/detections/standard#taxonomy-and-frameworks)). Archive entries containing path traversal elements are rejected before install.
 
 ## Transport and integrity
 
