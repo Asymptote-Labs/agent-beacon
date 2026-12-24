@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policyevent"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -268,5 +269,13 @@ func TestClaudeSettingsPathPassesOverOrcasProfile(t *testing.T) {
 	}
 	if want := filepath.Join(home, ".claude", "settings.json"); got != want {
 		t.Fatalf("user settings path under Orca = %q, want %q", got, want)
+	}
+}
+
+// LiveVisible decides which recorded Claude Code calls the tool hooks saw from its own copy of
+// the matcher.
+func TestPolicyEventsCopyOfTheClaudeMatcherIsTheMatcher(t *testing.T) {
+	if policyevent.ClaudeToolMatcher != ClaudePreToolUseMatcher {
+		t.Fatalf("policyevent.ClaudeToolMatcher = %q, want %q", policyevent.ClaudeToolMatcher, ClaudePreToolUseMatcher)
 	}
 }

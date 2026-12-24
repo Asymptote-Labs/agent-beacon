@@ -216,6 +216,7 @@ func TestLiveVisible(t *testing.T) {
 		e.Tool, e.Skill = &obs.ToolInfo{Name: "Skill"}, &obs.SkillInfo{Name: "deploy"}
 		return e
 	}
+	tool := func(name string, e obs.Event) obs.Event { e.Tool = &obs.ToolInfo{Name: name}; return e }
 	cases := []struct {
 		name string
 		e    obs.Event
@@ -224,7 +225,15 @@ func TestLiveVisible(t *testing.T) {
 		{"claude prompt", event("claude_code", obs.CollectionMethodHook, "prompt.submitted"), true},
 		{"codex prompt", event("codex_cli", obs.CollectionMethodHook, "prompt.submitted"), true},
 		{"cursor mcp", mcp(event("cursor", obs.CollectionMethodHook, "mcp.tool_invoked")), true},
-		{"claude bash", event("claude_code", obs.CollectionMethodHook, "command.executed"), false},
+		{"claude bash", tool("Bash", event("claude_code", obs.CollectionMethodHook, "command.executed")), true},
+		{"claude read", tool("Read", event("claude_code", obs.CollectionMethodHook, "file.read")), true},
+		{"claude tool the matcher takes by a part of its name", tool("TodoWrite", event("claude_code", obs.CollectionMethodHook, "tool.invoked")), true},
+		{"claude tool its hook does not match", tool("ExitPlanMode", event("claude_code", obs.CollectionMethodHook, "tool.invoked")), false},
+		{"claude tool in another case", tool("bash", event("claude_code", obs.CollectionMethodHook, "command.executed")), false},
+		{"codex bash", tool("Bash", event("codex_cli", obs.CollectionMethodHook, "command.executed")), true},
+		{"codex patch", tool("apply_patch", event("codex_cli", obs.CollectionMethodHook, "file.modified")), true},
+		{"cursor shell", tool("Shell", event("cursor", obs.CollectionMethodHook, "command.executed")), true},
+		{"cursor edit's second record", tool("afterFileEdit", event("cursor", obs.CollectionMethodHook, "file.modified")), false},
 		{"otlp prompt", event("claude_code", obs.CollectionMethodOTLP, "prompt.submitted"), false},
 		{"gateway mcp", mcp(event("claude_code", obs.CollectionMethodGateway, "mcp.tool_invoked")), false},
 		{"other harness", event("gemini_cli", obs.CollectionMethodHook, "prompt.submitted"), false},
@@ -246,5 +255,19 @@ func TestLiveVisible(t *testing.T) {
 		if got := LiveVisible(c.e); got != c.want {
 			t.Errorf("%s: LiveVisible = %v", c.name, got)
 		}
+	}
+}
+
+func TestACodexPatchPathIsJoinedByItsOwnConvention(t *testing.T) {
+	// The same request reads alike on a Windows device and a Linux edge.
+	e, err := FromEnforceRequest(EnforceRequest{
+		Phase: PhaseTool, SessionID: "s", Harness: "codex", Cwd: `C:\work\repo`, ToolName: "apply_patch",
+		ToolInput: map[string]interface{}{"command": "*** Begin Patch\n*** Update File: src\\main.rs\n@@\n-a\n+b\n*** End Patch"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.File == nil || e.File.Path != `C:\work\repo\src\main.rs` {
+		t.Fatalf("file = %+v", e.File)
 	}
 }
