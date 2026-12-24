@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -598,10 +597,14 @@ func normalizeDirectory(value string) string {
 		return ""
 	}
 	if strings.HasPrefix(value, "file://") {
-		if parsed, err := url.Parse(value); err == nil && parsed.Scheme == "file" {
-			return parsed.Path
+		// url.Path keeps the slash before a Windows drive letter and drops a UNC
+		// host, so file:///C:/proj became /C:/proj and file://server/share/proj
+		// became /share/proj. FilePathFromURI is the reader that keeps both.
+		path := asymptoteobserve.FilePathFromURI(value)
+		if path == "" {
+			return ""
 		}
-		return ""
+		return filepath.FromSlash(path)
 	}
 	return value
 }
