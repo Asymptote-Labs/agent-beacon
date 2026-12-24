@@ -448,3 +448,30 @@ func TestNativeConfigCurrentLeavesAnotherEndpointsContentAlone(t *testing.T) {
 		}
 	}
 }
+
+// A Codex config an earlier Beacon wrote, sending over gRPC to this endpoint's collector, is not
+// current: the refresh rewrites it as OTLP/HTTP, after which it is.
+func TestNativeConfigCurrentRewritesCodexOverGRPC(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CODEX_HOME", "")
+	opts := nativeConfigOptions{GRPCPort: 4317, HTTPPort: 54318}
+	path := filepath.Join(home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := "[otel]\nenvironment = \"dev\"\nlog_user_prompt = true\n\n[otel.exporter.\"otlp-grpc\"]\nendpoint = \"http://127.0.0.1:4317\"\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if nativeConfigCurrent("codex", opts) {
+		t.Fatal("a gRPC config pointed at this endpoint's collector counts as current; want it rewritten")
+	}
+	if _, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: opts.endpointFor("codex"), UserMode: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeConfigCurrent("codex", opts) {
+		data, _ := os.ReadFile(path)
+		t.Fatalf("the OTLP/HTTP config Beacon just wrote is not current:\n%s", data)
+	}
+}

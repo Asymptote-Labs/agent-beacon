@@ -107,7 +107,7 @@ func TestApplyNativeWritesTheCallersHomeAndReportsPaths(t *testing.T) {
 			t.Fatalf("path %s is outside the caller's home %s", path, home)
 		}
 		wantPort := "127.0.0.1:4999"
-		if result.Targets[i] == "vscode" {
+		if result.Targets[i] == "vscode" || result.Targets[i] == "codex" {
 			wantPort = "127.0.0.1:54318"
 		}
 		data, err := os.ReadFile(path)

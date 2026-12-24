@@ -630,10 +630,7 @@ func WrittenEndpoint(target string) string {
 	case "claude":
 		return WrittenClaudeEnv()["OTEL_EXPORTER_OTLP_ENDPOINT"]
 	case "codex":
-		exporter, _ := WrittenCodexOTEL()["exporter"].(map[string]any)
-		grpc, _ := exporter["otlp-grpc"].(map[string]any)
-		endpoint, _ := grpc["endpoint"].(string)
-		return endpoint
+		return codexExporterEndpoint(WrittenCodexOTEL())
 	}
 	return ""
 }
@@ -827,22 +824,50 @@ func mergeCodexOTELWithPrompt(existing, endpoint string, logUserPrompt bool) str
 	return tomledit.Append(stripped, block, eol)
 }
 
+// codexOTELBlock is Beacon's [otel] table for a person's config.toml, sending to the collector's
+// OTLP/HTTP receiver at endpoint (scheme, host and port). It is OTLP/HTTP rather than gRPC because
+// Codex deep-merges `-c` overrides into config.toml table by table: over an `otlp-grpc` table, a
+// wrapper's `-c otel.exporter.otlp-http...` leaves both exporter kinds and Codex refuses the
+// config, while over `otlp-http` the same override replaces Beacon's values. Codex does not derive
+// a trace URL from a /v1/logs one, so each exporter names its own path.
 func codexOTELBlock(endpoint string, logUserPrompt bool) []string {
+	base := strings.TrimRight(endpoint, "/")
 	return []string{
 		"[otel]",
 		"environment = \"dev\"",
 		fmt.Sprintf("log_user_prompt = %t", logUserPrompt),
 		"",
-		"[otel.exporter.\"otlp-grpc\"]",
-		fmt.Sprintf("endpoint = %q", endpoint),
+		"[otel.exporter.\"otlp-http\"]",
+		fmt.Sprintf("endpoint = %q", base+codexLogsPath),
+		"protocol = \"binary\"",
 		"",
 		// Codex's completed-turn trace carries thread, turn, model, and token
 		// fields together. The histogram exporter omits thread identity, so
 		// Beacon uses traces as the one live source and avoids double-counting
 		// the same turn through both channels.
-		"[otel.trace_exporter.\"otlp-grpc\"]",
-		fmt.Sprintf("endpoint = %q", endpoint),
+		"[otel.trace_exporter.\"otlp-http\"]",
+		fmt.Sprintf("endpoint = %q", base+codexTracesPath),
+		"protocol = \"binary\"",
 	}
+}
+
+const (
+	codexLogsPath   = "/v1/logs"
+	codexTracesPath = "/v1/traces"
+)
+
+// codexExporterEndpoint is the collector endpoint an [otel] table's log exporter sends to: an
+// `otlp-http` endpoint without its /v1/logs path, or an `otlp-grpc` one (what Beacon wrote before
+// it switched to OTLP/HTTP) as written; "" when it names neither.
+func codexExporterEndpoint(otel map[string]any) string {
+	exporter, _ := otel["exporter"].(map[string]any)
+	if http, ok := exporter["otlp-http"].(map[string]any); ok {
+		endpoint, _ := http["endpoint"].(string)
+		return strings.TrimSuffix(strings.TrimRight(endpoint, "/"), codexLogsPath)
+	}
+	grpc, _ := exporter["otlp-grpc"].(map[string]any)
+	endpoint, _ := grpc["endpoint"].(string)
+	return endpoint
 }
 
 func claudeStatus(path string) (TelemetryStatus, string) {

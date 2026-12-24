@@ -322,11 +322,13 @@ Use your standard Jamf user-context mechanism or managed config approach to ensu
 environment = "dev"
 log_user_prompt = true
 
-[otel.exporter."otlp-grpc"]
-endpoint = "http://127.0.0.1:4317"
+[otel.exporter."otlp-http"]
+endpoint = "http://127.0.0.1:4318/v1/logs"
+protocol = "binary"
 
-[otel.metrics_exporter."otlp-grpc"]
-endpoint = "http://127.0.0.1:4317"
+[otel.trace_exporter."otlp-http"]
+endpoint = "http://127.0.0.1:4318/v1/traces"
+protocol = "binary"
 ```
 
 Preserve existing non-OTel Codex settings and ensure the final file is owned by the user. This step is required for Codex runtime telemetry. Optional Codex hooks can be installed separately for OS-user session context; inventory comes from the scheduled inventory job regardless.
@@ -381,7 +383,7 @@ grep -n 'beacon-hooks' ~/.cursor/hooks.json
 grep -n 'otel' ~/.codex/config.toml
 ```
 
-Claude and Cursor should reference `beacon-hooks`. Codex should include `[otel]`, `[otel.exporter."otlp-grpc"]`, and `[otel.metrics_exporter."otlp-grpc"]`.
+Claude and Cursor should reference `beacon-hooks`. Codex should include `[otel]`, `[otel.exporter."otlp-http"]`, and `[otel.trace_exporter."otlp-http"]`.
 
 ### 5. Generate local test events
 
@@ -541,7 +543,7 @@ Confirm Codex CLI is installed and the user config includes OTel:
 
 ```bash
 command -v codex
-grep -n 'otel\|otlp-grpc\|127.0.0.1:4317' ~/.codex/config.toml
+grep -n 'otel\|otlp-http\|127.0.0.1:4318' ~/.codex/config.toml
 ```
 
 Codex runtime telemetry is OTLP-based. Re-run the Codex config policy for the logged-in user if the OTel block is missing.

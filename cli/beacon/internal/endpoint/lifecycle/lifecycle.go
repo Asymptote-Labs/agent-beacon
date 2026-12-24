@@ -2094,7 +2094,7 @@ func configureHarnesses(cfg endpointconfig.Config, tx *installRollback) ([]strin
 			}
 			paths = append(paths, path)
 		case "codex", "codex_cli":
-			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: cfg.UserMode, OmitContent: cfg.RuntimeTelemetryOmitsContent()})
+			path, err := harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: cfg.UserMode, OmitContent: cfg.RuntimeTelemetryOmitsContent()})
 			if err != nil {
 				return paths, copilotProfiles, err
 			}

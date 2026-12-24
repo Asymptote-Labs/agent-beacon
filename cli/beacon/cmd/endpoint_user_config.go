@@ -311,6 +311,15 @@ func (o nativeConfigOptions) grpcEndpoint() string {
 	return fmt.Sprintf("http://127.0.0.1:%d", o.GRPCPort)
 }
 
+// endpointFor is the collector address Beacon writes for target: Codex sends to the OTLP/HTTP
+// receiver (codexOTELBlock says why), Claude Code to the gRPC one.
+func (o nativeConfigOptions) endpointFor(target string) string {
+	if target == "codex" {
+		return fmt.Sprintf("http://127.0.0.1:%d", o.effectiveHTTPPort())
+	}
+	return o.grpcEndpoint()
+}
+
 func (o nativeConfigOptions) effectiveHTTPPort() int {
 	if o.HTTPPort > 0 {
 		return o.HTTPPort
@@ -397,7 +406,7 @@ func applyNativeRuntimeConfig(targets []string, opts nativeConfigOptions) (nativ
 		case "claude":
 			path, err = harness.ConfigureClaude(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, CaptureModelContext: opts.CaptureModelContext, OmitContent: opts.OmitContent, MetricsTemporality: opts.MetricsTemporality})
 		case "codex":
-			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true, OmitContent: opts.OmitContent})
+			path, err = harness.ConfigureCodex(harness.ConfigureOptions{Endpoint: httpEndpoint, UserMode: true, OmitContent: opts.OmitContent})
 		case "gemini":
 			path, err = harness.ConfigureGemini(harness.ConfigureOptions{Endpoint: grpcEndpoint, UserMode: true})
 		case "copilot":

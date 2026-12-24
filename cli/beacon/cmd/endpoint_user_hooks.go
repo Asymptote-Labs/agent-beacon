@@ -311,6 +311,11 @@ func userConfigSelection(notes io.Writer, selection string, discovered []harness
 // collector: a file another loopback endpoint wrote keeps that endpoint's choices; and the content
 // setting (nativeConfigHasWantedValues).
 func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
+	// A Codex config that still sends over gRPC to this endpoint's collector is what an earlier
+	// Beacon wrote; rewrite it as OTLP/HTTP.
+	if target == "codex" && harness.SameEndpoint(harness.WrittenEndpoint(target), opts.grpcEndpoint()) {
+		return false
+	}
 	status, ok := harness.WrittenTelemetryStatus(target)
 	return ok && status == harness.TelemetryEnabled &&
 		harness.WrittenValuesMatch(target, opts.grpcEndpoint(), nativeConfigWanted(target, opts)) &&
@@ -328,7 +333,7 @@ func nativeConfigCurrent(target string, opts nativeConfigOptions) bool {
 // nativeConfigWanted's values do, so a user-mode endpoint beside a system one never takes turns
 // rewriting it. A target with no such values always has them.
 func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
-	if (target == "claude" || target == "codex") && !harness.SameEndpoint(harness.WrittenEndpoint(target), opts.grpcEndpoint()) {
+	if (target == "claude" || target == "codex") && !harness.SameEndpoint(harness.WrittenEndpoint(target), opts.endpointFor(target)) {
 		return true
 	}
 	switch target {
@@ -346,7 +351,7 @@ func nativeConfigHasWantedValues(target string, opts nativeConfigOptions) bool {
 		otel := harness.WrittenCodexOTEL()
 		logUserPrompt, set := otel["log_user_prompt"].(bool)
 		if !opts.OmitContent {
-			return !(harness.WrittenContentWasMetadata(target, opts.grpcEndpoint()) && set && !logUserPrompt)
+			return !(harness.WrittenContentWasMetadata(target, opts.endpointFor(target)) && set && !logUserPrompt)
 		}
 		return set && !logUserPrompt
 	}
