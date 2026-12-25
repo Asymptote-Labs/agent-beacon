@@ -24,6 +24,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 
@@ -522,6 +523,11 @@ WHERE session_id = ? AND node_id IN (%s)`, placeholders), args...)
 
 func unixSecondsMS(value sql.NullInt64) int64 {
 	if !value.Valid || value.Int64 <= 0 {
+		return 0
+	}
+	// Seconds that do not fit in milliseconds wrap, and some wrapped products
+	// are positive, so they look like a real timestamp. Treat them as missing.
+	if value.Int64 > math.MaxInt64/1000 {
 		return 0
 	}
 	return value.Int64 * 1000
