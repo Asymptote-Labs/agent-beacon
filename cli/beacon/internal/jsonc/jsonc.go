@@ -96,8 +96,13 @@ func (p *jsonParser) errorf(format string, args ...any) error {
 	return fmt.Errorf("line %d: %s", line, fmt.Sprintf(format, args...))
 }
 
-// skip moves past whitespace and comments.
+// skip moves past whitespace and comments. A UTF-8 BOM is skipped only at the
+// start of the document: VS Code and other JSONC readers accept one there, and
+// treating it as content made a settings file those editors open look invalid.
 func (p *jsonParser) skip() error {
+	if p.pos == 0 && strings.HasPrefix(p.text, "\ufeff") {
+		p.pos = len("\ufeff")
+	}
 	for p.pos < len(p.text) {
 		switch c := p.text[p.pos]; {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
