@@ -87,26 +87,40 @@ func isBareKeyChar(c byte) bool {
 // RemoveTable removes the table at key and every table under it (for key ["otel"]: [otel],
 // [otel.exporter."otlp-grpc"], [[otel.x]]) from text. A block runs from its header to the next
 // header, so its own trailing blank lines go with it; a block at the end of the document also
-// takes the blank lines above it, which is what Append added. It reports whether any block was
-// found.
+// takes the blank lines above it, which is what Append added. The comments that end a block are
+// kept, along with everything after them: above another table's header they introduce that table,
+// and at the end of the document they are someone's notes. It reports whether any block was found.
 func RemoveTable(text string, key ...string) (string, bool) {
 	var out []string
 	found, skipping := false, false
+	var tail []string // the comment and blank lines that end the block so far, from its first comment
 	for _, line := range strings.SplitAfter(text, "\n") {
 		if header, _, ok := Header(line); ok {
-			skipping = hasPrefix(header, key)
-			found = found || skipping
+			remove := hasPrefix(header, key)
+			if !remove {
+				out = append(out, tail...)
+			}
+			tail = nil
+			skipping = remove
+			found = found || remove
 		}
 		if !skipping {
 			out = append(out, line)
+			continue
+		}
+		switch trimmed := strings.TrimSpace(line); {
+		case strings.HasPrefix(trimmed, "#"), trimmed == "" && len(tail) > 0:
+			tail = append(tail, line)
+		default:
+			tail = nil
 		}
 	}
-	if skipping {
+	if skipping && len(tail) == 0 {
 		for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
 			out = out[:len(out)-1]
 		}
 	}
-	return strings.Join(out, ""), found
+	return strings.Join(append(out, tail...), ""), found
 }
 
 func hasPrefix(key, prefix []string) bool {
