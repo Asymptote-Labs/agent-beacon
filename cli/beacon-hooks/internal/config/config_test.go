@@ -3,8 +3,57 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// A session id is joined onto the logs directory as a filename. filepath.Join
+// cleans "..", so an id such as "../secrets/token" used to name a file outside
+// that directory, and session-end deleted whatever .log file the path reached.
+func TestGetSessionLogFileStaysInLogDir(t *testing.T) {
+	home := t.TempDir()
+	oldBeacon, oldClaude := BeaconDir, ClaudeDir
+	BeaconDir = filepath.Join(home, ".beacon")
+	ClaudeDir = filepath.Join(BeaconDir, "claude")
+	t.Cleanup(func() { BeaconDir, ClaudeDir = oldBeacon, oldClaude })
+
+	if err := EnsureSessionLogDir("claude"); err != nil {
+		t.Fatal(err)
+	}
+	victimDir := filepath.Join(ClaudeDir, "secrets")
+	if err := os.MkdirAll(victimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(victimDir, "token.log")
+	if err := os.WriteFile(victim, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := GetSessionLogDir("claude")
+	if got, want := GetSessionLogFile("claude", "s1"), filepath.Join(dir, "s1.log"); got != want {
+		t.Fatalf("GetSessionLogFile(s1) = %q, want %q", got, want)
+	}
+
+	for _, id := range []string{"../secrets/token", "foo/../../bar", `..\..\windows`, "/tmp/pwned", "..", "."} {
+		got := GetSessionLogFile("claude", id)
+		rel, err := filepath.Rel(dir, got)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			t.Errorf("GetSessionLogFile(%q) = %q escapes %q (rel %q, err %v)", id, got, dir, rel, err)
+			continue
+		}
+		if filepath.Dir(got) != dir {
+			t.Errorf("GetSessionLogFile(%q) = %q, want a file directly in %q", id, got, dir)
+		}
+	}
+
+	escaped := GetSessionLogFile("claude", "../secrets/token")
+	if err := os.Remove(escaped); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("remove session log: %v", err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("session id ../secrets/token removed %s: %v", victim, err)
+	}
+}
 
 func TestGetStateDir(t *testing.T) {
 	tests := []struct {
