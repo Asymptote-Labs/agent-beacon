@@ -7,12 +7,14 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/gitlink"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -26,6 +28,8 @@ type CompareOptions struct {
 	GeneratedAt   time.Time
 	Pricer        *pricing.Pricer
 	TokenContexts []schema.Event
+	// TestCommands are beacon.testCommands globs, as for beacon git verify.
+	TestCommands []string
 }
 
 type CompareReport struct {
@@ -48,12 +52,15 @@ type HarnessCompare struct {
 	MedianTurnsPerSession        *float64 `json:"median_turns_per_session"`
 	ToolFailureRate              *float64 `json:"tool_failure_rate"`
 	TestsPassedAfterLastEditRate *float64 `json:"tests_passed_after_last_edit_rate"`
+	TestsSamples                 int      `json:"tests_samples"`
+	TestsLowConfidence           bool     `json:"tests_low_confidence"`
 	CommitsLinkedPerSession      *float64 `json:"commits_linked_per_session"`
 	CacheHitRate                 *float64 `json:"cache_hit_rate"`
 	SpendUnavailableReason       string   `json:"spend_unavailable_reason,omitempty"`
 	TurnsUnavailableReason       string   `json:"turns_unavailable_reason,omitempty"`
 	ToolResultsUnavailableReason string   `json:"tool_results_unavailable_reason,omitempty"`
 	CacheUnavailableReason       string   `json:"cache_unavailable_reason,omitempty"`
+	TestsUnavailableReason       string   `json:"tests_unavailable_reason,omitempty"`
 }
 
 type sessionKey struct {
@@ -76,6 +83,13 @@ type compareAccumulator struct {
 	spend    []float64
 	unpriced bool
 	partial  bool
+	// testsPassed and testsJudged count sessions whose last test after the last edit passed or
+	// failed. untested, unattributed and failuresOnly note sessions that edited but could not be judged.
+	testsPassed  int
+	testsJudged  int
+	untested     bool
+	unattributed bool
+	failuresOnly bool
 }
 
 // Compare aggregates sessions in one repository and reporting period. Repository membership is
@@ -92,8 +106,14 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 	byHarness := map[string]*compareAccumulator{}
 	window := make([]schema.Event, 0, len(events))
 	matcher := newRepositoryMatcher(opts.Repository, runtime.GOOS, filepath.EvalSymlinks)
+	// Some harnesses, such as Claude Code, report an exit code only when a command fails. Counting
+	// those failures without the passes would always give 0%.
+	reportsSuccess := map[string]bool{}
 	for _, event := range events {
 		key, ok := compareSessionKey(event)
+		if ok && event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode == 0 {
+			reportsSuccess[key.harness] = true
+		}
 		if ok && eventMatchesRepository(event, matcher) {
 			matchedSessions[key] = struct{}{}
 		}
@@ -158,6 +178,31 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 		}
 		if action != "tool.completed" || !asymptoteobserve.IsPayloadlessTurnEnd(event) {
 			toolReports = append(toolReports, event)
+		}
+	}
+	sessionEvents := map[sessionKey][]schema.Event{}
+	for _, event := range window {
+		if key, ok := compareSessionKey(event); ok {
+			if _, ok := active[key]; ok {
+				sessionEvents[key] = append(sessionEvents[key], event)
+			}
+		}
+	}
+	repo := gitlink.Repo{Root: filepath.FromSlash(opts.Repository)}
+	for key, events := range sessionEvents {
+		acc := get(key.harness)
+		switch verification := sessionTestVerdict(repo, events, opts.TestCommands); {
+		case verification.Status == gitlink.VerifyPass:
+			acc.testsPassed++
+			acc.testsJudged++
+		case verification.Status == gitlink.VerifyFail && reportsSuccess[key.harness]:
+			acc.testsJudged++
+		case verification.Status == gitlink.VerifyFail:
+			acc.failuresOnly = true
+		case verification.Test != nil:
+			acc.unattributed = true
+		case !verification.LastWriteAt.IsZero():
+			acc.untested = true
 		}
 	}
 	for _, action := range asymptoteobserve.Project(toolReports) {
@@ -263,7 +308,20 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 		if row.ToolFailureRate == nil {
 			row.ToolResultsUnavailableReason = "runtime recorded no terminal tool results"
 		}
-		row.TestsPassedAfterLastEditRate = nil
+		row.TestsPassedAfterLastEditRate = ratio(int64(acc.testsPassed), int64(acc.testsJudged))
+		row.TestsSamples = acc.testsJudged
+		row.TestsLowConfidence = acc.testsJudged > 0 && acc.testsJudged < 5
+		switch {
+		case row.TestsPassedAfterLastEditRate != nil:
+		case acc.failuresOnly:
+			row.TestsUnavailableReason = "runtime recorded no exit code 0, so passing tests cannot be counted"
+		case acc.unattributed:
+			row.TestsUnavailableReason = "runtime recorded no exit code attributable to a test run after the last edit"
+		case acc.untested:
+			row.TestsUnavailableReason = "no test command ran after the last edit"
+		default:
+			row.TestsUnavailableReason = "no recorded edit to a repository file"
+		}
 		commits := 0
 		for _, revisions := range acc.commits {
 			commits += len(revisions)
@@ -281,6 +339,42 @@ func Compare(events []schema.Event, opts CompareOptions) CompareReport {
 	}
 	sort.Slice(report.Harnesses, func(i, j int) bool { return report.Harnesses[i].Harness < report.Harnesses[j].Harness })
 	return report
+}
+
+// sessionTestVerdict judges a session as beacon git verify judges a commit, with every repository
+// file the session wrote standing in for the commit's changed files. A test command's own output
+// redirection is left out: a commit would not contain the log of its test run.
+func sessionTestVerdict(repo gitlink.Repo, events []schema.Event, custom []string) gitlink.SessionVerification {
+	sessionCWD := ""
+	for _, event := range events {
+		if event.Session != nil && filepath.IsAbs(event.Session.WorkingDirectory) {
+			sessionCWD = event.Session.WorkingDirectory
+			break
+		}
+	}
+	var written []string
+	for _, event := range events {
+		cwd := sessionCWD
+		if event.Session != nil && event.Session.WorkingDirectory != "" {
+			cwd = event.Session.WorkingDirectory
+		}
+		line := ""
+		if event.Command != nil && event.Command.Command != "" {
+			line = event.Command.Command
+		} else if event.Tool != nil {
+			line = event.Tool.Command
+		}
+		output := gitlink.TestOutputPaths(line, custom)
+		for _, path := range gitlink.WrittenPaths(event) {
+			if slices.Contains(output, path) {
+				continue
+			}
+			if rel, ok := repo.RelPath(path, cwd); ok {
+				written = append(written, rel)
+			}
+		}
+	}
+	return gitlink.VerifySession(repo, events, written, custom, time.Time{})
 }
 
 func compareSessionKey(event schema.Event) (sessionKey, bool) {
@@ -469,11 +563,11 @@ func RenderCompareText(w io.Writer, report CompareReport) {
 	compareTextRow(tw, "P90 spend / session", report.Harnesses, func(r HarnessCompare) string { return spendCell(r.P90SpendPerSessionUSD, r, false) })
 	compareTextRow(tw, "Median turns / session", report.Harnesses, func(r HarnessCompare) string { return number(r.MedianTurnsPerSession) })
 	compareTextRow(tw, "Tool failure rate", report.Harnesses, func(r HarnessCompare) string { return rate(r.ToolFailureRate) })
-	compareTextRow(tw, "Tests passed after last edit", report.Harnesses, func(HarnessCompare) string { return "n/a†" })
+	compareTextRow(tw, "Tests passed after last edit", report.Harnesses, func(r HarnessCompare) string { return testsCell(r, false) })
 	compareTextRow(tw, "Commits linked / session", report.Harnesses, func(r HarnessCompare) string { return number(r.CommitsLinkedPerSession) })
 	compareTextRow(tw, "Cache hit rate", report.Harnesses, func(r HarnessCompare) string { return rate(r.CacheHitRate) })
 	_ = tw.Flush()
-	fmt.Fprintln(w, "\n† Tests-passed data will arrive with the git verify work in #1688.")
+	fmt.Fprintln(w)
 	writeCompareNotes(w, report, false)
 }
 
@@ -511,10 +605,14 @@ func RenderCompareMarkdown(w io.Writer, report CompareReport) {
 	compareMarkdownSpendRow(w, "P90 spend / session", report.Harnesses, func(r HarnessCompare) *float64 { return r.P90SpendPerSessionUSD })
 	compareMarkdownRow(w, "Median turns / session", report.Harnesses, func(r HarnessCompare) string { return number(r.MedianTurnsPerSession) })
 	compareMarkdownRow(w, "Tool failure rate", report.Harnesses, func(r HarnessCompare) string { return rate(r.ToolFailureRate) })
-	compareMarkdownRow(w, "Tests passed after last edit", report.Harnesses, func(HarnessCompare) string { return "n/a†" })
+	fmt.Fprint(w, "| Tests passed after last edit ")
+	for _, row := range report.Harnesses {
+		fmt.Fprintf(w, "| %s ", testsCell(row, true))
+	}
+	fmt.Fprintln(w, "|")
 	compareMarkdownRow(w, "Commits linked / session", report.Harnesses, func(r HarnessCompare) string { return number(r.CommitsLinkedPerSession) })
 	compareMarkdownRow(w, "Cache hit rate", report.Harnesses, func(r HarnessCompare) string { return rate(r.CacheHitRate) })
-	fmt.Fprintln(w, "\n† Tests-passed data will arrive with the git verify work in [#1688](https://github.com/Asymptote-Labs/agent-beacon/issues/1688).")
+	fmt.Fprintln(w)
 	writeCompareNotes(w, report, true)
 }
 
@@ -538,9 +636,9 @@ func writeCompareNotes(w io.Writer, report CompareReport, markdown bool) {
 	low := false
 	partial := false
 	for _, row := range report.Harnesses {
-		low = low || row.LowConfidence || row.SpendLowConfidence
+		low = low || row.LowConfidence || row.SpendLowConfidence || row.TestsLowConfidence
 		partial = partial || row.SpendPartial
-		for _, note := range []struct{ metric, reason string }{{"spend", row.SpendUnavailableReason}, {"turns", row.TurnsUnavailableReason}, {"tool failure rate", row.ToolResultsUnavailableReason}, {"cache hit rate", row.CacheUnavailableReason}} {
+		for _, note := range []struct{ metric, reason string }{{"spend", row.SpendUnavailableReason}, {"turns", row.TurnsUnavailableReason}, {"tool failure rate", row.ToolResultsUnavailableReason}, {"tests passed after last edit", row.TestsUnavailableReason}, {"cache hit rate", row.CacheUnavailableReason}} {
 			if note.reason == "" {
 				continue
 			}
@@ -581,6 +679,18 @@ func spendCell(value *float64, row HarnessCompare, markdown bool) string {
 		cell += "‡"
 	}
 	if row.SpendLowConfidence {
+		if markdown {
+			cell += `\*`
+		} else {
+			cell += "*"
+		}
+	}
+	return cell
+}
+
+func testsCell(row HarnessCompare, markdown bool) string {
+	cell := rate(row.TestsPassedAfterLastEditRate)
+	if row.TestsLowConfidence {
 		if markdown {
 			cell += `\*`
 		} else {
