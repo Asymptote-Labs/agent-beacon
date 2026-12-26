@@ -147,10 +147,16 @@ func ExitCode(value interface{}) (int, bool) {
 	return int(code), true
 }
 
-// Int64 reads a JSON number, or a string holding an integer, as an int64.
+// Int64 reads a JSON number, or a string holding an integer, as an int64. A JSON number arrives
+// as float64, so a fraction, a non-finite value, or one that does not fit in an int64 is absent
+// rather than truncated or wrapped into a different integer that still looks valid.
 func Int64(value interface{}) (int64, bool) {
 	switch v := value.(type) {
 	case float64:
+		// float64(math.MaxInt64) is 2^63, which is not an int64; MinInt64 is exactly -2^63.
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < math.MinInt64 || v >= -float64(math.MinInt64) {
+			return 0, false
+		}
 		return int64(v), true
 	case int64:
 		return v, true
@@ -172,6 +178,55 @@ func Int64(value interface{}) (int64, bool) {
 func Count(value interface{}) (int64, bool) {
 	n, ok := Int64(value)
 	return n, ok && n >= 0
+}
+
+// DurationMS reads a duration in milliseconds. A count or an id has to be a whole number, but a
+// duration can arrive as a fraction: a producer that timed with a fractional clock may send
+// 812.4. Int64 rejects that, so a duration is read here instead, and a finite value that fits
+// in an int64 is kept as whole milliseconds by flooring it. NaN, Inf, and a value that does not
+// fit are still absent.
+func DurationMS(value interface{}) (int64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return floorDuration(v)
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n, true
+		}
+		f, err := v.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return floorDuration(f)
+	case string:
+		s := strings.TrimSpace(v)
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return n, true
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return 0, false
+		}
+		return floorDuration(f)
+	default:
+		return 0, false
+	}
+}
+
+func floorDuration(v float64) (int64, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	floored := math.Floor(v)
+	// float64(math.MaxInt64) is 2^63, which is not an int64; MinInt64 is exactly -2^63.
+	if floored < math.MinInt64 || floored >= -float64(math.MinInt64) {
+		return 0, false
+	}
+	return int64(floored), true
 }
 
 // DecodeObject decodes text as a JSON object; nil when it is blank, null or not an object.
