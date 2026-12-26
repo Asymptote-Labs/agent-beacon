@@ -39,8 +39,8 @@ func TestDevinExecPostToolCapturesOutputAndExitCode(t *testing.T) {
 
 	t.Run("non-zero exit with success true", func(t *testing.T) {
 		// Devin CLI reports non-zero shell exits with tool_response.success=true and the status in
-		// the trailing "Exit code: N" line. The command executed, so it stays command.executed with
-		// high severity and error.type, matching Devin's session sync (devinsession/mapper.go).
+		// the trailing "Exit code: N" line. The status still makes this a high-severity failed
+		// command, matching Devin's session sync (devinsession/mapper.go).
 		payload := postToolPayload("exec",
 			map[string]interface{}{"command": "sh scripts/fail.sh; exit 3"},
 			map[string]interface{}{
@@ -61,6 +61,24 @@ func TestDevinExecPostToolCapturesOutputAndExitCode(t *testing.T) {
 		}
 		if !strings.Contains(event.Command.Output, "Failed stderr marker.") || !strings.Contains(event.Command.Output, "Failed stdout marker.") {
 			t.Fatalf("command.output = %q, want both streams", event.Command.Output)
+		}
+	})
+
+	t.Run("real cancel payload matches session sync", func(t *testing.T) {
+		payload := postToolPayload("exec",
+			map[string]interface{}{"command": "sleep 60"},
+			map[string]interface{}{
+				"success": false,
+				"error":   "Canceled",
+				"output":  "Output from command in shell 130abc:\npartial\n\nExit code: 130",
+			})
+		_, event := runPostToolOnce(t, "devin-cli", payload)
+		// Devin session sync maps failure_reason "Canceled" to this same outcome.
+		if event.Event.Action != "tool.failed" || event.Severity != "high" || event.Error == nil || event.Error.Type != "canceled" {
+			t.Fatalf("event = %s/%s error %+v, want high tool.failed/canceled like session sync", event.Event.Action, event.Severity, event.Error)
+		}
+		if event.Command == nil || event.Command.ExitCode == nil || *event.Command.ExitCode != 130 {
+			t.Fatalf("command = %+v, want trusted cancelled-process exit 130", event.Command)
 		}
 	})
 

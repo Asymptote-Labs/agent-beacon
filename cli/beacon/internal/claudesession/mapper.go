@@ -437,18 +437,39 @@ func (m *mapper) emitToolResult(record Record, block int, result map[string]inte
 	// The entry's toolUseResult is what the hook receives as tool_response: a Write's says whether
 	// it created the file or replaced one.
 	toolResult, _ := record.Entry.ToolUseResult.(map[string]interface{})
-	class := toolclass.Claude.Classify(toolclass.Call{Name: call.Name, Failed: isError, Path: path != "", Args: call.Input, Result: toolResult})
+	class := toolclass.Claude.Classify(toolclass.Call{Name: call.Name, Path: path != "", Args: call.Input, Result: toolResult})
+	resultContent := content
+	var exitCode *int
+	if class.Kind == toolclass.Command && isError {
+		if code, output, ok := toolclass.ClaudeBashFailure(content); ok {
+			exitCode = &code
+			content = output
+		}
+	}
+	explicitFailureType := claudeExplicitFailureType(result, toolResult)
+	failureText := content
+	if exitCode != nil {
+		failureText = ""
+	}
+	errorType := toolclass.FailureType(class.Kind, explicitFailureType, failureText)
+	class = toolclass.Claude.Outcome(class.Kind, isError, exitCode, errorType)
 	if class.Kind == toolclass.MCP {
 		// The call's own event recorded the MCP invocation (emitToolInvoked); its result reports
 		// that the call finished, and an mcp.tool_invoked here would name the same call twice.
-		class = toolclass.Claude.Of(toolclass.Tool, isError)
+		class = toolclass.Claude.Outcome(toolclass.Tool, isError, nil, errorType)
 	}
 	ev := m.base(record, class.Action, class.Severity, schema.FidelityObserved, claudeResultMessage(class))
-	ev.GenAI = toolResultGenAI(call, content)
+	ev.GenAI = toolResultGenAI(call, resultContent)
+	if class.Failed {
+		ev.Error = &schema.ErrorInfo{Type: class.ErrorType}
+	}
 	switch {
 	case class.Kind == toolclass.Command:
 		command := asymptoteobserve.ToolCommandLine(call.Name, call.Input)
 		ev.Command = &schema.CommandInfo{Command: command, Output: content}
+		if class.Executed || !class.Failed {
+			ev.Command.ExitCode = exitCode
+		}
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Command: command}
 	case class.Kind.IsFile():
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Path: path}
@@ -461,9 +482,30 @@ func (m *mapper) emitToolResult(record Record, block int, result map[string]inte
 	m.append(record, "tool.result."+strconv.Itoa(block), ev)
 }
 
+func claudeExplicitFailureType(result, toolResult map[string]interface{}) string {
+	for _, value := range []map[string]interface{}{result, toolResult} {
+		if kind := jsonmap.FirstString(value, "error.type", "error_type", "failure_type"); kind != "" {
+			return kind
+		}
+		if errInfo := jsonmap.Map(value["error"]); errInfo != nil {
+			if kind := jsonmap.FirstString(errInfo, "type", "failure_type"); kind != "" {
+				return kind
+			}
+		}
+		decision := jsonmap.FirstString(value, "permissionDecision", "permission_decision", "decision", "permission")
+		if hook := jsonmap.Map(value["hookSpecificOutput"]); hook != nil && decision == "" {
+			decision = jsonmap.FirstString(hook, "permissionDecision", "decision")
+		}
+		if kind := toolclass.FailureDecision(decision); kind != "" {
+			return kind
+		}
+	}
+	return ""
+}
+
 // claudeResultMessage is the message this collector has always written for a result it classifies
-// the same way, and the shared one for a call it now reads differently (a failed command or file
-// call, now tool.failed). A tool event's id names its message, so an unchanged call keeps its id.
+// the same way, and the shared one for a call it now reads differently. A tool event's id names
+// its message, so an unchanged call keeps its id.
 func claudeResultMessage(class toolclass.Class) string {
 	switch {
 	case class.Failed && class.Kind == toolclass.Tool:

@@ -502,10 +502,11 @@ func tailMatches(event schema.Event, opts tailOptions) bool {
 }
 
 func tailFailure(event schema.Event) bool {
-	if event.Event.Action == "tool.failed" {
-		return true
+	kind := ""
+	if action := asymptoteobserve.LineAction(event); action.Valid() {
+		kind = action.Kind
 	}
-	if event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode != 0 {
+	if asymptoteobserve.Outcome(kind, []schema.Event{event}) == asymptoteobserve.OutcomeFailed {
 		return true
 	}
 	if strings.HasPrefix(event.Event.Action, "approval.") {
@@ -633,7 +634,7 @@ func tailSummary(event schema.Event, content bool) string {
 		if event.Command != nil && event.Command.DurationMS > 0 {
 			parts = append(parts, (time.Duration(event.Command.DurationMS) * time.Millisecond).String())
 		}
-		return strings.Join(parts, "   ")
+		return strings.Join(parts, "   ") + tailFailedSuffix(event)
 	case strings.HasPrefix(action, "file."):
 		verb, filePath := strings.TrimPrefix(action, "file."), ""
 		if event.File != nil {
@@ -657,7 +658,7 @@ func tailSummary(event schema.Event, content bool) string {
 		if name == "" && event.Tool != nil {
 			name = event.Tool.Name
 		}
-		return strings.TrimSpace("mcp   " + name + tailFailedSuffix(action))
+		return strings.TrimSpace("mcp   " + name + tailFailedSuffix(event))
 	case strings.HasPrefix(action, "tool."):
 		name := ""
 		if event.Tool != nil {
@@ -672,7 +673,7 @@ func tailSummary(event schema.Event, content bool) string {
 		if name == "" && event.File != nil {
 			name = event.File.Path
 		}
-		return strings.TrimSpace("tool  " + name + tailFailedSuffix(action))
+		return strings.TrimSpace("tool  " + name + tailFailedSuffix(event))
 	case action == "prompt.submitted":
 		if content {
 			text := event.Message
@@ -697,8 +698,8 @@ func tailSummary(event schema.Event, content bool) string {
 	}
 }
 
-func tailFailedSuffix(action string) string {
-	if action == "tool.failed" {
+func tailFailedSuffix(event schema.Event) string {
+	if tailFailure(event) {
 		return "   failed"
 	}
 	return ""

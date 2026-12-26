@@ -96,14 +96,54 @@ func TestMarkedRepeatsRaiseNoAlert(t *testing.T) {
 				rule.Fields[0].Name != "event.repeat" || rule.Fields[0].Value != "^true$" {
 				t.Errorf("rule 100501 does not stop exactly the marked lines at level 0: %+v", rule)
 			}
+		case "100561":
+			if rule.IfSID != "100520" {
+				t.Errorf("rule 100561 is not a child of the command rule 100520: %+v", rule)
+			}
 		default:
 			if rule.IfSID != "100500" {
 				t.Errorf("rule %s is not a child of 100500, so a marked line can reach it", rule.ID)
 			}
 		}
 	}
-	if want := []string{"100500", "100501", "100510", "100520", "100530", "100540", "100550", "100560"}; !slices.Equal(ids, want) {
+	if want := []string{"100500", "100501", "100510", "100520", "100530", "100540", "100550", "100560", "100561"}; !slices.Equal(ids, want) {
 		t.Fatalf("rule ids %q, want %q", ids, want)
+	}
+}
+
+func TestExecutedCommandFailureRuleReadsErrorType(t *testing.T) {
+	var group struct {
+		Rules []struct {
+			ID     string `xml:"id,attr"`
+			Level  int    `xml:"level,attr"`
+			IfSID  string `xml:"if_sid"`
+			Fields []struct {
+				Name  string `xml:"name,attr"`
+				Value string `xml:",chardata"`
+			} `xml:"field"`
+		} `xml:"rule"`
+	}
+	if err := xml.Unmarshal([]byte(mustRead("pack/beacon-rules.xml")), &group); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range group.Rules {
+		if rule.ID != "100561" {
+			continue
+		}
+		if rule.Level != 9 || rule.IfSID != "100520" || len(rule.Fields) != 1 ||
+			rule.Fields[0].Name != "error.type" || rule.Fields[0].Value != `\.+` {
+			t.Fatalf("rule 100561 = %+v, want level-9 child of 100520 with OS_Regex any-character error.type", rule)
+		}
+		return
+	}
+	t.Fatal("rule 100561 missing")
+}
+
+func TestPackDocumentsCustomCommandFailureRuleParents(t *testing.T) {
+	readme := mustRead("pack/README.md")
+	ifSID := "<if_sid>100520, 100561</if_sid>"
+	if !strings.Contains(readme, ifSID) {
+		t.Fatalf("pack README does not tell custom command rules to use %s", ifSID)
 	}
 }
 

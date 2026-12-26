@@ -145,8 +145,14 @@ func TestFollowTailSinceFiltersFailuresAndHarness(t *testing.T) {
 	wrongHarness := tailTestEvent("cursor", "cursor", "tool.failed")
 	failed := tailTestEvent("failed", "claude_code", "tool.failed")
 	failed.Tool = &schema.ToolInfo{Name: "github.create_pull_request"}
+	exit := 2
+	commandFailed := tailTestEvent("command-failed", "claude_code", "command.executed")
+	commandFailed.Command = &schema.CommandInfo{Command: "go test ./...", ExitCode: &exit}
+	errorFailed := tailTestEvent("error-failed", "claude_code", "mcp.tool_invoked")
+	errorFailed.MCP = &schema.MCPInfo{Server: "github", Tool: "create_issue"}
+	errorFailed.Error = &schema.ErrorInfo{Type: "tool_error"}
 	success := tailTestEvent("success", "claude_code", "tool.completed")
-	writeTailEvents(t, logPath, old, wrongHarness, failed, success)
+	writeTailEvents(t, logPath, old, wrongHarness, failed, commandFailed, errorFailed, success)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	wait := func(context.Context, time.Duration) error {
@@ -162,7 +168,10 @@ func TestFollowTailSinceFiltersFailuresAndHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	if !strings.Contains(got, "github.create_pull_request failed") || strings.Contains(got, "cursor") || strings.Contains(got, "tool.completed") {
+	if !strings.Contains(got, "github.create_pull_request failed") ||
+		!strings.Contains(got, "$ go test ./... exit 2 failed") ||
+		!strings.Contains(got, "github.create_issue failed") ||
+		strings.Contains(got, "cursor") || strings.Contains(got, "tool.completed") {
 		t.Fatalf("filtered output =\n%s", got)
 	}
 }

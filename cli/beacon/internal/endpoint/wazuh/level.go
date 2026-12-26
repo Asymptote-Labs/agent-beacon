@@ -14,10 +14,13 @@ const failedAction = "tool.failed"
 // Level is the Wazuh rule level of an event, read from the rules this package ships, so the
 // dashboard's level and the alert Wazuh raises for the same line cannot disagree.
 //
-// The failure rule is stated once, in the pack: a failed call ranks as the tool.failed rule unless
-// its action ranks higher. Wazuh sees one line per report and every capture path writes a failed
-// report as tool.failed; the dashboard merges a call's reports into one record, so it passes
-// failed when any of them failed rather than reading the head report's action alone.
+// The pack has level-9 rules for tool.failed and for a command.executed line carrying error.type.
+// The dashboard may also merge several reports of one call, so it passes failed when any report
+// says tool.failed, carries an error, or has a non-zero exit code. Level applies that merged
+// outcome at the same failure level unless the action already ranks higher. For a runtime outside
+// the shared outcome rule that writes a failed command without error.type, the dashboard therefore
+// shows level 9 while Wazuh still applies the command rule's level 7; aligning those writers is a
+// follow-up.
 //
 // An event with no action carries nothing the rules rank, so it is level 0.
 func Level(action string, failed bool) int {
@@ -71,6 +74,12 @@ func parseLevels(rules string) (levelTable, error) {
 	for _, rule := range group.Rules {
 		if strings.TrimSpace(rule.Parent) == "" {
 			table.base = rule.Level
+			continue
+		}
+		// A conditional Wazuh rule (for example command.executed plus error.type) does not set the
+		// base level of every event with that action. Level's failed argument applies that outcome
+		// separately, so only an action-only rule belongs in the action table.
+		if len(rule.Fields) != 1 {
 			continue
 		}
 		for _, field := range rule.Fields {

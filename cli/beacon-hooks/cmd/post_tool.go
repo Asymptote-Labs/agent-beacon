@@ -396,13 +396,28 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	toolResponse := resolveToolResponse(input)
 	event, class := toolEventInSession(sessionID, input, toolName, toolInput, toolResponse)
 	applyRuntimeToolResult(event, toolName, toolInput, toolResponse, input)
-	// A failure outranks what the tool was (toolclass): the class keeps the kind, so a failed
-	// command keeps the command, output and exit code its result reader attached above, and a
-	// failed edit its path and operation, with no diff.
 	failed := postToolFailed(input, toolResponse)
-	class = hookToolTable(platformFlag).Of(class.Kind, failed)
+	var exitCode *int
+	if event.Command != nil {
+		exitCode = event.Command.ExitCode
+	}
+	executedFailureOutcome := hookUsesExecutedFailureOutcome(platformFlag)
+	if executedFailureOutcome {
+		class = hookToolTable(platformFlag).Outcome(class.Kind, failed, exitCode, postToolErrorType(class.Kind, input, toolResponse, event, failed, exitCode != nil))
+	} else {
+		class = hookToolTable(platformFlag).Of(class.Kind, failed)
+	}
 	action := hookToolAction(class)
-	if failed {
+	if class.Failed && class.ErrorType != "" {
+		event.Error = &asymptoteobserve.ErrorInfo{Type: class.ErrorType}
+	}
+	if executedFailureOutcome && class.Failed && !class.Executed && event.Command != nil && !toolclass.InterruptedFailure(class.ErrorType) {
+		// A rejected or otherwise tool-level failure has no process status. Do not let a malformed
+		// payload make it look as though the command ran. Cancellation and interruption are the
+		// exception: a trusted runtime marker can carry the real exit of a process that started.
+		event.Command.ExitCode = nil
+	}
+	if action == "tool.failed" {
 		emitEndpointEvent(logger, action, string(class.Severity), "Tool execution failed", input, event)
 		return
 	}
@@ -412,6 +427,64 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 		message = "Shell command executed"
 	}
 	emitEndpointEvent(logger, action, string(class.Severity), message, input, event)
+}
+
+// hookUsesExecutedFailureOutcome limits the new outcome rule to runtimes whose session-sync path
+// applies the same rule. Other runtimes retain their prior hook behavior until their sync mapper
+// can move with them.
+func hookUsesExecutedFailureOutcome(platform string) bool {
+	switch platform {
+	case "claude", auggiePlatform, kimiPlatform, "devin", "devin-cli":
+		return true
+	default:
+		return false
+	}
+}
+
+// postToolErrorType reads the runtime's explicit failure type. Only a result with no authenticated
+// exit marker falls back to classifying failure text, except Devin: its exit marker is parsed from
+// output while tool_response.error independently carries the failure label.
+func postToolErrorType(kind toolclass.Kind, input, toolResponse map[string]interface{}, event *asymptoteobserve.Event, failed, hasExit bool) string {
+	if !failed {
+		return ""
+	}
+	// Payload labels are the runtime's statement of why the call failed. Read them before a
+	// result parser's generic command_failed type, and treat permission/decision fields as types
+	// only when they actually deny the call.
+	explicit := firstToolStringAcross([]map[string]interface{}{input, toolResponse}, "error.type", "error_type", "failure_type")
+	if explicit == "" {
+		for _, parent := range []map[string]interface{}{input, toolResponse} {
+			if nested, ok := parent["error"].(map[string]interface{}); ok {
+				explicit = firstToolString(nested, "type", "failure_type")
+			}
+			if explicit != "" {
+				break
+			}
+		}
+	}
+	if explicit == "" {
+		for _, parent := range []map[string]interface{}{input, toolResponse} {
+			decision := firstToolString(parent, "permissionDecision", "permission_decision", "decision", "permission")
+			if hook, ok := parent["hookSpecificOutput"].(map[string]interface{}); ok && decision == "" {
+				decision = firstToolString(hook, "permissionDecision", "decision")
+			}
+			if explicit = toolclass.FailureDecision(decision); explicit != "" {
+				break
+			}
+		}
+	}
+	if explicit == "" && event.Error != nil {
+		explicit = strings.TrimSpace(event.Error.Type)
+	}
+	text := ""
+	devinExitFromOutput := false
+	if asymptoteobserve.NormalizeHarnessName(platformFlag) == devinCLIPlatform {
+		_, devinExitFromOutput = devinExecExitCode(getFirstStr(toolResponse, "output"))
+	}
+	if !hasExit || devinExitFromOutput {
+		text = firstToolStringAcross([]map[string]interface{}{input, toolResponse}, "error", "error_message", "reason")
+	}
+	return toolclass.FailureType(kind, explicit, text)
 }
 
 // applyRuntimeToolResult attaches what the --platform runtime's result says beyond the shared

@@ -187,8 +187,8 @@ func auggieExitCode(text string) (int, bool) {
 // failure's text, and a shell command's output with the exit code a failed one reports.
 //
 // Auggie reports a command that exited non-zero as an error because its bash tool throws on a
-// non-zero exit; the caller records it as tool.failed like every other failed call, and the
-// command it ran keeps its output and exit code here. The exit code of a successful call is not
+// non-zero exit; the shared outcome rule keeps it command.executed and marks the failed outcome,
+// and the command it ran keeps its output and exit code here. The exit code of a successful call is not
 // written: Auggie's bash tool treats a command killed by a signal as a success, so success does not
 // mean 0.
 func applyAuggieToolResult(event *asymptoteobserve.Event, toolName string, input map[string]interface{}) {
