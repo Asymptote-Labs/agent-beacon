@@ -2,9 +2,11 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,15 +20,22 @@ const (
 	// DefaultApprovalWait is how long an approval.requested event must remain unresolved before
 	// Beacon notifies the user.
 	DefaultApprovalWait = 30 * time.Second
-	// DefaultLongTaskThreshold is the minimum turn duration before agent.response.completed fires
-	// a "long task finished" notification.
+	// DefaultLongTaskThreshold is the minimum turn duration before a turn-end event
+	// (agent.response.completed or payloadless tool.completed) fires a "long task finished"
+	// notification.
 	DefaultLongTaskThreshold = 2 * time.Minute
 	// DefaultRateLimit is the minimum interval between notifications for the same session and
 	// trigger; bursts within the window collapse into one summary notification.
 	DefaultRateLimit = time.Minute
 
-	maxCommandRunes  = 80
-	maxSessionEvents = 256
+	maxCommandRunes           = 80
+	maxSessionEvents          = 256
+	maxReportsPerPhase        = 16
+	defaultSessionStateTTL    = 24 * time.Hour
+	defaultMaxTrackedSessions = 512
+	defaultEmittedFindingTTL  = 24 * time.Hour
+	defaultMaxEmittedFindings = 4096
+	defaultPruneInterval      = 5 * time.Minute
 )
 
 // Options configures a notification Engine.
@@ -46,6 +55,7 @@ type Options struct {
 type pendingApproval struct {
 	id          string
 	callKey     string
+	actionID    string
 	sessionKey  string
 	sessionID   string
 	harness     string
@@ -54,6 +64,12 @@ type pendingApproval struct {
 	command     string
 	requestedAt time.Time
 	dueAt       time.Time
+}
+
+type sessionPhaseState struct {
+	assigner *asymptoteobserve.PhaseAssigner
+	phases   []asymptoteobserve.PhaseView
+	offset   int
 }
 
 type rateKey struct {
@@ -79,10 +95,18 @@ type Engine struct {
 	notifier          Notifier
 	warnOut           io.Writer
 
+	sessionStateTTL    time.Duration
+	maxTrackedSessions int
+	emittedFindingTTL  time.Duration
+	maxEmittedFindings int
+	pruneInterval      time.Duration
+	lastPrune          time.Time
+
 	singleScanner   *threatrules.EventScanner
 	corrRules       []*threatrules.CompiledRule
-	emittedFindings map[string]struct{}
-	sessionBuf      map[string][]asymptoteobserve.Event
+	emittedFindings map[string]time.Time
+	sessionPhases   map[string]*sessionPhaseState
+	sessionLastSeen map[string]time.Time
 
 	pendingApprovals []*pendingApproval
 	turnStarts       map[string]time.Time
@@ -105,17 +129,23 @@ func NewEngine(opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{
-		events:            opts.Events,
-		approvalWait:      opts.ApprovalWait,
-		longTaskThreshold: opts.LongTaskThreshold,
-		rateLimit:         opts.RateLimit,
-		dashboardURL:      strings.TrimSpace(opts.DashboardURL),
-		notifier:          opts.Notifier,
-		warnOut:           opts.WarnOut,
-		emittedFindings:   map[string]struct{}{},
-		sessionBuf:        map[string][]asymptoteobserve.Event{},
-		turnStarts:        map[string]time.Time{},
-		buckets:           map[rateKey]*rateBucket{},
+		events:             opts.Events,
+		approvalWait:       opts.ApprovalWait,
+		longTaskThreshold:  opts.LongTaskThreshold,
+		rateLimit:          opts.RateLimit,
+		dashboardURL:       strings.TrimSpace(opts.DashboardURL),
+		notifier:           opts.Notifier,
+		warnOut:            opts.WarnOut,
+		sessionStateTTL:    defaultSessionStateTTL,
+		maxTrackedSessions: defaultMaxTrackedSessions,
+		emittedFindingTTL:  defaultEmittedFindingTTL,
+		maxEmittedFindings: defaultMaxEmittedFindings,
+		pruneInterval:      defaultPruneInterval,
+		emittedFindings:    map[string]time.Time{},
+		sessionPhases:      map[string]*sessionPhaseState{},
+		sessionLastSeen:    map[string]time.Time{},
+		turnStarts:         map[string]time.Time{},
+		buckets:            map[rateKey]*rateBucket{},
 	}
 
 	if opts.Events.Finding && len(opts.Rules) > 0 {
@@ -147,10 +177,12 @@ func NewEngine(opts Options) (*Engine, error) {
 }
 
 // ProcessEvent ingests one runtime event at clock time now and delivers any notifications that are
-// ready. Prompt text is never placed in any notification.
+// ready. Prompt text is never placed in any notification. Delivery failures never skip state
+// transitions for the incoming event; all errors are collected and returned together.
 func (e *Engine) ProcessEvent(ctx context.Context, event asymptoteobserve.Event, now time.Time) error {
+	var errs []error
 	if err := e.Tick(ctx, now); err != nil {
-		return err
+		errs = append(errs, err)
 	}
 
 	evTime := eventTime(event, now)
@@ -158,34 +190,47 @@ func (e *Engine) ProcessEvent(ctx context.Context, event asymptoteobserve.Event,
 	sessionKey := sessionKeyOf(event)
 	action := strings.TrimSpace(event.Event.Action)
 
+	if action != "session.ended" {
+		e.sessionLastSeen[sessionKey] = now
+	}
+
 	if e.events.Approval {
 		e.handleApprovalEvent(event, action, sessionKey, sessionID, now)
 	}
 
 	if e.events.LongTask {
 		if err := e.handleLongTaskEvent(ctx, event, action, sessionKey, sessionID, evTime, now); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 
 	if e.events.SessionIdle && action == "session.idle" {
-		if err := e.emit(ctx, now, e.buildSessionIdleNotification(event, sessionID)); err != nil {
-			return err
+		if err := e.emit(ctx, now, sessionKey, e.buildSessionIdleNotification(event, sessionID)); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
 	if e.events.Finding {
 		if err := e.handleFindingEvent(ctx, event, sessionKey, sessionID, now); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 
-	return e.Tick(ctx, now)
+	if action == "session.ended" {
+		e.clearSessionState(sessionKey)
+	}
+
+	if err := e.Tick(ctx, now); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // Tick advances time-based triggers (pending approvals past the wait threshold and rate-limited
-// burst summaries whose cooldown has elapsed).
+// burst summaries whose cooldown has elapsed) and prunes expired state.
 func (e *Engine) Tick(ctx context.Context, now time.Time) error {
+	var errs []error
+
 	if e.events.Approval && len(e.pendingApprovals) > 0 {
 		remaining := e.pendingApprovals[:0]
 		var expired []*pendingApproval
@@ -198,13 +243,13 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) error {
 		}
 		e.pendingApprovals = remaining
 		for _, p := range expired {
-			if err := e.emit(ctx, now, e.buildApprovalNotification(p)); err != nil {
-				return err
+			if err := e.emit(ctx, now, p.sessionKey, e.buildApprovalNotification(p)); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
 
-	for key, bucket := range e.buckets {
+	for _, bucket := range e.buckets {
 		if bucket.pendingCount == 0 {
 			continue
 		}
@@ -218,12 +263,12 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) error {
 		bucket.pendingCount = 0
 		bucket.lastSent = now
 		if err := e.notifier.Notify(ctx, n); err != nil {
-			return err
+			errs = append(errs, err)
 		}
-		_ = key
 	}
 
-	return nil
+	e.maybePruneState(now)
+	return errors.Join(errs...)
 }
 
 func (e *Engine) handleApprovalEvent(event asymptoteobserve.Event, action, sessionKey, sessionID string, now time.Time) {
@@ -232,6 +277,7 @@ func (e *Engine) handleApprovalEvent(event asymptoteobserve.Event, action, sessi
 		p := &pendingApproval{
 			id:          strings.TrimSpace(event.Event.ID),
 			callKey:     actionCallKey(event),
+			actionID:    actionIDOf(event),
 			sessionKey:  sessionKey,
 			sessionID:   sessionID,
 			harness:     harnessLabel(event.Harness.Name),
@@ -244,10 +290,16 @@ func (e *Engine) handleApprovalEvent(event asymptoteobserve.Event, action, sessi
 		e.pendingApprovals = append(e.pendingApprovals, p)
 
 	case isApprovalDecision(event, action):
-		e.resolveApproval(sessionKey, actionCallKey(event))
+		e.resolveApproval(sessionKey, actionCallKey(event), actionIDOf(event))
 
-	case action == "session.ended":
+	case action == "session.ended" || action == "prompt.submitted" || isTurnEndEvent(event, action):
 		e.clearSessionApprovals(sessionKey)
+
+	case isToolCallPhase(action):
+		// Runtimes whose PermissionRequest hook only records approval.requested (such as Claude
+		// Code and Devin) never emit an approval decision event; subsequent tool-call activity
+		// for the same call means the operator already answered.
+		e.resolveApproval(sessionKey, actionCallKey(event), actionIDOf(event))
 	}
 }
 
@@ -255,13 +307,25 @@ func isApprovalDecision(event asymptoteobserve.Event, action string) bool {
 	if strings.HasPrefix(action, "approval.") && action != "approval.requested" {
 		return true
 	}
-	if event.Approval != nil && strings.TrimSpace(event.Approval.Decision) != "" {
-		return true
+	if event.Approval != nil {
+		decision := strings.TrimSpace(event.Approval.Decision)
+		if decision != "" && !strings.EqualFold(decision, asymptoteobserve.ApprovalDecisionRequested) {
+			return true
+		}
 	}
 	return false
 }
 
-func (e *Engine) resolveApproval(sessionKey, callKey string) {
+func isTurnEndEvent(event asymptoteobserve.Event, action string) bool {
+	return action == "agent.response.completed" || asymptoteobserve.IsPayloadlessTurnEnd(event)
+}
+
+func isToolCallPhase(action string) bool {
+	call, _ := asymptoteobserve.ToolCallAction(action)
+	return call
+}
+
+func (e *Engine) resolveApproval(sessionKey, callKey, actionID string) {
 	if len(e.pendingApprovals) == 0 {
 		return
 	}
@@ -273,7 +337,27 @@ func (e *Engine) resolveApproval(sessionKey, callKey string) {
 			}
 		}
 	}
-	// Fall back to resolving the oldest pending approval in the same session.
+	if actionID != "" {
+		for i, p := range e.pendingApprovals {
+			if p.sessionKey == sessionKey && p.actionID == actionID {
+				e.pendingApprovals = append(e.pendingApprovals[:i], e.pendingApprovals[i+1:]...)
+				return
+			}
+		}
+	}
+	if callKey != "" || actionID != "" {
+		// When the resolving event names a specific call, only fall back to an untagged pending
+		// entry in the same session so a late decision for one call never cancels a different
+		// named call.
+		for i, p := range e.pendingApprovals {
+			if p.sessionKey == sessionKey && p.callKey == "" && p.actionID == "" {
+				e.pendingApprovals = append(e.pendingApprovals[:i], e.pendingApprovals[i+1:]...)
+				return
+			}
+		}
+		return
+	}
+	// Decision carries no call identifier: fall back to the oldest pending approval in the session.
 	for i, p := range e.pendingApprovals {
 		if p.sessionKey == sessionKey {
 			e.pendingApprovals = append(e.pendingApprovals[:i], e.pendingApprovals[i+1:]...)
@@ -295,11 +379,111 @@ func (e *Engine) clearSessionApprovals(sessionKey string) {
 	e.pendingApprovals = kept
 }
 
+func (e *Engine) clearSessionState(sessionKey string) {
+	e.clearSessionApprovals(sessionKey)
+	delete(e.turnStarts, sessionKey)
+	delete(e.sessionPhases, sessionKey)
+	delete(e.sessionLastSeen, sessionKey)
+	for key, bucket := range e.buckets {
+		if key.session == sessionKey && bucket.pendingCount == 0 {
+			delete(e.buckets, key)
+		}
+	}
+}
+
+func (e *Engine) maybePruneState(now time.Time) {
+	needsCapPrune := len(e.sessionLastSeen) > e.maxTrackedSessions || len(e.emittedFindings) > e.maxEmittedFindings
+	if !needsCapPrune && !e.lastPrune.IsZero() && now.Sub(e.lastPrune) < e.pruneInterval {
+		return
+	}
+	e.pruneState(now)
+}
+
+func (e *Engine) pruneState(now time.Time) {
+	e.lastPrune = now
+
+	activePending := map[string]bool{}
+	for _, p := range e.pendingApprovals {
+		activePending[p.sessionKey] = true
+	}
+
+	// Evict idle sessions past TTL so sessions that never emit session.ended cannot leak memory.
+	if e.sessionStateTTL > 0 {
+		for sk, lastSeen := range e.sessionLastSeen {
+			if now.Sub(lastSeen) >= e.sessionStateTTL && !activePending[sk] {
+				e.clearSessionState(sk)
+			}
+		}
+	}
+
+	// Enforce hard cap on tracked sessions, evicting least-recently-seen inactive sessions first.
+	if e.maxTrackedSessions > 0 && len(e.sessionLastSeen) > e.maxTrackedSessions {
+		type sessionAge struct {
+			key      string
+			lastSeen time.Time
+		}
+		candidates := make([]sessionAge, 0, len(e.sessionLastSeen))
+		for sk, ts := range e.sessionLastSeen {
+			if activePending[sk] {
+				continue
+			}
+			candidates = append(candidates, sessionAge{key: sk, lastSeen: ts})
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			return candidates[i].lastSeen.Before(candidates[j].lastSeen)
+		})
+		excess := len(e.sessionLastSeen) - e.maxTrackedSessions
+		for i := 0; i < len(candidates) && excess > 0; i++ {
+			e.clearSessionState(candidates[i].key)
+			excess--
+		}
+	}
+
+	// Evict expired rate buckets once their cooldown elapsed and no burst is pending.
+	for key, bucket := range e.buckets {
+		if bucket.pendingCount > 0 {
+			continue
+		}
+		if now.Sub(bucket.lastSent) < e.rateLimit {
+			continue
+		}
+		if _, alive := e.sessionLastSeen[key.session]; !alive || (e.sessionStateTTL > 0 && now.Sub(bucket.lastSent) >= e.sessionStateTTL) {
+			delete(e.buckets, key)
+		}
+	}
+
+	// Evict expired finding dedupe keys by age, then by LRU cap.
+	if e.emittedFindingTTL > 0 {
+		for k, ts := range e.emittedFindings {
+			if now.Sub(ts) >= e.emittedFindingTTL {
+				delete(e.emittedFindings, k)
+			}
+		}
+	}
+	if e.maxEmittedFindings > 0 && len(e.emittedFindings) > e.maxEmittedFindings {
+		type findingAge struct {
+			key string
+			at  time.Time
+		}
+		entries := make([]findingAge, 0, len(e.emittedFindings))
+		for k, ts := range e.emittedFindings {
+			entries = append(entries, findingAge{key: k, at: ts})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].at.Before(entries[j].at)
+		})
+		excess := len(e.emittedFindings) - e.maxEmittedFindings
+		for i := 0; i < excess && i < len(entries); i++ {
+			delete(e.emittedFindings, entries[i].key)
+		}
+	}
+}
+
 func (e *Engine) handleLongTaskEvent(ctx context.Context, event asymptoteobserve.Event, action, sessionKey, sessionID string, evTime, now time.Time) error {
-	switch action {
-	case "prompt.submitted":
+	switch {
+	case action == "prompt.submitted":
 		e.turnStarts[sessionKey] = evTime
-	case "agent.response.completed":
+	case isTurnEndEvent(event, action):
 		start, ok := e.turnStarts[sessionKey]
 		if !ok {
 			return nil
@@ -307,12 +491,41 @@ func (e *Engine) handleLongTaskEvent(ctx context.Context, event asymptoteobserve
 		delete(e.turnStarts, sessionKey)
 		elapsed := evTime.Sub(start)
 		if elapsed >= e.longTaskThreshold {
-			return e.emit(ctx, now, e.buildLongTaskNotification(event, sessionID, elapsed))
+			return e.emit(ctx, now, sessionKey, e.buildLongTaskNotification(event, sessionID, elapsed))
 		}
-	case "session.ended":
+	case action == "session.ended":
 		delete(e.turnStarts, sessionKey)
 	}
 	return nil
+}
+
+func (e *Engine) ingestPhase(sessionKey string, event asymptoteobserve.Event) (*sessionPhaseState, *asymptoteobserve.PhaseView) {
+	state, ok := e.sessionPhases[sessionKey]
+	if !ok {
+		state = &sessionPhaseState{assigner: asymptoteobserve.NewPhaseAssigner()}
+		e.sessionPhases[sessionKey] = state
+	}
+	idx, first := state.assigner.Add(event)
+	if first != nil {
+		first.Merge()
+		state.phases = append(state.phases, *first)
+		if len(state.phases) > maxSessionEvents {
+			drop := len(state.phases) - maxSessionEvents
+			state.phases = append([]asymptoteobserve.PhaseView(nil), state.phases[drop:]...)
+			state.offset += drop
+		}
+		return state, &state.phases[len(state.phases)-1]
+	}
+	local := idx - state.offset
+	if local < 0 || local >= len(state.phases) {
+		return state, nil
+	}
+	phase := &state.phases[local]
+	if len(phase.Reports) < maxReportsPerPhase {
+		phase.Reports = append(phase.Reports, event)
+		phase.Merge()
+	}
+	return state, phase
 }
 
 func (e *Engine) handleFindingEvent(ctx context.Context, event asymptoteobserve.Event, sessionKey, sessionID string, now time.Time) error {
@@ -320,83 +533,114 @@ func (e *Engine) handleFindingEvent(ctx context.Context, event asymptoteobserve.
 		return nil
 	}
 	minRank := threatrules.SeverityRank(asymptoteobserve.SeverityHigh)
+	state, updatedPhase := e.ingestPhase(sessionKey, event)
+	var errs []error
 
-	if e.singleScanner != nil {
-		findings, err := e.singleScanner.ScanEvent(event)
+	if e.singleScanner != nil && updatedPhase != nil {
+		findings, err := e.singleScanner.ScanEvent(updatedPhase.Event)
 		if err != nil {
 			if e.warnOut != nil {
 				fmt.Fprintf(e.warnOut, "warning: notify threatrules evaluation: %v\n", err)
 			}
 		} else {
+			evKey := phaseEvidenceKey(*updatedPhase)
 			for _, f := range findings {
 				if threatrules.SeverityRank(f.Severity) < minRank {
 					continue
 				}
-				if !e.markFindingEmitted(f, event) {
+				if !e.markFindingEmitted(f.RuleID, sessionKey, []string{evKey}, now) {
 					continue
 				}
-				if err := e.emit(ctx, now, e.buildFindingNotification(event, sessionID, f)); err != nil {
-					return err
+				if err := e.emit(ctx, now, sessionKey, e.buildFindingNotification(updatedPhase.Event, sessionID, f)); err != nil {
+					errs = append(errs, err)
 				}
 			}
 		}
 	}
 
-	if len(e.corrRules) > 0 {
-		buf := append(e.sessionBuf[sessionKey], event)
-		if len(buf) > maxSessionEvents {
-			buf = append([]asymptoteobserve.Event(nil), buf[len(buf)-maxSessionEvents:]...)
+	if len(e.corrRules) > 0 && len(state.phases) > 0 {
+		events := make([]asymptoteobserve.Event, len(state.phases))
+		for i := range state.phases {
+			events[i] = state.phases[i].Event
 		}
-		e.sessionBuf[sessionKey] = buf
-		res := threatrules.Scan(e.corrRules, buf)
+		at := threatrules.SortOrder(events)
+		if at != nil {
+			sorted := make([]asymptoteobserve.Event, len(events))
+			for i, k := range at {
+				sorted[i] = events[k]
+			}
+			events = sorted
+		}
+		res := threatrules.Scan(e.corrRules, events)
 		for _, f := range res.Findings {
 			if threatrules.SeverityRank(f.Severity) < minRank {
 				continue
 			}
-			if !e.markFindingEmitted(f, event) {
+			evKeys := make([]string, 0, len(f.Indexes))
+			for _, idx := range f.Indexes {
+				orig := idx
+				if at != nil && idx >= 0 && idx < len(at) {
+					orig = at[idx]
+				}
+				if orig >= 0 && orig < len(state.phases) {
+					evKeys = append(evKeys, phaseEvidenceKey(state.phases[orig]))
+				}
+			}
+			if len(evKeys) == 0 && updatedPhase != nil {
+				evKeys = []string{phaseEvidenceKey(*updatedPhase)}
+			}
+			if !e.markFindingEmitted(f.RuleID, sessionKey, evKeys, now) {
 				continue
 			}
-			if err := e.emit(ctx, now, e.buildFindingNotification(event, sessionID, f)); err != nil {
-				return err
+			notifEvent := event
+			if updatedPhase != nil {
+				notifEvent = updatedPhase.Event
+			}
+			if err := e.emit(ctx, now, sessionKey, e.buildFindingNotification(notifEvent, sessionID, f)); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
-func (e *Engine) markFindingEmitted(f threatrules.Finding, fallback asymptoteobserve.Event) bool {
+func phaseEvidenceKey(phase asymptoteobserve.PhaseView) string {
+	if phase.ID != "" {
+		return phase.ID
+	}
+	if phase.ActionID != "" {
+		return phase.Kind + ":" + phase.ActionID
+	}
+	if phase.Event.Event.ID != "" {
+		return phase.Event.Event.ID
+	}
+	return phase.Event.Timestamp + ":" + phase.Event.Event.Action
+}
+
+func (e *Engine) markFindingEmitted(ruleID, sessionKey string, evidenceKeys []string, now time.Time) bool {
 	var b strings.Builder
-	b.WriteString(f.RuleID)
+	b.WriteString(ruleID)
 	b.WriteByte('\x00')
-	b.WriteString(f.SessionID)
-	if len(f.Events) > 0 {
-		for _, ev := range f.Events {
-			b.WriteByte('\x00')
-			if ev.Event.ID != "" {
-				b.WriteString(ev.Event.ID)
-			} else {
-				b.WriteString(ev.Timestamp)
-				b.WriteByte(':')
-				b.WriteString(ev.Event.Action)
-			}
-		}
-	} else {
+	b.WriteString(sessionKey)
+	for _, evKey := range evidenceKeys {
 		b.WriteByte('\x00')
-		b.WriteString(fallback.Event.ID)
+		b.WriteString(evKey)
 	}
 	key := b.String()
 	if _, seen := e.emittedFindings[key]; seen {
 		return false
 	}
-	e.emittedFindings[key] = struct{}{}
+	e.emittedFindings[key] = now
 	return true
 }
 
-func (e *Engine) emit(ctx context.Context, now time.Time, n Notification) error {
-	sessionKey := n.SessionID
+func (e *Engine) emit(ctx context.Context, now time.Time, sessionKey string, n Notification) error {
 	if sessionKey == "" {
-		sessionKey = n.Harness + "/" + n.Project
+		sessionKey = n.SessionID
+	}
+	if sessionKey == "" {
+		sessionKey = n.Harness + "\x00" + n.Project
 	}
 	key := rateKey{session: sessionKey, trigger: n.Trigger}
 	bucket, ok := e.buckets[key]
@@ -577,6 +821,13 @@ func sessionKeyOf(event asymptoteobserve.Event) string {
 }
 
 func actionCallKey(event asymptoteobserve.Event) string {
+	if id := asymptoteobserve.ToolCallID(&event); id != "" {
+		return id
+	}
+	return actionIDOf(event)
+}
+
+func actionIDOf(event asymptoteobserve.Event) string {
 	if event.Action != nil {
 		if id := strings.TrimSpace(event.Action.ID); id != "" {
 			return id

@@ -525,6 +525,10 @@ type InstallResult struct {
 	// SessionSyncJobDetail says why it is not installed on a host without a scheduler.
 	SessionSyncJobPath   string `json:"session_sync_job_path,omitempty"`
 	SessionSyncJobDetail string `json:"session_sync_job_detail,omitempty"`
+	// NotifyJobPath is the user-mode notification watcher unit when `notify.enabled` is on;
+	// NotifyJobDetail says why it was not installed on a host without a scheduler or on error.
+	NotifyJobPath   string `json:"notify_job_path,omitempty"`
+	NotifyJobDetail string `json:"notify_job_detail,omitempty"`
 	// ManagedForwarder reports the Beacon Cloud forwarder reconcile. It never fails the install:
 	// a config Vector rejects leaves the running forwarder on its old one and is reported here.
 	ManagedForwarder *asymptote.ReconcileResult `json:"managed_forwarder,omitempty"`
@@ -691,8 +695,13 @@ type installRollback struct {
 	SessionSyncLoaded    bool
 	SessionSyncRemoved   bool
 	SessionSyncWasLoaded bool
-	Manager              serviceController
-	ServiceLoaded        bool
+	// NotifyJob and the three flags beside it do the same for the user-mode notification watcher.
+	NotifyJob       service.ScheduledJob
+	NotifyLoaded    bool
+	NotifyRemoved   bool
+	NotifyWasLoaded bool
+	Manager         serviceController
+	ServiceLoaded   bool
 	// ServiceWasRunning records whether a collector was already up when this install began.
 	//
 	// It decides what rollback owes the machine. Unloading is right for a service this transaction
@@ -762,6 +771,9 @@ func (r *installRollback) Rollback(manifest Manifest) {
 	if r.SessionSyncLoaded && r.SessionSyncJob != nil && !r.SessionSyncWasLoaded {
 		_ = r.SessionSyncJob.Unload()
 	}
+	if r.NotifyLoaded && r.NotifyJob != nil && !r.NotifyWasLoaded {
+		_ = r.NotifyJob.Unload()
+	}
 
 	restoreBackups(manifest.Backups)
 	harness.UndoCopilotCLIProfileEdits(r.copilotEdits)
@@ -795,6 +807,9 @@ func (r *installRollback) Rollback(manifest Manifest) {
 	}
 	if (r.SessionSyncLoaded || r.SessionSyncRemoved) && r.SessionSyncWasLoaded && r.SessionSyncJob != nil {
 		_ = r.SessionSyncJob.Load()
+	}
+	if (r.NotifyLoaded || r.NotifyRemoved) && r.NotifyWasLoaded && r.NotifyJob != nil {
+		_ = r.NotifyJob.Load()
 	}
 }
 
@@ -976,18 +991,28 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		sessionSyncResult.Skipped = "scheduled session sync job: " + sessionSyncErr.Error()
 	}
 
+	var notifyResult NotifyJobResult
 	if cfg.UserMode {
 		notifyJob := newNotifyJob(opts.ServiceKind)
 		for _, path := range notifyJob.UnitPaths() {
 			tx.Track(path)
 		}
-		_, _ = reconcileNotifyJobWith(notifyJob, NotifyJobOptions{
+		tx.NotifyJob = notifyJob
+		tx.NotifyWasLoaded = notifyJob.Status().Loaded
+		var notifyErr error
+		notifyResult, notifyErr = reconcileNotifyJobWith(notifyJob, NotifyJobOptions{
 			UserMode: true,
 			Kind:     opts.ServiceKind,
 			Program:  DefaultInventoryJobProgram(true),
 			LogPath:  cfg.LogPath,
 			Load:     opts.StartService,
 		})
+		tx.NotifyLoaded = notifyResult.Loaded || scheduledWithoutLoad(notifyJob, notifyResult.UnitPath, opts.StartService)
+		tx.NotifyRemoved = notifyResult.Removed
+		if notifyErr != nil {
+			notifyResult.UnitPath = ""
+			notifyResult.Skipped = "notification watcher: " + notifyErr.Error()
+		}
 	}
 
 	harnessPaths, copilotProfiles, err := configureHarnesses(cfg, tx)
@@ -1197,6 +1222,8 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		InventoryJobDetail:     inventoryDetail,
 		SessionSyncJobPath:     sessionSyncResult.UnitPath,
 		SessionSyncJobDetail:   sessionSyncResult.Skipped,
+		NotifyJobPath:          notifyResult.UnitPath,
+		NotifyJobDetail:        notifyResult.Skipped,
 		LogAccess:              logAccessOf(cfg),
 		ExcerptPlanError:       excerptPlanError,
 		LogReadersGroupCreated: logReadersGroupCreated,

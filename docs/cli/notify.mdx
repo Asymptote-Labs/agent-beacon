@@ -51,7 +51,7 @@ Each notification identifies the agent harness and project, and for approvals in
 | Trigger | Event | Default | Config key (`notify.events`) |
 |---------|-------|---------|------------------------------|
 | Approval waiting | `approval.requested` with no matching decision within 30 s | On | `approval` |
-| Long task finished | `agent.response.completed` for a turn longer than 2 min | On | `long_task` |
+| Long task finished | Turn-end completion (`agent.response.completed` or turn-end marker) for a turn longer than 2 min | On | `long_task` |
 | Session idle | `session.idle` where the runtime reports it | Off | `session_idle` |
 | Security finding | Baseline or store threat rule of severity `high` or `critical` | On | `finding` |
 
@@ -105,7 +105,7 @@ Beacon sends at most **one notification per session per trigger per minute**. Ad
 | `--user` | all | Use per-user endpoint paths (enabled by default; `--system` is rejected) |
 | `--log-path <path>` | all | Override the runtime JSONL log path |
 | `--rules <dir>` | `watch` | Evaluate findings with rules from an explicit directory instead of store + baseline |
-| `--dashboard-url <url>` | `watch` | Base URL used for click-to-open session links (overrides `notify.dashboard_url` and `BEACON_DASHBOARD_URL`) |
+| `--dashboard-url <url>` | `watch` | Loopback `http://` base URL used for click-to-open session links (overrides `notify.dashboard_url`, e.g. `http://127.0.0.1:8787`) |
 | `--approval-wait <duration>` | `watch` | Wait time before notifying on an unresolved approval (default `30s`) |
 | `--long-task <duration>` | `watch` | Minimum turn duration before notifying on completion (default `2m`) |
 | `--rate-limit <duration>` | `watch` | Minimum interval between notifications per session and trigger (default `1m`) |

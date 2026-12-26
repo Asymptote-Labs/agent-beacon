@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -159,6 +160,12 @@ const macOSAppleScript = `on run argv
   end if
 end run`
 
+// windowsToastAppID is Windows PowerShell's pre-registered AppUserModelID. Windows 10 and 11
+// silently drop WinRT toasts posted under an unregistered unpackaged AppUserModelID (such as a
+// bare "Beacon" string) without returning an error, so using a guaranteed registered AUMID ensures
+// both toast delivery and click-to-open protocol launch work out of the box.
+const windowsToastAppID = `{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe`
+
 // windowsToastScript builds a native WinRT toast XML document without BurntToast. Every dynamic
 // string is read from environment variables and XML-escaped via SecurityElement.Escape.
 const windowsToastScript = `$ErrorActionPreference = 'Stop'
@@ -175,7 +182,7 @@ $xml = "<toast$launchAttr><visual><binding template=""ToastGeneric""><text>$titl
 $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
 $doc.LoadXml($xml)
 $toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Beacon')
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('` + windowsToastAppID + `')
 $notifier.Show($toast)`
 
 // BuildPlatformCommand builds the OS-specific command to display n. Returns false on unsupported OSes.
@@ -245,7 +252,9 @@ func BuildPlatformCommand(goos string, n Notification) (CommandSpec, bool) {
 	}
 }
 
-// SessionDashboardURL builds a dashboard URL pointing directly at sessionID when baseURL is set.
+// SessionDashboardURL builds a local loopback dashboard URL pointing directly at sessionID when
+// baseURL is a loopback http URL. Remote hosts and non-http schemes are rejected so local
+// notifications never open or leak local session IDs to external services.
 func SessionDashboardURL(baseURL, sessionID string) string {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	sessionID = strings.TrimSpace(sessionID)
@@ -253,8 +262,16 @@ func SessionDashboardURL(baseURL, sessionID string) string {
 		return ""
 	}
 	parsed, err := url.Parse(baseURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	if err != nil || parsed.Scheme != "http" || parsed.Host == "" || !isLoopbackHost(parsed.Hostname()) {
 		return ""
 	}
 	return baseURL + "/session.html?id=" + url.QueryEscape(sessionID)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
 }

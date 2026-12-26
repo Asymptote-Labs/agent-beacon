@@ -78,6 +78,12 @@ func TestBuildPlatformCommandWindowsUsesBurntToastFreeXMLAndEnv(t *testing.T) {
 	if strings.Contains(strings.Join(spec.Args, " "), "BurntToast") {
 		t.Fatal("windows notifier must not depend on BurntToast")
 	}
+	if strings.Contains(strings.Join(spec.Args, " "), "CreateToastNotifier('Beacon')") {
+		t.Fatal("windows notifier must not use unregistered AUMID 'Beacon'")
+	}
+	if !strings.Contains(strings.Join(spec.Args, " "), windowsToastAppID) {
+		t.Fatalf("windows notifier must use registered AUMID %q", windowsToastAppID)
+	}
 	if strings.Contains(strings.Join(spec.Args, " "), "<script>") {
 		t.Fatal("windows notifier must pass untrusted strings via env, not interpolate into script")
 	}
@@ -126,10 +132,25 @@ func TestSessionDashboardURL(t *testing.T) {
 	if got := SessionDashboardURL("http://127.0.0.1:8787/", "sess/1 2"); got != "http://127.0.0.1:8787/session.html?id=sess%2F1+2" {
 		t.Fatalf("got %q", got)
 	}
+	if got := SessionDashboardURL("http://localhost:8787", "sess-1"); got != "http://localhost:8787/session.html?id=sess-1" {
+		t.Fatalf("localhost got %q", got)
+	}
+	if got := SessionDashboardURL("http://[::1]:8787", "sess-1"); got != "http://[::1]:8787/session.html?id=sess-1" {
+		t.Fatalf("ipv6 loopback got %q", got)
+	}
 	if got := SessionDashboardURL("", "sess-1"); got != "" {
 		t.Fatalf("empty baseURL gave %q", got)
 	}
-	if got := SessionDashboardURL("javascript:alert(1)", "sess-1"); got != "" {
-		t.Fatalf("non-http scheme must be rejected, got %q", got)
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"https://beacon.sh",
+		"http://beacon.sh",
+		"http://example.com:8787",
+		"https://127.0.0.1:8787",
+		"file:///tmp/session.html",
+	} {
+		if got := SessionDashboardURL(bad, "sess-1"); got != "" {
+			t.Fatalf("SessionDashboardURL(%q) = %q, want empty", bad, got)
+		}
 	}
 }

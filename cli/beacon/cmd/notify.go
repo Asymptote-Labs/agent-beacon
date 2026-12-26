@@ -117,9 +117,6 @@ func runNotifyWatch(cmd *cobra.Command, args []string) error {
 	if dashboardURL == "" && cfg.Notify != nil {
 		dashboardURL = strings.TrimSpace(cfg.Notify.DashboardURL)
 	}
-	if dashboardURL == "" {
-		dashboardURL = strings.TrimSpace(os.Getenv("BEACON_DASHBOARD_URL"))
-	}
 
 	engine, err := notify.NewEngine(notify.Options{
 		Events:            events,

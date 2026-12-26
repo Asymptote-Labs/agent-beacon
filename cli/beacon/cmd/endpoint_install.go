@@ -351,6 +351,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(details, "Scheduled inventory job not installed: %s\n", result.InventoryJobDetail)
 	}
 	reportSessionSyncJob(details, result)
+	reportNotifyJob(details, result)
 	reportLogAccess(details, result)
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
@@ -835,6 +836,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("Endpoint repaired. Manifest: %s\n", result.ManifestPath)
 	reportSessionSyncJob(os.Stdout, result)
+	reportNotifyJob(os.Stdout, result)
 	reportLogAccess(os.Stdout, result)
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
@@ -857,6 +859,17 @@ func reportSessionSyncJob(out io.Writer, result lifecycle.InstallResult) {
 		fmt.Fprintf(out, "Scheduled session sync job: %s\n", result.SessionSyncJobPath)
 	case result.SessionSyncJobDetail != "":
 		fmt.Fprintf(out, "Scheduled session sync job not installed: %s\n", result.SessionSyncJobDetail)
+	}
+}
+
+// reportNotifyJob says where the user-mode notification watcher was installed, or why it was not,
+// when `notify.enabled` is on; with it off (the default) install and repair say nothing about it.
+func reportNotifyJob(out io.Writer, result lifecycle.InstallResult) {
+	switch {
+	case result.NotifyJobPath != "":
+		fmt.Fprintf(out, "Notification watcher job: %s\n", result.NotifyJobPath)
+	case result.NotifyJobDetail != "":
+		fmt.Fprintf(out, "Notification watcher job not installed: %s\n", result.NotifyJobDetail)
 	}
 }
 

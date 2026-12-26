@@ -121,3 +121,38 @@ func TestSetNotifyPreservesOtherKeysAndEventPreferences(t *testing.T) {
 		t.Fatalf("system mode SetNotify err = %v, want user-mode only", err)
 	}
 }
+
+func TestInstallRollbackUnloadsNewAndReloadsRemovedNotifyJob(t *testing.T) {
+	// Case 1: Install loaded a notify watcher that was not previously loaded -> Rollback unloads it.
+	loadedCalls := &[]string{}
+	txLoaded := newInstallRollback(service.Manager{})
+	txLoaded.NotifyJob = recordingInventoryJob{calls: loadedCalls, supported: true, unitPath: "/fake/notify.plist"}
+	txLoaded.NotifyLoaded = true
+	txLoaded.NotifyWasLoaded = false
+	txLoaded.Rollback(Manifest{})
+	if !reflect.DeepEqual(*loadedCalls, []string{"unload"}) {
+		t.Fatalf("rollback of newly loaded notify job called %v, want [unload]", *loadedCalls)
+	}
+
+	// Case 2: Install removed a notify watcher that WAS previously loaded -> Rollback reloads it.
+	removedCalls := &[]string{}
+	txRemoved := newInstallRollback(service.Manager{})
+	txRemoved.NotifyJob = recordingInventoryJob{calls: removedCalls, supported: true, unitPath: "/fake/notify.plist", scheduled: true}
+	txRemoved.NotifyRemoved = true
+	txRemoved.NotifyWasLoaded = true
+	txRemoved.Rollback(Manifest{})
+	if !reflect.DeepEqual(*removedCalls, []string{"load"}) {
+		t.Fatalf("rollback of removed previously-loaded notify job called %v, want [load]", *removedCalls)
+	}
+
+	// Case 3: Reinstall re-loaded an already-loaded notify watcher -> Rollback restores it via Load, not Unload.
+	reinstallCalls := &[]string{}
+	txReinstall := newInstallRollback(service.Manager{})
+	txReinstall.NotifyJob = recordingInventoryJob{calls: reinstallCalls, supported: true, unitPath: "/fake/notify.plist", scheduled: true}
+	txReinstall.NotifyLoaded = true
+	txReinstall.NotifyWasLoaded = true
+	txReinstall.Rollback(Manifest{})
+	if !reflect.DeepEqual(*reinstallCalls, []string{"load"}) {
+		t.Fatalf("rollback of reinstalled notify job called %v, want [load]", *reinstallCalls)
+	}
+}

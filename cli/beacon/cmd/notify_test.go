@@ -139,6 +139,8 @@ func TestNotifyWatchFollowsRuntimeLogWithFakeNotifier(t *testing.T) {
 	notifyOpts.rulesDir = rulesDir
 	notifyOpts.approvalWait = 100 * time.Millisecond
 	notifyOpts.rateLimit = time.Minute
+	// Hosted Beacon account URL must never leak into local desktop notification links.
+	t.Setenv("BEACON_DASHBOARD_URL", "https://staging.beacon.sh")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -181,6 +183,9 @@ func TestNotifyWatchFollowsRuntimeLogWithFakeNotifier(t *testing.T) {
 	case n := <-gotCh:
 		if n.Trigger != notify.TriggerApproval || !strings.Contains(n.Body, "git push origin main") {
 			t.Fatalf("unexpected notification: %+v", n)
+		}
+		if n.OpenURL != "" {
+			t.Fatalf("BEACON_DASHBOARD_URL leaked into OpenURL = %q, want empty", n.OpenURL)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for approval notification (stderr=%q)", stderr.String())
