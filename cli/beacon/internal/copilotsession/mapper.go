@@ -38,6 +38,9 @@ type mapper struct {
 }
 
 type sessionContext struct {
+	// Harness is the product the session ran in, and Label what its messages call it.
+	Harness    string
+	Label      string
 	ID         string
 	Workspace  string
 	Repository string
@@ -97,8 +100,12 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 }
 
 func sessionFromRef(ref SessionRef) sessionContext {
-	ctx := sessionContext{ID: ref.ID}
+	ctx := sessionContext{ID: ref.ID, Harness: Harness, Label: toolclass.Copilot.Runtime}
 	if ref.Meta != nil {
+		if strings.EqualFold(strings.TrimSpace(ref.Meta.ClientName), vscodeAgentHostClient) {
+			ctx.Harness = asymptoteobserve.HarnessVSCodeCopilot
+			ctx.Label = asymptoteobserve.HarnessDisplayName(ctx.Harness)
+		}
 		ctx.ID = asymptoteobserve.FirstNonEmpty(ref.Meta.ID, ctx.ID)
 		ctx.Workspace = asymptoteobserve.FirstNonEmpty(ref.Meta.CWD, ref.Meta.GitRoot)
 		ctx.Repository = ref.Meta.Repository
@@ -153,10 +160,10 @@ func (m *mapper) consume(record Record) {
 		}
 	case "session.resume":
 		m.consumeContext(record)
-		m.emitSessionContext(record, "resume", "GitHub Copilot CLI session resumed")
+		m.emitSessionContext(record, "resume", m.session.Label+" session resumed")
 	case "session.model_change":
 		m.consumeContext(record)
-		m.emitSessionContext(record, "model_change", "GitHub Copilot CLI model changed")
+		m.emitSessionContext(record, "model_change", m.session.Label+" model changed")
 	case "user.message":
 		m.emitPrompt(record)
 	case "system.message":
@@ -206,7 +213,7 @@ func (m *mapper) base(record Record, action string, severity schema.Severity, me
 		Action:   action,
 		Severity: severity,
 		Harness: schema.HarnessInfo{
-			Name:             Harness,
+			Name:             m.session.Harness,
 			Version:          m.session.Version,
 			CollectionMethod: schema.CollectionMethodPoll,
 		},
@@ -235,7 +242,7 @@ func (m *mapper) base(record Record, action string, severity schema.Severity, me
 
 func (m *mapper) emitSessionStarted(record Record) {
 	m.applySessionData(record.Data)
-	ev := m.base(record, "session.started", schema.SeverityInfo, "GitHub Copilot CLI session started")
+	ev := m.base(record, "session.started", schema.SeverityInfo, m.session.Label+" session started")
 	raw := map[string]interface{}{
 		"source_path": recordSourcePath(m.ref),
 		"line":        record.Line,
@@ -268,7 +275,7 @@ func (m *mapper) emitPrompt(record Record) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	ev := m.base(record, "prompt.submitted", schema.SeverityInfo, "GitHub Copilot CLI prompt submitted")
+	ev := m.base(record, "prompt.submitted", schema.SeverityInfo, m.session.Label+" prompt submitted")
 	ev.Prompt = &schema.PromptInfo{ID: asymptoteobserve.PromptID(&ev), Text: text}
 	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
@@ -293,7 +300,7 @@ func (m *mapper) emitAssistant(record Record) {
 		}
 	}
 	if reasoning := jsonmap.FirstTextRaw(record.Data, "reasoningText"); strings.TrimSpace(reasoning) != "" {
-		ev := m.base(record, "agent.reasoning", schema.SeverityInfo, "GitHub Copilot CLI assistant reasoning")
+		ev := m.base(record, "agent.reasoning", schema.SeverityInfo, m.session.Label+" assistant reasoning")
 		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(reasoning)}
 		})
@@ -302,7 +309,7 @@ func (m *mapper) emitAssistant(record Record) {
 		m.append(record, "assistant.reasoning", ev)
 	}
 	if text := jsonmap.FirstTextRaw(record.Data, "content"); strings.TrimSpace(text) != "" {
-		ev := m.base(record, "agent.message", schema.SeverityInfo, "GitHub Copilot CLI assistant message")
+		ev := m.base(record, "agent.message", schema.SeverityInfo, m.session.Label+" assistant message")
 		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
 			// apiCallId is the provider's response id, the value Copilot's chat span exports as
@@ -328,7 +335,7 @@ func (m *mapper) emitToolCall(record Record) {
 	if call.Name == "" {
 		return
 	}
-	ev := m.base(record, "tool.invoked", schema.SeverityInfo, "GitHub Copilot CLI tool invoked")
+	ev := m.base(record, "tool.invoked", schema.SeverityInfo, m.session.Label+" tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	if call.MCPServer != "" || call.MCPTool != "" {
 		ev.MCP = &schema.MCPInfo{Server: call.MCPServer, Tool: asymptoteobserve.FirstNonEmpty(call.MCPTool, call.Name)}
@@ -352,9 +359,9 @@ func (m *mapper) emitToolResult(record Record) {
 	}
 	var class toolclass.Class
 	if call.MCPServer != "" || call.MCPTool != "" {
-		class = toolclass.Copilot.Of(toolclass.MCP, !result.Success)
+		class = toolclass.Copilot.As(m.session.Label).Of(toolclass.MCP, !result.Success)
 	} else {
-		class = toolclass.Copilot.Classify(toolclass.Call{Name: call.Name, Failed: !result.Success})
+		class = toolclass.Copilot.As(m.session.Label).Classify(toolclass.Call{Name: call.Name, Failed: !result.Success})
 	}
 	ev := m.base(record, class.Action, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
@@ -450,7 +457,7 @@ func stripEditDetailedContent(raw map[string]interface{}) map[string]interface{}
 }
 
 func (m *mapper) emitAbort(record Record) {
-	ev := m.base(record, "agent.error", schema.SeverityHigh, "GitHub Copilot CLI request interrupted")
+	ev := m.base(record, "agent.error", schema.SeverityHigh, m.session.Label+" request interrupted")
 	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(jsonmap.FirstText(record.Data, "reason"), "aborted")}
 	ev.Raw = m.raw(record, nil)
 	m.append(record, "abort", ev)
@@ -461,7 +468,7 @@ func (m *mapper) emitAssistantUsage(record Record) {
 	if !ok || output <= 0 {
 		return
 	}
-	ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI assistant output token usage")
+	ev := m.base(record, "token.usage", schema.SeverityInfo, m.session.Label+" assistant output token usage")
 	// Keep poll usage on the parent session ID that live Copilot OTLP reports under so
 	// preferLiveOverPoll suppresses subagent poll usage instead of double-counting it.
 	ev.Session.ID = m.parentSessionID()
@@ -532,7 +539,7 @@ func (m *mapper) emitShutdownUsage(record Record) {
 		if usage == nil {
 			continue
 		}
-		ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI shutdown token usage")
+		ev := m.base(record, "token.usage", schema.SeverityInfo, m.session.Label+" shutdown token usage")
 		ev.Session.ID = m.parentSessionID()
 		ev.Model = model
 		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
@@ -552,7 +559,7 @@ func (m *mapper) emitShutdownUsage(record Record) {
 		return
 	}
 	cost := nanoAiuToUSD(costNano)
-	ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI session cost")
+	ev := m.base(record, "token.usage", schema.SeverityInfo, m.session.Label+" session cost")
 	ev.Session.ID = m.parentSessionID()
 	ev.Model = ""
 	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {

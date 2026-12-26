@@ -100,7 +100,7 @@ Claude Code and Codex run in a terminal and in an editor under one `harness.name
 |-------|--------|
 | `harness.launch_surface` | `ide_extension` (the editor's Claude Code or Codex panel), `ide_terminal` (the CLI in an editor's own terminal) or `terminal` (the CLI in any other terminal, tmux and SSH included) |
 | `user_agent.name`, `user_agent.version` | The IDE: `VS Code`, `VS Code Insiders`, `VSCodium`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains` or `Orca`. The version is known only in an IDE's terminal |
-| `harness.executable_path` | The agent's own program, with symbolic links resolved |
+| `harness.executable_path` | The agent's own program, or the script when an interpreter such as Node.js runs it, with symbolic links resolved |
 
 `harness.executable_path` shows how the tool was installed:
 
@@ -136,7 +136,8 @@ A field is left out when nothing says, never guessed:
 - Every editor built on VS Code sets `TERM_PROGRAM=vscode`, so that alone gives `ide_terminal` with no `user_agent`. The IDE is named from the path the editor's git extension puts in its terminals (`VSCODE_GIT_ASKPASS_NODE`, `VSCODE_GIT_ASKPASS_MAIN`), Cursor's `CURSOR_TRACE_ID`, or the macOS bundle identifier.
 - An extension's editor is named from the directory it is installed in, so a portable editor's may be missing.
 - A session with no terminal, such as a cron job or a program on the Claude Agent SDK, and one a desktop app runs, has no `launch_surface`.
-- A release that runs on a separate Node.js interpreter (older npm releases of Claude Code) has no `executable_path`, because its program is `node`.
+- Older npm releases of Claude Code run on a separate Node.js interpreter. Their `executable_path` is the script it runs (`.../node_modules/@anthropic-ai/claude-code/cli.js`), found beside the interpreter or on the session's `PATH`. When neither holds Claude Code's own script, the field is missing.
+- Codex terminals share a background server under `~/.codex/packages/app-server-daemon`, which runs their hooks and does not say for which terminal. The fields describe the account's open Codex terminals instead: `executable_path` is their program when all of them run the same one, and `launch_surface` and the IDE are recorded when all of them agree.
 
 These are observations from the agent's environment and process, not a verified identity: any process can set `TERM_PROGRAM`. Beacon reads only the variables that identify a terminal or IDE. All of the fields are metadata, so [Metadata-only forwarding](/cli/endpoint-connect) keeps them, and `executable_path` can include the account's home directory.
 

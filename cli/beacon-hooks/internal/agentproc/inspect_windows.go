@@ -57,3 +57,8 @@ func parentOf(pid uint32) (uint32, bool) {
 	}
 	return 0, false
 }
+
+// Codex's shared background server runs only on Unix.
+func codexProcesses() []int { return nil }
+
+func environ(int) []string { return nil }

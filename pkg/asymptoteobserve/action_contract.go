@@ -1,6 +1,9 @@
 package asymptoteobserve
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // actionContract says which of a runtime's own identifiers name an action, on every capture path
 // Beacon reads it through. It is a statement about the runtime, read from its source or binary and
@@ -27,11 +30,15 @@ type actionContract struct {
 	// report whose time its writer did not read from the runtime has another time; both reports of
 	// either are kept.
 	promptTexts bool
+	// promptMatch says how the repeat filter compares a prompt.submitted that no id shared with the
+	// other paths names, by its text (promptMatch).
+	promptMatch promptMatch
 	// calls says how far gen_ai.tool.call.id can be trusted.
 	calls callIDTrust
 	// excludeCall, when set, rejects a call id that names no one call: a constant the runtime
-	// mints for its own checks.
-	excludeCall func(callID string) bool
+	// mints for its own checks, or one the path that reported it (collectionMethod) does not mint
+	// itself.
+	excludeCall func(callID, collectionMethod string) bool
 	// envelopeCallIDs are where the runtime's hook payload nests its own id for a tool call below
 	// the envelope's top level, each a path from the payload's root: the object the runtime
 	// describes the call with, or the block it keeps its own metadata in. Each is the runtime's
@@ -60,6 +67,51 @@ type actionContract struct {
 	// the reason ToolCallIDFromEnvelope gives.
 	envelopeCallUIDs     [][]string
 	envelopeApprovalUIDs [][]string
+}
+
+// promptMatch pairs two paths' reports of one prompt by its text, for a runtime where some path
+// reports a prompt under no id the others share and without the runtime's own submit time
+// (promptTexts). Each report joins at most one report of every other path, in its session, with the
+// same text, made close enough to it to be the same prompt, so two prompts of one text ("yes",
+// "continue") stay two on every path. The zero value compares nothing by text.
+type promptMatch struct {
+	enabled bool
+	// storeLag is how much later than the prompt a session store's report can say it was made,
+	// beyond promptMatchLate: a store that keeps no time per prompt gives the time it was last
+	// written.
+	storeLag time.Duration
+}
+
+// How far another path's time of a prompt can be from its hook's, which runs as the prompt is
+// submitted. The early bound is small on purpose: a report made before a hook ran is of an earlier
+// prompt, and joining the two would lose the later one.
+const (
+	promptMatchEarly = 10 * time.Second
+	promptMatchLate  = 2 * time.Minute
+)
+
+// samePrompt reports whether a report by method a at time aAt and one by method b at bAt are close
+// enough to be of one prompt.
+func (m promptMatch) samePrompt(a string, aAt time.Time, b string, bAt time.Time) bool {
+	// Of two paths, the one nearer the prompt: a hook, then any other live path, then a store.
+	order := func(method string) int {
+		switch method {
+		case CollectionMethodHook, CollectionMethodPlugin:
+			return 0
+		case CollectionMethodPoll:
+			return 2
+		}
+		return 1
+	}
+	if order(a) > order(b) {
+		a, aAt, b, bAt = b, bAt, a, aAt
+	}
+	late := promptMatchLate
+	if order(b) == 2 {
+		late += m.storeLag
+	}
+	after := bAt.Sub(aAt)
+	return after >= -promptMatchEarly && after <= late
 }
 
 // callIDTrust is how far a runtime's tool call ids identify a call.
@@ -120,14 +172,20 @@ var claudeCodeContract = actionContract{
 // prompt (promptTexts). The rollout's response id is on no OTLP record.
 var codexContract = actionContract{calls: callIDsUnique, promptTexts: true}
 
-func claudeConstantCallID(callID string) bool {
+func claudeConstantCallID(callID, _ string) bool {
 	return callID == "toolu_plugin_check" || callID == "toolu_01AAAAAAAAAAAAAAAAAAAAAA"
 }
 
-// vscodeRawCallID reports a VS Code Copilot Chat call id without the hook's __vscode-<n> suffix:
-// the model's own id, which it can give to more than one call.
-func vscodeRawCallID(callID string) bool {
-	return !strings.Contains(callID, "__vscode-")
+// vscodeRawCallID reports a VS Code Copilot call id that can name more than one call: the model's
+// own id, which a Copilot Chat span carries. Chat's hooks add __vscode-<n> to it. The hooks and
+// session store of VS Code's Agent Host carry the id as the Copilot runtime does, which names one
+// call as it does for Copilot CLI, unless the model only numbers its calls (call_0).
+func vscodeRawCallID(callID, collectionMethod string) bool {
+	if strings.Contains(callID, "__vscode-") {
+		return false
+	}
+	agentHost := strings.EqualFold(collectionMethod, CollectionMethodHook) || strings.EqualFold(collectionMethod, CollectionMethodPoll)
+	return !agentHost || len(callID) < 16
 }
 
 // contractOf is the key contract of the runtime event was reported by.
@@ -146,7 +204,7 @@ func contractOf(event *Event) actionContract {
 // so no two of them can disagree about which call a line reports.
 func (c actionContract) trustedCall(event *Event) (id, uid string) {
 	id = jsonFieldString(ToolCallID(event))
-	if id == "" || c.calls == callIDsNone || (c.excludeCall != nil && c.excludeCall(id)) {
+	if id == "" || c.calls == callIDsNone || (c.excludeCall != nil && c.excludeCall(id, event.Harness.CollectionMethod)) {
 		return "", ""
 	}
 	if c.callUIDs {

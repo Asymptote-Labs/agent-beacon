@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -701,10 +702,19 @@ func TestAStopReplyJoinsTheReplyItRepeats(t *testing.T) {
 // and returns which it marked a repeat.
 func screenEach(t *testing.T, log []Event) []bool {
 	t.Helper()
+	log = slices.Clone(log)
+	for i := range log {
+		log[i].Timestamp = fmt.Sprintf("2026-05-01T10:00:%02dZ", i)
+	}
+	return screenLog(t, log)
+}
+
+// screenLog is screenEach for events that carry times of their own.
+func screenLog(t *testing.T, log []Event) []bool {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	var got []bool
 	for i, event := range log {
-		event.Timestamp = fmt.Sprintf("2026-05-01T10:00:%02dZ", i)
 		line, written := ScreenEndpointLine(path, screenedLine(t, event), EndpointDuplicateWindow)
 		if !written {
 			t.Fatalf("line %d was dropped as a duplicate", i)
@@ -725,4 +735,95 @@ func screenEach(t *testing.T, log []Event) []bool {
 		}
 	}
 	return got
+}
+
+// textPrompt is one path's report of a prompt, made second seconds into the session.
+func textPrompt(harness, method, id, text string, second float64) Event {
+	event := Event{Event: EventInfo{Action: "prompt.submitted", Category: "session"}, Session: &SessionInfo{ID: "s1"},
+		Harness: HarnessInfo{Name: harness, CollectionMethod: method}, Prompt: &PromptInfo{ID: id, Text: text},
+		Timestamp: FormatTimestamp(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).Add(time.Duration(second * float64(time.Second))))}
+	StampAction(&event)
+	return event
+}
+
+// A synced prompt repeats the hook's report of it though no id names both, and only that one: two
+// prompts of one text stay two, and a prompt only one path saw is kept.
+func TestRepeatFilterPairsPromptsByTheirText(t *testing.T) {
+	const hook, poll, otlp = CollectionMethodHook, CollectionMethodPoll, CollectionMethodOTLP
+	const cursor, vscode, copilot = HarnessCursor, HarnessVSCodeCopilot, HarnessCopilotCLI
+	for name, tc := range map[string]struct {
+		log  []Event
+		want []bool
+	}{
+		"cursor, synced 35 minutes later": {
+			[]Event{textPrompt(cursor, hook, "g1", "fix the bug", 0), textPrompt(cursor, poll, "", " fix  the bug\n", 35*60)},
+			[]bool{false, true}},
+		"cursor, a session store written past its lag": {
+			[]Event{textPrompt(cursor, hook, "g1", "yes", 0), textPrompt(cursor, poll, "", "yes", 3*3600)},
+			[]bool{false, false}},
+		"cursor, one text twice": {
+			[]Event{textPrompt(cursor, hook, "g1", "yes", 0), textPrompt(cursor, hook, "g2", "yes", 60),
+				textPrompt(cursor, poll, "", "yes", 600), textPrompt(cursor, poll, "", "yes", 600), textPrompt(cursor, poll, "", "yes", 600)},
+			[]bool{false, false, true, true, false}},
+		"cursor, a new prompt after an earlier one was synced": {
+			[]Event{textPrompt(cursor, poll, "", "continue", 0), textPrompt(cursor, hook, "g2", "continue", 60)},
+			[]bool{false, false}},
+		"vscode, hook then store": {
+			[]Event{textPrompt(vscode, hook, "", "explain", 1), textPrompt(vscode, poll, "i1", "explain", 0.9)},
+			[]bool{false, true}},
+		"vscode, store then hook": {
+			[]Event{textPrompt(vscode, poll, "i1", "explain", 0.9), textPrompt(vscode, hook, "", "explain", 1)},
+			[]bool{false, true}},
+		"vscode, the hook missed the first of two": {
+			[]Event{textPrompt(vscode, hook, "", "yes", 600), textPrompt(vscode, poll, "i1", "yes", 0), textPrompt(vscode, poll, "i2", "yes", 600)},
+			[]bool{false, false, true}},
+		"vscode, other text": {
+			[]Event{textPrompt(vscode, hook, "", "explain", 0), textPrompt(vscode, poll, "i1", "explain this", 0)},
+			[]bool{false, false}},
+		"copilot, three paths": {
+			[]Event{textPrompt(copilot, hook, "", "hi", 0), textPrompt(copilot, otlp, "i1", "hi", 1), textPrompt(copilot, poll, "i1", "hi", 0)},
+			[]bool{false, true, true}},
+		"copilot, an export without the text": {
+			[]Event{textPrompt(copilot, hook, "", "hi", 0), textPrompt(copilot, poll, "i1", "hi", 0), textPrompt(copilot, otlp, "i1", "", 1)},
+			[]bool{false, true, true}},
+		"copilot, two ids of one text": {
+			[]Event{textPrompt(copilot, otlp, "i1", "yes", 0), textPrompt(copilot, poll, "i2", "yes", 1)},
+			[]bool{false, false}},
+		"copilot, a prompt another id joined": {
+			[]Event{textPrompt(copilot, hook, "", "yes", 0), textPrompt(copilot, poll, "i1", "yes", 0), textPrompt(copilot, otlp, "i2", "yes", 1)},
+			[]bool{false, true, false}},
+		"a runtime without the rule": {
+			[]Event{textPrompt(HarnessGrok, hook, "", "hi", 0), textPrompt(HarnessGrok, poll, "", "hi", 0)},
+			[]bool{false, false}},
+	} {
+		if got := repeatsOf(tc.log); !sameRepeats(got, tc.want) {
+			t.Errorf("%s: repeats = %v, want %v", name, got, tc.want)
+		}
+		if got := screenLog(t, tc.log); !sameRepeats(got, tc.want) {
+			t.Errorf("%s: marked = %v, want %v", name, got, tc.want)
+		}
+		// Every reader joins the same reports: one phase per report that is no repeat.
+		phases := 0
+		for _, repeat := range tc.want {
+			if !repeat {
+				phases++
+			}
+		}
+		if got := len(ProjectPhases(tc.log)); got != phases {
+			t.Errorf("%s: %d phases, want %d", name, got, phases)
+		}
+	}
+}
+
+// VS Code's Agent Host reports a call on its hooks and in its session store under the Copilot
+// runtime's id; the model's id on a chat span still names no call.
+func TestVSCodeAgentHostCallsAreOneAction(t *testing.T) {
+	log := []Event{
+		repeatReport(HarnessVSCodeCopilot, CollectionMethodHook, "tool.invoked", "e1", "call_nY3kVq81TzWm5cRbL0aXeJ7d"),
+		repeatReport(HarnessVSCodeCopilot, CollectionMethodPoll, "tool.invoked", "e2", "call_nY3kVq81TzWm5cRbL0aXeJ7d"),
+		repeatReport(HarnessVSCodeCopilot, CollectionMethodOTLP, "tool.invoked", "e3", "call_nY3kVq81TzWm5cRbL0aXeJ7d"),
+	}
+	if got, want := repeatsOf(log), []bool{false, true, false}; !sameRepeats(got, want) {
+		t.Errorf("repeats = %v, want %v", got, want)
+	}
 }

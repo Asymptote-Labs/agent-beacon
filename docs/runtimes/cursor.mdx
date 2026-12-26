@@ -89,7 +89,7 @@ beacon endpoint hooks install --harness cursor --level project
 
 ## Session-store sync
 
-`beacon endpoint cursor sync` reads Cursor records after Cursor has committed them. It can recover committed prompts, assistant text, tool and command activity, file activity where the stored record names a path, and session metadata present in Cursor's local stores. It cannot hold or deny tool calls, and it does not imply that Beacon observed the event at runtime.
+`beacon endpoint cursor sync` reads Cursor records after Cursor has committed them. It can recover committed prompts, assistant text, tool and command activity, file activity where the stored record names a path, and session metadata present in Cursor's local stores. A prompt is recorded as it was typed, without the `<timestamp>` and `<message_address>` blocks Cursor stores ahead of it. It cannot hold or deny tool calls, and it does not imply that Beacon observed the event at runtime.
 
 Run `beacon endpoint cursor sync --watch`, or schedule one-shot sweeps, if you want the poll path to stay current.
 

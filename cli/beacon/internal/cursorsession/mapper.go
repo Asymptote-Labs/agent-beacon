@@ -3,6 +3,7 @@ package cursorsession
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +47,12 @@ type Profile struct {
 var cursorProfile = Profile{Harness: Harness, Label: "Cursor", RawKey: "cursor", EventID: cursorEventID}
 
 func MapTrace(ref TraceRef, records []Record, opts MapOptions) []MappedEvent {
+	records = slices.Clone(records)
+	for i := range records {
+		if records[i].Type == "user_message" {
+			records[i].Content = typedPrompt(records[i].Content)
+		}
+	}
 	return MapTraceAs(cursorProfile, ref, records, opts)
 }
 

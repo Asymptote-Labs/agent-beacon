@@ -24,5 +24,46 @@ func inspect(pid int) (process, bool) {
 	}
 	// An agent that updated itself while running has had its program unlinked.
 	executable, _ := os.Readlink(dir + "/exe")
-	return process{executable: strings.TrimSuffix(executable, " (deleted)"), parent: parent}, true
+	args, _ := os.ReadFile(dir + "/cmdline")
+	return process{executable: strings.TrimSuffix(executable, " (deleted)"), args: fields0(args), parent: parent}, true
+}
+
+func codexProcesses() []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	uid := []byte("\nUid:\t" + strconv.Itoa(os.Getuid()) + "\t")
+	var pids []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		if comm, err := os.ReadFile("/proc/" + entry.Name() + "/comm"); err != nil || !bytes.HasPrefix(comm, []byte("codex")) {
+			continue
+		}
+		// The directory's owner is root for a process that made itself private; status names its account.
+		if status, err := os.ReadFile("/proc/" + entry.Name() + "/status"); err == nil && bytes.Contains(status, uid) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func environ(pid int) []string {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+	if err != nil {
+		return nil
+	}
+	return fields0(data)
+}
+
+// fields0 splits a NUL-terminated list.
+func fields0(data []byte) []string {
+	data = bytes.TrimRight(data, "\x00")
+	if len(data) == 0 {
+		return nil
+	}
+	return strings.Split(string(data), "\x00")
 }

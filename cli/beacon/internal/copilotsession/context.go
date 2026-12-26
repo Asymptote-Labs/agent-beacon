@@ -53,7 +53,7 @@ func (m *mapper) consumeSystemMessage(record Record, emit bool) {
 	if !m.rememberContext(record, content) || !emit {
 		return
 	}
-	ev := m.base(record, "session.context", schema.SeverityInfo, "GitHub Copilot CLI system prompt exposed to the model")
+	ev := m.base(record, "session.context", schema.SeverityInfo, m.session.Label+" system prompt exposed to the model")
 	if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextSystemPrompt, asymptoteobserve.SystemContextSourceTranscript, []string{content}) {
 		return
 	}
@@ -66,7 +66,7 @@ func (m *mapper) emitSkillInvoked(record Record) {
 	if strings.TrimSpace(content) == "" {
 		return
 	}
-	ev := m.base(record, "session.context", schema.SeverityInfo, "GitHub Copilot CLI skill loaded into context")
+	ev := m.base(record, "session.context", schema.SeverityInfo, m.session.Label+" skill loaded into context")
 	if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextInstructions, asymptoteobserve.SystemContextSourceTranscript, []string{content}) {
 		return
 	}
@@ -93,7 +93,7 @@ func (m *mapper) consumePostToolContext(record Record, emit bool) {
 		if !m.rememberContext(record, content) || !emit {
 			continue
 		}
-		ev := m.base(record, "session.context", schema.SeverityInfo, "GitHub Copilot CLI context injected after tool execution")
+		ev := m.base(record, "session.context", schema.SeverityInfo, m.session.Label+" context injected after tool execution")
 		if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextInstructions, asymptoteobserve.SystemContextSourceTranscript, []string{content}) {
 			continue
 		}
@@ -116,7 +116,7 @@ func (m *mapper) emitPromptAttachments(record Record) {
 			continue
 		}
 		res := readMediaFile(filePath, mimeType, record, mediaScanLimit)
-		ev := m.base(record, "session.context", schema.SeverityInfo, "GitHub Copilot CLI prompt attachment exposed to the model")
+		ev := m.base(record, "session.context", schema.SeverityInfo, m.session.Label+" prompt attachment exposed to the model")
 		asymptoteobserve.ApplyAttachedMedia(&ev, asymptoteobserve.SystemContextSourceTranscript, res.media)
 		extra := res.summary
 		extra["attachment_path"] = filePath

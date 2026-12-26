@@ -602,10 +602,11 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 	}
 	// How the agent was launched: its own program, where it was started, and the IDE that ran it.
 	// What the caller's fields carry wins.
+	agent := FindAgent(event.Harness.Name)
 	if event.Harness.ExecutablePath == "" {
-		event.Harness.ExecutablePath = AgentExecutable(event.Harness.Name)
+		event.Harness.ExecutablePath = agent.Path
 	}
-	launch := asymptoteobserve.LaunchFor(event.Harness.Name, event.Harness.ExecutablePath, os.Getenv)
+	launch := launchOf(event.Harness.Name, event.Harness.ExecutablePath, agent.Environments)
 	if event.Harness.LaunchSurface == "" {
 		event.Harness.LaunchSurface = launch.Surface
 	}
@@ -615,14 +616,34 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 	return event
 }
 
-// AgentExecutable is the path of the agent's program for the runtimes whose install path events
-// carry. A variable because a test suite run by one of them has it as an ancestor.
-var AgentExecutable = func(harness string) string {
+// launchOf is what every one of environments says of how the agent was launched, and nothing where
+// they differ.
+func launchOf(harness, executable string, environments []func(string) string) asymptoteobserve.Launch {
+	var launch asymptoteobserve.Launch
+	for i, getenv := range environments {
+		next := asymptoteobserve.LaunchFor(harness, executable, getenv)
+		if i == 0 {
+			launch = next
+			continue
+		}
+		if next.Surface != launch.Surface {
+			launch.Surface = ""
+		}
+		if next.UserAgent == nil || launch.UserAgent == nil || *next.UserAgent != *launch.UserAgent {
+			launch.UserAgent = nil
+		}
+	}
+	return launch
+}
+
+// FindAgent is the agent that ran this hook, with its program's path for the runtimes whose install
+// path events carry. A variable because a test suite run by one of them has it as an ancestor.
+var FindAgent = func(harness string) agentproc.Agent {
 	switch harness {
 	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCodexCLI:
-		return agentproc.Executable(harness)
+		return agentproc.Find(harness)
 	}
-	return ""
+	return agentproc.Agent{Environments: []func(string) string{os.Getenv}}
 }
 
 // endpointUser is the account the hook runs as: a cloud run's hashed user id where one is
