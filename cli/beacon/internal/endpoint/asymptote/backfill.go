@@ -302,8 +302,9 @@ func historyLine(raw []byte, since time.Time) (string, bool) {
 // Beacon Cloud has or is sent ahead of it (sent); otherwise the line is written as its writer would
 // have written it unmarked (asymptoteobserve.UnmarkRepeat).
 //
-// The mark needs an exact match, which is what LogRepeats.Repeats answers. A reply that names its
-// Stop reply only by its text, and a call of a reused id no uid names, have none: an earlier turn's
+// The mark needs an exact match, which is what LogRepeats.RepeatsExactly answers. A reply that names
+// its Stop reply only by its text, a prompt matched by its text and a nearby time, and a call of a
+// reused id no uid names, have none: an earlier turn's
 // "Done." in sent cannot be told from the Stop reply of this line's own turn, which may have stayed
 // local. Those lines are always unmarked, so Beacon Cloud may get one twice after a reconnect;
 // keeping the mark on such a match would send some of them never.
@@ -312,7 +313,7 @@ func stagedHistoryLine(sent *asymptoteobserve.LogRepeats, line []byte) []byte {
 		var event asymptoteobserve.Event
 		if json.Unmarshal(line, &event) == nil && event.Event.Repeat {
 			event.Event.Repeat = false
-			if !sent.Repeats(event) {
+			if !sent.RepeatsExactly(event) {
 				if unmarked, ok := asymptoteobserve.UnmarkRepeat(line); ok {
 					return unmarked
 				}

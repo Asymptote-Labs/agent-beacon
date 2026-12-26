@@ -176,6 +176,58 @@ func TestStagedHistoryKeepsAMarkOnlyWhenTheReportItRepeatsIsStaged(t *testing.T)
 	}
 }
 
+// A Cursor session is sent one text twice. The first prompt's hook report was written while
+// disconnected and stays local; an earlier connection had the second's confirmed. The sweep's copy
+// of the first matches the second's report by text and time, so its mark must not stand: it is the
+// only report of the first prompt Beacon Cloud gets.
+func TestStagedHistoryUnmarksAPromptOnlyATextAndATimeMatch(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	appendPrompt := func(method, at string, repeats *writer.Repeats) string {
+		t.Helper()
+		e := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Message: "Cursor prompt submitted",
+			Harness: schema.HarnessInfo{Name: "cursor", CollectionMethod: method}})
+		e.Session = &schema.SessionInfo{ID: "s1"}
+		e.Prompt = &schema.PromptInfo{Text: "continue"}
+		e.Timestamp = at
+		if _, err := writer.AppendEvent(e, writer.Options{Path: logPath, UserMode: true, Repeats: repeats}); err != nil {
+			t.Fatal(err)
+		}
+		line, err := writer.LastLine(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(line)
+	}
+	first := appendPrompt(schema.CollectionMethodHook, "2026-09-21T17:00:00Z", nil)
+	appendPrompt(schema.CollectionMethodHook, "2026-09-21T17:05:00Z", nil)
+	files, err := vectorcheckpoint.RetainedFiles(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := int64(len(first) + 1)
+	earlier := ledgerFile{Checksum: files[0].Checksum, Start: &start, Confirmed: files[0].End, End: files[0].End}
+	repeats := &writer.Repeats{}
+	for range 2 {
+		if marked := appendPrompt(schema.CollectionMethodPoll, "2026-09-21T17:30:00Z", repeats); !strings.Contains(marked, `"repeat":true`) {
+			t.Fatal("the sweep's prompt is not marked; the test asserts nothing")
+		}
+	}
+	if files, err = vectorcheckpoint.RetainedFiles(logPath); err != nil {
+		t.Fatal(err)
+	}
+	result, err := stageConnection(logPath, stagePlan{files: files, history: &BackfillOptions{}, ledger: &forwardLedger{Runtime: []ledgerFile{earlier}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(result.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(string(data), "\n"); lines != 2 || strings.Contains(string(data), `"repeat":true`) {
+		t.Fatalf("staged %d lines, want both prompts unmarked:\n%s", lines, data)
+	}
+}
+
 // Two turns of a session end in "Done.". An earlier connection had the first turn's Stop reply
 // confirmed; the second's was written while disconnected and stays local, and the sweep's copy of
 // it is marked. Its text matches the first turn's reply, but a match by text does not say Beacon

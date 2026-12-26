@@ -22,6 +22,7 @@ func inspect(pid int) (process, bool) {
 	if windows.QueryFullProcessImageName(h, 0, &buf[0], &size) == nil {
 		p.executable = windows.UTF16ToString(buf[:size])
 	}
+	p.args = commandLine(h)
 	// Windows keeps the parent's id after the parent exits and can give it to a new process. A
 	// parent that started after its child is not its parent.
 	if started, ok := startTime(h); ok {
@@ -33,6 +34,29 @@ func inspect(pid int) (process, bool) {
 		}
 	}
 	return p, true
+}
+
+// commandLine is the arguments h's process was started with, nil when they cannot be read.
+func commandLine(h windows.Handle) []string {
+	// The answer is an NTUnicodeString followed by the text it points at, which Windows limits to
+	// 32767 characters. The buffer is of uint64 to be aligned for the pointer.
+	size := uint32(4096)
+	for range 4 {
+		buf := make([]uint64, size/8+1)
+		length := uint32(len(buf) * 8)
+		err := windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), length, &size)
+		if err == nil {
+			args, err := windows.DecomposeCommandLine((*windows.NTUnicodeString)(unsafe.Pointer(&buf[0])).String())
+			if err != nil {
+				return nil
+			}
+			return args
+		}
+		if size <= length || size > 1<<17 {
+			return nil
+		}
+	}
+	return nil
 }
 
 func startTime(h windows.Handle) (int64, bool) {

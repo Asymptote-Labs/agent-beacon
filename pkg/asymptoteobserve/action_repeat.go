@@ -199,6 +199,9 @@ func promptSlot(text string, n int) string {
 	return text + "\x00#" + strconv.Itoa(n)
 }
 
+// promptMatchPrefix begins every key a prompt is compared under by its text and time (checkPrompt).
+const promptMatchPrefix = "prompt-match\x00"
+
 // promptMatchKey names a prompt's text within its session (checkPrompt): the hash of the text with
 // all white space taken out, since each path trims it its own way. "" for a line that keeps no text
 // or no time.
@@ -212,7 +215,7 @@ func promptMatchKey(event *Event) string {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(text))
-	return "prompt-match\x00" + session + "\x00" + hex.EncodeToString(sum[:16])
+	return promptMatchPrefix + session + "\x00" + hex.EncodeToString(sum[:16])
 }
 
 // modelRequestRepeatKey is one key for every report of one model request in a session: a plugin's
@@ -309,7 +312,7 @@ func repeatScope(event Event) (string, bool) {
 		}
 		id := jsonFieldString(event.Prompt.ID)
 		if contractOf(&event).promptMatch.enabled && event.Session != nil && jsonFieldString(event.Session.ID) != "" {
-			return "prompt-match\x00" + jsonFieldString(event.Session.ID), id != "" || promptMatchKey(&event) != ""
+			return promptMatchPrefix + jsonFieldString(event.Session.ID), id != "" || promptMatchKey(&event) != ""
 		}
 		return "prompt\x00" + id, id != ""
 	}
@@ -413,8 +416,22 @@ func (r *LogRepeats) Read(line []byte) {
 // report the log holds or an earlier event it was given. event is the event as it is written
 // (PrepareEventForWrite), and is counted as written whatever the answer.
 func (r *LogRepeats) Repeats(event Event) bool {
-	key, _, _, repeat := r.filter.check(event)
-	return repeat && !callNeedsOccurrence(&event) && !strings.HasPrefix(key, replyTextPrefix)
+	repeat, _ := r.compare(event)
+	return repeat
+}
+
+// RepeatsExactly is Repeats without the prompts joined by a text and a nearby time (checkPrompt),
+// for a caller whose reports are not all of the log's. Where a prompt's own hook report is missing,
+// such a join takes another prompt of the same text for it, and a forwarder would send neither
+// report of the one.
+func (r *LogRepeats) RepeatsExactly(event Event) bool {
+	repeat, key := r.compare(event)
+	return repeat && !strings.HasPrefix(key, promptMatchPrefix)
+}
+
+func (r *LogRepeats) compare(event Event) (repeat bool, key string) {
+	key, _, _, repeat = r.filter.check(event)
+	return repeat && !callNeedsOccurrence(&event) && !strings.HasPrefix(key, replyTextPrefix), key
 }
 
 // repeatsTail reports whether event repeats another capture path's report in the log's tail: what

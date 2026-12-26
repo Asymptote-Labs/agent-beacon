@@ -307,3 +307,32 @@ func copyProgram(t *testing.T, from, to string) {
 		t.Fatal(err)
 	}
 }
+
+// Every platform with an inspect of its own reads a process's arguments, which is how an agent an
+// interpreter runs is recognized.
+func TestInspectReadsArguments(t *testing.T) {
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+	default:
+		t.Skip("no inspect on this platform")
+	}
+	if os.Getenv("BEACON_TEST_WAIT") == "1" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	long := strings.Repeat("a", 6000)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInspectReadsArguments$", "--", `C:\a b\cli.js`, `say "hi"`, long)
+	cmd.Env = append(os.Environ(), "BEACON_TEST_WAIT=1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+	p, ok := inspect(cmd.Process.Pid)
+	if !ok || !slices.Equal(p.args, cmd.Args) {
+		t.Fatalf("inspect args = %.300q, %v; want %.300q", p.args, ok, cmd.Args)
+	}
+}
