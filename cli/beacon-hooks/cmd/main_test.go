@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/agentproc"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
@@ -44,7 +45,9 @@ func TestMain(m *testing.M) {
 	os.Unsetenv("CLAUDE_ENV_FILE")
 	// The terminal or IDE a suite runs in must not become every event's launch surface or user agent.
 	// Nor must the agent that runs it.
-	logging.AgentExecutable = func(string) string { return "" }
+	logging.FindAgent = func(string) agentproc.Agent {
+		return agentproc.Agent{Environments: []func(string) string{os.Getenv}}
+	}
 	for _, key := range []string{"TERM_PROGRAM", "TERM_PROGRAM_VERSION", "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_PANE", "ORCA_PANE_KEY", "ORCA_APP_VERSION", "CLAUDE_CODE_ENTRYPOINT",
 		"VSCODE_GIT_ASKPASS_NODE", "VSCODE_GIT_ASKPASS_MAIN", "CURSOR_TRACE_ID", "__CFBundleIdentifier", "TERMINAL_EMULATOR",
 		"WT_SESSION", "VTE_VERSION", "KONSOLE_VERSION", "KITTY_WINDOW_ID", "ALACRITTY_WINDOW_ID", "SSH_TTY"} {

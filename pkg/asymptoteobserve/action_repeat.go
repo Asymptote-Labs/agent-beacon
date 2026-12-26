@@ -29,8 +29,8 @@ import (
 // path had its key first. A second line from the same path is a report of its own (a runtime's
 // next call under a reused id is told apart by its uid or by the grouper; a prompt or call its
 // runtime names no action for has no key, unless its runtime names its prompts by their text and
-// submit time (promptTextKey), and neither does an approval under a reused call id that no uid names, which the
-// grouper cannot tell apart).
+// submit time (promptTextKey) or pairs them by their text (checkPrompt), and neither does an
+// approval under a reused call id that no uid names, which the grouper cannot tell apart).
 //
 // Writers apply the same filter to the log's tail when they append a line, and mark a repeat
 // event.repeat (ScreenEndpointLine), so a consumer that cannot follow the log in order -- the packs
@@ -58,6 +58,9 @@ func (f *repeatFilter) check(event Event) (key, also string, name actionName, re
 	}
 	name = f.grouper.named(event)
 	method := event.Harness.CollectionMethod
+	if contractOf(&event).promptMatch.enabled && strings.EqualFold(jsonFieldString(event.Event.Action), "prompt.submitted") {
+		return f.checkPrompt(event, name, method)
+	}
 	if name.kind == ActionKindReply || (name.kind == "" && stopReply(&event)) {
 		return f.checkReply(event, name, method)
 	}
@@ -123,6 +126,96 @@ func (f *repeatFilter) checkReply(event Event, name actionName, method string) (
 		}
 	}
 	return key, also, name, false
+}
+
+// checkPrompt is check for a prompt of a runtime some of whose paths name a prompt by no id the
+// others share (promptMatch). A prompt its id names is compared under it first; one it does not
+// place joins the phase another path's report of the same text started, when the two were made
+// close enough together and do not name different prompts.
+//
+// Each report of a text that starts a phase takes the text's next slot, a key of its own that says
+// which path reported it, when, and under what prompt id. A path's report joins the oldest slot it
+// matches and has not joined before, so each slot stands for one prompt.
+func (f *repeatFilter) checkPrompt(event Event, name actionName, method string) (key, also string, _ actionName, repeat bool) {
+	id := ""
+	if name.kind == ActionKindPrompt {
+		key, id = repeatKey(name, event), jsonFieldString(event.Prompt.ID)
+		if first, seen := f.state.RepeatFirst(key); seen {
+			return key, "", name, first != method
+		}
+		// An earlier report under this id joined a slot by its text.
+		if slot, seen := f.state.RepeatFirst(key + "\x00slot"); seen {
+			first, _ := f.state.RepeatFirst(slot)
+			return slot, "", name, first != method
+		}
+	}
+	text := promptMatchKey(&event)
+	if text == "" {
+		if key == "" {
+			return "", "", actionName{}, false
+		}
+		f.state.SetRepeatFirst(key, method)
+		return key, "", name, false
+	}
+	at, match := reportTime(event), contractOf(&event).promptMatch
+	count, _ := f.state.RepeatFirst(text)
+	slots, _ := strconv.Atoi(count)
+	for i := max(1, slots-promptSlotsCompared+1); i <= slots; i++ {
+		slot := promptSlot(text, i)
+		first, _ := f.state.RepeatFirst(slot)
+		if _, joined := f.state.RepeatFirst(slot + "\x00by\x00" + method); joined || first == method {
+			continue
+		}
+		slotAt, _ := f.state.RepeatFirst(slot + "\x00at")
+		ms, err := strconv.ParseInt(slotAt, 10, 64)
+		slotID, _ := f.state.RepeatFirst(slot + "\x00id")
+		if err != nil || id != "" && slotID != "" && id != slotID || !match.samePrompt(first, time.UnixMilli(ms), method, at) {
+			continue
+		}
+		f.state.SetRepeatFirst(slot+"\x00by\x00"+method, method)
+		if id != "" {
+			f.state.SetRepeatFirst(slot+"\x00id", id)
+			f.state.SetRepeatFirst(key+"\x00slot", slot)
+		}
+		return slot, "", name, true
+	}
+	slot := promptSlot(text, slots+1)
+	f.state.SetRepeatFirst(text, strconv.Itoa(slots+1))
+	f.state.SetRepeatFirst(slot, method)
+	f.state.SetRepeatFirst(slot+"\x00at", strconv.FormatInt(at.UnixMilli(), 10))
+	if key == "" {
+		return slot, "", name, false
+	}
+	f.state.SetRepeatFirst(slot+"\x00id", id)
+	f.state.SetRepeatFirst(key, method)
+	return key, slot, name, false
+}
+
+// promptSlotsCompared bounds how many earlier prompts of one text a report is compared with, for a
+// session that is sent the same prompt over and over.
+const promptSlotsCompared = 64
+
+func promptSlot(text string, n int) string {
+	return text + "\x00#" + strconv.Itoa(n)
+}
+
+// promptMatchPrefix begins every key a prompt is compared under by its text and time (checkPrompt).
+const promptMatchPrefix = "prompt-match\x00"
+
+// promptMatchKey names a prompt's text within its session (checkPrompt): the hash of the text with
+// all white space taken out, since each path trims it its own way. "" for a line that keeps no text
+// or no time.
+func promptMatchKey(event *Event) string {
+	text := strings.Join(strings.Fields(PromptText(*event)), "")
+	if text == "" || event.Session == nil || reportTime(*event).IsZero() {
+		return ""
+	}
+	session := jsonFieldString(event.Session.ID)
+	if session == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(text))
+	return promptMatchPrefix + session + "\x00" + hex.EncodeToString(sum[:16])
 }
 
 // modelRequestRepeatKey is one key for every report of one model request in a session: a plugin's
@@ -203,8 +296,8 @@ func promptTextKey(event *Event) string {
 // approval, names no id for it, or is an approval under a call id its runtime reuses that no uid
 // names (callNeedsOccurrence). The filter compares a line only with lines of the same prompt id,
 // session's replies or call id -- every action a key names is named by one, and a turn's Stop reply
-// joins a reply of its session -- or, for a runtime that names its prompts by their text, with the
-// prompts of its session.
+// joins a reply of its session -- or, for a runtime whose prompts are compared by their text
+// (promptTexts, promptMatch), with the prompts of its session.
 func repeatScope(event Event) (string, bool) {
 	action := jsonFieldString(event.Event.Action)
 	if strings.EqualFold(action, "prompt.submitted") {
@@ -218,6 +311,9 @@ func repeatScope(event Event) (string, bool) {
 			return "", false
 		}
 		id := jsonFieldString(event.Prompt.ID)
+		if contractOf(&event).promptMatch.enabled && event.Session != nil && jsonFieldString(event.Session.ID) != "" {
+			return promptMatchPrefix + jsonFieldString(event.Session.ID), id != "" || promptMatchKey(&event) != ""
+		}
 		return "prompt\x00" + id, id != ""
 	}
 	if replyAction(action) {
@@ -281,7 +377,8 @@ func repeatLine(line []byte) (Event, bool) {
 // ScreenEndpointLine, which still compares each line with the tail.
 //
 // It marks only a report the other path's report names alike: by an id both paths give the prompt,
-// call, approval or reply, or by a prompt's text and submit time (promptTextKey). Two joins
+// call, approval or reply, by a prompt's text and submit time (promptTextKey), or by a prompt's text
+// and a time close enough to be the same prompt's (checkPrompt). Two joins
 // rest on counting or on text across turns, where one report a path missed would make the whole
 // log pair the wrong reports and a forwarder drop a report nothing else sent: a call or approval of
 // a reused call id that no uid names (callNeedsOccurrence), and a reply joined to a Stop reply by
@@ -319,8 +416,22 @@ func (r *LogRepeats) Read(line []byte) {
 // report the log holds or an earlier event it was given. event is the event as it is written
 // (PrepareEventForWrite), and is counted as written whatever the answer.
 func (r *LogRepeats) Repeats(event Event) bool {
-	key, _, _, repeat := r.filter.check(event)
-	return repeat && !callNeedsOccurrence(&event) && !strings.HasPrefix(key, replyTextPrefix)
+	repeat, _ := r.compare(event)
+	return repeat
+}
+
+// RepeatsExactly is Repeats without the prompts joined by a text and a nearby time (checkPrompt),
+// for a caller whose reports are not all of the log's. Where a prompt's own hook report is missing,
+// such a join takes another prompt of the same text for it, and a forwarder would send neither
+// report of the one.
+func (r *LogRepeats) RepeatsExactly(event Event) bool {
+	repeat, key := r.compare(event)
+	return repeat && !strings.HasPrefix(key, promptMatchPrefix)
+}
+
+func (r *LogRepeats) compare(event Event) (repeat bool, key string) {
+	key, _, _, repeat = r.filter.check(event)
+	return repeat && !callNeedsOccurrence(&event) && !strings.HasPrefix(key, replyTextPrefix), key
 }
 
 // repeatsTail reports whether event repeats another capture path's report in the log's tail: what

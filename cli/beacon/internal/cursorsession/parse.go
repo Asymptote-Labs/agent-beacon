@@ -70,7 +70,7 @@ func transcriptPreview(path string) string {
 	}
 	for _, rec := range parseTranscriptRecords(data) {
 		if text := userTextFromRecord(rec); text != "" {
-			return truncateLine(stripUserQueryTags(text), 100)
+			return truncateLine(typedPrompt(stripUserQueryTags(text)), 100)
 		}
 	}
 	return "(No preview)"
@@ -735,6 +735,19 @@ func resolveDashEncodedProjectDirectory(name string) string {
 func stripUserQueryTags(s string) string {
 	s = regexp.MustCompile(`(?s)<user_query>\s*(.*?)\s*</user_query>`).ReplaceAllString(s, "$1")
 	return strings.TrimSpace(s)
+}
+
+// envelopeBlocks are the blocks Cursor puts before a prompt in its transcript, saying when it was
+// sent and which message it is.
+var envelopeBlocks = regexp.MustCompile(`(?s)^\s*(?:<timestamp>.*?</timestamp>\s*|<message_address(?:\s[^>]*)?>.*?</message_address>\s*)+`)
+
+// typedPrompt is a stored prompt without the envelope Cursor put before it, which is what its hook
+// reports. A prompt that is nothing else is kept.
+func typedPrompt(s string) string {
+	if typed := strings.TrimSpace(envelopeBlocks.ReplaceAllString(s, "")); typed != "" {
+		return typed
+	}
+	return s
 }
 
 func isTranscriptFilename(name string) bool {

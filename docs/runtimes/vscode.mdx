@@ -57,6 +57,8 @@ beacon endpoint hooks install --harness vscode --level user
 
 Hook-derived events also use `harness.name=vscode_copilot`, so one session is not split across two names; tell them apart from OTel-derived events by `harness.collection_method` (`hook` vs `otlp`). They can capture VS Code lifecycle events such as prompt submission, pre-tool and post-tool activity, stop events, and subagent start/stop where VS Code exposes those hook payloads. Because hooks are preview, behavior may vary across VS Code versions, organizations, and agent surfaces.
 
+VS Code's Agent Host runs its chats on the Copilot runtime, which loads the same `~/.copilot/hooks` files as GitHub Copilot CLI and keeps its sessions in Copilot CLI's store. Beacon tells the two apart by the program that ran the hook and, in the store, by the client that made the session. Agent Host chats are `vscode_copilot` on the hook path and from [`beacon endpoint copilot sync`](/cli/endpoint-copilot), and one event is recorded when both runtimes' hooks are installed.
+
 ## Discovery and status
 
 Beacon detects VS Code through the `code` executable or the VS Code user settings directory. It checks whether Copilot Chat OTel is enabled, whether the exporter is `otlp-http`, and whether the endpoint points to Beacon's local OTLP HTTP receiver.

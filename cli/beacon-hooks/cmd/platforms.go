@@ -538,6 +538,13 @@ func hookPlatformNames() []string {
 // gets the shared behaviour of every column.
 func platformOf(platform string) hookPlatform {
 	if row, ok := hookPlatforms[platform]; ok {
+		if platform == "vscode" && runsUnderVSCodeAgentHost() {
+			// The Agent Host's chats run on the Copilot runtime, so their tools are Copilot CLI's.
+			copilot := hookPlatforms["copilot"]
+			row.tools = copilot.tools.As(row.tools.Runtime)
+			row.cwd, row.sessionID = copilot.cwd, copilot.sessionID
+			row.transcriptName, row.transcriptMessages = copilot.transcriptName, copilot.transcriptMessages
+		}
 		return row
 	}
 	return hookPlatform{name: platform, tools: toolclass.Generic}

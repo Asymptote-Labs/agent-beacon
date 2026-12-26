@@ -93,3 +93,29 @@ func TestIsHarnessExecutable(t *testing.T) {
 		}
 	}
 }
+
+func TestIsHarnessScript(t *testing.T) {
+	for p, want := range map[string]string{
+		"/home/a/micromamba/envs/agents/lib/node_modules/@anthropic-ai/claude-code/cli.js":            HarnessClaudeCode,
+		"/home/a/.vscode-server/extensions/anthropic.claude-code-2.0.10/resources/claude-code/cli.js": HarnessClaudeCode,
+		`C:\Users\a\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js`:                HarnessClaudeCode,
+		"/usr/lib/node_modules/@openai/codex/bin/codex.js":                                            HarnessCodexCLI,
+		"/home/a/src/cli.js": "",
+		"/usr/lib/node_modules/@anthropic-ai/claude-code/node_modules/x/cli.js": "",
+	} {
+		for _, harness := range []string{HarnessClaudeCode, HarnessCodexCLI, "cursor"} {
+			if got := IsHarnessScript(harness, p); got != (harness == want) {
+				t.Errorf("IsHarnessScript(%q, %q) = %t", harness, p, got)
+			}
+		}
+	}
+}
+
+func TestIsCodexDaemon(t *testing.T) {
+	if !IsCodexDaemon("/home/a/.codex/packages/app-server-daemon/releases/0.180.0-x86_64-unknown-linux-musl/bin/codex") {
+		t.Error("the daemon's own copy was not recognized")
+	}
+	if IsCodexDaemon("/usr/lib/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex") {
+		t.Error("npm's copy was taken for the daemon's")
+	}
+}

@@ -786,7 +786,7 @@ type liveScope struct {
 // every app-server session codex_desktop, `codex sync` every rollout codex_cli -- and the fold
 // counts it once. VS Code 1.151+'s Agent Host runs the Copilot runtime and attributes live OTLP
 // spans to vscode_copilot while its sessions may be written to the Copilot CLI store that
-// `copilot sync` imports as copilot_cli, so those two names also share a live/poll dedupe scope
+// `copilot sync` imports, as copilot_cli before it read which program a session was made by, so those two names also share a live/poll dedupe scope
 // for matching session ids.
 func liveScopeFor(endpoint, harness, session string) (liveScope, bool) {
 	session = strings.ToLower(strings.TrimSpace(session))

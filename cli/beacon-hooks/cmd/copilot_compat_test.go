@@ -27,7 +27,9 @@ func setupCopilotCompatTest(t *testing.T) (logPath, binPath, copilotHooksFile, v
 	oldRunsOnWindows := copilotCompatRunsOnWindows
 	oldPlatform := platformFlag
 	oldHookCmd := hookCommand
+	oldRunner := hookRunner
 	t.Cleanup(func() {
+		hookRunner = oldRunner
 		ownHookBinary = oldOwn
 		copilotUserHooksPath = oldCopilotPath
 		vscodeUserHooksPath = oldVSCodePath
@@ -41,9 +43,10 @@ func setupCopilotCompatTest(t *testing.T) (logPath, binPath, copilotHooksFile, v
 	copilotUserHooksPath = func() string { return copilotHooksFile }
 	vscodeUserHooksPath = func() string { return vscodeHooksFile }
 	copilotCompatRunsOnWindows = false
+	hookRunner = func() (string, []string) { return "", nil }
 	t.Setenv("BEACON_ENDPOINT_MODE", "1")
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
-	for _, key := range []string{"COPILOT_CLI", "COPILOT_HOOK_DIR", "COPILOT_PROJECT_DIR", "VSCODE_PID", "VSCODE_CWD", "VSCODE_IPC_HOOK_CLI"} {
+	for _, key := range []string{"COPILOT_CLI", "COPILOT_HOOK_DIR", "COPILOT_PROJECT_DIR", "VSCODE_PID", "VSCODE_CWD", "VSCODE_IPC_HOOK_CLI", "AI_AGENT"} {
 		t.Setenv(key, "")
 	}
 	return logPath, binPath, copilotHooksFile, vscodeHooksFile
@@ -603,4 +606,69 @@ func TestCopilotCompatWindowsPowerShellDedup(t *testing.T) {
 			t.Fatalf("recorded harnesses = %v, want single [vscode_copilot]", got)
 		}
 	})
+}
+
+// Which product a hook ran for, and that both of Beacon's files record one event for it. The
+// environments and programs are those measured on Copilot CLI 1.0.10, 1.0.60 and 1.0.129 and on VS
+// Code 1.151's Agent Host.
+func TestCopilotCompatNamesTheRuntimeThatRanTheHook(t *testing.T) {
+	const (
+		cliProgram  = "/usr/lib/node_modules/@github/copilot-linux-x64/copilot"
+		hostProgram = "/home/a/.vscode-server/cli/servers/Stable-1/server/node_modules/@microsoft/copilot-sdk-linux-x64/prebuilds/linux-x64/copilot-runtime"
+		agentHost   = "github_copilot_vscode_agent"
+		hookDir     = "/home/a/.copilot/hooks"
+	)
+	for _, tc := range []struct {
+		name    string
+		env     map[string]string
+		program string
+		args    []string
+		want    string
+	}{
+		{"a release that names only itself", map[string]string{"COPILOT_CLI": "1"}, cliProgram, nil, "copilot_cli"},
+		{"an older release run by Node", map[string]string{"COPILOT_CLI": "1"}, "/usr/bin/node", []string{"node", "/usr/lib/node_modules/@github/copilot/index.js"}, "copilot_cli"},
+		{"a Windows release", map[string]string{"COPILOT_CLI": "1"}, `C:\npm\@github\copilot-win32-x64\copilot.exe`, nil, "copilot_cli"},
+		{"a current release", map[string]string{"COPILOT_CLI": "1", "COPILOT_HOOK_DIR": hookDir}, cliProgram, nil, "copilot_cli"},
+		{"a release started from a VS Code terminal of an agent", map[string]string{"COPILOT_CLI": "1", "COPILOT_HOOK_DIR": hookDir, "AI_AGENT": agentHost}, cliProgram, nil, "copilot_cli"},
+		{"VS Code's Agent Host", map[string]string{"COPILOT_CLI": "1", "COPILOT_HOOK_DIR": hookDir, "AI_AGENT": agentHost}, hostProgram, nil, "vscode_copilot"},
+		{"VS Code's Agent Host, program unknown", map[string]string{"COPILOT_CLI": "1", "COPILOT_HOOK_DIR": hookDir, "AI_AGENT": agentHost}, "", nil, "vscode_copilot"},
+		{"another program on the Copilot SDK", map[string]string{"COPILOT_CLI": "1", "COPILOT_HOOK_DIR": hookDir}, hostProgram, nil, "copilot_cli"},
+		{"VS Code's own hook runner, opened from Copilot CLI", map[string]string{"COPILOT_CLI": "1", "VSCODE_PID": "7"}, "/usr/share/code/code", nil, "vscode_copilot"},
+	} {
+		for _, first := range []string{"vscode", "copilot"} {
+			t.Run(tc.name+", "+first+" first", func(t *testing.T) {
+				logPath, binPath, copilotFile, vscodeFile := setupCopilotCompatTest(t)
+				writeCopilotStyleHooksFile(t, copilotFile, binPath, logPath, "copilot")
+				writeCopilotStyleHooksFile(t, vscodeFile, binPath, logPath, "vscode")
+				for key, value := range tc.env {
+					t.Setenv(key, value)
+				}
+				hookRunner = func() (string, []string) { return tc.program, tc.args }
+				second := map[string]string{"vscode": "copilot", "copilot": "vscode"}[first]
+				for _, platform := range []string{first, second} {
+					runPreToolWithInput(t, platform, `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+				}
+				if got := readEventHarnesses(t, logPath); len(got) != 1 || got[0] != tc.want {
+					t.Fatalf("recorded harnesses = %v, want one %s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// Beacon's administrator-managed hooks record in VS Code's Agent Host as they do in Copilot CLI: no
+// file a person can write silences them.
+func TestManagedCopilotHookNeverStandsDownInVSCodeAgentHost(t *testing.T) {
+	logPath, binPath, copilotFile, vscodeFile := setupCopilotCompatTest(t)
+	writeCopilotStyleHooksFile(t, copilotFile, binPath, logPath, "copilot")
+	writeCopilotStyleHooksFile(t, vscodeFile, binPath, logPath, "vscode")
+	t.Setenv("COPILOT_CLI", "1")
+	t.Setenv("COPILOT_HOOK_DIR", "/etc/github-copilot/policy.d")
+	t.Setenv("AI_AGENT", "github_copilot_vscode_agent")
+	managedFlag = true
+	t.Cleanup(func() { managedFlag = false })
+	runPreToolWithInput(t, "copilot", `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+	if got := readEventHarnesses(t, logPath); len(got) != 1 || got[0] != "vscode_copilot" {
+		t.Fatalf("recorded harnesses = %v, want [vscode_copilot]", got)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/agentproc"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -170,14 +171,15 @@ func TestEndpointEventNamesOrcaAsUserAgent(t *testing.T) {
 // Claude Code and Codex events carry where the agent was started, the IDE and the agent's own
 // program. A runtime that is its own surface carries none of them.
 func TestEndpointEventCarriesLaunch(t *testing.T) {
-	previous := AgentExecutable
-	t.Cleanup(func() { AgentExecutable = previous })
+	previous := FindAgent
+	t.Cleanup(func() { FindAgent = previous })
 	executable := "/home/a/.cursor/extensions/openai.chatgpt-26.1.0/bin/linux-x86_64/codex"
-	AgentExecutable = func(harness string) string {
+	FindAgent = func(harness string) agentproc.Agent {
+		agent := agentproc.Agent{Environments: []func(string) string{os.Getenv}}
 		if harness == asymptoteobserve.HarnessCodexCLI {
-			return executable
+			agent.Path = executable
 		}
-		return ""
+		return agent
 	}
 	t.Setenv("TERM_PROGRAM", "iTerm.app")
 	for platform, want := range map[string][3]string{
@@ -199,6 +201,37 @@ func TestEndpointEventCarriesLaunch(t *testing.T) {
 		}
 		if got := [3]string{surface, path, ide}; got != want {
 			t.Errorf("%s: launch surface, executable, IDE = %q, want %q", platform, got, want)
+		}
+	}
+}
+
+// A hook a shared server ran could belong to any of the terminals it serves: only what all of them
+// say is recorded.
+func TestLaunchOfKeepsWhatEveryEnvironmentSays(t *testing.T) {
+	env := func(pairs map[string]string) func(string) string {
+		return func(key string) string { return pairs[key] }
+	}
+	iterm := env(map[string]string{"TERM_PROGRAM": "iTerm.app"})
+	kitty := env(map[string]string{"KITTY_WINDOW_ID": "1"})
+	zed := env(map[string]string{"TERM_PROGRAM": "zed"})
+	for name, tc := range map[string]struct {
+		environments []func(string) string
+		surface, ide string
+	}{
+		"none":             {nil, "", ""},
+		"one":              {[]func(string) string{zed}, "ide_terminal", "Zed"},
+		"two alike":        {[]func(string) string{zed, zed}, "ide_terminal", "Zed"},
+		"two terminals":    {[]func(string) string{iterm, kitty}, "terminal", ""},
+		"terminal and IDE": {[]func(string) string{iterm, zed}, "", ""},
+		"one unreadable":   {[]func(string) string{zed, env(nil)}, "", ""},
+	} {
+		launch := launchOf(asymptoteobserve.HarnessCodexCLI, "/usr/bin/codex", tc.environments)
+		ide := ""
+		if launch.UserAgent != nil {
+			ide = launch.UserAgent.Name
+		}
+		if launch.Surface != tc.surface || ide != tc.ide {
+			t.Errorf("%s: surface %q, IDE %q, want %q, %q", name, launch.Surface, ide, tc.surface, tc.ide)
 		}
 	}
 }

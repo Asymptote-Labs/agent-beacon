@@ -238,7 +238,7 @@ var codexReleaseBinary = regexp.MustCompile(`^codex(?:-(?:aarch64|x86_64)-[a-z0-
 
 // IsHarnessExecutable reports whether p is the program of Claude Code or Codex. Claude Code's
 // native installer names the program for its version (.../claude/versions/2.1.0). An agent run by
-// an interpreter has that interpreter as its program, which is not matched.
+// an interpreter has that interpreter as its program, which is not matched (IsHarnessScript).
 func IsHarnessExecutable(harness, p string) bool {
 	p = slashLower(p)
 	base := path.Base(p)
@@ -249,4 +249,24 @@ func IsHarnessExecutable(harness, p string) bool {
 		return codexReleaseBinary.MatchString(base)
 	}
 	return false
+}
+
+// harnessScripts match the script an interpreter runs as the agent: Claude Code before it shipped a
+// native program (npm, and its editor extension's copy), and Codex's npm launcher.
+var harnessScripts = map[string]*regexp.Regexp{
+	HarnessClaudeCode: regexp.MustCompile(`(?:/@anthropic-ai/claude-code|/extensions/anthropic\.claude-code-[^/]+/resources/claude-code)/cli\.m?js$`),
+	HarnessCodexCLI:   regexp.MustCompile(`/@openai/codex/bin/codex\.m?js$`),
+}
+
+// IsHarnessScript reports whether p is the script of Claude Code or Codex that an interpreter runs.
+func IsHarnessScript(harness, p string) bool {
+	script := harnessScripts[harness]
+	return script != nil && script.MatchString(slashLower(p))
+}
+
+// IsCodexDaemon reports whether executable is the copy of Codex kept under its home that the
+// terminal clients of one account share as a background server. It is installed by whichever Codex
+// started it, so its path names no install.
+func IsCodexDaemon(executable string) bool {
+	return strings.Contains(slashLower(executable), "/packages/app-server-daemon/releases/")
 }

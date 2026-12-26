@@ -3,6 +3,7 @@ package asymptoteobserve
 import (
 	"slices"
 	"strings"
+	"time"
 )
 
 // Canonical harness names: the form NormalizeHarnessName returns and every writer stamps in
@@ -242,8 +243,9 @@ var harnessRegistry = []Harness{
 		// VS Code Copilot Chat's hooks name a call <model id>__vscode-<n>, the model's id and a
 		// per-process counter, on its pre and post hooks alike. Its OTLP spans carry the model's id
 		// alone, which a model reuses ("Sometimes 4o reuses tool call IDs"), so only the hooks' ids
-		// name one call.
-		contract: &actionContract{calls: callIDsUnique, excludeCall: vscodeRawCallID},
+		// name one call. Its Agent Host runs chats on the Copilot runtime, whose hooks and session
+		// store name a call alike. No hook of either names a prompt; the store times each.
+		contract: &actionContract{promptMatch: promptMatch{enabled: true}, calls: callIDsUnique, excludeCall: vscodeRawCallID},
 	},
 	{
 		Name: HarnessCopilotCLI, DisplayName: "GitHub Copilot CLI",
@@ -253,8 +255,9 @@ var harnessRegistry = []Harness{
 		// message, the prompt's id on both paths. Its provider response id is the chat span's
 		// gen_ai.response.id and the store's apiCallId, but no two reports of a request carry it
 		// with usage: the store's per-request usage is never written (assistant.usage is
-		// ephemeral), and a user-initiated chat span is reported as the prompt it answers.
-		contract: &actionContract{promptIDs: true, calls: callIDsUnique},
+		// ephemeral), and a user-initiated chat span is reported as the prompt it answers. Its
+		// prompt hook carries no interactionId.
+		contract: &actionContract{promptIDs: true, promptMatch: promptMatch{enabled: true}, calls: callIDsUnique},
 	},
 	{
 		// Oh My Pi (omp) is a separate product from Pi, not another Pi host, so it gets its own
@@ -814,9 +817,12 @@ var harnessRegistry = []Harness{
 	{
 		Name: HarnessCursor, DisplayName: "Cursor",
 		// Cursor's generation_id is a prompt id in the interactive CLI and the IDE; elsewhere it
-		// repeats the conversation id.
+		// repeats the conversation id. Its session store keeps no generation_id, and its transcripts
+		// no time per prompt either, so a synced prompt can carry the time its transcript was last
+		// written.
 		contract: &actionContract{
 			promptIDs:   true,
+			promptMatch: promptMatch{enabled: true, storeLag: time.Hour},
 			promptValid: func(promptID, session string) bool { return promptID != session },
 			calls:       callIDsUnique,
 		},

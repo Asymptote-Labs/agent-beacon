@@ -3,10 +3,13 @@ package cmd
 import (
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/agentproc"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -23,24 +26,75 @@ var copilotHookEvents = map[string]string{
 	"stop":           "Stop",
 }
 
-// runsUnderCopilotCLI reports whether the current hook invocation was started by GitHub Copilot
-// CLI rather than VS Code Copilot Chat.
-//
-// Both runtimes load every *.json hook file under ~/.copilot/hooks/. GitHub Copilot CLI always
-// exports COPILOT_CLI=1 together with COPILOT_HOOK_DIR on every hook process it spawns (measured
-// on Copilot CLI 1.0.128). Requiring COPILOT_HOOK_DIR alongside COPILOT_CLI avoids false positives
-// if another editor is launched from a shell inside Copilot CLI, which may inherit COPILOT_CLI
-// without COPILOT_HOOK_DIR.
-func runsUnderCopilotCLI() bool {
-	return strings.TrimSpace(os.Getenv("COPILOT_CLI")) == "1" &&
-		strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")) != ""
+// hookRunner is the program that ran this hook and its arguments, past any shell. Tests replace it.
+var hookRunner = sync.OnceValues(agentproc.Runner)
+
+// copilotProgram says which Copilot program is at executable: GitHub Copilot CLI itself (cli), or
+// the Copilot runtime that a program built on the Copilot SDK carries (embedded), as VS Code's Agent
+// Host does. An npm install of an older Copilot CLI is a script Node runs.
+func copilotProgram(executable string, args []string) (cli, embedded bool) {
+	executable = strings.ToLower(strings.ReplaceAll(executable, `\`, "/"))
+	switch strings.TrimSuffix(path.Base(executable), ".exe") {
+	case "copilot":
+		return true, false
+	case "copilot-runtime":
+		return false, true
+	case "node":
+		for _, arg := range args[min(1, len(args)):] {
+			if resolved, err := filepath.EvalSymlinks(arg); err == nil {
+				arg = resolved
+			}
+			if strings.Contains(strings.ReplaceAll(arg, `\`, "/"), "/@github/copilot/") {
+				return true, false
+			}
+		}
+	}
+	return false, false
 }
 
-// runsUnderVSCodeHook reports whether a non-Copilot-CLI hook invocation carries VS Code's own
-// environment variables, indicating VS Code loaded ~/.copilot/hooks/beacon-copilot.json.
-func runsUnderVSCodeHook() bool {
-	if runsUnderCopilotCLI() {
+// runsUnderCopilotRuntime reports whether the Copilot runtime ran this hook, for GitHub Copilot CLI
+// or for a program that embeds it (runsUnderVSCodeAgentHost), rather than VS Code Copilot Chat's own
+// hook runner.
+//
+// All of them load every *.json hook file under ~/.copilot/hooks/. The Copilot runtime exports
+// COPILOT_CLI=1 on every hook process it spawns, and since 1.0.100 COPILOT_HOOK_DIR too (measured
+// on 1.0.10, 1.0.60, 1.0.100 and 1.0.129). COPILOT_CLI alone is not enough: an editor launched from
+// a shell inside Copilot CLI inherits it. An older release is recognized by the program that ran
+// the hook.
+func runsUnderCopilotRuntime() bool {
+	if strings.TrimSpace(os.Getenv("COPILOT_CLI")) != "1" {
 		return false
+	}
+	if strings.TrimSpace(os.Getenv("COPILOT_HOOK_DIR")) != "" {
+		return true
+	}
+	cli, embedded := copilotProgram(hookRunner())
+	return cli || embedded
+}
+
+// runsUnderVSCodeAgentHost reports whether the Copilot runtime that ran this hook is the one VS
+// Code's Agent Host runs its chats on. VS Code starts it without any of its own variables but with
+// AI_AGENT naming it, which a Copilot CLI started from one of its terminals inherits, so the
+// program decides when it is known.
+func runsUnderVSCodeAgentHost() bool {
+	if !runsUnderCopilotRuntime() || strings.TrimSpace(os.Getenv("AI_AGENT")) != "github_copilot_vscode_agent" {
+		return false
+	}
+	cli, _ := copilotProgram(hookRunner())
+	return !cli
+}
+
+// runsUnderCopilotCLI reports whether the current hook invocation was started by GitHub Copilot
+// CLI rather than VS Code Copilot.
+func runsUnderCopilotCLI() bool {
+	return runsUnderCopilotRuntime() && !runsUnderVSCodeAgentHost()
+}
+
+// runsUnderVSCodeHook reports whether VS Code ran this hook: its Agent Host, or its own hook runner,
+// which leaves VS Code's variables in the environment.
+func runsUnderVSCodeHook() bool {
+	if runsUnderCopilotRuntime() {
+		return runsUnderVSCodeAgentHost()
 	}
 	for _, key := range []string{"VSCODE_PID", "VSCODE_CWD", "VSCODE_IPC_HOOK_CLI"} {
 		if strings.TrimSpace(os.Getenv(key)) != "" {
@@ -92,6 +146,10 @@ var copilotCompatRunsOnWindows = runtime.GOOS == "windows"
 //     runs only in trusted root workspaces. Suppressing the project-level run whenever the other
 //     runtime's user-level file provably runs (and records under the active runtime) keeps both
 //     trusted workspaces (1 event) and untrusted/subfolder workspaces (1 event, no loss) exact.
+//
+// Which copy records depends on the runtime that loads the files, and the name it records under on
+// the product (applyPayloadPlatformOverride): in VS Code's Agent Host the Copilot copy records, as
+// VS Code Copilot.
 func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]interface{}) bool {
 	if declaredPlatform != "vscode" && declaredPlatform != "copilot" {
 		return false
@@ -100,7 +158,7 @@ func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]in
 	if event == "" {
 		return false
 	}
-	if runsUnderCopilotCLI() {
+	if runsUnderCopilotRuntime() {
 		if isManagedCopilotRun() {
 			recordManagedCopilotRun(command, input)
 			return false
@@ -141,7 +199,7 @@ func isDuplicateCopilotRun(declaredPlatform, command string, input map[string]in
 		return false
 	}
 
-	// Non-Copilot-CLI run (VS Code Copilot): VS Code reads user hooks from ~/.copilot/hooks/
+	// VS Code Copilot Chat's own hook runner reads user hooks from ~/.copilot/hooks/
 	// (the directory containing vscodeUserHooksPath).
 	userVSCodePath := vscodeUserHooksPath()
 	userVSCodeRuns := copilotHooksFileRunsHook(userVSCodePath, event, command, "vscode")

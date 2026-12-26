@@ -69,7 +69,8 @@ func MergeReports(id string, reports []Event) Event {
 // on the way to the log (LineAction). 5: a message queued into a running prompt is a prompt of its
 // own (PromptInfo.MessageID). 6: a reply is named by its request where every path reports it whole
 // (ActionKindReply). 7: a line its writer cut to fit keeps its stamped action, a reply is named only on a line whose writer stamped one, another path's report of a reply repeats it, a turn's Stop reply joins the reply its text repeats, model request reports repeat each other, and phase ids count actions within a session. 8: a prompt its runtime names by its text and submit time alone (Codex) repeats another path's report of the same text and time in its session.
-const ActionReducerVersion = 8
+// 9: a Cursor or Copilot prompt no shared id names joins another path's report of the same text made close to it, and VS Code's Agent Host names its calls by the Copilot runtime's ids.
+const ActionReducerVersion = 9
 
 // mergeReports is MergeReports, and which of reports each field of the merged event came from
 // (Provenance.Sources): nil when reports hold one distinct report, which supplied every field.

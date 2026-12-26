@@ -34,7 +34,7 @@ var (
 // directory when spawning policy hooks. A managed run NEVER stands down — no user-writable hook
 // file (such as ~/.copilot/hooks/beacon.json) or disableAllHooks setting can silence it.
 func isManagedCopilotRun() bool {
-	if !runsUnderCopilotCLI() {
+	if !runsUnderCopilotRuntime() {
 		return false
 	}
 	if managedFlag {
@@ -92,11 +92,11 @@ func sameHookDirectory(a, b string) bool {
 // Security invariant: the managed policy run NEVER stands down — isManagedCopilotRun() records the
 // session marker and returns false before any user or repository file is consulted, only an
 // administrator-owned policy.d file (ownedByAdministrators) can suppress a non-managed run, and
-// only under Copilot CLI (runsUnderCopilotCLI) after the managed run has actually been observed in
+// only under the Copilot runtime (runsUnderCopilotRuntime) after the managed run has actually been observed in
 // this session (so older Copilot CLIs that do not load policy.d, as well as VS Code's own
 // ~/.copilot/hooks/beacon.json and beacon-copilot.json runs, are never suppressed).
 func duplicateOfManagedCopilotHook(subcommand string, input map[string]interface{}) bool {
-	if !runsUnderCopilotCLI() {
+	if !runsUnderCopilotRuntime() {
 		return false
 	}
 	if isManagedCopilotRun() {

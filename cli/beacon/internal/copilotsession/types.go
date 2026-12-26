@@ -36,7 +36,13 @@ type WorkspaceMeta struct {
 	CreatedAt    string `yaml:"created_at"`
 	UpdatedAt    string `yaml:"updated_at"`
 	SummaryCount int    `yaml:"summary_count"`
+	// ClientName is the program that created the session: "github/cli" for Copilot CLI itself.
+	ClientName string `yaml:"client_name"`
 }
+
+// vscodeAgentHostClient is the ClientName of VS Code's Agent Host, which runs its chats on the
+// Copilot runtime and so keeps them in Copilot CLI's store.
+const vscodeAgentHostClient = "vscode-agent-host"
 
 type Record struct {
 	Line     int
