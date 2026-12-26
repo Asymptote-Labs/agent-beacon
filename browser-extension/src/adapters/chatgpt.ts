@@ -486,10 +486,15 @@ function parseJson(text: string): unknown {
   }
 }
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Navigate to the parent of `path` and return [container, key]. */
 function locate(root: any, path: string): [any, string | number] | null {
   const segs = path.split('/').filter(Boolean);
   if (segs.length === 0) return null;
+  // A path through a prototype key would write onto a shared prototype, not the
+  // message, the same way the Perplexity patch reader refuses these keys.
+  if (segs.some((seg) => UNSAFE_KEYS.has(seg))) return null;
   let obj = root;
   for (let i = 0; i < segs.length - 1; i++) {
     if (obj == null) return null;
