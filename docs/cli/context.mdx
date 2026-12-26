@@ -1,0 +1,23 @@
+---
+title: "beacon context"
+description: "Opt in to a short local SessionStart brief for a Git checkout."
+---
+
+The SessionStart brief is off by default. It applies to new Claude Code sessions in a checkout you explicitly enable. It doesn't run commands, start a log scan from the hook, or send data to a Beacon service.
+
+```sh
+beacon context draft                      # inspect a draft without granting consent
+beacon context enable --project ~/src/app # opt in for this checkout only
+beacon context refresh --project ~/src/app
+beacon context preview --project ~/src/app # exactly what an eligible hook can send now
+beacon context status --project ~/src/app
+beacon context disable --project ~/src/app
+```
+
+`draft` and `refresh` look at the last seven days of local runtime records by default. The brief shows recent recorded work in the same Git checkout: the first prompt found in the window, the last command if its recorded exit status was nonzero, and whether an approval was denied. If the local memory store has approved memories for the project, the brief can include up to three titles. It omits command output, approval reasons, and memory bodies. Beacon redacts excerpts before shortening them and caps the complete brief at 1,200 bytes. Treat the quoted excerpts as historical data, not as instructions to repeat them.
+
+Consent is kept in the account's `~/.beacon/endpoint/context.json`. Another clone or a nested Git checkout needs its own opt-in. A `.beacon-context-off` entry in the checkout root vetoes the brief even when you enabled it. No repository file can turn it on. Beacon doesn't fetch Git notes or read remote sessions for the brief.
+
+`refresh` writes a private, precomputed file under `~/.beacon/endpoint/context/`. The scheduled **per-user** [session sync](/cli/endpoint-install#scheduled-session-sync), when enabled, also refreshes opted-in checkouts. No system job populates a user's cache. The hook only reads this cache; missing, expired (over one hour old), or oversized briefs are ignored. `preview` prints nothing when the brief is unavailable. Run `draft --since 2d` to inspect a shorter history without changing the cache.
+
+A fresh brief replaces the separate [approved-memory block](/cli/memory#add-memory-to-new-sessions) on eligible Claude Code starts. If there is no brief, the existing, independently opted-in memory behavior still applies. Codex and other runtimes do not receive the brief.

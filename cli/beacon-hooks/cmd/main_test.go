@@ -27,6 +27,7 @@ func TestMain(m *testing.M) {
 	// Memory injection is off unless a test turns it on in a settings file of its own.
 	injectPath := filepath.Join(dir, "memory-inject.json")
 	memoryInjectSettingsPath = func() string { return injectPath }
+	sessionBriefDirectory = func() string { return dir }
 	// Never send to a real collector's ingest socket, which a developer's restricted-mode machine
 	// has.
 	logging.EndpointIngest = localingest.Deliverer{

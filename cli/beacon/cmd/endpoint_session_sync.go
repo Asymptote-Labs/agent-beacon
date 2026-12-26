@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/sessionbrief"
 )
 
 // `beacon endpoint sessions` holds the scheduled session-store sync: the same sweep an install
@@ -106,6 +108,11 @@ func runEndpointSessionsSync(cmd *cobra.Command, args []string) error {
 	result := runSessionSweep(cfg.LogPath, userMode, endpointSessionsOpts.scheduled)
 	if endpointSessionsOpts.scheduled {
 		recordLocalTraces(telemetry.TraceSourceLive, userMode, result)
+		if userMode && result.Skipped == "" {
+			if err := refreshEnabledContextBriefs(sessionbrief.AccountDirectory(), cfg.LogPath, time.Now()); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: refresh SessionStart briefs: %v\n", err)
+			}
+		}
 	}
 	reportSessionSweep(cmd.OutOrStdout(), "Session sync", result)
 	// A runtime that failed is reported above and the rest still ran. The scheduled job exits
