@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/launchpkg"
 )
 
 // packageResolver answers which package each MCP server runs; see endpointinventory.Options.

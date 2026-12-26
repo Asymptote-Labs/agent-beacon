@@ -53,9 +53,9 @@ func CurrentRegistryEnv() RegistryEnv {
 	return env
 }
 
-// projectDirs are the working directory and every directory above it: npm, yarn, bun and uv
-// each find a project's config by walking up from where they run.
-func projectDirs(wd string) []string {
+// ProjectDirs are the working directory and every directory above it, nearest first: npm, yarn, bun
+// and uv each find a project's config by walking up from where they run, and so do the agents.
+func ProjectDirs(wd string) []string {
 	if wd == "" {
 		return nil
 	}
@@ -241,7 +241,7 @@ func (r *Registries) readProject(dir string) {
 	if yarnrc == "" {
 		yarnrc = ".yarnrc.yml"
 	}
-	for _, d := range projectDirs(dir) {
+	for _, d := range ProjectDirs(dir) {
 		r.readNpmrc(filepath.Join(d, ".npmrc"))
 		if registryLine(filepath.Join(d, yarnrc), isNPMRegistryLine) || registryLine(filepath.Join(d, "bunfig.toml"), isNPMRegistryLine) {
 			r.NPM = true

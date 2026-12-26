@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/launchpkg"
 )
 
 // TestPackageResolverHelperProcess is the resolver child when a test runs this binary as one. It

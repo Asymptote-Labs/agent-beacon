@@ -173,6 +173,107 @@
         "97115f206e255a00085761f784ec04d596491aaffe23d2a24e7172f266980143"
       ],
       "prefix": []
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "exact": [
+        "1e6ef36072ea56a178ea8fb8eb98e5c7e2b0d95afdd69c6ca63783c6063916f1",
+        "2e2ebcbbbc9e0a59e8d26d02c1e4b5b4190b6eda10515509b1a5d8574d6a995d"
+      ],
+      "prefix": []
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "npm:@acme/*"
+      ],
+      "exact": [],
+      "prefix": [
+        "145515f853aef6967363dbdc174a953dbaed94b5bc19fe7f886d08242fc0d1b4"
+      ]
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "https://mcp.example.com"
+      ],
+      "exact": [
+        "7693b9576004f1f433aec47fff25782a85e8aa6dd71804da7f53ee9ab9f5db89"
+      ],
+      "prefix": []
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "internal",
+        "npm:@playwright/mcp"
+      ],
+      "exact": [
+        "1e6ef36072ea56a178ea8fb8eb98e5c7e2b0d95afdd69c6ca63783c6063916f1",
+        "68885eed6ef674d0de62f08016f36cf344af9fda7c1c5bf9b83e99a818babe08"
+      ],
+      "prefix": []
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "playwright",
+        "play*",
+        "npm:@playwright/mcp"
+      ],
+      "exact": [
+        "1e6ef36072ea56a178ea8fb8eb98e5c7e2b0d95afdd69c6ca63783c6063916f1",
+        "2e2ebcbbbc9e0a59e8d26d02c1e4b5b4190b6eda10515509b1a5d8574d6a995d"
+      ],
+      "prefix": [
+        "5ad1292d2074d6f98dc8c6261ab7cfb5b191b5cb1d2c8e9d2f42e41ffb85f5f8"
+      ]
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "p*"
+      ],
+      "exact": [],
+      "prefix": [
+        "6d2477bbbaf90a3b07fb049c4ad4bc2e6e0e209ece5974ab49be452e294c75db"
+      ]
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "npm:*"
+      ],
+      "exact": [],
+      "prefix": [
+        "e196987ddcba3b2387129da788015335f511af85006a8bacd8f6701009436670"
+      ]
+    },
+    {
+      "target": "mcp_server",
+      "entries": [
+        "h*",
+        "https*"
+      ],
+      "exact": [],
+      "prefix": [
+        "7d38dc22734dfb313d4593f37272d520959ba4c33eaedf066dd707d5da363d57",
+        "a3d2053e2f9fea42f35a396a17987e8edc4668a41a5177dd49e0e9e74b8a14f5"
+      ]
+    },
+    {
+      "target": "skill",
+      "entries": [
+        "n*"
+      ],
+      "exact": [],
+      "prefix": [
+        "b46778a3e26f4e5acead9e9020291999e5deff793eec0643bb188271587c2372"
+      ]
     }
   ],
   "decisions": [
@@ -725,6 +826,441 @@
       ],
       "violation": false,
       "value": ""
+    },
+    {
+      "name": "mcp deny: a package under any name",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "spellings": [
+        "web",
+        "npm:@playwright/mcp"
+      ],
+      "violation": true,
+      "value": "npm:@playwright/mcp"
+    },
+    {
+      "name": "mcp deny: the name when nothing says what runs",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "spellings": [
+        "playwright"
+      ],
+      "violation": true,
+      "value": "playwright"
+    },
+    {
+      "name": "mcp deny: the name whatever runs",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "spellings": [
+        "playwright",
+        "npm:another"
+      ],
+      "violation": true,
+      "value": "playwright"
+    },
+    {
+      "name": "mcp deny: another name and package",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "spellings": [
+        "web",
+        "npm:@playwright/mcp-extra"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp deny: a scope's packages by prefix",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "npm:@acme/*"
+      ],
+      "spellings": [
+        "tools",
+        "npm:@acme/tools"
+      ],
+      "violation": true,
+      "value": "npm:@acme/tools"
+    },
+    {
+      "name": "mcp deny: a remote server by its address",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "https://mcp.example.com"
+      ],
+      "spellings": [
+        "notes",
+        "https://mcp.example.com"
+      ],
+      "violation": true,
+      "value": "https://mcp.example.com"
+    },
+    {
+      "name": "mcp allow: a listed package under any name",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "pinned": [
+        "playwright"
+      ],
+      "spellings": [
+        "web",
+        "npm:@playwright/mcp"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp allow: a pinned name when nothing says what runs",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "pinned": [
+        "playwright"
+      ],
+      "spellings": [
+        "playwright"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp allow: a pinned name that runs another package",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "pinned": [
+        "playwright"
+      ],
+      "spellings": [
+        "playwright",
+        "npm:another"
+      ],
+      "violation": true,
+      "value": "playwright"
+    },
+    {
+      "name": "mcp allow: a pinned name at a remote address",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "pinned": [
+        "playwright"
+      ],
+      "spellings": [
+        "playwright",
+        "https://mcp.example.com"
+      ],
+      "violation": true,
+      "value": "playwright"
+    },
+    {
+      "name": "mcp allow: a name that is not pinned allows whatever runs",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "internal",
+        "npm:@playwright/mcp"
+      ],
+      "spellings": [
+        "internal",
+        "npm:another"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp allow: a pinned name a prefix also allows",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "play*",
+        "npm:@playwright/mcp"
+      ],
+      "pinned": [
+        "playwright"
+      ],
+      "spellings": [
+        "playwright",
+        "npm:another"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp allow: a pinned name whose package is withheld",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "pinned": [
+        "playwright"
+      ],
+      "spellings": [
+        "playwright",
+        "npm:?"
+      ],
+      "violation": true,
+      "value": "playwright"
+    },
+    {
+      "name": "mcp allow: a prefix of names is not one of packages",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "p*"
+      ],
+      "spellings": [
+        "evil",
+        "pypi:evil"
+      ],
+      "violation": true,
+      "value": "evil"
+    },
+    {
+      "name": "mcp allow: a prefix of names allows whatever runs",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "p*"
+      ],
+      "spellings": [
+        "postgres",
+        "npm:another"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp allow: every package of a registry by prefix",
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "npm:*"
+      ],
+      "spellings": [
+        "web",
+        "npm:another"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "mcp deny: a prefix of names is not one of addresses",
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "h*",
+        "https*"
+      ],
+      "spellings": [
+        "notes",
+        "https://mcp.example.com"
+      ],
+      "violation": false,
+      "value": ""
+    },
+    {
+      "name": "skill deny: a prefix of a plugin named like a registry",
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "n*"
+      ],
+      "spellings": [
+        "npm:deploy",
+        "deploy"
+      ],
+      "violation": true,
+      "value": "npm:deploy"
+    }
+  ],
+  "server_identities": [
+    {
+      "entry": "npm:@playwright/mcp",
+      "identity": true
+    },
+    {
+      "entry": "npm:@acme/*",
+      "identity": true
+    },
+    {
+      "entry": "pypi:mcp-server-fetch",
+      "identity": true
+    },
+    {
+      "entry": "https://mcp.example.com",
+      "identity": true
+    },
+    {
+      "entry": "http://mcp.internal:8080",
+      "identity": true
+    },
+    {
+      "entry": "github",
+      "identity": false
+    },
+    {
+      "entry": "npm",
+      "identity": false
+    },
+    {
+      "entry": "my-npm:x",
+      "identity": false
+    },
+    {
+      "entry": "NPM:x",
+      "identity": false
+    },
+    {
+      "entry": "docker:mcp/github",
+      "identity": false
+    },
+    {
+      "entry": "https",
+      "identity": false
+    },
+    {
+      "entry": "plugin:tools:db",
+      "identity": false
+    },
+    {
+      "entry": "",
+      "identity": false
+    }
+  ],
+  "server_addresses": [
+    {
+      "url": "https://MCP.Example.com:443/sse/s3cret?key=1#x",
+      "address": "https://mcp.example.com"
+    },
+    {
+      "url": "https://user:pass@mcp.example.com.:8443/",
+      "address": "https://mcp.example.com:8443"
+    },
+    {
+      "url": "https://mcp.example.com./x",
+      "address": "https://mcp.example.com"
+    },
+    {
+      "url": "wss://mcp.example.com/socket",
+      "address": "https://mcp.example.com"
+    },
+    {
+      "url": "ws://mcp.internal:9000",
+      "address": "http://mcp.internal:9000"
+    },
+    {
+      "url": "http://mcp.internal:80",
+      "address": "http://mcp.internal"
+    },
+    {
+      "url": "http://[2001:db8::1]/",
+      "address": "http://[2001:db8::1]"
+    },
+    {
+      "url": "https://xn--bcher-kva.example/mcp",
+      "address": "https://xn--bcher-kva.example"
+    },
+    {
+      "url": "https://bücher.example/mcp",
+      "address": ""
+    },
+    {
+      "url": "http://localhost:3000/mcp",
+      "address": ""
+    },
+    {
+      "url": "http://127.0.0.1:3000/mcp",
+      "address": ""
+    },
+    {
+      "url": "http://[::1]:3000",
+      "address": ""
+    },
+    {
+      "url": "http://0.0.0.0:3000",
+      "address": ""
+    },
+    {
+      "url": "http://app.localhost",
+      "address": ""
+    },
+    {
+      "url": "file:///etc/passwd",
+      "address": ""
+    },
+    {
+      "url": "mcp.example.com",
+      "address": ""
+    },
+    {
+      "url": "${URL}",
+      "address": ""
+    },
+    {
+      "url": "",
+      "address": ""
+    }
+  ],
+  "server_tool_names": [
+    {
+      "name": "github",
+      "tool_name": "github"
+    },
+    {
+      "name": "my.server",
+      "tool_name": "my_server"
+    },
+    {
+      "name": "a b",
+      "tool_name": "a_b"
+    },
+    {
+      "name": "browser-tools_2",
+      "tool_name": "browser-tools_2"
+    },
+    {
+      "name": "npm:@playwright/mcp",
+      "tool_name": "npm__playwright_mcp"
+    },
+    {
+      "name": "claude.ai Slack",
+      "tool_name": "claude_ai_Slack"
     }
   ],
   "expressions": [
@@ -872,6 +1408,123 @@
         "tool_call"
       ],
       "expression": "e.harness.name != \"\" \u0026\u0026 !(e.harness.name in [\"claude_code\", \"cursor\"])"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server in [\"playwright\", \"npm:@playwright/mcp\"])"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "npm:@acme/*"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server.startsWith(\"npm:@acme/\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "https://mcp.example.com"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server in [\"https://mcp.example.com\"])"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "npm:@playwright/mcp"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server in [\"playwright\", \"npm:@playwright/mcp\"])"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "internal",
+        "npm:@playwright/mcp"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server in [\"internal\", \"npm:@playwright/mcp\"])"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "playwright",
+        "play*",
+        "npm:@playwright/mcp"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server in [\"playwright\", \"npm:@playwright/mcp\"] || e.mcp.server.startsWith(\"play\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "p*"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server.startsWith(\"p\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "allow",
+      "entries": [
+        "npm:*"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 !(e.mcp.server.startsWith(\"npm:\"))"
+    },
+    {
+      "target": "mcp_server",
+      "list_mode": "deny",
+      "entries": [
+        "h*",
+        "https*"
+      ],
+      "event_kinds": [
+        "tool_call"
+      ],
+      "expression": "e.mcp.server != \"\" \u0026\u0026 (e.mcp.server.startsWith(\"h\") || e.mcp.server.startsWith(\"https\"))"
+    },
+    {
+      "target": "skill",
+      "list_mode": "deny",
+      "entries": [
+        "n*"
+      ],
+      "event_kinds": [
+        "prompt",
+        "tool_call"
+      ],
+      "expression": "e.skill.name != \"\" \u0026\u0026 (e.skill.name.matches(r\"(?:^|:)(?:n)\"))"
     },
     {
       "target": "mcp_server",
