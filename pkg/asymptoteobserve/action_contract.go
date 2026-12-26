@@ -104,7 +104,7 @@ func (m promptMatch) samePrompt(a string, aAt time.Time, b string, bAt time.Time
 		return 1
 	}
 	if order(a) > order(b) {
-		a, aAt, b, bAt = b, bAt, a, aAt
+		aAt, b, bAt = bAt, a, aAt
 	}
 	late := promptMatchLate
 	if order(b) == 2 {
