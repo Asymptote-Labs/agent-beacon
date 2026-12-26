@@ -176,18 +176,27 @@ function queryFromFilters() {
 }
 
 // Whether the Sessions page has a filter or search applied beyond the defaults
-// (the "Captured sessions" tab, the result limit and the "Last 30 days" range). It tells "nothing
-// captured yet" apart from "nothing matches the search".
+// (the session tab, the result limit and the "Last 30 days" range). A tab is not a search:
+// Empty and Recurring say so themselves when they have no rows.
 function hasActiveSessionFilters() {
   const params = new URLSearchParams(queryFromFilters());
   for (const [key, value] of params.entries()) {
-    if (key === "limit") continue;
-    if (key === "session_state" && (value === "" || value === "captured")) continue;
+    if (key === "limit" || key === "session_state") continue;
     if (key === "since" && isDefaultRangeSince(value)) continue;
     if (!value) continue;
     return true;
   }
   return false;
+}
+
+function sessionListEmptyMessage() {
+  if (hasActiveSessionFilters()) {
+    return "No sessions match this search. Clear filters or broaden the query.";
+  }
+  const tab = ($("#session-state-filter")?.value || "").trim().toLowerCase();
+  if (tab === "empty") return "No empty sessions.";
+  if (tab === "recurring") return "No recurring sessions.";
+  return "No sessions captured yet. Run a supported agent, or `beacon endpoint test-event`. If nothing appears, run `beacon endpoint doctor`.";
 }
 
 // Whether since is the one the default "Last 30 days" range sets, which is not a search.
@@ -1597,10 +1606,7 @@ function renderSessions() {
     return;
   }
   if (!state.sessions.length) {
-    const message = hasActiveSessionFilters()
-      ? "No sessions match this search. Clear filters or broaden the query."
-      : "No sessions captured yet. Run a supported agent, or `beacon endpoint test-event`. If nothing appears, run `beacon endpoint doctor`.";
-    $("#events").innerHTML = `<tr><td colspan="9">${message}</td></tr>`;
+    $("#events").innerHTML = `<tr><td colspan="9">${sessionListEmptyMessage()}</td></tr>`;
     return;
   }
   $("#events").innerHTML = state.sessions
