@@ -89,6 +89,19 @@ describe('LengthFrameParser', () => {
     expect(feed(bad + frame([1]), 4)).toEqual([null, [1]]);
   });
 
+  it('skips a length past the frame bound and still parses the next frame', () => {
+    // The desktop Gemini reader drops a frame longer than 8 MiB and keeps
+    // going. Without that bound a corrupt length holds the rest of the stream.
+    const next = JSON.stringify([1, 2]);
+    const oversized = 8 * 1024 * 1024 + 1;
+    for (const count of ['payload', 'newline'] as const) {
+      const parser = new LengthFrameParser(count);
+      const lengthLine = count === 'payload' ? `${next.length}\n` : `${next.length + 1}\n`;
+      const out = parser.push(`${oversized}\n${'x'.repeat(20)}${lengthLine}${next}`);
+      expect(out.filter((v) => v !== null), count).toEqual([[1, 2]]);
+    }
+  });
+
   it('reassembles frames split at every offset, including inside the digits, under both counts', () => {
     const values = [['wrb.fr', null, '[]'], { candidates: [] }, [['noop']]];
     const counts: Array<['newline' | 'payload', (json: string) => string]> = [
