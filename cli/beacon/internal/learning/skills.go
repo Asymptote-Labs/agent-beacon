@@ -21,6 +21,51 @@ type SkillInstallResult struct {
 	Content string `json:"content,omitempty"`
 }
 
+type SkillSyncOptions struct {
+	DryRun bool
+	Keep   bool
+}
+
+// SkillSyncResult reports every Beacon-generated skill considered by SyncSkills.
+// Errors are collected per skill so callers can report work completed before a later
+// filesystem error.
+type SkillSyncResult struct {
+	ProjectPath string            `json:"project_path"`
+	DryRun      bool              `json:"dry_run"`
+	Keep        bool              `json:"keep"`
+	Skills      []SkillSyncAction `json:"skills"`
+}
+
+type SkillSyncAction struct {
+	Path                string `json:"path"`
+	MemoryID            string `json:"memory_id"`
+	Status              string `json:"status"`
+	Action              string `json:"action"`
+	ReplacementMemoryID string `json:"replacement_memory_id,omitempty"`
+	ReplacementPath     string `json:"replacement_path,omitempty"`
+	Removed             bool   `json:"removed,omitempty"`
+	DirectoryKept       bool   `json:"directory_kept,omitempty"`
+	SymlinkKept         bool   `json:"symlink_kept,omitempty"`
+	Error               string `json:"error,omitempty"`
+	// WriteValidated records that a rewrite/install half passed every safety check. In a
+	// real sync the write also completed; in a dry run it is used only to decide whether
+	// the plan contains work. It is internal command state, not part of the JSON contract.
+	WriteValidated bool `json:"-"`
+}
+
+const (
+	SkillSyncActionCurrent            = "current"
+	SkillSyncActionMissing            = "missing"
+	SkillSyncActionRewrite            = "rewrite"
+	SkillSyncActionInstallExpected    = "install_expected_slug"
+	SkillSyncActionReplace            = "replace"
+	SkillSyncActionRemoveOld          = "remove_old"
+	SkillSyncActionRemoveRetired      = "remove_retired"
+	SkillSyncActionKeep               = "keep"
+	SkillSyncActionReplacementMissing = "replacement_missing"
+	SkillSyncActionError              = "error"
+)
+
 func CandidateMemoryForSkill(store *Store, candidateID string) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1, error) {
 	candidate, ok, err := store.GetCandidate(candidateID)
 	if err != nil {
@@ -157,9 +202,31 @@ func InstallSkillWithOptions(projectPath string, candidate asymptoteobserve.Lear
 	return SkillInstallResult{Path: path, Slug: slug, Written: true}, nil
 }
 
+var errSkillPathLink = errors.New("skill path contains a symbolic link")
+
+type skillPathLinkError struct {
+	action string
+	path   string
+}
+
+func (e skillPathLinkError) Error() string {
+	if e.action == "remove" {
+		return fmt.Sprintf("refusing to remove a skill through the link %s: Beacon removes skills only from the project's own .agents/skills directory", e.path)
+	}
+	return fmt.Sprintf("refusing to install a skill through the link %s: Beacon writes skills only into the project's own .agents/skills directory", e.path)
+}
+
+func (e skillPathLinkError) Is(target error) bool {
+	return target == errSkillPathLink
+}
+
 // checkSkillPathHasNoLinks refuses a symbolic link (or, for SKILL.md, anything but a regular
 // file) at any component of rel under root, and reports whether SKILL.md exists.
 func checkSkillPathHasNoLinks(root *os.Root, projectPath, rel string) (bool, error) {
+	return checkSkillPathHasNoLinksFor(root, projectPath, rel, "install")
+}
+
+func checkSkillPathHasNoLinksFor(root *os.Root, projectPath, rel, action string) (bool, error) {
 	parts := strings.Split(rel, string(filepath.Separator))
 	for i := range parts {
 		sub := filepath.Join(parts[:i+1]...)
@@ -171,7 +238,7 @@ func checkSkillPathHasNoLinks(root *os.Root, projectPath, rel string) (bool, err
 			return false, err
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			return false, fmt.Errorf("refusing to install a skill through the link %s: Beacon writes skills only into the project's own .agents/skills directory", filepath.Join(projectPath, sub))
+			return false, skillPathLinkError{action: action, path: filepath.Join(projectPath, sub)}
 		}
 		last := i == len(parts)-1
 		if last && !info.Mode().IsRegular() {
@@ -214,6 +281,393 @@ func SkillSlug(memory asymptoteobserve.LearningMemoryV1) string {
 	return asymptoteobserve.LearningSkillSlug(memory)
 }
 
+// SyncSkills brings Beacon-generated skills in projectPath up to date with store. It
+// never writes or removes a SKILL.md without rechecking Beacon provenance. Errors are
+// collected on their action and returned after every installed skill has been considered.
+func SyncSkills(store *Store, projectPath string, opts SkillSyncOptions) (SkillSyncResult, error) {
+	result := SkillSyncResult{ProjectPath: projectPath, DryRun: opts.DryRun, Keep: opts.Keep, Skills: []SkillSyncAction{}}
+	installed, err := ListInstalledSkills(store, projectPath)
+	if err != nil {
+		return result, err
+	}
+
+	current := make(map[string]bool)
+	for _, skill := range installed {
+		if skill.Status == SkillStatusCurrent {
+			current[skill.MemoryID] = true
+		}
+	}
+	installedReplacement := make(map[string]string)
+	writtenPaths := make(map[string]string)
+	var errs []error
+	for _, skill := range installed {
+		action := SkillSyncAction{Path: skill.Path, MemoryID: skill.MemoryID, Status: skill.Status}
+		if owner, ok := writtenPaths[filepath.Clean(skill.Path)]; ok {
+			action.MemoryID = owner
+			action.Status = SkillStatusCurrent
+			action.Action = SkillSyncActionCurrent
+			result.Skills = append(result.Skills, action)
+			continue
+		}
+		switch skill.Status {
+		case SkillStatusCurrent:
+			action.Action = SkillSyncActionCurrent
+		case SkillStatusMissing:
+			action.Action = SkillSyncActionMissing
+		case SkillStatusRetired:
+			if opts.Keep {
+				action.Action = SkillSyncActionKeep
+				break
+			}
+			action.Action = SkillSyncActionRemoveRetired
+			removed, kept, symlinkKept, removeErr := removeOwnedSkill(projectPath, skill.Path, skill.MemoryID, opts.DryRun)
+			action.Removed, action.DirectoryKept, action.SymlinkKept = removed, kept, symlinkKept
+			if removeErr != nil {
+				setSkillSyncError(&action, removeErr, &errs)
+			}
+		case SkillStatusStale:
+			candidate, memory, lookupErr := memoryForInstalledSkill(store, skill)
+			if lookupErr != nil {
+				setSkillSyncError(&action, lookupErr, &errs)
+				break
+			}
+			if skill.ExpectedSlug == "" {
+				action.Action = SkillSyncActionRewrite
+				action.ReplacementMemoryID = memory.ID
+				content := RenderSkill(candidate, memory)
+				if contentErr := CheckSkillContent(content); contentErr != nil {
+					setSkillSyncError(&action, contentErr, &errs)
+					break
+				}
+				if writeErr := writeOwnedSkill(projectPath, skill.Path, skill.MemoryID, content, opts.DryRun); writeErr != nil {
+					setSkillSyncError(&action, writeErr, &errs)
+					break
+				}
+				action.WriteValidated = true
+				writtenPaths[filepath.Clean(skill.Path)] = memory.ID
+				break
+			}
+			action.Action = SkillSyncActionInstallExpected
+			action.ReplacementMemoryID = memory.ID
+			action.ReplacementPath = filepath.Join(projectPath, filepath.FromSlash(asymptoteobserve.LearningSkillPath(skill.ExpectedSlug)))
+			if opts.Keep {
+				action.Action = SkillSyncActionKeep
+				break
+			}
+			if writeErr := installOwnedSkill(store, projectPath, action.ReplacementPath, memory.ID, skill.MemoryID, RenderSkill(candidate, memory), opts.DryRun); writeErr != nil {
+				setSkillSyncError(&action, writeErr, &errs)
+				break
+			}
+			action.WriteValidated = true
+			writtenPaths[filepath.Clean(action.ReplacementPath)] = memory.ID
+			sameFile, sameFileErr := sameSkillFile(projectPath, action.ReplacementPath, skill.Path)
+			if sameFileErr != nil {
+				setSkillSyncError(&action, sameFileErr, &errs)
+				break
+			}
+			// A case-only (or normalization-only) spelling change can name the same file on
+			// case-insensitive filesystems. Keep the existing directory spelling: removing
+			// the old spelling would remove the skill just written.
+			if sameFile {
+				break
+			}
+			removed, kept, symlinkKept, removeErr := removeOwnedSkill(projectPath, skill.Path, skill.MemoryID, opts.DryRun)
+			action.Removed, action.DirectoryKept, action.SymlinkKept = removed, kept, symlinkKept
+			if removeErr != nil {
+				setSkillSyncError(&action, removeErr, &errs)
+			}
+		case SkillStatusSuperseded:
+			if skill.ReplacementCandidateID == "" {
+				action.Action = SkillSyncActionReplacementMissing
+				break
+			}
+			candidate, memory, lookupErr := CandidateMemoryForSkill(store, skill.ReplacementCandidateID)
+			if lookupErr != nil {
+				setSkillSyncError(&action, lookupErr, &errs)
+				break
+			}
+			action.ReplacementMemoryID = memory.ID
+			action.ReplacementPath = filepath.Join(projectPath, filepath.FromSlash(asymptoteobserve.LearningSkillPath(SkillSlug(memory))))
+			if opts.Keep {
+				action.Action = SkillSyncActionKeep
+				break
+			}
+			_, alreadyHandled := installedReplacement[memory.ID]
+			alreadyCurrent := current[memory.ID]
+			if alreadyCurrent || alreadyHandled {
+				action.Action = SkillSyncActionRemoveOld
+			} else {
+				action.Action = SkillSyncActionReplace
+				if writeErr := installOwnedSkill(store, projectPath, action.ReplacementPath, memory.ID, skill.MemoryID, RenderSkill(candidate, memory), opts.DryRun); writeErr != nil {
+					setSkillSyncError(&action, writeErr, &errs)
+					break
+				}
+				action.WriteValidated = true
+				installedReplacement[memory.ID] = action.ReplacementPath
+				writtenPaths[filepath.Clean(action.ReplacementPath)] = memory.ID
+			}
+			// When the replacement has the same slug, installing it replaced the old file;
+			// removing the old path would remove the replacement too.
+			sameFile, sameFileErr := sameSkillFile(projectPath, action.ReplacementPath, skill.Path)
+			if sameFileErr != nil {
+				setSkillSyncError(&action, sameFileErr, &errs)
+				break
+			}
+			if filepath.Clean(action.ReplacementPath) == filepath.Clean(skill.Path) || sameFile {
+				break
+			}
+			removed, kept, symlinkKept, removeErr := removeOwnedSkill(projectPath, skill.Path, skill.MemoryID, opts.DryRun)
+			action.Removed, action.DirectoryKept, action.SymlinkKept = removed, kept, symlinkKept
+			if removeErr != nil {
+				setSkillSyncError(&action, removeErr, &errs)
+			}
+		default:
+			setSkillSyncError(&action, fmt.Errorf("unknown skill status %q", skill.Status), &errs)
+		}
+		result.Skills = append(result.Skills, action)
+	}
+	return result, errors.Join(errs...)
+}
+
+func memoryForInstalledSkill(store *Store, skill InstalledSkill) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1, error) {
+	memoryID := asymptoteobserve.FirstNonEmpty(skill.LatestMemoryID, skill.MemoryID)
+	memory, ok, err := store.GetMemory(memoryID)
+	if err != nil || !ok {
+		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, firstError(err, fmt.Errorf("memory not found: %s", memoryID))
+	}
+	candidate, ok, err := store.GetCandidate(asymptoteobserve.FirstNonEmpty(skill.CandidateID, memory.CandidateID))
+	if err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if !ok {
+		candidate = asymptoteobserve.LearningCandidateV1{ID: asymptoteobserve.FirstNonEmpty(skill.CandidateID, memory.CandidateID)}
+	}
+	return candidate, memory, nil
+}
+
+func firstError(err error, fallback error) error {
+	if err != nil {
+		return err
+	}
+	return fallback
+}
+
+func setSkillSyncError(action *SkillSyncAction, err error, errs *[]error) {
+	if action.Action == "" {
+		action.Action = SkillSyncActionError
+	}
+	action.Error = err.Error()
+	*errs = append(*errs, fmt.Errorf("sync %s: %w", action.Path, err))
+}
+
+func writeOwnedSkill(projectPath, path, memoryID, content string, dryRun bool) error {
+	if err := CheckSkillContent(content); err != nil {
+		return err
+	}
+	root, rel, err := openSkillRoot(projectPath, path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := checkSkillPathHasNoLinks(root, projectPath, rel); err != nil {
+		return err
+	}
+	data, err := root.ReadFile(rel)
+	if err != nil {
+		return err
+	}
+	owner, _ := skillProvenance(data)
+	if owner == "" || owner != memoryID {
+		return fmt.Errorf("refusing to overwrite skill without matching Beacon provenance: %s", path)
+	}
+	if dryRun {
+		return nil
+	}
+	return root.WriteFile(rel, []byte(content), 0644)
+}
+
+func sameSkillFile(projectPath, firstPath, secondPath string) (bool, error) {
+	firstRoot, firstRel, err := openSkillRoot(projectPath, firstPath)
+	if err != nil {
+		return false, err
+	}
+	defer firstRoot.Close()
+	secondRoot, secondRel, err := openSkillRoot(projectPath, secondPath)
+	if err != nil {
+		return false, err
+	}
+	defer secondRoot.Close()
+	for _, check := range []struct {
+		root   *os.Root
+		rel    string
+		action string
+	}{
+		{root: firstRoot, rel: firstRel, action: "install"},
+		{root: secondRoot, rel: secondRel, action: "remove"},
+	} {
+		exists, checkErr := checkSkillPathHasNoLinksFor(check.root, projectPath, check.rel, check.action)
+		if errors.Is(checkErr, errSkillPathLink) {
+			// Identity is irrelevant when the later write/removal must refuse a link.
+			return false, nil
+		}
+		if checkErr != nil || !exists {
+			return false, checkErr
+		}
+	}
+	firstInfo, err := firstRoot.Lstat(firstRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	secondInfo, err := secondRoot.Lstat(secondRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(firstInfo, secondInfo), nil
+}
+
+// sameSkillFileFollowingLinks compares paths as the read-only skill listing sees them. Listing
+// intentionally follows links, unlike the write and removal paths guarded by sameSkillFile.
+func sameSkillFileFollowingLinks(projectPath, firstPath, secondPath string) (bool, error) {
+	firstRoot, firstRel, err := openSkillRoot(projectPath, firstPath)
+	if err != nil {
+		return false, err
+	}
+	defer firstRoot.Close()
+	secondRoot, secondRel, err := openSkillRoot(projectPath, secondPath)
+	if err != nil {
+		return false, err
+	}
+	defer secondRoot.Close()
+	firstInfo, err := firstRoot.Stat(firstRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	secondInfo, err := secondRoot.Stat(secondRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(firstInfo, secondInfo), nil
+}
+
+func installOwnedSkill(store *Store, projectPath, path, memoryID, replacingMemoryID, content string, dryRun bool) error {
+	if err := CheckSkillContent(content); err != nil {
+		return err
+	}
+	root, rel, err := openSkillRoot(projectPath, path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	exists, err := checkSkillPathHasNoLinks(root, projectPath, rel)
+	if err != nil {
+		return err
+	}
+	if data, err := root.ReadFile(rel); err == nil {
+		owner, _ := skillProvenance(data)
+		allowed := owner != "" && (owner == memoryID || owner == replacingMemoryID)
+		if !allowed && owner != "" {
+			ownerMemory, ok, lookupErr := store.GetMemory(owner)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if ok {
+				inEffect, found, effectErr := memoryInEffect(store, ownerMemory)
+				if effectErr != nil {
+					return effectErr
+				}
+				allowed = found && inEffect.ID == memoryID
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("refusing to overwrite skill without matching Beacon provenance: %s", path)
+		}
+	} else if exists || !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if dryRun {
+		return nil
+	}
+	if err := root.MkdirAll(filepath.Dir(rel), 0755); err != nil {
+		return err
+	}
+	if _, err := checkSkillPathHasNoLinks(root, projectPath, rel); err != nil {
+		return err
+	}
+	return root.WriteFile(rel, []byte(content), 0644)
+}
+
+func removeOwnedSkill(projectPath, path, memoryID string, dryRun bool) (removed, directoryKept, symlinkKept bool, err error) {
+	root, rel, err := openSkillRoot(projectPath, path)
+	if err != nil {
+		return false, false, false, err
+	}
+	defer root.Close()
+	if _, err := checkSkillPathHasNoLinksFor(root, projectPath, rel, "remove"); err != nil {
+		return false, false, errors.Is(err, errSkillPathLink), err
+	}
+	data, err := root.ReadFile(rel)
+	if err != nil {
+		return false, false, false, err
+	}
+	owner, _ := skillProvenance(data)
+	if owner == "" || owner != memoryID {
+		return false, false, false, fmt.Errorf("refusing to remove skill without matching Beacon provenance: %s", path)
+	}
+	if dryRun {
+		return false, false, false, nil
+	}
+	if err := root.Remove(rel); err != nil {
+		return false, false, false, err
+	}
+	dirRel := filepath.Dir(rel)
+	dir, err := root.Open(dirRel)
+	if err != nil {
+		return true, false, false, err
+	}
+	entries, err := dir.ReadDir(-1)
+	closeErr := dir.Close()
+	if err != nil {
+		return true, false, false, err
+	}
+	if closeErr != nil {
+		return true, false, false, closeErr
+	}
+	if len(entries) != 0 {
+		return true, true, false, nil
+	}
+	if err := root.Remove(dirRel); err != nil {
+		return true, false, false, err
+	}
+	return true, false, false, nil
+}
+
+func openSkillRoot(projectPath, path string) (*os.Root, string, error) {
+	if strings.TrimSpace(projectPath) == "" {
+		return nil, "", errors.New("project path is required to sync skills")
+	}
+	rel, err := filepath.Rel(projectPath, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, "", fmt.Errorf("skill path is outside project: %s", path)
+	}
+	root, err := os.OpenRoot(projectPath)
+	if err != nil {
+		return nil, "", err
+	}
+	return root, rel, nil
+}
+
 // Statuses ListInstalledSkills reports for a generated skill.
 const (
 	// SkillStatusCurrent: re-rendering the memory gives the installed file.
@@ -248,7 +702,7 @@ type InstalledSkill struct {
 	RetiredReason string `json:"retired_reason,omitempty"`
 	// ExpectedSlug is set when the skill's directory is not the one skills install writes
 	// the memory to, such as a renamed directory or a slug rule that changed. Such a skill
-	// is stale: reinstalling writes a new directory and leaves this one in place.
+	// is stale: syncing writes the expected directory and removes this generated file.
 	ExpectedSlug string `json:"expected_slug,omitempty"`
 	// ReplacementCandidateID and ReplacementSlug name, for a superseded skill, the memory in
 	// effect now: the end of its chain of replacements. skills install takes the candidate and
@@ -267,7 +721,9 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 		return nil, fmt.Errorf("project path is required to list skills")
 	}
 	// The directory LearningSkillPath installs into. It is read rather than globbed, so a
-	// project path holding glob characters such as [ still matches literally.
+	// project path holding glob characters such as [ still matches literally. Listing keeps
+	// the read-only behavior from before sync: links may be read, while every write and remove
+	// below is independently link-safe.
 	skillsDir := filepath.Join(projectPath, ".agents", "skills")
 	entries, err := os.ReadDir(skillsDir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -349,6 +805,13 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 			}
 			if slug := SkillSlug(memory); slug != entry.Name() {
 				skill.ExpectedSlug = slug
+				expectedPath := filepath.Join(skillsDir, slug, "SKILL.md")
+				sameFile, err := sameSkillFileFollowingLinks(projectPath, expectedPath, skillPath)
+				// Alias detection is best-effort: listing follows links and must still report
+				// the skill when os.Root cannot stat an escaping link or another path error.
+				if err == nil && sameFile {
+					skill.ExpectedSlug = ""
+				}
 			}
 			// A checkout can turn the LF file the renderer writes into CRLF (Git for
 			// Windows' core.autocrlf), which is not a change to the skill.
