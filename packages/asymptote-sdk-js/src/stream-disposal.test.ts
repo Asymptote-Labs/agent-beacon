@@ -77,14 +77,21 @@ it.each([false, true])("ends the span at await-using scope exit through a custom
 
 it.each([false, true])("records errors from a custom disposer and still ends the span (started=%s)", async started => {
   const failure = new Error("cleanup failed");
+  let throws = 0;
   const source = {
     [Symbol.asyncIterator]() { return this; },
     async next(): Promise<IteratorResult<string>> { return { done: false, value: "item" }; },
+    async throw(): Promise<IteratorResult<string>> {
+      throws++;
+      return { done: false, value: "recovered" };
+    },
     async [Symbol.asyncDispose]() { throw failure; },
   };
   const stream = observe({ name: "failing custom disposal" }, () => source)();
   if (started) await stream.next();
   await expect(stream[Symbol.asyncDispose]()).rejects.toBe(failure);
+  expect(throws).toBe(0);
+  await expect(stream.next()).resolves.toEqual({ done: true, value: undefined });
   await flush();
   expect(exporter.getFinishedSpans()).toHaveLength(1);
   expect(exporter.getFinishedSpans()[0]?.status).toEqual({ code: SpanStatusCode.ERROR, message: failure.message });
@@ -130,4 +137,26 @@ it.skipIf(!nativeDisposal)("closes a promised observed generator at await-using 
   await flush();
   expect(exporter.getFinishedSpans()).toHaveLength(1);
   expect(exporter.getFinishedSpans()[0]?.status.code).toBe(SpanStatusCode.UNSET);
+});
+
+it.each([false, true])("preserves custom disposal errors after leaving a for-await loop (breakEarly=%s)", async breakEarly => {
+  const failure = new Error("cleanup failed");
+  let yielded = false;
+  const source = {
+    [Symbol.asyncIterator]() { return this; },
+    async next(): Promise<IteratorResult<string>> {
+      if (yielded) return { value: undefined, done: true };
+      yielded = true;
+      return { value: "item", done: false };
+    },
+    async [Symbol.asyncDispose]() { throw failure; },
+  };
+  await expect((async () => {
+    await using stream = observe({ name: "completed custom disposal" }, () => source)();
+    for await (const _item of stream) {
+      if (breakEarly) break;
+    }
+  })()).rejects.toBe(failure);
+  await flush();
+  expect(exporter.getFinishedSpans()).toHaveLength(1);
 });
