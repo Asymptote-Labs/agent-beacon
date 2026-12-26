@@ -83,26 +83,40 @@ type LearningEvidenceV1 struct {
 	ContentHash string   `json:"content_hash,omitempty"`
 }
 
+// LearningSessionRefV1 names one harness session that contributed to a generated
+// candidate. Harness is the harness family, so two capture surfaces of one runtime
+// do not make one session look like two.
+type LearningSessionRefV1 struct {
+	Harness string `json:"harness"`
+	ID      string `json:"id"`
+}
+
 type LearningCandidateV1 struct {
-	SchemaVersion      string               `json:"schema_version"`
-	ID                 string               `json:"id"`
-	MemoryID           string               `json:"memory_id,omitempty"`
-	State              string               `json:"state"`
-	Kind               string               `json:"kind"`
-	Title              string               `json:"title"`
-	Body               string               `json:"body"`
-	Applicability      string               `json:"applicability,omitempty"`
-	Tags               []string             `json:"tags,omitempty"`
-	Project            LearningProjectV1    `json:"project"`
-	SourceEvaluationID string               `json:"source_evaluation_id,omitempty"`
-	Evidence           []LearningEvidenceV1 `json:"evidence"`
-	CreatedAt          string               `json:"created_at"`
-	UpdatedAt          string               `json:"updated_at"`
-	ApprovedAt         string               `json:"approved_at,omitempty"`
-	RejectedAt         string               `json:"rejected_at,omitempty"`
-	SupersededAt       string               `json:"superseded_at,omitempty"`
-	SupersededBy       string               `json:"superseded_by,omitempty"`
-	ReviewReason       string               `json:"review_reason,omitempty"`
+	SchemaVersion      string                 `json:"schema_version"`
+	ID                 string                 `json:"id"`
+	MemoryID           string                 `json:"memory_id,omitempty"`
+	State              string                 `json:"state"`
+	Kind               string                 `json:"kind"`
+	Title              string                 `json:"title"`
+	Body               string                 `json:"body"`
+	Applicability      string                 `json:"applicability,omitempty"`
+	Tags               []string               `json:"tags,omitempty"`
+	Project            LearningProjectV1      `json:"project"`
+	SourceEvaluationID string                 `json:"source_evaluation_id,omitempty"`
+	Source             string                 `json:"source,omitempty"`
+	Signature          string                 `json:"signature,omitempty"`
+	Sessions           []LearningSessionRefV1 `json:"sessions,omitempty"`
+	OccurrenceCount    int                    `json:"occurrence_count,omitempty"`
+	SessionCount       int                    `json:"session_count,omitempty"`
+	DistinctDays       int                    `json:"distinct_days,omitempty"`
+	Evidence           []LearningEvidenceV1   `json:"evidence"`
+	CreatedAt          string                 `json:"created_at"`
+	UpdatedAt          string                 `json:"updated_at"`
+	ApprovedAt         string                 `json:"approved_at,omitempty"`
+	RejectedAt         string                 `json:"rejected_at,omitempty"`
+	SupersededAt       string                 `json:"superseded_at,omitempty"`
+	SupersededBy       string                 `json:"superseded_by,omitempty"`
+	ReviewReason       string                 `json:"review_reason,omitempty"`
 }
 
 type LearningMemoryV1 struct {
