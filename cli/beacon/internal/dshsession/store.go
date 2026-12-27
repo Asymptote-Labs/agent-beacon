@@ -132,7 +132,7 @@ func (s *Store) List() ([]SessionRef, error) {
 func (s *Store) Read(ref SessionRef) ([]Record, Stats, error) {
 	var reader io.Reader
 	var stats Stats
-	data, err := sessionfs.ReadFile(ref.Path)
+	data, err := readSessionBytes(ref)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -187,6 +187,28 @@ func (s *Store) readMeta(ref SessionRef) *SessionMeta {
 	return meta
 }
 
+// readSessionBytes reads a session file. A plain file is held only up to
+// maxDecodedBytes, the same ceiling a compressed session may decode to.
+func readSessionBytes(ref SessionRef) ([]byte, error) {
+	if ref.Compressed {
+		return sessionfs.ReadFile(ref.Path)
+	}
+	f, err := sessionfs.Open(ref.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	limit := maxDecodedBytes
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if uint64(len(data)) > limit {
+		return nil, fmt.Errorf("%w (%d bytes)", errSessionTooLarge, limit)
+	}
+	return data, nil
+}
+
 func decodeRecords(r io.Reader) ([]Record, Stats, error) {
 	var records []Record
 	read, err := jsonl.Decode(r, MaxLineBytes, false, func(line []byte, n int) error {
@@ -213,6 +235,11 @@ var maxDecodedBytes uint64 = MaxDecodedBytes
 
 // errDecodedTooLarge reports a session file that decompresses past maxDecodedBytes.
 var errDecodedTooLarge = errors.New("DeepSeek session decompresses past the size limit")
+
+// errSessionTooLarge reports a plain session file larger than maxDecodedBytes.
+// A compressed session is already refused at that decoded size; a plain one is
+// the same bytes without the compression, and listing reads every session.
+var errSessionTooLarge = errors.New("DeepSeek session exceeds the size limit")
 
 func decodeZstdFrames(data []byte) ([]byte, bool, error) {
 	limit := maxDecodedBytes
