@@ -390,7 +390,8 @@ the earlier all-term substring behavior.
 Superseded memory is not listed, and `memory show` on one exits non-zero with an error
 naming the memory that replaced it. Superseding a candidate whose memory was since edited or
 updated supersedes the latest version of that memory, and a replacement that is a version of the
-same memory is refused.
+same memory is refused. A superseded memory cannot be used as a replacement; use the memory
+currently in effect instead.
 
 Beacon also checks conservative file references in each memory's body and evidence against the
 project's current Git index when `memory list` or `memory show` reads it. A flagged list row keeps
