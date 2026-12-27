@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1455,7 +1456,14 @@ func offset(query Query) int {
 	if page <= 1 {
 		return 0
 	}
-	return (page - 1) * normalizeLimit(query.Limit)
+	limit := normalizeLimit(query.Limit)
+	// A very large page overflows (page-1)*limit and wraps to a negative offset, which
+	// slices out of range in a search and reads as the first page in SQLite. Such a page
+	// is past every row, so return an offset no list can reach.
+	if page-1 > math.MaxInt/limit {
+		return math.MaxInt
+	}
+	return (page - 1) * limit
 }
 
 func matchesText(q string, values ...string) bool {
