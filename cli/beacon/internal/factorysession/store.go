@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -143,11 +142,16 @@ func ReadHeader(path string) (*Record, error) {
 	}
 	defer file.Close()
 	reader := bufio.NewReaderSize(file, 64*1024)
-	line, err := reader.ReadBytes('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
+	// The session reader skips a line over MaxLineBytes. Reading the header with
+	// no limit would hold that whole first line while listing sessions.
+	raw, status, err := jsonl.ReadLine(reader, MaxLineBytes)
+	if err != nil {
 		return nil, err
 	}
-	line = []byte(strings.TrimSpace(string(line)))
+	if status == jsonl.LineEOF || status == jsonl.LineOversized || len(raw) == 0 {
+		return nil, nil
+	}
+	line := []byte(strings.TrimSpace(string(raw)))
 	if len(line) == 0 {
 		return nil, nil
 	}
