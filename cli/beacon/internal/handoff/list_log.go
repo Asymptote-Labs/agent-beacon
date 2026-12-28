@@ -20,7 +20,7 @@ func (e *LogReadError) Unwrap() error { return e.Err }
 func ListWithLog(sources []Source, logPath string, filter Filter) ([]Session, error) {
 	stored, storeErr := List(sources, Filter{Harness: filter.Harness, IncludeSubagents: true})
 	if logPath == "" {
-		return filterSessions(stored, filter), storeErr
+		return resolveTitles(filterSessions(stored, filter)), storeErr
 	}
 	seen := map[string]bool{}
 	for _, session := range stored {
@@ -44,5 +44,5 @@ func ListWithLog(sources []Source, logPath string, filter Filter) ([]Session, er
 	if logErr != nil {
 		logErr = &LogReadError{Path: logPath, Err: logErr}
 	}
-	return filterSessions(stored, filter), errors.Join(storeErr, logErr)
+	return resolveTitles(filterSessions(stored, filter)), errors.Join(storeErr, logErr)
 }
