@@ -32,6 +32,29 @@ func ShellWrittenPaths(command string) []string {
 	return dedupe(paths)
 }
 
+// TestOutputPaths returns the files of ShellWrittenPaths that a test command in the line writes:
+// its output redirections (`go test ./... > test.log`). They record the run, not an edit made
+// before it.
+func TestOutputPaths(command string, custom []string) []string {
+	commands, err := shellcmd.Parse(command)
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, c := range commands {
+		words := parsedWords(c)
+		if len(words) == 0 || !defaultTestCommand(words) && !customTestCommand(words, custom) {
+			continue
+		}
+		for _, effect := range c.FileEffects() {
+			if !c.AfterCD || filepath.IsAbs(effect.Path) {
+				paths = append(paths, effect.Path)
+			}
+		}
+	}
+	return dedupe(paths)
+}
+
 // PatchPaths returns the files an apply_patch envelope touches: Add, Update, Delete, and the
 // destination of a Move.
 func PatchPaths(patch string) []string {

@@ -165,7 +165,7 @@ Agents are grouped by Beacon's normalized harness name. Each column reports:
 - **Median and p90 spend per session:** effective spend from the same reported-cost and local-estimate logic as `beacon token-usage`. The median averages the two middle samples when the count is even; p90 uses nearest rank. Spend confidence uses the number of sessions with usable spend, not the total session count. `‡` marks partial spend when the samples include unpriced usage.
 - **Median turns per session:** recorded `prompt.submitted` events.
 - **Tool failure rate:** one outcome per terminal tool result, using the same merged action projection as `beacon stats`. Invocation-only reports are not counted. `tool.failed`, result errors, and non-zero command exit codes fail the call.
-- **Tests passed after last edit:** currently `n/a`. This metric will be populated by the git verify work tracked in [issue #1688](https://github.com/Asymptote-Labs/agent-beacon/issues/1688).
+- **Tests passed after last edit:** sessions whose last test command after their last edit passed, divided by sessions with a pass or fail verdict. Each session is judged as [`beacon git verify`](/cli/git#verify) judges a commit, including clone-local `beacon.testCommands` globs, with every repository file the session wrote standing in for the commit's files. A session with no test after its last edit, or whose test exit code was not reported or not attributable to the test, is not judged. A runtime with no recorded exit code of 0, such as Claude Code, which reports exit codes only for failed commands, shows `n/a`. Confidence uses the number of judged sessions.
 - **Commits linked per session:** distinct revisions from `session.commit_linked`, divided by the sample size. Commit-link bookkeeping does not make an otherwise inactive session enter the sample.
 - **Cache hit rate:** cache-read input tokens divided by uncached input + cache-read input + cache-creation input tokens.
 
@@ -180,13 +180,14 @@ Median spend / session         $1.92        $1.10*      n/a
 P90 spend / session            $4.80        $2.35*      n/a
 Median turns / session         7.0          5.0         4.0
 Tool failure rate              3.4%         6.1%        n/a
-Tests passed after last edit   n/a†         n/a†        n/a†
+Tests passed after last edit   n/a          50.0%*      n/a
 Commits linked / session       0.8          0.5         0.0
 Cache hit rate                 91.0%        84.0%       n/a
 
-† Tests-passed data will arrive with the git verify work in #1688.
+  claude_code tests passed after last edit: n/a, runtime recorded no exit code 0, so passing tests cannot be counted.
   cursor spend: n/a, runtime does not expose token usage: no usage on any hook payload.
   cursor tool failure rate: n/a, runtime recorded no terminal tool results.
+  cursor tests passed after last edit: n/a, runtime recorded no exit code attributable to a test run after the last edit.
 * Fewer than 5 contributing samples; treat the marked column or value as low confidence.
 ```
 

@@ -80,6 +80,104 @@ func TestCompareThreeHarnessesRepositoryWindowAndMissingData(t *testing.T) {
 	}
 }
 
+func TestCompareTestsPassedAfterLastEdit(t *testing.T) {
+	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
+	repo := t.TempDir()
+	exit0, exit1 := 0, 1
+	write := func(at, session, harness string) schema.Event {
+		event := fixtureEvent(at, session, harness, "", "file.modified", "file", nil, nil)
+		event.Session.WorkingDirectory = repo
+		event.File = &schema.FileInfo{Path: filepath.Join(repo, "main.go"), Operation: "modify"}
+		return event
+	}
+	test := func(at, session, harness, line string, exit *int) schema.Event {
+		event := fixtureEvent(at, session, harness, "", "command.executed", "command", nil, nil)
+		event.Session.WorkingDirectory = repo
+		event.Command = &schema.CommandInfo{Command: line, ExitCode: exit}
+		return event
+	}
+	claudeFailure := test("2026-12-01T08:01:00Z", "claude-fail", "claude_code", "go test ./...", &exit1)
+	claudeFailure.Event.Action = "tool.failed"
+	events := []schema.Event{
+		write("2026-12-01T01:00:00Z", "pass", "codex_cli"),
+		test("2026-12-01T01:01:00Z", "pass", "codex_cli", "go test ./...", &exit0),
+		// The last test after the last edit decides; an earlier pass does not.
+		test("2026-12-01T02:00:00Z", "fail", "codex_cli", "go test ./...", &exit0),
+		write("2026-12-01T02:01:00Z", "fail", "codex_cli"),
+		test("2026-12-01T02:02:00Z", "fail", "codex_cli", "go test ./...", &exit1),
+		// An edit with no later test is not judged, so it does not count as a failure.
+		test("2026-12-01T03:00:00Z", "no-test", "codex_cli", "go test ./...", &exit0),
+		write("2026-12-01T03:01:00Z", "no-test", "codex_cli"),
+		write("2026-12-01T04:00:00Z", "opencode", "opencode"),
+		test("2026-12-01T03:59:00Z", "opencode", "opencode", "git status", &exit0),
+		test("2026-12-01T04:01:00Z", "opencode", "opencode", "just verify", &exit1),
+		// Cursor reports no exit code, so its test run cannot be judged: n/a, not 0%.
+		write("2026-12-01T05:00:00Z", "cursor", "cursor"),
+		test("2026-12-01T05:01:00Z", "cursor", "cursor", "go test ./...", nil),
+		write("2026-12-01T06:00:00Z", "gemini", "gemini_cli"),
+		// Claude Code reports an exit code only for a failed command.
+		write("2026-12-01T07:00:00Z", "claude-pass", "claude_code"),
+		test("2026-12-01T07:01:00Z", "claude-pass", "claude_code", "go test ./...", nil),
+		write("2026-12-01T08:00:00Z", "claude-fail", "claude_code"),
+		claudeFailure,
+	}
+
+	report := Compare(events, CompareOptions{Repository: repo, Period: period, TestCommands: []string{"just verify"}})
+	rows := map[string]HarnessCompare{}
+	for _, row := range report.Harnesses {
+		rows[row.Harness] = row
+	}
+	codex := rows["codex_cli"]
+	if codex.TestsPassedAfterLastEditRate == nil || *codex.TestsPassedAfterLastEditRate != .5 || codex.TestsSamples != 2 || !codex.TestsLowConfidence || codex.TestsUnavailableReason != "" {
+		t.Fatalf("codex tests passed = %#v", codex)
+	}
+	if opencode := rows["opencode"]; opencode.TestsPassedAfterLastEditRate == nil || *opencode.TestsPassedAfterLastEditRate != 0 || opencode.TestsSamples != 1 {
+		t.Fatalf("opencode custom test command failure = %#v", opencode)
+	}
+	claude := rows["claude_code"]
+	if claude.TestsPassedAfterLastEditRate != nil || claude.TestsSamples != 0 || claude.TestsUnavailableReason != "runtime recorded no exit code 0, so passing tests cannot be counted" {
+		t.Fatalf("claude with failure-only exit codes = %#v", claude)
+	}
+	cursor := rows["cursor"]
+	if cursor.TestsPassedAfterLastEditRate != nil || cursor.TestsSamples != 0 || !strings.Contains(cursor.TestsUnavailableReason, "no exit code") {
+		t.Fatalf("cursor without exit codes = %#v", cursor)
+	}
+	if gemini := rows["gemini_cli"]; gemini.TestsPassedAfterLastEditRate != nil || gemini.TestsUnavailableReason != "no test command ran after the last edit" {
+		t.Fatalf("gemini without tests = %#v", gemini)
+	}
+
+	var text strings.Builder
+	RenderCompareText(&text, report)
+	if !strings.Contains(text.String(), "50.0%*") || !strings.Contains(text.String(), "cursor tests passed after last edit: n/a, runtime recorded no exit code") {
+		t.Fatalf("text tests row:\n%s", text.String())
+	}
+	var markdown strings.Builder
+	RenderCompareMarkdown(&markdown, report)
+	if !strings.Contains(markdown.String(), "| Tests passed after last edit | n/a | 50.0%\\* | n/a | n/a | 0.0%\\* |") {
+		t.Fatalf("Markdown tests row:\n%s", markdown.String())
+	}
+}
+
+func TestCompareTestOutputRedirectIsNotAnEdit(t *testing.T) {
+	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
+	repo := t.TempDir()
+	exit0 := 0
+	write := fixtureEvent("2026-12-01T01:00:00Z", "s", "codex_cli", "", "file.modified", "file", nil, nil)
+	write.Session.WorkingDirectory = repo
+	write.File = &schema.FileInfo{Path: filepath.Join(repo, "main.go"), Operation: "modify"}
+	test := fixtureEvent("2026-12-01T01:01:00Z", "s", "codex_cli", "", "command.executed", "command", nil, nil)
+	test.Session.WorkingDirectory = repo
+	test.Command = &schema.CommandInfo{Command: "go test ./... > test.log", ExitCode: &exit0}
+
+	report := Compare([]schema.Event{write, test}, CompareOptions{Repository: repo, Period: period})
+	if len(report.Harnesses) != 1 {
+		t.Fatalf("harnesses = %#v", report.Harnesses)
+	}
+	if row := report.Harnesses[0]; row.TestsPassedAfterLastEditRate == nil || *row.TestsPassedAfterLastEditRate != 1 || row.TestsSamples != 1 {
+		t.Fatalf("test output redirect counted as an edit = %#v", row)
+	}
+}
+
 func TestCompareSessionIdentityIncludesHarness(t *testing.T) {
 	period := Period{Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
 	events := []schema.Event{
@@ -265,9 +363,6 @@ func TestCompareRenderersEscapeAndKeepCellsSingleLine(t *testing.T) {
 	if !strings.Contains(got, "reason \\| &lt;unsafe&gt; &amp; \\`quoted\\`.\n\n\\* Fewer") {
 		t.Fatalf("Markdown footer does not start after a blank line:\n%s", got)
 	}
-	if !strings.Contains(got, "Tests-passed data will arrive with the git verify work in [#1688]") {
-		t.Fatalf("tests-passed footnote does not refer to the issue work:\n%s", got)
-	}
 	for _, tc := range []struct {
 		input string
 		want  string
@@ -286,9 +381,6 @@ func TestCompareRenderersEscapeAndKeepCellsSingleLine(t *testing.T) {
 	RenderCompareText(&text, report)
 	if !strings.Contains(text.String(), "plain <&>text") || strings.Contains(text.String(), "&lt;") || strings.Contains(text.String(), "\t") {
 		t.Fatalf("text renderer escaped plain text:\n%s", text.String())
-	}
-	if !strings.Contains(text.String(), "Tests-passed data will arrive with the git verify work in #1688.") {
-		t.Fatalf("text tests-passed footnote does not refer to the issue work:\n%s", text.String())
 	}
 }
 
