@@ -94,3 +94,30 @@ func TestListReadsSubagentRollout(t *testing.T) {
 		t.Fatalf("parent ref has a parent: %+v", parent)
 	}
 }
+
+// Each of Codex's signs of a non-root thread is enough on its own, and a fork a person made, which
+// names the thread it was forked from and nothing else, stays a session of its own.
+func TestSubagentClassification(t *testing.T) {
+	cases := []struct {
+		name, payload, parent string
+		subagent              bool
+	}{
+		{"cli", `"source":"cli"`, "", false},
+		{"fork", `"source":"cli","forked_from_id":"p-1"`, "", false},
+		{"top-level parent only", `"source":"exec","parent_thread_id":"p-1"`, "p-1", true},
+		{"thread_source only", `"source":"exec","thread_source":"subagent"`, "", true},
+		{"spawn", `"source":{"subagent":{"thread_spawn":{"parent_thread_id":"p-2","depth":1}}}`, "p-2", true},
+		{"review", `"source":{"subagent":"review"}`, "", true},
+		{"guardian", `"source":{"internal":"guardian"}`, "", true},
+		{"memory consolidation", `"source":{"internal":"memory_consolidation"},"thread_source":"memory_consolidation"`, "", true},
+		{"user thread_source", `"source":"vscode","thread_source":"user"`, "", false},
+	}
+	for _, tc := range cases {
+		line := strings.Replace(sessionMetaLine("s-1", "/tmp/repo"), `"source":"cli"`, tc.payload, 1)
+		meta := decodeFixture(t, []string{line})[0].Entry.SessionMeta
+		parent, ok := meta.Subagent()
+		if ok != tc.subagent || parent != tc.parent {
+			t.Errorf("%s: Subagent() = %q, %v; want %q, %v", tc.name, parent, ok, tc.parent, tc.subagent)
+		}
+	}
+}

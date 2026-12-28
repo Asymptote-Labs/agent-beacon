@@ -97,10 +97,21 @@ func (s *SessionSource) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Subagent reports whether another Codex thread started this one, and which, when Codex says.
+// Subagent reports whether this thread is not one a person started, and which thread spawned it,
+// when Codex says. Codex counts a "subagent" source (a spawned agent, a review, a compaction) and an
+// "internal" one (a guardian review, memory consolidation) as non-root threads
+// (SessionSource::is_non_root_agent); a fork a person made is neither and stays a session of its own.
 func (meta *SessionMeta) Subagent() (parent string, ok bool) {
 	parent = asymptoteobserve.FirstNonEmpty(meta.ParentThreadID, meta.Source.ParentThreadID)
-	return parent, parent != "" || meta.Source.Name == "subagent" || meta.ThreadSource == "subagent"
+	switch {
+	case parent != "", meta.Source.Name == "subagent", meta.Source.Name == "internal":
+		return parent, true
+	}
+	switch meta.ThreadSource {
+	case "subagent", "guardian_review", "memory_consolidation":
+		return parent, true
+	}
+	return "", false
 }
 
 // customBaseInstructions is the text of base instructions someone configured in place of the
