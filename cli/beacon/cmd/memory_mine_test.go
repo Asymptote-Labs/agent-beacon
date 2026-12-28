@@ -51,7 +51,7 @@ func TestMemoryCandidatesMineAllPatternsAndIdempotency(t *testing.T) {
 		Event:     asymptoteobserve.EventInfo{ID: "mine-s1-2", Kind: asymptoteobserve.KindAgentRuntime, Action: "command.executed"},
 		Harness:   asymptoteobserve.HarnessInfo{Name: "claude_code"},
 		Session:   &asymptoteobserve.SessionInfo{ID: "sess-1"},
-		Command:   &asymptoteobserve.CommandInfo{Command: "make build-hooks-current", ExitCode: exitCode(0)},
+		Command:   &asymptoteobserve.CommandInfo{Command: "make build CGO_ENABLED=0", ExitCode: exitCode(0)},
 	}
 
 	// Session 2: tests_red_to_green.

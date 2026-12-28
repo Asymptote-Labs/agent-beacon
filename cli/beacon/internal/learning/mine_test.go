@@ -435,6 +435,147 @@ func TestMineCandidatesSessionAndSinceFiltersAndCrossSessionGrouping(t *testing.
 	}
 }
 
+func TestMineCandidatesPreservesDistinctLessonsUnderSameSignature(t *testing.T) {
+	project := asymptoteobserve.LearningProjectV1{ID: "proj_distinct", Path: "/repo/distinct"}
+
+	// Two distinct user corrections after `git push` share `git:push:user_correction`, but must
+	// remain two distinct candidates rather than collapsing into the first prompt only.
+	push1 := baseMineEvent("d-1", "2026-12-28T10:00:00Z", "s-1", "claude_code", "/repo/distinct", "command.executed")
+	push1.Command = &asymptoteobserve.CommandInfo{Command: "git push --force origin feat", ExitCode: intPtr(0)}
+	corr1 := baseMineEvent("d-2", "2026-12-28T10:00:05Z", "s-1", "claude_code", "/repo/distinct", "prompt.submitted")
+	corr1.Prompt = &asymptoteobserve.PromptInfo{Text: "No, use --force-with-lease instead."}
+
+	push2 := baseMineEvent("d-3", "2026-12-28T10:10:00Z", "s-2", "codex_cli", "/repo/distinct", "command.executed")
+	push2.Command = &asymptoteobserve.CommandInfo{Command: "git push origin main", ExitCode: intPtr(0)}
+	corr2 := baseMineEvent("d-4", "2026-12-28T10:10:05Z", "s-2", "codex_cli", "/repo/distinct", "prompt.submitted")
+	corr2.Prompt = &asymptoteobserve.PromptInfo{Text: "Don't push directly to main, open a PR."}
+
+	cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{
+		minePhase(push1), minePhase(corr1), minePhase(push2), minePhase(corr2),
+	}, MineOptions{})
+	if counts.UserCorrection != 2 || len(cands) != 2 {
+		t.Fatalf("expected 2 distinct correction candidates under git:push:user_correction, got counts=%+v cands=%+v", counts, cands)
+	}
+	if cands[0].ID == cands[1].ID {
+		t.Fatalf("distinct lessons collided on ID %q", cands[0].ID)
+	}
+	if cands[0].FailureSignature != "git:push:user_correction" || cands[1].FailureSignature != "git:push:user_correction" {
+		t.Fatalf("expected shared coarse signature, got %q and %q", cands[0].FailureSignature, cands[1].FailureSignature)
+	}
+
+	// Store insertion preserves both distinct lessons, while re-running stays idempotent.
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	for _, c := range cands {
+		if _, created, err := store.InsertCandidateIfNew(c); err != nil || !created {
+			t.Fatalf("first insert %s: created=%v err=%v", c.ID, created, err)
+		}
+	}
+	for _, c := range cands {
+		if _, created, err := store.InsertCandidateIfNew(c); err != nil || created {
+			t.Fatalf("second insert %s should be idempotent: created=%v err=%v", c.ID, created, err)
+		}
+	}
+}
+
+func TestMineCandidatesDoesNotPairUnrelatedSubcommands(t *testing.T) {
+	project := asymptoteobserve.LearningProjectV1{ID: "proj_sub", Path: "/repo/sub"}
+
+	cases := []struct {
+		name    string
+		failCmd string
+		passCmd string
+	}{
+		{name: "git push vs git status", failCmd: "git push origin main", passCmd: "git status"},
+		{name: "go test vs go vet", failCmd: "go test ./...", passCmd: "go vet ./..."},
+		{name: "docker build vs docker ps", failCmd: "docker build .", passCmd: "docker ps"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := baseMineEvent("f-1", "2026-12-28T10:00:00Z", "s-sub", "claude_code", "/repo/sub", "command.executed")
+			f.Command = &asymptoteobserve.CommandInfo{Command: tc.failCmd, ExitCode: intPtr(1)}
+			p := baseMineEvent("p-1", "2026-12-28T10:00:05Z", "s-sub", "claude_code", "/repo/sub", "command.executed")
+			p.Command = &asymptoteobserve.CommandInfo{Command: tc.passCmd, ExitCode: intPtr(0)}
+
+			cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{minePhase(f), minePhase(p)}, MineOptions{})
+			if counts.FailThenFix != 0 || len(cands) != 0 {
+				t.Fatalf("unrelated subcommands %q -> %q must not pair; got counts=%+v cands=%+v", tc.failCmd, tc.passCmd, counts, cands)
+			}
+		})
+	}
+}
+
+func TestMineCandidatesSkipsTwoPhaseBlindRetry(t *testing.T) {
+	project := asymptoteobserve.LearningProjectV1{ID: "proj_retry", Path: "/repo/retry"}
+
+	// Realistic two-phase log: failing command.executed (call-1), followed by retry's pre-tool
+	// tool.invoked (call-2), followed by retry's command.executed exit 0 (call-2).
+	failDone := baseMineEvent("r-1", "2026-12-28T10:00:00Z", "s-retry", "claude_code", "/repo/retry", "command.executed")
+	failDone.Action = &asymptoteobserve.ActionInfo{ID: "call-1"}
+	failDone.Command = &asymptoteobserve.CommandInfo{Command: "curl https://example.com/health", ExitCode: intPtr(7)}
+
+	retryInv := baseMineEvent("r-2", "2026-12-28T10:00:03Z", "s-retry", "claude_code", "/repo/retry", "tool.invoked")
+	retryInv.Action = &asymptoteobserve.ActionInfo{ID: "call-2"}
+	retryInv.Command = &asymptoteobserve.CommandInfo{Command: "curl https://example.com/health"}
+
+	retryDone := baseMineEvent("r-3", "2026-12-28T10:00:05Z", "s-retry", "claude_code", "/repo/retry", "command.executed")
+	retryDone.Action = &asymptoteobserve.ActionInfo{ID: "call-2"}
+	retryDone.Command = &asymptoteobserve.CommandInfo{Command: "curl https://example.com/health", ExitCode: intPtr(0)}
+
+	p1 := minePhase(failDone)
+	p1.CallKey = "call-1"
+	p2 := minePhase(retryInv)
+	p2.CallKey = "call-2"
+	p3 := minePhase(retryDone)
+	p3.CallKey = "call-2"
+
+	cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{p1, p2, p3}, MineOptions{})
+	if counts.FailThenFix != 0 || len(cands) != 0 {
+		t.Fatalf("two-phase blind retry should be skipped, got counts=%+v cands=%+v", counts, cands)
+	}
+
+	// If an intervening substantive action occurs (e.g. editing a config file), re-running the
+	// same command with two phases IS a genuine fail_then_fix.
+	edit := baseMineEvent("r-edit", "2026-12-28T10:00:02Z", "s-retry", "claude_code", "/repo/retry", "file.modified")
+	edit.File = &asymptoteobserve.FileInfo{Path: "config.yaml", Operation: "modify"}
+	candsWithFix, countsWithFix := MineCandidates(project, []asymptoteobserve.PhaseView{p1, minePhase(edit), p2, p3}, MineOptions{})
+	if countsWithFix.FailThenFix != 1 || len(candsWithFix) != 1 || !strings.Contains(candsWithFix[0].Body, "config.yaml") {
+		t.Fatalf("retry after file edit should mine fail_then_fix: counts=%+v cands=%+v", countsWithFix, candsWithFix)
+	}
+}
+
+func TestMineCandidatesRedactsSecretSplitByHiddenCharacters(t *testing.T) {
+	project := asymptoteobserve.LearningProjectV1{ID: "proj_split", Path: "/repo/split"}
+	plainSecret := "sk-abcdefghijklmnopqrstuvwxyz012345"
+	// Insert zero-width space and bidi override inside the secret so naive RedactString-first
+	// misses it and subsequent stripHiddenText would reassemble the intact credential.
+	splitSecret := "sk-abcde\u200bfghij\u202eklmnopqrstuvwxyz012345"
+
+	failEv := baseMineEvent("sp-1", "2026-12-28T12:00:00Z", "s-split", "claude_code", "/repo/split", "command.executed")
+	failEv.Command = &asymptoteobserve.CommandInfo{
+		Command:  "curl -H \"Authorization: Bearer " + splitSecret + "\" https://api.example.com/v1",
+		ExitCode: intPtr(1),
+		Output:   "Error: rejected token " + splitSecret,
+	}
+	passEv := baseMineEvent("sp-2", "2026-12-28T12:00:05Z", "s-split", "claude_code", "/repo/split", "command.executed")
+	passEv.Command = &asymptoteobserve.CommandInfo{
+		Command:  "curl https://api.example.com/health",
+		ExitCode: intPtr(0),
+	}
+
+	cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{minePhase(failEv), minePhase(passEv)}, MineOptions{})
+	if counts.FailThenFix != 1 || len(cands) != 1 {
+		t.Fatalf("got counts=%+v cands=%+v", counts, cands)
+	}
+	combined := cands[0].Title + "\n" + cands[0].Body + "\n" + cands[0].Applicability
+	if strings.Contains(combined, plainSecret) || strings.Contains(combined, "abcdefghijklmnopqrstuvwxyz") {
+		t.Fatalf("hidden-char-split secret reassembled in mined candidate: %q", combined)
+	}
+	if !strings.Contains(combined, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] marker in candidate text: %q", combined)
+	}
+}
+
 func hasEvidenceEventIDs(evidence []asymptoteobserve.LearningEvidenceV1, wantIDs ...string) bool {
 	got := map[string]bool{}
 	for _, ev := range evidence {

@@ -62,6 +62,7 @@ type minedOccurrence struct {
 	pattern          MinePattern
 	kind             string
 	failureSignature string
+	dedupeKey        string
 	title            string
 	body             string
 	applicability    string
@@ -74,6 +75,7 @@ type minedCandidateGroup struct {
 	pattern          MinePattern
 	kind             string
 	failureSignature string
+	dedupeKey        string
 	title            string
 	body             string
 	applicability    string
@@ -88,8 +90,9 @@ type minedCandidateGroup struct {
 //
 // Mining is strictly local and offline: it never makes network requests, never approves candidates,
 // and applies secret redaction, hidden-text stripping, and size limits to all copied text.
-// Candidate IDs are deterministic per (project, pattern, failure_signature) so re-running through
-// Store.InsertCandidate creates no duplicates.
+// Candidate IDs are deterministic per (project, pattern, failure_signature, lesson content) so
+// re-running through Store.InsertCandidate creates no duplicates while preserving distinct lessons
+// that share a coarse failure signature.
 func MineCandidates(project asymptoteobserve.LearningProjectV1, phases []asymptoteobserve.PhaseView, opts MineOptions) ([]asymptoteobserve.LearningCandidateV1, MineCounts) {
 	ordered := sortPhasesByTime(phases)
 	sessionFilter := strings.TrimSpace(opts.Session)
@@ -123,13 +126,14 @@ func MineCandidates(project asymptoteobserve.LearningProjectV1, phases []asympto
 			if occ.failureSignature == "" {
 				continue
 			}
-			key := string(occ.pattern) + "\x00" + occ.failureSignature
+			key := string(occ.pattern) + "\x00" + occ.failureSignature + "\x00" + occ.dedupeKey
 			group := groups[key]
 			if group == nil {
 				group = &minedCandidateGroup{
 					pattern:          occ.pattern,
 					kind:             occ.kind,
 					failureSignature: occ.failureSignature,
+					dedupeKey:        occ.dedupeKey,
 					title:            occ.title,
 					body:             occ.body,
 					applicability:    occ.applicability,
@@ -329,8 +333,9 @@ func mineSession(phases []asymptoteobserve.PhaseView, since time.Time) []minedOc
 				}
 			}
 			if _, isPass := succeedingCommandOf(ev); isPass && commandsRelated(failCmds, EventParsedCommands(ev)) {
-				// Skip immediate identical-command blind retries with no intervening steps.
-				if j == latestFailIdx+1 && strings.TrimSpace(eventCommandText(phases[latestFailIdx].Event)) == strings.TrimSpace(eventCommandText(ev)) {
+				// Skip blind retries of the exact same command when no substantive step occurred
+				// between the failure and the retry (ignoring the retry's own pre-tool phase).
+				if isBlindRetry(phases, latestFailIdx, j) {
 					continue
 				}
 				for _, fi := range groupFailIndices {
@@ -458,6 +463,7 @@ func buildTestsRedToGreen(failEv, passEv asymptoteobserve.Event, editFiles []str
 		pattern:          MinePatternTestsRedToGreen,
 		kind:             asymptoteobserve.LearningMemoryKindDebuggingPattern,
 		failureSignature: sig.String(),
+		dedupeKey:        lessonDedupeKey(failCmdText, passCmdText, sortedCleanFiles(cleanFiles)),
 		title:            title,
 		body:             body,
 		applicability:    fmt.Sprintf("When `%s` fails with %s in this project", progLabel, sig.ErrorClass),
@@ -504,6 +510,7 @@ func buildFailThenFix(failEv asymptoteobserve.Event, failCmd asymptoteobserve.Pa
 		pattern:          MinePatternFailThenFix,
 		kind:             asymptoteobserve.LearningMemoryKindDebuggingPattern,
 		failureSignature: sig.String(),
+		dedupeKey:        lessonDedupeKey(failCmdText, passCmdText, sortedCleanFiles(cleanFiles)),
 		title:            title,
 		body:             body,
 		applicability:    fmt.Sprintf("When `%s` fails with %s in this project", progLabel, sig.ErrorClass),
@@ -545,6 +552,7 @@ func buildUserCorrection(prevEv, promptEv asymptoteobserve.Event, promptText str
 		pattern:          MinePatternUserCorrection,
 		kind:             asymptoteobserve.LearningMemoryKindCorrection,
 		failureSignature: sig.String(),
+		dedupeKey:        lessonDedupeKey(actionDesc, cleanPrompt),
 		title:            title,
 		body:             body,
 		applicability:    fmt.Sprintf("Before running %s in this project", progLabel),
@@ -583,6 +591,7 @@ func buildDeniedApproval(denyEv, altEv asymptoteobserve.Event, since time.Time) 
 		pattern:          MinePatternDeniedApproval,
 		kind:             asymptoteobserve.LearningMemoryKindGotcha,
 		failureSignature: sig.String(),
+		dedupeKey:        lessonDedupeKey(deniedDesc, altDesc),
 		title:            title,
 		body:             body,
 		applicability:    fmt.Sprintf("When considering %s in this project", progLabel),
@@ -641,8 +650,63 @@ func (g *minedCandidateGroup) candidate(project asymptoteobserve.LearningProject
 		FailureSignature: g.failureSignature,
 		Evidence:         append([]asymptoteobserve.LearningEvidenceV1(nil), g.evidence...),
 	}
-	candidate.ID = idFor("candidate", project.ID, "mine", string(g.pattern), g.failureSignature)
+	candidate.ID = idFor("candidate", project.ID, "mine", string(g.pattern), g.failureSignature, g.dedupeKey)
 	return candidate
+}
+
+func lessonDedupeKey(parts ...string) string {
+	norm := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.ToLower(strings.TrimSpace(p))
+		p = strings.Join(strings.Fields(p), " ")
+		p = strings.TrimRight(p, ".,;:!?")
+		if p != "" {
+			norm = append(norm, p)
+		}
+	}
+	return strings.Join(norm, "\x00")
+}
+
+func sortedCleanFiles(files []string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	cp := append([]string(nil), files...)
+	sort.Strings(cp)
+	return strings.Join(cp, ",")
+}
+
+// isBlindRetry reports whether phases[passIdx] simply re-ran the exact same command as
+// phases[failIdx] without any intervening substantive action (ignoring non-substantive lifecycle
+// phases and any pre-tool invocation phase belonging to the retry or failure call itself).
+func isBlindRetry(phases []asymptoteobserve.PhaseView, failIdx, passIdx int) bool {
+	failCmd := strings.TrimSpace(eventCommandText(phases[failIdx].Event))
+	passCmd := strings.TrimSpace(eventCommandText(phases[passIdx].Event))
+	if failCmd == "" || failCmd != passCmd {
+		return false
+	}
+	failCall := denialCallIdentity(phases[failIdx])
+	passCall := denialCallIdentity(phases[passIdx])
+	for k := failIdx + 1; k < passIdx; k++ {
+		ev := phases[k].Event
+		if !isSubstantiveAgentAction(ev) {
+			continue
+		}
+		midCall := denialCallIdentity(phases[k])
+		if midCall != "" && (midCall == passCall || midCall == failCall) {
+			continue
+		}
+		// Some runtimes emit a pre-tool `tool.invoked` phase without a call ID right before the
+		// retry's `command.executed` result; treat an identical-command invocation with no exit
+		// code as part of the retry itself.
+		if strings.EqualFold(strings.TrimSpace(ev.Event.Action), "tool.invoked") &&
+			(ev.Command == nil || ev.Command.ExitCode == nil) &&
+			strings.TrimSpace(eventCommandText(ev)) == passCmd {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func failingCommandOf(ev asymptoteobserve.Event) (asymptoteobserve.ParsedCommand, bool) {
@@ -675,7 +739,8 @@ func succeedingCommandOf(ev asymptoteobserve.Event) (asymptoteobserve.ParsedComm
 }
 
 // commandsRelated reports whether two parsed command lines are related by sharing a primary
-// program, overlapping meaningful arguments, or targeting the same file path.
+// program (with matching subcommand when both carry one), belonging to the same tool family with
+// a matching subcommand, overlapping meaningful arguments, or targeting the same file path.
 func commandsRelated(a, b []asymptoteobserve.ParsedCommand) bool {
 	pa, okA := primaryFromParsed(a)
 	pb, okB := primaryFromParsed(b)
@@ -684,11 +749,18 @@ func commandsRelated(a, b []asymptoteobserve.ParsedCommand) bool {
 	}
 	progA := normalizeSignatureToken(pa.Name)
 	progB := normalizeSignatureToken(pb.Name)
+	subA, subB := commandSubcommand(pa), commandSubcommand(pb)
 	if progA != "" && progA == progB {
-		return true
+		if subA != "" && subB != "" {
+			// Require matching subcommands for the same subcommand-oriented program so e.g. a
+			// failed `git push` is never paired with `git status` or `go test` with `go vet`.
+			return subA == subB
+		}
+		if subA == "" && subB == "" {
+			return true
+		}
 	}
 	if sameToolFamily(progA, progB) {
-		subA, subB := commandSubcommand(pa), commandSubcommand(pb)
 		if subA != "" && subA == subB {
 			return true
 		}
@@ -754,7 +826,7 @@ func commandTargets(cmds []asymptoteobserve.ParsedCommand) map[string]bool {
 func normalizeFileToken(p string) string {
 	p = strings.TrimSpace(strings.ReplaceAll(p, `\`, "/"))
 	p = strings.TrimPrefix(p, "./")
-	if p == "" || p == "." || p == "/" {
+	if p == "" || p == "." || p == "/" || p == "..." {
 		return ""
 	}
 	return strings.ToLower(path.Clean(p))
@@ -947,7 +1019,10 @@ func anyEventSince(events []asymptoteobserve.Event, since time.Time) bool {
 }
 
 func sanitizeMineText(value string, limit int) (string, bool) {
-	value = asymptoteobserve.RedactString(strings.TrimSpace(value))
+	// Strip terminal-hidden characters BEFORE secret redaction so a credential split by a
+	// zero-width or bidi rune cannot evade RedactString and reassemble afterward.
+	value = stripHiddenText(normalizeLineEndings(strings.TrimSpace(value)))
+	value = asymptoteobserve.RedactString(value)
 	value = stripHiddenText(value)
 	value = strings.Join(strings.Fields(value), " ")
 	if limit <= 0 || utf8.RuneCountInString(value) <= limit {
@@ -961,9 +1036,10 @@ func sanitizeMineText(value string, limit int) (string, bool) {
 }
 
 func sanitizeErrorSnippet(output string, limit int) (string, bool) {
+	output = stripHiddenText(normalizeLineEndings(output))
 	output = asymptoteobserve.RedactString(output)
 	output = stripHiddenText(output)
-	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	lines := strings.Split(output, "\n")
 	chosen := ""
 	for _, line := range lines {
 		trimmed := strings.Join(strings.Fields(line), " ")
@@ -1022,7 +1098,8 @@ func shortFileSummary(files []string) string {
 }
 
 func truncateMineBody(body string, limit int) (string, bool) {
-	body = normalizeLineEndings(body)
+	body = stripHiddenText(normalizeLineEndings(body))
+	body = asymptoteobserve.RedactString(body)
 	body = stripHiddenText(body)
 	if limit <= 0 || utf8.RuneCountInString(body) <= limit {
 		return body, false
@@ -1051,5 +1128,5 @@ var toolFamilies = map[string]string{
 var commonCommandWords = map[string]bool{
 	"run": true, "all": true, "true": true, "false": true, "yes": true, "and": true, "the": true,
 	"for": true, "from": true, "with": true, "into": true, "out": true, "tmp": true, "dev": true,
-	"null": true, "test": true, "build": true, "src": true, "bin": true, "lib": true,
+	"null": true, "test": true, "build": true, "src": true, "bin": true, "lib": true, "./...": true, "...": true,
 }
