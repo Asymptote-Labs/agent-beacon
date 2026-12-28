@@ -140,6 +140,15 @@ func tailPollWait(ctx context.Context, interval time.Duration) error {
 }
 
 func followTail(ctx context.Context, out io.Writer, opts tailOptions) error {
+	return followLogStream(ctx, opts, func(record tailRecord) error {
+		return emitTail(out, opts, record)
+	}, nil)
+}
+
+// followLogStream follows the runtime JSONL log at opts.path (with optional --since replay,
+// rotation, and copy-in-place handling), invoking onRecord for every parsed event and onTick
+// after each poll pass. Both `beacon tail` and `beacon notify watch` share this follower.
+func followLogStream(ctx context.Context, opts tailOptions, onRecord func(tailRecord) error, onTick func(context.Context) error) error {
 	if opts.pollInterval <= 0 {
 		opts.pollInterval = tailDefaultPollInterval
 	}
@@ -162,7 +171,7 @@ func followTail(ctx context.Context, out io.Writer, opts tailOptions) error {
 		if opts.beforeReplay != nil {
 			opts.beforeReplay()
 		}
-		if err := replayTail(ctx, out, opts, current, activeLimit); err != nil {
+		if err := replayLogStream(ctx, opts, current, activeLimit, onRecord); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -192,8 +201,7 @@ func followTail(ctx context.Context, out io.Writer, opts tailOptions) error {
 			current = opened
 		}
 		if current != nil {
-			emit := func(record tailRecord) error { return emitTail(out, opts, record) }
-			if err := current.readNew(ctx, emit); err != nil {
+			if err := current.readNew(ctx, onRecord); err != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
@@ -209,7 +217,7 @@ func followTail(ctx context.Context, out io.Writer, opts tailOptions) error {
 			if change != tailFileSame {
 				// The writer may have appended to the old file after the read above and before the
 				// rename; nothing writes to it now, so one more read takes every remaining line.
-				if err := current.readNew(ctx, emit); err != nil {
+				if err := current.readNew(ctx, onRecord); err != nil {
 					if ctx.Err() != nil {
 						return nil
 					}
@@ -228,6 +236,14 @@ func followTail(ctx context.Context, out io.Writer, opts tailOptions) error {
 				}
 			}
 		}
+		if onTick != nil {
+			if err := onTick(ctx); err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return err
+			}
+		}
 		if err := opts.wait(ctx, opts.pollInterval); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil
@@ -244,7 +260,7 @@ func tailReadError(logPath string, err error) error {
 	return fmt.Errorf("read Beacon runtime log %s: %w", logPath, err)
 }
 
-func replayTail(ctx context.Context, out io.Writer, opts tailOptions, active *tailFile, activeLimit int64) error {
+func replayLogStream(ctx context.Context, opts tailOptions, active *tailFile, activeLimit int64, onRecord func(tailRecord) error) error {
 	paths := writer.LocalViewLogPaths(opts.path)
 	var activeInfo fs.FileInfo
 	if active != nil {
@@ -260,7 +276,7 @@ func replayTail(ctx context.Context, out io.Writer, opts tailOptions, active *ta
 			if parseErr != nil || when.Before(opts.since) {
 				return nil
 			}
-			return emitTail(out, opts, record)
+			return onRecord(record)
 		})
 	}
 	// The pinned active segment is replayed separately below. Never reopen paths[0]:

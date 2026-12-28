@@ -121,7 +121,10 @@ type Config struct {
 	Inventory                *Inventory `json:"inventory_heartbeat,omitempty"`
 	// SessionSync turns on the scheduled job that reads the agent runtimes' own session stores
 	// into the runtime log. Off unless set: see SessionSync.
-	SessionSync   *SessionSync   `json:"session_sync,omitempty"`
+	SessionSync *SessionSync `json:"session_sync,omitempty"`
+	// Notify controls local desktop notifications (`beacon notify`). Off unless set and
+	// user-mode only: system-mode installs never enable it.
+	Notify        *Notify        `json:"notify,omitempty"`
 	Destinations  *Destinations  `json:"destinations,omitempty"`
 	ManagedIngest *ManagedIngest `json:"managed_ingest,omitempty"`
 	AutoUpdate    *AutoUpdate    `json:"auto_update,omitempty"`
@@ -507,6 +510,71 @@ type SessionSync struct {
 // SessionSyncEnabled reports whether cfg turns the scheduled session sync on.
 func SessionSyncEnabled(cfg Config) bool {
 	return cfg.SessionSync != nil && cfg.SessionSync.Enabled
+}
+
+// Notify is the `notify` block in config.json. Local desktop notifications are opt-in (off by
+// default) and user-mode only: system-mode installs never enable them.
+type Notify struct {
+	Enabled bool          `json:"enabled"`
+	Events  *NotifyEvents `json:"events,omitempty"`
+	// DashboardURL optionally pins the base URL used when clicking a notification opens the
+	// session in the dashboard (for example http://127.0.0.1:8787).
+	DashboardURL string `json:"dashboard_url,omitempty"`
+}
+
+// NotifyEvents toggles individual desktop notification triggers in config.json (`notify.events`).
+// Omitted (nil) fields use the built-in defaults: approval, long_task, and finding on;
+// session_idle off.
+type NotifyEvents struct {
+	Approval    *bool `json:"approval,omitempty"`
+	LongTask    *bool `json:"long_task,omitempty"`
+	SessionIdle *bool `json:"session_idle,omitempty"`
+	Finding     *bool `json:"finding,omitempty"`
+}
+
+// NotifyEventSettings holds the resolved boolean toggle for each desktop notification trigger.
+type NotifyEventSettings struct {
+	Approval    bool `json:"approval"`
+	LongTask    bool `json:"long_task"`
+	SessionIdle bool `json:"session_idle"`
+	Finding     bool `json:"finding"`
+}
+
+// NotifyEventDefaults returns the built-in defaults for `notify.events`.
+func NotifyEventDefaults() NotifyEventSettings {
+	return NotifyEventSettings{
+		Approval:    true,
+		LongTask:    true,
+		SessionIdle: false,
+		Finding:     true,
+	}
+}
+
+// NotifyEnabled reports whether cfg turns local desktop notifications on. System-mode configs
+// never enable desktop notifications.
+func NotifyEnabled(cfg Config) bool {
+	return cfg.UserMode && cfg.Notify != nil && cfg.Notify.Enabled
+}
+
+// NotifyEventsConfig resolves cfg.Notify.Events against NotifyEventDefaults.
+func NotifyEventsConfig(cfg Config) NotifyEventSettings {
+	settings := NotifyEventDefaults()
+	if cfg.Notify == nil || cfg.Notify.Events == nil {
+		return settings
+	}
+	if cfg.Notify.Events.Approval != nil {
+		settings.Approval = *cfg.Notify.Events.Approval
+	}
+	if cfg.Notify.Events.LongTask != nil {
+		settings.LongTask = *cfg.Notify.Events.LongTask
+	}
+	if cfg.Notify.Events.SessionIdle != nil {
+		settings.SessionIdle = *cfg.Notify.Events.SessionIdle
+	}
+	if cfg.Notify.Events.Finding != nil {
+		settings.Finding = *cfg.Notify.Events.Finding
+	}
+	return settings
 }
 
 // Inventory is the `inventory_heartbeat` block. `enabled` nil means enabled; it governs both the

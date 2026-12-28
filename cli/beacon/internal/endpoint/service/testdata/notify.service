@@ -1,0 +1,14 @@
+[Unit]
+Description=Beacon local desktop notifications
+Documentation=https://docs.asymptotelabs.ai/cli/notify
+
+[Service]
+Type=simple
+ExecStart="/usr/local/bin/beacon" "notify" "watch" "--user" "--log-path" "/home/alice/.beacon/endpoint/logs/runtime.jsonl"
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.beacon.endpoint.notify</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/beacon</string>
+    <string>notify</string>
+    <string>watch</string>
+    <string>--user</string>
+    <string>--log-path</string>
+    <string>/Users/alice/.beacon/endpoint/logs/runtime.jsonl</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/alice/Library/Logs/Beacon/com.beacon.endpoint.notify.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/alice/Library/Logs/Beacon/com.beacon.endpoint.notify.err</string>
+</dict>
+</plist>

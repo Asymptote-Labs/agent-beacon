@@ -19,6 +19,7 @@ type fakeTaskScheduler struct {
 	tasks    map[string]string // name -> definition path
 	disabled map[string]bool
 	denied   bool
+	failEnd  bool
 	failRun  bool
 }
 
@@ -57,6 +58,11 @@ func (f *fakeTaskScheduler) run(args ...string) (string, error) {
 			}
 		}
 		return "SUCCESS: The scheduled task \"" + name + "\" has successfully been created.", nil
+	case "/End":
+		if f.failEnd {
+			return "ERROR: The task is not currently running.", errors.New("exit status 1")
+		}
+		return "SUCCESS: The scheduled task \"" + name + "\" has been terminated successfully.", nil
 	case "/Run":
 		if f.failRun {
 			return "ERROR: could not run", errors.New("exit status 1")
