@@ -2283,3 +2283,43 @@ func TestMemoryEvaluationsRunMixedProjectsWithoutProjectFlag(t *testing.T) {
 		t.Fatalf("previews = %#v, want s2 in project %s", result.Previews, projB.ID)
 	}
 }
+
+func TestMemorySupersedeRefusesAStaleReplacement(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"old", "new"} {
+		candidate, memory := testApprovedCommandMemory()
+		candidate.ID, candidate.MemoryID, candidate.Project = "candidate_"+name, "memory_"+name, project
+		memory.ID, memory.CandidateID, memory.Project = candidate.MemoryID, candidate.ID, project
+		if err := memoryStore().PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+		if err := memoryStore().PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	memoryOpts.replacement = "memory_new"
+	if err := runMemoryCandidatesSupersede(cmd, []string{"candidate_old"}); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	memoryOpts.replacement = "memory_old"
+	if err := runMemoryCandidatesSupersede(cmd, []string{"candidate_new"}); err == nil ||
+		!strings.Contains(err.Error(), "memory_new") || out.Len() != 0 {
+		t.Errorf("stale replacement: err=%v, output=%q; want error naming memory_new and no success output", err, out.String())
+	}
+	out.Reset()
+	if err := runMemoryShow(cmd, []string{"memory_new"}); err != nil {
+		t.Errorf("the active replacement is no longer readable: %v", err)
+	}
+}

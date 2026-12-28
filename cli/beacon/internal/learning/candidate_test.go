@@ -289,3 +289,66 @@ func TestSupersedeRefusesARetiredMemory(t *testing.T) {
 		t.Fatalf("memory changed by the refused supersede: %#v", got)
 	}
 }
+
+func TestSupersedeRefusesSupersededReplacement(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	approve := func(name string) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1) {
+		t.Helper()
+		candidate, ok := CandidateFromEvaluation(testLearningEvaluationWithID("eval-"+name, "trace-"+name))
+		if !ok {
+			t.Fatal("candidate not created")
+		}
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+		approved, memory, err := ApproveCandidate(store, candidate.ID, "reviewed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return approved, memory
+	}
+
+	first, firstMemory := approve("first")
+	second, secondMemory := approve("second")
+	third, thirdMemory := approve("third")
+
+	if _, err := SupersedeCandidate(store, first.ID, secondMemory.ID, "newer"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A stale memory ID must not turn the replacement chain into a cycle or
+	// cause a different lesson to refer to a memory that is no longer active.
+	for _, candidate := range []asymptoteobserve.LearningCandidateV1{second, third} {
+		_, err := SupersedeCandidate(store, candidate.ID, firstMemory.ID, "stale replacement")
+		if err == nil || !strings.Contains(err.Error(), secondMemory.ID) {
+			t.Errorf("supersede %s with old memory: %v; want error naming active replacement %s", candidate.ID, err, secondMemory.ID)
+		}
+		got, ok, err := store.GetCandidate(candidate.ID)
+		if err != nil || !ok || got.State != asymptoteobserve.LearningCandidateStateApproved || got.SupersededBy != "" {
+			t.Errorf("refused supersede changed candidate: %#v, %v", got, err)
+		}
+	}
+	active, err := store.ListMemories(Query{ProjectID: firstMemory.Project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 2 {
+		t.Fatalf("active memory count = %d, want 2", len(active))
+	}
+	for _, memory := range active {
+		if memory.ID != secondMemory.ID && memory.ID != thirdMemory.ID {
+			t.Errorf("unexpected active memory: %s", memory.ID)
+		}
+	}
+	if _, err := SupersedeCandidate(store, second.ID, thirdMemory.ID, "newer again"); err != nil {
+		t.Fatal(err)
+	}
+	stored, ok, err := store.GetMemory(firstMemory.ID)
+	if err != nil || !ok {
+		t.Fatalf("read first memory: found=%v, err=%v", ok, err)
+	}
+	effective, found, err := memoryInEffect(store, stored)
+	if err != nil || !found || effective.ID != thirdMemory.ID {
+		t.Fatalf("replacement chain = %s, found=%v, err=%v; want %s", effective.ID, found, err, thirdMemory.ID)
+	}
+}
