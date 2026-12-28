@@ -842,6 +842,61 @@ func TestRepairRefusesAnOlderCollectorBeforeTearingDown(t *testing.T) {
 	}
 }
 
+// The options the reinstall would refuse whatever the endpoint is doing are refused before the
+// teardown too: nothing puts the collector's config or the manifest back after it.
+func TestRepairRefusesInvalidOptionsBeforeTearingDown(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("install preflight is macOS-only")
+	}
+	testenv.RequirePOSIXExecutableFixtures(t)
+	for _, tc := range []struct {
+		name   string
+		change func(*InstallOptions)
+		want   string
+	}{
+		{"shared ports", func(opts *InstallOptions) { opts.HTTPPort = opts.GRPCPort }, "port"},
+		{"port out of range", func(opts *InstallOptions) { opts.GRPCPort = 70000 }, "port"},
+		{"service manager of another system", func(opts *InstallOptions) { opts.ServiceKind = service.KindSystemd }, "--service=systemd is not usable here"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testenv.SetHome(t, home)
+			logPath := filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl")
+			collectorPath := filepath.Join(home, "bin", "beacon-otelcol")
+			if err := os.MkdirAll(filepath.Dir(collectorPath), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(collectorPath, []byte("#!/bin/sh\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			opts := InstallOptions{
+				UserMode:      true,
+				LogPath:       logPath,
+				Harnesses:     []string{},
+				GRPCPort:      freePort(t),
+				HTTPPort:      freePort(t),
+				CollectorPath: collectorPath,
+				StartService:  false,
+			}
+			if _, err := Install(opts); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			cfg := endpointconfig.Default(true, logPath)
+			installed := []string{endpointconfig.ConfigPath(true), cfg.Collector.ConfigPath, manifestPath(true)}
+
+			tc.change(&opts)
+			if _, err := Repair(opts); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Repair error = %v, want one naming %q", err, tc.want)
+			}
+			for _, path := range installed {
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("a refused repair removed %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
 var (
 	freePortsMu     sync.Mutex
 	freePortsIssued = map[int]bool{}
