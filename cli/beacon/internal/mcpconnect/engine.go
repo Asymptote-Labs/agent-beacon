@@ -756,7 +756,7 @@ func disconnectOne(ctx context.Context, opts Options, t Target, rec Record) (Act
 	if err := verifyDisconnect(t, cf.text, updated, rec); err != nil {
 		return ActionSkip, "", fmt.Errorf("%s: %w; the file was left unchanged", rec.Path, err)
 	}
-	if rec.CreatedFile && onlySkeleton(t, updated) {
+	if rec.CreatedFile && onlySkeleton(t, updated) && !holdsComments(t, updated) {
 		if err := cf.remove(); err != nil {
 			return ActionSkip, "", err
 		}
@@ -789,6 +789,15 @@ func editForDisconnect(t Target, text string, rec Record) (string, error) {
 		}
 	}
 	return updated, nil
+}
+
+// holdsComments reports whether a config has comments, which parsing it drops. Beacon writes none,
+// so they are the user's. A TOML config with no values left is comments or blank lines.
+func holdsComments(t Target, text string) bool {
+	if t.format == formatTOML {
+		return strings.TrimSpace(text) != ""
+	}
+	return jsonc.HasComments(text)
 }
 
 // onlySkeleton reports whether a config Beacon created holds nothing but what Beacon put there.

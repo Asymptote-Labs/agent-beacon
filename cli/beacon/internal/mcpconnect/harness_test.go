@@ -1120,6 +1120,38 @@ func TestCodexDisconnectAfterEditWhenBeaconsIsTheOnlyServer(t *testing.T) {
 	}
 }
 
+// A config connect created holds comments the user added later: parsing drops them, so
+// disconnect must not take the file for an empty one and delete it.
+func TestDisconnectKeepsCommentsInACreatedFile(t *testing.T) {
+	for name, comment := range map[string]string{"codex": "# my notes\n", "opencode": "// my notes\n"} {
+		t.Run(name, func(t *testing.T) {
+			home := isolate(t)
+			target := mustTarget(t, name)
+			path := targetPath(t, target, home)
+			connect(t, fileOptions(home), target)
+			writeFile(t, path, comment+readFile(t, path))
+			if got := disconnect(t, fileOptions(home), target); got.Action != ActionRemove {
+				t.Fatalf("action = %s (%s)", got.Action, got.Detail)
+			}
+			got := readFile(t, path)
+			if !strings.Contains(got, comment) || strings.Contains(got, ServerName) {
+				t.Fatalf("got %q", got)
+			}
+		})
+	}
+
+	// Blank lines alone are still Beacon's to delete.
+	home := isolate(t)
+	target := mustTarget(t, "codex")
+	path := targetPath(t, target, home)
+	connect(t, fileOptions(home), target)
+	writeFile(t, path, readFile(t, path)+"\n")
+	disconnect(t, fileOptions(home), target)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("a created file with nothing of the user's was left behind")
+	}
+}
+
 // Regression: an update made after the user edited the file must not leave a backup that holds
 // Beacon's previous entry as the thing disconnect restores.
 func TestDisconnectAfterUpdateOnAnEditedFileRemovesTheEntry(t *testing.T) {
