@@ -248,16 +248,9 @@ func mineSession(phases []asymptoteobserve.PhaseView, since time.Time) []minedOc
 			if strings.TrimSpace(ev.Event.Action) == "session.ended" {
 				break
 			}
-			if files := editedFilesOf(ev); len(files) > 0 {
-				editIndices = append(editIndices, j)
-				for _, f := range files {
-					if !seenFile[f] {
-						seenFile[f] = true
-						editFiles = append(editFiles, f)
-					}
-				}
-				continue
-			}
+			// Classify failing/passing test runs BEFORE checking for file edits so tee'd or
+			// redirected test commands (e.g. `go test ./... | tee test.log`) are never swallowed
+			// as file edits or credited as edited source files.
 			if otherFail, isFail := failingCommandOf(ev); isFail && IsTestCommand(otherFail) && commandsRelated(failCmds, EventParsedCommands(ev)) {
 				groupFailIndices = append(groupFailIndices, j)
 				if len(editIndices) == 0 {
@@ -283,6 +276,15 @@ func mineSession(phases []asymptoteobserve.PhaseView, since time.Time) []minedOc
 					out = append(out, occ)
 				}
 				break
+			}
+			if files := editedFilesOf(ev); len(files) > 0 {
+				editIndices = append(editIndices, j)
+				for _, f := range files {
+					if !seenFile[f] {
+						seenFile[f] = true
+						editFiles = append(editFiles, f)
+					}
+				}
 			}
 		}
 	}
@@ -314,15 +316,9 @@ func mineSession(phases []asymptoteobserve.PhaseView, since time.Time) []minedOc
 			if strings.TrimSpace(ev.Event.Action) == "session.ended" {
 				break
 			}
-			if files := editedFilesOf(ev); len(files) > 0 {
-				betweenEditIndices = append(betweenEditIndices, j)
-				for _, f := range files {
-					if !seenBetweenFile[f] {
-						seenBetweenFile[f] = true
-						betweenEditFiles = append(betweenEditFiles, f)
-					}
-				}
-			}
+			// Classify failing/passing commands before recording intervening file edits so a
+			// failing or passing command's own `| tee` or redirect target is never listed as an
+			// edited file.
 			if _, isFail := failingCommandOf(ev); isFail {
 				if sig2, ok2 := FailureSignatureForEvent(ev); ok2 && sig2.String() == failSig.String() && commandsRelated(failCmds, EventParsedCommands(ev)) {
 					groupFailIndices = append(groupFailIndices, j)
@@ -335,8 +331,12 @@ func mineSession(phases []asymptoteobserve.PhaseView, since time.Time) []minedOc
 			if _, isPass := succeedingCommandOf(ev); isPass && commandsRelated(failCmds, EventParsedCommands(ev)) {
 				// Skip blind retries of the exact same command when no substantive step occurred
 				// between the failure and the retry (ignoring the retry's own pre-tool phase).
+				// Consume the failure and stop scanning so a later passing run cannot claim it.
 				if isBlindRetry(phases, latestFailIdx, j) {
-					continue
+					for _, fi := range groupFailIndices {
+						consumedFails[fi] = true
+					}
+					break
 				}
 				for _, fi := range groupFailIndices {
 					consumedFails[fi] = true
@@ -351,6 +351,15 @@ func mineSession(phases []asymptoteobserve.PhaseView, since time.Time) []minedOc
 					out = append(out, occ)
 				}
 				break
+			}
+			if files := editedFilesOf(ev); len(files) > 0 {
+				betweenEditIndices = append(betweenEditIndices, j)
+				for _, f := range files {
+					if !seenBetweenFile[f] {
+						seenBetweenFile[f] = true
+						betweenEditFiles = append(betweenEditFiles, f)
+					}
+				}
 			}
 		}
 	}
@@ -710,7 +719,7 @@ func isBlindRetry(phases []asymptoteobserve.PhaseView, failIdx, passIdx int) boo
 }
 
 func failingCommandOf(ev asymptoteobserve.Event) (asymptoteobserve.ParsedCommand, bool) {
-	if DeniedFindingEvent(ev) {
+	if DeniedFindingEvent(ev) || isBenignExitOne(ev) {
 		return asymptoteobserve.ParsedCommand{}, false
 	}
 	cmd, ok := PrimaryParsedCommand(ev)
@@ -845,7 +854,16 @@ func editedFilesOf(ev asymptoteobserve.Event) []string {
 		files = append(files, strings.TrimSpace(ev.Tool.Path))
 	}
 	if len(files) == 0 {
-		for _, cmd := range EventParsedCommands(ev) {
+		cmds := EventParsedCommands(ev)
+		if primary, ok := primaryFromParsed(cmds); ok && IsTestCommand(primary) {
+			return nil
+		}
+		for _, cmd := range cmds {
+			// Skip trailing `| tee <log>` output captures; they record command output rather than
+			// editing project files.
+			if cmd.Stage > 0 && normalizeSignatureToken(cmd.Name) == "tee" {
+				continue
+			}
 			for _, w := range cmd.FileWrites {
 				if p := strings.TrimSpace(w.Path); p != "" {
 					files = append(files, p)

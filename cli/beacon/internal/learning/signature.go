@@ -357,6 +357,9 @@ func errorClassForEvent(event asymptoteobserve.Event) string {
 	if hasExit && exitCode == 0 && !isFailedEventAction(event) {
 		return ""
 	}
+	if hasExit && exitCode == 1 && isBenignExitOne(event) {
+		return ""
+	}
 	if hasExit {
 		switch exitCode {
 		case 127:
@@ -390,6 +393,66 @@ func commandExitCode(event asymptoteobserve.Event) (int, bool) {
 		return *event.Command.ExitCode, true
 	}
 	return 0, false
+}
+
+// isBenignExitOne reports whether event's exit code 1 is a normal non-error outcome (such as
+// "no match", "files differ", or "false") for search/comparison/predicate commands rather than a
+// command failure. Exit codes >= 2 (e.g. invalid flags or missing files) still count as failures.
+func isBenignExitOne(event asymptoteobserve.Event) bool {
+	if event.Error != nil || isFailedEventAction(event) {
+		return false
+	}
+	code, hasCode := commandExitCode(event)
+	if !hasCode || code != 1 {
+		return false
+	}
+	cmds := EventParsedCommands(event)
+	if len(cmds) == 0 {
+		return false
+	}
+	if primary, ok := primaryFromParsed(cmds); ok && isBenignExitOneCommand(primary) {
+		return true
+	}
+	// In a pipeline without pipefail (e.g. `git log | grep foo`), exit 1 comes from a trailing
+	// search filter reporting no matches rather than an error in the upstream command.
+	for i := len(cmds) - 1; i >= 0; i-- {
+		c := cmds[i]
+		if c.Nested {
+			continue
+		}
+		if c.Stage > 0 && benignPipelineFilterPrograms[normalizeSignatureToken(c.Name)] {
+			return true
+		}
+		break
+	}
+	return false
+}
+
+func isBenignExitOneCommand(c asymptoteobserve.ParsedCommand) bool {
+	// `[` strips to empty under normalizeSignatureToken, so check the trimmed raw name first.
+	rawName := strings.ToLower(strings.TrimSpace(c.Name))
+	if rawName == "[" || rawName == "[[" {
+		return true
+	}
+	prog := normalizeSignatureToken(c.Name)
+	if benignExitOnePrograms[prog] {
+		return true
+	}
+	if prog == "git" {
+		sub := commandSubcommand(c)
+		switch sub {
+		case "grep", "check-ignore":
+			return true
+		case "diff":
+			for _, w := range parsedCommandArgs(c) {
+				switch strings.TrimSpace(w) {
+				case "--quiet", "-q", "--exit-code":
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isFailedEventAction(event asymptoteobserve.Event) bool {
@@ -534,4 +597,32 @@ var genericErrorTypes = map[string]bool{
 	"command_error":   true,
 	"error":           true,
 	"execution_error": true,
+}
+
+var benignExitOnePrograms = map[string]bool{
+	"grep":    true,
+	"egrep":   true,
+	"fgrep":   true,
+	"rg":      true,
+	"ag":      true,
+	"ack":     true,
+	"diff":    true,
+	"cmp":     true,
+	"test":    true,
+	"which":   true,
+	"type":    true,
+	"where":   true,
+	"whereis": true,
+	"pgrep":   true,
+	"pidof":   true,
+	"findstr": true,
+}
+
+var benignPipelineFilterPrograms = map[string]bool{
+	"grep":  true,
+	"egrep": true,
+	"fgrep": true,
+	"rg":    true,
+	"ag":    true,
+	"ack":   true,
 }

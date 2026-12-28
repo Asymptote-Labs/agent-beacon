@@ -576,6 +576,137 @@ func TestMineCandidatesRedactsSecretSplitByHiddenCharacters(t *testing.T) {
 	}
 }
 
+func TestMineCandidatesIgnoresBenignExitOneCommands(t *testing.T) {
+	project := asymptoteobserve.LearningProjectV1{ID: "proj_benign", Path: "/repo/benign"}
+
+	cases := []struct {
+		name    string
+		first   string
+		second  string
+		exitOne int
+	}{
+		{name: "grep no match then match", first: `grep -rn "oldName" src/`, second: `grep -rn "newName" src/`, exitOne: 1},
+		{name: "rg no match then match", first: `rg "oldName" src/`, second: `rg "newName" src/`, exitOne: 1},
+		{name: "diff differs then equal", first: `diff a.txt b.txt`, second: `diff a.txt c.txt`, exitOne: 1},
+		{name: "test -f false then true", first: `test -f missing.txt`, second: `test -f present.txt`, exitOne: 1},
+		{name: "which missing then found", first: `which nonexistent-tool`, second: `which go`, exitOne: 1},
+		{name: "git diff --quiet dirty then clean", first: `git diff --quiet`, second: `git diff --quiet`, exitOne: 1},
+		{name: "git diff --exit-code dirty then clean", first: `git diff --exit-code HEAD`, second: `git diff --exit-code HEAD`, exitOne: 1},
+		{name: "piped grep no match", first: `git log -n 5 | grep missing`, second: `git log -n 5 | grep feat`, exitOne: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := baseMineEvent("b-1", "2026-12-28T10:00:00Z", "s-b", "claude_code", "/repo/benign", "command.executed")
+			f.Command = &asymptoteobserve.CommandInfo{Command: tc.first, ExitCode: intPtr(tc.exitOne)}
+			if sig, ok := FailureSignatureForEvent(f); ok {
+				t.Fatalf("benign exit 1 for %q produced failure signature %q", tc.first, sig.String())
+			}
+			p := baseMineEvent("b-2", "2026-12-28T10:00:05Z", "s-b", "claude_code", "/repo/benign", "command.executed")
+			p.Command = &asymptoteobserve.CommandInfo{Command: tc.second, ExitCode: intPtr(0)}
+			cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{minePhase(f), minePhase(p)}, MineOptions{})
+			if counts.Total() != 0 || len(cands) != 0 {
+				t.Fatalf("benign exit 1 %q -> %q must not produce candidates: counts=%+v cands=%+v", tc.first, tc.second, counts, cands)
+			}
+		})
+	}
+
+	// Genuine grep error (exit 2, e.g. bad flag or missing file) still counts as a failure.
+	badGrep := baseMineEvent("b-err-1", "2026-12-28T10:05:00Z", "s-b2", "claude_code", "/repo/benign", "command.executed")
+	badGrep.Command = &asymptoteobserve.CommandInfo{Command: `grep --bad-flag foo src/`, ExitCode: intPtr(2), Output: "grep: unknown option --bad-flag"}
+	goodGrep := baseMineEvent("b-err-2", "2026-12-28T10:05:05Z", "s-b2", "claude_code", "/repo/benign", "command.executed")
+	goodGrep.Command = &asymptoteobserve.CommandInfo{Command: `grep -rn foo src/`, ExitCode: intPtr(0)}
+	cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{minePhase(badGrep), minePhase(goodGrep)}, MineOptions{})
+	if counts.FailThenFix != 1 || len(cands) != 1 || cands[0].FailureSignature != "grep:invalid_flag" {
+		t.Fatalf("exit-2 grep error should still mine: counts=%+v cands=%+v", counts, cands)
+	}
+}
+
+func TestMineCandidatesDoesNotTreatTeeOrRedirectsAsEdits(t *testing.T) {
+	project := asymptoteobserve.LearningProjectV1{ID: "proj_tee", Path: "/repo/tee"}
+
+	t.Run("repeated tee'd failing test then plain pass without edits is not red-to-green", func(t *testing.T) {
+		f1 := baseMineEvent("t-1", "2026-12-28T10:00:00Z", "s-t1", "claude_code", "/repo/tee", "command.executed")
+		f1.Command = &asymptoteobserve.CommandInfo{Command: "go test ./... | tee test.log", ExitCode: intPtr(1), Output: "--- FAIL: TestFlaky"}
+		f2 := baseMineEvent("t-2", "2026-12-28T10:00:05Z", "s-t1", "claude_code", "/repo/tee", "command.executed")
+		f2.Command = &asymptoteobserve.CommandInfo{Command: "go test ./... | tee test.log", ExitCode: intPtr(1), Output: "--- FAIL: TestFlaky"}
+		p := baseMineEvent("t-3", "2026-12-28T10:00:10Z", "s-t1", "claude_code", "/repo/tee", "command.executed")
+		p.Command = &asymptoteobserve.CommandInfo{Command: "go test ./...", ExitCode: intPtr(0)}
+
+		cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{minePhase(f1), minePhase(f2), minePhase(p)}, MineOptions{})
+		if counts.TestsRedToGreen != 0 {
+			t.Fatalf("tee'd test log must not trigger tests_red_to_green: counts=%+v cands=%+v", counts, cands)
+		}
+		for _, c := range cands {
+			if strings.Contains(c.Body, "Edited files between runs: test.log") || strings.Contains(c.Title, "test.log") {
+				t.Fatalf("tee output file leaked as edited file: %+v", c)
+			}
+		}
+	})
+
+	t.Run("tee'd passing test after real file edit still mines tests_red_to_green", func(t *testing.T) {
+		f := baseMineEvent("t-10", "2026-12-28T10:10:00Z", "s-t2", "claude_code", "/repo/tee", "command.executed")
+		f.Command = &asymptoteobserve.CommandInfo{Command: "go test ./... | tee test.log", ExitCode: intPtr(1), Output: "--- FAIL: TestReal"}
+		edit := baseMineEvent("t-11", "2026-12-28T10:10:05Z", "s-t2", "claude_code", "/repo/tee", "file.modified")
+		edit.File = &asymptoteobserve.FileInfo{Path: "engine.go", Operation: "modify"}
+		p := baseMineEvent("t-12", "2026-12-28T10:10:10Z", "s-t2", "claude_code", "/repo/tee", "command.executed")
+		p.Command = &asymptoteobserve.CommandInfo{Command: "go test ./... | tee test.log", ExitCode: intPtr(0)}
+
+		cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{minePhase(f), minePhase(edit), minePhase(p)}, MineOptions{})
+		if counts.TestsRedToGreen != 1 || len(cands) != 1 {
+			t.Fatalf("tee'd green test after real edit should mine tests_red_to_green: counts=%+v cands=%+v", counts, cands)
+		}
+		if !strings.Contains(cands[0].Body, "engine.go") || strings.Contains(cands[0].Body, "Edited files between runs: test.log") {
+			t.Fatalf("unexpected edited files in body: %q", cands[0].Body)
+		}
+	})
+
+	t.Run("fail_then_fix does not list passing command's redirect target as an edited file", func(t *testing.T) {
+		f := baseMineEvent("t-20", "2026-12-28T10:20:00Z", "s-t3", "claude_code", "/repo/tee", "command.executed")
+		f.Command = &asymptoteobserve.CommandInfo{Command: "go build ./cmd/app", ExitCode: intPtr(1), Output: "build failed"}
+		p := baseMineEvent("t-21", "2026-12-28T10:20:05Z", "s-t3", "claude_code", "/repo/tee", "command.executed")
+		p.Command = &asymptoteobserve.CommandInfo{Command: "go build -tags=dev ./cmd/app > build.log", ExitCode: intPtr(0)}
+
+		cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{minePhase(f), minePhase(p)}, MineOptions{})
+		if counts.FailThenFix != 1 || len(cands) != 1 {
+			t.Fatalf("counts=%+v cands=%+v", counts, cands)
+		}
+		if strings.Contains(cands[0].Body, "Edited files between runs") {
+			t.Fatalf("passing command redirect leaked into edited files: %q", cands[0].Body)
+		}
+	})
+}
+
+func TestMineCandidatesBlindRetryConsumesFailureSoLaterPassDoesNotPair(t *testing.T) {
+	project := asymptoteobserve.LearningProjectV1{ID: "proj_flaky", Path: "/repo/flaky"}
+
+	// Flaky failure -> immediate blind retry passes -> another unrelated pass of the same command
+	// a few steps later must NOT retroactively pair with the already-resolved flaky failure.
+	fail1 := baseMineEvent("fl-1", "2026-12-28T10:00:00Z", "s-flaky", "claude_code", "/repo/flaky", "command.executed")
+	fail1.Action = &asymptoteobserve.ActionInfo{ID: "c-1"}
+	fail1.Command = &asymptoteobserve.CommandInfo{Command: "npm test", ExitCode: intPtr(1), Output: "test failed"}
+
+	retryInv := baseMineEvent("fl-2", "2026-12-28T10:00:03Z", "s-flaky", "claude_code", "/repo/flaky", "tool.invoked")
+	retryInv.Action = &asymptoteobserve.ActionInfo{ID: "c-2"}
+	retryInv.Command = &asymptoteobserve.CommandInfo{Command: "npm test"}
+
+	retryPass := baseMineEvent("fl-3", "2026-12-28T10:00:06Z", "s-flaky", "claude_code", "/repo/flaky", "command.executed")
+	retryPass.Action = &asymptoteobserve.ActionInfo{ID: "c-2"}
+	retryPass.Command = &asymptoteobserve.CommandInfo{Command: "npm test", ExitCode: intPtr(0)}
+
+	laterPass := baseMineEvent("fl-4", "2026-12-28T10:00:20Z", "s-flaky", "claude_code", "/repo/flaky", "command.executed")
+	laterPass.Action = &asymptoteobserve.ActionInfo{ID: "c-3"}
+	laterPass.Command = &asymptoteobserve.CommandInfo{Command: "npm test -- --watch=false", ExitCode: intPtr(0)}
+
+	p1, p2, p3, p4 := minePhase(fail1), minePhase(retryInv), minePhase(retryPass), minePhase(laterPass)
+	p1.CallKey, p2.CallKey, p3.CallKey, p4.CallKey = "c-1", "c-2", "c-2", "c-3"
+
+	cands, counts := MineCandidates(project, []asymptoteobserve.PhaseView{p1, p2, p3, p4}, MineOptions{})
+	if counts.Total() != 0 || len(cands) != 0 {
+		t.Fatalf("blind retry should consume failure and prevent pairing with later pass: counts=%+v cands=%+v", counts, cands)
+	}
+}
+
 func hasEvidenceEventIDs(evidence []asymptoteobserve.LearningEvidenceV1, wantIDs ...string) bool {
 	got := map[string]bool{}
 	for _, ev := range evidence {
