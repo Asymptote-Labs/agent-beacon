@@ -60,6 +60,9 @@ type Options struct {
 	// validation, sets it; telemetry writers leave it unset, because a spooled line is late, not
 	// lost.
 	RequireWritten bool
+	// Deidentifier, when set, overrides the endpoint config's de-identification engine for this
+	// write. When nil, AppendEvent consults Deidentifier(opts.UserMode).
+	Deidentifier *asymptoteobserve.Deidentifier
 }
 
 // ErrSpooled reports that a restricted log refused a line while its collector was unreachable, so
@@ -96,10 +99,15 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 	if opts.RotateArchives < 1 {
 		opts.RotateArchives = DefaultRotateArchives
 	}
+	deidentifier := opts.Deidentifier
+	if deidentifier == nil {
+		deidentifier = Deidentifier(opts.UserMode)
+	}
 	asymptoteobserve.AttachDerivedTrace(&event)
 	event = asymptoteobserve.PrepareEventForWrite(event, opts.MaxBytes, asymptoteobserve.EventSanitizeOptions{
 		RedactSecrets: true,
 		Excerpts:      Excerpts(opts.UserMode),
+		Deidentifier:  deidentifier,
 	})
 	if err := event.Validate(); err != nil {
 		return "", err
@@ -267,6 +275,12 @@ func Excerpts(userMode bool) *asymptoteobserve.Excerpter {
 		})
 	}
 	return x
+}
+
+// Deidentifier returns the process-cached de-identification engine for the endpoint config
+// (reloading when config.json changes), or nil when de-identification is not enabled.
+func Deidentifier(userMode bool) *asymptoteobserve.Deidentifier {
+	return asymptoteobserve.DeidentifierForConfig(endpointconfig.ConfigPath(userMode))
 }
 
 // PlanWarnings is where Excerpts warns of a plan it cannot use; tests point it elsewhere.

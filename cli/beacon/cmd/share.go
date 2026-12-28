@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -51,6 +52,8 @@ var (
 	shareGitRemote = gitRemoteForDir
 	// shareActiveSessionsPath is the hooks' record of each runtime's current session per directory.
 	shareActiveSessionsPath = activesession.DefaultPath
+	// shareDeidentifyConfig reads optional de-identification settings from the endpoint config.
+	shareDeidentifyConfig = loadShareDeidentifyConfig
 )
 
 // Environment a runtime's shell commands carry to name the session they run in. Beacon's Claude
@@ -81,6 +84,7 @@ type shareOptions struct {
 	list       bool
 	print      bool
 	dryRun     bool
+	deidentify bool
 	yes        bool
 	limit      int
 	logPath    string
@@ -155,6 +159,7 @@ func init() {
 		f.StringVar(&shareOpts.cwd, "cwd", "", "Use the most recent session that ran in this directory (default: the current directory)")
 		f.BoolVar(&shareOpts.print, "print", false, "Print the payload that would be uploaded and send nothing")
 		f.BoolVar(&shareOpts.dryRun, "dry-run", false, "Same as --print")
+		f.BoolVar(&shareOpts.deidentify, "deidentify", false, "De-identify personal and business entities in retained content with session-stable placeholders before uploading")
 		f.StringVar(&shareOpts.title, "title", "", "Title for the shared trace (default for a new trace: the session's title or first prompt, or none in Metadata-only mode; an existing trace keeps its title)")
 	}
 	f := shareCmd.Flags()
@@ -935,6 +940,19 @@ func (p sharePlan) payload() (sharePayload, error) {
 		}
 	}
 	metadataOnly := metadata != nil
+	var deidentifier *asymptoteobserve.Deidentifier
+	if !metadataOnly {
+		deidCfg := shareDeidentifyConfig()
+		if shareOpts.deidentify {
+			deidCfg.Enabled = true
+		}
+		if deidCfg.Enabled {
+			var err error
+			if deidentifier, err = asymptoteobserve.NewDeidentifier(deidCfg); err != nil {
+				return sharePayload{}, fmt.Errorf("configure de-identification: %w", err)
+			}
+		}
+	}
 	eventIDs, err := shareIDDigest(p.key)
 	if err != nil {
 		return sharePayload{}, err
@@ -944,6 +962,7 @@ func (p sharePlan) payload() (sharePayload, error) {
 		BeaconVersion:    version.GetVersion(),
 		GeneratedAt:      shareNow(),
 		Metadata:         metadata,
+		Deidentify:       deidentifier,
 		EventIDs:         eventIDs,
 	})
 	if len(bundle.Events) == 0 {
@@ -966,7 +985,11 @@ func (p sharePlan) payload() (sharePayload, error) {
 		trace.Title = ""
 	default:
 		if title := asymptoteobserve.ShareTitle(session.Title); title != "" {
-			trace.Title = asymptoteobserve.RedactString(title)
+			title = asymptoteobserve.RedactString(title)
+			if deidentifier != nil {
+				title, _ = deidentifier.DeidentifyString(asymptoteobserve.DeidentifySessionKey(trace.Summary.Harness.Name, session.ID), title)
+			}
+			trace.Title = title
 		}
 	}
 	shareSummaryFromSession(&trace.Summary, session)
@@ -1127,4 +1150,17 @@ func printShareResult(cmd *cobra.Command, result shareResult) error {
 	fmt.Fprintln(out, result.SharedURL)
 	fmt.Fprintf(cmd.ErrOrStderr(), "%s, %d events (%d sent). External id: %s\n", result.Visibility, result.EventCount, result.Uploaded, result.ExternalID)
 	return nil
+}
+
+// loadShareDeidentifyConfig reads optional de-identification settings from the local endpoint
+// config (user config first, then system config). A missing or unreadable config returns the
+// zero value.
+func loadShareDeidentifyConfig() asymptoteobserve.DeidentifyConfig {
+	for _, userMode := range []bool{true, false} {
+		cfg, err := endpointconfig.Load(userMode)
+		if err == nil && cfg.Deidentify != nil {
+			return *cfg.Deidentify
+		}
+	}
+	return asymptoteobserve.DeidentifyConfig{}
 }

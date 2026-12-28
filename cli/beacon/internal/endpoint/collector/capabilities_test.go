@@ -19,6 +19,7 @@ import (
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
@@ -111,6 +112,9 @@ var capabilitySettings = map[string]map[string]bool{
 	),
 	"OTLPGRPCExporter": setOf(forwardExporterSettings("otlp_grpc")...),
 	"OTLPHTTPExporter": setOf(forwardExporterSettings("otlp_http")...),
+	"Deidentify": setOf(
+		"exporters.beaconjson.deidentify_config",
+	),
 }
 
 func setOf(paths ...string) map[string]bool {
@@ -428,5 +432,45 @@ func TestExcerptPlanIsRenderedOnlyForACollectorThatListsItsMarker(t *testing.T) 
 	cfg.Collector.BinaryPath = filepath.Join(t.TempDir(), "missing")
 	if processor, exporter := excerptPlanOf(t, ConfigYAML(cfg)); processor != "" || exporter != "" {
 		t.Fatal("excerpt_plan rendered for a collector that does not exist")
+	}
+}
+
+func deidentifyConfigOf(t *testing.T, text string) string {
+	t.Helper()
+	var doc struct {
+		Exporters struct {
+			BeaconJSON struct {
+				DeidentifyConfig string `yaml:"deidentify_config"`
+			} `yaml:"beaconjson"`
+		} `yaml:"exporters"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("collector config is not YAML: %v\n%s", err, text)
+	}
+	return doc.Exporters.BeaconJSON.DeidentifyConfig
+}
+
+func TestDeidentifyConfigIsRenderedOnlyForACollectorThatListsItsMarker(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Collector.BinaryPath = fakeCollector(t)
+	cfg.Deidentify = &asymptoteobserve.DeidentifyConfig{Enabled: true}
+
+	// An older collector without beacon_deidentify gets no deidentify_config and is refused by CheckComponents.
+	stubComponents(t, baselineComponents, nil)
+	if got := deidentifyConfigOf(t, ConfigYAML(cfg)); got != "" {
+		t.Fatalf("older collector: deidentify_config = %q, want empty", got)
+	}
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err == nil {
+		t.Fatal("older collector with deidentify enabled: CheckComponents = nil, want error")
+	}
+
+	// A collector listing beacon_deidentify receives deidentify_config and is accepted.
+	stubComponents(t, withComponent(baselineComponents, "extensions", DeidentifyExtension), nil)
+	want := endpointconfig.ConfigPath(cfg.UserMode)
+	if got := deidentifyConfigOf(t, ConfigYAML(cfg)); got != want {
+		t.Fatalf("marked collector: deidentify_config = %q, want %q", got, want)
+	}
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err != nil {
+		t.Fatalf("marked collector: CheckComponents = %v, want nil", err)
 	}
 }

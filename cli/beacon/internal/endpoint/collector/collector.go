@@ -325,6 +325,10 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	if caps.ExcerptPlan {
 		excerptPlan = excerptPlanYAML(cfg, caps)
 	}
+	deidentifyYAML := ""
+	if caps.Deidentify && cfg.Deidentify != nil && cfg.Deidentify.Enabled {
+		deidentifyYAML = fmt.Sprintf("    deidentify_config: %q\n", endpointconfig.ConfigPath(cfg.UserMode))
+	}
 	return fmt.Sprintf(`receivers:
   otlp:
     protocols:
@@ -373,7 +377,7 @@ service:
       exporters: %s
 %s`, cfg.Collector.GRPCPort, grpcLimitYAML, otlpHTTPYAML, httpReceiverYAML, modelContextYAML+excerptPlan, privacyYAML, peerYAML, cfg.LogPath,
 		writer.DefaultRotateBytes,
-		runtimeMetricsYAML+codexSpansYAML+modelContextYAML+peerExporterYAML+excerptPlan+splunkExporter+falconExporter+forwardExporter,
+		runtimeMetricsYAML+codexSpansYAML+modelContextYAML+peerExporterYAML+excerptPlan+deidentifyYAML+splunkExporter+falconExporter+forwardExporter,
 		endpointconfig.HealthCheckPort(cfg.Collector), ingestYAML, extensions,
 		receivers, peerStep, privacyStep, exporters,
 		receivers, peerStep, privacyStep, exporters,

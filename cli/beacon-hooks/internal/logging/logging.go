@@ -683,6 +683,7 @@ func encodeEndpointLine(event *asymptoteobserve.Event) ([]byte, error) {
 	line := asymptoteobserve.PrepareEventForWrite(*event, asymptoteobserve.DefaultMaxEventBytes, asymptoteobserve.EventSanitizeOptions{
 		RedactSecrets: true,
 		Excerpts:      asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget),
+		Deidentifier:  asymptoteobserve.DeidentifierForConfig(deidentifyConfigPath()),
 	})
 	data, err := json.Marshal(line)
 	if err != nil {
@@ -769,6 +770,19 @@ func excerptPlanPath() string {
 		return ""
 	}
 	return textscan.PlanPath(filepath.Join(home, ".beacon", "endpoint", "rules"))
+}
+
+// deidentifyConfigPath is the endpoint config file that carries optional de-identification
+// settings: BEACON_ENDPOINT_CONFIG when set, otherwise the user's endpoint config.json.
+func deidentifyConfigPath() string {
+	if cfg := strings.TrimSpace(os.Getenv("BEACON_ENDPOINT_CONFIG")); cfg != "" {
+		return cfg
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".beacon", "endpoint", "config.json")
 }
 
 // appendEndpointJSONL is asymptoteobserve.AppendRuntimeLogLine, the append every Beacon writer

@@ -124,10 +124,13 @@ type Config struct {
 	SessionSync *SessionSync `json:"session_sync,omitempty"`
 	// Notify controls local desktop notifications (`beacon notify`). Off unless set and
 	// user-mode only: system-mode installs never enable it.
-	Notify        *Notify        `json:"notify,omitempty"`
-	Destinations  *Destinations  `json:"destinations,omitempty"`
-	ManagedIngest *ManagedIngest `json:"managed_ingest,omitempty"`
-	AutoUpdate    *AutoUpdate    `json:"auto_update,omitempty"`
+	Notify *Notify `json:"notify,omitempty"`
+	// Deidentify enables local de-identification of personal and business data in retained
+	// content before events are written to disk or forwarded. Off unless set and enabled.
+	Deidentify    *asymptoteobserve.DeidentifyConfig `json:"deidentify,omitempty"`
+	Destinations  *Destinations                      `json:"destinations,omitempty"`
+	ManagedIngest *ManagedIngest                     `json:"managed_ingest,omitempty"`
+	AutoUpdate    *AutoUpdate                        `json:"auto_update,omitempty"`
 	// LogAccess is the system log's access mode: "shared" (empty, the default) or "restricted".
 	// Read it through RestrictedLogAccess, which also accounts for user mode.
 	LogAccess string `json:"log_access,omitempty"`
@@ -989,6 +992,11 @@ func Save(cfg Config) (string, error) {
 	NormalizeDestinations(&cfg)
 	if err := ValidateDestinations(cfg.Destinations); err != nil {
 		return "", err
+	}
+	if cfg.Deidentify != nil {
+		if err := cfg.Deidentify.Validate(); err != nil {
+			return "", fmt.Errorf("deidentify: %w", err)
+		}
 	}
 	path := ConfigPath(cfg.UserMode)
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {

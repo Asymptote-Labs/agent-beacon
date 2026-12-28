@@ -56,7 +56,7 @@ func TestNewEventSetsRequiredInvariants(t *testing.T) {
 }
 
 func TestValidateContentRetentionValuesForCompatibility(t *testing.T) {
-	for _, retention := range []string{"", ContentRetentionMetadata, ContentRetentionRedacted, ContentRetentionFull} {
+	for _, retention := range []string{"", ContentRetentionMetadata, ContentRetentionRedacted, ContentRetentionDeidentified, ContentRetentionFull} {
 		t.Run(retention, func(t *testing.T) {
 			event := NewEvent(NewEventOptions{
 				Action:  "tool.invoked",

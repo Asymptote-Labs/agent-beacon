@@ -138,9 +138,10 @@ type NewEventOptions = asymptoteobserve.NewEventOptions
 type Envelope = asymptoteobserve.Envelope
 
 const (
-	ContentRetentionMetadata = asymptoteobserve.ContentRetentionMetadata
-	ContentRetentionRedacted = asymptoteobserve.ContentRetentionRedacted
-	ContentRetentionFull     = asymptoteobserve.ContentRetentionFull
+	ContentRetentionMetadata     = asymptoteobserve.ContentRetentionMetadata
+	ContentRetentionRedacted     = asymptoteobserve.ContentRetentionRedacted
+	ContentRetentionDeidentified = asymptoteobserve.ContentRetentionDeidentified
+	ContentRetentionFull         = asymptoteobserve.ContentRetentionFull
 
 	SystemContextSkillListing       = asymptoteobserve.SystemContextSkillListing
 	SystemContextInstructions       = asymptoteobserve.SystemContextInstructions

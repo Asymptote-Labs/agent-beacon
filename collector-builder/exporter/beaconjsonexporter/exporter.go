@@ -62,6 +62,14 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	var deidentifier *asymptoteobserve.Deidentifier
+	if cfg.DeidentifyConfig != "" {
+		if _, enabled, err := asymptoteobserve.LoadDeidentifyConfig(cfg.DeidentifyConfig); err != nil {
+			return nil, fmt.Errorf("load deidentify_config %q: %w", cfg.DeidentifyConfig, err)
+		} else if enabled {
+			deidentifier = asymptoteobserve.DeidentifierForConfig(cfg.DeidentifyConfig)
+		}
+	}
 	codexSurfaces, release := beaconevent.AcquireCodexSurfaces(cfg)
 	excerpts := asymptoteobserve.ExcerptsFor(cfg.ExcerptPlan, asymptoteobserve.BackgroundExcerptBudget)
 	return &beaconExporter{
@@ -74,6 +82,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 				MaxEventBytes: cfg.MaxEventBytes,
 				RedactSecrets: cfg.RedactSecrets,
 				Excerpts:      excerpts,
+				Deidentifier:  deidentifier,
 				Sequence:      &asymptoteobserve.Sequencer{},
 				AgentVersion:  set.BuildInfo.Version,
 			},
