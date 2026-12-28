@@ -61,7 +61,7 @@ func (s *claudeSource) List() ([]Session, error) {
 		}
 		// The name Claude Code's own list shows comes first: the one the person gave the session,
 		// else the one Claude Code generated.
-		titles := claudesession.ReadTitles(ref.Path)
+		titles := claudesession.ReadTitles(ref)
 		session.Title = asymptoteobserve.FirstNonBlank(oneLine(titles.Title()), indexTitle)
 		if session.Title == "" || session.Branch == "" {
 			// List already read the head when the index did not name the workspace.

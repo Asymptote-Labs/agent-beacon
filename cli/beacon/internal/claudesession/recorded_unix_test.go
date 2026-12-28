@@ -61,3 +61,23 @@ func TestRecordedPathsThatAreNotTranscriptFilesAreSkipped(t *testing.T) {
 		t.Fatal("listing hung on a recorded FIFO")
 	}
 }
+
+// A recorded transcript's titles are read only from a regular file the account owns, as its
+// records are: a FIFO that replaced the path after List checked it reads as no titles rather than
+// blocking the listing.
+func TestReadTitlesOfARecordedFIFODoesNotBlock(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo.jsonl")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	done := make(chan Titles, 1)
+	go func() { done <- ReadTitles(SessionRef{Path: fifo, Recorded: true}) }()
+	select {
+	case titles := <-done:
+		if titles != (Titles{}) {
+			t.Fatalf("read titles %+v from a FIFO", titles)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("reading a recorded FIFO's titles blocked")
+	}
+}

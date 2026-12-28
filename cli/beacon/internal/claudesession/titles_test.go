@@ -25,7 +25,7 @@ func TestReadTitlesTailLineBoundaries(t *testing.T) {
 		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := ReadTitles(path).Custom; got != tc.want {
+		if got := ReadTitles(SessionRef{Path: path}).Custom; got != tc.want {
 			t.Errorf("%s: custom title %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -49,7 +49,7 @@ func TestReadTitlesReadsASmallTranscriptWhole(t *testing.T) {
 	if len(content) != 2*titleWindowBytes {
 		t.Fatalf("transcript is %d bytes, want %d", len(content), 2*titleWindowBytes)
 	}
-	if got := ReadTitles(writeTranscript(t, content)).Custom; got != "Middle" {
+	if got := ReadTitles(SessionRef{Path: writeTranscript(t, content)}).Custom; got != "Middle" {
 		t.Fatalf("custom title %q, want Middle", got)
 	}
 }
@@ -61,14 +61,14 @@ func TestReadTitlesPrefersTheEnd(t *testing.T) {
 	content := `{"type":"custom-title","customTitle":"First name","sessionId":"s"}` + "\n" +
 		`{"type":"ai-title","aiTitle":"Generated","sessionId":"s"}` + "\n" + filler +
 		`{"type":"custom-title","customTitle":"Second name","sessionId":"s"}` + "\n"
-	got := ReadTitles(writeTranscript(t, content))
+	got := ReadTitles(SessionRef{Path: writeTranscript(t, content)})
 	if got.Custom != "Second name" || got.AI != "Generated" {
 		t.Fatalf("titles = %+v, want the end's custom title and the start's AI title", got)
 	}
 
 	cut := strings.Repeat("x", titleWindowBytes-30) + "\n" +
 		`{"type":"ai-title","aiTitle":"Cut off","sessionId":"s"}` + "\n" + filler
-	if got := ReadTitles(writeTranscript(t, cut)); got.AI != "" {
+	if got := ReadTitles(SessionRef{Path: writeTranscript(t, cut)}); got.AI != "" {
 		t.Fatalf("read a title the start's window cuts: %+v", got)
 	}
 }

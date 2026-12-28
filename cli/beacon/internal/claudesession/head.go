@@ -69,12 +69,17 @@ func (t *Titles) consume(line []byte) {
 // Claude Code reads of each to name a session in its own list.
 const titleWindowBytes = 64 << 10
 
-// ReadTitles reads the titles a transcript records in its first and last titleWindowBytes. Claude
-// Code appends the current titles again as a session goes on, so the end holds them; a title is
-// taken from the start only when the end has none of its kind. A missing or unreadable file
-// yields none.
-func ReadTitles(path string) Titles {
-	return readTitles(sessionfs.Open, path)
+// ReadTitles reads the titles the transcript ref names records in its first and last
+// titleWindowBytes. Claude Code appends the current titles again as a session goes on, so the end
+// holds them; a title is taken from the start only when the end has none of its kind. Like Read,
+// it opens a recorded transcript only as a regular file the reading account owns. A missing or
+// unreadable file yields none.
+func ReadTitles(ref SessionRef) Titles {
+	open := sessionfs.Open
+	if ref.Recorded {
+		open = sessionfs.OpenOwned
+	}
+	return readTitles(open, ref.Path)
 }
 
 func readTitles(open opener, path string) Titles {
