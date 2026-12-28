@@ -301,6 +301,21 @@ describe("Asymptote Observe SDK", () => {
     expect(span.status.message).toBe("boom");
   });
 
+  it("preserves a rejection that cannot be stringified and ends the failed span", async () => {
+    const exporter = new InMemorySpanExporter();
+    initialize({ spanExporter: exporter, disableBatch: true });
+
+    const reason = Object.assign(Object.create(null), { code: "timeout" });
+    const wrapped = observe({ name: "agent.fail" }, () => Promise.reject(reason));
+
+    await expect(wrapped()).rejects.toBe(reason);
+    await flush();
+
+    const spans = exporter.getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status.code).toBe(SpanStatusCode.ERROR);
+  });
+
   it("rejects conflicting reinitialization", () => {
     initialize({ disableDefaultExporter: true });
 
