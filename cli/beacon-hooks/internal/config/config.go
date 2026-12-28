@@ -147,9 +147,28 @@ func GetSessionLogDir(platform string) string {
 	return filepath.Join(GetStateDir(platform), "logs")
 }
 
-// GetSessionLogFile returns the per-session log file path
+// GetSessionLogFile returns the per-session log file path. sessionID is a
+// filename, not a path: filepath.Join cleans "..", so an id such as
+// "../secrets/token" would otherwise name a file beside the logs directory,
+// and session-end would delete it.
 func GetSessionLogFile(platform, sessionID string) string {
+	if !sessionLogIDIsFileName(sessionID) {
+		sessionID = "invalid-session"
+	}
 	return filepath.Join(GetSessionLogDir(platform), sessionID+".log")
+}
+
+// sessionLogIDIsFileName reports whether sessionID can be used as one path
+// element. Separators and "." / ".." are rejected on every OS so an id written
+// on Unix cannot name a Windows path either.
+func sessionLogIDIsFileName(sessionID string) bool {
+	if sessionID == "" || sessionID == "." || sessionID == ".." {
+		return false
+	}
+	if strings.ContainsAny(sessionID, `/\`) {
+		return false
+	}
+	return filepath.Base(sessionID) == sessionID
 }
 
 // EnsureSessionLogDir creates the session logs directory if it doesn't exist
