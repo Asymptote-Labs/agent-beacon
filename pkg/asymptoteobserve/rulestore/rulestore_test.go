@@ -3,6 +3,7 @@ package rulestore
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -456,4 +457,110 @@ func slicesContainsPath(invalid []threatrules.InvalidRule, base string) bool {
 		}
 	}
 	return false
+}
+
+const aFramework = `
+framework: %ID%
+title: %TITLE%
+controls:
+  - id: C1
+    title: One
+    not_covered: not observable
+`
+
+func frameworkFile(id, title string) string {
+	return strings.NewReplacer("%ID%", id, "%TITLE%", title).Replace(aFramework)
+}
+
+// TestLoadActiveSetIsBothLoads pins LoadActiveSet, the one load a scan makes: the store's rules
+// over the baseline's, a store rule that does not load set aside as invalid, and the store's
+// frameworks over the baseline's by id, sorted by id; or, for a rules directory, exactly its own
+// rules and frameworks. LoadActiveSkipping and LoadActiveFrameworks return the same.
+func TestLoadActiveSetIsBothLoads(t *testing.T) {
+	pack := map[string]string{
+		"x.rule.yaml":          ruleWithID("store-rule"),
+		"owasp.framework.yaml": frameworkFile("owasp-llm", "Store OWASP"),
+		"acme.framework.yaml":  frameworkFile("acme", "Acme"),
+	}
+	write := func(dir string, files map[string]string) {
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	store, rulesDir := t.TempDir(), t.TempDir()
+	write(store, pack)
+	write(store, map[string]string{"bad.rule.yaml": "id: bad\nmatch: [\n"})
+	write(rulesDir, pack)
+
+	baseRules, err := Baseline()
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseFrameworks, err := BaselineFrameworks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ruleIDs := func(l []LoadedRule) (ids []string) {
+		for _, lr := range l {
+			ids = append(ids, string(lr.Source)+":"+lr.Rule.ID)
+		}
+		return ids
+	}
+	names := func(fws []*threatrules.Framework) (out []string) {
+		for _, fw := range fws {
+			out = append(out, fw.Framework+"="+fw.Title)
+		}
+		return out
+	}
+
+	storeRules := []string{string(SourceStore) + ":store-rule"}
+	for _, r := range baseRules {
+		storeRules = append(storeRules, string(SourceBaseline)+":"+r.ID)
+	}
+	storeFrameworks := []string{"acme=Acme"}
+	for _, fw := range baseFrameworks {
+		if fw.Framework == "owasp-llm" {
+			storeFrameworks = append(storeFrameworks, "owasp-llm=Store OWASP")
+		} else {
+			storeFrameworks = append(storeFrameworks, fw.Framework+"="+fw.Title)
+		}
+	}
+	slices.Sort(storeFrameworks)
+
+	for _, tc := range []struct {
+		name, rulesDir string
+		rules          []string
+		invalid        int
+		frameworks     []string
+	}{
+		{"store", "", storeRules, 1, storeFrameworks},
+		{"rules dir", rulesDir, []string{string(SourceStore) + ":store-rule"}, 0, []string{"acme=Acme", "owasp-llm=Store OWASP"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set, err := LoadActiveSet(store, tc.rulesDir)
+			if err != nil {
+				t.Fatalf("LoadActiveSet: %v", err)
+			}
+			if got := ruleIDs(set.Rules); !slices.Equal(got, tc.rules) {
+				t.Fatalf("rules = %v, want %v", got, tc.rules)
+			}
+			if len(set.Invalid) != tc.invalid || len(set.Skipped) != 0 {
+				t.Fatalf("invalid = %v, skipped = %v; want %d invalid, none skipped", set.Invalid, set.Skipped, tc.invalid)
+			}
+			if got := names(set.Frameworks); !slices.Equal(got, tc.frameworks) {
+				t.Fatalf("frameworks = %v, want %v", got, tc.frameworks)
+			}
+
+			loaded, skipped, invalid, err := LoadActiveSkipping(store, tc.rulesDir)
+			if err != nil || !slices.Equal(ruleIDs(loaded), tc.rules) || len(invalid) != tc.invalid || len(skipped) != 0 {
+				t.Fatalf("LoadActiveSkipping = %v, %d skipped, %d invalid, %v", ruleIDs(loaded), len(skipped), len(invalid), err)
+			}
+			frameworks, err := LoadActiveFrameworks(store, tc.rulesDir)
+			if err != nil || !slices.Equal(names(frameworks), tc.frameworks) {
+				t.Fatalf("LoadActiveFrameworks = %v, %v", names(frameworks), err)
+			}
+		})
+	}
 }

@@ -234,34 +234,11 @@ func BaselineFrameworks() ([]*threatrules.Framework, error) {
 //   - else load store framework files overlaid onto the embedded baseline frameworks
 //     by framework id (a store framework replaces the baseline framework of the same id).
 func LoadActiveFrameworks(storeDir, rulesDir string) ([]*threatrules.Framework, error) {
-	if rulesDir != "" {
-		pack, err := threatrules.LoadPackDir(rulesDir)
-		if err != nil {
-			return nil, err
-		}
-		return pack.Frameworks, nil
-	}
-	base, err := BaselineFrameworks()
+	set, err := LoadActiveSet(storeDir, rulesDir)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := loadStore(storeDir)
-	if err != nil {
-		return nil, err
-	}
-	byID := make(map[string]*threatrules.Framework, len(base)+len(stored.Frameworks))
-	for _, fw := range base {
-		byID[fw.Framework] = fw
-	}
-	for _, fw := range stored.Frameworks {
-		byID[fw.Framework] = fw
-	}
-	ids := slices.Sorted(maps.Keys(byID))
-	out := make([]*threatrules.Framework, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, byID[id])
-	}
-	return out, nil
+	return set.Frameworks, nil
 }
 
 // LoadActive resolves the active rule set:
@@ -299,21 +276,45 @@ func LoadActive(storeDir, rulesDir string) ([]LoadedRule, error) {
 // rule. A directory given as rulesDir is not a store: a rule there that does not load fails the
 // load. The embedded baseline is never skipped: it ships with the engine that evaluates it.
 func LoadActiveSkipping(storeDir, rulesDir string) (loaded []LoadedRule, skipped []threatrules.SkippedRule, invalid []threatrules.InvalidRule, err error) {
+	set, err := LoadActiveSet(storeDir, rulesDir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return set.Rules, set.Skipped, set.Invalid, nil
+}
+
+// ActiveSet is what one load of the active pack gives: its rules as LoadActiveSkipping returns
+// them and its frameworks as LoadActiveFrameworks does.
+type ActiveSet struct {
+	Rules      []LoadedRule
+	Skipped    []threatrules.SkippedRule
+	Invalid    []threatrules.InvalidRule
+	Frameworks []*threatrules.Framework
+}
+
+// LoadActiveSet loads the active pack once and returns both its rules (LoadActiveSkipping) and
+// its frameworks (LoadActiveFrameworks). Loading a pack checks and plans every rule and
+// definition in it, so a caller that needs both, such as a scan, should not load it twice.
+func LoadActiveSet(storeDir, rulesDir string) (ActiveSet, error) {
 	if rulesDir != "" {
 		pack, err := threatrules.LoadPackDir(rulesDir)
 		if err != nil {
-			return nil, nil, nil, err
+			return ActiveSet{}, err
 		}
-		return tag(pack.Rules, SourceStore), pack.Skipped, nil, nil
+		return ActiveSet{Rules: tag(pack.Rules, SourceStore), Skipped: pack.Skipped, Frameworks: pack.Frameworks}, nil
 	}
 
 	base, err := Baseline()
 	if err != nil {
-		return nil, nil, nil, err
+		return ActiveSet{}, err
+	}
+	baseFrameworks, err := BaselineFrameworks()
+	if err != nil {
+		return ActiveSet{}, err
 	}
 	stored, err := loadStore(storeDir)
 	if err != nil {
-		return nil, nil, nil, err
+		return ActiveSet{}, err
 	}
 	active := tag(stored.Rules, SourceStore)
 	defined := make(map[string]bool, len(stored.Rules))
@@ -325,7 +326,19 @@ func LoadActiveSkipping(storeDir, rulesDir string) (loaded []LoadedRule, skipped
 			active = append(active, LoadedRule{Rule: r, Source: SourceBaseline})
 		}
 	}
-	return active, stored.Skipped, stored.Invalid, nil
+	byID := make(map[string]*threatrules.Framework, len(baseFrameworks)+len(stored.Frameworks))
+	for _, fw := range baseFrameworks {
+		byID[fw.Framework] = fw
+	}
+	for _, fw := range stored.Frameworks {
+		byID[fw.Framework] = fw
+	}
+	ids := slices.Sorted(maps.Keys(byID))
+	frameworks := make([]*threatrules.Framework, 0, len(ids))
+	for _, id := range ids {
+		frameworks = append(frameworks, byID[id])
+	}
+	return ActiveSet{Rules: active, Skipped: stored.Skipped, Invalid: stored.Invalid, Frameworks: frameworks}, nil
 }
 
 // loadStore loads the store as a pack (threatrules.LoadStoreDir); an absent store is an empty

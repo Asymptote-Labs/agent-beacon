@@ -65,6 +65,12 @@ func LoadActiveSkipping(userMode bool, rulesDir string) ([]LoadedRule, []threatr
 	return rulestore.LoadActiveSkipping(StoreDir(userMode), rulesDir)
 }
 
+// LoadActiveSet loads the active pack for the given mode once, giving both its rules and its
+// frameworks. See rulestore.LoadActiveSet.
+func LoadActiveSet(userMode bool, rulesDir string) (rulestore.ActiveSet, error) {
+	return rulestore.LoadActiveSet(StoreDir(userMode), rulesDir)
+}
+
 // LoadActiveFrameworks resolves the active framework mapping files for the given mode.
 // See rulestore.LoadActiveFrameworks.
 func LoadActiveFrameworks(userMode bool, rulesDir string) ([]*threatrules.Framework, error) {

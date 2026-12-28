@@ -103,10 +103,13 @@ type ScanRules struct {
 // *NoRulesError when no rule is active.
 func LoadScanRules(userMode bool, rulesDir string) (*ScanRules, error) {
 	rulesDir = strings.TrimSpace(rulesDir)
-	loaded, skipped, invalid, err := LoadActiveSkipping(userMode, rulesDir)
+	// One load gives the rules and the frameworks: loading the pack checks and plans every rule
+	// and definition in it, which costs as much as the rest of a scan of a short log.
+	set, err := LoadActiveSet(userMode, rulesDir)
 	if err != nil {
 		return nil, fmt.Errorf("load rules: %w", err)
 	}
+	loaded, skipped, invalid := set.Rules, set.Skipped, set.Invalid
 	if len(loaded) == 0 {
 		return nil, &NoRulesError{Skipped: skipped, Invalid: invalid}
 	}
@@ -118,10 +121,7 @@ func LoadScanRules(userMode bool, rulesDir string) (*ScanRules, error) {
 		}
 		compiled = append(compiled, c)
 	}
-	frameworks, err := LoadActiveFrameworks(userMode, rulesDir)
-	if err != nil {
-		return nil, fmt.Errorf("load frameworks: %w", err)
-	}
+	frameworks := set.Frameworks
 	dir := rulesDir
 	if dir == "" {
 		dir = StoreDir(userMode)
