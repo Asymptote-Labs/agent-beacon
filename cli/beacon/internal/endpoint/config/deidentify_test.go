@@ -3,11 +3,12 @@ package config
 import (
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func TestSaveAndLoadDeidentifyConfig(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.SetHome(t, t.TempDir())
 
 	cfg := Config{
 		UserMode: true,
