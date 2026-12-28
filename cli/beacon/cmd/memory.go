@@ -1250,6 +1250,9 @@ func memoryCandidateQuery() (learning.Query, error) {
 func printCandidate(cmd *cobra.Command, candidate asymptoteobserve.LearningCandidateV1) {
 	fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", candidate.ID, candidate.State, candidate.Kind)
 	fmt.Fprintln(cmd.OutOrStdout(), candidate.Title)
+	if candidate.FailureSignature != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Failure signature: %s\n", candidate.FailureSignature)
+	}
 	fmt.Fprintln(cmd.OutOrStdout())
 	fmt.Fprintln(cmd.OutOrStdout(), candidate.Body)
 }
