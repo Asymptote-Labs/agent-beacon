@@ -103,11 +103,13 @@ func (m *mapper) consume(record Record) {
 	if emit && !m.opts.SkipSessionStarted && len(m.out) == 0 && entry.SessionID != "" {
 		m.emitSessionStarted(record)
 	}
-	if id := strings.TrimSpace(entry.PromptID); id != "" {
-		m.promptID = id
-	}
+	// Completed replies belong to the prompt preceding the record that closes them, not the new
+	// prompt this record may start.
 	if emit {
 		m.emitCompletedReplies(record)
+	}
+	if id := strings.TrimSpace(entry.PromptID); id != "" {
+		m.promptID = id
 	}
 
 	switch entry.Type {
