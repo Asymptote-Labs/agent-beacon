@@ -54,19 +54,29 @@ func (s *claudeSource) List() ([]Session, error) {
 		if ref.Recorded {
 			session.Store = claudeStoreRecorded
 		}
-		if ref.Index != nil {
-			session.Title = oneLine(asymptoteobserve.FirstNonBlank(ref.Index.Summary, ref.Index.FirstPrompt))
-			session.Branch = ref.Index.GitBranch
-		}
-		if session.Title == "" || session.Branch == "" {
-			// List already read the head when the index did not name the workspace.
-			head := ref.Head
+		// List already read the head when the index did not name the workspace.
+		head := ref.Head
+		readHead := func() *claudesession.Head {
 			if head == nil {
 				read := claudesession.ReadHead(ref.Path)
 				head = &read
 			}
-			session.Title = asymptoteobserve.FirstNonBlank(session.Title, oneLine(head.FirstPrompt))
-			session.Branch = asymptoteobserve.FirstNonEmpty(session.Branch, head.GitBranch)
+			return head
+		}
+		// The name Claude Code's own list shows comes first: the one the person gave the session,
+		// else the one Claude Code generated, both kept current at the end of the transcript.
+		session.Title = oneLine(claudesession.ReadTailTitles(ref.Path).Title())
+		if session.Title == "" && head != nil {
+			session.Title = oneLine(head.Titles.Title())
+		}
+		if ref.Index != nil {
+			session.Title = asymptoteobserve.FirstNonBlank(session.Title, oneLine(asymptoteobserve.FirstNonBlank(ref.Index.Summary, ref.Index.FirstPrompt)))
+			session.Branch = ref.Index.GitBranch
+		}
+		if session.Title == "" || session.Branch == "" {
+			h := readHead()
+			session.Title = asymptoteobserve.FirstNonBlank(session.Title, oneLine(h.Titles.Title()), oneLine(h.FirstPrompt))
+			session.Branch = asymptoteobserve.FirstNonEmpty(session.Branch, h.GitBranch)
 		}
 		sessions = append(sessions, session)
 	}
