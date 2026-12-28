@@ -16,7 +16,6 @@ type Head struct {
 	CWD         string
 	GitBranch   string
 	FirstPrompt string
-	Titles      Titles
 }
 
 // Titles are the names Claude Code records for a session: the one a person gave it with /rename
@@ -25,6 +24,17 @@ type Head struct {
 type Titles struct {
 	Custom string
 	AI     string
+}
+
+// Or is t with each title it lacks taken from other.
+func (t Titles) Or(other Titles) Titles {
+	if strings.TrimSpace(t.Custom) == "" {
+		t.Custom = other.Custom
+	}
+	if strings.TrimSpace(t.AI) == "" {
+		t.AI = other.AI
+	}
+	return t
 }
 
 // Title is the name Claude Code's own session list shows: the person's over the generated one.
@@ -55,39 +65,57 @@ func (t *Titles) consume(line []byte) {
 	}
 }
 
-// titleTailBytes is how much of a transcript's end ReadTailTitles reads, as much as Claude Code
-// reads to name a session in its own list.
-const titleTailBytes = 64 << 10
+// titleWindowBytes is how much of a transcript's start and of its end ReadTitles reads: as much as
+// Claude Code reads of each to name a session in its own list.
+const titleWindowBytes = 64 << 10
 
-// ReadTailTitles reads the titles recorded in the last part of a transcript, where Claude Code
-// appends the current ones. A missing or unreadable file yields none.
-func ReadTailTitles(path string) Titles {
-	return readTailTitles(sessionfs.Open, path)
+// ReadTitles reads the titles a transcript records in its first and last titleWindowBytes. Claude
+// Code appends the current titles again as a session goes on, so the end holds them; a title is
+// taken from the start only when the end has none of its kind. A missing or unreadable file
+// yields none.
+func ReadTitles(path string) Titles {
+	return readTitles(sessionfs.Open, path)
 }
 
-func readTailTitles(open opener, path string) Titles {
-	var titles Titles
+func readTitles(open opener, path string) Titles {
+	var head, tail Titles
 	f, err := open(path)
 	if err != nil {
-		return titles
+		return tail
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return titles
+		return tail
 	}
-	start := info.Size() - titleTailBytes
-	if start < 0 {
-		start = 0
+	if info.Size() <= 2*titleWindowBytes {
+		scanTitles(f, info.Size(), false, &tail)
+		return tail
 	}
-	if _, err := f.Seek(start, io.SeekStart); err != nil {
-		return titles
+	scanTitles(f, titleWindowBytes, false, &head)
+	// Read one byte before the tail too: a tail that starts right after a newline starts with a
+	// whole line, and any other starts in the middle of one, which is skipped.
+	if _, err := f.Seek(info.Size()-titleWindowBytes-1, io.SeekStart); err != nil {
+		return head
 	}
-	reader := bufio.NewReader(io.LimitReader(f, titleTailBytes))
-	if start > 0 {
-		// The first line read is the end of one that began before the tail.
-		if _, err := reader.ReadBytes('\n'); err != nil {
-			return titles
+	scanTitles(f, titleWindowBytes+1, true, &tail)
+	return tail.Or(head)
+}
+
+// scanTitles reads titles from the next n bytes of r. With skipPartial, the first byte is the one
+// before the window, and a line the window starts inside is skipped. A line the window ends inside
+// is read only when it is complete JSON, which a cut line is not.
+func scanTitles(r io.Reader, n int64, skipPartial bool, titles *Titles) {
+	reader := bufio.NewReader(io.LimitReader(r, n))
+	if skipPartial {
+		before, err := reader.ReadByte()
+		if err != nil {
+			return
+		}
+		if before != '\n' {
+			if _, err := reader.ReadBytes('\n'); err != nil {
+				return
+			}
 		}
 	}
 	for {
@@ -96,7 +124,7 @@ func readTailTitles(open opener, path string) Titles {
 			titles.consume(line)
 		}
 		if err != nil {
-			return titles
+			return
 		}
 	}
 }
@@ -148,7 +176,6 @@ func (h *Head) consume(line []byte) {
 	if h.GitBranch == "" {
 		h.GitBranch = entry.GitBranch
 	}
-	h.Titles.consume(line)
 	if h.FirstPrompt == "" && entry.Type == "user" && !entry.IsMeta && !entry.IsCompactSummary && entry.Message.Role == "user" {
 		h.FirstPrompt = promptText(entry.Message.Content)
 	}

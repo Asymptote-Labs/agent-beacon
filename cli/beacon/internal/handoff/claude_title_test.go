@@ -61,6 +61,18 @@ func TestClaudeSessionTitles(t *testing.T) {
 	long = append(long, map[string]interface{}{"type": "custom-title", "customTitle": "Schema migration", "sessionId": "long"})
 	claudeTitleSession(t, f, "long", long...)
 
+	// A /rename early in a long session is still its name when only a generated title follows.
+	renamedEarly := []map[string]interface{}{
+		claudeUser("renamed-early", "plan the release", nil),
+		{"type": "custom-title", "customTitle": "Release plan", "sessionId": "renamed-early"},
+	}
+	for range 80 {
+		renamedEarly = append(renamedEarly, map[string]interface{}{"type": "assistant", "sessionId": "renamed-early",
+			"message": map[string]interface{}{"role": "assistant", "content": strings.Repeat("y", 4096)}})
+	}
+	renamedEarly = append(renamedEarly, map[string]interface{}{"type": "ai-title", "aiTitle": "Release planning", "sessionId": "renamed-early"})
+	claudeTitleSession(t, f, "renamed-early", renamedEarly...)
+
 	sessions, err := List(sources, Filter{Harness: HarnessClaude})
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +86,7 @@ func TestClaudeSessionTitles(t *testing.T) {
 		"generated":     "Cold cache after deploy",
 		"continued":     "now ship the docs",
 		"long":          "Schema migration",
+		"renamed-early": "Release plan",
 		"claude-sess-1": "Add a health endpoint", // the index summary, as before
 	}
 	for id, title := range want {
