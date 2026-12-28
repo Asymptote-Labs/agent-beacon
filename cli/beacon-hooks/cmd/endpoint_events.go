@@ -364,10 +364,26 @@ var claudeBashExitLine = sync.OnceValue(func() *regexp.Regexp { return regexp.Mu
 // it is a shell that never started; that is a message, not command output, and is not recorded.
 //
 // Claude reports an interrupted command as a success with `interrupted` set, or as a failure with
-// `is_interrupt`, and its output is partial either way, so that is recorded beside it.
+// `is_interrupt`, and its output is partial either way. A background launch can also return before the process
+// exits. Both conditions are recorded alongside the command.
 func applyClaudeBashResult(event *asymptoteobserve.Event, input map[string]interface{}, toolName string, toolResponse map[string]interface{}) bool {
 	if !strings.EqualFold(strings.TrimSpace(toolName), "bash") {
 		return false
+	}
+	toolInput, _ := input["tool_input"].(map[string]interface{})
+	taskID, _ := toolResponse["backgroundTaskId"].(string)
+	background := toolInput["run_in_background"] == true || taskID != ""
+	interrupted := toolResponse["interrupted"] == true || input["is_interrupt"] == true
+	if background || interrupted {
+		if event.Raw == nil {
+			event.Raw = map[string]interface{}{}
+		}
+		if background {
+			event.Raw["claude_background"] = true
+		}
+		if interrupted {
+			event.Raw["claude_interrupted"] = true
+		}
 	}
 	var output string
 	var exitCode int
@@ -405,12 +421,6 @@ func applyClaudeBashResult(event *asymptoteobserve.Event, input map[string]inter
 		if event.Content == nil {
 			event.Content = asymptoteobserve.ContentMarker(output)
 		}
-	}
-	if interrupted, _ := toolResponse["interrupted"].(bool); interrupted || input["is_interrupt"] == true {
-		if event.Raw == nil {
-			event.Raw = map[string]interface{}{}
-		}
-		event.Raw["claude_interrupted"] = true
 	}
 	return exited
 }

@@ -3,6 +3,7 @@ package stats
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/url"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/shellcmd"
 )
 
@@ -68,14 +70,14 @@ func pinProfileIsAbs(t *testing.T, isAbs func(string) bool) {
 
 func TestProfileMergesRepeatMarkedReportsBeforeCounting(t *testing.T) {
 	root := t.TempDir()
-	exit0 := 0
+	exit0, exit1 := 0, 1
 
 	successStart := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "tool.invoked", "go test ./repeat-success/...", "repeat-success", schema.CollectionMethodHook, nil)
 	successResult := profileCommandEvent("2026-12-12T10:00:01Z", "s", root, root, "command.executed", "go test ./repeat-success/...", "repeat-success", schema.CollectionMethodPoll, &exit0)
 	successResult.Event.Repeat = true
 
 	failureStart := profileCommandEvent("2026-12-12T10:01:00Z", "s", root, root, "command.executed", "go test ./repeat-failure/...", "repeat-failure", schema.CollectionMethodHook, nil)
-	failureResult := profileCommandEvent("2026-12-12T10:01:01Z", "s", root, root, "tool.failed", "go test ./repeat-failure/...", "repeat-failure", schema.CollectionMethodPoll, nil)
+	failureResult := profileCommandEvent("2026-12-12T10:01:01Z", "s", root, root, "tool.failed", "go test ./repeat-failure/...", "repeat-failure", schema.CollectionMethodPoll, &exit1)
 	failureResult.Event.Repeat = true
 
 	writeStart := profileFileEvent("2026-12-12T10:02:00Z", "s", root, root, "", "repeat-write", schema.CollectionMethodHook)
@@ -437,11 +439,11 @@ func TestProfileListsSuccessfulCommandsFailuresVariantsAndChangedPaths(t *testin
 	if orphanCount != 1 {
 		t.Fatalf("orphan repeat rows = %d, want exactly 1 in %#v", orphanCount, report.Commands)
 	}
-	if len(report.UsuallyFailing) != 2 {
+	if len(report.UsuallyFailing) != 1 {
 		t.Fatalf("usually failing = %#v", report.UsuallyFailing)
 	}
 	failed := report.UsuallyFailing[0]
-	if failed.Command != "go test ./broken/..." || failed.Failures != 2 || failed.Variant != "go test ./..." || failed.FailureRate != 1 {
+	if failed.Command != "go test ./broken/..." || failed.Failures != 1 || failed.Unknown != 1 || failed.Observations != 2 || failed.Variant != "go test ./..." || failed.FailureRate != 1 {
 		t.Fatalf("failed test = %#v", failed)
 	}
 	for _, row := range append(append([]ProfileCommand{}, report.Commands...), ProfileCommand{Command: report.UsuallyFailing[0].Command}) {
@@ -474,6 +476,48 @@ func TestProfileCountsOneMergedActionAndRejectsFilesFromFailedCalls(t *testing.T
 	}
 	if got, want := report.Files, []ChangedPath{{Path: "pkg/once.go", Changes: 1}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("merged file actions = %#v, want %#v", got, want)
+	}
+}
+
+func TestProfileCountsOnlyCommandCalls(t *testing.T) {
+	root := t.TempDir()
+	const command = "go test ./..."
+	exit0 := 0
+	for _, tc := range []struct {
+		name, action, callID, kind string
+		unknown                    int
+	}{
+		{name: "inferred approval", action: "approval.allowed", callID: "call", kind: asymptoteobserve.ActionKindApproval},
+		{name: "unkeyed approval", action: "approval.allowed"},
+		{name: "unkeyed policy decision", action: "policy.decision"},
+		{name: "unfinished call", action: "tool.invoked", callID: "unfinished", kind: asymptoteobserve.ActionKindToolCall, unknown: 1},
+		{name: "unkeyed unfinished call", action: "tool.invoked", unknown: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, tc.action, command, tc.callID, schema.CollectionMethodHook, nil)
+			event.Command.Output = ""
+			switch tc.action {
+			case "approval.allowed":
+				event.Event.Category = "approval"
+				event.Event.Fidelity = asymptoteobserve.FidelityInferred
+				event.Approval = &asymptoteobserve.ApprovalInfo{Decision: asymptoteobserve.ApprovalDecisionAllow}
+			case "policy.decision":
+				event.Event.Category = "approval"
+				event.Policy = &asymptoteobserve.PolicyInfo{Enforcement: "enforce", Decision: asymptoteobserve.ApprovalDecisionDeny}
+			case "tool.invoked":
+				event.Event.Category = "tool"
+			}
+			call := profileCommandEvent("2026-12-12T10:00:01Z", "s", root, root, "command.executed", command, "call", schema.CollectionMethodHook, &exit0)
+			events := []schema.Event{event, call}
+			if views := asymptoteobserve.Project(events); len(views) != 2 || views[0].Kind != tc.kind {
+				t.Fatalf("test requires independent %q and tool-call views, got %#v", tc.kind, views)
+			}
+			report := Profile(events, ProfileOptions{Repository: root})
+			want := []ProfileCommand{{Category: "test", Command: command, Successes: 1, Unknown: tc.unknown, SuccessRate: 1, Observations: 1 + tc.unknown}}
+			if !reflect.DeepEqual(report.Commands, want) || len(report.UsuallyFailing) != 0 {
+				t.Fatalf("commands = %#v, failures = %#v, want %#v and no failures", report.Commands, report.UsuallyFailing, want)
+			}
+		})
 	}
 }
 
@@ -817,6 +861,27 @@ func TestProfileScrubsNativeAbsoluteCommandTargets(t *testing.T) {
 	}
 }
 
+func TestProfilePreservesGoRelativeSyntaxForAbsoluteTargets(t *testing.T) {
+	root := t.TempDir()
+	exit0 := 0
+	for _, tc := range []struct {
+		name, cwd, target, want string
+	}{
+		{name: "repo wildcard", cwd: root, target: filepath.Join(root, "..."), want: "go test ./..."},
+		{name: "hidden directory", cwd: root, target: filepath.Join(root, ".tools", "cmd"), want: "go test ./.tools/cmd"},
+		{name: "current directory", cwd: root, target: root, want: "go test ."},
+		{name: "parent directory", cwd: filepath.Join(root, "pkg"), target: root, want: "(in pkg) go test .."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, tc.cwd, "command.executed", "go test "+strconv.Quote(tc.target), "absolute", schema.CollectionMethodHook, &exit0)
+			report := Profile([]schema.Event{event}, ProfileOptions{Repository: root})
+			if len(report.Commands) != 1 || report.Commands[0].Command != tc.want {
+				t.Fatalf("absolute command target = %#v, want %q", report.Commands, tc.want)
+			}
+		})
+	}
+}
+
 func TestProfileUnknownAndAmbiguousExitsNeverBecomeSuccessOrFailure(t *testing.T) {
 	root := t.TempDir()
 	exit0, exit1 := 0, 1
@@ -836,8 +901,291 @@ func TestProfileUnknownAndAmbiguousExitsNeverBecomeSuccessOrFailure(t *testing.T
 	if len(report.Commands) != 1 || report.Commands[0].Command != "(in pkg) go test ./passes/..." {
 		t.Fatalf("successful commands = %#v", report.Commands)
 	}
-	if len(report.UsuallyFailing) != 1 || report.UsuallyFailing[0].Command != "go test ./error-no-exit/..." {
+	if len(report.UsuallyFailing) != 0 {
 		t.Fatalf("action outcomes or ambiguous failures were misclassified: %#v", report.UsuallyFailing)
+	}
+}
+
+func TestProfileClaudeCommandCompletion(t *testing.T) {
+	root := t.TempDir()
+	const command = "go test ./..."
+	exit0, exit130 := 0, 130
+	oversizedRaw := map[string]interface{}{
+		"claude_background": true,
+		"payload":           strings.Repeat("x", asymptoteobserve.DefaultMaxEventBytes),
+	}
+	for _, tc := range []struct {
+		name, line, harness string
+		action, method      string
+		output              string
+		exit                *int
+		arguments           map[string]interface{}
+		raw                 map[string]interface{}
+		extraMethod         string
+		extraAction         string
+		extraArguments      map[string]interface{}
+		extraRaw            map[string]interface{}
+		metadataOnly        bool
+		fitOversizedLine    bool
+		success             bool
+	}{
+		{name: "foreground", line: command, harness: "claude", success: true},
+		{name: "and chain", line: command + " && go vet ./...", success: true},
+		{name: "pipeline", line: command + " | tee log"},
+		{name: "list", line: command + "; true"},
+		{name: "or chain", line: command + " || true"},
+		{name: "shell background", line: command + " &"},
+		{name: "negation", line: "! " + command},
+		{name: "interrupted", line: command, extraMethod: schema.CollectionMethodHook,
+			extraRaw: map[string]interface{}{"claude_interrupted": true}},
+		{name: "interrupted failure", line: command, action: "tool.failed", exit: &exit130,
+			raw: map[string]interface{}{"claude_interrupted": true}},
+		{name: "background hook marker", line: command,
+			raw: map[string]interface{}{"claude_background": true}},
+		{name: "truncated hook completion", line: command, raw: oversizedRaw, fitOversizedLine: true},
+		{name: "truncated hook with typed exit", line: command, raw: oversizedRaw, fitOversizedLine: true, exit: &exit0, success: true},
+		{name: "truncated poll completion", line: command, method: schema.CollectionMethodPoll,
+			raw: oversizedRaw, fitOversizedLine: true, output: "PASS"},
+		{name: "metadata-only hook completion", line: command, output: "PASS", metadataOnly: true,
+			raw: map[string]interface{}{"claude_interrupted": true}},
+		{name: "background poll marker on a separate report", line: command, extraMethod: schema.CollectionMethodPoll,
+			extraRaw: map[string]interface{}{"claude_background": true}},
+		{name: "background failure with typed exit", line: command, action: "tool.failed", exit: &exit130,
+			raw: map[string]interface{}{"claude_background": true}},
+		{name: "background in session sync arguments", line: command, extraMethod: schema.CollectionMethodPoll,
+			extraArguments: map[string]interface{}{"command": command, "run_in_background": true}},
+		{name: "background in OTLP input", line: command, extraMethod: schema.CollectionMethodOTLP,
+			extraRaw: map[string]interface{}{"attributes": map[string]interface{}{
+				"tool_input": `{"command":"go test ./...","run_in_background":true}`,
+			}}},
+		{name: "silent synced success", line: command, method: schema.CollectionMethodPoll,
+			arguments: map[string]interface{}{"command": command, "run_in_background": false}, success: true},
+		{name: "synced success with exit-like output", line: command, method: schema.CollectionMethodPoll,
+			output: "Exit code 1\nordinary stdout", success: true},
+		{name: "synced failure without exit header", line: command, method: schema.CollectionMethodPoll,
+			action: "tool.failed", output: "not started\nExit code 1"},
+		{name: "synced failure with malformed exit header", line: command, method: schema.CollectionMethodPoll,
+			action: "tool.failed", output: "Exit code 1 extra"},
+		{name: "non-Claude poll failure with exit-like output", line: command, harness: "codex_cli",
+			method: schema.CollectionMethodPoll, action: "tool.failed", output: "Exit code 1"},
+		{name: "hook failure with exit-like output", line: command, action: "tool.failed", output: "Exit code 1"},
+		{name: "metadata-only synced success", line: command, method: schema.CollectionMethodPoll,
+			arguments: map[string]interface{}{"command": command}, output: "PASS", metadataOnly: true},
+		{name: "metadata-only synced failure", line: command, method: schema.CollectionMethodPoll,
+			action: "tool.failed", arguments: map[string]interface{}{"command": command},
+			output: "Exit code 1\nFAIL", metadataOnly: true},
+		{name: "OTLP-only success", line: command, method: schema.CollectionMethodOTLP},
+		{name: "OTLP-only failure", line: command, method: schema.CollectionMethodOTLP, action: "tool.failed"},
+		{name: "OTLP success with hook invocation", line: command, method: schema.CollectionMethodOTLP,
+			extraMethod: schema.CollectionMethodHook, extraAction: "tool.invoked"},
+		{name: "OTLP success with hook completion", line: command, method: schema.CollectionMethodOTLP,
+			extraMethod: schema.CollectionMethodHook, success: true},
+		{name: "non-Claude", line: command, harness: "codex_cli"},
+		{name: "unfinished", line: command, action: "tool.invoked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseline := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed", command, "baseline", schema.CollectionMethodHook, &exit0)
+			action := tc.action
+			if action == "" {
+				action = "command.executed"
+			}
+			method := tc.method
+			if method == "" {
+				method = schema.CollectionMethodHook
+			}
+			event := profileCommandEvent("2026-12-12T10:01:00Z", "s", root, root, action, tc.line, "toolu_test", method, tc.exit)
+			event.Harness.Name = tc.harness
+			if event.Harness.Name == "" {
+				event.Harness.Name = asymptoteobserve.HarnessClaudeCode
+			}
+			event.Tool = &schema.ToolInfo{Name: "Bash", Command: tc.line}
+			event.GenAI.Tool.Name = "Bash"
+			event.GenAI.Tool.Call.Arguments = tc.arguments
+			event.Raw = tc.raw
+			event.Command.Output = tc.output
+			if tc.metadataOnly {
+				event.Content = asymptoteobserve.ContentMarker(tc.output)
+				asymptoteobserve.StripToMetadata(&event, nil)
+			}
+			if tc.fitOversizedLine {
+				data, err := json.Marshal(event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				line, err := asymptoteobserve.FitEventLine(data, asymptoteobserve.DefaultMaxEventBytes, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event = schema.Event{}
+				if err := json.Unmarshal(line, &event); err != nil {
+					t.Fatal(err)
+				}
+				if !event.Truncated || event.Raw != nil {
+					t.Fatalf("fitted event should be marked truncated and omit raw")
+				}
+			}
+			events := []schema.Event{baseline, event}
+			if tc.extraMethod != "" {
+				extra := event
+				extra.Timestamp = "2026-12-12T10:01:01Z"
+				extra.Harness.CollectionMethod = tc.extraMethod
+				extra.Raw = tc.extraRaw
+				setToolCallID(&extra, "toolu_test")
+				extra.GenAI.Tool.Name = "Bash"
+				extra.GenAI.Tool.Call.Arguments = tc.extraArguments
+				if tc.extraAction != "" {
+					extra.Event.Action = tc.extraAction
+				}
+				if tc.extraMethod == schema.CollectionMethodHook {
+					events[1].Harness.CollectionMethod = schema.CollectionMethodOTLP
+				}
+				events = append(events, extra)
+			}
+			report := Profile(events, ProfileOptions{Repository: root})
+			successes, unknown := 1, 1
+			if tc.success {
+				successes, unknown = 2, 0
+			}
+			want := ProfileCommand{Category: "test", Command: command, Successes: successes, Unknown: unknown, SuccessRate: 1, Observations: 2}
+			if len(report.Commands) == 0 || report.Commands[0] != want || len(report.UsuallyFailing) != 0 {
+				t.Fatalf("commands = %#v, failures = %#v, want first row %#v and no failures", report.Commands, report.UsuallyFailing, want)
+			}
+			if tc.name == "and chain" && (len(report.Commands) != 2 || report.Commands[1].Command != "go vet ./..." || report.Commands[1].Successes != 1) {
+				t.Fatalf("all-&& commands = %#v, want both commands attributed", report.Commands)
+			}
+		})
+	}
+}
+
+func TestProfileClaudeOTLPResultWithoutSuccess(t *testing.T) {
+	// Command and call fields from the Collector's EventFromLog output for a
+	// claude_code.tool_result record that has no success attribute.
+	const result = `{
+		"timestamp":"2026-12-12T10:01:00.000000000Z",
+		"event":{"kind":"agent_runtime","action":"command.executed","category":"command","fidelity":"observed"},
+		"harness":{"name":"claude_code","collection_method":"otlp"},
+		"session":{"id":"s"},
+		"tool":{"name":"Bash","command":"go test ./..."},
+		"command":{"command":"go test ./..."},
+		"gen_ai":{"tool":{"call":{"id":"toolu_otlp"},"name":"Bash"}},
+		"raw":{"attributes":{"event.name":"tool_result","service.name":"claude-code","session.id":"s",
+			"tool_input":"{\"command\":\"go test ./...\"}","tool_name":"Bash","tool_use_id":"toolu_otlp"},"otel_signal":"logs"}
+	}`
+	var event schema.Event
+	if err := json.Unmarshal([]byte(result), &event); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	baseline := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed",
+		"go test ./...", "baseline", schema.CollectionMethodHook, new(0))
+	baseline.Harness.Name = asymptoteobserve.HarnessClaudeCode
+	report := Profile([]schema.Event{baseline, event}, ProfileOptions{Repository: root})
+	want := ProfileCommand{Category: "test", Command: "go test ./...", Successes: 1, Unknown: 1, SuccessRate: 1, Observations: 2}
+	if !reflect.DeepEqual(report.Commands, []ProfileCommand{want}) || len(report.UsuallyFailing) != 0 {
+		t.Fatalf("commands = %#v, failures = %#v, want %#v and no failures", report.Commands, report.UsuallyFailing, want)
+	}
+}
+
+func TestProfileClaudeBashToolRequired(t *testing.T) {
+	root := t.TempDir()
+	const command = "go test ./..."
+	exit0 := 0
+	baseline := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root,
+		"command.executed", command, "baseline", schema.CollectionMethodHook, &exit0)
+	for _, tc := range []struct {
+		name, tool, genAITool  string
+		action, method, output string
+		invokedTool            string
+		exit                   *int
+		success                bool
+	}{
+		{name: "PowerShell hook success", tool: "PowerShell", action: "command.executed", method: schema.CollectionMethodHook},
+		{name: "PowerShell hook failure", tool: "PowerShell", action: "tool.failed", method: schema.CollectionMethodHook},
+		{name: "PowerShell synced failure with exit-like output", genAITool: "PowerShell",
+			action: "tool.failed", method: schema.CollectionMethodPoll, output: "Exit code 1\nFAIL"},
+		{name: "PowerShell typed exit", tool: "PowerShell", action: "command.executed",
+			method: schema.CollectionMethodHook, exit: &exit0, success: true},
+		{name: "unnamed hook success", action: "command.executed", method: schema.CollectionMethodHook},
+		{name: "unnamed synced failure with exit-like output", action: "tool.failed",
+			method: schema.CollectionMethodPoll, output: "Exit code 1\nFAIL"},
+		{name: "Bash in tool name", tool: " bAsH ", action: "command.executed", method: schema.CollectionMethodHook, success: true},
+		{name: "Bash in GenAI tool name", genAITool: " BaSh ", action: "command.executed", method: schema.CollectionMethodHook, success: true},
+		{name: "Bash named on invocation", invokedTool: " BaSh ", action: "command.executed", method: schema.CollectionMethodHook, success: true},
+		{name: "conflicting tool names", tool: "Bash", genAITool: "PowerShell", action: "command.executed", method: schema.CollectionMethodHook},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := profileCommandEvent("2026-12-12T10:01:01Z", "s", root, root,
+				tc.action, command, "toolu_test", tc.method, tc.exit)
+			event.Harness.Name = asymptoteobserve.HarnessClaudeCode
+			if tc.tool != "" {
+				event.Tool = &schema.ToolInfo{Name: tc.tool}
+			}
+			event.GenAI.Tool.Name = tc.genAITool
+			event.Command.Output = tc.output
+			events := []schema.Event{baseline, event}
+			if tc.invokedTool != "" {
+				invoked := profileCommandEvent("2026-12-12T10:01:00Z", "s", root, root,
+					"tool.invoked", command, "toolu_test", schema.CollectionMethodPoll, nil)
+				invoked.Harness.Name = asymptoteobserve.HarnessClaudeCode
+				invoked.GenAI.Tool.Name = tc.invokedTool
+				events = append(events, invoked)
+			}
+			report := Profile(events, ProfileOptions{Repository: root})
+			want := ProfileCommand{Category: "test", Command: command, Successes: 1, Unknown: 1, SuccessRate: 1, Observations: 2}
+			if tc.success {
+				want.Successes, want.Unknown = 2, 0
+			}
+			if !reflect.DeepEqual(report.Commands, []ProfileCommand{want}) || len(report.UsuallyFailing) != 0 {
+				t.Fatalf("commands = %#v, failures = %#v, want %#v and no failures", report.Commands, report.UsuallyFailing, want)
+			}
+		})
+	}
+}
+
+func TestProfileClaudeSyncedFailuresOutweighSuccess(t *testing.T) {
+	root := t.TempDir()
+	const command = "go test ./..."
+	var events []schema.Event
+	for i := range 10 {
+		action, output := "tool.failed", "Exit code 1\nFAIL"
+		if i == 0 {
+			action, output = "command.executed", "PASS"
+		}
+		event := profileCommandEvent(fmt.Sprintf("2026-12-12T10:00:%02dZ", i), "s", root, root,
+			action, command, "toolu_"+strconv.Itoa(i), schema.CollectionMethodPoll, nil)
+		event.Harness.Name = asymptoteobserve.HarnessClaudeCode
+		event.GenAI.Tool.Name = "Bash"
+		event.GenAI.Tool.Call.Arguments = map[string]interface{}{"command": command}
+		event.Command.Output = output
+		events = append(events, event)
+	}
+	report := Profile(events, ProfileOptions{Repository: root})
+	want := []ProfileFailure{{Category: "test", Command: command, Successes: 1, Failures: 9, FailureRate: 0.9, Observations: 10}}
+	if len(report.Commands) != 0 || !reflect.DeepEqual(report.UsuallyFailing, want) {
+		t.Fatalf("commands = %#v, usually failing = %#v, want only %#v", report.Commands, report.UsuallyFailing, want)
+	}
+}
+
+func TestProfileDeniedCrushCommandIsUnknown(t *testing.T) {
+	root := t.TempDir()
+	const command = "npm run build"
+	exit0 := 0
+	passed := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed", command, "pass", schema.CollectionMethodHook, &exit0)
+	// Crush PostToolUseFailure has an error, but sends no shell exit code or output.
+	denied := profileCommandEvent("2026-12-12T10:01:00Z", "crush-session", root, root, "tool.failed", command, "call_2", schema.CollectionMethodHook, nil)
+	denied.Harness.Name = "crush"
+	denied.Event.Category = "tool"
+	denied.Tool = &schema.ToolInfo{Name: "bash", Command: command}
+	denied.Command.Output = ""
+	denied.Error = &schema.ErrorInfo{Type: "tool_error"}
+	denied.Raw = map[string]interface{}{"crush": map[string]interface{}{
+		"hook_event_name": "PostToolUseFailure", "tool_use_id": "call_2", "tool_name": "bash",
+		"tool_input": map[string]interface{}{"command": command}, "error": "User denied permission",
+	}}
+	report := Profile([]schema.Event{passed, denied}, ProfileOptions{Repository: root})
+	want := []ProfileCommand{{Category: "build", Command: command, Successes: 1, Unknown: 1, SuccessRate: 1, Observations: 2}}
+	if !reflect.DeepEqual(report.Commands, want) || len(report.UsuallyFailing) != 0 {
+		t.Fatalf("commands = %#v, failures = %#v, want %#v and no failures", report.Commands, report.UsuallyFailing, want)
 	}
 }
 

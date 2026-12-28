@@ -450,6 +450,20 @@ func (m *mapper) emitToolResult(record Record, block int, result map[string]inte
 		command := asymptoteobserve.ToolCommandLine(call.Name, call.Input)
 		ev.Command = &schema.CommandInfo{Command: command, Output: content}
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Command: command}
+		if strings.EqualFold(strings.TrimSpace(call.Name), "Bash") {
+			taskID, _ := toolResult["backgroundTaskId"].(string)
+			background := call.Input["run_in_background"] == true || taskID != ""
+			interrupted := toolResult["interrupted"] == true
+			if background || interrupted {
+				ev.Raw = map[string]interface{}{}
+				if background {
+					ev.Raw["claude_background"] = true
+				}
+				if interrupted {
+					ev.Raw["claude_interrupted"] = true
+				}
+			}
+		}
 	case class.Kind.IsFile():
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Path: path}
 		if path != "" {

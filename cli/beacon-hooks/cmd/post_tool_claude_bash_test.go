@@ -101,6 +101,37 @@ func TestClaudeBashPostToolCapturesTypedResult(t *testing.T) {
 	}
 }
 
+func TestClaudeBashPostToolMarksBackground(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool         string
+		background, taskID interface{}
+		want               bool
+	}{
+		{name: "requested in input", tool: "Bash", background: true, want: true},
+		{name: "reported in result", tool: "Bash", background: false, taskID: "b123", want: true},
+		{name: "empty task id", tool: "Bash", taskID: ""},
+		{name: "malformed fields", tool: "Bash", background: "true", taskID: 123},
+		{name: "PowerShell", tool: "PowerShell", background: true, taskID: "b123"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, event := runPostToolOnce(t, "claude", postToolPayload(tc.tool,
+				map[string]interface{}{"command": "go test ./...", "run_in_background": tc.background},
+				map[string]interface{}{"stdout": "", "stderr": "", "interrupted": false, "backgroundTaskId": tc.taskID}))
+			if event.Event.Action != "command.executed" || event.Command == nil || event.Command.ExitCode != nil {
+				t.Fatalf("action = %q, command = %+v, want a command result without an exit", event.Event.Action, event.Command)
+			}
+			if tc.want {
+				markers := nested(t, raw, "raw")
+				if len(markers) != 1 || markers["claude_background"] != true {
+					t.Fatalf("raw = %#v, want only claude_background: true", markers)
+				}
+			} else if _, exists := raw["raw"]; exists {
+				t.Fatalf("raw = %#v, want absent", raw["raw"])
+			}
+		})
+	}
+}
+
 // stdout and stderr arrive as separate strings; they are stored stdout first, joined by one
 // newline when stdout does not already end in one.
 func TestClaudeBashPostToolJoinsStreams(t *testing.T) {

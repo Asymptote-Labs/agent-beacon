@@ -6,8 +6,10 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -26,14 +28,6 @@ const (
 )
 
 var profileCategoryOrder = map[string]int{"build": 0, "test": 1, "lint": 2, "run": 3}
-
-var profileGoHarmlessFlags = map[string]bool{
-	"-json": true, "-race": true, "-v": true,
-}
-
-var profileGoHarmlessValueFlags = map[string]bool{
-	"-count": true, "-timeout": true,
-}
 
 var profileReadCommandLine = shellcmd.Read
 var profilePathIsAbs = filepath.IsAbs
@@ -165,6 +159,15 @@ func Profile(events []schema.Event, opts ProfileOptions) ProfileReport {
 		if event.Command == nil || strings.TrimSpace(event.Command.Command) == "" {
 			continue
 		}
+		if action.Kind != asymptoteobserve.ActionKindToolCall {
+			// Unkeyed calls can still carry a command. Approval and policy records also
+			// carry the command they decided on, even without a call ID.
+			if action.Kind != "" || event.Approval != nil || event.Policy != nil ||
+				asymptoteobserve.EventKind(event) == asymptoteobserve.EventKindApproval ||
+				asymptoteobserve.InferEventCategory(event.Event.Action) == "approval" {
+				continue
+			}
+		}
 		workingDirectory, ok := profileWorkingDirectory(event.Session, matcher)
 		if !ok {
 			continue
@@ -261,28 +264,135 @@ func profileActionSince(action asymptoteobserve.ActionView, since time.Time) boo
 }
 
 func profileCommandOutcome(action asymptoteobserve.ActionView) (profileOutcome, *int) {
+	claude := asymptoteobserve.EventHarness(&action.Event) == asymptoteobserve.HarnessClaudeCode
+	bash := claude && profileClaudeBash(action.Reports)
 	var zeroExit, nonzeroExit *int
+	completed := false
 	for _, report := range action.Reports {
-		if report.Command == nil || report.Command.ExitCode == nil {
+		if claude && profileClaudeIncomplete(report) {
+			return profileUnknown, nil
+		}
+		if report.Command == nil {
 			continue
 		}
-		if *report.Command.ExitCode != 0 {
-			nonzeroExit = report.Command.ExitCode
-		} else {
-			zeroExit = report.Command.ExitCode
+		exit := report.Command.ExitCode
+		if bash {
+			completed = completed || profileClaudeBashCompleted(report)
+			if exit == nil && report.Harness.CollectionMethod == schema.CollectionMethodPoll && report.Event.Action == "tool.failed" {
+				exit = profileClaudePollExit(report.Command.Output)
+			}
+		}
+		switch {
+		case exit == nil:
+		case *exit == 0:
+			zeroExit = exit
+		default:
+			nonzeroExit = exit
 		}
 	}
-	exitCode := zeroExit
-	if nonzeroExit != nil {
-		exitCode = nonzeroExit
-	}
-	if action.Outcome == asymptoteobserve.OutcomeFailed {
+	switch {
+	case action.Outcome == asymptoteobserve.OutcomeFailed && nonzeroExit != nil:
 		return profileFailure, nonzeroExit
-	}
-	if action.Outcome == asymptoteobserve.OutcomeSucceeded && exitCode != nil && *exitCode == 0 {
-		return profileSuccess, exitCode
+	case action.Outcome == asymptoteobserve.OutcomeSucceeded && nonzeroExit == nil:
+		if zeroExit != nil {
+			return profileSuccess, zeroExit
+		}
+		if completed {
+			// A completed Bash result has no exit code on success. Use zero
+			// for attribution only so the shell rules still apply.
+			return profileSuccess, new(0)
+		}
 	}
 	return profileUnknown, nil
+}
+
+// Require a Bash name somewhere in the call's reports and agreement among
+// every report that names the tool.
+func profileClaudeBash(reports []schema.Event) bool {
+	named := false
+	for _, report := range reports {
+		var tool, genAITool string
+		if report.Tool != nil {
+			tool = report.Tool.Name
+		}
+		if report.GenAI != nil && report.GenAI.Tool != nil {
+			genAITool = report.GenAI.Tool.Name
+		}
+		for _, name := range []string{tool, genAITool} {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			if !strings.EqualFold(name, "Bash") {
+				return false
+			}
+			named = true
+		}
+	}
+	return named
+}
+
+var profileClaudeExitLine = regexp.MustCompile(`^Exit code (-?\d+)$`)
+
+// Session sync keeps Bash's error header in the output. Match it the same way
+// the Claude Bash hook does, before considering any subsequent output.
+func profileClaudePollExit(output string) *int {
+	first, _, _ := strings.Cut(output, "\n")
+	match := profileClaudeExitLine.FindStringSubmatch(strings.TrimSpace(first))
+	if match == nil {
+		return nil
+	}
+	code, err := strconv.Atoi(match[1])
+	if err != nil {
+		return nil
+	}
+	return &code
+}
+
+func profileClaudeBashCompleted(report schema.Event) bool {
+	if report.Event.Action != "command.executed" {
+		return false
+	}
+	// Fitting a line or stripping it to metadata can erase Bash's raw
+	// background and interruption markers.
+	if report.Truncated || (report.Content != nil && report.Content.Retention == schema.ContentRetentionMetadata) {
+		return false
+	}
+	switch report.Harness.CollectionMethod {
+	case schema.CollectionMethodHook:
+		return true
+	case schema.CollectionMethodPoll:
+		// A normal sync result retains the call arguments even when Bash is
+		// silent. Metadata-only strips both arguments and output, and sync
+		// may carry no content marker.
+		return report.Command.Output != "" ||
+			(report.GenAI != nil && report.GenAI.Tool != nil && report.GenAI.Tool.Call != nil &&
+				report.GenAI.Tool.Call.Arguments != nil)
+	default:
+		// OTLP can report command.executed even when success is absent.
+		return false
+	}
+}
+
+func profileClaudeIncomplete(report schema.Event) bool {
+	if report.Raw["claude_interrupted"] == true || report.Raw["claude_background"] == true {
+		return true
+	}
+	// Older sync and OTLP reports can still carry the original launch flag.
+	if report.GenAI != nil && report.GenAI.Tool != nil && report.GenAI.Tool.Call != nil {
+		args, _ := asymptoteobserve.DecodeToolArguments(report.GenAI.Tool.Call.Arguments).(map[string]interface{})
+		if args["run_in_background"] == true {
+			return true
+		}
+	}
+	attrs, _ := report.Raw["attributes"].(map[string]interface{})
+	for _, key := range []string{"tool_input", "tool_parameters"} {
+		args, _ := asymptoteobserve.DecodeToolArguments(attrs[key]).(map[string]interface{})
+		if args["run_in_background"] == true {
+			return true
+		}
+	}
+	return false
 }
 
 func parseProfileCommands(line string, exitCode *int, workingDirectory string, matcher *repositoryMatcher) (out []parsedProfileCommand) {
@@ -459,7 +569,7 @@ func profileResolveAbsoluteWords(words []string, directory string, matcher *repo
 				return nil
 			}
 			relative = filepath.ToSlash(relative)
-			if relative != "." && !strings.HasPrefix(relative, ".") {
+			if relative != "." && relative != ".." && !strings.HasPrefix(relative, "../") {
 				relative = "./" + relative
 			}
 			resolved[i] = relative
@@ -608,21 +718,19 @@ func profileGoTarget(args []string, directory string, foldCase bool) string {
 		}
 		if strings.HasPrefix(candidate, "-") {
 			flag, hasValue := profileFlag(candidate)
-			switch {
-			case profileGoHarmlessFlags[flag]:
-				continue
-			case profileGoHarmlessValueFlags[flag]:
-				if hasValue {
-					continue
+			switch flag {
+			case "-v", "-json", "-race":
+			case "-count", "-timeout":
+				if !hasValue {
+					if i+1 >= len(args) {
+						return unsafeProfileTarget
+					}
+					i++
 				}
-				if i+1 >= len(args) {
-					return unsafeProfileTarget
-				}
-				i++
-				continue
 			default:
 				return unsafeProfileTarget
 			}
+			continue
 		}
 		candidate = profileRepositoryCommandTarget(candidate, directory, foldCase)
 		if candidate == unsafeProfileTarget {

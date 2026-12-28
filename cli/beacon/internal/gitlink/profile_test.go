@@ -17,7 +17,8 @@ func TestCommandOutcomeAttributionUsesConservativeShellRules(t *testing.T) {
 		want   bool
 	}{
 		{name: "sole success", line: "go test ./...", offset: 0, exit: &exit0, want: true},
-		{name: "sole tool failed without exit", line: "go test ./...", offset: 0, want: true},
+		{name: "sole tool failed with exit", line: "go test ./...", offset: 0, exit: &exit1, want: true},
+		{name: "sole tool failed without exit", line: "go test ./...", offset: 0, want: false},
 		{name: "all and success proves every command", line: "cd pkg && go test ./...", offset: 10, exit: &exit0, want: true},
 		{name: "all and failure is ambiguous", line: "cd pkg && go test ./...", offset: 10, exit: &exit1, want: false},
 		{name: "semicolon list", line: "cd pkg; go test ./...", offset: 8, exit: &exit0, want: false},
@@ -34,7 +35,7 @@ func TestCommandOutcomeAttributionUsesConservativeShellRules(t *testing.T) {
 			judged, offset, all := CommandOutcomeAttribution(tc.line, tc.exit)
 			got := all || offset >= 0 && offset == tc.offset
 			if got != tc.want {
-				t.Fatalf("CommandOutcomeAttribution(%q, %d) = (%q, %d, %v), want attributable %v", tc.line, tc.offset, judged, offset, all, tc.want)
+				t.Fatalf("CommandOutcomeAttribution(%q) = (%q, %d, %v), want attributable %v at offset %d", tc.line, judged, offset, all, tc.want, tc.offset)
 			}
 			wantJudged := tc.judged
 			if wantJudged == "" {
