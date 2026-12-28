@@ -52,16 +52,15 @@ Each notification identifies the agent harness and project, and for approvals in
 |---------|-------|---------|------------------------------|
 | Approval waiting | `approval.requested` with no matching decision within 30 s | On | `approval` |
 | Long task finished | Turn-end completion (`agent.response.completed` or turn-end marker) for a turn longer than 2 min | On | `long_task` |
-| Session idle | `session.idle` where the runtime reports it | Off | `session_idle` |
+| Session idle | `session.idle` or idle `session.status` where the runtime reports it (e.g. OpenCode) | Off | `session_idle` |
 | Security finding | Baseline or store threat rule of severity `high` or `critical` | On | `finding` |
 
-Customize individual triggers or set a dashboard URL in `~/.beacon/endpoint/config.json`:
+Customize individual triggers in `~/.beacon/endpoint/config.json`:
 
 ```json title="~/.beacon/endpoint/config.json"
 {
   "notify": {
     "enabled": true,
-    "dashboard_url": "http://127.0.0.1:8787",
     "events": {
       "approval": true,
       "long_task": true,
@@ -71,6 +70,8 @@ Customize individual triggers or set a dashboard URL in `~/.beacon/endpoint/conf
   }
 }
 ```
+
+If you run `beacon endpoint dashboard` on a fixed loopback address (for example `beacon endpoint dashboard --addr 127.0.0.1:<port>`) and have already opened the launch URL it printed in your browser so that browser holds the current run's dashboard cookie, you can optionally set `notify.dashboard_url` (or `--dashboard-url`) to `http://127.0.0.1:<port>` for click-to-open session links on Windows. Without a fixed `--addr` and an authenticated browser session for the current launch, the dashboard binds a random port with a fresh per-launch token and rejects unauthenticated links with `401`.
 
 Beacon keeps the `notify` block across `beacon endpoint repair` and package upgrades.
 
@@ -96,7 +97,7 @@ Beacon sends at most **one notification per session per trigger per minute**. Ad
 ### Windows
 
 - **Service**: User-mode Task Scheduler task (`BeaconNotify.<account>`) triggered at logon and launched under `conhost.exe --headless` so no console window flashes.
-- **Delivery**: Uses native WinRT `ToastNotificationManager` XML through PowerShell (no `BurntToast` module required), with fields passed via environment variables and XML-escaped. When `dashboard_url` is set, clicking the toast opens the session in the dashboard.
+- **Delivery**: Uses native WinRT `ToastNotificationManager` XML through PowerShell (no `BurntToast` module required), with fields passed via environment variables and XML-escaped. When `dashboard_url` is set for a dashboard running on a fixed `--addr` whose launch cookie is already active in your browser, clicking the toast opens the session in the dashboard.
 
 ## Flags
 
@@ -105,7 +106,7 @@ Beacon sends at most **one notification per session per trigger per minute**. Ad
 | `--user` | all | Use per-user endpoint paths (enabled by default; `--system` is rejected) |
 | `--log-path <path>` | all | Override the runtime JSONL log path |
 | `--rules <dir>` | `watch` | Evaluate findings with rules from an explicit directory instead of store + baseline |
-| `--dashboard-url <url>` | `watch` | Loopback `http://` base URL used for click-to-open session links (overrides `notify.dashboard_url`, e.g. `http://127.0.0.1:8787`) |
+| `--dashboard-url <url>` | `watch` | Loopback `http://` base URL for click-to-open session links (overrides `notify.dashboard_url`; requires `beacon endpoint dashboard --addr` on a fixed port and an active browser cookie from that launch) |
 | `--approval-wait <duration>` | `watch` | Wait time before notifying on an unresolved approval (default `30s`) |
 | `--long-task <duration>` | `watch` | Minimum turn duration before notifying on completion (default `2m`) |
 | `--rate-limit <duration>` | `watch` | Minimum interval between notifications per session and trigger (default `1m`) |

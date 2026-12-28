@@ -143,9 +143,23 @@ func TestNotifyWindowsTaskLifecycle(t *testing.T) {
 	if err := job.Load(); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(fake.calls) != 2 || !strings.HasPrefix(fake.calls[0], "/Create /TN BeaconNotify.CORP_bob") || fake.calls[1] != "/Run /TN BeaconNotify.CORP_bob" {
+	if len(fake.calls) != 3 ||
+		!strings.HasPrefix(fake.calls[0], "/Create /TN BeaconNotify.CORP_bob") ||
+		fake.calls[1] != "/End /TN BeaconNotify.CORP_bob" ||
+		fake.calls[2] != "/Run /TN BeaconNotify.CORP_bob" {
 		t.Fatalf("Load calls = %q", fake.calls)
 	}
+
+	// Re-loading when no instance is running must tolerate /End returning an error and still /Run.
+	fake.calls = nil
+	fake.failEnd = true
+	if err := job.Load(); err != nil {
+		t.Fatalf("Load with not-running /End error: %v", err)
+	}
+	if len(fake.calls) != 3 || fake.calls[1] != "/End /TN BeaconNotify.CORP_bob" || fake.calls[2] != "/Run /TN BeaconNotify.CORP_bob" {
+		t.Fatalf("Load calls (not running) = %q", fake.calls)
+	}
+	fake.failEnd = false
 
 	if st := job.Status(); !st.Loaded || !st.Running {
 		t.Fatalf("Status after Load = %+v", st)

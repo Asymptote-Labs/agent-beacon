@@ -77,10 +77,18 @@ type rateKey struct {
 	trigger TriggerKind
 }
 
+type queuedApproval struct {
+	callKey      string
+	actionID     string
+	requestedAt  time.Time
+	notification Notification
+}
+
 type rateBucket struct {
-	lastSent     time.Time
-	pendingCount int
-	lastPending  Notification
+	lastSent         time.Time
+	pendingCount     int
+	lastPending      Notification
+	pendingApprovals []queuedApproval
 }
 
 // Engine evaluates incoming runtime events against the four local notification triggers, applies
@@ -195,7 +203,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, event asymptoteobserve.Event,
 	}
 
 	if e.events.Approval {
-		e.handleApprovalEvent(event, action, sessionKey, sessionID, now)
+		e.handleApprovalEvent(event, action, sessionKey, sessionID, evTime, now)
 	}
 
 	if e.events.LongTask {
@@ -204,7 +212,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, event asymptoteobserve.Event,
 		}
 	}
 
-	if e.events.SessionIdle && action == "session.idle" {
+	if e.events.SessionIdle && isSessionIdleEvent(event, action) {
 		if err := e.emit(ctx, now, sessionKey, e.buildSessionIdleNotification(event, sessionID)); err != nil {
 			errs = append(errs, err)
 		}
@@ -243,7 +251,7 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) error {
 		}
 		e.pendingApprovals = remaining
 		for _, p := range expired {
-			if err := e.emit(ctx, now, p.sessionKey, e.buildApprovalNotification(p)); err != nil {
+			if err := e.emitApproval(ctx, now, p); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -261,6 +269,8 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) error {
 			n = collapseBurstNotification(n, bucket.pendingCount)
 		}
 		bucket.pendingCount = 0
+		bucket.lastPending = Notification{}
+		bucket.pendingApprovals = nil
 		bucket.lastSent = now
 		if err := e.notifier.Notify(ctx, n); err != nil {
 			errs = append(errs, err)
@@ -271,7 +281,7 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-func (e *Engine) handleApprovalEvent(event asymptoteobserve.Event, action, sessionKey, sessionID string, now time.Time) {
+func (e *Engine) handleApprovalEvent(event asymptoteobserve.Event, action, sessionKey, sessionID string, evTime, now time.Time) {
 	switch {
 	case action == "approval.requested":
 		p := &pendingApproval{
@@ -284,7 +294,7 @@ func (e *Engine) handleApprovalEvent(event asymptoteobserve.Event, action, sessi
 			project:     projectLabel(event),
 			tool:        approvalTool(event),
 			command:     approvalCommand(event),
-			requestedAt: now,
+			requestedAt: evTime,
 			dueAt:       now.Add(e.approvalWait),
 		}
 		e.pendingApprovals = append(e.pendingApprovals, p)
@@ -292,8 +302,18 @@ func (e *Engine) handleApprovalEvent(event asymptoteobserve.Event, action, sessi
 	case isApprovalDecision(event, action):
 		e.resolveApproval(sessionKey, actionCallKey(event), actionIDOf(event))
 
-	case action == "session.ended" || action == "prompt.submitted" || isTurnEndEvent(event, action):
+	case action == "session.ended":
 		e.clearSessionApprovals(sessionKey)
+
+	case action == "prompt.submitted":
+		// Runtimes with OTLP telemetry (Claude Code, Codex) export a second copy of the current
+		// turn's prompt.submitted a few seconds after the hook wrote it. Only clear approvals that
+		// were requested strictly before this prompt's own event timestamp so a late duplicate of
+		// the turn's opening prompt never drops an active permission prompt.
+		e.clearSessionApprovalsBefore(sessionKey, evTime, false)
+
+	case isTurnEndEvent(event, action):
+		e.clearSessionApprovalsBefore(sessionKey, evTime, true)
 
 	case isToolCallPhase(action):
 		// Runtimes whose PermissionRequest hook only records approval.requested (such as Claude
@@ -325,58 +345,198 @@ func isToolCallPhase(action string) bool {
 	return call
 }
 
-func (e *Engine) resolveApproval(sessionKey, callKey, actionID string) {
-	if len(e.pendingApprovals) == 0 {
-		return
+// isSessionIdleEvent matches explicit session.idle actions as well as the session.status form
+// written by the OpenCode and Kilo adapters (opencode_event.go writes action "session.status"
+// with message "<platform> session idle" and raw payload carrying type="session.idle" or
+// status.type="idle").
+func isSessionIdleEvent(event asymptoteobserve.Event, action string) bool {
+	if action == "session.idle" {
+		return true
 	}
-	if callKey != "" {
-		for i, p := range e.pendingApprovals {
-			if p.sessionKey == sessionKey && p.callKey == callKey {
-				e.pendingApprovals = append(e.pendingApprovals[:i], e.pendingApprovals[i+1:]...)
-				return
+	if action != "session.status" {
+		return false
+	}
+	if status, ok := rawSessionStatus(event.Raw); ok {
+		return status == "idle"
+	}
+	msg := strings.ToLower(strings.TrimSpace(event.Message))
+	return msg == "session idle" || strings.HasSuffix(msg, " session idle")
+}
+
+// rawSessionStatus inspects event.Raw for an OpenCode/Kilo-style session status or session.idle
+// envelope. It returns (status, true) when a structured status or idle event type is present.
+func rawSessionStatus(raw map[string]interface{}) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	checkPayload := func(m map[string]interface{}) (string, bool) {
+		if len(m) == 0 {
+			return "", false
+		}
+		for _, k := range []string{"type", "event_type", "hook"} {
+			if s, ok := m[k].(string); ok && strings.EqualFold(strings.TrimSpace(s), "session.idle") {
+				return "idle", true
+			}
+		}
+		for _, container := range []map[string]interface{}{
+			m,
+			nestedMap(m, "properties"),
+			nestedMap(m, "data"),
+			nestedMap(nestedMap(m, "event"), "properties"),
+			nestedMap(nestedMap(m, "event"), "data"),
+		} {
+			if status := nestedMap(container, "status"); len(status) > 0 {
+				if s, ok := status["type"].(string); ok && strings.TrimSpace(s) != "" {
+					return strings.ToLower(strings.TrimSpace(s)), true
+				}
+			}
+		}
+		return "", false
+	}
+	if status, ok := checkPayload(raw); ok {
+		return status, true
+	}
+	for _, v := range raw {
+		if sub, ok := v.(map[string]interface{}); ok {
+			if status, found := checkPayload(sub); found {
+				return status, true
 			}
 		}
 	}
-	if actionID != "" {
+	return "", false
+}
+
+func nestedMap(m map[string]interface{}, key string) map[string]interface{} {
+	if m == nil {
+		return nil
+	}
+	sub, _ := m[key].(map[string]interface{})
+	return sub
+}
+
+func (e *Engine) approvalBucket(sessionKey string) *rateBucket {
+	return e.buckets[rateKey{session: sessionKey, trigger: TriggerApproval}]
+}
+
+func syncApprovalBucket(bucket *rateBucket) {
+	if bucket == nil {
+		return
+	}
+	bucket.pendingCount = len(bucket.pendingApprovals)
+	if bucket.pendingCount == 0 {
+		bucket.lastPending = Notification{}
+		return
+	}
+	bucket.lastPending = bucket.pendingApprovals[bucket.pendingCount-1].notification
+}
+
+func (e *Engine) resolveApproval(sessionKey, callKey, actionID string) {
+	bucket := e.approvalBucket(sessionKey)
+	hasQueued := bucket != nil && len(bucket.pendingApprovals) > 0
+	if len(e.pendingApprovals) == 0 && !hasQueued {
+		return
+	}
+	removePending := func(match func(*pendingApproval) bool) bool {
 		for i, p := range e.pendingApprovals {
-			if p.sessionKey == sessionKey && p.actionID == actionID {
+			if p.sessionKey == sessionKey && match(p) {
 				e.pendingApprovals = append(e.pendingApprovals[:i], e.pendingApprovals[i+1:]...)
-				return
+				return true
 			}
+		}
+		return false
+	}
+	removeQueued := func(match func(queuedApproval) bool) bool {
+		if !hasQueued {
+			return false
+		}
+		for i, q := range bucket.pendingApprovals {
+			if match(q) {
+				bucket.pendingApprovals = append(bucket.pendingApprovals[:i], bucket.pendingApprovals[i+1:]...)
+				syncApprovalBucket(bucket)
+				return true
+			}
+		}
+		return false
+	}
+
+	if callKey != "" {
+		if removePending(func(p *pendingApproval) bool { return p.callKey == callKey }) {
+			return
+		}
+		if removeQueued(func(q queuedApproval) bool { return q.callKey == callKey }) {
+			return
+		}
+	}
+	if actionID != "" {
+		if removePending(func(p *pendingApproval) bool { return p.actionID == actionID }) {
+			return
+		}
+		if removeQueued(func(q queuedApproval) bool { return q.actionID == actionID }) {
+			return
 		}
 	}
 	if callKey != "" || actionID != "" {
 		// When the resolving event names a specific call, only fall back to an untagged pending
 		// entry in the same session so a late decision for one call never cancels a different
 		// named call.
-		for i, p := range e.pendingApprovals {
-			if p.sessionKey == sessionKey && p.callKey == "" && p.actionID == "" {
-				e.pendingApprovals = append(e.pendingApprovals[:i], e.pendingApprovals[i+1:]...)
-				return
-			}
-		}
-		return
-	}
-	// Decision carries no call identifier: fall back to the oldest pending approval in the session.
-	for i, p := range e.pendingApprovals {
-		if p.sessionKey == sessionKey {
-			e.pendingApprovals = append(e.pendingApprovals[:i], e.pendingApprovals[i+1:]...)
+		if removeQueued(func(q queuedApproval) bool { return q.callKey == "" && q.actionID == "" }) {
 			return
 		}
+		removePending(func(p *pendingApproval) bool { return p.callKey == "" && p.actionID == "" })
+		return
 	}
+	// Decision carries no call identifier: fall back to the oldest unresolved approval in the
+	// session (already-expired rate-limited entries first, then still-waiting entries).
+	if removeQueued(func(queuedApproval) bool { return true }) {
+		return
+	}
+	removePending(func(*pendingApproval) bool { return true })
 }
 
 func (e *Engine) clearSessionApprovals(sessionKey string) {
-	if len(e.pendingApprovals) == 0 {
-		return
+	if len(e.pendingApprovals) > 0 {
+		kept := e.pendingApprovals[:0]
+		for _, p := range e.pendingApprovals {
+			if p.sessionKey != sessionKey {
+				kept = append(kept, p)
+			}
+		}
+		e.pendingApprovals = kept
 	}
-	kept := e.pendingApprovals[:0]
-	for _, p := range e.pendingApprovals {
-		if p.sessionKey != sessionKey {
+	if bucket := e.approvalBucket(sessionKey); bucket != nil && len(bucket.pendingApprovals) > 0 {
+		bucket.pendingApprovals = nil
+		syncApprovalBucket(bucket)
+	}
+}
+
+func (e *Engine) clearSessionApprovalsBefore(sessionKey string, cutoff time.Time, inclusive bool) {
+	shouldClear := func(requestedAt time.Time) bool {
+		if inclusive {
+			return !requestedAt.After(cutoff)
+		}
+		return requestedAt.Before(cutoff)
+	}
+	if len(e.pendingApprovals) > 0 {
+		kept := e.pendingApprovals[:0]
+		for _, p := range e.pendingApprovals {
+			if p.sessionKey == sessionKey && shouldClear(p.requestedAt) {
+				continue
+			}
 			kept = append(kept, p)
 		}
+		e.pendingApprovals = kept
 	}
-	e.pendingApprovals = kept
+	if bucket := e.approvalBucket(sessionKey); bucket != nil && len(bucket.pendingApprovals) > 0 {
+		kept := bucket.pendingApprovals[:0]
+		for _, q := range bucket.pendingApprovals {
+			if shouldClear(q.requestedAt) {
+				continue
+			}
+			kept = append(kept, q)
+		}
+		bucket.pendingApprovals = kept
+		syncApprovalBucket(bucket)
+	}
 }
 
 func (e *Engine) clearSessionState(sessionKey string) {
@@ -482,7 +642,9 @@ func (e *Engine) pruneState(now time.Time) {
 func (e *Engine) handleLongTaskEvent(ctx context.Context, event asymptoteobserve.Event, action, sessionKey, sessionID string, evTime, now time.Time) error {
 	switch {
 	case action == "prompt.submitted":
-		e.turnStarts[sessionKey] = evTime
+		if prev, ok := e.turnStarts[sessionKey]; !ok || !evTime.Before(prev) {
+			e.turnStarts[sessionKey] = evTime
+		}
 	case isTurnEndEvent(event, action):
 		start, ok := e.turnStarts[sessionKey]
 		if !ok {
@@ -633,6 +795,38 @@ func (e *Engine) markFindingEmitted(ruleID, sessionKey string, evidenceKeys []st
 	}
 	e.emittedFindings[key] = now
 	return true
+}
+
+func (e *Engine) emitApproval(ctx context.Context, now time.Time, p *pendingApproval) error {
+	n := e.buildApprovalNotification(p)
+	sessionKey := p.sessionKey
+	if sessionKey == "" {
+		sessionKey = n.SessionID
+	}
+	if sessionKey == "" {
+		sessionKey = n.Harness + "\x00" + n.Project
+	}
+	key := rateKey{session: sessionKey, trigger: TriggerApproval}
+	bucket, ok := e.buckets[key]
+	if !ok {
+		bucket = &rateBucket{}
+		e.buckets[key] = bucket
+	}
+	if bucket.lastSent.IsZero() || now.Sub(bucket.lastSent) >= e.rateLimit {
+		bucket.lastSent = now
+		bucket.pendingCount = 0
+		bucket.lastPending = Notification{}
+		bucket.pendingApprovals = nil
+		return e.notifier.Notify(ctx, n)
+	}
+	bucket.pendingApprovals = append(bucket.pendingApprovals, queuedApproval{
+		callKey:      p.callKey,
+		actionID:     p.actionID,
+		requestedAt:  p.requestedAt,
+		notification: n,
+	})
+	syncApprovalBucket(bucket)
+	return nil
 }
 
 func (e *Engine) emit(ctx context.Context, now time.Time, sessionKey string, n Notification) error {

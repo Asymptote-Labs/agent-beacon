@@ -77,13 +77,15 @@ var notifyStatusCmd = &cobra.Command{
 	RunE:         runNotifyStatus,
 }
 
-// setNotify and getNotifyStatus are indirected so command tests do not touch real service managers.
+// setNotify, getNotifyStatus, newNotifySender, and notifyWatchAfterRead are indirected so command
+// tests do not touch real service managers or rely on wall-clock sleeps.
 var (
 	setNotify       = lifecycle.SetNotify
 	getNotifyStatus = lifecycle.GetNotifyStatus
 	newNotifySender = func(cmd *cobra.Command) notify.Notifier {
 		return &notify.PlatformNotifier{WarnOut: cmd.ErrOrStderr()}
 	}
+	notifyWatchAfterRead func()
 )
 
 func runNotifyWatch(cmd *cobra.Command, args []string) error {
@@ -139,6 +141,7 @@ func runNotifyWatch(cmd *cobra.Command, args []string) error {
 		path:         runtimeLog.EffectiveLogPath,
 		pollInterval: tailDefaultPollInterval,
 		wait:         tailPollWait,
+		afterRead:    notifyWatchAfterRead,
 	}
 	return followLogStream(ctx, opts, func(record tailRecord) error {
 		if err := engine.ProcessEvent(ctx, record.event, time.Now()); err != nil {
@@ -221,7 +224,7 @@ func init() {
 		c.Flags().StringVar(&notifyOpts.logPath, "log-path", "", "Runtime JSONL log path (default: resolved from config)")
 	}
 	notifyWatchCmd.Flags().StringVar(&notifyOpts.rulesDir, "rules", "", "Rule directory to evaluate findings with, instead of the store and baseline")
-	notifyWatchCmd.Flags().StringVar(&notifyOpts.dashboardURL, "dashboard-url", "", "Base dashboard URL for click-to-open session links (e.g. http://127.0.0.1:8787)")
+	notifyWatchCmd.Flags().StringVar(&notifyOpts.dashboardURL, "dashboard-url", "", "Loopback http:// base URL for click-to-open session links (requires dashboard running with a fixed --addr and active browser cookie)")
 	notifyWatchCmd.Flags().DurationVar(&notifyOpts.approvalWait, "approval-wait", notify.DefaultApprovalWait, "Wait time before notifying on an unresolved approval")
 	notifyWatchCmd.Flags().DurationVar(&notifyOpts.longTaskThreshold, "long-task", notify.DefaultLongTaskThreshold, "Minimum turn duration before notifying on a completed response")
 	notifyWatchCmd.Flags().DurationVar(&notifyOpts.rateLimit, "rate-limit", notify.DefaultRateLimit, "Minimum interval between notifications per session and trigger")

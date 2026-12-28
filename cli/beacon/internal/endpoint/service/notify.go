@@ -236,6 +236,11 @@ func (m NotifyManager) Load() error {
 		if out, err := runSchtasksCommand("/Create", "/TN", name, "/XML", path, "/F"); err != nil {
 			return schtasksError(out, err, "register the notification watcher task "+name)
 		}
+		// Stop any already-running instance before /Run: the task uses
+		// MultipleInstancesPolicy=IgnoreNew, so /Run alone would be dropped and leave the old
+		// binary, --log-path, and config running until next logon. Tolerate /End failing when
+		// the task is not currently running.
+		_, _ = runSchtasksCommand("/End", "/TN", name)
 		if out, err := runSchtasksCommand("/Run", "/TN", name); err != nil {
 			return schtasksError(out, err, "run the notification watcher task "+name)
 		}

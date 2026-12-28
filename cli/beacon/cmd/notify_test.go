@@ -150,13 +150,26 @@ func TestNotifyWatchFollowsRuntimeLogWithFakeNotifier(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd.SetErr(&stderr)
 
+	ready := make(chan struct{})
+	var readyOnce sync.Once
+	oldAfterRead := notifyWatchAfterRead
+	notifyWatchAfterRead = func() {
+		readyOnce.Do(func() { close(ready) })
+	}
+	t.Cleanup(func() { notifyWatchAfterRead = oldAfterRead })
+
 	done := make(chan error, 1)
 	go func() {
 		done <- runNotifyWatch(cmd, nil)
 	}()
 
-	// Wait briefly for the watcher to open at EOF, then append an approval.requested event.
-	time.Sleep(150 * time.Millisecond)
+	// Wait until the follower has opened the log at EOF and completed its initial read pass before
+	// appending the event, so slow runners never race wall-clock sleep against setup.
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for watcher initial read pass (stderr=%q)", stderr.String())
+	}
 	ev := asymptoteobserve.Event{
 		Timestamp: asymptoteobserve.FormatTimestamp(time.Now()),
 		Event:     asymptoteobserve.EventInfo{ID: "ev-1", Action: "approval.requested"},

@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -796,4 +797,265 @@ func TestFindingsPhaseProjectionDedupeAndTimeSortedCorrelation(t *testing.T) {
 	if len(rec.got) != 2 || !strings.Contains(rec.got[1].Body, "Read secret then exfiltrate") {
 		t.Fatalf("out-of-order correlation did not fire: %+v", rec.got)
 	}
+}
+
+func TestSessionIdleMatchesOpenCodeAdapterOutput(t *testing.T) {
+	base := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+
+	// Feed exact JSON shapes produced by cli/beacon-hooks/cmd/opencode_event.go:
+	// both `session.status` (status.type="idle") and `session.idle` write action "session.status"
+	// with message "<platform> session idle" and the plugin envelope under raw.<platform>.
+	mustDecode := func(t *testing.T, rawJSON string) asymptoteobserve.Event {
+		t.Helper()
+		var ev asymptoteobserve.Event
+		if err := json.Unmarshal([]byte(rawJSON), &ev); err != nil {
+			t.Fatalf("unmarshal fixture: %v", err)
+		}
+		return ev
+	}
+
+	statusIdle := mustDecode(t, `{
+		"timestamp": "2026-12-28T10:00:00Z",
+		"event": {"id": "ev-oc-1", "kind": "agent_runtime", "action": "session.status", "category": "session"},
+		"harness": {"name": "opencode"},
+		"session": {"id": "ses-oc-1", "working_directory": "/work/demo"},
+		"message": "opencode session idle",
+		"raw": {"opencode": {"type": "session.status", "session_id": "ses-oc-1", "properties": {"status": {"type": "idle"}}}}
+	}`)
+	directIdle := mustDecode(t, `{
+		"timestamp": "2026-12-28T10:02:00Z",
+		"event": {"id": "ev-oc-2", "kind": "agent_runtime", "action": "session.status", "category": "session"},
+		"harness": {"name": "opencode"},
+		"session": {"id": "ses-oc-2", "working_directory": "/work/demo"},
+		"message": "opencode session idle",
+		"raw": {"opencode": {"type": "session.idle", "session_id": "ses-oc-2"}}
+	}`)
+	statusBusy := mustDecode(t, `{
+		"timestamp": "2026-12-28T10:03:00Z",
+		"event": {"id": "ev-oc-3", "kind": "agent_runtime", "action": "session.status", "category": "session"},
+		"harness": {"name": "opencode"},
+		"session": {"id": "ses-oc-3", "working_directory": "/work/demo"},
+		"message": "opencode session busy",
+		"raw": {"opencode": {"type": "session.status", "session_id": "ses-oc-3", "properties": {"status": {"type": "busy"}}}}
+	}`)
+	kiloMessageOnly := mustDecode(t, `{
+		"timestamp": "2026-12-28T10:04:00Z",
+		"event": {"id": "ev-kilo-1", "kind": "agent_runtime", "action": "session.status", "category": "session"},
+		"harness": {"name": "kilo"},
+		"session": {"id": "ses-kilo-1", "working_directory": "/work/demo"},
+		"message": "kilo session idle"
+	}`)
+
+	// Still off by default.
+	recOff := &recordingNotifier{}
+	engOff, err := NewEngine(Options{Events: endpointconfig.NotifyEventDefaults(), Notifier: recOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engOff.ProcessEvent(context.Background(), statusIdle, base); err != nil {
+		t.Fatal(err)
+	}
+	if len(recOff.got) != 0 {
+		t.Fatalf("idle should stay off by default, got %+v", recOff.got)
+	}
+
+	// When enabled, OpenCode/Kilo idle status events fire, while non-idle status updates do not.
+	recOn := &recordingNotifier{}
+	events := endpointconfig.NotifyEventDefaults()
+	events.SessionIdle = true
+	engOn, err := NewEngine(Options{Events: events, Notifier: recOn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, ev := range []asymptoteobserve.Event{statusIdle, directIdle, statusBusy, kiloMessageOnly} {
+		if err := engOn.ProcessEvent(context.Background(), ev, base.Add(time.Duration(i)*2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(recOn.got) != 3 {
+		t.Fatalf("got %d idle notifications, want 3 (busy must not notify): %+v", len(recOn.got), recOn.got)
+	}
+	for _, n := range recOn.got {
+		if n.Trigger != TriggerSessionIdle {
+			t.Fatalf("unexpected trigger %q: %+v", n.Trigger, n)
+		}
+		if n.SessionID == "ses-oc-3" {
+			t.Fatalf("non-idle busy status fired idle notification: %+v", n)
+		}
+	}
+}
+
+func TestLateDuplicatePromptDoesNotClearActiveApproval(t *testing.T) {
+	rec := &recordingNotifier{}
+	eng, err := NewEngine(Options{
+		Events:       endpointconfig.NotifyEventDefaults(),
+		ApprovalWait: 30 * time.Second,
+		Notifier:     rec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 28, 11, 0, 0, 0, time.UTC)
+
+	// Hook writes prompt.submitted at t=0s.
+	hookPrompt := fixtureEvent(base, "sess-otlp", "claude_code", "/repo/app", "prompt.submitted")
+	if err := eng.ProcessEvent(context.Background(), hookPrompt, base); err != nil {
+		t.Fatal(err)
+	}
+
+	// Model requests permission at t=2s.
+	req := fixtureEvent(base.Add(2*time.Second), "sess-otlp", "claude_code", "/repo/app", "approval.requested")
+	req.Action = &asymptoteobserve.ActionInfo{ID: "call-perm-1"}
+	req.Tool = &asymptoteobserve.ToolInfo{Name: "Bash"}
+	req.Command = &asymptoteobserve.CommandInfo{Command: "git push"}
+	if err := eng.ProcessEvent(context.Background(), req, base.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// At t=5s, OTLP batch export lands a duplicate prompt.submitted carrying the original t=0s
+	// event timestamp. It must NOT cancel the t=2s permission request.
+	otlpPrompt := fixtureEvent(base, "sess-otlp", "claude_code", "/repo/app", "prompt.submitted")
+	otlpPrompt.Event.ID = "ev-otlp-prompt-dup"
+	otlpPrompt.Harness.CollectionMethod = asymptoteobserve.CollectionMethodOTLP
+	if err := eng.ProcessEvent(context.Background(), otlpPrompt, base.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := eng.Tick(context.Background(), base.Add(32*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.got) != 1 || rec.got[0].Trigger != TriggerApproval || !strings.Contains(rec.got[0].Body, "git push") {
+		t.Fatalf("late OTLP prompt duplicate dropped approval notification: got %+v", rec.got)
+	}
+
+	// A genuinely newer prompt (event timestamp after a subsequent approval) still clears it.
+	req2 := fixtureEvent(base.Add(40*time.Second), "sess-otlp-2", "claude_code", "/repo/app", "approval.requested")
+	req2.Tool = &asymptoteobserve.ToolInfo{Name: "Edit"}
+	if err := eng.ProcessEvent(context.Background(), req2, base.Add(40*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	nextPrompt := fixtureEvent(base.Add(45*time.Second), "sess-otlp-2", "claude_code", "/repo/app", "prompt.submitted")
+	if err := eng.ProcessEvent(context.Background(), nextPrompt, base.Add(45*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Tick(context.Background(), base.Add(80*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.got) != 1 {
+		t.Fatalf("newer prompt should have cleared req2, got %+v", rec.got)
+	}
+}
+
+func TestRateLimitedApprovalCanceledWhenResolvedBeforeFlush(t *testing.T) {
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+
+	t.Run("resolved during cooldown suppresses stale flush", func(t *testing.T) {
+		rec := &recordingNotifier{}
+		eng, err := NewEngine(Options{
+			Events:       endpointconfig.NotifyEventDefaults(),
+			ApprovalWait: 30 * time.Second,
+			RateLimit:    time.Minute,
+			Notifier:     rec,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Approval A at t=0 fires at t=30s and starts the 1m cooldown.
+		reqA := fixtureEvent(base, "sess-rl", "claude_code", "/repo/app", "approval.requested")
+		reqA.Action = &asymptoteobserve.ActionInfo{ID: "call-a"}
+		reqA.Tool = &asymptoteobserve.ToolInfo{Name: "Bash"}
+		if err := eng.ProcessEvent(context.Background(), reqA, base); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.Tick(context.Background(), base.Add(30*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.got) != 1 {
+			t.Fatalf("at 30s got %d, want 1", len(rec.got))
+		}
+
+		// Approval B at t=40s expires at t=70s inside the cooldown and is held in the bucket.
+		reqB := fixtureEvent(base.Add(40*time.Second), "sess-rl", "claude_code", "/repo/app", "approval.requested")
+		reqB.Action = &asymptoteobserve.ActionInfo{ID: "call-b"}
+		reqB.Tool = &asymptoteobserve.ToolInfo{Name: "Write"}
+		if err := eng.ProcessEvent(context.Background(), reqB, base.Add(40*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.Tick(context.Background(), base.Add(70*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.got) != 1 {
+			t.Fatalf("during cooldown got %d, want 1", len(rec.got))
+		}
+
+		// User answers B at t=75s before the cooldown ends at t=90s.
+		decB := fixtureEvent(base.Add(75*time.Second), "sess-rl", "claude_code", "/repo/app", "approval.allowed")
+		decB.Action = &asymptoteobserve.ActionInfo{ID: "call-b"}
+		if err := eng.ProcessEvent(context.Background(), decB, base.Add(75*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		// At t=90s, cooldown ends; nothing stale should flush.
+		if err := eng.Tick(context.Background(), base.Add(90*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.got) != 1 {
+			t.Fatalf("stale resolved approval flushed after cooldown: %+v", rec.got)
+		}
+	})
+
+	t.Run("resolving one of two queued approvals flushes only the remaining one", func(t *testing.T) {
+		rec := &recordingNotifier{}
+		eng, err := NewEngine(Options{
+			Events:       endpointconfig.NotifyEventDefaults(),
+			ApprovalWait: 30 * time.Second,
+			RateLimit:    time.Minute,
+			Notifier:     rec,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		reqA := fixtureEvent(base, "sess-rl-2", "claude_code", "/repo/app", "approval.requested")
+		reqA.Action = &asymptoteobserve.ActionInfo{ID: "call-a"}
+		reqA.Tool = &asymptoteobserve.ToolInfo{Name: "Bash"}
+		if err := eng.ProcessEvent(context.Background(), reqA, base); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.Tick(context.Background(), base.Add(30*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		reqB := fixtureEvent(base.Add(40*time.Second), "sess-rl-2", "claude_code", "/repo/app", "approval.requested")
+		reqB.Action = &asymptoteobserve.ActionInfo{ID: "call-b"}
+		reqB.Tool = &asymptoteobserve.ToolInfo{Name: "Write"}
+		reqC := fixtureEvent(base.Add(45*time.Second), "sess-rl-2", "claude_code", "/repo/app", "approval.requested")
+		reqC.Action = &asymptoteobserve.ActionInfo{ID: "call-c"}
+		reqC.Tool = &asymptoteobserve.ToolInfo{Name: "Edit"}
+		if err := eng.ProcessEvent(context.Background(), reqB, base.Add(40*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.ProcessEvent(context.Background(), reqC, base.Add(45*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.Tick(context.Background(), base.Add(80*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Resolve call-b; call-c is still unresolved.
+		decB := fixtureEvent(base.Add(82*time.Second), "sess-rl-2", "claude_code", "/repo/app", "approval.allowed")
+		decB.Action = &asymptoteobserve.ActionInfo{ID: "call-b"}
+		if err := eng.ProcessEvent(context.Background(), decB, base.Add(82*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		// At t=90s, only call-c (Edit) should flush as a single notification.
+		if err := eng.Tick(context.Background(), base.Add(90*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.got) != 2 || !strings.Contains(rec.got[1].Body, "Edit") || strings.Contains(rec.got[1].Body, "2 approvals") {
+			t.Fatalf("got %+v, want only unresolved Edit notification", rec.got)
+		}
+	})
 }
