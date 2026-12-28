@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/launchpkg"
 )
 
 func server(runtime, name string, def map[string]interface{}, registries launchpkg.Registries) inventory.MCPServer {

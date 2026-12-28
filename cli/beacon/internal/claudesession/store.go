@@ -86,18 +86,9 @@ func InstallConfigDir(home string) (dir string, orca bool) {
 	return filepath.Join(home, ".claude"), true
 }
 
-// StateFile is Claude Code's user state file, the one `claude mcp add --scope user` writes:
-// <home>/.claude.json, or .claude.json inside CLAUDE_CONFIG_DIR when that is set. Unlike the
-// config directory's other files it sits beside .claude, not in it, by default. Empty under the
-// same condition as ConfigDir.
+// StateFile is Claude Code's user state file, asymptoteobserve.ClaudeStateFile.
 func StateFile(home string) string {
-	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
-		return filepath.Join(dir, ".claude.json")
-	}
-	if strings.TrimSpace(home) == "" {
-		return ""
-	}
-	return filepath.Join(home, ".claude.json")
+	return asymptoteobserve.ClaudeStateFile(home)
 }
 
 // InstallStateFile is StateFile for what Beacon's install writes, resolved like InstallConfigDir:

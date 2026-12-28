@@ -24,6 +24,20 @@ func ClaudeConfigDir(home string) string {
 	return filepath.Join(home, ".claude")
 }
 
+// ClaudeStateFile is Claude Code's user state file, the one `claude mcp add --scope user` writes:
+// <home>/.claude.json, or .claude.json inside CLAUDE_CONFIG_DIR when that is set. Unlike the
+// config directory's other files it sits beside .claude, not in it, by default. Empty under the
+// same condition as ClaudeConfigDir.
+func ClaudeStateFile(home string) string {
+	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
+		return filepath.Join(dir, ".claude.json")
+	}
+	if strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".claude.json")
+}
+
 // ClaudeTranscriptInStore reports whether the transcript at path lies in projects, Claude Code's
 // transcript store (<config dir>/projects), as written or once symlinks in either are resolved: a
 // ~/.claude that links elsewhere names the same files by two paths, and a transcript in the store
