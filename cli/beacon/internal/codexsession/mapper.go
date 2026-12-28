@@ -70,6 +70,9 @@ type mapper struct {
 	// new model completion is still counted once.  The total is session-scoped
 	// because Codex's total_token_usage grows across turns.
 	lastSessionTotal *asymptoteobserve.CodexTokenUsage
+	// turnTotals remembers each turn's last turn_token_usage, the turn's running total, for a
+	// token_usage_record that carries no per-response usage.
+	turnTotals map[string]asymptoteobserve.CodexTokenUsage
 }
 
 func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent {
@@ -88,6 +91,7 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 		harness:          asymptoteobserve.CodexSurface(""),
 		workspace:        ref.Workspace,
 		tokenRecordTurns: tokenRecordTurns,
+		turnTotals:       map[string]asymptoteobserve.CodexTokenUsage{},
 		sent:             map[string]bool{},
 	}
 	for i := range records {
@@ -509,11 +513,32 @@ func (m *mapper) consumeTokenUsageRecord(record Record, emit bool) {
 			m.sessionID = id
 		}
 	}
+	// Codex writes one record per completed response: usage is that response's, and
+	// turn_token_usage and thread_token_usage are the turn's and the thread's running totals, so
+	// adding up turn_token_usage over a turn's records counts every earlier response again. A
+	// record without usage reports what the turn's total grew by since its previous record. The
+	// totals are kept before the emit guard, so a sweep that resumes mid-turn knows them.
+	// A record without its own turn_id belongs to the turn the rollout is in.
+	var previousTurn *asymptoteobserve.CodexTokenUsage
+	if turn, turnID := usageRecord.TurnTokenUsage, asymptoteobserve.FirstNonEmpty(usageRecord.TurnID, m.turnID); turn != nil && turnID != "" {
+		if prev, ok := m.turnTotals[turnID]; ok {
+			previousTurn = &prev
+		}
+		m.turnTotals[turnID] = *turn
+	}
 	if !emit {
 		return
 	}
-	isTurnTotal := usageFromCodex(usageRecord.TurnTokenUsage) != nil
-	usage := usageFromCodex(firstUsage(usageRecord.TurnTokenUsage, usageRecord.Usage))
+	snapshot := usageRecord.Usage
+	isTurnTotal := snapshot == nil && usageRecord.TurnTokenUsage != nil
+	if isTurnTotal {
+		delta := *usageRecord.TurnTokenUsage
+		if previousTurn != nil {
+			delta = asymptoteobserve.CodexUsageDelta(delta, *previousTurn)
+		}
+		snapshot = &delta
+	}
+	usage := usageFromCodex(snapshot)
 	if usage == nil {
 		return
 	}
@@ -523,8 +548,8 @@ func (m *mapper) consumeTokenUsageRecord(record Record, emit bool) {
 		ev.GenAI = &schema.GenAIInfo{}
 	}
 	ev.GenAI.Conversation = &schema.GenAIConversationInfo{ID: m.sessionID}
-	// Only per-response usage names a single completion's response id; turn_token_usage
-	// sums the whole turn, so attaching response_id would make a multi-completion turn
+	// Only per-response usage names a single completion's response id; usage worked out from
+	// turn_token_usage may cover several completions, so attaching response_id would make them
 	// look like a single model call to per-call cost/token threat rules.
 	if usageRecord.ResponseID != "" && !isTurnTotal {
 		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: usageRecord.ResponseID, Model: m.model}
@@ -802,15 +827,6 @@ func usageFromCodex(raw *asymptoteobserve.CodexTokenUsage) *schema.GenAIUsageInf
 		return nil
 	}
 	return asymptoteobserve.CodexUsage(*raw)
-}
-
-func firstUsage(values ...*asymptoteobserve.CodexTokenUsage) *asymptoteobserve.CodexTokenUsage {
-	for _, value := range values {
-		if value != nil {
-			return value
-		}
-	}
-	return nil
 }
 
 func isErrorStatus(status string) bool {
