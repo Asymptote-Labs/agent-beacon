@@ -100,6 +100,9 @@ func (s *codexSource) List() ([]Session, error) {
 			Directory:  ref.Workspace,
 			SourcePath: ref.Path,
 			UpdatedAt:  unixMS(ref.ModTimeUnixMS),
+			// A thread another thread spawned resumes a fragment of that thread's task.
+			Subagent: ref.Subagent,
+			ParentID: ref.ParentThreadID,
 		}
 		if ref.Index != nil {
 			session.Title = oneLine(ref.Index.ThreadName)
