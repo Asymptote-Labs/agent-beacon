@@ -3,13 +3,13 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorforwarder"
 )
 
@@ -57,13 +57,12 @@ func TestVectorForwarderOptionsValidation(t *testing.T) {
 		t.Fatalf("--vector-bin alone = %v", err)
 	}
 
-	// Valid config file.
+	// Valid config file. It must be writable by its owner only; on Windows a mode cannot say that
+	// (a file takes the ACL of the temp folder it is created in), so the file is written with an ACL
+	// that lets only its owner and SYSTEM in, as forwarder_e2e_test.go writes its config.
 	reset()
 	cfgPath := filepath.Join(t.TempDir(), "custom.toml")
-	if err := os.WriteFile(cfgPath, []byte("[sources.in]\ntype = \"demo_logs\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(cfgPath, 0o600); err != nil {
+	if err := sysacl.WriteUserSecretFile(cfgPath, []byte("[sources.in]\ntype = \"demo_logs\"\n")); err != nil {
 		t.Fatal(err)
 	}
 	endpointOpts.vectorConfig = cfgPath
