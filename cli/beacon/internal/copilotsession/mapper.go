@@ -271,8 +271,12 @@ func (m *mapper) emitSessionContext(record Record, change, message string) {
 }
 
 func (m *mapper) emitPrompt(record Record) {
-	// transformedContent is read only when content is missing, and then as the person typed it.
-	text := asymptoteobserve.CopilotPrompt(jsonmap.FirstTextRaw(record.Data, "content", "transformedContent"))
+	// content is what the person typed and is recorded exactly, as the hook records it.
+	// transformedContent is read only when content is missing, and then unwrapped to the typed text.
+	text := jsonmap.FirstTextRaw(record.Data, "content")
+	if text == "" {
+		text = asymptoteobserve.CopilotPrompt(jsonmap.FirstTextRaw(record.Data, "transformedContent"))
+	}
 	if strings.TrimSpace(text) == "" {
 		return
 	}
