@@ -1479,9 +1479,14 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 		}
 	}
 	// The teardown below removes the collector's unit and config, and a failed install restores
-	// only the endpoint config, so a collector the install would refuse is refused first, while
-	// the endpoint still runs.
-	if _, err := usableCollectorBinary(buildConfig(opts)); err != nil {
+	// only the endpoint config, so options or a collector the install would refuse are refused
+	// first, while the endpoint still runs. Whether the ports are free is left to the install: the
+	// endpoint's own collector may hold them until the teardown.
+	cfg := buildConfig(opts)
+	if err := checkInstallOptions(cfg, opts.ServiceKind); err != nil {
+		return InstallResult{}, err
+	}
+	if _, err := usableCollectorBinary(cfg); err != nil {
 		return InstallResult{}, err
 	}
 	// The teardown also removes the scheduled jobs, and the install writes them again only for a
@@ -2049,34 +2054,7 @@ func restoreFile(path string, snapshot fileSnapshot) {
 }
 
 func preflight(cfg endpointconfig.Config, startService bool, kind service.Kind) error {
-	if err := endpointconfig.ValidateDestinations(cfg.Destinations); err != nil {
-		return err
-	}
-	if err := validateLogAccess(cfg); err != nil {
-		return err
-	}
-	if err := validateDashboard(cfg); err != nil {
-		return err
-	}
-	// Replaces a blanket "macOS only" refusal. What actually matters is whether a service
-	// manager can run the collector here, which is a property of the host rather than of the
-	// operating system name: a Linux VM with systemd is fully supported, and a container
-	// without an init system is supported through the supervised backend.
-	mgr := service.Manager{UserMode: cfg.UserMode, Kind: kind}
-	if !mgr.Available() {
-		reason := mgr.UnsupportedReason()
-		if kind == service.KindAuto {
-			// Detection picked something unusable, which should not happen since detection
-			// falls back to supervised; surface it rather than failing opaquely.
-			return fmt.Errorf("no usable service manager on this host: %s", reason)
-		}
-		return fmt.Errorf("--service=%s is not usable here: %s", kind, reason)
-	}
-	if !cfg.UserMode && !HasSystemPrivileges() {
-		return fmt.Errorf("system install needs elevated privileges; %s, or omit --system for the default user install",
-			SystemPrivilegeHint())
-	}
-	if err := endpointconfig.ValidateCollectorPorts(cfg.Collector); err != nil {
+	if err := checkInstallOptions(cfg, kind); err != nil {
 		return err
 	}
 	if !startService {
@@ -2104,6 +2082,39 @@ func preflight(cfg endpointconfig.Config, startService bool, kind service.Kind) 
 		return fmt.Errorf("%w; if this persists, another process may be using the ports Beacon's collector needs", err)
 	}
 	return nil
+}
+
+// checkInstallOptions is the part of preflight that does not depend on what is running: the
+// options themselves, the service manager and the privileges the install needs.
+func checkInstallOptions(cfg endpointconfig.Config, kind service.Kind) error {
+	if err := endpointconfig.ValidateDestinations(cfg.Destinations); err != nil {
+		return err
+	}
+	if err := validateLogAccess(cfg); err != nil {
+		return err
+	}
+	if err := validateDashboard(cfg); err != nil {
+		return err
+	}
+	// Replaces a blanket "macOS only" refusal. What actually matters is whether a service
+	// manager can run the collector here, which is a property of the host rather than of the
+	// operating system name: a Linux VM with systemd is fully supported, and a container
+	// without an init system is supported through the supervised backend.
+	mgr := service.Manager{UserMode: cfg.UserMode, Kind: kind}
+	if !mgr.Available() {
+		reason := mgr.UnsupportedReason()
+		if kind == service.KindAuto {
+			// Detection picked something unusable, which should not happen since detection
+			// falls back to supervised; surface it rather than failing opaquely.
+			return fmt.Errorf("no usable service manager on this host: %s", reason)
+		}
+		return fmt.Errorf("--service=%s is not usable here: %s", kind, reason)
+	}
+	if !cfg.UserMode && !HasSystemPrivileges() {
+		return fmt.Errorf("system install needs elevated privileges; %s, or omit --system for the default user install",
+			SystemPrivilegeHint())
+	}
+	return endpointconfig.ValidateCollectorPorts(cfg.Collector)
 }
 
 // existingCollectorReady reports whether this mode's loaded collector is already serving the OTLP
