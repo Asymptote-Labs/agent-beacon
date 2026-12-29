@@ -205,6 +205,36 @@ func TestEndpointEventCarriesLaunch(t *testing.T) {
 	}
 }
 
+// A wrapper the extension started in its own copy's place is the program, and the copy names the
+// editor.
+func TestEndpointEventNamesTheEditorOfAWrappedExtension(t *testing.T) {
+	previous := FindAgent
+	t.Cleanup(func() { FindAgent = previous })
+	const (
+		wrapper   = "/home/a/envs/agents/share/wrap/claude-code/bin/wrap-claude.2.1.355"
+		extension = "/home/a/.vscode-server/extensions/anthropic.claude-code-2.1.358-linux-x64/resources/native-binary/claude"
+	)
+	FindAgent = func(string) agentproc.Agent {
+		return agentproc.Agent{Path: wrapper, Extension: extension, Environments: []func(string) string{os.Getenv}}
+	}
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "claude-vscode")
+	for _, name := range []string{"VSCODE_GIT_ASKPASS_NODE", "VSCODE_GIT_ASKPASS_MAIN", "CURSOR_TRACE_ID", "__CFBundleIdentifier", "TERM_PROGRAM"} {
+		t.Setenv(name, "")
+	}
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	if err := NewLoggerForPlatform("session-start", "claude").EndpointEvent("session.started", "info", "Session started", nil); err != nil {
+		t.Fatalf("EndpointEvent returned error: %v", err)
+	}
+	event := decodeSingleEndpointEvent(t, logPath)
+	surface, _ := nestedString(t, event, "harness", "launch_surface")
+	path, _ := nestedString(t, event, "harness", "executable_path")
+	ide, _ := nestedString(t, event, "user_agent", "name")
+	if got := [3]string{surface, path, ide}; got != [3]string{"ide_extension", wrapper, "VS Code"} {
+		t.Errorf("launch surface, executable, IDE = %q", got)
+	}
+}
+
 // A hook a shared server ran could belong to any of the terminals it serves: only what all of them
 // say is recorded.
 func TestLaunchOfKeepsWhatEveryEnvironmentSays(t *testing.T) {
@@ -225,7 +255,7 @@ func TestLaunchOfKeepsWhatEveryEnvironmentSays(t *testing.T) {
 		"terminal and IDE": {[]func(string) string{iterm, zed}, "", ""},
 		"one unreadable":   {[]func(string) string{zed, env(nil)}, "", ""},
 	} {
-		launch := launchOf(asymptoteobserve.HarnessCodexCLI, "/usr/bin/codex", tc.environments)
+		launch := launchOf(asymptoteobserve.HarnessCodexCLI, "/usr/bin/codex", "", tc.environments)
 		ide := ""
 		if launch.UserAgent != nil {
 			ide = launch.UserAgent.Name

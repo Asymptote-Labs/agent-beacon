@@ -606,7 +606,12 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 	if event.Harness.ExecutablePath == "" {
 		event.Harness.ExecutablePath = agent.Path
 	}
-	launch := launchOf(event.Harness.Name, event.Harness.ExecutablePath, agent.Environments)
+	// The extension's copy describes the program found, not one the caller's fields name.
+	extension := ""
+	if event.Harness.ExecutablePath == agent.Path {
+		extension = agent.Extension
+	}
+	launch := launchOf(event.Harness.Name, event.Harness.ExecutablePath, extension, agent.Environments)
 	if event.Harness.LaunchSurface == "" {
 		event.Harness.LaunchSurface = launch.Surface
 	}
@@ -617,11 +622,11 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 }
 
 // launchOf is what every one of environments says of how the agent was launched, and nothing where
-// they differ.
-func launchOf(harness, executable string, environments []func(string) string) asymptoteobserve.Launch {
+// they differ. extension is the editor extension's copy a wrapper at executable was handed, or "".
+func launchOf(harness, executable, extension string, environments []func(string) string) asymptoteobserve.Launch {
 	var launch asymptoteobserve.Launch
 	for i, getenv := range environments {
-		next := asymptoteobserve.LaunchFor(harness, executable, getenv)
+		next := asymptoteobserve.LaunchThrough(harness, executable, extension, getenv)
 		if i == 0 {
 			launch = next
 			continue

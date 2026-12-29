@@ -45,6 +45,10 @@ type Agent struct {
 	// Path is the path of the agent's program with symbolic links resolved, or of its script when an
 	// interpreter runs it, or "" when it is not known.
 	Path string
+	// Extension is the editor extension's copy of the agent that a wrapper at Path was handed, "" when
+	// none was: an extension can start a wrapper in its own copy's place, and then the copy says
+	// which editor ran it.
+	Extension string
 	// Environments read the environment the agent was started with. There is one, this hook's own,
 	// except when a Codex background server shared by several terminals ran the hook: its environment
 	// is that of the terminal that first started it, so there is one for each terminal it could be
@@ -73,6 +77,7 @@ func Find(harness string) Agent {
 func (s system) find(harness string, pid int) Agent {
 	own := []func(string) string{s.getenv}
 	var ancestors []int
+	var child *process
 	daemon := false
 	for i := 0; i < maxAncestors && pid > 1; i++ {
 		p, ok := s.inspect(pid)
@@ -86,8 +91,11 @@ func (s system) find(harness string, pid int) Agent {
 					return Agent{Path: path, Environments: own}
 				}
 				daemon = true
+			} else if path, extension := wrapped(harness, p, child); path != "" {
+				return Agent{Path: path, Extension: extension, Environments: own}
 			}
 		}
+		child = &p
 		pid = p.parent
 	}
 	if daemon {
@@ -148,6 +156,43 @@ func (s system) program(harness string, p process) string {
 		}
 		// The first match is the one that runs; one that is not the agent's own is a wrapper.
 		return agentFile(harness, candidate)
+	}
+	return ""
+}
+
+// wrapped is the program of child when p is a shell running a script named for harness's agent and
+// child is what the script started, as a conda environment's bin/claude starts a wrapped binary of
+// another name. A shell or an interpreter below the script names no install. extension is an
+// argument of either that is an editor extension's copy of the agent, which an extension hands the
+// wrapper it starts in that copy's place.
+func wrapped(harness string, p process, child *process) (path, extension string) {
+	if child == nil || !isShell(p.executable) || !filepath.IsAbs(child.executable) || isShell(child.executable) || isInterpreter(child.executable) {
+		return "", ""
+	}
+	script := shellScript(p.args)
+	if !filepath.IsAbs(script) || !asymptoteobserve.IsHarnessExecutable(harness, script) && !asymptoteobserve.IsHarnessExecutable(harness, resolve(script)) {
+		return "", ""
+	}
+	for _, arg := range append(slices.Clone(p.args), child.args...) {
+		if filepath.IsAbs(arg) && asymptoteobserve.IsExtensionCopy(harness, arg) {
+			extension = arg
+			break
+		}
+	}
+	return resolve(child.executable), extension
+}
+
+// shellScript is the script a shell's arguments run: the first that is not an option, and "" when
+// the shell runs a command line instead (-c).
+func shellScript(args []string) string {
+	for _, arg := range args[min(1, len(args)):] {
+		switch {
+		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "c"):
+			return ""
+		case strings.HasPrefix(arg, "-"):
+		default:
+			return arg
+		}
 	}
 	return ""
 }
