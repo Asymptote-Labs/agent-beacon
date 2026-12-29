@@ -73,6 +73,7 @@ func Find(harness string) Agent {
 func (s system) find(harness string, pid int) Agent {
 	own := []func(string) string{s.getenv}
 	var ancestors []int
+	var child *process
 	daemon := false
 	for i := 0; i < maxAncestors && pid > 1; i++ {
 		p, ok := s.inspect(pid)
@@ -86,8 +87,11 @@ func (s system) find(harness string, pid int) Agent {
 					return Agent{Path: path, Environments: own}
 				}
 				daemon = true
+			} else if path := wrapped(harness, p, child); path != "" {
+				return Agent{Path: path, Environments: own}
 			}
 		}
+		child = &p
 		pid = p.parent
 	}
 	if daemon {
@@ -148,6 +152,35 @@ func (s system) program(harness string, p process) string {
 		}
 		// The first match is the one that runs; one that is not the agent's own is a wrapper.
 		return agentFile(harness, candidate)
+	}
+	return ""
+}
+
+// wrapped is the program of child when p is a shell running a script named for harness's agent and
+// child is what the script started, as a conda environment's bin/claude starts a wrapped binary of
+// another name. A shell or an interpreter below the script names no install.
+func wrapped(harness string, p process, child *process) string {
+	if child == nil || !isShell(p.executable) || !filepath.IsAbs(child.executable) || isShell(child.executable) || isInterpreter(child.executable) {
+		return ""
+	}
+	script := shellScript(p.args)
+	if !filepath.IsAbs(script) || !asymptoteobserve.IsHarnessExecutable(harness, script) && !asymptoteobserve.IsHarnessExecutable(harness, resolve(script)) {
+		return ""
+	}
+	return resolve(child.executable)
+}
+
+// shellScript is the script a shell's arguments run: the first that is not an option, and "" when
+// the shell runs a command line instead (-c).
+func shellScript(args []string) string {
+	for _, arg := range args[min(1, len(args)):] {
+		switch {
+		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "c"):
+			return ""
+		case strings.HasPrefix(arg, "-"):
+		default:
+			return arg
+		}
 	}
 	return ""
 }

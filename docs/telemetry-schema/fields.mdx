@@ -107,7 +107,7 @@ Claude Code and Codex run in a terminal and in an editor under one `harness.name
 | Path contains | Installed by |
 |---------------|--------------|
 | `/node_modules/@openai/codex`, `/node_modules/@anthropic-ai/claude-code` | npm. The directory before `node_modules` says which Node.js, one inside a conda or Micromamba environment included |
-| `/envs/<name>/bin/` | A conda, Mamba or Micromamba environment |
+| `/envs/<name>/` | A conda, Mamba or Micromamba environment. When its `bin/claude` or `bin/codex` is a script that starts a program of another name, the path is that program's |
 | `/.vscode/extensions/`, `/.cursor/extensions/` | The editor's extension, which carries its own copy |
 | `/claude/versions/` | Claude Code's native installer |
 | `/Caskroom/` | Homebrew |
