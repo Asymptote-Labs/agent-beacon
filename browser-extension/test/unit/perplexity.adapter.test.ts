@@ -253,3 +253,40 @@ describe('applyPatch', () => {
     expect(doc).toEqual({ a: {} });
   });
 });
+
+// space.request.json: the request body of a question asked inside a Space, with the ids replaced.
+describe('perplexity adapter: a question asked inside a Space', () => {
+  const inSpace = run(stream('auto'), request('space'))!;
+  const outside = recorded('auto');
+  const attrs = (turn: ChatTurn, retention: 'full' | 'redacted' | 'metadata') =>
+    turnToEnvelope(turn, retention).resourceLogs[0].scopeLogs[0].logRecords.map((record) =>
+      Object.fromEntries(
+        record.attributes.map((a) => [a.key, 'stringValue' in a.value ? a.value.stringValue : undefined]),
+      ),
+    );
+
+  it('takes the Space id from target_collection_uuid', () => {
+    expect(inSpace.spaceId).toBe('00000000-0000-4000-8000-0000000000c1');
+  });
+
+  it('leaves the Space unset outside a Space', () => {
+    expect(outside.spaceId).toBeUndefined();
+  });
+
+  it('ignores a Space id that is not a non-empty string', () => {
+    const parser = perplexityAdapter.createParser('req-0002');
+    parser.onRequest(ASK_URL, 'POST', JSON.stringify({ query_str: 'q', params: { target_collection_uuid: 42 } }));
+    expect(parser.getTurn()?.spaceId).toBeUndefined();
+  });
+
+  it('sends the id on every record at every retention, never the raw request', () => {
+    for (const retention of ['full', 'redacted', 'metadata'] as const) {
+      const records = attrs(inSpace, retention);
+      expect(records.length).toBeGreaterThan(0);
+      for (const record of records) {
+        expect(record['beacon.chat.space.id']).toBe('00000000-0000-4000-8000-0000000000c1');
+      }
+    }
+    for (const record of attrs(outside, 'full')) expect(record['beacon.chat.space.id']).toBeUndefined();
+  });
+});

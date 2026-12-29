@@ -69,9 +69,9 @@ Answers in one thread share a session id, so a thread reads as a session in the 
 
 ## Privacy
 
-- The extension reads only the ask stream on `www.perplexity.ai`, and never other paths on the site, other Perplexity origins, or the rendered page.
+- The extension reads only the ask stream on `www.perplexity.ai`, and never other paths on the site, other Perplexity origins, or the rendered page. The bare `perplexity.ai` redirects to `www.perplexity.ai`, so it needs no separate coverage.
 - It never sends a request to Perplexity. It does not refetch a thread, read rate limits, or resume a stream itself.
-- From the request it reads only the query, the model asked for, and the search settings (`mode`, `search_focus`, `sources`, `query_source`). It never copies cookies, the thread's `read_write_token`, visitor or user ids, location (`client_coordinates`), browsing history summaries, or attachment URLs.
+- From the request it reads only the query, the model asked for, the search settings (`mode`, `search_focus`, `sources`, `query_source`), and the id of the Space the question was asked in (`target_collection_uuid`), sent as `beacon.chat.space.id` at every retention level. The Space's name is not in the ask request or stream, so it is not recorded. It never copies cookies, the thread's `read_write_token`, visitor or user ids, location (`client_coordinates`), browsing history summaries, or attachment URLs.
 - Retention defaults to `full`, so query text is kept. People often paste documents and code into Perplexity to ask about them. See [retained content](/runtimes/browser-extension#retained-content).
 
 ## Confirm it is working

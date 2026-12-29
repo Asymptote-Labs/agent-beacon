@@ -57,6 +57,9 @@ export interface ChatTurn {
   /** epoch ms; undefined => stream never completed (aborted/partial). */
   completedAt?: number;
   captureMode: 'sse' | 'dom';
+  /** Id of the Space (project/collection) the turn was asked in, when the site names one. An
+   *  opaque id, not content, so it survives every retention mode. */
+  spaceId?: string;
   /** Trimmed raw payload for debugging; subject to the size cap. */
   raw?: unknown;
 }
