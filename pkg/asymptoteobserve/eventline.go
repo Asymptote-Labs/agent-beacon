@@ -21,9 +21,11 @@ const eventLineMessageLimit = 1024
 //
 //  1. raw goes, the message is cut to 1 KiB, and field_truncated is set;
 //  2. the content marker's excerpts go, and its excerpt_scan says the search is not complete;
-//  3. retained content goes -- diffs, command output, prompt text, model input and output, tool
+//  3. an event carrying prompt text loses the other retained copies beside it, largest first and one
+//     at a time (fitBesidePrompt), so a short prompt is not lost to the model input it came with;
+//  4. retained content goes -- diffs, command output, prompt text, model input and output, tool
 //     arguments and results -- and the content marker says it was held back;
-//  4. only the blocks that identify and order the event remain.
+//  5. only the blocks that identify and order the event remain.
 //
 // An event still over maxBytes is an error. The id is derived from the bytes about to be written, so
 // a cut can never leave it describing an event that no longer exists, and an event already at the
@@ -40,10 +42,11 @@ func FitEventLine(line []byte, maxBytes int, stamp func(id string) ([]byte, erro
 	if err := decoder.Decode(&event); err != nil {
 		return nil, fmt.Errorf("decode oversized event: %w", err)
 	}
-	for _, cut := range []func(map[string]interface{}) map[string]interface{}{
-		dropRawAndMessage, dropExcerpts, compactRetainedContent, minimalEvent,
+	for _, cut := range []func(map[string]interface{}, int) map[string]interface{}{
+		anySize(dropRawAndMessage), anySize(dropExcerpts), fitBesidePrompt,
+		anySize(compactRetainedContent), anySize(minimalEvent),
 	} {
-		event = cut(event)
+		event = cut(event, maxBytes)
 		data, err := json.Marshal(event)
 		if err != nil {
 			return nil, err
@@ -103,6 +106,93 @@ func dropExcerpts(event map[string]interface{}) map[string]interface{} {
 		}
 	}
 	return event
+}
+
+// anySize is a cut that takes the same step whatever the limit.
+func anySize(cut func(map[string]interface{}) map[string]interface{}) func(map[string]interface{}, int) map[string]interface{} {
+	return func(event map[string]interface{}, _ int) map[string]interface{} { return cut(event) }
+}
+
+// besidePromptFields are the retained copies fitBesidePrompt may drop from an event that carries
+// prompt text, each as its path from the top of the event.
+var besidePromptFields = [][]string{
+	{"gen_ai", "input"},
+	{"gen_ai", "output"},
+	{"gen_ai", "system_instructions"},
+	{"gen_ai", "tool", "definitions"},
+	{"gen_ai", "tool", "call", "arguments"},
+	{"gen_ai", "tool", "call", "result"},
+	{"command", "output"},
+	{"file", "diff"},
+}
+
+// fitBesidePrompt drops, from an event that carries prompt text, the other retained copies it holds
+// (the model input a runtime exported with the prompt, its output, tool definitions and results,
+// command output, a diff), the largest first, until the event fits or none is left. The prompt is
+// what the event is about and is usually short: dropping every retained text at once lost it to a
+// model input many times its size, and with it the text the repeat filter pairs a prompt's reports
+// by. The content marker describes the prompt, which stays whole, so it is left as it is;
+// field_truncated, set by the first step, says something else was cut. An event without prompt
+// text is left to compactRetainedContent.
+func fitBesidePrompt(event map[string]interface{}, maxBytes int) map[string]interface{} {
+	prompt, _ := event["prompt"].(map[string]interface{})
+	if text, _ := prompt["text"].(string); text == "" {
+		return event
+	}
+	for {
+		data, err := json.Marshal(event)
+		if err != nil || len(data) <= maxBytes {
+			return event
+		}
+		largest, size := -1, 0
+		for i, path := range besidePromptFields {
+			value, ok := lookupPath(event, path)
+			if !ok {
+				continue
+			}
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return event
+			}
+			if len(encoded) > size {
+				largest, size = i, len(encoded)
+			}
+		}
+		if largest < 0 {
+			return event
+		}
+		deletePath(event, besidePromptFields[largest])
+	}
+}
+
+func lookupPath(event map[string]interface{}, path []string) (interface{}, bool) {
+	object := event
+	for _, key := range path[:len(path)-1] {
+		next, ok := object[key].(map[string]interface{})
+		if !ok {
+			return nil, false
+		}
+		object = next
+	}
+	value, ok := object[path[len(path)-1]]
+	return value, ok && value != nil
+}
+
+// deletePath removes the value at path and every object on the way that it leaves empty, so an
+// event does not carry "gen_ai":{} for a copy it dropped.
+func deletePath(object map[string]interface{}, path []string) {
+	if len(path) == 1 {
+		delete(object, path[0])
+		return
+	}
+	next, ok := object[path[0]].(map[string]interface{})
+	if !ok {
+		return
+	}
+	deletePath(next, path[1:])
+	if len(next) == 0 {
+		delete(object, path[0])
+	}
 }
 
 // compactRetainedContent drops an event's retained text and records that it did, so a reader can
