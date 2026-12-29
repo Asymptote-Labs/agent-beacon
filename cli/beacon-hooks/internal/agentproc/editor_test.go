@@ -21,6 +21,10 @@ func TestEditorVersionReadsTheEditorThatStartedTheAgent(t *testing.T) {
 	server := filepath.Join(root, ".vscode-server", "cli", "servers", "Stable-abc", "server")
 	product(server, `{"nameShort":"Code","version":"1.151.1"}`)
 	remoteNode := writeFile(t, filepath.Join(server, "node"), "elf")
+	// Cursor's remote server keeps no cli/servers/Stable-* directory: its node is in bin/linux-x64/<commit>.
+	cursorServer := filepath.Join(root, ".cursor-server", "bin", "linux-x64", "5bc9968f8fd296fb222e9752a5194c9ae05aa760")
+	product(cursorServer, `{"version":"3.36.4"}`)
+	cursorNode := writeFile(t, filepath.Join(cursorServer, "node"), "elf")
 	// macOS: the extension host is a helper inside the app.
 	app := filepath.Join(root, "Applications", "Cursor.app", "Contents")
 	product(filepath.Join(app, "Resources", "app"), `{"version":"3.30.2","vscodeVersion":"1.99.3"}`)
@@ -44,6 +48,7 @@ func TestEditorVersionReadsTheEditorThatStartedTheAgent(t *testing.T) {
 		want     string
 	}{
 		"remote window":            {"VS Code", process{executable: remoteNode}, process{}, "1.151.1"},
+		"cursor remote window":     {"Cursor", process{executable: cursorNode}, process{}, "3.36.4"},
 		"macOS app":                {"Cursor", process{executable: helper}, process{}, "3.30.2"},
 		"linux install":            {"VS Code", process{executable: linuxCode}, process{}, "1.151.0"},
 		"another editor":           {"Cursor", process{executable: remoteNode}, process{}, ""},
