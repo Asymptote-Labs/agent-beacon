@@ -619,7 +619,7 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 		event.UserAgent = launch.UserAgent
 		// An extension's environment does not say the editor's version; the editor running it does.
 		if ua := event.UserAgent; ua != nil && ua.Version == "" && launch.Surface == asymptoteobserve.LaunchSurfaceIDEExtension {
-			if version := FindEditorVersion(ua.Name); version != "" {
+			if version := FindEditorVersion(event.Harness.Name, ua.Name); version != "" {
 				event.UserAgent = &asymptoteobserve.UserAgentInfo{Name: ua.Name, Version: version}
 			}
 		}

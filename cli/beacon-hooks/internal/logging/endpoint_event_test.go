@@ -219,7 +219,7 @@ func TestEndpointEventNamesTheEditorOfAWrappedExtension(t *testing.T) {
 	}
 	previousVersion := FindEditorVersion
 	t.Cleanup(func() { FindEditorVersion = previousVersion })
-	FindEditorVersion = func(ide string) string {
+	FindEditorVersion = func(_, ide string) string {
 		if ide != "VS Code" {
 			t.Errorf("version asked of %q", ide)
 		}
