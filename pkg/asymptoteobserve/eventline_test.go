@@ -2,6 +2,8 @@ package asymptoteobserve
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -149,7 +151,7 @@ func TestFitEventLineKeepsAShortPromptBesideALargeModelInput(t *testing.T) {
 			"output": strings.Repeat("o", 1024),
 			"usage":  map[string]interface{}{"input_tokens": 3},
 		},
-		"content": map[string]interface{}{"retention": "full", "included": true, "bytes": 20, "hash": "sha256:abc"},
+		"content": map[string]interface{}{"retention": "full", "included": true, "bytes": 20, "hash": textHash("fix the failing test")},
 	}
 	line, _ := json.Marshal(event)
 
@@ -176,7 +178,7 @@ func TestFitEventLineKeepsAShortPromptBesideALargeModelInput(t *testing.T) {
 		t.Fatalf("gen_ai = %v, want the output and usage kept", genAI)
 	}
 	content := fitted["content"].(map[string]interface{})
-	if content["included"] != true || content["truncated"] != nil || content["hash"] != "sha256:abc" || content["bytes"] != json.Number("20") {
+	if content["included"] != true || content["truncated"] != nil || content["hash"] != textHash("fix the failing test") || content["bytes"] != json.Number("20") {
 		t.Fatalf("content marker = %v, want it describing the whole prompt as stored", content)
 	}
 	if id, _ := fitted["event"].(map[string]interface{})["id"].(string); id == "" {
@@ -198,7 +200,7 @@ func TestFitEventLineDropsEveryCopyBesideThePromptBeforeIt(t *testing.T) {
 			"system_instructions": block,
 			"tool":                map[string]interface{}{"definitions": block},
 		},
-		"content": map[string]interface{}{"included": true, "bytes": 5},
+		"content": map[string]interface{}{"included": true, "bytes": 5, "hash": textHash("hello")},
 	}
 	line, _ := json.Marshal(event)
 
@@ -219,4 +221,67 @@ func TestFitEventLineDropsEveryCopyBesideThePromptBeforeIt(t *testing.T) {
 	if fitted["content"].(map[string]interface{})["included"] != true {
 		t.Fatalf("content marker = %v, want the prompt still included", fitted["content"])
 	}
+}
+
+// A prompt too big on its own leaves the event as it was for the next step, which drops the prompt
+// and keeps the system instructions and tool definitions: dropping them first gained nothing.
+func TestFitEventLineKeepsWhatItCouldNotTradeForAPromptTooBigAlone(t *testing.T) {
+	event := map[string]interface{}{
+		"event":  map[string]interface{}{"action": "prompt.submitted"},
+		"prompt": map[string]interface{}{"text": strings.Repeat("p", 8192)},
+		"gen_ai": map[string]interface{}{
+			"input":               strings.Repeat("i", 1024),
+			"system_instructions": "be brief",
+			"tool":                map[string]interface{}{"definitions": []interface{}{"read_file"}},
+		},
+		"content": map[string]interface{}{"included": true, "bytes": 8192},
+	}
+	line, _ := json.Marshal(event)
+
+	got, err := FitEventLine(line, 2048, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fitted := decodeLine(t, got)
+	if text := fitted["prompt"].(map[string]interface{})["text"]; text != nil {
+		t.Fatalf("prompt.text = %v, want it dropped", text)
+	}
+	genAI := fitted["gen_ai"].(map[string]interface{})
+	if genAI["system_instructions"] != "be brief" || genAI["tool"] == nil {
+		t.Fatalf("gen_ai = %v, want system instructions and tool definitions kept", genAI)
+	}
+	if _, ok := genAI["input"]; ok {
+		t.Fatal("the model input survived")
+	}
+}
+
+// A content marker of the answer the exporter retained beside a prompt says, once that answer is
+// dropped, that its text was held back.
+func TestFitEventLineMarksAMarkerOfADroppedCopyHeldBack(t *testing.T) {
+	answer := strings.Repeat("a", 8192)
+	event := map[string]interface{}{
+		"event":   map[string]interface{}{"action": "prompt.submitted"},
+		"prompt":  map[string]interface{}{"text": "hello"},
+		"gen_ai":  map[string]interface{}{"output": answer},
+		"content": map[string]interface{}{"included": true, "bytes": len(answer), "hash": textHash(answer)},
+	}
+	line, _ := json.Marshal(event)
+
+	got, err := FitEventLine(line, 2048, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fitted := decodeLine(t, got)
+	if fitted["prompt"].(map[string]interface{})["text"] != "hello" {
+		t.Fatalf("prompt = %v, want its text kept", fitted["prompt"])
+	}
+	content := fitted["content"].(map[string]interface{})
+	if content["included"] != false || content["truncated"] != true || content["hash"] != textHash(answer) {
+		t.Fatalf("content marker = %v, want the answer marked held back", content)
+	}
+}
+
+func textHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }

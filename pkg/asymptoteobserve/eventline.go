@@ -2,6 +2,8 @@ package asymptoteobserve
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 )
@@ -23,6 +25,7 @@ const eventLineMessageLimit = 1024
 //  2. the content marker's excerpts go, and its excerpt_scan says the search is not complete;
 //  3. an event carrying prompt text loses the other retained copies beside it, largest first and one
 //     at a time (fitBesidePrompt), so a short prompt is not lost to the model input it came with;
+//     when that cannot make it fit, the event goes on to the next step as it was;
 //  4. retained content goes -- diffs, command output, prompt text, model input and output, tool
 //     arguments and results -- and the content marker says it was held back;
 //  5. only the blocks that identify and order the event remain.
@@ -128,25 +131,35 @@ var besidePromptFields = [][]string{
 
 // fitBesidePrompt drops, from an event that carries prompt text, the other retained copies it holds
 // (the model input a runtime exported with the prompt, its output, tool definitions and results,
-// command output, a diff), the largest first, until the event fits or none is left. The prompt is
-// what the event is about and is usually short: dropping every retained text at once lost it to a
-// model input many times its size, and with it the text the repeat filter pairs a prompt's reports
-// by. The content marker describes the prompt, which stays whole, so it is left as it is;
-// field_truncated, set by the first step, says something else was cut. An event without prompt
-// text is left to compactRetainedContent.
+// command output, a diff), the largest first, until the event fits. The prompt is what the event is
+// about and is usually short: dropping every retained text at once lost it to a model input many
+// times its size, and with it the text the repeat filter pairs a prompt's reports by. It works on a
+// copy and keeps it only when the event then fits: a prompt too big on its own is left to
+// compactRetainedContent, which would otherwise find system instructions and tool definitions gone
+// that it keeps. field_truncated, set by the first step, says something was cut, and the content
+// marker is kept whole only when it describes the prompt, which stays whole; a marker of anything
+// else (an answer the exporter retained beside the prompt, command output, a diff) says, as
+// compactRetainedContent's does, that its text was held back. An event without prompt text is left
+// to compactRetainedContent.
 func fitBesidePrompt(event map[string]interface{}, maxBytes int) map[string]interface{} {
 	prompt, _ := event["prompt"].(map[string]interface{})
-	if text, _ := prompt["text"].(string); text == "" {
+	text, _ := prompt["text"].(string)
+	if text == "" {
 		return event
 	}
+	fitted := copyObjects(event)
+	dropped := false
 	for {
-		data, err := json.Marshal(event)
-		if err != nil || len(data) <= maxBytes {
+		data, err := json.Marshal(fitted)
+		if err != nil {
 			return event
+		}
+		if len(data) <= maxBytes {
+			break
 		}
 		largest, size := -1, 0
 		for i, path := range besidePromptFields {
-			value, ok := lookupPath(event, path)
+			value, ok := lookupPath(fitted, path)
 			if !ok {
 				continue
 			}
@@ -161,8 +174,35 @@ func fitBesidePrompt(event map[string]interface{}, maxBytes int) map[string]inte
 		if largest < 0 {
 			return event
 		}
-		deletePath(event, besidePromptFields[largest])
+		deletePath(fitted, besidePromptFields[largest])
+		dropped = true
 	}
+	if content, ok := fitted["content"].(map[string]interface{}); ok && dropped && !describesText(content, text) {
+		content["included"] = false
+		content["truncated"] = true
+	}
+	return fitted
+}
+
+// describesText reports whether the content marker content is the marker of text stored whole: its
+// hash is of the whole redacted text, which is what a writer stores when it does not cut it.
+func describesText(content map[string]interface{}, text string) bool {
+	hash, _ := content["hash"].(string)
+	sum := sha256.Sum256([]byte(text))
+	return hash != "" && hash == hex.EncodeToString(sum[:])
+}
+
+// copyObjects is value with every object in it copied, so keys can be deleted from the copy without
+// touching value. Lists and other values are shared: nothing here changes them.
+func copyObjects(value map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(value))
+	for key, v := range value {
+		if object, ok := v.(map[string]interface{}); ok {
+			v = copyObjects(object)
+		}
+		out[key] = v
+	}
+	return out
 }
 
 func lookupPath(event map[string]interface{}, path []string) (interface{}, bool) {
