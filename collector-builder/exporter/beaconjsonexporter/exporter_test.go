@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/exporter"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -1574,6 +1575,60 @@ func TestVSCodeCopilotInvokeAgentUserRequestBecomesPrompt(t *testing.T) {
 	}
 	if event.Session == nil || event.Session.ID != "chat-session" {
 		t.Fatalf("session = %#v, want Copilot chat session", event.Session)
+	}
+}
+
+// The Copilot runtime exports the prompt it gave the model, with a <current_datetime> block before
+// what the person typed and a <system_reminder> after it. The event records the typed text, so its
+// content hash is the hook's and the repeat filter pairs the two reports.
+func TestCopilotExportedPromptIsTheTypedText(t *testing.T) {
+	exp, path := newTestExporter(t)
+	submitted := time.Date(2026, 5, 24, 21, 44, 52, 234_000_000, time.UTC)
+
+	traces := ptrace.NewTraces()
+	rs := traces.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "github-copilot")
+	rs.Resource().Attributes().PutStr("service.namespace", "vscode.agent-host")
+	span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName("invoke_agent GitHub Copilot Chat")
+	span.SetStartTimestamp(pcommon.NewTimestampFromTime(submitted))
+	span.SetEndTimestamp(pcommon.NewTimestampFromTime(submitted.Add(time.Second)))
+	span.Attributes().PutStr("gen_ai.operation.name", "invoke_agent")
+	span.Attributes().PutStr("copilot_chat.user_request",
+		"<current_datetime>2026-05-24T17:44:52.234-04:00</current_datetime>\n\nplease read CLAUDE.md for me\n\n<system_reminder>\nBe concise.\n</system_reminder>")
+	span.Attributes().PutStr("copilot_chat.session_id", "chat-session")
+
+	if err := exp.consumeTraces(context.Background(), traces); err != nil {
+		t.Fatalf("consumeTraces returned error: %v", err)
+	}
+	event := readEvent(t, path)
+	const typed = "please read CLAUDE.md for me"
+	if event.Harness.Name != "vscode_copilot" || event.Event.Action != "prompt.submitted" {
+		t.Fatalf("event = %s %s, want a vscode_copilot prompt", event.Harness.Name, event.Event.Action)
+	}
+	if event.Prompt == nil || event.Prompt.Text != typed {
+		t.Fatalf("prompt = %#v, want the typed text", event.Prompt)
+	}
+	want := asymptoteobserve.ContentMarker(typed)
+	if event.Content == nil || event.Content.Hash != want.Hash || event.Content.Bytes != want.Bytes {
+		t.Fatalf("content = %#v, want the typed text's %#v", event.Content, want)
+	}
+
+	hook := asymptoteobserve.Event{
+		Event:     asymptoteobserve.EventInfo{Action: "prompt.submitted", Category: "prompt"},
+		Timestamp: asymptoteobserve.FormatTimestamp(submitted),
+		Harness:   asymptoteobserve.HarnessInfo{Name: "vscode_copilot", CollectionMethod: asymptoteobserve.CollectionMethodHook},
+		Session:   &asymptoteobserve.SessionInfo{ID: "chat-session"},
+		Prompt:    &asymptoteobserve.PromptInfo{Text: typed},
+		Content:   asymptoteobserve.ContentMarker(typed),
+	}
+	asymptoteobserve.StampAction(&hook)
+	repeats := asymptoteobserve.NewLogRepeats()
+	if repeats.Repeats(hook) {
+		t.Fatal("the hook's prompt repeats nothing")
+	}
+	if !repeats.Repeats(event.Base) {
+		t.Fatal("the exported prompt does not repeat the hook's report of it")
 	}
 }
 

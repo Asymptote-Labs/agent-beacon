@@ -206,7 +206,8 @@ const promptMatchPrefix = "prompt-match\x00"
 // all white space taken out, since each path trims it its own way. "" for a line that keeps no text
 // or no time.
 func promptMatchKey(event *Event) string {
-	text := strings.Join(strings.Fields(PromptText(*event)), "")
+	// A Copilot runtime prompt an older exporter wrote in its transformed form names the same text.
+	text := strings.Join(strings.Fields(CopilotPromptFor(event.Harness.Name, PromptText(*event))), "")
 	if text == "" || event.Session == nil || reportTime(*event).IsZero() {
 		return ""
 	}
@@ -282,7 +283,8 @@ func promptTextKey(event *Event) string {
 		return ""
 	}
 	session := jsonFieldString(event.Session.ID)
-	text := strings.Join(strings.Fields(PromptText(*event)), "")
+	// A Copilot runtime prompt an older exporter wrote in its transformed form names the same text.
+	text := strings.Join(strings.Fields(CopilotPromptFor(event.Harness.Name, PromptText(*event))), "")
 	submitted := reportTime(*event)
 	if session == "" || text == "" || submitted.IsZero() {
 		return ""

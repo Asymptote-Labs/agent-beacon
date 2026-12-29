@@ -792,6 +792,10 @@ func TestRepeatFilterPairsPromptsByTheirText(t *testing.T) {
 		"copilot, a prompt another id joined": {
 			[]Event{textPrompt(copilot, hook, "", "yes", 0), textPrompt(copilot, poll, "i1", "yes", 0), textPrompt(copilot, otlp, "i2", "yes", 1)},
 			[]bool{false, true, false}},
+		"vscode, an export of the transformed prompt": {
+			[]Event{textPrompt(vscode, hook, "", "explain", 0), textPrompt(vscode, otlp, "i1",
+				"<current_datetime>2026-05-24T17:44:52.234-04:00</current_datetime>\n\nexplain\n\n<system_reminder>\nbe brief\n</system_reminder>", 1)},
+			[]bool{false, true}},
 		"a runtime without the rule": {
 			[]Event{textPrompt(HarnessGrok, hook, "", "hi", 0), textPrompt(HarnessGrok, poll, "", "hi", 0)},
 			[]bool{false, false}},

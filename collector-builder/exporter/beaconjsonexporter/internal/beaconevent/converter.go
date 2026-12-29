@@ -2307,12 +2307,14 @@ func HasToolCall(attrs map[string]interface{}) bool {
 	return asymptoteobserve.ToolCallIDFrom(attrs) != "" || IsMeaningfulValue(attrs["gen_ai.tool.call.arguments"])
 }
 
-// SetPromptText records an event's prompt text, keeping the prompt id already on it.
+// SetPromptText records an event's prompt text, keeping the prompt id already on it. A Copilot
+// runtime prompt is recorded as the person typed it (asymptoteobserve.CopilotPrompt), as the hook
+// records it, so both reports have one content hash and the repeat filter pairs them.
 func SetPromptText(event *Event, text string) {
 	if event.Prompt == nil {
 		event.Prompt = &PromptInfo{}
 	}
-	event.Prompt.Text = text
+	event.Prompt.Text = asymptoteobserve.CopilotPromptFor(event.Harness.Name, text)
 }
 
 func IsMeaningfulValue(value interface{}) bool {

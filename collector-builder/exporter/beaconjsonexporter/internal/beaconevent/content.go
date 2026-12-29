@@ -83,6 +83,7 @@ func (c Converter) PromoteRetainedContent(event *Event, attrs map[string]interfa
 		promptText = asymptoteobserve.FirstNonBlank(FirstTextAttr(attrs, PromptTextKeys...), FirstMessageText(event.GenAI))
 		if promptText != "" {
 			SetPromptText(event, promptText)
+			promptText = event.Prompt.Text
 		}
 	}
 
