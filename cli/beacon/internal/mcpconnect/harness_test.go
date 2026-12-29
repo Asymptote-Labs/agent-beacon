@@ -1140,6 +1140,28 @@ func TestDisconnectKeepsCommentsInACreatedFile(t *testing.T) {
 		})
 	}
 
+	// A comment that removing Beacon's entry takes with it survives in the backup.
+	for name, after := range map[string]string{"codex": "[mcp_servers.beacon-managed]\n", "cursor": "{\n"} {
+		t.Run(name+" beside the entry", func(t *testing.T) {
+			home := isolate(t)
+			target := mustTarget(t, name)
+			path := targetPath(t, target, home)
+			connect(t, fileOptions(home), target)
+			comment := "# mine\n"
+			if target.format == formatJSON {
+				comment = "// mine\n"
+			}
+			edited := strings.Replace(readFile(t, path), after, after+comment, 1)
+			writeFile(t, path, edited)
+			disconnect(t, fileOptions(home), target)
+			readFile(t, path) // the file is kept
+			backups, err := filepath.Glob(path + ".beacon.*.bak")
+			if err != nil || len(backups) != 1 || readFile(t, backups[0]) != edited {
+				t.Fatalf("backups = %v, %v", backups, err)
+			}
+		})
+	}
+
 	// Blank lines alone are still Beacon's to delete.
 	home := isolate(t)
 	target := mustTarget(t, "codex")
