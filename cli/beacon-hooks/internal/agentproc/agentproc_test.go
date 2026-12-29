@@ -91,6 +91,31 @@ func TestFindNamesTheProgramAWrapperScriptStarts(t *testing.T) {
 		}
 	}
 
+	// The Claude Code extension over Remote SSH, set to start the environment's script in place of its
+	// own copy, hands that copy to the script.
+	server := filepath.Join(root, ".vscode-server")
+	extensionCopy := writeFile(t, filepath.Join(server, "extensions", "anthropic.claude-code-2.1.358-linux-x64", "resources", "native-binary", "claude"), "elf")
+	host := filepath.Join(server, "cli", "servers", "Stable-abc", "server", "node")
+	for name, tc := range map[string]struct {
+		shellArgs, agentArgs []string
+		want                 string
+	}{
+		"handed to the script":  {[]string{bash, "--norc", claudeScript, extensionCopy, "--output-format", "stream-json"}, []string{claudeBinary, "--settings", "{}"}, extensionCopy},
+		"handed to the program": {[]string{bash, "--norc", claudeScript}, []string{claudeBinary, extensionCopy}, extensionCopy},
+		"another argument":      {[]string{bash, "--norc", claudeScript, filepath.Join(server, "extensions", "anthropic.claude-code-2.1.358-linux-x64", "package.json")}, []string{claudeBinary}, ""},
+	} {
+		tree := map[int]process{
+			10: {executable: "/bin/sh", parent: 11},
+			11: {executable: claudeBinary, args: tc.agentArgs, parent: 12},
+			12: {executable: bash, args: tc.shellArgs, parent: 13},
+			13: {executable: host, args: []string{host}, parent: 1},
+		}
+		agent := testSystem(tree, nil).find(asymptoteobserve.HarnessClaudeCode, 10)
+		if agent.Path != claudeBinary || agent.Extension != tc.want {
+			t.Errorf("%s: found %q through %q, want %q through %q", name, agent.Path, agent.Extension, claudeBinary, tc.want)
+		}
+	}
+
 	// An agent recognized by its own name nearer the hook still wins.
 	near := writeFile(t, filepath.Join(root, "native", "claude"), "elf")
 	tree := map[int]process{
