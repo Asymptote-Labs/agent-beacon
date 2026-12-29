@@ -217,6 +217,14 @@ func TestEndpointEventNamesTheEditorOfAWrappedExtension(t *testing.T) {
 	FindAgent = func(string) agentproc.Agent {
 		return agentproc.Agent{Path: wrapper, Extension: extension, Environments: []func(string) string{os.Getenv}}
 	}
+	previousVersion := FindEditorVersion
+	t.Cleanup(func() { FindEditorVersion = previousVersion })
+	FindEditorVersion = func(_, ide string) string {
+		if ide != "VS Code" {
+			t.Errorf("version asked of %q", ide)
+		}
+		return "1.151.1"
+	}
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "claude-vscode")
 	for _, name := range []string{"VSCODE_GIT_ASKPASS_NODE", "VSCODE_GIT_ASKPASS_MAIN", "CURSOR_TRACE_ID", "__CFBundleIdentifier", "TERM_PROGRAM"} {
 		t.Setenv(name, "")
@@ -230,8 +238,9 @@ func TestEndpointEventNamesTheEditorOfAWrappedExtension(t *testing.T) {
 	surface, _ := nestedString(t, event, "harness", "launch_surface")
 	path, _ := nestedString(t, event, "harness", "executable_path")
 	ide, _ := nestedString(t, event, "user_agent", "name")
-	if got := [3]string{surface, path, ide}; got != [3]string{"ide_extension", wrapper, "VS Code"} {
-		t.Errorf("launch surface, executable, IDE = %q", got)
+	version, _ := nestedString(t, event, "user_agent", "version")
+	if got := [4]string{surface, path, ide, version}; got != [4]string{"ide_extension", wrapper, "VS Code", "1.151.1"} {
+		t.Errorf("launch surface, executable, IDE, version = %q", got)
 	}
 }
 

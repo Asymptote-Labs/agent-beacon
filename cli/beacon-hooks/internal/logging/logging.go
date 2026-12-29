@@ -617,6 +617,12 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 	}
 	if event.UserAgent == nil {
 		event.UserAgent = launch.UserAgent
+		// An extension's environment does not say the editor's version; the editor running it does.
+		if ua := event.UserAgent; ua != nil && ua.Version == "" && launch.Surface == asymptoteobserve.LaunchSurfaceIDEExtension {
+			if version := FindEditorVersion(event.Harness.Name, ua.Name); version != "" {
+				event.UserAgent = &asymptoteobserve.UserAgentInfo{Name: ua.Name, Version: version}
+			}
+		}
 	}
 	return event
 }
@@ -650,6 +656,10 @@ var FindAgent = func(harness string) agentproc.Agent {
 	}
 	return agentproc.Agent{Environments: []func(string) string{os.Getenv}}
 }
+
+// FindEditorVersion is the version of the editor this hook runs under. A variable for the same
+// reason as FindAgent.
+var FindEditorVersion = agentproc.EditorVersion
 
 // endpointUser is the account the hook runs as: a cloud run's hashed user id where one is
 // configured, the OS account's uid otherwise.

@@ -99,7 +99,7 @@ Claude Code and Codex run in a terminal and in an editor under one `harness.name
 | Field | Detail |
 |-------|--------|
 | `harness.launch_surface` | `ide_extension` (the editor's Claude Code or Codex panel), `ide_terminal` (the CLI in an editor's own terminal) or `terminal` (the CLI in any other terminal, tmux and SSH included) |
-| `user_agent.name`, `user_agent.version` | The IDE: `VS Code`, `VS Code Insiders`, `VSCodium`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains` or `Orca`. The version is known only in an IDE's terminal |
+| `user_agent.name`, `user_agent.version` | The IDE: `VS Code`, `VS Code Insiders`, `VSCodium`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains` or `Orca`. The version comes from an IDE's terminal, or for an extension from the `product.json` of the editor running it (VS Code based editors only) |
 | `harness.executable_path` | The agent's own program, or the script when an interpreter such as Node.js runs it, with symbolic links resolved |
 
 `harness.executable_path` shows how the tool was installed:

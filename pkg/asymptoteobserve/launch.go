@@ -220,6 +220,15 @@ var ideProgramDirectories = map[string]string{
 
 var programParents = map[string]bool{"share": true, "lib": true, "opt": true, "programs": true, "program files": true}
 
+// IDEOfProgram names the VS Code based editor whose installation holds the program at p, "" when
+// none does: an editor's own program, its helpers, or the server a remote window runs.
+func IDEOfProgram(p string) string {
+	if _, extension := extensionIDE(p); extension {
+		return ""
+	}
+	return ideFromInstallPath(p)
+}
+
 // ideFromInstallPath names the editor a path inside its installation belongs to.
 func ideFromInstallPath(p string) string {
 	segments := strings.Split(path.Dir(slashLower(p)), "/")

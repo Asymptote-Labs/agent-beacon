@@ -21,11 +21,13 @@ import (
 const maxAncestors = 8
 
 // process is one process: the path of its program, "" when it cannot be read, its arguments, nil
-// where they are not read, and its parent.
+// where they are not read, its parent, and whether its program's file has been replaced since it
+// started (an upgrade while it runs), so that the file at that path is not the one running.
 type process struct {
 	executable string
 	args       []string
 	parent     int
+	replaced   bool
 }
 
 // system is the process table and environment a search reads.
@@ -49,6 +51,9 @@ type Agent struct {
 	// none was: an extension can start a wrapper in its own copy's place, and then the copy says
 	// which editor ran it.
 	Extension string
+	// launcher is the process that started the agent, or the wrapper script that did: the extension
+	// host when an editor's extension ran it. 0 when not known.
+	launcher int
 	// Environments read the environment the agent was started with. There is one, this hook's own
 	// (with what a wrapper script took out of it put back from the script's shell), except when a
 	// Codex background server shared by several terminals ran the hook: its environment is that of
@@ -88,11 +93,11 @@ func (s system) find(harness string, pid int) Agent {
 		if !daemon {
 			if path := s.program(harness, p); path != "" {
 				if harness != asymptoteobserve.HarnessCodexCLI || !asymptoteobserve.IsCodexDaemon(path) {
-					return Agent{Path: path, Environments: own}
+					return Agent{Path: path, launcher: p.parent, Environments: own}
 				}
 				daemon = true
 			} else if path, extension := wrapped(harness, p, child); path != "" {
-				return Agent{Path: path, Extension: extension, Environments: []func(string) string{s.beforeWrapper(pid)}}
+				return Agent{Path: path, Extension: extension, launcher: p.parent, Environments: []func(string) string{s.beforeWrapper(pid)}}
 			}
 		}
 		child = &p

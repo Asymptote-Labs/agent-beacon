@@ -25,7 +25,8 @@ func inspect(pid int) (process, bool) {
 	// An agent that updated itself while running has had its program unlinked.
 	executable, _ := os.Readlink(dir + "/exe")
 	args, _ := os.ReadFile(dir + "/cmdline")
-	return process{executable: strings.TrimSuffix(executable, " (deleted)"), args: fields0(args), parent: parent}, true
+	trimmed := strings.TrimSuffix(executable, " (deleted)")
+	return process{executable: trimmed, args: fields0(args), parent: parent, replaced: trimmed != executable}, true
 }
 
 func codexProcesses() []int {
