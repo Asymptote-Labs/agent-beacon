@@ -49,10 +49,10 @@ type Agent struct {
 	// none was: an extension can start a wrapper in its own copy's place, and then the copy says
 	// which editor ran it.
 	Extension string
-	// Environments read the environment the agent was started with. There is one, this hook's own,
-	// except when a Codex background server shared by several terminals ran the hook: its environment
-	// is that of the terminal that first started it, so there is one for each terminal it could be
-	// working for.
+	// Environments read the environment the agent was started with. There is one, this hook's own
+	// (with what a wrapper script took out of it put back from the script's shell), except when a
+	// Codex background server shared by several terminals ran the hook: its environment is that of
+	// the terminal that first started it, so there is one for each terminal it could be working for.
 	Environments []func(string) string
 }
 
@@ -92,7 +92,7 @@ func (s system) find(harness string, pid int) Agent {
 				}
 				daemon = true
 			} else if path, extension := wrapped(harness, p, child); path != "" {
-				return Agent{Path: path, Extension: extension, Environments: own}
+				return Agent{Path: path, Extension: extension, Environments: []func(string) string{s.beforeWrapper(pid)}}
 			}
 		}
 		child = &p
@@ -102,6 +102,20 @@ func (s system) find(harness string, pid int) Agent {
 		return s.codexClient(ancestors)
 	}
 	return Agent{Environments: own}
+}
+
+// beforeWrapper is the agent's environment with what the wrapper script run by shell took out of it
+// put back. A wrapper can clear the variables that name the editor whose terminal started it (an
+// editor's git askpass helper is a credential it may not want the agent to have), and the shell's
+// own environment is the terminal's. What the agent's environment holds wins.
+func (s system) beforeWrapper(shell int) func(string) string {
+	terminal := lookup(s.environ(shell))
+	return func(key string) string {
+		if value := s.getenv(key); value != "" {
+			return value
+		}
+		return terminal(key)
+	}
 }
 
 // program is the path of p's program, or of the script its interpreter runs, when p is harness's
