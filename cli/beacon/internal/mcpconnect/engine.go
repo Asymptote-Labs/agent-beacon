@@ -478,10 +478,14 @@ func verifyDisconnect(t Target, before, after string, rec Record) error {
 		dropEmptyTable(b, t.container[0])
 		dropEmptyTable(a, t.container[0])
 	}
+	// The editor keeps a container Beacon created when the user's comment is inside it. It is empty,
+	// so it configures nothing: drop it here as deletePath dropped it from before.
+	pruneEmpty(a, t.container, rec.CreatedParents)
 	if t.vscodeInputs && rec.Auth == AuthTokenEnv {
 		dropBeaconInputs(b)
-		if list, ok := b["inputs"].([]any); ok && len(list) == 0 && rec.CreatedInputs {
-			delete(b, "inputs")
+		if rec.CreatedInputs {
+			dropEmptyList(b, "inputs")
+			dropEmptyList(a, "inputs")
 		}
 	}
 	if !reflect.DeepEqual(normalizeValue(b), normalizeValue(a)) {
@@ -492,6 +496,12 @@ func verifyDisconnect(t Target, before, after string, rec Record) error {
 
 func dropEmptyTable(doc map[string]any, key string) {
 	if m, ok := doc[key].(map[string]any); ok && len(m) == 0 {
+		delete(doc, key)
+	}
+}
+
+func dropEmptyList(doc map[string]any, key string) {
+	if list, ok := doc[key].([]any); ok && len(list) == 0 {
 		delete(doc, key)
 	}
 }
@@ -539,18 +549,29 @@ func setPath(doc map[string]any, path []string, key string, value any) {
 }
 
 func deletePath(doc map[string]any, path []string, key string, prune int) {
-	chain := []map[string]any{doc}
 	cur := doc
 	for _, seg := range path {
 		next, ok := cur[seg].(map[string]any)
 		if !ok {
 			return
 		}
-		chain = append(chain, next)
 		cur = next
 	}
 	delete(cur, key)
-	for level := len(path); level > 0 && len(path)-level < prune; level-- {
+	pruneEmpty(doc, path, prune)
+}
+
+// pruneEmpty removes the empty containers on path, innermost first, among the prune innermost.
+func pruneEmpty(doc map[string]any, path []string, prune int) {
+	chain := []map[string]any{doc}
+	for _, seg := range path {
+		next, ok := chain[len(chain)-1][seg].(map[string]any)
+		if !ok {
+			break
+		}
+		chain = append(chain, next)
+	}
+	for level := len(chain) - 1; level > 0 && len(path)-level < prune; level-- {
 		if len(chain[level]) != 0 {
 			return
 		}

@@ -1157,6 +1157,35 @@ func fixtureIndex(name string) int {
 	panic(name)
 }
 
+// A comment inside a container connect created keeps that container, and disconnect still removes
+// Beacon's entry from it.
+func TestDisconnectWithACommentInACreatedContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, existing, after, token string
+	}{
+		{"created object", "opencode", "{\n  \"$schema\": \"https://opencode.ai/config.json\"\n}\n", `"mcp": {`, ""},
+		{"created inputs", "vscode", "{\n  \"servers\": {}\n}\n", `"inputs": [`, "BEACON_MCP_TOKEN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := isolate(t)
+			target := mustTarget(t, tc.target)
+			path := targetPath(t, target, home)
+			writeFile(t, path, tc.existing)
+			opts := fileOptions(home)
+			opts.TokenEnv = tc.token
+			connect(t, opts, target)
+			writeFile(t, path, strings.Replace(readFile(t, path), tc.after, tc.after+"\n    // mine", 1))
+			if got := disconnect(t, fileOptions(home), target); got.Action != ActionRemove {
+				t.Fatalf("action = %s: %s", got.Action, got.Detail)
+			}
+			got := readFile(t, path)
+			if strings.Contains(got, testURL) || strings.Contains(got, vscodeInputID) || !strings.Contains(got, "// mine") {
+				t.Fatalf("got:\n%s", got)
+			}
+		})
+	}
+}
+
 // Oh My Pi parses mcp.json as plain JSON and quietly ignores a file it cannot parse, servers and
 // all. A file with a comment is one Beacon's JSONC reader would happily edit, so the strictness has
 // to be the target's: editing it would add beacon-managed to a file the runtime never loads.
