@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sqliteuri"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -1741,6 +1743,94 @@ func TestMemoryEditTakesTheStoreAndEditFlags(t *testing.T) {
 	}
 	if memoryShowCmd.Flags().Lookup("history") == nil {
 		t.Error("memory show has no --history flag")
+	}
+}
+
+// Listing and showing pending candidates is read-only, including stores from
+// before retirement and versioning were added. An update hint must not force a migration.
+func TestMemoryCandidateHintsReadLegacyStore(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	memoryOpts.jsonOutput = true
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memoryStore()
+	db, err := sql.Open("sqlite", sqliteuri.File(store.Path(), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, stmt := range []string{
+		`CREATE TABLE evaluations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, trace_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, rubric_hash TEXT NOT NULL, evaluator TEXT NOT NULL, evaluation_json TEXT NOT NULL)`,
+		`CREATE TABLE candidates (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, source_evaluation_id TEXT, memory_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, candidate_json TEXT NOT NULL)`,
+		`CREATE TABLE memories (id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, project_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, superseded_by TEXT, memory_json TEXT NOT NULL)`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memory := asymptoteobserve.LearningMemoryV1{ID: "memory_old", CandidateID: "candidate_old", Project: project,
+		Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Rerun package smoke once", Body: "Rerun package smoke once after a transient network failure."}
+	candidate := asymptoteobserve.LearningCandidateV1{ID: "candidate_new", State: asymptoteobserve.LearningCandidateStateCandidate,
+		Project: project, Kind: memory.Kind, Title: memory.Title, Body: memory.Body}
+	m, err := json.Marshal(memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := json.Marshal(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, memory_json) VALUES (?,?,?,?,?,?,?,?)`, memory.ID, memory.CandidateID, project.ID, memory.Kind, memory.Title, "", "", string(m)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO candidates (id, project_id, state, kind, title, created_at, updated_at, candidate_json) VALUES (?,?,?,?,?,?,?,?)`, candidate.ID, project.ID, candidate.State, candidate.Kind, candidate.Title, "", "", string(c)); err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, got learning.FlaggedCandidate) {
+		t.Helper()
+		if got.ID != candidate.ID || len(got.LikelyUpdates) != 1 || got.LikelyUpdates[0].MemoryID != memory.ID || got.LikelyUpdates[0].Version != 1 {
+			t.Fatalf("legacy candidate hints = %#v", got)
+		}
+	}
+	t.Run("list", func(t *testing.T) {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryCandidatesList(cmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		var got []learning.FlaggedCandidate
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got) != 1 {
+			t.Fatalf("list: %v, %s", err, out.String())
+		}
+		check(t, got[0])
+	})
+	t.Run("show", func(t *testing.T) {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryCandidatesShow(cmd, []string{candidate.ID}); err != nil {
+			t.Fatal(err)
+		}
+		var got learning.FlaggedCandidate
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		check(t, got)
+	})
+	var version, columns int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 1 {
+		t.Fatalf("schema version changed: %d, %v", version, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('memories') WHERE name = 'retired_at'`).Scan(&columns); err != nil || columns != 0 {
+		t.Fatalf("legacy schema changed: %d, %v", columns, err)
 	}
 }
 
