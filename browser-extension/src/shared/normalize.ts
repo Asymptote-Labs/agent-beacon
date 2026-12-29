@@ -139,6 +139,7 @@ export function normalizeTurn(
     str('beacon.record.id', recordId(tid, action, index)),
     str('beacon.capture.mode', turn.captureMode),
     ...promptIdAttr(turn),
+    ...spaceIdAttr(turn),
   ];
 
   // ---- prompt.submitted ----
@@ -251,6 +252,11 @@ function promptIdAttr(turn: ChatTurn): KeyValue[] {
   return turn.turnId ? [str('beacon.prompt.id', turn.turnId)] : [];
 }
 
+/** The Space the turn was asked in, as an opaque id (metadata, kept at every retention). */
+function spaceIdAttr(turn: ChatTurn): KeyValue[] {
+  return turn.spaceId ? [str('beacon.chat.space.id', turn.spaceId)] : [];
+}
+
 function toolRecord(
   turn: ChatTurn,
   tool: ToolCall,
@@ -268,6 +274,7 @@ function toolRecord(
     str('beacon.content.retention', retention),
     str('beacon.record.id', recordId(tid, action, index)),
     ...promptIdAttr(turn),
+    ...spaceIdAttr(turn),
     str('tool.name', tool.name),
     str('gen_ai.tool.call.id', tool.id),
     str('gen_ai.tool.call.name', tool.name),

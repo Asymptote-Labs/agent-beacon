@@ -1292,6 +1292,11 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 	event.Repository = FirstString(attrs, "vcs.repository.url", "repository", "repo.path", "workspace.repository")
 	event.Branch = FirstString(attrs, "vcs.branch.name", "git.branch", "branch")
 	event.UserAgent = UserAgentFromAttrs(attrs)
+	// The Space a chat turn was asked in, promoted so it survives metadata-only forwarding, which
+	// drops raw attributes.
+	if spaceID := FirstStringAttr(attrs, "beacon.chat.space.id"); spaceID != "" {
+		event.Chat = &ChatInfo{SpaceID: spaceID}
+	}
 	// A sender that cut a field to fit (the browser extension) says so on the record; promoted, so
 	// the flag survives metadata-only forwarding, which drops raw attributes.
 	if truncated, _ := BoolAttr(attrs, "beacon.field_truncated"); truncated {

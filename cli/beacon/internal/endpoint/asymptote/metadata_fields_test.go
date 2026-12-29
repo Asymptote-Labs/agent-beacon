@@ -96,6 +96,8 @@ var metadataOnlyKept = []string{
 	// Beacon's own component health; the reason is Beacon-authored, not agent content.
 	"health.component", "health.status", "health.reason",
 	"user_agent.name", "user_agent.version",
+	// The Space a chat turn was asked in, by opaque id; not the Space's name.
+	"chat.space_id",
 	"vcs.ref.head.revision", "vcs.ref.head.name", "vcs.ref.head.type",
 	"vcs.repository.url.full", "vcs.attribution.method",
 	// Beacon's own git hook timing record: the hook's name and the step it was in.
