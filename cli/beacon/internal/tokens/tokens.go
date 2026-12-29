@@ -894,6 +894,10 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 // cutover is the only record of turns from before Beacon's live capture started and is kept, as
 // is any poll event with no usable timestamp, which cannot be placed against the cutover.
 //
+// Usage a Pi-family session keeps outside its messages (OutsideMessage) is kept where Beacon's
+// extension is the only live channel: the extension reports messages and tool results, so there is
+// no live copy of it. A gateway or proxy sees those model calls too.
+//
 // Context-only live events do not count: occupancy is not spend, so a live channel that reports
 // only how full the window was is no authority on what the session cost.
 func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since, until time.Time) ([]*usageEvent, int) {
@@ -943,12 +947,16 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 			c.cutover = earlier(c.cutover, liveStarts[scope][method])
 		}
 	}
+	pluginOnly := func(c *liveCoverage) bool {
+		return len(c.methods) == 1 && c.methods[schema.CollectionMethodPlugin]
+	}
 	suppressed := 0
 	out := events[:0]
 	for _, ue := range events {
 		if ue.collectionMethod == schema.CollectionMethodPoll && !ue.contextOnly && !ue.ts.IsZero() {
 			if scope, ok := liveScopeFor(ue.endpoint, ue.harness, ue.session); ok {
-				if c := coverage[scope]; c != nil && c.fields.any() && !c.cutover.IsZero() && !ue.ts.Before(c.cutover) {
+				if c := coverage[scope]; c != nil && c.fields.any() && !c.cutover.IsZero() && !ue.ts.Before(c.cutover) &&
+					!(OutsideMessage(ue.harness, ue.tokenSource) && pluginOnly(c)) {
 					if !c.fields.clearEvent(ue) {
 						if inWindowInclusive(ue.ts, since, until) {
 							suppressed++
@@ -1241,7 +1249,7 @@ func buildUtilization(events []*usageEvent, nearLimitRatio float64, windows map[
 	}
 	samples := map[string]map[sampleKey]int64{}
 	for _, ue := range events {
-		if ue.model == "" {
+		if ue.model == "" || OutsideMessage(ue.harness, ue.tokenSource) {
 			continue
 		}
 		// A reported context size is the measurement; summing the usage fields only approximates

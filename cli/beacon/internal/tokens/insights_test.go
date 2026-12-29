@@ -137,6 +137,28 @@ func TestTokenInsightsPreferReportedTierToCatalog(t *testing.T) {
 	}
 }
 
+// A compaction's usage is spend, but it can add up two model calls and does not ask for caching, so
+// it is no sample of how full the context was or how well the session reused its cache.
+func TestCompactionUsageIsNoContextOrCacheSample(t *testing.T) {
+	model := "claude-sonnet-4-5"
+	message := insightUsage("2026-06-11T10:00:00Z", "pi_cli", "s", model, 1_000, 20_000, 0)
+	compaction := insightUsage("2026-06-11T10:01:00Z", "pi_cli", "s", model, 190_000, 0, 0)
+	compaction.Raw = map[string]interface{}{"token_source": "compaction"}
+	for _, e := range []*schema.Event{&message, &compaction} {
+		e.Harness.CollectionMethod = schema.CollectionMethodPoll
+	}
+	r := Aggregate([]schema.Event{message, compaction}, Options{IncludeInsights: true})
+	if r.Totals.InputTokens != 191_000 {
+		t.Fatalf("totals = %+v, want both events", r.Totals)
+	}
+	if len(r.Utilization) != 1 || r.Utilization[0].Calls != 1 || r.Utilization[0].MaxInputTokens != 21_000 || r.Utilization[0].NearLimitCalls != 0 {
+		t.Fatalf("utilization = %+v, want the message only", r.Utilization)
+	}
+	if len(*r.Insights) != 0 {
+		t.Fatalf("insights = %+v, want none", *r.Insights)
+	}
+}
+
 func TestTokenInsightsEscapesLogDerivedTerminalLabels(t *testing.T) {
 	name := "custom\x1b[31m\r\n\u202e\u2028"
 	var out bytes.Buffer

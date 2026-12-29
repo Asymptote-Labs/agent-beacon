@@ -210,7 +210,15 @@ func TestStatuslinePollOnlySessionKeepsContextAndSuppressedPollDoesNotOverwriteL
 		`{"timestamp":%q,"harness":{"name":"claude_code","collection_method":"poll"},"session":{"id":"l1"},"model":"claude-sonnet-4-5","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":180000}}}`,
 		schema.FormatTimestamp(now.Add(time.Second)),
 	)
-	writeLog(t, logPath, pollOnly, live, suppressedPoll)
+	piMessage := fmt.Sprintf(
+		`{"timestamp":%q,"harness":{"name":"pi_cli","collection_method":"poll"},"session":{"id":"c1"},"model":"gpt-4o","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":64000}}}`,
+		schema.FormatTimestamp(now),
+	)
+	piCompaction := fmt.Sprintf(
+		`{"timestamp":%q,"harness":{"name":"pi_cli","collection_method":"poll"},"session":{"id":"c1"},"model":"gpt-4o","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":120000}},"raw":{"token_source":"compaction"}}`,
+		schema.FormatTimestamp(now.Add(time.Second)),
+	)
+	writeLog(t, logPath, pollOnly, live, suppressedPoll, piMessage, piCompaction)
 
 	pView, err := Load(testOpts(dir, logPath, "p1", now))
 	if err != nil {
@@ -227,6 +235,14 @@ func TestStatuslinePollOnlySessionKeepsContextAndSuppressedPollDoesNotOverwriteL
 	}
 	if !lView.ContextKnown || lView.ContextRatio < 0.49 || lView.ContextRatio > 0.51 {
 		t.Fatalf("live+poll context = known %v ratio %v, want 50%% from live", lView.ContextKnown, lView.ContextRatio)
+	}
+
+	cView, err := Load(testOpts(dir, logPath, "c1", now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cView.ContextKnown || cView.ContextRatio < 0.49 || cView.ContextRatio > 0.51 {
+		t.Fatalf("compacted context = known %v ratio %v, want 50%% from the message", cView.ContextKnown, cView.ContextRatio)
 	}
 }
 

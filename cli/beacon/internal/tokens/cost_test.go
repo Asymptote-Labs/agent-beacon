@@ -330,6 +330,7 @@ func TestRequestScopedClassifier(t *testing.T) {
 		{"pi message_end", usageEvent{harness: "pi", action: "token.usage", collectionMethod: "plugin"}, true},
 		{"pi tool result usage", usageEvent{harness: "pi_cli", action: "tool.completed", collectionMethod: "plugin"}, false},
 		{"pi session file", usageEvent{harness: "pi_cli", action: "agent.message", collectionMethod: "poll"}, true},
+		{"pi session file compaction", usageEvent{harness: "pi_cli", action: "token.usage", collectionMethod: "poll", tokenSource: "compaction"}, false},
 		{"omp message_end", usageEvent{harness: "omp", action: "token.usage", collectionMethod: "plugin"}, true},
 		{"prime message_end", usageEvent{harness: "prime_agent", action: "token.usage"}, true},
 		{"senpi message_end", usageEvent{harness: "omo_senpi", action: "token.usage"}, true},

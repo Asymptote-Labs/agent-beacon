@@ -1,6 +1,9 @@
 package piformat
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // An event's id names its place in the session, not the transcript's path, so a store that moves
 // -- an agent directory pointed elsewhere, a home restored to a new disk -- does not write its
@@ -45,6 +48,63 @@ func TestMapSessionReadsBothTimestampSpellings(t *testing.T) {
 		if mapped[i].Event.Timestamp != ts {
 			t.Fatalf("%s timestamp = %s, want %s", mapped[i].Event.Event.Action, mapped[i].Event.Timestamp, ts)
 		}
+	}
+}
+
+// Pi bills model calls that are no assistant message: it keeps the usage of a compaction or branch
+// summary on that entry, and writes a `usage` entry for others. Its own session totals count them.
+func TestMapSessionRecordsUsageOutsideMessages(t *testing.T) {
+	header := map[string]interface{}{"type": "session", "id": "session-1"}
+	usage := func(input float64) map[string]interface{} {
+		return map[string]interface{}{"input": input, "output": 5.0, "cost": map[string]interface{}{"total": 0.01}}
+	}
+	entries := []Entry{
+		{Line: 1, Data: header},
+		{Line: 2, Data: map[string]interface{}{"type": "message", "message": map[string]interface{}{
+			"role": "assistant", "model": "claude-opus-4-6", "responseId": "msg_1", "usage": usage(10),
+		}}},
+		{Line: 3, Data: map[string]interface{}{"type": "compaction", "summary": "kept", "usage": usage(20)}},
+		{Line: 4, Data: map[string]interface{}{"type": "branch_summary", "summary": "left", "usage": usage(30)}},
+		{Line: 5, Data: map[string]interface{}{"type": "usage", "kind": "cache_warm", "model": "claude-haiku-4-5", "usage": usage(40)}},
+		{Line: 6, Data: map[string]interface{}{"type": "usage", "kind": "subagent", "model": "claude-haiku-4-5", "usage": usage(50)}},
+		// Prime Agent names the model that wrote a branch summary.
+		{Line: 7, Data: map[string]interface{}{"type": "branch_summary", "summary": "left", "provider": "anthropic", "modelId": "claude-haiku-4-5", "usage": usage(60)}},
+		// Written before Pi recorded a summary's usage.
+		{Line: 8, Data: map[string]interface{}{"type": "compaction", "summary": "kept"}},
+		{Line: 9, Data: map[string]interface{}{"type": "branch_summary", "summary": "left"}},
+	}
+	type reported struct {
+		line   int
+		input  int64
+		model  string
+		source interface{}
+	}
+	usageOf := func(opts MapOptions) []reported {
+		var out []reported
+		for _, item := range testRuntime.MapSession(SessionRef{ID: "session-1", Header: header}, entries, opts) {
+			if ev := item.Event; ev.Event.Action == "token.usage" {
+				out = append(out, reported{item.SourceLine, *ev.GenAI.Usage.InputTokens, ev.Model, ev.Raw["token_source"]})
+			}
+		}
+		return out
+	}
+	want := []reported{
+		{2, 10, "claude-opus-4-6", nil},
+		{3, 20, "claude-opus-4-6", "compaction"},
+		{4, 30, "claude-opus-4-6", "branch_summary"},
+		{5, 40, "claude-haiku-4-5", "usage"},
+		{7, 60, "claude-haiku-4-5", "branch_summary"},
+	}
+	if got := usageOf(MapOptions{}); !slices.Equal(got, want) {
+		t.Fatalf("usage = %+v, want %+v", got, want)
+	}
+	// A summary a later sweep reads still names the model an earlier one passed.
+	if got := usageOf(MapOptions{MinLine: 2}); !slices.Equal(got, want[1:]) {
+		t.Fatalf("usage after line 2 = %+v, want %+v", got, want[1:])
+	}
+	// A fork's copies are the parent's spend, recorded in the parent's session.
+	if got := usageOf(MapOptions{MinLine: 2, Copies: map[int]string{3: "parent", 4: "parent"}}); !slices.Equal(got, want[3:]) {
+		t.Fatalf("usage of a fork = %+v, want only its own %+v", got, want[3:])
 	}
 }
 

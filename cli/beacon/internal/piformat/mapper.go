@@ -120,6 +120,11 @@ func (m *mapper) consume(entry Entry) {
 			ev := m.base(timestamp, "session.compacting", schema.SeverityInfo, m.rt.Name+" compacted session history")
 			ev.Raw = m.raw(compactionRaw(data))
 			m.append(entry.Line, "compaction", ev)
+			m.emitEntryUsage(entry.Line, timestamp, typ, data)
+		}
+	case typ == "branch_summary" || typ == "usage":
+		if emit {
+			m.emitEntryUsage(entry.Line, timestamp, typ, data)
 		}
 	case typ == "custom":
 		if emit {
@@ -423,6 +428,34 @@ func (m *mapper) emitUsage(line int, timestamp time.Time, message map[string]int
 	if id := stringValue(message["responseId"]); id != "" {
 		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: id, Model: m.model}
 	}
+	m.append(line, "usage", ev)
+}
+
+// emitEntryUsage records the tokens of model calls Pi writes outside any message: the summary of a
+// compaction or an abandoned branch, and a `usage` entry, such as a prompt-cache warm-up. An entry
+// that names no model goes to the session's current one: Pi names it only on a `usage` entry, Prime
+// Agent on a branch summary.
+//
+// The entry has no response id to mark a fork's copy as a replay by, so a copy is left to the
+// session it was written in. A `usage` entry of kind subagent is a child run's total, which the
+// child's own transcript reports when it has one.
+func (m *mapper) emitEntryUsage(line int, timestamp time.Time, typ string, data map[string]interface{}) {
+	if m.origin != "" || (typ == "usage" && stringValue(data["kind"]) == "subagent") {
+		return
+	}
+	usage := asymptoteobserve.PiUsage(childMap(data["usage"]))
+	if usage == nil {
+		return
+	}
+	ev := m.base(timestamp, "token.usage", schema.SeverityInfo, m.rt.Name+" token usage")
+	ev.GenAI = ensureGenAI(ev.GenAI)
+	ev.GenAI.Usage = usage
+	if model := asymptoteobserve.FirstNonEmpty(stringValue(data["model"]), stringValue(data["modelId"])); model != "" {
+		ev.Model = asymptoteobserve.NormalizeModelName(model)
+	}
+	ev.Raw = m.raw(nil)
+	// Token reports read this: one entry can add up several requests (requestScoped).
+	ev.Raw["token_source"] = typ
 	m.append(line, "usage", ev)
 }
 
