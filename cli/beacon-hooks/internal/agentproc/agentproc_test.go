@@ -116,9 +116,39 @@ func TestFindNamesTheProgramAWrapperScriptStarts(t *testing.T) {
 		}
 	}
 
+	// A wrapper that clears the variables naming the editor whose terminal started it: they are read
+	// from the script's shell, and what the agent's own environment holds wins.
+	tree := map[int]process{
+		10: {executable: "/bin/sh", parent: 11},
+		11: {executable: claudeBinary, args: []string{claudeBinary}, parent: 12},
+		12: {executable: bash, args: []string{bash, "--norc", claudeScript}, parent: 1},
+	}
+	s := testSystem(tree, map[string]string{"TERM_PROGRAM": "vscode", "X": "agent"})
+	s.environ = func(pid int) []string {
+		if pid != 12 {
+			t.Errorf("read the environment of %d, want the script's shell", pid)
+			return nil
+		}
+		return []string{"VSCODE_GIT_ASKPASS_NODE=/home/me/.cursor-server/bin/abc/node", "X=terminal"}
+	}
+	agent := s.find(asymptoteobserve.HarnessClaudeCode, 10)
+	if len(agent.Environments) != 1 {
+		t.Fatalf("wrapper environments: %d", len(agent.Environments))
+	}
+	getenv := agent.Environments[0]
+	if got := getenv("VSCODE_GIT_ASKPASS_NODE"); got != "/home/me/.cursor-server/bin/abc/node" {
+		t.Errorf("variable the wrapper cleared: %q", got)
+	}
+	if got, want := getenv("TERM_PROGRAM")+","+getenv("X"), "vscode,agent"; got != want {
+		t.Errorf("agent's own variables: %q, want %q", got, want)
+	}
+	if got := asymptoteobserve.LaunchFor(asymptoteobserve.HarnessClaudeCode, agent.Path, getenv).UserAgent; got == nil || got.Name != "Cursor" {
+		t.Errorf("IDE terminal through a wrapper: %+v", got)
+	}
+
 	// An agent recognized by its own name nearer the hook still wins.
 	near := writeFile(t, filepath.Join(root, "native", "claude"), "elf")
-	tree := map[int]process{
+	tree = map[int]process{
 		10: {executable: near, parent: 11},
 		11: {executable: claudeBinary, parent: 12},
 		12: {executable: bash, args: []string{bash, claudeScript}, parent: 1},
