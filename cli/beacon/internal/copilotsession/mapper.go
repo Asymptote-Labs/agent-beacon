@@ -271,7 +271,8 @@ func (m *mapper) emitSessionContext(record Record, change, message string) {
 }
 
 func (m *mapper) emitPrompt(record Record) {
-	text := jsonmap.FirstTextRaw(record.Data, "content", "transformedContent")
+	// transformedContent is read only when content is missing, and then as the person typed it.
+	text := asymptoteobserve.CopilotPrompt(jsonmap.FirstTextRaw(record.Data, "content", "transformedContent"))
 	if strings.TrimSpace(text) == "" {
 		return
 	}
