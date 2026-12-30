@@ -20,7 +20,7 @@ Beacon models each event as an action plus a set of typed entities. The [`event`
 | `action` | The real action this event reports, shared by every capture path's report of it (a runtime's hook, its OpenTelemetry export and a session sync). Present only when the runtime's own prompt, tool call or model request id names the action; see [Action identity](/telemetry-schema/normalization#action-identity) | `id`, `kind` (`prompt`, `tool_call`, `approval`, `model_request`, `reply`), `replay_of` (the session a forked or branched session copied the record from). A copy of a call whose ID the runtime reuses carries `kind` and `replay_of` without `id` |
 | `error` | Standard error context when an MCP/JSON-RPC/tool operation fails | `type` |
 | `jsonrpc` | JSON-RPC request and protocol context for MCP calls | `request.id`, `protocol.version` |
-| `network` | Network protocol and transport context | `protocol.name`, `protocol.version`, `transport` |
+| `network` | Network protocol and transport context. On a `network.connection` event, one connection an agent or a command it ran asked for; on `network.name_mismatch`, a TLS connection that named another host (`server_name`) than it asked for | `protocol.name`, `protocol.version`, `transport`, `host`, `port`, `decision` (`allowed`, `blocked`, `would_block`), `actor` (`agent`, `command`, `unknown`), `attribution` (`verified`, `claimed`, or why it is unknown), `inspection` (`tunneled`, `plain`, `decrypted`), `method`, `path` (without the query string; metadata-only forwarding removes it), `server_name` |
 | `rpc` | RPC response context | `response.status_code` |
 | `server` | Peer server context when available | `address`, `port` |
 | `client` | The caller of a model call, from the LLM gateway | `address` |

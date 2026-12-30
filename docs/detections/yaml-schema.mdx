@@ -169,6 +169,10 @@ CEL expressions use `e.<field>` paths that match the Beacon event schema. Common
 | `e.session.id` | Correlate activity within one session. |
 | `e.mcp.server` | Match MCP-like server context. |
 | `e.skill.name` | Match the agent skill a tool call loads: Claude Code's `Skill` tool (its `skill` argument) or an Oh My Pi `read` of `skill://<name>`: `e.skill.name.startsWith("internal-")`. Set on the tool events the hooks write; empty on every other event, including the prompt of a skill the user types as `/name`. |
+| `e.network.host`, `e.network.port` | Match where an agent, or a command it ran, connected to, on `network.connection` events: `e.event.action == "network.connection" && e.network.host.endsWith(".example.com")`. The host is as it was asked for, in lower case and without a trailing dot. No collector in this repository writes these events yet; the fields are there for policy expressions. |
+| `e.network.actor`, `e.network.attribution` | Tell who made the connection: the `agent` itself, a `command` it ran, or `unknown`. The attribution is `verified`, `claimed` (an agent that could be a command in disguise), or the reason it is unknown. |
+| `e.network.decision` | `allowed`, `blocked`, or `would_block` for a connection that a rule in monitor mode matched. |
+| `e.network.method`, `e.network.path` | Match a request that was readable (`e.network.inspection` is `plain` or `decrypted`). Both are empty on a `tunneled` connection, which is what HTTPS is, so a rule that needs them does not match it. The path has no query string, and metadata-only forwarding removes it. |
 | `e.approval.decision` | Match approval or policy outcomes. |
 | `e.gen_ai.usage.input_tokens` | Match GenAI usage fields. |
 

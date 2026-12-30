@@ -202,6 +202,7 @@ var retainedTextFields = [][]string{
 	{"meeting", "participants"},
 	{"prompt", "text"},
 	{"command", "output"},
+	{"network", "path"},
 	{"file", "diff"},
 	{"approval", "reason"},
 	{"policy", "reason"},

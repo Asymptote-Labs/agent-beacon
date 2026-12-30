@@ -19,6 +19,7 @@ func metadataOnlyFixture() Event {
 	event.Policy = &PolicyInfo{ID: "pol-1", Decision: "deny", Enforcement: "enforce", Reason: "secret policy reason"}
 	event.Content = &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "sha256:c", Bytes: 13}
 	event.Model = "claude-sonnet-5-5"
+	event.Network = &NetworkInfo{Host: "api.example.com", Port: 80, Method: "GET", Path: "/secret/path"}
 	event.GenAI = &GenAIInfo{
 		Input:                  &GenAIInputInfo{Messages: TextInputMessages("secret input")},
 		Output:                 &GenAIOutputInfo{Messages: TextOutputMessages("secret answer")},
@@ -62,6 +63,8 @@ func TestStripToMetadataRemovesContentAndKeepsMetadata(t *testing.T) {
 		t.Errorf("prompt = %+v, want its id kept", stripped.Prompt)
 	case stripped.Command.Command != "go test ./..." || stripped.Command.ExitCode == nil || *stripped.Command.ExitCode != 1 || stripped.Command.DurationMS != 42:
 		t.Errorf("command = %+v", stripped.Command)
+	case *stripped.Network != (NetworkInfo{Host: "api.example.com", Port: 80, Method: "GET"}):
+		t.Errorf("network = %+v", stripped.Network)
 	case stripped.File.Path != "main.go" || stripped.File.Operation != "modify" || stripped.File.DiffHash != "sha256:d" || stripped.File.DiffBytes != 11:
 		t.Errorf("file = %+v", stripped.File)
 	case stripped.Approval.Decision != "deny" || !stripped.Approval.Required || stripped.Policy.ID != "pol-1" || stripped.Policy.Enforcement != "enforce":
@@ -96,6 +99,7 @@ func TestStripToMetadataDropsBlocksItEmptied(t *testing.T) {
 		Policy:   &PolicyInfo{Reason: "x"},
 		Command:  &CommandInfo{Output: "x"},
 		File:     &FileInfo{Diff: "x"},
+		Network:  &NetworkInfo{Path: "x"},
 		GenAI: &GenAIInfo{
 			Input:      &GenAIInputInfo{Messages: TextInputMessages("x")},
 			Tool:       &GenAIToolInfo{Description: "x", Call: &GenAIToolCallInfo{Arguments: "x"}},
@@ -105,8 +109,8 @@ func TestStripToMetadataDropsBlocksItEmptied(t *testing.T) {
 		},
 	}
 	StripToMetadata(&event, nil)
-	if event.Prompt != nil || event.Approval != nil || event.Policy != nil || event.GenAI != nil {
-		t.Fatalf("emptied blocks kept: prompt=%+v approval=%+v policy=%+v gen_ai=%+v", event.Prompt, event.Approval, event.Policy, event.GenAI)
+	if event.Prompt != nil || event.Approval != nil || event.Policy != nil || event.Network != nil || event.GenAI != nil {
+		t.Fatalf("emptied blocks kept: prompt=%+v approval=%+v policy=%+v network=%+v gen_ai=%+v", event.Prompt, event.Approval, event.Policy, event.Network, event.GenAI)
 	}
 	if event.Command == nil || event.File == nil || event.Content != nil {
 		t.Fatalf("command=%+v file=%+v content=%+v", event.Command, event.File, event.Content)

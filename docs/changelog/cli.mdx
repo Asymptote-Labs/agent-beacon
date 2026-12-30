@@ -11,6 +11,10 @@ Stay up to date with the latest changes to the Agent Beacon CLI.
 
 ## December 2026
 
+### Unreleased
+
+- **Policy expressions and threat rules can read network connections** · The event schema has fields for one network connection an agent or a command it ran makes: `network.host`, `network.port`, `network.actor` (the agent itself, or a command), `network.attribution`, `network.decision`, `network.inspection`, `network.method`, `network.path` and `network.server_name`, read as `e.network.host` and so on. `beacon rules eval` accepts `event_kind` `network`, which applies to `network.connection` events only, and `beacon rules check` reports it among an expression's `event_kinds`. Nothing Beacon installs writes these events yet, and the OTLP collector does not accept them from other programs. Metadata-only forwarding keeps the host and removes the path. See [Field paths](/detections/yaml-schema#field-paths).
+
 ### v1.4.19 · December 26, 2026
 
 - **Agent events name the right install** · `harness.executable_path` was empty for older npm releases of Claude Code, which run as `node` and replace their arguments with the title `claude`, and for a program the hook may run but not read. It is now the script Node.js runs (`.../node_modules/@anthropic-ai/claude-code/cli.js`), and for an unreadable program the agent's first argument, looked up on `PATH`. Since Codex 0.179, interactive Codex runs hooks in a shared background server under `~/.codex/packages/app-server-daemon`, and events named that copy and took the IDE and launch surface from whichever terminal started it. They now describe the account's open Codex terminals, and a field they disagree on is left out. See [Launch surface and install path](/telemetry-schema/fields#launch-surface-and-install-path).

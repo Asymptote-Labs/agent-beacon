@@ -42,6 +42,8 @@ var metadataOnlyRemoved = []string{
 	// What identifies a meeting to people: its title and who was in it.
 	"meeting.title",
 	"meeting.participants",
+	// Where on a host a request went, which can hold what was sent.
+	"network.path",
 	// Excerpts are retained text; their scan says a content rule matched.
 	"content.excerpts",
 	"content.excerpt_scan",
@@ -71,6 +73,10 @@ var metadataOnlyKept = []string{
 	"trace.id", "trace.span_id", "trace.parent_span_id",
 	"jsonrpc.request.id", "jsonrpc.protocol.version",
 	"network.protocol.name", "network.protocol.version", "network.transport",
+	// Where an agent's connection went, what was decided and who made it. Hosts are kept, as they are
+	// in the command line and in a fetch tool's URL.
+	"network.host", "network.server_name", "network.decision", "network.actor", "network.attribution",
+	"network.inspection", "network.method",
 	"rpc.response.status_code",
 	"server.address",
 	// The caller's address an LLM gateway saw.

@@ -69,6 +69,11 @@ del(event.meeting.participants)
 if is_object(event.meeting) && is_empty(object!(event.meeting)) {
   del(event.meeting)
 }
+# The host an agent connected to stays; a request's path can hold what was sent.
+del(event.network.path)
+if is_object(event.network) && is_empty(object!(event.network)) {
+  del(event.network)
+}
 # system_context says what a session.context event recorded and names the skills a skill index
 # listed, the way inventory names skills on disk; its text was in gen_ai.system_instructions.
 if is_object(event.content) {

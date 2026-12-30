@@ -10,11 +10,12 @@ import (
 
 // Anything that reaches the loopback OTLP receiver can state an action, so the actions only Beacon
 // itself writes (a share record, an auto-share request Beacon Cloud publishes on, a commit link, a
-// git hook overrun) must not be taken from OTLP attributes.
+// git hook overrun, a network connection) must not be taken from OTLP attributes.
 func TestOTLPCannotStateBeaconOnlyActions(t *testing.T) {
 	for _, action := range []string{
 		asymptoteobserve.ActionSessionShared, asymptoteobserve.ActionShareRequested, "Session.Share_Requested",
 		asymptoteobserve.ActionCommitLinked, asymptoteobserve.ActionGitHookBudgetExceeded,
+		asymptoteobserve.ActionNetworkConnection, asymptoteobserve.ActionNetworkNameMismatch,
 	} {
 		for _, key := range []string{"beacon.event.action", "event.action", "gen_ai.agent.action"} {
 			logs := plog.NewLogs()

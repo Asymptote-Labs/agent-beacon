@@ -116,6 +116,9 @@ func TestKindOfTellsCallsFromResults(t *testing.T) {
 		"tool.result":        "",
 		"approval.requested": "",
 		"agent.message":      "",
+
+		"network.connection":    KindNetwork,
+		"network.name_mismatch": "", // about a connection that has an event of its own
 	} {
 		if got := KindOf(event("claude_code", obs.CollectionMethodHook, action)); got != want {
 			t.Errorf("KindOf(%s) = %q, want %q", action, got, want)
