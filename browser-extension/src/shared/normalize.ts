@@ -5,7 +5,7 @@
 // endpoint/user/timestamp itself, so we MUST NOT emit those. We emit the
 // beacon.* + gen_ai.* attributes that converter.go maps into the Event schema.
 
-import type { ChatTurn, Msg, Retention, ToolCall } from './types.js';
+import type { Attachment, ChatTurn, Msg, Retention, ToolCall } from './types.js';
 import {
   type KeyValue,
   type LogRecord,
@@ -102,6 +102,31 @@ function shapeMessages(messages: Msg[], retention: Retention): Shaped | null {
   return { text: JSON.stringify(out), truncated: false };
 }
 
+/** Retention and cap for prompt attachment metadata. Under `metadata` retention,
+ *  file names are dropped while id, media_type and size are kept; under
+ *  `redacted`, file names go through the same scrubber as prompt text. */
+function shapeAttachments(attachments: Attachment[] | undefined, retention: Retention): Shaped | null {
+  if (!attachments || attachments.length === 0) return null;
+  const out: { id?: string; name?: string; media_type?: string; size?: number }[] = [];
+  let bytes = 2; // array brackets
+  for (const a of attachments) {
+    const item: { id?: string; name?: string; media_type?: string; size?: number } = {};
+    if (a.id) item.id = a.id;
+    if (a.name && retention !== 'metadata') {
+      item.name = retention === 'redacted' ? scrub(a.name) : a.name;
+    }
+    if (a.mediaType) item.media_type = a.mediaType;
+    if (typeof a.size === 'number' && Number.isFinite(a.size) && a.size >= 0) item.size = a.size;
+    const size = jsonBytes(item) + (out.length ? 1 : 0);
+    if (bytes + size > MAX_FIELD_BYTES) {
+      return { text: JSON.stringify(out), truncated: true };
+    }
+    out.push(item);
+    bytes += size;
+  }
+  return { text: JSON.stringify(out), truncated: false };
+}
+
 /**
  * Normalize a chat turn into 1..N OTLP log records:
  *  - one response record (agent.response.completed, or agent.response if partial)
@@ -140,6 +165,7 @@ export function normalizeTurn(
     str('beacon.capture.mode', turn.captureMode),
     ...promptIdAttr(turn),
     ...spaceIdAttr(turn),
+    ...agentAttrs(turn, retention),
   ];
 
   // ---- prompt.submitted ----
@@ -148,10 +174,11 @@ export function normalizeTurn(
   // only does so for prompt-category events). Without this, the prompt stays
   // buried in raw.attributes and never reaches the queryable prompt.text column.
   // A turn with no prompt (a regenerated answer) gets no prompt record.
-  const hasPrompt = turn.promptText !== '' || turn.inputMessages.length > 0;
+  const attachments = shapeAttachments(turn.attachments, retention);
+  const hasPrompt = turn.promptText !== '' || turn.inputMessages.length > 0 || attachments !== null;
   const prompt = shapeText(turn.promptText, retention);
   const inputMsgs = shapeMessages(turn.inputMessages, retention);
-  if (hasPrompt && (prompt || inputMsgs)) {
+  if (hasPrompt && (prompt || inputMsgs || attachments)) {
     const attrs = base('prompt.submitted');
     if (turn.requestModel) attrs.push(str('gen_ai.request.model', turn.requestModel));
     let truncated = false;
@@ -162,6 +189,10 @@ export function normalizeTurn(
     if (inputMsgs) {
       attrs.push(str('gen_ai.input.messages', inputMsgs.text));
       truncated ||= inputMsgs.truncated;
+    }
+    if (attachments) {
+      attrs.push(str('beacon.prompt.attachments', attachments.text));
+      truncated ||= attachments.truncated;
     }
     if (truncated) attrs.push(bool('beacon.field_truncated', true));
     logRecords.push({
@@ -257,6 +288,17 @@ function spaceIdAttr(turn: ChatTurn): KeyValue[] {
   return turn.spaceId ? [str('beacon.chat.space.id', turn.spaceId)] : [];
 }
 
+/** Custom assistant / GPT identity: id survives every retention; name follows text retention. */
+function agentAttrs(turn: ChatTurn, retention: Retention): KeyValue[] {
+  const out: KeyValue[] = [];
+  if (turn.agentId) out.push(str('gen_ai.agent.id', turn.agentId));
+  if (turn.agentName) {
+    const shaped = shapeText(turn.agentName, retention);
+    if (shaped) out.push(str('gen_ai.agent.name', shaped.text));
+  }
+  return out;
+}
+
 function toolRecord(
   turn: ChatTurn,
   tool: ToolCall,
@@ -275,6 +317,7 @@ function toolRecord(
     str('beacon.record.id', recordId(tid, action, index)),
     ...promptIdAttr(turn),
     ...spaceIdAttr(turn),
+    ...agentAttrs(turn, retention),
     str('tool.name', tool.name),
     str('gen_ai.tool.call.id', tool.id),
     str('gen_ai.tool.call.name', tool.name),

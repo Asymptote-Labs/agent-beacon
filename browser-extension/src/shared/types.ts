@@ -20,6 +20,19 @@ export interface ToolCall {
   result?: unknown;
 }
 
+/** Metadata for a file or image attached to a prompt. Never carries file
+ *  contents or signed download/upload URLs. */
+export interface Attachment {
+  /** Site-assigned file id, when known. */
+  id?: string;
+  /** Original file name. Dropped under `metadata` retention and scrubbed under `redacted`. */
+  name?: string;
+  /** MIME / media type as reported by the site (e.g. "application/pdf", "image/png"). */
+  mediaType?: string;
+  /** File size in bytes, when reported by the site. */
+  size?: number;
+}
+
 export interface Usage {
   /** Uncached prompt tokens. Disjoint from the two cache counts below. */
   inputTokens?: number;
@@ -60,6 +73,14 @@ export interface ChatTurn {
   /** Id of the Space (project/collection) the turn was asked in, when the site names one. An
    *  opaque id, not content, so it survives every retention mode. */
   spaceId?: string;
+  /** Id of a custom assistant / custom GPT (`gizmo_id`) when the turn targets one. Opaque id,
+   *  survives every retention mode. */
+  agentId?: string;
+  /** Display name of a custom assistant / custom GPT, when the site names one. Dropped under
+   *  `metadata` retention and scrubbed under `redacted`. */
+  agentName?: string;
+  /** Metadata for files or images attached to the prompt (never contents or signed URLs). */
+  attachments?: Attachment[];
   /** Trimmed raw payload for debugging; subject to the size cap. */
   raw?: unknown;
 }

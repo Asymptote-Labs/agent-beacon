@@ -50,8 +50,8 @@ export function adapterForHost(host: string): SiteAdapter | undefined {
  *  site-agnostic). The SW's adapter makes the authoritative decision. */
 export function looksLikeChatRequest(url: string): boolean {
   // Over-matches on purpose (the SW's adapter.matchesRequest makes the precise
-  // call); must include ChatGPT's /f/conversation variant so it gets teed.
-  return /(\/backend-(api|anon)\/(f\/)?conversation|chat_conversations\/.+\/(completion|retry_completion)|\/completion\b|\/rest\/sse\/perplexity_ask|\/assistant\.lamda\.BardFrontendService\/StreamGenerate|geminiweb-pa\.clients6\.google\.com\/v1\/processSession)/.test(
+  // call); must include ChatGPT's /f/conversation and /files variants so they get teed.
+  return /(\/backend-(api|anon)\/(f\/)?conversation|\/backend-(api|anon)\/files(?:\?|$)|chat_conversations\/.+\/(completion|retry_completion)|\/completion\b|\/rest\/sse\/perplexity_ask|\/assistant\.lamda\.BardFrontendService\/StreamGenerate|geminiweb-pa\.clients6\.google\.com\/v1\/processSession)/.test(
     url,
   );
 }
