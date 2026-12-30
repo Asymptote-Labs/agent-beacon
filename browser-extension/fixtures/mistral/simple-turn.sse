@@ -1,0 +1,5 @@
+16:{"json":{"disclaimers":[]}}
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000101","messageVersion":0,"patches":[{"op":"replace","path":"/","value":{"role":"assistant","id":"00000000-0000-4000-8000-000000000101","chatId":"00000000-0000-4000-8000-000000000010","model":"mistral-large-latest"}}]}}
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000101","messageVersion":0,"patches":[{"op":"replace","path":"/contentChunks","value":[{"type":"text","text":"Paris","_context":null}]}]}}
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000101","messageVersion":0,"patches":[{"op":"append","path":"/contentChunks/0/text","value":" is the capital of France."}]}}
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000101","messageVersion":0,"patches":[{"op":"replace","path":"/generationStatus","value":"success"}]}}

@@ -1,0 +1,4 @@
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000105","messageVersion":0,"patches":[{"op":"replace","path":"/","value":{"role":"assistant","id":"00000000-0000-4000-8000-000000000105","chatId":"00000000-0000-4000-8000-000000000040","model":"mistral-large-latest"}}]}}
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000105","messageVersion":0,"patches":[{"op":"replace","path":"/contentChunks","value":[{"type":"text","text":"Bonjour — café, 日本語, ","_context":null}]}]}}
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000105","messageVersion":0,"patches":[{"op":"append","path":"/contentChunks/0/text","value":"et 🚀 voilà!"}]}}
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000105","messageVersion":0,"patches":[{"op":"replace","path":"/generationStatus","value":"success"}]}}

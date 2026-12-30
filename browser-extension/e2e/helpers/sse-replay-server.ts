@@ -203,6 +203,14 @@ function pageHtml(c: ReplayCase): string {
           'f.req': JSON.stringify([null, JSON.stringify([[c.prompt], null, ['', '', '']])]),
           at: 'SNlM0e-test-token',
         }).toString()
+      : c.site === 'mistral'
+      ? JSON.stringify({
+          chatId: c.conversationId,
+          mode: 'append',
+          messageInput: c.prompt,
+          model: 'mistral-large-latest',
+          stableAnonymousIdentifier: 'anon-replay-secret',
+        })
       : JSON.stringify({ prompt: c.prompt, conversation_id: c.conversationId });
   if (c.processSession) return channelPageHtml(c);
   return `<!doctype html>

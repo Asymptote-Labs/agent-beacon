@@ -214,3 +214,48 @@ test('a page on another origin cannot submit gemini_web turns', async ({
     expect(flatAttrs(record.attributes)['beacon.prompt.text']).not.toBe('What is the capital of France?');
   }
 });
+
+// The same rule for Mistral Le Chat: a page on another origin cannot submit mistral_web turns.
+test('a page on another origin cannot submit mistral_web turns', async ({
+  context,
+  serviceWorker,
+  replay,
+  mockCollector,
+}) => {
+  replay.setCase({
+    site: 'mistral',
+    name: 'simple-turn',
+    conversationId: 'elsewhere',
+    prompt: 'What is the capital of France?',
+    completionPath: '/api/chat',
+  });
+  replay.setCase({
+    site: 'claude',
+    name: 'simple-turn',
+    conversationId: BARRIER,
+    prompt: 'A later real turn',
+    completionPath: COMPLETION_PATH,
+  });
+  await seedSettings(serviceWorker, {
+    enabled: true,
+    retention: 'full',
+    endpoint: mockCollector.url,
+    sites: { claude_web: true, chatgpt_web: true, perplexity_web: true, gemini_web: true, mistral_web: true },
+  });
+
+  const page = await context.newPage();
+  await page.goto('https://claude.ai/chat?conv=elsewhere');
+  await expect(page.locator('[data-testid="assistant-message"]')).toHaveAttribute('data-complete', '1');
+
+  const barrier = await context.newPage();
+  await barrier.goto(`https://claude.ai/chat?conv=${BARRIER}`);
+  await expect
+    .poll(() => recordByAction(mockCollector.received, 'agent.response.completed'), { timeout: 10_000 })
+    .toBeTruthy();
+
+  const harnesses = mockCollector.received.map((env) => resourceAttrs(env)['beacon.harness.name']);
+  expect(harnesses).not.toContain('mistral_web');
+  for (const record of allRecords(mockCollector.received)) {
+    expect(flatAttrs(record.attributes)['beacon.prompt.text']).not.toBe('What is the capital of France?');
+  }
+});

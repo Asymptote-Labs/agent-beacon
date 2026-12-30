@@ -1,0 +1,2 @@
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000103","messageVersion":0,"patches":[{"op":"replace","path":"/","value":{"role":"assistant","id":"00000000-0000-4000-8000-000000000103","chatId":"00000000-0000-4000-8000-000000000020","model":"mistral-medium-latest"}}]}}
+15:{"json":{"type":"message","messageId":"00000000-0000-4000-8000-000000000103","messageVersion":0,"patches":[{"op":"replace","path":"/contentChunks","value":[{"type":"text","text":"Partial reply before disconnect","_context":null}]}]}}

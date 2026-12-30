@@ -35,7 +35,7 @@ test('saving options in a stale tab preserves unrelated changes and refreshes it
 }) => {
   await seedSettings(serviceWorker, {
     endpoint: 'http://127.0.0.1:4318/v1/logs',
-    sites: { claude_web: true, chatgpt_web: true, perplexity_web: true, gemini_web: true },
+    sites: { claude_web: true, chatgpt_web: true, perplexity_web: true, gemini_web: true, mistral_web: true },
   });
   const url = `chrome-extension://${extensionId}/options.html`;
   const siteTab = await context.newPage();
