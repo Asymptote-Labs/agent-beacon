@@ -167,7 +167,7 @@ const (
 
 // PeerAttribution reports whether ConfigYAML can render peer attribution: on the platforms where the
 // processor can ask the kernel who owns a loopback client socket (Linux: sock_diag or /proc/net/tcp;
-// macOS: the net.inet.tcp.pcblist_n table; Windows: GetExtendedTcpTable and the owning process's
+// macOS: the net.inet.tcp.pcblist_n table, then the processes' open sockets; Windows: GetExtendedTcpTable and the owning process's
 // token). Elsewhere it would name nobody, so the upstream HTTP receiver stays as it was. On macOS and
 // Windows it also takes a collector that can do the lookup (capabilitiesOf). A var so tests on
 // any platform can render either form.
