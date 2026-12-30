@@ -640,11 +640,10 @@ jobs:
       # Full history and tags: every package is trusted only when its tag's commit is an ancestor
       # of this run's commit (see "Fetch the released .deb files").
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
         if: steps.gate.outputs.publish == 'true'
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install apt repository tools
         if: steps.gate.outputs.publish == 'true'
