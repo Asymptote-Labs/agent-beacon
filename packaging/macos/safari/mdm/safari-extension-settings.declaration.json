@@ -13,6 +13,7 @@
           "chat.openai.com",
           "www.perplexity.ai",
           "gemini.google.com",
+          "chat.mistral.ai",
           "127.0.0.1",
           "localhost"
         ]
