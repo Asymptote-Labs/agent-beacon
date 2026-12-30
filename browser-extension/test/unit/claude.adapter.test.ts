@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { claudeAdapter } from '../../src/adapters/claude.js';
-import type { TurnParser } from '../../src/adapters/adapter.js';
+import { claudeAdapter, resetClaudeState } from '../../src/adapters/claude.js';
+import { looksLikeChatRequest, type TurnParser } from '../../src/adapters/adapter.js';
+import { turnToEnvelope } from '../../src/shared/normalize.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) =>
@@ -193,5 +194,271 @@ describe('claude adapter -- regenerate', () => {
     expect(turn.promptText).toBe('');
     expect(turn.inputMessages).toEqual([]);
     expect(turn.responseText).toBe('Paris.');
+  });
+});
+
+describe('claude adapter -- request matching', () => {
+  it('matches completion, conversation metadata, and upload endpoints', () => {
+    const convUrl = `https://claude.ai/api/organizations/org-x/chat_conversations/${CONV}`;
+    const createUrl = 'https://claude.ai/api/organizations/org-x/chat_conversations';
+    const uploadUrl1 = 'https://claude.ai/api/org-x/upload';
+    const uploadUrl2 = 'https://claude.ai/api/organizations/org-x/upload';
+
+    for (const u of [`https://claude.ai${URL}`, convUrl, createUrl, uploadUrl1, uploadUrl2]) {
+      expect(looksLikeChatRequest(u)).toBe(true);
+    }
+    expect(claudeAdapter.matchesRequest(`https://claude.ai${URL}`, 'POST')).toBe(true);
+    expect(claudeAdapter.matchesRequest(convUrl, 'GET')).toBe(true);
+    expect(claudeAdapter.matchesRequest(createUrl, 'POST')).toBe(true);
+    expect(claudeAdapter.matchesRequest(uploadUrl1, 'POST')).toBe(true);
+    expect(claudeAdapter.matchesRequest(uploadUrl2, 'POST')).toBe(true);
+
+    // Rejects list fetches, deletes, and unrelated sub-resources.
+    expect(claudeAdapter.matchesRequest(createUrl, 'GET')).toBe(false);
+    expect(claudeAdapter.matchesRequest(convUrl, 'DELETE')).toBe(false);
+    expect(claudeAdapter.matchesRequest(`${convUrl}/title`, 'POST')).toBe(false);
+    expect(claudeAdapter.matchesRequest(uploadUrl1, 'GET')).toBe(false);
+  });
+});
+
+describe('claude adapter -- Projects', () => {
+  const PROJ = '22222222-3333-4444-5555-666666666666';
+  const CONV_URL = `/api/organizations/org-x/chat_conversations/${CONV}`;
+
+  beforeEach(() => resetClaudeState());
+
+  it('captures project id and name from a conversation GET and attaches them to the turn', () => {
+    const meta = claudeAdapter.createParser('req-meta');
+    meta.onRequest(CONV_URL, 'GET', null);
+    meta.onChunk(
+      JSON.stringify({
+        uuid: CONV,
+        project_uuid: PROJ,
+        project: { uuid: PROJ, name: 'Q4 Roadmap' },
+      }),
+    );
+    meta.onDone();
+    expect(meta.getTurn()).toBeNull();
+
+    const turn = run('simple-turn', 'Summarize milestones')!.getTurn()!;
+    expect(turn.spaceId).toBe(PROJ);
+    expect(turn.spaceName).toBe('Q4 Roadmap');
+  });
+
+  it('captures project id from conversation creation POST', () => {
+    const create = claudeAdapter.createParser('req-create');
+    create.onRequest(
+      '/api/organizations/org-x/chat_conversations',
+      'POST',
+      JSON.stringify({ uuid: CONV, project_uuid: PROJ }),
+    );
+    create.onChunk(JSON.stringify({ uuid: CONV, project_uuid: PROJ, project: { uuid: PROJ, name: 'Design Doc' } }));
+    create.onDone();
+    expect(create.getTurn()).toBeNull();
+
+    const turn = run('simple-turn', 'Draft outline')!.getTurn()!;
+    expect(turn.spaceId).toBe(PROJ);
+    expect(turn.spaceName).toBe('Design Doc');
+  });
+
+  it('captures project id and name directly from the completion request body', () => {
+    const parser = claudeAdapter.createParser('req-proj');
+    parser.onRequest(
+      URL,
+      'POST',
+      JSON.stringify({ prompt: 'hi', project_uuid: PROJ, project: { uuid: PROJ, name: 'Alpha' } }),
+    );
+    parser.onChunk(fixture('simple-turn'));
+    parser.onDone();
+    const turn = parser.getTurn()!;
+    expect(turn.spaceId).toBe(PROJ);
+    expect(turn.spaceName).toBe('Alpha');
+  });
+
+  it('emits project id at every retention and drops project name under metadata', () => {
+    const parser = claudeAdapter.createParser('req-proj-ret');
+    parser.onRequest(
+      URL,
+      'POST',
+      JSON.stringify({ prompt: 'hi', project_uuid: PROJ, project_name: 'Owner alice@example.com' }),
+    );
+    parser.onChunk(fixture('with-tool-call'));
+    parser.onDone();
+    const turn = parser.getTurn()!;
+
+    const attrsFor = (retention: 'full' | 'redacted' | 'metadata') =>
+      turnToEnvelope(turn, retention).resourceLogs[0].scopeLogs[0].logRecords.map((r) =>
+        Object.fromEntries(
+          r.attributes.map((a) => [a.key, 'stringValue' in a.value ? a.value.stringValue : undefined]),
+        ),
+      );
+
+    for (const rec of attrsFor('full')) {
+      expect(rec['beacon.chat.space.id']).toBe(PROJ);
+      expect(rec['beacon.chat.space.name']).toBe('Owner alice@example.com');
+    }
+    for (const rec of attrsFor('redacted')) {
+      expect(rec['beacon.chat.space.id']).toBe(PROJ);
+      expect(rec['beacon.chat.space.name']).toBe('Owner [email]');
+    }
+    for (const rec of attrsFor('metadata')) {
+      expect(rec['beacon.chat.space.id']).toBe(PROJ);
+      expect(rec['beacon.chat.space.name']).toBeUndefined();
+    }
+  });
+});
+
+describe('claude adapter -- file uploads and inline attachments', () => {
+  const FILE_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+  beforeEach(() => resetClaudeState());
+
+  it('joins a prior /upload response to the completion turn by file id and never keeps content or URLs', () => {
+    const upload = claudeAdapter.createParser('req-up');
+    upload.onRequest('/api/org-x/upload', 'POST', null);
+    upload.onChunk(
+      JSON.stringify({
+        file_uuid: FILE_ID,
+        file_name: 'diagram.png',
+        file_type: 'image/png',
+        file_size: 48210,
+        extracted_content: 'SECRET-FILE-BODY',
+        preview_url: 'https://signed.example/secret-token',
+      }),
+    );
+    upload.onDone();
+    expect(upload.getTurn()).toBeNull();
+
+    const parser = claudeAdapter.createParser('req-comp');
+    parser.onRequest(
+      URL,
+      'POST',
+      JSON.stringify({
+        prompt: 'Explain this diagram',
+        files: [FILE_ID],
+        attachments: [
+          {
+            file_name: 'notes.pdf',
+            file_type: 'application/pdf',
+            file_size: 12000,
+            extracted_content: 'SECRET-EXTRACTED-TEXT',
+          },
+        ],
+      }),
+    );
+    parser.onChunk(fixture('simple-turn'));
+    parser.onDone();
+
+    const turn = parser.getTurn()!;
+    expect(turn.attachments).toEqual([
+      { name: 'notes.pdf', mediaType: 'application/pdf', sizeBytes: 12000 },
+      { id: FILE_ID, name: 'diagram.png', mediaType: 'image/png', sizeBytes: 48210 },
+    ]);
+    const serialized = JSON.stringify(turn);
+    expect(serialized).not.toContain('SECRET-FILE-BODY');
+    expect(serialized).not.toContain('SECRET-EXTRACTED-TEXT');
+    expect(serialized).not.toContain('signed.example');
+  });
+
+  it('keeps the file id even when the upload happened before the extension observed it', () => {
+    const parser = claudeAdapter.createParser('req-comp-2');
+    parser.onRequest(URL, 'POST', JSON.stringify({ prompt: 'Check this', files: [FILE_ID] }));
+    parser.onChunk(fixture('simple-turn'));
+    parser.onDone();
+    expect(parser.getTurn()!.attachments).toEqual([{ id: FILE_ID }]);
+  });
+
+  it('bounds the pending upload map so old uploads are evicted', () => {
+    for (let i = 0; i < 140; i++) {
+      const up = claudeAdapter.createParser(`req-up-${i}`);
+      up.onRequest('/api/organizations/org-x/upload', 'POST', null);
+      up.onChunk(JSON.stringify({ file_uuid: `file-${i}`, file_name: `f${i}.txt`, file_type: 'text/plain', file_size: i }));
+      up.onDone();
+    }
+    const parser = claudeAdapter.createParser('req-after');
+    parser.onRequest(URL, 'POST', JSON.stringify({ prompt: 'hi', files: ['file-0', 'file-139'] }));
+    parser.onChunk(fixture('simple-turn'));
+    parser.onDone();
+    // file-0 was evicted (only id kept); file-139 is still cached with full metadata.
+    expect(parser.getTurn()!.attachments).toEqual([
+      { id: 'file-0' },
+      { id: 'file-139', name: 'f139.txt', mediaType: 'text/plain', sizeBytes: 139 },
+    ]);
+  });
+});
+
+describe('claude adapter -- connector files (sync_sources)', () => {
+  beforeEach(() => resetClaudeState());
+
+  it('records source, id, and name metadata without file bodies or URIs', () => {
+    const parser = claudeAdapter.createParser('req-conn');
+    parser.onRequest(
+      URL,
+      'POST',
+      JSON.stringify({
+        prompt: 'Review these docs',
+        sync_sources: [
+          {
+            uuid: '33333333-4444-5555-6666-777777777777',
+            type: 'gdrive',
+            name: 'Q4 Financials.docx',
+            config: { uri: 'https://docs.google.com/document/d/SECRET' },
+            extracted_content: 'SECRET-DRIVE-BODY',
+          },
+          {
+            uuid: '44444444-5555-6666-7777-888888888888',
+            type: 'github',
+            name: 'org/repo/src/auth.ts',
+          },
+        ],
+      }),
+    );
+    parser.onChunk(fixture('simple-turn'));
+    parser.onDone();
+
+    const turn = parser.getTurn()!;
+    expect(turn.attachments).toEqual([
+      { id: '33333333-4444-5555-6666-777777777777', name: 'Q4 Financials.docx', source: 'gdrive' },
+      { id: '44444444-5555-6666-7777-888888888888', name: 'org/repo/src/auth.ts', source: 'github' },
+    ]);
+    const serialized = JSON.stringify(turn);
+    expect(serialized).not.toContain('SECRET-DRIVE-BODY');
+    expect(serialized).not.toContain('docs.google.com');
+  });
+});
+
+describe('claude adapter -- Artifacts', () => {
+  const turn = run('artifact', 'Build a React counter component')!.getTurn()!;
+
+  it('records artifact creation as a tool_use call with its arguments and result', () => {
+    expect(turn.responseText).toBe('I created a counter component.');
+    expect(turn.toolCalls).toHaveLength(1);
+    expect(turn.toolCalls[0].id).toBe('toolu_art_1');
+    expect(turn.toolCalls[0].name).toBe('artifacts');
+    expect(turn.toolCalls[0].arguments).toMatchObject({
+      command: 'create',
+      id: 'counter-app',
+      type: 'application/vnd.ant.react',
+      title: 'Counter',
+    });
+    expect(turn.toolCalls[0].result).toEqual([{ type: 'text', text: 'OK' }]);
+    expect(turn.completedAt).toBeTypeOf('number');
+  });
+});
+
+describe('claude adapter -- Research turns', () => {
+  const turn = run('research', 'Research quantum error correction progress in 2026')!.getTurn()!;
+
+  it('records the turn once, complete, with all searches and fetches as tool calls', () => {
+    expect(turn.completedAt).toBeTypeOf('number');
+    expect(turn.toolCalls.map((t) => [t.id, t.name, t.arguments])).toEqual([
+      ['toolu_res_1', 'web_search', { query: 'quantum error correction 2026' }],
+      ['toolu_res_2', 'web_fetch', { url: 'https://arxiv.example.org/abs/2601.00001' }],
+    ]);
+    expect(turn.toolCalls[0].result).toEqual([
+      { type: 'knowledge', title: 'QEC Survey 2026', url: 'https://arxiv.example.org/abs/2601.00001' },
+    ]);
+    expect(turn.toolCalls[1].result).toEqual([{ type: 'text', text: 'Abstract summary.' }]);
+    expect(turn.responseText).toBe('Research report: surface codes reached lower logical error rates.');
   });
 });

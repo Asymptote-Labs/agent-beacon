@@ -20,6 +20,21 @@ export interface ToolCall {
   result?: unknown;
 }
 
+/** Metadata for a file, image, paste, or connector resource attached to a prompt.
+ *  Never holds file content or signed download URLs. */
+export interface Attachment {
+  /** Site-assigned file or connector resource id, when present. */
+  id?: string;
+  /** File or connector resource name; scrubbed under redacted, dropped under metadata. */
+  name?: string;
+  /** Media/MIME type reported by the site (e.g. "application/pdf", "image/png"). */
+  mediaType?: string;
+  /** Size in bytes, when reported by the site. */
+  sizeBytes?: number;
+  /** Connector/source name (e.g. "gdrive", "github") for external files added to a chat. */
+  source?: string;
+}
+
 export interface Usage {
   /** Uncached prompt tokens. Disjoint from the two cache counts below. */
   inputTokens?: number;
@@ -60,6 +75,11 @@ export interface ChatTurn {
   /** Id of the Space (project/collection) the turn was asked in, when the site names one. An
    *  opaque id, not content, so it survives every retention mode. */
   spaceId?: string;
+  /** Name of the Space (project/collection), when known. Scrubbed under redacted, dropped under
+   *  metadata. */
+  spaceName?: string;
+  /** Metadata-only list of files, images, pastes, or connector files attached to the prompt. */
+  attachments?: Attachment[];
   /** Trimmed raw payload for debugging; subject to the size cap. */
   raw?: unknown;
 }

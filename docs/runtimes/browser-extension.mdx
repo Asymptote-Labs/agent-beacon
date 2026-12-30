@@ -231,7 +231,7 @@ Coverage that is the same for every site:
 
 | Area | Support |
 |------|---------|
-| Prompt telemetry | Supported, with prompt text under `full` and `redacted` retention |
+| Prompt telemetry | Supported, with prompt text under `full` and `redacted` retention, and attachment metadata (`beacon.prompt.attachments`) on sites that report uploads or connector files (file names scrubbed under `redacted` and dropped under `metadata`; file bodies and signed URLs are never recorded) |
 | Turn identity | Supported. Each chat request's turn id is sent as `beacon.prompt.id` and lands in `prompt.id` |
 | Assistant response telemetry | Supported. `agent.response.completed` events carry the response text in `gen_ai.output.messages` and the model |
 | Reasoning telemetry | Not available. No site sends the model's reasoning to the page, only short summaries of it or, on Perplexity, its research plan, and neither is recorded |

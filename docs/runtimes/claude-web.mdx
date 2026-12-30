@@ -24,7 +24,8 @@ The extension's main-world interceptor tees the streamed response from claude.ai
 
 | Stream signal | What Beacon takes from it |
 |---------------|------------------------------|
-| The outbound request body | Prompt text and the input messages. claude.ai sends this body gzip-compressed, and the interceptor decompresses it in the page |
+| The outbound request body | Prompt text, input messages, project id/name (when present), inline attachment metadata (`attachments`, `files`), and connector file metadata (`sync_sources`). File contents (`extracted_content`) and signed URLs are never recorded. claude.ai sends this body gzip-compressed, and the interceptor decompresses it in the page |
+| Conversation fetch/create and file upload responses | Project id/name from `chat_conversations` responses and uploaded file metadata (`file_uuid`, name, type, size) from `/upload` responses, joined to the turn by conversation or file id |
 | The conversation id in the request URL or body | `session.id` and `gen_ai.conversation.id` |
 | `message_start` | Response model and input token count |
 | `content_block_delta` | Assistant response text, and tool call arguments as they stream |
@@ -56,8 +57,10 @@ Turns from one conversation share a session id, so a conversation reads as a ses
 |------|---------|
 | Prompt telemetry | Supported, with full prompt text under `full` and `redacted` retention |
 | Assistant response telemetry | Supported, including the response text and the model reported by the stream |
-| Tool telemetry | Supported. Tool call id, name, and arguments are captured from `tool_use` blocks |
-| Tool results | Supported for tools claude.ai runs on its side, such as web search and weather. The stream sends each result as a `tool_result` block, recorded in `gen_ai.tool.call.result` |
+| Tool telemetry | Supported. Tool call id, name, and arguments are captured from `tool_use` blocks, including Artifacts (`artifacts`) and Research searches (`web_search`, `web_fetch`) |
+| Tool results | Supported for tools claude.ai runs on its side, such as web search, Research fetches, Artifacts, and weather. The stream sends each result as a `tool_result` block, recorded in `gen_ai.tool.call.result` |
+| Projects | Supported. Project id is recorded in `beacon.chat.space.id` on every event of the turn at every retention level; project name is recorded in `beacon.chat.space.name` under `full` and `redacted` retention and dropped under `metadata` |
+| Attachments and connector files | Supported (metadata only). Uploaded files, images, inline attachments, and connector files (`sync_sources` such as Google Drive or GitHub) are recorded in `beacon.prompt.attachments` on `prompt.submitted` with id, name, media type, size, and source — never file bodies or signed download URLs. Names are scrubbed under `redacted` and dropped under `metadata` |
 | Reasoning telemetry | Not available. claude.ai sends the page only a one-line summary of each thinking block, and Beacon does not record it |
 | Token usage | Parsed when the stream carries it, which recorded traffic so far does not. See [Limits](#limits) |
 | Cost | Not available. claude.ai does not report per-turn cost to the page |
@@ -88,7 +91,7 @@ If nothing arrives, work through the [troubleshooting steps](/runtimes/browser-e
 ## Limits
 
 - **The stream format is private.** The adapter is written defensively and degrades to a partial turn rather than failing, but a site change can still stop capture until the adapter is updated.
-- **Only the chat stream is read.** Attachments, artifacts rendered outside the stream, and project files are not captured.
+- **Only the chat stream and its metadata requests are read.** File contents (`extracted_content`), signed download URLs, and artifacts rendered outside the stream are never captured.
 - **Prompt text comes from the request body.** A turn sent through a path the adapter does not recognize arrives with the response but without the prompt.
 - **Token counts are usually absent.** The adapter reads uncached input, cache creation, cache read, and output counts from the `message_start` and `message_delta` usage objects, but no claude.ai capture on hand has carried a `usage` object at all. Turns therefore normally reach `beacon token-usage` with no token attribution, and Beacon does not estimate counts it was not given. If the site starts sending them, they land in `gen_ai.usage` with no extension change.
 - **Retention defaults to `full`.** Prompt and response text is retained unless you change the mode in the extension's popup. See [retained content](/runtimes/browser-extension#retained-content).

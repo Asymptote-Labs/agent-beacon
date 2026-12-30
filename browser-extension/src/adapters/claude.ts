@@ -22,17 +22,92 @@
 // (the live-smoke drift alarm exists for exactly this); the parser is written
 // defensively so minor wrapping differences degrade gracefully.
 
-import type { ChatTurn, Msg, ToolCall } from '../shared/types.js';
+import type { Attachment, ChatTurn, Msg, ToolCall } from '../shared/types.js';
 import { registerAdapter, type SiteAdapter, type TurnParser } from './adapter.js';
 import { SSEParser } from './sse.js';
 import { turnId } from '../shared/ids.js';
 
+const CACHE_MAX = 128;
+const CACHE_TTL_MS = 30 * 60_000;
+const MAX_META_BYTES = 1024 * 1024;
+
+interface ProjectMeta {
+  id: string;
+  name?: string;
+  at: number;
+}
+
+/** Project id/name keyed by conversation uuid, learned from conversation fetch/create responses. */
+const conversationProjects = new Map<string, ProjectMeta>();
+/** Uploaded file metadata keyed by file uuid, learned from /upload responses before the prompt. */
+const pendingUploads = new Map<string, { att: Attachment; at: number }>();
+
+function pruneMap<V extends { at: number }>(map: Map<string, V>, now: number): void {
+  for (const [k, v] of map) {
+    if (now - v.at > CACHE_TTL_MS) map.delete(k);
+  }
+  while (map.size >= CACHE_MAX) {
+    map.delete(map.keys().next().value as string);
+  }
+}
+
+function rememberProject(convId: string, projectId: string, projectName?: string): void {
+  if (!convId || !projectId) return;
+  const now = Date.now();
+  pruneMap(conversationProjects, now);
+  const existing = conversationProjects.get(convId);
+  conversationProjects.set(convId, {
+    id: projectId,
+    name: projectName || existing?.name,
+    at: now,
+  });
+}
+
+function lookupProject(convId: string): { id: string; name?: string } | undefined {
+  if (!convId) return undefined;
+  const entry = conversationProjects.get(convId);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at > CACHE_TTL_MS) {
+    conversationProjects.delete(convId);
+    return undefined;
+  }
+  return { id: entry.id, name: entry.name };
+}
+
+function rememberUpload(att: Attachment): void {
+  if (!att.id) return;
+  const now = Date.now();
+  pruneMap(pendingUploads, now);
+  pendingUploads.set(att.id, { att, at: now });
+}
+
+function lookupUpload(id: string): Attachment | undefined {
+  const entry = pendingUploads.get(id);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at > CACHE_TTL_MS) {
+    pendingUploads.delete(id);
+    return undefined;
+  }
+  return entry.att;
+}
+
+/** Test hook: clear cached conversation projects and pending uploads. */
+export function resetClaudeState(): void {
+  conversationProjects.clear();
+  pendingUploads.clear();
+}
+
 class ClaudeParser implements TurnParser {
   private sse = new SSEParser();
+  private mode: 'completion' | 'conversation' | 'upload' = 'completion';
+  private jsonBuf = '';
   private sessionId = '';
+  private spaceId?: string;
+  private spaceName?: string;
   private model?: string;
   private promptText = '';
   private inputMessages: Msg[] = [];
+  private attachments: Attachment[] = [];
   private responseText = '';
   private inputTokens?: number;
   private outputTokens?: number;
@@ -46,35 +121,113 @@ class ClaudeParser implements TurnParser {
    *  across service-worker restarts (which reset the reqId counter). */
   private messageId = '';
   // tool_use blocks keyed by content-block index.
-  private blocks = new Map<number, { type: string; tool?: ToolCall; argBuf: string }>();
+  private blocks = new Map<
+    number,
+    { type: string; tool?: ToolCall; initialInput?: unknown; argBuf: string }
+  >();
 
   constructor(reqId: string) {
     this.reqId = reqId;
   }
 
-  onRequest(url: string, _method: string, body: string | null): void {
+  onRequest(url: string, method: string, body: string | null): void {
+    if (isUploadUrl(url, method)) {
+      this.mode = 'upload';
+      return;
+    }
+    if (isConversationMetaUrl(url, method)) {
+      this.mode = 'conversation';
+      this.sessionId = conversationIdFromUrl(url) ?? '';
+      if (body && method.toUpperCase() === 'POST') {
+        try {
+          const parsed = JSON.parse(body);
+          const convId = nonEmptyStr(parsed?.uuid) ?? this.sessionId;
+          const proj = extractProject(parsed);
+          if (convId && proj) rememberProject(convId, proj.id, proj.name);
+        } catch {
+          // Ignore non-JSON body.
+        }
+      }
+      return;
+    }
+
     this.sessionId = conversationIdFromUrl(url) ?? this.sessionId;
-    if (!body) return;
-    try {
-      const parsed = JSON.parse(body);
-      const { text, messages } = extractPrompt(parsed);
-      this.promptText = text;
-      this.inputMessages = messages;
-      if (typeof parsed?.model === 'string') this.model = parsed.model;
-      if (typeof parsed?.conversation_id === 'string' && !this.sessionId)
-        this.sessionId = parsed.conversation_id;
-    } catch {
-      // Non-JSON body — leave prompt empty; DOM fallback may fill it later.
+    if (body) {
+      try {
+        const parsed = JSON.parse(body);
+        const { text, messages } = extractPrompt(parsed);
+        this.promptText = text;
+        this.inputMessages = messages;
+        if (typeof parsed?.model === 'string') this.model = parsed.model;
+        if (typeof parsed?.conversation_id === 'string' && !this.sessionId)
+          this.sessionId = parsed.conversation_id;
+        const proj = extractProject(parsed);
+        if (proj) {
+          this.spaceId = proj.id;
+          this.spaceName = proj.name;
+          if (this.sessionId) rememberProject(this.sessionId, proj.id, proj.name);
+        }
+        this.attachments = extractAttachments(parsed);
+      } catch {
+        // Non-JSON body — leave prompt empty; DOM fallback may fill it later.
+      }
+    }
+    if (!this.spaceId && this.sessionId) {
+      const cached = lookupProject(this.sessionId);
+      if (cached) {
+        this.spaceId = cached.id;
+        this.spaceName = cached.name;
+      }
     }
   }
 
   onChunk(chunk: string): void {
+    if (this.mode !== 'completion') {
+      if (this.jsonBuf.length < MAX_META_BYTES) {
+        this.jsonBuf += chunk.slice(0, MAX_META_BYTES - this.jsonBuf.length);
+      }
+      return;
+    }
     for (const evt of this.sse.push(chunk)) this.handle(evt.data);
   }
 
   onDone(): void {
+    if (this.mode === 'conversation') {
+      this.consumeConversationMeta();
+      return;
+    }
+    if (this.mode === 'upload') {
+      this.consumeUploadMeta();
+      return;
+    }
     for (const evt of this.sse.flush()) this.handle(evt.data);
     if (this.completedAt == null) this.completedAt = undefined; // stayed partial
+  }
+
+  private consumeConversationMeta(): void {
+    if (!this.jsonBuf) return;
+    try {
+      const parsed = JSON.parse(this.jsonBuf);
+      const convId = nonEmptyStr(parsed?.uuid) ?? this.sessionId;
+      const proj = extractProject(parsed);
+      if (convId && proj) rememberProject(convId, proj.id, proj.name);
+    } catch {
+      // Ignore truncated or non-JSON metadata responses.
+    }
+  }
+
+  private consumeUploadMeta(): void {
+    if (!this.jsonBuf) return;
+    try {
+      const parsed = JSON.parse(this.jsonBuf);
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of items) {
+        const att = parseUploadObject(item);
+        if (att?.id) rememberUpload(att);
+      }
+    } catch {
+      // Ignore truncated or non-JSON upload responses.
+    }
   }
 
   private handle(data: string): void {
@@ -112,10 +265,16 @@ class ClaudeParser implements TurnParser {
         const entry = { type: cb.type ?? 'text', argBuf: '' } as {
           type: string;
           tool?: ToolCall;
+          initialInput?: unknown;
           argBuf: string;
         };
-        if (cb.type === 'tool_use') {
+        if (cb.type === 'text' && typeof cb.text === 'string' && cb.text) {
+          this.responseText += cb.text;
+        } else if (cb.type === 'tool_use') {
           entry.tool = { id: String(cb.id ?? ''), name: String(cb.name ?? '') };
+          if (cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0) {
+            entry.initialInput = cb.input;
+          }
         } else if (cb.type === 'tool_result') {
           // claude.ai runs its tools (web search, weather, connectors) server
           // side and streams each result whole, as its own block naming the
@@ -187,13 +346,21 @@ class ClaudeParser implements TurnParser {
   }
 
   getTurn(): ChatTurn | null {
-    if (!this.responseText && this.blocks.size === 0 && !this.promptText) return null;
+    if (this.mode !== 'completion') return null;
+    if (
+      !this.responseText &&
+      this.blocks.size === 0 &&
+      !this.promptText &&
+      this.attachments.length === 0
+    ) {
+      return null;
+    }
     const toolCalls: ToolCall[] = [];
     for (const entry of this.blocks.values()) {
       if (entry.tool) {
         let args: unknown = entry.argBuf;
         try {
-          args = entry.argBuf ? JSON.parse(entry.argBuf) : undefined;
+          args = entry.argBuf ? JSON.parse(entry.argBuf) : entry.initialInput;
         } catch {
           /* keep raw string */
         }
@@ -206,6 +373,13 @@ class ClaudeParser implements TurnParser {
     // Turn key prefers the stable assistant message id; falls back to the
     // interceptor's per-page reqId only when message_start was never seen.
     const turnKey = this.messageId || `r${this.reqId}`;
+    if (!this.spaceId && this.sessionId) {
+      const cached = lookupProject(this.sessionId);
+      if (cached) {
+        this.spaceId = cached.id;
+        this.spaceName = cached.name;
+      }
+    }
     return {
       site: 'claude_web',
       sessionId,
@@ -227,8 +401,147 @@ class ClaudeParser implements TurnParser {
       startedAt: this.startedAt,
       completedAt: this.completedAt,
       captureMode: 'sse',
+      ...(this.spaceId ? { spaceId: this.spaceId } : {}),
+      ...(this.spaceName ? { spaceName: this.spaceName } : {}),
+      ...(this.attachments.length > 0 ? { attachments: this.attachments } : {}),
     };
   }
+}
+
+function nonEmptyStr(v: unknown): string | undefined {
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+function nonNegInt(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : undefined;
+}
+
+function extractProject(obj: any): { id: string; name?: string } | undefined {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const id = nonEmptyStr(obj.project_uuid) ?? nonEmptyStr(obj.project?.uuid);
+  if (!id) return undefined;
+  const name = nonEmptyStr(obj.project?.name) ?? nonEmptyStr(obj.project_name);
+  return { id, name };
+}
+
+/** Parse one attachment or upload metadata object. Never reads extracted_content or URLs. */
+function parseUploadObject(item: any): Attachment | undefined {
+  if (!item || typeof item !== 'object') return undefined;
+  const id =
+    nonEmptyStr(item.file_uuid) ?? nonEmptyStr(item.uuid) ?? nonEmptyStr(item.id);
+  const name = nonEmptyStr(item.file_name) ?? nonEmptyStr(item.name);
+  const mediaType =
+    nonEmptyStr(item.file_type) ??
+    nonEmptyStr(item.media_type) ??
+    nonEmptyStr(item.mime_type) ??
+    nonEmptyStr(item.content_type);
+  const sizeBytes =
+    nonNegInt(item.file_size) ?? nonNegInt(item.size_bytes) ?? nonNegInt(item.size);
+  const source =
+    nonEmptyStr(item.source) ??
+    nonEmptyStr(item.sync_source?.type) ??
+    (typeof item.sync_source === 'string' ? nonEmptyStr(item.sync_source) : undefined);
+  if (!id && !name && !mediaType && sizeBytes === undefined && !source) return undefined;
+  const att: Attachment = {};
+  if (id) att.id = id;
+  if (name) att.name = name;
+  if (mediaType) att.mediaType = mediaType;
+  if (sizeBytes !== undefined) att.sizeBytes = sizeBytes;
+  if (source) att.source = source;
+  return att;
+}
+
+function parseSyncSource(item: any): Attachment | undefined {
+  if (!item || typeof item !== 'object') return undefined;
+  const source = nonEmptyStr(item.type) ?? nonEmptyStr(item.source);
+  const id = nonEmptyStr(item.uuid) ?? nonEmptyStr(item.id);
+  const name = nonEmptyStr(item.name) ?? nonEmptyStr(item.file_name);
+  const mediaType = nonEmptyStr(item.media_type) ?? nonEmptyStr(item.file_type);
+  const sizeBytes = nonNegInt(item.size_bytes) ?? nonNegInt(item.file_size);
+  if (!source && !id && !name) return undefined;
+  const att: Attachment = {};
+  if (id) att.id = id;
+  if (name) att.name = name;
+  if (mediaType) att.mediaType = mediaType;
+  if (sizeBytes !== undefined) att.sizeBytes = sizeBytes;
+  if (source) att.source = source;
+  return att;
+}
+
+function extractAttachments(body: any): Attachment[] {
+  if (!body || typeof body !== 'object') return [];
+  const out: Attachment[] = [];
+  const byId = new Map<string, Attachment>();
+
+  const add = (att: Attachment | undefined): void => {
+    if (!att) return;
+    if (att.id) {
+      const existing = byId.get(att.id);
+      if (existing) {
+        if (!existing.name && att.name) existing.name = att.name;
+        if (!existing.mediaType && att.mediaType) existing.mediaType = att.mediaType;
+        if (existing.sizeBytes === undefined && att.sizeBytes !== undefined)
+          existing.sizeBytes = att.sizeBytes;
+        if (!existing.source && att.source) existing.source = att.source;
+        return;
+      }
+      byId.set(att.id, att);
+    }
+    out.push(att);
+  };
+
+  if (Array.isArray(body.attachments)) {
+    for (const item of body.attachments) add(parseUploadObject(item));
+  }
+
+  if (Array.isArray(body.files)) {
+    for (const f of body.files) {
+      if (typeof f === 'string' && f) {
+        const cached = lookupUpload(f);
+        add(cached ? { ...cached } : { id: f });
+      } else if (f && typeof f === 'object') {
+        const parsed = parseUploadObject(f);
+        if (parsed?.id) {
+          const cached = lookupUpload(parsed.id);
+          add(cached ? { ...cached, ...parsed } : parsed);
+        } else {
+          add(parsed);
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(body.sync_sources)) {
+    for (const s of body.sync_sources) add(parseSyncSource(s));
+  }
+
+  return out;
+}
+
+function isCompletionUrl(url: string, method: string): boolean {
+  return (
+    method.toUpperCase() === 'POST' &&
+    /chat_conversations\/.+\/(completion|retry_completion)(?:\?|$)/.test(url)
+  );
+}
+
+function isConversationMetaUrl(url: string, method: string): boolean {
+  const m = method.toUpperCase();
+  if (m === 'GET') {
+    return /\/api\/organizations\/[^/]+\/chat_conversations\/[0-9a-f-]{16,}(?:\?|$)/i.test(url);
+  }
+  if (m === 'POST') {
+    return /\/api\/organizations\/[^/]+\/chat_conversations(?:\?|$)/i.test(url);
+  }
+  return false;
+}
+
+function isUploadUrl(url: string, method: string): boolean {
+  return (
+    method.toUpperCase() === 'POST' &&
+    (/\/api\/(?:organizations\/[^/]+|[^/]+)\/upload(?:\?|$)/i.test(url) ||
+      /chat_conversations\/[0-9a-f-]{16,}\/upload(?:\?|$)/i.test(url))
+  );
 }
 
 function conversationIdFromUrl(url: string): string | undefined {
@@ -272,8 +585,9 @@ export const claudeAdapter: SiteAdapter = {
   name: 'claude_web',
   matchesHost: (host) => host === 'claude.ai' || host.endsWith('.claude.ai'),
   matchesRequest: (url, method) =>
-    /chat_conversations\/.+\/(completion|retry_completion)/.test(url) &&
-    method.toUpperCase() === 'POST',
+    isCompletionUrl(url, method) ||
+    isConversationMetaUrl(url, method) ||
+    isUploadUrl(url, method),
   createParser: (reqId) => new ClaudeParser(reqId),
 };
 
