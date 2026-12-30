@@ -28,13 +28,13 @@ type sessionKey struct{ harness, session string }
 // model reads with its session's model in force. A session's start or a prompt that names a model
 // sets the model in force for the session's later events; a tool call's own model, such as a
 // request a runtime makes on a smaller model in the background, never does. Any other event is
-// returned as it is.
+// returned as it is, a network connection among them: whoever decides on one is told no model.
 func (s *SessionModels) Read(e obs.Event) obs.Event {
 	if e.Session == nil || strings.TrimSpace(e.Session.ID) == "" {
 		return e
 	}
 	kind := KindOf(e)
-	if kind == "" {
+	if kind == "" || kind == KindNetwork {
 		return e
 	}
 	key := sessionKey{harness: e.Harness.Name, session: e.Session.ID}
