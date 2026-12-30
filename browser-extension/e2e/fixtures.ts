@@ -48,6 +48,8 @@ export const test = base.extend<Fixtures>({
       `MAP chat.openai.com:443 127.0.0.1:${replay.port}`,
       `MAP www.perplexity.ai:443 127.0.0.1:${replay.port}`,
       `MAP gemini.google.com:443 127.0.0.1:${replay.port}`,
+      `MAP aistudio.google.com:443 127.0.0.1:${replay.port}`,
+      `MAP alkalimakersuite-pa.clients6.google.com:443 127.0.0.1:${replay.port}`,
       `MAP geminiweb-pa.clients6.google.com:443 127.0.0.1:${replay.port}`,
     ].join(', ');
 

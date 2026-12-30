@@ -1,0 +1,52 @@
+---
+title: "Google AI Studio"
+description: "Beacon support details for aistudio.google.com browser chat telemetry"
+---
+
+## Runtime overview
+
+Beacon collects Google AI Studio chat telemetry through the optional [browser extension](/runtimes/browser-extension). Every reply on aistudio.google.com becomes prompt and response events in the local runtime log, attributed to the `ai_studio_web` harness so it stays separate from the Gemini app and Gemini CLI.
+
+Support is experimental. AI Studio's web protocol is private and undocumented. The adapter follows the layout that independent open-source clients read and is tested against synthetic streams, not a recorded session, so check that events arrive before you rely on it.
+
+## Prerequisites
+
+- The Beacon endpoint is installed and running, and the browser extension is loaded. See [Browser Extension](/runtimes/browser-extension) for both steps.
+- aistudio.google.com is enabled in the extension's options page. It is on for a new install. A copy installed before version 0.5.0 keeps it off until someone turns it on, and a fleet under browser policy opts in with `sites.ai_studio_web`.
+
+## Collection path
+
+The extension's main-world interceptor reads the page's own `POST` to `…/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent` on a `-pa.clients6.google.com` host. The call goes to another origin, but the page makes it, so the extension needs host permission only for `aistudio.google.com`.
+
+The request names the model, the system instruction and the conversation so far; only the newest prompt is recorded. The answer streams as one growing JSON array whose frames carry the next piece of text and the token counts so far.
+
+The session id is the prompt id in the page URL (`/prompts/<id>`). A chat AI Studio has not saved yet has no id, so its turns share an `aistudio-unsaved-…` id for that tab.
+
+The service worker posts each turn to the local collector as OTLP GenAI logs, with `harness.collection_method` of `otlp` and `gen_ai.provider.name` of `gcp.gemini`.
+
+## Events
+
+| Event | When |
+|-------|------|
+| `prompt.submitted` | The request carried prompt text |
+| `agent.response.completed` | The stream reported a finish reason |
+| `agent.response` | The stream ended early or was refused, so the response is partial or empty |
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Prompt telemetry | Supported, with the prompt and system instruction under `full` and `redacted` retention |
+| Assistant response telemetry | Supported, with the response text and the requested model |
+| Reasoning telemetry | Not recorded. Thought parts are left out of the answer |
+| Tool telemetry | Not recorded. Function calls, code execution and search grounding are left out |
+| Token usage | Supported when the stream reports it. Cached tokens are kept out of input, and thought tokens count as output |
+| Cost | Not reported by the site |
+| Session lifecycle | Partial. Turns are correlated by prompt id; there is no session start or stop signal |
+
+## Limits
+
+- Files, images and audio attached to a prompt are not recorded, only its text.
+- When AI Studio saves a new chat, its later turns use the saved prompt id, so the turns before that keep a separate session id.
+- Live, Build, image, speech and video generation that does not use `GenerateContent` is not captured.
+- The BotGuard proof, session token, thought signatures, cookies, auth headers and the page's API key are never recorded. Secrets pasted into a prompt are prompt text; see [retention](/runtimes/browser-extension) to redact it or keep it out.

@@ -49,6 +49,7 @@ export function providerFor(site: SiteName): string {
       // model it ran is gen_ai.response.model.
       return 'perplexity';
     case 'gemini_web':
+    case 'ai_studio_web':
       // OTel GenAI's provider name for the Gemini API / Gemini app.
       return 'gcp.gemini';
   }

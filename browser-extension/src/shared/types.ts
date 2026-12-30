@@ -1,7 +1,7 @@
 // Shared, site-agnostic types. Everything downstream of `ChatTurn` is generic;
 // only the per-site adapters know how ChatGPT vs Claude wire formats look.
 
-export type SiteName = 'claude_web' | 'chatgpt_web' | 'perplexity_web' | 'gemini_web';
+export type SiteName = 'claude_web' | 'chatgpt_web' | 'perplexity_web' | 'gemini_web' | 'ai_studio_web';
 
 export type Retention = 'metadata' | 'redacted' | 'full';
 
@@ -81,7 +81,7 @@ export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   retention: 'full',
   endpoint: 'http://127.0.0.1:4318/v1/logs',
-  sites: { claude_web: true, chatgpt_web: true, perplexity_web: true, gemini_web: true },
+  sites: { claude_web: true, chatgpt_web: true, perplexity_web: true, gemini_web: true, ai_studio_web: true },
 };
 
 // ---- Messaging between MAIN interceptor → ISOLATED content → service worker ----
@@ -100,5 +100,7 @@ export type InterceptEvent =
 export interface RelayMessage {
   type: 'BEACON_RAW';
   host: string;
+  /** The page's URL path; AI Studio's chat id is only there. */
+  path?: string;
   event: InterceptEvent;
 }

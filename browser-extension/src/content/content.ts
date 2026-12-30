@@ -52,6 +52,7 @@ function relay(raw: unknown): void {
   const message: RelayMessage = {
     type: 'BEACON_RAW',
     host: window.location.host,
+    path: window.location.pathname,
     event,
   };
   // Fire-and-forget; the SW may be asleep and will wake to handle it. Wrap in

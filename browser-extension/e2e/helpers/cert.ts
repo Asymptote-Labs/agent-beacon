@@ -22,7 +22,7 @@ export function getTestCert(): { key: string; cert: string } {
     '-days', '3',
     '-subj', '/CN=claude.ai',
     '-addext',
-    'subjectAltName=DNS:claude.ai,DNS:chatgpt.com,DNS:chat.openai.com,DNS:www.perplexity.ai,DNS:gemini.google.com,DNS:geminiweb-pa.clients6.google.com,DNS:localhost,IP:127.0.0.1',
+    'subjectAltName=DNS:claude.ai,DNS:chatgpt.com,DNS:chat.openai.com,DNS:www.perplexity.ai,DNS:gemini.google.com,DNS:geminiweb-pa.clients6.google.com,DNS:aistudio.google.com,DNS:alkalimakersuite-pa.clients6.google.com,DNS:localhost,IP:127.0.0.1',
   ]);
   cached = { key: readFileSync(keyPath, 'utf8'), cert: readFileSync(certPath, 'utf8') };
   return cached;

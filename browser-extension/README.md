@@ -2,8 +2,8 @@
 
 Part of the [agent-beacon](../README.md) monorepo. MIT, under the repository root `LICENSE`.
 
-Chrome (MV3) extension, with a Firefox build target, that relays LLM chat telemetry from the browser — Claude.ai, ChatGPT, Perplexity and
-Gemini — into the **same local Agent Beacon pipeline** as the endpoint agent, normalized into
+Chrome (MV3) extension, with a Firefox build target, that relays LLM chat telemetry from the browser — Claude.ai, ChatGPT, Perplexity,
+Gemini and Google AI Studio — into the **same local Agent Beacon pipeline** as the endpoint agent, normalized into
 the same schema. Browser chat activity (prompts, responses, tool calls) ends up in
 `runtime.jsonl` next to agent activity, and forwards onward via the same Vector shippers.
 
@@ -156,9 +156,9 @@ For development, load it as a temporary add-on (removed when Firefox restarts):
    works normally and no error appears. Click the extension's toolbar icon: if it shows
    **Site access not granted**, choose **Grant site access** and accept Firefox's prompt. The
    same banner is on the options page. Access can also be changed per site under
-   `about:addons` → Agent Beacon → **Permissions**. All seven hosts are needed: the five chat
+   `about:addons` → Agent Beacon → **Permissions**. All eight hosts are needed: the six chat
    origins for capture, and `127.0.0.1` / `localhost` for delivery to the collector.
-5. Send a message on claude.ai, chatgpt.com, perplexity.ai or gemini.google.com and check `runtime.jsonl`, as for Chrome.
+5. Send a message on claude.ai, chatgpt.com, perplexity.ai, gemini.google.com or aistudio.google.com and check `runtime.jsonl`, as for Chrome.
 
 A permanent install needs a Mozilla-signed `.xpi`. The release workflow signs one through AMO
 (unlisted, i.e. self-distributed) and attaches `agent-beacon-browser-extension-<version>-firefox.xpi`
@@ -212,13 +212,13 @@ apply to whatever the extension does send, but they are a safety net, not a cont
 Note that retained prompt text also appears verbatim under `raw.attributes` in the written event,
 which is consistent with how every other OTLP source is recorded.
 
-The extension reads only the chat streams on `claude.ai`, `chatgpt.com`, `chat.openai.com`, `www.perplexity.ai`, and `gemini.google.com`.
+The extension reads only the chat streams on `claude.ai`, `chatgpt.com`, `chat.openai.com`, `www.perplexity.ai`, `gemini.google.com`, and `aistudio.google.com`.
 It has no access to other tabs, browsing history, or page content elsewhere, and it never writes
 files.
 
 ## Recording fixtures
 
-`npm run record:fixtures` drives a **real, logged-in Chrome** against your actual Claude.ai, ChatGPT, Perplexity or Gemini account to capture new fixtures when a site changes its stream format. Two
+`npm run record:fixtures` drives a **real, logged-in Chrome** against your actual Claude.ai, ChatGPT, Perplexity, Gemini or Google AI Studio account to capture new fixtures when a site changes its stream format. Two
 consequences worth understanding before running it:
 
 - It persists a browser profile under `.auth-profiles/<site>/`, which contains **real session

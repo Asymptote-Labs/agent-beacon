@@ -70,7 +70,7 @@ export class Assembler {
    * Feed one intercept event. Returns the turns finalized by it: the stream's
    * own turn on 'done'/'error', plus any older stream closed to make room.
    */
-  handle(host: string, tabId: number | undefined, event: InterceptEvent): ChatTurn[] {
+  handle(host: string, tabId: number | undefined, event: InterceptEvent, path = ''): ChatTurn[] {
     const tab = tabId ?? -1;
     const k = this.key(tab, event.reqId);
     const out: ChatTurn[] = [];
@@ -82,7 +82,7 @@ export class Assembler {
       const adapter = adapterForHost(host);
       if (!adapter || !adapter.matchesRequest(event.url, event.method)) return out;
       this.makeRoom(tab, out);
-      const parser = adapter.createParser(event.reqId);
+      const parser = adapter.createParser(event.reqId, { tabId: tab, path });
       parser.onRequest(event.url, event.method, event.body);
       this.entries.set(k, {
         tabId: tab,
