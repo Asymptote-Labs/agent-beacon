@@ -331,12 +331,23 @@ func hookEvent(harness, session string) schema.Event {
 	return event
 }
 
-// Some runtimes report usage only through their session-store sync: Hermes Agent's hooks carry
-// no token counts, but `beacon endpoint hermes sync` differences the session totals Hermes keeps
-// in its state database, cost included; Factory Droid's usage lives in each session's settings
-// file, which `beacon endpoint factory sync` reads. Both are runtimes Beacon is built to read
-// usage from, so a window with their hook activity and no usage is spend missing from the total
-// -- silent, with a note that names the sync -- and their poll-collected usage covers them.
+func TestCoverageCountsCrushCostWithoutTokens(t *testing.T) {
+	const harness = "crush"
+	hook := hookEvent(harness, "s1")
+	silent := lineFor(t, Coverage([]schema.Event{hook}, []string{harness}), harness)
+	if silent.Status != CoverageSilent || silent.Expectation != ExpectReported || !strings.Contains(silent.Reason, "beacon endpoint crush sync") {
+		t.Fatalf("Crush with only hook events = %+v, want silent with a sync hint", silent)
+	}
+	cost := pollUsageEvent(harness, "s1", 0, 0, func(e *schema.Event) {
+		e.GenAI.Usage = &schema.GenAIUsageInfo{CostUSD: float64Ptr(0.25)}
+	})
+	covered := lineFor(t, Coverage([]schema.Event{hook, cost}, []string{harness}), harness)
+	if covered.Status != CoverageCovered || covered.UsageEvents != 1 || covered.Tokens != 0 {
+		t.Fatalf("Crush with synced cost = %+v, want covered without tokens", covered)
+	}
+}
+
+// Hermes's synced usage includes both token counts and cost.
 func TestCoverageCountsPollSourcedUsage(t *testing.T) {
 	for _, tc := range []struct {
 		harness, command string

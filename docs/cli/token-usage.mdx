@@ -59,12 +59,15 @@ from. A turn with no token attribution is a turn whose runtime never reported an
 | OpenClaw Gateway | input, output, cache read, cache creation | Not reported on the hook | Yes, per model response | Yes |
 | Gemini CLI | input, output, cache read, reasoning | Not emitted by Gemini CLI | Yes, per model response | When local user context is present |
 | Antigravity CLI | input, output, cache read | Not reported by Antigravity | Yes, per model response from `beacon endpoint antigravity sync` | Yes |
+| Crush | None | Reported (`cost_usd`), including subagent cost once it rolls up to the parent | Yes, from [`beacon endpoint crush sync`](/cli/endpoint-crush) | Yes |
 
 OpenClaw reports usage on its `llm_output` hook, which is a *conversation* hook -- OpenClaw withholds those from every non-bundled plugin until `plugins.entries.beacon-endpoint.hooks.allowConversationAccess` is set in its config. An OpenClaw endpoint collecting prompts, tools, commands and files while reporting no tokens at all is almost always that key, and `beacon endpoint hooks status --harness openclaw` says so. OpenClaw does compute a per-turn price, from an operator-configured cost table rather than from a provider report, so Beacon does not record it as a reported cost. The session-file sync, `beacon endpoint integrations openclaw sessions sync`, reads the usage OpenClaw commits on each assistant message and needs no grant. See [OpenClaw Gateway](/runtimes/openclaw-gateway).
 
 Hermes Agent and Factory Droid report usage only through their session-store sync: neither runtime's hooks carry a token count, so their usage arrives when `beacon endpoint hermes sync` or `beacon endpoint factory sync` runs. Both keep running session totals, which the sync differences into deltas. Until the sync runs, the coverage report lists them as `silent`, with a note naming the command.
 
 Antigravity CLI is the same case with per-response counts: its hooks carry no token count, but every planner response it commits to its transcript records `input_tokens`, `cache_read_tokens` and `output_tokens`, and `beacon endpoint antigravity sync` records them once per response. Antigravity is Gemini-backed and Gemini's input count includes cached content, so Beacon stores input minus the cache reads (unless the input is smaller than they are). Until the sync runs, the coverage report lists Antigravity CLI as `silent`, with a note naming the command.
+
+Crush sync records cost only. When Crush has activity in the report window but no recorded cost, coverage lists it as `silent` and points to `beacon endpoint crush sync`.
 
 Gemini CLI reports each model response on its `gemini_cli.api_response` log record and again on the `gemini_cli.token.usage` counter, under Gemini's own counts rather than the semconv names. Those counts are not disjoint: Gemini's input (`promptTokenCount`) already includes the cached content, its output (`candidatesTokenCount`) leaves out thinking tokens, and its tool-use prompt tokens are input that the prompt count does not hold. Beacon therefore records input as prompt minus cached plus tool-use prompt, cache read as the cached count, and output as candidates plus thoughts with the thoughts as its reasoning breakdown, so a response's Beacon total equals Gemini's own `total_token_count`. Gemini also restates input and output on a `gen_ai.client.inference.operation.details` record; Beacon reads usage only from `api_response`, so a response is counted once, and the counter is de-duplicated against the log because both carry Gemini's `session.id`. These shapes are pinned from Gemini CLI's telemetry source rather than from a recorded session.
 
@@ -109,7 +112,6 @@ A runtime that reports occupancy and no spend still shows as `not_instrumented` 
 | Cortex Code | No hook payload carries a token count. See [Cortex Code](/runtimes/cortex-code) |
 | Auggie CLI | No hook payload carries a token count. See [Auggie CLI](/runtimes/auggie) |
 | Junie CLI | No hook payload carries a token count. See [Junie CLI](/runtimes/junie-cli) |
-| Crush | No hook payload carries a token count. See [Crush](/runtimes/crush) |
 | Kimi Code | No hook payload carries a token count on any of the twenty events. Kimi Code does count tokens -- the TUI shows context occupancy and `PreCompact` carries a `token_count` -- but neither is per-call spend. See [Kimi Code](/runtimes/kimi-code) |
 | Claude.ai | The adapter parses counts, but no recorded claude.ai stream has carried a usage object. See [Claude.ai](/runtimes/claude-web#limits) |
 | ChatGPT | The chat stream reports no token counts |

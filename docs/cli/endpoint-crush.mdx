@@ -1,0 +1,87 @@
+---
+title: "beacon endpoint crush"
+description: "Collect endpoint telemetry from Charm Crush sessions"
+---
+
+## Command overview
+
+`beacon endpoint crush` reads the sessions Charm Crush stores locally and converts them into Beacon [endpoint events](/concepts/core-concepts#endpoint-event). It is also available as `beacon endpoint charm-crush`.
+
+```bash title="Command syntax"
+beacon endpoint crush [command]
+```
+
+The live [Crush hook integration](/runtimes/crush) remains available through `beacon endpoint hooks install --harness crush`. Crush keeps one SQLite database per project, `<project>/.crush/crush.db` unless the project's config sets `data_directory`, and lists the projects it has opened in `projects.json` in its data directory: `$CRUSH_GLOBAL_DATA`, else `$XDG_DATA_HOME/crush`, else `%LOCALAPPDATA%\crush` on Windows and `~/.local/share/crush` elsewhere. This command reads every database that list names, resolving relative data directories from the project path. It uses the same session ids as the hooks. `--db` reads one database instead.
+
+Every event is marked `harness.collection_method=poll`. Beacon reads what Crush already wrote, so nothing here can hold, allow, or deny a tool call. The databases are opened read-only and never locked, so a running Crush is not affected. Reading is local and offline.
+
+`sync` records prompts, agent replies and reasoning with the model behind each reply, tool calls and their results (commands with their output, file reads and edits, MCP calls), and the session's cost. A denied permission is stored by Crush as a failed tool result and is recorded as `tool.failed`; approvals come only from the live hooks. No session end is invented, since Crush sessions are resumable. Sync waits for an unfinished reply at the end of a session. If Crush resumes and writes a newer message, sync skips the incomplete reply and records the newer messages.
+
+### Cost, and why there are no token counts
+
+Crush adds each model call's cost to a running total for the session, but it keeps only the latest call's token counts, overwriting the previous ones. Differencing them would produce wrong numbers, so Beacon records no token counts from Crush. Each sweep that finds a top-level session's cost higher than last time writes one `token.usage` event carrying only `gen_ai.usage.cost_usd`: the growth since the last sweep. Subagent messages and tools are still recorded, but subagent cost is counted only when Crush rolls it into the parent session. A cost that went down (Crush reset the session) becomes the new baseline and writes nothing. Crush prices calls from the model's `pricing` in its provider config, so a model with no price reports a cost of 0 and no usage event is written.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `beacon endpoint crush sync` | Read new Crush session records into the runtime log |
+| `beacon endpoint crush status` | Show Crush sessions on this machine and how much has been collected |
+
+## Flags
+
+Both subcommands accept:
+
+| Flag | Description |
+|------|-------------|
+| `--data-dir <path>` | Crush data directory holding `projects.json`. Defaults to `$CRUSH_GLOBAL_DATA`, `$XDG_DATA_HOME/crush`, or `~/.local/share/crush` |
+| `--db <path>` | Read only this `crush.db` instead of every project in `projects.json` |
+| `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/crush-sessions.json` |
+| `--json` | Print the result as JSON |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths |
+
+`sync` also accepts:
+
+| Flag | Description |
+|------|-------------|
+| `--log-path <path>` | Runtime JSONL log path. Defaults to the resolved endpoint log |
+| `--print` | Print mapped events as JSON without writing them or advancing the cursor |
+| `--watch` | Sweep continuously on `--interval` instead of sweeping once and exiting |
+| `--interval <duration>` | Sweep interval for `--watch`. Defaults to `1m`, with a 5-second floor |
+| `--rotate-bytes <bytes>` | Rotate the runtime log at this many bytes while this sync writes it. Defaults to 10485760, the size every Beacon writer uses; must not be smaller. See [large backfills and log rotation](/runtimes/claude-code#large-backfills-and-log-rotation) |
+
+## Sweeping
+
+```bash title="Sweep once"
+beacon endpoint crush sync
+```
+
+```bash title="Preview without writing anything"
+beacon endpoint crush sync --print
+```
+
+`--print` neither writes the runtime log nor advances the cursor.
+
+```bash title="Sweep continuously"
+beacon endpoint crush sync --watch --interval 5m
+```
+
+Unless the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) is on, nothing sweeps on its own after the install-time backfill.
+
+When the runtime log holds live hook events for a session, the sweep skips what the hooks recorded (the session start and every tool event from the first hook event on) and writes what they cannot carry: prompts, reasoning and cost. Crush's `TurnEnd` hook carries the turn's last reply, so a reply the hooks recorded is matched by its content and not written twice; the other replies of the turn are written.
+
+A reply Crush is still writing is held back with everything after it, and read whole on the next sweep. A sweep reports message parts it could not read, and how many events it skipped as already recorded by the live Crush hooks.
+
+## Status
+
+```bash title="Show Crush sessions and collection progress"
+beacon endpoint crush status
+```
+
+Status reports how many sessions were found, in how many databases, and how many Beacon has collected, and names the `projects.json` it checked when it found none. A session counts as `collected` when nothing in it changed since the last sweep that read it whole: no newer message, no later update, and no cost beyond what was recorded.
+
+## Related
+
+- [Crush](/runtimes/crush): the live hook integration
+- [Session backfill](/cli/endpoint-install#session-backfill): the install-time sweep that runs this collector
