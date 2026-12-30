@@ -42,7 +42,7 @@ interface Fragment {
   content: string;
 }
 
-const COMPLETION_PATH = /^\/api\/v0\/chat\/completion$/;
+const COMPLETION_PATH = /^\/api\/v0\/chat\/(completion|edit_message|regenerate|continue|resume_stream)$/;
 const FRAGMENT_CONTENT_PATH = /^response\/fragments\/(-1|\d+)\/content$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -151,7 +151,7 @@ class DeepSeekParser implements TurnParser {
     let effectiveOp: string;
     if (path !== undefined) {
       targetPath = path;
-      effectiveOp = op ?? 'SET';
+      effectiveOp = op ?? (targetPath === 'response/content' || FRAGMENT_CONTENT_PATH.test(targetPath) ? 'APPEND' : 'SET');
       this.activePath = targetPath;
       this.activeOp = effectiveOp;
     } else {
