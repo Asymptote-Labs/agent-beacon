@@ -201,6 +201,57 @@ describe('mistral adapter: aborted, error, multi-byte, and unknown shapes', () =
       { id: 'tc-1', name: 'web_search', arguments: { query: 'mistral' } },
     ]);
   });
+
+  it('parses channel-3 JSON message frames instead of treating prefix 3 as an error', () => {
+    const stream = [
+      '3:{"json":{"type":"message","messageId":"m-3","patches":[{"op":"replace","path":"/","value":{"role":"assistant","id":"m-3","chatId":"c-3"}}]}}',
+      '3:{"json":{"type":"message","messageId":"m-3","patches":[{"op":"replace","path":"/contentChunks","value":[{"type":"text","text":"Prefix 3 works."}]}]}}',
+      '3:{"json":{"type":"message","messageId":"m-3","patches":[{"op":"replace","path":"/generationStatus","value":"success"}]}}',
+    ].join('\n');
+    const turn = runChat(stream, JSON.stringify({ chatId: 'c-3', messageInput: 'Hello' }))!;
+    expect(turn.responseText).toBe('Prefix 3 works.');
+    expect(turn.completedAt).toBeTypeOf('number');
+  });
+
+  it('keeps assistant text when root patch value.id differs from frame messageId', () => {
+    const stream = [
+      '15:{"json":{"type":"message","messageId":"frame-1","patches":[{"op":"replace","path":"/","value":{"role":"assistant","id":"msg-99","chatId":"c-id"}}]}}',
+      '15:{"json":{"type":"message","messageId":"frame-1","patches":[{"op":"replace","path":"/contentChunks","value":[{"type":"text","text":"Matched."}]}]}}',
+      '15:{"json":{"type":"message","messageId":"frame-1","patches":[{"op":"replace","path":"/generationStatus","value":"success"}]}}',
+    ].join('\n');
+    const turn = runChat(stream, JSON.stringify({ chatId: 'c-id', messageInput: 'Hi' }))!;
+    expect(turn.responseText).toBe('Matched.');
+    expect(turn.completedAt).toBeTypeOf('number');
+  });
+
+  it('correlates first prompt across batched tRPC message.newChat requests and >256 KiB responses', () => {
+    const url = 'https://chat.mistral.ai/api/trpc/user.me,message.newChat?batch=1';
+    expect(mistralAdapter.matchesRequest(url, 'POST')).toBe(true);
+    const p1 = mistralAdapter.createParser('req-batch');
+    p1.onRequest(
+      url,
+      'POST',
+      JSON.stringify({
+        '0': { json: {} },
+        '1': { json: { content: [{ type: 'text', text: 'Batched opening prompt' }] } },
+      }),
+    );
+    p1.onChunk(
+      JSON.stringify([
+        { result: { data: { json: { ok: true } } } },
+        { result: { data: { json: { chatId: 'c-batch', padding: 'x'.repeat(300_000) } } } },
+      ]),
+    );
+    p1.onDone();
+    const stream = [
+      '15:{"json":{"type":"message","messageId":"m-b","patches":[{"op":"replace","path":"/","value":{"role":"assistant","id":"m-b","chatId":"c-batch"}}]}}',
+      '15:{"json":{"type":"message","messageId":"m-b","patches":[{"op":"replace","path":"/contentChunks","value":[{"type":"text","text":"Batched reply"}]}]}}',
+      '15:{"json":{"type":"message","messageId":"m-b","patches":[{"op":"replace","path":"/generationStatus","value":"success"}]}}',
+    ].join('\n');
+    const turn = runChat(stream, JSON.stringify({ chatId: 'c-batch', mode: 'start' }))!;
+    expect(turn.promptText).toBe('Batched opening prompt');
+    expect(turn.responseText).toBe('Batched reply');
+  });
 });
 
 describe('mistral adapter: privacy', () => {

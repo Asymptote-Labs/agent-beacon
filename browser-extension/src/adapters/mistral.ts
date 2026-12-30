@@ -32,11 +32,17 @@ import { registerAdapter, type SiteAdapter, type TurnParser } from './adapter.js
 import { turnId } from '../shared/ids.js';
 
 const CHAT_PATH = /^\/api\/chat$/;
-const NEW_CHAT_PATH = /^\/api\/trpc\/message\.newChat$/;
+const TRPC_PREFIX = '/api/trpc/';
 const MAX_PENDING_PROMPTS = 64;
+const MAX_NEW_CHAT_RESP_BYTES = 2 * 1024 * 1024;
 const MAX_CHUNKS = 10_000;
 const CHUNK_INDEX_PATH = /^\/contentChunks\/(\d+)$/;
 const CHUNK_TEXT_PATH = /^\/contentChunks\/(\d+)\/text$/;
+
+function newChatBatchIndex(pathname: string): number {
+  if (!pathname.startsWith(TRPC_PREFIX)) return -1;
+  return pathname.slice(TRPC_PREFIX.length).split(',').indexOf('message.newChat');
+}
 
 interface ContentChunk {
   type: string;
@@ -84,8 +90,10 @@ class MistralParser implements TurnParser {
   private kind: RequestKind = 'none';
   private lineBuf = '';
   private newChatRespBuf = '';
+  private newChatBatchIdx = 0;
   private sessionId = '';
   private assistantMessageId = '';
+  private assistantFrameId = '';
   private requestModel?: string;
   private responseModel?: string;
   private promptText = '';
@@ -100,8 +108,10 @@ class MistralParser implements TurnParser {
     const pathname = safePathname(url);
     if (!pathname) return;
 
-    if (NEW_CHAT_PATH.test(pathname)) {
+    const batchIdx = newChatBatchIndex(pathname);
+    if (batchIdx >= 0) {
       this.kind = 'new_chat';
+      this.newChatBatchIdx = batchIdx;
       this.parseNewChatRequest(body);
       return;
     }
@@ -114,8 +124,7 @@ class MistralParser implements TurnParser {
 
   onChunk(chunk: string): void {
     if (this.kind === 'new_chat') {
-      // Bound buffer in case of unexpected large response.
-      if (this.newChatRespBuf.length < 256 * 1024) this.newChatRespBuf += chunk;
+      if (this.newChatRespBuf.length < MAX_NEW_CHAT_RESP_BYTES) this.newChatRespBuf += chunk;
       return;
     }
     if (this.kind !== 'chat') return;
@@ -172,8 +181,13 @@ class MistralParser implements TurnParser {
   private parseNewChatRequest(body: string | null): void {
     const parsed = safeJson(body);
     if (!isRecord(parsed)) return;
-    const batch0 = isRecord(parsed['0']) ? parsed['0'] : parsed;
-    const json = isRecord(batch0.json) ? batch0.json : batch0;
+    const key = String(this.newChatBatchIdx);
+    const batchEntry = isRecord(parsed[key])
+      ? parsed[key]
+      : this.newChatBatchIdx === 0 && isRecord(parsed['0'])
+        ? parsed['0']
+        : parsed;
+    const json = isRecord(batchEntry.json) ? batchEntry.json : batchEntry;
     const prompt = extractTextValue(json.content ?? json.messageInput ?? json.prompt);
     if (prompt) this.promptText = prompt;
     if (typeof json.model === 'string' && json.model) this.requestModel = json.model;
@@ -182,12 +196,20 @@ class MistralParser implements TurnParser {
   private finishNewChatResponse(): void {
     if (!this.promptText) return;
     const parsed = safeJson(this.newChatRespBuf);
-    const envelope = Array.isArray(parsed) ? parsed[0] : parsed;
-    if (!isRecord(envelope)) return;
-    const result = isRecord(envelope.result) ? envelope.result : undefined;
-    const data = result && isRecord(result.data) ? result.data : undefined;
-    const json = data && isRecord(data.json) ? data.json : undefined;
-    const chatId = json && typeof json.chatId === 'string' ? json.chatId : '';
+    let chatId = '';
+    if (parsed !== undefined) {
+      const envelope = Array.isArray(parsed) ? parsed[this.newChatBatchIdx] : parsed;
+      if (isRecord(envelope)) {
+        const result = isRecord(envelope.result) ? envelope.result : undefined;
+        const data = result && isRecord(result.data) ? result.data : undefined;
+        const json = data && isRecord(data.json) ? data.json : undefined;
+        if (json && typeof json.chatId === 'string') chatId = json.chatId;
+      }
+    } else if (this.newChatBatchIdx === 0) {
+      // Fallback when a very large message.newChat response was truncated past MAX_NEW_CHAT_RESP_BYTES.
+      const m = /"chatId"\s*:\s*"([^"]+)"/.exec(this.newChatRespBuf);
+      if (m) chatId = m[1];
+    }
     if (chatId) {
       rememberPrompt(chatId, { promptText: this.promptText, model: this.requestModel });
     }
@@ -248,12 +270,14 @@ class MistralParser implements TurnParser {
     const payload = safeJson(trimmed.slice(sep + 1));
     if (payload === undefined) return;
 
-    // Vercel AI SDK text channel (`0:"..."`), error channel (`3:"..."`), finish channel (`d:{...}`).
+    // Vercel AI SDK text channel (`0:"..."`), error string channel (`3:"..."`), finish channel (`d:{...}`).
+    // Numeric prefixes carrying JSON object payloads (e.g. `3:{"json":{"type":"message",...}}`) are
+    // Le Chat stream reference ids and must be parsed by handleJsonPayload rather than treated as errors.
     if (channel === '0' && typeof payload === 'string') {
       this.fallbackText += payload;
       return;
     }
-    if (channel === '3') {
+    if (channel === '3' && typeof payload === 'string') {
       this.failedOrCanceled = true;
       return;
     }
@@ -304,13 +328,14 @@ class MistralParser implements TurnParser {
   private applyPatch(messageId: string, op: string, patchPath: string, value: unknown): void {
     if (patchPath === '/' && (op === 'replace' || op === 'add') && isRecord(value)) {
       if (value.role === 'assistant') {
+        this.assistantFrameId = messageId;
         this.assistantMessageId = typeof value.id === 'string' && value.id ? value.id : messageId;
         if (typeof value.model === 'string' && value.model) this.responseModel = value.model;
         if (typeof value.chatId === 'string' && value.chatId && !this.sessionId) {
           this.sessionId = value.chatId;
         }
         if (Array.isArray(value.contentChunks)) {
-          this.chunksByMessage.set(this.assistantMessageId, normalizeChunks(value.contentChunks));
+          this.chunksByMessage.set(messageId, normalizeChunks(value.contentChunks));
         }
       }
       return;
@@ -377,6 +402,9 @@ class MistralParser implements TurnParser {
   }
 
   private activeChunks(): ContentChunk[] {
+    if (this.assistantFrameId) {
+      return this.chunksByMessage.get(this.assistantFrameId) ?? [];
+    }
     if (this.assistantMessageId) {
       return this.chunksByMessage.get(this.assistantMessageId) ?? [];
     }
@@ -483,7 +511,7 @@ export const mistralAdapter: SiteAdapter = {
   matchesRequest: (url, method) => {
     if (method.toUpperCase() !== 'POST') return false;
     const pathname = safePathname(url);
-    return pathname != null && (CHAT_PATH.test(pathname) || NEW_CHAT_PATH.test(pathname));
+    return pathname != null && (CHAT_PATH.test(pathname) || newChatBatchIndex(pathname) >= 0);
   },
   createParser: (reqId) => new MistralParser(reqId),
 };
