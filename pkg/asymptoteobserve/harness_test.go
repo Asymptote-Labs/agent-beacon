@@ -19,6 +19,8 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		"perplexity_web": {"perplexity_web", "perplexity-web", "perplexity.ai", "www.perplexity.ai", "Perplexity.ai"},
 		// The gemini.google.com chat surface, ordered before the generic gemini_cli rule.
 		"gemini_web": {"gemini_web", "gemini-web", "gemini.google.com", "Gemini.google.com"},
+		// The chat.deepseek.com chat surface, kept distinct from deepseek_harness (dsh).
+		"deepseek_web": {"deepseek_web", "deepseek-web", "chat.deepseek.com", "Chat.deepseek.com"},
 		// grok.com chat via beacon-netd; ordered before Grok Build (`grok`) and apart from Grok Bot.
 		"grok_web":     {"grok_web", "grok-web", "grok.com", "www.grok.com", "Grok.com"},
 		"grok_desktop": {"grok_desktop", "grok-desktop", "Grok Desktop", "grok desktop"},
@@ -133,7 +135,7 @@ func TestCodexSurfaceNamesOnlyTheDesktopAppDesktop(t *testing.T) {
 func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 	canonical := []string{
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
-		"copilot_cli", "claude_web", "chatgpt_web", "perplexity_web", "gemini_web", "grok_web", "grok_desktop", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
+		"copilot_cli", "claude_web", "chatgpt_web", "perplexity_web", "gemini_web", "deepseek_web", "grok_web", "grok_desktop", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
 		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "warp", "kilo_code", "zed_agent", "granola",
 		"devin-cli", "factory", "hermes", "grok", "asymptote_observe",
@@ -212,7 +214,8 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		"goose": {"gooseai", "goose-ai", "goose.ai", "gooseai/gpt-neo-20b", ".goosehints", "GOOSE_MODE", "mongoose", "goose-island"},
 		// Bare "deepseek" is the vendor and model family, not the harness.
 		"deepseek_harness": {"deepseek-chat", "deepseek-reasoner", "deepseek-ai/DeepSeek-V3", "DeepSeek-R1-0528", "deepseek",
-			"deepseek.com", "deepseek_api", "DSH_HOME", "~/.dsh", ".dsh/skills", "dsh-runtime-sandbox", "dshield"},
+			"deepseek.com", "deepseek_api", "deepseek_web", "chat.deepseek.com", "DSH_HOME", "~/.dsh", ".dsh/skills", "dsh-runtime-sandbox", "dshield"},
+		"deepseek_web": {"deepseek", "deepseek.com", "deepseek-chat", "deepseek-reasoner", "dsh", "deepseek_harness"},
 		"kimi_code": {"kimi-k2", "kimi-k2.7-code", "kimi-for-coding", "moonshotai/kimi-k2.5", "moonshot-kimi-k2-instruct",
 			"kimi.com", "KIMI_API_KEY", "providers.kimi", "~/.kimi-code", "KIMI_CODE_HOME", "akimi"},
 		// The vendor, its AI platform and services, and other companies' products named Cortex.

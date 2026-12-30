@@ -1,0 +1,14 @@
+event: ready
+data: {"request_message_id":3,"response_message_id":4}
+
+event: update_session
+data: {"updated_at":1738000060.456}
+
+data: {"v":{"response":{"message_id":4,"parent_id":3,"model":"deepseek-chat","role":"ASSISTANT","fragments":[],"status":"WIP"}}}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":1,"type":"RESPONSE","content":"Paris is on the Seine river."}]}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"status","v":"FINISHED"}]}
+
+event: close
+data: {}

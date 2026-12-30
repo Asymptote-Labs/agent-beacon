@@ -246,7 +246,8 @@
                   "runtimes/claude-web",
                   "runtimes/chatgpt-web",
                   "runtimes/gemini-web",
-                  "runtimes/perplexity-web"
+                  "runtimes/perplexity-web",
+                  "runtimes/deepseek-web"
                 ]
               },
               {

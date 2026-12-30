@@ -54,6 +54,10 @@ const SITES: Record<string, SiteConfig> = {
     // .sse file; the adapter and tests call it a stream regardless of framing.
     isCompletion: (u) => /\/assistant\.lamda\.BardFrontendService\/StreamGenerate(?:\?|$)/.test(u),
   },
+  deepseek: {
+    startUrl: 'https://chat.deepseek.com/',
+    isCompletion: (u) => /\/api\/v0\/chat\/completion(?:\?|$)/.test(u),
+  },
 };
 
 function arg(name: string, fallback?: string): string {

@@ -1,0 +1,13 @@
+event: ready
+data: {"request_message_id":1,"response_message_id":2}
+
+data: {"v":{"response":{"message_id":2,"parent_id":1,"model":"deepseek-chat","role":"ASSISTANT","fragments":[],"status":"WIP"}}}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":1,"type":"RESPONSE","content":"你好，世界！"}]}
+
+data: {"v":" Café naïve — 日本語テスト。"}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"status","v":"FINISHED"}]}
+
+event: close
+data: {}

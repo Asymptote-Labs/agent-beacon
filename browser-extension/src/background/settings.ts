@@ -25,10 +25,10 @@ export interface SettingsState {
   managedError?: string;
 }
 
-/** Sites added after the extension first shipped (Perplexity in 0.3.0, Gemini in 0.4.0). An
+/** Sites added after the extension first shipped (Perplexity in 0.3.0, Gemini in 0.4.0, DeepSeek in 0.5.0). An
  *  install that existed before a site was added captures it only once someone turns it on: the
  *  user in the popup, or an administrator through policy. A new site goes on this list. */
-const OPT_IN_SITES: readonly SiteName[] = ['perplexity_web', 'gemini_web'];
+const OPT_IN_SITES: readonly SiteName[] = ['perplexity_web', 'gemini_web', 'deepseek_web'];
 
 /**
  * Merge stored settings over the defaults, keeping only stored values that

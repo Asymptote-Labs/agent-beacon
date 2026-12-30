@@ -1,0 +1,4 @@
+event: error
+data: {"code":40003,"msg":"Server busy, please try again later"}
+
+data: {"code":40003,"msg":"Server busy"}

@@ -1,0 +1,6 @@
+event: ready
+data: {"request_message_id":1,"response_message_id":2}
+
+data: {"v":{"response":{"message_id":2,"parent_id":1,"model":"deepseek-chat","role":"ASSISTANT","fragments":[],"status":"WIP"}}}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":1,"type":"RESPONSE","content":"Partial reply before disconnect"}]}

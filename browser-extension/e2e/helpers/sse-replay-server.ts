@@ -203,6 +203,15 @@ function pageHtml(c: ReplayCase): string {
           'f.req': JSON.stringify([null, JSON.stringify([[c.prompt], null, ['', '', '']])]),
           at: 'SNlM0e-test-token',
         }).toString()
+      : c.site === 'deepseek'
+      ? JSON.stringify({
+          chat_session_id: c.conversationId,
+          parent_message_id: null,
+          prompt: c.prompt,
+          ref_file_ids: [],
+          thinking_enabled: false,
+          search_enabled: false,
+        })
       : JSON.stringify({ prompt: c.prompt, conversation_id: c.conversationId });
   if (c.processSession) return channelPageHtml(c);
   return `<!doctype html>

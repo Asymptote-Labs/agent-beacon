@@ -2,8 +2,8 @@
 
 Part of the [agent-beacon](../README.md) monorepo. MIT, under the repository root `LICENSE`.
 
-Chrome (MV3) extension, with a Firefox build target, that relays LLM chat telemetry from the browser — Claude.ai, ChatGPT, Perplexity and
-Gemini — into the **same local Agent Beacon pipeline** as the endpoint agent, normalized into
+Chrome (MV3) extension, with a Firefox build target, that relays LLM chat telemetry from the browser — Claude.ai, ChatGPT, Perplexity,
+Gemini and DeepSeek — into the **same local Agent Beacon pipeline** as the endpoint agent, normalized into
 the same schema. Browser chat activity (prompts, responses, tool calls) ends up in
 `runtime.jsonl` next to agent activity, and forwards onward via the same Vector shippers.
 
