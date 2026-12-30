@@ -458,6 +458,41 @@ func syncDashboardMarker(configPath string, disabled bool) error {
 	return nil
 }
 
+// syncDeidentifySidecar writes the non-secret deidentify.json sidecar beside config.json when
+// de-identification is enabled (so unprivileged hooks, CLI writers, and `beacon share` can read
+// it even when config.json is root-only due to HEC credentials, and so all local processes share
+// one local placeholder_key), and removes it when de-identification is disabled.
+func syncDeidentifySidecar(configPath string, cfg *asymptoteobserve.DeidentifyConfig, userMode bool) error {
+	sidecarPath := asymptoteobserve.DeidentifySidecarPath(configPath)
+	if cfg == nil || !cfg.Enabled {
+		if err := os.Remove(sidecarPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	sidecar := *cfg
+	if strings.TrimSpace(sidecar.PlaceholderKey) == "" {
+		if existing, ok, err := asymptoteobserve.LoadDeidentifyConfig(sidecarPath); err == nil && ok && existing.PlaceholderKey != "" {
+			sidecar.PlaceholderKey = existing.PlaceholderKey
+		} else {
+			key, err := asymptoteobserve.GenerateDeidentifyKey()
+			if err != nil {
+				return err
+			}
+			sidecar.PlaceholderKey = key
+		}
+	}
+	data, err := json.MarshalIndent(sidecar, "", "  ")
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0644)
+	if userMode {
+		mode = 0600
+	}
+	return atomicfile.Write(sidecarPath, append(data, '\n'), mode)
+}
+
 // RestrictedLogAccess reports whether this endpoint's system log is in the restricted access mode:
 // written only by the privileged collector, readable by root (SYSTEM and Administrators on
 // Windows) and the beacon-log group, with hooks sending their events over the local ingest socket
@@ -1017,6 +1052,12 @@ func Save(cfg Config) (string, error) {
 		}
 	} else if err := atomicfile.Write(path, data, 0644); err != nil {
 		return "", err
+	}
+	// Publish the non-secret deidentify.json sidecar so unprivileged writers (hooks, CLI, share)
+	// can read de-identification settings even when config.json is root-only, and share one
+	// per-install local placeholder key across processes.
+	if err := syncDeidentifySidecar(path, cfg.Deidentify, cfg.UserMode); err != nil {
+		return "", fmt.Errorf("sync deidentify sidecar: %w", err)
 	}
 	// The dashboard switch has to reach accounts that cannot read a root-only config.json.
 	if !cfg.UserMode {

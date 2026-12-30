@@ -2,10 +2,15 @@ package asymptoteobserve
 
 import (
 	"container/list"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,12 +31,19 @@ const (
 	DeidentifyLabelAmount  = "AMOUNT"
 )
 
+// DeidentifySidecarFileName is the readable sidecar file written beside config.json
+// when de-identification is enabled so unprivileged writers (hooks, CLI, beacon share)
+// can load de-identification settings even when config.json is root-only (e.g. when
+// it holds Splunk or Falcon HEC credentials). It never holds destination credentials.
+const DeidentifySidecarFileName = "deidentify.json"
+
 const (
 	defaultMaxDeidentifySessions         = 512
 	defaultMaxDeidentifyEntitiesPerSess  = 512
 	defaultMaxDeidentifyCustomRules      = 256
 	defaultMaxDeidentifyPatternBytes     = 1024
 	defaultMaxDeidentifySessionRecallLen = 128
+	deidentifyKeyBytes                   = 32
 )
 
 // DeidentifyConfig configures local de-identification of personal and business data
@@ -40,6 +52,12 @@ type DeidentifyConfig struct {
 	Enabled        bool                `json:"enabled,omitempty"`
 	CustomTerms    []DeidentifyTerm    `json:"custom_terms,omitempty"`
 	CustomPatterns []DeidentifyPattern `json:"custom_patterns,omitempty"`
+	// PlaceholderKey is an optional 64-hex-char (32-byte) local secret used to derive
+	// deterministic, collision-free, cross-process placeholders ([PERSON_a1b2c3d4]) and
+	// non-oracle prompt dedupe hashes ("hmac:...") without writing any entity-to-placeholder
+	// mapping to disk. Generated automatically in deidentify.json by endpoint config Save;
+	// never forwarded or uploaded.
+	PlaceholderKey string `json:"placeholder_key,omitempty"`
 }
 
 // DeidentifyTerm names an exact case-insensitive term (such as an internal project,
@@ -58,6 +76,37 @@ type DeidentifyPattern struct {
 
 var deidentifyLabelRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
 
+// DeidentifySidecarPath returns the sidecar path (deidentify.json) beside configPath.
+func DeidentifySidecarPath(configPath string) string {
+	configPath = strings.TrimSpace(configPath)
+	if configPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(configPath), DeidentifySidecarFileName)
+}
+
+// GenerateDeidentifyKey mints a fresh 32-byte local secret encoded as 64 lowercase hex digits.
+func GenerateDeidentifyKey() (string, error) {
+	buf := make([]byte, deidentifyKeyBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate deidentify key: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// parseDeidentifyKey validates and decodes a hex-encoded placeholder key.
+func parseDeidentifyKey(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	decoded, err := hex.DecodeString(trimmed)
+	if err != nil || len(decoded) < 16 {
+		return nil, errors.New("deidentify placeholder_key must be at least 32 hex characters")
+	}
+	return decoded, nil
+}
+
 // NormalizeDeidentifyLabel validates and uppercases an entity label (for example "project" -> "PROJECT").
 func NormalizeDeidentifyLabel(label string) (string, error) {
 	trimmed := strings.TrimSpace(label)
@@ -70,8 +119,12 @@ func NormalizeDeidentifyLabel(label string) (string, error) {
 	return strings.ToUpper(trimmed), nil
 }
 
-// Validate checks that c's custom terms and patterns are well-formed and within safety bounds.
+// Validate checks that c's custom terms, patterns, and optional placeholder key are well-formed
+// and within safety bounds.
 func (c DeidentifyConfig) Validate() error {
+	if _, err := parseDeidentifyKey(c.PlaceholderKey); err != nil {
+		return err
+	}
 	if len(c.CustomTerms) > defaultMaxDeidentifyCustomRules {
 		return fmt.Errorf("deidentify custom_terms exceeds limit of %d", defaultMaxDeidentifyCustomRules)
 	}
@@ -103,6 +156,23 @@ func (c DeidentifyConfig) Validate() error {
 	return nil
 }
 
+func parseDeidentifyFileBytes(data []byte) (DeidentifyConfig, error) {
+	var wrapper struct {
+		Deidentify *DeidentifyConfig `json:"deidentify"`
+	}
+	if err := json.Unmarshal(data, &wrapper); err != nil {
+		return DeidentifyConfig{}, err
+	}
+	if wrapper.Deidentify != nil {
+		return *wrapper.Deidentify, nil
+	}
+	var cfg DeidentifyConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return DeidentifyConfig{}, err
+	}
+	return cfg, nil
+}
+
 // LoadDeidentifyConfig reads a DeidentifyConfig from path. It accepts either an endpoint
 // config.json (reading its top-level "deidentify" object) or a standalone JSON file containing
 // DeidentifyConfig directly. Returns (zero, false, nil) when the file does not exist or
@@ -119,19 +189,9 @@ func LoadDeidentifyConfig(path string) (DeidentifyConfig, bool, error) {
 		}
 		return DeidentifyConfig{}, false, err
 	}
-	var wrapper struct {
-		Deidentify *DeidentifyConfig `json:"deidentify"`
-	}
-	if err := json.Unmarshal(data, &wrapper); err != nil {
+	cfg, err := parseDeidentifyFileBytes(data)
+	if err != nil {
 		return DeidentifyConfig{}, false, err
-	}
-	var cfg DeidentifyConfig
-	if wrapper.Deidentify != nil {
-		cfg = *wrapper.Deidentify
-	} else {
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			return DeidentifyConfig{}, false, err
-		}
 	}
 	if !cfg.Enabled {
 		return DeidentifyConfig{}, false, nil
@@ -140,6 +200,77 @@ func LoadDeidentifyConfig(path string) (DeidentifyConfig, bool, error) {
 		return DeidentifyConfig{}, false, err
 	}
 	return cfg, true, nil
+}
+
+// LoadDeidentifyConfigForReader loads de-identification settings for an endpoint config path,
+// falling back to the readable sidecar file (deidentify.json beside configPath) when configPath
+// is absent or unreadable (for example, a root-only system config.json holding HEC tokens).
+// If configPath is readable and enabled without a placeholder_key, any placeholder_key from the
+// sidecar is merged so all processes on the host share one key.
+func LoadDeidentifyConfigForReader(configPath string) (DeidentifyConfig, bool, error) {
+	configPath = strings.TrimSpace(configPath)
+	if configPath == "" {
+		return DeidentifyConfig{}, false, nil
+	}
+	sidecar := DeidentifySidecarPath(configPath)
+
+	data, err := os.ReadFile(configPath)
+	if err == nil {
+		cfg, parseErr := parseDeidentifyFileBytes(data)
+		if parseErr != nil {
+			// If config.json is damaged, check sidecar before returning the error.
+			if sidecar != "" && sidecar != configPath {
+				if scCfg, scEnabled, scErr := LoadDeidentifyConfig(sidecar); scErr == nil && scEnabled {
+					return scCfg, true, nil
+				}
+			}
+			return DeidentifyConfig{}, false, parseErr
+		}
+		if !cfg.Enabled {
+			return DeidentifyConfig{}, false, nil
+		}
+		if cfg.PlaceholderKey == "" && sidecar != "" && sidecar != configPath {
+			if scData, scErr := os.ReadFile(sidecar); scErr == nil {
+				if scCfg, scParseErr := parseDeidentifyFileBytes(scData); scParseErr == nil && scCfg.PlaceholderKey != "" {
+					cfg.PlaceholderKey = scCfg.PlaceholderKey
+				}
+			}
+		}
+		if err := cfg.Validate(); err != nil {
+			return cfg, true, err
+		}
+		return cfg, true, nil
+	}
+
+	// configPath could not be read (e.g. ENOENT or EACCES on root-only system config.json).
+	// Consult the readable sidecar beside it.
+	if sidecar != "" && sidecar != configPath {
+		scData, scErr := os.ReadFile(sidecar)
+		if scErr == nil {
+			scCfg, parseErr := parseDeidentifyFileBytes(scData)
+			if parseErr != nil {
+				return DeidentifyConfig{}, true, parseErr
+			}
+			if !scCfg.Enabled {
+				return DeidentifyConfig{}, false, nil
+			}
+			if valErr := scCfg.Validate(); valErr != nil {
+				return scCfg, true, valErr
+			}
+			return scCfg, true, nil
+		}
+		if !errors.Is(scErr, os.ErrNotExist) {
+			// Sidecar exists but cannot be read: signal error so callers fail closed.
+			return DeidentifyConfig{}, true, scErr
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return DeidentifyConfig{}, false, nil
+	}
+	// configPath returned EACCES (or another read error) and no sidecar exists: on a system
+	// install with a HEC token where deidentify is off, Save removes the sidecar, so absent
+	// sidecar means disabled.
+	return DeidentifyConfig{}, false, nil
 }
 
 type compiledCustomTerm struct {
@@ -162,20 +293,22 @@ type deidentifyRecallEntry struct {
 type deidentifySessionState struct {
 	key        string
 	elem       *list.Element
-	mapping    map[string]string // "LABEL\x00canonical" -> "[LABEL_N]"
+	mapping    map[string]string // "LABEL\x00canonical" -> "[LABEL_N]" or "[LABEL_xxxxxxxx]"
 	counts     map[string]int    // "LABEL" -> highest assigned N
 	recall     []deidentifyRecallEntry
 	recallSeen map[string]bool // "LABEL\x00canonical"
 }
 
 // Deidentifier detects personal and business entities locally and replaces them with
-// session-stable placeholders ([PERSON_1], [ORG_1], [EMAIL_1], ...).
+// session-stable placeholders ([PERSON_1], [ORG_1], ... or keyed [PERSON_a1b2c3d4] when
+// configured with a local PlaceholderKey for cross-process consistency).
 //
 // The entity-to-placeholder mapping is held strictly in memory with bounded LRU eviction
 // and is never written to disk or forwarded. Deidentifier is safe for concurrent use.
 type Deidentifier struct {
 	customTerms    []compiledCustomTerm
 	customPatterns []compiledCustomPattern
+	hmacKey        []byte
 	maxSessions    int
 	maxEntities    int
 
@@ -190,6 +323,10 @@ func NewDeidentifier(cfg DeidentifyConfig) (*Deidentifier, error) {
 		return nil, nil
 	}
 	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	hmacKey, err := parseDeidentifyKey(cfg.PlaceholderKey)
+	if err != nil {
 		return nil, err
 	}
 	terms := make([]DeidentifyTerm, len(cfg.CustomTerms))
@@ -221,11 +358,53 @@ func NewDeidentifier(cfg DeidentifyConfig) (*Deidentifier, error) {
 	return &Deidentifier{
 		customTerms:    compiledTerms,
 		customPatterns: compiledPatterns,
+		hmacKey:        hmacKey,
 		maxSessions:    defaultMaxDeidentifySessions,
 		maxEntities:    defaultMaxDeidentifyEntitiesPerSess,
 		sessions:       make(map[string]*deidentifySessionState),
 		lru:            list.New(),
 	}, nil
+}
+
+// WithEphemeralKey returns a shallow copy of d configured with a random in-memory HMAC key
+// if d does not already have a PlaceholderKey. Short-lived hook processes use this when reading
+// a hand-edited config.json that has no sidecar key so separate invocations never collide on
+// [PERSON_1].
+func (d *Deidentifier) WithEphemeralKey() *Deidentifier {
+	if d == nil || len(d.hmacKey) > 0 {
+		return d
+	}
+	buf := make([]byte, deidentifyKeyBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return d
+	}
+	return &Deidentifier{
+		customTerms:    d.customTerms,
+		customPatterns: d.customPatterns,
+		hmacKey:        buf,
+		maxSessions:    d.maxSessions,
+		maxEntities:    d.maxEntities,
+		sessions:       make(map[string]*deidentifySessionState),
+		lru:            list.New(),
+	}
+}
+
+// HasPlaceholderKey reports whether d derives placeholders using a local HMAC key.
+func (d *Deidentifier) HasPlaceholderKey() bool {
+	return d != nil && len(d.hmacKey) > 0
+}
+
+// KeyedHash derives a stable, non-oracle keyed digest from rawHash using d's local
+// PlaceholderKey. When d is nil, unkeyed, or rawHash is empty or already keyed, it returns
+// rawHash unchanged.
+func (d *Deidentifier) KeyedHash(rawHash string) string {
+	if d == nil || len(d.hmacKey) == 0 || rawHash == "" || strings.HasPrefix(rawHash, "hmac:") {
+		return rawHash
+	}
+	mac := hmac.New(sha256.New, d.hmacKey)
+	mac.Write([]byte("content-hash\x00"))
+	mac.Write([]byte(rawHash))
+	return "hmac:" + hex.EncodeToString(mac.Sum(nil))
 }
 
 func buildTermPattern(term string) string {
@@ -245,18 +424,50 @@ func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }
 
+type dualStamp struct {
+	primary planStamp
+	sidecar planStamp
+}
+
+func statStamp(path string) planStamp {
+	if path == "" {
+		return planStamp{}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return planStamp{path: path}
+	}
+	return planStamp{
+		ok:      true,
+		path:    path,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+		mode:    info.Mode(),
+	}
+}
+
 type cachedDeidentifier struct {
 	mu      sync.Mutex
-	stamp   planStamp
+	stamp   dualStamp
 	current *Deidentifier
 }
 
 var cachedDeidentifiers sync.Map // configPath string -> *cachedDeidentifier
 
-// DeidentifierForConfig returns a process-cached Deidentifier loaded from configPath,
-// reloading automatically when the file's mtime, size, or mode changes. When the file is
-// missing, invalid, or has de-identification disabled, it returns nil.
+// DeidentifierForConfig returns a process-cached Deidentifier loaded from configPath (or its
+// readable deidentify.json sidecar), reloading automatically when either file changes. Warnings
+// about malformed custom rules are written once per file revision to os.Stderr.
 func DeidentifierForConfig(configPath string) *Deidentifier {
+	return DeidentifierForConfigWithWarn(configPath, func(err error) {
+		fmt.Fprintf(os.Stderr, "beacon: warning: deidentify config %s: %v; falling back to built-in and valid rules\n", configPath, err)
+	})
+}
+
+// DeidentifierForConfigWithWarn is DeidentifierForConfig with a caller-supplied warning sink
+// (for example, a collector's zap.Logger). When de-identification is enabled in configPath or its
+// sidecar but a custom rule is invalid, it warns once per file revision and fails closed with
+// built-in plus valid custom rules rather than writing raw PII un-deidentified.
+func DeidentifierForConfigWithWarn(configPath string, warn func(error)) *Deidentifier {
 	configPath = strings.TrimSpace(configPath)
 	if configPath == "" {
 		return nil
@@ -267,30 +478,28 @@ func DeidentifierForConfig(configPath string) *Deidentifier {
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
-	info, err := os.Stat(configPath)
-	if err != nil {
-		entry.stamp = planStamp{}
+	sidecar := DeidentifySidecarPath(configPath)
+	nextStamp := dualStamp{
+		primary: statStamp(configPath),
+		sidecar: statStamp(sidecar),
+	}
+	if !nextStamp.primary.ok && !nextStamp.sidecar.ok {
+		entry.stamp = dualStamp{}
 		entry.current = nil
 		return nil
-	}
-	nextStamp := planStamp{
-		ok:      true,
-		path:    configPath,
-		modTime: info.ModTime(),
-		size:    info.Size(),
-		mode:    info.Mode(),
 	}
 	if entry.stamp == nextStamp {
 		return entry.current
 	}
 	entry.stamp = nextStamp
-	cfg, enabled, err := LoadDeidentifyConfig(configPath)
+
+	cfg, enabled, err := LoadDeidentifyConfigForReader(configPath)
 	if err != nil {
-		// Fail closed if de-identification is enabled in the file but a custom term or pattern is
-		// malformed: warn once per file revision and fall back to built-in detectors plus valid
-		// custom rules rather than writing raw PII un-deidentified.
-		if fallback, ok := loadDeidentifyFallback(configPath); ok {
-			fmt.Fprintf(os.Stderr, "beacon: warning: deidentify config %s has invalid custom rules (%v); falling back to built-in and valid rules\n", configPath, err)
+		if enabled {
+			fallback := buildFallbackDeidentifier(cfg)
+			if warn != nil {
+				warn(err)
+			}
 			entry.current = fallback
 			return fallback
 		}
@@ -303,36 +512,24 @@ func DeidentifierForConfig(configPath string) *Deidentifier {
 	}
 	d, err := NewDeidentifier(cfg)
 	if err != nil {
-		entry.current = nil
-		return nil
+		fallback := buildFallbackDeidentifier(cfg)
+		if warn != nil {
+			warn(err)
+		}
+		entry.current = fallback
+		return fallback
 	}
 	entry.current = d
 	return d
 }
 
-// loadDeidentifyFallback parses configPath leniently and, when deidentify.enabled is true,
-// constructs a Deidentifier with built-in detectors plus all valid custom terms and patterns.
-func loadDeidentifyFallback(path string) (*Deidentifier, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false
-	}
-	var wrapper struct {
-		Deidentify *DeidentifyConfig `json:"deidentify"`
-	}
-	if err := json.Unmarshal(data, &wrapper); err != nil {
-		return nil, false
-	}
-	var raw DeidentifyConfig
-	if wrapper.Deidentify != nil {
-		raw = *wrapper.Deidentify
-	} else if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, false
-	}
-	if !raw.Enabled {
-		return nil, false
-	}
+// buildFallbackDeidentifier constructs a fail-closed Deidentifier using built-in detectors plus
+// all valid custom terms and patterns from raw.
+func buildFallbackDeidentifier(raw DeidentifyConfig) *Deidentifier {
 	clean := DeidentifyConfig{Enabled: true}
+	if _, err := parseDeidentifyKey(raw.PlaceholderKey); err == nil {
+		clean.PlaceholderKey = raw.PlaceholderKey
+	}
 	for _, t := range raw.CustomTerms {
 		if len(clean.CustomTerms) >= defaultMaxDeidentifyCustomRules {
 			break
@@ -354,9 +551,9 @@ func loadDeidentifyFallback(path string) (*Deidentifier, bool) {
 	}
 	d, err := NewDeidentifier(clean)
 	if err != nil || d == nil {
-		return nil, false
+		d, _ = NewDeidentifier(DeidentifyConfig{Enabled: true})
 	}
-	return d, true
+	return d
 }
 
 // ResetDeidentifierCache clears cached file-backed Deidentifiers. Intended for tests.
@@ -391,8 +588,8 @@ const (
 )
 
 var (
-	// Existing placeholders and [REDACTED] are protected from re-matching.
-	protectedTokenRe = regexp.MustCompile(`\[REDACTED\]|\[[A-Z][A-Z0-9_]{0,31}(?:_\d+)?\]`)
+	// Existing placeholders ([PERSON_1], [PERSON_a1b2c3d4], [PERSON]) and [REDACTED] are protected.
+	protectedTokenRe = regexp.MustCompile(`\[REDACTED\]|\[[A-Z][A-Z0-9_]{0,31}(?:_(?:\d+|[0-9a-f]{8}))?\]`)
 
 	// CARD: 13-19 digits, optionally grouped with spaces or hyphens.
 	cardCandidateRe = regexp.MustCompile(`(?:\d[ -]?){12,18}\d`)
@@ -400,7 +597,7 @@ var (
 	// ID: US SSN, IBAN, and explicitly labeled national/business identifiers.
 	ssnCandidateRe  = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	ibanCandidateRe = regexp.MustCompile(`\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}\b`)
-	labeledIDRe     = regexp.MustCompile(`(?i)\b(?:SSN|EIN|TIN|ITIN|Tax\s+ID|Passport(?:\s*(?:No\.?|Number|#))?|Employee\s+ID|Driver'?s?\s+License(?:\s*(?:No\.?|Number|#))?|National\s+ID|Customer\s+ID|Account\s*(?:No\.?|Number|#))\s*(?:[:=#]|is\s+)\s*([A-Za-z0-9][A-Za-z0-9-]{3,24})`)
+	labeledIDRe     = regexp.MustCompile(`\b(?i:SSN|EIN|TIN|ITIN|Tax\s+ID|Passport(?:\s*(?:No\.?|Number|#))?|Employee\s+ID|Driver'?s?\s+License(?:\s*(?:No\.?|Number|#))?|National\s+ID|Customer\s+ID|Account\s*(?:No\.?|Number|#))\s*(?:[:=#]|(?i:is)\s+)\s*([A-Za-z0-9][A-Za-z0-9-]{3,24})`)
 
 	// EMAIL: standard email address.
 	emailCandidateRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}`)
@@ -409,7 +606,7 @@ var (
 	intlPhoneRe    = regexp.MustCompile(`\+\d{1,3}[\s.\-](?:\(?\d{1,4}\)?[\s.\-]?){2,4}\d{2,4}`)
 	usPhoneParenRe = regexp.MustCompile(`(?:\+?1[\s.\-])?\(\d{3}\)[\s.\-]?\d{3}[\s.\-]\d{4}`)
 	usPhoneSepRe   = regexp.MustCompile(`(?:\+?1[\s.\-])?\d{3}[\s.\-]\d{3}[\s.\-]\d{4}`)
-	labeledPhoneRe = regexp.MustCompile(`(?i)\b(?:Phone|Tel|Telephone|Mobile|Cell|Fax)\s*(?:[:=#]|at\s+)\s*(\+?\d[\d\s().\-]{7,18}\d)`)
+	labeledPhoneRe = regexp.MustCompile(`\b(?i:Phone|Tel|Telephone|Mobile|Cell|Fax)\s*(?:[:=#]|(?i:at)\s+)\s*(\+?\d[\d\s().\-]{7,18}\d)`)
 
 	// AMOUNT: currency symbol + number or ISO currency code + number.
 	symbolAmountRe = regexp.MustCompile(`(?:(?:US|CA|AU|NZ|HK|SG|S)\$|[\$€£¥₹])\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?:\s*(?:[KMBTkmbt]|thousand|million|billion|trillion)\b)?`)
@@ -418,15 +615,16 @@ var (
 
 	// ADDRESS: street number + street name + street suffix (+ optional unit/city/state/zip) or labeled address.
 	streetAddressRe  = regexp.MustCompile(`\b\d{1,6}\s+(?:[NSEW]\.?\s+)?[A-Z][A-Za-z0-9'.\-]+(?:\s+[A-Z][A-Za-z0-9'.\-]+){0,3}\s+(?:Street|St\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Road|Rd\.?|Drive|Dr\.?|Lane|Ln\.?|Court|Ct\.?|Way|Parkway|Pkwy\.?|Place|Pl\.?|Circle|Cir\.?|Terrace|Ter\.?|Trail|Trl\.?|Highway|Hwy\.?)(?:,?\s*(?:Suite|Ste\.?|Apt\.?|Unit|#)\s*[A-Za-z0-9\-]+)?(?:,\s*[A-Z][A-Za-z .'\-]{1,30}(?:,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)?)?`)
-	labeledAddressRe = regexp.MustCompile(`(?i)\b(?:Street|Billing|Shipping|Home|Mailing|Office|Physical)\s+Address\s*:\s*([^\n;]{8,120})`)
+	labeledAddressRe = regexp.MustCompile(`\b(?i:Street|Billing|Shipping|Home|Mailing|Office|Physical)\s+(?i:Address)\s*:\s*([^\n;]{8,120})`)
 
 	// ORG: capitalized name + legal entity suffix.
 	orgCandidateRe = regexp.MustCompile(`\b[A-Z][A-Za-z0-9&'.\-]*(?:\s+(?:[A-Z][A-Za-z0-9&'.\-]*|&|of|and|the|for)){0,5}\s+(?:Inc\.|Inc\b|LLC\b|L\.L\.C\.|Ltd\.|Ltd\b|Limited\b|Corp\.|Corp\b|Corporation\b|Co\.|GmbH\b|AG\b|S\.A\.|S\.A\.R\.L\.|B\.V\.|N\.V\.|PLC\b|P\.L\.C\.|LLP\b|L\.L\.P\.|Pty\.?\s+Ltd\.?|Pvt\.?\s+Ltd\.?|Holdings\b|Enterprises\b|Partners\b|Ventures\b|Group\b)`)
 
-	// PERSON: labeled, honorific, or greeting/signoff-triggered capitalized person names.
-	labeledPersonRe   = regexp.MustCompile(`(?i)\b(?:Contact|Customer|Client|Employee|Manager|Owner|Author|Recipient|Sender|Patient|Applicant|Candidate|Assignee|Reviewer|Approver|Supervisor|Director|CEO|CFO|CTO|VP|Founder|Representative|Prepared\s+by|Signed\s+by|Submitted\s+by|Approved\s+by|Requested\s+by|Attn|Full\s+Name)\s*:\s*([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?\s+[A-Z][a-zA-Z'\-]{1,24})`)
-	honorificPersonRe = regexp.MustCompile(`\b(?:Mr\.|Mrs\.|Ms\.|Miss|Dr\.|Prof\.)\s+([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-zA-Z'\-]{1,24})?)`)
-	greetingPersonRe  = regexp.MustCompile(`(?i)\b(?:Dear|Hi|Hello|Hey|Thanks|Regards|Sincerely|Best\s+regards|Warm\s+regards),?\s+([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?\s+[A-Z][a-zA-Z'\-]{1,24})`)
+	// PERSON: case-insensitive trigger words only; the captured name MUST be capitalized so
+	// ordinary lowercase phrases like "Thanks for the fix" never match.
+	labeledPersonRe   = regexp.MustCompile(`\b(?i:Contact|Customer|Client|Employee|Manager|Owner|Author|Recipient|Sender|Patient|Applicant|Candidate|Assignee|Reviewer|Approver|Supervisor|Director|CEO|CFO|CTO|VP|Founder|Representative|Prepared\s+by|Signed\s+by|Submitted\s+by|Approved\s+by|Requested\s+by|Attn|Full\s+Name)\s*:\s*([A-Z][a-z]{1,20}\s+(?:[A-Z]\.?\s+)?[A-Z][a-zA-Z'\-]{1,24})`)
+	honorificPersonRe = regexp.MustCompile(`\b(?:Mr\.|Mrs\.|Ms\.|Miss|Dr\.|Prof\.)\s+([A-Z][a-z]{1,20}(?:\s+(?:[A-Z]\.?\s+)?[A-Z][a-zA-Z'\-]{1,24})?)`)
+	greetingPersonRe  = regexp.MustCompile(`\b(?i:Dear|Hi|Hello|Hey|Thanks|Regards|Sincerely|Best\s+regards|Warm\s+regards),?\s+([A-Z][a-z]{1,20}\s+(?:[A-Z]\.?\s+)?[A-Z][a-zA-Z'\-]{1,24})`)
 )
 
 // DeidentifyString replaces detected entities in text with placeholders that remain stable
@@ -443,7 +641,7 @@ func (d *Deidentifier) DeidentifyString(sessionKey, text string) (string, bool) 
 	protected := findProtectedSpans(text)
 	var spans []deidentifySpan
 
-	// 1. Custom patterns & terms (highest priority).
+	// 1. Custom patterns & terms.
 	for _, pat := range d.customPatterns {
 		for _, loc := range pat.re.FindAllStringIndex(text, -1) {
 			if loc[0] == loc[1] {
@@ -554,17 +752,34 @@ func (d *Deidentifier) placeholderFor(sessionKey, label, canonical, literal stri
 	if existing, ok := sess.mapping[mapKey]; ok {
 		return existing
 	}
-	if len(sess.mapping) >= d.maxEntities {
-		// Fail closed once a session hits its per-session entity cap: still replace
-		// the entity with a generic placeholder rather than leaking raw PII.
-		return "[" + label + "]"
-	}
-	next := sess.counts[label] + 1
-	sess.counts[label] = next
-	placeholder := "[" + label + "_" + strconv.Itoa(next) + "]"
-	sess.mapping[mapKey] = placeholder
 
-	if recordRecall && len(literal) >= 4 && len(literal) <= defaultMaxDeidentifySessionRecallLen && !sess.recallSeen[mapKey] {
+	var placeholder string
+	if len(d.hmacKey) > 0 {
+		// Deterministic cross-process placeholder scoped to sessionKey + label + canonical.
+		mac := hmac.New(sha256.New, d.hmacKey)
+		mac.Write([]byte(sessionKey))
+		mac.Write([]byte{0})
+		mac.Write([]byte(label))
+		mac.Write([]byte{0})
+		mac.Write([]byte(canonical))
+		tag := hex.EncodeToString(mac.Sum(nil))[:8]
+		placeholder = "[" + label + "_" + tag + "]"
+		if len(sess.mapping) < d.maxEntities {
+			sess.mapping[mapKey] = placeholder
+		}
+	} else {
+		if len(sess.mapping) >= d.maxEntities {
+			// Fail closed once a session hits its per-session entity cap: still replace
+			// the entity with a generic placeholder rather than leaking raw PII.
+			return "[" + label + "]"
+		}
+		next := sess.counts[label] + 1
+		sess.counts[label] = next
+		placeholder = "[" + label + "_" + strconv.Itoa(next) + "]"
+		sess.mapping[mapKey] = placeholder
+	}
+
+	if recordRecall && len(literal) >= 4 && len(literal) <= defaultMaxDeidentifySessionRecallLen && !sess.recallSeen[mapKey] && len(sess.recall) < d.maxEntities {
 		if re, err := regexp.Compile(buildTermPattern(literal)); err == nil {
 			sess.recallSeen[mapKey] = true
 			sess.recall = append(sess.recall, deidentifyRecallEntry{
@@ -766,34 +981,27 @@ func isRecognizedCardIIN(digits string) bool {
 	if n < 13 || n > 19 {
 		return false
 	}
-	// Visa: 4 (13, 16, 19)
 	if digits[0] == '4' && (n == 13 || n == 16 || n == 19) {
 		return true
 	}
 	p2, _ := strconv.Atoi(digits[:2])
 	p4, _ := strconv.Atoi(digits[:4])
-	// Mastercard: 51-55 or 2221-2720 (16)
 	if n == 16 && ((p2 >= 51 && p2 <= 55) || (p4 >= 2221 && p4 <= 2720)) {
 		return true
 	}
-	// Amex: 34, 37 (15)
 	if n == 15 && (p2 == 34 || p2 == 37) {
 		return true
 	}
-	// Discover: 6011, 65, 644-649 (16-19)
 	p3, _ := strconv.Atoi(digits[:3])
 	if n >= 16 && (p4 == 6011 || p2 == 65 || (p3 >= 644 && p3 <= 649)) {
 		return true
 	}
-	// JCB: 3528-3589 (16-19)
 	if n >= 16 && p4 >= 3528 && p4 <= 3589 {
 		return true
 	}
-	// Diners Club: 300-305, 36, 38 (14)
 	if n == 14 && ((p3 >= 300 && p3 <= 305) || p2 == 36 || p2 == 38) {
 		return true
 	}
-	// UnionPay: 62 (16-19)
 	if n >= 16 && p2 == 62 {
 		return true
 	}
@@ -821,7 +1029,6 @@ func validLuhn(digits string) bool {
 }
 
 func appendIDSpans(spans []deidentifySpan, text string) []deidentifySpan {
-	// US SSNs.
 	for _, loc := range ssnCandidateRe.FindAllStringIndex(text, -1) {
 		start, end := loc[0], loc[1]
 		if !hasNumericBoundaries(text, start, end) {
@@ -839,7 +1046,6 @@ func appendIDSpans(spans []deidentifySpan, text string) []deidentifySpan {
 			priority:  priorityID,
 		})
 	}
-	// IBANs (ISO 7064 Mod-97 checksum).
 	for _, loc := range ibanCandidateRe.FindAllStringIndex(text, -1) {
 		start, end := loc[0], loc[1]
 		if !hasTokenBoundaries(text, start, end) {
@@ -858,7 +1064,6 @@ func appendIDSpans(spans []deidentifySpan, text string) []deidentifySpan {
 			priority:  priorityID,
 		})
 	}
-	// Labeled IDs (value span only; keep label intact).
 	for _, sub := range labeledIDRe.FindAllStringSubmatchIndex(text, -1) {
 		valStart, valEnd := sub[2], sub[3]
 		if valStart < 0 || valEnd <= valStart {
@@ -971,7 +1176,6 @@ func appendEmailSpans(spans []deidentifySpan, text string) []deidentifySpan {
 		if end < len(text) && !isBoundaryByte(text[end]) {
 			continue
 		}
-		// Skip URL userinfo like https://user@host.com/path.
 		if start >= 3 && text[start-3:start] == "://" {
 			continue
 		}
@@ -987,11 +1191,9 @@ func appendEmailSpans(spans []deidentifySpan, text string) []deidentifySpan {
 			continue
 		}
 		domainLower := strings.ToLower(domain)
-		// Skip git SSH remotes like git@github.com:org/repo.git.
 		if strings.EqualFold(local, "git") && (gitSSHHosts[domainLower] || (end < len(text) && text[end] == ':')) {
 			continue
 		}
-		// Skip asset/code filenames like icon@2x.png or sprite@3x.webp.
 		dot := strings.LastIndexByte(domainLower, '.')
 		if dot >= 0 {
 			tld := domainLower[dot+1:]
@@ -1038,7 +1240,7 @@ func appendPhoneSpans(spans []deidentifySpan, text string) []deidentifySpan {
 		if loc[0] > 0 && !isBoundaryByte(text[loc[0]-1]) {
 			continue
 		}
-		if loc[1] < len(text) && (!isBoundaryByte(text[loc[1]]) || text[loc[1]] == '-' || text[loc[1]] == '.') {
+		if loc[1] < len(text) && (!isBoundaryByte(text[loc[1]]) || text[loc[1]] == '-' || (text[loc[1]] == '.' && loc[1]+1 < len(text) && !isBoundaryByte(text[loc[1]+1]))) {
 			continue
 		}
 		addPhone(loc[0], loc[1], false)
@@ -1047,7 +1249,7 @@ func appendPhoneSpans(spans []deidentifySpan, text string) []deidentifySpan {
 		if loc[0] > 0 && !isBoundaryByte(text[loc[0]-1]) {
 			continue
 		}
-		if loc[1] < len(text) && (!isBoundaryByte(text[loc[1]]) || text[loc[1]] == '-' || text[loc[1]] == '.') {
+		if loc[1] < len(text) && (!isBoundaryByte(text[loc[1]]) || text[loc[1]] == '-' || (text[loc[1]] == '.' && loc[1]+1 < len(text) && !isBoundaryByte(text[loc[1]+1]))) {
 			continue
 		}
 		addPhone(loc[0], loc[1], false)
@@ -1056,7 +1258,6 @@ func appendPhoneSpans(spans []deidentifySpan, text string) []deidentifySpan {
 		if !hasNumericBoundaries(text, loc[0], loc[1]) {
 			continue
 		}
-		// Skip version strings like v100.200.3000.
 		if loc[0] > 0 && (text[loc[0]-1] == 'v' || text[loc[0]-1] == 'V') {
 			continue
 		}
@@ -1083,7 +1284,6 @@ func appendAmountSpans(spans []deidentifySpan, text string) []deidentifySpan {
 				continue
 			}
 			raw := text[start:end]
-			// Protect shell positional parameters ($0..$9) unless they have a decimal, comma, or magnitude suffix.
 			if strings.HasPrefix(raw, "$") && len(raw) == 2 && raw[1] >= '0' && raw[1] <= '9' {
 				continue
 			}
@@ -1199,7 +1399,6 @@ func appendOrgSpans(spans []deidentifySpan, text string) []deidentifySpan {
 		if trimmed == "" {
 			continue
 		}
-		// Require at least one substantive non-suffix word.
 		fields := strings.Fields(trimmed)
 		substantive := 0
 		for _, f := range fields {
@@ -1391,9 +1590,12 @@ func (d *Deidentifier) DeidentifyEvent(event *Event) bool {
 				diffChanged = true
 			}
 		}
-		if diffChanged {
-			// Clear the pre-deidentification diff hash so it cannot confirm a guessed raw value.
-			event.File.DiffHash = ""
+		if diffChanged && event.File.DiffHash != "" {
+			if len(d.hmacKey) > 0 {
+				event.File.DiffHash = d.KeyedHash(event.File.DiffHash)
+			} else {
+				event.File.DiffHash = ""
+			}
 		}
 	}
 	if event.Approval != nil {
@@ -1435,7 +1637,7 @@ func (d *Deidentifier) DeidentifyEvent(event *Event) bool {
 	}
 	if event.Raw != nil {
 		var rawChanged bool
-		event.Raw, rawChanged = d.deidentifyMap(sessionKey, event.Raw)
+		event.Raw, rawChanged = d.deidentifyRawMap(sessionKey, event.Raw, 0)
 		if rawChanged {
 			changed = true
 		}
@@ -1459,9 +1661,17 @@ func (d *Deidentifier) DeidentifyEvent(event *Event) bool {
 		c := *event.Content
 		c.Retention = ContentRetentionDeidentified
 		c.Redacted = true
+		if c.Hash != "" {
+			switch {
+			case len(d.hmacKey) > 0:
+				// Keyed digest preserves prompt dedupe (HookCoverage / LiveCoverage) without
+				// exposing a plain-hash oracle for raw PII.
+				c.Hash = d.KeyedHash(c.Hash)
+			case changed && event.Event.Action != "prompt.submitted":
+				c.Hash = ""
+			}
+		}
 		if changed {
-			// Clear the pre-deidentification hash so it cannot act as an oracle for raw PII.
-			c.Hash = ""
 			c.redaction = nil
 		}
 		event.Content = &c
@@ -1528,7 +1738,7 @@ func (d *Deidentifier) deidentifyGenAI(sessionKey string, g *GenAIInfo) (*GenAII
 	changed := false
 	if g.Input != nil && g.Input.Messages != nil {
 		in := *g.Input
-		if next, ok := d.deidentifyValue(sessionKey, g.Input.Messages); ok {
+		if next, ok := d.deidentifyValueWithSkip(sessionKey, g.Input.Messages, deidentifyMessageEnvelopeKeys); ok {
 			in.Messages = next
 			out.Input = &in
 			changed = true
@@ -1536,14 +1746,14 @@ func (d *Deidentifier) deidentifyGenAI(sessionKey string, g *GenAIInfo) (*GenAII
 	}
 	if g.Output != nil && g.Output.Messages != nil {
 		o := *g.Output
-		if next, ok := d.deidentifyValue(sessionKey, g.Output.Messages); ok {
+		if next, ok := d.deidentifyValueWithSkip(sessionKey, g.Output.Messages, deidentifyMessageEnvelopeKeys); ok {
 			o.Messages = next
 			out.Output = &o
 			changed = true
 		}
 	}
 	if g.SystemInstructions != nil {
-		if next, ok := d.deidentifyValue(sessionKey, g.SystemInstructions); ok {
+		if next, ok := d.deidentifyValueWithSkip(sessionKey, g.SystemInstructions, deidentifyMessageEnvelopeKeys); ok {
 			out.SystemInstructions = next
 			changed = true
 		}
@@ -1566,7 +1776,7 @@ func (d *Deidentifier) deidentifyGenAI(sessionKey string, g *GenAIInfo) (*GenAII
 			}
 		}
 		if ret.Documents != nil {
-			if next, ok := d.deidentifyValue(sessionKey, ret.Documents); ok {
+			if next, ok := d.deidentifyValueWithSkip(sessionKey, ret.Documents, nil); ok {
 				ret.Documents = next
 				retChanged = true
 			}
@@ -1586,7 +1796,7 @@ func (d *Deidentifier) deidentifyGenAI(sessionKey string, g *GenAIInfo) (*GenAII
 			}
 		}
 		if tool.Definitions != nil {
-			if next, ok := d.deidentifyValue(sessionKey, tool.Definitions); ok {
+			if next, ok := d.deidentifyValueWithSkip(sessionKey, tool.Definitions, nil); ok {
 				tool.Definitions = next
 				toolChanged = true
 			}
@@ -1594,14 +1804,16 @@ func (d *Deidentifier) deidentifyGenAI(sessionKey string, g *GenAIInfo) (*GenAII
 		if tool.Call != nil {
 			call := *tool.Call
 			callChanged := false
+			// Tool call arguments and results hold arbitrary runtime/business payloads: do not
+			// skip keys like "name", "path", or "title" inside them.
 			if call.Arguments != nil {
-				if next, ok := d.deidentifyValue(sessionKey, call.Arguments); ok {
+				if next, ok := d.deidentifyValueWithSkip(sessionKey, call.Arguments, nil); ok {
 					call.Arguments = next
 					callChanged = true
 				}
 			}
 			if call.Result != nil {
-				if next, ok := d.deidentifyValue(sessionKey, call.Result); ok {
+				if next, ok := d.deidentifyValueWithSkip(sessionKey, call.Result, nil); ok {
 					call.Result = next
 					callChanged = true
 				}
@@ -1622,32 +1834,68 @@ func (d *Deidentifier) deidentifyGenAI(sessionKey string, g *GenAIInfo) (*GenAII
 	return &out, true
 }
 
-// deidentifySkipKeys are structural metadata keys whose values should not be rewritten during
-// recursive map traversal so identifiers, roles, paths, and model names stay intact for rules.
-var deidentifySkipKeys = map[string]bool{
-	"id": true, "event_id": true, "session_id": true, "conversation_id": true,
+// deidentifyMessageEnvelopeKeys are structural keys on OpenTelemetry GenAI message/part wrappers
+// (never business payload keys like "name", "path", or "title").
+var deidentifyMessageEnvelopeKeys = map[string]bool{
+	"role": true,
+	"type": true,
+}
+
+// deidentifyRawTopLevelKeys are top-level envelope metadata keys in event.Raw that carry
+// routing/telemetry identifiers rather than business payload content.
+var deidentifyRawTopLevelKeys = map[string]bool{
+	"event_id": true, "session_id": true, "conversation_id": true,
 	"trace_id": true, "span_id": true, "parent_span_id": true,
 	"tool_use_id": true, "tool_call_id": true, "call_id": true, "request_id": true,
 	"role": true, "type": true, "model": true, "harness": true, "kind": true,
-	"action": true, "category": true, "timestamp": true, "status": true,
-	"cwd": true, "working_directory": true, "path": true, "file_path": true,
-	"tool_name": true, "name": true, "retention": true, "hash": true,
+	"action": true, "category": true, "timestamp": true,
+	"cwd": true, "working_directory": true, "retention": true, "hash": true,
 }
 
-func (d *Deidentifier) deidentifyMap(sessionKey string, input map[string]interface{}) (map[string]interface{}, bool) {
+// deidentifyNestedEnvelopeKeys are strictly telemetry-correlation keys skipped at nested depths
+// inside event.Raw; user/business keys such as "name", "path", "title", "id", and "status" are
+// intentionally NOT skipped.
+var deidentifyNestedEnvelopeKeys = map[string]bool{
+	"session_id": true, "conversation_id": true,
+	"trace_id": true, "span_id": true, "parent_span_id": true,
+	"tool_use_id": true, "tool_call_id": true, "call_id": true,
+	"role": true, "type": true, "model": true, "harness": true,
+}
+
+// DeidentifyValue recursively de-identifies arbitrary structured values (strings, maps, slices,
+// byte slices, CleanedValue, and JSON-marshalable types) for external callers such as OTLP
+// processors. Only telemetry correlation keys are skipped.
+func (d *Deidentifier) DeidentifyValue(sessionKey string, value interface{}) (interface{}, bool) {
+	if d == nil {
+		return value, false
+	}
+	return d.deidentifyValueWithSkip(sessionKey, value, deidentifyNestedEnvelopeKeys)
+}
+
+func (d *Deidentifier) deidentifyRawMap(sessionKey string, input map[string]interface{}, depth int) (map[string]interface{}, bool) {
 	if len(input) == 0 {
 		return input, false
+	}
+	skipKeys := deidentifyNestedEnvelopeKeys
+	if depth == 0 {
+		skipKeys = deidentifyRawTopLevelKeys
 	}
 	var out map[string]interface{}
 	changed := false
 	for k, v := range input {
-		if deidentifySkipKeys[strings.ToLower(k)] {
+		if skipKeys[strings.ToLower(k)] {
 			if out != nil {
 				out[k] = v
 			}
 			continue
 		}
-		next, ok := d.deidentifyValue(sessionKey, v)
+		var next interface{}
+		var ok bool
+		if sub, isMap := v.(map[string]interface{}); isMap {
+			next, ok = d.deidentifyRawMap(sessionKey, sub, depth+1)
+		} else {
+			next, ok = d.deidentifyValueWithSkip(sessionKey, v, deidentifyNestedEnvelopeKeys)
+		}
 		if ok {
 			if out == nil {
 				out = make(map[string]interface{}, len(input))
@@ -1667,14 +1915,47 @@ func (d *Deidentifier) deidentifyMap(sessionKey string, input map[string]interfa
 	return out, true
 }
 
-func (d *Deidentifier) deidentifySlice(sessionKey string, input []interface{}) ([]interface{}, bool) {
+func (d *Deidentifier) deidentifyMapWithSkip(sessionKey string, input map[string]interface{}, skipKeys map[string]bool) (map[string]interface{}, bool) {
+	if len(input) == 0 {
+		return input, false
+	}
+	var out map[string]interface{}
+	changed := false
+	for k, v := range input {
+		if len(skipKeys) > 0 && skipKeys[strings.ToLower(k)] {
+			if out != nil {
+				out[k] = v
+			}
+			continue
+		}
+		next, ok := d.deidentifyValueWithSkip(sessionKey, v, skipKeys)
+		if ok {
+			if out == nil {
+				out = make(map[string]interface{}, len(input))
+				for ek, ev := range input {
+					out[ek] = ev
+				}
+			}
+			out[k] = next
+			changed = true
+		} else if out != nil {
+			out[k] = v
+		}
+	}
+	if !changed {
+		return input, false
+	}
+	return out, true
+}
+
+func (d *Deidentifier) deidentifySliceWithSkip(sessionKey string, input []interface{}, skipKeys map[string]bool) ([]interface{}, bool) {
 	if len(input) == 0 {
 		return input, false
 	}
 	var out []interface{}
 	changed := false
 	for i, v := range input {
-		next, ok := d.deidentifyValue(sessionKey, v)
+		next, ok := d.deidentifyValueWithSkip(sessionKey, v, skipKeys)
 		if ok {
 			if out == nil {
 				out = make([]interface{}, len(input))
@@ -1690,14 +1971,30 @@ func (d *Deidentifier) deidentifySlice(sessionKey string, input []interface{}) (
 	return out, true
 }
 
-func (d *Deidentifier) deidentifyValue(sessionKey string, value interface{}) (interface{}, bool) {
+func (d *Deidentifier) deidentifyValueWithSkip(sessionKey string, value interface{}, skipKeys map[string]bool) (interface{}, bool) {
 	switch typed := value.(type) {
+	case nil:
+		return nil, false
 	case string:
 		return d.DeidentifyString(sessionKey, typed)
+	case []byte:
+		if len(typed) == 0 {
+			return typed, false
+		}
+		if next, ok := d.DeidentifyString(sessionKey, string(typed)); ok {
+			return []byte(next), true
+		}
+		return typed, false
+	case CleanedValue:
+		next, ok := d.deidentifyValueWithSkip(sessionKey, typed.value, skipKeys)
+		if !ok {
+			return typed, false
+		}
+		return CleanedValue{value: next}, true
 	case map[string]interface{}:
-		return d.deidentifyMap(sessionKey, typed)
+		return d.deidentifyMapWithSkip(sessionKey, typed, skipKeys)
 	case []interface{}:
-		return d.deidentifySlice(sessionKey, typed)
+		return d.deidentifySliceWithSkip(sessionKey, typed, skipKeys)
 	case []string:
 		var out []string
 		changed := false
@@ -1716,6 +2013,19 @@ func (d *Deidentifier) deidentifyValue(sessionKey string, value interface{}) (in
 		}
 		return out, true
 	default:
-		return value, false
+		if _, scalar := jsonScalar(value); scalar {
+			return value, false
+		}
+		// Convert arbitrary typed Go values (structs, typed maps/slices) via jsonValue
+		// just like SanitizeMap/sanitizeField so nothing is silently skipped.
+		converted := jsonValue(value)
+		if converted == nil {
+			return value, false
+		}
+		next, ok := d.deidentifyValueWithSkip(sessionKey, converted, skipKeys)
+		if !ok {
+			return value, false
+		}
+		return next, true
 	}
 }

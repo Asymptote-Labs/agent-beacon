@@ -56,10 +56,10 @@ Secret redaction catches credentials, not names, customer companies, emails, pho
 
 When enabled:
 
-- De-identification runs locally on the endpoint after secret redaction and before events are written to `runtime.jsonl` or forwarded.
+- De-identification runs locally on the endpoint after secret redaction and before events are written to `runtime.jsonl` or sent through collector egress (`falcon_hec`, `splunk_hec`, and OTLP forwarding).
 - Built-in detectors cover `PERSON`, `ORG`, `EMAIL`, `PHONE`, `ADDRESS`, `ID` (SSNs, IBANs with Mod-97 checksum, labeled IDs), `CARD` (Luhn-validated), and `AMOUNT`, while preserving shell variables, file paths, versions, IPs, UUIDs, and `[REDACTED]` tokens so threat rules continue to evaluate.
-- Repeated occurrences of the same entity within a session receive the same placeholder (`[PERSON_1]`, `[ORG_1]`, `[AMOUNT_1]`) so traces remain coherent.
-- The entity-to-placeholder mapping is held strictly in memory with bounded LRU eviction and is never written to disk or forwarded. Because nothing is persisted, numbering is shared across the lifetime of each long-lived writer (`beacon-otelcol`, session sync, and `beacon share --deidentify`), while individual short-lived hook invocations number entities per invocation.
+- Repeated occurrences of the same entity within a session receive the same placeholder so traces remain coherent.
+- The entity-to-placeholder mapping is held strictly in memory with bounded LRU eviction and is never written to disk or forwarded. When saved through Beacon config, a readable `deidentify.json` sidecar beside `config.json` stores the non-secret de-identification settings and a local per-install HMAC key (never forwarded or uploaded) so hooks, the collector, session sync, and `beacon share` produce consistent, collision-free session placeholders (`[PERSON_<8-hex>]`) across processes without persisting any entity mapping.
 - De-identified events carry `"content": { "retention": "deidentified", "included": true, "redacted": true }` so findings and shared traces show which retention level applied.
 
 You can also de-identify a single shared trace without enabling endpoint-wide de-identification using `beacon share --deidentify` (see [`beacon share`](/cli/share#de-identifying-a-shared-trace)).

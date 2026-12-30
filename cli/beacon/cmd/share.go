@@ -303,6 +303,11 @@ func runShare(cmd *cobra.Command) error {
 	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events); err != nil {
 		return err
 	}
+	if (plan.deidentify || shareOpts.deidentify) && !plan.fwd.metadataOnly {
+		if err := recordShareDeidentify(payload.ExternalID); err != nil {
+			return err
+		}
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return err
@@ -400,6 +405,11 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 	pending := asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
 	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
 		return err
+	}
+	if (plan.deidentify || shareOpts.deidentify) && !plan.fwd.metadataOnly {
+		if err := recordShareDeidentify(payload.ExternalID); err != nil {
+			return err
+		}
 	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
@@ -905,10 +915,11 @@ func shareHasProjectable(events []schema.Event) bool {
 // what this endpoint's forwarding does with content, and the key the trace names its events under
 // (nil: by their own ids; see share_ids.go).
 type sharePlan struct {
-	subject shareSubject
-	events  []schema.Event
-	fwd     shareForwarding
-	key     []byte
+	subject    shareSubject
+	events     []schema.Event
+	fwd        shareForwarding
+	key        []byte
+	deidentify bool
 }
 
 // prepareShare reads subject's events and plans their upload under the key proposedShareKey gives
@@ -920,11 +931,23 @@ func prepareShare(subject shareSubject) (sharePlan, error) {
 		return sharePlan{}, err
 	}
 	fwd := currentShareForwarding()
-	key, err := proposedShareKey(asymptoteobserve.ShareExternalID(subject.session.Harness, subject.session.ID), fwd)
+	externalID := asymptoteobserve.ShareExternalID(subject.session.Harness, subject.session.ID)
+	key, err := proposedShareKey(externalID, fwd)
 	if err != nil {
 		return sharePlan{}, err
 	}
-	return sharePlan{subject: subject, events: events, fwd: fwd, key: key}, nil
+	earlierIDs := asymptoteobserve.ShareEarlierExternalIDs(subject.session.Harness, subject.session.ID, events)
+	recordedDeid, err := recordedShareDeidentify(externalID, earlierIDs...)
+	if err != nil {
+		return sharePlan{}, err
+	}
+	return sharePlan{
+		subject:    subject,
+		events:     events,
+		fwd:        fwd,
+		key:        key,
+		deidentify: shareOpts.deidentify || recordedDeid,
+	}, nil
 }
 
 // payload builds what the plan uploads. A Metadata-only endpoint shares what its forwarding leaves
@@ -942,12 +965,14 @@ func (p sharePlan) payload() (sharePayload, error) {
 	metadataOnly := metadata != nil
 	var deidentifier *asymptoteobserve.Deidentifier
 	if !metadataOnly {
-		deidCfg := shareDeidentifyConfig()
-		if shareOpts.deidentify {
+		deidCfg, err := shareDeidentifyConfig()
+		if err != nil {
+			return sharePayload{}, fmt.Errorf("read de-identification config: %w", err)
+		}
+		if p.deidentify || shareOpts.deidentify {
 			deidCfg.Enabled = true
 		}
 		if deidCfg.Enabled {
-			var err error
 			if deidentifier, err = asymptoteobserve.NewDeidentifier(deidCfg); err != nil {
 				return sharePayload{}, fmt.Errorf("configure de-identification: %w", err)
 			}
@@ -1153,14 +1178,26 @@ func printShareResult(cmd *cobra.Command, result shareResult) error {
 }
 
 // loadShareDeidentifyConfig reads optional de-identification settings from the local endpoint
-// config (user config first, then system config). A missing or unreadable config returns the
-// zero value.
-func loadShareDeidentifyConfig() asymptoteobserve.DeidentifyConfig {
+// config (user config first, then system config), falling back to the readable deidentify.json
+// sidecar when a system config.json is root-only. A corrupt or unreadable sidecar returns an
+// error so beacon share fails closed rather than silently uploading raw PII.
+func loadShareDeidentifyConfig() (asymptoteobserve.DeidentifyConfig, error) {
 	for _, userMode := range []bool{true, false} {
-		cfg, err := endpointconfig.Load(userMode)
-		if err == nil && cfg.Deidentify != nil {
-			return *cfg.Deidentify
+		cfg, enabled, err := asymptoteobserve.LoadDeidentifyConfigForReader(endpointconfig.ConfigPath(userMode))
+		if err != nil {
+			if enabled {
+				return asymptoteobserve.DeidentifyConfig{}, err
+			}
+			continue
+		}
+		if enabled {
+			return cfg, nil
+		}
+		// Even when disabled in config.json, inherit custom terms/patterns if present for an
+		// explicit `beacon share --deidentify` run.
+		if rawCfg, loadErr := endpointconfig.Load(userMode); loadErr == nil && rawCfg.Deidentify != nil {
+			return *rawCfg.Deidentify, nil
 		}
 	}
-	return asymptoteobserve.DeidentifyConfig{}
+	return asymptoteobserve.DeidentifyConfig{}, nil
 }

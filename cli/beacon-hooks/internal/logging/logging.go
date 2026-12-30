@@ -680,10 +680,17 @@ func writeEndpointJSONFile(path string, event *asymptoteobserve.Event) error {
 // a failed write) keeps it. An event decoded from a line a hook already wrote (a staged one,
 // DecodeWrittenEvent) keeps the excerpts that hook kept.
 func encodeEndpointLine(event *asymptoteobserve.Event) ([]byte, error) {
+	deidentifier := asymptoteobserve.DeidentifierForConfig(deidentifyConfigPath())
+	if deidentifier != nil && !deidentifier.HasPlaceholderKey() {
+		// Each hook runs as a separate process: when a hand-edited config.json has no shared
+		// sidecar placeholder_key, use an ephemeral per-process key so separate invocations
+		// never collide on [PERSON_1].
+		deidentifier = deidentifier.WithEphemeralKey()
+	}
 	line := asymptoteobserve.PrepareEventForWrite(*event, asymptoteobserve.DefaultMaxEventBytes, asymptoteobserve.EventSanitizeOptions{
 		RedactSecrets: true,
 		Excerpts:      asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget),
-		Deidentifier:  asymptoteobserve.DeidentifierForConfig(deidentifyConfigPath()),
+		Deidentifier:  deidentifier,
 	})
 	data, err := json.Marshal(line)
 	if err != nil {

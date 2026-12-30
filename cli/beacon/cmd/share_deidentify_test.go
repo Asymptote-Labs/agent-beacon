@@ -6,10 +6,12 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func TestSharePlanPayloadDeidentify(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
 	prevOpts := shareOpts
 	prevDeid := shareDeidentifyConfig
 	t.Cleanup(func() {
@@ -18,12 +20,12 @@ func TestSharePlanPayloadDeidentify(t *testing.T) {
 	})
 
 	shareOpts = shareOptions{deidentify: true}
-	shareDeidentifyConfig = func() asymptoteobserve.DeidentifyConfig {
+	shareDeidentifyConfig = func() (asymptoteobserve.DeidentifyConfig, error) {
 		return asymptoteobserve.DeidentifyConfig{
 			CustomTerms: []asymptoteobserve.DeidentifyTerm{
 				{Label: "CLIENT", Term: "Northwind"},
 			},
-		}
+		}, nil
 	}
 
 	e1 := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
@@ -55,7 +57,8 @@ func TestSharePlanPayloadDeidentify(t *testing.T) {
 				Title:     "Dear Jane Doe, review Northwind contract",
 			},
 		},
-		events: []asymptoteobserve.Event{e1, e2},
+		events:     []asymptoteobserve.Event{e1, e2},
+		deidentify: true,
 	}
 
 	payload, err := plan.payload()
@@ -81,5 +84,62 @@ func TestSharePlanPayloadDeidentify(t *testing.T) {
 		if strings.Contains(text, leaked) {
 			t.Errorf("serialized share payload leaked %q", leaked)
 		}
+	}
+}
+
+func TestRecordShareDeidentifyPersistsAcrossRefreshes(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	prevOpts := shareOpts
+	prevDeid := shareDeidentifyConfig
+	t.Cleanup(func() {
+		shareOpts = prevOpts
+		shareDeidentifyConfig = prevDeid
+	})
+
+	const extID = "claude_code:persist-deid-1"
+	if err := recordShareDeidentify(extID); err != nil {
+		t.Fatalf("recordShareDeidentify: %v", err)
+	}
+	// Key recording must not wipe the deidentify flag, and deidentify must not require a key.
+	key, err := recordedShareKey(extID)
+	if err != nil || key != nil {
+		t.Fatalf("recordedShareKey = (%v, %v), want (nil, nil)", key, err)
+	}
+	deid, err := recordedShareDeidentify(extID)
+	if err != nil || !deid {
+		t.Fatalf("recordedShareDeidentify = (%v, %v), want (true, nil)", deid, err)
+	}
+
+	// Simulate a subsequent refresh / --follow / pre-push run WITHOUT --deidentify set.
+	shareOpts = shareOptions{deidentify: false}
+	shareDeidentifyConfig = func() (asymptoteobserve.DeidentifyConfig, error) {
+		return asymptoteobserve.DeidentifyConfig{}, nil
+	}
+	ev := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
+		Action:  "prompt.submitted",
+		Harness: asymptoteobserve.HarnessInfo{Name: "claude_code"},
+	})
+	ev.Timestamp = "2026-04-12T10:00:01Z"
+	ev.Session = &asymptoteobserve.SessionInfo{ID: "persist-deid-1", WorkingDirectory: "/Users/dev/app"}
+	ev.Prompt = &asymptoteobserve.PromptInfo{Text: "Email alice@acme.example about $5,000."}
+	ev.Content = &asymptoteobserve.ContentInfo{Retention: asymptoteobserve.ContentRetentionFull, Included: true}
+
+	plan := sharePlan{
+		subject: shareSubject{
+			session: handoff.Session{Harness: "claude_code", ID: "persist-deid-1", Directory: "/Users/dev/app"},
+		},
+		events:     []asymptoteobserve.Event{ev},
+		deidentify: deid,
+	}
+	payload, err := plan.payload()
+	if err != nil {
+		t.Fatalf("payload(): %v", err)
+	}
+	if payload.Trace.Summary.Content.Retention != asymptoteobserve.ContentRetentionDeidentified {
+		t.Fatalf("retention = %q, want deidentified", payload.Trace.Summary.Content.Retention)
+	}
+	blob, _ := json.Marshal(payload)
+	if strings.Contains(string(blob), "alice@acme.example") || strings.Contains(string(blob), "$5,000") {
+		t.Fatalf("subsequent upload without --deidentify leaked PII: %s", string(blob))
 	}
 }

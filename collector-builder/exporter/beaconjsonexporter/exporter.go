@@ -64,11 +64,12 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 	}
 	var deidentifier *asymptoteobserve.Deidentifier
 	if cfg.DeidentifyConfig != "" {
-		if _, enabled, err := asymptoteobserve.LoadDeidentifyConfig(cfg.DeidentifyConfig); err != nil {
-			return nil, fmt.Errorf("load deidentify_config %q: %w", cfg.DeidentifyConfig, err)
-		} else if enabled {
-			deidentifier = asymptoteobserve.DeidentifierForConfig(cfg.DeidentifyConfig)
-		}
+		deidentifier = asymptoteobserve.DeidentifierForConfigWithWarn(cfg.DeidentifyConfig, func(err error) {
+			if set.Logger != nil {
+				set.Logger.Warn("deidentify config has invalid custom rules; falling back to built-in and valid rules",
+					zap.String("path", cfg.DeidentifyConfig), zap.Error(err))
+			}
+		})
 	}
 	codexSurfaces, release := beaconevent.AcquireCodexSurfaces(cfg)
 	excerpts := asymptoteobserve.ExcerptsFor(cfg.ExcerptPlan, asymptoteobserve.BackgroundExcerptBudget)

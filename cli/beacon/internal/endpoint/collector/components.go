@@ -105,13 +105,25 @@ func capabilitiesFor(binary string) capabilities {
 
 // capabilitiesForConfig is capabilitiesFor the collector cfg runs: the binary install, repair and
 // the CI session resolve from cfg.Collector.BinaryPath, and that install and repair check with
-// CheckComponents, before they write the config.
+// CheckComponents, before they write the config. When de-identification is enabled and the
+// collector's components cannot be read (missing binary, timeout, or parse error), Deidentify
+// fails closed to true so ConfigYAML still renders deidentify_config rather than silently
+// dropping it and allowing raw PII to be written.
 func capabilitiesForConfig(cfg endpointconfig.Config) capabilities {
 	binary, err := ResolveBinary(cfg.Collector.BinaryPath)
 	if err != nil {
 		binary = ""
 	}
-	return capabilitiesFor(binary)
+	var listing componentListing
+	ok := false
+	if binary != "" {
+		listing, ok = readComponents(binary)
+	}
+	caps := capabilitiesOf(listing)
+	if !ok && deidentifyEnabled(cfg) {
+		caps.Deidentify = true
+	}
+	return caps
 }
 
 // TakesExcerptPlan reports whether the config install and repair render for cfg gives the
@@ -196,6 +208,10 @@ func readComponents(binary string) (componentListing, bool) {
 func CheckComponents(binary string, cfg endpointconfig.Config) error {
 	listing, ok := readComponents(binary)
 	if !ok {
+		if deidentifyEnabled(cfg) {
+			return fmt.Errorf("collector %s could not list its components (`%s components`), so Beacon cannot verify local de-identification support; "+
+				"use the %s from the same Beacon release, or pass --collector with one", binary, BinaryName, BinaryName)
+		}
 		return nil
 	}
 	var rendered struct {

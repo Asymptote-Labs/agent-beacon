@@ -32,6 +32,9 @@ type Config struct {
 	// beaconjson's peer_user does, so LogScale and runtime.jsonl name the same sender; see
 	// beaconevent.Options.PeerUser.
 	PeerUser bool `mapstructure:"peer_user"`
+	// DeidentifyConfig is the path to the endpoint config.json (or deidentify.json sidecar)
+	// configuring local de-identification before events are posted to Falcon LogScale HEC.
+	DeidentifyConfig string `mapstructure:"deidentify_config"`
 }
 
 func createDefaultConfig() *Config {

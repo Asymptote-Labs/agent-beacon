@@ -37,6 +37,30 @@ func TestSaveAndLoadDeidentifyConfig(t *testing.T) {
 		t.Fatalf("loaded.Deidentify.CustomTerms = %+v", loaded.Deidentify.CustomTerms)
 	}
 
+	// Save must publish deidentify.json sidecar with a generated placeholder_key, preserved across saves.
+	sidecarPath := asymptoteobserve.DeidentifySidecarPath(ConfigPath(true))
+	sc1, enabled, err := asymptoteobserve.LoadDeidentifyConfig(sidecarPath)
+	if err != nil || !enabled || sc1.PlaceholderKey == "" {
+		t.Fatalf("sidecar 1 = (%+v, %v, %v), want enabled with placeholder_key", sc1, enabled, err)
+	}
+	if _, err := Save(cfg); err != nil {
+		t.Fatalf("Save() #2: %v", err)
+	}
+	sc2, enabled, err := asymptoteobserve.LoadDeidentifyConfig(sidecarPath)
+	if err != nil || !enabled || sc2.PlaceholderKey != sc1.PlaceholderKey {
+		t.Fatalf("sidecar 2 placeholder_key changed: %q vs %q", sc2.PlaceholderKey, sc1.PlaceholderKey)
+	}
+
+	// Disabling deidentify removes the sidecar.
+	disabledCfg := cfg
+	disabledCfg.Deidentify = nil
+	if _, err := Save(disabledCfg); err != nil {
+		t.Fatalf("Save(disabled): %v", err)
+	}
+	if _, enabled, err := asymptoteobserve.LoadDeidentifyConfig(sidecarPath); err != nil || enabled {
+		t.Fatalf("sidecar after disable = (%v, %v), want (false, nil)", enabled, err)
+	}
+
 	// Invalid pattern must be rejected by Save.
 	bad := cfg
 	bad.Deidentify = &asymptoteobserve.DeidentifyConfig{

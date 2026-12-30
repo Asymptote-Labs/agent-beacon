@@ -69,6 +69,15 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 		return nil, err
 	}
 	codexSurfaces, release := beaconevent.AcquireCodexSurfaces(cfg)
+	var deidentifier *asymptoteobserve.Deidentifier
+	if cfg.DeidentifyConfig != "" {
+		deidentifier = asymptoteobserve.DeidentifierForConfigWithWarn(cfg.DeidentifyConfig, func(err error) {
+			if set.Logger != nil {
+				set.Logger.Warn("deidentify config has invalid custom rules; falling back to built-in and valid rules",
+					zap.String("path", cfg.DeidentifyConfig), zap.Error(err))
+			}
+		})
+	}
 	return &falconExporter{
 		cfg:    cfg,
 		client: client,
@@ -80,7 +89,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 			PeerUser:              cfg.PeerUser,
 			CodexSurfaces:         codexSurfaces,
 		}),
-		lines:                newLineWriter(set.BuildInfo.Version),
+		lines:                newLineWriterWithDeidentifier(set.BuildInfo.Version, deidentifier),
 		listings:             &beaconevent.ContextListings{},
 		releaseCodexSurfaces: release,
 	}, nil
@@ -91,9 +100,14 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 // a failed batch by calling consume* again, and a fresh counter per attempt would give unkeyed
 // events (prompts, replies, session events) a new event.id on every retry.
 func newLineWriter(agentVersion string) beaconevent.LineWriter {
+	return newLineWriterWithDeidentifier(agentVersion, nil)
+}
+
+func newLineWriterWithDeidentifier(agentVersion string, deidentifier *asymptoteobserve.Deidentifier) beaconevent.LineWriter {
 	return beaconevent.LineWriter{
 		MaxEventBytes: asymptoteobserve.DefaultMaxEventBytes,
 		RedactSecrets: true,
+		Deidentifier:  deidentifier,
 		AgentVersion:  agentVersion,
 	}
 }

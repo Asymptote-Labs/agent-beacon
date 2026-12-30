@@ -198,6 +198,10 @@ func ConfigYAML(cfg endpointconfig.Config) string {
 // setting some accepted collector lacks is written only under its field of caps.
 func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	endpointconfig.NormalizeDestinations(&cfg)
+	deidentifyConfig := ""
+	if caps.Deidentify && deidentifyEnabled(cfg) {
+		deidentifyConfig = endpointconfig.ConfigPath(cfg.UserMode)
+	}
 	exporterNames := []string{"beaconjson"}
 	splunkExporter := splunkHECYAML(cfg)
 	// splunk_hec sends OTLP as it arrives, so the only processing between a runtime and Splunk is
@@ -207,21 +211,27 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	// string_limit gives splunk_hec pipelines of its own that cut every string at the writer's
 	// per-field limit after redacting it. An older one keeps it in Beacon's pipelines, redacted only.
 	splunkPipelines, splunkPrivacyYAML := "", ""
+	splunkUsesPrivacy := false
 	if splunkExporter != "" {
 		if caps.PrivacyStringLimit {
 			splunkPrivacyYAML = fmt.Sprintf("  %s:\n    string_limit: %d\n", SplunkPrivacyProcessor, asymptoteobserve.DefaultStringLimit)
+			splunkDeidStep := ""
+			if deidentifyConfig != "" {
+				splunkDeidStep = "beacon_privacy, "
+				splunkUsesPrivacy = true
+			}
 			for _, signal := range []string{"logs", "traces", "metrics"} {
 				apiBody := ""
 				if signal == "logs" {
 					apiBody = "claude_api_body, "
 				}
-				splunkPipelines += fmt.Sprintf("    %s/splunk_hec:\n      receivers: [otlp]\n      processors: [memory_limiter, {peer}%s%s, batch]\n      exporters: [splunk_hec]\n", signal, apiBody, SplunkPrivacyProcessor)
+				splunkPipelines += fmt.Sprintf("    %s/splunk_hec:\n      receivers: [otlp]\n      processors: [memory_limiter, {peer}%s%s%s, batch]\n      exporters: [splunk_hec]\n", signal, apiBody, splunkDeidStep, SplunkPrivacyProcessor)
 			}
 		} else {
 			exporterNames = append(exporterNames, "splunk_hec")
 		}
 	}
-	falconExporter := falconHECYAML(cfg, caps.PeerAttribution)
+	falconExporter := falconHECYAML(cfg, caps.PeerAttribution, deidentifyConfig)
 	if falconExporter != "" {
 		exporterNames = append(exporterNames, "falcon_hec")
 	}
@@ -263,15 +273,22 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 			forwardPipelines += fmt.Sprintf("    %s/forward:\n      receivers: [otlp]\n      processors: [memory_limiter, %s, %sbeacon_privacy, batch]\n      exporters: [%s]\n", signal, ForwardFilterProcessor, apiBody, forwardName)
 		}
 	}
-	// The direct HEC exporters send what they receive, so beacon_privacy redacts before the
-	// fanout. beaconjson redacts in its own writer; with no HEC exporter the processor would only
-	// repeat that on every record.
+	// The direct HEC exporters send what they receive, so beacon_privacy redacts (and
+	// de-identifies when configured) before the fanout. beaconjson redacts in its own writer; with
+	// no sibling exporter the processor would only repeat that on every record.
+	beaconPrivacyBlock := "  beacon_privacy: {}\n"
+	if deidentifyConfig != "" {
+		beaconPrivacyBlock = fmt.Sprintf("  beacon_privacy:\n    deidentify_config: %q\n", deidentifyConfig)
+	}
 	privacyYAML, privacyStep := "", ""
 	if len(exporterNames) > 1 {
-		privacyYAML, privacyStep = "  beacon_privacy: {}\n", "beacon_privacy, "
+		privacyYAML, privacyStep = beaconPrivacyBlock, "beacon_privacy, "
 	}
 	if forwardName != "" {
-		privacyYAML = "  beacon_privacy: {}\n" + forwardFilterYAML
+		privacyYAML = beaconPrivacyBlock + forwardFilterYAML
+	}
+	if splunkUsesPrivacy && !strings.Contains(privacyYAML, "beacon_privacy:") {
+		privacyYAML = beaconPrivacyBlock + privacyYAML
 	}
 	privacyYAML += splunkPrivacyYAML
 	runtimeMetricsYAML := ""
@@ -326,8 +343,8 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 		excerptPlan = excerptPlanYAML(cfg, caps)
 	}
 	deidentifyYAML := ""
-	if caps.Deidentify && cfg.Deidentify != nil && cfg.Deidentify.Enabled {
-		deidentifyYAML = fmt.Sprintf("    deidentify_config: %q\n", endpointconfig.ConfigPath(cfg.UserMode))
+	if deidentifyConfig != "" {
+		deidentifyYAML = fmt.Sprintf("    deidentify_config: %q\n", deidentifyConfig)
 	}
 	return fmt.Sprintf(`receivers:
   otlp:
@@ -505,7 +522,7 @@ func splunkHECYAML(cfg endpointconfig.Config) string {
 	return b.String()
 }
 
-func falconHECYAML(cfg endpointconfig.Config, peer bool) string {
+func falconHECYAML(cfg endpointconfig.Config, peer bool, deidentifyConfig string) string {
 	if cfg.Destinations == nil || cfg.Destinations.FalconHEC == nil || !cfg.Destinations.FalconHEC.Enabled {
 		return ""
 	}
@@ -528,6 +545,9 @@ func falconHECYAML(cfg endpointconfig.Config, peer bool) string {
 		// trust the account beacon_peer resolved just as beaconjson is; otherwise LogScale would
 		// record the collector's account for an event runtime.jsonl attributes to its sender.
 		fmt.Fprintf(&b, "    peer_user: true\n")
+	}
+	if deidentifyConfig != "" {
+		fmt.Fprintf(&b, "    deidentify_config: %q\n", deidentifyConfig)
 	}
 	if falcon.Source != "" {
 		fmt.Fprintf(&b, "    source: %q\n", falcon.Source)

@@ -144,6 +144,11 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
 		return shareResult{}, subject, err
 	}
+	if (plan.deidentify || shareOpts.deidentify) && !plan.fwd.metadataOnly {
+		if err := recordShareDeidentify(payload.ExternalID); err != nil {
+			return shareResult{}, subject, err
+		}
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return shareResult{}, subject, err
