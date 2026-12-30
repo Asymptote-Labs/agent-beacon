@@ -594,7 +594,12 @@ function finishResult<T>(result: T, span: Span, options?: ObserveOptions): unkno
     // the original stream, with functions bound to it so private-field methods keep working, and
     // cached so repeated reads return the same function. The proxy targets the wrapper rather
     // than the original, whose read-only properties would make a binding get trap invalid.
-    const iterator = finishAsyncIterable(result, span);
+    let firstInput: IteratorInput = [];
+    const iterator = finishAsyncIterable(result, span, () => {
+      const args = firstInput;
+      firstInput = [];
+      return args;
+    });
     // return() or throw() on an unstarted async generator settles it without running its finally
     // block, so the span would never end and an already-created query (which owns the Claude CLI
     // process) would never be closed. Do both here.
@@ -624,9 +629,11 @@ function finishResult<T>(result: T, span: Span, options?: ObserveOptions): unkno
       return outcome;
     }
     const methods = {
-      next(value?: unknown) {
+      next(...args: IteratorInput) {
+        // An async generator discards its first next argument. The source may not.
+        if (!started) firstInput = args;
         started = true;
-        return iterator.next(value);
+        return iterator.next(args);
       },
       return(value?: unknown) {
         if (started) return iterator.return(value);
@@ -663,14 +670,21 @@ function finishResult<T>(result: T, span: Span, options?: ObserveOptions): unkno
         try {
           await context.with(spanContext, () => dispose.call(result));
         } catch (error) {
-          await tracedMethods.throw(error);
+          // A disposer failure is not a consumer calling throw(). Do not offer it to
+          // source.throw(), which could recover and leave the failed disposal open.
+          try {
+            if (!started) await tracedMethods.throw(error);
+            else await context.with(spanContext, () => iterator.throw(new StreamDisposalError(error)));
+          } catch {
+            // A completed generator rejects with the internal wrapper without running its body.
+          }
           throw error;
         }
       }
       await tracedMethods.return();
     }
     const controls = new Map<Function, Function>();
-    const stream: AsyncGenerator<unknown> = new Proxy(iterator, {
+    const stream = new Proxy(iterator, {
       get(_target, key) {
         if (key === Symbol.asyncIterator) return iteratorForStream;
         if (key === "next" || key === "return" || key === "throw") return tracedMethods[key];
@@ -693,17 +707,74 @@ function finishResult<T>(result: T, span: Span, options?: ObserveOptions): unkno
   return result;
 }
 
-async function* finishAsyncIterable(iterable: AsyncIterable<unknown>, span: Span): AsyncGenerator<unknown> {
+type IteratorInput = [] | [unknown];
+
+class StreamDisposalError {
+  constructor(readonly error: unknown) {}
+}
+
+async function* finishAsyncIterable(
+  iterable: AsyncIterable<unknown>,
+  span: Span,
+  firstInput: () => IteratorInput,
+): AsyncGenerator<unknown, unknown, IteratorInput> {
   let endedWithError = false;
   try {
-    for await (const item of iterable) {
-      yield item;
+    const source = iterable[Symbol.asyncIterator]();
+    const next = source.next;
+    let item = await Reflect.apply(next, source, firstInput());
+    for (;;) {
+      if (item === null || (typeof item !== "object" && typeof item !== "function")) {
+        throw new TypeError("Async iterator returned a non-object result");
+      }
+      if (item.done) {
+        const value = await item.value;
+        span.setStatus({ code: SpanStatusCode.OK });
+        return value;
+      }
+      let input: IteratorInput;
+      let resumed = false;
+      let failed = false;
+      try {
+        // Await before the yield catch so a rejected source value is not a consumer throw.
+        const value = await item.value;
+        try {
+          input = yield value;
+        } catch (error) {
+          if (error instanceof StreamDisposalError) throw error;
+          const raise = source.throw;
+          if (typeof raise !== "function") throw error;
+          item = await raise.call(source, error);
+          resumed = true;
+          continue;
+        }
+        resumed = true;
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        // Close on cancellation or when the delegated throw did not resolve.
+        if (!resumed) {
+          try {
+            const close = source.return;
+            if (close != null) {
+              const result = await close.call(source);
+              if (result === null || (typeof result !== "object" && typeof result !== "function")) {
+                throw new TypeError("Async iterator returned a non-object result");
+              }
+            }
+          } catch (error) {
+            if (!failed) throw error;
+          }
+        }
+      }
+      item = await Reflect.apply(next, source, input);
     }
-    span.setStatus({ code: SpanStatusCode.OK });
   } catch (error) {
     endedWithError = true;
-    endSpanWithError(span, error);
-    throw error;
+    const failure = error instanceof StreamDisposalError ? error.error : error;
+    endSpanWithError(span, failure);
+    throw failure;
   } finally {
     // A consumer that breaks out early reaches only this block (via return()); end the span here
     // with its status unset, since the stream neither completed nor failed.

@@ -15,15 +15,15 @@ function queryResource(close: () => Promise<IteratorResult<unknown> | void> = as
       nextCalls++;
       return { value: "message", done: false };
     },
+    async throw(error: unknown): Promise<IteratorResult<unknown>> { throw error; },
     async return(value?: unknown): Promise<IteratorResult<unknown>> {
       returnCalls++;
       return await close() ?? { value, done: true };
     },
-    async throw(error: unknown): Promise<IteratorResult<unknown>> { throw error; },
   };
   const exporter = new InMemorySpanExporter();
   initialize({ spanExporter: exporter, disableDefaultExporter: true, disableBatch: true });
-  const stream = wrapClaudeAgentQuery(() => original)();
+  const stream = wrapClaudeAgentQuery(() => original)() as typeof original & Pick<AsyncGenerator<unknown>, "throw">;
   return { stream, exporter, counts: () => ({ nextCalls, returnCalls }) };
 }
 
