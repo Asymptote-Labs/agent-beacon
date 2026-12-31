@@ -49,6 +49,12 @@ func (c Client) Probe() error {
 	return err
 }
 
+// ProbeCapabilities is Probe, returning the collector's Response so callers can inspect optional
+// server capabilities such as server-side de-identification support.
+func (c Client) ProbeCapabilities() (Response, error) {
+	return c.sendBatch(nil)
+}
+
 // Send delivers lines in batches of at most MaxLinesPerConn and returns how far it got: lines
 // [0, Processed) were each written or rejected for good, and the caller keeps the rest. It stops at
 // the first batch that does not finish, and returns the reason.

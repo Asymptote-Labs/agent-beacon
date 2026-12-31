@@ -116,6 +116,7 @@ var capabilitySettings = map[string]map[string]bool{
 		"exporters.beaconjson.deidentify_config",
 		"exporters.falcon_hec.deidentify_config",
 		"processors.beacon_privacy/deidentify.deidentify_config",
+		"extensions.beacon_ingest.deidentify_config",
 	),
 }
 

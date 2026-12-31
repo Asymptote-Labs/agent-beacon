@@ -349,18 +349,18 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	// splunk_hec saw what beacon_peer resolved while it shared Beacon's pipelines, and still does.
 	splunkPipelines = strings.ReplaceAll(splunkPipelines, "receivers: [otlp]", "receivers: "+receivers)
 	splunkPipelines = strings.ReplaceAll(splunkPipelines, "{peer}", peerStep)
+	deidentifyYAML := ""
+	if deidentifyConfig != "" {
+		deidentifyYAML = fmt.Sprintf("    deidentify_config: %q\n", deidentifyConfig)
+	}
 	ingestYAML, extensions := "", "[health_check, loopback_host]"
 	if cfg.RestrictedLogAccess() {
-		ingestYAML = fmt.Sprintf("  %s:\n    log_path: %q\n    rotate_bytes: %d\n", IngestExtension, cfg.LogPath, writer.DefaultRotateBytes)
+		ingestYAML = fmt.Sprintf("  %s:\n    log_path: %q\n    rotate_bytes: %d\n%s", IngestExtension, cfg.LogPath, writer.DefaultRotateBytes, deidentifyYAML)
 		extensions = "[health_check, loopback_host, " + IngestExtension + "]"
 	}
 	excerptPlan := ""
 	if caps.ExcerptPlan {
 		excerptPlan = excerptPlanYAML(cfg, caps)
-	}
-	deidentifyYAML := ""
-	if deidentifyConfig != "" {
-		deidentifyYAML = fmt.Sprintf("    deidentify_config: %q\n", deidentifyConfig)
 	}
 	return fmt.Sprintf(`receivers:
   otlp:

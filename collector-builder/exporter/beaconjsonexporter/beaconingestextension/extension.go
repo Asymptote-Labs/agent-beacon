@@ -49,13 +49,29 @@ func newIngest(cfg *Config, logger *zap.Logger) *ingest {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	return &ingest{
+	e := &ingest{
 		cfg:        cfg,
 		logger:     logger,
 		names:      accountname.NewCache(),
 		listen:     localingest.Listen,
 		appendLine: runtimelog.Append,
 	}
+	if cfg != nil && cfg.DeidentifyConfig != "" {
+		// Warm the cache once at startup so any invalid custom rule is warned immediately.
+		_ = e.currentDeidentifier()
+	}
+	return e
+}
+
+func (e *ingest) currentDeidentifier() *asymptoteobserve.Deidentifier {
+	if e.cfg == nil || e.cfg.DeidentifyConfig == "" {
+		return nil
+	}
+	path := e.cfg.DeidentifyConfig
+	return asymptoteobserve.DeidentifierForConfigWithWarn(path, func(err error) {
+		e.logger.Warn("deidentify config has invalid custom rules; falling back to built-in and valid rules",
+			zap.String("path", path), zap.Error(err))
+	})
 }
 
 // Start creates the socket or pipe and serves it in the background.
@@ -133,10 +149,15 @@ func (e *ingest) retryListen(host component.Host, stop <-chan struct{}, retried 
 
 // serve serves l in the background until Shutdown or a serve error.
 func (e *ingest) serve(host component.Host, l localingest.Listener) {
+	var deidentifierFunc func() *asymptoteobserve.Deidentifier
+	if e.cfg.DeidentifyConfig != "" {
+		deidentifierFunc = e.currentDeidentifier
+	}
 	server := &localingest.Server{
 		Append:             e.append,
 		LogPath:            e.cfg.LogPath,
 		LookupName:         e.names.Lookup,
+		Deidentifier:       deidentifierFunc,
 		MaxConns:           e.cfg.MaxConnections,
 		MaxConnsPerUID:     e.cfg.MaxConnectionsPerUID,
 		RateBytesPerSecond: e.cfg.RateBytesPerSecond,

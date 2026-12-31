@@ -223,6 +223,138 @@ func TestRootHooksWriteDirectly(t *testing.T) {
 	}
 }
 
+func TestDeidentifyDefersToCollectorIngestWithConsistentKey(t *testing.T) {
+	asymptoteobserve.ResetDeidentifierCache()
+	t.Cleanup(asymptoteobserve.ResetDeidentifierCache)
+
+	f := useIngest(t)
+	key, err := asymptoteobserve.GenerateDeidentifyKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDeid, err := asymptoteobserve.NewDeidentifier(asymptoteobserve.DeidentifyConfig{
+		Enabled:        true,
+		PlaceholderKey: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := localingest.Listen(f.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.server = &localingest.Server{
+		LogPath:      f.logPath,
+		Deidentifier: func() *asymptoteobserve.Deidentifier { return rootDeid },
+		Append: func(line []byte) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.got = append(f.got, append([]byte(nil), line...))
+			return nil
+		},
+	}
+	go func() { _ = f.server.Serve(l) }()
+	t.Cleanup(func() { _ = f.server.Close() })
+
+	// Unprivileged hook can read deidentify.json (non-secret) but NOT root's deidentify-key.
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	sidecarPath := asymptoteobserve.DeidentifySidecarPath(cfgPath)
+	if err := os.WriteFile(sidecarPath, []byte(`{"enabled":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+
+	sendPrompt := func(text string) {
+		ev := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
+			Action:  "prompt.submitted",
+			Harness: asymptoteobserve.HarnessInfo{Name: "claude_code"},
+		})
+		ev.Session = &asymptoteobserve.SessionInfo{ID: "sys-sess-1"}
+		ev.Prompt = &asymptoteobserve.PromptInfo{Text: text}
+		ev.Content = asymptoteobserve.ContentMarker(text)
+		if err := writeEndpointJSONFile(f.logPath, &ev); err != nil {
+			t.Fatalf("writeEndpointJSONFile: %v", err)
+		}
+	}
+	sendPrompt("Dear Jane Doe, check this.")
+	sendPrompt("Follow up with Jane Doe.")
+
+	got := f.received()
+	if len(got) != 2 {
+		t.Fatalf("collector received %d events, want 2", len(got))
+	}
+	var e1, e2 asymptoteobserve.Event
+	if err := json.Unmarshal(got[0], &e1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(got[1], &e2); err != nil {
+		t.Fatal(err)
+	}
+	if e1.Content == nil || e1.Content.Retention != asymptoteobserve.ContentRetentionDeidentified {
+		t.Fatalf("e1.Content = %+v, want deidentified", e1.Content)
+	}
+	want1, _ := rootDeid.DeidentifyString(asymptoteobserve.DeidentifySessionKey("claude_code", "sys-sess-1"), "Dear Jane Doe, check this.")
+	want2, _ := rootDeid.DeidentifyString(asymptoteobserve.DeidentifySessionKey("claude_code", "sys-sess-1"), "Follow up with Jane Doe.")
+	if e1.Prompt.Text != want1 || e2.Prompt.Text != want2 {
+		t.Fatalf("hook prompts (%q, %q) != collector keyed prompts (%q, %q)", e1.Prompt.Text, e2.Prompt.Text, want1, want2)
+	}
+}
+
+func TestDeidentifyFallsBackToRedactedRetentionForOlderCollectorIngest(t *testing.T) {
+	asymptoteobserve.ResetDeidentifierCache()
+	t.Cleanup(asymptoteobserve.ResetDeidentifierCache)
+
+	f := useIngest(t)
+	// Older collector: no Deidentifier configured (advertises deidentify=false).
+	f.start(t)
+
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"deidentify":{"enabled":true}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEACON_ENDPOINT_CONFIG", cfgPath)
+
+	ev := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
+		Action:  "prompt.submitted",
+		Harness: asymptoteobserve.HarnessInfo{Name: "claude_code"},
+	})
+	ev.Session = &asymptoteobserve.SessionInfo{ID: "old-collector-sess"}
+	ev.Prompt = &asymptoteobserve.PromptInfo{Text: "Dear Jane Doe, email alice@acme.example."}
+	ev.Content = asymptoteobserve.ContentMarker(ev.Prompt.Text)
+	if err := writeEndpointJSONFile(f.logPath, &ev); err != nil {
+		t.Fatalf("writeEndpointJSONFile: %v", err)
+	}
+
+	got := f.received()
+	if len(got) != 1 {
+		t.Fatalf("older collector received %d events, want 1", len(got))
+	}
+	if bytes := string(got[0]); bytes == "" || containsAny(bytes, "Jane Doe", "alice@acme.example") {
+		t.Fatalf("older collector event leaked PII: %s", bytes)
+	}
+	var decoded asymptoteobserve.Event
+	if err := json.Unmarshal(got[0], &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Content == nil || decoded.Content.Retention != asymptoteobserve.ContentRetentionRedacted {
+		t.Fatalf("Content = %+v, want retention=redacted for older collector compatibility", decoded.Content)
+	}
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func readLines(t *testing.T, path string) [][]byte {
 	t.Helper()
 	file, err := os.Open(path)

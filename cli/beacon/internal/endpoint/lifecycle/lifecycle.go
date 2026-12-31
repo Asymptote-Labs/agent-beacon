@@ -1488,9 +1488,15 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 		}
 	}
 	// The teardown below removes the collector's unit and config, and a failed install restores
-	// only the endpoint config, so a collector the install would refuse is refused first, while
-	// the endpoint still runs.
-	if _, err := usableCollectorBinary(buildConfig(opts)); err != nil {
+	// only the endpoint config, so an invalid deidentify block or a collector the install would
+	// refuse is refused first, while the endpoint still runs.
+	cfg := buildConfig(opts)
+	if cfg.Deidentify != nil {
+		if err := cfg.Deidentify.Validate(); err != nil {
+			return InstallResult{}, fmt.Errorf("invalid deidentify configuration: %w", err)
+		}
+	}
+	if _, err := usableCollectorBinary(cfg); err != nil {
 		return InstallResult{}, err
 	}
 	// The teardown also removes the scheduled jobs, and the install writes them again only for a
@@ -2063,6 +2069,11 @@ func restoreFile(path string, snapshot fileSnapshot) {
 }
 
 func preflight(cfg endpointconfig.Config, startService bool, kind service.Kind) error {
+	if cfg.Deidentify != nil {
+		if err := cfg.Deidentify.Validate(); err != nil {
+			return fmt.Errorf("invalid deidentify configuration: %w", err)
+		}
+	}
 	if err := endpointconfig.ValidateDestinations(cfg.Destinations); err != nil {
 		return err
 	}

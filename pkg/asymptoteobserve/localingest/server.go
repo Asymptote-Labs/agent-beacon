@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 )
 
@@ -49,6 +50,11 @@ type Server struct {
 	LogPath string
 	// Logf reports refused connections and rejected lines. Optional.
 	Logf func(format string, args ...interface{})
+	// Deidentifier, when non-nil, returns the active de-identification engine for incoming
+	// events (nil when de-identification is disabled). When set on the server, responses
+	// advertise deidentify support so unprivileged writers can defer de-identification to the
+	// privileged collector and share its persistent key.
+	Deidentifier func() *asymptoteobserve.Deidentifier
 
 	// MaxConns bounds concurrent connections; further ones are closed at once, and their clients
 	// spool. Zero means 64.
@@ -380,7 +386,11 @@ func (s *Server) handle(conn net.Conn) {
 			resp.Error = "rate limited"
 			stopped = true
 		default:
-			stamped, stampErr := StampLine(line, peer, lookup)
+			var deidentifier *asymptoteobserve.Deidentifier
+			if s.Deidentifier != nil {
+				deidentifier = s.Deidentifier()
+			}
+			stamped, stampErr := StampLineWithDeidentifier(line, peer, lookup, deidentifier)
 			if stampErr != nil {
 				resp.Rejected++
 				s.logf(peer.UID, "rejected an event from account %s: %v", peer.UID, stampErr)
@@ -403,6 +413,7 @@ func (s *Server) handle(conn net.Conn) {
 		}
 	}
 	resp.Processed = resp.Accepted + resp.Rejected
+	resp.Deidentify = s.Deidentifier != nil
 	_ = conn.SetWriteDeadline(time.Now().Add(replyGrace))
 	writeResponse(conn, resp)
 }

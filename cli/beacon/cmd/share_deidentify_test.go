@@ -196,3 +196,46 @@ func TestDeidentifyShareKeysEventIDsAndClearsRawPromptHash(t *testing.T) {
 		t.Fatalf("de-identified share prompt leaked raw Content.Hash = %q", payload.Events[0].Content.Hash)
 	}
 }
+
+func TestAlignShareRefusesPlainIDTraceUnderDeidentify(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+
+	ev := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
+		Action:  "prompt.submitted",
+		Harness: asymptoteobserve.HarnessInfo{Name: "claude_code"},
+	})
+	ev.Timestamp = "2026-04-12T10:00:01Z"
+	ev.Session = &asymptoteobserve.SessionInfo{ID: "plain-to-deid-1", WorkingDirectory: "/Users/dev/app"}
+	ev.Prompt = &asymptoteobserve.PromptInfo{Text: "Dear Jane Doe, email alice@acme.example."}
+	ev.Content = &asymptoteobserve.ContentInfo{Retention: asymptoteobserve.ContentRetentionFull, Included: true}
+
+	// Simulate an existing remote trace previously shared with plain IDs (key=nil).
+	plainIDs := asymptoteobserve.ShareEventIDs([]asymptoteobserve.Event{ev})
+	if len(plainIDs) != 1 || plainIDs[0] == "" {
+		t.Fatalf("ShareEventIDs = %v, want 1 plain ID", plainIDs)
+	}
+	plainLastID := plainIDs[0]
+
+	const extID = "claude_code:plain-to-deid-1"
+	mintedKey, err := proposedShareKey(extID, shareForwarding{}, true)
+	if err != nil || len(mintedKey) == 0 {
+		t.Fatalf("proposedShareKey: (%v, %v)", mintedKey, err)
+	}
+
+	plan := sharePlan{
+		subject: shareSubject{
+			session: handoff.Session{Harness: "claude_code", ID: "plain-to-deid-1", Directory: "/Users/dev/app"},
+			fromLog: true,
+		},
+		events:     []asymptoteobserve.Event{ev},
+		key:        mintedKey,
+		deidentify: true,
+	}
+	_, _, err = alignShare(plan, extID, &asymptoteobserve.ShareTraceStateV1{LastEventID: plainLastID})
+	if err == nil {
+		t.Fatal("alignShare allowed continuing a plain-ID remote trace under de-identification; want refusal error")
+	}
+	if !strings.Contains(err.Error(), "plain ids") || !strings.Contains(err.Error(), "de-identified") {
+		t.Fatalf("alignShare error = %q, want mention of plain ids and de-identified", err.Error())
+	}
+}

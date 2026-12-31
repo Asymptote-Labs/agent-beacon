@@ -348,6 +348,8 @@ func alignShare(plan sharePlan, externalID string, state *asymptoteobserve.Share
 		return plan, false, fmt.Errorf("%s on beacon.sh was built from a different copy of this session than Beacon can read now (its store and the runtime log name events differently), so uploading it would duplicate every event; delete the shared trace and share it again to start over", externalID)
 	case key == nil && plan.fwd.keysIDs():
 		return plan, false, fmt.Errorf("%s on beacon.sh names its events by their plain ids, and this endpoint's Metadata-only forwarding now writes %s hashes and keyed ids: a plain id is derived from the whole event, text included, so adding to the trace would publish ids that confirm guessed prompts and output. Delete the shared trace on beacon.sh and share the session again to publish it with keyed ids", externalID, plan.fwd.hash)
+	case key == nil && plan.deidentify:
+		return plan, false, fmt.Errorf("%s on beacon.sh names its events by their plain ids, and this share is de-identified: a plain id is derived from the raw event before de-identification, so adding to the trace would publish ids that confirm guessed personal or business data. Delete the shared trace on beacon.sh and share the session again to publish it with keyed ids", externalID)
 	}
 	if !bytes.Equal(key, plan.key) {
 		if _, err := recordShareKey(externalID, key, true); err != nil {

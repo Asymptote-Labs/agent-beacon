@@ -49,3 +49,37 @@ func TestEncodeEndpointLineUsesDeidentifyConfig(t *testing.T) {
 		t.Fatalf("Content = %+v, want retention=deidentified redacted=true", decoded.Content)
 	}
 }
+
+func TestEncodeEndpointLineCompatRetentionForOlderCollector(t *testing.T) {
+	d, err := asymptoteobserve.NewDeidentifier(asymptoteobserve.DeidentifyConfig{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
+		Action:  "prompt.submitted",
+		Harness: asymptoteobserve.HarnessInfo{Name: "claude_code"},
+		Message: "Submitted prompt",
+	})
+	ev.Session = &asymptoteobserve.SessionInfo{ID: "compat-sess"}
+	ev.Prompt = &asymptoteobserve.PromptInfo{Text: "Dear Jane Doe, email alice@northwind.example."}
+	ev.Content = asymptoteobserve.ContentMarker(ev.Prompt.Text)
+
+	line, err := encodeEndpointLineWith(&ev, d, true)
+	if err != nil {
+		t.Fatalf("encodeEndpointLineWith: %v", err)
+	}
+	text := string(line)
+	if strings.Contains(text, "Jane Doe") || strings.Contains(text, "alice@northwind.example") {
+		t.Fatalf("compat-retention line leaked PII: %s", text)
+	}
+	var decoded asymptoteobserve.Event
+	if err := json.Unmarshal(line, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if decoded.Content == nil || decoded.Content.Retention != asymptoteobserve.ContentRetentionRedacted || !decoded.Content.Redacted {
+		t.Fatalf("Content = %+v, want retention=redacted redacted=true for older collector compatibility", decoded.Content)
+	}
+	if decoded.Content.Hash != "" {
+		t.Fatalf("Content.Hash = %q, want cleared when ephemeral key changed prompt", decoded.Content.Hash)
+	}
+}
