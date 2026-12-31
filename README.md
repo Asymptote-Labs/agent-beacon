@@ -35,7 +35,7 @@
 
 Beacon captures **agent session history** across Claude Code, Codex, and 30+ other harnesses, then turns useful workflows, corrections, and debugging patterns into reusable knowledge for future agents.
 
-**A problem solved by one agent shouldn't need to be learned from scratch by another.**
+**See, control, and improve every coding agent.**
 
 ---
 
