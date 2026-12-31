@@ -350,7 +350,7 @@ func profileClaudePollExit(output string) *int {
 }
 
 func profileClaudeBashCompleted(report schema.Event) bool {
-	if report.Event.Action != "command.executed" {
+	if report.Event.Action != "command.executed" || report.Raw["claude_completed"] != true {
 		return false
 	}
 	// Fitting a line or stripping it to metadata can erase Bash's raw
@@ -358,20 +358,7 @@ func profileClaudeBashCompleted(report schema.Event) bool {
 	if report.Truncated || (report.Content != nil && report.Content.Retention == schema.ContentRetentionMetadata) {
 		return false
 	}
-	switch report.Harness.CollectionMethod {
-	case schema.CollectionMethodHook:
-		return true
-	case schema.CollectionMethodPoll:
-		// A normal sync result retains the call arguments even when Bash is
-		// silent. Metadata-only strips both arguments and output, and sync
-		// may carry no content marker.
-		return report.Command.Output != "" ||
-			(report.GenAI != nil && report.GenAI.Tool != nil && report.GenAI.Tool.Call != nil &&
-				report.GenAI.Tool.Call.Arguments != nil)
-	default:
-		// OTLP can report command.executed even when success is absent.
-		return false
-	}
+	return true
 }
 
 func profileClaudeIncomplete(report schema.Event) bool {

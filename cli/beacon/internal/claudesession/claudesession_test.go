@@ -81,7 +81,7 @@ func TestMapClaudeTranscriptProducesEndpointEvents(t *testing.T) {
 	}
 }
 
-func TestMapClaudeBashResultMarksIncompleteCommands(t *testing.T) {
+func TestMapClaudeBashResultMarkers(t *testing.T) {
 	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
 	call := assistantLine(ref.ID, "a1")
 	result := toolResultLine(ref.ID, "r1", "toolu_bash", "partial", false)
@@ -89,39 +89,53 @@ func TestMapClaudeBashResultMarksIncompleteCommands(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, tool, input, resultFields string
+		isError                         bool
 		want                            map[string]interface{}
 	}{
 		{name: "requested in input", tool: "Bash", input: `,"run_in_background":true`,
 			resultFields: `{"interrupted":false}`, want: map[string]interface{}{"claude_background": true}},
 		{name: "reported in result", tool: "Bash", input: `,"run_in_background":false`,
+			resultFields: `{"backgroundTaskId":"b123","interrupted":false}`, want: map[string]interface{}{"claude_background": true}},
+		{name: "reported without interrupted", tool: "Bash", input: `,"run_in_background":false`,
 			resultFields: `{"backgroundTaskId":"b123"}`, want: map[string]interface{}{"claude_background": true}},
+		{name: "structured result error", tool: "Bash", resultFields: `{"interrupted":false,"is_error":true}`},
 		{name: "interrupted", tool: "Bash",
 			resultFields: `{"interrupted":true}`, want: map[string]interface{}{"claude_interrupted": true}},
 		{name: "both signals", tool: "Bash",
 			resultFields: `{"backgroundTaskId":"b123","interrupted":true}`, want: map[string]interface{}{"claude_background": true, "claude_interrupted": true}},
-		{name: "foreground", tool: "Bash", resultFields: `{"backgroundTaskId":"","interrupted":false}`},
+		{name: "foreground", tool: "Bash", resultFields: `{"backgroundTaskId":"","interrupted":false}`,
+			want: map[string]interface{}{"claude_completed": true}},
+		{name: "failed foreground", tool: "Bash", resultFields: `{"interrupted":false}`, isError: true},
+		{name: "missing interrupted", tool: "Bash", resultFields: `{}`},
 		{name: "malformed fields", tool: "Bash", resultFields: `{"backgroundTaskId":{},"interrupted":"true"}`},
+		{name: "string false", tool: "Bash", resultFields: `{"interrupted":"false"}`},
 		{name: "non-object result", tool: "Bash", resultFields: `[]`},
 		{name: "PowerShell", tool: "PowerShell", input: `,"run_in_background":true`,
 			resultFields: `{"backgroundTaskId":"b123","interrupted":true}`},
+		{name: "PowerShell foreground", tool: "PowerShell", resultFields: `{"interrupted":false}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assistant := strings.Replace(call, `"name":"Bash","input":{"command":"npm test"}`,
 				`"name":`+quote(tc.tool)+`,"input":{"command":"npm test"`+tc.input+`}`, 1)
-			user := strings.TrimSuffix(result, "}") + `,"toolUseResult":` + tc.resultFields + "}"
+			user := toolResultLine(ref.ID, "r1", "toolu_bash", "partial", tc.isError)
+			user = strings.TrimSuffix(user, "}") + `,"toolUseResult":` + tc.resultFields + "}"
 			mapped := MapSession(ref, decodeFixture(t, []string{assistant, user}), MapOptions{})
 			invoked := findAction(t, mapped, "tool.invoked")
 			if invoked.Raw != nil {
 				t.Fatalf("invocation raw = %#v, want absent", invoked.Raw)
 			}
-			event := findAction(t, mapped, "command.executed")
+			action := "command.executed"
+			if tc.isError {
+				action = "tool.failed"
+			}
+			event := findAction(t, mapped, action)
 			if !reflect.DeepEqual(event.Raw, tc.want) {
 				t.Fatalf("result raw = %#v, want %#v", event.Raw, tc.want)
 			}
-			if event.Event.ID != foreground.Event.ID {
+			if !tc.isError && event.Event.ID != foreground.Event.ID {
 				t.Fatalf("result event id = %q, want %q", event.Event.ID, foreground.Event.ID)
 			}
-			if tc.input == "" && tc.tool == "Bash" {
+			if !tc.isError && tc.input == "" && tc.tool == "Bash" {
 				event.Raw = nil
 				if !reflect.DeepEqual(event, foreground) {
 					t.Fatal("structured result changed fields other than raw")

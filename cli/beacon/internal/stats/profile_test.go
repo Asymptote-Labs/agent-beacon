@@ -910,6 +910,7 @@ func TestProfileClaudeCommandCompletion(t *testing.T) {
 	root := t.TempDir()
 	const command = "go test ./..."
 	exit0, exit130 := 0, 130
+	completedRaw := map[string]interface{}{"claude_completed": true}
 	oversizedRaw := map[string]interface{}{
 		"claude_background": true,
 		"payload":           strings.Repeat("x", asymptoteobserve.DefaultMaxEventBytes),
@@ -925,19 +926,24 @@ func TestProfileClaudeCommandCompletion(t *testing.T) {
 		extraAction         string
 		extraArguments      map[string]interface{}
 		extraRaw            map[string]interface{}
+		truncated           bool
 		metadataOnly        bool
+		metadataWithMarker  bool
 		fitOversizedLine    bool
 		success             bool
 	}{
-		{name: "foreground", line: command, harness: "claude", success: true},
-		{name: "and chain", line: command + " && go vet ./...", success: true},
-		{name: "pipeline", line: command + " | tee log"},
-		{name: "list", line: command + "; true"},
-		{name: "or chain", line: command + " || true"},
-		{name: "shell background", line: command + " &"},
-		{name: "negation", line: "! " + command},
+		{name: "foreground", line: command, harness: "claude", raw: completedRaw, success: true},
+		{name: "old hook without marker", line: command},
+		{name: "and chain", line: command + " && go vet ./...", raw: completedRaw, success: true},
+		{name: "pipeline", line: command + " | tee log", raw: completedRaw},
+		{name: "list", line: command + "; true", raw: completedRaw},
+		{name: "or chain", line: command + " || true", raw: completedRaw},
+		{name: "shell background", line: command + " &", raw: completedRaw},
+		{name: "negation", line: "! " + command, raw: completedRaw},
 		{name: "interrupted", line: command, extraMethod: schema.CollectionMethodHook,
 			extraRaw: map[string]interface{}{"claude_interrupted": true}},
+		{name: "completion with interruption on another report", line: command, raw: completedRaw,
+			extraMethod: schema.CollectionMethodPoll, extraRaw: map[string]interface{}{"claude_interrupted": true}},
 		{name: "interrupted failure", line: command, action: "tool.failed", exit: &exit130,
 			raw: map[string]interface{}{"claude_interrupted": true}},
 		{name: "background hook marker", line: command,
@@ -946,22 +952,28 @@ func TestProfileClaudeCommandCompletion(t *testing.T) {
 		{name: "truncated hook with typed exit", line: command, raw: oversizedRaw, fitOversizedLine: true, exit: &exit0, success: true},
 		{name: "truncated poll completion", line: command, method: schema.CollectionMethodPoll,
 			raw: oversizedRaw, fitOversizedLine: true, output: "PASS"},
+		{name: "truncated with completion marker", line: command, raw: completedRaw, truncated: true},
+		{name: "metadata-only with completion marker", line: command, raw: completedRaw, metadataWithMarker: true},
 		{name: "metadata-only hook completion", line: command, output: "PASS", metadataOnly: true,
 			raw: map[string]interface{}{"claude_interrupted": true}},
-		{name: "background poll marker on a separate report", line: command, extraMethod: schema.CollectionMethodPoll,
+		{name: "background poll marker on a separate report", line: command, raw: completedRaw, extraMethod: schema.CollectionMethodPoll,
 			extraRaw: map[string]interface{}{"claude_background": true}},
 		{name: "background failure with typed exit", line: command, action: "tool.failed", exit: &exit130,
 			raw: map[string]interface{}{"claude_background": true}},
-		{name: "background in session sync arguments", line: command, extraMethod: schema.CollectionMethodPoll,
+		{name: "background in session sync arguments", line: command, raw: completedRaw, extraMethod: schema.CollectionMethodPoll,
 			extraArguments: map[string]interface{}{"command": command, "run_in_background": true}},
-		{name: "background in OTLP input", line: command, extraMethod: schema.CollectionMethodOTLP,
+		{name: "background in OTLP input", line: command, raw: completedRaw, extraMethod: schema.CollectionMethodOTLP,
 			extraRaw: map[string]interface{}{"attributes": map[string]interface{}{
 				"tool_input": `{"command":"go test ./...","run_in_background":true}`,
 			}}},
+		{name: "old sync interrupted without marker", line: command, method: schema.CollectionMethodPoll,
+			arguments: map[string]interface{}{"command": command}, output: "partial output before interruption"},
 		{name: "silent synced success", line: command, method: schema.CollectionMethodPoll,
-			arguments: map[string]interface{}{"command": command, "run_in_background": false}, success: true},
+			arguments: map[string]interface{}{"command": command, "run_in_background": false}, raw: completedRaw, success: true},
+		{name: "silent synced success without arguments", line: command, method: schema.CollectionMethodPoll,
+			raw: completedRaw, success: true},
 		{name: "synced success with exit-like output", line: command, method: schema.CollectionMethodPoll,
-			output: "Exit code 1\nordinary stdout", success: true},
+			output: "Exit code 1\nordinary stdout", raw: completedRaw, success: true},
 		{name: "synced failure without exit header", line: command, method: schema.CollectionMethodPoll,
 			action: "tool.failed", output: "not started\nExit code 1"},
 		{name: "synced failure with malformed exit header", line: command, method: schema.CollectionMethodPoll,
@@ -979,9 +991,9 @@ func TestProfileClaudeCommandCompletion(t *testing.T) {
 		{name: "OTLP success with hook invocation", line: command, method: schema.CollectionMethodOTLP,
 			extraMethod: schema.CollectionMethodHook, extraAction: "tool.invoked"},
 		{name: "OTLP success with hook completion", line: command, method: schema.CollectionMethodOTLP,
-			extraMethod: schema.CollectionMethodHook, success: true},
-		{name: "non-Claude", line: command, harness: "codex_cli"},
-		{name: "unfinished", line: command, action: "tool.invoked"},
+			extraMethod: schema.CollectionMethodHook, extraRaw: completedRaw, success: true},
+		{name: "non-Claude", line: command, harness: "codex_cli", raw: completedRaw},
+		{name: "unfinished", line: command, action: "tool.invoked", raw: completedRaw},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			baseline := profileCommandEvent("2026-12-12T10:00:00Z", "s", root, root, "command.executed", command, "baseline", schema.CollectionMethodHook, &exit0)
@@ -1003,6 +1015,10 @@ func TestProfileClaudeCommandCompletion(t *testing.T) {
 			event.GenAI.Tool.Call.Arguments = tc.arguments
 			event.Raw = tc.raw
 			event.Command.Output = tc.output
+			event.Truncated = tc.truncated
+			if tc.metadataWithMarker {
+				event.Content = &schema.ContentInfo{Retention: schema.ContentRetentionMetadata}
+			}
 			if tc.metadataOnly {
 				event.Content = asymptoteobserve.ContentMarker(tc.output)
 				asymptoteobserve.StripToMetadata(&event, nil)
@@ -1122,6 +1138,9 @@ func TestProfileClaudeBashToolRequired(t *testing.T) {
 			}
 			event.GenAI.Tool.Name = tc.genAITool
 			event.Command.Output = tc.output
+			if tc.action == "command.executed" {
+				event.Raw = map[string]interface{}{"claude_completed": true}
+			}
 			events := []schema.Event{baseline, event}
 			if tc.invokedTool != "" {
 				invoked := profileCommandEvent("2026-12-12T10:01:00Z", "s", root, root,
@@ -1157,6 +1176,9 @@ func TestProfileClaudeSyncedFailuresOutweighSuccess(t *testing.T) {
 		event.GenAI.Tool.Name = "Bash"
 		event.GenAI.Tool.Call.Arguments = map[string]interface{}{"command": command}
 		event.Command.Output = output
+		if action == "command.executed" {
+			event.Raw = map[string]interface{}{"claude_completed": true}
+		}
 		events = append(events, event)
 	}
 	report := Profile(events, ProfileOptions{Repository: root})
