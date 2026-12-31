@@ -99,6 +99,9 @@ func (s *Store) Databases() ([]DatabaseRef, int, error) {
 		if !strings.HasSuffix(strings.ToLower(dbPath), ".db") {
 			dbPath = filepath.Join(dbPath, dbFileName)
 		}
+		if abs, err := filepath.Abs(dbPath); err == nil {
+			dbPath = abs
+		}
 		dbPath = filepath.Clean(dbPath)
 		dataDir := filepath.Dir(dbPath)
 		projectPath := ""

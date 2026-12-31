@@ -74,16 +74,15 @@ type MappedEvent struct {
 	SourceKind  SourceKind
 	RowID       int64
 	TimestampMS int64
+	UserShell   bool
 	Event       schema.Event
 }
 
 // MapOptions controls incremental emission while mapping a whole session for tool-call pairing.
 type MapOptions struct {
-	AfterRowID           int64
-	SkipStarted          bool
-	PrevPromptTokens     int64
-	PrevCompletionTokens int64
-	PrevCost             float64
+	AfterRowID  int64
+	SkipStarted bool
+	PrevCost    float64
 }
 
 // MapResult holds the newly mapped events and whether an unfinished mid-turn assistant message

@@ -77,7 +77,10 @@ func runEndpointCrushSync(cmd *cobra.Command, args []string) error {
 			Options:      base,
 			ProjectsFile: endpointCrushOpts.projectsFile,
 			DataDir:      endpointCrushOpts.dataDir,
-			LiveCoverage: endpointCrushLiveCoverage(base.LogPath),
+			LiveCoverage: endpointCrushLiveCoverage(endpointCrushOpts.runtimeLog(base.UserMode)),
+		},
+		tick: func(opts *crushsession.CollectOptions) {
+			opts.LiveCoverage = endpointCrushLiveCoverage(endpointCrushOpts.runtimeLog(opts.UserMode))
 		},
 		collect: crushsession.CollectOnce,
 		report:  reportCrushSweep,

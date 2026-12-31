@@ -16,6 +16,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
 	_ "modernc.org/sqlite"
 )
@@ -322,15 +323,21 @@ func TestHookPollDeduplicationKeepsPromptsReasoningAndUsage(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m1', 's3', 'user', '[{"type":"text","data":{"text":"hello"}}]', ?, ?, ?)`, now+1, now+1, now+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m2', 's3', 'assistant', '[{"type":"reasoning","data":{"thinking":"plan"}},{"type":"text","data":{"text":"hi"}},{"type":"tool_call","data":{"id":"t1","name":"view","input":{"file_path":"a.go"},"started_at_ms":1765000002000}}]', ?, ?, ?)`, now+2, now+2, now+2); err != nil {
+	// User bang-mode shell_command must NEVER be suppressed by hook coverage.
+	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m1b', 's3', 'user', '[{"type":"shell_command","data":{"command":"pwd","output":"/proj","exit_code":0}}]', ?, ?, ?)`, now+1, now+1, now+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m2', 's3', 'assistant', '[{"type":"reasoning","data":{"thinking":"plan"}},{"type":"text","data":{"text":"final reply"}},{"type":"tool_call","data":{"id":"t1","name":"view","input":{"file_path":"a.go"},"started_at_ms":1765000002000}}]', ?, ?, ?)`, now+2, now+2, now+2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m3', 's3', 'tool', '[{"type":"tool_result","data":{"tool_call_id":"t1","name":"view","content":"package a","is_error":false,"finished_at_ms":1765000003000}}]', ?, ?, ?)`, now+3, now+3, now+3); err != nil {
 		t.Fatal(err)
 	}
 
+	replyHash := asymptoteobserve.ContentMarker("final reply").Hash
 	coverage := sessionsync.LiveCoverage{
-		From: map[string]time.Time{"s3": time.Unix(now, 0)},
+		From:     map[string]time.Time{"s3": time.Unix(now, 0)},
+		Messages: map[string]map[string]bool{"s3": {replyHash: true}},
 	}
 	summary, evs := collectEvents(t, CollectOptions{
 		Options:      sessionsync.Options{Print: true},
@@ -338,8 +345,9 @@ func TestHookPollDeduplicationKeepsPromptsReasoningAndUsage(t *testing.T) {
 		LiveCoverage: coverage,
 	})
 
+	// Hook-recorded "final reply" (agent.message) is suppressed; user shell_command is kept!
 	got := actionsOf(evs)
-	want := []string{"prompt.submitted", "agent.reasoning", "agent.message", "token.usage"}
+	want := []string{"prompt.submitted", "command.executed", "agent.reasoning", "token.usage"}
 	if len(got) != len(want) {
 		t.Fatalf("emitted actions = %v, want %v (suppressed=%d)", got, want, summary.EventsSuppressedLive)
 	}
@@ -348,8 +356,110 @@ func TestHookPollDeduplicationKeepsPromptsReasoningAndUsage(t *testing.T) {
 			t.Fatalf("action[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
-	if summary.EventsSuppressedLive != 3 { // session.started, tool.invoked, file.read
-		t.Fatalf("EventsSuppressedLive = %d, want 3", summary.EventsSuppressedLive)
+	if summary.EventsSuppressedLive != 4 { // session.started, agent.message (final reply), tool.invoked, file.read
+		t.Fatalf("EventsSuppressedLive = %d, want 4", summary.EventsSuppressedLive)
+	}
+	// Verify prompt.id is propagated across all turn events and token.usage is cost-only.
+	for _, ev := range evs {
+		if ev.Prompt == nil || ev.Prompt.ID != "m1" {
+			t.Fatalf("expected prompt.id=m1 on %s, got %+v", ev.Event.Action, ev.Prompt)
+		}
+		if ev.Event.Action == "token.usage" {
+			if ev.GenAI == nil || ev.GenAI.Usage == nil || ev.GenAI.Usage.CostUSD == nil || *ev.GenAI.Usage.CostUSD != 0.005 {
+				t.Fatalf("expected cost_usd=0.005, got %+v", ev.GenAI)
+			}
+			if ev.GenAI.Usage.InputTokens != nil || ev.GenAI.Usage.OutputTokens != nil {
+				t.Fatalf("Crush usage must be cost-only (tokens are overwritten context levels), got %+v", ev.GenAI.Usage)
+			}
+		}
+	}
+}
+
+func TestSameSecondWriteIsCollectedOnNextSweep(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "proj", ".crush", "crush.db")
+	db := createTestCrushDB(t, dbPath)
+
+	ts := int64(1765000000)
+	if _, err := db.Exec(`INSERT INTO sessions (id, title, cost, created_at, updated_at) VALUES ('same-sec', 'Fast', 0.01, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m1', 'same-sec', 'user', '[{"type":"text","data":{"text":"hi"}}]', ?, ?, ?)`, ts, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+
+	statePath := filepath.Join(tmp, "state.json")
+	_, ev1 := collectEvents(t, CollectOptions{
+		Options: sessionsync.Options{Write: true, StatePath: statePath},
+		DataDir: filepath.Dir(dbPath),
+	})
+	if len(ev1) != 3 { // session.started, prompt.submitted, token.usage
+		t.Fatalf("sweep 1 actions = %v, want 3 events", actionsOf(ev1))
+	}
+
+	// Second message arrives in the EXACT SAME second (updated_at unchanged).
+	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m2', 'same-sec', 'assistant', '[{"type":"text","data":{"text":"hello back"}}]', ?, ?, ?)`, ts, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	_, ev2 := collectEvents(t, CollectOptions{
+		Options: sessionsync.Options{Write: true, StatePath: statePath},
+		DataDir: filepath.Dir(dbPath),
+	})
+	got2 := actionsOf(ev2)
+	if len(got2) != 1 || got2[0] != "agent.message" {
+		t.Fatalf("sweep 2 actions = %v, want [agent.message]", got2)
+	}
+}
+
+func TestRelativeDataDirMatchesProjectsJSONEventIDs(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(tmp, "repo")
+	dataDir := filepath.Join(proj, ".crush")
+	dbPath := filepath.Join(dataDir, "crush.db")
+	db := createTestCrushDB(t, dbPath)
+
+	ts := int64(1765000000)
+	if _, err := db.Exec(`INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('rel1', 'Rel', ?, ?)`, ts, ts+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m1', 'rel1', 'user', '[{"type":"text","data":{"text":"ping"}}]', ?, ?, ?)`, ts+1, ts+1, ts+1); err != nil {
+		t.Fatal(err)
+	}
+
+	projectsFile := filepath.Join(tmp, "projects.json")
+	writeProjectsJSON(t, projectsFile, []projectEntry{{Path: proj, DataDir: ".crush"}})
+
+	_, evProj := collectEvents(t, CollectOptions{
+		Options:      sessionsync.Options{Print: true},
+		ProjectsFile: projectsFile,
+	})
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(proj); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	_, evRel := collectEvents(t, CollectOptions{
+		Options: sessionsync.Options{Print: true},
+		DataDir: ".crush",
+	})
+	if len(evProj) != len(evRel) || len(evProj) == 0 {
+		t.Fatalf("event count mismatch: projects=%d rel=%d", len(evProj), len(evRel))
+	}
+	for i := range evProj {
+		if evProj[i].Event.ID != evRel[i].Event.ID {
+			t.Fatalf("event[%d] ID mismatch: projects=%s rel=%s", i, evProj[i].Event.ID, evRel[i].Event.ID)
+		}
+		if evRel[i].Session.WorkingDirectory == "." {
+			t.Fatalf("expected absolute working_directory, got '.'")
+		}
 	}
 }
 

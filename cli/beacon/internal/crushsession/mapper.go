@@ -91,10 +91,11 @@ func hasLaterTurnMessage(msgs []Message, i int) bool {
 }
 
 type mapper struct {
-	data  SessionData
-	opts  MapOptions
-	out   []MappedEvent
-	calls map[string]pendingCall
+	data            SessionData
+	opts            MapOptions
+	out             []MappedEvent
+	calls           map[string]pendingCall
+	currentPromptID string
 }
 
 func (m *mapper) eventID(key string) string {
@@ -149,15 +150,23 @@ func (m *mapper) emitStart() {
 	})
 }
 
-func (m *mapper) appendMessageEvent(msg Message, partIdx int, suffix string, tsMS int64, ev schema.Event) {
+func (m *mapper) appendMessageEvent(msg Message, partIdx int, suffix string, tsMS int64, userShell bool, ev schema.Event) {
 	if msg.RowID <= m.opts.AfterRowID {
 		return
+	}
+	if m.currentPromptID != "" {
+		if ev.Prompt == nil {
+			ev.Prompt = &schema.PromptInfo{ID: m.currentPromptID}
+		} else if ev.Prompt.ID == "" {
+			ev.Prompt.ID = m.currentPromptID
+		}
 	}
 	ev.Event.ID = m.eventID(fmt.Sprintf("msg:%s:%d:%s", msg.ID, partIdx, suffix))
 	m.out = append(m.out, MappedEvent{
 		SourceKind:  SourceMessage,
 		RowID:       msg.RowID,
 		TimestampMS: tsMS,
+		UserShell:   userShell,
 		Event:       ev,
 	})
 }
@@ -186,15 +195,16 @@ func (m *mapper) consumeMessage(msg Message) {
 				if text == "" {
 					continue
 				}
+				m.currentPromptID = msg.ID
 				ev := m.baseEvent("prompt.submitted", schema.SeverityInfo, "Crush prompt submitted", msgTS, model, msg.Provider)
-				ev.Prompt = &schema.PromptInfo{Text: text}
+				ev.Prompt = &schema.PromptInfo{ID: msg.ID, Text: text}
 				ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{
 					Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)},
 				})
 				ev.Content = asymptoteobserve.ContentMarker(text)
-				m.appendMessageEvent(msg, idx, "prompt", msgTS, ev)
+				m.appendMessageEvent(msg, idx, "prompt", msgTS, false, ev)
 				if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
-					m.appendMessageEvent(msg, idx, "handoff", msgTS, link)
+					m.appendMessageEvent(msg, idx, "handoff", msgTS, false, link)
 				}
 			case "shell_command":
 				var d shellCommandPartData
@@ -215,7 +225,7 @@ func (m *mapper) consumeMessage(msg Message) {
 					ExitCode: d.ExitCode,
 					Output:   d.Output,
 				}
-				m.appendMessageEvent(msg, idx, "shell_command", msgTS, ev)
+				m.appendMessageEvent(msg, idx, "shell_command", msgTS, true, ev)
 			}
 		}
 
@@ -239,7 +249,7 @@ func (m *mapper) consumeMessage(msg Message) {
 					Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(thinking)},
 				})
 				ev.Content = asymptoteobserve.ContentMarker(thinking)
-				m.appendMessageEvent(msg, idx, "reasoning", msgTS, ev)
+				m.appendMessageEvent(msg, idx, "reasoning", msgTS, false, ev)
 
 			case "text":
 				var d textPartData
@@ -255,7 +265,7 @@ func (m *mapper) consumeMessage(msg Message) {
 					Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)},
 				})
 				ev.Content = asymptoteobserve.ContentMarker(text)
-				m.appendMessageEvent(msg, idx, "text", msgTS, ev)
+				m.appendMessageEvent(msg, idx, "text", msgTS, false, ev)
 
 			case "tool_call":
 				var d toolCallPartData
@@ -272,7 +282,7 @@ func (m *mapper) consumeMessage(msg Message) {
 				}
 				ev := m.baseEvent("tool.invoked", schema.SeverityInfo, "Crush tool invoked", callTS, model, msg.Provider)
 				m.applyTool(&ev, d.Name, d.ID, input, "", false)
-				m.appendMessageEvent(msg, idx, "tool_call", callTS, ev)
+				m.appendMessageEvent(msg, idx, "tool_call", callTS, false, ev)
 			}
 		}
 
@@ -297,7 +307,7 @@ func (m *mapper) consumeMessage(msg Message) {
 			action, sev := crushResultAction(name, d.IsError)
 			ev := m.baseEvent(action, sev, "Crush "+action, resTS, model, msg.Provider)
 			m.applyTool(&ev, name, d.ToolCallID, call.Input, d.Content, d.IsError)
-			m.appendMessageEvent(msg, idx, "tool_result", resTS, ev)
+			m.appendMessageEvent(msg, idx, "tool_result", resTS, false, ev)
 		}
 	}
 }
@@ -305,42 +315,29 @@ func (m *mapper) consumeMessage(msg Message) {
 func (m *mapper) emitUsage() {
 	// Subagent cost is already rolled into the parent session in Crush; emit token.usage only on
 	// top-level sessions to avoid double-counting.
+	//
+	// Crush overwrites sessions.prompt_tokens and sessions.completion_tokens on every request for
+	// its context-occupancy meter (and folds cache-read tokens into completion_tokens), so only
+	// sessions.cost is a cumulative total. Emit the cost delta only rather than fabricating token
+	// deltas from overwritten context levels.
 	if m.data.Ref.ParentSessionID != "" {
 		return
 	}
-	deltaIn := m.data.Ref.PromptTokens - m.opts.PrevPromptTokens
-	deltaOut := m.data.Ref.CompletionTokens - m.opts.PrevCompletionTokens
 	deltaCost := m.data.Ref.Cost - m.opts.PrevCost
-	if deltaIn < 0 {
-		deltaIn = 0
-	}
-	if deltaOut < 0 {
-		deltaOut = 0
-	}
-	if deltaCost < 0 {
-		deltaCost = 0
-	}
-	if deltaIn == 0 && deltaOut == 0 && deltaCost <= costEpsilonUSD {
+	if deltaCost <= costEpsilonUSD {
 		return
 	}
 
 	tsMS := m.data.Ref.UpdatedAtMS()
 	ev := m.baseEvent("token.usage", schema.SeverityInfo, "Crush token usage", tsMS, "", "")
-	usage := &schema.GenAIUsageInfo{}
-	if deltaIn > 0 {
-		v := deltaIn
-		usage.InputTokens = &v
+	if m.currentPromptID != "" {
+		ev.Prompt = &schema.PromptInfo{ID: m.currentPromptID}
 	}
-	if deltaOut > 0 {
-		v := deltaOut
-		usage.OutputTokens = &v
-	}
-	if deltaCost > costEpsilonUSD {
-		v := deltaCost
-		usage.CostUSD = &v
-	}
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: usage})
-	ev.Event.ID = m.eventID(fmt.Sprintf("usage:%d:%d:%.9f", m.data.Ref.PromptTokens, m.data.Ref.CompletionTokens, m.data.Ref.Cost))
+	v := deltaCost
+	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{
+		Usage: &schema.GenAIUsageInfo{CostUSD: &v},
+	})
+	ev.Event.ID = m.eventID(fmt.Sprintf("usage:%.9f", m.data.Ref.Cost))
 	m.out = append(m.out, MappedEvent{
 		SourceKind:  SourceUsage,
 		TimestampMS: tsMS,

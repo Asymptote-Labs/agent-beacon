@@ -193,10 +193,10 @@ var usageExpectation = map[string]struct {
 	// conversation store, so a Cortex Code session reporting no tokens is correct, not a gap.
 	asymptoteobserve.HarnessCortexCode: {ExpectNone, "hook payloads carry no token counts"},
 	// Crush's hook payloads carry no usage on any event; `beacon endpoint crush sync` backfills
-	// per-session token/cost totals when the model reports them, which marks Crush `covered`.
-	// Keeping ExpectNone avoids false-alarm `silent` status when a user runs unpriced/local models
-	// (cost 0) or hooks without sync.
-	asymptoteobserve.HarnessCrush: {ExpectNone, "beacon endpoint crush sync reads session token/cost totals when reported; hook payloads carry none"},
+	// cumulative session cost (`cost_usd`) only, since Crush overwrites its token columns per
+	// request for its context meter. Priced sessions report `covered`; keeping ExpectNone avoids
+	// false-alarm `silent` status when a user runs unpriced/local models (cost 0).
+	asymptoteobserve.HarnessCrush: {ExpectNone, "beacon endpoint crush sync reads cumulative session cost when priced; hook payloads carry none"},
 }
 
 // InstalledConfig is the part of a config-scanner row that install detection reads. tokens takes

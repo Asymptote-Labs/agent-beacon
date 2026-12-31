@@ -26,6 +26,10 @@ type LiveCoverage struct {
 	// hash a prompt with asymptoteobserve.ContentMarker, so the same prompt has the same hash on
 	// either, in every retention mode.
 	Prompts map[string]map[string]bool
+	// Messages is, per session id, the content.hash of every assistant reply (`agent.message`) the
+	// hooks recorded (e.g. Crush's TurnEnd hook). Matched by hash so a poll sweep suppresses only
+	// the exact reply the hook already wrote while keeping intermediate replies and reasoning.
+	Messages map[string]map[string]bool
 }
 
 // Suppresses reports whether a poll event with action, mapped from a record at timestampMS in
@@ -64,4 +68,10 @@ func (c LiveCoverage) Suppresses(sessionID, action string, timestampMS int64) bo
 // a recorded prompt counts as recorded.
 func (c LiveCoverage) RecordedPrompt(sessionID, contentHash string) bool {
 	return contentHash != "" && c.Prompts[sessionID][contentHash]
+}
+
+// RecordedMessage reports whether the hooks recorded an assistant reply (`agent.message`) with
+// contentHash in sessionID.
+func (c LiveCoverage) RecordedMessage(sessionID, contentHash string) bool {
+	return contentHash != "" && c.Messages[sessionID][contentHash]
 }

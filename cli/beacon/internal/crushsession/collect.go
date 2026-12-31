@@ -10,13 +10,11 @@ const StateVersion = 1
 
 // Cursor records how far Beacon has collected one Crush session.
 type Cursor struct {
-	UpdatedAtSec     int64   `json:"updated_at_sec,omitempty"`
-	RowID            int64   `json:"row_id,omitempty"`
-	Started          bool    `json:"started,omitempty"`
-	PromptTokens     int64   `json:"prompt_tokens,omitempty"`
-	CompletionTokens int64   `json:"completion_tokens,omitempty"`
-	Cost             float64 `json:"cost,omitempty"`
-	Events           int     `json:"events,omitempty"`
+	UpdatedAtSec int64   `json:"updated_at_sec,omitempty"`
+	RowID        int64   `json:"row_id,omitempty"`
+	Started      bool    `json:"started,omitempty"`
+	Cost         float64 `json:"cost,omitempty"`
+	Events       int     `json:"events,omitempty"`
 }
 
 // State is the persisted cursor map keyed by SessionRef.CursorKey().
@@ -43,10 +41,19 @@ func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
 func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-// Collected reports whether the cursor is already caught up with ref's last update timestamp.
+// Collected reports whether the cursor has reached ref's last update timestamp (used by `status`).
 func (s *State) Collected(ref SessionRef) bool {
 	c := s.Sessions[ref.CursorKey()]
 	return c != nil && c.UpdatedAtSec >= ref.UpdatedAtSec && c.Events > 0
+}
+
+// skipSweep reports whether a sweep can safely skip reading ref from SQLite. Crush's
+// sessions.updated_at has one-second resolution, so only a session strictly older than the
+// cursor's recorded timestamp is skipped; a same-second write is re-checked (AfterRowID and
+// PrevCost prevent duplicates).
+func (s *State) skipSweep(ref SessionRef) bool {
+	c := s.Sessions[ref.CursorKey()]
+	return c != nil && c.UpdatedAtSec > ref.UpdatedAtSec && c.Events > 0
 }
 
 // CollectOptions configures a single Crush session-store sweep.
@@ -96,7 +103,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 }
 
 func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {
-	if state.Collected(ref) {
+	if state.skipSweep(ref) {
 		return false, nil
 	}
 	cursor := sessionsync.Cursor(&state.Sessions, ref.CursorKey())
@@ -106,11 +113,9 @@ func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *
 	}
 
 	mapped := MapSession(data, MapOptions{
-		AfterRowID:           cursor.RowID,
-		SkipStarted:          cursor.Started,
-		PrevPromptTokens:     cursor.PromptTokens,
-		PrevCompletionTokens: cursor.CompletionTokens,
-		PrevCost:             cursor.Cost,
+		AfterRowID:  cursor.RowID,
+		SkipStarted: cursor.Started,
+		PrevCost:    cursor.Cost,
 	})
 	if len(mapped.Events) == 0 {
 		if !mapped.HeldBack {
@@ -144,10 +149,15 @@ func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *
 }
 
 // liveDuplicate reports whether the live Crush hooks already recorded item.
-// Prompts are checked by content hash (Crush hooks currently emit no prompts, so RecordedPrompt
-// returns false today and backfills every prompt); session.started and tool/command/file/MCP
-// events are suppressed from the session's first hook event on.
+//   - User bang-mode shell_command events are never suppressed (Crush fires no tool hook for them).
+//   - Prompts are matched by content hash (Crush hooks emit no prompts today, so all are backfilled).
+//   - Assistant replies (`agent.message`) are matched by content hash against hook TurnEnd replies,
+//     suppressing duplicate final replies while keeping intermediate replies and reasoning.
+//   - Everything else (session.started and agent tool/command/file/MCP events) uses Suppresses.
 func liveDuplicate(item MappedEvent, sessionID string, coverage sessionsync.LiveCoverage, recordedPromptRowID *int64) bool {
+	if item.UserShell {
+		return false
+	}
 	switch item.Event.Event.Action {
 	case "prompt.submitted":
 		hash := ""
@@ -161,6 +171,12 @@ func liveDuplicate(item MappedEvent, sessionID string, coverage sessionsync.Live
 		return true
 	case "session.handoff":
 		return item.RowID > 0 && item.RowID == *recordedPromptRowID
+	case "agent.message":
+		hash := ""
+		if item.Event.Content != nil {
+			hash = item.Event.Content.Hash
+		}
+		return coverage.RecordedMessage(sessionID, hash)
 	}
 	return coverage.Suppresses(sessionID, item.Event.Event.Action, item.TimestampMS)
 }
@@ -171,8 +187,6 @@ func commit(cursor *Cursor, ref SessionRef, mapped []MappedEvent, written int) {
 		case SourceSession:
 			cursor.Started = true
 		case SourceUsage:
-			cursor.PromptTokens = ref.PromptTokens
-			cursor.CompletionTokens = ref.CompletionTokens
 			cursor.Cost = ref.Cost
 		}
 	}
