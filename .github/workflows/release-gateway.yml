@@ -6,13 +6,14 @@ name: Release Gateway
 #   1. verify   — the tag is gateway-v<version>, <version> is what the source builds
 #                 (cmd/beacon-gateway/version.go), and the module's checks pass.
 #   2. build    — scripts/release-build.sh (the build CI's gateway job runs on every change), the image
-#                 pushed by version, build-provenance attestations for the archives and the image, and
-#                 a draft release carrying the archives and checksums.txt.
+#                 pushed by digest only (no tag yet), build-provenance attestations for the archives
+#                 and the image, and a draft release carrying the archives and checksums.txt.
 #   3. smoke    — scripts/image-smoke.sh on the pushed image, by digest, on amd64 and arm64 runners.
 #   4. sign     — the only job that sees the signing key: checks it against the pinned fingerprint and
 #                 signs checksums.txt.
-#   5. publish  — checks the signature against the draft's checksums.txt, attaches it with the public
-#                 key, publishes, and makes sure GitHub's "Latest" release is still the CLI's.
+#   5. publish  — checks the signature against the draft's checksums.txt, tags the smoke-tested image
+#                 digest `:<version>`, attaches the signature with the public key, publishes, and makes
+#                 sure GitHub's "Latest" release is still the CLI's.
 #
 # Independent of the CLI's `v*` release on purpose, like the extension's `ext-v*`: the gateway
 # versions on its own cadence and shares no assets with the CLI. GitHub tag patterns anchor at the
@@ -23,7 +24,8 @@ name: Release Gateway
 # and holds BEACON_LINUX_SIGNING_KEY (and its passphrase, if it has one) and nothing else: the
 # `release` environment's Apple, Homebrew and apt secrets are never reachable from here. The sign
 # job checks out only the fingerprint file and builds nothing; it has a read-only token. Only
-# `publish`, which runs nothing from the repository, edits the release.
+# `publish`, which runs nothing from the repository, edits the release and adds the image's
+# `:<version>` tag, only after the smoke test and the signature check have passed.
 #
 # The release stays a draft until checksums.txt.sig is attached, so it is never visible unsigned.
 # A published release is never rebuilt: `build` refuses one, so a re-run cannot change the bytes or
@@ -163,8 +165,10 @@ jobs:
       - name: Build the release
         run: sh gateway/scripts/release-build.sh
 
-      # Every layer and the image's dates are the commit's (SOURCE_DATE_EPOCH, rewrite-timestamp), so
-      # a draft's re-run pushes the same digest. No buildx provenance or SBOM in the index: the GitHub
+      # Pushed by digest only: the `:<version>` tag does not exist until `publish` adds it, after the
+      # smoke test and the signature check, so nobody pinning a version can pull an image that failed
+      # either or that a draft's re-run later replaces. Every layer and the image's dates are the
+      # commit's (SOURCE_DATE_EPOCH, rewrite-timestamp), so a draft's re-run pushes the same digest. No buildx provenance or SBOM in the index: the GitHub
       # attestation below is the provenance, and attestation manifests show up as unknown/unknown
       # platforms in tools that list the index.
       - name: Build and push the image
@@ -181,7 +185,7 @@ jobs:
             --platform linux/amd64,linux/arm64 \
             --build-arg VERSION="$VERSION" --build-arg REVISION="$(git rev-parse HEAD)" \
             --provenance=false --sbom=false \
-            --output "type=image,name=$IMAGE:$VERSION,push=true,rewrite-timestamp=true" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true" \
             --metadata-file "$RUNNER_TEMP/image.json"
           digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")"
           case "$digest" in
@@ -189,7 +193,7 @@ jobs:
             *) echo "::error::buildx reported no image digest"; exit 1 ;;
           esac
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "Pushed $IMAGE:$VERSION@$digest"
+          echo "Pushed $IMAGE@$digest (untagged until publish)"
 
       - name: Attest the archives
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -229,10 +233,12 @@ jobs:
             echo "**Verify** the image and an archive against this repository's build provenance, and \`checksums.txt\` against Beacon's release key. The key file comes from the release, so only its pinned fingerprint (\`$fingerprints\`, as https://docs.beacon.sh/platforms/linux#release-signing publishes) may sign: a key swapped in with the files must not pass."
             echo
             sed -e "s|{{IMAGE}}|$IMAGE|g" -e "s|{{DIGEST}}|$DIGEST|g" -e "s|{{REPO}}|$REPO|g" \
-              -e "s|{{VERSION}}|$VERSION|g" -e "s|{{FPRS}}|$fingerprints|g" <<'VERIFY'
+              -e "s|{{VERSION}}|$VERSION|g" -e "s|{{TAG}}|$TAG|g" -e "s|{{FPRS}}|$fingerprints|g" <<'VERIFY'
           ```bash
-          gh attestation verify oci://{{IMAGE}}@{{DIGEST}} --repo {{REPO}}
-          gh attestation verify beacon-gateway_{{VERSION}}_linux_amd64.tar.gz --repo {{REPO}}
+          gh attestation verify oci://{{IMAGE}}@{{DIGEST}} --repo {{REPO}} \
+            --signer-workflow {{REPO}}/.github/workflows/release-gateway.yml --source-ref refs/tags/{{TAG}}
+          gh attestation verify beacon-gateway_{{VERSION}}_linux_amd64.tar.gz --repo {{REPO}} \
+            --signer-workflow {{REPO}}/.github/workflows/release-gateway.yml --source-ref refs/tags/{{TAG}}
           (
             set -euo pipefail
             FPRS="{{FPRS}}"
@@ -377,14 +383,17 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [build, sign]
+    needs: [verify, build, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      packages: write
     env:
       REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      DIGEST: ${{ needs.build.outputs.digest }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -404,6 +413,12 @@ jobs:
             gpgv --keyring "$PWD/beacon-release-key.gpg" checksums.txt.sig published/checksums.txt
           }
           verify_release
+          # The image gets its version tag only now: it passed the smoke test, and the checksums.txt
+          # it was released with is signed. Without a pre-existing tag, a failed or unsigned run
+          # leaves nothing under `:$VERSION`. Re-running a draft re-points the tag only until the
+          # release is published, after which `build` refuses to run again.
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           gh release upload "$TAG" --repo "$REPO" --clobber \
             checksums.txt.sig beacon-release-key.gpg beacon-release-key.asc
           gh release edit "$TAG" --repo "$REPO" --draft=false --latest=false

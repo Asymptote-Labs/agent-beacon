@@ -106,8 +106,10 @@ repository's build provenance, and `checksums.txt` against Beacon's release key 
 signing](/platforms/linux#release-signing) describes:
 
 ```bash title="Verify"
-gh attestation verify oci://ghcr.io/asymptote-labs/beacon-gateway:${VERSION} --repo asymptote-labs/agent-beacon
-gh attestation verify "beacon-gateway_${VERSION}_linux_amd64.tar.gz" --repo asymptote-labs/agent-beacon
+gh attestation verify oci://ghcr.io/asymptote-labs/beacon-gateway:${VERSION} --repo asymptote-labs/agent-beacon \
+  --signer-workflow asymptote-labs/agent-beacon/.github/workflows/release-gateway.yml --source-ref "refs/tags/gateway-v${VERSION}"
+gh attestation verify "beacon-gateway_${VERSION}_linux_amd64.tar.gz" --repo asymptote-labs/agent-beacon \
+  --signer-workflow asymptote-labs/agent-beacon/.github/workflows/release-gateway.yml --source-ref "refs/tags/gateway-v${VERSION}"
 ```
 
 ```bash title="Build from source"

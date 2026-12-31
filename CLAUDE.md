@@ -771,7 +771,9 @@ developer mode.
 tag runs `.github/workflows/release-gateway.yml`, which publishes its own GitHub release (static
 `beacon-gateway_<version>_{linux,darwin}_{amd64,arm64}.tar.gz`, `checksums.txt`,
 `checksums.txt.sig` and the release key) and pushes
-`ghcr.io/asymptote-labs/beacon-gateway:<version>` for linux/amd64 and linux/arm64. It never moves
+`ghcr.io/asymptote-labs/beacon-gateway:<version>` for linux/amd64 and linux/arm64. The image is
+pushed by digest only; the `publish` job adds the `:<version>` tag after the smoke test and the
+`checksums.txt` signature check, so an image that failed either has no version tag. It never moves
 a tag after the release is published and pushes no `latest` tag: deployments pin a version or a
 digest. `gateway-v*` and the CLI's `v*` cannot collide, as with `ext-v*`.
 
@@ -824,8 +826,10 @@ gpgv --keyring /tmp/gw/pinned.gpg --status-fd 1 /tmp/gw/checksums.txt.sig /tmp/g
   awk -v fprs="$FPRS" 'BEGIN { n = split(toupper(fprs), f, " "); for (i = 1; i <= n; i++) pinned[f[i]] = 1 }
     $1 == "[GNUPG:]" && $2 == "VALIDSIG" && (toupper($NF) in pinned) { ok = 1 } END { exit !ok }' && echo "signed by a pinned key"
 (cd /tmp/gw && sha256sum --check --ignore-missing checksums.txt)
-gh attestation verify /tmp/gw/beacon-gateway_<version>_linux_amd64.tar.gz --repo Asymptote-Labs/agent-beacon
-gh attestation verify oci://ghcr.io/asymptote-labs/beacon-gateway:<version> --repo Asymptote-Labs/agent-beacon
+gh attestation verify /tmp/gw/beacon-gateway_<version>_linux_amd64.tar.gz --repo Asymptote-Labs/agent-beacon \
+  --signer-workflow Asymptote-Labs/agent-beacon/.github/workflows/release-gateway.yml --source-ref refs/tags/gateway-v<version>
+gh attestation verify oci://ghcr.io/asymptote-labs/beacon-gateway:<version> --repo Asymptote-Labs/agent-beacon \
+  --signer-workflow Asymptote-Labs/agent-beacon/.github/workflows/release-gateway.yml --source-ref refs/tags/gateway-v<version>
 docker run --rm ghcr.io/asymptote-labs/beacon-gateway:<version> -version
 ```
 
