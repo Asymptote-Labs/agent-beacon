@@ -98,6 +98,57 @@ const (
 	Spooled
 )
 
+// ProbeDeidentify checks whether the collector serving logPath over the local ingest socket
+// advertises server-side de-identification support. It returns (capable, answered): answered is
+// true when a collector answered for logPath; capable is true only when that collector advertised
+// de-identification support.
+func (d Deliverer) ProbeDeidentify(logPath string) (capable bool, answered bool) {
+	if !d.Applies(logPath) || d.inBackoff() {
+		return false, false
+	}
+	c := d.Client
+	c.LogPath = logPath
+	resp, err := c.ProbeCapabilities()
+	switch {
+	case err == nil:
+		d.clearFailure()
+		return resp.Deidentify, true
+	case errors.Is(err, ErrLogMismatch), errors.Is(err, ErrNoSocket), errors.Is(err, ErrUntrustedSocket):
+		return false, false
+	default:
+		d.recordFailure()
+		return false, false
+	}
+}
+
+// SendOnly delivers line exclusively through the collector's ingest socket (never falling back to
+// direct append or spooling). It returns (true, err) when the collector handled the line (accepted
+// or rejected), or (false, nil) when the socket was unavailable and the caller should fall back.
+func (d Deliverer) SendOnly(logPath string, line []byte) (bool, error) {
+	if !d.Applies(logPath) || d.inBackoff() {
+		return false, nil
+	}
+	c := d.Client
+	c.LogPath = logPath
+	resp, err := c.Send([][]byte{line})
+	switch {
+	case err == nil && resp.Rejected > 0:
+		return true, fmt.Errorf("the collector rejected the event: %w", ErrRejected)
+	case err == nil:
+		d.clearFailure()
+		d.drain(logPath, func(lines [][]byte) (int, error) {
+			resp, err := c.Send(lines)
+			return resp.Processed, err
+		})
+		return true, nil
+	case errors.Is(err, ErrLogMismatch), errors.Is(err, ErrNoSocket), errors.Is(err, ErrUntrustedSocket):
+		return false, nil
+	default:
+		d.recordFailure()
+		return false, nil
+	}
+}
+
 // Write gets one line, meant for logPath, into that log. appendLine appends one line directly, the
 // way the writer always has.
 //

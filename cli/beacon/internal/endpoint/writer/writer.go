@@ -60,6 +60,9 @@ type Options struct {
 	// validation, sets it; telemetry writers leave it unset, because a spooled line is late, not
 	// lost.
 	RequireWritten bool
+	// Deidentifier, when set, overrides the endpoint config's de-identification engine for this
+	// write. When nil, AppendEvent consults Deidentifier(opts.UserMode).
+	Deidentifier *asymptoteobserve.Deidentifier
 }
 
 // ErrSpooled reports that a restricted log refused a line while its collector was unreachable, so
@@ -96,20 +99,73 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 	if opts.RotateArchives < 1 {
 		opts.RotateArchives = DefaultRotateArchives
 	}
+	deidentifier := opts.Deidentifier
+	fromConfig := deidentifier == nil
+	if fromConfig {
+		deidentifier = Deidentifier(opts.UserMode)
+	}
+	useIngest := opts.Guard == nil && opts.Budget == nil && Ingest.Applies(opts.Path)
+	compatRetention := false
+	if deidentifier != nil && useIngest {
+		capable, answered := Ingest.ProbeDeidentify(opts.Path)
+		if capable && fromConfig && !deidentifier.HasPlaceholderKey() {
+			data, err := encodeEventLine(event, opts, nil, false)
+			if err != nil {
+				return "", err
+			}
+			handled, sendErr := Ingest.SendOnly(opts.Path, data)
+			if handled {
+				if sendErr != nil {
+					return "", sendErr
+				}
+				return opts.Path, nil
+			}
+			compatRetention = true
+		} else if (answered && !capable) || (!answered && asymptoteobserve.RuntimeLogAccessRestricted(opts.Path)) {
+			compatRetention = true
+		}
+	}
+	if fromConfig && deidentifier != nil && !deidentifier.HasPlaceholderKey() {
+		deidentifier = deidentifier.WithEphemeralKey()
+	}
+	data, err := encodeEventLine(event, opts, deidentifier, compatRetention)
+	if err != nil {
+		return "", err
+	}
+	line := append(data, '\n')
+	if useIngest {
+		if err := deliver(opts, data); err != nil {
+			return "", err
+		}
+		return opts.Path, nil
+	}
+	if err := appendJSONL(opts.Path, line, opts.RotateSize, opts.RotateArchives, opts.Guard, opts.Budget); err != nil {
+		return "", err
+	}
+	return opts.Path, nil
+}
+
+func encodeEventLine(event schema.Event, opts Options, deidentifier *asymptoteobserve.Deidentifier, compatRetention bool) ([]byte, error) {
 	asymptoteobserve.AttachDerivedTrace(&event)
 	event = asymptoteobserve.PrepareEventForWrite(event, opts.MaxBytes, asymptoteobserve.EventSanitizeOptions{
 		RedactSecrets: true,
 		Excerpts:      Excerpts(opts.UserMode),
+		Deidentifier:  deidentifier,
 	})
+	if compatRetention && event.Content != nil && event.Content.Retention == asymptoteobserve.ContentRetentionDeidentified {
+		c := *event.Content
+		c.Retention = asymptoteobserve.ContentRetentionRedacted
+		event.Content = &c
+	}
 	if err := event.Validate(); err != nil {
-		return "", err
+		return nil, err
 	}
 	if opts.Repeats != nil {
 		opts.Repeats.mark(opts.Path, &event)
 	}
 	data, err := json.Marshal(event)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var stamp func(id string) ([]byte, error)
 	if event.Event.ID == "" {
@@ -120,21 +176,7 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 	}
 	// An oversized event is cut down rather than refused: a session sweep that gets an error stops
 	// at that line and meets it again on every later sweep.
-	data, err = asymptoteobserve.FitEventLine(data, opts.MaxBytes, stamp)
-	if err != nil {
-		return "", err
-	}
-	line := append(data, '\n')
-	if opts.Guard == nil && opts.Budget == nil && Ingest.Applies(opts.Path) {
-		if err := deliver(opts, data); err != nil {
-			return "", err
-		}
-		return opts.Path, nil
-	}
-	if err := appendJSONL(opts.Path, line, opts.RotateSize, opts.RotateArchives, opts.Guard, opts.Budget); err != nil {
-		return "", err
-	}
-	return opts.Path, nil
+	return asymptoteobserve.FitEventLine(data, opts.MaxBytes, stamp)
 }
 
 // Ingest delivers to the system log through the collector when the endpoint is in the restricted
@@ -267,6 +309,12 @@ func Excerpts(userMode bool) *asymptoteobserve.Excerpter {
 		})
 	}
 	return x
+}
+
+// Deidentifier returns the process-cached de-identification engine for the endpoint config
+// (reloading when config.json changes), or nil when de-identification is not enabled.
+func Deidentifier(userMode bool) *asymptoteobserve.Deidentifier {
+	return asymptoteobserve.DeidentifierForConfig(endpointconfig.ConfigPath(userMode))
 }
 
 // PlanWarnings is where Excerpts warns of a plan it cannot use; tests point it elsewhere.

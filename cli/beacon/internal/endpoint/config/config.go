@@ -124,10 +124,13 @@ type Config struct {
 	SessionSync *SessionSync `json:"session_sync,omitempty"`
 	// Notify controls local desktop notifications (`beacon notify`). Off unless set and
 	// user-mode only: system-mode installs never enable it.
-	Notify        *Notify        `json:"notify,omitempty"`
-	Destinations  *Destinations  `json:"destinations,omitempty"`
-	ManagedIngest *ManagedIngest `json:"managed_ingest,omitempty"`
-	AutoUpdate    *AutoUpdate    `json:"auto_update,omitempty"`
+	Notify *Notify `json:"notify,omitempty"`
+	// Deidentify enables local de-identification of personal and business data in retained
+	// content before events are written to disk or forwarded. Off unless set and enabled.
+	Deidentify    *asymptoteobserve.DeidentifyConfig `json:"deidentify,omitempty"`
+	Destinations  *Destinations                      `json:"destinations,omitempty"`
+	ManagedIngest *ManagedIngest                     `json:"managed_ingest,omitempty"`
+	AutoUpdate    *AutoUpdate                        `json:"auto_update,omitempty"`
 	// LogAccess is the system log's access mode: "shared" (empty, the default) or "restricted".
 	// Read it through RestrictedLogAccess, which also accounts for user mode.
 	LogAccess string `json:"log_access,omitempty"`
@@ -453,6 +456,57 @@ func syncDashboardMarker(configPath string, disabled bool) error {
 		return err
 	}
 	return nil
+}
+
+// syncDeidentifySidecar writes the non-secret deidentify.json sidecar (0644 in system mode,
+// 0600 in user mode) and the restricted deidentify-key file (0600 root-only in system mode via
+// writeSecretFile, 0600 user-only in user mode) beside config.json when de-identification is
+// enabled, and removes both when disabled. Separating the key from deidentify.json ensures
+// unprivileged writers can read the non-secret settings without giving every local user on a
+// system install access to the HMAC key.
+func syncDeidentifySidecar(configPath string, cfg *asymptoteobserve.DeidentifyConfig, userMode bool) error {
+	sidecarPath := asymptoteobserve.DeidentifySidecarPath(configPath)
+	keyPath := asymptoteobserve.DeidentifyKeyPath(configPath)
+	if cfg == nil || !cfg.Enabled {
+		if err := os.Remove(sidecarPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Remove(keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+
+	// Preserve existing key in deidentify-key (or inline cfg.PlaceholderKey) or generate a new one.
+	key := strings.TrimSpace(cfg.PlaceholderKey)
+	if key == "" {
+		if existing, err := os.ReadFile(keyPath); err == nil {
+			key = strings.TrimSpace(string(existing))
+		}
+	}
+	if key == "" {
+		var err error
+		key, err = asymptoteobserve.GenerateDeidentifyKey()
+		if err != nil {
+			return err
+		}
+	}
+	if err := writeSecretFile(userMode, keyPath, []byte(key+"\n")); err != nil {
+		return err
+	}
+
+	// Never write placeholder_key into the readable deidentify.json sidecar.
+	sidecar := *cfg
+	sidecar.PlaceholderKey = ""
+	data, err := json.MarshalIndent(sidecar, "", "  ")
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0644)
+	if userMode {
+		mode = 0600
+	}
+	return atomicfile.Write(sidecarPath, append(data, '\n'), mode)
 }
 
 // RestrictedLogAccess reports whether this endpoint's system log is in the restricted access mode:
@@ -990,6 +1044,11 @@ func Save(cfg Config) (string, error) {
 	if err := ValidateDestinations(cfg.Destinations); err != nil {
 		return "", err
 	}
+	if cfg.Deidentify != nil {
+		if err := cfg.Deidentify.Validate(); err != nil {
+			return "", fmt.Errorf("deidentify: %w", err)
+		}
+	}
 	path := ConfigPath(cfg.UserMode)
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
@@ -1009,6 +1068,12 @@ func Save(cfg Config) (string, error) {
 		}
 	} else if err := atomicfile.Write(path, data, 0644); err != nil {
 		return "", err
+	}
+	// Publish the non-secret deidentify.json sidecar so unprivileged writers (hooks, CLI, share)
+	// can read de-identification settings even when config.json is root-only, and share one
+	// per-install local placeholder key across processes.
+	if err := syncDeidentifySidecar(path, cfg.Deidentify, cfg.UserMode); err != nil {
+		return "", fmt.Errorf("sync deidentify sidecar: %w", err)
 	}
 	// The dashboard switch has to reach accounts that cannot read a root-only config.json.
 	if !cfg.UserMode {

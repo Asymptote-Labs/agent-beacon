@@ -83,6 +83,14 @@ Before anything leaves the machine:
 
 beacon.sh redacts every string again on its side. Redaction catches common credential shapes, not everything sensitive, so read `--print` before sharing a session that touched secrets.
 
+### De-identifying a shared trace
+
+Pass `--deidentify` to `beacon share` (or `beacon share refresh`) to replace personal and business entities (`PERSON`, `ORG`, `EMAIL`, `PHONE`, `ADDRESS`, `ID`, `CARD`, `AMOUNT`, plus any `deidentify.custom_terms` and `deidentify.custom_patterns` configured in your endpoint `config.json`) with session-stable placeholders (`[PERSON_1]`, `[ORG_1]`, `[AMOUNT_1]`) before uploading. Placeholder numbering runs in chronological trace order, pre-deidentification content hashes on changed events are cleared, event ids are keyed under a per-trace key (just like keyed Metadata-only shares), and the choice is recorded for the trace in `~/.beacon/endpoint/share-keys.json` so later `refresh`, `--follow`, and git pre-push uploads keep de-identifying it without needing the flag again. The entity mapping is never written to disk or uploaded. De-identified traces carry `"retention": "deidentified"` in the trace summary and events. On a Metadata-only endpoint, Metadata-only remains in force because it omits retained content entirely.
+
+```bash title="Preview a de-identified trace before uploading"
+beacon share --deidentify --print
+```
+
 ### Secret scan
 
 When [TruffleHog](https://github.com/trufflesecurity/trufflehog) is installed (`trufflehog` on `PATH`), every upload is scanned with its detectors before the first request, as a second check after Beacon's own redaction. This covers `beacon share`, `refresh`, `--follow`, `beacon feedback send --attach-share` and the [git pre-push share](/cli/git). Only what the upload is about to send is scanned: the trace body and the events beacon.sh does not have yet. The copy is written under `~/.beacon/endpoint/share-scan` (0700), beside the Beacon data it is taken from, and removed when the scan ends or times out. If the command is interrupted mid-scan, the next scan removes the leftover copy once it is 15 minutes old. The pre-push share scans every session of a push in one TruffleHog run before any upload starts, so the scan does not use up the hook's time budget one session at a time. Each upload is still judged only on what it sends, so content beacon.sh already holds (for example, shared earlier with the scan off) does not block new events. Beacon runs `trufflehog filesystem --json --no-verification --no-update`, so TruffleHog does not check a credential against its provider or update itself.

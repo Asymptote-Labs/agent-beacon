@@ -12,6 +12,7 @@ Beacon can write supported prompt, command, tool, file, approval, policy, and ru
 | Control | Behavior |
 |---------|----------|
 | Redaction | Common secret patterns are replaced before retained content is written (see [What is redacted](#what-is-redacted)) |
+| De-identification (optional) | Personal and business entities (`PERSON`, `ORG`, `EMAIL`, `PHONE`, `ADDRESS`, `ID`, `CARD`, `AMOUNT`, plus custom terms and patterns) can be replaced locally with placeholders (`[PERSON_1]`, `[ORG_1]`, … or keyed `[PERSON_a1b2c3d4]`) and marked `content.retention: "deidentified"` (see [De-identification](#de-identification)) |
 | Sanitization | Runtime payloads are normalized into typed event fields instead of storing source payloads verbatim wherever possible |
 | Truncation | Oversized fields are shortened and marked with truncation metadata |
 | Event-size limits | Events are bounded before they are written to `runtime.jsonl` or sent to configured destinations; Splunk HEC and the OTLP forward carry OTLP rather than Beacon events, see [Forwarding implications](#forwarding-implications) |
@@ -33,6 +34,35 @@ Redaction runs on retained text (prompts, command output, diffs, tool arguments 
 | An AWS secret key beside its key id | the 40-character secret that follows an `AKIA…` or `ASIA…` key id within a few spaces, commas, colons, pipes or quotes, as in a credentials CSV (`AKIA…,wJalr…`) or a table |
 
 Redaction is pattern-based. Short password flags inside nested shell strings or execution wrappers such as `docker exec` are not reliably recognized. A credential with no label and no recognizable shape, such as a bare random password, is not detected, so treat retained content as sensitive. Metadata-only forwarding is the control for keeping prompts, responses, tool arguments and results, command output and diffs off Beacon Cloud, and [`beacon share`](/cli/share#metadata-only-endpoints) follows it: a Metadata-only endpoint shares none of them either. It keeps command lines and file paths, which are redacted the same way but can carry content of their own: a here-document a command writes to a file, an inline `python -c` or `node -e` script, a prompt passed to another agent on its command line (`claude -p "..."`).
+
+## De-identification
+
+Secret redaction catches credentials, not names, customer companies, emails, phone numbers, street addresses, account numbers, payment cards, or dollar amounts. When teams need retained traces to stay readable without keeping raw personal or business data on disk or in forwarded logs, enable the optional `deidentified` retention level in your endpoint `config.json`:
+
+```json
+{
+  "deidentify": {
+    "enabled": true,
+    "custom_terms": [
+      { "label": "PROJECT", "term": "Project Aurora" },
+      { "label": "ORG", "term": "Northwind" }
+    ],
+    "custom_patterns": [
+      { "label": "TICKET", "pattern": "\\bACCT-[0-9]{6}\\b" }
+    ]
+  }
+}
+```
+
+When enabled:
+
+- De-identification runs locally on the endpoint after secret redaction and before events are written to `runtime.jsonl` or sent through collector egress (`falcon_hec`, `splunk_hec`, and OTLP forwarding). All local writers — hooks, the CLI, and a collector that supports `beacon_deidentify` — reload `config.json` automatically; on a system install, run `beacon endpoint repair` after editing `config.json` to sync the readable `deidentify.json` sidecar and restricted `deidentify-key`.
+- Built-in detectors cover `PERSON`, `ORG`, `EMAIL`, `PHONE`, `ADDRESS`, `ID` (SSNs, IBANs with Mod-97 checksum, labeled IDs), `CARD` (Luhn-validated), and `AMOUNT`, while preserving shell variables, file paths, versions, IPs, UUIDs, and `[REDACTED]` tokens so threat rules continue to evaluate.
+- Repeated occurrences of the same entity within a session receive the same placeholder across hook and OTLP events on user installs and restricted-log system installs (`--system --log-access=restricted`, where hooks deliver through `beacon_ingest` in the root collector and share its root-only `deidentify-key`).
+- The entity-to-placeholder mapping is held strictly in memory with bounded LRU eviction and is never written to disk or forwarded. When saved through Beacon config, non-secret de-identification settings live in `deidentify.json` beside `config.json` while the local 32-byte HMAC key lives separately in a restricted `0600` `deidentify-key` file (root-only on system installs, user-only on user installs; never forwarded or uploaded). Writers that hold `deidentify-key` (user-mode writers and the root collector, including `beacon_ingest`, `beaconjson`, and `falcon_hec`) produce consistent cross-process placeholders (`[PERSON_<8-hex>]`) and keyed `hmac:` hashes on changed events. On shared-log system installs (where unprivileged hooks append directly without `beacon_ingest` and cannot read root-only `deidentify-key`), collector OTLP events share session-stable placeholders while each unprivileged hook invocation uses an ephemeral per-process key so `deidentify-key` is never exposed to other local users; enable `--log-access=restricted` on system installs when cross-process hook-to-OTLP placeholder coherence is required.
+- De-identified events carry `"content": { "retention": "deidentified", "included": true, "redacted": true }` so findings and shared traces show which retention level applied.
+
+You can also de-identify a single shared trace without enabling endpoint-wide de-identification using `beacon share --deidentify` (see [`beacon share`](/cli/share#de-identifying-a-shared-trace)).
 
 ## Prompt event example
 

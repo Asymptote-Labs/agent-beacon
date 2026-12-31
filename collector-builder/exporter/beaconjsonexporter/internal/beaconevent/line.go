@@ -17,6 +17,12 @@ type LineWriter struct {
 	// Excerpts keeps the excerpts of the texts the writer cuts that the rules would match on; nil
 	// keeps none.
 	Excerpts *asymptoteobserve.Excerpter
+	// Deidentifier, when set, replaces personal and business entities in retained content with
+	// session-stable placeholders and marks content.retention as deidentified.
+	Deidentifier *asymptoteobserve.Deidentifier
+	// DeidentifierFunc, when set and Deidentifier is nil, resolves the active Deidentifier
+	// dynamically (reloading when config.json / deidentify.json changes on disk).
+	DeidentifierFunc func() *asymptoteobserve.Deidentifier
 	// Sequence numbers the events this writer writes, in the order it walks them off the wire.
 	// Nanosecond timestamps order almost everything on their own, but one metric export flushes a
 	// batch of datapoints that all carry the same collection instant; the counter is what recovers
@@ -63,7 +69,15 @@ func (w LineWriter) Line(event Event) ([]byte, error) {
 // of gen_ai keeps; a coding agent's reply rarely needs more, and its OTLP gen_ai fields can carry
 // whole message histories.
 func (w LineWriter) Prepare(event Event) Event {
-	opts := asymptoteobserve.EventSanitizeOptions{RedactSecrets: w.RedactSecrets, Excerpts: w.Excerpts}
+	deidentifier := w.Deidentifier
+	if deidentifier == nil && w.DeidentifierFunc != nil {
+		deidentifier = w.DeidentifierFunc()
+	}
+	opts := asymptoteobserve.EventSanitizeOptions{
+		RedactSecrets: w.RedactSecrets,
+		Excerpts:      w.Excerpts,
+		Deidentifier:  deidentifier,
+	}
 	if event.GenAI != nil && event.GenAI.Output != nil && asymptoteobserve.HarnessIsChatApp(event.Harness.Name) {
 		opts.GenAIOutputLimit = asymptoteobserve.ChatAnswerStringLimit
 		event.Raw = withoutRawAnswer(event.Raw)

@@ -32,6 +32,11 @@ type Config struct {
 	// localingest default and a negative rate turns the bound off.
 	RateBytesPerSecond float64 `mapstructure:"rate_bytes_per_second"`
 	RateBurstBytes     float64 `mapstructure:"rate_burst_bytes"`
+	// DeidentifyConfig is an optional endpoint config.json (or standalone deidentify JSON) path.
+	// When set, beacon_ingest dynamically resolves de-identification settings using the
+	// collector's privileged access to deidentify-key so hook events share session-stable
+	// placeholders with OTLP events on restricted-log system installs.
+	DeidentifyConfig string `mapstructure:"deidentify_config"`
 }
 
 func createDefaultConfig() *Config {

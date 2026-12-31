@@ -552,9 +552,10 @@ type ExcerptScanInfo struct {
 }
 
 const (
-	ContentRetentionMetadata = "metadata"
-	ContentRetentionRedacted = "redacted"
-	ContentRetentionFull     = "full"
+	ContentRetentionMetadata     = "metadata"
+	ContentRetentionRedacted     = "redacted"
+	ContentRetentionDeidentified = "deidentified"
+	ContentRetentionFull         = "full"
 )
 
 type GenAIAgentInfo struct {
@@ -1114,9 +1115,9 @@ func (e Event) Validate() error {
 	}
 	if e.Content != nil && e.Content.Retention != "" {
 		switch e.Content.Retention {
-		case ContentRetentionMetadata, ContentRetentionRedacted, ContentRetentionFull:
+		case ContentRetentionMetadata, ContentRetentionRedacted, ContentRetentionDeidentified, ContentRetentionFull:
 		default:
-			return errors.New("content.retention must be metadata, redacted, or full")
+			return errors.New("content.retention must be metadata, redacted, deidentified, or full")
 		}
 	}
 	if e.Action != nil && !e.Action.Valid() && !e.Action.ReplayMark() {

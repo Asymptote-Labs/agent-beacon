@@ -2738,6 +2738,10 @@ type EventSanitizeOptions struct {
 	// the tool result, the tool description and command.output removed that the active rules
 	// would match on.
 	Excerpts *Excerpter
+	// Deidentifier, when set, replaces personal and business entities in retained content with
+	// session-stable placeholders ([PERSON_1], [ORG_1], ...) and marks content.retention as
+	// ContentRetentionDeidentified.
+	Deidentifier *Deidentifier
 }
 
 // SanitizeEvent is SanitizeEventWith with secret redaction on and the default limits, which is what
@@ -2812,6 +2816,9 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 		event.Content = &content
 	}
 	opts.Excerpts.Excerpt(&event, cut, redact)
+	if opts.Deidentifier != nil {
+		opts.Deidentifier.DeidentifyEvent(&event)
+	}
 	// Marshaling the event only to measure it was a third of SanitizeEvent's cost. A bound on its
 	// size decides most events without it; a marshal that fails leaves Truncated as it was.
 	if n, ok := jsonSizeBound(&event, maxBytes); !ok || n > maxBytes {

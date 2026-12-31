@@ -681,7 +681,36 @@ func endpointUser() asymptoteobserve.UserInfo {
 var writeEndpointJSON = writeEndpointJSONFile
 
 func writeEndpointJSONFile(path string, event *asymptoteobserve.Event) error {
-	data, err := encodeEndpointLine(event)
+	deidentifier := asymptoteobserve.DeidentifierForConfig(deidentifyConfigPath())
+	compatRetention := false
+	if deidentifier != nil && EndpointIngest.Applies(path) {
+		capable, answered := EndpointIngest.ProbeDeidentify(path)
+		if capable && !deidentifier.HasPlaceholderKey() {
+			// On a restricted-log system install whose collector supports beacon_ingest
+			// de-identification, defer de-identification to the privileged collector so hook
+			// events share the root-only deidentify-key and session-stable placeholders with
+			// OTLP events. Only send through the socket (never direct-append or spool raw).
+			deferred := *event
+			data, err := encodeEndpointLineWith(&deferred, nil, false)
+			if err != nil {
+				return err
+			}
+			handled, sendErr := EndpointIngest.SendOnly(path, data)
+			if handled {
+				event.Event.ID = deferred.Event.ID
+				return sendErr
+			}
+			// Collector stopped between probe and send; fall back to local de-identification
+			// below with collector-compatible retention.
+			compatRetention = true
+		} else if (answered && !capable) || (!answered && asymptoteobserve.RuntimeLogAccessRestricted(path)) {
+			// Older beacon_ingest collectors predate content.retention="deidentified" and
+			// permanently reject it via Event.Validate(). Keep "redacted" so events are never
+			// dropped (a newer collector draining the spool later upgrades retention).
+			compatRetention = true
+		}
+	}
+	data, err := encodeEndpointLineWith(event, deidentifier, compatRetention)
 	if err != nil {
 		return err
 	}
@@ -695,10 +724,26 @@ func writeEndpointJSONFile(path string, event *asymptoteobserve.Event) error {
 // a failed write) keeps it. An event decoded from a line a hook already wrote (a staged one,
 // DecodeWrittenEvent) keeps the excerpts that hook kept.
 func encodeEndpointLine(event *asymptoteobserve.Event) ([]byte, error) {
+	return encodeEndpointLineWith(event, asymptoteobserve.DeidentifierForConfig(deidentifyConfigPath()), false)
+}
+
+func encodeEndpointLineWith(event *asymptoteobserve.Event, deidentifier *asymptoteobserve.Deidentifier, compatRetention bool) ([]byte, error) {
+	if deidentifier != nil && !deidentifier.HasPlaceholderKey() {
+		// Each hook runs as a separate process: when no shared persistent placeholder_key is
+		// readable, use an ephemeral per-process key so separate invocations never collide on
+		// [PERSON_1].
+		deidentifier = deidentifier.WithEphemeralKey()
+	}
 	line := asymptoteobserve.PrepareEventForWrite(*event, asymptoteobserve.DefaultMaxEventBytes, asymptoteobserve.EventSanitizeOptions{
 		RedactSecrets: true,
 		Excerpts:      asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget),
+		Deidentifier:  deidentifier,
 	})
+	if compatRetention && line.Content != nil && line.Content.Retention == asymptoteobserve.ContentRetentionDeidentified {
+		c := *line.Content
+		c.Retention = asymptoteobserve.ContentRetentionRedacted
+		line.Content = &c
+	}
 	data, err := json.Marshal(line)
 	if err != nil {
 		return nil, err
@@ -784,6 +829,19 @@ func excerptPlanPath() string {
 		return ""
 	}
 	return textscan.PlanPath(filepath.Join(home, ".beacon", "endpoint", "rules"))
+}
+
+// deidentifyConfigPath is the endpoint config file that carries optional de-identification
+// settings: BEACON_ENDPOINT_CONFIG when set, otherwise the user's endpoint config.json.
+func deidentifyConfigPath() string {
+	if cfg := strings.TrimSpace(os.Getenv("BEACON_ENDPOINT_CONFIG")); cfg != "" {
+		return cfg
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".beacon", "endpoint", "config.json")
 }
 
 // appendEndpointJSONL is asymptoteobserve.AppendRuntimeLogLine, the append every Beacon writer

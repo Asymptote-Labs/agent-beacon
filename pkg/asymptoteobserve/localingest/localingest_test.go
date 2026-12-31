@@ -148,6 +148,94 @@ func TestStampLineReplacesTheClaimedUserWithThePeer(t *testing.T) {
 	}
 }
 
+func TestStampLineWithDeidentifierUsesPersistentKeyAndRecomputesID(t *testing.T) {
+	key, err := asymptoteobserve.GenerateDeidentifyKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectorDeid, err := asymptoteobserve.NewDeidentifier(asymptoteobserve.DeidentifyConfig{
+		Enabled:        true,
+		PlaceholderKey: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second instance with the same key stands in for the OTLP beaconjson exporter.
+	otlpDeid, err := asymptoteobserve.NewDeidentifier(asymptoteobserve.DeidentifyConfig{
+		Enabled:        true,
+		PlaceholderKey: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rawPrompt := "Dear Jane Doe, send the invoice to alice@acme.example."
+	rawEv := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
+		Action:  "prompt.submitted",
+		Harness: asymptoteobserve.HarnessInfo{Name: "claude_code"},
+		Message: "User prompt",
+	})
+	rawEv.Session = &asymptoteobserve.SessionInfo{ID: "ingest-deid-sess"}
+	rawEv.Prompt = &asymptoteobserve.PromptInfo{Text: rawPrompt}
+	rawEv.Content = asymptoteobserve.ContentMarker(rawPrompt)
+	rawEv.Content.Retention = asymptoteobserve.ContentRetentionRedacted
+	rawEv.Content.Redacted = true
+	rawHash := rawEv.Content.Hash
+
+	rawWithoutID, err := json.Marshal(rawEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawID := asymptoteobserve.EventIDForLine(rawWithoutID)
+	rawEv.Event.ID = rawID
+	line, err := json.Marshal(rawEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := StampLineWithDeidentifier(line, Peer{UID: "1002"}, func(string) string { return "dev" }, collectorDeid)
+	if err != nil {
+		t.Fatalf("StampLineWithDeidentifier: %v", err)
+	}
+	if strings.Contains(string(out), "Jane Doe") || strings.Contains(string(out), "alice@acme.example") {
+		t.Fatalf("stamped line leaked PII: %s", string(out))
+	}
+
+	var got asymptoteobserve.Event
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal stamped line: %v", err)
+	}
+	if got.Content == nil || got.Content.Retention != asymptoteobserve.ContentRetentionDeidentified || !got.Content.Redacted {
+		t.Fatalf("Content = %+v, want deidentified", got.Content)
+	}
+	wantHash := otlpDeid.KeyedHash(rawHash)
+	if got.Content.Hash != wantHash {
+		t.Fatalf("Content.Hash = %q, want %q matching OTLP keyed digest", got.Content.Hash, wantHash)
+	}
+	if got.Event.ID == "" || got.Event.ID == rawID {
+		t.Fatalf("Event.ID = %q, want recomputed ID distinct from raw ID %q", got.Event.ID, rawID)
+	}
+
+	// Verify placeholder matches a separate OTLP Deidentifier with the same root key.
+	otlpText, _ := otlpDeid.DeidentifyString(asymptoteobserve.DeidentifySessionKey("claude_code", "ingest-deid-sess"), rawPrompt)
+	if got.Prompt.Text != otlpText {
+		t.Fatalf("hook prompt %q != OTLP prompt %q", got.Prompt.Text, otlpText)
+	}
+
+	// Idempotence: already-deidentified events must not be double-HMAC'd.
+	out2, err := StampLineWithDeidentifier(out, Peer{UID: "1002"}, func(string) string { return "dev" }, collectorDeid)
+	if err != nil {
+		t.Fatalf("second StampLineWithDeidentifier: %v", err)
+	}
+	var got2 asymptoteobserve.Event
+	if err := json.Unmarshal(out2, &got2); err != nil {
+		t.Fatal(err)
+	}
+	if got2.Content.Hash != wantHash || got2.Prompt.Text != otlpText {
+		t.Fatalf("second pass mutated already-deidentified event: hash=%q text=%q", got2.Content.Hash, got2.Prompt.Text)
+	}
+}
+
 func TestStampLineLeavesOutANameItCannotResolve(t *testing.T) {
 	for name, lookup := range map[string]func(string) string{
 		"nil lookup":   nil,

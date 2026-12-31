@@ -110,10 +110,11 @@ type Peer struct {
 // could not be written, the sender is over its rate -- stops there and reports it in Error, so the
 // client keeps lines[Processed:] and tries them again later.
 type Response struct {
-	Accepted  int    `json:"accepted"`
-	Rejected  int    `json:"rejected"`
-	Processed int    `json:"processed"`
-	Error     string `json:"error,omitempty"`
+	Accepted   int    `json:"accepted"`
+	Rejected   int    `json:"rejected"`
+	Processed  int    `json:"processed"`
+	Error      string `json:"error,omitempty"`
+	Deidentify bool   `json:"deidentify,omitempty"`
 }
 
 // StampLine validates one line a peer sent and returns the line to append to the runtime log, with
@@ -130,6 +131,13 @@ type Response struct {
 // lookupName resolves the peer's account (see Peer.UID) to a name and may be nil; a name it cannot
 // resolve is left out rather than taken from the event, which the sender wrote.
 func StampLine(line []byte, peer Peer, lookupName func(uid string) string) ([]byte, error) {
+	return StampLineWithDeidentifier(line, peer, lookupName, nil)
+}
+
+// StampLineWithDeidentifier validates one line a peer sent, stamps the peer's verified account,
+// optionally de-identifies the event when deidentifier is non-nil and the event has not already
+// been marked de-identified, and returns the line to append to the runtime log.
+func StampLineWithDeidentifier(line []byte, peer Peer, lookupName func(uid string) string, deidentifier *asymptoteobserve.Deidentifier) ([]byte, error) {
 	line = bytes.TrimSuffix(line, []byte{'\r'})
 	if len(line) == 0 {
 		return nil, fmt.Errorf("%w: empty line", ErrRejected)
@@ -181,13 +189,43 @@ func StampLine(line []byte, peer Peer, lookupName func(uid string) string) ([]by
 	// which action its report describes is not taken on its word. It is derived after the verified
 	// account replaces the one the sender wrote, since an action is scoped by its account.
 	if stamped, err := marshalLine(event); err == nil {
-		var reported asymptoteobserve.Event
-		if json.Unmarshal(stamped, &reported) == nil {
-			asymptoteobserve.RederiveAction(&reported)
-			if reported.Action != nil {
-				event["action"] = reported.Action
+		var current asymptoteobserve.Event
+		if json.Unmarshal(stamped, &current) == nil {
+			asymptoteobserve.RederiveAction(&current)
+			if current.Action != nil {
+				event["action"] = current.Action
 			} else {
 				delete(event, "action")
+			}
+			if deidentifier != nil && (current.Content == nil || current.Content.Retention != asymptoteobserve.ContentRetentionDeidentified) {
+				deidentifier.DeidentifyEvent(&current)
+				asymptoteobserve.RederiveAction(&current)
+				current.Event.ID = ""
+				withoutID, err := json.Marshal(current)
+				if err != nil {
+					return nil, fmt.Errorf("%w: %v", ErrRejected, err)
+				}
+				if len(withoutID) > MaxLineBytes {
+					withoutID, err = asymptoteobserve.FitEventLine(withoutID, MaxLineBytes, nil)
+					if err != nil {
+						return nil, fmt.Errorf("%w: %v", ErrRejected, err)
+					}
+				}
+				deidObj, err := decodeObject(withoutID)
+				if err != nil {
+					return nil, fmt.Errorf("%w: %v", ErrRejected, err)
+				}
+				if deidInfo, ok := deidObj["event"].(map[string]interface{}); ok {
+					deidInfo["id"] = stampEventID(sentID, claimed, withoutID, peer)
+					out, err := marshalLine(deidObj)
+					if err != nil {
+						return nil, fmt.Errorf("%w: %v", ErrRejected, err)
+					}
+					if len(out) <= MaxLineBytes {
+						return out, nil
+					}
+				}
+				return withoutID, nil
 			}
 		}
 	}

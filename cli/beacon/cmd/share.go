@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -51,6 +52,8 @@ var (
 	shareGitRemote = gitRemoteForDir
 	// shareActiveSessionsPath is the hooks' record of each runtime's current session per directory.
 	shareActiveSessionsPath = activesession.DefaultPath
+	// shareDeidentifyConfig reads optional de-identification settings from the endpoint config.
+	shareDeidentifyConfig = loadShareDeidentifyConfig
 )
 
 // Environment a runtime's shell commands carry to name the session they run in. Beacon's Claude
@@ -81,6 +84,7 @@ type shareOptions struct {
 	list       bool
 	print      bool
 	dryRun     bool
+	deidentify bool
 	yes        bool
 	limit      int
 	logPath    string
@@ -155,6 +159,7 @@ func init() {
 		f.StringVar(&shareOpts.cwd, "cwd", "", "Use the most recent session that ran in this directory (default: the current directory)")
 		f.BoolVar(&shareOpts.print, "print", false, "Print the payload that would be uploaded and send nothing")
 		f.BoolVar(&shareOpts.dryRun, "dry-run", false, "Same as --print")
+		f.BoolVar(&shareOpts.deidentify, "deidentify", false, "De-identify personal and business entities in retained content with session-stable placeholders before uploading")
 		f.StringVar(&shareOpts.title, "title", "", "Title for the shared trace (default for a new trace: the session's title or first prompt, or none in Metadata-only mode; an existing trace keeps its title)")
 	}
 	f := shareCmd.Flags()
@@ -298,6 +303,11 @@ func runShare(cmd *cobra.Command) error {
 	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events); err != nil {
 		return err
 	}
+	if (plan.deidentify || shareOpts.deidentify) && !plan.fwd.metadataOnly {
+		if err := recordShareDeidentify(payload.ExternalID); err != nil {
+			return err
+		}
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return err
@@ -395,6 +405,11 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 	pending := asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
 	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
 		return err
+	}
+	if (plan.deidentify || shareOpts.deidentify) && !plan.fwd.metadataOnly {
+		if err := recordShareDeidentify(payload.ExternalID); err != nil {
+			return err
+		}
 	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
@@ -900,10 +915,11 @@ func shareHasProjectable(events []schema.Event) bool {
 // what this endpoint's forwarding does with content, and the key the trace names its events under
 // (nil: by their own ids; see share_ids.go).
 type sharePlan struct {
-	subject shareSubject
-	events  []schema.Event
-	fwd     shareForwarding
-	key     []byte
+	subject    shareSubject
+	events     []schema.Event
+	fwd        shareForwarding
+	key        []byte
+	deidentify bool
 }
 
 // prepareShare reads subject's events and plans their upload under the key proposedShareKey gives
@@ -915,11 +931,34 @@ func prepareShare(subject shareSubject) (sharePlan, error) {
 		return sharePlan{}, err
 	}
 	fwd := currentShareForwarding()
-	key, err := proposedShareKey(asymptoteobserve.ShareExternalID(subject.session.Harness, subject.session.ID), fwd)
+	externalID := asymptoteobserve.ShareExternalID(subject.session.Harness, subject.session.ID)
+	earlierIDs := asymptoteobserve.ShareEarlierExternalIDs(subject.session.Harness, subject.session.ID, events)
+	recordedDeid, err := recordedShareDeidentify(externalID, earlierIDs...)
 	if err != nil {
 		return sharePlan{}, err
 	}
-	return sharePlan{subject: subject, events: events, fwd: fwd, key: key}, nil
+	endpointDeid := false
+	if !fwd.metadataOnly {
+		deidCfg, err := shareDeidentifyConfig()
+		if err != nil {
+			return sharePlan{}, fmt.Errorf("read de-identification config: %w", err)
+		}
+		endpointDeid = deidCfg.Enabled
+	}
+	deidentify := shareOpts.deidentify || recordedDeid || endpointDeid
+	// De-identified shares key event IDs just like keyed Metadata-only so plain event IDs
+	// derived from raw PII-bearing lines are never published.
+	key, err := proposedShareKey(externalID, fwd, deidentify && !fwd.metadataOnly)
+	if err != nil {
+		return sharePlan{}, err
+	}
+	return sharePlan{
+		subject:    subject,
+		events:     events,
+		fwd:        fwd,
+		key:        key,
+		deidentify: deidentify,
+	}, nil
 }
 
 // payload builds what the plan uploads. A Metadata-only endpoint shares what its forwarding leaves
@@ -935,6 +974,25 @@ func (p sharePlan) payload() (sharePayload, error) {
 		}
 	}
 	metadataOnly := metadata != nil
+	var deidentifier *asymptoteobserve.Deidentifier
+	if !metadataOnly {
+		deidCfg, err := shareDeidentifyConfig()
+		if err != nil {
+			return sharePayload{}, fmt.Errorf("read de-identification config: %w", err)
+		}
+		if p.deidentify || shareOpts.deidentify {
+			deidCfg.Enabled = true
+		}
+		if deidCfg.Enabled {
+			// Clear any local endpoint PlaceholderKey for shared bundles so BuildShareBundle uses
+			// clean chronological [PERSON_1] placeholders and clears pre-deidentification hashes
+			// (event IDs are already keyed under the trace's share key).
+			deidCfg.PlaceholderKey = ""
+			if deidentifier, err = asymptoteobserve.NewDeidentifier(deidCfg); err != nil {
+				return sharePayload{}, fmt.Errorf("configure de-identification: %w", err)
+			}
+		}
+	}
 	eventIDs, err := shareIDDigest(p.key)
 	if err != nil {
 		return sharePayload{}, err
@@ -944,6 +1002,7 @@ func (p sharePlan) payload() (sharePayload, error) {
 		BeaconVersion:    version.GetVersion(),
 		GeneratedAt:      shareNow(),
 		Metadata:         metadata,
+		Deidentify:       deidentifier,
 		EventIDs:         eventIDs,
 	})
 	if len(bundle.Events) == 0 {
@@ -966,7 +1025,11 @@ func (p sharePlan) payload() (sharePayload, error) {
 		trace.Title = ""
 	default:
 		if title := asymptoteobserve.ShareTitle(session.Title); title != "" {
-			trace.Title = asymptoteobserve.RedactString(title)
+			title = asymptoteobserve.RedactString(title)
+			if deidentifier != nil {
+				title, _ = deidentifier.DeidentifyString(asymptoteobserve.DeidentifySessionKey(trace.Summary.Harness.Name, session.ID), title)
+			}
+			trace.Title = title
 		}
 	}
 	shareSummaryFromSession(&trace.Summary, session)
@@ -1127,4 +1190,29 @@ func printShareResult(cmd *cobra.Command, result shareResult) error {
 	fmt.Fprintln(out, result.SharedURL)
 	fmt.Fprintf(cmd.ErrOrStderr(), "%s, %d events (%d sent). External id: %s\n", result.Visibility, result.EventCount, result.Uploaded, result.ExternalID)
 	return nil
+}
+
+// loadShareDeidentifyConfig reads optional de-identification settings from the local endpoint
+// config (user config first, then system config), falling back to the readable deidentify.json
+// sidecar when a system config.json is root-only. A corrupt or unreadable sidecar returns an
+// error so beacon share fails closed rather than silently uploading raw PII.
+func loadShareDeidentifyConfig() (asymptoteobserve.DeidentifyConfig, error) {
+	for _, userMode := range []bool{true, false} {
+		cfg, enabled, err := asymptoteobserve.LoadDeidentifyConfigForReader(endpointconfig.ConfigPath(userMode))
+		if err != nil {
+			if enabled {
+				return asymptoteobserve.DeidentifyConfig{}, err
+			}
+			continue
+		}
+		if enabled {
+			return cfg, nil
+		}
+		// Even when disabled in config.json, inherit custom terms/patterns if present for an
+		// explicit `beacon share --deidentify` run.
+		if rawCfg, loadErr := endpointconfig.Load(userMode); loadErr == nil && rawCfg.Deidentify != nil {
+			return *rawCfg.Deidentify, nil
+		}
+	}
+	return asymptoteobserve.DeidentifyConfig{}, nil
 }

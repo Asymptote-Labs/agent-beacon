@@ -26,6 +26,9 @@ type LiveCoverage struct {
 	// hash a prompt with asymptoteobserve.ContentMarker, so the same prompt has the same hash on
 	// either, in every retention mode.
 	Prompts map[string]map[string]bool
+	// PromptHash, when set, maps a raw ContentMarker hash to the stored hash form written by the
+	// endpoint (for example, the keyed "hmac:..." digest written when de-identification is on).
+	PromptHash func(string) string
 }
 
 // Suppresses reports whether a poll event with action, mapped from a record at timestampMS in
@@ -63,5 +66,16 @@ func (c LiveCoverage) Suppresses(sessionID, action string, timestampMS int64) bo
 // session's prompts and not others. Identical prompts in one session share a hash, so a repeat of
 // a recorded prompt counts as recorded.
 func (c LiveCoverage) RecordedPrompt(sessionID, contentHash string) bool {
-	return contentHash != "" && c.Prompts[sessionID][contentHash]
+	if contentHash == "" {
+		return false
+	}
+	if c.Prompts[sessionID][contentHash] {
+		return true
+	}
+	if c.PromptHash != nil {
+		if mapped := c.PromptHash(contentHash); mapped != "" && c.Prompts[sessionID][mapped] {
+			return true
+		}
+	}
+	return false
 }

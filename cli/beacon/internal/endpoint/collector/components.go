@@ -40,6 +40,9 @@ type capabilities struct {
 	// type name, otlp_grpc or otlp_http, for a collector that lists it; see otlpForwardExporters.
 	OTLPGRPCExporter bool
 	OTLPHTTPExporter bool
+	// Deidentify renders deidentify_config on beaconjson when local de-identification is enabled;
+	// see DeidentifyExtension.
+	Deidentify bool
 }
 
 // ExcerptPlanExtension is the marker a collector lists in `beacon-otelcol components` when its
@@ -69,6 +72,12 @@ const PrivacyStringLimitExtension = "beacon_privacy_string_limit"
 // refuses it. No config names the marker.
 const ForwardContentExtension = "beacon_forward_content"
 
+// DeidentifyExtension is the marker a collector lists in `beacon-otelcol components` when its
+// beaconjson exporter takes deidentify_config (collector-builder/.../deidentifyextension). A
+// collector from before de-identification refuses that setting, so the config for it leaves it out.
+// No config names the marker.
+const DeidentifyExtension = "beacon_deidentify"
+
 // capabilitiesOf is what a collector that lists listing can take. A collector that cannot list its
 // components has the zero listing, and gets only what needs no marker.
 func capabilitiesOf(listing componentListing) capabilities {
@@ -80,6 +89,7 @@ func capabilitiesOf(listing componentListing) capabilities {
 		ForwardContent:     listing.has("extension", ForwardContentExtension),
 		OTLPGRPCExporter:   listing.has("exporter", otlpForwardExporters[endpointconfig.OTLPForwardProtocolGRPC].current),
 		OTLPHTTPExporter:   listing.has("exporter", otlpForwardExporters[endpointconfig.OTLPForwardProtocolHTTP].current),
+		Deidentify:         listing.has("extension", DeidentifyExtension),
 	}
 }
 
@@ -95,13 +105,25 @@ func capabilitiesFor(binary string) capabilities {
 
 // capabilitiesForConfig is capabilitiesFor the collector cfg runs: the binary install, repair and
 // the CI session resolve from cfg.Collector.BinaryPath, and that install and repair check with
-// CheckComponents, before they write the config.
+// CheckComponents, before they write the config. When de-identification is enabled and the
+// collector's components cannot be read (missing binary, timeout, or parse error), Deidentify
+// fails closed to true so ConfigYAML still renders deidentify_config rather than silently
+// dropping it and allowing raw PII to be written.
 func capabilitiesForConfig(cfg endpointconfig.Config) capabilities {
 	binary, err := ResolveBinary(cfg.Collector.BinaryPath)
 	if err != nil {
 		binary = ""
 	}
-	return capabilitiesFor(binary)
+	var listing componentListing
+	ok := false
+	if binary != "" {
+		listing, ok = readComponents(binary)
+	}
+	caps := capabilitiesOf(listing)
+	if !ok && deidentifyEnabled(cfg) {
+		caps.Deidentify = true
+	}
+	return caps
 }
 
 // TakesExcerptPlan reports whether the config install and repair render for cfg gives the
@@ -186,6 +208,10 @@ func readComponents(binary string) (componentListing, bool) {
 func CheckComponents(binary string, cfg endpointconfig.Config) error {
 	listing, ok := readComponents(binary)
 	if !ok {
+		if deidentifyEnabled(cfg) {
+			return fmt.Errorf("collector %s could not list its components (`%s components`), so Beacon cannot verify local de-identification support; "+
+				"use the %s from the same Beacon release, or pass --collector with one", binary, BinaryName, BinaryName)
+		}
 		return nil
 	}
 	var rendered struct {
@@ -229,6 +255,10 @@ func CheckComponents(binary string, cfg endpointconfig.Config) error {
 		return fmt.Errorf("collector %s is older than this beacon CLI: it cannot leave content out of the OTLP forward (--otlp-forward-content metadata), so it would get no forward at all; "+
 			"use the %s from the same Beacon release, or pass --collector with one", binary, BinaryName)
 	}
+	if deidentifyEnabled(cfg) && !capabilitiesOf(listing).Deidentify {
+		return fmt.Errorf("collector %s is older than this beacon CLI: it does not support local de-identification (deidentify_config); "+
+			"use the %s from the same Beacon release, or pass --collector with one", binary, BinaryName)
+	}
 	return nil
 }
 
@@ -239,6 +269,11 @@ func forwardsMetadataOnly(cfg endpointconfig.Config) bool {
 	}
 	forward := cfg.Destinations.OTLPForward
 	return (forward.Enabled || strings.TrimSpace(forward.Endpoint) != "") && forward.MetadataOnly()
+}
+
+// deidentifyEnabled reports whether cfg turns on local de-identification.
+func deidentifyEnabled(cfg endpointconfig.Config) bool {
+	return cfg.Deidentify != nil && cfg.Deidentify.Enabled
 }
 
 // componentsTimeout bounds `beacon-otelcol components`. A variable for tests.

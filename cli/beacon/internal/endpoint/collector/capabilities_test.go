@@ -19,6 +19,7 @@ import (
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
@@ -111,6 +112,12 @@ var capabilitySettings = map[string]map[string]bool{
 	),
 	"OTLPGRPCExporter": setOf(forwardExporterSettings("otlp_grpc")...),
 	"OTLPHTTPExporter": setOf(forwardExporterSettings("otlp_http")...),
+	"Deidentify": setOf(
+		"exporters.beaconjson.deidentify_config",
+		"exporters.falcon_hec.deidentify_config",
+		"processors.beacon_privacy/deidentify.deidentify_config",
+		"extensions.beacon_ingest.deidentify_config",
+	),
 }
 
 func setOf(paths ...string) map[string]bool {
@@ -428,5 +435,95 @@ func TestExcerptPlanIsRenderedOnlyForACollectorThatListsItsMarker(t *testing.T) 
 	cfg.Collector.BinaryPath = filepath.Join(t.TempDir(), "missing")
 	if processor, exporter := excerptPlanOf(t, ConfigYAML(cfg)); processor != "" || exporter != "" {
 		t.Fatal("excerpt_plan rendered for a collector that does not exist")
+	}
+}
+
+func deidentifyConfigsOf(t *testing.T, text string) (beaconJSON, falconHEC, mainPrivacy, deidPrivacy string) {
+	t.Helper()
+	var doc struct {
+		Processors struct {
+			BeaconPrivacy struct {
+				DeidentifyConfig string `yaml:"deidentify_config"`
+			} `yaml:"beacon_privacy"`
+			BeaconPrivacyDeid struct {
+				DeidentifyConfig string `yaml:"deidentify_config"`
+			} `yaml:"beacon_privacy/deidentify"`
+		} `yaml:"processors"`
+		Exporters struct {
+			BeaconJSON struct {
+				DeidentifyConfig string `yaml:"deidentify_config"`
+			} `yaml:"beaconjson"`
+			FalconHEC struct {
+				DeidentifyConfig string `yaml:"deidentify_config"`
+			} `yaml:"falcon_hec"`
+		} `yaml:"exporters"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("collector config is not YAML: %v\n%s", err, text)
+	}
+	return doc.Exporters.BeaconJSON.DeidentifyConfig,
+		doc.Exporters.FalconHEC.DeidentifyConfig,
+		doc.Processors.BeaconPrivacy.DeidentifyConfig,
+		doc.Processors.BeaconPrivacyDeid.DeidentifyConfig
+}
+
+func TestDeidentifyConfigIsRenderedOnlyForACollectorThatListsItsMarker(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Collector.BinaryPath = fakeCollector(t)
+	cfg.Deidentify = &asymptoteobserve.DeidentifyConfig{Enabled: true}
+	cfg.Destinations = &endpointconfig.Destinations{
+		FalconHEC:   &endpointconfig.FalconHEC{Enabled: true, Endpoint: "https://falcon.example/hec", Token: "tok"},
+		SplunkHEC:   &endpointconfig.SplunkHEC{Enabled: true, Endpoint: "https://splunk.example/hec", Token: "tok"},
+		OTLPForward: &endpointconfig.OTLPForward{Enabled: true, Endpoint: "https://otlp.example:4317"},
+	}
+
+	// An older collector without beacon_deidentify gets no deidentify_config and is refused by CheckComponents.
+	stubComponents(t, baselineComponents, nil)
+	if bj, fh, mp, dp := deidentifyConfigsOf(t, ConfigYAML(cfg)); bj != "" || fh != "" || mp != "" || dp != "" {
+		t.Fatalf("older collector: deidentify_config = (%q, %q, %q, %q), want all empty", bj, fh, mp, dp)
+	}
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err == nil {
+		t.Fatal("older collector with deidentify enabled: CheckComponents = nil, want error")
+	}
+
+	// If listing components fails (timeout / unparseable), fail closed: CheckComponents refuses
+	// and ConfigYAML still renders deidentify_config so an older collector refuses to start.
+	stubComponents(t, "", errors.New("components timed out"))
+	want := endpointconfig.ConfigPath(cfg.UserMode)
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err == nil {
+		t.Fatal("unreadable components with deidentify enabled: CheckComponents = nil, want error")
+	}
+	if bj, fh, mp, dp := deidentifyConfigsOf(t, ConfigYAML(cfg)); bj != want || fh != want || mp != "" || dp != want {
+		t.Fatalf("unreadable components fail-closed: deidentify_config = (%q, %q, %q, %q), want (%q, %q, \"\", %q)", bj, fh, mp, dp, want, want, want)
+	}
+
+	// A collector listing beacon_deidentify receives deidentify_config on beaconjson, falcon_hec,
+	// and beacon_privacy/deidentify (NEVER on main beacon_privacy, so beaconjson/falcon_hec always
+	// de-identify under each event's resolved harness), and is accepted.
+	fullListing := withComponent(baselineComponents, "extensions", DeidentifyExtension)
+	fullListing = withComponent(fullListing, "extensions", PrivacyStringLimitExtension)
+	fullListing = withComponent(fullListing, "processors", "beacon_privacy")
+	fullListing = withComponent(fullListing, "processors", ForwardFilterProcessor)
+	fullListing = withComponent(fullListing, "exporters", "falcon_hec")
+	fullListing = withComponent(fullListing, "exporters", "splunk_hec")
+	fullListing = withComponent(fullListing, "exporters", "otlp")
+	stubComponents(t, fullListing, nil)
+	rendered := ConfigYAML(cfg)
+	if bj, fh, mp, dp := deidentifyConfigsOf(t, rendered); bj != want || fh != want || mp != "" || dp != want {
+		t.Fatalf("marked collector: deidentify_config = (%q, %q, %q, %q), want (%q, %q, \"\", %q)", bj, fh, mp, dp, want, want, want)
+	}
+	if !strings.Contains(rendered, "beacon_privacy/deidentify, beacon_privacy/splunk_hec") {
+		t.Fatalf("splunk_hec pipeline missing beacon_privacy/deidentify before beacon_privacy/splunk_hec:\n%s", rendered)
+	}
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err != nil {
+		t.Fatalf("marked collector: CheckComponents = %v, want nil", err)
+	}
+
+	// Even before deidentify.enabled is toggled on in config.json, a marked collector still gets
+	// deidentify_config so editing config.json takes effect live without repair.
+	disabledCfg := cfg
+	disabledCfg.Deidentify = nil
+	if bj, fh, mp, dp := deidentifyConfigsOf(t, ConfigYAML(disabledCfg)); bj != want || fh != want || mp != "" || dp != want {
+		t.Fatalf("marked collector with deidentify disabled: deidentify_config = (%q, %q, %q, %q), want live reload paths", bj, fh, mp, dp)
 	}
 }

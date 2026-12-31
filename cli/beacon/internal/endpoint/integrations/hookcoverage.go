@@ -97,5 +97,11 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 			return true
 		})
 	}
+	userMode := logPath != writer.SystemLogPath()
+	if d := writer.Deidentifier(userMode); d != nil && d.HasPlaceholderKey() {
+		coverage.PromptHash = d.KeyedHash
+	} else if d := writer.Deidentifier(!userMode); d != nil && d.HasPlaceholderKey() {
+		coverage.PromptHash = d.KeyedHash
+	}
 	return coverage
 }

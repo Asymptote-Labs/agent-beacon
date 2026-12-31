@@ -59,7 +59,8 @@ type shareKeysDoc struct {
 }
 
 type shareKeyEntry struct {
-	Key string `json:"key"`
+	Key        string `json:"key,omitempty"`
+	Deidentify bool   `json:"deidentify,omitempty"`
 }
 
 func loadShareKeys(path string) (shareKeysDoc, error) {
@@ -93,7 +94,7 @@ func recordedShareKey(externalID string) ([]byte, error) {
 		return nil, err
 	}
 	entry, ok := doc.Traces[externalID]
-	if !ok {
+	if !ok || entry.Key == "" {
 		return nil, nil
 	}
 	key, err := asymptoteobserve.ParseMetadataHashKey([]byte(entry.Key))
@@ -103,10 +104,80 @@ func recordedShareKey(externalID string) ([]byte, error) {
 	return key, nil
 }
 
+// recordedShareDeidentify reports whether externalID (or any earlier external ID for the same
+// session) was previously shared with --deidentify, so subsequent refreshes, --follow runs, and
+// pre-push uploads keep de-identifying the trace even without the flag.
+func recordedShareDeidentify(externalID string, earlierIDs ...string) (bool, error) {
+	path, err := shareKeysPath()
+	if err != nil {
+		return false, err
+	}
+	doc, err := loadShareKeys(path)
+	if err != nil {
+		return false, err
+	}
+	if doc.Traces[externalID].Deidentify {
+		return true, nil
+	}
+	for _, id := range earlierIDs {
+		if doc.Traces[id].Deidentify {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// recordShareDeidentify persists that externalID's shared trace is de-identified, preserving
+// any recorded event-ID key for the trace.
+func recordShareDeidentify(externalID string) (err error) {
+	path, err := shareKeysPath()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	lockFile, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := lockFile.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
+	lock, err := filelock.Exclusive(lockFile)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	doc, err := loadShareKeys(path)
+	if err != nil {
+		return err
+	}
+	entry := doc.Traces[externalID]
+	if entry.Deidentify {
+		return nil
+	}
+	entry.Deidentify = true
+	doc.Traces[externalID] = entry
+	doc.SchemaVersion = shareKeysSchemaVersion
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := sysacl.WriteUserSecretFile(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("record deidentify setting for shared trace %s: %w", externalID, err)
+	}
+	return nil
+}
+
 // recordShareKey records key as externalID's key, under the file's lock, and returns the key the
 // trace has afterwards. Unless replace is set, a key recorded meanwhile (by a --follow or pre-push
 // share of the same session) is kept and returned instead. A nil key with replace removes the
-// record: the trace is named by plain ids.
+// key record: the trace is named by plain ids (while keeping any recorded Deidentify flag).
 func recordShareKey(externalID string, key []byte, replace bool) (_ []byte, err error) {
 	path, err := shareKeysPath()
 	if err != nil {
@@ -135,16 +206,23 @@ func recordShareKey(externalID string, key []byte, replace bool) (_ []byte, err 
 	if err != nil {
 		return nil, err
 	}
-	if entry, ok := doc.Traces[externalID]; ok && !replace {
+	entry, exists := doc.Traces[externalID]
+	if exists && entry.Key != "" && !replace {
 		return asymptoteobserve.ParseMetadataHashKey([]byte(entry.Key))
 	}
 	if key == nil {
-		if _, ok := doc.Traces[externalID]; !ok {
+		if !exists || entry.Key == "" {
 			return nil, nil
 		}
-		delete(doc.Traces, externalID)
+		entry.Key = ""
+		if !entry.Deidentify {
+			delete(doc.Traces, externalID)
+		} else {
+			doc.Traces[externalID] = entry
+		}
 	} else {
-		doc.Traces[externalID] = shareKeyEntry{Key: string(key)}
+		entry.Key = string(key)
+		doc.Traces[externalID] = entry
 	}
 	doc.SchemaVersion = shareKeysSchemaVersion
 	data, err := json.MarshalIndent(doc, "", "  ")
@@ -158,12 +236,12 @@ func recordShareKey(externalID string, key []byte, replace bool) (_ []byte, err 
 }
 
 // proposedShareKey is the key an upload of externalID's trace names events under before beacon.sh
-// is asked what the trace holds: the recorded one; else, when forwarding keys ids, the forwarding
-// key this account can read, or a new one, recorded at once so --print, --follow, the pre-push
-// share and a re-share all agree; else nil (plain ids).
-func proposedShareKey(externalID string, fwd shareForwarding) ([]byte, error) {
+// is asked what the trace holds: the recorded one; else, when forwarding keys ids or the share is
+// de-identified (keyIDs), the forwarding key this account can read, or a new one, recorded at once
+// so --print, --follow, the pre-push share and a re-share all agree; else nil (plain ids).
+func proposedShareKey(externalID string, fwd shareForwarding, keyIDs bool) ([]byte, error) {
 	key, err := recordedShareKey(externalID)
-	if err != nil || key != nil || !fwd.keysIDs() {
+	if err != nil || key != nil || (!fwd.keysIDs() && !keyIDs) {
 		return key, err
 	}
 	key = fwd.key
@@ -270,6 +348,8 @@ func alignShare(plan sharePlan, externalID string, state *asymptoteobserve.Share
 		return plan, false, fmt.Errorf("%s on beacon.sh was built from a different copy of this session than Beacon can read now (its store and the runtime log name events differently), so uploading it would duplicate every event; delete the shared trace and share it again to start over", externalID)
 	case key == nil && plan.fwd.keysIDs():
 		return plan, false, fmt.Errorf("%s on beacon.sh names its events by their plain ids, and this endpoint's Metadata-only forwarding now writes %s hashes and keyed ids: a plain id is derived from the whole event, text included, so adding to the trace would publish ids that confirm guessed prompts and output. Delete the shared trace on beacon.sh and share the session again to publish it with keyed ids", externalID, plan.fwd.hash)
+	case key == nil && plan.deidentify:
+		return plan, false, fmt.Errorf("%s on beacon.sh names its events by their plain ids, and this share is de-identified: a plain id is derived from the raw event before de-identification, so adding to the trace would publish ids that confirm guessed personal or business data. Delete the shared trace on beacon.sh and share the session again to publish it with keyed ids", externalID)
 	}
 	if !bytes.Equal(key, plan.key) {
 		if _, err := recordShareKey(externalID, key, true); err != nil {
@@ -277,7 +357,14 @@ func alignShare(plan sharePlan, externalID string, state *asymptoteobserve.Share
 		}
 		found.key = key
 	}
-	return found, found.subject.fromLog != plan.subject.fromLog || found.subject.alternate != plan.subject.alternate || !bytes.Equal(found.key, plan.key), nil
+	if !found.deidentify {
+		deid, err := recordedShareDeidentify(externalID)
+		if err != nil {
+			return plan, false, err
+		}
+		found.deidentify = deid
+	}
+	return found, found.subject.fromLog != plan.subject.fromLog || found.subject.alternate != plan.subject.alternate || !bytes.Equal(found.key, plan.key) || found.deidentify != plan.deidentify, nil
 }
 
 // otherShareCopy is the other copy of subject's session: the runtime log's for a session read from

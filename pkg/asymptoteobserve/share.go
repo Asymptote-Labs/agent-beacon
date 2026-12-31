@@ -236,6 +236,10 @@ type ShareOptions struct {
 	// diffs, raw payloads and reasons, and writes digests and sizes as its mode says. Nil shares the
 	// content.
 	Metadata *MetadataDigest
+	// Deidentify, when set (and Metadata is nil), replaces personal and business entities in
+	// retained content with session-stable placeholders in chronological order and marks events
+	// with content.retention = ContentRetentionDeidentified.
+	Deidentify *Deidentifier
 	// EventIDs names every event: its ShareEventID, derived before anything is stripped, put through
 	// EventIDs.EventID. Nil (or plain) keeps the ShareEventID itself. A shared trace names its events
 	// one way for its whole life, so the caller passes the same EventIDs on every upload of a trace,
@@ -459,37 +463,54 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 	scrub := newPathScrubber(opts.WorkingDirectory, opts.HomeDirectory)
 
 	type item struct {
-		event Event
-		te    TraceEventV1
-		order OrderKey
+		phase  PhaseView
+		name   string
+		source string
+		event  Event
+		te     TraceEventV1
+		order  OrderKey
 	}
 	items := make([]item, 0, len(events))
 	for _, phase := range sharePhases(events) {
 		name, source := sharePhaseName(phase)
 		event := scrub.event(SanitizeEvent(CloneEvent(phase.Event), 1<<30))
 		NormalizeTraceEvent(&event)
+		items = append(items, item{
+			phase:  phase,
+			name:   name,
+			source: source,
+			event:  event,
+			order:  NewOrderKey(event.Timestamp, event.Sequence, int64(len(items))),
+		})
+	}
+	// Sort before de-identification and projection so session-scoped placeholders ([PERSON_1],
+	// [ORG_1], ...) are numbered deterministically in chronological order.
+	sort.Slice(items, func(i, j int) bool { return items[i].order.Compare(items[j].order) < 0 })
+	for i := range items {
+		it := &items[i]
 		if opts.Metadata != nil {
 			// After normalizing, which names a metric datapoint from its message.
-			StripToMetadata(&event, opts.Metadata)
+			StripToMetadata(&it.event, opts.Metadata)
+		} else if opts.Deidentify != nil {
+			opts.Deidentify.DeidentifyEvent(&it.event)
 		}
 		// The projection takes an event's own id first; it is the trace's name for the event.
-		event.Event.ID = opts.EventIDs.EventID(source)
-		te := TraceEventFromEvent(event, event.Event.ID, 0)
-		te.ID = opts.EventIDs.EventID(name)
-		refs := make([]ReportRef, len(phase.Reports))
-		for i, report := range phase.Reports {
-			refs[i] = RefOf(report)
+		it.event.Event.ID = opts.EventIDs.EventID(it.source)
+		te := TraceEventFromEvent(it.event, it.event.Event.ID, 0)
+		te.ID = opts.EventIDs.EventID(it.name)
+		refs := make([]ReportRef, len(it.phase.Reports))
+		for j, report := range it.phase.Reports {
+			refs[j] = RefOf(report)
 		}
-		te.SetPhaseOf(TracePhase{Outcome: phase.Outcome, Reports: refs, CallKey: phase.CallKey})
+		te.SetPhaseOf(TracePhase{Outcome: it.phase.Outcome, Reports: refs, CallKey: it.phase.CallKey})
 		if te.Tool != nil && te.Tool.Arguments == nil {
 			// A hook keeps the tool's input in raw when the runtime gave it no gen_ai call.
-			if args := rawToolArgs(event.Raw); args != nil {
+			if args := rawToolArgs(it.event.Raw); args != nil {
 				te.Tool.Arguments = args
 			}
 		}
-		items = append(items, item{event: event, te: te, order: NewOrderKey(event.Timestamp, event.Sequence, int64(len(items)))})
+		it.te = te
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].order.Compare(items[j].order) < 0 })
 
 	provenance := TraceProvenanceV1{Source: ShareSourceCLI, BeaconVersion: opts.BeaconVersion}
 	generated := opts.GeneratedAt

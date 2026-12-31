@@ -32,6 +32,9 @@ type Config struct {
 	// uses the plan of the rules embedded in Beacon, as does one the exporter cannot use, which it
 	// logs (beaconevent.WatchExcerptPlan). See asymptoteobserve.Excerpter.
 	ExcerptPlan string `mapstructure:"excerpt_plan"`
+	// DeidentifyConfig is the path to the endpoint config.json (or standalone de-identification
+	// JSON) configuring local de-identification before writing events. Empty disables it.
+	DeidentifyConfig string `mapstructure:"deidentify_config"`
 }
 
 func createDefaultConfig() *Config {
