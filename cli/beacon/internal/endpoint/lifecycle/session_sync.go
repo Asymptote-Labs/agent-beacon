@@ -30,7 +30,10 @@ var (
 // it would be read at install and never again.
 var sessionSyncJobPathEnv = []string{
 	"COPILOT_HOME",          // GitHub Copilot CLI
-	"XDG_DATA_HOME",         // OpenCode, Kilo Code and Devin on Linux, and Zed on Linux
+	"CRUSH_GLOBAL_DATA",     // Crush projects.json data directory
+	"CRUSH_GLOBAL_CONFIG",   // Crush global config directory
+	"XDG_CONFIG_HOME",       // Crush user config on Linux/macOS
+	"XDG_DATA_HOME",         // OpenCode, Kilo Code, Devin, Zed, and Crush on Linux
 	"FLATPAK_XDG_DATA_HOME", // Zed installed as a Flatpak on Linux
 	"HARNESS2_RUNS_DIR",     // Harness²
 	"XDG_STATE_HOME",        // Warp on Linux

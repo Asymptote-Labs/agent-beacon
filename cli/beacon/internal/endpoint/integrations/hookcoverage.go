@@ -94,6 +94,15 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 				}
 				coverage.Prompts[sessionID][event.Content.Hash] = true
 			}
+			if event.Event.Action == "agent.message" && event.Content.Hash != "" {
+				if coverage.Messages == nil {
+					coverage.Messages = map[string]map[string]bool{}
+				}
+				if coverage.Messages[sessionID] == nil {
+					coverage.Messages[sessionID] = map[string]bool{}
+				}
+				coverage.Messages[sessionID][event.Content.Hash] = true
+			}
 			return true
 		})
 	}
