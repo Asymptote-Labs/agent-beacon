@@ -1,0 +1,52 @@
+---
+title: "beacon endpoint crush"
+description: "Collect endpoint telemetry from Crush (charmbracelet/crush) SQLite session stores"
+---
+
+## Command overview
+
+`beacon endpoint crush` collects session-store telemetry from [Crush](/runtimes/crush), Charm's terminal coding agent, by reading each project's `.crush/crush.db` listed in Crush's `projects.json` index (read-only) and converting records into Beacon [endpoint events](/concepts/core-concepts#endpoint-event).
+
+```bash title="Command syntax"
+beacon endpoint crush [command]
+```
+
+Crush's live hooks record tool, command, file, MCP, and permission events in real time, but carry no user prompts, agent reasoning, or session cost. `beacon endpoint crush sync` backfills those fields (`cost_usd` only, since Crush overwrites its per-session token columns each step for its context meter)—plus history from before hooks were installed—and deduplicates against live hook events already in the runtime log.
+
+Every event written by this command carries `harness.collection_method=poll` and `event.fidelity=observed`. Reading is strictly local, offline, and read-only.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `beacon endpoint crush sync` | Read new Crush session records into the runtime log |
+| `beacon endpoint crush status` | Show Crush sessions on this machine and how much of each has been collected |
+
+## Flags
+
+Both subcommands accept:
+
+| Flag | Description |
+|------|-------------|
+| `--projects-file <path>` | Crush `projects.json` index path. Defaults to `$CRUSH_GLOBAL_DATA/projects.json`, `$XDG_DATA_HOME/crush/projects.json`, `%LOCALAPPDATA%\crush\projects.json` (Windows), or `~/.local/share/crush/projects.json` |
+| `--data-dir <path>` | Single Crush data directory holding `crush.db` (overrides `--projects-file`) |
+| `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/crush-sessions.json` |
+| `--json` | Print the result as JSON |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths. Projects outside the console user's home are skipped under confinement |
+
+`sync` also accepts `--log-path`, `--print`, `--watch`, `--interval`, and `--rotate-bytes`.
+
+## Sweeping and status
+
+```bash title="Sweep once"
+beacon endpoint crush sync
+```
+
+```bash title="Preview without writing anything"
+beacon endpoint crush sync --print
+```
+
+```bash title="Show Crush sessions and collection progress"
+beacon endpoint crush status
+```

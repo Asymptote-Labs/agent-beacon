@@ -406,6 +406,7 @@
                   "cli/endpoint-hermes",
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
+                  "cli/endpoint-crush",
                   "cli/endpoint-harness2",
                   "cli/endpoint-zed",
                   "cli/endpoint-warp",
