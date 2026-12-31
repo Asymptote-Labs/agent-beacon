@@ -63,6 +63,7 @@
        100561 in if_sid because this rule can match failed lines before later local rules. -->
   <rule id="100561" level="9">
     <if_sid>100520</if_sid>
+    <field name="event.action">^command.executed$</field>
     <field name="error.type">\.+</field>
     <description>AI agent runtime command failure</description>
   </rule>

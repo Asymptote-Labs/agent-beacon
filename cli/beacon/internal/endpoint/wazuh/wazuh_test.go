@@ -130,9 +130,10 @@ func TestExecutedCommandFailureRuleReadsErrorType(t *testing.T) {
 		if rule.ID != "100561" {
 			continue
 		}
-		if rule.Level != 9 || rule.IfSID != "100520" || len(rule.Fields) != 1 ||
-			rule.Fields[0].Name != "error.type" || rule.Fields[0].Value != `\.+` {
-			t.Fatalf("rule 100561 = %+v, want level-9 child of 100520 with OS_Regex any-character error.type", rule)
+		if rule.Level != 9 || rule.IfSID != "100520" || len(rule.Fields) != 2 ||
+			rule.Fields[0].Name != "event.action" || rule.Fields[0].Value != "^command.executed$" ||
+			rule.Fields[1].Name != "error.type" || rule.Fields[1].Value != `\.+` {
+			t.Fatalf("rule 100561 = %+v, want level-9 child of 100520 with event.action ^command.executed$ and OS_Regex any-character error.type", rule)
 		}
 		return
 	}
